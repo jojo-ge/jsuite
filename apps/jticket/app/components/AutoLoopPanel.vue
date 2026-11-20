@@ -241,6 +241,17 @@ const endedText = computed(() => {
   return `Auto mode was turned off (${when}).`
 })
 
+// Every run that ends itself pushes the integration branch and opens its
+// roll-up PR (server/utils/rollupPr.ts); a run turned off by hand doesn't.
+const shipped = computed(() => (auto.value?.ended ? (auto.value.shipped ?? null) : null))
+const shippedText = computed(() => {
+  const s = shipped.value
+  if (!s) return ''
+  if (!s.ok) return `The branch was not pushed: ${s.why} — the Pull requests tab's roll-up PR button tries again.`
+  if (!s.url) return `Pushed ${s.branch}; no pull request was opened (${s.why}).`
+  return s.created ? `Pushed ${s.branch} and opened its roll-up PR.` : `Pushed ${s.branch} to its open roll-up PR.`
+})
+
 async function turnOffNow() {
   if (!window.confirm('Turn auto mode off now, mid-loop? Sessions already running in herdr carry on; the loop stops driving them.')) return
   await turnOff(props.project).catch(() => {})
@@ -432,5 +443,7 @@ async function turnOffNow() {
     <NuxtLink v-if="auto?.ended?.reason === 'complete' && outcomeDoc" :to="`/docs/${outcomeDoc.key}`" class="text-primary hover:underline">
       Outcome report {{ outcomeDoc.key }}
     </NuxtLink>
+    <span v-if="shippedText" :class="shipped?.ok ? '' : 'text-warning'">{{ shippedText }}</span>
+    <a v-if="shipped?.url" :href="shipped.url" target="_blank" rel="noopener" class="text-primary hover:underline">Open pull request</a>
   </p>
 </template>

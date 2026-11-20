@@ -438,7 +438,46 @@ export interface AutoLoop {
   resume: PlanResume | null
   history: AutoLoopRecord[]
   /** Why auto mode last turned itself off. */
-  ended: null | { reason: 'stopped' | 'complete' | 'turned-off' | 'plan-finished'; at: string }
+  ended: null | { reason: RunEndReason; at: string }
+  /**
+   * What the run's end did with the integration branch (server/utils/rollupPr.ts):
+   * pushed, and the roll-up PR opened or found. null = nothing was tried (the
+   * run is still going, was turned off by hand, or the project has no roll-up
+   * PR — a review project). Reset when the next run starts.
+   */
+  shipped: RunShipped | null
+}
+
+export type RunEndReason = 'stopped' | 'complete' | 'turned-off' | 'plan-finished'
+
+/** The push that ends a run, as it went. */
+export interface RunShipped {
+  at: string
+  /** The branch is on origin and its roll-up PR is open. */
+  ok: boolean
+  branch: string
+  /** The roll-up PR's base ('' when the push never got that far). */
+  base: string
+  /** The roll-up PR ('' = none: the push failed, or there was nothing to open one for). */
+  url: string
+  /** This push opened the PR; false = it was open already, and only the branch moved. */
+  created: boolean
+  /** Why not, when `ok` is false — shown on the strip beside the way to retry. */
+  why: string
+}
+
+/**
+ * Every run that ends itself ends by pushing the integration branch and
+ * opening its roll-up PR — the loop that ran out of work, the plan that
+ * finished, the loop or step a stop was asked to finish. A run the human
+ * turned off mid-flight ('turned-off') is an abort: nothing is pushed.
+ */
+export const shipsOnEnd = (reason: RunEndReason): boolean => reason !== 'turned-off'
+
+export function coerceShipped(raw: any): RunShipped | null {
+  if (!raw || typeof raw !== 'object' || typeof raw.at !== 'string') return null
+  const s = (v: unknown) => (typeof v === 'string' ? v : '')
+  return { at: raw.at, ok: raw.ok === true, branch: s(raw.branch), base: s(raw.base), url: s(raw.url), created: raw.created === true, why: s(raw.why) }
 }
 
 export interface AutoWatch {
@@ -528,6 +567,8 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     resume: prev?.resume ?? null,
     history: prev?.history ?? [],
     ended: prev?.ended ?? null,
+    // Belongs to the run that ended: the callers that end a run carry it over, a fresh start doesn't.
+    shipped: null,
   }
 }
 
@@ -666,6 +707,7 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     resume: coercePlanResume(raw.resume),
     history: Array.isArray(raw.history) ? raw.history.slice(-AUTO_HISTORY_CAP) : [],
     ended: raw.ended && typeof raw.ended === 'object' ? raw.ended : null,
+    shipped: coerceShipped(raw.shipped),
   }
 }
 

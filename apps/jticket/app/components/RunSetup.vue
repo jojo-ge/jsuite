@@ -572,7 +572,7 @@ async function resumeRun() {
               <UButton icon="i-lucide-step-forward" color="success" size="sm" :loading="busy === 'resume'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="resumeRun">{{ resumeLabel }}</UButton>
             </UTooltip>
           </template>
-          <UTooltip v-else :text="startBlocker || 'Start the plan — the jButton turns on and walks it; the plan locks until the run ends'">
+          <UTooltip v-else :text="startBlocker || 'Start the plan — the jButton turns on and walks it; the plan locks until the run ends, and the run ends by pushing the branch and opening its roll-up PR'">
             <UButton icon="i-lucide-play" color="success" size="sm" :loading="busy === 'plan'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="start">Start plan</UButton>
           </UTooltip>
         </template>

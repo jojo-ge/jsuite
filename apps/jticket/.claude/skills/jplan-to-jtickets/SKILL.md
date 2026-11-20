@@ -68,6 +68,14 @@ hold in their head, verifiable on its own. Size it by its diff:
 - **Split a large build** along seams the code already has (a prefactor
   first, then the feature; the data layer, then the screens that use it;
   one module at a time for a wide refactor, expand → migrate → contract).
+- **The border between two builds is production.** Every run of a build ends
+  with its branch pushed and its roll-up PR opened, and that PR may be merged
+  and deployed before the next build is written. So cut only where
+  everything before the cut would run on production with no issue: no
+  half-built feature a user can reach, no call into code a later build adds,
+  no migration whose reader or writer arrives later, a green build and test
+  suite. Two medium builds beat one big one; a big one is still right when
+  the work has no such cut — keep it whole and say why in its note.
 - **Stack** a build on another when it needs that build's code before it is
   merged. The human chooses the base at Move on, so write the upstream it
   expects to stack on in its note. Builds that don't need each other's code
@@ -84,6 +92,7 @@ Every node's `note` is what the human reads beside the drafts. For a build:
 ```markdown
 **Slice:** <what this build delivers, one or two lines>
 **Size:** ~<n> changed lines across ~<m> files (<the areas>)
+**Safe to ship:** <why production runs fine with this build merged and the later ones not yet>
 **Stacks on:** <upstream build's title> | the default branch
 **Why its own build:** <the seam it cuts along>
 ```

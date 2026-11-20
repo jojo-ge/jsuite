@@ -170,6 +170,12 @@ async function confirmStart() {
             <template v-else>go to herdr on <span class="font-mono text-xs">{{ modelLabel }} {{ effort }}</span>, three at once</template>, then a second merge sweep lands them.
           </li>
         </ol>
+        <p v-if="!review">
+          When the run ends — out of work, or at the end of the loop you stop it on —
+          <span class="font-mono text-xs">{{ project.integrationBranch || 'the integration branch' }}</span> is
+          <span class="font-medium">pushed to origin</span> and its roll-up PR opened (already open, it just gets the new commits).
+          Turning auto off mid-loop pushes nothing.
+        </p>
         <div class="flex flex-col gap-2">
           <URadioGroup v-model="mode" :items="modeItems" legend="How tickets are dispatched" />
           <div class="flex flex-wrap items-center gap-2">

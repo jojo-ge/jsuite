@@ -51,6 +51,8 @@ export type RunEventKind =
   | 'slice-reported'
   | 'report-dispatched'
   | 'report-reported'
+  /** The run's end pushed the integration branch and opened (or found) its roll-up PR; `data.ok` false = it couldn't, `data.why`. */
+  | 'run-shipped'
 
 export interface RunEvent {
   at: string
@@ -157,6 +159,11 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
     // A plan run's steps are folded into its history record as it ends.
     if (last && (last.startedAt !== prev?.startedAt || last.endedAt !== prev?.endedAt)) {
       ev('loop-finished', { loop: last.loop, data: { tickets: last.tickets, fixTickets: last.fixTickets, forced: last.forced ?? [], reviewKey: last.reviewKey, startedAt: last.startedAt, endedAt: last.endedAt, ms: msBetween(last.startedAt, last.endedAt) } }, before!)
+    }
+    // The push that ended it (rollupPr.ts) lands in the same save as the end.
+    if (after.shipped) {
+      const s = after.shipped
+      ev('run-shipped', { detail: s.ok ? s.url || s.why : s.why, data: { ok: s.ok, branch: s.branch, base: s.base, url: s.url, created: s.created, why: s.why } }, before!)
     }
     ev(
       'run-ended',

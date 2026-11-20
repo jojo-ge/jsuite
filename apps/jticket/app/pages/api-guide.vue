@@ -49,7 +49,7 @@ const endpoints = [
   { m: 'DELETE', p: '/api/projects/:id/diff/tour', d: 'Cancel a Build tour run (esc to its session; the pane stays)' },
   { m: 'POST', p: '/api/projects/:id/diff/tour/artifact', d: "The /jdiff-tour session's tour: { ...target, artifact: { overview, stops } } — saved as the target's detail tour" },
   { m: 'POST', p: '/api/projects/:id/diff/tour/complete', d: "The /jdiff-tour session's sign-off: { ...target, failures?: [{ message }] }" },
-  { m: 'POST', p: '/api/projects/:id/integration-pr', d: 'Push, then open (or find) the roll-up PR on GitHub via gh: integration branch → its base (the default branch, or the upstream build\'s branch when stacked) — the only remote write in the local-PR flow' },
+  { m: 'POST', p: '/api/projects/:id/integration-pr', d: 'Push, then open (or find) the roll-up PR on GitHub via gh: integration branch → its base (the default branch, or the upstream build\'s branch when stacked) — the only remote write in the local-PR flow. Every auto-mode run that ends itself makes this call as it ends (never one turned off by hand); project.auto.shipped records how it went' },
   { m: 'GET', p: '/api/projects/:id/branches', d: 'Branches in the project\'s repo, local + origin (?q= search, ?fetch=1 pulls origin first)' },
   { m: 'GET', p: '/api/prs', d: 'List local PRs (?projectId= &repo= &ticket= &status=open|conflicted|merged|closed)' },
   { m: 'POST', p: '/api/prs', d: 'Open a local PR { ticket, title?, description?, headBranch?, baseBranch? } — one per ticket' },

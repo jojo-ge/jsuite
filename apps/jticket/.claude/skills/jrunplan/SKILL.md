@@ -1,6 +1,6 @@
 ---
 name: jrunplan
-description: Build a jTicket project's run plan — read the project, its docs, every open ticket and the code, weigh each ticket, decide who runs what on which model and effort, and place merges, reviews and gates sparingly; save it through the run-plan API until it has no problems, then report back. Invoked as "/jrunplan [PROJ-n]" by the Run setup tab's Build button (one Fable 5.2 session at high effort). Not for general use.
+description: Build a jTicket project's run plan — read the project, its docs, every open ticket and the code, weigh each ticket, propose splitting the project into stacked builds when its roll-up PR would be too large to review (the human accepts or declines through the question tool), decide who runs what on which model and effort, and place merges, reviews and gates sparingly; save it through the run-plan API until it has no problems, then report back. Invoked as "/jrunplan [PROJ-n]" by the Run setup tab's Build button (one Fable 5.2 session at high effort). Not for general use.
 disable-model-invocation: true
 argument-hint: "[PROJ-n]"
 ---
@@ -12,8 +12,10 @@ ordered steps auto mode walks — which tickets run together, who runs each
 (its own agent, or an orchestrator working a group through subagents), on
 which model at which effort, and where merges, reviews and gates go. The
 human reads the plan on the board and presses Start; you don't run anything.
-Nobody is watching your pane: decide rather than ask. The plan is done only
-when `PUT …/run-plan` answers `problems: []` and you have reported back (§5).
+Nobody is watching your pane: decide rather than ask — with one exception.
+Splitting the project into several builds (§3) is the human's call: you
+propose it with the question tool and wait. The plan is done only when
+`PUT …/run-plan` answers `problems: []` and you have reported back (§6).
 
 ```bash
 P=PROJ-2   # the project key you were invoked with
@@ -82,7 +84,7 @@ tickets at most; a longer list is split over consecutive steps.
 **Every weight is a prediction, and you write it down.** After the run, each
 ticket's prediction is scored against what it took — that is how the plans
 this skill builds get better — so every open ticket you place carries one in
-its step's `predictions` (§4):
+its step's `predictions` (§5):
 
 | Field | What you commit to |
 | --- | --- |
@@ -96,7 +98,100 @@ ticket says nothing when the run is measured.
 
 Done when every open ticket you will place has all four.
 
-## 3. Shape the steps
+## 3. One build, or several?
+
+Every run of this project ends the same way: jTicket pushes the integration
+branch and opens **one roll-up PR**, and a person reviews it. So before you
+shape any steps, size that PR. For each open ticket, estimate the lines and
+files it will change (you read its code in §1) and add them up.
+
+| The project's open work | Verdict |
+| --- | --- |
+| up to ~400 changed lines, ~15 files | one build — go to §4, say nothing about splitting |
+| ~400–800 lines | one build, unless it is plainly two unrelated changes |
+| over ~800 lines or ~30 files | too large to review in one sitting (jTicket flags it) — look for a cut |
+
+Two medium PRs are better than one big one. One big PR is still right when
+the work has no safe cut — then keep it whole and say why in your closing
+line. Never cut to hit a number.
+
+**The border: production.** A cut is allowed only where everything before it
+could be merged, deployed, and run on production with no issue — while the
+later builds are still unwritten. Before the cut there is:
+
+- no half-built feature a user can reach, and no entry point to one;
+- no call into code a later build adds, and no dead end a later build must
+  land to make safe;
+- no migration whose reader or writer arrives later (expand first; the
+  contract step comes after every caller has moved);
+- a green build and a green test suite.
+
+Seams that usually hold: a prefactor with no behaviour change, then the
+feature; the data layer or API, then the screens that reach it; expand →
+migrate → contract; one module at a time for a wide refactor; the entry point
+(route, menu item, flag flip) landing last. Tickets move whole — a cut never
+runs through one — and blockers point backwards: a ticket's open blocker sits
+in its own build or an earlier one.
+
+**Propose it; never apply it on your own.** Call the `AskUserQuestion` tool —
+it is what flags your pane in herdr as needing the human, so it is the only
+way they find out. One question:
+
+- `header`: `Split build`
+- `question`: `<PROJ-n> is about <L> changed lines over <F> files — past what
+  one pull request can be reviewed at (800 lines / 30 files). Split it into
+  <N> builds, each able to run on production on its own?`
+- options, in this order:
+  1. `Split as proposed (Recommended)` — `description`: one clause per
+     build (`<title> ~<lines>`). `preview`: the whole cut — for each build
+     its title, ~lines / ~files, its ticket keys, and one line on why
+     production runs fine once it lands.
+  2. `Keep one build` — `description`: `One run, one roll-up PR of about <L>
+     lines.`
+
+  The tool adds **Other** itself: the human types a different cut.
+
+Then wait for the answer; write no plan meanwhile.
+
+- **Split as proposed** → apply it. The body lists the *later* builds in
+  order; every open ticket you leave out stays in this project, which keeps
+  the first slice:
+
+  ```jsonc
+  // split.json — write it with the Write tool
+  { "builds": [
+    { "title": "Checkout — the screens",
+      "note": "**Slice:** the checkout pages on the API build 1 lands.\n**Size:** ~450 lines across ~12 files (app/pages/checkout).\n**Safe to ship before it:** build 1 adds endpoints nothing calls yet.",
+      "tickets": ["TICK-14", "TICK-15", "TICK-16"] }
+  ] }
+  ```
+
+  ```bash
+  jt post /api/projects/$P/run-plan/split @split.json | jq '{graph: .graph.key, stays: .source.open, builds: [.builds[] | {project: .project.key, moved}]}'
+  ```
+
+  It makes the project's graph (or uses the one it is in), gives each later
+  build its own project chained after this one, and moves the tickets. A 400
+  lists what doesn't hold (`data.problems`: a ticket in progress or with a PR
+  open, a blocker pointing at a later build, nothing left behind) — fix the
+  cut; if the fix moves tickets the human didn't see, ask again first. Then
+  read the open tickets again (§1): this project now holds only the first
+  slice, and that is what you plan. The later builds are not yours: plan
+  nothing for them, cut no branch, move on into nothing — each waits for the
+  human's Move on and its own Build button.
+- **Keep one build** → plan the whole project as it is.
+- **Other** (their own cut, in their words) → rework it as they say. When
+  what you would POST is exactly what they described, apply it; when you had
+  to change it (a blocker, a ticket that can't move), ask once more with the
+  new cut.
+
+A project that already sits after another build in a graph is itself a slice
+of a split (`jt get /api/projects/$P/graph`): propose again only when it is
+still clearly over the line.
+
+Done when the project holds exactly the work its one roll-up PR should carry.
+
+## 4. Shape the steps
 
 - **Implement steps** hold tickets that can run side by side: disjoint areas,
   no open blocker among them.
@@ -155,7 +250,7 @@ Done when every open ticket you will place has all four.
 - **Gates** only where a human must look before the plan goes on (a
   migration landed, a HITL decision). Not between every step.
 
-## 4. Write the plan
+## 5. Write the plan
 
 The body is `{ "steps": [...] }`. Every step has `id` (`s1`, `s2`, …, unique)
 and `kind`; the rest by kind:
@@ -211,10 +306,10 @@ the board fill. A finished ticket (`done` with its PR open, or `merged`) may
 stay in a step: the engine skips it, and a done one's PR is swept by the next
 merge — so don't rebuild a plan just because part of it already ran.
 
-## 5. Report back — last
+## 6. Report back — last
 
 ```bash
-jt post /api/projects/$P/run-plan/built '{"summary": "<one line: N steps, how the reviews are placed, anything left out>"}'
+jt post /api/projects/$P/run-plan/built '{"summary": "<one line: N steps, how the reviews are placed, anything left out; a split: which builds it made>"}'
 ```
 
 It answers 400 naming every open ticket that still has no prediction: add
@@ -222,5 +317,7 @@ them to their steps' `predictions`, PUT, and report again.
 
 This unlocks the tab. Then reply with a few lines — the steps in order, each
 with its shape (own agents / mixed / two orchestrators), who runs what and
-why that weight, and why the queue is in that order — and stop. Don't start
-the plan; that's the human's button.
+why that weight, and why the queue is in that order; after a split, the
+builds it made and what each waits on; a project kept whole past the
+reviewable line, why it has no safe cut — and stop. Don't start the plan;
+that's the human's button.

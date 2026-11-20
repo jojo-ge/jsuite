@@ -118,6 +118,19 @@ describe('journalEvents', () => {
     expect(evs[0]).toMatchObject({ detail: 'turned-off', loop: 2, phase: 'merging', data: { pausedAs: 'phase-stalled', phaseAtEnd: 'merging', resumable: false } })
   })
 
+  it('records the push that ended the run, just before the end', () => {
+    const running = on({ phase: 'reporting' })
+    const shipped = { at: later(60), ok: true, branch: 'proj/x', base: 'main', url: 'https://github.com/o/r/pull/7', created: true, why: '' }
+    const off: AutoLoop = { ...newAutoLoop(later(60), running), ended: { reason: 'complete', at: later(60) }, shipped }
+    const evs = journalEvents(running, off, later(60))
+    expect(evs.map((e) => e.kind)).toEqual(['run-shipped', 'run-ended'])
+    expect(evs[0]).toMatchObject({ detail: 'https://github.com/o/r/pull/7', data: { ok: true, created: true, branch: 'proj/x' } })
+    // A push that failed says why; a run turned off by hand pushed nothing.
+    const failed: AutoLoop = { ...off, shipped: { ...shipped, ok: false, url: '', created: false, why: 'gh: not logged in' } }
+    expect(journalEvents(running, failed, later(60))[0]).toMatchObject({ kind: 'run-shipped', detail: 'gh: not logged in', data: { ok: false } })
+    expect(journalEvents(running, { ...off, ended: { reason: 'turned-off', at: later(60) }, shipped: null }, later(60)).map((e) => e.kind)).toEqual(['run-ended'])
+  })
+
   it('a loop that finishes as the run ends is recorded before the end', () => {
     const running = on({ phase: 'merging-fixes' })
     const record = { loop: 1, tickets: ['T-1'], fixTickets: ['T-2'], forced: ['T-1'], reviewKey: 'rv1', startedAt: AT, endedAt: later(90) }

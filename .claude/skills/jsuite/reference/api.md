@@ -68,7 +68,12 @@ one without doesn't) — it never fails the cut, and the answer's `connect` is
 `GET /api/projects/:id/branches?q=&fetch=1` feeds the existing-branch
 picker; `POST /api/projects/:id/integration-pr` is the roll-up PR — pushes the
 branch, then opens or finds the integration → base PR via `gh` (409 when a
-stacked base is gone from origin: sync first);
+stacked base is gone from origin: sync first, or when the branch has nothing
+ahead of its base). Every auto-mode run that ends itself makes the same call
+as it ends (`shipRun`, `server/utils/rollupPr.ts`) — reasons `complete`,
+`stopped`, `plan-finished`; never `turned-off`, never a review project — and
+records it on `project.auto.shipped` = `{at, ok, branch, base, url, created,
+why}` (journal event `run-shipped`); a failed push never holds the run open;
 `GET /api/projects/:id/github` is the Pull requests tab's GitHub side (the repo, the integration branch, `integrationBase`/`baseBranch`, the open PRs that belong to the project, each with a Diff tab link).
 
 **Stacking** (`app/utils/stacking.ts`, `server/utils/integrationBase.ts`): a
@@ -460,6 +465,21 @@ own-agent ticket as a session frees), records a prediction per open ticket
 low|medium|high, why}` — what the run is later scored against), PUTs the plan
 until `problems` is `[]`, and reports back via `POST …/run-plan/built` (400,
 naming the tickets, while an open implement-step ticket has no prediction).
+Before shaping steps it sizes the project's one roll-up PR: past ~800 changed
+lines or ~30 files, with a cut where everything before it would run on
+production on its own, it **proposes a split** with the `AskUserQuestion` tool
+(the only question it asks; it flags the pane in herdr) and waits. Only on a
+yes: `POST /api/projects/:id/run-plan/split {builds: [{title, note, tickets:
+["TICK-n"]}]}` — the later builds in order, every ticket left out stays —
+makes the project's graph when it is in none, adds a build node per entry
+chained after the project, gives each its project (the source's prompt
+overrides copied) and moves the tickets in with their blockers. Answers
+`{graph: {id, key, created}, source: {key, nodeId, open}, builds: [{nodeId,
+project, moved}]}`; 409 for a project that isn't a build, is shared or is in
+auto mode; 400 with `data.problems` when a ticket is in progress, finished or
+has a local PR open, a ticket is named twice, an open blocker would sit in a
+later build, or nothing would stay. It starts, enters, cuts and stacks
+nothing; the builder then plans only what stayed.
 `project.runPlanBuild` marks it in progress; the tab is read-only meanwhile.
 
 ## PR review projects and the Reviews board

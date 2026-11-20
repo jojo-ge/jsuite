@@ -53,6 +53,7 @@ import {
   type AutoStep,
   type AutoWorld,
   type HerdrPaneSeen,
+  type RunEndReason,
 } from '../../app/utils/autoLoop'
 import { isDecisionGrilling } from '../../app/utils/prompts'
 import type { Project, Store, Ticket } from './store'
@@ -263,23 +264,11 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
     case 'pause':
       return pause(projectId, step.reason, step.detail)
 
-    case 'complete': {
-      let panes: string[] = []
-      updateAuto(projectId, (auto) => {
-        panes = orchestratorPanes(auto)
-        Object.assign(auto, newAutoLoop(at, auto), { enabled: false, ended: { reason: 'complete', at } })
-      })
-      return closeOrchestratorPanes(panes)
-    }
+    case 'complete':
+      return endRun(projectId, 'complete', (auto, at) => newAutoLoop(at, auto))
 
-    case 'turnOff': {
-      let panes: string[] = []
-      updateAuto(projectId, (auto) => {
-        panes = orchestratorPanes(auto)
-        Object.assign(auto, newAutoLoop(at, withPlanHistory(auto, at)), { enabled: false, ended: { reason: 'stopped', at } })
-      })
-      return closeOrchestratorPanes(panes)
-    }
+    case 'turnOff':
+      return endRun(projectId, 'stopped', (auto, at) => newAutoLoop(at, withPlanHistory(auto, at)))
 
     case 'enterPlanStep':
       updateAuto(projectId, (auto) => {
@@ -300,8 +289,11 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       return
 
     case 'finishPlan':
+      // With a report to write the run goes on (it ends, and is pushed, once
+      // the report is in — 'complete'); without one it ends here.
+      if (!step.report) return endRun(projectId, 'plan-finished', (auto, at) => finishPlan(auto, at, false))
       updateAuto(projectId, (auto) => {
-        Object.assign(auto, finishPlan(auto, at, step.report))
+        Object.assign(auto, finishPlan(auto, at, true))
       })
       return
 
@@ -474,6 +466,25 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
 }
 
 /** What the session ledger records about a loop-dispatched session: its loop and run-plan step kind. */
+/**
+ * A run ending itself — out of work, its plan finished, or the loop / step a
+ * stop was asked to finish. The integration branch is pushed and its roll-up
+ * PR opened first (shipRun: never throws; a review project has none), then
+ * the state is reset to `next` with why it ended and how the push went. A run
+ * turned off by hand while the push was out stays as the human left it.
+ */
+async function endRun(projectId: string, reason: Exclude<RunEndReason, 'turned-off'>, next: (auto: AutoLoop, at: string) => AutoLoop): Promise<void> {
+  const shipped = await shipRun(projectId, reason)
+  const at = now()
+  let panes: string[] = []
+  updateAuto(projectId, (auto) => {
+    if (!auto.enabled) return false
+    panes = orchestratorPanes(auto)
+    Object.assign(auto, next(auto, at), { enabled: false, ended: { reason, at }, shipped })
+  })
+  return closeOrchestratorPanes(panes)
+}
+
 function loopSessionMeta(auto: AutoLoop): SessionMeta {
   return { loop: auto.loop, stepKind: currentPlanStep(auto)?.kind ?? '' }
 }

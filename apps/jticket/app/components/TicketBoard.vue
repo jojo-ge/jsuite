@@ -292,7 +292,7 @@ const loopHint = computed(() => {
   const n = loopRows.value.length
   const skipped = runRows.value.length - n
   const what = pickedFrontier.value.length ? `the ${n} ticked` : `all ${n} frontier`
-  return `One auto loop over ${what} ${n === 1 ? 'ticket' : 'tickets'}: each in its own session (${STEP_SESSIONS_MAX} at once), merge, 2-reviewer review, fix, merge — then auto turns off${skipped ? ` (${skipped} HITL or paused skipped)` : ''}`
+  return `One auto loop over ${what} ${n === 1 ? 'ticket' : 'tickets'}: each in its own session (${STEP_SESSIONS_MAX} at once), merge, 2-reviewer review, fix, merge — then auto turns off${mode.value === 'prreview' ? '' : ', pushing the branch and opening its roll-up PR'}${skipped ? ` (${skipped} HITL or paused skipped)` : ''}`
 })
 async function runAsLoop() {
   const p = props.project

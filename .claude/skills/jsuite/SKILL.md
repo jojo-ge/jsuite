@@ -93,7 +93,10 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   worktree still holding the merged branch). No push; the **Diff** tab renders
   the diff. Only the integration branch reaches origin, through the roll-up PR
   on the **Pull requests** tab (`POST …/integration-pr` pushes, then opens or
-  finds the integration → base PR). The Overview tab cuts or sets the
+  finds the integration → base PR) — and every auto-mode run that ends itself
+  makes that same call as it ends (out of work, a one-loop run, a finished
+  plan, a stop honoured; never a run turned off by hand, never a PR review
+  project). `project.auto.shipped` says how it went. The Overview tab cuts or sets the
   integration branch and connects its worktree.
 - **Stacked builds** — `project.integrationBase` is the branch a build was cut
   from and its roll-up PR targets (`''` = the default branch, else another
@@ -148,7 +151,13 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   the steps from there on — finished tickets in a step are never a problem,
   they're skipped. **Build with Fable** = `POST …/run-plan/build` (`DELETE` cancels):
   one Fable 5.2 high `/jrunplan` session (prompt kind `runplan:build`) PUTs the
-  plan until `problems` is `[]` and reports via `…/run-plan/built`. Every
+  plan until `problems` is `[]` and reports via `…/run-plan/built`. When the
+  project's one roll-up PR would be too large to review and the work can be
+  cut where everything before the cut would run on production, it first
+  **proposes a split** with the question tool (its pane is flagged in herdr)
+  and, only on a yes, `POST …/run-plan/split {builds: [{title, note, tickets}]}`
+  chains a build project per later slice after this one in a graph and moves
+  the tickets — nothing is started or entered; a graph never advances by itself. Every
   implement step keeps to the **concurrency rule**: at most 4 sessions at
   once (an orchestrator counts as one) — own agents only (4 at once), mixed
   (1 orchestrator + 3 own agents at once), or 2 orchestrators alone with no

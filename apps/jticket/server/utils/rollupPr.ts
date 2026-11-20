@@ -1,0 +1,114 @@
+// The project's ONE real GitHub PR — integration branch → its base (the
+// default branch, or the integration branch of the build it stacks on:
+// project.integrationBase, app/utils/stacking.ts) — and the push that ends
+// every run.
+//
+// Ticket-sized review happens in local PRs; the roll-up is what the world
+// sees. Two callers: the Pull requests tab's button (POST …/integration-pr)
+// and the auto loop, which ends every run that ends itself by pushing the
+// branch and opening the PR (shipRun). Nothing else in jTicket pushes.
+import type { Project, Store, Ticket } from './store'
+import { effectiveBase, rollupPrCreateArgs } from '../../app/utils/stacking'
+import { shipsOnEnd, type RunEndReason, type RunShipped } from '../../app/utils/autoLoop'
+import { projectTypeNoun } from '../../app/utils/projectType'
+import { countRange } from './integrationSync'
+
+export interface RollupPr {
+  url: string
+  number?: number
+  /** This call opened it; false = it was open already and only the branch was pushed. */
+  created: boolean
+  branch: string
+  base?: string
+}
+
+/** A project whose branch is never pushed and has no roll-up PR: a review's local mirror, a record-only project. */
+export const hasNoRollupPr = (mode: Project['mode']) => mode === 'prreview' || mode === 'planreview' || mode === 'monitor'
+
+/**
+ * Push the integration branch (so the PR reflects everything merged
+ * locally), then open the roll-up PR via gh — or return the one already open,
+ * so a repeat is safe. Throws: 409 for a project with no roll-up PR, a stacked
+ * base that is gone from origin, or a branch with nothing ahead of its base
+ * (`data.nothing` — the push still happened); 400 with no integration branch.
+ */
+export async function openRollupPr(store: Store, project: Project): Promise<RollupPr> {
+  // A review project's branch is a local mirror of someone's PR head, with any
+  // local fixes on top: it is never pushed, and has no roll-up PR.
+  if (hasNoRollupPr(project.mode)) {
+    throw createError({ statusCode: 409, statusMessage: `${project.key} is a ${projectTypeNoun(project.mode)} project — its branch is never pushed, and it has no roll-up PR` })
+  }
+  const path = resolveRepoDir(project.repo)
+  const branch = project.integrationBranch.trim()
+  if (!branch) throw createError({ statusCode: 400, statusMessage: `${project.key} has no integration branch` })
+  if (!(await localBranchExists(path, branch))) {
+    throw createError({ statusCode: 400, statusMessage: `integration branch not in this clone: ${branch}` })
+  }
+
+  await run('git', ['push', '--set-upstream', 'origin', `${branch}:${branch}`], path)
+  // The branch is on origin now and a PR is about to exist: the GitHub panel
+  // must not answer from what it held before (forgotten again once it does).
+  forgetRepoGithub(path)
+
+  // Already open? Reuse it — the roll-up PR is singular by design.
+  const listed = await run('gh', ['pr', 'list', '--head', branch, '--json', 'number,url', '--limit', '1'], path)
+  const existing = (JSON.parse(listed) as { number: number; url: string }[])[0]
+  if (existing) return { ...existing, created: false, branch }
+
+  const ctx = await repoContext(path)
+  const base = effectiveBase(project.integrationBase, ctx.defaultBranch)
+  // A stacked PR needs its base on GitHub. Gone means the upstream was merged:
+  // Sync from upstream moves this project onto what it merged into.
+  if (base !== ctx.defaultBranch && !(await remoteBranchExists(path, base))) {
+    throw createError({ statusCode: 409, statusMessage: `the base ${base} is not on origin — if the upstream build was merged, Sync from upstream first` })
+  }
+  // gh refuses a PR with no commits in it; say so in words instead. null = git
+  // can't tell (no origin/<base> ref here) — let gh answer.
+  if ((await countRange(path, `origin/${base}`, branch)) === 0) {
+    throw createError({ statusCode: 409, statusMessage: `${branch} has nothing ahead of ${base} — it is pushed, and there is no pull request to open`, data: { nothing: true } })
+  }
+  const upstream = upstreamProjectOf(store, project)
+  const mergedTickets = store.prs
+    .filter((pr) => pr.projectId === project.id && pr.status === 'merged')
+    .map((pr) => store.tickets.find((t) => t.id === pr.ticketId))
+    .filter((t): t is Ticket => !!t)
+  const body = [
+    `${project.key} — ${project.title}`,
+    '',
+    ...(base !== ctx.defaultBranch ? [`Stacked on \`${base}\`${upstream ? ` (${upstream.key} ${upstream.title})` : ''}: this PR shows only its own work.`, ''] : []),
+    ...(mergedTickets.length ? ['Tickets landed via local PRs:', ...mergedTickets.map((t) => `- ${t.key} ${t.title}`)] : []),
+  ].join('\n')
+
+  const out = await run('gh', rollupPrCreateArgs({ branch, base, title: `${project.key} ${project.title}`, body }), path)
+  forgetRepoGithub(path)
+  const url = out.trim().split('\n').pop() ?? ''
+  return { url, created: true, branch, base }
+}
+
+/**
+ * The push that ends a run: the integration branch goes to origin and its
+ * roll-up PR is opened (or, already open, just carries the new commits).
+ * Called by the auto loop as a run ends itself — never for a run the human
+ * turned off (shipsOnEnd), never for a project with no roll-up PR (null).
+ *
+ * It never throws and never holds the run open: a failed push (no remote,
+ * gh logged out, a stacked base gone from origin, the sandbox's refusal) is
+ * the record's `why`, shown on the project's strip beside the Pull requests
+ * tab's button, which is the retry.
+ */
+export async function shipRun(projectId: string, reason: RunEndReason): Promise<RunShipped | null> {
+  if (!shipsOnEnd(reason)) return null
+  const store = loadStore()
+  const project = findByRef(store.projects, projectId)
+  if (!project || hasNoRollupPr(project.mode)) return null
+  const at = now()
+  const branch = project.integrationBranch.trim()
+  try {
+    const pr = await openRollupPr(store, project)
+    return { at, ok: true, branch: pr.branch, base: pr.base ?? '', url: pr.url, created: pr.created, why: '' }
+  } catch (err: any) {
+    const why = String(err?.statusMessage ?? err?.message ?? err).slice(0, 300)
+    // Pushed, with nothing to open a PR for (the run landed no commit): not a failure.
+    return { at, ok: err?.data?.nothing === true, branch, base: '', url: '', created: false, why }
+  }
+}
