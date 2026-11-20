@@ -26,6 +26,7 @@ pnpm dev          # http://localhost:43000
 | `/` | Board — every project and its tickets, plus docs and the backlog |
 | `/prompts` | **Prompts** — the suite-wide hand-off prompt defaults every codebase and project inherits and can override |
 | `/codebase` | **Codebase settings** — the selected codebase's worktree guide (how it does worktrees, and the branches connected to one) and its prompt overrides |
+| `/fleet` | **Fleet** — the selected codebase's local dev environments: what runs where, the project or ticket each belongs to, their logs as live streams, and the codebase's own commands as buttons (see **Fleet** below) |
 | `/monitors` | **Monitors** — the selected codebase's repeatable checks of its services and its code: set up, run, and each one's runs (see **Monitors** below) |
 | `/projects` · `/projects/PROJ-1` | Project hub and project detail — the board (frontier cards with their hand-off and herdr buttons), overview, docs, pull requests, agents and loops tabs |
 | `/docs` · `/docs/DOC-1` | Docs list and a doc's block document |
@@ -419,6 +420,38 @@ jTicket knows no tool by name; a setup session works each recipe out.
 
 Runs are started by hand, and findings are reported only: turning one into
 build or plan work comes later.
+
+### Fleet
+
+Every codebase runs its local environments its own way — compose stacks, a
+`slot` script, a dev server on the host, slim test worktrees inside full ones
+— so jTicket knows none of it by name. The **Fleet** page (`/fleet`) is a
+generic view over two commands the codebase answers, kept as its **fleet
+record** (`/codebase` → Fleet; `app/utils/fleet.ts`):
+
+- `state` prints the environments as JSON: each with its branch, status,
+  services, log sources, the actions valid right now, and the worktrees made
+  inside it as children. A place nothing is in yet is listed as free.
+- `run` performs one action on one environment.
+
+*Run setup in herdr* fires the `fleet:setup` prompt: the agent reads the
+contract (`GET /api/fleet/contract`) and the worktree guide, wraps the
+commands the repo already has, asks before it adds a file, and PUTs the
+record — which jTicket proves by running `state` before it saves. jTicket
+then runs those commands itself, with no shell and no LLM in the loop.
+
+- **What it adds**: each environment is joined to jTicket's records by
+  branch — the project whose integration branch it holds, the ticket a child
+  worktree belongs to — and a worktree whose ticket is finished is flagged as
+  a leftover. A build project's page shows its environment as a strip.
+- **Actions** run one at a time per environment, detached, their output in
+  the environment's job log; one that takes parameters, asks a question or
+  destroys something opens a confirm first.
+- **Logs** are streams, not polls: the tail, then lines as they are written
+  — a file, a compose project on one timeline, or the codebase's own
+  follower. Nothing is followed once the viewer closes.
+- **No record yet**: the page shows what jTicket can see by itself — git
+  worktrees and the compose containers started from them — read-only.
 
 ### Codebase worktrees
 

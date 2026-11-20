@@ -38,6 +38,8 @@
  * - `worktree:kickoff` — asks a codebase how it does worktrees (codebase-level; no project)
  * - `worktree:connect` — connects a project's integration branch to the
  *   codebase's worktree setup (project-level; not a ticket)
+ * - `fleet:setup` — asks a codebase how jTicket can show and drive its local
+ *   dev environments (codebase-level; no project)
  * - `runplan:build` — the Run setup tab's Build button: one Fable 5.2 session
  *   writes the project's run plan (project-level; not a ticket)
  * - `ticketplan:build` — a plan project's Ticket plan button: one session
@@ -62,6 +64,7 @@ export const PROMPT_KINDS = [
   'merge',
   'worktree:kickoff',
   'worktree:connect',
+  'fleet:setup',
   'runplan:build',
   'ticketplan:build',
   'retro',

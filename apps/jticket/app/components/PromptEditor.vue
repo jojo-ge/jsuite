@@ -99,6 +99,7 @@ const sampleVars = computed<PromptVars>(() => ({
   keys: 'TICK-42, TICK-43',
   handoffs: '1. TICK-42 — Persist the cart across sessions …\n2. TICK-43 — Restore it on sign-in …',
   worktreeGuide: worktreeGuideUrl(props.project?.repoPath || props.project?.repo || props.codebase?.path || '~/code/checkout'),
+  fleetRecord: fleetRecordUrl(props.project?.repoPath || props.project?.repo || props.codebase?.path || '~/code/checkout'),
   monitorKey: 'MON-3',
   monitorName: 'Production errors',
   monitorPurpose: 'new errors in production since the last run',

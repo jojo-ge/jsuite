@@ -68,6 +68,8 @@ const links = computed<NavLink[]>(() => [
   { label: 'Reviews', icon: 'i-lucide-git-pull-request', to: '/reviews' },
   // The codebase's monitors — repeatable checks of its services and its code; each run is a monitor project.
   { label: 'Monitors', icon: 'i-lucide-radar', to: '/monitors' },
+  // The codebase's local dev environments — what runs where, their logs, and the commands that drive them.
+  { label: 'Fleet', icon: 'i-lucide-server', to: '/fleet' },
   // Linked projects (tickets blocking tickets across projects) and their outcome reports.
   { label: 'Graphs', icon: 'i-lucide-waypoints', to: '/graphs' },
   // Every document in the shared pool (reports, explainers, docs), read at /e/<key>.

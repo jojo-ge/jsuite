@@ -403,6 +403,11 @@ async function removeProject() {
         <!-- Its graph: before/after links, and the not-yet-moved-on briefing -->
         <ProjectGraphStrip :key="project.id" :project="project" />
 
+        <!-- The fleet environment holding its integration branch, when one does -->
+        <ClientOnly>
+          <ProjectFleetStrip v-if="project.mode === 'standard'" :key="`fleet-${project.id}`" :project="project" />
+        </ClientOnly>
+
         <!-- A monitor run: how it came out, and how its findings stand against the run before -->
         <ProjectMonitorRun v-if="project.mode === 'monitor'" :project="project" :tickets="projectTickets" />
 

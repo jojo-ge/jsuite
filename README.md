@@ -138,6 +138,7 @@ The directories keep the names of the apps that once owned them:
 | `.data/jchart/` | the chart pool: `<key>.json` (+ `.notes.json`) — the chart editor and every document's chart blocks |
 | `.data/jreview/` | `<key>.json` per review: reviewer/triage dispatch state and the findings (the reports themselves are documents in the pool) |
 | `.data/jdiff/` | `tours.json` and `failures.json` — the Diff tab's tours |
+| `.data/jfleet/` | `<repo>/<environment>.job.log` (+ `.job.json`) — the output and standing of the last action the Fleet page ran on each environment |
 
 Every entity's `id` is a bare UUIDv7 (time-ordered, `apps/jticket/server/utils/ids.ts`),
 so stores from different machines never clash; keys (`TICK-n`, `PROJ-n`, `G-n`)

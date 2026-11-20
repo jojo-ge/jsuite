@@ -5,6 +5,8 @@
 //   Worktrees — the codebase's worktree guide (written by the kickoff agent,
 //               read by every worktree consumer) and the branches connected
 //               to worktrees made from it.
+//   Fleet     — the codebase's fleet record: the two commands behind the
+//               Fleet page (written by the fleet setup agent).
 //   Prompts   — the codebase's hand-off overrides, the layer between a
 //               project's own and the global defaults.
 //   Verification rules — extra command patterns the analytics classify as
@@ -35,6 +37,9 @@ watch(revision, () => {
   refreshMonitors()
 })
 
+const { settingUp: settingUpFleet, runSetup: runFleetSetup, copySetup: copyFleetSetup, clearRecord: clearFleetRecord } = useFleetSetup()
+const fleet = computed(() => current.value?.fleet ?? null)
+const fleetState = computed(() => current.value?.fleetStanding?.state ?? 'missing')
 const guide = computed(() => current.value?.worktreeGuide ?? null)
 const state = computed(() => current.value?.worktree.state ?? 'missing')
 const showGuide = ref(false)
@@ -178,6 +183,65 @@ function when(iso: string) {
                   <div v-if="link.notes" class="jx-prose jx-prose-sm text-muted" v-html="render(link.notes)" />
                 </div>
               </div>
+            </div>
+          </div>
+        </UCard>
+
+        <!-- ── Fleet ── -->
+        <UCard>
+          <template #header>
+            <div class="flex flex-wrap items-center gap-3">
+              <UIcon name="i-lucide-server" class="size-4 text-muted" />
+              <div class="min-w-0 flex-1">
+                <h2 class="text-sm font-semibold">Fleet</h2>
+                <p class="text-xs text-muted">
+                  How jTicket sees and drives this codebase's local dev environments — two commands the codebase answers:
+                  one prints the environments, one runs an action on one. The Fleet page is the view over them.
+                </p>
+              </div>
+              <UBadge :color="STATE_BADGE[fleetState].color" variant="subtle">{{ fleetState === 'missing' ? 'No record yet' : STATE_BADGE[fleetState].label }}</UBadge>
+              <UBadge v-if="fleet?.verified" color="success" variant="outline" size="sm">verified</UBadge>
+              <UBadge v-else-if="fleet" color="warning" variant="outline" size="sm">unverified</UBadge>
+            </div>
+          </template>
+
+          <div class="space-y-4">
+            <p v-if="!fleet" class="text-sm text-muted">
+              No record yet, so the Fleet page shows only what jTicket can see by itself: git worktrees and compose
+              containers, read-only. The setup runs an agent in this repo that reads the worktree guide, wraps the
+              commands the repo already has, asks you before it adds anything, and records the two commands here.
+            </p>
+            <div v-else class="space-y-2 text-sm">
+              <div class="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted">
+                <span>Updated {{ when(fleet.updatedAt) }}<template v-if="fleet.author"> by {{ fleet.author }}</template></span>
+                <span>{{ fleet.sources.length }} source file{{ fleet.sources.length === 1 ? '' : 's' }} watched</span>
+                <span v-if="!fleet.run.length">read-only — no run command</span>
+              </div>
+              <div class="space-y-1 rounded-lg border border-default bg-elevated/30 px-3 py-2 font-mono text-xs">
+                <div><span class="text-dimmed">state</span> {{ fleet.state.join(' ') }}</div>
+                <div v-if="fleet.run.length"><span class="text-dimmed">run&nbsp;&nbsp;</span> {{ fleet.run.join(' ') }}</div>
+              </div>
+              <UAlert
+                v-if="fleetState === 'stale'"
+                color="warning"
+                variant="subtle"
+                icon="i-lucide-file-diff"
+                title="Files the record rests on have changed since it was written"
+                :description="`${current.fleetStanding.changed.join(', ')} — re-run the setup to bring it up to date.`"
+              />
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <UTooltip text="Dispatch the fleet setup into a herdr tab in this codebase's workspace — it's HITL, so it gets its own tab">
+                <UButton icon="i-lucide-terminal" size="sm" :disabled="!herdrUp" :loading="settingUpFleet === current.path" @click="runFleetSetup(current)">
+                  {{ fleet ? 'Re-run setup' : 'Run setup' }} in herdr
+                </UButton>
+              </UTooltip>
+              <UButton icon="i-lucide-copy" size="sm" color="neutral" variant="soft" @click="copyFleetSetup(current)">Copy prompt</UButton>
+              <UButton icon="i-lucide-server" size="sm" color="neutral" variant="soft" to="/fleet">Open the Fleet page</UButton>
+              <UButton v-if="fleet" icon="i-lucide-trash-2" size="sm" color="neutral" variant="ghost" @click="clearFleetRecord(current)">
+                Clear record
+              </UButton>
             </div>
           </div>
         </UCard>

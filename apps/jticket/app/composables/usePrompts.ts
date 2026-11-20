@@ -100,5 +100,10 @@ export function usePrompts() {
     return resolveKickoffPrompt(codebase, defaults.value)
   }
 
-  return { defaults, loaded, refresh, saveDefaults, templateFor, ticketPrompt, mergePrompt, batchPrompt, connectPrompt, kickoffPrompt }
+  /** A codebase's fleet setup — layers 3–5. */
+  function fleetSetupPrompt(codebase: Pick<Codebase, 'path' | 'prompts'>) {
+    return resolveFleetSetupPrompt(codebase, defaults.value)
+  }
+
+  return { defaults, loaded, refresh, saveDefaults, templateFor, ticketPrompt, mergePrompt, batchPrompt, connectPrompt, kickoffPrompt, fleetSetupPrompt }
 }

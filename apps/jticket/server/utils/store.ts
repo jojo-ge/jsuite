@@ -6,6 +6,7 @@ import { currentId, findByRef, uuidv7 } from './ids'
 import { isPeerOwned } from './ownership'
 import { cleanPromptOverrides, cleanPromptText, coercePromptMode } from './prompts'
 import { cleanWorktreeGuide, cleanWorktreeLinks } from './worktrees'
+import { cleanFleetRecord, type FleetRecord } from '../../app/utils/fleet'
 import { cleanVerificationRules } from './verificationRules'
 import type { VerificationRule } from './verification'
 import type { ProjectShare, ShareSide } from './ownership'
@@ -321,6 +322,11 @@ export interface KnownRepo {
   // Which worktree each connected branch lives in (integration branches,
   // today) — one per branch. See worktrees.ts.
   worktreeLinks: WorktreeLink[]
+  // How to see and drive this codebase's local dev environments — the two
+  // commands its fleet setup session proved; null until it has run, and the
+  // Fleet page then shows only what git and docker can say. See
+  // app/utils/fleet.ts.
+  fleet: FleetRecord | null
   // The codebase's own verification commands (test/lint/typecheck/guards/
   // build runners analytics should recognise), matched before the defaults.
   // See verification.ts. [] = defaults only.
@@ -493,6 +499,7 @@ export function loadStore(): Store {
         prompts: cleanPromptOverrides(r.prompts),
         worktreeGuide: cleanWorktreeGuide(r.worktreeGuide),
         worktreeLinks: cleanWorktreeLinks(r.worktreeLinks),
+        fleet: cleanFleetRecord(r.fleet),
         verificationRules: cleanVerificationRules(r.verificationRules),
       })).filter((r) => r.path),
       // Shares postdate everything else; absent = nothing shared yet. Records
@@ -649,6 +656,7 @@ export function rememberRepo(
       prompts: {},
       worktreeGuide: null,
       worktreeLinks: [],
+      fleet: null,
       verificationRules: [],
     })
     return true

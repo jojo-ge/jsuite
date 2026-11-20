@@ -34,6 +34,7 @@ export const PROMPT_KINDS = [
   'merge',
   'worktree:kickoff',
   'worktree:connect',
+  'fleet:setup',
   'runplan:build',
   'ticketplan:build',
   'retro',
@@ -60,6 +61,8 @@ export interface PromptVars {
   prs: string
   /** The codebase's worktree guide on jTicket's API — GET it to read, PUT it to write. */
   worktreeGuide: string
+  /** The codebase's fleet record on jTicket's API — GET it to read, PUT it to write. */
+  fleetRecord: string
   /** A batch's tickets in run order, e.g. 'TICK-3, TICK-4'. */
   keys: string
   /** A batch's per-ticket hand-offs, numbered, each the text that ticket would fire on its own. */
@@ -78,6 +81,7 @@ export interface PromptVars {
 const TICKET_VARS = ['key', 'title', 'branch', 'onBranch', 'projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const MERGE_VARS = ['prs', 'projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const KICKOFF_VARS = ['repo', 'worktreeGuide'] as const
+const FLEET_SETUP_VARS = ['repo', 'fleetRecord', 'worktreeGuide'] as const
 const CONNECT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const BUILD_PLAN_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const TICKET_PLAN_VARS = ['projectKey', 'projectTitle', 'repo'] as const
@@ -98,6 +102,7 @@ export const PROMPT_VAR_HINTS: Record<keyof PromptVars, string> = {
   integrationBranch: "the project's integration branch",
   prs: "the merge queue, e.g. 'PR-3, PR-4'",
   worktreeGuide: "the codebase's worktree guide URL on jTicket's API — GET to read, PUT to write",
+  fleetRecord: "the codebase's fleet record URL on jTicket's API — GET to read, PUT to write",
   keys: "the batch's tickets in run order, e.g. 'TICK-3, TICK-4'",
   handoffs: "the batch's hand-offs, numbered — each ticket's own prompt, as it would fire alone",
   monitorKey: "the monitor's key, e.g. MON-3",
@@ -119,6 +124,11 @@ export function monitorsApiUrl(repo: string): string {
 /** Where a codebase's worktree guide lives on jTicket's API (repo = path, ~/… or slug). */
 export function worktreeGuideUrl(repo: string): string {
   return repo ? `http://localhost:43000/api/repos/worktree?repo=${encodeURIComponent(repo)}` : ''
+}
+
+/** Where a codebase's fleet record lives on jTicket's API (repo = path, ~/… or slug). */
+export function fleetRecordUrl(repo: string): string {
+  return repo ? `http://localhost:43000/api/fleet/record?repo=${encodeURIComponent(repo)}` : ''
 }
 
 export interface PromptKindMeta {
@@ -311,6 +321,26 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       "Don't leave servers running unless I ask.",
       'Then record the link: POST http://localhost:43000/api/projects/{projectKey}/worktree with JSON {"path": "<absolute worktree path>", "notes": "<markdown: what you set up, and how to run and test it there>", "author": "claude"}.',
       'Do not push or touch GitHub.',
+    ].join(' '),
+  },
+  'fleet:setup': {
+    label: 'Fleet setup',
+    hint: "Asks the codebase how jTicket can show and drive its local dev environments — its answer is the two commands behind the Fleet page.",
+    group: 'Worktrees',
+    level: 'codebase',
+    command: 'Fleet setup',
+    vars: FLEET_SETUP_VARS,
+    template: [
+      "Work out how jTicket can show and drive this codebase's ({repo}) local dev environments, and record the answer as its fleet record — the two commands behind jTicket's Fleet page.",
+      'Read the contract first: GET http://localhost:43000/api/fleet/contract. It says what the `state` and `run` commands must do and the JSON `state` prints.',
+      "Then read the codebase's worktree guide (GET {worktreeGuide}) — it already says what the environments are, how they nest, and which commands create, run and tear them down. If there is no guide, stop and tell me to run the worktree kickoff first.",
+      'If a record exists already (GET {fleetRecord}), start from it and update what changed.',
+      'Find what the repo already has — a CLI, scripts, a dashboard of its own, compose files — and wrap that rather than inventing new behaviour: an action jTicket runs must do exactly what the same command does from a terminal.',
+      "`state` must list every environment, the places that are free as well as the ones in use, and the worktrees made inside each as its children — each with the branch it is on, its status, its services, its log sources, and only the actions that are valid right now. Mark what destroys something `danger` and give it a `confirm` question. `run` maps {env}, {action} and {params} onto the repo's own commands, never prompts, and validates its parameters again.",
+      'Most codebases need a small adapter script for this. Ask me in this pane before you add or change a tracked file, say which branch it should be committed on, and never leave a checkout dirty that a jTicket project merges into — check `git worktree list` and ask me where the file should live if the main checkout holds a project branch.',
+      'Then prove it: run the state command yourself and time it (it is polled every few seconds, so it must be quick and take no git lock), and read one log source back. Never run an action that changes an environment as proof unless I say which one.',
+      'Record it: PUT {fleetRecord} with JSON {"state": [<argv>], "run": [<argv template with {env}, {action}, {params}>], "notes": "<markdown: what the environments are, in a few lines>", "sources": ["<repo-relative files the commands rest on>"], "verified": <true only if the proof passed>, "author": "claude"}. The PUT runs `state` itself and answers 400 with the first contract problem — fix it and PUT again.',
+      'Finish by checking GET http://localhost:43000/api/fleet?repo={repo} reads `"source": "contract"` with an empty `error`, and tell me to open https://jticket.local/fleet.',
     ].join(' '),
   },
   'runplan:build': {
@@ -516,6 +546,7 @@ export function ticketPromptVars(
     integrationBranch: project?.integrationBranch ?? '',
     prs: '',
     worktreeGuide: worktreeGuideUrl(projectRepo(project)),
+    fleetRecord: fleetRecordUrl(projectRepo(project)),
     keys: '',
     handoffs: '',
     ...NO_MONITOR_VARS,
@@ -628,6 +659,7 @@ function projectLevelVars(project: ProjectForPrompt | null, repo: string, prs = 
     integrationBranch: project?.integrationBranch ?? '',
     prs,
     worktreeGuide: worktreeGuideUrl(project ? projectRepo(project) : repo),
+    fleetRecord: fleetRecordUrl(project ? projectRepo(project) : repo),
     keys: '',
     handoffs: '',
     ...NO_MONITOR_VARS,
@@ -730,6 +762,15 @@ export function resolveKickoffPrompt(
   defaults: PromptOverrides,
 ): string {
   const { template } = promptTemplateFor('worktree:kickoff', null, defaults, codebase)
+  return renderPrompt(template, projectLevelVars(null, codebase.path))
+}
+
+/** A codebase's fleet setup — layers 3–5, like the kickoff. */
+export function resolveFleetSetupPrompt(
+  codebase: { path: string; prompts?: PromptOverrides },
+  defaults: PromptOverrides,
+): string {
+  const { template } = promptTemplateFor('fleet:setup', null, defaults, codebase)
   return renderPrompt(template, projectLevelVars(null, codebase.path))
 }
 

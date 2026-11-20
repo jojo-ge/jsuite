@@ -14,6 +14,7 @@ import type { Project, Ticket } from '~/composables/useTracker'
 import type { PromptOverrides } from '~/utils/prompts'
 import { isReviewProject } from '~/utils/prReview'
 import { isMonitorProject } from '~/utils/monitors'
+import type { FleetRecord, FleetRecordState } from '~/utils/fleet'
 
 // A codebase's worktree guide and links — see server/utils/worktrees.ts.
 export interface WorktreeGuide {
@@ -58,6 +59,10 @@ export interface Codebase {
   worktreeGuide: WorktreeGuide | null
   worktreeLinks: WorktreeLink[]
   worktree: { state: GuideState; changed: string[] }
+  // How to see and drive the codebase's local dev environments — null until
+  // its fleet setup has run (~/utils/fleet.ts) — and that record's standing.
+  fleet: FleetRecord | null
+  fleetStanding: { state: FleetRecordState; changed: string[] }
 }
 
 export function useCodebase() {

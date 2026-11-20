@@ -5,7 +5,8 @@
 // Each row says whether the path is still there and which projects use it, so
 // a clone that moved or a repo nothing points at any more is obvious. Rows
 // carry the codebase's settings too: its prompt overrides, its worktree guide
-// and links, and the guide's derived `worktree` state.
+// and links, the guide's derived `worktree` state, and its fleet record with
+// that record's `fleetStanding`.
 import { statSync } from 'node:fs'
 
 export default defineEventHandler(() => {
@@ -17,6 +18,8 @@ export default defineEventHandler(() => {
       // The worktree guide's standing, re-derived per read (a changed source
       // file makes it stale) — codebase settings and the switcher show it.
       worktree: guideState(r.path, r.worktreeGuide),
+      // The fleet record's standing, the same way (see app/utils/fleet.ts).
+      fleetStanding: fleetRecordState(r.path, r.fleet),
       // Project keys pointing here. project.repo is stored as typed ('~/…'),
       // so compare on the resolved form.
       projects: store.projects.filter((p) => p.repo && expandHome(p.repo) === r.path).map((p) => p.key),

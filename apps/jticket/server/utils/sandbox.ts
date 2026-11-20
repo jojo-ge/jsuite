@@ -85,6 +85,15 @@ export function assertDispatchAllowed(cwd: string): void {
   })
 }
 
+/** In a sandbox, refuse to run a codebase's fleet action outside the writable repos (403) — it changes real environments. */
+export function assertFleetRunAllowed(cwd: string): void {
+  if (!IN_SANDBOX || writable(cwd)) return
+  throw createError({
+    statusCode: 403,
+    statusMessage: `sandbox: refused a fleet action in ${cwd || '(no cwd)'} — a sandbox only acts on the repos in JTICKET_SANDBOX_REPOS`,
+  })
+}
+
 /** A prompt as this jTicket sends it — pointed back at the sandbox when it is one. */
 export function sessionPrompt(prompt: string): string {
   return IN_SANDBOX ? sandboxPromptFor(prompt, JTICKET_BASE) : prompt

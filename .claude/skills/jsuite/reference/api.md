@@ -617,6 +617,62 @@ shows one row for monitors whose latest run is `alert` or `error`). Models:
 `JTICKET_MONITOR_SETUP_MODEL`/`_EFFORT`, `JTICKET_MONITOR_MODEL`/`_EFFORT`.
 Sessions are ledgered with roles `monitor-setup` and `monitor-run`.
 
+## Fleet
+
+A codebase's local dev environments, seen and driven through two commands the
+codebase itself answers — its **fleet record** (`repo.fleet`, machine-local,
+never synced). jTicket runs them with `execFile` in the repo root: no shell,
+no LLM. Rules `app/utils/fleet.ts`, server `server/utils/fleet.ts`, log
+following `server/utils/fleetLogs.ts`, job logs `.data/jfleet/<repo>/`.
+
+- `GET /api/fleet/contract` — the contract as markdown: what `state` prints
+  (`{environments: [{id, name, kind, exists, dir, branch, dirty, status,
+  summary, url, facts, services, logs, actions, children}]}` — ids unique
+  across the fleet, children one level, `exists: false` a free place,
+  `status` up|partial|down|free|unknown) and what `run` receives.
+- `GET /api/fleet/record?repo=` → `{repo, record, state: missing|ready|stale,
+  changed}`. `PUT /api/fleet/record?repo= {state: argv, run?: argv template
+  with {env} {action} {params}, notes?, sources?, verified?, author?}`
+  replaces it: `state` is run once and a record that doesn't hold the
+  contract is refused (400) with the first problem; `sources` are hashed, so
+  a changed one reads as stale. `DELETE` drops it.
+- `POST /api/fleet/setup?repo= {prompt}` dispatches the setup session into
+  herdr (prompt kind `fleet:setup`, codebase-level, resolved by the client):
+  it reads the contract and the worktree guide, wraps the repo's own
+  commands, asks before adding a tracked file, proves `state`, and PUTs.
+- `GET /api/fleet?repo=` → `{repo, source: contract|introspected, record,
+  state, changed, error, environments, jobs, readAt}` (`?fresh=1` skips a
+  1.5 s cache). Each environment and child also carries `project` (`{key,
+  title, done}` — its integration branch, or the worktree link naming its
+  directory), `ticket` (`{key, title, status, finished, projectKey}` — its
+  work branch, or the key in the branch name) and `flags` (warnings only:
+  a finished ticket's leftover, a done project's branch still held). With no
+  record, or one whose `state` fails (`error`), the fleet is introspected:
+  `git worktree list` (a worktree inside another is its child) plus docker's
+  compose labels — read-only, no actions.
+- `GET /api/fleet/watch?repo=` — SSE of that same snapshot, pushed when it
+  changes; one reader per codebase, polling every 3 s only while subscribed.
+- `POST /api/fleet/run?repo= {env, action, params?}` → 202 `{job: {id, env,
+  root, action, label, command, startedAt, running, exitCode}}`. 415 unless
+  the body is `application/json`; 404 for an environment or action not in
+  the state as read now; 400 for a parameter the action didn't declare, a
+  missing required one, a value starting with `-`, or a `branch` git refuses;
+  409 while the root environment has a job running, or for a fleet with no
+  `run`; 403 in a sandbox outside its writable repos. The command is the
+  record's `run` template, detached, output to the root's job log, ending in
+  an `[exit N]` line the job's result is read back from.
+  `DELETE /api/fleet/run?repo=&env=` stops it → `{stopped}`.
+- `GET /api/fleet/logs?repo=&env=&source=&tail=` — SSE: `{lines, reset}`
+  messages, the last `tail` lines (500; 1–5000) then new ones; each carries
+  an event id (a byte offset for a file, docker's timestamp for compose) and
+  a reconnect with `Last-Event-ID` resumes there. `source` is one of the
+  environment's `logs` — `file`, `compose` (all services on one timeline, or
+  one `service`), `command` — or `job`. `&follow=0` → the tail once, as
+  `text/plain` (400 for a `command` source).
+- `GET /api/fleet/branches?repo=` → `{branches}`, most recent first.
+
+`GET /api/repos` rows carry `fleet` and `fleetStanding: {state, changed}`.
+
 ## Review engine (`/api/reviews`)
 
 Runs inside jTicket's server (`server/utils/reviewActions.ts`,
