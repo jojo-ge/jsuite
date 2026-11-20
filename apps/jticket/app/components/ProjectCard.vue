@@ -35,6 +35,7 @@ const MODE_BADGE: Partial<Record<Project['mode'], { label: string; color: 'prima
   predeploy: { label: 'Predeploy', color: 'error', icon: 'i-lucide-bug' },
   prreview: { label: projectTypeLabel('prreview'), color: 'primary', icon: 'i-lucide-git-pull-request' },
   planreview: { label: projectTypeLabel('planreview'), color: 'primary', icon: 'i-lucide-scan-search' },
+  monitor: { label: projectTypeLabel('monitor'), color: 'info', icon: 'i-lucide-radar' },
 }
 const modeBadge = computed(() => MODE_BADGE[props.project.mode] ?? null)
 
@@ -126,6 +127,10 @@ function onHandleKey(e: KeyboardEvent) {
 
     <!-- What's happening: the auto loop, running tickets -->
     <div class="flex shrink-0 items-center gap-1.5" :class="variant === 'card' && 'order-last'">
+      <UTooltip v-if="project.doneAt" :text="`Marked done ${project.doneAt.slice(0, 10)}`">
+        <UBadge color="success" variant="subtle" size="sm" icon="i-lucide-circle-check-big">Done</UBadge>
+      </UTooltip>
+      <UBadge v-if="project.retro?.running" color="primary" variant="subtle" size="sm" icon="i-lucide-history">retro</UBadge>
       <UBadge v-if="autoLoop" color="success" variant="subtle" size="sm" icon="i-lucide-infinity">loop {{ autoLoop }}</UBadge>
       <UBadge v-if="running" color="info" variant="subtle" size="sm" icon="i-lucide-loader">{{ running }} running</UBadge>
       <template v-if="variant === 'card'">

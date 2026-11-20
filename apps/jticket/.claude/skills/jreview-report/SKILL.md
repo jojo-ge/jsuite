@@ -28,7 +28,7 @@ Sonnet subagent builds and publishes the document.
   come later and are not yours: every review belongs to a jTicket project and
   its findings become tickets there — a consensus review's consensus session
   files the agreed findings; an agreement review's (a PR review project's)
-  are filed by jTicket as record-only tickets when they are handed back; a
+  are filed by jTicket as tickets when they are handed back; a
   plain review is triaged, then the human adds findings to the project from
   its Review tab.
 - If the review found nothing, still dump it (no FINDING sections) — the

@@ -1,3 +1,5 @@
+import { mergeProjectVars } from '../../../app/utils/projectVars'
+
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const body = await readBody<Partial<Project>>(event)
@@ -24,6 +26,9 @@ export default defineEventHandler(async (event) => {
     }
     if (mode !== project.mode && (mode === 'planreview' || project.mode === 'planreview')) {
       throw createError({ statusCode: 400, statusMessage: 'a project cannot become or stop being a plan review project — make one with POST /api/projects {mode: "planreview", plan: PROJ-n}' })
+    }
+    if (mode !== project.mode && (mode === 'monitor' || project.mode === 'monitor')) {
+      throw createError({ statusCode: 400, statusMessage: 'a project cannot become or stop being a monitor run — one is made by running a monitor: POST /api/monitors/MON-n/runs' })
     }
     project.mode = mode
   }
@@ -72,6 +77,14 @@ export default defineEventHandler(async (event) => {
   // creator-owned guard, and never on the sync wire.
   if (body.prompts !== undefined) {
     project.prompts = mergePromptOverrides(project.prompts, body.prompts)
+  }
+  // The project's own variables, merged per name like the prompts: send a name
+  // to set it, '' or null to drop it. A name jTicket can't render is refused
+  // whole (400) rather than half-saved. Machine-local — no creator-owned guard.
+  if (body.vars !== undefined) {
+    const merged = mergeProjectVars(project.vars, body.vars)
+    if (merged.problems.length) throw createError({ statusCode: 400, statusMessage: merged.problems.join('; ').slice(0, 500) })
+    project.vars = merged.vars
   }
   project.updatedAt = now()
 

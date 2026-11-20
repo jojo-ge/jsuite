@@ -12,10 +12,15 @@ import {
   resolveBuildPlanPrompt,
   resolveTicketPlanPrompt,
   resolveMergePrompt,
+  resolveRetroPrompt,
+  resolveConnectPrompt,
+  resolveMonitorPrompt,
   resolveTicketPrompt,
+  type MonitorPromptKind,
   type PromptOverrides,
 } from '../../app/utils/prompts'
 import { recordOnlyError } from '../../app/utils/reviewFindings'
+import { basename } from 'node:path'
 import { newSessionId, recordSession, sessionRow, type SessionRecord, type SessionRole } from './sessions'
 
 export interface TicketDispatch {
@@ -43,6 +48,7 @@ function roleForJob(job: string): SessionRole {
   if (job === 'run plan') return 'runplan-build'
   if (job === 'ticket plan') return 'ticketplan-build'
   if (job === 'worktree') return 'worktree'
+  if (job === 'retro') return 'retro'
   if (job.startsWith('tour')) return 'tour'
   if (job.startsWith('batch')) return 'batch'
   if (job.startsWith('orchestrate')) return 'orchestrate'
@@ -95,9 +101,9 @@ export async function dispatchTicketSession(
 ): Promise<TicketDispatch> {
   const project = store.projects.find((p) => p.id === ticket.projectId)
   if (!project) throw createError({ statusCode: 400, statusMessage: `${ticket.key} has no project — herdr workspaces are per-project` })
-  // A PR review project's finding ticket is a record, not work: this is the
-  // one door every ticket dispatch goes through (the card's button, Run all),
-  // so the rule is enforced here.
+  // A plan review project's ticket (and a ticket-plan draft) is a record, not
+  // work: this is the one door every ticket dispatch goes through (the card's
+  // button, Run all, the loop), so the rule is enforced here.
   const record = recordOnlyError(ticket, project)
   if (record) throw createError({ statusCode: 409, statusMessage: record })
 
@@ -230,6 +236,64 @@ export async function dispatchProjectSession(
   })
 }
 
+/**
+ * Start a codebase-level session — one that belongs to a repo rather than to
+ * a project's workspace: a monitor's setup, its discovery, a monitor run — in
+ * a NEW single-pane tab of the codebase's own herdr workspace (the one the
+ * worktree kickoff uses: named after the repo's slug, or its folder). A
+ * monitor run still names its project in the ledger (`project`), but its tab
+ * lives beside the codebase's other monitor tabs instead of opening a
+ * workspace per run.
+ */
+export async function dispatchCodebaseSession(
+  repo: { path: string; slug?: string },
+  job: string,
+  prompt: string,
+  opts: { agent: string; role: SessionRole; model?: string; effort?: string; project?: Pick<Project, 'id' | 'key'> },
+) {
+  const cwd = resolveRepoDir(repo.path)
+  const label = repo.slug || basename(repo.path)
+  return lockedDispatch(`${label} · ${job}`, async () => {
+    const { workspaceId, freshTab } = await ensureHerdrWorkspace(label, cwd)
+    let tabId: string, paneId: string
+    if (freshTab) {
+      await herdrJson(['tab', 'rename', freshTab.tabId, job])
+      ;({ tabId, paneId } = freshTab)
+    } else {
+      ;({ tabId, paneId } = await createJobTab(workspaceId, job, cwd))
+    }
+    await renamePane(paneId, `${job} · ${label}`)
+    const sessionId = newSessionId()
+    const agent = await startClaudeIn(paneId, opts.agent, prompt, claudeArgs(sessionId, opts.model, opts.effort))
+    ledger(sessionRow({
+      id: sessionId,
+      role: opts.role,
+      projectId: opts.project?.id ?? '',
+      projectKey: opts.project?.key ?? '',
+      repo: cwd,
+      cwd,
+      model: opts.model ?? '',
+      effort: opts.effort ?? '',
+      agent,
+    }))
+    return { workspaceId, tabId, paneId, agent, workspace: label, sessionId }
+  })
+}
+
+/**
+ * A monitor hand-off (`monitor:discover`, `monitor:setup`, `monitor:run`),
+ * the codebase → global → built-in layers applied.
+ */
+export function monitorPrompt(
+  store: Store,
+  kind: MonitorPromptKind,
+  repoPath: string,
+  input: { monitor?: { key: string; name: string; purpose: string } | null; run?: { key: string; title: string } | null } = {},
+): string {
+  const codebase = { path: repoPath, prompts: findKnownRepo(store, repoPath)?.prompts }
+  return resolveMonitorPrompt(kind, { codebase, ...input }, store.promptDefaults)
+}
+
 /** How a batch names its tab: the first keys, then a count for the rest. */
 export function batchJobLabel(keys: string[], shown = 3): string {
   const head = keys.slice(0, shown).join(', ')
@@ -340,12 +404,16 @@ function codebasePromptsFor(store: Store, project: Project): { prompts?: PromptO
   return path ? (findKnownRepo(store, path) ?? null) : null
 }
 
-/** The standard local-PR hand-off (`standard:local`) for one ticket, every layer applied. */
+/**
+ * The local-PR hand-off for one ticket, every layer applied: `standard:local`
+ * on a build project, `review:fix` on a PR review project (its fixes land on
+ * the local mirror of the PR head).
+ */
 export function localPrPrompt(store: Store, project: Project, ticket: Ticket): string {
   return resolveTicketPrompt({
     ticket,
     project: { ...project, repoPath: projectRepoPath(project) },
-    mode: 'standard',
+    mode: project.mode === 'prreview' ? 'prreview' : 'standard',
     target: 'local',
     defaults: store.promptDefaults,
     codebase: codebasePromptsFor(store, project),
@@ -360,6 +428,16 @@ export function buildPlanPrompt(store: Store, project: Project): string {
 /** A plan project's Ticket plan hand-off (`ticketplan:build`), layers 2–5 applied. */
 export function ticketPlanPrompt(store: Store, project: Project): string {
   return resolveTicketPlanPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
+}
+
+/** The Mark done button's retro hand-off (`retro`), layers 2–5 applied. */
+export function retroPrompt(store: Store, project: Project): string {
+  return resolveRetroPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
+}
+
+/** The integration branch's connect hand-off (`worktree:connect`), layers 2–5 applied. */
+export function connectWorktreePrompt(store: Store, project: Project): string {
+  return resolveConnectPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
 }
 
 /** The project's merge sweep over `prKeys`, layers 2–5 applied. */

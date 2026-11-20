@@ -45,7 +45,10 @@ describe('project type wording', () => {
 
   it('names the type in the refusals a human reads', () => {
     const review = { key: 'PROJ-9', mode: 'prreview', repo: '~/code/x', integrationBranch: 'jreview/pr-1', share: null } as never
-    expect(autoModeBlocker({ projects: [], tickets: [] } as never, review)).toBe('auto mode drives build projects — PROJ-9 is a review project')
+    const plan = { key: 'PROJ-8', mode: 'plan', repo: '~/code/x', integrationBranch: '', share: null } as never
+    expect(autoModeBlocker({ projects: [], tickets: [] } as never, plan)).toBe('auto mode drives build and review projects — PROJ-8 is a plan project')
+    // A review project runs it once it has its pull request: the loop fixes that PR's findings.
+    expect(autoModeBlocker({ projects: [], tickets: [] } as never, review)).toMatch(/PROJ-9 has no pull request yet/)
     expect(runPlanBuildBlocker(review)).toBe('run plans drive build projects — PROJ-9 is a review project')
   })
 })

@@ -7,6 +7,7 @@ import {
   isRecordOnly,
   planFindingTickets,
   recordOnlyError,
+  releasedFindingLabels,
   reviewProjectKey,
   reviewProjectProblem,
   titleSimilarity,
@@ -66,14 +67,16 @@ describe('the record-only dispatch rule', () => {
   const findingTicket = { key: 'TICK-9', labels: ['hitl', 'jreview', 'review:finding'] }
   const note = { key: 'TICK-3', labels: ['afk'] }
 
-  it('makes a finding ticket in a PR review project record-only', () => {
-    expect(isRecordOnly(findingTicket, 'prreview')).toBe(true)
-    expect(isRecordOnly({ labels: ['hitl'], finding: { review: 'r', id: 'f1' } }, 'prreview')).toBe(true)
+  it('makes every ticket in a plan review project record-only — a finding, or a note added by hand', () => {
+    expect(isRecordOnly(findingTicket, 'planreview')).toBe(true)
+    expect(isRecordOnly({ labels: ['hitl'], finding: { review: 'r', id: 'f1' } }, 'planreview')).toBe(true)
+    expect(isRecordOnly(note, 'planreview')).toBe(true)
   })
 
-  it('makes a ticket added by hand to a PR review project record-only too', () => {
-    // The pull request is someone else's: nothing on its project is work.
-    expect(isRecordOnly(note, 'prreview')).toBe(true)
+  it('leaves a PR review project\'s tickets as work: they are fixed locally, on its mirror of the PR head', () => {
+    expect(isRecordOnly(findingTicket, 'prreview')).toBe(false)
+    expect(isRecordOnly({ labels: ['hitl'], finding: { review: 'r', id: 'f1' } }, 'prreview')).toBe(false)
+    expect(isRecordOnly(note, 'prreview')).toBe(false)
   })
 
   it('leaves a finding ticket in any other project as work', () => {
@@ -83,8 +86,10 @@ describe('the record-only dispatch rule', () => {
   })
 
   it('says why a dispatch is refused, and nothing when it is not', () => {
-    expect(recordOnlyError(findingTicket, { key: 'PROJ-7', mode: 'prreview' })).toMatch(/TICK-9 is a review finding on PROJ-7.*never dispatched/)
-    expect(recordOnlyError(note, { key: 'PROJ-7', mode: 'prreview' })).toMatch(/TICK-3 is a note on PROJ-7, a PR review project.*never dispatched/)
+    expect(recordOnlyError(findingTicket, { key: 'PROJ-7', mode: 'planreview' })).toMatch(/TICK-9 is a review finding on PROJ-7.*never dispatched/)
+    expect(recordOnlyError(note, { key: 'PROJ-7', mode: 'planreview' })).toMatch(/TICK-3 is a note on PROJ-7, a plan review project.*never dispatched/)
+    expect(recordOnlyError(findingTicket, { key: 'PROJ-7', mode: 'prreview' })).toBe('')
+    expect(recordOnlyError(note, { key: 'PROJ-7', mode: 'prreview' })).toBe('')
     expect(recordOnlyError(note, { key: 'PROJ-2', mode: 'standard' })).toBe('')
     expect(recordOnlyError(findingTicket, { key: 'PROJ-2', mode: 'standard' })).toBe('')
     expect(recordOnlyError(findingTicket, null)).toBe('')
@@ -236,6 +241,28 @@ describe('what a finding ticket carries', () => {
   it('labels a record-only ticket HITL with its scope and verdict, a triage ticket AFK without', () => {
     expect(findingLabels(f, { recordOnly: true })).toEqual(['hitl', 'jreview', 'review:finding', 'severity:high', 'category:correctness', 'scope:in', 'verdict:confirmed'])
     expect(findingLabels(f, { recordOnly: false })).toEqual(['afk', 'jreview', 'review:finding', 'severity:high', 'category:correctness'])
+  })
+
+  it('labels a fixable finding AFK when the PR introduced it, HITL when it was there before', () => {
+    // A PR review project's: the jButton fixes what the PR broke and leaves the rest to the human.
+    expect(findingLabels(f, { recordOnly: true, fixable: true })).toEqual(['afk', 'jreview', 'review:finding', 'severity:high', 'category:correctness', 'scope:in', 'verdict:confirmed'])
+    expect(findingLabels({ ...f, scope: 'out' }, { recordOnly: true, fixable: true })[0]).toBe('hitl')
+    expect(findingLabels({ ...f, scope: undefined }, { recordOnly: true, fixable: true })[0]).toBe('afk')
+  })
+
+  it('releases an open in-scope finding filed HITL to the loop, and nothing else', () => {
+    const hitl = ['hitl', 'jreview', 'review:finding', 'scope:in']
+    expect(releasedFindingLabels({ labels: hitl, status: 'todo', finding: { scope: 'in' } })).toEqual(['afk', 'jreview', 'review:finding', 'scope:in'])
+    // Unchanged — the same array — for everything the loop must leave alone.
+    const kept = [
+      { labels: hitl, status: 'todo', finding: { scope: 'out' as const } },
+      { labels: hitl, status: 'done', finding: { scope: 'in' as const } },
+      { labels: ['hitl'], status: 'todo' },
+      { labels: ['afk', 'review:finding'], status: 'todo', finding: { scope: 'in' as const } },
+    ]
+    for (const t of kept) expect(releasedFindingLabels(t)).toBe(t.labels)
+    // A pause is the human's hold: it survives the release.
+    expect(releasedFindingLabels({ labels: [...hitl, 'paused'], status: 'todo', finding: {} })).toContain('paused')
   })
 
   it('replaces the labels a finding owns and keeps the rest', () => {

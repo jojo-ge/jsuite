@@ -45,7 +45,8 @@ export function useTrackerModals() {
     if (confirm(`Delete ${t.key} — ${t.title}?`)) await deleteTicket(t.id)
   }
   async function onDeleteProject(p: Project) {
-    if (confirm(`Delete ${p.key} — ${p.title}? Its tickets move to the backlog.`)) await deleteProject(p.id)
+    const what = p.mode === 'monitor' ? 'This run and its findings are removed; the monitor stays.' : 'Its tickets move to the backlog.'
+    if (confirm(`Delete ${p.key} — ${p.title}? ${what}`)) await deleteProject(p.id)
   }
 
   return {

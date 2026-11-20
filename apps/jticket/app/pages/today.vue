@@ -9,9 +9,16 @@ import type { Ticket } from '~/composables/useTracker'
 
 useHead({ title: 'Today' })
 
-// PR review projects' checks and runs are the Reviews board's, not Today's.
+// PR review projects' checks and runs are the Reviews board's, not Today's;
+// a monitor run's findings are the Monitors page's (only a monitor in alert shows here).
 const { boardProjects: scopedProjects, boardTickets: scopedTickets, todoProject, todoTickets, selectedPath } = useCodebase()
 const { openEditTicket } = useTrackerModals()
+// Monitors whose latest run came back in alert, or could not run — the one row of theirs Today shows.
+const { monitors, refresh: refreshMonitors } = useMonitors()
+const { revision } = useLiveStatus()
+onMounted(refreshMonitors)
+watch([revision, selectedPath], refreshMonitors)
+const monitorAlerts = computed(() => monitorsNeedingAttention(monitors.value))
 
 interface Pr { number: number; title: string; url: string; isDraft: boolean; author?: string; reviewDecision?: string; ci?: { state: string; failed: number; pending: number; total: number } }
 const showDrafts = ref(false)
@@ -47,7 +54,9 @@ onUnmounted(() => { if (tick) clearInterval(tick) })
 watch(gh, () => { now.value = new Date() })
 
 const projectKey = computed(() => new Map(scopedProjects.value.map((p) => [p.id, p.key])))
-const work = computed(() => scopedTickets.value.filter((t) => t.projectId !== todoProject.value?.id))
+// A project marked done asks for nothing: its leftover tickets stay off Today.
+const doneProjectIds = computed(() => new Set(scopedProjects.value.filter((p) => p.doneAt).map((p) => p.id)))
+const work = computed(() => scopedTickets.value.filter((t) => t.projectId !== todoProject.value?.id && !(t.projectId && doneProjectIds.value.has(t.projectId))))
 const waiting = computed(() => work.value.filter((t) => t.labels.includes('hitl') && !isFinished(t.status) && !t.blocked))
 const building = computed(() => work.value.filter((t) => t.status === 'in_progress' && !t.labels.includes('hitl')))
 const loops = computed(() => scopedProjects.value.filter((p) => p.auto?.enabled && p.auto.phase !== 'idle'))
@@ -85,7 +94,29 @@ const label = (t: Ticket) => `${t.key}${t.projectId ? ` · ${projectKey.value.ge
 
       <p v-if="!selectedPath" class="text-sm text-muted">Pick a codebase in the sidebar first.</p>
 
-      <div v-else class="grid gap-6 lg:grid-cols-2">
+      <!-- Monitors in alert — only when there is one -->
+      <section v-if="selectedPath && monitorAlerts.length" class="mb-6 rounded-lg border border-error/40 bg-error/5 p-5">
+        <h2 class="mb-3 flex items-center gap-2 font-semibold">
+          <UIcon name="i-lucide-siren" class="size-4 text-error" /> Monitors
+          <span class="text-xs font-normal text-muted">{{ monitorAlerts.length }} need a look</span>
+          <NuxtLink to="/monitors" class="ml-auto text-xs font-normal text-primary hover:underline">All monitors</NuxtLink>
+        </h2>
+        <ul class="space-y-1.5 text-sm">
+          <li v-for="m in monitorAlerts" :key="m.id">
+            <NuxtLink :to="`/projects/${m.lastRun!.project}`" class="flex items-center gap-2 hover:text-primary">
+              <UBadge :color="RUN_STATUS_META[m.lastRun!.status].color" variant="subtle" size="sm" :icon="RUN_STATUS_META[m.lastRun!.status].icon">
+                {{ RUN_STATUS_META[m.lastRun!.status].label }}
+              </UBadge>
+              <span class="shrink-0 font-mono text-xs text-muted">{{ m.key }}</span>
+              <span class="shrink-0 font-medium">{{ m.name }}</span>
+              <span class="truncate text-muted">{{ m.lastRun!.summary || runCountsText(m.lastRun!) }}</span>
+              <span class="ml-auto shrink-0 text-xs text-muted">{{ runAgo(m.lastRun!.reportedAt, now) }}</span>
+            </NuxtLink>
+          </li>
+        </ul>
+      </section>
+
+      <div v-if="selectedPath" class="grid gap-6 lg:grid-cols-2">
         <!-- Waiting on me -->
         <section class="rounded-lg border border-default p-5">
           <h2 class="mb-3 flex items-center gap-2 font-semibold">

@@ -33,6 +33,8 @@
  * - `todo` — a todo-list ticket's grilling
  * - `predeploy` — a pre-deploy bug reproduction
  * - `merge` — the project-level merge sweep (not a ticket; project layer only)
+ * - `review:fix` — a PR review project's ticket, fixed locally on its mirror of
+ *   the PR head (always a local PR; never pushed)
  * - `worktree:kickoff` — asks a codebase how it does worktrees (codebase-level; no project)
  * - `worktree:connect` — connects a project's integration branch to the
  *   codebase's worktree setup (project-level; not a ticket)
@@ -40,12 +42,19 @@
  *   writes the project's run plan (project-level; not a ticket)
  * - `ticketplan:build` — a plan project's Ticket plan button: one session
  *   drafts the build tickets and proposes the graph's shape (project-level)
+ * - `retro` — the project page's Mark done button: one session on the global
+ *   /retro skill reads the project's sessions and reports findings (project-level)
+ * - `monitor:discover` / `monitor:setup` — a codebase's monitors: one Fable 5.2
+ *   session proposes them, or writes one's recipe (codebase-level; no project)
+ * - `monitor:run` — one run of a monitor, reported into the run's own project
+ *   (codebase-level: the project is the run's record, not an override layer)
  */
 export const PROMPT_KINDS = [
   'standard:local',
   'standard:master',
   'standard:integration',
   'standard:decision',
+  'review:fix',
   'batch',
   'plan',
   'todo',
@@ -55,6 +64,10 @@ export const PROMPT_KINDS = [
   'worktree:connect',
   'runplan:build',
   'ticketplan:build',
+  'retro',
+  'monitor:discover',
+  'monitor:setup',
+  'monitor:run',
 ] as const
 export type PromptKind = (typeof PROMPT_KINDS)[number]
 

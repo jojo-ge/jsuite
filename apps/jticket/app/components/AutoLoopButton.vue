@@ -5,12 +5,15 @@
 // "Stop at the end of next loop" button lives in <AutoLoopPanel>.
 import type { Project, Ticket } from '~/composables/useTracker'
 import { DEFAULT_ORCHESTRATION, ORCHESTRATION_BUDGET_MAX, type AutoMode } from '~/utils/autoLoop'
-import { BUDGET_MIN, EFFORTS, PLAN_MODELS, PLAN_MODEL_KEYS, PLAN_ORCHESTRATORS_MAX, type Effort, type PlanModel } from '~/utils/runPlan'
+import { BUDGET_MIN, EFFORTS, PLAN_MODELS, PLAN_MODEL_KEYS, PLAN_ORCHESTRATORS_MAX, STEP_SESSIONS_MAX, type Effort, type PlanModel } from '~/utils/runPlan'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; allTickets: Ticket[] }>()
 const { busy, start, turnOff } = useAutoLoop()
 
 const on = computed(() => !!props.project.auto?.enabled)
+// A PR review project: the loop fixes the review's findings on the local
+// mirror of the PR head, and stops when no AFK finding is left.
+const review = computed(() => props.project.mode === 'prreview')
 const confirmOpen = ref(false)
 const error = ref('')
 
@@ -23,7 +26,7 @@ const orchestrators = ref(DEFAULT_ORCHESTRATION.orchestrators)
 const orchestrated = computed(() => mode.value === 'orchestrated')
 const modelLabel = computed(() => PLAN_MODELS[model.value].label)
 const modeItems = [
-  { label: 'One session per ticket', value: 'sessions', description: 'Every ticket at once, each in its own session and worktree on the model below. Fastest, heaviest.' },
+  { label: 'One session per ticket', value: 'sessions', description: `Each ticket in its own session and worktree on the model below, at most ${STEP_SESSIONS_MAX} at once — the rest start as sessions free.` },
   { label: 'Orchestrated', value: 'orchestrated', description: 'One Fable 5.2 session runs the tickets through subagents on the model below, in pooled worktrees, deciding what runs side by side. Lighter, slower.' },
 ]
 const modelItems = PLAN_MODEL_KEYS.map((m) => ({ label: PLAN_MODELS[m].label, value: m }))
@@ -32,16 +35,22 @@ const effortItems = EFFORTS.map((e) => ({ label: `${e} effort`, value: e }))
 const budgetItems = Array.from({ length: ORCHESTRATION_BUDGET_MAX - BUDGET_MIN + 1 }, (_, i) => ({ label: `${BUDGET_MIN + i} at a time${orchestrators.value > 1 ? ' each' : ''}`, value: BUDGET_MIN + i }))
 const orchestratorItems = Array.from({ length: PLAN_ORCHESTRATORS_MAX }, (_, i) => ({ label: `${i + 1} orchestrator${i ? 's' : ''}`, value: i + 1 }))
 
+// The tickets as the run will see them: starting on a review project makes
+// its open in-scope findings AFK (the server's releaseReviewFindings), so the
+// counts below already say what the loop will take.
+const runTickets = computed(() =>
+  review.value ? props.tickets.map((t) => ({ ...t, labels: [...releasedFindingLabels(t)] })) : props.tickets,
+)
 const afkFrontier = computed(() =>
-  props.tickets.filter((t) => isFrontier(t, props.allTickets, props.project) && !isHitl(t) && !isPaused(t)),
+  runTickets.value.filter((t) => isFrontier(t, props.allTickets, props.project) && !isHitl(t) && !isPaused(t)),
 )
 const hitlFrontier = computed(() =>
-  props.tickets.filter((t) => isFrontier(t, props.allTickets, props.project) && (isHitl(t) || isPaused(t))),
+  runTickets.value.filter((t) => isFrontier(t, props.allTickets, props.project) && (isHitl(t) || isPaused(t))),
 )
 // How many loops pressing it would run — each a layer of the blocker graph the
 // AFK frontier works through (utils/autoForecast.ts). The review's fix tickets
 // ride inside their loop, so they never add one.
-const forecast = computed(() => autoForecastFor(props.project, props.tickets, props.allTickets))
+const forecast = computed(() => autoForecastFor(props.project, runTickets.value, props.allTickets))
 const loopCount = computed(() => forecast.value.loops.length)
 // With auto on, the count is where the loop in progress sits among them.
 const runningLoop = computed(() => {
@@ -73,8 +82,10 @@ const countHint = computed(() => {
 // What would stop the server from saying yes — shown before the human confirms.
 const blocker = computed(() => {
   const p = props.project
-  if (p.mode !== 'standard') return `Auto mode drives build projects — this is a ${projectTypeNoun(p.mode)} project.`
+  if (p.mode !== 'standard' && p.mode !== 'prreview') return `Auto mode drives build and review projects — this is a ${projectTypeNoun(p.mode)} project.`
   if (!p.repo) return 'This project has no repo — set one first.'
+  if (review.value && !p.prReview) return 'This review project has no pull request yet — pick one first.'
+  if (review.value && prReviewRunState(p.prReview) === 'running') return 'Its review is still out — wait for the findings; the loop would move the branch under the reviewers.'
   if (!p.integrationBranch) return 'This project has no integration branch — cut one first (the Branch button). Every loop merges into it.'
   return ''
 })
@@ -118,7 +129,7 @@ async function confirmStart() {
       {{ countLabel }}
     </UBadge>
   </UTooltip>
-  <UTooltip :text="on ? 'jButton: auto mode is on — click to turn it off now' : 'jButton: run this project in auto loops'">
+  <UTooltip :text="on ? 'jButton: auto mode is on — click to turn it off now' : review ? 'jButton: fix this review\'s findings locally — implement, merge, review, fix' : 'jButton: run this project in auto loops'">
     <UButton
       icon="i-lucide-infinity"
       size="sm"
@@ -134,7 +145,12 @@ async function confirmStart() {
   <UModal v-model:open="confirmOpen" title="jButton: start auto mode?" :ui="{ content: 'sm:max-w-lg' }">
     <template #body>
       <div class="flex flex-col gap-4 text-sm">
-        <p>
+        <p v-if="review">
+          jTicket will fix <span class="font-medium">{{ project.key }}</span>'s findings on its own, on
+          <span class="font-mono text-xs">{{ project.integrationBranch }}</span> — the local mirror of the PR head. Nothing is
+          pushed and the pull request is never touched. It stops when no AFK finding is left:
+        </p>
+        <p v-else>
           jTicket will drive <span class="font-medium">{{ project.key }}</span> on its own, one loop after another, until
           you stop it or the project runs out of work:
         </p>
@@ -145,13 +161,13 @@ async function confirmStart() {
             <template v-else>a <span class="font-mono text-xs">Fable 5.2</span> orchestrator works the AFK frontier through</template>
             <span class="font-mono text-xs">{{ modelLabel }}</span> subagents, at most {{ budget }} at a time{{ orchestrators > 1 ? ' each' : '' }}, and spec-checks each ticket against its acceptance criteria before marking it done.
           </li>
-          <li v-else><span class="font-medium">Implement</span> — every AFK ticket on the frontier goes to herdr on <span class="font-mono text-xs">{{ modelLabel }}</span>.</li>
+          <li v-else><span class="font-medium">Implement</span> — every AFK ticket on the frontier gets its own session on <span class="font-mono text-xs">{{ modelLabel }} {{ effort }}</span>, at most {{ STEP_SESSIONS_MAX }} at once; the rest start as sessions free.</li>
           <li><span class="font-medium">Merge</span> — once they're all done, a merge sweep on <span class="font-mono text-xs">Sonnet 5</span> lands their PRs on <span class="font-mono text-xs">{{ project.integrationBranch || 'the integration branch' }}</span>.</li>
-          <li><span class="font-medium">Review</span> — two <span class="font-mono text-xs">Opus 5.5</span> reviewers read this loop's changes; a <span class="font-mono text-xs">Sonnet 5</span> session files only the findings <em>both</em> raised as tickets here.</li>
+          <li><span class="font-medium">Review</span> — two <span class="font-mono text-xs">Opus 5.5 high</span> reviewers read this loop's changes; a <span class="font-mono text-xs">Sonnet 5</span> session files only the findings <em>both</em> raised as tickets here.</li>
           <li>
             <span class="font-medium">Fix</span> — those tickets
             <template v-if="orchestrated">go to a fresh orchestrator the same way</template>
-            <template v-else>go to herdr on <span class="font-mono text-xs">{{ modelLabel }}</span></template>, then a second merge sweep lands them.
+            <template v-else>go to herdr on <span class="font-mono text-xs">{{ modelLabel }} {{ effort }}</span>, three at once</template>, then a second merge sweep lands them.
           </li>
         </ol>
         <div class="flex flex-col gap-2">
@@ -167,6 +183,7 @@ async function confirmStart() {
           <p>
             <span class="font-medium">{{ afkFrontier.length }}</span> AFK ticket{{ afkFrontier.length === 1 ? '' : 's' }} on the frontier now
             <template v-if="afkFrontier.length">— the first loop starts with them.</template>
+            <template v-else-if="review">— nothing for the loop to fix: it would turn itself off at once.</template>
             <template v-else>— the loop will wait until one appears.</template>
           </p>
           <p v-if="loopCount" class="mt-1">
@@ -179,6 +196,7 @@ async function confirmStart() {
           </p>
           <p v-if="hitlFrontier.length" class="mt-1 text-muted">
             {{ hitlFrontier.length }} HITL or paused ticket{{ hitlFrontier.length === 1 ? ' is' : 's are' }} skipped — those stay yours to dispatch.
+            <template v-if="review">Findings that were there before the PR stay HITL: make one AFK to have it fixed too. Pause a finding to hold it back.</template>
           </p>
         </div>
         <p class="text-muted">

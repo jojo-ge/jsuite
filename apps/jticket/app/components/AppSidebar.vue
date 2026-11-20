@@ -66,6 +66,8 @@ const links = computed<NavLink[]>(() => [
   { label: 'Projects', icon: 'i-lucide-folder-tree', to: '/projects' },
   // PR review projects — kept off the projects board, one row per pull request.
   { label: 'Reviews', icon: 'i-lucide-git-pull-request', to: '/reviews' },
+  // The codebase's monitors — repeatable checks of its services and its code; each run is a monitor project.
+  { label: 'Monitors', icon: 'i-lucide-radar', to: '/monitors' },
   // Linked projects (tickets blocking tickets across projects) and their outcome reports.
   { label: 'Graphs', icon: 'i-lucide-waypoints', to: '/graphs' },
   // Every document in the shared pool (reports, explainers, docs), read at /e/<key>.

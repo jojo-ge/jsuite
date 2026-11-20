@@ -26,6 +26,7 @@ pnpm dev          # http://localhost:43000
 | `/` | Board — every project and its tickets, plus docs and the backlog |
 | `/prompts` | **Prompts** — the suite-wide hand-off prompt defaults every codebase and project inherits and can override |
 | `/codebase` | **Codebase settings** — the selected codebase's worktree guide (how it does worktrees, and the branches connected to one) and its prompt overrides |
+| `/monitors` | **Monitors** — the selected codebase's repeatable checks of its services and its code: set up, run, and each one's runs (see **Monitors** below) |
 | `/projects` · `/projects/PROJ-1` | Project hub and project detail — the board (frontier cards with their hand-off and herdr buttons), overview, docs, pull requests, agents and loops tabs |
 | `/docs` · `/docs/DOC-1` | Docs list and a doc's block document |
 | `/graphs` · `/graphs/G-1` | **Graphs** — a menu of the codebase's graphs of plan, build and review projects, a card each; a graph's own page draws it, and a node opens its briefing and Move on (see **Graphs** below) |
@@ -382,6 +383,42 @@ grows a **herdr** twin that builds the terminal itself over Herdr's socket CLI
 All of it degrades: no `herdr` binary or no running server and the buttons
 simply don't render (`GET /api/herdr` → `available: false`). If the binary
 lives somewhere unusual, point `HERDR_BIN` at it.
+
+### Monitors
+
+A codebase depends on things jTicket has never heard of — where it is hosted,
+what tracks its errors, what scans it — and has habits of its own worth
+checking in the code. A **monitor** (`MON-n`, per codebase) is one repeatable
+check of one of them, kept as a **recipe**: markdown a later session follows.
+jTicket knows no tool by name; a setup session works each recipe out.
+
+- **New monitor** on the Monitors page (`/monitors`) takes what to watch, in
+  your words — "new production errors", "droplet health and disk", "codebase
+  hygiene". That is a **draft**. **Set up** dispatches one Fable 5.2 session
+  (`/jmonitor-setup`) into the codebase's herdr workspace: it explores the
+  repo, finds how this machine reaches the service (an MCP server, a logged-in
+  CLI, a token the environment names), asks you in its pane for what the repo
+  can't say, runs the check once to prove it, and writes the recipe. It
+  records how the check authenticates by name and never a secret.
+  **Discover** has the same session propose the monitors a codebase should
+  have and set up the ones you pick.
+- **Run** dispatches one Opus 5.5 high session (`/jmonitor-run`) on the
+  recipe. Every run is its own project of type **Monitor**: the session
+  reports a status (OK, warning, alert, or could not run), a summary and its
+  findings, and each finding becomes a ticket there. Findings carry a
+  fingerprint, so a run marks each one **new** or **recurring** against the
+  run before and lists what has **gone**. A clean run still makes its project.
+  Tick monitors to run only those: the page's button reads **Run selected**
+  then, and **Run all** with none ticked.
+- A check only reads: a run never changes a service or the code. Monitor
+  projects hold records, never work — nothing on one is dispatched, and they
+  live on the Monitors page, off the projects board. Today shows a row only
+  for monitors whose latest run is an alert or could not run.
+- A recipe names the repo files it rests on; when one changes the monitor is
+  marked **stale** (it still runs) until it is set up again.
+
+Runs are started by hand, and findings are reported only: turning one into
+build or plan work comes later.
 
 ### Codebase worktrees
 

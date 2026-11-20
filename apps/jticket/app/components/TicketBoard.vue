@@ -61,11 +61,13 @@ type BucketKey = TicketBucket
 // waiting on work nobody has started, and keeps the folded Blocked rows.
 // Everywhere else (digest, graph, project bars) a next-frontier ticket is still
 // just blocked; see isNextFrontier.
-// `records` is the board's own group, not a flow state: a PR review project's
-// open tickets (isRecordOnly) — the findings its review filed, and any note
-// added beside them. They record someone else's pull request — nothing to
-// take, run or hand off — so they are kept out of the frontier and every run
-// control, and shown as cards of their own with no hand-off.
+// `records` is the board's own group, not a flow state: a plan review
+// project's open tickets (isRecordOnly) — the findings its review filed, and
+// any note added beside them. They record a plan — nothing to take, run or
+// hand off — so they are kept out of the frontier and every run control, and
+// shown as cards of their own with no hand-off. A PR review project's
+// findings are ordinary frontier tickets: they are fixed locally, from the
+// card, Run selected, or a loop.
 type GroupKey = BucketKey | 'next' | 'records'
 const BUCKET_ORDER: BucketKey[] = ['frontier', 'claimed', 'notTakeable', 'blocked', 'done']
 const GROUP_ORDER: GroupKey[] = ['frontier', 'claimed', 'records', 'notTakeable', 'next', 'blocked', 'done']
@@ -77,13 +79,16 @@ const BUCKET_META: Record<GroupKey, { label: string; icon: string; dot: string; 
   // anything frozen mid-transfer. Muted like Blocked: it is not yours to act
   // on, and the card underneath already says whose it is.
   notTakeable: { label: 'Not takeable here', icon: 'i-lucide-user-lock', dot: 'bg-warning', text: 'text-warning', hint: 'the peer’s, or frozen mid-transfer' },
-  records: { label: 'Review records', icon: 'i-lucide-scan-search', dot: 'bg-warning', text: 'text-warning', hint: 'what the review found, and any note beside it — nothing to run; post findings to the PR from the Review tab' },
+  records: { label: 'Review records', icon: 'i-lucide-scan-search', dot: 'bg-warning', text: 'text-warning', hint: 'what the review found in the plan, and any note beside it — nothing to run; Send back makes a finding a decision on the plan' },
   next: { label: 'Next frontier', icon: 'i-lucide-flag-triangle-right', dot: 'bg-secondary', text: 'text-secondary', hint: 'unblocked by what’s running' },
   blocked: { label: 'Blocked', icon: 'i-lucide-lock', dot: 'bg-error', text: 'text-error', hint: 'waiting on a blocker' },
   done: { label: 'Resolved', icon: 'i-lucide-check', dot: 'bg-success', text: 'text-success', hint: 'decided' },
 }
 
-// An open finding ticket of a PR review project — a record, never work.
+// A monitor run's board has the same record group under its own name.
+const MONITOR_RECORDS = { label: 'Findings', icon: 'i-lucide-radar', hint: 'what this run of the monitor found — records, nothing to run' }
+
+// An open ticket of a plan review project (or a monitor run) — a record, never work.
 // A plan's ticket-plan drafts (isDraftTicket) aren't on the board at all:
 // they live in the plan's Ticket plan tab until approve moves them out.
 const isRecord = (t: Ticket) => !isDraftTicket(t) && isRecordOnly(t, props.project?.mode) && !isFinished(t.status)
@@ -120,7 +125,7 @@ const counts = computed(() => ({
 }))
 const boardGroups = computed(() =>
   GROUP_ORDER
-    .map((key) => ({ key, ...BUCKET_META[key], tickets: grouped.value[key] }))
+    .map((key) => ({ key, ...BUCKET_META[key], ...(key === 'records' && props.project?.mode === 'monitor' ? MONITOR_RECORDS : {}), tickets: grouped.value[key] }))
     .filter((g) => g.tickets.length),
 )
 const digestRows = computed(() => [
@@ -269,7 +274,11 @@ async function runInOneSession() {
 // Implement → merge → review → fix, once, then auto turns itself off. Only the
 // AFK rows go in: the loop never dispatches HITL work.
 const { busy: autoBusy, runLoop } = useAutoLoop()
-const loopRows = computed(() => runRows.value.filter((t) => !isHitl(t) && !isPaused(t)))
+// A review project's findings filed HITL become AFK as the loop starts
+// (releasedFindingLabels — the server does it), so those count as loop rows.
+const loopable = (t: Ticket) =>
+  !isPaused(t) && !isHitl(mode.value === 'prreview' ? { labels: releasedFindingLabels(t) as string[] } : t)
+const loopRows = computed(() => runRows.value.filter(loopable))
 const loopBlocker = computed(() => {
   const p = props.project
   if (!p) return ''
@@ -282,14 +291,15 @@ const loopHint = computed(() => {
   if (loopBlocker.value) return loopBlocker.value
   const n = loopRows.value.length
   const skipped = runRows.value.length - n
-  const what = pickedFrontier.value.length ? `the ${n} ticked AFK` : `all ${n} AFK frontier`
-  return `One auto loop over ${what} ${n === 1 ? 'ticket' : 'tickets'}: implement, merge, 2-reviewer review, fix — then auto turns off${skipped ? ` (${skipped} HITL or paused skipped)` : ''}`
+  const what = pickedFrontier.value.length ? `the ${n} ticked` : `all ${n} frontier`
+  return `One auto loop over ${what} ${n === 1 ? 'ticket' : 'tickets'}: each in its own session (${STEP_SESSIONS_MAX} at once), merge, 2-reviewer review, fix, merge — then auto turns off${skipped ? ` (${skipped} HITL or paused skipped)` : ''}`
 })
 async function runAsLoop() {
   const p = props.project
   if (!p || loopBlocker.value) return
   const keys = loopRows.value.map((t) => t.key)
-  if (!window.confirm(`Run one auto loop on ${p.key} over ${keys.join(', ')}?\n\nImplement (Opus 5.5) → merge into ${p.integrationBranch} → 2-reviewer review → fix, then auto mode turns off.`)) return
+  const where = mode.value === 'prreview' ? `${p.integrationBranch} (the local mirror of the PR head — nothing is pushed)` : p.integrationBranch
+  if (!window.confirm(`Run one auto loop on ${p.key} over ${keys.join(', ')}?\n\nImplement (Opus 5.5 high, each in its own session, ${STEP_SESSIONS_MAX} at once) → merge into ${where} → 2-reviewer review (Opus 5.5 high) → fix → merge, then auto mode turns off.`)) return
   // No picks → no list: the loop takes whatever the AFK frontier is when it starts.
   await runLoop(p, pickedFrontier.value.length ? keys : undefined).catch(() => {})
   picked.value = new Set()
@@ -328,7 +338,7 @@ function dispatchFor(t: Ticket) {
         <span :class="counts.claimed ? 'text-info' : 'text-muted'">{{ counts.claimed }} in progress</span>
         <span class="text-muted">·</span>
         <template v-if="counts.records">
-          <span class="text-warning">{{ counts.records }} review {{ counts.records === 1 ? 'record' : 'records' }}</span>
+          <span class="text-warning">{{ counts.records }} {{ project?.mode === 'monitor' ? (counts.records === 1 ? 'finding' : 'findings') : `review ${counts.records === 1 ? 'record' : 'records'}` }}</span>
           <span class="text-muted">·</span>
         </template>
         <template v-if="counts.notTakeable">
@@ -396,7 +406,7 @@ function dispatchFor(t: Ticket) {
               One session ({{ pickedFrontier.length }})
             </UButton>
           </UTooltip>
-          <UTooltip v-if="!autoOn && herdrUp && mode === 'standard'" :text="loopHint">
+          <UTooltip v-if="!autoOn && herdrUp && (mode === 'standard' || mode === 'prreview')" :text="loopHint">
             <UButton
               icon="i-lucide-repeat-1"
               variant="soft"
@@ -558,6 +568,7 @@ function dispatchFor(t: Ticket) {
                 <span class="w-16 shrink-0 font-mono text-xs text-muted">{{ t.key }}</span>
                 <span class="truncate text-sm">{{ t.title }}</span>
                 <UBadge v-if="t.status === 'merged'" color="secondary" variant="subtle" size="sm" class="shrink-0" icon="i-lucide-git-merge">Merged</UBadge>
+                <TicketTags :ticket="t" />
                 <template v-if="g.key === 'blocked' && blockersOf(t).length">
                   <span class="ml-auto shrink-0 text-xs text-muted">blocked by</span>
                   <UBadge

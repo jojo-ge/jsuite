@@ -86,6 +86,7 @@ const overridden = (kind: PromptKind) => !!stored.value[kind]
 // The values a preview renders with: this project's real ones where we have
 // them, stand-ins for the ticket (there is no ticket at either scope).
 const sampleVars = computed<PromptVars>(() => ({
+  ...(props.project?.vars ?? {}),
   key: 'TICK-42',
   title: 'Persist the cart across sessions',
   branch: 'tick-42-persist-the-cart',
@@ -98,6 +99,11 @@ const sampleVars = computed<PromptVars>(() => ({
   keys: 'TICK-42, TICK-43',
   handoffs: '1. TICK-42 — Persist the cart across sessions …\n2. TICK-43 — Restore it on sign-in …',
   worktreeGuide: worktreeGuideUrl(props.project?.repoPath || props.project?.repo || props.codebase?.path || '~/code/checkout'),
+  monitorKey: 'MON-3',
+  monitorName: 'Production errors',
+  monitorPurpose: 'new errors in production since the last run',
+  monitorUrl: monitorApiUrl('MON-3'),
+  monitorsUrl: monitorsApiUrl(props.project?.repoPath || props.project?.repo || props.codebase?.path || '~/code/checkout'),
 }))
 
 // What this kind fires today, at this scope — the draft if you've typed one,
@@ -225,6 +231,12 @@ function fillFromInherited(kind: PromptKind) {
                 :text="PROMPT_VAR_HINTS[v]"
               >
                 <code class="cursor-help rounded bg-elevated px-1.5 py-0.5 font-mono text-xs text-muted">{{ promptVarToken(v) }}</code>
+              </UTooltip>
+              <UTooltip
+                v-if="PROMPT_KIND_META[kind].level !== 'codebase'"
+                text="A variable set on the project renders by its name. Every hand-off of a project with variables also ends by naming them, so a template only needs one to say something specific about it. A name the project hasn't set is left as typed."
+              >
+                <span class="cursor-help text-xs text-dimmed">+ the project's own variables, e.g. <code class="font-mono">{{ promptVarToken('slot_environment') }}</code></span>
               </UTooltip>
             </div>
 

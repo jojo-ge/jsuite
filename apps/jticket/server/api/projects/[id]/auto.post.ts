@@ -4,9 +4,14 @@
 // Body: { enabled?: boolean, stopRequested?: boolean, retry?: boolean,
 //         once?: boolean, tickets?: string[] }
 //   enabled: true   — start looping (409 with the reason when the project
-//                     can't: not standard mode, no repo, no integration
-//                     branch, shared with us by someone else, already on,
-//                     or a /jrunplan build in progress)
+//                     can't: not a build or PR review project, no repo, no
+//                     integration branch, shared with us by someone else,
+//                     already on, or a /jrunplan build in progress). On a PR
+//                     review project the loop fixes the review's findings on
+//                     the local mirror of the PR head (never pushed): 409
+//                     with no pull request yet or while its review is out,
+//                     and its open in-scope findings still labelled HITL
+//                     become AFK first (releaseReviewFindings)
 //     once          — with enabled: true, run one loop and then turn off (the
 //                     board's "Run as loop")
 //     tickets       — with enabled: true, limit the first loop to these keys;
@@ -87,6 +92,10 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 409, statusMessage: `the plan has no ${PLAN_STEP_LABELS.implement} step — nothing would run` })
     }
   }
+
+  // A review project's findings were filed HITL while its board held only
+  // records: starting the loop there hands the in-scope ones to agents.
+  if (enabling) releaseReviewFindings(store, project)
 
   // The picks a one-loop run is limited to — only the ones the loop could take.
   let only: string[] | undefined

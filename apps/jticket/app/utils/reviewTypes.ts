@@ -26,12 +26,13 @@
 // An AGREEMENT review (a PR review project's Review tab) filters the same way —
 // only what every reviewer raised survives — but hands the agreed findings
 // back here as findings, with an approvability assessment. The server files
-// each one on the project as a RECORD-ONLY ticket as it lands (a rerun
-// matches the project's open finding tickets rather than duplicating them):
-// the code under review is someone else's pull request, so nothing is fixed
-// and those tickets are never dispatched. The human reads them in jTicket's
-// Review tab and picks which finding tickets to post to the PR (always as a
-// COMMENT review — jReview never approves).
+// each one on the project as a ticket as it lands (a rerun matches the
+// project's open finding tickets rather than duplicating them). The pull
+// request is someone else's and is never changed; the human reads the
+// findings in jTicket's Review tab and picks which finding tickets to post to
+// the PR (always as a COMMENT review — jReview never approves), and may have
+// them fixed locally on the project's mirror of the PR head (the board, the
+// jButton). A plan review's finding tickets are record-only.
 //
 // Any consensus or agreement review may ask for ADVERSARIAL VERIFICATION
 // (`verify`): before anything is filed or handed back, the consensus session
@@ -93,8 +94,8 @@ export interface ReviewContext {
 
 /**
  * Set on an agreement review (see the header): findings every reviewer raised
- * are handed back as findings and filed on the project as record-only
- * tickets. `considered`/`kept` are the consensus session's counts.
+ * are handed back as findings and filed on the project as tickets
+ * (record-only on a plan review project). `considered`/`kept` are the consensus session's counts.
  */
 export interface ReviewAgreement {
   /** Which of the project's reviews this is (1-based), for titles. */
@@ -290,6 +291,12 @@ export interface Review {
   reviewSkill?: string
   /** The commit HEAD was when the review started — what PR comments anchor to. */
   headSha?: string
+  /**
+   * The PR's own head at that moment, set only when it differs from
+   * `headSha`: a PR review project's branch carrying local fixes on top of
+   * the PR. GitHub knows this commit and not `headSha`, so a post anchors to it.
+   */
+  prHeadSha?: string
   /** The consensus session's approvability assessment (agreement reviews). */
   assessment?: ReviewAssessment
   /** Every Post to PR press, oldest first. */

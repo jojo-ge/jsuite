@@ -64,7 +64,7 @@ export interface PrReviewPayload {
  * `inline: false` puts every finding in the body (the 422 retry).
  */
 export function buildPrReview(
-  review: Pick<Review, 'headSha'>,
+  review: Pick<Review, 'headSha' | 'prHeadSha'>,
   findings: Finding[],
   body: string,
   anchors: Map<string, Set<number>>,
@@ -87,12 +87,19 @@ export function buildPrReview(
     )
   }
   return {
-    ...(review.headSha ? { commit_id: review.headSha } : {}),
+    ...(postCommit(review) ? { commit_id: postCommit(review) } : {}),
     event: REVIEW_EVENT,
     body: parts.filter(Boolean).join('\n\n'),
     comments,
   }
 }
+
+/**
+ * The commit a post anchors to: the PR's own head when the review read a
+ * branch with local fixes on top of it (GitHub has never seen those commits),
+ * else the commit the review started on.
+ */
+export const postCommit = (review: Pick<Review, 'headSha' | 'prHeadSha'>) => review.prHeadSha || review.headSha || ''
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
@@ -106,7 +113,8 @@ export async function postPrReview(review: Review, findings: Finding[], body: st
   if (!pr) throw createError({ statusCode: 409, message: `not a GitHub pull request URL: ${review.pr.url}` })
   if (!findings.length && !body.trim()) throw createError({ statusCode: 400, message: 'nothing to post — pick a finding or write a summary' })
 
-  const anchors = review.headSha ? await changedLines(review.repoPath, review.base, review.headSha) : new Map<string, Set<number>>()
+  const commit = postCommit(review)
+  const anchors = commit ? await changedLines(review.repoPath, review.base, commit) : new Map<string, Set<number>>()
   const path = `repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/reviews`
   const send = async (payload: PrReviewPayload) => JSON.parse(await gh(['api', '--method', 'POST', path, '--input', '-'], JSON.stringify(payload), review.repoPath))
 

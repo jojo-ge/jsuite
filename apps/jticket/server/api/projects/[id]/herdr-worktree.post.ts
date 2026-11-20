@@ -2,6 +2,7 @@
 // 'PROJ-n · worktree' tab in the project's workspace, running claude with the
 // 'worktree:connect' prompt — check the branch out in a worktree the
 // codebase's way, set it up, and POST the link back. Created --no-focus.
+// Runs on Sonnet 5.5 (CONNECT_MODEL), like the connect a cut dispatches.
 //
 // Refused (409) until the codebase has a worktree guide: the connect prompt's
 // whole job is to follow it. The kickoff lives on codebase settings.
@@ -28,5 +29,5 @@ export default defineEventHandler(async (event) => {
   }
 
   // 'PROJ-n · worktree' tab, locked and logged like every other project session.
-  return dispatchProjectSession(project, 'worktree', prompt, { agent: `worktree-${project.key}` })
+  return dispatchProjectSession(project, 'worktree', prompt, { agent: `worktree-${project.key}`, model: CONNECT_MODEL })
 })

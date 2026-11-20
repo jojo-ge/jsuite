@@ -2,6 +2,7 @@
 import type { Project } from '~/composables/useTracker'
 import { moveBy, moveTo, sortByOrder } from '~/utils/projectOrder'
 import { isDraftTicket } from '~/utils/ticketPlan'
+import { projectDoneState } from '~/utils/projectDone'
 
 useHead({ title: 'Projects' })
 
@@ -50,20 +51,20 @@ function ticketsFor(projectId: string | null) {
   return tickets.value.filter((t) => t.projectId === projectId && !isDraftTicket(t))
 }
 
-// A project is finished once it has tickets and none of them are outstanding.
-// An empty project counts as in progress — there's nothing done about it, it
-// just hasn't been broken down yet.
-function isDone(projectId: string) {
-  const ts = ticketsFor(projectId)
-  return ts.length > 0 && ts.every((t) => isFinished(t.status))
+// A project is done once someone marked it done (the project page's Mark
+// done button) — or, for one nobody marked, once it has tickets and none of
+// them are outstanding. An empty, unmarked project counts as in progress —
+// there's nothing done about it, it just hasn't been broken down yet.
+function isDone(project: Project) {
+  return !!projectDoneState(project, ticketsFor(project.id))
 }
 
 // Three sections: what's still moving in your order (the top three as cards,
 // the rest as rows), the Project backlog you've hidden, and finished projects
 // folded at the bottom. A finished project is only ever in Done, hidden or not.
-const activeProjects = computed(() => sortByOrder(projects.value.filter((p) => !isDone(p.id) && !p.hidden)))
-const hiddenProjects = computed(() => sortByOrder(projects.value.filter((p) => !isDone(p.id) && p.hidden)))
-const doneProjects = computed(() => projects.value.filter((p) => isDone(p.id)))
+const activeProjects = computed(() => sortByOrder(projects.value.filter((p) => !isDone(p) && !p.hidden)))
+const hiddenProjects = computed(() => sortByOrder(projects.value.filter((p) => !isDone(p) && p.hidden)))
+const doneProjects = computed(() => projects.value.filter((p) => isDone(p)))
 const showDone = ref(false)
 const showHidden = ref(true)
 // How many of the top of your order render as full cards.
@@ -246,7 +247,7 @@ async function setHidden(project: Project, hidden: boolean) {
           <UIcon :name="hiddenProjects.length ? 'i-lucide-eye-off' : 'i-lucide-party-popper'" class="size-8 text-muted" />
           <p class="font-medium">Nothing active</p>
           <p class="text-sm text-muted">
-            {{ hiddenProjects.length ? 'Everything open is in the Project backlog — unhide one to bring it back.' : 'Every project has all its tickets done.' }}
+            {{ hiddenProjects.length ? 'Everything open is in the Project backlog — unhide one to bring it back.' : 'Every project is done.' }}
           </p>
         </div>
 

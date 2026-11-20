@@ -38,3 +38,18 @@ export const TICKETPLAN_EFFORT = process.env.JTICKET_TICKETPLAN_EFFORT?.trim() |
 
 /** The Diff tab's Build tour — the latest Opus: it reads the whole change and writes 20–40 notes on its logic. */
 export const TOUR_MODEL = process.env.JTICKET_TOUR_MODEL?.trim() || 'claude-opus-5-5'
+
+/** The integration branch's connect session (after a cut, or the Connect worktree button) — Sonnet 5.5: it follows the codebase's worktree guide step by step, nothing to design. */
+export const CONNECT_MODEL = process.env.JTICKET_CONNECT_MODEL?.trim() || 'claude-sonnet-5-5'
+
+/** A monitor's setup and the Monitors page's Discover — Fable 5.2 at high effort: it explores a codebase's tooling and designs a check that holds up run after run. */
+export const MONITOR_SETUP_MODEL = process.env.JTICKET_MONITOR_SETUP_MODEL?.trim() || 'claude-fable-5-2'
+export const MONITOR_SETUP_EFFORT = process.env.JTICKET_MONITOR_SETUP_EFFORT?.trim() || 'high'
+
+/** Every monitor run — Opus 5.5 at high effort: it follows the recipe and judges what in the answer matters. */
+export const MONITOR_MODEL = process.env.JTICKET_MONITOR_MODEL?.trim() || 'claude-opus-5-5'
+export const MONITOR_EFFORT = process.env.JTICKET_MONITOR_EFFORT?.trim() || 'high'
+
+/** A done project's retro — the latest Opus at high effort: it reads a project's worth of session digests and the transcripts behind the rough ones. */
+export const RETRO_MODEL = process.env.JTICKET_RETRO_MODEL?.trim() || 'claude-opus-5-5'
+export const RETRO_EFFORT = process.env.JTICKET_RETRO_EFFORT?.trim() || 'high'

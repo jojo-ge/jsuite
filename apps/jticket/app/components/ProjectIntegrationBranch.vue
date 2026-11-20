@@ -91,8 +91,27 @@ watch(
   { immediate: true },
 )
 const cutBaseName = computed(() => (cutBase.value === DEFAULT_BASE ? gh.value?.defaultBranch ?? 'the default branch' : cutBase.value))
+
+// Cut, then connect. The cut puts the branch nowhere; the connect session
+// checks it out where the codebase's worktree guide and the project's
+// variables say (~/utils/projectVars.ts). Offered once the codebase has a
+// guide, and ticked from the start for a project that has variables — it has
+// said where it lives.
+const varPairs = computed(() => Object.entries(props.project.vars ?? {}))
+const { data: worktree } = useFetch<{ guide: { state: 'missing' | 'ready' | 'stale' } }>(
+  () => `/api/projects/${props.project.id}/worktree`,
+  { lazy: true, server: false },
+)
+const canConnect = computed(() => !!worktree.value && worktree.value.guide.state !== 'missing')
+const connectOnCut = ref(varPairs.value.length > 0)
+watch(() => varPairs.value.length > 0, (has) => { connectOnCut.value = has })
 function cut() {
-  cutBranch(props.project.id, branchName.value, cutBase.value === DEFAULT_BASE ? undefined : cutBase.value)
+  cutBranch(
+    props.project.id,
+    branchName.value,
+    cutBase.value === DEFAULT_BASE ? undefined : cutBase.value,
+    canConnect.value ? connectOnCut.value : false,
+  )
 }
 
 // ── The branch against its base ──
@@ -295,6 +314,19 @@ async function useBranch(name: string) {
             or use an existing branch
           </UButton>
         </div>
+        <div v-if="canConnect || varPairs.length" class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <UTooltip
+            v-if="canConnect"
+            text="After the cut, an agent checks the branch out where the codebase's worktree guide and this project's variables say, and records the link here."
+          >
+            <UCheckbox v-model="connectOnCut" label="then connect it to a worktree" />
+          </UTooltip>
+          <span v-else class="text-xs text-warning">
+            This codebase has no worktree guide yet, so nothing will act on the variables — run its kickoff from Codebase settings.
+          </span>
+          <span v-for="[name, value] in varPairs" :key="name" class="rounded-full border border-default bg-elevated/40 px-2 py-0.5 font-mono text-xs">{{ name }}={{ value }}</span>
+          <UButton v-if="!varPairs.length" size="xs" color="neutral" variant="ghost" icon="i-lucide-braces" @click="emit('configure')">Set variables</UButton>
+        </div>
       </div>
 
       <template v-else>
@@ -307,6 +339,7 @@ async function useBranch(name: string) {
             <NuxtLink v-if="stack.upstreamProject" :to="`/projects/${stack.upstreamProject.key}`" class="hover:underline">{{ stack.upstreamProject.key }}</NuxtLink>{{ ' ' }}<span class="font-mono">{{ stack.baseBranch }}</span> · local PRs land here
           </span>
           <span v-else class="text-xs text-muted">off {{ gh.baseBranch || gh.defaultBranch }} · local PRs land here</span>
+          <span v-for="[name, value] in varPairs" :key="name" class="rounded-full border border-default bg-elevated/40 px-2 py-0.5 font-mono text-xs" title="A project variable — named in every hand-off; edit it in the project's settings">{{ name }}={{ value }}</span>
           <div class="ml-auto flex items-center gap-1">
             <UButton :to="gh.branch.diffUrl" icon="i-lucide-git-compare" size="xs" color="neutral" variant="ghost">
               Diff

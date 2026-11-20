@@ -4,8 +4,10 @@ import type { Project, Store, Ticket } from '../server/utils/store'
 
 // The record-only dispatch rule at the doors themselves (TICK-944): every
 // ticket dispatch — a card's herdr button, Run all, One session — goes through
-// dispatchTicketSession or dispatchBatchSession, and both refuse a PR review
-// project's ticket before anything reaches herdr. The rule is tests/reviewFindings.test.ts.
+// dispatchTicketSession or dispatchBatchSession, and both refuse a plan review
+// project's ticket before anything reaches herdr. (A PR review project's
+// ticket is work — fixed on its local mirror of the PR head — and goes
+// through.) The rule is tests/reviewFindings.test.ts.
 
 // The dispatch module reads Nitro's auto-imports as globals; these are the two
 // the refusals reach. Nothing past the guard runs, so herdr is never touched.
@@ -18,7 +20,7 @@ beforeAll(async () => {
   dispatch = await import('../server/utils/herdrDispatch')
 })
 
-const project = { id: 'p1', key: 'PROJ-7', title: 'PR #12', mode: 'prreview', repo: '/tmp/nowhere', share: null } as unknown as Project
+const project = { id: 'p1', key: 'PROJ-7', title: 'Review of the plan', mode: 'planreview', repo: '/tmp/nowhere', share: null } as unknown as Project
 const ticket = (key: string, labels: string[], finding?: Ticket['finding']) =>
   ({ id: key, key, projectId: 'p1', labels, description: '', transfer: '', owner: '', origin: '', ...(finding ? { finding } : {}) }) as unknown as Ticket
 const record = ticket('TICK-9', ['hitl', 'jreview', 'review:finding'], { review: 'run-1', id: 'f1', severity: 'high', category: 'correctness' })
@@ -40,7 +42,7 @@ describe('dispatching a record-only ticket', () => {
     })
     await expect(dispatch.dispatchBatchSession(store, project, [note], 'work these')).rejects.toMatchObject({
       statusCode: 409,
-      statusMessage: expect.stringMatching(/TICK-3 is a note on PROJ-7, a PR review project/),
+      statusMessage: expect.stringMatching(/TICK-3 is a note on PROJ-7, a plan review project/),
     })
   })
 })

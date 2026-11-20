@@ -1,15 +1,20 @@
 // PR review projects — a jTicket project pointed at one GitHub pull request
-// (mode 'prreview'), whose job is to review that PR, never to change it.
+// (mode 'prreview'), whose job is to review that PR. The pull request itself
+// is never changed: what a review finds can be fixed LOCALLY, on the
+// project's mirror of the PR head (prBranchName), from the board or by the
+// jButton — local PRs merged into that branch, which nothing pushes.
 //
 // There is no plan and no setup: the project's Review tab starts ONE
 // agreement review of the PR's diff (POST /api/projects/:id/reviews) — 2–4
 // reviewers, then a consensus session that keeps what every reviewer raised,
 // has each finding adversarially verified, judges approvability and writes
-// the summary. The server files each finding on the project as a record-only
-// ticket (app/utils/reviewFindings.ts); the human reads the verdict and the
-// summary in the Review tab and posts what they pick to the PR. Starting
-// again (Rerun) re-fetches the PR head first, and matches the open finding
-// tickets rather than duplicating them.
+// the summary. The server files each finding on the project as a ticket
+// (app/utils/reviewFindings.ts); the human reads the verdict and the
+// summary in the Review tab and posts what they pick to the PR — or has them
+// fixed locally. Starting again (Rerun) re-fetches the PR head first — merged
+// into the branch, not over it, once the branch carries local fixes
+// (carriesLocalFixes) — and matches the open finding tickets rather than
+// duplicating them.
 //
 // What the project remembers is the PR and one record per review it started
 // (`runs`). Pure: no Nuxt, no I/O — tests/reviewsBoard.test.ts.
@@ -28,13 +33,30 @@ export interface PrInfo {
   isDraft: boolean
   /** OPEN | CLOSED | MERGED */
   state: string
-  /** The PR head when it was last fetched — what the project's branch points at. */
+  /** The PR's own head when it was last fetched — what the project's branch points at, until local fixes are merged on top of it. */
   headSha: string
   fetchedAt: string
 }
 
 /** The local branch a PR review project keeps the PR head on — its integration branch. Never pushed. */
 export const prBranchName = (n: number) => `jreview/pr-${n}`
+
+/**
+ * Where a re-fetch keeps the PR's own head once the local branch carries
+ * fixes: a remote-tracking ref beside it (refs/remotes/origin/<this>), so the
+ * branch is merged into rather than overwritten.
+ */
+export const prHeadRefName = (n: number) => `pull/${n}/head`
+
+/**
+ * Whether the project's branch holds work the PR doesn't: its tip is no
+ * longer the PR head it was last fetched to (fix PRs were merged on top). A
+ * branch like that is never force-fetched over — the new PR head is merged
+ * in. With no branch, or no head on record, it is a plain mirror.
+ */
+export function carriesLocalFixes(localTip: string | null | undefined, fetchedHead: string | null | undefined): boolean {
+  return !!localTip && !!fetchedHead && localTip !== fetchedHead
+}
 
 // ── The review ──────────────────────────────────────────────────────────────
 

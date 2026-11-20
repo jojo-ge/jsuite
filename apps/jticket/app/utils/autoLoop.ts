@@ -5,16 +5,19 @@
 // One loop:
 //
 //   implementing   the AFK frontier, snapshotted at loop start, each ticket
-//                  dispatched into herdr (Opus); waits until all are finished.
+//                  in a session of its own (Opus 5.5 high) — at most
+//                  STEP_SESSIONS_MAX at once, the rest queued in key order and
+//                  started as sessions free; waits until all are finished.
 //                  Finished with no PR in sight, it looks again twice, 20s
 //                  apart, before deciding there is nothing to merge — an agent
 //                  may still be opening one
 //   merging        the merge sweep over those tickets' local PRs (Sonnet);
 //                  waits for the sweep to report back (POST …/auto/merge-report),
 //                  then moves on if every PR landed, or pauses if any didn't
-//   reviewing      a 2-reviewer consensus review in jReview over this loop's
-//                  diff (baseSha...integration tip); its consensus session
-//                  files the findings BOTH reviewers raised as tickets here
+//   reviewing      a 2-reviewer consensus review (Opus 5.5 high) over this
+//                  loop's diff (baseSha...integration tip); its consensus
+//                  session files the findings BOTH reviewers raised as
+//                  tickets here
 //   fixing         those tickets dispatched (Opus); waits until finished
 //   merging-fixes  the merge sweep over the fix PRs
 //
@@ -32,6 +35,13 @@
 //                  'outcome'-labelled doc, then reports back
 //                  (POST …/auto/outcome-report); the Graphs page shows it
 //
+// A PR review project runs the same loop over its findings (world.
+// reviewProject): the fixes are local PRs merged into its mirror of the PR
+// head, which nothing pushes. Its HITL tickets are findings left for the
+// human to read, not work the loop waits for — so when no AFK ticket is left
+// on the frontier auto mode turns off instead of pausing, and there is no
+// outcome report (the project built nothing of its own).
+//
 // The watchdog (implementing / fixing): a ticket the loop dispatched must never
 // hang unfinished and hold the loop. Each tick reads its herdr agent. Stopped
 // (idle, done, blocked) with the ticket still open for STALL_NUDGE_MS → the
@@ -46,8 +56,8 @@
 // minutes, not a night.
 //
 // Orchestration: how implementing / fixing hand their tickets to herdr.
-// 'sessions' (the default) is the above — one session per ticket, all at
-// once. 'orchestrated' trades wall clock for load: Fable orchestrator
+// 'sessions' (the default) is the above — one session per ticket,
+// STEP_SESSIONS_MAX at once. 'orchestrated' trades wall clock for load: Fable orchestrator
 // sessions (/jorchestrate) — one, or `orchestrators` side by side, the phase's
 // AFK tickets shared out between them round-robin (`splitShares`) — work
 // their tickets through subagents inside their own claude process, deciding
@@ -74,7 +84,8 @@
 // dispatched; one not on the frontier yet waits) under the step's concurrency
 // rule — the step's ticket list is a queue, and own-agent tickets go out in
 // that order only while fewer than `stepSoloSlots` of them are running
-// (`soloQueue`); the plain loop caps only its fixing phase, at FIX_SESSIONS_MAX — merge is 'merging' over the
+// (`soloQueue`); the plain loop holds its implementing phase to the same
+// STEP_SESSIONS_MAX and its fixing phase to FIX_SESSIONS_MAX — merge is 'merging' over the
 // plan's open PRs, review is 'reviewing' from the step's checkpoint and always
 // runs on through 'fixing' and 'merging-fixes', and gate is 'gate' until the
 // human presses Continue. Where the loop would move to its next phase, a plan
@@ -97,6 +108,7 @@ import {
   GROUP_MIN,
   PLAN_BUDGET_MAX,
   PLAN_ORCHESTRATORS_MAX,
+  STEP_SESSIONS_MAX,
   coerceDispatch,
   coerceRunPlan,
   groupRunnerOf,
@@ -716,6 +728,13 @@ export interface AutoWorld {
   agents?: Record<string, AutoAgentSeen>
   /** Orchestrated mode: herdr's view of each dispatched orchestrator, by slot — a slot missing = unknown, left alone. */
   orchestrators?: Record<number, AutoAgentSeen>
+  /**
+   * A PR review project: the loop fixes its findings on the local mirror of
+   * the PR head. With nothing AFK left on the frontier it is finished (its
+   * HITL tickets are findings for the human to read, not work to wait for),
+   * and it writes no outcome report.
+   */
+  reviewProject?: boolean
 }
 
 export type AutoAgentSeen = 'working' | 'stopped' | 'gone'
@@ -756,7 +775,7 @@ export type AutoStep =
   | { kind: 'nextPlanStep'; tip: string }
   | { kind: 'finishPlan'; report: boolean }
 
-const finished = (t: AutoWorldTicket | undefined) => !t || t.status === 'done' || t.status === 'merged'
+const finished = (t: Pick<AutoWorldTicket, 'status'> | undefined) => !t || t.status === 'done' || t.status === 'merged'
 const landed = (p: AutoWorldPr | undefined) => !p || p.status === 'merged' || p.status === 'closed'
 const byKey = (a: string, b: string) => {
   const n = (k: string) => Number(k.split('-').pop())
@@ -789,13 +808,16 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // report, whether or not a stop was asked for (an empty project has
       // nothing to report).
       const open = world.tickets.filter((t) => !finished(t))
-      if (!open.length) return world.tickets.length ? { kind: 'enterReport' } : { kind: 'complete' }
+      if (!open.length) return world.tickets.length && !world.reviewProject ? { kind: 'enterReport' } : { kind: 'complete' }
       // Between loops: nothing is in flight, so a stop takes effect now.
       if (state.stopRequested) return { kind: 'turnOff' }
       if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
       const picked = (t: AutoWorldTicket) => !state.only.length || state.only.includes(t.key)
       const afk = world.tickets.filter((t) => t.frontier && !t.hitl && picked(t)).map((t) => t.key).sort(byKey)
       if (afk.length) return { kind: 'startLoop', tickets: afk, baseSha: world.tip }
+      // A review project's remaining tickets are findings nobody is asked to
+      // work: with nothing left for an agent, the run is over.
+      if (world.reviewProject) return { kind: 'complete' }
       if (state.paused?.reason === 'waiting-human') return { kind: 'wait', pending: open.map((t) => t.key), note: state.paused.detail }
       if (state.only.length) {
         return {
@@ -1333,18 +1355,18 @@ function slotStep(o: AutoOrchestrator, index: number, world: AutoWorld, mine: st
  * the ones on the frontier that wait for a session. A fixing phase (a
  * review's fix tickets, plan or plain loop) runs FIX_SESSIONS_MAX at once:
  * a review that files a dozen fixes must not start a dozen worktrees and
- * test suites at the same moment. Only the plain loop's implementing phase
- * has no cap: there every undispatched ticket is ready.
+ * test suites at the same moment. The plain loop's implementing phase is
+ * held to STEP_SESSIONS_MAX, the same ceiling as a plan step of own agents;
+ * its tickets were the frontier when the loop started, so none waits on that.
  */
 export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, solo: string[]): { ready: string[]; queued: string[] } {
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
   const step = implementStep(state)
   const fixing = state.phase === 'fixing' || state.phase === 'arch-fixing'
   const waiting = solo.filter((k) => !state.dispatched[k])
-  if (!step && !fixing) return { ready: waiting, queued: [] }
   const eligible = step ? waiting.filter((k) => ticket(k)?.frontier) : waiting
   const running = solo.filter((k) => state.dispatched[k] && !finished(ticket(k))).length
-  const slots = step ? stepSoloSlots(stepGroups(step).length) : FIX_SESSIONS_MAX
+  const slots = step ? stepSoloSlots(stepGroups(step).length) : fixing ? FIX_SESSIONS_MAX : STEP_SESSIONS_MAX
   const free = Math.max(0, slots - running)
   return { ready: eligible.slice(0, free), queued: eligible.slice(free) }
 }
@@ -1472,6 +1494,25 @@ export function autoPending(state: AutoLoop): { tickets: string[]; prs: string[]
   if (state.phase === 'fixing' || state.phase === 'arch-fixing') return { tickets: state.fixTickets, prs: [] }
   if (isMergePhase(state.phase)) return { tickets: [], prs: state.prs }
   return { tickets: [], prs: [] }
+}
+
+/**
+ * What the phase in progress is waiting on the human for: its open HITL
+ * tickets, which the engine waits on and never dispatches. `only` = nothing
+ * else is open in the phase, so the run stands still until they're done.
+ * Null when auto is off or the phase has none.
+ */
+export interface HumanWait {
+  tickets: string[]
+  only: boolean
+}
+export function humanWait(state: AutoLoop | null | undefined, tickets: Array<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl'>>): HumanWait | null {
+  if (!state?.enabled) return null
+  const byTicket = new Map(tickets.map((t) => [t.key, t]))
+  // A ticket that no longer exists counts as finished, as it does for the engine.
+  const open = phaseTickets(state).filter((k) => !finished(byTicket.get(k)))
+  const mine = open.filter((k) => byTicket.get(k)!.hitl)
+  return mine.length ? { tickets: mine, only: mine.length === open.length } : null
 }
 
 // ── Herdr cleanup ───────────────────────────────────────────────────────────

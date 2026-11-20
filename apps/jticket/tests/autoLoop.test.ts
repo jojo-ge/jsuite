@@ -1,11 +1,13 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   FIX_SESSIONS_MAX,
+  soloQueue,
   claimVerdict,
   coerceAutoLoop,
   coerceOrchestration,
   effectiveOrchestration,
   finishLoop,
+  humanWait,
   isMergePhase,
   MERGE_PHASES,
   newAutoLoop,
@@ -28,7 +30,7 @@ import {
   inFlightOf,
   slotTickets,} from '../app/utils/autoLoop'
 
-import { newPlanStep, type PlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
+import { STEP_SESSIONS_MAX, newPlanStep, type PlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 
 const AT = '2026-09-24T00:00:00.000Z'
 
@@ -322,6 +324,49 @@ describe('recordMergeReport — a merge sweep reports back in every merge phase'
     expect(() => recordMergeReport(project(loop({ phase: 'arch-merging' })), { unmerged: [] })).toThrow(owed)
     expect(() => recordMergeReport(project(loop({ phase: 'arch-merging', mergeDispatchedAt: AT, enabled: false })), { unmerged: [] })).toThrow(owed)
     expect(isMergePhase('arch-fixing')).toBe(false)
+  })
+})
+
+describe('the loop\'s implementing phase runs STEP_SESSIONS_MAX sessions at once', () => {
+  const keys = ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6']
+  const implementing = loop({ phase: 'implementing', tickets: keys, baseSha: 'sha-base' })
+
+  it('dispatches four tickets, queues the rest in key order, and sends the next as one finishes', () => {
+    expect(STEP_SESSIONS_MAX).toBe(4)
+    expect(planStep(implementing, world({ tickets: keys.map((k) => t(k)) }))).toEqual({ kind: 'dispatchTickets', keys: ['T-1', 'T-2', 'T-3', 'T-4'] })
+    const four = { ...implementing, dispatched: { 'T-1': AT, 'T-2': AT, 'T-3': AT, 'T-4': AT } }
+    const busy = world({ tickets: keys.map((k) => t(k, k <= 'T-4' ? { status: 'in_progress', claimed: true } : {})) })
+    expect(planStep(four, busy)).toMatchObject({ kind: 'wait', note: 'T-5, T-6 queued — start as a session frees' })
+    const oneDone = world({ tickets: keys.map((k) => t(k, k === 'T-2' ? { status: 'done' } : k <= 'T-4' ? { status: 'in_progress', claimed: true } : {})) })
+    expect(planStep(four, oneDone)).toEqual({ kind: 'dispatchTickets', keys: ['T-5'] })
+  })
+
+  it('holds a hand-claimed ticket of the loop in the queue like any other', () => {
+    // The loop's tickets were its frontier when it started: none waits on the frontier again.
+    const q = soloQueue(implementing, world({ tickets: keys.map((k) => t(k, { frontier: false })) }), keys)
+    expect(q).toEqual({ ready: ['T-1', 'T-2', 'T-3', 'T-4'], queued: ['T-5', 'T-6'] })
+  })
+})
+
+describe('a PR review project — the loop fixes its findings and stops when no AFK one is left', () => {
+  const review = (patch: Partial<AutoWorld> = {}) => world({ reviewProject: true, ...patch })
+
+  it('starts a loop over the AFK findings like any other project', () => {
+    const step = planStep(loop(), review({ tickets: [t('T-2'), t('T-1'), t('T-3', { hitl: true })] }))
+    expect(step).toEqual({ kind: 'startLoop', tickets: ['T-1', 'T-2'], baseSha: 'sha-base' })
+  })
+
+  it('is finished — not waiting on the human — once only HITL findings are open', () => {
+    // An out-of-scope finding stays HITL for the human to read; it is not work the loop waits for.
+    const left = [t('T-1', { status: 'done', frontier: false }), t('T-3', { hitl: true })]
+    expect(planStep(loop(), review({ tickets: left }))).toEqual({ kind: 'complete' })
+    expect(planStep(loop(), world({ tickets: left }))).toMatchObject({ kind: 'pause', reason: 'waiting-human' })
+  })
+
+  it('writes no outcome report when every ticket is finished', () => {
+    const done = [t('T-1', { status: 'done', frontier: false })]
+    expect(planStep(loop(), review({ tickets: done }))).toEqual({ kind: 'complete' })
+    expect(planStep(loop(), world({ tickets: done }))).toEqual({ kind: 'enterReport' })
   })
 })
 
@@ -753,5 +798,37 @@ describe('run plan — continuing a stopped run', () => {
     // Every step the stopped run finished was removed: it starts over, but keeps the plan's start checkpoint.
     const fresh = plan(step('s9', 'implement', ['T-3']))
     expect(resumePlanRun(resume, fresh)).toMatchObject({ cursor: 0, planLog: [], checkpoints: { start: 'sha-0', s1: 'sha-1', s2: 'sha-2' } })
+  })
+})
+
+describe('humanWait — what the phase in progress is waiting on the human for', () => {
+  it('names the open HITL tickets of an implementing step, and whether anything else is still open', () => {
+    const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3'] })
+    const tickets = [t('T-1', { hitl: true }), t('T-2', { status: 'in_progress' }), t('T-3', { hitl: true, status: 'done' })]
+    expect(humanWait(state, tickets)).toEqual({ tickets: ['T-1'], only: false })
+    // The AFK ticket lands: only the human's is left, and the step stands still on it.
+    expect(humanWait(state, [tickets[0]!, t('T-2', { status: 'merged' }), tickets[2]!])).toEqual({ tickets: ['T-1'], only: true })
+  })
+
+  it('reads the fix tickets while a review step is fixing', () => {
+    const state = loop({ phase: 'arch-fixing', tickets: ['T-1'], fixTickets: ['T-8', 'T-9'] })
+    expect(humanWait(state, [t('T-1', { hitl: true }), t('T-8', { hitl: true }), t('T-9')])).toEqual({ tickets: ['T-8'], only: false })
+  })
+
+  it('is null when nothing waits on the human', () => {
+    const hitl = [t('T-1', { hitl: true })]
+    // Auto off, no state, a phase with no tickets of its own, every HITL ticket finished, a ticket that is gone.
+    expect(humanWait(loop({ enabled: false, phase: 'implementing', tickets: ['T-1'] }), hitl)).toBeNull()
+    expect(humanWait(null, hitl)).toBeNull()
+    expect(humanWait(loop({ phase: 'merging', tickets: ['T-1'] }), hitl)).toBeNull()
+    expect(humanWait(loop({ phase: 'implementing', tickets: ['T-1'] }), [t('T-1', { hitl: true, status: 'done' })])).toBeNull()
+    expect(humanWait(loop({ phase: 'implementing', tickets: ['T-1', 'T-2'] }), [t('T-2')])).toBeNull()
+  })
+
+  it('agrees with the engine: the step it reports is the one planStep waits in', () => {
+    const state = loop({ phase: 'implementing', tickets: ['T-1'] })
+    const w = world({ tickets: [t('T-1', { hitl: true })] })
+    expect(planStep(state, w)).toMatchObject({ kind: 'wait', pending: ['T-1'], note: 'waiting on you for T-1 (HITL)' })
+    expect(humanWait(state, w.tickets)).toEqual({ tickets: ['T-1'], only: true })
   })
 })

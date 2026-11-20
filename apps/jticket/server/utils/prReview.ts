@@ -3,11 +3,14 @@
 //
 // The project never touches the PR: its integration branch is a LOCAL branch
 // (jreview/pr-<n>) fetched from GitHub's refs/pull/<n>/head, never pushed; the
-// review reads it. The only thing that ever reaches GitHub is the human's
+// review reads it, and the fixes the board or the jButton make land on it as
+// merged local PRs. The only thing that ever reaches GitHub is the human's
 // Post to PR press (/pr-comments, a COMMENT review — never an approval).
 import { basename } from 'node:path'
 import {
+  carriesLocalFixes,
   prBranchName,
+  prHeadRefName,
   REVIEW_REVIEWERS_MAX,
   REVIEW_REVIEWERS_MIN,
   REVIEW_RUNNER,
@@ -23,6 +26,7 @@ import type { Project, Store } from './store'
 import { findByRef } from './ids'
 import { expandHome, isSafeRef, probeRepo, resolveRepoDir, run } from './github'
 import { branchOid } from './localPrs'
+import { commitOid, mergeIntoBranch } from './integrationSync'
 import { readReview, sanitizeReviewKey } from './reviewStore'
 import { createReview } from './reviewActions'
 
@@ -52,14 +56,51 @@ export async function ghPrInfo(repoDir: string, n: number): Promise<Omit<PrInfo,
 /**
  * Fetch the PR head into the project's local branch and the base into
  * origin's — works for PRs from forks too (GitHub serves every PR's head at
- * refs/pull/<n>/head). Forced: the PR may have been force-pushed, and the
- * branch is a mirror, never anyone's work. Returns the PR as fetched.
+ * refs/pull/<n>/head). Returns the PR as fetched.
+ *
+ * A branch that is still a plain mirror is fetched over, forced: the PR may
+ * have been force-pushed, and nothing on the branch is anyone's work. Once
+ * fix PRs have been merged onto it (`was` is the PR as last fetched —
+ * carriesLocalFixes) it is never overwritten: the PR head goes to a
+ * remote-tracking ref beside it and is MERGED into the branch — nothing to do
+ * when the PR hasn't moved, a fast-forward when the PR took the fixes in.
+ * 409 with nothing moved when the new head conflicts with the fixes, or the
+ * branch is checked out with uncommitted changes.
  */
-export async function fetchPr(repoDir: string, n: number): Promise<PrInfo> {
+export async function fetchPr(repoDir: string, n: number, was?: PrInfo | null): Promise<PrInfo> {
   const info = await ghPrInfo(repoDir, n)
   if (!isSafeRef(info.baseRefName)) throw createError({ statusCode: 400, statusMessage: `PR #${n}'s base is not a usable ref: ${info.baseRefName}` })
-  await run('git', ['fetch', '--quiet', 'origin', `+refs/pull/${n}/head:refs/heads/${prBranchName(n)}`, `+refs/heads/${info.baseRefName}:refs/remotes/origin/${info.baseRefName}`], repoDir)
-  const headSha = (await branchOid(repoDir, prBranchName(n))) ?? info.headSha
+  const branch = prBranchName(n)
+  const baseSpec = `+refs/heads/${info.baseRefName}:refs/remotes/origin/${info.baseRefName}`
+  if (!carriesLocalFixes(await branchOid(repoDir, branch), was?.headSha)) {
+    await run('git', ['fetch', '--quiet', 'origin', `+refs/pull/${n}/head:refs/heads/${branch}`, baseSpec], repoDir)
+    const headSha = (await branchOid(repoDir, branch)) ?? info.headSha
+    return { ...info, headSha, fetchedAt: now() }
+  }
+
+  const headRef = prHeadRefName(n)
+  await run('git', ['fetch', '--quiet', 'origin', `+refs/pull/${n}/head:refs/remotes/origin/${headRef}`, baseSpec], repoDir)
+  const headSha = (await commitOid(repoDir, `refs/remotes/origin/${headRef}`)) ?? info.headSha
+  let outcome: Awaited<ReturnType<typeof mergeIntoBranch>>
+  try {
+    outcome = await mergeIntoBranch(repoDir, {
+      branch,
+      plan: { case: 'default', mergeFrom: headRef, newBase: null, retargetTo: null, useUpstreamTip: false },
+      message: `Merge PR #${n}'s head into ${branch}`,
+      fetch: false,
+    })
+  } catch (err: any) {
+    throw createError({ statusCode: 500, statusMessage: String(err?.message ?? err).slice(0, 300) })
+  }
+  if (!outcome.ok) {
+    const why =
+      outcome.reason === 'conflict'
+        ? `PR #${n} has new commits that conflict with the fixes merged onto ${branch} (${outcome.conflictFiles.slice(0, 8).join(', ') || 'no file named'}) — merge refs/remotes/origin/${headRef} into ${branch} by hand, then try again`
+        : outcome.reason === 'dirty-worktree'
+          ? `${branch} is checked out at ${outcome.worktree} with uncommitted changes — commit or stash them, then try again`
+          : outcome.detail
+    throw createError({ statusCode: 409, statusMessage: why })
+  }
   return { ...info, headSha, fetchedAt: now() }
 }
 
@@ -77,13 +118,17 @@ export function findPrReviewProject(store: Store, repoDir: string, n: number): P
  * POST /api/projects/pr-review — get-or-create the PR review project for PR
  * `n` of `repo`. A new one fetches the PR and makes the project (mode
  * 'prreview', integration branch jreview/pr-<n>); an existing one just has
- * its PR refreshed.
+ * its PR refreshed — merged into its branch when that carries local fixes,
+ * and left alone while the jButton is fixing on it.
  */
 export async function ensurePrReviewProject(repo: string, n: number): Promise<{ project: Project; created: boolean }> {
   const probe = await probeRepo(repo)
   if (!probe.ok) throw createError({ statusCode: 400, statusMessage: `${probe.error}: ${probe.path}` })
   if (!Number.isInteger(n) || n <= 0) throw createError({ statusCode: 400, statusMessage: 'pr must be a pull request number' })
-  const pr = await fetchPr(probe.path, n)
+  const known = findPrReviewProject(loadStore(), probe.path, n)
+  // Mid-run the branch is the loop's: its fix PRs are merging into it.
+  if (known?.auto?.enabled) return { project: known, created: false }
+  const pr = await fetchPr(probe.path, n, known?.prReview?.pr)
 
   const store = loadStore()
   const existing = findPrReviewProject(store, probe.path, n)
@@ -127,9 +172,10 @@ function prReviewDescription(repoDir: string, pr: PrInfo): string {
     '',
     'How this project works:',
     '1. **Start review** (Review tab): the PR head is re-fetched, 2–4 reviewers review its diff, and a consensus session keeps only what every one of them raised, has each finding adversarially verified, judges approvability and writes the summary.',
-    '2. **Your call** (Review tab): read the verdict, the summary and the findings — each one is a record-only ticket on this board — then post the ones you want to the PR as a COMMENT review under your name, or Rerun after the PR changes. Nothing here ever approves the PR, pushes to it, or comments without your press.',
+    '2. **Your call** (Review tab): read the verdict, the summary and the findings — each one is a ticket on this board — then post the ones you want to the PR as a COMMENT review under your name, or Rerun after the PR changes. Nothing here ever approves the PR, pushes to it, or comments without your press.',
+    '3. **Fix locally** (optional): the **jButton** fixes the in-scope findings — each in its own session, four at once — merges them, has two reviewers read the fixes, and fixes and merges what both raise. Or run tickets yourself from the board. Findings that were there before the PR stay HITL: the loop leaves them unless you make them AFK.',
     '',
-    `The integration branch \`${prBranchName(pr.number)}\` is a local mirror of the PR head — never pushed.`,
+    `The integration branch \`${prBranchName(pr.number)}\` is a local mirror of the PR head — the fixes are merged into it, and it is never pushed.`,
   ].join('\n')
 }
 
@@ -227,7 +273,10 @@ const startsInFlight = new Set<string>()
  * project as record-only tickets (a rerun matches the open ones).
  *
  * 409 while the project's last review is still out — a stuck reviewer is
- * retried from the Review tab, not by starting a second review beside it.
+ * retried from the Review tab, not by starting a second review beside it —
+ * and while the jButton is fixing on the branch (its fix PRs are still
+ * merging into it). A branch that carries merged fixes is reviewed with them:
+ * the PR head is merged in, never fetched over it (fetchPr).
  */
 export async function startPrReview(projectId: string, reviewers?: unknown): Promise<{ key: string; path: string; run: PrReviewRun }> {
   let store = loadStore()
@@ -235,6 +284,7 @@ export async function startPrReview(projectId: string, reviewers?: unknown): Pro
   const count = reviewerCount(reviewers)
   if (count === null) throw createError({ statusCode: 400, statusMessage: `reviewers must be ${REVIEW_REVIEWERS_MIN}…${REVIEW_REVIEWERS_MAX} — an agreement review needs at least two to agree` })
   const id = project.id
+  if (project.auto?.enabled) throw createError({ statusCode: 409, statusMessage: `the jButton is fixing ${project.key}'s findings on ${project.integrationBranch} — let it finish (or turn it off), then review the result` })
   if (startsInFlight.has(id)) throw createError({ statusCode: 409, statusMessage: `${project.key}'s review is already starting` })
   startsInFlight.add(id)
   try {
@@ -249,7 +299,7 @@ export async function startPrReview(projectId: string, reviewers?: unknown): Pro
       else if (last.reviewKey) settlePrReviewRun(last.reviewKey, 'stopped')
     }
     // Review the PR as it is now.
-    const pr = await fetchPr(resolveRepoDir(project.repo), project.prReview.pr.number)
+    const pr = await fetchPr(resolveRepoDir(project.repo), project.prReview.pr.number, project.prReview.pr)
     store = loadStore()
     project = prReviewProject(store, id)
     project.prReview.pr = pr
@@ -262,6 +312,9 @@ export async function startPrReview(projectId: string, reviewers?: unknown): Pro
       branch: project.integrationBranch,
       base: prReviewBase(pr),
       pr: pr.number,
+      // The branch may carry local fixes on top of the PR: what gets posted to
+      // GitHub has to name the PR's own head, the only commit GitHub knows.
+      prHead: pr.headSha,
       title: `${project.key} · PR #${pr.number} · review ${n} · ${basename(project.repo.trim()) || project.title}`,
       reviewers: count,
       project: project.key,

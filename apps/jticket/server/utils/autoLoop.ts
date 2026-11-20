@@ -31,6 +31,7 @@ import {
   finishPlan,
   withPlanHistory,
   finishLoop,
+  humanWait,
   isMergePhase,
   newAutoLoop,
   newOrchestrator,
@@ -53,6 +54,7 @@ import {
   type AutoWorld,
   type HerdrPaneSeen,
 } from '../../app/utils/autoLoop'
+import { isDecisionGrilling } from '../../app/utils/prompts'
 import type { Project, Store, Ticket } from './store'
 import { findByRef } from './ids'
 import { readReview, sanitizeReviewKey } from './reviewStore'
@@ -62,10 +64,14 @@ import { outcomeReportPrompt } from './outcomeReport'
 import { sliceReportPrompt } from './sliceReport'
 import { outcomeDocOf } from '../../app/utils/graphs'
 import { projectTypeNoun } from '../../app/utils/projectType'
-import { planProblems, type Effort, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan } from '../../app/utils/runPlan'
+import { planProblems, type Effort, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan, type Runner } from '../../app/utils/runPlan'
+import { releasedFindingLabels } from '../../app/utils/reviewFindings'
+import { prReviewRunState } from '../../app/utils/prReview'
 
 /** Consensus reviews are two reviewers: a finding both raise is worth a fix ticket. */
 export const AUTO_REVIEWERS = 2
+/** What the jButton's loop runs its reviewers on (a run plan's review step names its own). */
+export const AUTO_REVIEW_RUNNER: Runner = { model: 'opus', effort: 'high' }
 
 function findProject(store: Store, projectId: string) {
   return findByRef(store.projects, projectId)
@@ -236,7 +242,7 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     const store = loadStore()
     const project = findProject(store, projectId)
     if (!project?.auto?.enabled) return null
-    const step = planStep(project.auto, { ...storeWorld(store, project), tip, review, now: Date.now(), agents, orchestrators })
+    const step = planStep(project.auto, { ...storeWorld(store, project), tip, review, now: Date.now(), agents, orchestrators, reviewProject: project.mode === 'prreview' })
     await apply(project.id, step)
     if (CLEANUP_STEPS.has(step.kind)) await cleanUpHerdr(project.id)
     return step
@@ -530,6 +536,76 @@ async function ensureTicketBranch(key: string) {
     t.updatedAt = now()
     saveStore(fresh)
   }
+}
+
+export interface HumanLaunch {
+  launched: Array<{ ticket: string; agent: string; tabId: string }>
+  failed: Array<{ ticket: string; error: string }>
+}
+
+/**
+ * POST /api/projects/:id/auto/hitl — the human starting the HITL tickets the
+ * phase in progress is waiting on (humanWait; a ticket merely paused is
+ * unpaused instead, never launched): all of them, or `keys`. The
+ * engine never dispatches these; this is the human's own launch, sent the
+ * hand-off the run sends its other tickets — the slice report to read first,
+ * the local-PR prompt (a decision ticket's is its grilling), the model and
+ * effort the plan gave the ticket — minus the "nobody is watching" rider,
+ * each in a tab of its own. Nothing is recorded on the run: the engine keeps
+ * waiting on the tickets, and its watchdog leaves a session it didn't start
+ * alone. One after another (tab creation races otherwise). 409 when the run
+ * isn't waiting on a named ticket; a launch where nothing started rethrows
+ * the first failure.
+ */
+export async function launchHumanTickets(projectId: string, keys: string[] = []): Promise<HumanLaunch> {
+  const before = loadStore()
+  const p0 = findProject(before, projectId)
+  if (!p0) throw createError({ statusCode: 404, statusMessage: 'project not found' })
+  if (!p0.auto?.enabled) throw createError({ statusCode: 409, statusMessage: 'auto mode is off — dispatch HITL tickets from the board' })
+  const wait = humanWait(p0.auto, storeWorld(before, p0).tickets)
+  if (!wait) throw createError({ statusCode: 409, statusMessage: `${p0.key}'s run is not waiting on a HITL ticket` })
+  // A ticket paused by hand is waited on too, but it isn't the human's to run:
+  // unpaused, the engine dispatches it itself.
+  const mine = wait.tickets.filter((k) => before.tickets.some((t) => t.key === k && isHitl(t)))
+  const stray = keys.filter((k) => !mine.includes(k))
+  if (stray.length) {
+    const paused = stray.filter((k) => wait.tickets.includes(k))
+    throw createError({
+      statusCode: 409,
+      statusMessage: paused.length
+        ? `${paused.join(', ')} ${paused.length === 1 ? 'is' : 'are'} paused, not HITL — unpause ${paused.length === 1 ? 'it' : 'them'} and the run dispatches ${paused.length === 1 ? 'it' : 'them'}`
+        : `the run is not waiting on you for ${stray.join(', ')}${mine.length ? ` — it is waiting on ${mine.join(', ')}` : ''}`,
+    })
+  }
+  if (!mine.length) throw createError({ statusCode: 409, statusMessage: `${wait.tickets.join(', ')} ${wait.tickets.length === 1 ? 'is' : 'are'} paused, not HITL — unpause to let the run dispatch ${wait.tickets.length === 1 ? 'it' : 'them'}` })
+
+  const out: HumanLaunch = { launched: [], failed: [] }
+  let firstError: unknown
+  for (const key of keys.length ? keys : mine) {
+    try {
+      const grilling = before.tickets.some((t) => t.key === key && isDecisionGrilling(t))
+      if (!grilling) await ensureTicketBranch(key)
+      const store = loadStore()
+      const project = findProject(store, projectId)
+      if (!project?.auto?.enabled) throw new Error('auto mode was turned off')
+      const ticket = store.tickets.find((t) => t.key === key && t.projectId === project.id)
+      if (!ticket) throw new Error(`${key} no longer exists`)
+      const runner = runnerFor(project.auto, key)
+      const prompt = `${sliceInstruction(project.auto)}${localPrPrompt(store, project, ticket)}`
+      const { agent, tabId } = await dispatchTicketSession(store, ticket, prompt, {
+        ownTab: true,
+        model: modelIdFor(runner.model),
+        effort: runner.effort,
+        session: loopSessionMeta(project.auto),
+      })
+      out.launched.push({ ticket: key, agent, tabId })
+    } catch (err) {
+      firstError ??= err
+      out.failed.push({ ticket: key, error: errText(err) })
+    }
+  }
+  if (!out.launched.length) throw firstError
+  return out
 }
 
 async function dispatchMerge(projectId: string, prs: string[]) {
@@ -843,7 +919,7 @@ async function startReview(projectId: string) {
     const step = currentPlanStep(auto)
     const setting = step?.kind === 'review' ? step.review : null
     const arch = auto.phase === 'arch-reviewing'
-    const runner = arch ? (setting?.arch ?? { model: 'opus' as const, effort: 'high' as const }) : setting ? { model: setting.model, effort: setting.effort } : null
+    const runner: Runner = arch ? (setting?.arch ?? { model: 'opus', effort: 'high' }) : setting ? { model: setting.model, effort: setting.effort } : AUTO_REVIEW_RUNNER
     body = {
       repoPath: resolveRepoDir(project.repo),
       branch: project.integrationBranch,
@@ -854,7 +930,8 @@ async function startReview(projectId: string) {
       // The pass: an architectural review's architectural findings are mandatory;
       // the regular pass keeps only what every reviewer raised.
       pass: arch ? 'architecture' : 'consensus',
-      ...(runner ? { model: modelIdFor(runner.model), effort: runner.effort } : {}),
+      model: modelIdFor(runner.model),
+      effort: runner.effort,
       // What the reviewers read first: the slice report, and — for the regular
       // pass after an architectural one — that pass's review.
       context: {
@@ -1290,13 +1367,43 @@ export function saveRunPlan(store: Store, project: Project, plan: RunPlan): { pl
 
 // ── The jButton's controls (POST /api/projects/:id/auto) ────────────────────
 
-/** Why a project can't go into auto mode — null when it can. */
+/**
+ * Why a project can't go into auto mode — null when it can. Build projects
+ * and PR review projects run it: a review project's loop fixes its findings
+ * on the local mirror of the PR head, so it needs its pull request first, and
+ * waits for a review still out (the reviewers are reading that branch).
+ */
 export function autoModeBlocker(store: Store, project: Project): string | null {
-  if (project.mode !== 'standard') return `auto mode drives build projects — ${project.key} is a ${projectTypeNoun(project.mode)} project`
+  const review = project.mode === 'prreview'
+  if (project.mode !== 'standard' && !review) return `auto mode drives build and review projects — ${project.key} is a ${projectTypeNoun(project.mode)} project`
   if (!project.repo.trim()) return `${project.key} has no repo — set one on the project first`
+  if (review && !project.prReview) return `${project.key} has no pull request yet — pick one on its page first; the loop fixes that PR's findings`
   if (!project.integrationBranch.trim()) return `${project.key} has no integration branch — cut one first; every loop merges into it`
   if (project.share && project.share.side !== 'creator') return `${project.key} is shared with you — only its creator's side can run it in auto mode`
+  if (review && prReviewRunState(project.prReview) === 'running') return `${project.key}'s review is still out — wait for its findings; the loop would move the branch under its reviewers`
   return null
+}
+
+/**
+ * The jButton starting on a PR review project: its open in-scope findings
+ * filed HITL — from when a review board held only records — become AFK, so
+ * the loop takes them (releasedFindingLabels). Out-of-scope findings, paused
+ * tickets and anything the human added by hand are left as they are. Returns
+ * the keys it changed; the caller saves the store.
+ */
+export function releaseReviewFindings(store: Store, project: Project): string[] {
+  if (project.mode !== 'prreview') return []
+  const at = now()
+  const released: string[] = []
+  for (const t of store.tickets) {
+    if (t.projectId !== project.id) continue
+    const labels = releasedFindingLabels(t)
+    if (labels === t.labels) continue
+    t.labels = [...labels]
+    t.updatedAt = at
+    released.push(t.key)
+  }
+  return released
 }
 
 export function setAutoMode(

@@ -1,5 +1,5 @@
 import { basename, join } from 'node:path'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 // jTicket's herdr wrappers, not @jsuite/herdr's: a sandbox dispatches only
@@ -76,23 +76,18 @@ export interface CodebaseSkill {
 }
 
 /**
- * The codebase's own code-review skill, when it carries one: `code-review`
- * first, else the first skill whose name says review (jSuite's own jreview-*
- * / jarch-review skills excepted — a jSuite checkout carries those). Read
- * from the review's checkout, so it is the PR's version of the skill.
+ * The codebase's own code-review skill, when it carries one — a skill named
+ * exactly `code-review`, nothing looser: a skill that merely has "review" in
+ * its name reviews one narrow thing (a component checklist, say), and running
+ * it in place of /code-review reviews the whole diff against that. Read from
+ * the review's checkout, so it is the PR's version of the skill.
  */
 export function codebaseReviewSkill(workdir: string): CodebaseSkill | null {
-  const dir = join(workdir, '.claude/skills')
-  let names: string[] = []
-  try {
-    names = readdirSync(dir).filter((d) => existsSync(join(dir, d, 'SKILL.md')))
-  } catch {
-    return null
-  }
-  const ours = (d: string) => d.startsWith('jreview-') || d === 'jarch-review'
-  const pick = names.includes('code-review') ? 'code-review' : names.sort().find((d) => /review/i.test(d) && !ours(d))
-  return pick && /^[A-Za-z0-9._-]{1,60}$/.test(pick) ? { name: pick, path: join(dir, pick, 'SKILL.md') } : null
+  const path = join(workdir, '.claude/skills', OWN_REVIEW_SKILL, 'SKILL.md')
+  return existsSync(path) ? { name: OWN_REVIEW_SKILL, path } : null
 }
+
+const OWN_REVIEW_SKILL = 'code-review'
 
 /**
  * The reviewer's hand-off. `priorDocs` are the reports of the earlier review

@@ -21,6 +21,9 @@ import { coercePlanReview, type PlanReview } from '../../app/utils/planReview'
 import { isRecordOnly, type TicketFinding } from '../../app/utils/reviewFindings'
 import type { TicketSentBack } from '../../app/utils/reviewHandoff'
 import { coerceGraph, seedGraphsFromBlockers, type Graph } from '../../app/utils/graphs'
+import { coerceDoneAt, coerceProjectRetro, type ProjectRetro } from '../../app/utils/projectDone'
+import { cleanProjectVars, type ProjectVars } from '../../app/utils/projectVars'
+import { coerceMonitor, coerceMonitorRun, type Monitor, type MonitorRun, type TicketMonitorFinding } from '../../app/utils/monitors'
 
 export type { ProjectShare, ShareSide } from './ownership'
 // Graphs (app/utils/graphs.ts): stored, hand-built chains of plan, build and
@@ -59,14 +62,20 @@ export type LocalPrStatus = 'open' | 'conflicted' | 'merged' | 'closed'
 // (`prReview.pr`) and never changes it: its integration branch is a local,
 // never-pushed copy of the PR head (jreview/pr-<n>), and its Review tab starts
 // an agreement review of the PR's diff whose findings land on its board as
-// record-only tickets (app/utils/prReview.ts). No run plan, no auto mode.
+// tickets (app/utils/prReview.ts). Those can be fixed locally — from the
+// board, or by the jButton's loop — as local PRs merged into that mirror;
+// nothing is pushed. No run plan.
 // In 'planreview' mode the project reviews one plan project's spec and ticket
 // plan (`planReview.planProjectId`) before its builds run, on the same
-// engine with no diff; its findings are record-only tickets too, and Send
+// engine with no diff; its findings are record-only tickets, and Send
 // back makes them decision tickets on the plan (app/utils/planReview.ts).
-export type ProjectMode = 'standard' | 'plan' | 'todo' | 'predeploy' | 'prreview' | 'planreview'
+// In 'monitor' mode the project is ONE run of a codebase's monitor
+// (`monitorRun`): made only by running the monitor (POST
+// /api/monitors/:key/runs), it holds what that run reported — its findings as
+// record-only tickets, never dispatched (app/utils/monitors.ts).
+export type ProjectMode = 'standard' | 'plan' | 'todo' | 'predeploy' | 'prreview' | 'planreview' | 'monitor'
 
-const PROJECT_MODES: ProjectMode[] = ['plan', 'todo', 'predeploy', 'prreview', 'planreview']
+const PROJECT_MODES: ProjectMode[] = ['plan', 'todo', 'predeploy', 'prreview', 'planreview', 'monitor']
 
 export function coerceProjectMode(mode: unknown): ProjectMode {
   // Plan mode's old name: stores, bundles, peers and API callers from before
@@ -113,6 +122,12 @@ export interface Project {
   // global defaults and then to the code default (prompts.ts). Machine-local
   // like `repo`: never on the sync wire, editable on both sides of a share.
   prompts: PromptOverrides
+  // The project's own variables (app/utils/projectVars.ts): free-form name →
+  // value, e.g. { slot_environment: "1" }. Rendered as {name} in hand-off
+  // templates and named at the end of every hand-off; what one means is the
+  // codebase's worktree guide's to say. Absent = none. Machine-local like
+  // `prompts`: never on the sync wire.
+  vars?: ProjectVars
   // Auto mode (the jButton): the implement → merge → review → fix loop the
   // server drives (app/utils/autoLoop.ts). Absent/null = never turned on.
   // Machine-local like `prompts`: never on the sync wire.
@@ -136,6 +151,18 @@ export interface Project {
   // A plan review project's plan and the reviews it has started
   // (app/utils/planReview.ts). Absent/null on every other mode. Machine-local.
   planReview?: PlanReview | null
+  // A monitor project's run: which monitor, how it came out, what has gone
+  // since the run before (app/utils/monitors.ts). Absent/null on every other
+  // mode. Machine-local.
+  monitorRun?: MonitorRun | null
+  // The explicit Done mark (app/utils/projectDone.ts): when the human pressed
+  // Mark done; null/absent = not marked (the projects board still infers
+  // "finished" from tickets for those). Set and cleared only through
+  // POST / DELETE /api/projects/:id/done, never PATCH. Machine-local.
+  doneAt?: string | null
+  // The retro Mark done launches — the session out collecting it and the
+  // findings the last one reported (server/utils/projectRetro.ts). Machine-local.
+  retro?: ProjectRetro | null
   createdAt: string
   updatedAt: string
 }
@@ -213,6 +240,10 @@ export interface Ticket {
   // Set on a finding ticket a review's Send back turned into a ticket on the
   // upstream project (app/utils/reviewHandoff.ts) — the ticket it became.
   sentBack?: TicketSentBack | null
+  // Set on a ticket a monitor run's finding became (app/utils/monitors.ts):
+  // its fingerprint, severity and whether the run before had it too. Always
+  // record-only — a monitor project's tickets are never dispatched.
+  monitorFinding?: TicketMonitorFinding
   // A draft of its plan project's ticket plan (app/utils/ticketPlan.ts): the
   // graph node id of the proposed build it will move into on approve. A draft
   // is record-only — off every frontier, never dispatched. null/absent = a
@@ -308,7 +339,10 @@ export interface Store {
   promptDefaults: PromptOverrides
   // Graphs of projects (app/utils/graphs.ts) — machine-local, never synced.
   graphs: Graph[]
-  counters: { project: number; ticket: number; doc: number; pr: number; graph: number }
+  // Each codebase's monitors (app/utils/monitors.ts) — the recipes; their runs
+  // are projects of mode 'monitor'. Machine-local, never synced.
+  monitors: Monitor[]
+  counters: { project: number; ticket: number; doc: number; pr: number; graph: number; monitor: number }
 }
 
 // ── Persistence ─────────────────────────────────────────────────────────────
@@ -327,7 +361,8 @@ function emptyStore(): Store {
     shares: [],
     promptDefaults: {},
     graphs: [],
-    counters: { project: 0, ticket: 0, doc: 0, pr: 0, graph: 0 },
+    monitors: [],
+    counters: { project: 0, ticket: 0, doc: 0, pr: 0, graph: 0, monitor: 0 },
   }
 }
 
@@ -389,12 +424,16 @@ export function loadStore(): Store {
         share: p.share ?? null,
         // Projects predating prompt overrides use the defaults for everything.
         prompts: cleanPromptOverrides(p.prompts),
+        vars: cleanProjectVars(p.vars),
         auto: coerceAutoLoop(p.auto),
         runPlan: coerceRunPlan(p.runPlan),
         runPlanBuild: coerceRunPlanBuild(p.runPlanBuild),
         ticketPlanBuild: coerceRunPlanBuild(p.ticketPlanBuild),
         prReview: coercePrReview(p.prReview),
         planReview: coercePlanReview(p.planReview),
+        monitorRun: coerceMonitorRun(p.monitorRun),
+        doneAt: coerceDoneAt(p.doneAt),
+        retro: coerceProjectRetro(p.retro),
       })),
       // Tickets predating the assignee / label / resolution / comment fields get defaults.
       // Tickets already done before completedAt existed fall back to updatedAt —
@@ -469,12 +508,15 @@ export function loadStore(): Store {
       promptDefaults: cleanPromptOverrides(parsed.promptDefaults),
       // Graphs postdate everything else (absent = seeded once, below).
       graphs: (Array.isArray(parsed.graphs) ? parsed.graphs : []).map(coerceGraph).filter((g): g is Graph => !!g),
+      // Monitors postdate everything else; absent = none set up yet.
+      monitors: (Array.isArray(parsed.monitors) ? parsed.monitors : []).map(coerceMonitor).filter((m): m is Monitor => !!m),
       counters: {
         project: parsed.counters?.project ?? 0,
         ticket: parsed.counters?.ticket ?? 0,
         doc: parsed.counters?.doc ?? 0,
         pr: parsed.counters?.pr ?? 0,
         graph: parsed.counters?.graph ?? 0,
+        monitor: parsed.counters?.monitor ?? 0,
       },
     }
     if (!Array.isArray(parsed.graphs)) seedGraphs(store)
@@ -532,15 +574,16 @@ export function newId(_prefix: string): string {
   return uuidv7()
 }
 
-const KEY_PREFIX: Record<'project' | 'ticket' | 'doc' | 'pr' | 'graph', string> = {
+const KEY_PREFIX: Record<'project' | 'ticket' | 'doc' | 'pr' | 'graph' | 'monitor', string> = {
   project: 'PROJ',
   ticket: 'TICK',
   doc: 'DOC',
   pr: 'PR',
   graph: 'G',
+  monitor: 'MON',
 }
 
-export function nextKey(store: Store, kind: 'project' | 'ticket' | 'doc' | 'pr' | 'graph'): string {
+export function nextKey(store: Store, kind: 'project' | 'ticket' | 'doc' | 'pr' | 'graph' | 'monitor'): string {
   store.counters[kind] += 1
   return `${KEY_PREFIX[kind]}-${store.counters[kind]}`
 }
@@ -628,6 +671,7 @@ export function findKnownRepo(store: Store, path: string): KnownRepo | undefined
 /**
  * Drop a repo from the remembered list — and with it the codebase's settings
  * (prompt overrides, worktree guide and links). Returns true if one was there.
+ * Its monitors stay: they are keyed by path, and come back with the codebase.
  */
 export function forgetRepo(store: Store, path: string): boolean {
   const before = store.repos.length
@@ -694,9 +738,9 @@ export function shareForTicket(
   return store.projects.find((p) => p.id === ticket.projectId)?.share ?? null
 }
 
-// A PR review project's ticket: a record of someone else's pull request — a
-// finding its review filed, or a note added beside them — never takeable work
-// (isRecordOnly). The API's frontier leaves these out — an agent asking for ?frontier=true must not be
+// A plan review project's ticket, a monitor run's (or a ticket-plan draft): a
+// record — a finding its review or run filed, or a note added beside them — never takeable work
+// (isRecordOnly). A PR review project's ticket is takeable: it is fixed locally. The API's frontier leaves these out — an agent asking for ?frontier=true must not be
 // handed one — though as a flow state (ticketIsFrontier) they are plain todo.
 export function ticketIsRecordOnly(
   store: { projects: Array<Pick<Project, 'id' | 'mode'>> },

@@ -1,0 +1,188 @@
+// A project's Done mark, and the retro collected when it is pressed.
+//
+// "Done" used to be only an inference: a project whose tickets were all
+// finished folded into the projects board's Done section. `project.doneAt` is
+// the explicit mark — set by the project page's Mark done button
+// (POST /api/projects/:id/done), cleared by Reopen (DELETE). The inference
+// still holds for projects nobody marked, so nothing moves on the board the
+// day this lands; a marked project is done whatever its tickets say.
+//
+// Marking a project done launches its **retro**: one session on the global
+// `/retro` skill (prompt kind `retro`) that reads the project's sessions —
+// jTicket's harness capture, then the transcripts — and reports its findings
+// back (POST /api/projects/:id/retro/findings). They are kept on
+// `project.retro` and shown on the project's Retro tab.
+//
+// Pure (no Nuxt, no store): the server half is server/utils/projectRetro.ts.
+// Machine-local like `auto` and `prompts` — never on the sync wire.
+
+/** What a finding proposes to change — the retro skill's categories. */
+export const RETRO_CATEGORIES = ['navigation', 'checks', 'standards', 'agents-md', 'tool-economy', 'no-ops', 'information-access', 'other'] as const
+export type RetroCategory = (typeof RETRO_CATEGORIES)[number]
+
+export const RETRO_CATEGORY_META: Record<RetroCategory, { label: string; icon: string; hint: string }> = {
+  navigation: { label: 'Navigation', icon: 'i-lucide-compass', hint: 'Finding the right files took too long — a pointer would help' },
+  checks: { label: 'Automated checks', icon: 'i-lucide-shield-check', hint: 'A lint, type, test or CI check that would have caught a mistake' },
+  standards: { label: 'Coding standards', icon: 'i-lucide-ruler', hint: 'A rule for the reviewer to enforce, or one to drop or clarify' },
+  'agents-md': { label: 'CLAUDE.md / AGENTS.md', icon: 'i-lucide-file-cog', hint: 'Steering that belongs in standards or a check instead' },
+  'tool-economy': { label: 'Tool economy', icon: 'i-lucide-gauge', hint: 'Expensive tool calls that could be streamlined' },
+  'no-ops': { label: 'No-ops', icon: 'i-lucide-eraser', hint: 'Instructions that change nothing an agent does' },
+  'information-access': { label: 'Information access', icon: 'i-lucide-key-round', hint: 'Something the agent needed and could not reach' },
+  other: { label: 'Other', icon: 'i-lucide-circle-dot', hint: 'Fits none of the above' },
+}
+
+export const RETRO_SEVERITIES = ['high', 'medium', 'low'] as const
+export type RetroSeverity = (typeof RETRO_SEVERITIES)[number]
+
+export interface RetroFinding {
+  id: string
+  category: RetroCategory
+  severity: RetroSeverity
+  /** One line: what to change. */
+  title: string
+  /** What happened in the sessions, and why it cost something. */
+  detail: string
+  /** Where it was seen — session ids, ticket keys, files, quoted errors. */
+  evidence: string
+  /** The concrete change proposed. */
+  suggestion: string
+}
+
+/** The session collecting a retro, while one is out. */
+export interface RetroSession {
+  agent: string
+  paneId: string
+  /** Its claude session id — the ledger's key, and its transcript's name. */
+  sessionId: string
+  startedAt: string
+}
+
+export interface ProjectRetro {
+  /** The session out collecting it; null once it reported back (or was cancelled). */
+  running: RetroSession | null
+  /** When the findings below were reported; null until a session has. */
+  reportedAt: string | null
+  /** The session that reported them ('' when they were posted with none out). */
+  sessionId: string
+  summary: string
+  /** Most severe first, in the order the session ranked them within a severity. */
+  findings: RetroFinding[]
+}
+
+/** A report is a page, not a transcript. */
+export const RETRO_FINDINGS_MAX = 40
+const TITLE_CAP = 200
+const TEXT_CAP = 3000
+export const RETRO_SUMMARY_CAP = 2000
+
+const str = (v: unknown, cap: number) => (typeof v === 'string' ? v.trim().slice(0, cap) : '')
+
+function coerceCategory(v: unknown): RetroCategory {
+  const s = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s_]+/g, '-') : ''
+  if ((RETRO_CATEGORIES as readonly string[]).includes(s)) return s as RetroCategory
+  // What the skill's own headings come out as when a session writes them down.
+  if (s === 'automated-checks') return 'checks'
+  if (s === 'coding-standards') return 'standards'
+  if (s === 'global-agents.md' || s === 'agents.md' || s === 'claude.md' || s === 'agents') return 'agents-md'
+  return 'other'
+}
+
+function coerceSeverity(v: unknown): RetroSeverity {
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : ''
+  if (s === 'critical') return 'high'
+  return (RETRO_SEVERITIES as readonly string[]).includes(s) ? (s as RetroSeverity) : 'medium'
+}
+
+/** Most severe first; a stable sort, so the session's own ranking holds within a severity. */
+export function sortRetroFindings<T extends { severity: RetroSeverity }>(findings: T[]): T[] {
+  const rank = (f: T) => RETRO_SEVERITIES.indexOf(f.severity)
+  return [...findings].sort((a, b) => rank(a) - rank(b))
+}
+
+/**
+ * A session's reported findings, cleaned: anything without a title is dropped
+ * (and counted), text is trimmed and capped, unknown categories land in
+ * 'other', and the list is capped and sorted most severe first. `newId` mints
+ * an id for a finding that came without one.
+ */
+export function cleanRetroFindings(raw: unknown, newId: () => string): { findings: RetroFinding[]; dropped: number } {
+  if (!Array.isArray(raw)) return { findings: [], dropped: 0 }
+  const kept: RetroFinding[] = []
+  let dropped = 0
+  for (const item of raw) {
+    const f = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+    const title = str(f.title, TITLE_CAP)
+    if (!title || kept.length >= RETRO_FINDINGS_MAX) {
+      dropped++
+      continue
+    }
+    kept.push({
+      id: str(f.id, 64) || newId(),
+      category: coerceCategory(f.category),
+      severity: coerceSeverity(f.severity),
+      title,
+      detail: str(f.detail, TEXT_CAP),
+      evidence: str(f.evidence, TEXT_CAP),
+      suggestion: str(f.suggestion, TEXT_CAP),
+    })
+  }
+  return { findings: sortRetroFindings(kept), dropped }
+}
+
+function coerceRetroSession(raw: unknown): RetroSession | null {
+  const r = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null
+  if (!r || typeof r.agent !== 'string' || !r.agent) return null
+  return { agent: r.agent, paneId: str(r.paneId, 200), sessionId: str(r.sessionId, 200), startedAt: str(r.startedAt, 64) }
+}
+
+/** The stored shape, defaults filled; null when there is nothing worth keeping. */
+export function coerceProjectRetro(raw: unknown): ProjectRetro | null {
+  const r = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null
+  if (!r) return null
+  const running = coerceRetroSession(r.running)
+  const reportedAt = str(r.reportedAt, 64) || null
+  if (!running && !reportedAt) return null
+  let n = 0
+  return {
+    running,
+    reportedAt,
+    sessionId: str(r.sessionId, 200),
+    summary: str(r.summary, RETRO_SUMMARY_CAP),
+    findings: cleanRetroFindings(r.findings, () => `finding-${++n}`).findings,
+  }
+}
+
+export function coerceDoneAt(raw: unknown): string | null {
+  return typeof raw === 'string' && raw ? raw : null
+}
+
+// ── Is it done? ─────────────────────────────────────────────────────────────
+
+/**
+ * Why a project counts as done: 'marked' = someone pressed Mark done;
+ * 'tickets' = nobody did, but it has tickets and every one is finished (the
+ * old inference); null = still open. An empty, unmarked project is open —
+ * nothing is done about it, it just hasn't been broken down.
+ */
+export type DoneState = 'marked' | 'tickets' | null
+
+export function projectDoneState(project: { doneAt?: string | null }, tickets: Array<{ status: string }>): DoneState {
+  if (project.doneAt) return 'marked'
+  return tickets.length > 0 && tickets.every((t) => t.status === 'done' || t.status === 'merged') ? 'tickets' : null
+}
+
+/** Why a project can't be marked done — null when it can. */
+export function doneBlocker(project: { key: string; mode: string; auto?: { enabled?: boolean } | null }): string | null {
+  if (project.mode === 'todo') return `${project.key} is its codebase's running TODO list — it is never finished`
+  if (project.mode === 'monitor') return `${project.key} is one run of a monitor — a report, with nothing to finish`
+  if (project.auto?.enabled) return `${project.key} is in auto mode — turn it off (or let the run finish) before marking it done`
+  return null
+}
+
+/** Why a project's retro can't be dispatched — null when it can. */
+export function retroBlocker(project: { key: string; mode: string; repo: string }): string | null {
+  if (project.mode === 'todo') return `${project.key} is a TODO list — it has no sessions to look back on`
+  if (project.mode === 'monitor') return `${project.key} is one run of a monitor — a single session, with nothing to look back on`
+  if (!project.repo.trim()) return `${project.key} has no repo — set one first; the retro session runs in it and reads its sessions`
+  return null
+}

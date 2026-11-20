@@ -23,7 +23,8 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | GET / POST | `/api/prs` | List / open **local PRs** (ticket branch → integration branch, merged by jTicket) |
 | GET / PATCH / DELETE | `/api/prs/:id` | One local PR (id or `PR-n`); PATCH status only to `closed` / `open` |
 | POST | `/api/prs/:id/merge` | Squash-merge locally (a real merge when the PR brings upstream history); deletes the branch, ticket → `merged`; 409 on conflict |
-| POST | `/api/projects/:id/integration-branch` | Cut (or adopt) the project's empty integration branch `{branch?, base?}` off its base — the default branch, or another build's integration branch to stack on (recorded as `integrationBase`) — and push it |
+| PATCH | `/api/projects/:id` `{vars}` | Set the project's own **variables** — free-form name → value, e.g. `{"vars": {"slot_environment": "1"}}` (also accepted by `POST /api/projects`). Merged per name; `''` drops one. Named at the end of every hand-off of the project; the codebase's worktree guide says what each means |
+| POST | `/api/projects/:id/integration-branch` | Cut (or adopt) the project's empty integration branch `{branch?, base?, connect?}` off its base — the default branch, or another build's integration branch to stack on (recorded as `integrationBase`) — and push it. `connect` also dispatches the session that checks it out where the codebase's worktree guide and the project's variables say (left out: only for a project with `vars`); the answer's `connect` is `{dispatched, why, agent}` |
 | GET | `/api/projects/:id/integration-branch` | The integration branch against its base: base, ahead/behind, unpushed, whether the upstream looks merged, what Sync would do, `slice: {files, additions, deletions}` (`?force=1` re-asks origin and gh) |
 | POST | `/api/projects/:id/integration-branch/sync` | **Sync from upstream**: fetch, merge the base in locally (never rebase, never push); upstream squash-merged → what it merged into becomes the base and the open roll-up PR is retargeted. `{ok, case, …}` — a conflict is `ok: false`, nothing moved |
 | GET | `/api/projects/:id/branches?q=&fetch=1` | Branches in the project's repo, local + origin, for adopting an integration branch |
@@ -36,6 +37,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/auto` | The jButton: `{enabled, once?, tickets?, plan?, continue?, stopRequested?, retry?}` — auto mode / run plan on or off |
 | GET | `/api/projects/:id/auto/queue?orchestrator=n` | An orchestrated loop's phase as the orchestrator sees it (409 unless orchestrated) |
 | POST | `/api/projects/:id/auto/claim` | Orchestrator claims `{ticket, orchestrator?}` for a subagent; refused past the budget |
+| POST | `/api/projects/:id/auto/hitl` | The human launches the HITL tickets the run is waiting on, `{tickets?}` (none = all) — each in its own herdr tab on the run's hand-off → `{launched, failed}`; 409 when it isn't waiting on a named ticket |
 | POST | `/api/projects/:id/auto/slice-report` | `/jslice-report` reports its slice doc back to the engine |
 | POST | `/api/projects/:id/auto/merge-report` | The merge sweep reports what landed / couldn't |
 | POST | `/api/projects/:id/auto/outcome-report` | The outcome-report session reports its doc back; auto then turns off |
@@ -46,7 +48,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/plan-review` | A plan review project: pick its plan `{plan}` (409 once it has reviewed another plan that still exists) |
 | GET | `/api/projects/:id/reviews/:key` | One review, whole (polled while reviewers work) |
 | POST | `/api/projects/:id/reviews/:key/action` | `{action: 'retry-reviewer' \| 'skip-reviewer', n}` or `{action: 'retry-triage'}` |
-| POST | `/api/projects/:id/reviews/:key/tickets` | File a triage review's findings `{findingIds}` into this project as tickets (a PR review project's agreement findings are filed as record-only tickets when they land — no call) |
+| POST | `/api/projects/:id/reviews/:key/tickets` | File a triage review's findings `{findingIds}` into this project as tickets (a PR review project's agreement findings are filed as tickets when they land — no call; in-scope ones AFK, fixable locally by its jButton) |
 | GET / PATCH | `/api/prompts` | Suite-wide hand-off prompt overrides `{prompts: {kind: text}}` (`''` drops one back to the built-in) |
 | GET / POST | `/api/graphs` | Stored graphs of plan, build and review nodes (`?repo=`) / create one `{title, repo, description?, nodes?, edges?}` |
 | GET / PATCH / PUT / DELETE | `/api/graphs/:id` | One graph — `:id` is its id, `G-n`, or a member project's key. PATCH `{title?, description?}`; PUT the whole shape `{nodes, edges}` → `{graph, problems}`; DELETE leaves its projects alone |
@@ -59,6 +61,14 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST / DELETE | `/api/projects/:id/ticket-plan/build` | Dispatch / cancel the Fable `/jplan-to-jtickets` session that drafts the ticket plan |
 | POST | `/api/projects/:id/ticket-plan/built` | That session reports back `{summary?}` |
 | POST | `/api/projects/:id/ticket-plan/approve` | `{nodes?}` — give each build node with drafts its project and move the drafts in; starts nothing |
+| POST / DELETE | `/api/projects/:id/done` | Mark done `{retro?}` — stamps `project.doneAt` and launches the retro (one `/retro` session over the project's sessions) unless `retro: false` / reopen |
+| POST / DELETE | `/api/projects/:id/retro` | Run (or rerun) the retro / cancel it |
+| POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?}]}` |
+| GET / POST | `/api/monitors` | The codebase's **monitors** (`?repo=`) — read-only checks of its services or its code, each with its state and runs / create one `{repo, purpose, name?}` (a draft) or whole, with `recipe` |
+| GET / PUT / DELETE | `/api/monitors/:key` | One monitor (`MON-n`) plus `previous`, the last reported run's findings / write its recipe `{name?, tool?, purpose?, recipe, access?, sources?, verified?, author?}` / delete it with its runs |
+| POST / DELETE | `/api/monitors/:key/setup` | Dispatch / cancel the Fable `/jmonitor-setup` session that writes the recipe. `POST /api/monitors/discover {repo}` has it propose monitors instead |
+| POST | `/api/monitors/:key/runs` | Run it: a new project of mode `monitor` and one Opus `/jmonitor-run` session (409 for a draft or while one is out) |
+| POST | `/api/projects/:id/monitor-run/report` | The run reports back `{status?, summary?, headOid?, findings: [{fingerprint?, severity?, title, detail?, evidence?, suggestion?, url?, where?}]}` — each finding a record-only ticket, new or recurring. `DELETE /api/projects/:id/monitor-run` cancels the run |
 | GET / POST | `/api/projects/:id/findings/send-back` | Where a review's findings go back to / send `{ticketKeys, to?}`: a review after a build in a graph → AFK `bug` tickets on the build; a plan review → HITL `decision` tickets on its plan (409 when not offered) |
 | GET | `/api/today/github?repo=` | My open PRs with CI rolled up + PRs waiting on my review, via `gh` (drafts left out unless `&drafts=1`; cached — `&force=1` reads GitHub now) |
 | GET / POST | `/api/docs` | List / create docs |

@@ -9,6 +9,8 @@
 //               project's own and the global defaults.
 //   Verification rules — extra command patterns the analytics classify as
 //               verification runs here (see server/utils/verification.ts).
+//   Monitors  — the codebase's repeatable checks of its services and its
+//               code; set up here or on the Monitors page, run from there.
 //
 // Scoped to the selected codebase, like every other page.
 useHead({ title: 'Codebase settings' })
@@ -19,14 +21,19 @@ const { available: herdrUp } = useHerdr()
 const { revision } = useLiveStatus()
 const { render } = useMarkdown()
 const { kickingOff, runKickoff, copyKickoff, clearGuide } = useWorktrees()
+const { monitors, refresh: refreshMonitors, busy: monitorBusy, discover: discoverMonitors } = useMonitors()
 
 onMounted(() => {
   refresh().catch(() => {})
   refreshCodebases().catch(() => {})
+  refreshMonitors()
 })
 // The kickoff agent PUTs the guide, a connect agent POSTs a link — both land
 // in the store, and the stream says so.
-watch(revision, () => refreshCodebases().catch(() => {}))
+watch(revision, () => {
+  refreshCodebases().catch(() => {})
+  refreshMonitors()
+})
 
 const guide = computed(() => current.value?.worktreeGuide ?? null)
 const state = computed(() => current.value?.worktree.state ?? 'missing')
@@ -171,6 +178,52 @@ function when(iso: string) {
                   <div v-if="link.notes" class="jx-prose jx-prose-sm text-muted" v-html="render(link.notes)" />
                 </div>
               </div>
+            </div>
+          </div>
+        </UCard>
+
+        <!-- ── Monitors ── -->
+        <UCard>
+          <template #header>
+            <div class="flex flex-wrap items-center gap-3">
+              <UIcon name="i-lucide-radar" class="size-4 text-muted" />
+              <div class="min-w-0 flex-1">
+                <h2 class="text-sm font-semibold">Monitors</h2>
+                <p class="text-xs text-muted">
+                  Repeatable checks of what this codebase runs on (hosting, error tracking, security scanning…) and of the
+                  code itself. An agent explores the codebase to write each one's recipe; runs report into jTicket.
+                </p>
+              </div>
+              <UBadge v-if="monitors.length" color="primary" variant="subtle" size="sm">{{ monitors.length }}</UBadge>
+            </div>
+          </template>
+          <div class="space-y-4">
+            <p v-if="!monitors.length" class="text-sm text-muted">
+              None yet. Discover runs an agent in this repo that reads what it deploys to and reports to, proposes the
+              monitors worth having in its herdr pane, and sets up the ones you pick.
+            </p>
+            <div v-else class="divide-y divide-default overflow-hidden rounded-lg border border-default">
+              <div v-for="m in monitors" :key="m.id" class="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
+                <span class="font-mono text-xs text-muted">{{ m.key }}</span>
+                <span class="font-medium">{{ m.name }}</span>
+                <UBadge v-if="m.tool" color="neutral" variant="subtle" size="sm">{{ m.tool }}</UBadge>
+                <UBadge v-if="m.settingUp" color="info" variant="subtle" size="sm">setting up</UBadge>
+                <UBadge v-else-if="m.state === 'draft'" color="neutral" variant="subtle" size="sm">draft</UBadge>
+                <UBadge v-else-if="m.state === 'stale'" color="warning" variant="subtle" size="sm">stale</UBadge>
+                <UBadge v-if="m.lastRun" :color="RUN_STATUS_META[m.lastRun.status].color" variant="subtle" size="sm" class="ml-auto">
+                  {{ RUN_STATUS_META[m.lastRun.status].label }} · {{ runAgo(m.lastRun.reportedAt) }}
+                </UBadge>
+                <span v-else class="ml-auto text-xs text-muted">not run yet</span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <UButton icon="i-lucide-radar" size="sm" to="/monitors">Open Monitors</UButton>
+              <UTooltip text="Dispatch the discovery into a herdr tab in this codebase's workspace — it proposes monitors there and waits for your pick">
+                <UButton icon="i-lucide-telescope" size="sm" color="neutral" variant="soft" :disabled="!herdrUp" :loading="monitorBusy === 'discover'" @click="discoverMonitors()">
+                  Discover monitors in herdr
+                </UButton>
+              </UTooltip>
+              <span class="text-xs text-muted">Their hand-offs are under Prompts → Monitors, below.</span>
             </div>
           </div>
         </UCard>

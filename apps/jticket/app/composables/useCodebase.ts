@@ -13,6 +13,7 @@
 import type { Project, Ticket } from '~/composables/useTracker'
 import type { PromptOverrides } from '~/utils/prompts'
 import { isReviewProject } from '~/utils/prReview'
+import { isMonitorProject } from '~/utils/monitors'
 
 // A codebase's worktree guide and links — see server/utils/worktrees.ts.
 export interface WorktreeGuide {
@@ -134,10 +135,13 @@ export function useCodebase() {
   // projects index and Today render these instead, so a review never shows
   // up as a project to work. Ticket modals, the project page and search keep
   // the full scoped views.
+  // Monitor projects — one per run of a monitor — live on the Monitors page
+  // (/monitors) the same way: a run's findings are records, not work to list.
   const reviewProjects = computed(() => scopedProjects.value.filter(isReviewProject))
-  const boardProjects = computed(() => scopedProjects.value.filter((p) => !isReviewProject(p)))
-  const reviewProjectIds = computed(() => new Set(reviewProjects.value.map((p) => p.id)))
-  const boardTickets = computed(() => scopedTickets.value.filter((t) => !t.projectId || !reviewProjectIds.value.has(t.projectId)))
+  const monitorProjects = computed(() => scopedProjects.value.filter(isMonitorProject))
+  const boardProjects = computed(() => scopedProjects.value.filter((p) => !isReviewProject(p) && !isMonitorProject(p)))
+  const offBoardIds = computed(() => new Set([...reviewProjects.value, ...monitorProjects.value].map((p) => p.id)))
+  const boardTickets = computed(() => scopedTickets.value.filter((t) => !t.projectId || !offBoardIds.value.has(t.projectId)))
 
   // The codebase's TODO list (see POST /api/projects/todo — one per codebase).
   const todoProject = computed<Project | null>(() => scopedProjects.value.find((p) => p.mode === 'todo') ?? null)
@@ -168,6 +172,7 @@ export function useCodebase() {
     scopedDocs,
     scopedPrs,
     reviewProjects,
+    monitorProjects,
     boardProjects,
     boardTickets,
     todoProject,

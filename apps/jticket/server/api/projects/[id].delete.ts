@@ -4,6 +4,13 @@ export default defineEventHandler((event) => {
   const project = findByRef(store.projects, id)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
 
+  // A monitor run's finding tickets are its record: they go with it rather
+  // than landing in the backlog (anything added beside them is orphaned as usual).
+  if (project.mode === 'monitor') {
+    deleteMonitorRun(store, project, now())
+    saveStore(store)
+    return { ok: true }
+  }
   store.projects = store.projects.filter((p) => p.id !== project.id)
   // Orphan the project's tickets and docs rather than deleting them.
   for (const t of store.tickets) {

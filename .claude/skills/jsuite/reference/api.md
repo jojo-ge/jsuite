@@ -57,9 +57,14 @@ integration branch ever reaches origin, through the roll-up PR.
 
 **Integration branch** (the Overview tab's card, `ProjectIntegrationBranch.vue`,
 and the Pull requests tab): `POST /api/projects/:id/integration-branch
-{branch?, base?}` cuts or sets it, recording `project.integrationBase` (the
+{branch?, base?, connect?}` cuts or sets it, recording `project.integrationBase` (the
 branch it was cut from; `''` = the default branch, also settable with
-`PATCH /api/projects/:id {integrationBase}`);
+`PATCH /api/projects/:id {integrationBase}`). The cut is git in the main clone
+and checks the branch out nowhere; `connect` also dispatches the
+`worktree:connect` session (Sonnet 5.5, `JTICKET_CONNECT_MODEL`) that puts it where the codebase's worktree guide and
+the project's variables say (left out, a project with variables connects and
+one without doesn't) — it never fails the cut, and the answer's `connect` is
+`{dispatched, why, agent}`;
 `GET /api/projects/:id/branches?q=&fetch=1` feeds the existing-branch
 picker; `POST /api/projects/:id/integration-pr` is the roll-up PR — pushes the
 branch, then opens or finds the integration → base PR via `gh` (409 when a
@@ -219,8 +224,25 @@ classification in `verification.ts`, extended per codebase with
 `PATCH /api/repos?path= {verificationRules: [{id, category, pattern}]}`; prices
 in `pricing.ts`, overridable at `.data/jticket/pricing.json`).
 
-**Harness capture** (mechanical — no session reports anything, no model reads
-anything; kept under `.data/jticket/harness/` so it outlives claude's 30-day
+**Done and the retro.** `POST /api/projects/:id/done {retro?}` stamps
+`project.doneAt` (the explicit Done mark — a marked project is done whatever
+its tickets say; 409 for a TODO list or a project in auto mode) and, unless
+`retro: false`, launches the retro: one Opus 5.5 session on the global
+`/retro` skill (prompt kind `retro`) that reads the project's sessions through
+the harness capture below and answers with
+`POST /api/projects/:id/retro/findings {summary?, findings: [{category,
+severity, title, detail?, evidence?, suggestion?}]}` — `category` one of
+`navigation`, `checks`, `standards`, `agents-md`, `tool-economy`, `no-ops`,
+`information-access`, `other`; `severity` `high|medium|low`. The answer is
+`{project, already, retro: {started, why}}`: the mark stands when the session
+can't start. `project.retro` = `{running, reportedAt, sessionId, summary,
+findings}`. `DELETE /api/projects/:id/done` reopens (findings stay);
+`POST /api/projects/:id/retro` reruns it (409 with no repo or while one is
+out), `DELETE /api/projects/:id/retro` cancels. Rules
+`app/utils/projectDone.ts`, server `server/utils/projectRetro.ts`.
+
+**Harness capture** (mechanical — no session reports anything; its only reader
+is a done project's retro; kept under `.data/jticket/harness/` so it outlives claude's 30-day
 transcript cleanup). `GET /api/harness/journal` (`?project=`, `?run=`,
 `?kind=a,b`, `?from=`/`?to=`) is the **run journal**: one event per change in
 an auto-mode run's state — `run-started`/`run-ended`, `loop-started`/
@@ -269,6 +291,17 @@ codebase → global → built-in): hand-offs per ticket kind, `batch`,
 `worktree:kickoff`, `worktree:connect`, `runplan:build`, `ticketplan:build`. Codebase settings
 (`/codebase`) hold a codebase's overrides.
 
+**Project variables** (`project.vars`, `app/utils/projectVars.ts`): free-form
+name → value pairs on a project, e.g. `{"slot_environment": "1"}` — set with
+`POST /api/projects {…, vars}` or `PATCH /api/projects/:id {vars}` (merged per
+name; `''` or `null` drops one; values are one-line text, so `1` is stored as
+`"1"`; names are letters, digits and `_`, and can't shadow a built-in prompt
+variable — 400). jTicket gives them no meaning: `{name}` renders in any
+hand-off template (unset → left as typed), and every hand-off of a project
+with variables ends with "Project variables: name=value, … — the codebase's
+worktree guide says what each means" (`projectVarsNote`). The meaning lives in
+the codebase's worktree guide. Machine-local, never synced.
+
 **One session (batch)**: `POST /api/projects/:id/herdr-batch {prompt, tickets}`
 — one claude session in a `PROJ-n · batch · …` tab works the ticked tickets in
 key order, each on its own resolved hand-off (`resolveBatchPrompt`,
@@ -300,7 +333,9 @@ whose findings are already tickets), `POST …/reviews/:key/pr-comments
 `POST /api/projects/:id/auto` body `{enabled, orchestration?, once?, tickets?,
 plan?, continue?}`:
 - `{enabled: true}` — start looping. 409 when auto is already on, when the
-  project is blocked, or when a `/jrunplan` build is in progress.
+  project is blocked (`autoModeBlocker`: only build and PR review projects
+  run it; a PR review project needs its pull request and no review out), or
+  when a `/jrunplan` build is in progress.
 - `once: true` — one loop, then off (the board's **Loop frontier**).
   `tickets: [keys]` limits that loop to those keys (**Loop selected**); 409
   unless at least one is an AFK frontier ticket (HITL is never dispatched).
@@ -318,14 +353,17 @@ plan?, continue?}`:
 - `continue: true` — pass the gate step in progress (409 when auto is off).
 - `enabled: false` — stop; "Stop at the end of next loop" sets `stopRequested`.
 
-Each loop: dispatch the AFK frontier on Opus 5.5 (`/jimplement`, local PRs) —
+Each loop: dispatch the AFK frontier on Opus 5.5 high, each ticket in its own
+session, at most 4 at once (`STEP_SESSIONS_MAX` — the rest queue in key order
+and start as sessions free; `soloQueue`; `/jimplement`, local PRs) —
 or, in **orchestrated** mode (`project.auto.orchestration`), one Fable 5.2
 `/jorchestrate` session per phase working tickets through Opus 5.5 subagents
 in pooled worktrees — wait for every ticket (finished with no PR → look twice
 more, 20s apart, then skip the merge) → merge sweep on Sonnet 5, which reports
 back via `POST …/auto/merge-report` (a PR it couldn't land pauses the loop) →
-2-reviewer consensus review (`reviewers: 2, consensus: {projectKey,
-loop}`) → implement + merge the agreed findings → next loop. With no open
+2-reviewer consensus review on Opus 5.5 high (`reviewers: 2, consensus:
+{projectKey, loop}`; `AUTO_REVIEW_RUNNER`) → implement (3 at once) + merge the
+agreed findings → next loop. With no open
 ticket left, a last Opus 5.5 session writes the ≤500-word `outcome`-labelled
 doc and reports back via `POST …/auto/outcome-report {doc}`; then auto turns off.
 
@@ -347,6 +385,14 @@ tickets' panes and the loop's merge/report panes — never a working/blocked
 agent, an open ticket's pane, or an unlabelled pane. A review's tabs (`review
 K`, `triage K`) are the review watcher's to close.
 
+On a **PR review project** the same loop fixes the review's findings on
+`jreview/pr-<n>`, the local mirror of the PR head (hand-off kind `review:fix`:
+always a local PR, never pushed). Starting it makes the project's open
+in-scope finding tickets still labelled HITL AFK (`releaseReviewFindings`);
+with no AFK ticket left on the frontier it turns off (`ended.reason:
+complete`) rather than waiting on HITL findings, and it writes no outcome
+report.
+
 State: `project.auto` — `enabled`, `phase`, `loop`, `orchestration`, `paused
 {reason, detail, at}`, `stopRequested`, `once`, `plan`, `cursor`, `planLog`,
 `checkpoints`, `lastSliceDoc`, `sliceFrom`, `sliceDispatchedAt`, `slicedAt`.
@@ -367,7 +413,13 @@ unless in an orchestrator group (`step.groups`): then a Fable 5.2
 model/effort or the group's own (`step.groupRunners`), under its own budget.
 Solo agents and orchestrators run side by side (`orchestratedKeys` /
 `runnerFor`; `effectiveOrchestration()` is what the engine, server and strip
-read). HITL tickets are waited on, never dispatched. **merge** sweeps the
+read). HITL tickets are waited on, never dispatched: while a step waits on
+them the strip and the step's card show a **waiting on you** banner with
+**Launch** buttons — `POST …/auto/hitl {tickets?}` starts each (all the
+waited-on ones when left out) in a herdr tab of its own on the run's hand-off
+(slice doc first, local PR, the plan's model/effort) → `{launched, failed}`;
+409 when the run isn't waiting on a named ticket, and a ticket that is only
+paused is unpaused, never launched. **merge** sweeps the
 plan's open PRs. **review** from a checkpoint (plan start, the previous review,
 or any earlier step): optionally an architectural & technical pass first
 (`step.review.arch`; review `pass: 'architecture'`, one reviewer on the global
@@ -412,7 +464,7 @@ naming the tickets, while an open implement-step ticket has no prediction).
 
 ## PR review projects and the Reviews board
 
-Mode `prreview` — one GitHub PR, reviewed, never changed (`app/utils/prReview.ts`).
+Mode `prreview` — one GitHub PR, reviewed; the PR itself is never changed, but its findings can be fixed locally (`app/utils/prReview.ts`).
 They leave the projects board and Today for the **Reviews** board
 (`/reviews`, `app/pages/reviews/index.vue`; one in a graph also appears there
 as a Review node, and Move on into a proposed Review node makes one), whose **Open PRs** section reads
@@ -439,17 +491,31 @@ re-fetched and one agreement review of the PR's diff starts — 2–4 reviewers
 `reviewing`/`triaging` (retry a stuck reviewer with `…/reviews/:key/action`).
 State `project.prReview` = `{pr, runs}` — one run per review started (`n`,
 `status: running|done|stopped`, `headSha`, `reviewKey`, `verdict?`), settled
-when the findings come back or the review is forgotten. Nothing on a PR
-review project is dispatched: a ticket added by hand is a record too, and the
-review neither runs nor reads it.
+when the findings come back or the review is forgotten. `pr.headSha` is the
+PR's own head as last fetched. The review neither runs nor reads the board's
+tickets.
+
+**Fixing locally.** A PR review project's tickets are ordinary frontier
+tickets: the card's herdr button, Run selected, One session, **Loop
+selected / Loop frontier** and the project's **jButton** (see auto mode)
+dispatch them on prompt kind `review:fix` — `/jimplement` in a worktree off
+`jreview/pr-<n>`, a LOCAL PR onto it, no push, no GitHub. The Pull requests
+tab lists those local PRs (no roll-up PR: `POST …/integration-pr` is 409 on a
+review project). Start / Rerun review is 409 while auto mode is on. Once the
+branch's tip is no longer `pr.headSha` (fix PRs merged — `carriesLocalFixes`)
+a re-fetch never overwrites it: the PR head goes to
+`refs/remotes/origin/pull/<n>/head` and is merged in (up to date when the PR
+hasn't moved, a fast-forward when the PR took the fixes; 409 with nothing
+moved on a conflict or a dirty checkout). A review of such a branch records
+`prHeadSha`, which Post to PR anchors to.
 
 The review is an **agreement review**: when its consensus session hands
 the verified findings back (`POST /api/reviews/:key/findings`), jTicket files
-each as a ticket on the project (`server/utils/reviewTickets.ts`) — a HITL
+each as a ticket on the project (`server/utils/reviewTickets.ts`) — a
 `bug` labelled `jreview`, `review:finding`, `severity:*`, `category:*`,
-`scope:*`, `verdict:*`, with `ticket.finding` holding the structured copy.
-Finding tickets are **record-only**: never frontier, every dispatch path
-answers 409. A rerun updates the
+`scope:*`, `verdict:*`, with `ticket.finding` holding the structured copy;
+AFK when the PR introduced it, HITL when it was there before (`scope: out` —
+the loop leaves those; `findingLabels`). A rerun updates the
 project's matching open finding ticket instead of filing a duplicate; a
 re-POST of the same review withdraws tickets for findings it dropped. **Post
 to PR** is `POST /api/projects/:id/reviews/:key/pr-comments {ticketKeys,
@@ -461,8 +527,8 @@ via `gh api`, event `COMMENT` always; "posted" is stamped on each ticket
 
 Mode `planreview` ("Plan review") — one plan project's spec and ticket plan,
 reviewed before its builds run, never changed (`app/utils/planReview.ts`,
-`server/utils/planReview.ts`). Record-only like a PR review project, on the
-Reviews board beside them, off the projects board and Today. State
+`server/utils/planReview.ts`). Its tickets are record-only (never frontier, every dispatch path answers 409); it sits on the
+Reviews board beside the PR review projects, off the projects board and Today. State
 `project.planReview` = `{planProjectId ('' = none picked yet), runs}` — one run
 per review started (`n`, `status`, `reviewKey`, `verdict?`, `drafts`,
 `builds` — the ticket plan's size then, `startedAt`, `endedAt`).
@@ -486,13 +552,70 @@ own review skill): it reads the plan through jTicket — map, resolutions, docs
 (the spec is the `spec`-labelled one), the ticket plan — and the code read-only,
 and publishes its report through `/jreview-report` (plan variant: `BASE: plan
 PROJ-n`). The watcher, `/jreview-consensus` (its plan-review section) and the
-filing of findings as record-only tickets are the PR review's. Send back files
+filing of findings as tickets are the PR review's (record-only here). Send back files
 the picked findings as HITL `decision` tickets on the plan (above). In a graph,
 Move on into a proposed plan review node creates the project pointed at the
 plan directly before it (else none yet; an existing plan review of that plan
 in no graph is linked instead); the briefing before it shows the plan's
 drafts, proposed builds, spec doc and drafting in progress, and the briefing
 before a build shows an upstream plan review's verdict and open findings.
+
+## Monitors
+
+A **monitor** is a per-codebase record (`store.monitors`, key `MON-n`): a
+recipe for one repeatable check of a service the codebase depends on, or of
+its own code. Every check reads; a recipe names how it authenticates
+(`access`) and never holds a secret. Rules `app/utils/monitors.ts`, store
+half `server/utils/monitors.ts`, sessions `server/utils/monitorSessions.ts`.
+
+- `GET /api/monitors?repo=` → `{repo, monitors}` — each with `state`
+  (`draft` no recipe · `ready` · `stale` a source file changed; `changed`
+  names them), `settingUp`, `runs` (newest 20), `runCount`, `lastRun` (the
+  newest run that reported) and `running`.
+- `POST /api/monitors {repo, purpose, name?}` makes a draft; with `recipe`
+  it makes a whole monitor (what the discover session does). 201.
+- `GET /api/monitors/:key` — the monitor plus `previous: {run, reportedAt,
+  findings: [{fingerprint, title, severity}]}`, the last reported run a new
+  one is compared with.
+- `PUT /api/monitors/:key {name?, tool?, purpose?, recipe?, access?,
+  sources?, verified?, author?}` — only the fields sent change. A written
+  recipe re-hashes `sources`, clears the setup mark and is unverified unless
+  `verified: true`.
+- `DELETE /api/monitors/:key` — the monitor and every run of it (409 while a
+  run is out).
+- `POST /api/monitors/:key/setup` dispatches the setup session (Fable 5.2
+  high, skill `jmonitor-setup`, prompt kind `monitor:setup`; 409 while one
+  is out), `DELETE` cancels it. `POST /api/monitors/discover {repo}` starts
+  the same skill in its discover entry (`monitor:discover`).
+- `POST /api/monitors/:key/runs` — 201: a new project of mode `monitor`
+  (`project.monitorRun = {monitorId, monitorKey, monitorName, status,
+  startedAt, reportedAt, summary, headOid, comparedTo, gone}`) and one Opus
+  5.5 high session on skill `jmonitor-run` (`monitor:run`) in the codebase's
+  herdr workspace. 409 for a draft, or while a run of that monitor is live;
+  a run whose session is gone is closed as `error` first.
+- `POST /api/projects/:id/monitor-run/report {status?, summary?, headOid?,
+  findings: [{fingerprint?, severity?, title, detail?, evidence?,
+  suggestion?, url?, where?}]}` — the run's whole current picture (`[]` when
+  clean; 400 without a `findings` list). `status` is `ok | warn | alert |
+  error` (left out, it is read off the severities; `error` = the check could
+  not run). Each finding becomes a `bug` ticket on the project
+  (`ticket.monitorFinding = {monitor, fingerprint, severity, state,
+  firstSeenAt, firstSeenRun}`; labels `monitor:finding`,
+  `monitor:new|recurring`, `severity:<s>`): `recurring` when the previous
+  reported run had the same fingerprint, else `new`; what it had and this
+  report lacks is `gone`. Answers `{status, findings: [{ticket, fingerprint,
+  state, severity}], gone, comparedTo, dropped}`. A second report replaces
+  the first.
+- `DELETE /api/projects/:id/monitor-run` cancels a running run (its tab is
+  closed, the project stays, status `cancelled`). `DELETE /api/projects/:id`
+  on a monitor project removes the run and its finding tickets.
+
+Monitor projects are record-only (`isRecordOnly`): no dispatch path, auto
+mode, Mark done or retro takes one; `POST /api/projects` and `PATCH` refuse
+the mode. They live on `/monitors`, off the projects board and Today (which
+shows one row for monitors whose latest run is `alert` or `error`). Models:
+`JTICKET_MONITOR_SETUP_MODEL`/`_EFFORT`, `JTICKET_MONITOR_MODEL`/`_EFFORT`.
+Sessions are ledgered with roles `monitor-setup` and `monitor-run`.
 
 ## Review engine (`/api/reviews`)
 

@@ -12,9 +12,9 @@
 //
 // A PR review project starts its PR's review here instead (Start / Rerun
 // review — an agreement review, no branch to pick), and its findings need no
-// press: every verified finding is already a record-only ticket on this
-// project when it lands (a rerun matches the open ones), so there is no Add
-// button. The consensus session's verdict and summary head the review. Post to PR
+// press: every verified finding is already a ticket on this project when it
+// lands (a rerun matches the open ones), so there is no Add button — fixing
+// them locally is the board's and the jButton's. The consensus session's verdict and summary head the review. Post to PR
 // picks finding TICKETS — a finding is posted through its ticket, and the
 // ticket is what gets stamped "posted". When the project sits after a build in
 // a graph, Send back (beside Post to PR) turns picked finding tickets into fix
@@ -510,7 +510,8 @@ const severityCounts = computed(() => {
           <template v-else>
             The PR head is re-fetched, then each reviewer runs as an Opus session in herdr over the PR's diff. A consensus
             session keeps only what every reviewer raised, verifies each finding, and writes the verdict and the summary —
-            the findings land on this board as record-only tickets, and <strong>Post to PR</strong> sends the ones you pick.
+            the findings land on this board as tickets: <strong>Post to PR</strong> sends the ones you pick, and the
+            <strong>jButton</strong> fixes them locally — on the mirror of the PR head, never pushed.
           </template>
           <span v-if="!herdrUp" class="text-warning"> herdr isn't running — start it first, or the reviewers can't be dispatched.</span>
         </p>
@@ -879,7 +880,7 @@ const severityCounts = computed(() => {
                   <span class="text-sm font-semibold">Findings</span>
                   <span class="text-xs text-muted">
                     {{ review.findings.length }}<template v-if="review.agreement">
-                      · each one a record-only ticket on {{ review.tickets?.projectKey ?? project.key }}</template><template v-else-if="review.findings.length - openFindings.length">
+                      · each one a {{ isPlanReview ? 'record-only ticket' : 'ticket' }} on {{ review.tickets?.projectKey ?? project.key }}</template><template v-else-if="review.findings.length - openFindings.length">
                       · {{ review.findings.length - openFindings.length }} added to {{ review.tickets?.projectKey ?? project.key }}</template>
                   </span>
                   <UButton

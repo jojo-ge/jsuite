@@ -19,12 +19,14 @@
 // PROMPT_KINDS list); tests/prompts.test.ts holds the two lists together.
 
 import type { Project, ProjectMode, Ticket } from '../composables/useTracker'
+import type { ProjectVars } from './projectVars'
 
 export const PROMPT_KINDS = [
   'standard:local',
   'standard:master',
   'standard:integration',
   'standard:decision',
+  'review:fix',
   'batch',
   'plan',
   'todo',
@@ -34,6 +36,10 @@ export const PROMPT_KINDS = [
   'worktree:connect',
   'runplan:build',
   'ticketplan:build',
+  'retro',
+  'monitor:discover',
+  'monitor:setup',
+  'monitor:run',
 ] as const
 export type PromptKind = (typeof PROMPT_KINDS)[number]
 export type PromptOverrides = Partial<Record<PromptKind, string>>
@@ -58,6 +64,14 @@ export interface PromptVars {
   keys: string
   /** A batch's per-ticket hand-offs, numbered, each the text that ticket would fire on its own. */
   handoffs: string
+  /** A monitor hand-off's monitor: its key (MON-3), its name, and what it should watch — one line. */
+  monitorKey: string
+  monitorName: string
+  monitorPurpose: string
+  /** That monitor on jTicket's API — GET it to read its recipe and previous run, PUT it to write the recipe. */
+  monitorUrl: string
+  /** The codebase's monitors on jTicket's API — GET to list, POST (without the query) to create one. */
+  monitorsUrl: string
 }
 
 /** The variables a given kind's editor advertises, in the order they read best. */
@@ -67,7 +81,11 @@ const KICKOFF_VARS = ['repo', 'worktreeGuide'] as const
 const CONNECT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const BUILD_PLAN_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const TICKET_PLAN_VARS = ['projectKey', 'projectTitle', 'repo'] as const
+const RETRO_VARS = ['projectKey', 'projectTitle', 'repo'] as const
 const BATCH_VARS = ['keys','handoffs', 'projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
+const MONITOR_DISCOVER_VARS = ['repo', 'monitorsUrl'] as const
+const MONITOR_SETUP_VARS = ['monitorKey', 'monitorName', 'monitorPurpose', 'monitorUrl', 'monitorsUrl', 'repo'] as const
+const MONITOR_RUN_VARS = ['monitorKey', 'monitorName', 'monitorPurpose', 'monitorUrl', 'projectKey', 'repo'] as const
 
 export const PROMPT_VAR_HINTS: Record<keyof PromptVars, string> = {
   key: "the ticket's key, e.g. TICK-42",
@@ -82,6 +100,20 @@ export const PROMPT_VAR_HINTS: Record<keyof PromptVars, string> = {
   worktreeGuide: "the codebase's worktree guide URL on jTicket's API — GET to read, PUT to write",
   keys: "the batch's tickets in run order, e.g. 'TICK-3, TICK-4'",
   handoffs: "the batch's hand-offs, numbered — each ticket's own prompt, as it would fire alone",
+  monitorKey: "the monitor's key, e.g. MON-3",
+  monitorName: "the monitor's name",
+  monitorPurpose: 'what the monitor should watch, in one line',
+  monitorUrl: "the monitor's URL on jTicket's API — GET for its recipe and previous run, PUT to write the recipe",
+  monitorsUrl: "the codebase's monitors on jTicket's API — GET to list them",
+}
+
+/** Where one monitor lives on jTicket's API. */
+export function monitorApiUrl(key: string): string {
+  return key ? `http://localhost:43000/api/monitors/${key}` : ''
+}
+/** Where a codebase's monitors are listed on jTicket's API (repo = path, ~/… or slug). */
+export function monitorsApiUrl(repo: string): string {
+  return repo ? `http://localhost:43000/api/monitors?repo=${encodeURIComponent(repo)}` : ''
 }
 
 /** Where a codebase's worktree guide lives on jTicket's API (repo = path, ~/… or slug). */
@@ -155,6 +187,23 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       '(GET http://localhost:43000/api/tickets/{key}) and look up the facts it turns on yourself, ' +
       'then run /grilling here in the terminal — I answer in this pane. When the grilling finishes, ' +
       "write the decisions into {key}'s resolution and mark it done. No branch, no PR.",
+  },
+  // A PR review project's ticket — a finding its review filed, or a ticket
+  // added beside them — fixed locally. The project's integration branch is
+  // its never-pushed mirror of the PR head (jreview/pr-<n>), so the hand-off
+  // picker doesn't apply: the fix is always a LOCAL PR onto that mirror, and
+  // nothing goes to GitHub. Finding tickets filed while a review board held
+  // only records still say "not work" in their footer — the prompt overrides it.
+  'review:fix': {
+    label: 'Review fix (local)',
+    hint: "A ticket in a review project — a finding fixed on the project's local mirror of the PR head, from the board or by the jButton. Never pushed.",
+    group: 'Review',
+    level: 'ticket',
+    command: '/jimplement',
+    vars: TICKET_VARS,
+    template:
+      '/jimplement {key} in a worktree{onBranch} — a finding from the review of a pull request, to be fixed locally on {integrationBranch}, this project\'s local mirror of the PR head (if the ticket still calls itself "a record, not work", that note predates local fixes: fix it). ' +
+      'Commit, then open a LOCAL PR in jTicket (POST /api/prs) onto {integrationBranch} — no push, no GitHub, and never touch the pull request itself — and only once the PR exists and the work is complete mark the ticket done; then tear down the worktree.',
   },
   // The board's "One session" button: the ticked tickets, worked one after
   // another by a single claude session in its own tab. Not the orchestrator —
@@ -239,6 +288,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       'The guide is markdown for agents and must cover, for a new worktree of a branch: where it goes and the exact create command; setup (dependencies, env files and secrets to copy from the main checkout, codegen, databases); how two worktrees running at once avoid colliding (ports, containers, data); how to run and test it; how to keep it current with its base; and teardown.',
       "Agents mostly only run tests, lint and typecheck, so make the CHEAPEST form that can do that the default (a slim/test-only mode, a shared store, no app or browser stack), say when a full form is needed instead, and how a pooled worktree is reused for ticket after ticket (detached HEAD, switch branches, re-sync deps). Teardown must say the one command that removes a worktree of any kind, that uncommitted leftovers in a worktree whose branch has merged are disposable (--force), and how to find and remove worktrees left behind whose branch has merged into a given branch — jTicket's merge sweep runs that after every merge.",
       "Ask me in this pane for anything the repo can't tell you (secrets, services, port ranges) — don't guess.",
+      "A jTicket project can carry variables — its own name=value settings, named at the end of every hand-off as 'Project variables: …' and readable as vars on GET http://localhost:43000/api/projects/<key>. If this codebase has a choice a project should make once (which of several long-lived environments or checkouts its integration branch lives in, say), give the guide a 'Project variables' section: each variable's name, the values it takes, what each value means for where the integration branch is checked out and where ticket worktrees are cut, the exact commands, and what a project that sets none gets.",
       'Then prove it: create a throwaway worktree the guide\'s way, set it up, run the tests (or the smallest meaningful check), and tear it down.',
       'Record it: PUT {worktreeGuide} with JSON {"body": "<the guide>", "root": "<absolute directory worktrees go under, or empty if no convention>", "sources": ["<repo-relative files the guide rests on — lockfiles, CLAUDE.md, compose files…>"], "verified": <true only if the proof passed>, "author": "claude"}.',
       "Don't commit or change tracked files unless I agree.",
@@ -255,6 +305,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       "Connect {projectKey} ({projectTitle})'s integration branch {integrationBranch} to this codebase's worktree setup.",
       "Read the guide first — GET {worktreeGuide} — and follow it; if there isn't one, stop and tell me.",
       'In {repo}: if {integrationBranch} is already checked out in a worktree (git worktree list), adopt that one; otherwise create a worktree for it exactly as the guide says (not the main checkout, not a detached HEAD).',
+      "When the project has variables (named at the end of this prompt), they decide which worktree or environment that is — do what the guide says for them, and stop and tell me if the guide doesn't cover one. If the guide says a project with these variables gets no worktree of its own, make none, record nothing, and say so.",
       'Set it up per the guide and check it runs.',
       'Leave it clean — no untracked files outside .gitignore — because jTicket squash-merges local PRs into this branch and resets this checkout to each merge, refusing when it is dirty.',
       "Don't leave servers running unless I ask.",
@@ -297,10 +348,80 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       "Don't ask questions — nobody is watching this pane.",
     ].join(' '),
   },
+  // The project page's Mark done button: one session on the global /retro
+  // skill looks back over the project's sessions and reports what in the
+  // agents' environment should change. It reads jTicket's harness capture
+  // first (digests are cheap; transcripts are not) and changes nothing.
+  retro: {
+    label: 'Project retro',
+    hint: "The Mark done button — one session on the global /retro skill reads the project's sessions and reports what to change in the agents' environment. A codebase or project override is where to say what to look hardest at.",
+    group: 'Retro',
+    level: 'project',
+    command: '/retro',
+    vars: RETRO_VARS,
+    template: [
+      '/retro the sessions jTicket ran for project {projectKey} ({projectTitle}) in {repo}, which has just been marked done — every session of the project, not this one.',
+      "GET http://localhost:43000/api/harness/sessions?project={projectKey}&full=1 lists them, each with its role, ticket, model, metrics, friction (failed tool calls with their error text, refused API calls, human turns, watchdog nudges, reads before the first edit, most-read files, repeated commands, compactions) and its transcript's path; GET http://localhost:43000/api/harness/journal?project={projectKey} is what its auto-mode runs did (nudges, forced closes, pauses), and GET http://localhost:43000/api/projects/{projectKey} is the project with its tickets.",
+      'Start from those digests and open a transcript only where one shows friction worth explaining; skip sessions whose role is retro. A session with no digest yet still has its transcript under ~/.claude/projects/.',
+      "Nobody is watching this pane, so don't present the candidates to me and don't ask questions: report them to jTicket instead — POST http://localhost:43000/api/projects/{projectKey}/retro/findings with JSON {\"summary\": \"<two or three sentences: how the project's sessions went and the one change that would help most>\", \"findings\": [{\"category\": \"navigation|checks|standards|agents-md|tool-economy|no-ops|information-access|other\", \"severity\": \"high|medium|low\", \"title\": \"<one line: what to change>\", \"detail\": \"<what happened and what it cost>\", \"evidence\": \"<session ids, ticket keys, files, quoted errors>\", \"suggestion\": \"<the concrete change, and the file it goes in>\"}]}, most severe first.",
+      'Report only what the sessions show; with no sessions on record, or nothing worth changing, post an empty findings list and say so in the summary.',
+      'Change no files and open no PR — the findings are for me to act on.',
+    ].join(' '),
+  },
+  // A codebase's monitors (app/utils/monitors.ts). jTicket knows no tool by
+  // name: these three hand-offs are how a codebase's own tooling — or its own
+  // code — becomes a check that can be run again. The detail (what a recipe
+  // holds, the report's shape, fingerprints) is the two skills'; the prompts
+  // carry only what the session can't find: which monitor, where it lives on
+  // the API, and whether anyone is in the pane.
+  'monitor:discover': {
+    label: 'Discover monitors',
+    hint: "The Monitors page's Discover button — one Fable 5.2 session explores what the codebase runs on and reports to, proposes the monitors worth having, and sets up the ones you pick in its pane.",
+    group: 'Monitors',
+    level: 'codebase',
+    command: '/jmonitor-setup',
+    vars: MONITOR_DISCOVER_VARS,
+    template: [
+      '/jmonitor-setup discover — propose the monitors this codebase ({repo}) should have, then set up the ones I pick.',
+      'The monitors it has already: GET {monitorsUrl}.',
+      'I answer in this pane: propose first, and set up only what I pick.',
+      'Every check a monitor makes only reads — the service, or the code.',
+    ].join(' '),
+  },
+  'monitor:setup': {
+    label: 'Set up a monitor',
+    hint: "A monitor's Set up button — one Fable 5.2 session works out how this codebase reaches what the monitor should watch, proves the check once and writes its recipe. A codebase override is where to say which account, environment or CLI its monitors use.",
+    group: 'Monitors',
+    level: 'codebase',
+    command: '/jmonitor-setup',
+    vars: MONITOR_SETUP_VARS,
+    template: [
+      '/jmonitor-setup {monitorKey} — write the recipe for the monitor {monitorKey} ({monitorName}) of this codebase ({repo}).',
+      'What it should watch: {monitorPurpose}',
+      'Its record: GET {monitorUrl} — a draft, or a recipe to bring up to date. PUT the recipe there once the check has run once for real.',
+      "I answer in this pane: ask me for what the repo can't tell you.",
+      'The check only reads — the service, or the code.',
+    ].join(' '),
+  },
+  'monitor:run': {
+    label: 'Run a monitor',
+    hint: "A monitor's Run button — one Opus 5.5 session follows the recipe, read-only, and reports what it found into the run's own project. A codebase override is where to say what every run here should also note.",
+    group: 'Monitors',
+    level: 'codebase',
+    command: '/jmonitor-run',
+    vars: MONITOR_RUN_VARS,
+    template: [
+      "/jmonitor-run {monitorKey} {projectKey} — run the monitor {monitorKey} ({monitorName}) of this codebase ({repo}); project {projectKey} is this run's record.",
+      'Its recipe, and what the previous run found: GET {monitorUrl}.',
+      'Follow the recipe, reading only: the service and the repo stay exactly as you found them.',
+      'Report to POST http://localhost:43000/api/projects/{projectKey}/monitor-run/report — the run is finished when that answers 200, whether it found something, nothing, or could not run.',
+      'Nobody is watching this pane: decide for yourself and report, rather than ask.',
+    ].join(' '),
+  },
 }
 
 /** The editor's sections, in the order they render. */
-export const PROMPT_GROUPS = ['Build', 'Plan', 'Todo', 'Predeploy', 'Merge', 'Worktrees', 'Run setup'] as const
+export const PROMPT_GROUPS = ['Build', 'Review', 'Plan', 'Todo', 'Predeploy', 'Merge', 'Worktrees', 'Run setup', 'Retro', 'Monitors'] as const
 export function promptKindsInGroup(group: string): PromptKind[] {
   return PROMPT_KINDS.filter((k) => PROMPT_KIND_META[k].group === group)
 }
@@ -336,6 +457,41 @@ export function renderPrompt(template: string, vars: Partial<PromptVars>): strin
   })
 }
 
+// ── A project's own variables ───────────────────────────────────────────────
+// Free-form key → value facts set on the project (projectVars.ts). They reach
+// an agent two ways: as {name} in any template that asks for one, and — since
+// the built-in templates can't know a codebase's names — as one sentence at
+// the end of every hand-off of that project. What a variable means is the
+// codebase's worktree guide's to say; jTicket only carries it.
+
+/** The variables fit to render: named, with a text value. */
+function projectVarEntries(vars: ProjectVars | null | undefined): ProjectVars {
+  const out: ProjectVars = {}
+  for (const [key, value] of Object.entries(vars ?? {})) if (key && typeof value === 'string' && value) out[key] = value
+  return out
+}
+
+/** `name=value`, quoted when the value would not read as one word. */
+function varPair(key: string, value: string): string {
+  return `${key}=${/^[\w.\-/:@+]+$/.test(value) ? value : JSON.stringify(value)}`
+}
+
+/** The sentence every hand-off of a project with variables ends on; '' when it has none. */
+export function projectVarsNote(vars: ProjectVars | null | undefined): string {
+  const pairs = Object.entries(projectVarEntries(vars)).map(([k, v]) => varPair(k, v))
+  if (!pairs.length) return ''
+  return `Project variables: ${pairs.join(', ')} — the codebase's worktree guide says what each means for where this project's branches and worktrees go; follow it.`
+}
+
+/** `text` with the project's variables note after it — unchanged for a project with none. */
+function withVarsNote(text: string, project: { vars?: ProjectVars | null } | null | undefined): string {
+  const note = projectVarsNote(project?.vars)
+  return note ? `${text} ${note}` : text
+}
+
+/** The monitor variables of a hand-off that has no monitor. */
+const NO_MONITOR_VARS = { monitorKey: '', monitorName: '', monitorPurpose: '', monitorUrl: '', monitorsUrl: '' } as const
+
 /** A project's repo as the API should see it: the resolved path when the tracker derived one. */
 function projectRepo(project: (Pick<Project, 'repo'> & { repoPath?: string }) | null | undefined): string {
   return project?.repoPath || project?.repo || ''
@@ -343,10 +499,13 @@ function projectRepo(project: (Pick<Project, 'repo'> & { repoPath?: string }) | 
 
 export function ticketPromptVars(
   ticket: Pick<Ticket, 'key' | 'title'> & { branch?: string },
-  project: (Pick<Project, 'key' | 'title' | 'repo' | 'integrationBranch'> & { repoPath?: string }) | null | undefined,
+  project: (Pick<Project, 'key' | 'title' | 'repo' | 'integrationBranch'> & { repoPath?: string; vars?: ProjectVars | null }) | null | undefined,
   branch = ticket.branch ?? '',
 ): PromptVars {
   return {
+    // The project's own variables render as {name} too; the built-ins below
+    // win a clash (a variable can't be given one of their names anyway).
+    ...projectVarEntries(project?.vars),
     key: ticket.key,
     title: ticket.title,
     branch,
@@ -359,6 +518,7 @@ export function ticketPromptVars(
     worktreeGuide: worktreeGuideUrl(projectRepo(project)),
     keys: '',
     handoffs: '',
+    ...NO_MONITOR_VARS,
   }
 }
 
@@ -367,9 +527,11 @@ export function ticketPromptVars(
 // the family.
 // Standard mode is the only one the hand-off picker applies to — and there a
 // HITL decision ticket skips it: a decision is settled by an interview, not a PR.
-// A PR review project has no kind of its own: its tickets are records and are
-// never handed off (isRecordOnly in reviewFindings.ts), so what this answers
-// for one is never fired.
+// A PR review project's tickets are fixed locally whatever the picker says
+// (`review:fix`): its branch is a mirror of someone's PR head, never pushed.
+// A plan review project has no kind of its own: its tickets are records and
+// are never handed off (isRecordOnly in reviewFindings.ts), so what this
+// answers for one is never fired.
 
 /** A decision the human has to make: its hand-off is a grilling, and it gets no branch. */
 export function isDecisionGrilling(ticket: Pick<Ticket, 'labels'> & { type?: Ticket['type'] }): boolean {
@@ -385,6 +547,7 @@ export function promptKindFor(
   if (mode === 'todo') return 'todo'
   if (mode === 'predeploy') return 'predeploy'
   if (isDecisionGrilling(ticket)) return 'standard:decision'
+  if (mode === 'prreview') return 'review:fix'
   return `standard:${target}` as PromptKind
 }
 
@@ -424,7 +587,7 @@ export interface ResolvedPrompt {
 /** Every layer, for one ticket's hand-off. */
 export function resolveTicketPrompt(input: {
   ticket: Pick<Ticket, 'key' | 'title' | 'labels'> & { type?: Ticket['type']; branch?: string; prompt?: string; promptMode?: TicketPromptMode }
-  project: (Pick<Project, 'key' | 'title' | 'repo' | 'integrationBranch' | 'prompts'> & { repoPath?: string }) | null | undefined
+  project: ProjectForPrompt | null | undefined
   mode: ProjectMode
   target: 'local' | 'master' | 'integration'
   defaults: PromptOverrides
@@ -443,16 +606,18 @@ export function resolveTicketPrompt(input: {
 
   const base = renderPrompt(template, vars)
   const extra = ticketMode ? renderPrompt(own, vars) : ''
-  const text = ticketMode === 'replace' ? extra : ticketMode === 'append' ? `${base}\n\n${extra}` : base
+  const body = ticketMode === 'replace' ? extra : ticketMode === 'append' ? `${base}\n\n${extra}` : base
+  const text = withVarsNote(body, project)
 
   return { kind, text, layer, ticketMode, custom: layer !== 'built-in' || ticketMode !== '' }
 }
 
-type ProjectForPrompt = Pick<Project, 'key' | 'title' | 'repo' | 'integrationBranch' | 'prompts'> & { repoPath?: string }
+type ProjectForPrompt = Pick<Project, 'key' | 'title' | 'repo' | 'integrationBranch' | 'prompts'> & { repoPath?: string; vars?: ProjectVars | null }
 
 /** The vars of a hand-off with no ticket — a project's, or (project null) a bare codebase's. */
 function projectLevelVars(project: ProjectForPrompt | null, repo: string, prs = ''): PromptVars {
   return {
+    ...projectVarEntries(project?.vars),
     key: '',
     title: '',
     branch: '',
@@ -465,6 +630,7 @@ function projectLevelVars(project: ProjectForPrompt | null, repo: string, prs = 
     worktreeGuide: worktreeGuideUrl(project ? projectRepo(project) : repo),
     keys: '',
     handoffs: '',
+    ...NO_MONITOR_VARS,
   }
 }
 
@@ -476,7 +642,7 @@ export function resolveMergePrompt(
   codebase?: CodebasePrompts,
 ): string {
   const { template } = promptTemplateFor('merge', project, defaults, codebase)
-  return renderPrompt(template, projectLevelVars(project, project.repo, prKeys.join(', ')))
+  return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo, prKeys.join(', '))), project)
 }
 
 /** The Run setup tab's Build button — layers 2–5, like the sweep (a project-level hand-off with no ticket). */
@@ -486,7 +652,7 @@ export function resolveBuildPlanPrompt(
   codebase?: CodebasePrompts,
 ): string {
   const { template } = promptTemplateFor('runplan:build', project, defaults, codebase)
-  return renderPrompt(template, projectLevelVars(project, project.repo))
+  return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)
 }
 
 /** A plan project's Ticket plan button — layers 2–5, like the run plan's Build (a project-level hand-off with no ticket). */
@@ -496,7 +662,17 @@ export function resolveTicketPlanPrompt(
   codebase?: CodebasePrompts,
 ): string {
   const { template } = promptTemplateFor('ticketplan:build', project, defaults, codebase)
-  return renderPrompt(template, projectLevelVars(project, project.repo))
+  return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)
+}
+
+/** The Mark done button's retro — layers 2–5, like the run plan's Build (a project-level hand-off with no ticket). */
+export function resolveRetroPrompt(
+  project: ProjectForPrompt,
+  defaults: PromptOverrides,
+  codebase?: CodebasePrompts,
+): string {
+  const { template } = promptTemplateFor('retro', project, defaults, codebase)
+  return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)
 }
 
 /** One ticket's share of a batch: its key and the prompt it would fire on its own. */
@@ -529,7 +705,13 @@ export function resolveBatchPrompt(
 ): string {
   const { template } = promptTemplateFor('batch', project, defaults, codebase)
   const vars = projectLevelVars(project, project.repo)
-  return renderPrompt(template, { ...vars, keys: handoffs.map((h) => h.key).join(', '), handoffs: batchHandoffsText(handoffs) })
+  // Each hand-off arrives carrying the project's variables note; said once, at
+  // the end of the batch, it reads better than once per ticket.
+  const note = projectVarsNote(project.vars)
+  const bare = note
+    ? handoffs.map((h) => (h.text.endsWith(note) ? { ...h, text: h.text.slice(0, -note.length).trimEnd() } : h))
+    : handoffs
+  return withVarsNote(renderPrompt(template, { ...vars, keys: bare.map((h) => h.key).join(', '), handoffs: batchHandoffsText(bare) }), project)
 }
 
 /** The integration branch's connect prompt — layers 2–5, like the sweep. */
@@ -539,7 +721,7 @@ export function resolveConnectPrompt(
   codebase?: CodebasePrompts,
 ): string {
   const { template } = promptTemplateFor('worktree:connect', project, defaults, codebase)
-  return renderPrompt(template, projectLevelVars(project, project.repo))
+  return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)
 }
 
 /** A codebase's worktree kickoff — layers 3–5: there is no project, let alone a ticket. */
@@ -549,4 +731,37 @@ export function resolveKickoffPrompt(
 ): string {
   const { template } = promptTemplateFor('worktree:kickoff', null, defaults, codebase)
   return renderPrompt(template, projectLevelVars(null, codebase.path))
+}
+
+/** The three monitor hand-offs. */
+export type MonitorPromptKind = 'monitor:discover' | 'monitor:setup' | 'monitor:run'
+
+/**
+ * A monitor hand-off — layers 3–5, like the kickoff: a monitor belongs to a
+ * codebase, and its run's project is the run's record, not a place to
+ * override anything. `monitor` is absent for a discovery (there is none yet),
+ * `run` is the run's project for `monitor:run`. One line, whatever the
+ * monitor's purpose was typed as.
+ */
+export function resolveMonitorPrompt(
+  kind: MonitorPromptKind,
+  input: {
+    codebase: { path: string; prompts?: PromptOverrides }
+    monitor?: { key: string; name: string; purpose: string } | null
+    run?: { key: string; title: string } | null
+  },
+  defaults: PromptOverrides,
+): string {
+  const { template } = promptTemplateFor(kind, null, defaults, input.codebase)
+  const line = (text: string) => text.replace(/\s*[\r\n]+\s*/g, ' ').trim()
+  return renderPrompt(template, {
+    ...projectLevelVars(null, input.codebase.path),
+    projectKey: input.run?.key ?? '',
+    projectTitle: input.run?.title ?? '',
+    monitorKey: input.monitor?.key ?? '',
+    monitorName: line(input.monitor?.name ?? ''),
+    monitorPurpose: line(input.monitor?.purpose ?? ''),
+    monitorUrl: monitorApiUrl(input.monitor?.key ?? ''),
+    monitorsUrl: monitorsApiUrl(input.codebase.path),
+  })
 }

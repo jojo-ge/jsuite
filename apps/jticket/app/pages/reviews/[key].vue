@@ -391,7 +391,8 @@ const projectLink = computed(() =>
                   Filed by the consensus session for {{ review.consensus.loop ? `auto loop ${review.consensus.loop}` : 'the project' }}.
                 </p>
                 <p v-else-if="review.agreement" class="mt-1 text-xs text-muted">
-                  Filed as the findings landed — record-only tickets, never dispatched. Post them to the PR from
+                  <template v-if="review.subject?.kind === 'plan'">Filed as the findings landed — record-only tickets, never dispatched. Send them back to the plan from</template>
+                  <template v-else>Filed as the findings landed. Post them to the PR — or have the jButton fix them locally — from</template>
                   <NuxtLink v-if="projectLink" :to="projectLink" class="text-primary hover:underline">{{ projectKey }}'s Review tab</NuxtLink><template v-else>the project's Review tab</template>.
                 </p>
               </template>
@@ -418,7 +419,7 @@ const projectLink = computed(() =>
                 Filed straight into {{ review.consensus.projectKey }} — one ticket per finding every reviewer raised.
               </p>
               <p v-else-if="review.agreement && !review.tickets" class="text-muted">
-                Every finding the reviewers agree on is filed on {{ projectKey ?? 'the project' }} as a record-only ticket when the
+                Every finding the reviewers agree on is filed on {{ projectKey ?? 'the project' }} as a ticket when the
                 consensus session hands it back.
               </p>
               <p v-else-if="!review.tickets && ticketTarget" class="text-muted">

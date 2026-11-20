@@ -150,7 +150,7 @@ const projectMode = computed<ProjectMode>(() => promptProject.value?.mode ?? 'st
 const promptKind = computed(() =>
   promptKindFor(projectMode.value, { labels: live.value?.labels ?? [], type: live.value?.type }, promptTarget.value),
 )
-// A PR review project's ticket is a record: it has no hand-off to show or override.
+// A plan review project's ticket (or a ticket-plan draft) is a record: it has no hand-off to show or override.
 const recordOnly = computed(() => !!live.value && isRecordOnly(live.value, projectMode.value))
 // What the project resolves to before this ticket has its say — the reference
 // text above the box, and what 'append' appends to.
@@ -342,13 +342,17 @@ defineExpose({ save, reset, saving, canSave })
         A draft in this plan's ticket plan — not work yet. It has no hand-off and is never dispatched until the plan is
         approved and it moves into its build project (the plan's Ticket plan tab).
       </span>
+      <span v-else-if="projectMode === 'monitor'">
+        {{ live?.monitorFinding ? 'A monitor finding — a record of what this run of the monitor found.' : 'A note on a monitor run — its tickets record what the run found.' }}
+        It has no hand-off and is never dispatched.
+      </span>
       <span v-else-if="live && isFindingTicket(live)">
-        A review finding — a record of what the review found in the pull request. It has no hand-off and is never dispatched:
-        post it to the PR from the project's Review tab, or close it when it no longer stands.
+        A review finding — a record of what the review found in the plan. It has no hand-off and is never dispatched:
+        Send back makes it a decision ticket on the plan (the project's Review tab), or close it when it no longer stands.
       </span>
       <span v-else>
-        A note on a PR review project — the pull request is someone else's, so nothing here is work. It has no hand-off
-        and is never dispatched.
+        A note on a plan review project — its tickets record what the review found in a plan, so nothing here is work.
+        It has no hand-off and is never dispatched.
       </span>
     </p>
     <div v-else class="rounded-lg border border-default">

@@ -4,6 +4,7 @@ import type { Explainer } from '@jsuite/documents/types'
 
 const route = useRoute()
 const { projects, tickets, docs, prs, updateProject } = useTracker()
+const { reopen: reopenProject } = useProjectDone()
 const {
   openNewTicket,
   openEditTicket,
@@ -17,9 +18,6 @@ const projectRef = computed(() => String(route.params.id))
 const project = computed(() =>
   projects.value.find((p) => p.key === projectRef.value || p.id === projectRef.value),
 )
-useHead(() => ({
-  title: project.value ? `${project.value.key} ${project.value.title}` : projectRef.value,
-}))
 
 const projectDocs = computed(() =>
   project.value ? docs.value.filter((d) => d.projectId === project.value!.id) : [],
@@ -30,6 +28,14 @@ const projectDocs = computed(() =>
 const projectTickets = computed(() =>
   project.value ? tickets.value.filter((t) => t.projectId === project.value!.id && !isDraftTicket(t)) : [],
 )
+// An auto-mode run that is waiting on this human's HITL tickets marks the
+// browser tab too — the page is usually in the background while a run works.
+const needsHuman = computed(() =>
+  humanWait(project.value?.auto, projectTickets.value.map((t) => ({ key: t.key, status: t.status, hitl: isHitl(t) || isPaused(t) }))),
+)
+useHead(() => ({
+  title: project.value ? `${needsHuman.value ? '✋ ' : ''}${project.value.key} ${project.value.title}` : projectRef.value,
+}))
 const draftCount = computed(() =>
   project.value ? tickets.value.filter((t) => t.projectId === project.value!.id && isDraftTicket(t)).length : 0,
 )
@@ -51,8 +57,9 @@ const docsView = ref<'rows' | 'chips'>('rows')
 // The page's tabs. The board is the default; the rest is set-once material
 // that used to stack above it. The open tab rides in ?tab= so a reload or a
 // shared link lands on it.
-type ProjectTab = 'board' | 'run' | 'ticket-plan' | 'overview' | 'docs' | 'diff' | 'prs' | 'review' | 'agents' | 'loops' | 'analytics'
-const PROJECT_TABS: ProjectTab[] = ['board', 'run', 'ticket-plan', 'overview', 'docs', 'diff', 'prs', 'review', 'agents', 'loops', 'analytics']
+const MONITOR_TABS = ['board', 'overview', 'analytics']
+type ProjectTab = 'board' | 'run' | 'ticket-plan' | 'overview' | 'docs' | 'diff' | 'prs' | 'review' | 'agents' | 'loops' | 'analytics' | 'retro'
+const PROJECT_TABS: ProjectTab[] = ['board', 'run', 'ticket-plan', 'overview', 'docs', 'diff', 'prs', 'review', 'agents', 'loops', 'analytics', 'retro']
 const router = useRouter()
 const tab = computed<ProjectTab>({
   get: () => {
@@ -62,11 +69,10 @@ const tab = computed<ProjectTab>({
     // The retired Review setup tab (a PR review project's review plan): the
     // review starts from the Review tab now.
     if (q === 'review-setup') return 'review'
-    // A PR review project has no Pull requests tab (see tabItems) —
-    // a deep link to one lands on the board instead of rendering it anyway.
-    if (project.value?.mode === 'prreview' && q === 'prs') return 'board'
     // A plan review project reads a plan, not a branch: no Diff, no Pull requests.
     if (project.value?.mode === 'planreview' && (q === 'prs' || q === 'diff')) return 'board'
+    // A monitor run is a report: its findings (the board), its description, its session's analytics.
+    if (isMonitorProject(project.value) && !MONITOR_TABS.includes(q)) return 'board'
     return (PROJECT_TABS as string[]).includes(q) ? (q as ProjectTab) : 'board'
   },
   set: (value) => {
@@ -85,7 +91,7 @@ const openPrCount = computed(() =>
     : 0,
 )
 const loopCount = computed(() => project.value?.auto?.history?.length ?? 0)
-const tabItems = computed(() => [
+const allTabItems = computed(() => [
   { label: 'Board', value: 'board', icon: 'i-lucide-layout-list', badge: stats.value.tickets || undefined },
   // Run setup — build a run plan by hand (standard projects: auto mode drives only those).
   ...(project.value?.mode === 'standard'
@@ -100,8 +106,9 @@ const tabItems = computed(() => [
   // Diff — the project's branch, a local PR or a GitHub PR, side by side (was jDiff).
   // A plan review project has no branch: it reads a plan.
   ...(project.value?.mode === 'planreview' ? [] : [{ label: 'Diff', value: 'diff', icon: 'i-lucide-git-compare' }]),
-  // A PR review project's branch is a mirror of someone's PR head — nothing to land on or roll up.
-  ...(project.value?.mode === 'prreview' || project.value?.mode === 'planreview'
+  // A PR review project's fixes are local PRs onto its mirror of the PR head, so it has the
+  // tab too (without the roll-up PR — the mirror is never pushed); a plan review has no branch.
+  ...(project.value?.mode === 'planreview' || reviewNeedsPr(project.value)
     ? []
     : [{ label: 'Pull requests', value: 'prs', icon: 'i-lucide-git-pull-request', badge: openPrCount.value || undefined }]),
   { label: 'Review', value: 'review', icon: 'i-lucide-scan-search' },
@@ -109,7 +116,21 @@ const tabItems = computed(() => [
   ...(loopCount.value ? [{ label: 'Loops', value: 'loops', icon: 'i-lucide-repeat', badge: loopCount.value }] : []),
   // How long each ticket took, phase by phase, and what its sessions cost — read off claude's transcripts.
   { label: 'Analytics', value: 'analytics', icon: 'i-lucide-chart-no-axes-column' },
+  // Retro — what the project's sessions say should change, collected when it is marked done.
+  ...(project.value?.doneAt || project.value?.retro
+    ? [{ label: 'Retro', value: 'retro', icon: 'i-lucide-history', badge: project.value.retro?.running ? 'running' : project.value.retro?.findings.length || undefined }]
+    : []),
 ])
+// A monitor run keeps three of them, its board reading "Findings".
+const tabItems = computed(() =>
+  isMonitorProject(project.value)
+    ? allTabItems.value.filter((t) => MONITOR_TABS.includes(t.value)).map((t) => (t.value === 'board' ? { ...t, label: 'Findings', icon: 'i-lucide-radar' } : t))
+    : allTabItems.value,
+)
+// Where the back link and a delete lead: a review's home is the Reviews board, a monitor run's the Monitors page.
+const home = computed(() =>
+  isReviewProject(project.value) ? { to: '/reviews', label: 'All reviews' } : isMonitorProject(project.value) ? { to: '/monitors', label: 'All monitors' } : { to: '/projects', label: 'All projects' },
+)
 
 // The Agents tab's PR-target picker — the same per-browser preference the
 // board's run-all uses.
@@ -149,6 +170,13 @@ const branchDiffUrl = computed(() =>
 const menuItems = computed(() => {
   const p = project.value
   if (!p) return []
+  // A monitor run is a report: nothing to cut, hide or export — rename it, or delete it with its findings.
+  if (isMonitorProject(p)) {
+    return [
+      [{ label: 'Edit project', icon: 'i-lucide-pencil', onSelect: () => openEditProject(p) }],
+      [{ label: 'Delete this run', icon: 'i-lucide-trash-2', color: 'error' as const, onSelect: removeProject }],
+    ]
+  }
   const branch = p.repo && !p.integrationBranch
     ? [{ label: 'Cut integration branch', icon: 'i-lucide-git-branch-plus', onSelect: () => createBranch(p.id) }]
     : branchDiffUrl.value
@@ -163,6 +191,8 @@ const menuItems = computed(() => {
       p.hidden
         ? { label: 'Unhide on projects page', icon: 'i-lucide-eye', onSelect: () => updateProject(p.id, { hidden: false }) }
         : { label: 'Hide to project backlog', icon: 'i-lucide-eye-off', onSelect: () => updateProject(p.id, { hidden: true }) },
+      // The Done mark comes off here; putting it on is the header's Mark done button.
+      ...(p.doneAt ? [{ label: 'Reopen project', icon: 'i-lucide-rotate-ccw', onSelect: () => reopenProject(p) }] : []),
       ...branch,
       { label: 'Export', icon: 'i-lucide-download', onSelect: () => window.location.assign(`/api/projects/${p.id}/export`) },
     ],
@@ -189,9 +219,10 @@ const pickerMenuItems = computed(() => {
 
 async function removeProject() {
   if (!project.value) return
+  const back = home.value.to
   await onDeleteProject(project.value)
   // onDeleteProject only mutates on confirm; navigate away if it's gone.
-  if (!projects.value.some((p) => p.id === project.value?.id)) navigateTo(isReviewProject(project.value) ? '/reviews' : '/projects')
+  if (!projects.value.some((p) => p.id === project.value?.id)) navigateTo(back)
 }
 </script>
 
@@ -257,10 +288,10 @@ async function removeProject() {
           size="sm"
           color="neutral"
           variant="ghost"
-          :to="isReviewProject(project) ? '/reviews' : '/projects'"
+          :to="home.to"
           class="mb-4"
         >
-          {{ isReviewProject(project) ? 'All reviews' : 'All projects' }}
+          {{ home.label }}
         </UButton>
 
         <!-- Project header — identity, progress, and the few actions used
@@ -315,19 +346,37 @@ async function removeProject() {
                 >
                   {{ projectTypeLabel(project.mode) }}
                 </UBadge>
+                <UBadge
+                  v-else-if="project.mode === 'monitor'"
+                  color="info"
+                  variant="subtle"
+                  size="sm"
+                  icon="i-lucide-radar"
+                >
+                  {{ projectTypeLabel(project.mode) }}
+                </UBadge>
                 <UBadge v-else color="secondary" variant="subtle" size="sm">{{ projectTypeLabel(project.mode) }}</UBadge>
-                <span class="text-xs text-muted">{{ stats.done }}/{{ stats.tickets }} tickets done</span>
+                <span v-if="project.mode === 'monitor'" class="text-xs text-muted">{{ stats.tickets }} finding{{ stats.tickets === 1 ? '' : 's' }}</span>
+                <span v-else class="text-xs text-muted">{{ stats.done }}/{{ stats.tickets }} tickets done</span>
               </div>
               <h1 class="mt-1 text-3xl font-bold text-balance">{{ project.title }}</h1>
             </div>
             <div class="flex shrink-0 items-center gap-1">
               <!-- Share with a peer — jTicket sync's capability link (DOC-30) -->
-              <ProjectShare :project="project" />
+              <ProjectShare v-if="project.mode !== 'monitor'" :project="project" />
               <!-- Shared project: pull the coworker's half on demand — both
                    sides pull since TICK-295 (each serves the other's direction) -->
               <SyncPull v-if="project.share" :project="project" />
               <!-- The jButton — auto mode on/off -->
-              <AutoLoopButton v-if="project.mode === 'standard'" :project="project" :tickets="projectTickets" :all-tickets="tickets" />
+              <!-- On a review project it fixes the review's findings on the local mirror of the PR head -->
+              <AutoLoopButton
+                v-if="project.mode === 'standard' || (project.mode === 'prreview' && project.prReview)"
+                :project="project"
+                :tickets="projectTickets"
+                :all-tickets="tickets"
+              />
+              <!-- The explicit Done mark — pressing it also launches the project's retro -->
+              <ProjectDoneButton v-if="project.mode !== 'todo' && project.mode !== 'monitor'" :project="project" :tickets="projectTickets" />
               <UDropdownMenu :items="menuItems" :content="{ align: 'end' }">
                 <UButton
                   icon="i-lucide-ellipsis"
@@ -343,7 +392,7 @@ async function removeProject() {
           <!-- The bar only — the board's banner carries the counts, so the
                numbers show once, in one vocabulary -->
           <TicketProgress
-            v-if="projectTickets.length"
+            v-if="projectTickets.length && project.mode !== 'monitor'"
             :tickets="projectTickets"
             :all-tickets="tickets"
             :project="project"
@@ -353,6 +402,9 @@ async function removeProject() {
 
         <!-- Its graph: before/after links, and the not-yet-moved-on briefing -->
         <ProjectGraphStrip :key="project.id" :project="project" />
+
+        <!-- A monitor run: how it came out, and how its findings stand against the run before -->
+        <ProjectMonitorRun v-if="project.mode === 'monitor'" :project="project" :tickets="projectTickets" />
 
         <!-- Auto mode's loop — phase, what it's waiting on, the stop button -->
         <AutoLoopPanel :project="project" :tickets="projectTickets" />
@@ -392,7 +444,7 @@ async function removeProject() {
               Add a description
             </UButton>
           </div>
-          <ProjectIntegrationBranch v-if="!isReviewProject(project)" :project="project" @configure="openEditProject(project)" />
+          <ProjectIntegrationBranch v-if="!isReviewProject(project) && !isMonitorProject(project)" :project="project" @configure="openEditProject(project)" />
         </section>
 
         <!-- Documents — compact rows or chips; a click previews the doc -->
@@ -508,6 +560,9 @@ async function removeProject() {
         <AutoLoopHistory v-else-if="tab === 'loops'" :project="project" />
 
         <ProjectAnalytics v-else-if="tab === 'analytics'" :project="project" />
+
+        <!-- Retro — the findings the project's retro reported back -->
+        <ProjectRetro v-else-if="tab === 'retro'" :project="project" />
 
         <!-- Run setup — the human's own run plan for auto mode -->
         <RunSetup v-else-if="tab === 'run' && project.mode === 'standard'" :project="project" :tickets="projectTickets" :all-tickets="tickets" />

@@ -75,6 +75,8 @@ export interface CreateReviewInput {
   effort?: unknown
   context?: { docs?: unknown; review?: unknown; brief?: unknown; checks?: unknown } | null
   pr?: unknown
+  /** The PR's own head commit, when `branch` may carry local commits on top of it (a PR review project's fixes). */
+  prHead?: unknown
   agreement?: { loop?: unknown } | null
   verify?: unknown
   subject?: { kind?: unknown; projectKey?: unknown } | null
@@ -251,6 +253,10 @@ export async function createReview(body: CreateReviewInput): Promise<{ key: stri
   const workdir = subject ? await mainCheckout(repoPath) : inPlace ? repoPath : await addReviewWorktree(repoPath, key, branch, guide?.root)
 
   const headSha = subject ? '' : await commitOf(repoPath, branch)
+  // Only worth recording when the branch has moved past the PR: then GitHub
+  // doesn't know `headSha`, and a post has to anchor to the PR's own head.
+  const prHead = typeof body.prHead === 'string' && /^[0-9a-f]{40}$/.test(body.prHead.trim()) ? body.prHead.trim() : ''
+  const prHeadSha = pr && prHead && prHead !== headSha ? prHead : ''
   const now = new Date().toISOString()
   const review: Review = {
     format: 'j-review',
@@ -278,6 +284,7 @@ export async function createReview(body: CreateReviewInput): Promise<{ key: stri
     ...(agreement ? { agreement } : {}),
     ...(verify ? { verify } : {}),
     ...(headSha ? { headSha } : {}),
+    ...(prHeadSha ? { prHeadSha } : {}),
     ...(pass ? { pass } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),

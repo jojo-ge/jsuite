@@ -1,3 +1,5 @@
+import { mergeProjectVars } from '../../../app/utils/projectVars'
+
 export default defineEventHandler(async (event) => {
   const body = await readBody<Partial<Project>>(event)
   // A review project made here (the create modal's Review type) has no pull
@@ -20,9 +22,17 @@ export default defineEventHandler(async (event) => {
     setResponseStatus(event, 201)
     return project
   }
+  // A monitor project is one run of a monitor: only running the monitor makes one.
+  if (coerceProjectMode(body?.mode) === 'monitor') {
+    throw createError({ statusCode: 400, statusMessage: 'a monitor project is one run of a monitor — it is made by running the monitor: POST /api/monitors/MON-n/runs' })
+  }
   if (!body?.title?.trim()) {
     throw createError({ statusCode: 400, statusMessage: 'title is required' })
   }
+  // The project's own variables (app/utils/projectVars.ts) — set here so they
+  // are in place before its integration branch is cut and connected.
+  const vars = mergeProjectVars({}, body.vars)
+  if (vars.problems.length) throw createError({ statusCode: 400, statusMessage: vars.problems.join('; ').slice(0, 500) })
   const store = loadStore()
   const ts = now()
   const project: Project = {
@@ -42,6 +52,7 @@ export default defineEventHandler(async (event) => {
     // Hand-off prompts start empty — every kind falls through to the global
     // defaults (and then the code defaults) until this project overrides one.
     prompts: cleanPromptOverrides(body.prompts),
+    vars: vars.vars,
     createdAt: ts,
     updatedAt: ts,
   }

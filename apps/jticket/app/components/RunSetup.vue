@@ -9,7 +9,9 @@
 // it. Started, the plan is walked by auto mode's engine (the jButton turns
 // on and <AutoLoopPanel> shows the step in progress); the steps it has
 // started are locked and show what they did — the slice report their
-// sessions read, their reviews, the fixes they filed.
+// sessions read, their reviews, the fixes they filed. A step the run is
+// waiting on the human for (its HITL tickets — never dispatched by the engine)
+// says so on its card and carries their Launch buttons (useHitlLauncher).
 // Every edit saves straight away (PUT …/run-plan); a half-built draft is
 // fine, and the problems that would stop it running show on the cards.
 // Started, the plan is locked whole — Unlock & stop ends the run. A run that
@@ -125,6 +127,10 @@ const frozen = computed(() => {
   return 0
 })
 const locked = (i: number) => !editable.value || (planRunning.value && i < frozen.value)
+// The running step's HITL tickets: the engine waits on them and never starts
+// them, so the step's card says it is waiting on the human and launches them.
+const { wait: needsYou, rows: humanRows, rowOf: humanRow, unlaunched, herdrUp, herdrDown, launching, launch, focusTab, unpause } = useHitlLauncher(() => props.project, () => props.tickets)
+const needsYouAt = computed(() => (planRunning.value && needsYou.value ? auto.value!.cursor : -1))
 const recordOf = (i: number): PlanStepRecord | undefined => (planRunning.value ? auto.value?.planLog[i] : canResume.value ? resumeStart.value!.planLog[i] : undefined)
 function stepState(i: number): { label: string; color: 'success' | 'info' | 'neutral' | 'warning' } | null {
   const a = auto.value
@@ -138,6 +144,7 @@ function stepState(i: number): { label: string; color: 'success' | 'info' | 'neu
   if (!planRunning.value || !a) return null
   const record = a.planLog[i]
   if (i < a.cursor) return record?.skipped ? { label: `skipped — ${record.skipped}`, color: 'neutral' } : { label: 'done', color: 'success' }
+  if (i === a.cursor && a.phase !== 'idle' && !a.paused && needsYou.value) return { label: needsYou.value.only ? 'waiting on you' : 'running · needs you', color: 'warning' }
   if (i === a.cursor && a.phase !== 'idle') return { label: a.paused ? 'paused' : a.phase === 'slice-reporting' ? 'writing the slice report' : 'running', color: a.paused ? 'warning' : 'info' }
   if (i === a.cursor) return { label: 'next', color: 'info' }
   return null
@@ -536,6 +543,7 @@ async function resumeRun() {
         <button type="button" role="tab" class="flex items-center gap-1 px-2 py-1" :class="view === 'graph' ? 'bg-primary text-inverted' : 'text-muted hover:bg-elevated'" :aria-selected="view === 'graph'" @click="view = 'graph'"><UIcon name="i-lucide-git-fork" class="size-3.5" /> Graph</button>
       </div>
       <UBadge v-if="planRunning" color="success" variant="subtle" size="sm" icon="i-lucide-lock">running · step {{ (auto?.cursor ?? 0) + 1 }} of {{ draft.steps.length }} · locked</UBadge>
+      <UBadge v-if="needsYouAt >= 0" color="warning" variant="solid" size="sm" icon="i-lucide-hand">step {{ needsYouAt + 1 }} {{ needsYou!.only ? 'is waiting on you' : 'needs you' }}</UBadge>
       <UBadge v-else-if="canResume" color="warning" variant="subtle" size="sm" icon="i-lucide-octagon-pause">stopped · continues at step {{ resumeStart!.cursor + 1 }} of {{ draft.steps.length }}</UBadge>
       <UBadge v-else-if="building" color="primary" variant="subtle" size="sm" icon="i-lucide-loader-circle" :ui="{ leadingIcon: 'animate-spin' }">Fable 5.2 is building the plan · read-only</UBadge>
       <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
@@ -599,6 +607,7 @@ async function resumeRun() {
         :class="[
           stepState(i)?.color === 'info' ? 'border-info ring-2 ring-info/30' : stepState(i)?.color === 'success' ? 'border-success/50 bg-success/5' : stepState(i)?.color === 'warning' ? 'border-warning' : 'border-default',
           problemsOf(step.id).length && !locked(i) && 'border-error/60',
+          i === needsYouAt && 'ring-2 ring-warning/40',
           !locked(i) && 'cursor-pointer hover:ring-2 hover:ring-primary/40',
         ]"
         :role="locked(i) ? undefined : 'button'"
@@ -612,6 +621,29 @@ async function resumeRun() {
           <UBadge v-if="stepState(i)" :color="stepState(i)!.color" variant="subtle" size="xs" class="ml-auto">{{ stepState(i)!.label }}</UBadge>
           <UIcon v-else-if="locked(i)" name="i-lucide-lock" class="ml-auto size-3.5 text-dimmed" />
           <UIcon v-else name="i-lucide-pencil" class="ml-auto size-3.5 text-dimmed" />
+        </div>
+
+        <!-- the run is waiting on the human here: say so, and launch from here -->
+        <div v-if="i === needsYouAt" class="mt-2 rounded-md border border-warning bg-warning/10 px-2.5 py-2" role="alert" @click.stop>
+          <div class="flex flex-wrap items-center gap-2">
+            <UIcon name="i-lucide-hand" class="size-4 shrink-0 text-warning" />
+            <p class="min-w-0 flex-1 text-sm">
+              <span class="font-medium">{{ needsYou!.only ? 'This step is waiting on you.' : 'This step needs you.' }}</span>
+              <span class="text-xs text-muted">
+                The run never starts {{ needsYou!.tickets.join(', ') }} itself — launch {{ needsYou!.tickets.length === 1 ? 'it' : 'each' }} into a herdr tab of its own and work it there; the run carries on when {{ needsYou!.tickets.length === 1 ? 'it is' : 'they are' }} done.
+                <span v-if="herdrDown" class="text-warning">herdr isn't running — start it to launch.</span>
+              </span>
+            </p>
+            <UButton v-if="unlaunched.length > 1" size="xs" color="warning" icon="i-lucide-terminal" :loading="launching === 'all'" :disabled="!herdrUp || !!launching" @click.stop="launch()">Launch all {{ unlaunched.length }} in herdr</UButton>
+          </div>
+          <!-- a step with no ticket rows of its own (a review's fixes): the launcher's rows go here -->
+          <ul v-if="step.kind !== 'implement'" class="mt-1.5 flex flex-col gap-1">
+            <li v-for="r in humanRows" :key="r.ticket.key" class="flex items-center gap-1.5 text-sm">
+              <NuxtLink :to="`/tickets/${r.ticket.key}`" class="font-mono text-xs text-muted hover:underline" @click.stop>{{ r.ticket.key }}</NuxtLink>
+              <span class="min-w-0 flex-1 truncate">{{ r.ticket.title }}</span>
+              <HitlLaunchButton :row="r" :herdr-up="herdrUp" :launching="launching" @launch="launch([r.ticket.key])" @focus="focusTab(r.tab!)" @unpause="unpause(r.ticket)" />
+            </li>
+          </ul>
         </div>
 
         <!-- implement: the slice report it reads, then its agents -->
@@ -637,6 +669,7 @@ async function resumeRun() {
                 <NuxtLink :to="`/tickets/${k}`" class="font-mono text-xs text-muted hover:underline" @click.stop>{{ k }}</NuxtLink>
                 <span class="min-w-0 flex-1 truncate">{{ byKey.get(k)?.title ?? '(unknown)' }}</span>
                 <UBadge v-if="byKey.get(k) && isHitl(byKey.get(k)!)" color="warning" variant="subtle" size="xs">HITL · waits on you</UBadge>
+                <HitlLaunchButton v-if="i === needsYouAt && humanRow(k)" :row="humanRow(k)!" :herdr-up="herdrUp" :launching="launching" @launch="launch([k])" @focus="focusTab(humanRow(k)!.tab!)" @unpause="unpause(humanRow(k)!.ticket)" />
                 <UIcon v-if="byKey.get(k) && isFinished(byKey.get(k)!.status)" name="i-lucide-circle-check" class="size-3.5 shrink-0 text-success" />
                 <UTooltip v-if="problemsForTicket(k).length" :text="problemsForTicket(k).map((p) => p.message).join(' ')"><UIcon name="i-lucide-triangle-alert" class="size-3.5 shrink-0 text-error" /></UTooltip>
                 <span class="shrink-0 text-xs text-muted">{{ runnerLabel(soloRunner(step, k)) }}</span>
@@ -648,6 +681,8 @@ async function resumeRun() {
               <div v-for="k in e.tickets" :key="k" class="flex items-center gap-1.5 py-0.5 text-sm">
                 <NuxtLink :to="`/tickets/${k}`" class="font-mono text-xs text-muted hover:underline" @click.stop>{{ k }}</NuxtLink>
                 <span class="min-w-0 flex-1 truncate">{{ byKey.get(k)?.title ?? '(unknown)' }}</span>
+                <UBadge v-if="byKey.get(k) && isHitl(byKey.get(k)!)" color="warning" variant="subtle" size="xs">HITL · waits on you</UBadge>
+                <HitlLaunchButton v-if="i === needsYouAt && humanRow(k)" :row="humanRow(k)!" :herdr-up="herdrUp" :launching="launching" @launch="launch([k])" @focus="focusTab(humanRow(k)!.tab!)" @unpause="unpause(humanRow(k)!.ticket)" />
                 <UIcon v-if="byKey.get(k) && isFinished(byKey.get(k)!.status)" name="i-lucide-circle-check" class="size-3.5 shrink-0 text-success" />
                 <UTooltip v-if="problemsForTicket(k).length" :text="problemsForTicket(k).map((p) => p.message).join(' ')"><UIcon name="i-lucide-triangle-alert" class="size-3.5 shrink-0 text-error" /></UTooltip>
               </div>

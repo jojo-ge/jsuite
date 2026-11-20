@@ -47,10 +47,11 @@ mode `planreview`.
 | a diagram the human can edit and annotate | `j-chart` → the editor at `https://jticket.local/charts/<key>` |
 | be grilled about a plan | `grilling` in the terminal — always; a todo's **Grill** button, and the herdr button on a HITL `decision` ticket of a standard project, dispatch it into its own tab (prompt kinds `todo`, `standard:decision`; no branch, no PR) |
 | a thorough multi-reviewer review of a project's branch, findings → tickets | the project's **Review** tab (`POST /api/projects/:id/reviews`): 4 Opus 5.5 reviewers on the global `/code-review` (`jreview-report`), then `jreview-triage`; the human files the picked findings as tickets in that project. The room is `/reviews/<key>` |
-| review someone's GitHub PR with several reviewers, findings → post to the PR | the **Reviews** board (`/reviews`): its **Open PRs** list's **Make review project** (makes the project only — the human presses **Start review** on its Review tab), or the create modal's **Review** type (a review project with no PR yet — its page is a picker of the repo's open PRs until one is picked: `POST /api/projects/:id/pr-review {pr}`) → a **PR review project** (mode `prreview`): Start review re-fetches the PR head and runs one agreement review — 2–4 reviewers, then consensus + adversarial verification + approvability + a summary — which files each finding as a record-only ticket on the project; the Review tab's **Post to PR** sends the picked finding tickets, with the summary, as a COMMENT review under your gh auth (never an approval) and **Rerun review** reviews the new head |
+| review someone's GitHub PR with several reviewers, findings → post to the PR | the **Reviews** board (`/reviews`): its **Open PRs** list's **Make review project** (makes the project only — the human presses **Start review** on its Review tab), or the create modal's **Review** type (a review project with no PR yet — its page is a picker of the repo's open PRs until one is picked: `POST /api/projects/:id/pr-review {pr}`) → a **PR review project** (mode `prreview`): Start review re-fetches the PR head and runs one agreement review — 2–4 reviewers, then consensus + adversarial verification + approvability + a summary — which files each finding as a ticket on the project; the Review tab's **Post to PR** sends the picked finding tickets, with the summary, as a COMMENT review under your gh auth (never an approval) and **Rerun review** reviews the new head. The findings can be fixed **locally**: the project's **jButton** (or the board's cards / Run selected / Loop selected) fixes them as local PRs merged into `jreview/pr-<n>`, the mirror of the PR head — nothing is pushed, the PR is never touched |
 | read a diff — integration branch, a local PR, a GitHub PR, two refs — or a guided tour of it | the project's **Diff** tab (`/projects/KEY?tab=diff` — the integration branch against its base, so a stacked build shows only its own work; `&pr=PR-n` / `&gh=N` / `&head=&base=`); **Build tour** dispatches one Opus `/jdiff-tour` session. Tours are for humans, never handed to reviewers |
 | a few small tasks/decision tickets in ONE session ("run these together") | jTicket board: tick 2+ frontier cards → **One session** — one claude session, tickets in key order, each on its own hand-off; prompt kind `batch` (overridable per project/codebase/global); no claims, budget or subagents; HITL asks in that pane; 409 under auto mode unless every ticket is HITL (`POST /api/projects/:id/herdr-batch`) |
 | a project's integration branch — cut/set it, stack a build on another, sync from upstream, connect a worktree, open the roll-up PR | the **Overview** tab (integration-branch card: base picker, **Sync from upstream** — `POST /api/projects/:id/integration-branch/sync`, a local merge, never a rebase or push — Connect worktree) and the **Pull requests** tab (roll-up PR to the project's base, `POST …/integration-pr`) |
+| per-project settings an agent must know — which environment/slot a project's integration branch lives in | **project variables**: free-form name → value on the project (`vars`, e.g. `{"slot_environment": "1"}`) — the create/edit modal's **Variables** section, `POST /api/projects {…, vars}`, `PATCH /api/projects/:id {vars}` (per name; `''` drops one). jTicket gives them no meaning: `{name}` renders in any hand-off template and every hand-off of the project ends by naming them; the codebase's worktree guide says what each means. Cutting the integration branch (`POST …/integration-branch {connect?}`) also dispatches the connect session that checks it out where the guide and the variables say — by default only for a project with variables |
 | what needs me today — HITL waiting, review requests, my PRs' CI, what's building, the TODO inbox | jTicket's **Today** page (`/today`; `GET /api/today/github?repo=`; TODO project via `POST /api/projects/todo`) |
 | run a project hands-off: implement → merge → review → fix loops | the project's **jButton** (auto mode; `POST /api/projects/:id/auto`) — see below |
 | run exactly one loop, or one loop over ticked tickets | board **Loop frontier / Loop selected** (`{enabled: true, once: true, tickets?: [keys]}`) |
@@ -61,6 +62,8 @@ mode `planreview`.
 | send review findings back to where they get fixed | the review project's Review tab → **Send back** (`POST /api/projects/:id/findings/send-back {ticketKeys}`): a review after a build in a graph files AFK `bug` tickets on that build; a plan review files HITL `decision` tickets on its plan; then **Rerun review** |
 | how long tickets take / what they cost, per ticket, project or across projects; verification time, whole-suite vs filtered runs, orchestrator overhead | project **Analytics** tab (`GET /api/projects/:id/analytics`) and the **Analytics** page (`/analytics`; `GET /api/analytics?repo=&from=&to=&rows=1`) — passive, read off claude transcripts via the session ledger; `POST /api/analytics/backfill {project?}` adds older sessions |
 | how a run went and what got in the way — nudges, pauses, forced closes, tool errors, refused API calls, human interventions, which ticket a review finding came from | **harness capture** (no page yet; mechanical, kept in `.data/jticket/harness/`): the run journal `GET /api/harness/journal?project=&run=&kind=`, runs and their snapshots `GET /api/harness/runs` / `GET /api/harness/runs/:id`, session digests with friction `GET /api/harness/sessions?project=&repo=&role=&harness=&full=1`; `POST /api/harness/capture {force?}` freezes what is ready now |
+| mark a project done / reopen it; a retro over how its sessions went | the project header's **Mark done** (`POST /api/projects/:id/done {retro?}`, `DELETE` reopens): stamps `project.doneAt` — done whatever its tickets say; unmarked projects are still inferred done from all-finished tickets — and launches the **retro**, one Opus session on the global `/retro` skill (prompt kind `retro`) that reads the project's sessions via the harness capture and reports findings (`POST /api/projects/:id/retro/findings`), shown on the project's **Retro** tab. Rerun `POST /api/projects/:id/retro`, cancel with `DELETE` |
+| watch what a codebase runs on, or the code itself — "check Sentry / the droplets / the scanner", "run the monitors", a codebase hygiene check | the **Monitors** page (`/monitors`): a per-codebase **monitor** (`MON-n`) holds a recipe for one repeatable, read-only check. **New monitor** (`POST /api/monitors {repo, purpose, name?}`) + **Set up** (`POST /api/monitors/:key/setup`) dispatch a Fable 5.2 session on `jmonitor-setup` that explores the codebase, proves the check and PUTs the recipe (`PUT /api/monitors/:key`); **Discover** (`POST /api/monitors/discover {repo}`) proposes them. **Run** (`POST /api/monitors/:key/runs`) makes a **monitor project** (mode `monitor`) and dispatches an Opus 5.5 high session on `jmonitor-run`, which reports to `POST /api/projects/:id/monitor-run/report`; findings are record-only tickets there, marked new or recurring against the run before. Manual runs only; Today shows monitors in alert |
 | worktrees — how a codebase makes/sets up/tears down worktrees; connect an integration branch to one | Codebase settings (`/codebase`) → Worktrees: kickoff dispatches `worktree:kickoff`, the agent PUTs the guide to `/api/repos/worktree?repo=`; Connect worktree dispatches `worktree:connect` → `POST /api/projects/:id/worktree` (re-checked against `git worktree list`). Every worktree consumer GETs the guide first |
 | check whether a suspected bug is real before a deploy | a predeploy-mode jTicket project; its tickets dispatch `jreproduce` (failing test + verdict on the ticket, never a fix) |
 | share/sync a jTicket project with a coworker | the project page's Share panel; one-time setup `packages/relay/wizard.sh` |
@@ -101,15 +104,17 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
 - **Today** (`/today`) — HITL tickets waiting, PRs asking for my review, what's
   building (in-progress AFK tickets, running loops), my PRs' CI rolled up via
   `gh`, and the codebase's TODO inbox (its todo-mode project).
-- **Auto mode (the jButton)** — the server loops implement → merge → review →
+- **Auto mode (the jButton)** — on build projects and PR review projects.
+  The server loops implement → merge → review →
   fix → merge (`server/plugins/autoLoop.ts`). Each loop dispatches the AFK
-  frontier on Opus 5.5 (`/jimplement`, local PRs) — or, **orchestrated**, one
+  frontier on Opus 5.5 high, each ticket in its own session, at most 4 at once
+  (the rest queue in key order; `/jimplement`, local PRs) — or, **orchestrated**, one
   Fable 5.2 `/jorchestrate` session per phase working tickets through Opus 5.5
   subagents in pooled worktrees, claiming each via `POST …/auto/claim` (budget
   2–4 in flight, never 1, enforced server-side) and spec-checking it before marking it
   done; a stalled orchestrator is replaced — waits for every ticket, runs the
   merge sweep on Sonnet 5 (reports back via `…/auto/merge-report`; an unlandable
-  PR pauses the loop), starts a 2-reviewer **consensus review**
+  PR pauses the loop), starts a 2-reviewer **consensus review** on Opus 5.5 high
   (Sonnet 5 `/jreview-consensus` files only findings BOTH raised — in-scope, or
   any critical break, as tickets in the project; out-of-scope into a
   `<PROJ-key> follow ups` project; reviewers mark `scope: in|out`), implements
@@ -188,6 +193,10 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
 - **Codebase settings** (`/codebase`) — prompt overrides (ticket → project →
   codebase → global → built-in) and the **worktree guide**; agents take its
   cheapest fitting form (slim/test-only) and tear down once the PR is open.
+- **Monitors** (`/monitors`) — per-codebase, read-only checks of a service
+  the codebase depends on or of its own code. A setup session writes each
+  one's recipe; every run is its own record-only monitor project whose
+  findings are tickets marked new or recurring. Detail in `reference/api.md`.
 - **Share/sync** — pull-only snapshots over Supabase Realtime Broadcast,
   sealed end-to-end; 2-hour capability links; every pull approved in the
   serving side's UI; peer-owned entities read-only, never dispatchable.
@@ -228,13 +237,22 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   out unless `&drafts=1`). The project's Review tab's **Start review**
   (`POST /api/projects/:id/reviews {reviewers?}`, 2–4) re-fetches the PR head
   and runs an **agreement review**: reviewers
-  use the codebase's own review skill when it has one, an Opus 5.5
+  use the codebase's own `code-review` skill when it has one (a skill named exactly that; else the global /code-review), an Opus 5.5
   `/jreview-consensus` keeps what every reviewer raised, adversarially verifies
   each (`verify`), judges approvability and hands findings + `assessment`
-  back; jTicket files each finding as a record-only HITL `bug` ticket
-  (`review:finding`; never frontier, never dispatchable; reruns update the
-  matching ticket). Post to PR (human-only) posts the picked finding tickets
-  as one COMMENT review — never an approval.
+  back; jTicket files each finding as a `bug` ticket (`review:finding`; AFK
+  when the PR introduced it, HITL when it was there before — `scope: out`;
+  reruns update the matching ticket). Post to PR (human-only) posts the picked
+  finding tickets as one COMMENT review — never an approval. **Fixing
+  locally**: the tickets are ordinary frontier tickets (prompt kind
+  `review:fix` — always a local PR onto `jreview/pr-<n>`, never pushed), and
+  the project's **jButton** runs the loop over them: it makes open in-scope
+  findings still labelled HITL AFK as it starts, turns off when no AFK ticket
+  is left on the frontier (it never waits on HITL findings) and writes no
+  outcome report; 409 with no PR yet or while a review is out, and Start /
+  Rerun review is 409 while it runs. Once the branch carries merged fixes a
+  re-fetch MERGES the PR head into it instead of fetching over it (409 on a
+  conflict), and Post to PR anchors to the PR's own head (`review.prHeadSha`).
 - **Plan review projects** — mode `planreview`, one plan project
   (`project.planReview = {planProjectId, runs}`), reviewed before its builds
   run and never changed; on the Reviews board with the PR reviews. Start review
@@ -256,7 +274,8 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
 Skills (all in `apps/jticket/.claude/skills`): `to-jticket`,
 `to-jdoc`, `jplan`, `jplan-to-jtickets`, `jimplement`, `jorchestrate`, `jreproduce`, `jslice-report`, `jrunplan`, `j-explain`,
 `j-chart`, `jdiff-tour`, `jreview-report`, `jreview-triage`,
-`jreview-consensus`, `jarch-review`, `jplan-review`.
+`jreview-consensus`, `jarch-review`, `jplan-review`, `jmonitor-setup`,
+`jmonitor-run`.
 
 ## How it fits together
 

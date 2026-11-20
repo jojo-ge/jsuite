@@ -87,9 +87,12 @@ export function useHerdrDispatch() {
   // /api/prs's error. Plan tickets never get branches — their
   // work is research/docs, not code; a predeploy ticket cuts none either — the
   // reproduction lives and dies in its own worktree. Nor does a HITL decision
-  // ticket: its hand-off is a grilling, with nothing to commit.
+  // ticket: its hand-off is a grilling, with nothing to commit. A PR review
+  // project's fix is always a local PR (onto its mirror of the PR head),
+  // whatever the picker says, so its branch is always cut.
   async function resolveBranch(t: Ticket, mode: ProjectMode): Promise<string> {
-    if (mode !== 'standard' || promptTarget.value !== 'local' || t.branch || isDecisionGrilling(t)) return t.branch
+    const localPr = mode === 'prreview' || (mode === 'standard' && promptTarget.value === 'local')
+    if (!localPr || t.branch || isDecisionGrilling(t)) return t.branch
     try {
       const res = await $fetch<{ branch: string }>(`/api/tickets/${t.id}/branch`, { method: 'POST', body: {} })
       return res.branch

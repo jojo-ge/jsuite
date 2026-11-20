@@ -8,16 +8,21 @@
 //                     loop's project (it always did)
 //   agreement review  a PR review project's run: every verified finding is
 //                     filed on the project by the server as the consensus
-//                     session hands it back — a RECORD-ONLY ticket (the code
-//                     is someone else's pull request, so nothing is fixed
-//                     here). A rerun matches the project's open finding
-//                     tickets instead of filing duplicates, and Post to PR
-//                     picks finding tickets.
+//                     session hands it back. A rerun matches the project's
+//                     open finding tickets instead of filing duplicates, and
+//                     Post to PR picks finding tickets. The ticket is work
+//                     that can be fixed LOCALLY — on the project's mirror of
+//                     the PR head, never pushed — from the board or by the
+//                     jButton: in-scope findings are AFK, out-of-scope ones
+//                     (there before the PR) HITL, so the loop leaves them.
+//                     A plan review's findings are RECORD-ONLY instead: a
+//                     plan has no code to fix here.
 //
 // Pure: no Nuxt, no I/O — tests/reviewFindings.test.ts. The store side is
 // server/utils/reviewTickets.ts.
 import type { Finding, Review, Severity } from './reviewTypes'
 import { draftError, isDraftTicket } from './ticketPlan'
+import { monitorRecordError } from './monitors'
 
 /** The label every finding ticket carries. */
 export const FINDING_LABEL = 'review:finding'
@@ -45,35 +50,37 @@ export interface TicketFinding {
   withdrawnAt?: string
 }
 
-type Labelled = { labels: readonly string[]; finding?: unknown; plannedFor?: string | null }
+type Labelled = { labels: readonly string[]; finding?: unknown; plannedFor?: string | null; monitorFinding?: unknown }
 
 /** A ticket a review finding became. */
 export const isFindingTicket = (t: Labelled) => !!t.finding || t.labels.includes(FINDING_LABEL)
 
 /**
- * The record-only rule: a PR review project reviews someone else's pull
- * request (a plan review project, a plan before it runs), so every ticket on it is a record — a finding the review filed, or
- * a note the human added beside them — never work. It has no herdr hand-off,
- * and nothing (a button, Run all, One session) ever dispatches it. A finding
- * ticket in any other project is a bug an agent fixes.
+ * The record-only rule: a plan review project reviews a plan before its
+ * builds run, so every ticket on it is a record — a finding the review filed,
+ * or a note the human added beside them — never work. It has no herdr
+ * hand-off, and nothing (a button, Run all, One session, the jButton) ever
+ * dispatches it. A finding ticket in any other project is a bug an agent
+ * fixes — a PR review project's included: its fixes land on the project's
+ * local mirror of the PR head (jreview/pr-<n>), which nothing pushes.
  * A plan's ticket-plan draft (app/utils/ticketPlan.ts) is held to the same
- * rule until approve moves it into its build project.
+ * rule until approve moves it into its build project, and so is every ticket
+ * of a monitor project (app/utils/monitors.ts): what one run of a monitor
+ * found, kept as a record.
  */
 export const isRecordOnly = (t: Labelled, projectMode: string | null | undefined) => isDraftTicket(t) || isRecordOnlyMode(projectMode)
 
-/** The modes whose every ticket is a record: a PR review's (someone else's pull request) and a plan review's (a plan, before its builds run). */
-export const isRecordOnlyMode = (mode: string | null | undefined) => mode === 'prreview' || mode === 'planreview'
+/** The modes whose every ticket is a record: a plan review's (a plan, before its builds run) and a monitor run's (what the run found). */
+export const isRecordOnlyMode = (mode: string | null | undefined) => mode === 'planreview' || mode === 'monitor'
 
 /** Why a ticket can't be dispatched — it is record-only — or '' when the rule doesn't apply. */
 export function recordOnlyError(ticket: Labelled & { key: string }, project: { key: string; mode?: string | null } | null | undefined): string {
   if (!isRecordOnly(ticket, project?.mode)) return ''
   if (isDraftTicket(ticket)) return draftError(ticket, project)
-  const plan = project?.mode === 'planreview'
+  if (project?.mode === 'monitor') return monitorRecordError(ticket, project)
   return isFindingTicket(ticket)
-    ? `${ticket.key} is a review finding on ${project!.key} — a record of what the review found in the ${plan ? 'plan' : 'pull request'}, not work: it has no hand-off and is never dispatched${plan ? ' (Send back makes it a decision ticket on the plan)' : ''}`
-    : plan
-      ? `${ticket.key} is a note on ${project!.key}, a plan review project — its tickets record what the review found in a plan, they are not work: it has no hand-off and is never dispatched`
-      : `${ticket.key} is a note on ${project!.key}, a PR review project — its tickets record someone else's pull request, they are not work: it has no hand-off and is never dispatched`
+    ? `${ticket.key} is a review finding on ${project!.key} — a record of what the review found in the plan, not work: it has no hand-off and is never dispatched (Send back makes it a decision ticket on the plan)`
+    : `${ticket.key} is a note on ${project!.key}, a plan review project — its tickets record what the review found in a plan, they are not work: it has no hand-off and is never dispatched`
 }
 
 /** The project a review belongs to — the one its findings are tickets on. */
@@ -215,14 +222,17 @@ export function findingRecord(reviewKey: string, f: Finding, was?: TicketFinding
 const OWNED_LABEL = /^(severity|category|scope|verdict):/
 
 /**
- * A finding ticket's labels. `recordOnly` (an agreement review's) makes it
- * HITL — it is the human's to read and post, never an agent's to take —
- * and adds the scope and verdict; anything else on `keep` (the ticket's
- * current labels) that the finding doesn't own stays.
+ * A finding ticket's labels. `recordOnly` (an agreement review's) adds the
+ * scope and verdict and makes it HITL — the human's to read and post, never
+ * an agent's to take — unless it is `fixable`: a PR review project's finding
+ * the PR itself introduced (scope not 'out') is AFK, so the jButton fixes it
+ * on the local mirror; one that was there before the PR stays HITL, and the
+ * loop leaves it alone. Anything else on `keep` (the ticket's current labels)
+ * that the finding doesn't own stays.
  */
-export function findingLabels(f: Finding, opts: { recordOnly: boolean; keep?: readonly string[] }): string[] {
+export function findingLabels(f: Finding, opts: { recordOnly: boolean; fixable?: boolean; keep?: readonly string[] }): string[] {
   const own = [
-    opts.recordOnly ? 'hitl' : 'afk',
+    opts.recordOnly && !(opts.fixable && f.scope !== 'out') ? 'hitl' : 'afk',
     'jreview',
     FINDING_LABEL,
     `severity:${f.severity}`,
@@ -232,6 +242,18 @@ export function findingLabels(f: Finding, opts: { recordOnly: boolean; keep?: re
   ]
   const kept = (opts.keep ?? []).filter((l) => l !== 'afk' && l !== 'hitl' && !OWNED_LABEL.test(l) && !own.includes(l))
   return [...own, ...kept]
+}
+
+/**
+ * A PR review project's finding ticket as the jButton takes it: one filed
+ * HITL from when its board held only records becomes AFK. Only an open,
+ * in-scope finding changes — an out-of-scope one (there before the PR) stays
+ * HITL, as findingLabels files it, and a paused ticket keeps its pause. The
+ * same array when nothing changes.
+ */
+export function releasedFindingLabels(t: { labels: readonly string[]; status: string; finding?: Pick<TicketFinding, 'scope'> | null }): readonly string[] {
+  if (!t.finding || !isOpen(t.status) || t.finding.scope === 'out' || !t.labels.includes('hitl')) return t.labels
+  return ['afk', ...t.labels.filter((l) => l !== 'hitl' && l !== 'afk')]
 }
 
 /** `path:line` in backticks, or the words for "nowhere in particular". */

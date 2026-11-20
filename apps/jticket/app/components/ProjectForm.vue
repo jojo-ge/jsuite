@@ -2,6 +2,7 @@
 // Project create/edit fields, shared by ProjectModal and the tabbed create
 // modal. The parent owns the save button (save()/saving/canSave).
 import type { Project, ProjectMode } from '~/composables/useTracker'
+import type { ProjectVarRow } from '~/utils/projectVars'
 
 const props = withDefaults(
   // autofocus is off for the create modal's hidden tabs — see TicketForm.
@@ -25,6 +26,8 @@ const isTodoProject = computed(() => props.project?.mode === 'todo')
 // A review project's mode is fixed once made: nothing becomes or stops being one.
 const isPrReviewProject = computed(() => props.project?.mode === 'prreview')
 const isPlanReviewProject = computed(() => props.project?.mode === 'planreview')
+// A monitor project is one run of a monitor — made only by running it, and nothing else becomes one.
+const isMonitorRun = computed(() => props.project?.mode === 'monitor')
 
 const form = reactive({ title: '', description: '', mode: 'standard' as ProjectMode, repo: '', integrationBranch: '' })
 const saving = ref(false)
@@ -44,7 +47,19 @@ const planItems = computed(() =>
     .filter((p) => p.mode === 'plan' && (!selectedPath.value || p.repoPath === selectedPath.value))
     .map((p) => ({ label: `${p.key} · ${p.title}`, value: p.key })),
 )
-const canSave = computed(() => (creatingPlanReview.value ? !!planChoice.value : creatingReview.value ? !!form.repo.trim() : !!form.title.trim()))
+// ── Variables ──
+// The project's own name=value settings (~/utils/projectVars.ts), e.g. which
+// environment its integration branch lives in. Set here so they are in place
+// before the branch is cut. A review project cuts nothing and has none.
+const varRows = ref<ProjectVarRow[]>([])
+const varState = computed(() => varsFromRows(varRows.value))
+const showVars = computed(() => form.mode !== 'prreview' && form.mode !== 'planreview' && form.mode !== 'monitor')
+
+const canSave = computed(() => {
+  if (creatingPlanReview.value) return !!planChoice.value
+  if (creatingReview.value) return !!form.repo.trim()
+  return !!form.title.trim() && !varState.value.problems.length
+})
 
 // ── The repo field ──
 // Three ways in, cheapest first: pick one you've used before, browse to it with
@@ -104,6 +119,16 @@ async function forgetRepo(path: string) {
   await refreshRepos()
 }
 
+// What this codebase's other projects call their variables — offered so one
+// codebase spells a name one way.
+const knownVars = computed(() =>
+  knownProjectVars(
+    projects.value,
+    props.project?.repoPath || (probe.value?.ok ? probe.value.path : '') || selectedPath.value || '',
+    props.project?.id,
+  ),
+)
+
 function repoLabel(r: KnownRepo): string {
   return r.slug || r.path.split('/').filter(Boolean).pop() || r.path
 }
@@ -131,6 +156,8 @@ const modeOptions = computed(() => [
   // Offered when creating; on an existing project only so its locked select can render.
   ...(!props.project || isPrReviewProject.value ? [{ label: 'Review — reviews one GitHub pull request, never changes it', value: 'prreview' }] : []),
   ...(!props.project || isPlanReviewProject.value ? [{ label: "Plan review — reviews one plan's spec and ticket plan before its builds run", value: 'planreview' }] : []),
+  // Only so the locked select on a monitor run can render its own value.
+  ...(isMonitorRun.value ? [{ label: 'Monitor — one run of a monitor and what it found', value: 'monitor' }] : []),
 ])
 
 function reset() {
@@ -140,6 +167,7 @@ function reset() {
   // A new project starts in the selected codebase.
   form.repo = props.project?.repo ?? selectedPath.value ?? ''
   form.integrationBranch = props.project?.integrationBranch ?? ''
+  varRows.value = rowsFromVars(props.project?.vars)
   planChoice.value = ''
 }
 reset()
@@ -154,7 +182,8 @@ async function save() {
     if (probe.value?.ok) {
       await $fetch('/api/repos', { method: 'POST', body: { path: probe.value.path } }).catch(() => {})
     }
-    if (props.project) await updateProject(props.project.id, { ...form })
+    // Variables PATCH per name ('' drops one), so only what changed is sent.
+    if (props.project) await updateProject(props.project.id, { ...form, ...(showVars.value ? { vars: projectVarsPatch(props.project.vars, varState.value.vars) } : {}) })
     else if (creatingPlanReview.value) {
       const created = await createProject({ title: form.title, mode: form.mode, plan: planChoice.value } as Partial<Project>)
       // Plan reviews live on the Reviews board — go straight to its Review tab.
@@ -163,7 +192,7 @@ async function save() {
       const created = await createProject({ title: form.title, mode: form.mode, repo: form.repo })
       // Review projects aren't on the projects board — go straight to its PR picker.
       await navigateTo(`/projects/${created.key}`)
-    } else await createProject({ ...form })
+    } else await createProject({ ...form, vars: varState.value.vars })
     emit('saved')
   } catch (err: any) {
     if (!creatingReview.value && !creatingPlanReview.value) throw err
@@ -199,7 +228,7 @@ defineExpose({ save, reset, saving, canSave })
             ? 'Its reviewers read the plan you pick — map, decisions, spec and ticket plan — and the code, and never change either. It lives on the Reviews board.'
             : 'Plan projects treat the description as a map and surface a takeable frontier of tickets.'"
     >
-      <USelect v-model="form.mode" :items="modeOptions" :disabled="isTodoProject || isPrReviewProject || isPlanReviewProject" class="w-full" />
+      <USelect v-model="form.mode" :items="modeOptions" :disabled="isTodoProject || isPrReviewProject || isPlanReviewProject || isMonitorRun" class="w-full" />
     </UFormField>
     <UFormField v-if="creatingPlanReview" label="Plan to review" required :help="planItems.length ? '' : 'This codebase has no plan projects yet.'">
       <USelect v-model="planChoice" :items="planItems" value-key="value" placeholder="Pick a plan project" class="w-full" />
@@ -276,12 +305,26 @@ defineExpose({ save, reset, saving, canSave })
         </UTooltip>
       </div>
       <UFormField
-        v-if="!awaitingPr && form.mode !== 'planreview'"
+        v-if="!awaitingPr && form.mode !== 'planreview' && form.mode !== 'monitor'"
         label="Integration branch"
         help="The branch this project's PRs target. Leave blank to cut or pick one from the project page."
       >
         <UInput v-model="form.integrationBranch" :placeholder="branchPlaceholder" class="w-full font-mono text-sm" />
       </UFormField>
+    </div>
+
+    <!-- The project's own variables. jTicket only carries them: every hand-off
+         names them, and the codebase's worktree guide says what they mean. -->
+    <div v-if="showVars" class="space-y-3 border-t border-default pt-4">
+      <div class="flex items-center gap-2">
+        <UIcon name="i-lucide-braces" class="size-4 text-muted" />
+        <span class="text-xs font-semibold uppercase tracking-wide text-muted">Variables</span>
+        <span class="text-xs text-muted">optional</span>
+      </div>
+      <p class="text-xs text-muted">
+        Name=value settings every agent working this project is told — which environment its integration branch lives in, say. The codebase's worktree guide says what each one means.
+      </p>
+      <ProjectVarsEditor v-model="varRows" :known="knownVars" :problems="varState.problems" />
     </div>
   </div>
 </template>

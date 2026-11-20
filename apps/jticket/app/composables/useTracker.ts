@@ -3,7 +3,10 @@ import type { AutoLoop } from '~/utils/autoLoop'
 import type { RunPlan, RunPlanBuild } from '~/utils/runPlan'
 import type { PrReview } from '~/utils/prReview'
 import type { PlanReview } from '~/utils/planReview'
+import type { ProjectRetro } from '~/utils/projectDone'
+import type { MonitorRun, TicketMonitorFinding } from '~/utils/monitors'
 import type { PromptOverrides, TicketPromptMode } from '~/utils/prompts'
+import type { ProjectVars } from '~/utils/projectVars'
 // Relative, like diffTarget below: vitest runs this file without Nuxt's `~` alias.
 import { isRecordOnly, type TicketFinding } from '../utils/reviewFindings'
 import type { TicketSentBack } from '../utils/reviewHandoff'
@@ -16,7 +19,7 @@ export type TicketTag = AgencyTag | 'prototype' | 'paused'
 export type TicketStatus = 'todo' | 'in_progress' | 'done' | 'merged'
 export type DocStatus = 'draft' | 'ready'
 export type LocalPrStatus = 'open' | 'conflicted' | 'merged' | 'closed'
-export type ProjectMode = 'standard' | 'plan' | 'todo' | 'predeploy' | 'prreview' | 'planreview'
+export type ProjectMode = 'standard' | 'plan' | 'todo' | 'predeploy' | 'prreview' | 'planreview' | 'monitor'
 export type ShareSide = 'creator' | 'importer'
 
 // Two-party sync (see server/utils/ownership.ts): which side this machine is
@@ -53,6 +56,10 @@ export interface Project {
   // kinds it overrides are present. Machine-local (never on the sync wire);
   // see ~/utils/prompts.ts for the four layers that resolve a prompt.
   prompts: PromptOverrides
+  // The project's own variables — free-form name → value (e.g.
+  // slot_environment: "1"), rendered as {name} in hand-off templates and named
+  // at the end of every hand-off. See ~/utils/projectVars.ts. Machine-local.
+  vars?: ProjectVars
   // Auto mode (the jButton) — the server-driven implement → merge → review →
   // fix loop; see ~/utils/autoLoop.ts. Absent/null = never turned on.
   auto?: AutoLoop | null
@@ -66,6 +73,12 @@ export interface Project {
   prReview?: PrReview | null
   // A plan review project's plan and the reviews it has started — see ~/utils/planReview.ts.
   planReview?: PlanReview | null
+  // A monitor project's run — which monitor, how it came out, what has gone since the run before. See ~/utils/monitors.ts.
+  monitorRun?: MonitorRun | null
+  // The explicit Done mark and the retro it launches — see ~/utils/projectDone.ts.
+  // Set through POST / DELETE /api/projects/:id/done, never PATCH.
+  doneAt?: string | null
+  retro?: ProjectRetro | null
   createdAt: string
   updatedAt: string
   // Derived by GET /api/projects (never persisted): `repo` with '~' resolved,
@@ -121,11 +134,14 @@ export interface Ticket {
   transfer: '' | 'pending' | 'declined'
   transferAt: string
   // Set on a ticket a review finding became — see ~/utils/reviewFindings.ts.
-  // In a PR review project every ticket is record-only: no hand-off.
+  // In a plan review project every ticket is record-only: no hand-off. A PR
+  // review project's is work that is fixed locally, on its mirror of the PR head.
   finding?: TicketFinding
   // Set on a finding ticket Send back turned into a ticket on the upstream
   // project — see ~/utils/reviewHandoff.ts.
   sentBack?: TicketSentBack | null
+  // Set on a ticket a monitor run's finding became — see ~/utils/monitors.ts. Record-only.
+  monitorFinding?: TicketMonitorFinding
   // A draft of its plan project's ticket plan: the graph node id of the
   // proposed build it moves into on approve — see ~/utils/ticketPlan.ts.
   // Record-only while set: off the frontier, no hand-off.
@@ -408,10 +424,11 @@ export function isOpenWork(ticket: Ticket, all: Ticket[]): boolean {
 // The project is required and nullable, like every other ownership guard, so a
 // new call site cannot quietly drop it and reopen the gap.
 //
-// A PR review project's finding ticket is never frontier either (isRecordOnly,
-// ~/utils/reviewFindings.ts): it records what a review found in someone else's
-// pull request, and nothing takes or dispatches it. The server's GET routes
-// say the same (ticketIsRecordOnly).
+// A plan review project's ticket is never frontier either (isRecordOnly,
+// ~/utils/reviewFindings.ts): it records what a review found in a plan, and
+// nothing takes or dispatches it. The server's GET routes say the same
+// (ticketIsRecordOnly). A PR review project's finding is frontier like any
+// other ticket: it is fixed locally, on the project's mirror of the PR head.
 export type FlowProject = Pick<Project, 'share'> & { mode?: ProjectMode }
 export function isFrontier(
   ticket: Ticket,

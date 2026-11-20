@@ -22,23 +22,38 @@ export function useIntegrationBranch() {
   /**
    * POST the integration-branch endpoint; toasts either way. Returns true on
    * success. `base` stacks the new branch on another build's integration
-   * branch; omitted, it is cut from the default branch.
+   * branch; omitted, it is cut from the default branch. `connect` also
+   * dispatches the connect session that checks the branch out where the
+   * codebase's worktree guide and the project's variables say; left
+   * undefined, the server decides (a project with variables connects).
    */
-  async function createBranch(projectId: string, branch?: string, base?: string): Promise<boolean> {
+  async function createBranch(projectId: string, branch?: string, base?: string, connect?: boolean): Promise<boolean> {
     creating.value = projectId
     try {
-      const res = await $fetch<{ branch: string; base: string; created: boolean }>(
+      const res = await $fetch<{ branch: string; base: string; created: boolean; connect?: { dispatched: boolean; why: string; agent: string | null } }>(
         `/api/projects/${projectId}/integration-branch`,
-        { method: 'POST', body: { branch: branch?.trim() || undefined, base: base?.trim() || undefined } },
+        { method: 'POST', body: { branch: branch?.trim() || undefined, base: base?.trim() || undefined, connect } },
       )
+      const cutText = res.created
+        ? `Empty branch off ${res.base}, pushed to origin.`
+        : 'The branch already existed — it is now this project’s.'
       toast.add({
         title: res.created ? `Cut ${res.branch}` : `Adopted ${res.branch}`,
-        description: res.created
-          ? `Empty branch off ${res.base}, pushed to origin.`
-          : 'The branch already existed — it is now this project’s.',
+        description: res.connect?.dispatched
+          ? `${cutText} Agent ${res.connect.agent} is connecting it to a worktree in herdr — the link shows on the card once it records it.`
+          : cutText,
         color: 'success',
         icon: 'i-lucide-git-branch',
       })
+      // The cut stands either way; a connect that was wanted and didn't start says why.
+      if (res.connect && !res.connect.dispatched && res.connect.why) {
+        toast.add({
+          title: 'Not connected to a worktree',
+          description: `${res.connect.why.charAt(0).toUpperCase()}${res.connect.why.slice(1)}.`,
+          color: 'warning',
+          icon: 'i-lucide-git-fork',
+        })
+      }
       // The branch name now lives on the project, so the board's copy is stale.
       await refreshTracker()
       invalidate()

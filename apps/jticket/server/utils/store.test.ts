@@ -108,17 +108,19 @@ describe('shareForTicket', () => {
 })
 
 describe('record-only tickets', () => {
-  // TICK-944: a PR review project's tickets record someone else's pull request
-  // — what a review found, or a note added beside it — so the API's frontier
-  // never offers one.
+  // TICK-944: a plan review project's tickets record what a review found in a
+  // plan — or a note added beside it — so the API's frontier never offers
+  // one. A PR review project's are work, fixed on its mirror of the PR head.
   const projects = [
-    { id: 'p1', mode: 'prreview' as const },
+    { id: 'p1', mode: 'planreview' as const },
     { id: 'p2', mode: 'standard' as const },
+    { id: 'p3', mode: 'prreview' as const },
   ]
   const record = ticket({ labels: ['hitl', 'review:finding'], finding: { review: 'run-1', id: 'f1', severity: 'high', category: 'correctness' } })
 
-  it('is every ticket of a PR review project, and nothing else', () => {
+  it('is every ticket of a plan review project, and nothing else', () => {
     expect(ticketIsRecordOnly({ projects }, record)).toBe(true)
+    expect(ticketIsRecordOnly({ projects }, { ...record, projectId: 'p3' })).toBe(false)
     expect(ticketIsRecordOnly({ projects }, ticket({ labels: ['afk'] }))).toBe(true)
     expect(ticketIsRecordOnly({ projects }, { ...record, projectId: 'p2' })).toBe(false)
     expect(ticketIsRecordOnly({ projects }, { ...record, projectId: null })).toBe(false)

@@ -13,6 +13,11 @@ export default defineEventHandler(async (event) => {
   const project = findByRef(store.projects, id)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
 
+  // A review project's branch is a local mirror of someone's PR head, with any
+  // local fixes on top: it is never pushed, and has no roll-up PR.
+  if (project.mode === 'prreview' || project.mode === 'planreview') {
+    throw createError({ statusCode: 409, statusMessage: `${project.key} is a review project — its branch is a local mirror of the pull request, never pushed, and has no roll-up PR` })
+  }
   const path = resolveRepoDir(project.repo)
   const branch = project.integrationBranch.trim()
   if (!branch) throw createError({ statusCode: 400, statusMessage: `${project.key} has no integration branch` })

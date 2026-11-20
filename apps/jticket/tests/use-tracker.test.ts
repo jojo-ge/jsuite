@@ -254,19 +254,26 @@ describe('bucketCountsOf', () => {
 })
 
 describe('record-only tickets', () => {
-  // TICK-944 — the twin of server/utils/store.test.ts's suite: a PR review
-  // project's tickets record someone else's pull request — what a review
-  // found, or a note added beside it — so no view rings one, counts it
-  // takeable or offers to run it.
+  // TICK-944 — the twin of server/utils/store.test.ts's suite: a plan review
+  // project's tickets record what a review found in a plan — or a note added
+  // beside it — so no view rings one, counts it takeable or offers to run it.
+  // A PR review project's tickets are work: fixed on its mirror of the PR head.
+  const planReview = { share: null, mode: 'planreview' as const }
   const prReview = { share: null, mode: 'prreview' as const }
   const record = ticket({ labels: ['hitl', 'jreview', 'review:finding'], finding: { review: 'run-1', id: 'f1', severity: 'high', category: 'correctness' } })
   const note = ticket({ id: 't2', key: 'CART-2', labels: ['afk'] })
 
-  it('is never frontier in a PR review project', () => {
-    expect(isFrontier(record, [record], prReview)).toBe(false)
-    expect(bucketOf(record, [record], prReview)).toBe('notTakeable')
-    expect(isFrontier(note, [note], prReview)).toBe(false)
-    expect(bucketCountsOf([record, note], [record, note], prReview)).toMatchObject({ frontier: 0, notTakeable: 2 })
+  it('is never frontier in a plan review project', () => {
+    expect(isFrontier(record, [record], planReview)).toBe(false)
+    expect(bucketOf(record, [record], planReview)).toBe('notTakeable')
+    expect(isFrontier(note, [note], planReview)).toBe(false)
+    expect(bucketCountsOf([record, note], [record, note], planReview)).toMatchObject({ frontier: 0, notTakeable: 2 })
+  })
+
+  it('is takeable in a PR review project — its findings are fixed locally', () => {
+    expect(isFrontier(record, [record], prReview)).toBe(true)
+    expect(bucketOf(record, [record], prReview)).toBe('frontier')
+    expect(bucketCountsOf([record, note], [record, note], prReview)).toMatchObject({ frontier: 2, notTakeable: 0 })
   })
 
   it('leaves finding tickets of any other project takeable', () => {

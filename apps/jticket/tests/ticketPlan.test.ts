@@ -67,7 +67,7 @@ describe('a draft', () => {
   it('is record-only on any project, and says why when dispatched', () => {
     expect(isRecordOnly({ labels: ['afk'], plannedFor: 'b1' }, 'plan')).toBe(true)
     expect(isRecordOnly({ labels: ['afk'] }, 'plan')).toBe(false)
-    expect(isRecordOnly({ labels: ['afk'] }, 'prreview')).toBe(true)
+    expect(isRecordOnly({ labels: ['afk'] }, 'planreview')).toBe(true)
     expect(recordOnlyError({ key: 'TICK-4', labels: ['afk'], plannedFor: 'b1' }, { key: 'PROJ-1', mode: 'plan' })).toBe(draftError({ key: 'TICK-4' }, { key: 'PROJ-1' }))
     expect(recordOnlyError({ key: 'TICK-4', labels: ['afk'] }, { key: 'PROJ-1', mode: 'plan' })).toBe('')
   })

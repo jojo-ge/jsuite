@@ -143,6 +143,9 @@ const prs = computed(() => data.value?.prs ?? [])
 // POST /integration-pr pushes the branch, then opens the PR or finds the open
 // one, so the button is safe to re-click.
 const rollupPr = computed(() => prs.value.find((pr) => pr.matchedBy.includes('integration')) ?? null)
+// A review project's branch is a local mirror of someone's PR head (with any
+// local fixes merged on top): never pushed, so there is no roll-up PR to open.
+const isMirror = computed(() => isReviewProject(props.project))
 const openingRollup = ref(false)
 async function openRollupPr() {
   openingRollup.value = true
@@ -392,10 +395,10 @@ async function createPr() {
           <UIcon name="i-lucide-git-branch" class="size-4 shrink-0 text-muted" />
           <template v-if="data.branch">
             <span class="font-mono text-xs">{{ data.branch.name }}</span>
-            <span class="text-xs text-muted">integration branch · local PRs land here</span>
+            <span class="text-xs text-muted">{{ isMirror ? 'local mirror of the PR head · fix PRs land here · never pushed' : 'integration branch · local PRs land here' }}</span>
           </template>
           <span v-else class="text-xs text-muted">No integration branch yet — local PRs need one to land on.</span>
-          <div class="ml-auto flex items-center gap-1">
+          <div v-if="!isMirror" class="ml-auto flex items-center gap-1">
             <template v-if="data.branch">
               <UButton
                 v-if="rollupPr"

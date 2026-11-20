@@ -3,7 +3,8 @@
 // The two main types are Build (mode 'standard': tickets that get implemented,
 // merged and reviewed) and Review (mode 'prreview': one GitHub pull request
 // under review). Plan review (mode 'planreview') reviews one plan project's
-// spec and ticket plan before its builds run. Only the wording is here: the stored modes, the API and what
+// spec and ticket plan before its builds run. Monitor (mode 'monitor') is one
+// run of a codebase's monitor — what it found. Only the wording is here: the stored modes, the API and what
 // each mode does keep their names, so nothing on disk or on the wire changed
 // when 'standard' started reading "Build" and 'prreview' "Review".
 //
@@ -17,6 +18,7 @@ const PROJECT_TYPE_LABEL: Record<string, string> = {
   predeploy: 'Predeploy',
   prreview: 'Review',
   planreview: 'Plan review',
+  monitor: 'Monitor',
 }
 
 /** A badge or option label: "Build", "Review", "Plan"… An unknown mode reads as Build, as the store coerces it to 'standard'. */
@@ -31,6 +33,7 @@ const PROJECT_TYPE_NOUN: Record<string, string> = {
   predeploy: 'predeploy',
   prreview: 'review',
   planreview: 'plan review',
+  monitor: 'monitor',
 }
 
 /** The type mid-sentence: "this is a review project", "auto mode drives build projects". */

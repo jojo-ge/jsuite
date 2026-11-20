@@ -516,9 +516,9 @@ describe('orchestrator groups — the human says which tickets go together', () 
     const eight = [...seven, 'T-8']
     const boxed = running(plan(s('s1', 'implement', { tickets: eight, groups: [['T-1', 'T-2', 'T-3', 'T-4'], ['T-5', 'T-6', 'T-7', 'T-8']] })), { orchestration: run, phase: 'implementing', cursor: 0, tickets: eight })
     expect(planStep(boxed, world({ tickets: eight.map((k) => t(k)) }))).toEqual({ kind: 'dispatchOrchestrators', shares: [['T-1', 'T-2', 'T-3', 'T-4'], ['T-5', 'T-6', 'T-7', 'T-8']] })
-    // The plain loop has no cap: every frontier ticket goes out at once.
+    // The plain loop is held to the same ceiling as a step of own agents.
     const loop = { ...newAutoLoop(AT), enabled: true, orchestration: run, phase: 'implementing' as const, tickets: six }
-    expect(planStep(loop, w)).toEqual({ kind: 'dispatchTickets', keys: six })
+    expect(planStep(loop, w)).toEqual({ kind: 'dispatchTickets', keys: ['T-1', 'T-2', 'T-3', 'T-4'] })
   })
 
   it('stepGroups is the orchestrators\' tickets; soloTickets everyone else', () => {

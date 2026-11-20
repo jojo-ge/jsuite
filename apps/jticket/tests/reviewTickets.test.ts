@@ -5,7 +5,7 @@ import { fileAgreementFindings, fileTriageFindings, stampPosted } from '../serve
 import type { Project, Store } from '../server/utils/store'
 
 // Findings filed on the store: an agreement review's verified findings become
-// record-only tickets on its PR review project, a rerun matches the open ones
+// tickets on its PR review project (fixable locally: in-scope ones AFK), a rerun matches the open ones
 // instead of duplicating them, and Post to PR stamps the ticket (TICK-944).
 
 const BASE = 'https://jticket.local'
@@ -42,7 +42,7 @@ const finding = (id: string, title: string, over: Partial<Finding> = {}): Findin
 })
 
 describe('fileAgreementFindings', () => {
-  it('files each verified finding as a record-only ticket carrying scope, verdict, file and line', () => {
+  it('files each verified finding as a ticket carrying scope, verdict, file and line — AFK, since it can be fixed locally', () => {
     const s = store()
     const filing = fileAgreementFindings(s, s.projects[0]!, review('run-1', 1), [finding('f1', 'Retry loop never backs off')], T1, BASE)
 
@@ -51,13 +51,26 @@ describe('fileAgreementFindings', () => {
     expect(filing.byFinding.get('f1')).toBe(t.key)
     expect(t).toMatchObject({ projectId: 'p1', status: 'todo', type: 'bug', title: 'Retry loop never backs off', acceptanceCriteria: [], branch: '' })
     expect(t.finding).toEqual({ review: 'run-1', id: 'f1', severity: 'high', category: 'correctness', file: 'src/retry.ts', line: 42, scope: 'in', verdict: 'confirmed', verification: 'Ran the client against a stub.' })
-    expect(t.labels).toEqual(['hitl', 'jreview', 'review:finding', 'severity:high', 'category:correctness', 'scope:in', 'verdict:confirmed'])
+    expect(t.labels).toEqual(['afk', 'jreview', 'review:finding', 'severity:high', 'category:correctness', 'scope:in', 'verdict:confirmed'])
     expect(t.description).toContain('**Where:** `src/retry.ts:42`')
     expect(t.description).toContain('**Scope:** in')
     expect(t.description).toContain('**Verdict:** confirmed')
     expect(t.description).toContain(`${BASE}/reviews/run-1`)
-    // The rule every dispatch path asks.
-    expect(isRecordOnly(t, s.projects[0]!.mode)).toBe(true)
+    // The rule every dispatch path asks: a PR finding is work, fixed on the local mirror.
+    expect(isRecordOnly(t, s.projects[0]!.mode)).toBe(false)
+    expect(t.description).toMatch(/A review finding: every reviewer \(1, 2\) raised this/)
+    expect(t.description).not.toMatch(/not work/)
+  })
+
+  it('files a finding that was there before the PR as HITL, and a plan review\'s as a record', () => {
+    const s = store()
+    fileAgreementFindings(s, s.projects[0]!, review('run-1', 1), [finding('f1', 'Old bug nearby', { scope: 'out' })], T1, BASE)
+    expect(s.tickets[0]!.labels[0]).toBe('hitl')
+
+    const p = store(project({ mode: 'planreview' }))
+    fileAgreementFindings(p, p.projects[0]!, review('run-1', 1), [finding('f1', 'Retry loop never backs off')], T1, BASE)
+    expect(p.tickets[0]!.labels[0]).toBe('hitl')
+    expect(isRecordOnly(p.tickets[0]!, 'planreview')).toBe(true)
   })
 
   it('a rerun updates the open ticket instead of filing a duplicate, and files only what is new', () => {

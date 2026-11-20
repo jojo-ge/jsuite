@@ -42,6 +42,7 @@ jTicket's features, by where they live:
 | PR review projects | the **Reviews** board (`/reviews`), with the codebase's open PRs | `jreview-report`, `jreview-consensus` |
 | Plan review projects (mode `planreview`) — a plan's spec and ticket plan reviewed before its builds run | the **Reviews** board; the create modal's **Plan review** type, or a plan review node in a graph | `jplan-review`, `jreview-report`, `jreview-consensus` |
 | Diff and tours | a project's **Diff** tab | `jdiff-tour` |
+| Monitors — per-codebase, read-only checks of the services a codebase depends on and of its own code; each run is a monitor project holding its findings | `/monitors`; a card in Codebase settings; a row on Today when one is in alert | `jmonitor-setup`, `jmonitor-run` |
 
 `apps/jticket/README.md` covers each feature in depth; the root `CLAUDE.md`
 routes requests to them.
@@ -280,8 +281,9 @@ jTicket owns its Claude skills in `apps/jticket/.claude/skills`: the board's
 (`to-jticket`, `to-jdoc`, `jplan`, `jimplement`,
 `jorchestrate`, `jrunplan`, `jslice-report`, `jreproduce`), documents' and
 charts' (`j-explain`, `j-chart`), reviews' (`jreview-report`, `jreview-triage`, `jreview-consensus`,
-`jarch-review`) and the
-Diff tab's (`jdiff-tour`). Suite-level skills live in `.claude/skills/` at the
+`jarch-review`, `jplan-review`), the
+Diff tab's (`jdiff-tour`) and the monitors' (`jmonitor-setup`,
+`jmonitor-run`). Suite-level skills live in `.claude/skills/` at the
 repo root: `jsuite` is the map — what each jTicket feature does and which
 feature/skill a request routes to.
 

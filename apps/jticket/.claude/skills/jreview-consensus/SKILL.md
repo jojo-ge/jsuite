@@ -28,7 +28,7 @@ kinds differ in who files them and what the tickets are for:
 | Who asked | jTicket's auto loop or a run plan — the diff is this loop's own changes | a PR review project's Review tab — the diff is someone else's pull request |
 | You run on | Sonnet 5 — match and file, don't re-review | Opus 5.5 — you also verify each finding and judge approvability |
 | Follow | §2 (or §2a) → §3 → §4 | §A, in place of §2a–§4 |
-| Tickets | **you** file one per agreed finding (§3) — work the loop implements next, or the human decides on | **jTicket** files one per finding you hand back (§A5) — record-only, never dispatched, nothing is fixed. You file none |
+| Tickets | **you** file one per agreed finding (§3) — work the loop implements next, or the human decides on | **jTicket** files one per finding you hand back (§A5) — the human posts them to the PR or has them fixed locally; a plan review's are record-only. You file none |
 | You write | no document | the consensus document (§A4) |
 | You POST | the ticket keys to `/consensus` (§4) — never `/findings` | the findings + assessment to `/findings` (§A5) — never `/consensus` |
 
@@ -191,8 +191,8 @@ pane (and the reviewers') once you've gone idle.
 ## A. An agreement review — verify, assess, hand back
 
 Everything here replaces §2a–§4: **you file no tickets** (no `/api/import`, no
-`jt new` — jTicket files each finding you hand back in §A5 as a record-only
-ticket on `project`), **no follow-ups project, no /consensus POST, and never
+`jt new` — jTicket files each finding you hand back in §A5 as a ticket on
+`project`), **no follow-ups project, no /consensus POST, and never
 anything on GitHub** (no `gh pr review`, no `gh pr comment`, no approval —
 that is the human's, always).
 
@@ -329,11 +329,14 @@ you matched to an open finding ticket in §A1 — omit it otherwise. Zero
 survivors is normal — POST `"findings": []` with the assessment.
 
 The POST is also what files the tickets: jTicket turns each finding into a
-record-only ticket on `project` carrying its scope, verdict, file and line
-(or updates the open ticket it matched), and answers with
-`tickets: { created, matched, withdrawn }`. Those tickets are records of what
-was found in someone else's PR — nothing dispatches them and nobody fixes
-them here; the human picks which to post to the PR. A re-POST replaces the
+ticket on `project` carrying its scope, verdict, file and line (or updates the
+open ticket it matched), and answers with
+`tickets: { created, matched, withdrawn }`. Those tickets are what was found
+in someone else's PR: the human picks which to post to the PR, and may have
+them fixed locally — on the project's never-pushed mirror of the PR head, from
+its board or by its jButton, which takes the `scope: in` ones (filed AFK) and
+leaves the `scope: out` ones (filed HITL). So mark scope with care: it decides
+what an agent fixes. You fix nothing and dispatch nothing. A re-POST replaces the
 set, and closes the tickets it filed for findings you dropped.
 
 Then reply with one line —

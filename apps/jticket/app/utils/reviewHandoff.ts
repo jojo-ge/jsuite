@@ -200,8 +200,8 @@ export function planSendBack<S extends SendBackSource>(input: { keys: readonly s
   return plan
 }
 
-/** The footer an agreement review writes on a finding ticket ("A record, not work: …") — wrong on the ticket it becomes. */
-const RECORD_FOOTER = /\n-{3,}\n+A record, not work:[\s\S]*$/
+/** The footer an agreement review writes on a finding ticket ("A review finding: …"; "A record, not work: …" on a plan review's, and on older PR findings) — wrong on the ticket it becomes. */
+const RECORD_FOOTER = /\n-{3,}\n+(?:A record, not work|A review finding):[\s\S]*$/
 
 /**
  * The ticket a finding becomes on the upstream project: the finding's title,

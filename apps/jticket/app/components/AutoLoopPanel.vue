@@ -84,7 +84,8 @@ const soloQueue = computed(() => {
     return !t || ticketDone(t)
   }
   const running = solo.filter((k) => a.dispatched[k] && !done(k))
-  const waiting = solo.filter((k) => !a.dispatched[k] && !done(k))
+  // A ticket waiting on the human is not in the queue: no session is coming for it.
+  const waiting = solo.filter((k) => !a.dispatched[k] && !done(k) && !humanKeys.value.has(k))
   return { slots: shape.soloSlots, running, waiting }
 })
 const queuedKeys = computed(() => new Set(soloQueue.value?.waiting ?? []))
@@ -93,7 +94,8 @@ const queueText = (q: NonNullable<typeof soloQueue.value>) => `${q.running.lengt
 const phaseText = computed(() => {
   const a = auto.value
   if (!a) return ''
-  if ((a.phase === 'implementing' || a.phase === 'fixing' || a.phase === 'arch-fixing') && a.prChecks > 0) {
+  // (A leftover count from before a ticket was reopened doesn't say "finished" over a ticket waiting on the human.)
+  if ((a.phase === 'implementing' || a.phase === 'fixing' || a.phase === 'arch-fixing') && a.prChecks > 0 && !needsYou.value) {
     return `Every ticket is finished but no PR has shown up — looking again (${a.prChecks} of ${NO_PR_RETRIES + 1} looks) before skipping the merge.`
   }
   if ((a.phase === 'merging' || a.phase === 'merging-fixes' || a.phase === 'arch-merging') && a.mergeDispatchedAt && !a.mergeReportedAt) {
@@ -172,6 +174,28 @@ const phaseText = computed(() => {
 
 const ticketDone = (t: Ticket) => t.status === 'done' || t.status === 'merged'
 
+// The phase's HITL tickets: the run waits on them and never dispatches them,
+// so the strip says so loudly and carries their launcher (useHitlLauncher).
+const { wait: needsYou, rows: humanRows, unlaunched, herdrUp, herdrDown, launching, launch, focusTab, unpause } = useHitlLauncher(() => props.project, () => props.tickets)
+const humanKeys = computed(() => new Set(needsYou.value?.tickets ?? []))
+const needsYouTitle = computed(() => {
+  const w = needsYou.value
+  if (!w) return ''
+  const hitl = humanRows.value.filter((r) => !r.pausedOnly).length
+  const paused = humanRows.value.length - hitl
+  const what = [hitl ? `${hitl} HITL ticket${hitl === 1 ? '' : 's'}` : '', paused ? `${paused} paused ticket${paused === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')
+  const where = plan.value ? planStepNo.value : `Loop ${auto.value?.loop ?? ''}`.trim()
+  return w.only ? `${where} is waiting on you — ${what}` : `${where} needs you — ${what}`
+})
+const needsYouText = computed(() => {
+  const w = needsYou.value
+  if (!w) return ''
+  const hitl = humanRows.value.some((r) => !r.pausedOnly)
+  const rest = w.only ? `Nothing else is left in this ${plan.value ? 'step' : 'phase'}: the run stands still until ${w.tickets.length === 1 ? 'it is' : 'they are'} done.` : 'Its other tickets are still running; the run moves on once these are done too.'
+  if (!hitl) return `Paused by hand — unpause and the run dispatches ${w.tickets.length === 1 ? 'it' : 'them'}. ${rest}`
+  return `The run never starts a HITL ticket itself. Launch ${w.tickets.length === 1 ? 'it' : 'each'} into a herdr tab of its own and work it there. ${rest}${herdrDown.value ? ' herdr isn\'t running — start it to launch.' : ''}`
+})
+
 // Orchestrated mode: the tickets its orchestrator has claimed and not finished.
 const flying = computed(() => {
   const a = auto.value
@@ -224,11 +248,11 @@ async function turnOffNow() {
 </script>
 
 <template>
-  <section v-if="on && auto" class="mb-6 rounded-lg border border-success/40 bg-success/5 px-4 py-3">
+  <section v-if="on && auto" class="mb-6 rounded-lg border px-4 py-3" :class="needsYou ? 'border-warning bg-warning/5 ring-2 ring-warning/40' : 'border-success/40 bg-success/5'">
     <!-- The strip: which loop, the phase stepper, and the stop controls -->
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
       <div class="flex items-center gap-1.5">
-        <UIcon name="i-lucide-infinity" class="size-4 text-success" />
+        <UIcon name="i-lucide-infinity" class="size-4" :class="needsYou ? 'text-warning' : 'text-success'" />
         <h2 class="text-sm font-semibold">
           <template v-if="plan">Run plan · step {{ Math.min(auto.cursor + 1, plan.steps.length) }} of {{ plan.steps.length }}</template>
           <template v-else>Loop {{ auto.loop }}</template>
@@ -236,6 +260,7 @@ async function turnOffNow() {
         <UBadge v-if="auto.paused" color="warning" variant="subtle" size="sm">
           {{ auto.paused.reason === 'waiting-human' ? 'waiting on you' : 'paused' }}
         </UBadge>
+        <UBadge v-else-if="needsYou" color="warning" variant="solid" size="sm" icon="i-lucide-hand">waiting on you</UBadge>
       </div>
 
       <ol class="flex flex-wrap items-center gap-1 text-xs">
@@ -320,10 +345,10 @@ async function turnOffNow() {
         :class="ticketDone(t) && 'opacity-60'"
       >
         <UIcon
-          :name="ticketDone(t) ? 'i-lucide-circle-check' : queuedKeys.has(t.key) ? 'i-lucide-list-ordered' : t.status === 'in_progress' || flying.includes(t.key) ? 'i-lucide-loader-circle' : 'i-lucide-circle-dashed'"
-          :class="[ticketDone(t) ? 'text-success' : queuedKeys.has(t.key) ? 'text-amber-500' : 'text-muted', !ticketDone(t) && !queuedKeys.has(t.key) && (t.status === 'in_progress' || flying.includes(t.key)) && 'animate-spin']"
+          :name="ticketDone(t) ? 'i-lucide-circle-check' : humanKeys.has(t.key) ? 'i-lucide-hand' : queuedKeys.has(t.key) ? 'i-lucide-list-ordered' : t.status === 'in_progress' || flying.includes(t.key) ? 'i-lucide-loader-circle' : 'i-lucide-circle-dashed'"
+          :class="[ticketDone(t) ? 'text-success' : humanKeys.has(t.key) ? 'text-warning' : queuedKeys.has(t.key) ? 'text-amber-500' : 'text-muted', !ticketDone(t) && !humanKeys.has(t.key) && !queuedKeys.has(t.key) && (t.status === 'in_progress' || flying.includes(t.key)) && 'animate-spin']"
           class="size-3.5"
-          :title="queuedKeys.has(t.key) ? 'Queued — starts as a session frees' : undefined"
+          :title="humanKeys.has(t.key) ? 'Waiting on you' : queuedKeys.has(t.key) ? 'Queued — starts as a session frees' : undefined"
         />
         <span class="font-mono">{{ t.key }}</span>
         <span class="max-w-48 truncate text-muted">{{ t.title }}</span>
@@ -352,6 +377,35 @@ async function turnOffNow() {
       >
         This {{ plan ? 'step' : 'loop' }}'s review
       </NuxtLink>
+    </div>
+
+    <!-- The run is waiting on the human's own tickets: say so loudly, and launch them from here -->
+    <div v-if="needsYou" class="mt-3 rounded-md border border-warning bg-warning/10 px-3 py-2.5" role="alert">
+      <div class="flex flex-wrap items-center gap-2">
+        <UIcon name="i-lucide-hand" class="size-5 shrink-0 text-warning" />
+        <p class="text-sm font-semibold">{{ needsYouTitle }}</p>
+        <UButton
+          v-if="unlaunched.length > 1"
+          class="ml-auto"
+          size="xs"
+          color="warning"
+          icon="i-lucide-terminal"
+          :loading="launching === 'all'"
+          :disabled="!herdrUp || !!launching"
+          @click="launch()"
+        >
+          Launch all {{ unlaunched.length }} in herdr
+        </UButton>
+      </div>
+      <p class="mt-0.5 text-xs text-muted">{{ needsYouText }}</p>
+      <ul class="mt-2 flex flex-col gap-1">
+        <li v-for="r in humanRows" :key="r.ticket.key" class="flex items-center gap-2 text-sm">
+          <NuxtLink :to="`/tickets/${r.ticket.key}`" class="font-mono text-xs text-muted hover:underline">{{ r.ticket.key }}</NuxtLink>
+          <span class="min-w-0 flex-1 truncate">{{ r.ticket.title }}</span>
+          <UBadge v-if="r.pausedOnly" color="warning" variant="outline" size="xs">paused</UBadge>
+          <HitlLaunchButton :row="r" :herdr-up="herdrUp" :launching="launching" @launch="launch([r.ticket.key])" @focus="focusTab(r.tab!)" @unpause="unpause(r.ticket)" />
+        </li>
+      </ul>
     </div>
 
     <!-- A pause, and the way out of it -->

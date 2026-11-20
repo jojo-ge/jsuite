@@ -8,17 +8,22 @@
 // (recorded on the project) rather than re-cut, so a re-click after a partial
 // failure — or wiring up a branch you cut by hand — does the right thing.
 //
-// Body: { branch?: string, base?: string }  (both optional)
-//   branch — defaults to 'proj/<KEY>-<title-slug>'
-//   base   — defaults to the repo's default branch; another build's
-//            integration branch stacks this project on it. Recorded as
-//            project.integrationBase ('' = default) — see app/utils/stacking.ts
+// Body: { branch?: string, base?: string, connect?: boolean }  (all optional)
+//   branch  — defaults to 'proj/<KEY>-<title-slug>'
+//   base    — defaults to the repo's default branch; another build's
+//             integration branch stacks this project on it. Recorded as
+//             project.integrationBase ('' = default) — see app/utils/stacking.ts
+//   connect — also dispatch the 'worktree:connect' session, which checks the
+//             branch out where the codebase's worktree guide and the project's
+//             variables say (server/utils/cutConnect.ts). Left out, a project
+//             with variables connects and one without doesn't. It never fails
+//             the cut: the answer's `connect` is { dispatched, why, agent }.
 import { diffTabUrl } from '../../../../app/utils/diffTarget'
 import { normalizeBase } from '../../../../app/utils/stacking'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
-  const body = await readBody<{ branch?: string; base?: string }>(event)
+  const body = await readBody<{ branch?: string; base?: string; connect?: boolean }>(event)
   const store = loadStore()
   const project = findByRef(store.projects, id)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
@@ -62,6 +67,9 @@ export default defineEventHandler(async (event) => {
   // what it held before the push.
   forgetRepoGithub(path)
 
+  // The cut put the branch nowhere; where it lives is the connect session's job.
+  const connect = await connectAfterCut(store, project, typeof body?.connect === 'boolean' ? body.connect : undefined)
+
   return {
     branch,
     base,
@@ -71,6 +79,7 @@ export default defineEventHandler(async (event) => {
     adopted: hadLocal || hadRemote,
     diffUrl: diffTabUrl(project.key),
     githubUrl: ctx.slug ? `https://github.com/${ctx.slug}/tree/${encodeURIComponent(branch)}` : null,
+    connect,
   }
 })
 
