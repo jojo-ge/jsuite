@@ -3,8 +3,8 @@
 // once, beside <NuxtPage>), collapsible to a rail of icons. Top to bottom:
 // the logo and the collapse toggle, the codebase switcher, Create, the pages,
 // and at the foot the things that are about the app rather than the work —
-// pending pull approvals, the live dot, hand-off prompts, the API guide, the
-// logo switcher, theme.
+// pending pull approvals, the live dot, hand-off prompts, the API guide,
+// notifications, the logo switcher, theme.
 //
 // `collapsed` is app.vue's (a cookie, so the server renders the right width
 // and nothing jumps on load).
@@ -82,6 +82,8 @@ const links = computed<NavLink[]>(() => [
 const footLinks: NavLink[] = [
   { label: 'Hand-off prompts', icon: 'i-lucide-message-square-code', to: '/prompts' },
   { label: 'API guide', icon: 'i-lucide-book-open', to: '/api-guide' },
+  // System notifications: which of them this machine gets, and a test button.
+  { label: 'Notifications', icon: 'i-lucide-bell', to: '/notifications' },
   // The mark switcher: every mark to try on, picked per browser.
   { label: 'Logo', icon: 'i-lucide-stamp', to: '/logo' },
 ]

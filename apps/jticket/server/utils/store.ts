@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { appDataFile } from '@jsuite/data'
 import { journalStoreSave, type JournalProject } from './runJournal'
+import { notifyStoreSave, type NotifyStore } from './notify'
 import { currentId, findByRef, uuidv7 } from './ids'
 import { isPeerOwned } from './ownership'
 import { cleanPromptOverrides, cleanPromptText, coercePromptMode } from './prompts'
@@ -560,7 +561,21 @@ export function saveStore(store: Store): void {
   // The run journal: what changed in each project's loop state since the last
   // save, appended before the file is replaced (runJournal.ts — never throws).
   journalStoreSave(store.projects, previousLoopStates)
+  // System notifications: tickets started and finished, runs waiting on the
+  // human — worked out the same way, from this save against the last
+  // (notify.ts — never throws, and only the live jTicket sends any).
+  notifyStoreSave(store, previousNotifyStore)
   writeFileSync(DATA_FILE, JSON.stringify(store, null, 2) + '\n', 'utf8')
+}
+
+/** The projects and tickets as the file on disk has them — what the first notification diff after a restart compares against. */
+function previousNotifyStore(): NotifyStore {
+  if (!existsSync(DATA_FILE)) return { projects: [], tickets: [] }
+  const parsed = JSON.parse(readFileSync(DATA_FILE, 'utf8')) as LegacyStore
+  return {
+    projects: (parsed.projects ?? []).map((p) => ({ id: p.id, key: p.key, title: p.title ?? '', auto: coerceAutoLoop(p.auto) })),
+    tickets: (parsed.tickets ?? []).map((t) => ({ id: t.id, key: t.key, title: t.title ?? '', projectId: t.projectId ?? null, status: t.status ?? 'todo', labels: t.labels ?? [], pickedUpAt: t.pickedUpAt ?? null })),
+  }
 }
 
 /** Each project's loop state as the file on disk has it — what the journal's first diff after a restart compares against. */

@@ -1,0 +1,240 @@
+// System notifications: what two saves of the store, or a poll of herdr's
+// agents, are worth telling the human (app/utils/notifications.ts).
+import { describe, expect, it } from 'vitest'
+import { newAutoLoop, type AutoLoop } from '../app/utils/autoLoop'
+import { LOGO_MARKS, findLogo, logoAppIcon } from '../app/utils/logos'
+import {
+  AGENT_WAIT_POLLS,
+  agentNotice,
+  agentWaits,
+  cleanNotificationSettings,
+  DEFAULT_NOTIFICATION_SETTINGS,
+  noticeSnapshot,
+  noticesFor,
+  storeEvents,
+  type AgentWatch,
+  type SnapshotProjectInput,
+  type SnapshotTicketInput,
+} from '../app/utils/notifications'
+
+const AT = '2026-11-21T10:00:00.000Z'
+const on = (patch: Partial<AutoLoop> = {}): AutoLoop => ({ ...newAutoLoop(AT), enabled: true, ...patch })
+const project = (patch: Partial<SnapshotProjectInput> = {}): SnapshotProjectInput => ({ id: 'p1', key: 'PROJ-1', title: 'Rebrand', auto: null, ...patch })
+const ticket = (n: number, patch: Partial<SnapshotTicketInput> = {}): SnapshotTicketInput => ({
+  id: `t${n}`,
+  key: `TICK-${n}`,
+  title: `Ticket ${n}`,
+  projectId: 'p1',
+  status: 'todo',
+  labels: ['afk'],
+  pickedUpAt: null,
+  ...patch,
+})
+
+/** The events between two states of one project and its tickets. */
+function events(before: { auto?: AutoLoop | null; tickets: SnapshotTicketInput[] }, after: { auto?: AutoLoop | null; tickets: SnapshotTicketInput[] }) {
+  return storeEvents(noticeSnapshot([project({ auto: before.auto ?? null })], before.tickets), noticeSnapshot([project({ auto: after.auto ?? null })], after.tickets))
+}
+const kinds = (...args: Parameters<typeof events>) => events(...args).map((e) => `${e.kind}:${e.ticketKey}`)
+
+describe('storeEvents — tickets', () => {
+  it('says nothing when nothing changed', () => {
+    const tickets = [ticket(1), ticket(2, { status: 'in_progress', pickedUpAt: AT }), ticket(3, { status: 'done' })]
+    expect(events({ tickets }, { tickets })).toEqual([])
+  })
+
+  it('a ticket starts once: on its dispatch stamp or its move to in progress, whichever comes first', () => {
+    const picked = ticket(1, { pickedUpAt: AT })
+    expect(kinds({ tickets: [ticket(1)] }, { tickets: [picked] })).toEqual(['ticket-started:TICK-1'])
+    expect(kinds({ tickets: [picked] }, { tickets: [{ ...picked, status: 'in_progress' }] })).toEqual([])
+    expect(kinds({ tickets: [ticket(1)] }, { tickets: [ticket(1, { status: 'in_progress' })] })).toEqual(['ticket-started:TICK-1'])
+  })
+
+  it('a ticket finishes when it is marked done — a merge afterwards is not a second finish', () => {
+    const going = ticket(1, { status: 'in_progress', pickedUpAt: AT })
+    expect(kinds({ tickets: [going] }, { tickets: [{ ...going, status: 'done' }] })).toEqual(['ticket-finished:TICK-1'])
+    expect(kinds({ tickets: [{ ...going, status: 'done' }] }, { tickets: [{ ...going, status: 'merged' }] })).toEqual([])
+    // Straight from todo to done: it finished, and never separately "started".
+    expect(kinds({ tickets: [ticket(1)] }, { tickets: [ticket(1, { status: 'done' })] })).toEqual(['ticket-finished:TICK-1'])
+  })
+
+  it('names the ticket and its project', () => {
+    expect(events({ tickets: [ticket(1)] }, { tickets: [ticket(1, { pickedUpAt: AT })] })).toEqual([
+      { kind: 'ticket-started', projectKey: 'PROJ-1', projectTitle: 'Rebrand', ticketKey: 'TICK-1', ticketTitle: 'Ticket 1', reason: '', detail: '' },
+    ])
+    expect(events({ tickets: [ticket(1, { projectId: null })] }, { tickets: [ticket(1, { projectId: null, status: 'done' })] })[0]).toMatchObject({ projectKey: '', projectTitle: '' })
+  })
+
+  it('a ticket that arrives already started or finished (an import, a pull) is not news', () => {
+    expect(events({ tickets: [] }, { tickets: [ticket(1, { status: 'in_progress', pickedUpAt: AT }), ticket(2, { status: 'done' })] })).toEqual([])
+  })
+})
+
+describe('storeEvents — runs', () => {
+  it('tells of each HITL ticket a phase starts waiting on, once', () => {
+    const tickets = [ticket(1), ticket(2, { labels: ['hitl'] }), ticket(3, { labels: ['hitl'] })]
+    const idle = on()
+    const implementing = on({ phase: 'implementing', tickets: ['TICK-1', 'TICK-2'] })
+    expect(kinds({ auto: idle, tickets }, { auto: implementing, tickets })).toEqual(['ticket-waiting:TICK-2'])
+    expect(kinds({ auto: implementing, tickets }, { auto: { ...implementing, loop: 2 }, tickets })).toEqual([])
+    // Another HITL ticket joins the phase: only that one is new.
+    expect(kinds({ auto: implementing, tickets }, { auto: { ...implementing, tickets: ['TICK-1', 'TICK-2', 'TICK-3'] }, tickets })).toEqual(['ticket-waiting:TICK-3'])
+  })
+
+  it('a gate is told when the run reaches it', () => {
+    const before = on({ phase: 'merging' })
+    const gate = on({ phase: 'gate' })
+    expect(events({ auto: before, tickets: [] }, { auto: gate, tickets: [] })).toMatchObject([{ kind: 'gate', projectKey: 'PROJ-1', ticketKey: '' }])
+    expect(events({ auto: gate, tickets: [] }, { auto: { ...gate, loop: 2 }, tickets: [] })).toEqual([])
+  })
+
+  it('a pause is told with its detail, and again when it becomes another pause', () => {
+    const running = on({ phase: 'merging' })
+    const paused = on({ phase: 'merging', paused: { reason: 'merge-incomplete', detail: 'PR-4: conflict', at: AT } })
+    expect(events({ auto: running, tickets: [] }, { auto: paused, tickets: [] })).toMatchObject([{ kind: 'paused', reason: 'merge-incomplete', detail: 'PR-4: conflict' }])
+    expect(events({ auto: paused, tickets: [] }, { auto: paused, tickets: [] })).toEqual([])
+    const other = on({ phase: 'merging', paused: { reason: 'merge-incomplete', detail: 'PR-5: conflict', at: AT } })
+    expect(events({ auto: paused, tickets: [] }, { auto: other, tickets: [] })).toMatchObject([{ kind: 'paused', detail: 'PR-5: conflict' }])
+  })
+
+  it('a waiting-human pause is one wait, however its detail is reworded', () => {
+    const waiting = (detail: string) => on({ paused: { reason: 'waiting-human', detail, at: AT } })
+    expect(events({ auto: on(), tickets: [] }, { auto: waiting('3 HITL tickets open'), tickets: [] })).toMatchObject([{ kind: 'paused', reason: 'waiting-human' }])
+    expect(events({ auto: waiting('3 HITL tickets open'), tickets: [] }, { auto: waiting('2 HITL tickets open'), tickets: [] })).toEqual([])
+  })
+
+  it('a run that ends itself is told, with how its push went; one turned off by hand is not', () => {
+    const running = on({ phase: 'implementing' })
+    const ended = (reason: 'complete' | 'turned-off', shipped: AutoLoop['shipped'] = null): AutoLoop => ({ ...newAutoLoop(AT), ended: { reason, at: AT }, shipped })
+    const shipped = { at: AT, ok: true, branch: 'proj-1', base: 'main', url: 'https://github.com/o/r/pull/9', created: true, why: '' }
+    expect(events({ auto: running, tickets: [] }, { auto: ended('complete', shipped), tickets: [] })).toMatchObject([
+      { kind: 'run-ended', reason: 'complete', detail: 'Out of work — the run is complete. Roll-up PR opened.' },
+    ])
+    expect(events({ auto: running, tickets: [] }, { auto: ended('complete', { ...shipped, ok: false, url: '', why: 'no remote' }), tickets: [] })[0]!.detail).toContain('The push failed: no remote')
+    expect(events({ auto: running, tickets: [] }, { auto: ended('turned-off'), tickets: [] })).toEqual([])
+  })
+
+  it('a project with auto off says nothing about its run', () => {
+    const tickets = [ticket(1, { labels: ['hitl'] })]
+    expect(events({ auto: null, tickets }, { auto: { ...newAutoLoop(AT), phase: 'gate' }, tickets })).toEqual([])
+  })
+})
+
+describe('noticesFor', () => {
+  const started = (n: number, projectKey = 'PROJ-1') => ({ kind: 'ticket-started' as const, projectKey, projectTitle: 'Rebrand', ticketKey: `TICK-${n}`, ticketTitle: `Ticket ${n}`, reason: '', detail: '' })
+
+  it('one ticket is named, with its title and its own link', () => {
+    expect(noticesFor([started(1)])).toEqual([
+      { category: 'started', title: 'TICK-1 started', subtitle: 'PROJ-1 · Rebrand', body: 'Ticket 1', group: 'PROJ-1', attention: false, click: { path: '/tickets/TICK-1' } },
+    ])
+  })
+
+  it('a project\'s tickets of one kind share a notice; another project gets its own', () => {
+    const notices = noticesFor([started(1), started(2), started(3), started(9, 'PROJ-2')])
+    expect(notices.map((n) => [n.title, n.body, n.click])).toEqual([
+      ['3 tickets started', 'TICK-1, TICK-2, TICK-3', { path: '/projects/PROJ-1' }],
+      ['TICK-9 started', 'Ticket 9', { path: '/tickets/TICK-9' }],
+    ])
+  })
+
+  it('a long list is cut short', () => {
+    const [n] = noticesFor(Array.from({ length: 9 }, (_, i) => started(i + 1)))
+    expect(n!.title).toBe('9 tickets started')
+    expect(n!.body).toBe('TICK-1, TICK-2, TICK-3, TICK-4, TICK-5, TICK-6 +3 more')
+  })
+
+  it('a ticket that started and finished in one batch only finished', () => {
+    const notices = noticesFor([started(1), { ...started(1), kind: 'ticket-finished' }, started(2)])
+    expect(notices.map((n) => n.title)).toEqual(['TICK-2 started', 'TICK-1 finished'])
+  })
+
+  it('what waits on the human asks for attention; a backlog ticket links to the board', () => {
+    const [waiting] = noticesFor([{ ...started(4), kind: 'ticket-waiting' }])
+    expect(waiting).toMatchObject({ category: 'waiting', title: 'TICK-4 needs you', attention: true })
+    const [loose] = noticesFor([{ ...started(5, ''), projectTitle: '' }, { ...started(6, ''), projectTitle: '' }])
+    expect(loose).toMatchObject({ subtitle: 'Backlog', group: 'jticket', click: { path: '/' } })
+  })
+
+  it('gates, pauses and run ends are about the project', () => {
+    const run = (kind: 'gate' | 'paused' | 'run-ended', reason = '', detail = 'why') => ({ kind, projectKey: 'PROJ-1', projectTitle: 'Rebrand', ticketKey: '', ticketTitle: '', reason, detail })
+    expect(noticesFor([run('gate'), run('paused', 'merge-incomplete'), run('paused', 'waiting-human'), run('run-ended', 'complete')]).map((n) => [n.category, n.title, n.attention])).toEqual([
+      ['waiting', 'PROJ-1 is at a gate', true],
+      ['waiting', 'PROJ-1 paused', true],
+      ['waiting', 'PROJ-1 is waiting on you', true],
+      ['run', 'PROJ-1 run ended', false],
+    ])
+    // The tickets a waiting-human pause waits on were just named: no second notice.
+    expect(noticesFor([{ ...started(4), kind: 'ticket-waiting' }, run('paused', 'waiting-human')]).map((n) => n.title)).toEqual(['TICK-4 needs you'])
+  })
+})
+
+describe('agentWaits — claude stopped to ask', () => {
+  const agent = (name: string, status: string) => ({ name, status, title: `${name} title` })
+  /** Poll the same agents `n` times; who was told on each poll. */
+  function poll(watch: AgentWatch | null, statuses: string[]): { watch: AgentWatch; told: string[][] } {
+    const told: string[][] = []
+    let w = watch
+    for (const status of statuses) {
+      const r = agentWaits(w, [agent('tick-1', status)])
+      w = r.watch
+      told.push(r.waiting.map((a) => a.name))
+    }
+    return { watch: w!, told }
+  }
+
+  it('tells once, after the agent has been blocked long enough', () => {
+    const blocked = Array.from({ length: AGENT_WAIT_POLLS + 2 }, () => 'blocked')
+    const { told } = poll({}, blocked)
+    expect(told.map((t) => t.length)).toEqual([...Array.from({ length: AGENT_WAIT_POLLS - 1 }, () => 0), 1, 0, 0])
+  })
+
+  it('a blink of blocked — claude starting up, repainting — is not a wait', () => {
+    expect(poll({}, ['blocked', 'working', 'blocked', 'blocked', 'idle']).told.flat()).toEqual([])
+  })
+
+  it('tells again when the agent blocks a second time', () => {
+    const spell = Array.from({ length: AGENT_WAIT_POLLS }, () => 'blocked')
+    expect(poll({}, [...spell, 'working', ...spell]).told.flat()).toEqual(['tick-1', 'tick-1'])
+  })
+
+  it('whoever is blocked on the first poll after a start was blocked before — not news', () => {
+    const blocked = Array.from({ length: AGENT_WAIT_POLLS + 1 }, () => 'blocked')
+    expect(poll(null, blocked).told.flat()).toEqual([])
+    // …but an agent that blocks afterwards is.
+    const first = agentWaits(null, [agent('tick-1', 'working')])
+    expect(poll(first.watch, blocked).told.flat()).toEqual(['tick-1'])
+  })
+
+  it('the notice goes to the pane', () => {
+    expect(agentNotice({ name: 'tick-544', status: 'blocked', title: 'TICK-544 rerun full sweep' })).toMatchObject({
+      category: 'claude',
+      subtitle: 'TICK-544 rerun full sweep',
+      attention: true,
+      click: { focusAgent: 'tick-544' },
+    })
+  })
+})
+
+describe('notification settings', () => {
+  it('everything is on by default, and a broken file reads as the defaults', () => {
+    expect(cleanNotificationSettings(null)).toEqual(DEFAULT_NOTIFICATION_SETTINGS)
+    expect(cleanNotificationSettings({ enabled: 'yes', kinds: 7 })).toEqual(DEFAULT_NOTIFICATION_SETTINGS)
+  })
+
+  it('a patch changes only what it names', () => {
+    const off = cleanNotificationSettings({ kinds: { started: false } })
+    expect(off.kinds).toEqual({ ...DEFAULT_NOTIFICATION_SETTINGS.kinds, started: false })
+    expect(cleanNotificationSettings({ sound: false }, off)).toMatchObject({ sound: false, kinds: { started: false, finished: true } })
+  })
+})
+
+describe('logoAppIcon — the mark the notifier app wears', () => {
+  it('writes every mark\'s colours into the drawing: the rasteriser reads no CSS', () => {
+    for (const m of LOGO_MARKS) {
+      const svg = logoAppIcon(m)
+      expect(svg, m.id).not.toMatch(/currentColor|var\(/)
+      expect(svg, m.id).toContain(m.colors.main)
+    }
+    expect(logoAppIcon(findLogo('bars'))).toContain('viewBox="0 0 1024 1024"')
+  })
+})

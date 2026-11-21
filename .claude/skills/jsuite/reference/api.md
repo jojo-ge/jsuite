@@ -637,6 +637,34 @@ shows one row for monitors whose latest run is `alert` or `error`). Models:
 `JTICKET_MONITOR_SETUP_MODEL`/`_EFFORT`, `JTICKET_MONITOR_MODEL`/`_EFFORT`.
 Sessions are ledgered with roles `monitor-setup` and `monitor-run`.
 
+## Notifications
+
+macOS notifications, sent by the server — a tab need not be open. Rules
+`app/utils/notifications.ts` (pure), delivery `server/utils/notify.ts`, the
+notifier app `server/utils/notifierApp.ts` + `apps/jticket/notifier/`.
+
+- `GET /api/notifications` → `{settings: {enabled, sound, kinds: {started,
+  finished, waiting, claude, run}, logo}, off, app: {ready, building,
+  error}}`. `off` is `''` on the live jTicket and otherwise says why this
+  one sends none (a sandbox, a test run, another data directory,
+  `JTICKET_NOTIFY=off`).
+- `PUT /api/notifications {enabled?, sound?, kinds?}` — whatever is left out
+  stays. Kept in `.data/jticket/notifications.json`.
+- `POST /api/notifications/test` → `{ok, via: app|osascript|none, why}` —
+  one notification now, whatever the settings say. It waits up to a minute
+  on macOS's own "allow notifications?" prompt.
+
+What is told: a ticket **started** (`pickedUpAt` stamped or moved to in
+progress) or **finished** (marked done); a run **waiting** — on a HITL ticket
+of the phase in progress, at a gate, or paused; a run that **ended** itself,
+with how its push went; and **claude** stopped to ask — a herdr agent
+`blocked` for three 5-second polls. The first four come from diffing each
+save of the store against the last, batched for 2.5s so a project's tickets
+of one kind share a notification. A click shows the ticket or project
+(`https://jticket.local/...`) in the jTicket tab already open in the default
+browser — Arc, Safari or a Chromium one; a new tab otherwise — or POSTs
+`/api/herdr/focus {agent}` for a waiting claude.
+
 ## Fleet
 
 A codebase's local dev environments, seen and driven through two commands the

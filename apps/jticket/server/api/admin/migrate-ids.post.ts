@@ -14,6 +14,7 @@
 import { dataRoot } from '@jsuite/data'
 import { migrateIdsInDir } from '../../utils/idMigration'
 import { resetJournalState } from '../../utils/runJournal'
+import { resetNotifyState } from '../../utils/notify'
 
 export default defineEventHandler(async (event) => {
   const body = (await readBody<{ dryRun?: unknown }>(event).catch(() => null)) ?? {}
@@ -25,6 +26,10 @@ export default defineEventHandler(async (event) => {
   const result = migrateIdsInDir(dataRoot(), { dryRun })
   // The run journal remembers each project's last-saved loop state by id; old
   // ids there would read every project as new on the next save.
-  if (!dryRun && !result.noop) resetJournalState()
+  if (!dryRun && !result.noop) {
+    resetJournalState()
+    // The notifier's snapshot is keyed by id too: every ticket would look new (and so be skipped) — start it over.
+    resetNotifyState()
+  }
   return result
 })

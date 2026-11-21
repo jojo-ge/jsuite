@@ -43,6 +43,7 @@ jTicket's features, by where they live:
 | Plan review projects (mode `planreview`) — a plan's spec and ticket plan reviewed before its builds run | the **Reviews** board; the create modal's **Plan review** type, or a plan review node in a graph | `jplan-review`, `jreview-report`, `jreview-consensus` |
 | Diff and tours | a project's **Diff** tab | `jdiff-tour` |
 | Monitors — per-codebase, read-only checks of the services a codebase depends on and of its own code; each run is a monitor project holding its findings | `/monitors`; a card in Codebase settings; a row on Today when one is in alert | `jmonitor-setup`, `jmonitor-run` |
+| Notifications — macOS notifications for tickets starting and finishing, runs waiting on you, and claude asking a question; sent by the server through a small notifier app wearing the jTicket logo | `/notifications` (sidebar foot) | — |
 
 `apps/jticket/README.md` covers each feature in depth; the root `CLAUDE.md`
 routes requests to them.

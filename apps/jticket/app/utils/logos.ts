@@ -534,3 +534,25 @@ export function logoFavicon(mark: LogoMark): string {
     `<g fill="currentColor">${mark.body}</g></svg>`
   return `data:image/svg+xml,${encodeURIComponent(svg)}`
 }
+
+/**
+ * A mark as a macOS app icon — what the notifier app wears (server/utils/
+ * notifierApp.ts): the mark on a white rounded plate, 1024 units square, with
+ * the margin macOS icons keep. The colours are written into the drawing
+ * itself: the rasteriser reads neither `currentColor` nor CSS variables.
+ */
+export function logoAppIcon(mark: LogoMark): string {
+  const { main, accent } = mark.colors
+  const body = mark.body
+    .replaceAll('var(--logo-accent)', accent)
+    .replaceAll('var(--logo-on)', LOGO_ON)
+    .replaceAll('currentColor', main)
+  // The mark's box is 32 units with its centre at 16; 22× fills most of the plate.
+  const scale = 22
+  const offset = 512 - 16 * scale
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">` +
+    `<rect x="100" y="100" width="824" height="824" rx="185" fill="#ffffff"/>` +
+    `<g transform="translate(${offset} ${offset}) scale(${scale})" fill="${main}">${body}</g></svg>`
+  )
+}
