@@ -10,6 +10,7 @@ import type { ProjectVars } from '~/utils/projectVars'
 // Relative, like diffTarget below: vitest runs this file without Nuxt's `~` alias.
 import { isRecordOnly, type TicketFinding } from '../utils/reviewFindings'
 import type { TicketSentBack } from '../utils/reviewHandoff'
+import type { TicketPromoted } from '../utils/monitorPromote'
 import { diffTabUrl, ticketDiffTarget } from '../utils/diffTarget'
 
 // Main ticket type + well-known tags — see server/utils/ticketTypes.ts.
@@ -142,6 +143,9 @@ export interface Ticket {
   sentBack?: TicketSentBack | null
   // Set on a ticket a monitor run's finding became — see ~/utils/monitors.ts. Record-only.
   monitorFinding?: TicketMonitorFinding
+  // Set on a monitor finding Move to build turned into work on a build
+  // project — see ~/utils/monitorPromote.ts.
+  promoted?: TicketPromoted | null
   // A draft of its plan project's ticket plan: the graph node id of the
   // proposed build it moves into on approve — see ~/utils/ticketPlan.ts.
   // Record-only while set: off the frontier, no hand-off.

@@ -91,12 +91,12 @@ const R = 4.5
       </div>
     </div>
 
-    <!-- The shape, drawn like the full graph: a row per layer, top → bottom -->
+    <!-- The shape, drawn like the full graph: a column per layer, left → right -->
     <svg
       v-if="summary.total > 1"
       class="hidden shrink-0 self-center text-muted sm:block"
       :width="Math.min(thumb.cols * CELL_W, 132)"
-      :height="Math.min(thumb.rows * CELL_H, 108)"
+      :height="Math.min(thumb.rows * CELL_H, 72)"
       :viewBox="`0 0 ${thumb.cols * CELL_W} ${thumb.rows * CELL_H}`"
       preserveAspectRatio="xMidYMid meet"
       aria-hidden="true"

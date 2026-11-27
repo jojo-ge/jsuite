@@ -275,9 +275,10 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     command: 'Merge sweep',
     vars: MERGE_VARS,
     template: [
-      "Merge {projectKey}'s open local jTicket PRs into its integration branch {integrationBranch}, oldest first: {prs}.",
-      'For each one: POST http://localhost:43000/api/prs/<key>/merge.',
-      "On a 409 conflict: in the repo at {repo}, rebase that PR's head branch onto {integrationBranch}, resolve the conflicts preserving both sides' intent, then POST the merge again.",
+      "Merge these local jTicket PRs of {projectKey} into its integration branch {integrationBranch}, oldest first: {prs}.",
+      'Merge only the PRs listed here: if you see another open PR, leave it and say so when you finish — it may be open on purpose.',
+      'For each one: POST http://localhost:43000/api/prs/<key>/merge. If a call is refused or denied (by jTicket or by your own permission checks), do not run it again: leave that PR unmerged and say why.',
+      "On a 409 conflict: rebase that PR's head branch onto {integrationBranch} in a scratch worktree of its own (git -C {repo} worktree add <scratch dir> <head branch>) — never in the main checkout at {repo}, which other sessions share — and resolve the conflicts hunk by hunk, preserving both sides' intent; never take a whole file with --ours or --theirs. Before you POST the merge again, run the tests that cover the files that conflicted (and typecheck or lint if the codebase has them) in that worktree, the way the codebase's docs say; then remove the scratch worktree.",
       "Once a PR has landed its head branch is done with: if the merge answer names a headWorktree (the branch was still checked out somewhere), tear that worktree down the way the codebase's worktree guide says (GET {worktreeGuide}; with no guide, git worktree remove --force from {repo}) and delete the branch — uncommitted leftovers in a merged worktree are disposable. Never touch the worktree {integrationBranch} itself is checked out in, or any worktree whose branch has not merged.",
       'Everything stays local — do not push or touch GitHub.',
     ].join(' '),
@@ -507,16 +508,23 @@ function varPair(key: string, value: string): string {
   return `${key}=${/^[\w.\-/:@+]+$/.test(value) ? value : JSON.stringify(value)}`
 }
 
-/** The sentence every hand-off of a project with variables ends on; '' when it has none. */
-export function projectVarsNote(vars: ProjectVars | null | undefined): string {
+/**
+ * The sentence every hand-off of a project with variables ends on; '' when it
+ * has none. `repo` (the project's codebase) puts the guide's address in it —
+ * a session told only "the worktree guide" guesses the URL, and guesses wrong.
+ */
+export function projectVarsNote(vars: ProjectVars | null | undefined, repo = ''): string {
   const pairs = Object.entries(projectVarEntries(vars)).map(([k, v]) => varPair(k, v))
   if (!pairs.length) return ''
-  return `Project variables: ${pairs.join(', ')} — the codebase's worktree guide says what each means for where this project's branches and worktrees go; follow it.`
+  const guide = worktreeGuideUrl(repo)
+  return `Project variables: ${pairs.join(', ')} — the codebase's worktree guide${guide ? ` (GET ${guide})` : ''} says what each means for where this project's branches and worktrees go; follow it.`
 }
 
+type VarsProject = { vars?: ProjectVars | null; repo?: string; repoPath?: string }
+
 /** `text` with the project's variables note after it — unchanged for a project with none. */
-function withVarsNote(text: string, project: { vars?: ProjectVars | null } | null | undefined): string {
-  const note = projectVarsNote(project?.vars)
+function withVarsNote(text: string, project: VarsProject | null | undefined): string {
+  const note = projectVarsNote(project?.vars, project?.repoPath || project?.repo || '')
   return note ? `${text} ${note}` : text
 }
 
@@ -740,7 +748,7 @@ export function resolveBatchPrompt(
   const vars = projectLevelVars(project, project.repo)
   // Each hand-off arrives carrying the project's variables note; said once, at
   // the end of the batch, it reads better than once per ticket.
-  const note = projectVarsNote(project.vars)
+  const note = projectVarsNote(project.vars, projectRepo(project))
   const bare = note
     ? handoffs.map((h) => (h.text.endsWith(note) ? { ...h, text: h.text.slice(0, -note.length).trimEnd() } : h))
     : handoffs

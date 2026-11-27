@@ -93,8 +93,15 @@ export interface TranscriptSession {
   subagents: TranscriptSubagent[]
   /** Lines the reader could not parse as JSON (a torn tail, usually). */
   badLines: number
-  /** Times the context was compacted mid-session (the harness's compact_boundary lines). */
+  /**
+   * Times the context was compacted mid-session (the harness's compact_boundary
+   * lines) — the ones that cost the session something. A compaction the harness
+   * ran on an idle session to keep its prompt cache ("Compacted while idle") is
+   * housekeeping after the work, and is counted apart.
+   */
   compactions?: number
+  /** Compactions of the idle session (see `compactions`) — not friction, and nobody's turn. */
+  idleCompactions?: number
 }
 
 export interface TranscriptSubagent extends TranscriptSession {
@@ -254,6 +261,9 @@ export function parseTranscript(text: string, meta: { id: string; path: string }
   let firstPrompt = ''
   let badLines = 0
   let compactions = 0
+  let idleCompactions = 0
+  // A compact_boundary not yet told apart: the harness's "Compacted while idle" notice follows an idle one.
+  let openBoundary = false
   let msgSeq = 0
 
   for (const raw of text.split('\n')) {
@@ -273,9 +283,18 @@ export function parseTranscript(text: string, meta: { id: string; path: string }
       if (ts > endedAt) endedAt = ts
     }
     if (!cwd && typeof ev.cwd === 'string') cwd = ev.cwd
-    if (ev.type === 'system' && ev.subtype === 'compact_boundary') compactions++
+    if (ev.type === 'system' && ev.subtype === 'compact_boundary') {
+      compactions++
+      openBoundary = true
+    } else if (ev.type === 'system' && openBoundary && typeof ev.content === 'string' && IDLE_COMPACTION.test(ev.content)) {
+      compactions--
+      idleCompactions++
+      openBoundary = false
+    }
     const msg = ev.message
     if (ev.type === 'assistant' && msg && typeof msg === 'object') {
+      // The session carried on: whatever compaction came before was not followed by the idle notice.
+      openBoundary = false
       if (ts > lastAssistantAt) lastAssistantAt = ts
       if (ts && assistantAts[assistantAts.length - 1] !== ts) assistantAts.push(ts)
       const model = typeof msg.model === 'string' ? msg.model : ''
@@ -311,7 +330,8 @@ export function parseTranscript(text: string, meta: { id: string; path: string }
     if (ev.type === 'user' && msg && typeof msg === 'object') {
       const content = msg.content
       // The harness marks what it wrote itself (`isMeta`) and what a peer session sent.
-      const from: TurnSource = { meta: ev.isMeta === true, peer: ev.origin?.kind === 'peer' }
+      // A compaction's summary ("This session is being continued…") is the harness's too, marked on its own flag.
+      const from: TurnSource = { meta: ev.isMeta === true || ev.isCompactSummary === true, peer: ev.origin?.kind === 'peer' }
       if (typeof content === 'string') {
         noteUserText(content, ts, turns, from)
         if (!firstPrompt) firstPrompt = content.slice(0, PROMPT_MAX)
@@ -387,6 +407,7 @@ export function parseTranscript(text: string, meta: { id: string; path: string }
     subagents: [],
     badLines,
     compactions,
+    idleCompactions,
   }
 }
 
@@ -400,6 +421,10 @@ interface TurnSource {
 // What the same lines look like in transcripts from before the harness marked them.
 const AGENT_MESSAGE = /^(Another Claude session sent a message|The coordinator sent a message)/
 const SKILL_BODY = /^Base directory for this skill:/
+/** The summary a compaction leaves as a user line — written by the harness, never typed. */
+const COMPACT_SUMMARY = /^This session is being continued from a previous conversation/
+/** The harness's notice after it compacted a session that was sitting idle (after its final report, to keep the prompt cache). */
+const IDLE_COMPACTION = /^Compacted while idle\b/
 
 function noteUserText(text: string, at: string, turns: TranscriptTurn[], from: TurnSource = { meta: false, peer: false }) {
   const t = text.trim()
@@ -416,7 +441,7 @@ function noteUserText(text: string, at: string, turns: TranscriptTurn[], from: T
     return
   }
   // A skill's body (or anything else the harness wrote as a user line) is nobody's turn.
-  if (from.meta || SKILL_BODY.test(t)) return
+  if (from.meta || SKILL_BODY.test(t) || COMPACT_SUMMARY.test(t)) return
   turns.push({ at, kind: 'human', text: t.slice(0, 400) })
 }
 

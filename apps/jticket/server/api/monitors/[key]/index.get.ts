@@ -1,7 +1,8 @@
 // One monitor (MON-n or its id): the row GET /api/monitors gives, plus
 // `previous` — the findings of its newest run that reported, which the next
 // run reuses the fingerprints of so the same finding reads as recurring
-// rather than new. A run session reads this first.
+// rather than new, and the priority of unless something about it changed. A
+// run session reads this first.
 export default defineEventHandler(async (event) => {
   const store = loadStore()
   const monitor = monitorByRef(store, getRouterParam(event, 'key'))
@@ -12,7 +13,7 @@ export default defineEventHandler(async (event) => {
     previous: {
       run: previous.run?.key ?? null,
       reportedAt: previous.run?.monitorRun.reportedAt ?? null,
-      findings: previous.findings.map(({ fingerprint, title, severity }) => ({ fingerprint, title, severity })),
+      findings: previous.findings.map(({ fingerprint, title, severity, priority }) => ({ fingerprint, title, severity, priority })),
     },
   }
 })

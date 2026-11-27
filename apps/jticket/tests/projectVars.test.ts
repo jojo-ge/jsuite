@@ -193,9 +193,11 @@ describe('variables in a hand-off', () => {
 
   it('are named at the end of every hand-off of the project', () => {
     const p = project({ vars: { slot_environment: '1', region: 'eu west' } })
-    const note = projectVarsNote(p.vars)
+    const note = projectVarsNote(p.vars, p.repo)
     expect(note).toContain('Project variables: slot_environment=1, region="eu west"')
     expect(note).not.toContain('\n')
+    // The guide's address is in the note: told only "the worktree guide", sessions guessed the URL.
+    expect(note).toContain('/api/repos/worktree?repo=')
 
     const ticketText = resolveTicketPrompt({ ticket: ticket(), project: p, mode: 'standard', target: 'local', defaults: {} }).text
     expect(ticketText.endsWith(note)).toBe(true)
@@ -212,7 +214,7 @@ describe('variables in a hand-off', () => {
       target: 'local',
       defaults: {},
     }).text
-    expect(text).toBe(`just do TICK-42 ${projectVarsNote(p.vars)}`)
+    expect(text).toBe(`just do TICK-42 ${projectVarsNote(p.vars, p.repo)}`)
   })
 
   it('are said once in a batch, not once per ticket', () => {
@@ -223,7 +225,7 @@ describe('variables in a hand-off', () => {
     }))
     const text = resolveBatchPrompt(p, handoffs, {})
     expect(text.split('Project variables:')).toHaveLength(2)
-    expect(text.endsWith(projectVarsNote(p.vars))).toBe(true)
+    expect(text.endsWith(projectVarsNote(p.vars, p.repo))).toBe(true)
   })
 
   it('change nothing for a project with no variables', () => {

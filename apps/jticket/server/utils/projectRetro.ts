@@ -9,7 +9,7 @@
 // retro stay on show until a new report replaces them.
 import type { Project } from './store'
 import { findByRef } from './ids'
-import { RETRO_SUMMARY_CAP, cleanRetroFindings, doneBlocker, retroBlocker, type ProjectRetro, type RetroSession } from '../../app/utils/projectDone'
+import { RETRO_SUMMARY_CAP, cleanRetroFindings, doneBlocker, openAtDone, retroBlocker, type OpenAtDone, type ProjectRetro, type RetroSession } from '../../app/utils/projectDone'
 
 export interface RetroStart {
   started: boolean
@@ -64,8 +64,10 @@ export async function startProjectRetro(projectId: string): Promise<{ agent: str
  * already there) and, unless `retro: false`, launch the retro. The mark never
  * waits on the retro: when the session can't start (no repo, herdr down, one
  * already out) the project is done all the same and `retro.why` says so.
+ * Nor does it wait on the project's tickets: `open` lists the ones it was
+ * closed over (openAtDone), so whoever marked it sees what is left behind.
  */
-export async function markProjectDone(projectRef: string, opts: { retro?: boolean } = {}): Promise<{ project: Project; already: boolean; retro: RetroStart }> {
+export async function markProjectDone(projectRef: string, opts: { retro?: boolean } = {}): Promise<{ project: Project; already: boolean; retro: RetroStart; open: OpenAtDone[] }> {
   const store = loadStore()
   const project = findByRef(store.projects, projectRef)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
@@ -88,8 +90,9 @@ export async function markProjectDone(projectRef: string, opts: { retro?: boolea
       retro.why = String(err?.statusMessage ?? err?.message ?? err)
     }
   }
-  const fresh = loadStore().projects.find((p) => p.id === project.id) ?? project
-  return { project: fresh, already, retro }
+  const after = loadStore()
+  const fresh = after.projects.find((p) => p.id === project.id) ?? project
+  return { project: fresh, already, retro, open: openAtDone(after.tickets.filter((t) => t.projectId === project.id), project.mode) }
 }
 
 /** DELETE /api/projects/:id/done — take the mark off. The retro and its findings stay. */

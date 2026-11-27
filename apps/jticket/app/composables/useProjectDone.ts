@@ -3,11 +3,14 @@
 // toasts and refreshes the same way. The rules are ~/utils/projectDone.ts;
 // the server half is server/utils/projectRetro.ts.
 import type { Project } from '~/composables/useTracker'
+import type { OpenAtDone } from '~/utils/projectDone'
 
 interface DoneResult {
   project: Project
   already: boolean
   retro: { started: boolean; why: string; agent: string; paneId: string }
+  /** The tickets the project was closed over — what the confirmation warned about. */
+  open: OpenAtDone[]
 }
 
 export function useProjectDone() {

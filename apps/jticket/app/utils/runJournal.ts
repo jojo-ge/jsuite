@@ -243,7 +243,9 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   if (stamped(b?.mergeDispatchedAt, after.mergeDispatchedAt)) ev('merge-dispatched', { data: { prs: after.prs } })
   if (stamped(b?.mergeReportedAt, after.mergeReportedAt)) {
     const unmerged = after.mergeReport?.unmerged ?? []
-    ev('merge-reported', { detail: unmerged.map((u) => `${u.pr}: ${u.reason}`).join('; ').slice(0, 500), data: { unmerged, ms: msBetween(after.mergeDispatchedAt, after.mergeReportedAt) } })
+    const verify = after.mergeReport?.verify ?? null
+    const said = [unmerged.map((u) => `${u.pr}: ${u.reason}`).join('; '), verify ? `tip ${verify.status}${verify.summary ? ` — ${verify.summary}` : ''}` : ''].filter(Boolean).join(' · ')
+    ev('merge-reported', { detail: said.slice(0, 500), data: { unmerged, verify, ms: msBetween(after.mergeDispatchedAt, after.mergeReportedAt) } })
   }
   if (b && after.prChecks > b.prChecks) ev('no-pr-look', { data: { look: after.prChecks } })
 
@@ -253,7 +255,9 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   const archFixes = added(b?.archTickets, after.archTickets)
   if (archFixes.length) ev('fix-tickets-filed', { detail: archFixes.join(', '), data: { tickets: archFixes, reviewKey: after.archReviewKey, pass: 'architecture' } })
   const fixes = added(b?.fixTickets, after.fixTickets)
-  if (fixes.length) ev('fix-tickets-filed', { detail: fixes.join(', '), data: { tickets: fixes, reviewKey: after.reviewKey, pass: 'consensus' } })
+  // A round that went back for a red tip (tipRounds moved) names it: those tickets came from the merge sweep's tip check, not only a review.
+  const tipRound = (after.tipRounds ?? 0) > (b?.tipRounds ?? 0)
+  if (fixes.length) ev('fix-tickets-filed', { detail: fixes.join(', '), data: { tickets: fixes, reviewKey: after.reviewKey, pass: 'consensus', ...(tipRound ? { tip: true } : {}) } })
 
   // ── Slice and outcome reports. ──
   if (stamped(b?.sliceDispatchedAt, after.sliceDispatchedAt)) ev('slice-dispatched')

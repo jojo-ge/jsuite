@@ -136,8 +136,8 @@ describe('a run', () => {
       type: 'bug',
       status: 'todo',
       projectId: project.id,
-      labels: ['hitl', 'monitor:finding', 'monitor:new', 'severity:high'],
-      monitorFinding: { monitor: 'MON-1', fingerprint: 'sentry:b', severity: 'high', state: 'new', firstSeenRun: 'PROJ-11', url: 'https://sentry.test/B', where: 'production' },
+      labels: ['hitl', 'monitor:finding', 'monitor:new', 'priority:high', 'severity:high'],
+      monitorFinding: { monitor: 'MON-1', fingerprint: 'sentry:b', severity: 'high', priority: 'high', state: 'new', firstSeenRun: 'PROJ-11', url: 'https://sentry.test/B', where: 'production' },
     })
     expect(project.monitorRun).toMatchObject({ status: 'alert', summary: 'Two errors.', reportedAt: '2026-11-21T10:00:00.000Z' })
     expect(monitorView(s, monitor, null)).toMatchObject({ running: null, lastRun: { project: 'PROJ-11', status: 'alert', findings: 2, fresh: 2, recurring: 0, gone: 0, worst: 'high' } })
@@ -183,6 +183,28 @@ describe('a run', () => {
     const after = runFindingTickets(s, project)
     expect(after.map((t) => [t.key, t.title])).toEqual([[a!.key, 'A, clearer'], ['TICK-53', 'C']])
     expect(after[0]!.labels).toContain('severity:low')
+  })
+
+  it("tags each finding with the priority the run triaged it as, and hands it to the next run", () => {
+    const s = store()
+    const monitor = ready(s)
+    const first = run(s, monitor, '2026-11-20T10:00:00.000Z', {
+      findings: [
+        { fingerprint: 'cve-1', severity: 'critical', priority: 'low', priorityWhy: 'dev-only dependency', title: 'CVE in a build tool' },
+        { fingerprint: 'disk', severity: 'medium', priority: 'critical', title: 'Disk at 97% on db-1' },
+      ],
+    })
+    // Most urgent first, whatever the severities say.
+    expect(first.result.findings.map((f) => [f.fingerprint, f.priority, f.severity])).toEqual([['disk', 'critical', 'medium'], ['cve-1', 'low', 'critical']])
+    const [disk, cve] = runFindingTickets(s, first.project)
+    expect(disk!.labels).toEqual(['hitl', 'monitor:finding', 'monitor:new', 'priority:critical', 'severity:medium'])
+    expect(cve!.monitorFinding.priority).toBe('low')
+    expect(cve!.description).toContain('**Priority:** low — dev-only dependency · **Severity:** critical')
+    expect(previousRunFindings(s, monitor).findings.map((f) => [f.fingerprint, f.priority])).toEqual([['disk', 'critical'], ['cve-1', 'low']])
+    // A re-triage in a second report of the run replaces the tag.
+    const again = recordMonitorReport(s, first.project, { findings: [{ fingerprint: 'disk', severity: 'medium', priority: 'high', title: 'Disk at 97% on db-1' }] }, BASE, '2026-11-20T10:05:00.000Z')
+    if (!again.ok) throw new Error(again.error)
+    expect(runFindingTickets(s, first.project)[0]!.labels).toEqual(['hitl', 'monitor:finding', 'monitor:new', 'priority:high', 'severity:medium'])
   })
 
   it('refuses a report for a project that is not a monitor run, or with no findings list', () => {

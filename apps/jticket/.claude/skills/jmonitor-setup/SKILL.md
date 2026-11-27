@@ -38,7 +38,8 @@ jt get /api/monitors/$M     # purpose (what to watch), any earlier recipe, its s
 ```
 
 A monitor that already has a recipe is being brought up to date: start from
-it, re-prove every step, and change what no longer holds.
+it, re-prove every step, and change what no longer holds. A recipe with no
+**Triage** section predates priorities — add one (step 2).
 
 ## 0. Propose (discover only)
 
@@ -88,6 +89,15 @@ Work out, with the human where it is a judgement:
   tells drift from the usual by it.
 - **The thresholds** — what makes a run `ok`, `warn` or `alert`, in terms a
   run can observe.
+- **The triage rule** — how a run sets each finding's **priority**, the one
+  of four levels the human moves findings into a build project by:
+  `critical` (act now), `high` (fix in the current work), `medium` (fix
+  soon), `low` (fix when convenient, or simply know about it). Severity is
+  how bad the tool or the rule says a problem is; priority is how soon to
+  act on it *here*. State the rule in terms a run can observe — which
+  environment, whether production users or data are affected, whether the
+  code is shipped or only tooling — so two runs give the same finding the
+  same priority. Where the two never differ for this monitor, say so.
 - **The fingerprint** of each kind of finding — what makes it the same
   finding next run: the tool's own stable id (an issue id, a resource id
   plus the check's name), or `rule:path` for the code. Stable fingerprints
@@ -116,6 +126,10 @@ The baseline, and what makes the run ok, warn or alert.
 ## Findings
 What counts as a finding, how its severity is set (critical, high, medium,
 low, info), its fingerprint, and what goes in its `where` and `url`.
+## Triage
+How a finding's priority is set (critical, high, medium, low — never info):
+per kind of finding, or as rules over what the run observes. "Priority is
+the severity" is a complete rule when that is true here.
 ## Leave out
 ```
 

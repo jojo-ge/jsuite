@@ -7,8 +7,10 @@
 //
 // The mark never waits on the retro: when the session can't start (no repo,
 // herdr down, one already out) the project is done all the same and
-// `retro.why` says why. 409: a TODO list, or a project in auto mode.
-// Returns { project, already, retro: { started, why, agent, paneId } }.
+// `retro.why` says why. Nor on its tickets: `open` lists the ones still
+// unfinished ({key, title, status}; drafts and record-only tickets left out).
+// 409: a TODO list, or a project in auto mode.
+// Returns { project, already, retro: { started, why, agent, paneId }, open }.
 export default defineEventHandler(async (event) => {
   const body: { retro?: unknown } = (await readBody<{ retro?: unknown }>(event).catch(() => null)) ?? {}
   return markProjectDone(String(getRouterParam(event, 'id')), { retro: body.retro !== false })

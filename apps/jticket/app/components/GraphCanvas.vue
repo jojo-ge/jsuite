@@ -1,11 +1,12 @@
 <script setup lang="ts">
-// One stored graph, drawn top → bottom (jTicket lives on a vertical
-// monitor): a row per layer, a card per node, an arrow per edge. Each card
-// says what the node is (type, project or proposed), how far its project is,
-// whether the human moved on into it, its outcome report and — for a build —
-// the size of its slice. Clicking a card selects it (the page opens its
-// briefing); in connect mode two clicks draw an edge, and an edge's × removes
-// it. Nothing here starts anything.
+// One stored graph, drawn left → right: a column per layer, a card per node,
+// an arrow per edge. A long graph grows sideways and the canvas scrolls inside
+// its own box, so the page keeps its height and the briefing under it stays
+// in reach. Each card says what the node is (type, project or proposed), how
+// far its project is, whether the human moved on into it, its outcome report
+// and — for a build — the size of its slice. Clicking a card selects it (the
+// page opens its briefing); in connect mode two clicks draw an edge, and an
+// edge's × removes it. Nothing here starts anything.
 import { NODE_STATE_LABEL, sliceDisplay, type GraphNodeState, type GraphNodeView, type GraphView } from '~/utils/graphs'
 
 const props = defineProps<{
@@ -18,37 +19,62 @@ const emit = defineEmits<{ select: [nodeId: string]; connect: [from: string, to:
 
 const NODE_W = 248
 const NODE_H = 148
-const COL_GAP = 24
-const ROW_GAP = 64
+/** Between two columns: room for the arrow and its "stacks on" chip. */
+const LAYER_GAP = 88
+/** Between the cards of one column. */
+const NODE_GAP = 20
 const PAD = 16
 
 const layout = computed(() => {
-  const rows: GraphNodeView[][] = []
-  for (const n of props.graph.nodes) (rows[n.layer] ??= []).push(n)
-  const full = rows.filter(Boolean)
-  const widest = Math.max(1, ...full.map((r) => r.length))
-  const width = PAD * 2 + widest * NODE_W + (widest - 1) * COL_GAP
+  const cols: GraphNodeView[][] = []
+  for (const n of props.graph.nodes) (cols[n.layer] ??= []).push(n)
+  const full = cols.filter(Boolean)
+  const tallest = Math.max(1, ...full.map((c) => c.length))
+  const height = PAD * 2 + tallest * NODE_H + (tallest - 1) * NODE_GAP
+  const width = Math.max(NODE_W + PAD * 2, PAD * 2 + full.length * NODE_W + (full.length - 1) * LAYER_GAP)
   const pos = new Map<string, { x: number; y: number }>()
-  full.forEach((row, r) => {
-    const rowW = row.length * NODE_W + (row.length - 1) * COL_GAP
-    row.forEach((n, i) => pos.set(n.id, { x: (width - rowW) / 2 + i * (NODE_W + COL_GAP), y: PAD + r * (NODE_H + ROW_GAP) }))
+  full.forEach((col, c) => {
+    const colH = col.length * NODE_H + (col.length - 1) * NODE_GAP
+    col.forEach((n, i) => pos.set(n.id, { x: PAD + c * (NODE_W + LAYER_GAP), y: (height - colH) / 2 + i * (NODE_H + NODE_GAP) }))
   })
-  const height = Math.max(NODE_H + PAD * 2, PAD * 2 + full.length * NODE_H + (full.length - 1) * ROW_GAP)
   const edges = props.graph.edges
     .filter((e) => pos.has(e.from) && pos.has(e.to))
     .map((e) => {
       const a = pos.get(e.from)!
       const b = pos.get(e.to)!
-      const x1 = a.x + NODE_W / 2
-      const y1 = a.y + NODE_H
-      const x2 = b.x + NODE_W / 2
-      const y2 = b.y
-      const dy = Math.max(40, Math.abs(y2 - y1) / 2)
+      const x1 = a.x + NODE_W
+      const y1 = a.y + NODE_H / 2
+      const x2 = b.x
+      const y2 = b.y + NODE_H / 2
+      const dx = Math.max(40, Math.abs(x2 - x1) / 2)
       const stacked = props.graph.nodes.find((n) => n.id === e.to)?.stackOn === e.from
-      return { ...e, key: `${e.from}>${e.to}`, d: `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2 - 6}`, lx: (x1 + x2) / 2, ly: (y1 + y2) / 2, stacked }
+      return { ...e, key: `${e.from}>${e.to}`, d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2 - 6} ${y2}`, lx: (x1 + x2) / 2, ly: (y1 + y2) / 2, stacked }
     })
   return { width, height, pos, edges }
 })
+
+// Sideways scrolling happens inside this box, never on the page. The canvas is
+// centred only while it fits, so once it scrolls a card's x is its scroll offset.
+const scroller = ref<HTMLElement>()
+/** Bring a card into the box when it isn't whole in it: centred (on arrival), or by the shortest scroll. */
+function reveal(id: string | null | undefined, how: 'centre' | 'nearest') {
+  const el = scroller.value
+  const p = id ? layout.value.pos.get(id) : undefined
+  if (!el || !p || el.scrollWidth <= el.clientWidth) return
+  const left = p.x - PAD
+  const right = p.x + NODE_W + PAD
+  if (left >= el.scrollLeft && right <= el.scrollLeft + el.clientWidth) return
+  if (how === 'centre') el.scrollLeft = p.x + NODE_W / 2 - el.clientWidth / 2
+  else if (left < el.scrollLeft) el.scrollTo({ left, behavior: 'smooth' })
+  else if (right > el.scrollLeft + el.clientWidth) el.scrollTo({ left: right - el.clientWidth, behavior: 'smooth' })
+}
+// A long graph opens where the work is: on the selected card, else on the
+// first one that isn't finished — not on a run of finished projects.
+onMounted(() => {
+  const current = [...props.graph.nodes].sort((a, b) => a.layer - b.layer).find((n) => n.state !== 'finished')
+  reveal(props.selected ?? current?.id, 'centre')
+})
+watch(() => props.selected, (id) => nextTick(() => reveal(id, 'nearest')))
 
 const STATE_COLOR: Record<GraphNodeState, 'neutral' | 'info' | 'success' | 'warning' | 'primary'> = {
   proposed: 'neutral',
@@ -86,7 +112,7 @@ function click(id: string) {
 </script>
 
 <template>
-  <div class="overflow-x-auto rounded-lg border border-default bg-elevated/30">
+  <div ref="scroller" class="overflow-x-auto overscroll-x-contain rounded-lg border border-default bg-elevated/30">
     <div class="relative mx-auto" :style="{ width: `${layout.width}px`, height: `${layout.height}px` }">
       <svg class="pointer-events-none absolute inset-0 overflow-visible text-muted/60" :width="layout.width" :height="layout.height">
         <defs>

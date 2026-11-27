@@ -345,6 +345,10 @@ defineExpose({ save, reset, saving, canSave })
       <span v-else-if="projectMode === 'monitor'">
         {{ live?.monitorFinding ? 'A monitor finding — a record of what this run of the monitor found.' : 'A note on a monitor run — its tickets record what the run found.' }}
         It has no hand-off and is never dispatched.
+        <template v-if="live?.promoted">
+          The work on it is <NuxtLink :to="`/tickets/${live.promoted.ticketKey}`" class="font-mono text-primary hover:underline">{{ live.promoted.ticketKey }}</NuxtLink>, moved to a build.
+        </template>
+        <template v-else-if="live?.monitorFinding">The run's Move to build files it as work on a new build project.</template>
       </span>
       <span v-else-if="live && isFindingTicket(live)">
         A review finding — a record of what the review found in the plan. It has no hand-off and is never dispatched:

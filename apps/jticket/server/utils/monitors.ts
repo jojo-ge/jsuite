@@ -10,6 +10,7 @@ import {
   cleanMonitorReport,
   compareToPrevious,
   deriveRunStatus,
+  findingPriority,
   isReportedRun,
   monitorFindingDescription,
   monitorFindingLabels,
@@ -19,6 +20,7 @@ import {
   type GoneFinding,
   type Monitor,
   type MonitorFields,
+  type MonitorPriority,
   type MonitorRun,
   type MonitorRunStatus,
   type MonitorRunSummary,
@@ -196,6 +198,7 @@ export function previousRunFindings(store: Pick<Store, 'projects' | 'tickets'>, 
       fingerprint: t.monitorFinding.fingerprint,
       title: t.title,
       severity: t.monitorFinding.severity,
+      priority: findingPriority(t.monitorFinding),
       firstSeenAt: t.monitorFinding.firstSeenAt,
       firstSeenRun: t.monitorFinding.firstSeenRun,
     })),
@@ -249,7 +252,7 @@ export function endMonitorRun(project: Project, status: Extract<MonitorRunStatus
 export interface MonitorReportResult {
   status: MonitorRunStatus
   /** Finding tickets by how they stand: made or updated this report. */
-  findings: Array<{ ticket: string; fingerprint: string; state: 'new' | 'recurring'; severity: MonitorSeverity }>
+  findings: Array<{ ticket: string; fingerprint: string; state: 'new' | 'recurring'; severity: MonitorSeverity; priority: MonitorPriority }>
   gone: GoneFinding[]
   /** The run compared against ('' = the monitor's first report). */
   comparedTo: string
@@ -262,7 +265,8 @@ export interface MonitorReportResult {
 /**
  * A run session's report, applied to the run's project (the caller saves):
  * each finding becomes a record-only ticket marked new or recurring against
- * the monitor's previous reported run, what that run had and this one doesn't
+ * the monitor's previous reported run and tagged with the priority the run
+ * triaged it as, what that run had and this one doesn't
  * is kept as `gone`, and the run takes its status and summary. A second
  * report of the same run replaces the first: tickets are matched by
  * fingerprint and updated in place, ones no longer reported are removed.
@@ -309,13 +313,14 @@ export function recordMonitorReport(
       monitor: run.monitorKey,
       fingerprint: f.fingerprint,
       severity: f.severity,
+      priority: f.priority,
       state: stands.state,
       firstSeenAt: stands.firstSeenAt,
       firstSeenRun: stands.firstSeenRun,
       ...(f.url ? { url: f.url } : {}),
       ...(f.where ? { where: f.where } : {}),
     }
-    filed.push({ ticket: ticket.key, fingerprint: f.fingerprint, state: stands.state, severity: f.severity })
+    filed.push({ ticket: ticket.key, fingerprint: f.fingerprint, state: stands.state, severity: f.severity, priority: f.priority })
   }
   // A re-report that no longer raises one of its own earlier findings takes it back.
   const reported = new Set(report.findings.map((f) => f.fingerprint))

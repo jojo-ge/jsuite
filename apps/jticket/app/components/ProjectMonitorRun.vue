@@ -2,10 +2,12 @@
 // A monitor project's banner: the run it records — which monitor, how it came
 // out, what the session said, how its findings stand against the run before
 // (new / recurring / gone). The findings themselves are the tickets on the
-// board below: records, never dispatched. While the run is out, this is where
-// it is cancelled. See ~/utils/monitors.ts.
+// board below: records, never dispatched — each tagged with the priority the
+// run triaged it as, which is what **Move to build** picks by (it files the
+// findings at a level and up as work on a new build project; MonitorPromoteModal).
+// While the run is out, this is where it is cancelled. See ~/utils/monitors.ts.
 import type { Project, Ticket } from '~/composables/useTracker'
-import { MONITOR_SEVERITIES, RUN_STATUS_META, SEVERITY_META, runAgo } from '~/utils/monitors'
+import { MONITOR_PRIORITIES, PRIORITY_META, RUN_STATUS_META, SEVERITY_META, findingPriority, runAgo } from '~/utils/monitors'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()
 const { busy, cancelRun } = useMonitors()
@@ -13,9 +15,12 @@ const { busy, cancelRun } = useMonitors()
 const run = computed(() => props.project.monitorRun ?? null)
 const meta = computed(() => RUN_STATUS_META[run.value?.status ?? 'cancelled'])
 const findings = computed(() => props.tickets.filter((t) => t.monitorFinding))
-const bySeverity = computed(() =>
-  MONITOR_SEVERITIES.map((s) => ({ severity: s, n: findings.value.filter((t) => t.monitorFinding!.severity === s).length })).filter((c) => c.n),
+const byPriority = computed(() =>
+  MONITOR_PRIORITIES.map((p) => ({ priority: p, n: findings.value.filter((t) => findingPriority(t.monitorFinding!) === p).length })).filter((c) => c.n),
 )
+/** Findings of this run that Move to build already filed as work. */
+const moved = computed(() => findings.value.filter((t) => t.promoted).length)
+const promoteOpen = ref(false)
 const fresh = computed(() => findings.value.filter((t) => t.monitorFinding!.state === 'new').length)
 const recurring = computed(() => findings.value.length - fresh.value)
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '')
@@ -49,6 +54,9 @@ async function cancel() {
       >
         Cancel run
       </UButton>
+      <UTooltip v-else-if="run.reportedAt && findings.length" text="File the findings at a priority level and up as tickets on a new build project">
+        <UButton size="xs" icon="i-lucide-hammer" color="neutral" variant="soft" class="ml-auto" @click="promoteOpen = true">Move to build</UButton>
+      </UTooltip>
     </div>
 
     <p v-if="run.status === 'running'" class="mt-3 text-sm text-muted">
@@ -60,10 +68,12 @@ async function cancel() {
 
     <div v-if="run.reportedAt && run.status !== 'error'" class="mt-3 flex flex-wrap items-center gap-2 text-xs">
       <span v-if="!findings.length" class="text-muted">No findings.</span>
-      <UBadge v-for="c in bySeverity" :key="c.severity" :color="SEVERITY_META[c.severity].color" variant="subtle" size="sm">
-        {{ c.n }} {{ SEVERITY_META[c.severity].label.toLowerCase() }}
-      </UBadge>
-      <span v-if="findings.length" class="text-muted">{{ fresh }} new · {{ recurring }} recurring</span>
+      <UTooltip v-for="c in byPriority" :key="c.priority" :text="`${c.n} finding${c.n === 1 ? '' : 's'} the run triaged as ${c.priority} priority`">
+        <UBadge :color="PRIORITY_META[c.priority].color" variant="subtle" size="sm">
+          {{ c.n }} {{ PRIORITY_META[c.priority].label.toLowerCase() }}
+        </UBadge>
+      </UTooltip>
+      <span v-if="findings.length" class="text-muted">{{ fresh }} new · {{ recurring }} recurring<template v-if="moved"> · {{ moved }} moved to a build</template></span>
       <button v-if="run.gone.length" type="button" class="flex items-center gap-1 text-primary hover:underline" @click="showGone = !showGone">
         <UIcon :name="showGone ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'" class="size-3.5" />
         {{ run.gone.length }} gone since the run before
@@ -81,5 +91,7 @@ async function cancel() {
         <span class="truncate line-through decoration-muted/50">{{ g.title }}</span>
       </li>
     </ul>
+
+    <MonitorPromoteModal v-model:open="promoteOpen" :project="project" />
   </section>
 </template>

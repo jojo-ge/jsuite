@@ -350,7 +350,7 @@ export function graphLayers(graph: Pick<Graph, 'nodes' | 'edges'>): Record<strin
   return layer
 }
 
-/** The node ids row by row (a row per layer), in node order within a row. */
+/** The node ids layer by layer (a row per layer — the drawing's columns), in node order within a layer. */
 export function graphRows(graph: Pick<Graph, 'nodes' | 'edges'>): string[][] {
   const layer = graphLayers(graph)
   const rows: string[][] = []
@@ -942,9 +942,9 @@ export function graphSummary(
 
 /**
  * A compact drawing of a graph's shape for its card: the same layering as
- * the full drawing (a row per layer, top → bottom, each row centred), in grid
- * units — `cols` wide (the widest row), `rows` tall; a node's x/y is the
- * centre of its cell.
+ * the full drawing (a column per layer, left → right, each column centred),
+ * in grid units — `cols` wide (the layers), `rows` tall (the tallest layer);
+ * a node's x/y is the centre of its cell.
  */
 export function graphThumbnail(graph: Pick<Graph, 'nodes' | 'edges'>): {
   cols: number
@@ -952,13 +952,13 @@ export function graphThumbnail(graph: Pick<Graph, 'nodes' | 'edges'>): {
   nodes: Array<{ id: string; x: number; y: number }>
   edges: Array<{ from: string; to: string; x1: number; y1: number; x2: number; y2: number }>
 } {
-  const grid = graphRows(graph)
-  const cols = Math.max(1, ...grid.map((r) => r.length))
+  const layers = graphRows(graph)
+  const rows = Math.max(1, ...layers.map((l) => l.length))
   const pos = new Map<string, { x: number; y: number }>()
-  grid.forEach((row, r) => row.forEach((id, i) => pos.set(id, { x: (cols - row.length) / 2 + i + 0.5, y: r + 0.5 })))
+  layers.forEach((layer, c) => layer.forEach((id, i) => pos.set(id, { x: c + 0.5, y: (rows - layer.length) / 2 + i + 0.5 })))
   return {
-    cols,
-    rows: Math.max(1, grid.length),
+    cols: Math.max(1, layers.length),
+    rows,
     nodes: graph.nodes.map((n) => ({ id: n.id, ...pos.get(n.id)! })),
     edges: graph.edges
       .filter((e) => pos.has(e.from) && pos.has(e.to))

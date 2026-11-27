@@ -41,9 +41,12 @@ the agent's report comes back later as a task notification, in its own
 message. Act on each notification by itself, as it arrives — that is what
 makes the lanes independent. Between notifications you have nothing to do:
 end your turn and wait. The loop's watchdog reads a session that is waiting
-on running subagents as working, so waiting is safe; it is a session with
-**no** subagent running and tickets still open that gets nudged, then
-replaced. Never poll a subagent's output file or sleep in a loop to wait.
+on running subagents as working, so waiting is safe. A session stopped for 10
+minutes with tickets still open is checked in with ("jTicket's auto loop
+checking in…") and the choice is yours: a subagent, or a check one of them
+started, is still running → keep waiting; nothing is running → carry on with
+the queue. The loop never replaces a session that is still there — only one
+that is gone. Never poll a subagent's output file or sleep in a loop to wait.
 
 ```bash
 P=PROJ-2   # the project key you were invoked with
@@ -169,13 +172,17 @@ one.
    > `<branch>` checked out — work only there, using absolute paths. Read
    > `<jsuite root>/apps/jticket/.claude/skills/jimplement/SKILL.md` and follow
    > it with this hand-off: `<prompt from the claim>`
+   > Run your checks in the foreground and wait for each to finish: your turn
+   > ending is your hand-back, so never report while a check is still running
+   > or queued, and never start one in the background and stop.
 
    Fill `<jsuite root>` with what `jsuite root` prints. jimplement is typed-only,
    so a subagent cannot invoke it as a skill; reading the file gives it the
    same steps.
 
    It reports back, later, with its PR key, what it built, and anything left
-   undone.
+   undone. A report that says a check is still running is not a report: send
+   the implementer back (`SendMessage`) to wait for it before you spec-review.
 
 Then end your turn. The next thing that happens is a report arriving.
 

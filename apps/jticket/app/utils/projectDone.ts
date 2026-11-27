@@ -171,6 +171,41 @@ export function projectDoneState(project: { doneAt?: string | null }, tickets: A
   return tickets.length > 0 && tickets.every((t) => t.status === 'done' || t.status === 'merged') ? 'tickets' : null
 }
 
+/** A ticket a project still has open when it is marked done. */
+export interface OpenAtDone {
+  key: string
+  title: string
+  status: string
+}
+
+/**
+ * What marking a project done leaves unfinished: its tickets that are neither
+ * done nor merged, in key order. The mark never waits on them — this is what
+ * the confirmation shows and the endpoint answers, so a ticket still in
+ * progress is seen when the project is closed over it, not weeks later.
+ * Counted the way ticket totals are: a ticket-plan draft (`plannedFor`) is
+ * not work yet, and a record-only project's tickets (a plan review's
+ * findings, a monitor run's) are records, never work.
+ */
+export function openAtDone(
+  tickets: ReadonlyArray<{ key: string; title: string; status: string; plannedFor?: string | null }>,
+  projectMode?: string | null,
+): OpenAtDone[] {
+  if (projectMode === 'planreview' || projectMode === 'monitor') return []
+  const n = (k: string) => Number(k.split('-').pop()) || 0
+  return tickets
+    .filter((t) => t.status !== 'done' && t.status !== 'merged' && !t.plannedFor)
+    .map((t) => ({ key: t.key, title: t.title, status: t.status }))
+    .sort((a, b) => n(a.key) - n(b.key) || a.key.localeCompare(b.key))
+}
+
+/** The confirmation's one-line warning over those tickets — '' when there are none. */
+export function openAtDoneWarning(open: readonly OpenAtDone[]): string {
+  if (!open.length) return ''
+  const one = open.length === 1
+  return `${open.length} ticket${one ? ' is' : 's are'} still open — ${one ? 'it leaves' : 'they leave'} Today once the project is done`
+}
+
 /** Why a project can't be marked done — null when it can. */
 export function doneBlocker(project: { key: string; mode: string; auto?: { enabled?: boolean } | null }): string | null {
   if (project.mode === 'todo') return `${project.key} is its codebase's running TODO list — it is never finished`

@@ -432,6 +432,8 @@ async function clientBundleId() {
 
 /** How long a fresh pane's shell gets to reach its prompt. */
 const SHELL_READY_MS = 15_000
+/** After answering a shell's startup question: how long it gets to reach its prompt before the relaunch. */
+const SHELL_SETTLE_MS = 1_500
 /** How long claude gets to come up (herdr's own default is 30s; plugins and MCP servers make cold starts slower). */
 const AGENT_READY_MS = 45_000
 /** How long a submitted prompt gets to show claude working (herdr's stall gate is 5s inside this). */
@@ -478,6 +480,22 @@ export function trustDialogKeys(screen) {
 }
 
 const tail = (text, n = 12) => String(text ?? '').trimEnd().split('\n').slice(-n).join('\n')
+
+const YES_NO_RE = /[[(]\s*y(?:es)?\s*\/\s*n(?:o)?\s*[\])]/i
+
+/**
+ * A yes/no question a shell's startup asked in a fresh pane — oh-my-zsh's
+ * "[oh-my-zsh] Would you like to update? [Y/n]" — which swallows the launch
+ * command typed at it. 'pending' = it is the screen's last line, still
+ * waiting for its answer; 'passed' = it is among the last lines but the
+ * shell has moved on; null = no such question on screen.
+ */
+export function shellQuestion(screen) {
+  const lines = String(screen ?? '').split('\n').map((l) => l.trimEnd()).filter(Boolean)
+  if (!lines.length) return null
+  if (YES_NO_RE.test(lines.at(-1))) return 'pending'
+  return lines.slice(-6).some((l) => YES_NO_RE.test(l)) ? 'passed' : null
+}
 
 async function screenText(target, kind = 'agent') {
   try {
@@ -562,7 +580,9 @@ async function startAgent(paneId, name, opts) {
   let agentName = base
   for (let i = 2; live.has(agentName); i++) agentName = `${base}-${i}`
 
-  const deadline = Date.now() + SHELL_READY_MS
+  let deadline = Date.now() + SHELL_READY_MS
+  // One relaunch, when a shell question ate the first launch command.
+  let relaunched = false
   for (;;) {
     try {
       await herdrJson(
@@ -593,7 +613,27 @@ async function startAgent(paneId, name, opts) {
           await clearStartupScreen(agentName)
           return agentName
         }
-        throw new HerdrError(`herdr: claude did not come up in pane ${paneId}. On screen:\n${tail(await screenText(paneId, 'pane'))}`, 504, 'agent_start_timeout')
+        const screen = await screenText(paneId, 'pane')
+        const question = relaunched ? null : shellQuestion(screen)
+        if (question) {
+          // The shell's own startup question took the launch command as its
+          // answer. Say no — never yes: nothing gets installed or updated on
+          // a dispatch's say-so — and type the launch once more.
+          relaunched = true
+          console.warn(`[herdr] pane ${paneId}: a shell question swallowed the claude launch${question === 'pending' ? ' — answering "n"' : ''}, launching once more. On screen:\n${tail(screen, 4)}`)
+          if (question === 'pending') {
+            try {
+              await herdrJson(['pane', 'send-text', paneId, 'n'])
+              await herdrJson(['pane', 'send-keys', paneId, 'enter'])
+            } catch {
+              // The relaunch below fails with the screen if the question still stands.
+            }
+            await sleep(SHELL_SETTLE_MS)
+          }
+          deadline = Date.now() + SHELL_READY_MS
+          continue
+        }
+        throw new HerdrError(`herdr: claude did not come up in pane ${paneId}. On screen:\n${tail(screen)}`, 504, 'agent_start_timeout')
       }
       throw err
     }

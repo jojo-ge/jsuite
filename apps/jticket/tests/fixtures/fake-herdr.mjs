@@ -40,6 +40,8 @@ if (cmd === 'agent' && sub === 'start') {
   save()
   if (next === 'busy') fail('agent_pane_busy', 'agent target pane w1:p1 is not an available shell')
   if (next === 'not_ready') { s.status = 'blocked'; save(); fail('agent_not_ready', 'agent pj-1 is blocked during startup and is not ready for prompts') }
+  // 'timeout': the launch command went into the pane but claude never showed (a shell question ate it).
+  if (next === 'timeout') { s.status = 'unknown'; save(); fail('timeout', 'timed out waiting for agent readiness') }
   s.status = 'idle'; save()
   ok({ agent: agent(), type: 'agent_started' })
 }
@@ -80,6 +82,14 @@ if (cmd === 'agent' && sub === 'wait') {
   fail('timeout', 'timed out waiting for agent state')
 }
 
-if (cmd === 'pane' && sub === 'read') { process.stdout.write('$ '); process.exit(0) }
+// The pane's own screen: a scripted one (s.paneScreen — a shell question that
+// swallowed the launch) until it is answered, else a bare shell prompt.
+if (cmd === 'pane' && sub === 'read') { process.stdout.write(s.paneScreen ?? '$ '); process.exit(0) }
+if (cmd === 'pane' && sub === 'send-text') { s.paneAnswer = rest[1]; save(); ok({ type: 'ok' }) }
+if (cmd === 'pane' && sub === 'send-keys') {
+  if (s.paneAnswer !== undefined && rest.slice(1).includes('enter')) s.paneScreen = null
+  save()
+  ok({ type: 'ok' })
+}
 
 fail('unsupported', `fake herdr: ${cmd} ${sub}`)

@@ -157,6 +157,72 @@ describe('startClaudeIn', () => {
   })
 })
 
+describe('shellQuestion', () => {
+  const OMZ = '[oh-my-zsh] Would you like to update? [Y/n] claude --session-id 40ebe938 --model claude-sonnet-5'
+
+  it('sees a yes/no question still waiting on the last line', () => {
+    expect(herdr.shellQuestion(OMZ)).toBe('pending')
+    expect(herdr.shellQuestion(`Last login: today\n${OMZ}\n\n`)).toBe('pending')
+    expect(herdr.shellQuestion('Proceed? (y/n) ')).toBe('pending')
+    expect(herdr.shellQuestion('Overwrite it? [y/N]')).toBe('pending')
+  })
+
+  it('tells one the shell has moved past from one still pending', () => {
+    expect(herdr.shellQuestion(`${OMZ}\n[oh-my-zsh] You can update manually by running \`omz update\`\n~/code % `)).toBe('passed')
+  })
+
+  it('is null for a plain shell, an empty screen and claude’s own screens', () => {
+    expect(herdr.shellQuestion('~/code/jsuite % ')).toBeNull()
+    expect(herdr.shellQuestion('')).toBeNull()
+    expect(herdr.shellQuestion(screenWith(''))).toBeNull()
+    expect(herdr.shellQuestion('Do you trust the files in this folder?\n ❯ 1. Yes\n   2. No')).toBeNull()
+  })
+})
+
+describe('startClaudeIn past a shell question that ate the launch', () => {
+  const PROMPT = '/jimplement PJ-1 do the thing'
+  const OMZ = '[oh-my-zsh] Would you like to update? [Y/n] claude --session-id 40ebe938 --model claude-sonnet-5'
+  const pane = (sub: string) => calls().filter((c) => c[0] === 'pane' && c[1] === sub)
+
+  it('answers "n" — never yes — and launches once more', async () => {
+    scenario({ start: ['timeout', 'ok'], paneScreen: OMZ, prompt: ['ok'] })
+    expect(await herdr.startClaudeIn('w1:p1', 'PJ-1', PROMPT)).toBe('pj-1')
+    expect(pane('send-text').map((c) => c.slice(2))).toEqual([['w1:p1', 'n']])
+    expect(pane('send-keys').map((c) => c.slice(2))).toEqual([['w1:p1', 'enter']])
+    expect(sent('start')).toHaveLength(2)
+    expect(sent('prompt')).toHaveLength(1)
+    expect(state().status).toBe('working')
+  })
+
+  it('relaunches without typing an answer when the shell is already past the question', async () => {
+    scenario({ start: ['timeout', 'ok'], paneScreen: `${OMZ}\n[oh-my-zsh] You can update manually\n~/code % `, prompt: ['ok'] })
+    await herdr.startClaudeIn('w1:p1', 'PJ-1', PROMPT)
+    expect(pane('send-text')).toHaveLength(0)
+    expect(pane('send-keys')).toHaveLength(0)
+    expect(sent('start')).toHaveLength(2)
+  })
+
+  it('gives up with the same error after one relaunch', async () => {
+    scenario({ start: ['timeout', 'timeout', 'ok'], paneScreen: OMZ })
+    await expect(herdr.startClaudeIn('w1:p1', 'PJ-1', PROMPT)).rejects.toMatchObject({
+      code: 'agent_start_timeout',
+      message: expect.stringContaining('claude did not come up in pane w1:p1'),
+    })
+    expect(sent('start')).toHaveLength(2)
+    expect(sent('prompt')).toHaveLength(0)
+  })
+
+  it('still fails at once, with the screen, when no question is on it', async () => {
+    scenario({ start: ['timeout', 'ok'], paneScreen: 'zsh: command not found: claude\n~/code % ' })
+    await expect(herdr.startClaudeIn('w1:p1', 'PJ-1', PROMPT)).rejects.toMatchObject({
+      code: 'agent_start_timeout',
+      message: expect.stringContaining('command not found: claude'),
+    })
+    expect(sent('start')).toHaveLength(1)
+    expect(pane('send-text')).toHaveLength(0)
+  })
+})
+
 describe('withHerdrLock', () => {
   beforeEach(() => scenario({}))
 

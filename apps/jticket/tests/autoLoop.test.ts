@@ -17,6 +17,8 @@ import {
   newOrchestrator,
   planStep,
   retryStep,
+  STALL_NUDGE_MS,
+  TIP_FIX_ROUNDS_MAX,
   type AutoLoop,
   type AutoWorld,
   type AutoWorldTicket,
@@ -260,16 +262,17 @@ describe('phaseStall — the watchdog for phases that wait on one session', () =
   const at = (m: number) => T0 + m * min
   const open = [{ key: 'PR-3', ticketKey: 'T-1', status: 'open' as const }]
 
-  it('pauses a merge sweep silent past JOB_STALL_MS; Retry step re-dispatches it with a fresh clock', () => {
+  it('pauses a merge sweep silent past MERGE_STALL_MS (it ends with the full gate on the tip); Retry step re-dispatches it with a fresh clock', () => {
     const merging = loop({ phase: 'merging', prs: ['PR-3'], mergeDispatchedAt: AT })
-    expect(planStep(merging, world({ prs: open, now: at(44) }))).toMatchObject({ kind: 'wait' })
-    const stalled = planStep(merging, world({ prs: open, now: at(46) }))
+    expect(planStep(merging, world({ prs: open, now: at(46) }))).toMatchObject({ kind: 'wait' })
+    expect(planStep(merging, world({ prs: open, now: at(89) }))).toMatchObject({ kind: 'wait' })
+    const stalled = planStep(merging, world({ prs: open, now: at(91) }))
     expect(stalled).toMatchObject({ kind: 'pause', reason: 'phase-stalled' })
     expect((stalled as any).detail).toContain('merge sweep')
-    const retryAt = new Date(at(46)).toISOString()
+    const retryAt = new Date(at(91)).toISOString()
     const retried = retryStep({ ...merging, paused: { reason: 'phase-stalled', detail: 'x', at: retryAt } }, { tickets: [] }, retryAt)
     expect(retried.phaseStartedAt).toBe(retryAt)
-    expect(planStep(retried, world({ prs: open, now: at(47) }))).toEqual({ kind: 'dispatchMerge', prs: ['PR-3'] })
+    expect(planStep(retried, world({ prs: open, now: at(92) }))).toEqual({ kind: 'dispatchMerge', prs: ['PR-3'] })
     // A sweep that reported back is never stalled, however old the phase.
     const reported = { ...merging, mergeReportedAt: AT, mergeReport: { unmerged: [] } }
     expect(planStep(reported, world({ prs: [{ key: 'PR-3', ticketKey: 'T-1', status: 'merged' }], now: at(500) }))).toEqual({ kind: 'enterReview' })
@@ -313,9 +316,18 @@ describe('recordMergeReport — a merge sweep reports back in every merge phase'
     const auto = loop({ phase, prs: ['PR-3'], mergeDispatchedAt: AT })
     const recorded = recordMergeReport(project(auto), { unmerged: [{ pr: 'PR-3', reason: 'conflicts' }] })
     expect(recorded.mergeReportedAt).toBe(AT)
-    expect(recorded.mergeReport).toEqual({ unmerged: [{ pr: 'PR-3', reason: 'conflicts' }] })
+    expect(recorded.mergeReport).toEqual({ unmerged: [{ pr: 'PR-3', reason: 'conflicts' }], verify: null })
     // A repeat report is a no-op, not a 409.
-    expect(recordMergeReport(project(recorded), { unmerged: [] }).mergeReport).toEqual({ unmerged: [{ pr: 'PR-3', reason: 'conflicts' }] })
+    expect(recordMergeReport(project(recorded), { unmerged: [] }).mergeReport).toEqual({ unmerged: [{ pr: 'PR-3', reason: 'conflicts' }], verify: null })
+  })
+
+  it('keeps the sweep\'s tip check: status, summary, and a red tip\'s fix tickets', () => {
+    const report = (verify: unknown) => recordMergeReport(project(loop({ phase: 'merging', mergeDispatchedAt: AT })), { unmerged: [], verify }).mergeReport!.verify
+    expect(report({ status: 'green', summary: 'check + unit', tickets: ['T-9'] })).toEqual({ status: 'green', summary: 'check + unit', tickets: [] })
+    expect(report({ status: 'RED', summary: 'unit: 2 failed', tickets: ['T-9', 'T-9', ' T-10 '] })).toEqual({ status: 'red', summary: 'unit: 2 failed', tickets: ['T-9', 'T-10'] })
+    expect(report({ status: 'skipped', summary: 'nothing merged' })).toEqual({ status: 'skipped', summary: 'nothing merged', tickets: [] })
+    expect(report({ status: 'maybe' })).toBeNull()
+    expect(report(undefined)).toBeNull()
   })
 
   it('409s when no sweep is out: a non-merge phase, nothing dispatched, or auto off', () => {
@@ -452,6 +464,73 @@ describe('planStep — reporting', () => {
   })
 })
 
+describe('planStep — the tip check after a merge sweep', () => {
+  const landed = [{ key: 'PR-3', ticketKey: 'T-1', status: 'merged' as const }]
+  const swept = (phase: AutoLoop['phase'], verify: unknown, patch: Partial<AutoLoop> = {}) =>
+    loop({ phase, prs: ['PR-3'], mergeDispatchedAt: AT, mergeReportedAt: AT, mergeReport: { unmerged: [], verify: verify as any }, ...patch })
+  const red = (tickets: string[], summary = 'unit: 2 failed') => ({ status: 'red', summary, tickets })
+  const fix = [t('T-9', { frontier: true })]
+  const plan = (kinds: PlanStepKind[]): RunPlan => ({ steps: kinds.map((kind, i) => newPlanStep({ steps: [] }, kind, { id: `s${i + 1}`, tickets: kind === 'implement' ? ['T-1'] : [] })) }) as RunPlan
+
+  it('moves on as before when the tip is green, skipped, or the sweep reported no check', () => {
+    for (const verify of [{ status: 'green', summary: '', tickets: [] }, { status: 'skipped', summary: 'nothing merged', tickets: [] }, null]) {
+      expect(planStep(swept('merging', verify), world({ prs: landed }))).toEqual({ kind: 'enterReview' })
+      expect(planStep(swept('merging-fixes', verify), world({ prs: landed }))).toEqual({ kind: 'finishLoop' })
+    }
+  })
+
+  it('a plain loop\'s own merge: red tip tickets ride into the review\'s fix phase', () => {
+    // The review is next and has a fix phase of its own.
+    expect(planStep(swept('merging', red(['T-9'])), world({ prs: landed, tickets: fix }))).toEqual({ kind: 'enterReview' })
+    const reviewing = loop({ phase: 'reviewing', baseSha: 'sha-old', reviewRequestedAt: AT, reviewKey: 'r1', tipTickets: ['T-9'] })
+    const ticketed = (keys: string[]) => world({ tickets: [...fix, t('T-5')], tip: 'sha-new', review: { status: 'ticketed', ticketKeys: keys } })
+    expect(planStep(reviewing, ticketed(['T-5']))).toEqual({ kind: 'enterFix', tickets: ['T-5', 'T-9'], tip: true })
+    // The review found nothing: the tip tickets are still fixed.
+    expect(planStep(reviewing, ticketed([]))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    // A tip ticket someone already finished is not a round.
+    const done = world({ tickets: [t('T-9', { status: 'done' })], tip: 'sha-new', review: { status: 'ticketed', ticketKeys: [] } })
+    expect(planStep(reviewing, done)).toEqual({ kind: 'finishLoop' })
+  })
+
+  it('every other sweep goes back into its fix phase before the run builds on the tip', () => {
+    expect(planStep(swept('merging-fixes', red(['T-9'])), world({ prs: landed, tickets: fix }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    // A run plan's merge step and a review step's own merges alike.
+    const merge = swept('merging', red(['T-9']), { plan: plan(['implement', 'merge', 'implement']), cursor: 1 })
+    expect(planStep(merge, world({ prs: landed, tickets: fix }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    const arch = swept('arch-merging', red(['T-9']), { plan: plan(['implement', 'merge', 'review']), cursor: 2 })
+    expect(planStep(arch, world({ prs: landed, tickets: fix }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    // Fixed since: on to the next step.
+    expect(planStep(merge, world({ prs: landed, tickets: [t('T-9', { status: 'merged' })] }))).toMatchObject({ kind: 'nextPlanStep' })
+  })
+
+  it('pauses once the fix rounds are spent, or when a red tip came with no ticket', () => {
+    const spent = swept('merging-fixes', red(['T-9']), { tipRounds: TIP_FIX_ROUNDS_MAX })
+    const paused = planStep(spent, world({ prs: landed, tickets: fix }))
+    expect(paused).toMatchObject({ kind: 'pause', reason: 'tip-red' })
+    expect((paused as any).detail).toContain('T-9')
+    expect((paused as any).detail).toContain('unit: 2 failed')
+    // The plain loop's own merge is bound by the same count: no review on a tip it has stopped fixing.
+    expect(planStep(swept('merging', red(['T-9']), { tipRounds: TIP_FIX_ROUNDS_MAX }), world({ prs: landed, tickets: fix }))).toMatchObject({ kind: 'pause', reason: 'tip-red' })
+    expect(planStep(swept('merging', red([])), world({ prs: landed }))).toMatchObject({ kind: 'pause', reason: 'tip-red' })
+    // Retry step clears the report: the run carries on from the tip as it is.
+    const retried = retryStep({ ...spent, paused: { reason: 'tip-red', detail: 'x', at: AT } }, { tickets: fix })
+    expect(planStep(retried, world({ prs: landed, tickets: fix }))).toEqual({ kind: 'finishLoop' })
+  })
+
+  it('a fix phase never waits on a HITL finding: the AFK fixes merge and the decision stays open', () => {
+    const fixing = loop({ phase: 'fixing', fixTickets: ['T-5', 'T-6'], dispatched: { 'T-5': AT } })
+    const tickets = [t('T-5', { status: 'done', frontier: false }), t('T-6', { hitl: true })]
+    const prs = [{ key: 'PR-7', ticketKey: 'T-5', status: 'open' as const }]
+    expect(planStep(fixing, world({ tickets, prs }))).toEqual({ kind: 'enterMerge', prs: ['PR-7'] })
+    // While an AFK fix is still out, it waits — and says the human has one too.
+    const running = [t('T-5', { status: 'in_progress', frontier: false, claimed: true }), t('T-6', { hitl: true })]
+    expect(planStep(fixing, world({ tickets: running, agents: { 'T-5': 'working' } }))).toMatchObject({ kind: 'wait', pending: ['T-5', 'T-6'] })
+    // An implement step's HITL ticket is the human's place in the step: it still waits.
+    const implementing = loop({ phase: 'implementing', tickets: ['T-5', 'T-6'], dispatched: { 'T-5': AT } })
+    expect(planStep(implementing, world({ tickets, prs }))).toMatchObject({ kind: 'wait', pending: ['T-6'] })
+  })
+})
+
 describe('planStep — the watchdog', () => {
   const T0 = Date.parse(AT)
   const min = 60_000
@@ -474,24 +553,28 @@ describe('planStep — the watchdog', () => {
     expect(planStep(stopped, world({ tickets: open, agents: { 'T-1': 'working' } }))).toEqual({ kind: 'watch', key: 'T-1', stoppedSince: '' })
   })
 
-  it('nudges after STALL_NUDGE_MS stopped, once', () => {
+  it('checks in after STALL_NUDGE_MS (10 minutes) stopped', () => {
+    expect(STALL_NUDGE_MS).toBe(10 * min)
     const stopped = implementing({ watch: { 'T-1': { stoppedSince: AT, nudgedAt: '' } } })
-    expect(planStep(stopped, world({ tickets: open, agents: { 'T-1': 'stopped' }, now: T0 + 4 * min })).kind).toBe('wait')
-    expect(planStep(stopped, world({ tickets: open, agents: { 'T-1': 'stopped' }, now: T0 + 5 * min }))).toEqual({ kind: 'nudge', key: 'T-1' })
+    expect(planStep(stopped, world({ tickets: open, agents: { 'T-1': 'stopped' }, now: T0 + 9 * min })).kind).toBe('wait')
+    expect(planStep(stopped, world({ tickets: open, agents: { 'T-1': 'stopped' }, now: T0 + 10 * min }))).toEqual({ kind: 'nudge', key: 'T-1' })
   })
 
-  it('closes the ticket when it stays stopped STALL_FORCE_MS after the nudge', () => {
-    const nudged = implementing({ watch: { 'T-1': { stoppedSince: AT, nudgedAt: iso(T0 + 5 * min) } } })
+  it('never closes the ticket of a session that is still there: it checks in again every STALL_NUDGE_MS', () => {
+    const nudged = implementing({ watch: { 'T-1': { stoppedSince: AT, nudgedAt: iso(T0 + 10 * min) } } })
     const at = (m: number) => planStep(nudged, world({ tickets: open, agents: { 'T-1': 'stopped' }, now: T0 + m * min }))
-    expect(at(14).kind).toBe('wait')
-    expect(at(15)).toMatchObject({ kind: 'forceClose', key: 'T-1' })
+    expect(at(19).kind).toBe('wait')
+    expect(at(20)).toEqual({ kind: 'nudge', key: 'T-1' })
+    // Hours stopped, checked in with a minute ago: still its ticket, still open.
+    const waiting = implementing({ watch: { 'T-1': { stoppedSince: AT, nudgedAt: iso(T0 + 299 * min) } } })
+    expect(planStep(waiting, world({ tickets: open, agents: { 'T-1': 'stopped' }, now: T0 + 300 * min })).kind).toBe('wait')
   })
 
-  it('gives a nudged session that worked and stopped again the full STALL_FORCE_MS', () => {
-    const again = implementing({ watch: { 'T-1': { stoppedSince: iso(T0 + 20 * min), nudgedAt: iso(T0 + 5 * min) } } })
+  it('gives a session that worked and stopped again a full STALL_NUDGE_MS before the next check-in', () => {
+    const again = implementing({ watch: { 'T-1': { stoppedSince: iso(T0 + 30 * min), nudgedAt: iso(T0 + 10 * min) } } })
     const at = (m: number) => planStep(again, world({ tickets: open, agents: { 'T-1': 'stopped' }, now: T0 + m * min }))
-    expect(at(29).kind).toBe('wait')
-    expect(at(30)).toMatchObject({ kind: 'forceClose', key: 'T-1' })
+    expect(at(39).kind).toBe('wait')
+    expect(at(40)).toEqual({ kind: 'nudge', key: 'T-1' })
   })
 
   it('closes the ticket AGENT_GONE_MS after its session disappears', () => {
@@ -502,7 +585,7 @@ describe('planStep — the watchdog', () => {
 
   it('watches fix tickets too, and never a finished ticket', () => {
     const fixing = loop({ phase: 'fixing', fixTickets: ['T-5'], dispatched: { 'T-5': AT }, watch: { 'T-5': { stoppedSince: AT, nudgedAt: '' } } })
-    expect(planStep(fixing, world({ tickets: [t('T-5', { status: 'in_progress' })], agents: { 'T-5': 'stopped' }, now: T0 + 5 * min }))).toEqual({ kind: 'nudge', key: 'T-5' })
+    expect(planStep(fixing, world({ tickets: [t('T-5', { status: 'in_progress' })], agents: { 'T-5': 'stopped' }, now: T0 + 10 * min }))).toEqual({ kind: 'nudge', key: 'T-5' })
     const done = [t('T-5', { status: 'done', frontier: false })]
     expect(planStep(fixing, world({ tickets: done, agents: { 'T-5': 'stopped' }, now: T0 + 60 * min })).kind).not.toBe('forceClose')
   })
@@ -560,18 +643,19 @@ describe('orchestrated mode', () => {
     expect(planStep(running(), world({ tickets: done, prs, orchestrators: { 0: 'working' } }))).toEqual({ kind: 'enterMerge', prs: ['PR-1'] })
   })
 
-  it('notes a stopped orchestrator, nudges it after STALL_NUDGE_MS, replaces it STALL_FORCE_MS after the nudge', () => {
+  it('notes a stopped orchestrator, checks in after STALL_NUDGE_MS and again every STALL_NUDGE_MS — never replacing one that is still there', () => {
     const w = (state: AutoLoop, m: number, seen: 'stopped' | 'working' = 'stopped') =>
       planStep(state, world({ tickets: open, orchestrators: { 0: seen }, now: T0 + m * min }))
     const slot = (watch: { stoppedSince: string; nudgedAt: string }) => running({ orchestrators: [{ ...running().orchestrators[0]!, watch }] })
     expect(w(running(), 0)).toEqual({ kind: 'watchOrchestrator', index: 0, stoppedSince: AT })
     const stopped = slot({ stoppedSince: AT, nudgedAt: '' })
     expect(w(stopped, 0, 'working')).toEqual({ kind: 'watchOrchestrator', index: 0, stoppedSince: '' })
-    expect(w(stopped, 4).kind).toBe('wait')
-    expect(w(stopped, 5)).toEqual({ kind: 'nudgeOrchestrator', index: 0 })
-    const nudged = slot({ stoppedSince: AT, nudgedAt: iso(T0 + 5 * min) })
-    expect(w(nudged, 14).kind).toBe('wait')
-    expect(w(nudged, 15)).toMatchObject({ kind: 'restartOrchestrator', index: 0 })
+    expect(w(stopped, 9).kind).toBe('wait')
+    expect(w(stopped, 10)).toEqual({ kind: 'nudgeOrchestrator', index: 0 })
+    const nudged = slot({ stoppedSince: AT, nudgedAt: iso(T0 + 10 * min) })
+    expect(w(nudged, 19).kind).toBe('wait')
+    expect(w(nudged, 20)).toEqual({ kind: 'nudgeOrchestrator', index: 0 })
+    expect(w(slot({ stoppedSince: AT, nudgedAt: iso(T0 + 299 * min) }), 300).kind).toBe('wait')
   })
 
   it('replaces a vanished orchestrator after AGENT_GONE_MS', () => {
@@ -634,7 +718,7 @@ describe('orchestrated mode', () => {
       expect(w(both(), { 0: 'working', 1: 'working' })).toMatchObject({ kind: 'wait' })
       expect(w(both(), { 0: 'working', 1: 'stopped' })).toEqual({ kind: 'watchOrchestrator', index: 1, stoppedSince: AT })
       const stalled = both({ orchestrators: both().orchestrators.with(1, { ...both().orchestrators[1]!, watch: { stoppedSince: AT, nudgedAt: '' } }) })
-      expect(w(stalled, { 0: 'working', 1: 'stopped' }, 5)).toEqual({ kind: 'nudgeOrchestrator', index: 1 })
+      expect(w(stalled, { 0: 'working', 1: 'stopped' }, 10)).toEqual({ kind: 'nudgeOrchestrator', index: 1 })
       expect(w(stalled, { 0: 'working', 1: 'gone' }, 1)).toMatchObject({ kind: 'restartOrchestrator', index: 1 })
       // A slot whose share is all finished needs nothing, whatever herdr says.
       const halfDone = keys.map((k) => t(k, Number(k.slice(2)) % 2 ? { status: 'done' } : {}))

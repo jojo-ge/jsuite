@@ -25,7 +25,8 @@ import type { TicketSentBack } from '../../app/utils/reviewHandoff'
 import { coerceGraph, seedGraphsFromBlockers, type Graph } from '../../app/utils/graphs'
 import { coerceDoneAt, coerceProjectRetro, type ProjectRetro } from '../../app/utils/projectDone'
 import { cleanProjectVars, type ProjectVars } from '../../app/utils/projectVars'
-import { coerceMonitor, coerceMonitorRun, type Monitor, type MonitorRun, type TicketMonitorFinding } from '../../app/utils/monitors'
+import { coerceMonitor, coerceMonitorRun, withFindingPriority, type Monitor, type MonitorRun, type TicketMonitorFinding } from '../../app/utils/monitors'
+import type { TicketPromoted } from '../../app/utils/monitorPromote'
 
 export type { ProjectShare, ShareSide } from './ownership'
 // Graphs (app/utils/graphs.ts): stored, hand-built chains of plan, build and
@@ -243,9 +244,13 @@ export interface Ticket {
   // upstream project (app/utils/reviewHandoff.ts) — the ticket it became.
   sentBack?: TicketSentBack | null
   // Set on a ticket a monitor run's finding became (app/utils/monitors.ts):
-  // its fingerprint, severity and whether the run before had it too. Always
-  // record-only — a monitor project's tickets are never dispatched.
+  // its fingerprint, severity, the priority the run triaged it as and whether
+  // the run before had it too. Always record-only — a monitor project's
+  // tickets are never dispatched.
   monitorFinding?: TicketMonitorFinding
+  // Set on a monitor finding ticket that Move to build turned into work on a
+  // build project (app/utils/monitorPromote.ts) — the ticket it became.
+  promoted?: TicketPromoted | null
   // A draft of its plan project's ticket plan (app/utils/ticketPlan.ts): the
   // graph node id of the proposed build it will move into on approve. A draft
   // is record-only — off every frontier, never dispatched. null/absent = a
@@ -471,7 +476,9 @@ export function loadStore(): Store {
         transferAt: t.transferAt ?? '',
         // Tickets predating ticket plans are plain tickets.
         plannedFor: typeof t.plannedFor === 'string' && t.plannedFor ? t.plannedFor : null,
-      })),
+      }))
+        // A monitor finding filed before runs triaged reads at the priority its severity implies.
+        .map(withFindingPriority),
       // Docs predating the shared-document system carried an inline jdoc body;
       // those were migrated into the shared pool (documentKey references).
       docs: (parsed.docs ?? []).map((d) => ({

@@ -2,22 +2,27 @@
 """jt — jTicket from the shell, so agents stop hand-building curl + JSON parsing.
 
   jt ls [field=value ...]          list tickets   (projectId= status= assignee= label= frontier=1 repo=)
+                                   prints TSV rows: key status type assignee title
   jt show KEY                      one ticket as JSON
-  jt new PROJECT "title" [field=value ...]
+  jt new PROJECT "title" [field=value ...]   prints the new ticket's key, nothing else
   jt set KEY field=value ...       patch a ticket (labels=a,b  blockedBy=TICK-1,TICK-2)
-  jt comment KEY "body" [author]   author defaults to $JT_AUTHOR or "claude"
-  jt branch KEY [branch]           cut / adopt the ticket's work branch
-  jt projects [repo=...]           list projects
+                                   prints the updated ticket as JSON (what jt show prints)
+  jt comment KEY "body" [author]   author defaults to $JT_AUTHOR or "claude"; prints nothing
+  jt branch KEY [branch]           cut / adopt the ticket's work branch; prints JSON
+  jt projects [repo=...]           list projects; prints TSV rows: key id mode title
   jt project KEY                   one project as JSON
-  jt queue PROJECT [orchestrator=N]      auto-loop queue (N = which of several orchestrators you are)
+  jt queue PROJECT [orchestrator=N]      auto-loop queue as JSON (N = which of several orchestrators you are)
   jt claim PROJECT KEY [orchestrator=N]  orchestrator claim (JSON; exit 75 when the budget is full)
   jt prs [field=value ...]         list local PRs (projectId= ticket= status= repo=)
+                                   prints TSV rows: key status ticketKey title
   jt get|post|patch|put|delete PATH [JSON|@file.json|-]   raw call, e.g. jt get /api/docs/DOC-3
-                                   body inline, from a file (@plan.json) or stdin (-)
+                                   body inline, from a file (@plan.json) or stdin (-); prints JSON
 
-Add --json to ls/projects/prs for raw JSON. Values starting with @ are read from a file
-(description=@spec.md). Base URL: $JTICKET_URL, default http://localhost:43000.
-A doc record (/api/docs/DOC-n) has no body: its content is at /api/documents/<documentKey>.
+Only the three lists (ls, projects, prs) print TSV — add --json to one for raw JSON before
+piping it into jq. Everything else that prints, prints JSON. Values starting with @ are read
+from a file (description=@spec.md). Base URL: $JTICKET_URL, default http://localhost:43000.
+A doc record (/api/docs/DOC-n) has no body: its content is at /api/documents/DOC-n (the
+doc's key or id, or the record's documentKey).
 Installed on PATH as ~/.local/bin/jt by `./jsuite setup`.
 """
 import json
@@ -131,8 +136,8 @@ def main(argv):
         t = call('POST', '/api/tickets', body)
         print(t['key'])
     elif cmd == 'set':
-        t = call('PATCH', f'/api/tickets/{a[0]}', fields(a[1:]))
-        print(f"{t['key']}\t{t['status']}\t{t['title']}")
+        # JSON, like show: sessions pipe this into jq to confirm the patch landed.
+        dump(call('PATCH', f'/api/tickets/{a[0]}', fields(a[1:])))
     elif cmd == 'comment':
         author = a[2] if len(a) > 2 else os.environ.get('JT_AUTHOR', 'claude')
         call('POST', f'/api/tickets/{a[0]}/comments', {'body': value('body', a[1]), 'author': author})

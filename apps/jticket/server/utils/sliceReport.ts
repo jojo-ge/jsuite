@@ -30,6 +30,7 @@ export function sliceReportPrompt({ project, step, from, tip, tickets, reviews, 
     `/jslice-report ${project.key} step=${step} from=${from} to=${tip}${previousDoc ? ` previous=${previousDoc}` : ''}`,
     `— jTicket's run plan is about to start implement step ${step} and waits on this: write the slice report for what landed on ${project.integrationBranch} in ${range}`,
     `(tickets ${tickets.join(', ') || 'none recorded'}${reviews.length ? `; reviews ${reviews.join(', ')}` : ''}), in ${project.repo}.`,
+    `The checkout at ${project.repo} is usually on another branch, so read the slice's code from git, not the working tree: \`git -C ${project.repo} diff ${from && tip ? `${from.slice(0, 12)}..${tip.slice(0, 12)}` : project.integrationBranch}\` for what changed, \`git -C ${project.repo} show ${project.integrationBranch}:<path>\` for a file as it stands.`,
     `Facts only, at most ${SLICE_WORD_LIMIT} words, labelled "${SLICE_LABEL}"; then POST ${API}/api/projects/${project.key}/auto/slice-report with {"doc": "<DOC key>"}.`,
     `Don't ask questions — nobody is watching this pane.`,
   ].join(' ')

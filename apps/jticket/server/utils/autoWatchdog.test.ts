@@ -11,17 +11,56 @@ beforeAll(async () => {
 })
 
 describe('auto loop hand-off lines', () => {
-  it('tells a dispatched session to always finish done, on one line', () => {
+  it('tells a dispatched session to finish done, to run only its own checks, and to wait for a running one — on one line', () => {
     const line = mod.autoTicketInstruction('TICK-7', 'PROJ-2')
     expect(line).not.toContain('\n')
-    expect(line).toContain('always finish with TICK-7 marked done')
+    expect(line).toContain('finish with TICK-7 marked done')
     expect(line).toContain('new AFK ticket in PROJ-2')
+    expect(line).toContain('not the whole suite')
+    expect(line).toContain('Never stop a running check')
+    expect(line).toContain('every 10 minutes')
   })
 
-  it('nudges a stalled session on one line', () => {
+  it('checks in with a stopped session on one line, and leaves the choice to it', () => {
     const line = mod.autoNudgePrompt('TICK-7', 'PROJ-2')
     expect(line).not.toContain('\n')
+    expect(line).toMatch(/^jTicket's auto loop checking in: TICK-7 is still open/)
+    expect(line).toContain('You choose')
+    expect(line).toContain('keep waiting for it')
     expect(line).toContain('mark TICK-7 done')
+    // It never orders the close, and never threatens one.
+    expect(line).not.toMatch(/finish it now|done anyway|closes it for you/i)
+    expect(line).toContain('will not close TICK-7 for you')
+  })
+
+  it('checks in with a stopped orchestrator the same way', () => {
+    const line = mod.orchestratorNudgePrompt('PROJ-2', ['TICK-7', 'TICK-8'], 2, 2)
+    expect(line).not.toContain('\n')
+    expect(line).toMatch(/^jTicket's auto loop checking in: TICK-7, TICK-8 in PROJ-2 are still open/)
+    expect(line).toContain('You choose')
+    expect(line).not.toMatch(/replaces this session/)
+  })
+
+  it('opens every hand-off with its slash command: the slice report sentence comes after', () => {
+    const auto = { lastSliceDoc: 'DOC-9', phase: 'implementing', plan: { steps: [] } } as any
+    const handoff = mod.withSlice(auto, '/jimplement TICK-7 in a worktree.')
+    expect(handoff.startsWith('/jimplement TICK-7 ')).toBe(true)
+    expect(handoff).toContain('read the slice report DOC-9')
+    expect(handoff).toContain('/api/documents/DOC-9')
+    expect(handoff).not.toContain('\n')
+    expect(mod.withSlice(auto, mod.orchestratorPrompt('PROJ-2', 'implementing', ['TICK-7'], 2)).startsWith('/jorchestrate PROJ-2 ')).toBe(true)
+    // No slice report to read (the plain loop, a first step): the hand-off is untouched.
+    expect(mod.withSlice({ ...auto, lastSliceDoc: '' }, '/jimplement TICK-7')).toBe('/jimplement TICK-7')
+    expect(mod.withSlice({ ...auto, plan: null }, '/jimplement TICK-7')).toBe('/jimplement TICK-7')
+  })
+
+  it('has the merge sweep check the tip once and report it', () => {
+    const line = mod.mergeReportInstruction('PROJ-2')
+    expect(line).not.toContain('\n')
+    expect(line).toContain("run the codebase's full pre-PR gate on the integration branch")
+    expect(line).toContain('"verify"')
+    expect(line).toContain('auto-loop:tip-red')
+    expect(line).toContain('do not fix it yourself')
   })
 })
 

@@ -7,7 +7,7 @@
 // server's loop keeps current; nothing here advances the loop.
 import type { LocalPr, Project, Ticket } from '~/composables/useTracker'
 import { localStamp } from '~/composables/useTracker'
-import { AUTO_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_FORCE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, type AutoLoop } from '~/utils/autoLoop'
+import { AUTO_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, type AutoLoop } from '~/utils/autoLoop'
 import { outcomeDocOf } from '~/utils/graphs'
 import { PLAN_MODELS, PLAN_STEP_LABELS, runnerLabel, soloTickets, stepShape } from '~/utils/runPlan'
 
@@ -212,22 +212,22 @@ const orchestratorStall = computed(() => {
   if (!w) return null
   const who = a.orchestrators.length > 1 ? `Orchestrator ${i + 1}` : 'The orchestrator'
   return w.nudgedAt
-    ? `${who} stopped with tickets open and was prompted to carry on ${since(w.nudgedAt)} ago — the loop replaces it if it stays stopped ${STALL_FORCE_MS / 60_000}m.`
-    : `${who} stopped ${since(w.stoppedSince)} ago with tickets still open — the loop prompts it to carry on soon.`
+    ? `${who} stopped with tickets open; the loop checked in with it ${since(w.nudgedAt)} ago and asks again every ${STALL_NUDGE_MS / 60_000}m — it may be waiting on a subagent's checks. Only a session that is gone gets replaced.`
+    : `${who} stopped ${since(w.stoppedSince)} ago with tickets still open — the loop checks in with it after ${STALL_NUDGE_MS / 60_000}m.`
 })
 
 // The watchdog's view of a pending ticket: its session stopped with the
-// ticket open, or already prompted to finish (then closed for it if it doesn't).
+// ticket open, or already checked in with (it chooses: wait on, or close out).
 function stallOf(t: Ticket): { icon: string; hint: string } | null {
   const w = auto.value?.watch[t.key]
   if (ticketDone(t) || !w?.stoppedSince) return null
   if (w.nudgedAt) {
     return {
       icon: 'i-lucide-alarm-clock',
-      hint: `Its session stopped with ${t.key} open and was prompted to finish ${since(w.nudgedAt)} ago — the loop closes it if it stays stopped ${STALL_FORCE_MS / 60_000}m.`,
+      hint: `Its session stopped with ${t.key} open; the loop checked in with it ${since(w.nudgedAt)} ago and asks again every ${STALL_NUDGE_MS / 60_000}m — it may be waiting on its own checks. The loop only closes a ticket whose session is gone.`,
     }
   }
-  return { icon: 'i-lucide-hourglass', hint: `Its session stopped ${since(w.stoppedSince)} ago with ${t.key} still open — the loop prompts it to finish soon.` }
+  return { icon: 'i-lucide-hourglass', hint: `Its session stopped ${since(w.stoppedSince)} ago with ${t.key} still open — the loop checks in with it after ${STALL_NUDGE_MS / 60_000}m.` }
 }
 const prDone = (p: LocalPr) => p.status === 'merged' || p.status === 'closed'
 

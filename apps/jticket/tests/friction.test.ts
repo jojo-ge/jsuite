@@ -146,6 +146,53 @@ describe('frictionOf', () => {
     expect(frictionOf(parse(b)).compactions).toBe(1)
   })
 
+  // What the harness writes when it compacts: the boundary, the summary as a user line, and — for an idle session — its notice.
+  const compaction = (b: TranscriptBuilder, at: string, idle: boolean) => {
+    b.lines.push(JSON.stringify({ type: 'system', subtype: 'compact_boundary', isMeta: false, timestamp: at, content: 'Conversation compacted', compactMetadata: { trigger: 'auto' } }))
+    b.lines.push(JSON.stringify({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, timestamp: at, message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.' } }))
+    b.noise()
+    if (idle) b.lines.push(JSON.stringify({ type: 'system', subtype: 'informational', isMeta: false, level: 'notice', timestamp: at, content: 'Compacted while idle, before the prompt cache expired ·\u00a0turn off with "idleCompaction": false in settings.json' }))
+    return b
+  }
+
+  it('leaves out a compaction of the idle session, and never reads a compaction summary as a human turn', () => {
+    // The final report, then — 55 minutes on — the harness compacts the idle session.
+    const idle = compaction(new TranscriptBuilder('s4').prompt(T(0), 'Implement TICK-7').assistant(T(60), { text: 'Done — PR-9 is open.' }), T(3360), true)
+    const t = parse(idle)
+    expect(t).toMatchObject({ compactions: 0, idleCompactions: 1 })
+    expect(t.turns.filter((x) => x.kind === 'human')).toHaveLength(1)
+    expect(frictionOf(t)).toMatchObject({ compactions: 0, humanTurns: 0, interventions: [] })
+
+    // Mid-work: it counts, its summary is still nobody's turn, and a later idle one doesn't hide it.
+    const working = compaction(new TranscriptBuilder('s5').prompt(T(0), 'Implement TICK-8').assistant(T(60), { text: 'reading' }), T(120), false)
+    working.assistant(T(130), { text: 'carrying on' }).userText(T(200), 'also rename the flag').assistant(T(210), { text: 'Done.' })
+    compaction(working, T(3600), true)
+    const w = parse(working)
+    expect(w).toMatchObject({ compactions: 1, idleCompactions: 1 })
+    expect(frictionOf(w)).toMatchObject({ compactions: 1, humanTurns: 1 })
+    expect(frictionOf(w).interventions.map((i) => i.text)).toEqual(['also rename the flag'])
+  })
+
+  it('reads a transcript from before the summary was flagged the same way', () => {
+    const b = new TranscriptBuilder('s6').prompt(T(0), 'go').assistant(T(1), { text: 'done' })
+    b.lines.push(JSON.stringify({ type: 'system', subtype: 'compact_boundary', timestamp: T(900) }))
+    b.userText(T(900), 'This session is being continued from a previous conversation that ran out of context.')
+    expect(frictionOf(parse(b))).toMatchObject({ compactions: 1, humanTurns: 0 })
+  })
+
+  it('does not take a wait on a gate, or a command that only names one, for a verification run', () => {
+    const b = new TranscriptBuilder('s7')
+      .prompt(T(0), 'Implement TICK-9')
+      .assistant(T(1), { tools: [{ id: 'w1', name: 'Bash', input: { command: "until grep -q 'exit' check-final.log; do sleep 5; done; perl -pe 's/\\e\\[[0-9;]*m//g' check-final.log | tail -40" } }] })
+      .result(T(601), 'w1', 'bin/check: all 28 guards green\n[exit 0]')
+      .assistant(T(602), { tools: [{ id: 'j1', name: 'Bash', input: { command: 'jt set TICK-9 status=done resolution=@res.md | jq .status' } }] })
+      .result(T(603), 'j1', 'Exit code 5\njq: parse error: Invalid numeric literal at line 1, column 9', { isError: true })
+    const f = frictionOf(parse(b))
+    // The ten-minute wait is a slow call, and the broken jq chain a tool error — neither is a failed or slow test run.
+    expect(f.slowCalls).toMatchObject([{ tool: 'Bash', ms: 600_000 }])
+    expect(f).toMatchObject({ toolErrors: 1, verificationFailures: 0 })
+  })
+
   it('merges sessions: counts add, samples and interventions stay in time order', () => {
     const a = frictionOf(parse(session()))
     const b = frictionOf(

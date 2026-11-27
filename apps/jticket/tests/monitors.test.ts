@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MONITOR_PRIORITIES,
+  atOrAbove,
   cleanMonitorFields,
   cleanMonitorReport,
   coerceMonitor,
   coerceMonitorRun,
+  coercePriority,
   compareToPrevious,
   deriveRunStatus,
+  findingPriority,
   isMonitorProject,
   monitorFindingDescription,
   monitorFindingLabels,
@@ -16,9 +20,11 @@ import {
   monitorsNeedingAttention,
   monitorsToRun,
   normalFingerprint,
+  priorityFromSeverity,
   runAgo,
   runCountsText,
   titleFingerprint,
+  withFindingPriority,
   type PreviousFinding,
 } from '../app/utils/monitors'
 import { isRecordOnly, recordOnlyError } from '../app/utils/reviewFindings'
@@ -165,6 +171,63 @@ describe("a run's report", () => {
   })
 })
 
+describe("a finding's priority", () => {
+  const report = (findings: unknown[]) => {
+    const clean = cleanMonitorReport({ findings })
+    if (!clean.ok) throw new Error('expected a clean report')
+    return clean.report.findings
+  }
+
+  it('is one of four levels — the run\'s triage, read off the severity when it gave none', () => {
+    expect(MONITOR_PRIORITIES).toEqual(['critical', 'high', 'medium', 'low'])
+    expect(report([{ title: 'a', severity: 'high' }, { title: 'b', severity: 'info' }, { title: 'c' }]).map((f) => [f.title, f.severity, f.priority])).toEqual([
+      ['a', 'high', 'high'],
+      ['c', 'medium', 'medium'],
+      ['b', 'info', 'low'],
+    ])
+    expect(priorityFromSeverity('info')).toBe('low')
+  })
+
+  it('stands apart from the severity, with one line of why', () => {
+    const [f] = report([{ title: 'CVE in a dev tool', severity: 'critical', priority: 'Low', priorityWhy: ' dev-only:\nnot in the production graph ' }])
+    expect(f).toMatchObject({ severity: 'critical', priority: 'low', priorityWhy: 'dev-only: not in the production graph' })
+  })
+
+  it('reads the words trackers use, and falls back on the severity for one it does not know', () => {
+    expect(['P0', 'urgent', 'p1', 'p2', 'P3', 'info'].map(coercePriority)).toEqual(['critical', 'critical', 'high', 'medium', 'low', 'low'])
+    expect(coercePriority('soon')).toBeNull()
+    expect(report([{ title: 'a', severity: 'high', priority: 'soon' }])[0]!.priority).toBe('high')
+  })
+
+  it('orders a report: most urgent first, the more severe first within a priority', () => {
+    const order = report([
+      { title: 'low sev, critical pri', severity: 'low', priority: 'critical' },
+      { title: 'critical sev, low pri', severity: 'critical', priority: 'low' },
+      { title: 'high both', severity: 'high' },
+      { title: 'critical sev, high pri', severity: 'critical', priority: 'high' },
+    ]).map((f) => f.title)
+    expect(order).toEqual(['low sev, critical pri', 'critical sev, high pri', 'high both', 'critical sev, low pri'])
+  })
+
+  it('is a threshold: a level takes in that priority and everything more urgent', () => {
+    expect(MONITOR_PRIORITIES.filter((p) => atOrAbove(p, 'critical'))).toEqual(['critical'])
+    expect(MONITOR_PRIORITIES.filter((p) => atOrAbove(p, 'medium'))).toEqual(['critical', 'high', 'medium'])
+    expect(MONITOR_PRIORITIES.filter((p) => atOrAbove(p, 'low'))).toHaveLength(4)
+  })
+
+  it('is filled in on a finding ticket filed before runs triaged, tag and all', () => {
+    const old = { key: 'TICK-1', labels: ['hitl', 'monitor:finding', 'monitor:new', 'severity:info', 'mine'], monitorFinding: { monitor: 'MON-1', fingerprint: 'a', severity: 'info' as const, state: 'new' as const, firstSeenAt: 't', firstSeenRun: 'PROJ-1' } }
+    const read = withFindingPriority(old)
+    expect(read.monitorFinding.priority).toBe('low')
+    expect(read.labels).toEqual(['hitl', 'monitor:finding', 'monitor:new', 'priority:low', 'severity:info', 'mine'])
+    expect(findingPriority(old.monitorFinding)).toBe('low')
+    // Already triaged, or not a finding at all: handed back as it is.
+    expect(withFindingPriority(read)).toBe(read)
+    const plain = { labels: ['afk'] }
+    expect(withFindingPriority(plain)).toBe(plain)
+  })
+})
+
 describe('a finding across runs', () => {
   const previous: PreviousFinding[] = [
     { fingerprint: 'a', title: 'A', severity: 'high', firstSeenAt: '2026-11-01T00:00:00Z', firstSeenRun: 'PROJ-3' },
@@ -193,20 +256,20 @@ describe('a finding across runs', () => {
     expect(gone).toEqual([])
   })
 
-  it('labels its ticket HITL with its severity and standing, keeping labels a human added', () => {
-    expect(monitorFindingLabels({ severity: 'high' }, 'new')).toEqual(['hitl', 'monitor:finding', 'monitor:new', 'severity:high'])
-    expect(monitorFindingLabels({ severity: 'low' }, 'recurring', ['afk', 'monitor:new', 'severity:high', 'mine'])).toEqual([
-      'hitl', 'monitor:finding', 'monitor:recurring', 'severity:low', 'mine',
+  it('labels its ticket HITL with its priority, severity and standing, keeping labels a human added', () => {
+    expect(monitorFindingLabels({ severity: 'high' }, 'new')).toEqual(['hitl', 'monitor:finding', 'monitor:new', 'priority:high', 'severity:high'])
+    expect(monitorFindingLabels({ severity: 'critical', priority: 'low' }, 'recurring', ['afk', 'monitor:new', 'priority:high', 'severity:high', 'mine'])).toEqual([
+      'hitl', 'monitor:finding', 'monitor:recurring', 'priority:low', 'severity:critical', 'mine',
     ])
   })
 
   it('describes itself as a record that links back to its run', () => {
     const text = monitorFindingDescription(
-      { fingerprint: 'a', severity: 'high', title: 'T', detail: 'Why it matters.', evidence: '312 events', suggestion: 'Guard the null.', url: 'https://x.test/1', where: 'production' },
+      { fingerprint: 'a', severity: 'high', priority: 'medium', priorityWhy: 'only the admin page', title: 'T', detail: 'Why it matters.', evidence: '312 events', suggestion: 'Guard the null.', url: 'https://x.test/1', where: 'production' },
       { state: 'recurring', firstSeenAt: '2026-11-01T00:00:00Z', firstSeenRun: 'PROJ-3' },
       { monitor: { key: 'MON-3', name: 'Sentry errors' }, run: 'PROJ-9', base: 'https://jticket.local' },
     )
-    expect(text).toContain('**Severity:** high · **Recurring** — first seen in PROJ-3 (2026-11-01) · **Where:** `production` · [Open in the tool](https://x.test/1)')
+    expect(text).toContain('**Priority:** medium — only the admin page · **Severity:** high · **Recurring** — first seen in PROJ-3 (2026-11-01) · **Where:** `production` · [Open in the tool](https://x.test/1)')
     expect(text).toContain('**Evidence:** 312 events')
     expect(text).toContain('A record, not work: the monitor MON-3 (Sentry errors) reported this in its run [PROJ-9](https://jticket.local/projects/PROJ-9).')
   })

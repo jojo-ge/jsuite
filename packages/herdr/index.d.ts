@@ -126,3 +126,12 @@ export function readInputBox(screen: string): { input: string | null; before: st
 
 /** The keys that accept claude's folder-trust dialog, or null when the screen isn't it. */
 export function trustDialogKeys(screen: string): string[] | null
+
+/**
+ * A yes/no question a shell's startup asked in a fresh pane (oh-my-zsh's
+ * "Would you like to update? [Y/n]"), which swallows the launch command:
+ * 'pending' when it is the screen's last line, 'passed' when it is among the
+ * last lines but the shell has moved on, null when there is none.
+ * startClaudeIn answers a pending one with "n" and launches once more.
+ */
+export function shellQuestion(screen: string): 'pending' | 'passed' | null

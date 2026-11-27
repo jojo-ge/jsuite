@@ -169,10 +169,12 @@ describe('the built-in prompts', () => {
 
   it('is the merge sweep', () => {
     expect(resolveMergePrompt(project(), ['PR-3', 'PR-4'], {})).toBe(
-      "Merge PROJ-1's open local jTicket PRs into its integration branch proj-1-integration, oldest first: PR-3, PR-4. " +
-        'For each one: POST http://localhost:43000/api/prs/<key>/merge. ' +
-        "On a 409 conflict: in the repo at ~/code/checkout, rebase that PR's head branch onto proj-1-integration, " +
-        "resolve the conflicts preserving both sides' intent, then POST the merge again. " +
+      'Merge these local jTicket PRs of PROJ-1 into its integration branch proj-1-integration, oldest first: PR-3, PR-4. ' +
+        'Merge only the PRs listed here: if you see another open PR, leave it and say so when you finish — it may be open on purpose. ' +
+        'For each one: POST http://localhost:43000/api/prs/<key>/merge. If a call is refused or denied (by jTicket or by your own permission checks), do not run it again: leave that PR unmerged and say why. ' +
+        "On a 409 conflict: rebase that PR's head branch onto proj-1-integration in a scratch worktree of its own (git -C ~/code/checkout worktree add <scratch dir> <head branch>) — " +
+        'never in the main checkout at ~/code/checkout, which other sessions share — and resolve the conflicts hunk by hunk, preserving both sides\' intent; never take a whole file with --ours or --theirs. ' +
+        'Before you POST the merge again, run the tests that cover the files that conflicted (and typecheck or lint if the codebase has them) in that worktree, the way the codebase\'s docs say; then remove the scratch worktree. ' +
         'Once a PR has landed its head branch is done with: if the merge answer names a headWorktree (the branch was still checked out somewhere), ' +
         "tear that worktree down the way the codebase's worktree guide says (GET http://localhost:43000/api/repos/worktree?repo=~%2Fcode%2Fcheckout; " +
         'with no guide, git worktree remove --force from ~/code/checkout) and delete the branch — uncommitted leftovers in a merged worktree are disposable. ' +

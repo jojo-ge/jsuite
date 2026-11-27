@@ -133,7 +133,15 @@ Ticket bodies follow this shape — see the `to-jdoc` skill
 perspective; not layer-by-layer implementation. Reference the source spec (`DOC-n`) or
 parent ticket if there is one.
 
-**`acceptanceCriteria`** — one line each, checkable, inline markdown only.
+**`acceptanceCriteria`** — one line each, checkable, inline markdown only. A criterion says
+what must hold and how to see it, in terms a session can meet from its own worktree:
+name the behaviour or the command's mode (`the runner's main-stack mode passes`), never a
+place only one session can stand (`passes from the main checkout`) — the main checkout is
+shared and usually on another branch. Don't ask for a full-suite run as a criterion
+unless the ticket really is about the suite: an auto-loop run checks the whole suite once
+per merge sweep, and a ticket that demands its own queues behind every other.
+A ticket whose only job is to run a check is not a ticket. A criterion that waits on a
+date ("after the 15th, re-run…") goes in a follow-up ticket of its own, not in this one.
 
 **`blockedBy`** — the titles or keys of the tickets that gate this one; omit or `[]` for
 "can start immediately".

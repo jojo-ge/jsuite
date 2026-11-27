@@ -42,18 +42,33 @@
 // on the frontier auto mode turns off instead of pausing, and there is no
 // outcome report (the project built nothing of its own).
 //
-// The watchdog (implementing / fixing): a ticket the loop dispatched must never
-// hang unfinished and hold the loop. Each tick reads its herdr agent. Stopped
-// (idle, done, blocked) with the ticket still open for STALL_NUDGE_MS → the
-// loop prompts the session to finish. Still stopped STALL_FORCE_MS after that
-// nudge, or its session gone for AGENT_GONE_MS → the loop closes the ticket
-// itself (done, with a comment) and files the rest as a carryover ticket, so
-// nothing is lost and the loop moves on. Hand-dispatched tickets are never
-// watched — only the loop's own. The phases that wait on one session instead
+// The watchdog (implementing / fixing): a ticket the loop dispatched must not
+// hang unnoticed. Each tick reads its herdr agent. Stopped (idle, done,
+// blocked) with the ticket still open for STALL_NUDGE_MS → the loop checks in
+// with the session and leaves the choice to it: keep waiting for a gate or
+// subagent that is still running, or close the ticket out. It asks again
+// every STALL_NUDGE_MS the session stays stopped, and never closes a ticket
+// whose session is still there — a session waiting on its own background run
+// is not a stalled one. Only a session gone for AGENT_GONE_MS (pane closed,
+// claude exited) has its ticket closed by the loop (done, with a comment) and
+// the rest filed as a carryover ticket, so nothing is lost and the loop moves
+// on. Hand-dispatched tickets are never watched — only the loop's own. The
+// phases that wait on one session instead
 // (a merge sweep, a review, a slice or outcome report) have phaseStall:
 // silent past JOB_STALL_MS / REVIEW_STALL_MS → the loop pauses
 // ('phase-stalled') and Retry step runs it again — a lost session costs
 // minutes, not a night.
+//
+// The tip check: tickets run only the checks their own change needs; the
+// codebase's full gate runs once per merge sweep, on the merged integration
+// tip, by the sweep's own session, which reports it with the merge report
+// (`mergeReport.verify`). Green or skipped → on as before. Red → the sweep
+// has filed a fix ticket per failure (TIP_RED_LABEL) and the run fixes them
+// before it builds on the tip: a plain loop's own merge carries them into
+// its review's fix phase (`tipTickets`); every other sweep goes back into
+// its fix phase (fixing → merging-fixes, arch-fixing → arch-merging) and
+// sweeps again. TIP_FIX_ROUNDS_MAX rounds a step or loop, then the run
+// pauses ('tip-red') rather than chase a tip that won't go green.
 //
 // Orchestration: how implementing / fixing hand their tickets to herdr.
 // 'sessions' (the default) is the above — one session per ticket,
@@ -67,10 +82,11 @@
 // ORCHESTRATOR is refused. Each subagent's work is spec-checked by the
 // orchestrator before the ticket is marked done; the loop's review at the end
 // stays as it is. The watchdog then watches each orchestrator instead of
-// each ticket: stopped with its tickets open → nudged; still stopped, or gone
-// → replaced by a fresh one with the same share (its in-flight tickets are
-// un-claimed so the next one picks them up from their branches), at most
-// ORCHESTRATOR_MAX_RUNS times a phase before the loop pauses.
+// each ticket: stopped with its tickets open → checked in with, the same way,
+// every STALL_NUDGE_MS; gone → replaced by a fresh one with the same share
+// (its in-flight tickets are un-claimed and put back to todo so the next one
+// picks them up from their branches), at most ORCHESTRATOR_MAX_RUNS times a
+// phase before the loop pauses.
 //
 // The run's setting (mode, model, budget) is what the jButton or Start plan
 // picked; a run plan's implement step may carry its own (`dispatch`), and
@@ -176,10 +192,12 @@ export type AutoPauseReason =
   | 'merge-incomplete'
   /** The project lost its repo or integration branch. */
   | 'no-branch'
-  /** ORCHESTRATOR_MAX_RUNS orchestrators in a row stopped with tickets open — Retry step starts a fresh one. */
+  /** ORCHESTRATOR_MAX_RUNS orchestrators in a row went away with tickets open — Retry step starts a fresh one. */
   | 'orchestrator-failed'
   /** A merge sweep, review, slice or outcome report went silent past its stall limit (phaseStall) — Retry step runs it again. */
   | 'phase-stalled'
+  /** The merge sweep found the integration tip red and the run's fix rounds are spent (or it filed no fix ticket) — Retry step carries on from the tip as it is. */
+  | 'tip-red'
 
 export interface AutoPause {
   reason: AutoPauseReason
@@ -401,8 +419,12 @@ export interface AutoLoop {
   mergeDispatchedAt: string
   /** When the sweep reported back that it's finished ('' = not yet) — the merge phase waits on it. */
   mergeReportedAt: string
-  /** What the sweep said it couldn't land, and why. */
+  /** What the sweep said it couldn't land, and why — and how its tip check went. */
   mergeReport: AutoMergeReport | null
+  /** A plain loop: the red-tip fix tickets its merge sweep filed, carried into the review's fix phase. */
+  tipTickets: string[]
+  /** How many times this step (or loop) has gone back to fix a red tip — see TIP_FIX_ROUNDS_MAX. */
+  tipRounds: number
   /** When jReview was asked for this loop's review ('' = not yet). */
   reviewRequestedAt: string
   reviewKey: string | null
@@ -483,13 +505,30 @@ export function coerceShipped(raw: any): RunShipped | null {
 export interface AutoWatch {
   /** Since when its agent has been seen stopped with the ticket open ('' = working). */
   stoppedSince: string
-  /** When the loop prompted it to finish ('' = not yet). One nudge per ticket. */
+  /** When the loop last checked in with it ('' = not yet) — it asks again every STALL_NUDGE_MS it stays stopped. */
   nudgedAt: string
+}
+
+/** The sweep's one run of the codebase's full gate on the merged integration tip. */
+export interface TipVerify {
+  /** 'skipped' = it could not be run (no gate the sweep could find, nothing merged). */
+  status: 'green' | 'red' | 'skipped'
+  /** What ran and how it went — a failing check's name and first error when red. */
+  summary: string
+  /** Red: the fix tickets the sweep filed, one per distinct failure. */
+  tickets: string[]
 }
 
 export interface AutoMergeReport {
   unmerged: Array<{ pr: string; reason: string }>
+  /** null (or absent) = the sweep reported no tip check (a sweep from before there was one). */
+  verify?: TipVerify | null
 }
+
+/** Marks a fix ticket a merge sweep filed for a red integration tip. */
+export const TIP_RED_LABEL = 'auto-loop:tip-red'
+/** How many times a step (or a plain loop) goes back to fix a red tip before the run pauses. */
+export const TIP_FIX_ROUNDS_MAX = 2
 
 export const AUTO_HISTORY_CAP = 20
 
@@ -501,17 +540,21 @@ export const AUTO_HISTORY_CAP = 20
 export const NO_PR_RETRIES = 2
 export const NO_PR_RECHECK_MS = 20_000
 
-/** Stopped this long with its ticket still open → the session is prompted to finish. */
-export const STALL_NUDGE_MS = 5 * 60_000
-/** Stopped this long after the nudge (and at least this long since it) → the loop closes the ticket. */
-export const STALL_FORCE_MS = 10 * 60_000
+/**
+ * Stopped this long with its ticket still open → the loop checks in with the
+ * session (it chooses: keep waiting, or close out), and again every this long
+ * it stays stopped. A stopped session is never closed for — only a gone one.
+ */
+export const STALL_NUDGE_MS = 10 * 60_000
 /** Its session gone (pane closed, claude exited) this long → the loop closes the ticket. */
 export const AGENT_GONE_MS = 60_000
 
 /** A fixing phase's own-agent sessions at once — a review's fixes go out in waves of this many. */
 export const FIX_SESSIONS_MAX = 3
-/** A merge sweep, slice report or outcome report silent this long after its dispatch → the loop pauses (phaseStall). */
+/** A slice report or outcome report silent this long after its dispatch → the loop pauses (phaseStall). */
 export const JOB_STALL_MS = 45 * 60_000
+/** A merge sweep silent this long → the loop pauses: longer than the other jobs, since it ends with the codebase's full gate on the tip. */
+export const MERGE_STALL_MS = 90 * 60_000
 /** A review with no verdict this long after it was asked for → the loop pauses (phaseStall). */
 export const REVIEW_STALL_MS = 90 * 60_000
 
@@ -544,6 +587,8 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     mergeDispatchedAt: '',
     mergeReportedAt: '',
     mergeReport: null,
+    tipTickets: [],
+    tipRounds: 0,
     reviewRequestedAt: '',
     reviewKey: null,
     archReviewKey: null,
@@ -686,6 +731,8 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     mergeDispatchedAt: str(raw.mergeDispatchedAt),
     mergeReportedAt: str(raw.mergeReportedAt),
     mergeReport: coerceMergeReport(raw.mergeReport),
+    tipTickets: strs(raw.tipTickets),
+    tipRounds: Number.isInteger(raw.tipRounds) && raw.tipRounds > 0 ? raw.tipRounds : 0,
     reviewRequestedAt: str(raw.reviewRequestedAt),
     reviewKey: str(raw.reviewKey) || null,
     archReviewKey: str(raw.archReviewKey) || null,
@@ -726,7 +773,16 @@ export function coerceMergeReport(raw: any): AutoMergeReport | null {
         .map((u: any) => (typeof u === 'string' ? { pr: u, reason: '' } : { pr: str(u?.pr).trim(), reason: str(u?.reason).trim().slice(0, 300) }))
         .filter((u: { pr: string }) => u.pr)
     : []
-  return { unmerged }
+  return { unmerged, verify: coerceTipVerify(raw.verify) }
+}
+
+/** A tip check off the wire or the disk — null when the sweep reported none. A red word of any spelling is red. */
+export function coerceTipVerify(raw: any): TipVerify | null {
+  if (!raw || typeof raw !== 'object') return null
+  const word = str(raw.status).trim().toLowerCase()
+  const status = word === 'green' || word === 'ok' || word === 'pass' || word === 'passed' ? 'green' : word === 'red' || word === 'fail' || word === 'failed' ? 'red' : word === 'skipped' ? 'skipped' : null
+  if (!status) return null
+  return { status, summary: str(raw.summary).trim().slice(0, 600), tickets: status === 'red' ? [...new Set(strs(raw.tickets).map((k) => k.trim()).filter(Boolean))] : [] }
 }
 
 // ── The world, as one tick sees it ──────────────────────────────────────────
@@ -793,7 +849,8 @@ export type AutoStep =
   | { kind: 'dispatchMerge'; prs: string[] }
   | { kind: 'enterReview' }
   | { kind: 'startReview' }
-  | { kind: 'enterFix'; tickets: string[] }
+  /** `tip`: these are (or include) a red tip's fix tickets — the round counts against TIP_FIX_ROUNDS_MAX. */
+  | { kind: 'enterFix'; tickets: string[]; tip?: boolean }
   | { kind: 'finishLoop' }
   | { kind: 'enterReport' }
   | { kind: 'dispatchReport' }
@@ -899,7 +956,14 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       }
       const watched = watchStep(state, world, pending.filter((k) => !orch.includes(k)))
       if (watched) return watched
-      if (pending.length) {
+      // A review's HITL finding (a decision for the human) never holds the
+      // AFK fixes beside it: once those are done they merge and the run moves
+      // on, and the decision stays open for the human — a plain loop then
+      // waits on it between loops, a plan at its next gate or its end. An
+      // implement step's HITL tickets are different: the human put them in
+      // the step, so the step waits.
+      const holding = state.phase === 'implementing' ? pending : afk
+      if (holding.length) {
         const human = pending.filter((k) => ticket(k)?.hitl)
         const held = solo.filter((k) => !state.dispatched[k] && !ticket(k)?.frontier && !queued.includes(k))
         const note = [
@@ -947,6 +1011,25 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
           detail: `the merge sweep finished but ${pending.join(', ')} did not land${why.length ? ` (${why.join('; ')})` : ''} — Retry step sweeps ${pending.length === 1 ? 'it' : 'them'} again`,
         }
       }
+      // The sweep ran the codebase's gate on the merged tip. Red: its fix
+      // tickets are worked before anything builds on the tip.
+      const verify = state.mergeReport?.verify
+      if (verify?.status === 'red') {
+        const red = verify.tickets.filter((k) => ticket(k) && !finished(ticket(k))).sort(byKey)
+        const said = verify.summary ? `: ${verify.summary}` : ''
+        if (!red.length && !verify.tickets.length) {
+          return { kind: 'pause', reason: 'tip-red', detail: `the merge sweep found the integration tip red and filed no fix ticket${said} — fix it, or Retry step carries on from the tip as it is` }
+        }
+        if (red.length) {
+          if (state.tipRounds >= TIP_FIX_ROUNDS_MAX) {
+            return { kind: 'pause', reason: 'tip-red', detail: `the integration tip is still red after ${state.tipRounds} fix round${state.tipRounds === 1 ? '' : 's'} (${red.join(', ')} open)${said} — fix it, or Retry step carries on from the tip as it is` }
+          }
+          // A plain loop's review is next and has a fix phase of its own: the
+          // tickets ride along with its findings (enterReview keeps them).
+          if (!plan && state.phase === 'merging') return next
+          return { kind: 'enterFix', tickets: red, tip: true }
+        }
+      }
       return next
     }
 
@@ -965,8 +1048,10 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
         return { kind: 'pause', reason: 'review-failed', detail: `review ${state.reviewKey} no longer exists — Retry step starts a new one` }
       }
       if (world.review.status !== 'ticketed') return { kind: 'wait', pending: [state.reviewKey] }
-      const fixes = [...world.review.ticketKeys].sort(byKey)
-      if (fixes.length) return { kind: 'enterFix', tickets: fixes }
+      // A red tip's fix tickets from the loop's own merge are fixed alongside the review's findings.
+      const tip = state.tipTickets.filter((k) => ticket(k) && !finished(ticket(k)))
+      const fixes = [...new Set([...world.review.ticketKeys, ...tip])].sort(byKey)
+      if (fixes.length) return { kind: 'enterFix', tickets: fixes, ...(tip.length ? { tip: true } : {}) }
       // The architectural pass found nothing to fix: straight on to the regular reviewers.
       if (arch) return { kind: 'enterReview' }
       return plan ? nextStep : { kind: 'finishLoop' }
@@ -995,7 +1080,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
 /**
  * The watchdog for the phases that wait on a single session rather than on
  * tickets: a merge sweep, slice report or outcome report that was dispatched
- * and hasn't reported back in JOB_STALL_MS, or a review asked for
+ * and hasn't reported back in JOB_STALL_MS (a sweep: MERGE_STALL_MS), or a review asked for
  * REVIEW_STALL_MS ago with no verdict, pauses the loop with the phase named.
  * Retry step clears the dispatch and the clock (retryStep) and runs it again.
  * The ticket phases have the ticket watchdog; idle and gate don't wait on anything.
@@ -1010,7 +1095,7 @@ export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
     case 'merging':
     case 'merging-fixes':
     case 'arch-merging':
-      return state.mergeDispatchedAt && !state.mergeReportedAt && age > JOB_STALL_MS
+      return state.mergeDispatchedAt && !state.mergeReportedAt && age > MERGE_STALL_MS
         ? pause(`the merge sweep was dispatched ${mins} ago and has not reported back — Retry step sweeps again`)
         : null
     case 'reviewing':
@@ -1139,7 +1224,8 @@ export function planStepRecord(state: AutoLoop, at: string, skipped = ''): PlanS
     stepId: step.id,
     kind: step.kind,
     tickets: ran && step.kind === 'implement' ? state.tickets : [],
-    fixTickets: ran && step.kind === 'review' ? [...state.archTickets, ...state.fixTickets] : [],
+    // A review step's findings — and, for any step, the fix tickets of a red tip its merge sweep found.
+    fixTickets: ran ? [...new Set([...state.archTickets, ...state.fixTickets])] : [],
     prs: ran ? state.prs : [],
     reviewKey: ran && step.kind === 'review' ? state.reviewKey : null,
     ...(ran && step.kind === 'review' && step.review.arch ? { archReviewKey: state.archReviewKey } : {}),
@@ -1188,6 +1274,8 @@ export function stepFields(s: AutoLoop): Partial<AutoLoop> {
     mergeDispatchedAt: s.mergeDispatchedAt,
     mergeReportedAt: s.mergeReportedAt,
     mergeReport: s.mergeReport,
+    tipTickets: s.tipTickets,
+    tipRounds: s.tipRounds,
     reviewRequestedAt: s.reviewRequestedAt,
     reviewKey: s.reviewKey,
     archReviewKey: s.archReviewKey,
@@ -1332,15 +1420,17 @@ export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[]):
       if (stoppedFor >= AGENT_GONE_MS) return { kind: 'forceClose', key, reason: 'its herdr session is gone (pane closed or claude exited)' }
       continue
     }
-    if (!w.nudgedAt) {
-      if (stoppedFor >= STALL_NUDGE_MS) return { kind: 'nudge', key }
-      continue
-    }
-    if (stoppedFor >= STALL_FORCE_MS && world.now - Date.parse(w.nudgedAt) >= STALL_FORCE_MS) {
-      return { kind: 'forceClose', key, reason: `its session stopped with the ticket still open and did not finish it after being prompted to` }
-    }
+    // Still there, so the ticket is its to close: check in, and again every
+    // STALL_NUDGE_MS — a session waiting on its own gate says so and waits on.
+    if (checkInDue(w, stoppedFor, world.now)) return { kind: 'nudge', key }
   }
   return null
+}
+
+/** Stopped STALL_NUDGE_MS, and not checked in with for as long. */
+function checkInDue(w: AutoWatch, stoppedFor: number, now: number): boolean {
+  if (stoppedFor < STALL_NUDGE_MS) return false
+  return !w.nudgedAt || now - Date.parse(w.nudgedAt) >= STALL_NUDGE_MS
 }
 
 /**
@@ -1348,7 +1438,8 @@ export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[]):
  * a fresh phase gets its orchestrators (the tickets shared out between as
  * many as the setting says, never more than there are tickets); then each
  * slot with tickets still open is watched the way watchStep watches a
- * ticket's session — stopped → noted → nudged → replaced; gone → replaced.
+ * ticket's session — stopped → noted → checked in with (again every
+ * STALL_NUDGE_MS); gone → replaced.
  * The first slot that needs something is the tick's step.
  */
 export function orchestratorStep(state: AutoLoop, world: AutoWorld, pending: string[]): AutoStep | null {
@@ -1369,7 +1460,7 @@ function slotStep(o: AutoOrchestrator, index: number, world: AutoWorld, mine: st
       return {
         kind: 'pause',
         reason: 'orchestrator-failed',
-        detail: `${o.runs} ${count > 1 ? `of ${who}'s sessions` : 'orchestrators'} in a row stopped with ${mine.join(', ')} still open — Retry step starts a fresh one`,
+        detail: `${o.runs} ${count > 1 ? `of ${who}'s sessions` : 'orchestrators'} in a row went away with ${mine.join(', ')} still open — Retry step starts a fresh one`,
       }
     }
     return { kind: 'dispatchOrchestrator', index }
@@ -1382,11 +1473,7 @@ function slotStep(o: AutoOrchestrator, index: number, world: AutoWorld, mine: st
   if (seen === 'gone') {
     return stoppedFor >= AGENT_GONE_MS ? { kind: 'restartOrchestrator', index, reason: 'its herdr session is gone (pane closed or claude exited)' } : null
   }
-  if (!o.watch.nudgedAt) return stoppedFor >= STALL_NUDGE_MS ? { kind: 'nudgeOrchestrator', index } : null
-  if (stoppedFor >= STALL_FORCE_MS && world.now - Date.parse(o.watch.nudgedAt) >= STALL_FORCE_MS) {
-    return { kind: 'restartOrchestrator', index, reason: 'it stopped with tickets still open and did not carry on after being prompted to' }
-  }
-  return null
+  return checkInDue(o.watch, stoppedFor, world.now) ? { kind: 'nudgeOrchestrator', index } : null
 }
 
 /**

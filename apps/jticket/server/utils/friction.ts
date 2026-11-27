@@ -109,6 +109,7 @@ export interface Friction {
   repeatedCommands: { command: string; count: number }[]
   /** Non-verification tool calls that took two minutes or more. */
   slowCalls: { at: string; tool: string; subject: string; ms: number }[]
+  /** Context compactions mid-work. One the harness ran on the idle session after its last report ("Compacted while idle") is not counted. */
   compactions: number
   /** Tool calls the session ended without a result for. */
   unfinishedCalls: number
@@ -123,7 +124,7 @@ const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 const oneLine = (s: string, max: number) => s.replace(/\s+/g, ' ').trim().slice(0, max)
 
 /** The auto loop's own prompts into a stopped session (autoNudgePrompt / orchestratorNudgePrompt). */
-const NUDGE = /^jTicket's auto loop is still waiting on /
+const NUDGE = /^jTicket's auto loop (?:is still waiting on |checking in: )/
 const INTERRUPT = /^\[Request interrupted by user/
 /** A tool result too big for the context is written here and read back. */
 const OVERFLOW_READ = /\/\.claude\/projects\/[^/]+\/[^/]+\/tool-results\//

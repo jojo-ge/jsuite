@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { squashMergePr } from '../server/utils/localPrs'
+import { emptyPrHead, squashMergePr } from '../server/utils/localPrs'
 
 let repo: string
 
@@ -97,5 +97,31 @@ describe('squashMergePr', () => {
     expect(result).toMatchObject({ ok: true, mergedAs: 'squash' })
     if (!result.ok) return
     expect(parents(result.commit)).toEqual([base])
+  })
+})
+
+describe('emptyPrHead', () => {
+  it('says a head with no commit its base lacks is empty, and deletes the branch', async () => {
+    git('branch', 'tick', 'gate')
+    git('checkout', '-q', 'main')
+    expect(await emptyPrHead(repo, { head: 'tick', base: 'gate' })).toEqual({ headDeleted: true, headWorktree: null })
+    expect(() => git('rev-parse', '--verify', 'refs/heads/tick')).toThrow()
+  })
+
+  it('leaves a head that is still checked out, and names where', async () => {
+    git('checkout', '-q', '-b', 'tick', 'gate')
+    const empty = await emptyPrHead(repo, { head: 'tick', base: 'gate' })
+    expect(empty?.headDeleted).toBe(false)
+    expect(empty?.headWorktree).toBeTruthy()
+    expect(git('rev-parse', '--verify', 'refs/heads/tick')).toBeTruthy()
+  })
+
+  it('is null for a head with work on it, or a branch that is not there', async () => {
+    git('checkout', '-q', '-b', 'tick', 'gate')
+    commit('a.txt', 'ticket one')
+    git('checkout', '-q', 'main')
+    expect(await emptyPrHead(repo, { head: 'tick', base: 'gate' })).toBeNull()
+    expect(await emptyPrHead(repo, { head: 'nope', base: 'gate' })).toBeNull()
+    expect(git('rev-parse', '--verify', 'refs/heads/tick')).toBeTruthy()
   })
 })

@@ -121,6 +121,25 @@ async function bringsUpstreamHistory(path: string, baseOid: string, headOid: str
 }
 
 /**
+ * A PR with nothing in it: `head` exists and has no commit `base` lacks — a
+ * ticket that found nothing to change, or work that reached the base another
+ * way. There is nothing to merge, so the caller closes the PR instead of
+ * refusing it (a refusal left the auto loop's sweep with a PR it could never
+ * land). The head branch, wholly contained in the base, is deleted unless a
+ * worktree still holds it. null = not empty, or a branch is missing.
+ */
+export async function emptyPrHead(path: string, opts: { head: string; base: string }): Promise<{ headDeleted: boolean; headWorktree: string | null } | null> {
+  const baseOid = await branchOid(path, opts.base)
+  const headOid = await branchOid(path, opts.head)
+  if (!baseOid || !headOid) return null
+  const ahead = Number.parseInt(((await tryGit(path, ['rev-list', '--count', `${baseOid}..${headOid}`])) ?? '').trim(), 10)
+  if (ahead !== 0) return null
+  const headWorktree = await worktreeOf(path, opts.head)
+  const headDeleted = headWorktree ? false : (await tryGit(path, ['branch', '-D', opts.head])) !== null
+  return { headDeleted, headWorktree }
+}
+
+/**
  * Squash-merge `head` onto `base` without touching any working tree, then (on
  * success) delete the head branch. Throws 400/409 for the states a retry can't
  * fix by itself (missing branch, nothing to merge, dirty checkout of base);

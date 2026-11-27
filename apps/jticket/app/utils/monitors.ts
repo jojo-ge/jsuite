@@ -14,8 +14,14 @@
 // `{status, summary, findings}`; each finding becomes a record-only ticket on
 // the run's project (`ticket.monitorFinding`), marked new or recurring against
 // the monitor's previous reported run by its fingerprint. Nothing in a monitor
-// project is ever dispatched; promoting a finding into a build or plan
-// project is a later slice.
+// project is ever dispatched.
+//
+// **Triage**: the run also gives each finding a **priority** — how soon it is
+// worth acting on here: critical, high, medium or low — beside its severity
+// (how bad the tool or the rule says it is; left unsaid, the priority is read
+// off the severity). The ticket is tagged `priority:<level>`, and the run's
+// **Move to build** files the findings at a level and up as work on a new
+// build project (app/utils/monitorPromote.ts).
 //
 // Pure (no Nuxt, no store, no I/O): tests/monitors.test.ts. The store half is
 // server/utils/monitors.ts, the herdr half server/utils/monitorSessions.ts.
@@ -184,6 +190,42 @@ const RUN_STATUSES: readonly string[] = ['running', ...REPORT_STATUSES, 'cancell
 export const MONITOR_SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const
 export type MonitorSeverity = (typeof MONITOR_SEVERITIES)[number]
 
+/**
+ * A finding's **priority** — the run's triage: how soon it is worth acting on
+ * in this codebase, most urgent first. Four levels and no `info`: a finding
+ * that is only a note is `low`. Severity is what the tool or the recipe's rule
+ * says of the problem; priority is what to do about it, and is what Move to
+ * build picks by.
+ */
+export const MONITOR_PRIORITIES = ['critical', 'high', 'medium', 'low'] as const
+export type MonitorPriority = (typeof MONITOR_PRIORITIES)[number]
+
+/** The priority of a finding nobody triaged: its severity, an `info` one as `low`. */
+export function priorityFromSeverity(severity: MonitorSeverity): MonitorPriority {
+  return severity === 'info' ? 'low' : severity
+}
+
+/** A reported priority, read; null when it names none of the four (the caller falls back on the severity). */
+export function coercePriority(v: unknown): MonitorPriority | null {
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : ''
+  if ((MONITOR_PRIORITIES as readonly string[]).includes(s)) return s as MonitorPriority
+  if (s === 'p0' || s === 'urgent' || s === 'blocker') return 'critical'
+  if (s === 'p1') return 'high'
+  if (s === 'p2' || s === 'normal') return 'medium'
+  if (s === 'p3' || s === 'p4' || s === 'info' || s === 'none') return 'low'
+  return null
+}
+
+/** A finding's priority as stored — a ticket filed before runs triaged reads by its severity. */
+export function findingPriority(f: { priority?: unknown; severity: MonitorSeverity }): MonitorPriority {
+  return coercePriority(f.priority) ?? priorityFromSeverity(f.severity)
+}
+
+/** Whether `priority` is at `level` or more urgent — `high` is at `medium` and up, `low` is not. */
+export function atOrAbove(priority: MonitorPriority, level: MonitorPriority): boolean {
+  return MONITOR_PRIORITIES.indexOf(priority) <= MONITOR_PRIORITIES.indexOf(level)
+}
+
 /** A finding the previous run had and this one no longer reports. */
 export interface GoneFinding {
   fingerprint: string
@@ -280,6 +322,10 @@ export interface ReportedFinding {
   /** What makes it the same finding next run — the tool's own id for it, or `rule:path`. */
   fingerprint: string
   severity: MonitorSeverity
+  /** The run's triage — how soon to act on it here. Read off the severity when the session gave none. */
+  priority: MonitorPriority
+  /** One line: why that priority, when it isn't simply the severity's. '' when unsaid. */
+  priorityWhy: string
   /** One line: what is wrong. */
   title: string
   detail: string
@@ -322,8 +368,8 @@ export interface CleanReport {
  * A run session's report, cleaned: a finding with no title is dropped, one
  * whose fingerprint was already reported in this same report is dropped (the
  * first stands), text is trimmed and capped, an unknown severity reads as
- * medium. `error` = `findings` isn't a list — the one thing that makes the
- * report a 400.
+ * medium and a missing or unknown priority as the severity's. `error` =
+ * `findings` isn't a list — the one thing that makes the report a 400.
  */
 export function cleanMonitorReport(raw: unknown): { ok: true; report: CleanReport } | { ok: false; error: string } {
   const b = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
@@ -341,9 +387,12 @@ export function cleanMonitorReport(raw: unknown): { ok: true; report: CleanRepor
       continue
     }
     seen.add(fingerprint)
+    const severity = coerceSeverity(f.severity)
     findings.push({
       fingerprint,
-      severity: coerceSeverity(f.severity),
+      severity,
+      priority: coercePriority(f.priority) ?? priorityFromSeverity(severity),
+      priorityWhy: oneLine(str(f.priorityWhy, 300)),
       title,
       detail: str(f.detail, TEXT_CAP),
       evidence: str(f.evidence, TEXT_CAP),
@@ -358,7 +407,7 @@ export function cleanMonitorReport(raw: unknown): { ok: true; report: CleanRepor
       status: (REPORT_STATUSES as readonly string[]).includes(status) ? (status as MonitorReportStatus) : null,
       summary: str(b.summary, MONITOR_SUMMARY_CAP),
       headOid: /^[0-9a-f]{7,64}$/i.test(str(b.headOid, 64)) ? str(b.headOid, 64) : '',
-      findings: sortBySeverity(findings),
+      findings: sortByPriority(findings),
       dropped,
     },
   }
@@ -367,6 +416,12 @@ export function cleanMonitorReport(raw: unknown): { ok: true; report: CleanRepor
 /** Most severe first; a stable sort, so the session's own order holds within a severity. */
 export function sortBySeverity<T extends { severity: MonitorSeverity }>(findings: T[]): T[] {
   const rank = (f: T) => MONITOR_SEVERITIES.indexOf(f.severity)
+  return [...findings].sort((a, b) => rank(a) - rank(b))
+}
+
+/** Most urgent first, the more severe first within a priority; stable, so the session's order holds after that. */
+export function sortByPriority<T extends { severity: MonitorSeverity; priority?: unknown }>(findings: T[]): T[] {
+  const rank = (f: T) => MONITOR_PRIORITIES.indexOf(findingPriority(f)) * MONITOR_SEVERITIES.length + MONITOR_SEVERITIES.indexOf(f.severity)
   return [...findings].sort((a, b) => rank(a) - rank(b))
 }
 
@@ -389,6 +444,8 @@ export interface TicketMonitorFinding {
   monitor: string // MON-n
   fingerprint: string
   severity: MonitorSeverity
+  /** The run's triage. Absent on a ticket filed before runs triaged — read it with findingPriority. */
+  priority?: MonitorPriority
   /** `new` = the previous reported run didn't have it; `recurring` = it did. */
   state: 'new' | 'recurring'
   /** When, and in which run (PROJ-n), the unbroken streak it is part of began. */
@@ -403,6 +460,8 @@ export interface PreviousFinding {
   fingerprint: string
   title: string
   severity: MonitorSeverity
+  /** What the run before triaged it as — the next run keeps it unless something changed. */
+  priority?: MonitorPriority
   firstSeenAt: string
   firstSeenRun: string
 }
@@ -447,12 +506,33 @@ export function compareToPrevious(
 /** The label every monitor finding ticket carries. */
 export const MONITOR_FINDING_LABEL = 'monitor:finding'
 /** Labels a monitor finding owns on its ticket — replaced wholesale when a re-report updates it. */
-const OWNED_LABEL = /^(severity|monitor):/
+const OWNED_LABEL = /^(severity|priority|monitor):/
+/** The tag a finding ticket's priority shows as: `priority:high`. */
+export const priorityLabel = (priority: MonitorPriority) => `priority:${priority}`
 
 /** A finding ticket's labels. HITL, like every record: nothing takes it. `keep` are the ticket's current labels. */
-export function monitorFindingLabels(f: { severity: MonitorSeverity }, state: 'new' | 'recurring', keep: readonly string[] = []): string[] {
-  const own = ['hitl', MONITOR_FINDING_LABEL, `monitor:${state}`, `severity:${f.severity}`]
+export function monitorFindingLabels(f: { severity: MonitorSeverity; priority?: unknown }, state: 'new' | 'recurring', keep: readonly string[] = []): string[] {
+  const own = ['hitl', MONITOR_FINDING_LABEL, `monitor:${state}`, priorityLabel(findingPriority(f)), `severity:${f.severity}`]
   return [...own, ...keep.filter((l) => l !== 'afk' && l !== 'hitl' && !OWNED_LABEL.test(l))]
+}
+
+/**
+ * A stored finding ticket, read: one filed before runs triaged gets the
+ * priority its severity implies, and the `priority:<level>` tag beside its
+ * other labels. Anything else comes back as it is (the same objects).
+ */
+export function withFindingPriority<T extends { labels?: string[]; monitorFinding?: TicketMonitorFinding }>(ticket: T): T {
+  const f = ticket.monitorFinding
+  if (!f) return ticket
+  const priority = findingPriority(f)
+  const labels = ticket.labels ?? []
+  const tagged = labels.includes(priorityLabel(priority))
+  if (f.priority === priority && tagged) return ticket
+  // Where a report would have put it: in front of the severity tag.
+  const rest = labels.filter((l) => !l.startsWith('priority:'))
+  const severityAt = rest.findIndex((l) => l.startsWith('severity:'))
+  const at = severityAt < 0 ? rest.length : severityAt
+  return { ...ticket, monitorFinding: { ...f, priority }, labels: [...rest.slice(0, at), priorityLabel(priority), ...rest.slice(at)] }
 }
 
 /** A finding ticket's description — markdown. `base` is jTicket's public URL. */
@@ -462,6 +542,7 @@ export function monitorFindingDescription(
   ctx: { monitor: Pick<Monitor, 'key' | 'name'>; run: string; base: string },
 ): string {
   const facts = [
+    `**Priority:** ${f.priority}${f.priorityWhy ? ` — ${f.priorityWhy}` : ''}`,
     `**Severity:** ${f.severity}`,
     standing.state === 'new' ? '**New** this run' : `**Recurring** — first seen in ${standing.firstSeenRun}${standing.firstSeenAt ? ` (${standing.firstSeenAt.slice(0, 10)})` : ''}`,
     ...(f.where ? [`**Where:** \`${f.where.replace(/`/g, "'")}\``] : []),
@@ -530,6 +611,13 @@ export const RUN_STATUS_META: Record<MonitorRunStatus, { label: string; color: '
   alert: { label: 'Alert', color: 'error', icon: 'i-lucide-siren', text: 'text-error' },
   error: { label: 'Could not run', color: 'neutral', icon: 'i-lucide-circle-off', text: 'text-muted' },
   cancelled: { label: 'Cancelled', color: 'neutral', icon: 'i-lucide-circle-slash', text: 'text-muted' },
+}
+
+export const PRIORITY_META: Record<MonitorPriority, { label: string; color: 'error' | 'warning' | 'info' | 'neutral' }> = {
+  critical: { label: 'Critical', color: 'error' },
+  high: { label: 'High', color: 'error' },
+  medium: { label: 'Medium', color: 'warning' },
+  low: { label: 'Low', color: 'neutral' },
 }
 
 export const SEVERITY_META: Record<MonitorSeverity, { label: string; color: 'error' | 'warning' | 'info' | 'neutral' }> = {

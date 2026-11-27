@@ -39,7 +39,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/auto/claim` | Orchestrator claims `{ticket, orchestrator?}` for a subagent; refused past the budget |
 | POST | `/api/projects/:id/auto/hitl` | The human launches the HITL tickets the run is waiting on, `{tickets?}` (none = all) — each in its own herdr tab on the run's hand-off → `{launched, failed}`; 409 when it isn't waiting on a named ticket |
 | POST | `/api/projects/:id/auto/slice-report` | `/jslice-report` reports its slice doc back to the engine |
-| POST | `/api/projects/:id/auto/merge-report` | The merge sweep reports what landed / couldn't |
+| POST | `/api/projects/:id/auto/merge-report` | The merge sweep reports what landed / couldn't, and its one run of the codebase's full gate on the merged tip: `{unmerged: [{pr, reason}], verify: {status: green\|red\|skipped, summary, tickets}}` |
 | POST | `/api/projects/:id/auto/outcome-report` | The outcome-report session reports its doc back; auto then turns off |
 | PUT | `/api/projects/:id/run-plan` | Save the Run setup tab's plan `{steps}` (409 while it runs) |
 | POST / DELETE | `/api/projects/:id/run-plan/build` | Dispatch / cancel the Fable `/jrunplan` session that writes the plan |
@@ -68,7 +68,8 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | GET / PUT / DELETE | `/api/monitors/:key` | One monitor (`MON-n`) plus `previous`, the last reported run's findings / write its recipe `{name?, tool?, purpose?, recipe, access?, sources?, verified?, author?}` / delete it with its runs |
 | POST / DELETE | `/api/monitors/:key/setup` | Dispatch / cancel the Fable `/jmonitor-setup` session that writes the recipe. `POST /api/monitors/discover {repo}` has it propose monitors instead |
 | POST | `/api/monitors/:key/runs` | Run it: a new project of mode `monitor` and one Opus `/jmonitor-run` session (409 for a draft or while one is out) |
-| POST | `/api/projects/:id/monitor-run/report` | The run reports back `{status?, summary?, headOid?, findings: [{fingerprint?, severity?, title, detail?, evidence?, suggestion?, url?, where?}]}` — each finding a record-only ticket, new or recurring. `DELETE /api/projects/:id/monitor-run` cancels the run |
+| POST | `/api/projects/:id/monitor-run/report` | The run reports back `{status?, summary?, headOid?, findings: [{fingerprint?, severity?, priority?, priorityWhy?, title, detail?, evidence?, suggestion?, url?, where?}]}` — each finding a record-only ticket, new or recurring, tagged `priority:critical\|high\|medium\|low` (the run's triage; read off the severity when left out). `DELETE /api/projects/:id/monitor-run` cancels the run |
+| GET / POST | `/api/projects/:id/monitor-run/promote` | **Move to build**: what a move would work with (`findings` with `movable`, `counts` and the new project's `titles` per level) / make a NEW build project and file the findings at a priority and up on it as `bug` tickets `{level: critical\|high\|medium\|low\|all, ticketKeys?, title?, agency?: afk\|hitl}` → `{project, sent, already, refused}` — never into an existing project, and copies: the findings stay on the run and record the ticket they became; one whose work ticket is still open files nothing |
 | GET / POST | `/api/projects/:id/findings/send-back` | Where a review's findings go back to / send `{ticketKeys, to?}`: a review after a build in a graph → AFK `bug` tickets on the build; a plan review → HITL `decision` tickets on its plan (409 when not offered) |
 | GET | `/api/today/github?repo=` | My open PRs with CI rolled up + PRs waiting on my review, via `gh` (drafts left out unless `&drafts=1`; cached — `&force=1` reads GitHub now) |
 | GET / POST | `/api/docs` | List / create docs |

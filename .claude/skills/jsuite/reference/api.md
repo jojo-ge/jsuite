@@ -364,8 +364,16 @@ and start as sessions free; `soloQueue`; `/jimplement`, local PRs) —
 or, in **orchestrated** mode (`project.auto.orchestration`), one Fable 5.2
 `/jorchestrate` session per phase working tickets through Opus 5.5 subagents
 in pooled worktrees — wait for every ticket (finished with no PR → look twice
-more, 20s apart, then skip the merge) → merge sweep on Sonnet 5, which reports
-back via `POST …/auto/merge-report` (a PR it couldn't land pauses the loop) →
+more, 20s apart, then skip the merge) → merge sweep on Sonnet 5 — only the PRs
+it was handed; a conflicted one rebased in a scratch worktree, never the main
+checkout; a refused call never re-run; a PR with no commit its base lacks
+closed as a no-op (`POST /api/prs/:id/merge` → `noop: true`) — which then runs
+the codebase's full gate once on the merged tip and reports back via
+`POST …/auto/merge-report {unmerged: [{pr, reason}], verify: {status:
+green|red|skipped, summary, tickets}}` (a PR it couldn't land pauses the loop;
+a red tip's fix tickets, labelled `auto-loop:tip-red`, are fixed before the
+run builds on the tip — at most `TIP_FIX_ROUNDS_MAX` = 2 rounds, then the
+pause `tip-red`) →
 2-reviewer consensus review on Opus 5.5 high (`reviewers: 2, consensus:
 {projectKey, loop}`; `AUTO_REVIEW_RUNNER`) → implement (3 at once) + merge the
 agreed findings → next loop. With no open
@@ -380,12 +388,18 @@ while it is full (`jt claim` exits 75), other 409/404 mean not claimable; a
 solo ticket's claim is refused. The orchestrator spec-checks each ticket against
 its acceptance criteria before marking it done.
 
-Watchdog: a session stopped with its ticket open for 5m is prompted to finish;
-still stopped 10m later (or its session gone 1m) the loop marks the ticket done
-itself and files the rest as an `auto-loop:carryover` ticket (`Finish KEY: …`)
-that inherits the ticket's blocks; a carryover closed the same way is filed
-HITL. A stalled or vanished orchestrator is replaced (its in-flight tickets
-are re-queued). After every phase-ending step `panesToClean` closes done
+Watchdog: a session stopped with its ticket open for 10m (`STALL_NUDGE_MS`) is
+checked in with — the prompt leaves the choice to it: keep waiting for a check
+or subagent that is still running, mark the ticket done, or close it out as
+stuck — and again every 10m it stays stopped. The loop never closes the ticket
+of a session that is still there. Only a session gone 1m has its ticket marked
+done by the loop, the rest filed as an `auto-loop:carryover` ticket (`Finish
+KEY: …`) that inherits the ticket's blocks; a carryover closed the same way is
+filed HITL. An orchestrator is checked in with the same way and replaced only
+when it has vanished (its in-flight tickets go back to todo, unclaimed). A
+loop-dispatched ticket runs only the checks its own change needs — the full
+gate is the merge sweep's, on the tip. A review's HITL finding never holds the
+AFK fixes beside it. After every phase-ending step `panesToClean` closes done
 tickets' panes and the loop's merge/report panes — never a working/blocked
 agent, an open ticket's pane, or an unlabelled pane. A review's tabs (`review
 K`, `triage K`) are the review watcher's to close.
@@ -595,8 +609,8 @@ half `server/utils/monitors.ts`, sessions `server/utils/monitorSessions.ts`.
 - `POST /api/monitors {repo, purpose, name?}` makes a draft; with `recipe`
   it makes a whole monitor (what the discover session does). 201.
 - `GET /api/monitors/:key` — the monitor plus `previous: {run, reportedAt,
-  findings: [{fingerprint, title, severity}]}`, the last reported run a new
-  one is compared with.
+  findings: [{fingerprint, title, severity, priority}]}`, the last reported
+  run a new one is compared with.
 - `PUT /api/monitors/:key {name?, tool?, purpose?, recipe?, access?,
   sources?, verified?, author?}` — only the fields sent change. A written
   recipe re-hashes `sources`, clears the setup mark and is unverified unless
@@ -614,18 +628,51 @@ half `server/utils/monitors.ts`, sessions `server/utils/monitorSessions.ts`.
   herdr workspace. 409 for a draft, or while a run of that monitor is live;
   a run whose session is gone is closed as `error` first.
 - `POST /api/projects/:id/monitor-run/report {status?, summary?, headOid?,
-  findings: [{fingerprint?, severity?, title, detail?, evidence?,
-  suggestion?, url?, where?}]}` — the run's whole current picture (`[]` when
-  clean; 400 without a `findings` list). `status` is `ok | warn | alert |
-  error` (left out, it is read off the severities; `error` = the check could
-  not run). Each finding becomes a `bug` ticket on the project
-  (`ticket.monitorFinding = {monitor, fingerprint, severity, state,
-  firstSeenAt, firstSeenRun}`; labels `monitor:finding`,
-  `monitor:new|recurring`, `severity:<s>`): `recurring` when the previous
-  reported run had the same fingerprint, else `new`; what it had and this
-  report lacks is `gone`. Answers `{status, findings: [{ticket, fingerprint,
-  state, severity}], gone, comparedTo, dropped}`. A second report replaces
-  the first.
+  findings: [{fingerprint?, severity?, priority?, priorityWhy?, title,
+  detail?, evidence?, suggestion?, url?, where?}]}` — the run's whole
+  current picture (`[]` when clean; 400 without a `findings` list). `status`
+  is `ok | warn | alert | error` (left out, it is read off the severities;
+  `error` = the check could not run). Each finding becomes a `bug` ticket on
+  the project (`ticket.monitorFinding = {monitor, fingerprint, severity,
+  priority, state, firstSeenAt, firstSeenRun}`; labels `monitor:finding`,
+  `monitor:new|recurring`, `priority:<p>`, `severity:<s>`): `recurring` when
+  the previous reported run had the same fingerprint, else `new`; what it
+  had and this report lacks is `gone`. Answers `{status, findings: [{ticket,
+  fingerprint, state, severity, priority}], gone, comparedTo, dropped}`. A
+  second report replaces the first.
+- **Priority** is the run's triage — `critical | high | medium | low`: how
+  soon to act on a finding in this codebase, where `severity` (which also
+  has `info`) is how bad the tool or the recipe's rule says it is. The run
+  sets it by the recipe's **Triage** section, else from the severity moved
+  at most one level, and keeps a recurring finding's (`previous`). Left out
+  of a report it is read off the severity (`info` → `low`); `priorityWhy` is
+  one line for when the two differ. Findings are ordered most urgent first.
+- `GET /api/projects/:id/monitor-run/promote` — what **Move to build**
+  would work with: `{offered, why, monitor, findings: [{key, title,
+  priority, severity, state, movable, work, note}], counts: {critical, high,
+  medium, low: {findings, movable}}, titles: {critical, high, medium,
+  low}}`. `titles` is what the new build project is called per level when
+  the request names none; `work` is the ticket an earlier move made for the
+  same fingerprint (in any run of the monitor). Not offered for a run that
+  is out or never reported.
+- `POST /api/projects/:id/monitor-run/promote {level?, ticketKeys?, title?,
+  agency?}` — `level` is `critical | high | medium | low | all`: every
+  finding at that priority and up (`ticketKeys` alone names findings; beside
+  a level it narrows it). Every move makes a **new build project** in the
+  run's codebase (`title`, else `<monitor> fixes — <level> · <date>`) —
+  there is no way to file into a project that already exists — and each
+  finding becomes a `bug` ticket on it (AFK, or `agency: "hitl"`; labels
+  `monitor:promoted`, `priority:<p>`, `severity:<s>`; a link back in its
+  description). The finding is copied,
+  not moved — it stays on the run, which the next run compares against —
+  and records the ticket it became (`ticket.promoted = {ticketId, ticketKey,
+  projectId, at}`). A fingerprint whose work ticket is still open files
+  nothing (`already`); it is moved again only when that ticket was closed
+  before this run reported. With nothing to move no project is made
+  (`project: null`). Starts nothing. 400 with no level or keys; 409 for a
+  project that isn't a reported monitor run. Answers `{project: {id, key,
+  title, url} | null, level, sent: [{key, ticketKey, priority}], already,
+  refused}`.
 - `DELETE /api/projects/:id/monitor-run` cancels a running run (its tab is
   closed, the project stays, status `cancelled`). `DELETE /api/projects/:id`
   on a monitor project removes the run and its finding tickets.

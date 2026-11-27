@@ -231,8 +231,23 @@ Done when the project holds exactly the work its one roll-up PR should carry.
   step with a **merge** step between them — the validator refuses anything
   else. Layer the blocker graph: everything unblocked first, then what it
   frees, a merge between each layer.
-- **Merge** after every implement step whose work a later step builds on,
-  and before every review (a review reads the integration branch).
+- **Merge after every implement step** — that is the default — and before
+  every review (a review reads the integration branch). Every ticket branch is
+  cut from the integration tip of the moment, so two implement steps with no
+  merge between them build side by side on a tip that lacks the other's work:
+  one run that put four steps before a single merge had 12 of 19 PRs conflict
+  and a 38-minute sweep. Leave the merge out between two implement steps only
+  when you have checked that the second step's tickets touch none of the
+  files the first's do. The merge sweep also runs the codebase's full gate
+  once on the merged tip (tickets run only the checks their own change
+  needs), so a merge is where breakage between tickets is caught and fixed
+  before the next step builds on it.
+- **Tickets that edit the same file don't run side by side.** Each added row
+  in a register (an ADR index, a guard list, a route table, the same
+  paragraph of `CLAUDE.md`) conflicts with the next at merge. Put such
+  tickets in one orchestrator lane or in successive steps — the queue order
+  inside a step does not serialise them — or say in each ticket which row,
+  number or section is its own.
 - **Reviews are for drift and breakage, not polish.** Reviewing after every
   step breeds out-of-scope work. Guidance, not law — scale it to the project:
   on a large board, two or three implement steps and roughly ten landed

@@ -428,11 +428,11 @@ describe('the menu', () => {
     expect(graphSummary(view([], [])).done).toBe(false)
   })
 
-  it('lays the thumbnail out a row per layer, each row centred', () => {
+  it('lays the thumbnail out a column per layer, each column centred', () => {
     const t = graphThumbnail(graph([node('a', 'standard'), node('b', 'standard'), node('c', 'prreview')], [['a', 'b'], ['a', 'c']]))
     expect([t.cols, t.rows]).toEqual([2, 2])
-    expect(t.nodes).toEqual([{ id: 'a', x: 1, y: 0.5 }, { id: 'b', x: 0.5, y: 1.5 }, { id: 'c', x: 1.5, y: 1.5 }])
-    expect(t.edges[0]).toEqual({ from: 'a', to: 'b', x1: 1, y1: 0.5, x2: 0.5, y2: 1.5 })
+    expect(t.nodes).toEqual([{ id: 'a', x: 0.5, y: 1 }, { id: 'b', x: 1.5, y: 0.5 }, { id: 'c', x: 1.5, y: 1.5 }])
+    expect(t.edges[0]).toEqual({ from: 'a', to: 'b', x1: 0.5, y1: 1, x2: 1.5, y2: 0.5 })
     expect(graphThumbnail(graph([], []))).toEqual({ cols: 1, rows: 1, nodes: [], edges: [] })
   })
 })

@@ -6,15 +6,18 @@
 // /retro skill that reads the project's sessions and reports findings to the
 // Retro tab. Once done the button is a badge; Reopen lives in the ⋯ menu.
 import type { Project, Ticket } from '~/composables/useTracker'
-import { doneBlocker, retroBlocker } from '~/utils/projectDone'
+import { doneBlocker, openAtDone, openAtDoneWarning, retroBlocker } from '~/utils/projectDone'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()
 const { busy, markDone } = useProjectDone()
 const route = useRoute()
 const router = useRouter()
 
-const open = computed(() => props.tickets.filter((t) => !isFinished(t.status)))
-const allFinished = computed(() => props.tickets.length > 0 && !open.value.length)
+// What the mark would leave unfinished — the same list the endpoint answers (openAtDone).
+const open = computed(() => openAtDone(props.tickets, props.project.mode))
+const STATUS_WORD: Record<string, string> = { todo: 'to do', in_progress: 'in progress' }
+const OPEN_SHOWN = 8
+const allFinished = computed(() => props.tickets.length > 0 && props.tickets.every((t) => isFinished(t.status)))
 const blocker = computed(() => doneBlocker(props.project))
 const noRetro = computed(() => retroBlocker(props.project))
 const retroOut = computed(() => !!props.project.retro?.running)
@@ -65,14 +68,19 @@ const doneOn = computed(() =>
           <span class="font-medium">{{ project.title }}</span> moves to the projects board's Done section and stays there until you reopen it.
           Nothing is deleted, closed or merged.
         </p>
-        <UAlert
-          v-if="open.length"
-          color="warning"
-          variant="subtle"
-          icon="i-lucide-triangle-alert"
-          :title="`${open.length} ticket${open.length === 1 ? ' is' : 's are'} still open`"
-          :description="`${open.slice(0, 6).map((t) => t.key).join(', ')}${open.length > 6 ? ` and ${open.length - 6} more` : ''} — left as ${open.length === 1 ? 'it is' : 'they are'}; the project counts as done anyway.`"
-        />
+        <UAlert v-if="open.length" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="openAtDoneWarning(open)">
+          <template #description>
+            <ul class="mt-1 flex flex-col gap-0.5">
+              <li v-for="t in open.slice(0, OPEN_SHOWN)" :key="t.key" class="flex items-baseline gap-2">
+                <span class="shrink-0 font-mono text-xs">{{ t.key }}</span>
+                <span class="min-w-0 flex-1 truncate">{{ t.title }}</span>
+                <span class="shrink-0 text-xs opacity-80">{{ STATUS_WORD[t.status] ?? t.status }}</span>
+              </li>
+              <li v-if="open.length > OPEN_SHOWN" class="text-xs opacity-80">and {{ open.length - OPEN_SHOWN }} more</li>
+            </ul>
+            <p class="mt-1.5">Left as {{ open.length === 1 ? 'it is' : 'they are' }} — the project counts as done anyway.</p>
+          </template>
+        </UAlert>
         <div class="rounded-md border border-default bg-elevated/40 px-3 py-2.5">
           <UCheckbox v-model="withRetro" :disabled="!!noRetro || retroOut" label="Run the retro" />
           <p class="mt-1.5 text-muted">

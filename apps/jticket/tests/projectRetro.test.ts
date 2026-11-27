@@ -114,6 +114,38 @@ describe('Mark done', () => {
     expect(dispatch).not.toHaveBeenCalled()
   })
 
+  it('answers the tickets it was closed over — the mark never waits on them', async () => {
+    const project = seed()
+    const store = storeMod.loadStore()
+    const ticket = (key: string, status: string, extra: Record<string, unknown> = {}) =>
+      ({ id: storeMod.newId('tick'), key, title: `${key} title`, status, projectId: project.id, labels: [], ...extra }) as any
+    store.tickets = [
+      ticket('TICK-432', 'in_progress'),
+      ticket('TICK-341', 'merged'),
+      ticket('TICK-12', 'todo'),
+      // A ticket-plan draft, and another project's ticket: neither is this project's open work.
+      ticket('TICK-500', 'todo', { plannedFor: 'node-1' }),
+      ticket('TICK-501', 'todo', { projectId: 'someone-else' }),
+    ]
+    storeMod.saveStore(store)
+    const res = await retro.markProjectDone('PROJ-1', { retro: false })
+    expect(stored().doneAt).toBeTruthy()
+    expect(res.open).toEqual([
+      { key: 'TICK-12', title: 'TICK-12 title', status: 'todo' },
+      { key: 'TICK-432', title: 'TICK-432 title', status: 'in_progress' },
+    ])
+    // Nothing about the tickets changed.
+    expect(storeMod.loadStore().tickets.find((t) => t.key === 'TICK-432')?.status).toBe('in_progress')
+  })
+
+  it('answers no open tickets for a project with none left', async () => {
+    seed()
+    const store = storeMod.loadStore()
+    store.tickets = []
+    storeMod.saveStore(store)
+    expect((await retro.markProjectDone('PROJ-1', { retro: false })).open).toEqual([])
+  })
+
   it('pressing it again keeps the first stamp', async () => {
     seed({ doneAt: '2026-11-01T00:00:00.000Z' })
     const res = await retro.markProjectDone('PROJ-1', { retro: false })

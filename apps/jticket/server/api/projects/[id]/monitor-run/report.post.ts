@@ -9,6 +9,9 @@
 //     fingerprint?: string,   // what makes it the same finding next run — reuse the
 //                             // previous run's (GET /api/monitors/:key → previous)
 //     severity?: 'critical' | 'high' | 'medium' | 'low' | 'info',
+//     priority?: 'critical' | 'high' | 'medium' | 'low',  // the run's triage: how soon to
+//                             // act on it here — left out, read off the severity
+//     priorityWhy?: string,   // one line, when the priority isn't simply the severity's
 //     title: string,          // one line (required)
 //     detail?: string, evidence?: string, suggestion?: string,
 //     url?: string,           // the finding in the tool
@@ -16,11 +19,12 @@
 //   }]                        // [] = nothing found
 // }
 //
-// Each finding becomes a record-only ticket on the project, marked new or
-// recurring against the monitor's previous reported run; what that run had
+// Each finding becomes a record-only ticket on the project, tagged
+// `priority:<level>` and marked new or recurring against the monitor's
+// previous reported run; what that run had
 // and this one doesn't is kept as `gone`. A second report replaces the first.
 // 400 when `findings` isn't a list, 409 when the project is not a monitor run.
-// Returns { status, findings: [{ticket, fingerprint, state, severity}], gone, comparedTo, dropped, wasRunning }.
+// Returns { status, findings: [{ticket, fingerprint, state, severity, priority}], gone, comparedTo, dropped, wasRunning }.
 export default defineEventHandler(async (event) => {
   const body = await readBody(event)
   const store = loadStore()

@@ -33,7 +33,9 @@ the server starts when they ask for it. jTicket is
 
 Every call below goes through `jt` (on PATH after `./jsuite setup`; else
 `bin/jt` in the jSuite checkout; `jt help`), every endpoint included. It
-prints a ticket or project as JSON, lists as tab-separated rows (`--json` for raw), reads a
+prints a ticket or project as JSON — `jt set` too, the ticket as updated — and lists
+(`jt ls`, `jt prs`, `jt projects`) as tab-separated rows (`--json` for raw, which is what
+`jq` needs), reads a
 field from a file with `field=@file.md`, and reaches any endpoint without a verb as
 `jt get|post|patch|put|delete PATH [JSON]`.
 
@@ -139,11 +141,25 @@ Standard `/implement` discipline, plus the project's own conventions — read th
 touching.
 
 - Use `/tdd` where possible, at pre-agreed seams.
-- Typecheck regularly; run single test files as you go; run the full suite once at the end.
+- Typecheck regularly; run single test files as you go.
 - Scope the change to the ticket. Work you discover that belongs to a *different* ticket
   goes on the board (§6), not into this diff.
 - Once done, use `/code-review` to review the work — unless the hand-off comes from an
   orchestrator (jTicket's orchestrated auto loop), which spec-checks it instead.
+- **The order of checks is fixed**: the specs for the files you touched, lint and
+  typecheck while you work → commit → `/code-review` → apply its fixes → only then the
+  codebase's full pre-PR gate, **once**. Review almost always changes the tree, so a
+  full run started before it is a run you repeat — and on a loaded machine each full run
+  queues for minutes.
+- **Dispatched by jTicket's auto loop** (the hand-off says so): skip the full gate
+  altogether, unless the ticket's acceptance criteria ask for a full run. The loop's
+  merge sweep runs it once on the integration branch, where the tickets' work meets, and
+  a red tip becomes a fix ticket there. Your checks are the ones your change needs.
+- **A check that is running is never cut short.** Wait for it — in the foreground, or by
+  ending your turn until its notification arrives. Never stop it, skip it, or tear down
+  the worktree under it to close the ticket sooner; never file a ticket whose only job
+  is to run a check; and when a full run fails under load, rerun only the files that
+  failed, on their own, and say which passed alone.
 
 ### Commits and the PR
 
@@ -195,7 +211,8 @@ that lands a few seconds later is skipped: never merged, never reviewed.
    `in_progress` throughout. Reword the description (`PATCH /api/prs/PR-n`) if the change
    grew.
 4. **Mark the ticket `done`** (§5) only once the PR is open **and** the work is complete —
-   acceptance criteria met, suite green. That PATCH is the last step. Under an
+   acceptance criteria met, your checks green and none still running. That PATCH is the
+   last step. Under an
    orchestrator, the orchestrator marks it done after its spec check: your last step is
    the report back.
 
@@ -254,16 +271,20 @@ On the **local PR** path this PATCH comes **after** the PR is open (§4) — con
 before sending `status:"done"`. Recording the resolution earlier is fine; send it without
 `status` until the PR exists.
 
-Only mark `done` when the acceptance criteria are actually met and the suite is green. If
-they aren't, leave it `in_progress` — with its PR open, if you opened one — record what's
-left in the resolution, and say so.
+Only mark `done` when the acceptance criteria are actually met and your checks are green.
+If they aren't, leave it `in_progress` — with its PR open, if you opened one — record
+what's left in the resolution, and say so.
 
 **Dispatched by jTicket's auto loop** (the hand-off says so): nobody is watching the pane,
-and the loop waits on this ticket, so it always ends `done`. If the criteria can't be met,
-record what's done and what's left in the resolution, file the remainder as a new AFK
-ticket in the same project (§6), and mark this one `done` anyway. End the turn with the
-ticket `done` and no question pending. A session that stops with the ticket open gets
-prompted to finish, and then has the ticket closed for it.
+and the loop waits on this ticket, so it ends `done` and never with a question pending. If
+the criteria can't be met, record what's done and what's left in the resolution, file the
+remainder as a new AFK ticket in the same project (§6), and mark this one `done` anyway.
+That is for work that cannot be finished — **not** for a check that is still running or
+queued: wait for it. A session that stops with its ticket open is checked in with every
+10 minutes ("jTicket's auto loop checking in…") and the choice is yours each time: still
+waiting on your own run → say so and keep waiting; finished → PR open, mark it done;
+stuck → close it out as above. The loop never closes the ticket of a session that is
+still there.
 
 ## 6. Advance the board
 
@@ -285,6 +306,14 @@ the frontier is now. Then ask whether to take the next ticket; default to one ti
 invocation rather than draining the project unasked.
 
 ## Gotchas
+
+- **The Bash tool's shell is zsh, on macOS.** Write `"${B}:path"` with braces
+  (`git show "${B}:app/x.ts"`) — `$B:app` reads `:a` as a modifier and mangles the path.
+  Quote globs and brackets (`--include="*.ts"`, `'62[78]'`). A command held in a variable
+  doesn't split: use a function. There is no `timeout`/`gtimeout`, and a bare `sleep` is
+  refused: bound a wait with the command's own flag or a Monitor until-loop.
+- **`cd` out of a worktree before you remove it** — to the main checkout — or the next
+  command fails on a working directory that no longer exists.
 
 - **PATCH replaces arrays wholesale** — `blockedBy`, `labels`, `acceptanceCriteria`. Read,
   append, write back.

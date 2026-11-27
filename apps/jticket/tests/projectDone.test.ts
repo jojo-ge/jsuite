@@ -5,6 +5,8 @@ import {
   coerceDoneAt,
   coerceProjectRetro,
   doneBlocker,
+  openAtDone,
+  openAtDoneWarning,
   projectDoneState,
   retroBlocker,
 } from '../app/utils/projectDone'
@@ -32,6 +34,43 @@ describe('projectDoneState — the explicit mark, then the old inference', () =>
   it('an unmarked project with open tickets, or none at all, is open', () => {
     expect(projectDoneState({}, open)).toBeNull()
     expect(projectDoneState({}, [])).toBeNull()
+  })
+})
+
+describe('openAtDone — what marking a project done leaves unfinished', () => {
+  const t = (key: string, status: string, extra: Record<string, unknown> = {}) => ({ key, title: `${key} title`, status, ...extra })
+
+  it('lists the tickets that are neither done nor merged, in key order', () => {
+    const tickets = [t('TICK-432', 'in_progress'), t('TICK-9', 'todo'), t('TICK-341', 'done'), t('TICK-342', 'merged')]
+    expect(openAtDone(tickets, 'standard')).toEqual([
+      { key: 'TICK-9', title: 'TICK-9 title', status: 'todo' },
+      { key: 'TICK-432', title: 'TICK-432 title', status: 'in_progress' },
+    ])
+  })
+
+  it('is empty when every ticket is finished, or there are none', () => {
+    expect(openAtDone([t('TICK-1', 'done'), t('TICK-2', 'merged')], 'standard')).toEqual([])
+    expect(openAtDone([], 'plan')).toEqual([])
+  })
+
+  it('leaves out ticket-plan drafts — they are not work yet', () => {
+    const tickets = [t('TICK-1', 'todo', { plannedFor: 'node-1' }), t('TICK-2', 'todo', { plannedFor: null }), t('TICK-3', 'todo')]
+    expect(openAtDone(tickets, 'plan').map((x) => x.key)).toEqual(['TICK-2', 'TICK-3'])
+  })
+
+  it("leaves out a record-only project's tickets — findings, not work", () => {
+    expect(openAtDone([t('TICK-1', 'todo')], 'planreview')).toEqual([])
+    expect(openAtDone([t('TICK-1', 'todo')], 'monitor')).toEqual([])
+    // A PR review project's findings are fixable tickets: they count.
+    expect(openAtDone([t('TICK-1', 'todo')], 'prreview')).toHaveLength(1)
+  })
+
+  it('warns in one line, and says nothing with nothing open', () => {
+    expect(openAtDoneWarning([])).toBe('')
+    expect(openAtDoneWarning(openAtDone([t('TICK-1', 'todo')]))).toBe('1 ticket is still open — it leaves Today once the project is done')
+    expect(openAtDoneWarning(openAtDone([t('TICK-1', 'todo'), t('TICK-2', 'in_progress'), t('TICK-3', 'todo')]))).toBe(
+      '3 tickets are still open — they leave Today once the project is done',
+    )
   })
 })
 

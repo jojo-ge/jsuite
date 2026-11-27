@@ -191,7 +191,80 @@ describe('verification', () => {
   it('surfaces verification hidden in a slow or hook-printed commit', () => {
     expect(call('git commit -m "x"', 'ok', { durationMs: 1000 })).toBeNull()
     expect(call('git commit -m "x"', '[main abc] x', { durationMs: 20_000 })).toMatchObject({ hidden: true, category: 'guards' })
+    expect(call('git -C /wt -c user.name=t commit -m "x"', '[main abc] x', { durationMs: 20_000 })).toMatchObject({ hidden: true })
+    // Staging the hook file is not a commit.
+    expect(call('git add .husky/pre-commit && git status', 'husky', { durationMs: 20_000 })).toBeNull()
+    // The run shown is the commit, whatever else the line did around it.
+    expect(call("printf 'x\\n' > probe.ts; git add probe.ts; git commit -qm probe; ls -la", 'husky > pre-commit\n✖ 1 problem (1 error, 0 warnings)', { durationMs: 4000, isError: true })).toMatchObject({ hidden: true, category: 'lint', command: 'git commit -qm probe' })
+    expect(call("git add -A && git commit -q -F - <<'EOF'\nTICK-9 fix tests/a.test.ts --only fe\nEOF", '[main abc] x', { durationMs: 8000 })).toMatchObject({ hidden: true, scope: 'whole', command: "git commit -q -F - <<'EOF'" })
+    // What the hook ran is read off its output, never off the commit message.
+    expect(call('git commit -m "TICK-9 vitest --only fe e2e test"', '[main abc] x', { durationMs: 20_000 })).toMatchObject({ hidden: true, category: 'guards', runner: '', scope: 'whole' })
     expect(call('git commit -m "x"', 'husky > pre-commit\n Test Files  3 passed (3)\n Duration 4.0s', { durationMs: 6000 })).toMatchObject({ hidden: true, category: 'test', runner: 'vitest' })
+  })
+
+  it('counts a command only when it invokes a runner, not when it names one', () => {
+    // What the PROJ-13 / PROJ-14 digests called lint, typecheck, e2e and guards runs.
+    for (const command of [
+      'jt set TICK-334 status=done resolution=@lint-and-typecheck.md',
+      'jt set TICK-342 status=done resolution="eslint and vue-tsc green; bin/check passed"',
+      'jt post /api/import @e2e-test-tickets.json',
+      'jt patch /api/tickets/TICK-9 \'{"resolution":"ran pnpm test and bin/check"}\'',
+      'git commit -q -m "TICK-336 Address review: e2e runner test covers the sandbox path"',
+      'git add -A && git commit -q -m "TICK-342 style(hooks): eslint formatting of .gitleaks.toml"',
+      'wc -l test/e2e/login.test.ts',
+      'chmod +x gates.sh bin/check',
+      'docker compose -p tnt-wt-tick-334 -f docker-compose.wt.yml ps',
+      "perl -pe 's/\\e\\[[0-9;]*m//g' check-final.log",
+      "jq '.scripts.lint' package.json",
+      'cat logs/vitest.log | grep -c eslint',
+      'ls node_modules/.bin/vitest && echo "pnpm test would run it"',
+      'rg -n "vue-tsc|bin/check" CLAUDE.md',
+      'curl -s localhost:43000/api/tickets/TICK-9 | jq .status',
+      'npm view vitest version; pnpm why eslint; pnpm install --frozen-lockfile',
+      // A command substitution cut at its `||`: the path it lists is not the program.
+      'f=$(ls node_modules/@antfu/eslint-config/dist/index.mjs 2>/dev/null || ls node_modules/@antfu/eslint-config/dist/*.mjs | head -1); grep -n trustPolicy "$f"',
+    ]) {
+      // (A quick commit: a slow one may hide a hook's run — the next test.)
+      expect(call(command, '', { durationMs: 1000 }), command).toBeNull()
+    }
+    // A loop, tail or filter over a gate's log waits on the gate; it is not a run of it.
+    expect(call("until grep -q '\\[exit' sweep.log; do sleep 10; done; tail -30 sweep.log", 'bin/check: all 28 guards green\n Test Files  3 passed (3)')).toBeNull()
+    expect(call('until ! pgrep -f bin/check >/dev/null; do sleep 5; done')).toBeNull()
+    expect(call('tail -f check-final.log')).toBeNull()
+  })
+
+  it('finds the runner behind wrappers, in any segment of a compound line', () => {
+    expect(call('cd /wt && FOO=1 pnpm --filter jticket exec vitest run tests/a.test.ts 2>&1 | tail -20', VITEST_ONE)).toMatchObject({ category: 'test', runner: 'vitest', scope: 'filtered', command: 'pnpm --filter jticket exec vitest run tests/a.test.ts 2>&1' })
+    expect(call('docker compose -p wt -f docker-compose.wt.yml exec -T -e CI=1 app pnpm vitest run', VITEST_OK)).toMatchObject({ category: 'test', scope: 'whole' })
+    expect(call(`C=app-1; docker exec "$C" sh -c "pkill -f 'vitest'; pnpm vitest run" | sed 's/[0-9;]*m//g'`, VITEST_OK)).toMatchObject({ category: 'test', runner: 'vitest' })
+    expect(call('DC="docker compose -p wt"; ${=DC} exec -T app bin/check')).toMatchObject({ category: 'guards', runner: 'bin/check' })
+    expect(call("bash -lc 'cd /app && npx eslint app server'")).toMatchObject({ category: 'lint', runner: 'eslint' })
+    expect(call('if ! timeout 600 bin/check; then echo red; fi')).toMatchObject({ category: 'guards' })
+    expect(call('(cd apps/jticket && pnpm nuxt typecheck) > tc.log 2>&1')).toMatchObject({ category: 'typecheck' })
+    expect(call('nohup bin/check > check-final.log 2>&1 &')).toMatchObject({ category: 'guards', runner: 'bin/check' })
+    expect(call('python3 -m pytest tests/test_cart.py', '===== 4 passed in 0.50s =====')).toMatchObject({ category: 'test', runner: 'pytest', scope: 'filtered' })
+    expect(call('node --test')).toMatchObject({ category: 'test' })
+    // The codebase's own scripts.
+    expect(call('bin/test-fe app/components/Foo.test.ts')).toMatchObject({ category: 'test', runner: 'bin/test-fe', scope: 'filtered' })
+    expect(call('bin/test-unit')).toMatchObject({ category: 'test', runner: 'bin/test-unit', scope: 'whole' })
+    expect(call('./bin/test-e2e --workers 1')).toMatchObject({ category: 'e2e', runner: 'bin/test-e2e' })
+    // Rule order still decides between segments: the e2e run outranks the lint before it.
+    expect(call('pnpm eslint . && pnpm exec playwright test')).toMatchObject({ category: 'e2e' })
+    // A path that merely contains a runner's name does not change the category of the run that reads it.
+    expect(call('pnpm test -- tests/e2e/login.test.ts', VITEST_ONE)).toMatchObject({ category: 'test', scope: 'filtered' })
+  })
+
+  it("lets a codebase's own rule match anywhere in an invocation, but still not in a string or a data command", () => {
+    const own = compileRules([{ id: 'sweep', category: 'guards', pattern: String.raw`\bverification-sweep\b` }, { id: 'fe-only', category: 'test', pattern: String.raw`--only\s+fe\b` }, ...DEFAULT_VERIFICATION_RULES])
+    const run = (command: string) => classifyVerification({ id: 'x', name: 'Bash', input: { command }, at: T(0), resultAt: T(10), durationMs: 10_000, isError: false, resultText: '', background: false, agentId: '' }, own)
+    expect(run('./tnt verification-sweep --only fe')).toMatchObject({ category: 'guards', rule: 'sweep' })
+    expect(run('cd "$(tnt slot path 2)" && tnt verification-sweep')).toMatchObject({ rule: 'sweep' })
+    expect(run('./tnt sweep --only fe')).toMatchObject({ category: 'test', rule: 'fe-only' })
+    expect(classifyVerification({ id: 'x', name: 'Bash', input: { command: 'git commit -m "ran tnt verification-sweep --only fe"' }, at: T(0), resultAt: T(1), durationMs: 1000, isError: false, resultText: '', background: false, agentId: '' }, own)).toBeNull()
+    expect(run('cat verification-sweep.log')).toBeNull()
+    expect(run('jt set TICK-1 status=done resolution="verification-sweep green"')).toBeNull()
+    // Without the codebase's rule the sweep is not a known runner.
+    expect(call('./tnt verification-sweep --only fe')).toBeNull()
   })
 
   it('parses runner summaries', () => {
@@ -202,6 +275,17 @@ describe('verification', () => {
 
 describe('metricsOf', () => {
   const opts = { prices: DEFAULT_PRICES }
+
+  it('does not read an idle compaction as a human turn or as time spent waiting on one', () => {
+    const b = new TranscriptBuilder('m0').prompt(T(0), 'Implement TICK-7').assistant(T(60), { text: 'Done — PR-9' })
+    // 55 minutes after the final report the harness compacts the idle session.
+    b.lines.push(JSON.stringify({ type: 'system', subtype: 'compact_boundary', timestamp: T(3360), content: 'Conversation compacted' }))
+    b.lines.push(JSON.stringify({ type: 'user', isCompactSummary: true, timestamp: T(3360), message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.' } }))
+    b.lines.push(JSON.stringify({ type: 'system', subtype: 'informational', timestamp: T(3360), content: 'Compacted while idle, before the prompt cache expired' }))
+    const t = parseTranscript(b.text(), { id: 'm0', path: '' })
+    expect(t).toMatchObject({ compactions: 0, idleCompactions: 1 })
+    expect(metricsOf(t, opts)).toMatchObject({ humanTurns: 1, humanWaitMs: 0 })
+  })
 
   it('finds coding start, the PR, verification totals and human wait', () => {
     const b = new TranscriptBuilder('m1')
