@@ -204,10 +204,15 @@ defineExpose({ writtenCount, copyNotes })
 <template>
   <!-- print: classes undo the app layout (a fixed-height column that scrolls
        inside) so the article flows across pages, and drop everything that is
-       not the article — see the print rules in documents.css. -->
-  <div class="flex min-h-0 flex-1 print:block">
-    <main ref="scroller" class="scroll-thin min-w-0 flex-1 overflow-y-auto print:overflow-visible" @scroll.passive="onScroll">
-      <article class="jx-article mx-auto max-w-[760px] px-6 py-12 pb-24 print:max-w-none print:p-0">
+       not the article — see the print rules in documents.css.
+       Both widths are container queries, not window ones, so the article reads
+       the same in a full-width page and in a narrower pane:
+       under 672px the notes rail lays over the article instead of squeezing
+       it, and under 848px (760 + a 44px note-button gutter each side) the
+       article keeps a left gutter so the note buttons stay clickable. -->
+  <div class="@container relative flex min-h-0 flex-1 print:block">
+    <main ref="scroller" class="@container scroll-thin min-w-0 flex-1 overflow-y-auto print:overflow-visible" @scroll.passive="onScroll">
+      <article class="jx-article mx-auto max-w-[760px] px-6 py-12 pb-24 sm:@max-[848px]:pl-14 print:max-w-none print:p-0">
         <header class="mb-10">
           <p v-if="doc.kicker" class="mb-2 text-[12px] font-semibold uppercase tracking-widest text-primary">
             {{ doc.kicker }}
@@ -251,7 +256,7 @@ defineExpose({ writtenCount, copyNotes })
       </article>
     </main>
 
-    <aside v-if="railOpen" class="flex w-[340px] shrink-0 flex-col border-l border-default print:hidden">
+    <aside v-if="railOpen" class="flex w-[340px] shrink-0 flex-col border-l border-default @max-2xl:absolute @max-2xl:inset-y-0 @max-2xl:right-0 @max-2xl:z-10 @max-2xl:w-full @max-2xl:max-w-[340px] @max-2xl:bg-default @max-2xl:shadow-lg print:hidden">
       <NotesRail
         ref="rail"
         v-model:general="general"

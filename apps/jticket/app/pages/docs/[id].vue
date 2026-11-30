@@ -3,6 +3,7 @@ import type { Doc } from '~/composables/useTracker'
 import type { Explainer } from '@jsuite/documents/types'
 
 const route = useRoute()
+const router = useRouter()
 const { docs, projects, updateDoc, deleteDoc, refresh } = useTracker()
 
 // The route param is a doc key (e.g. DOC-1) or id; resolve from state.
@@ -20,7 +21,15 @@ const { data: sharedDoc, refresh: refreshDocument } = await useAsyncData<Explain
   { watch: [() => doc.value?.documentKey] },
 )
 
-const editing = ref(false)
+// `?edit=1` opens the editor straight away — the Docs tab's Edit button.
+const editing = ref(route.query.edit === '1')
+// Leaving the editor drops the flag, so a reload reads the doc.
+watch(editing, (on) => {
+  if (!on && route.query.edit !== undefined) {
+    const { edit: _edit, ...query } = route.query
+    router.replace({ query })
+  }
+})
 const railOpen = ref(false)
 const status = computed(() => (doc.value ? DOC_STATUS_META[doc.value.status] : null))
 // Peer-owned = the other side of a shared project's doc — badged with the
