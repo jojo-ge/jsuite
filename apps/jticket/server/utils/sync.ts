@@ -341,10 +341,18 @@ function byCommentOrder(a: TicketComment, b: TicketComment): number {
 // later version lands mid-object in the fresh one and at the end of the
 // migrated one — and a plain stringify would call that a change on every
 // ticket, on every pull, forever. Compare a key-sorted projection instead.
+//
+// Likewise a null field and an absent one: the store's read fills optional
+// fields in as null (plannedFor), so a record ingest built without one must
+// still equal its read-back copy. Null object members are dropped.
 function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, v) =>
     v && typeof v === 'object' && !Array.isArray(v)
-      ? Object.fromEntries(Object.entries(v as object).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      ? Object.fromEntries(
+          Object.entries(v as object)
+            .filter(([, x]) => x !== null)
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        )
       : v,
   )
 }
@@ -608,6 +616,10 @@ export function applySyncSnapshot(input: SyncApplyInput): SyncApplyResult {
       // as transferDeclines entries, and anything else reads as settled.
       transfer: pending ? 'pending' : '',
       transferAt: pending ? strOr(t.transferAt, fallbackAt) : '',
+      // Ticket-plan drafts are machine-local like graphs (never on the wire),
+      // so a peer ticket is a plain one here — written the way the store
+      // reads it back, or the next pull calls every ticket changed.
+      plannedFor: null,
       createdAt: strOr(t.createdAt, fallbackAt),
       updatedAt: strOr(t.updatedAt, fallbackAt),
     })

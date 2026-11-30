@@ -390,6 +390,18 @@ describe('applySyncSnapshot — wholesale replace and deletion by absence', () =
     expect(res.summary.tickets).toEqual({ added: [], changed: [], deleted: [] })
   })
 
+  it('a peer ticket read back with the store\'s defaults filled in is not reported as changed', () => {
+    // The store's read fills in fields ingest never writes (plannedFor: null —
+    // machine-local, never on the wire). The second pull of an unchanged share
+    // compares against that read-back copy, and must see no change.
+    const t = theirTicket()
+    const res = applySyncSnapshot(applyInput({
+      tickets: [{ ...t, projectId: 'proj_local', plannedFor: null }],
+      snapshot: makeSnapshot({ tickets: [t] }),
+    }))
+    expect(res.summary.tickets).toEqual({ added: [], changed: [], deleted: [] })
+  })
+
   it('an unchanged peer ticket is not reported as changed', () => {
     const t = theirTicket()
     const res = applySyncSnapshot(applyInput({
