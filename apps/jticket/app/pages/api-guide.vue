@@ -304,7 +304,7 @@ const methodColor: Record<string, string> = {
     <header class="border-b border-default">
       <UContainer class="flex items-center justify-between py-3">
         <div class="flex items-center gap-2">
-          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/">Board</UButton>
+          <UButton icon="i-lucide-arrow-left" color="neutral" variant="ghost" to="/">All projects</UButton>
           <h1 class="text-lg font-semibold">API guide</h1>
         </div>
       </UContainer>

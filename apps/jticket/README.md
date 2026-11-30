@@ -23,14 +23,14 @@ pnpm dev          # http://localhost:43000
 
 | Route | What it shows |
 | --- | --- |
-| `/` | Board — every project and its tickets, plus docs and the backlog |
+| `/` | **All projects**, the homepage — every research, plan, build and predeploy project as one list on the type pages' layout (`ProjectTypePage.vue`, `mode="all"`), each row naming its type; reordering here moves a project through the whole saved order |
 | `/prompts` | **Prompts** — the suite-wide hand-off prompt defaults every codebase and project inherits and can override |
 | `/codebase` | **Codebase settings** — the selected codebase's worktree guide (how it does worktrees, and the branches connected to one) and its prompt overrides |
 | `/fleet` | **Fleet** — the selected codebase's local dev environments: what runs where, the project or ticket each belongs to, their logs as live streams, and the codebase's own commands as buttons (see **Fleet** below) |
 | `/research` · `/plans` · `/builds` · `/predeploy` | A page per project type, one shared layout (`ProjectTypePage.vue`): **Up next** in the manual order (reordering moves a project only among its own type), **Recently finished** with Mark done, the **Backlog** of hidden projects, **Done**; a project with a run on is marked Running and links to its card on `/running` |
 | `/running` | **Running** — a card per project with a run on, any type: auto mode or a run plan, a research run or outcome session, a review out, a plan-build / ticket-plan / retro session, tickets launched by hand (`runSource` in `app/utils/projectRuns.ts`); the ones waiting on you first |
 | `/monitors` | **Monitors** — the selected codebase's repeatable checks of its services and its code: set up, run, and each one's runs (see **Monitors** below) |
-| `/projects/PROJ-1` | Project detail — the board (frontier cards with their hand-off and herdr buttons), overview, docs, pull requests, agents and loops tabs; the back link goes to its type's page. `/projects` itself redirects to `/running` |
+| `/projects/PROJ-1` | Project detail — the board (frontier cards with their hand-off and herdr buttons), overview, docs, pull requests, agents and loops tabs; the back link goes to its type's page. `/projects` itself redirects to `/` |
 | `/docs` · `/docs/DOC-1` | Docs list and a doc's block document |
 | `/graphs` · `/graphs/G-1` | **Graphs** — a menu of the codebase's graphs of research, plan, build and review projects, a card each; a graph's own page draws it, and a node opens its briefing and Move on (see **Graphs** below) |
 | `/api-guide` | Full HTTP API reference, live in the app |
@@ -454,8 +454,7 @@ jTicket knows no tool by name; a setup session works each recipe out.
   then, and **Run all** with none ticked.
 - A check only reads: a run never changes a service or the code. Monitor
   projects hold records, never work — nothing on one is dispatched, and they
-  live on the Monitors page, off the type pages. Today shows a row only
-  for monitors whose latest run is an alert or could not run.
+  live on the Monitors page, off the type pages.
 - A recipe names the repo files it rests on; when one changes the monitor is
   marked **stale** (it still runs) until it is set up again.
 

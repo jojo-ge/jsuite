@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Deep link for a single ticket: /tickets/TICK-7 (key or id). Tickets render
 // as modals rather than pages, so this page resolves the ticket, lands on its
-// project board (or the main board for loose tickets) and opens the edit
+// project board (or the homepage for loose tickets) and opens the edit
 // modal there — the modal state is global (useTrackerModals), so it survives
 // the navigation.
 import type { Ticket } from '~/composables/useTracker'
@@ -28,7 +28,7 @@ onMounted(async () => {
       const p = await $fetch<{ key: string }>(`/api/projects/${ticket.projectId}`)
       target = `/projects/${p.key}`
     } catch {
-      // Project vanished mid-flight — the board still shows the ticket.
+      // Project vanished mid-flight — the modal still opens, over the homepage.
     }
   }
   await router.replace(target)
@@ -45,7 +45,7 @@ onMounted(async () => {
       >
         <UIcon name="i-lucide-ticket-x" class="size-8 text-muted" />
         <p class="text-sm text-muted">No ticket called <code>{{ ticketRef }}</code>.</p>
-        <UButton icon="i-lucide-layout-dashboard" variant="soft" color="neutral" to="/">Go to the board</UButton>
+        <UButton icon="i-lucide-folder-tree" variant="soft" color="neutral" to="/">All projects</UButton>
       </div>
       <div v-else class="flex items-center justify-center gap-2 py-16 text-sm text-muted">
         <UIcon name="i-lucide-loader-2" class="animate-spin" /> Opening {{ ticketRef }}…

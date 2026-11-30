@@ -87,9 +87,9 @@ describe('openAtDone — what marking a project done leaves unfinished', () => {
 
   it('warns in one line, and says nothing with nothing open', () => {
     expect(openAtDoneWarning([])).toBe('')
-    expect(openAtDoneWarning(openAtDone([t('TICK-1', 'todo')]))).toBe('1 ticket is still open — it leaves Today once the project is done')
+    expect(openAtDoneWarning(openAtDone([t('TICK-1', 'todo')]))).toBe('1 ticket is still open')
     expect(openAtDoneWarning(openAtDone([t('TICK-1', 'todo'), t('TICK-2', 'in_progress'), t('TICK-3', 'todo')]))).toBe(
-      '3 tickets are still open — they leave Today once the project is done',
+      '3 tickets are still open',
     )
   })
 })

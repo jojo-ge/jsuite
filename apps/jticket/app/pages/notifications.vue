@@ -62,7 +62,7 @@ const SYSTEM_SETTINGS = 'x-apple.systempreferences:com.apple.Notifications-Setti
 const verdict = computed(() => {
   const t = tested.value
   if (!t) return null
-  if (t.ok && t.via === 'app') return { color: 'success' as const, text: 'Sent as jTicket. A click on it shows Today in the jTicket tab you have open.' }
+  if (t.ok && t.via === 'app') return { color: 'success' as const, text: 'Sent as jTicket. A click on it shows Running in the jTicket tab you have open.' }
   if (t.ok) return { color: 'warning' as const, text: `Sent through osascript instead — it shows as Script Editor, and a click goes nowhere. ${t.why}` }
   return { color: 'error' as const, text: `Nothing was sent. ${t.why}` }
 })

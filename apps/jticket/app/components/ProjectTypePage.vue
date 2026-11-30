@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // One project type's page — Builds, Plans, Predeploy or Research (TYPE_PAGES
-// in ~/utils/projectPages.ts): that type's projects of the selected codebase,
-// in four sections. Up next — every open project, in your order (drag the ⋮⋮
+// in ~/utils/projectPages.ts) — or, with mode 'all', the homepage: All
+// projects, every one of those types as one list, each row naming its type.
+// The projects of the selected codebase, in four sections. Up next — every open project, in your order (drag the ⋮⋮
 // handle or Alt+↑/↓), each with what it would take to start it; Recently
 // finished — every ticket finished, waiting for you to mark it done, the
 // latest first; the backlog of hidden projects; and Done, the ones you marked,
@@ -12,21 +13,26 @@ import { mergeOrder, moveBy, moveTo, sortByOrder } from '~/utils/projectOrder'
 import { isDraftTicket } from '~/utils/ticketPlan'
 import { projectDoneState, sortRecentlyFinished } from '~/utils/projectDone'
 import { projectReadiness } from '~/utils/projectRuns'
-import { isListedMode, typePageFor, type ListedMode } from '~/utils/projectPages'
+import { ALL_PROJECTS_PAGE, isListedMode, typePageFor, type ListedMode } from '~/utils/projectPages'
 
-const props = defineProps<{ mode: ListedMode }>()
-const page = computed(() => typePageFor(props.mode)!)
+const props = defineProps<{ mode: ListedMode | 'all' }>()
+const all = computed(() => props.mode === 'all')
+const page = computed(() => (props.mode === 'all' ? ALL_PROJECTS_PAGE : typePageFor(props.mode)!))
+// The type a new project starts as: this page's, or — on All projects — the create modal's pick.
+const newMode = computed(() => (props.mode === 'all' ? undefined : props.mode))
 
 useHead({ title: () => page.value.label })
 
 // Codebase-scoped, like every list page — the raw arrays stay in useTracker.
 const { refresh, updateProject, reorderProjects } = useTracker()
-const { scopedProjects, scopedTickets: tickets, selectedPath } = useCodebase()
+const { scopedProjects, scopedTickets: tickets, selectedPath, reviewProjects } = useCodebase()
 const { openNewProject, openEditProject, onDeleteProject } = useTrackerModals()
 
 // Every project the type pages list (all four types), and this page's own.
 const listed = computed(() => scopedProjects.value.filter((p) => isListedMode(p.mode)))
-const ofThisType = (p: Project) => typePageFor(p.mode)?.mode === props.mode
+const ofThisType = (p: Project) => all.value || typePageFor(p.mode)?.mode === props.mode
+// What All projects leaves to other pages: the reviews (their own board) and the TODO list.
+const todoProject = computed(() => scopedProjects.value.find((p) => p.mode === 'todo') ?? null)
 const projects = computed(() => listed.value.filter(ofThisType))
 
 // ── Import a project bundle (produced by the project page's Export button) ──
@@ -79,9 +85,10 @@ const runningIds = computed(() => new Set(runs.value.map((r) => r.project.id)))
 const runningHere = computed(() => projects.value.filter((p) => runningIds.value.has(p.id)).length)
 
 // The saved order numbers every listed type's open, unhidden projects as one
-// list — the Running page sorts by it across types. This page reorders only
-// its own type's rows, back into the slots that type held (mergeOrder), so
-// every other type's order is left as it was.
+// list — the Running page sorts by it across types. A type's page reorders
+// only its own rows, back into the slots that type held (mergeOrder), so
+// every other type's order is left as it was; All projects reorders the list
+// itself.
 const allActive = computed(() => sortByOrder(listed.value.filter((p) => isOpen(p) && !p.hidden)))
 const upNext = computed(() => allActive.value.filter(ofThisType))
 const hiddenProjects = computed(() => sortByOrder(projects.value.filter((p) => isOpen(p) && p.hidden)))
@@ -99,9 +106,6 @@ const readiness = computed(() => new Map(
     .filter((p) => !runningIds.value.has(p.id))
     .map((p) => [p.id, projectReadiness(p, ticketsFor(p.id), tickets.value)]),
 ))
-
-// Tickets in no project — they live on the board; Builds points at them.
-const unassignedCount = computed(() => (props.mode === 'standard' ? tickets.value.filter((t) => !t.projectId).length : 0))
 
 // ── Drag to reorder ──
 // Native drag and drop, started only from a row's ⋮⋮ handle: pointerdown
@@ -208,7 +212,7 @@ async function setHidden(project: Project, hidden: boolean) {
           <UButton icon="i-lucide-upload" variant="ghost" color="neutral" :loading="importing" @click="bundleInput?.click()">
             Import
           </UButton>
-          <UButton :icon="page.icon" variant="soft" color="neutral" @click="openNewProject(mode)">{{ page.newLabel }}</UButton>
+          <UButton :icon="page.icon" variant="soft" color="neutral" @click="openNewProject(newMode)">{{ page.newLabel }}</UButton>
         </div>
       </div>
 
@@ -218,14 +222,14 @@ async function setHidden(project: Project, hidden: boolean) {
       <div v-else-if="!projects.length" class="flex flex-col items-center gap-4 rounded-lg border border-dashed border-default py-20 text-center">
         <UIcon :name="page.icon" class="size-10 text-muted" />
         <div>
-          <p class="font-medium">No {{ page.noun }} projects yet</p>
+          <p class="font-medium">No {{ page.noun ? `${page.noun} ` : '' }}projects yet</p>
           <p class="max-w-xl text-sm text-muted">{{ page.blurb }}</p>
         </div>
-        <UButton :icon="page.icon" @click="openNewProject(mode)">{{ page.newLabel }}</UButton>
+        <UButton :icon="page.icon" @click="openNewProject(newMode)">{{ page.newLabel }}</UButton>
       </div>
 
       <template v-else>
-        <!-- Up next — every open project of this type, in your order, one line each -->
+        <!-- Up next — every open project of this page, in your order, one line each -->
         <div class="mb-2 flex items-center gap-2">
           <h2 class="text-sm font-semibold uppercase tracking-wide text-muted">Up next</h2>
           <span class="text-xs text-muted">{{ upNext.length }}</span>
@@ -251,6 +255,7 @@ async function setHidden(project: Project, hidden: boolean) {
               :project="project"
               :tickets="ticketsFor(project.id)"
               :all-tickets="tickets"
+              :show-type="all"
               :readiness="readiness.get(project.id)"
               :running="runningIds.has(project.id)"
               sortable
@@ -290,6 +295,7 @@ async function setHidden(project: Project, hidden: boolean) {
                 :project="project"
                 :tickets="ticketsFor(project.id)"
                 :all-tickets="tickets"
+                :show-type="all"
                 :running="runningIds.has(project.id)"
                 awaits-mark
                 @edit="openEditProject"
@@ -317,6 +323,7 @@ async function setHidden(project: Project, hidden: boolean) {
                 :project="project"
                 :tickets="ticketsFor(project.id)"
                 :all-tickets="tickets"
+                :show-type="all"
                 :readiness="readiness.get(project.id)"
                 :running="runningIds.has(project.id)"
                 @edit="openEditProject"
@@ -344,6 +351,7 @@ async function setHidden(project: Project, hidden: boolean) {
                 :project="project"
                 :tickets="ticketsFor(project.id)"
                 :all-tickets="tickets"
+                :show-type="all"
                 :running="runningIds.has(project.id)"
                 done
                 @edit="openEditProject"
@@ -354,16 +362,19 @@ async function setHidden(project: Project, hidden: boolean) {
         </section>
       </template>
 
-      <!-- Tickets that belong to no project -->
-      <div v-if="unassignedCount" class="mt-8 flex flex-wrap gap-3">
-        <NuxtLink
-          to="/"
-          class="inline-flex items-center gap-2 rounded-md border border-dashed border-default px-3 py-2 text-sm text-muted hover:border-primary hover:text-default"
-        >
-          <UIcon name="i-lucide-layers" class="size-4" />
-          {{ unassignedCount }} unassigned {{ unassignedCount === 1 ? 'ticket' : 'tickets' }}
+      <!-- All projects lists the four types above; the rest have pages of their own. -->
+      <p v-if="all && selectedPath" class="mt-8 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+        <span>Not listed here:</span>
+        <NuxtLink to="/reviews" class="inline-flex items-center gap-1 hover:text-primary">
+          <UIcon name="i-lucide-git-pull-request" class="size-3.5" /> {{ reviewProjects.length }} review {{ reviewProjects.length === 1 ? 'project' : 'projects' }} on Reviews
         </NuxtLink>
-      </div>
+        <NuxtLink to="/monitors" class="inline-flex items-center gap-1 hover:text-primary">
+          <UIcon name="i-lucide-radar" class="size-3.5" /> monitor runs on Monitors
+        </NuxtLink>
+        <NuxtLink v-if="todoProject" :to="`/projects/${todoProject.key}`" class="inline-flex items-center gap-1 hover:text-primary">
+          <UIcon name="i-lucide-list-todo" class="size-3.5" /> the TODO list
+        </NuxtLink>
+      </p>
     </UContainer>
   </div>
 </template>

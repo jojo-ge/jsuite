@@ -17,7 +17,6 @@ import {
   monitorRunBlocker,
   monitorRunTitle,
   monitorState,
-  monitorsNeedingAttention,
   monitorsToRun,
   normalFingerprint,
   priorityFromSeverity,
@@ -319,17 +318,6 @@ describe('the monitor hand-offs', () => {
 })
 
 describe('reading monitors back', () => {
-  it('Today shows the ones whose latest run is an alert or could not run', () => {
-    const rows = [
-      { key: 'MON-1', lastRun: { status: 'ok' as const } },
-      { key: 'MON-2', lastRun: { status: 'alert' as const } },
-      { key: 'MON-3', lastRun: null },
-      { key: 'MON-4', lastRun: { status: 'error' as const } },
-      { key: 'MON-5', lastRun: { status: 'warn' as const } },
-    ]
-    expect(monitorsNeedingAttention(rows).map((m) => m.key)).toEqual(['MON-2', 'MON-4'])
-  })
-
   it('runs the ticked monitors that can run, or every one that can with none ticked', () => {
     const rows = [
       { key: 'MON-1', state: 'ready' as const, running: null },

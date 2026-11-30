@@ -1,9 +1,10 @@
-// The Today page's GitHub half: my open PRs with their CI rolled up, and the
+// My GitHub roll-up (no page reads it since Today was retired; an API for
+// agents and `jt`): my open PRs with their CI rolled up, and the
 // PRs waiting on my review — both read through `gh` in the codebase's clone
 // (?repo= is a codebase path). Drafts are left out of both unless ?drafts=1.
 // Answered from the cache (ghCache.ts; fresh for 30s — CI moves): `refreshing`
 // says a fresher copy is on its way, ?force=1 reads GitHub now. A gh failure
-// comes back as `error`, not a 500, so the rest of the page still renders.
+// comes back as `error`, not a 500, so a caller still gets an answer.
 type Check = { conclusion?: string; status?: string; state?: string }
 
 const TODAY_FRESH_MS = 30_000

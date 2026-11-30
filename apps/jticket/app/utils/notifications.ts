@@ -253,7 +253,7 @@ export function noticesFor(events: readonly NoticeEvent[]): Notice[] {
     const mine = events.filter((e) => e.projectKey === projectKey)
     const projectTitle = mine[0]!.projectTitle
     const subtitle = projectKey ? `${projectKey} · ${projectTitle}` : 'Backlog'
-    const projectPath = projectKey ? `/projects/${projectKey}` : '/'
+    const projectPath = projectKey ? `/projects/${projectKey}` : '/running'
     const group = projectKey || 'jticket'
     const finished = new Set(mine.filter((e) => e.kind === 'ticket-finished').map((e) => e.ticketKey))
 
@@ -356,8 +356,8 @@ export const TEST_NOTICE: Notice = {
   category: 'waiting',
   title: 'jTicket notifications work',
   subtitle: 'Test',
-  body: 'A click on this one shows Today.',
+  body: 'A click on this one shows Running.',
   group: 'jticket',
   attention: true,
-  click: { path: '/today' },
+  click: { path: '/running' },
 }

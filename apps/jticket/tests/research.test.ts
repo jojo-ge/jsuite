@@ -8,7 +8,7 @@ import { defaultTicketType } from '../server/utils/ticketTypes'
 // A research project (mode 'research', shown as Research) is a ticketed
 // project of research questions, always inside a codebase, that keeps a
 // free-form outcome instruction beside its brief. It lives on the Research
-// page, off the projects page, the home board and Today.
+// page.
 
 const TS = '2026-11-30T10:00:00.000Z'
 const emptyStore = (): Store =>

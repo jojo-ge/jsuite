@@ -5,9 +5,9 @@
 // operator's own words. jTicket gives that text no fixed shape: it is read
 // verbatim by the step that produces the outcome.
 //
-// Research projects live on the Research page (/research), off the Projects
-// page, the home board and Today. Client-safe and import-free: the server's
-// create/patch rules (server/utils/research.ts) and the pages read it alike.
+// Research projects live on the Research page (/research). Client-safe and
+// import-free: the server's create/patch rules (server/utils/research.ts) and
+// the pages read it alike.
 
 /** What a research project keeps beyond its brief. */
 export interface ProjectResearch {

@@ -129,7 +129,7 @@ const tabItems = computed(() =>
 )
 // Where the back link and a delete lead: the project type's own page (Builds,
 // Plans, Predeploy, Research); a review's the Reviews board, a monitor run's the
-// Monitors page, the TODO list's Today — projectHome in ~/utils/projectPages.ts.
+// Monitors page, the TODO list's the homepage — projectHome in ~/utils/projectPages.ts.
 const home = computed(() => projectHome(project.value?.mode))
 // A research project's outcome instruction, rendered on its Overview tab.
 const renderedOutcome = computed(() => {
@@ -427,8 +427,7 @@ async function removeProject() {
              lives in a tab of its own instead of stacking above the tickets -->
         <UTabs v-model="tab" :items="tabItems" :content="false" variant="link" class="mb-6 w-full" />
 
-        <!-- Board. The TODO project gets its checklist instead of a board —
-             same rendering the board page pins at the top. -->
+        <!-- Board. The TODO project gets its checklist instead of a board. -->
         <template v-if="tab === 'board'">
           <TodoList v-if="project.mode === 'todo'" :project="project" :tickets="projectTickets" />
           <TicketBoard

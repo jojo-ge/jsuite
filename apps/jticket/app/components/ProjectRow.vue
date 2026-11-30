@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // One project as a line of its type's page (Builds, Plans, Predeploy,
-// Research — ProjectTypePage.vue): key, title, what it would take to start it,
+// Research — ProjectTypePage.vue) or of All projects, where it also names its
+// type: key, title, what it would take to start it,
 // progress, when it last moved. A project with a run on is marked Running,
 // and the mark leads to its card on the Running page. The description lives
 // on the project's Overview tab, not here.
@@ -28,6 +29,8 @@ const props = defineProps<{
   sortable?: boolean
   // A run is on — marked Running, linking to its card on /running.
   running?: boolean
+  // Name the project's type — on All projects, where the types are mixed.
+  showType?: boolean
 }>()
 const emit = defineEmits<{
   edit: [project: Project]
@@ -89,6 +92,8 @@ function onHandleKey(e: KeyboardEvent) {
     <h2 class="min-w-0 flex-1 truncate text-sm font-semibold group-hover:text-primary" :title="project.title">
       {{ project.title }}
     </h2>
+
+    <UBadge v-if="showType" color="neutral" variant="subtle" size="sm" class="shrink-0">{{ projectTypeLabel(project.mode) }}</UBadge>
 
     <UButton
       v-if="running"

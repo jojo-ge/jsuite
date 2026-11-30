@@ -217,8 +217,7 @@ export function openAtDone(
 /** The confirmation's one-line warning over those tickets — '' when there are none. */
 export function openAtDoneWarning(open: readonly OpenAtDone[]): string {
   if (!open.length) return ''
-  const one = open.length === 1
-  return `${open.length} ticket${one ? ' is' : 's are'} still open — ${one ? 'it leaves' : 'they leave'} Today once the project is done`
+  return `${open.length} ticket${open.length === 1 ? ' is' : 's are'} still open`
 }
 
 /** Why a project can't be marked done — null when it can. */

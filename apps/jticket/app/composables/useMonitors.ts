@@ -1,5 +1,5 @@
 // The selected codebase's monitors, and what the Monitors page, codebase
-// settings and Today do with them: create one (a draft its setup session
+// settings do with them: create one (a draft its setup session
 // fills), dispatch setup or discovery, run one, some or all, cancel, delete.
 //
 // Every dispatch is AI, not mechanics: jTicket resolves the prompt on the

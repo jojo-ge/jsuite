@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The codebase's TODO list — the board renders this instead of TicketBoard for
-// the todo-mode project. A todo is a lightweight ticket: one human-written
+// The codebase's TODO list — the todo-mode project's page renders this instead
+// of TicketBoard. A todo is a lightweight ticket: one human-written
 // line, added inline, ticked done inline, and exercised with Grill (a herdr
 // terminal interview whose decisions land back in the ticket's resolution).
 import type { Project, Ticket } from '~/composables/useTracker'

@@ -30,7 +30,7 @@ describe('a page per project type', () => {
     expect(projectHome('prreview').to).toBe('/reviews')
     expect(projectHome('planreview').to).toBe('/reviews')
     expect(projectHome('monitor').to).toBe('/monitors')
-    expect(projectHome('todo').to).toBe('/today')
+    expect(projectHome('todo')).toEqual({ to: '/', label: 'All projects' })
     expect(projectHome(undefined).to).toBe('/running')
     // Nothing leads to the retired Projects page.
     for (const mode of ['standard', 'plan', 'predeploy', 'research', 'prreview', 'planreview', 'monitor', 'todo', undefined]) {
@@ -50,8 +50,8 @@ describe('the retired Projects page', () => {
       e.isDirectory() ? files(join(dir, e.name)) : /\.(vue|ts)$/.test(e.name) ? [join(dir, e.name)] : [],
     )
 
-  it('redirects /projects to Running', () => {
-    expect(readFileSync(join(appDir, 'pages/projects/index.vue'), 'utf8')).toMatch(/definePageMeta\(\{ redirect: '\/running' \}\)/)
+  it('redirects /projects to the homepage, All projects', () => {
+    expect(readFileSync(join(appDir, 'pages/projects/index.vue'), 'utf8')).toMatch(/definePageMeta\(\{ redirect: '\/' \}\)/)
   })
 
   it('has no link pointing at it anywhere in the app', () => {

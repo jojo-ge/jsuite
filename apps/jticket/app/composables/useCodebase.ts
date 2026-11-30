@@ -10,7 +10,7 @@
 // Nothing here is persisted server-side: a codebase IS a remembered repo
 // (GET /api/repos), and membership is derived from each project's resolved
 // repoPath — the same rule the server's ?repo= filters apply.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project } from '~/composables/useTracker'
 import type { PromptOverrides } from '~/utils/prompts'
 import { isReviewProject } from '~/utils/prReview'
 import { isMonitorProject } from '~/utils/monitors'
@@ -137,26 +137,15 @@ export function useCodebase() {
   const scopedDocs = computed(() => docs.value.filter((d) => !d.projectId || scopedProjectIds.value.has(d.projectId)))
   const scopedPrs = computed(() => prs.value.filter((pr) => scopedProjectIds.value.has(pr.projectId)))
 
-  // PR review projects have their own board (/reviews). The home board, the
-  // type pages and Today render these instead, so a review never shows
-  // up as a project to work. Ticket modals, the project page and search keep
-  // the full scoped views.
+  // PR review projects have their own board (/reviews), so a review never
+  // shows up as a project to work. Ticket modals, the project page and search
+  // keep the full scoped views.
   // Monitor projects — one per run of a monitor — live on the Monitors page
   // (/monitors) the same way: a run's findings are records, not work to list.
-  // Research projects are listed on their type page (/research) only, and stay
-  // off the board and Today too.
+  // Research projects are listed on their type page (/research).
   const reviewProjects = computed(() => scopedProjects.value.filter(isReviewProject))
   const monitorProjects = computed(() => scopedProjects.value.filter(isMonitorProject))
   const researchProjects = computed(() => scopedProjects.value.filter(isResearchProject))
-  const boardProjects = computed(() => scopedProjects.value.filter((p) => !isReviewProject(p) && !isMonitorProject(p) && !isResearchProject(p)))
-  const offBoardIds = computed(() => new Set([...reviewProjects.value, ...monitorProjects.value, ...researchProjects.value].map((p) => p.id)))
-  const boardTickets = computed(() => scopedTickets.value.filter((t) => !t.projectId || !offBoardIds.value.has(t.projectId)))
-
-  // The codebase's TODO list (see POST /api/projects/todo — one per codebase).
-  const todoProject = computed<Project | null>(() => scopedProjects.value.find((p) => p.mode === 'todo') ?? null)
-  const todoTickets = computed<Ticket[]>(() =>
-    todoProject.value ? tickets.value.filter((t) => t.projectId === todoProject.value!.id) : [],
-  )
 
   // Projects pointing at no repo, or at a path no known codebase has — hidden
   // from every scope, so /codebases lists them with an Attach action.
@@ -183,10 +172,6 @@ export function useCodebase() {
     reviewProjects,
     monitorProjects,
     researchProjects,
-    boardProjects,
-    boardTickets,
-    todoProject,
-    todoTickets,
     unattachedProjects,
   }
 }

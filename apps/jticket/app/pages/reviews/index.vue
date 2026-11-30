@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Reviews: the codebase's review projects — PR reviews (mode 'prreview'), one
 // row per pull request, and plan reviews (mode 'planreview'), one row per
-// plan review project, done once its last review came back. They live here, not on the type pages, the home board
-// or Today; one that sits in a graph also appears there, as its review node. A row is done when its PR is merged or closed, or its last
+// plan review project, done once its last review came back. They live here, not on the type pages;
+// one that sits in a graph also appears there, as its review node. A row is done when its PR is merged or closed, or its last
 // review came back — never from ticket counts (prReviewDone in ~/utils/prReview).
 // Below them, Open PRs lists the codebase's GitHub PRs (OpenPrList), each
 // with Make review project. Last, the codebase's reviews that no project's Review

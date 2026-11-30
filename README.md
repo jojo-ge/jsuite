@@ -33,8 +33,8 @@ jTicket's features, by where they live:
 
 | Feature | Where | Drive it with |
 | --- | --- | --- |
-| Board, local PRs, Today, Analytics | `/`, `/projects/KEY`, `/today`, `/analytics` | `jt`, `to-jticket`, `jimplement`, `jplan` |
-| Projects by type, and every run at once | a sidebar page per type — `/research`, `/plans`, `/builds`, `/predeploy` (up next, recently finished, backlog, done); `/running` (a card per project with a run on, any type). `/projects` redirects to `/running` | — |
+| Project boards, local PRs, Analytics | `/projects/KEY`, `/analytics` | `jt`, `to-jticket`, `jimplement`, `jplan` |
+| Every project, projects by type, and every run at once | `/` — All projects, the homepage: every research, plan, build and predeploy project as one list; a sidebar page per type — `/research`, `/plans`, `/builds`, `/predeploy` (up next, recently finished, backlog, done); `/running` (a card per project with a run on, any type). `/projects` redirects to `/` | — |
 | Research projects (mode `research`) — a brief, one research question per ticket, each worked read-only into a findings document with sources; an outcome the operator chose | `/research`; a research project's **Run research** and **Produce outcome** buttons; a research node in a graph | `to-jresearch`, `jresearch` |
 | Graphs — large work cut into reviewable slices, handed plan → builds → reviews; stacked builds | `/graphs`; a Plan project's **Ticket plan** tab; a build's integration-branch card; a review's **Send back** | `jplan-to-jtickets` |
 | Auto mode (the jButton) and run plans | a project's board and **Run setup** tab | `jorchestrate`, `jrunplan`, `jslice-report` |
@@ -44,7 +44,7 @@ jTicket's features, by where they live:
 | PR review projects | the **Reviews** board (`/reviews`), with the codebase's open PRs | `jreview-report`, `jreview-consensus` |
 | Plan review projects (mode `planreview`) — a plan's spec and ticket plan reviewed before its builds run | the **Reviews** board; the create modal's **Plan review** type, or a plan review node in a graph | `jplan-review`, `jreview-report`, `jreview-consensus` |
 | Diff and tours | a project's **Diff** tab | `jdiff-tour` |
-| Monitors — per-codebase, read-only checks of the services a codebase depends on and of its own code; each run is a monitor project holding its findings | `/monitors`; a card in Codebase settings; a row on Today when one is in alert | `jmonitor-setup`, `jmonitor-run` |
+| Monitors — per-codebase, read-only checks of the services a codebase depends on and of its own code; each run is a monitor project holding its findings | `/monitors`; a card in Codebase settings | `jmonitor-setup`, `jmonitor-run` |
 | Notifications — macOS notifications for tickets starting and finishing, runs waiting on you, and claude asking a question; sent by the server through a small notifier app wearing the jTicket logo | `/notifications` (sidebar foot) | — |
 
 `apps/jticket/README.md` covers each feature in depth; the root `CLAUDE.md`

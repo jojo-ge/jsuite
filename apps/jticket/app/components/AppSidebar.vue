@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // The app's menu: a sidebar down the left of every page (app.vue renders it
 // once, beside <NuxtPage>), collapsible to a rail of icons. Top to bottom:
-// the logo and the collapse toggle, the codebase switcher, Create, the pages,
-// and at the foot the things that are about the app rather than the work —
-// pending pull approvals, the live dot, hand-off prompts, the API guide,
-// notifications, the logo switcher, theme.
+// the logo and the collapse toggle, the codebase switcher, Create, the pages
+// in three tiers (Run, Ops, Documentation), and at the foot the things that
+// are about the app rather than the work — pending pull approvals, the live
+// dot, hand-off prompts, the API guide, notifications, the logo switcher,
+// theme.
 //
 // `collapsed` is app.vue's (a cookie, so the server renders the right width
 // and nothing jumps on load).
@@ -44,7 +45,7 @@ const codebaseItems = computed(() => [
 ])
 
 // Whether the live stream is actually delivering. Shown rather than hidden: a
-// board that has quietly stopped updating looks exactly like a quiet board, and
+// page that has quietly stopped updating looks exactly like a quiet one, and
 // this is the only thing that tells the two apart.
 const { status: liveStatus } = useLiveStatus()
 const LIVE_META = {
@@ -63,27 +64,52 @@ function toggleTheme() {
 }
 
 type NavLink = { label: string; icon: string; to: string; badge?: string | number; badgeColor?: 'info' | 'warning' | 'error' | 'success' | 'primary' | 'neutral' }
-const links = computed<NavLink[]>(() => [
-  { label: 'Board', icon: 'i-lucide-square-kanban', to: '/' },
-  { label: 'Today', icon: 'i-lucide-sun', to: '/today' },
-  // Every run in the codebase, every project type — the badge counts the ones waiting on you.
-  { label: 'Running', icon: 'i-lucide-activity', to: '/running', badge: waitingOnYou.value || undefined, badgeColor: 'warning' },
-  // A page per project type — Research, Plans, Builds, Predeploy (TYPE_PAGES, ~/utils/projectPages.ts).
-  ...TYPE_PAGES.map((p) => ({ label: p.label, icon: p.icon, to: p.to })),
-  // PR reviews and plan reviews, and the codebase's open PRs — kept off the type pages.
-  { label: 'Reviews', icon: 'i-lucide-git-pull-request', to: '/reviews' },
-  // The codebase's monitors — repeatable checks of its services and its code; each run is a monitor project.
-  { label: 'Monitors', icon: 'i-lucide-radar', to: '/monitors' },
-  // The codebase's local dev environments — what runs where, their logs, and the commands that drive them.
-  { label: 'Fleet', icon: 'i-lucide-server', to: '/fleet' },
-  // Linked projects (tickets blocking tickets across projects) and their outcome reports.
-  { label: 'Graphs', icon: 'i-lucide-waypoints', to: '/graphs' },
-  // Every document in the shared pool (reports, explainers, docs), read at /e/<key>.
-  { label: 'All documents', icon: 'i-lucide-book-open-text', to: '/e' },
-  // Every chart in the shared pool — the diagrams chart.py pushes and documents embed.
-  { label: 'Charts', icon: 'i-lucide-shapes', to: '/charts' },
-  // How projects perform: close times, spend, verification and concurrency across every project.
-  { label: 'Analytics', icon: 'i-lucide-chart-no-axes-column', to: '/analytics' },
+// The pages, in three tiers: Run — the work, in the order it moves (every project,
+// what is running, how projects lead into each other, then each project type);
+// Ops — what watches and measures it; Documentation — the shared pools.
+const typeLink = (mode: string): NavLink => {
+  const p = typePageFor(mode)!
+  return { label: p.label, icon: p.icon, to: p.to }
+}
+const sections = computed<{ title: string; links: NavLink[] }[]>(() => [
+  {
+    title: 'Run',
+    links: [
+      // The homepage: every listed type's projects as one list.
+      { label: ALL_PROJECTS_PAGE.label, icon: ALL_PROJECTS_PAGE.icon, to: ALL_PROJECTS_PAGE.to },
+      // Every run in the codebase, every project type — the badge counts the ones waiting on you.
+      { label: 'Running', icon: 'i-lucide-activity', to: '/running', badge: waitingOnYou.value || undefined, badgeColor: 'warning' },
+      // Linked projects (plan → builds → reviews) and what each delivered.
+      { label: 'Graphs', icon: 'i-lucide-waypoints', to: '/graphs' },
+      // A page per project type (TYPE_PAGES, ~/utils/projectPages.ts); Reviews —
+      // PR reviews, plan reviews and the codebase's open PRs — sits among them.
+      typeLink('research'),
+      typeLink('plan'),
+      typeLink('standard'),
+      { label: 'Reviews', icon: 'i-lucide-git-pull-request', to: '/reviews' },
+      typeLink('predeploy'),
+    ],
+  },
+  {
+    title: 'Ops',
+    links: [
+      // The codebase's monitors — repeatable checks of its services and its code; each run is a monitor project.
+      { label: 'Monitors', icon: 'i-lucide-radar', to: '/monitors' },
+      // The codebase's local dev environments — what runs where, their logs, and the commands that drive them.
+      { label: 'Fleet', icon: 'i-lucide-server', to: '/fleet' },
+      // How projects perform: close times, spend, verification and concurrency across every project.
+      { label: 'Analytics', icon: 'i-lucide-chart-no-axes-column', to: '/analytics' },
+    ],
+  },
+  {
+    title: 'Documentation',
+    links: [
+      // Every document in the shared pool (reports, explainers, docs), read at /e/<key>.
+      { label: 'All documents', icon: 'i-lucide-book-open-text', to: '/e' },
+      // Every chart in the shared pool — the diagrams chart.py pushes and documents embed.
+      { label: 'Charts', icon: 'i-lucide-shapes', to: '/charts' },
+    ],
+  },
 ])
 const footLinks: NavLink[] = [
   { label: 'Hand-off prompts', icon: 'i-lucide-message-square-code', to: '/prompts' },
@@ -99,6 +125,7 @@ const activeHome = computed(() => {
   const project = projects.value.find((p) => p.id === defaultProjectId.value)
   return project ? projectHome(project.mode).to : null
 })
+// The homepage's link is lit on the homepage only — every path starts with '/'.
 const isActive = (to: string) =>
   to === '/' ? route.path === '/' : route.path === to || route.path.startsWith(`${to}/`) || activeHome.value === to
 
@@ -114,7 +141,7 @@ const tip = { side: 'right' as const }
   >
     <!-- Logo + collapse -->
     <div class="flex items-center gap-2" :class="collapsed ? 'flex-col' : 'justify-between'">
-      <NuxtLink to="/" class="flex min-w-0 items-center gap-2.5" aria-label="jTicket — board">
+      <NuxtLink to="/" class="flex min-w-0 items-center gap-2.5" aria-label="jTicket — all projects">
         <AppLogo :size="30" />
         <span v-if="!collapsed" class="truncate text-lg font-semibold leading-none">jTicket</span>
       </NuxtLink>
@@ -159,8 +186,19 @@ const tip = { side: 'right' as const }
       </UButton>
     </UTooltip>
 
-    <nav v-if="selectedPath" class="flex flex-col gap-0.5" :class="collapsed && 'items-center'" aria-label="Pages">
-      <UTooltip v-for="l in links" :key="l.to" :text="l.badge ? `${l.label} · ${l.badge}` : l.label" :content="tip" :disabled="!collapsed">
+    <nav v-if="selectedPath" class="flex flex-col gap-3" :class="collapsed && 'items-center'" aria-label="Pages">
+      <!-- One group per tier: its name above it, or — collapsed to the rail,
+           where there is no room for a name — a rule between the groups. -->
+      <div
+        v-for="(section, i) in sections"
+        :key="section.title"
+        role="group"
+        :aria-label="section.title"
+        class="flex flex-col gap-0.5"
+        :class="collapsed && ['items-center', i > 0 && 'border-t border-default pt-3']"
+      >
+      <h2 v-if="!collapsed" class="px-2.5 pb-0.5 text-[11px] font-semibold uppercase tracking-wider text-dimmed">{{ section.title }}</h2>
+      <UTooltip v-for="l in section.links" :key="l.to" :text="l.badge ? `${l.label} · ${l.badge}` : l.label" :content="tip" :disabled="!collapsed">
         <!-- Collapsed to the rail, a badge becomes a dot on the icon. -->
         <UChip :show="collapsed && !!l.badge" :color="l.badgeColor ?? 'info'" size="md" inset :class="!collapsed && 'w-full'">
         <UButton
@@ -182,6 +220,7 @@ const tip = { side: 'right' as const }
         </UButton>
         </UChip>
       </UTooltip>
+      </div>
     </nav>
 
     <div class="mt-auto flex flex-col gap-0.5" :class="collapsed && 'items-center'">

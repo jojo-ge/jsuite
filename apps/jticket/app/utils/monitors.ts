@@ -598,7 +598,7 @@ export interface MonitorView extends Monitor {
   /** Newest first, capped; `runCount` is all of them. */
   runs: MonitorRunSummary[]
   runCount: number
-  /** The newest run that reported — what Today and the page badge show. */
+  /** The newest run that reported — what the page badge shows. */
   lastRun: MonitorRunSummary | null
   /** The run out now, if any. */
   running: MonitorRunSummary | null
@@ -626,11 +626,6 @@ export const SEVERITY_META: Record<MonitorSeverity, { label: string; color: 'err
   medium: { label: 'Medium', color: 'warning' },
   low: { label: 'Low', color: 'info' },
   info: { label: 'Info', color: 'neutral' },
-}
-
-/** Monitors whose latest reported run needs a look — Today's row. */
-export function monitorsNeedingAttention<T extends { lastRun: Pick<MonitorRunSummary, 'status'> | null }>(monitors: readonly T[]): T[] {
-  return monitors.filter((m) => m.lastRun?.status === 'alert' || m.lastRun?.status === 'error')
 }
 
 /** How long ago, in the shortest words: 'just now', '12m ago', '3h ago', '4d ago'. '' for no time. */

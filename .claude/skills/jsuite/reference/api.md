@@ -97,7 +97,7 @@ with nothing moved.
 
 **GitHub reads are cached** (`server/utils/ghCache.ts`, in memory): this
 route, `GET /api/repos/prs` and `GET /api/today/github` answer from what was
-last read — at once when it is under a minute old (30s for Today), and at once
+last read — at once when it is under a minute old (30s for `/api/today/github`), and at once
 with `refreshing: true` while a fresher copy is fetched behind the response
 when it is older (up to an hour). `fetchedAt` says how old the answer is; ask
 again to get the refreshed one, or send `&force=1` to wait for GitHub.
@@ -121,13 +121,13 @@ dispatches one Opus `/jdiff-tour` session into its own `PROJ-n · tour …` tab
 failures in `.data/jdiff/failures.json`. Tours are for humans only — never
 handed to reviewers.
 
-**Today page** (`/today`, `app/pages/today.vue`) — what needs me (HITL tickets
-not finished and not blocked, PRs asking for my review), what's building
-(in-progress AFK tickets, running auto loops), my PRs' CI, and the TODO inbox.
+**My GitHub roll-up and the TODO inbox** — the Today page that showed them is
+retired, and so is the board page: the homepage (`/`) is All projects, and
+neither has a page of its own.
 `GET /api/today/github?repo=<codebase path>` reads `gh pr list` in the clone:
 `mine` (with `ci: {state, failed, pending, total}` rolled up from
 `statusCheckRollup`, `reviewDecision`) and `reviewRequested` — drafts left out
-of both unless `&drafts=1`; a `gh` failure returns `error`, not a 500. The TODO inbox is the codebase's todo-mode project
+of both unless `&drafts=1`; a `gh` failure returns `error`, not a 500. The TODO inbox is the codebase's todo-mode project, read on its own page `/projects/KEY`
 (`POST /api/projects/todo {repo}` — 201 created / 200 existing; a todo's Grill button runs a herdr interview, no branches).
 
 **Graphs** (menu `/graphs`, one graph `/graphs/G-n?node=<nodeId>`; logic `app/utils/graphs.ts`, server
@@ -508,7 +508,7 @@ nothing; the builder then plans only what stayed.
 ## PR review projects and the Reviews board
 
 Mode `prreview` — one GitHub PR, reviewed; the PR itself is never changed, but its findings can be fixed locally (`app/utils/prReview.ts`).
-They leave the type pages and Today for the **Reviews** board
+They leave the type pages for the **Reviews** board
 (`/reviews`, `app/pages/reviews/index.vue`; one in a graph also appears there
 as a Review node, and Move on into a proposed Review node makes one), whose **Open PRs** section reads
 `GET /api/repos/prs?repo=` → `{error, viewer, prs, total, nextCursor, fetchedAt,
@@ -571,7 +571,7 @@ via `gh api`, event `COMMENT` always; "posted" is stamped on each ticket
 Mode `planreview` ("Plan review") — one plan project's spec and ticket plan,
 reviewed before its builds run, never changed (`app/utils/planReview.ts`,
 `server/utils/planReview.ts`). Its tickets are record-only (never frontier, every dispatch path answers 409); it sits on the
-Reviews board beside the PR review projects, off the type pages and Today. State
+Reviews board beside the PR review projects, off the type pages. State
 `project.planReview` = `{planProjectId ('' = none picked yet), runs}` — one run
 per review started (`n`, `status`, `reviewKey`, `verdict?`, `drafts`,
 `builds` — the ticket plan's size then, `startedAt`, `endedAt`).
@@ -606,7 +606,7 @@ before a build shows an upstream plan review's verdict and open findings.
 ## Research projects
 
 Mode `research` (`app/utils/research.ts`, `server/utils/research.ts`; page
-`/research`, off the board at `/` and Today). `POST /api/projects {mode:
+`/research`). `POST /api/projects {mode:
 "research", repo, title, description?, research: {outcome}}` — the repo is
 required (400 without it), `description` is the brief, `research.outcome` the
 free-form **outcome instruction**; `PATCH /api/projects/:id {research:
@@ -767,8 +767,7 @@ half `server/utils/monitors.ts`, sessions `server/utils/monitorSessions.ts`.
 
 Monitor projects are record-only (`isRecordOnly`): no dispatch path, auto
 mode, Mark done or retro takes one; `POST /api/projects` and `PATCH` refuse
-the mode. They live on `/monitors`, off the type pages and Today (which
-shows one row for monitors whose latest run is `alert` or `error`). Models:
+the mode. They live on `/monitors`, off the type pages. Models:
 `JTICKET_MONITOR_SETUP_MODEL`/`_EFFORT`, `JTICKET_MONITOR_MODEL`/`_EFFORT`.
 Sessions are ledgered with roles `monitor-setup` and `monitor-run`.
 
