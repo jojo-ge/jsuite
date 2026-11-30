@@ -12,5 +12,8 @@
 // 400: a malformed body, or a ref that names nothing. 409: a project made
 // since the session started has auto mode on — an outcome's projects are
 // created and nothing more.
-// Returns { wasRunning, record }.
+// When the research sits in a graph, each plan or build project named that was
+// made since the session started joins it as a node directly after the research node (not moved on into); outside a
+// graph nothing is made.
+// Returns { wasRunning, record, linked: [{graph, nodeId, project}] }.
 export default defineEventHandler(async (event) => recordResearchOutcome(getRouterParam(event, 'id'), await readBody(event).catch(() => null)))

@@ -223,7 +223,27 @@ Two modes. Either way, **never resolve more than one ticket per session.**
 
 ### Chart the map
 
-The user invokes with a loose idea.
+The user invokes with a loose idea — or with a plan project that already exists, empty,
+because it was made by **Move on** in a graph or by a research project's outcome.
+
+0. **Read the research before it.** When the plan already exists and research sits
+   directly before it in its graph, read that research's **outcome** (the instruction, the
+   summary, every document it made) and its **findings documents** before naming
+   anything: the research is what this map starts from. Its findings are settled facts
+   with sources — chart from them rather than filing tickets that re-ask them. Tickets
+   it lists as still open or never run are fog: questions to carry onto the map, not
+   answers. Unfinished research doesn't stop you; say in the map's **Notes** what it was
+   missing.
+
+   ```bash
+   # Research directly before this plan in its graph — what it delivered
+   P=PROJ-3   # the plan project
+   read G NODE < <(jt get /api/projects/$P/graph | jq -r '"\(.graph.key // "") \(.node.id // "")"')
+   [ -n "$G" ] && jt get "/api/graphs/$G/nodes/$NODE/briefing" \
+     | jq '[.upstreams[] | select(.mode == "research" and .project) | {key: .project.key, title, research: .project.research}]'
+   # then read each findings document and each outcome document:
+   jt get /api/documents/<findings[].documentKey>     # or an outcome product's DOC-n
+   ```
 
 1. **Name the destination.** Run a `/grilling` and `/domain-modeling` session to pin down
    what this map is finding its way to — the spec, decision, or change. The destination
@@ -234,7 +254,9 @@ The user invokes with a loose idea.
    already clear, the whole journey small enough for one session — you don't need a map.
    Stop and ask the user how they'd like to proceed.
 3. **Create the project (its description is the map) and the tickets you can specify
-   now** — one `jt post /api/import @map.json`. Import resolves `project` and `blockedBy` by **title
+   now** — one `jt post /api/import @map.json`. When the plan project already exists,
+   write the map into it instead (`jt patch /api/projects/PROJ-n` with its
+   `description`) and import only the tickets, referencing it by key. Import resolves `project` and `blockedBy` by **title
    or key**, and wires edges in a second pass after every ticket exists, so a single
    call is enough — no create-then-wire dance.
 4. Everything you can't yet specify stays in the fog — the **Not yet specified** section

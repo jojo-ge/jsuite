@@ -42,7 +42,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | GET | `/api/projects/:id/research-run` | The run counted: `{run: {tickets, finished, inFlight, queued, held, waiting, standingStill, needsYou, stopping, paused}, last, blocked, wouldRun}` |
 | GET | `/api/projects/:id/outcome` | **Produce outcome**'s confirmation, read only: `{instruction, findings: [{docKey, title, documentKey, url, tickets}], missing: [{key, title, why: open\|never-run\|no-findings}], model, effort, blocker, running, records}` |
 | POST | `/api/projects/:id/outcome` | `{confirm: true}` (400 without it) dispatches the outcome session (prompt kind `research:outcome`, Opus 5.5 high); 409 for another project type, a research run on, an outcome session out, no outcome instruction, no findings document |
-| POST | `/api/projects/:id/outcome/report` | The outcome session's report `{summary?, documents?: [DOC-n], projects?: [PROJ-n]}` — appended to `project.researchOutcomes.records`, running mark off; 400 for an unknown ref, 409 when a project made since the session started has auto mode on |
+| POST | `/api/projects/:id/outcome/report` | The outcome session's report `{summary?, documents?: [DOC-n], projects?: [PROJ-n]}` — appended to `project.researchOutcomes.records`, running mark off; a plan or build project named joins the research's graph (when it is in one) directly after it → `linked`; 400 for an unknown ref, 409 when a project made since the session started has auto mode on |
 | DELETE | `/api/projects/:id/outcome` | Cancel the outcome session: mark off, pane closed; reports stay → `{cancelled}` |
 | POST | `/api/projects/:id/auto/slice-report` | `/jslice-report` reports its slice doc back to the engine |
 | POST | `/api/projects/:id/auto/merge-report` | The merge sweep reports what landed / couldn't, and its one run of the codebase's full gate on the merged tip: `{unmerged: [{pr, reason}], verify: {status: green\|red\|skipped, summary, tickets}}` |
@@ -59,7 +59,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | GET / POST | `/api/graphs` | Stored graphs of plan, build and review nodes (`?repo=`) / create one `{title, repo, description?, nodes?, edges?}` |
 | GET / PATCH / PUT / DELETE | `/api/graphs/:id` | One graph — `:id` is its id, `G-n`, or a member project's key. PATCH `{title?, description?}`; PUT the whole shape `{nodes, edges}` → `{graph, problems}`; DELETE leaves its projects alone |
 | POST | `/api/graphs/:id/nodes` | Add a node: `{projectId}` or a proposed `{mode, title, note?}`, plus `after?: [nodeId]`, `stackOn?` |
-| GET | `/api/graphs/:id/nodes/:nodeId/briefing` | What stands before a node — every upstream's state and `flags` (warnings only, never a gate); `?stackOn=` previews a base |
+| GET | `/api/graphs/:id/nodes/:nodeId/briefing` | What stands before a node — every upstream's state (a research upstream's `project.research`: instruction, findings, outcomes, missing tickets, run/outcome still out) and `flags` (warnings only, never a gate); `?stackOn=` previews a base |
 | POST | `/api/graphs/:id/nodes/:nodeId/enter` | **Move on** `{note?, stackOn?}`: always works, starts nothing — creates a proposed node's project, records the base, keeps the briefing |
 | GET | `/api/projects/:id/graph` | The graph and node a project sits in, with the projects before and after it (`{graph: null}` when none) |
 | GET | `/api/projects/:id/ticket-plan` | A plan project's ticket plan: its graph, proposed builds with their drafts, the reviews after them, problems |

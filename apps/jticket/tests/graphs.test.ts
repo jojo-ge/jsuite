@@ -13,6 +13,7 @@ import {
   mergeGraphShape,
   nodeStates,
   outcomeDocOf,
+  outcomeNodes,
   projectWorkFinished,
   resolveGraph,
   seedGraphsFromBlockers,
@@ -28,6 +29,7 @@ import {
   type GraphNode,
   type GraphNodeState,
   type ProjectFacts,
+  type ResearchFact,
 } from '../app/utils/graphs'
 
 const node = (id: string, mode: string, projectId: string | null = null, extra: Partial<GraphNode> = {}): GraphNode => ({
@@ -434,5 +436,122 @@ describe('the menu', () => {
     expect(t.nodes).toEqual([{ id: 'a', x: 0.5, y: 1 }, { id: 'b', x: 1.5, y: 0.5 }, { id: 'c', x: 1.5, y: 1.5 }])
     expect(t.edges[0]).toEqual({ from: 'a', to: 'b', x1: 0.5, y1: 1, x2: 1.5, y2: 0.5 })
     expect(graphThumbnail(graph([], []))).toEqual({ cols: 1, rows: 1, nodes: [], edges: [] })
+  })
+})
+
+// ── Research in graphs ──────────────────────────────────────────────────────
+
+const research = (extra: Partial<ResearchFact> = {}): ResearchFact => ({
+  instruction: 'Write a plan project.',
+  findings: [{ docKey: 'DOC-7', title: 'Token buckets', documentKey: 'doc-7', url: '/e/doc-7', tickets: ['TICK-1'] }],
+  outcomes: [{ reportedAt: '2026-11-30T10:00:00.000Z', summary: 'A plan.', products: [{ kind: 'project', key: 'PROJ-30', title: 'Limiter plan', url: '/projects/PROJ-30' }] }],
+  missing: [],
+  runOn: false,
+  outcomeRunning: false,
+  ...extra,
+})
+const researchFacts = (r: ResearchFact, extra: Partial<ProjectFacts> = {}) =>
+  facts('p0', 'PROJ-9', 'research', { integrationBranch: '', outcomeDoc: null, rollup: { state: 'no-branch', ci: 'none' }, branch: { known: false }, slice: { state: 'unknown' }, research: r, ...extra })
+
+describe('a research node', () => {
+  it('is a node mode: kept on load, proposed or real, and the shape has no problem with it', () => {
+    const g = coerceGraph({ id: 'g1', key: 'G-1', nodes: [{ id: 'r', mode: 'research', projectId: 'p0' }, { id: 'q', mode: 'research', title: 'Ask around' }, { id: 'b', mode: 'standard', projectId: 'p1' }], edges: [{ from: 'r', to: 'b' }, { from: 'q', to: 'b' }] })!
+    expect(g.nodes.map((n) => n.mode)).toEqual(['research', 'research', 'standard'])
+    expect(graphProblems(g, { projects: [proj('p0', 'PROJ-9', 'research'), proj('p1', 'PROJ-1')], otherGraphs: [] })).toEqual([])
+    expect(mergeGraphShape(g, { nodes: [{ mode: 'research', title: 'More' }] }, () => 'n').nodes[0]!.mode).toBe('research')
+  })
+
+  it('is not finished while its outcome session is out', () => {
+    const done = [{ status: 'done' }]
+    expect(projectWorkFinished({ mode: 'research' }, done)).toBe(true)
+    expect(projectWorkFinished({ mode: 'research', researchOutcomes: { running: { agent: 'a' } } }, done)).toBe(false)
+    expect(projectWorkFinished({ mode: 'research', auto: { enabled: true } }, done)).toBe(false)
+  })
+
+  it('the briefing after finished research names its findings and outcome, with no warning', () => {
+    const g = graph([node('r', 'research', 'p0', { enteredAt: 't' }), node('p', 'plan', 'p1')], [['r', 'p']])
+    const b = assembleBriefing({ graph: g, nodeId: 'p', facts: new Map([['p0', researchFacts(research())]]), at: 'now' })
+    expect(b.flags.filter((f) => f.level === 'warning')).toEqual([])
+    expect(b.upstreams[0]).toMatchObject({ mode: 'research', type: 'Research', project: { research: { instruction: 'Write a plan project.' } } })
+    expect(messages(b)).toContainEqual("PROJ-9 TPROJ-9's findings: DOC-7.")
+    expect(messages(b)).toContainEqual(expect.stringContaining("PROJ-9 TPROJ-9's outcome, 2026-11-30: made PROJ-30."))
+  })
+
+  it('warns — never blocks — on research still running, with no outcome, or with tickets open or never run', () => {
+    const g = graph([node('r', 'research', 'p0', { enteredAt: 't' }), node('b', 'standard', 'p1')], [['r', 'b']])
+    const r = research({
+      runOn: true,
+      outcomes: [],
+      findings: [],
+      missing: [
+        { key: 'TICK-2', title: 'Q2', why: 'open' },
+        { key: 'TICK-5', title: 'Q5', why: 'open' },
+        { key: 'TICK-3', title: 'Q3', why: 'never-run' },
+        { key: 'TICK-4', title: 'Q4', why: 'no-findings' },
+      ],
+    })
+    const b = assembleBriefing({ graph: g, nodeId: 'b', facts: new Map([['p0', researchFacts(r, { auto: true, tickets: { total: 4, done: 2, open: 1, inProgress: ['TICK-2'], hitlOpen: [] } })]]), at: 'now' })
+    const warnings = b.flags.filter((f) => f.level === 'warning').map((f) => f.message)
+    expect(warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining('research run is still on'),
+      expect.stringContaining('has produced no outcome yet'),
+      expect.stringContaining('TICK-2 in progress'),
+      expect.stringContaining('1 research ticket still open and not started: TICK-5'),
+      expect.stringContaining('without running it: TICK-3'),
+      expect.stringContaining('no findings recorded: TICK-4'),
+      expect.stringContaining('no findings documents yet'),
+    ]))
+    // The research run is said once, as a research run — not as "auto mode";
+    // a ticket in progress once, as work running — not again as "still open".
+    expect(warnings.some((m) => m.includes('auto mode'))).toBe(false)
+    expect(warnings.filter((m) => m.includes('TICK-2'))).toHaveLength(1)
+    expect(b.base).not.toBeNull()
+  })
+
+  it('warns while the outcome session is out, instead of "no outcome yet"', () => {
+    const g = graph([node('r', 'research', 'p0', { enteredAt: 't' }), node('p', 'plan', 'p1')], [['r', 'p']])
+    const msgs = messages(assembleBriefing({ graph: g, nodeId: 'p', facts: new Map([['p0', researchFacts(research({ outcomes: [], outcomeRunning: true }))]]), at: 'now' }))
+    expect(msgs).toContainEqual(expect.stringContaining('outcome session is still out'))
+    expect(msgs.some((m) => m.includes('no outcome yet'))).toBe(false)
+  })
+
+  it('the briefing before a proposed research node says moving on creates it', () => {
+    const g = graph([node('r', 'research', null, { title: 'Rate limits' })], [])
+    const b = assembleBriefing({ graph: g, nodeId: 'r', facts: new Map(), at: 'now' })
+    expect(b.node).toMatchObject({ mode: 'research', type: 'Research', proposed: true })
+    expect(messages(b)).toContainEqual('Moving on creates the research project.')
+    expect(b.base).toBeNull()
+  })
+})
+
+describe('outcomeNodes', () => {
+  const g = () => graph([node('r', 'research', 'p0'), node('x', 'standard', 'p5')], [['r', 'x']])
+  let n = 0
+  const mint = () => `new${++n}`
+
+  it('puts each plan or build the outcome made directly after the research node, not moved on into', () => {
+    n = 0
+    const made = [
+      { id: 'p30', mode: 'plan', title: 'Limiter plan' },
+      { id: 'p31', mode: 'standard', title: 'Limiter build' },
+    ]
+    const out = outcomeNodes(g(), { id: 'p0', key: 'PROJ-9' }, made, new Set(), mint)
+    expect(out.nodes).toEqual([
+      expect.objectContaining({ id: 'new1', mode: 'plan', projectId: 'p30', title: 'Limiter plan', enteredAt: null, note: "Made by PROJ-9's outcome." }),
+      expect.objectContaining({ id: 'new2', mode: 'standard', projectId: 'p31', enteredAt: null }),
+    ])
+    expect(out.edges).toEqual([{ from: 'r', to: 'new1' }, { from: 'r', to: 'new2' }])
+  })
+
+  it('leaves out other types and projects already in a graph, and makes nothing outside one', () => {
+    const made = [
+      { id: 'p30', mode: 'research', title: 'More research' },
+      { id: 'p31', mode: 'standard', title: 'Placed' },
+      { id: 'p32', mode: 'plan', title: 'Twice' },
+      { id: 'p32', mode: 'plan', title: 'Twice' },
+    ]
+    const out = outcomeNodes(g(), { id: 'p0', key: 'PROJ-9' }, made, new Set(['p31']), mint)
+    expect(out.nodes.map((x) => x.projectId)).toEqual(['p32'])
+    expect(outcomeNodes(g(), { id: 'p-elsewhere', key: 'PROJ-8' }, made, new Set(), mint)).toEqual({ nodes: [], edges: [] })
   })
 })

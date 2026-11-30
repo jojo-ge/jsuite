@@ -19,6 +19,7 @@ import {
   mergeGraphShape,
   nodeStates,
   outcomeDocOf,
+  outcomeNodes,
   projectWorkFinished,
   resolveGraph,
   graphOfProject,
@@ -30,9 +31,11 @@ import {
   type Graph,
   type GraphNode,
   type GraphProblem,
+  type OutcomeLink,
   type GraphNodeView,
   type GraphView,
   type ProjectFacts,
+  type ResearchFact,
   type RollupFact,
   type SliceFact,
 } from '../../app/utils/graphs'
@@ -44,6 +47,8 @@ import { currentId, findByRef } from './ids'
 import { attachPrToReviewProject, createUnattachedReviewProject, findPrReviewProject } from './prReview'
 import { createPlanReviewProject, findPlanReviewProject, planFactOf } from './planReview'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
+import { outcomeFindings, outcomeMissing } from '../../app/utils/researchOutcome'
+import { createResearchProject } from './research'
 import { reviewedUpstream, rollupToAttach } from '../../app/utils/reviewHandoff'
 import { isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
 import { expandHome } from './github'
@@ -115,7 +120,7 @@ export function graphView(store: Store, graph: Graph, opts: { slices?: Map<strin
       state: states[n.id]!,
       project: p ? { id: p.id, key: p.key, title: p.title, mode: p.mode, url: `/projects/${p.key}`, integrationBranch: p.integrationBranch } : null,
       tickets: { total: mine.length, done: mine.filter((t) => isFinishedStatus(t.status)).length, inProgress },
-      running: inProgress > 0 || !!p?.auto?.enabled,
+      running: inProgress > 0 || !!p?.auto?.enabled || !!p?.researchOutcomes?.running,
       outcomeDoc: p ? (outcomeDocOf(store.docs, p.id)?.key ?? null) : null,
       ...(opts.slices && n.projectId && opts.slices.has(n.projectId) ? { slice: opts.slices.get(n.projectId) } : {}),
       ...(p?.mode === 'standard' ? { sharedWith: branchSharers(store.projects, p) } : {}),
@@ -338,11 +343,25 @@ export async function projectFacts(store: Store, graph: Graph, project: Project,
         ? { runs: reviewRuns?.length ?? 0, running: lastRun?.status === 'running', verdict: lastRun?.verdict ?? '', openFindings: open.length }
         : null,
     plan: project.mode === 'plan' ? planFactOf(store, project) : null,
+    research: project.mode === 'research' ? researchFactOf(store, project) : null,
     sharedWith: project.mode === 'standard' ? branchSharers(store.projects, project) : [],
     blockedOutside,
     rollup,
     branch,
     slice,
+  }
+}
+
+/** What a research project delivered, for the briefing downstream of it (researchOutcome.ts reads the same tickets and docs). */
+export function researchFactOf(store: Store, project: Project): ResearchFact {
+  const tickets = store.tickets.filter((t) => t.projectId === project.id && !isDraftTicket(t))
+  return {
+    instruction: project.research?.outcome ?? '',
+    findings: outcomeFindings(tickets, store.docs),
+    outcomes: (project.researchOutcomes?.records ?? []).map((r) => ({ reportedAt: r.reportedAt, summary: r.summary, products: r.products })),
+    missing: outcomeMissing(tickets),
+    runOn: !!project.auto?.enabled,
+    outcomeRunning: !!project.researchOutcomes?.running,
   }
 }
 
@@ -407,6 +426,8 @@ function newPlainProject(store: Store, input: { title: string; description: stri
  *    fetches the PR head onto jreview/pr-<n>), else with no PR yet (its page
  *    is the PR picker) and a note saying why. A review of that PR already made
  *    by hand, in no graph, is linked instead of a second one.
+ *  - research: an empty research project in the graph's codebase, the node's
+ *    note as its brief, no outcome instruction yet.
  *  - planreview: a plan review project pointed at the plan directly before
  *    the node (reviewHandoff.ts's pick, upstream mode 'plan'), or at none
  *    yet — its Review tab asks for the plan — with a note saying why. A plan
@@ -470,6 +491,9 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
       if (up.target) notes.push(`Reviews ${up.target.key}, the plan before it.`)
       else notes.push(`No plan to review yet: ${up.candidates.length ? up.why : 'no plan project sits directly before this node'} — pick it on the plan review's Review tab.`)
     }
+  } else if (node.mode === 'research') {
+    if (!graph.repo) throw bad(`${graph.key} has no codebase — a research project belongs to one`)
+    projectId = createResearchProject(store, { repo: graph.repo, title, description: noteMarkdown(node.note) }).id
   } else if (node.mode === 'standard' || node.mode === 'plan' || node.mode === 'predeploy') {
     projectId = newPlainProject(store, { title, description: noteMarkdown(node.note), mode: node.mode, repo: graph.repo }).id
   } else {
@@ -537,6 +561,27 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
   graph.updatedAt = node.enteredAt
   saveStore(store)
   return { graph: graphView(store, graph), node: graphView(store, graph).nodes.find((n) => n.id === node.id)!, project, created: !!made?.created, briefing, flags }
+}
+
+// ── A research outcome's projects ───────────────────────────────────────────
+
+/**
+ * A research project's outcome made `made`: when the research is in a graph,
+ * each plan or build project among them (in no graph yet) becomes a node
+ * directly after the research node — not moved on into. Outside a graph
+ * nothing is made. Mutates `store` (the caller saves); returns what it added.
+ */
+export function linkOutcomeProjects(store: Store, research: Project, made: Project[]): OutcomeLink[] {
+  const hit = graphOfProject(store.graphs, research.id)
+  if (!hit) return []
+  const inAGraph = new Set(store.graphs.flatMap((g) => g.nodes.map((n) => n.projectId)).filter((id): id is string => !!id))
+  const { nodes, edges } = outcomeNodes(hit.graph, research, made, inAGraph, () => newId('gnode'))
+  if (!nodes.length) return []
+  hit.graph.nodes.push(...nodes)
+  hit.graph.edges.push(...edges)
+  hit.graph.updatedAt = now()
+  const keyOf = new Map(made.map((p) => [p.id, p.key]))
+  return nodes.map((n) => ({ graph: hit.graph.key, nodeId: n.id, project: keyOf.get(n.projectId!)! }))
 }
 
 // ── A project's place in its graph (the project page's strip) ───────────────

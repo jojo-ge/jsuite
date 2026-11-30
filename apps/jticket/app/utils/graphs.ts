@@ -1,6 +1,7 @@
 // Graphs — how a large piece of work is cut into reviewable slices and handed
 // along: a stored, hand-built set of plan, build and review projects (nodes)
 // joined by directed edges ("work passes from this project to that one").
+// Research projects may sit in front of the plan or build they inform.
 // Any combination of project types is allowed, a project sits in at most one
 // node of one graph, and a node may be PROPOSED (no project yet — it gets one
 // when the human moves on into it).
@@ -19,6 +20,7 @@
 // gathered by server/utils/graphs.ts and handed in already fetched.
 import { OUTCOME_LABEL } from './autoLoop'
 import { projectTypeLabel } from './projectType'
+import type { OutcomeFinding, OutcomeMissing, OutcomeProduct } from './researchOutcome'
 
 // ── The stored shape (store.graphs) ─────────────────────────────────────────
 
@@ -68,7 +70,7 @@ export interface GraphProblem {
 }
 
 /** The modes a node may name: every project mode, plus the plan review still to come. */
-export const GRAPH_NODE_MODES = ['plan', 'planreview', 'standard', 'prreview', 'predeploy', 'todo'] as const
+export const GRAPH_NODE_MODES = ['research', 'plan', 'planreview', 'standard', 'prreview', 'predeploy', 'todo'] as const
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 const strOrNull = (v: unknown) => (typeof v === 'string' && v ? v : null)
@@ -435,11 +437,14 @@ export function projectWorkFinished(
     auto?: { enabled?: boolean } | null
     prReview?: { runs?: Array<{ status: string }> } | null
     planReview?: { runs?: Array<{ status: string }> } | null
+    researchOutcomes?: { running?: unknown } | null
   },
   tickets: Array<{ status: string }>,
 ): boolean {
   if (project.mode === 'prreview') return project.prReview?.runs?.at(-1)?.status === 'done'
   if (project.mode === 'planreview') return project.planReview?.runs?.at(-1)?.status === 'done'
+  // Research: an outcome session still out is work still running.
+  if (project.mode === 'research' && project.researchOutcomes?.running) return false
   return !project.auto?.enabled && tickets.length > 0 && tickets.every((t) => t.status === 'done' || t.status === 'merged')
 }
 
@@ -546,6 +551,8 @@ export interface ProjectFacts {
   review: { runs: number; running: boolean; verdict: string; openFindings: number } | null
   /** Plan projects: what its ticket plan holds — drafts, builds (and how many are still proposed), its spec doc — and whether a session is still drafting it. Its drafts are not in `tickets`. */
   plan?: PlanFact | null
+  /** Research projects: what the research delivered — its outcome instruction, findings documents, outcomes, the tickets an outcome misses, and what is still out. */
+  research?: ResearchFact | null
   /** Other projects on the same integration branch (branchSharers); [] = the branch is this build's own. */
   sharedWith?: string[]
   /** Open tickets of this project blocked by open tickets outside the graph. */
@@ -563,6 +570,26 @@ export interface PlanFact {
   /** The plan's `spec`-labelled doc (DOC-n), or null. */
   specDoc: string | null
   drafting: boolean
+}
+
+/**
+ * A research project, as the briefing downstream of it reads it: what the
+ * next project can build on (the findings documents and every outcome made,
+ * with what each made, linked) and what it would be missing.
+ */
+export interface ResearchFact {
+  /** The outcome instruction, verbatim ('' = none written). */
+  instruction: string
+  /** Every findings document its tickets recorded, once each, in ticket-key order. */
+  findings: OutcomeFinding[]
+  /** Every outcome reported, oldest first. */
+  outcomes: Array<{ reportedAt: string; summary: string; products: OutcomeProduct[] }>
+  /** Tickets whose findings an outcome misses: still open, never run, or finished with no findings recorded. */
+  missing: OutcomeMissing[]
+  /** A research run (Run research) is on. */
+  runOn: boolean
+  /** A Produce outcome session is out. */
+  outcomeRunning: boolean
 }
 
 /** The review modes — the upstreams a briefing reads a verdict and open findings off. */
@@ -601,6 +628,44 @@ export interface Briefing {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/**
+ * What a research upstream delivered and what it didn't, as flags. Unfinished
+ * research only warns (a run or outcome session still out, no outcome yet,
+ * tickets open or never run); what it did deliver — its findings and its
+ * latest outcome — is info.
+ */
+function researchFlags(
+  nodeId: string,
+  name: string,
+  r: ResearchFact,
+  /** Already flagged as work running — not said again as "still open". */
+  inProgress: readonly string[],
+  warn: (nodeId: string, message: string) => void,
+  info: (nodeId: string, message: string) => void,
+) {
+  if (r.runOn) warn(nodeId, `${name}'s research run is still on — its findings aren't all in.`)
+  if (r.outcomeRunning) warn(nodeId, `${name}'s outcome session is still out — its outcome isn't in yet.`)
+  const last = r.outcomes.at(-1)
+  if (!last && !r.outcomeRunning) {
+    warn(nodeId, r.instruction
+      ? `${name} has produced no outcome yet — what comes next won't have its result (Produce outcome on its page).`
+      : `${name} has produced no outcome yet, and has no outcome instruction.`)
+  }
+  const by = (why: OutcomeMissing['why']) => r.missing.filter((m) => m.why === why).map((m) => m.key)
+  const open = by('open').filter((k) => !inProgress.includes(k))
+  const neverRun = by('never-run')
+  const noFindings = by('no-findings')
+  if (open.length) warn(nodeId, `${name} has ${plural(open.length, 'research ticket')} still open${inProgress.length ? ' and not started' : ''}: ${open.join(', ')}.`)
+  if (neverRun.length) warn(nodeId, `${name} closed ${plural(neverRun.length, 'ticket')} without running ${neverRun.length === 1 ? 'it' : 'them'}: ${neverRun.join(', ')}.`)
+  if (noFindings.length) warn(nodeId, `${name} has ${plural(noFindings.length, 'finished ticket')} with no findings recorded: ${noFindings.join(', ')}.`)
+  if (r.findings.length) info(nodeId, `${name}'s findings: ${r.findings.map((f) => f.docKey).join(', ')}.`)
+  else warn(nodeId, `${name} has no findings documents yet.`)
+  if (last) {
+    const made = last.products.map((p) => p.key)
+    info(nodeId, `${name}'s outcome${r.outcomes.length > 1 ? ` (the latest of ${r.outcomes.length})` : ''}, ${last.reportedAt.slice(0, 10)}: ${made.length ? `made ${made.join(', ')}` : 'made nothing it named'}.`)
+  }
+}
 const BAD_VERDICTS: Record<string, string> = { 'request-changes': 'changes needed', 'needs-discussion': 'needs discussion' }
 
 /**
@@ -650,8 +715,12 @@ export function assembleBriefing(input: {
     const p = u.project
     if (!u.enteredAt) info(u.nodeId, `${name} was never moved on into.`)
     if (p.tickets.inProgress.length) warn(u.nodeId, `${name} still has work running: ${p.tickets.inProgress.join(', ')} in progress.`)
-    if (p.auto) warn(u.nodeId, `${name}'s auto mode is still on.`)
-    if (REVIEW_MODES.has(u.mode)) {
+    if (p.auto && u.mode !== 'research') warn(u.nodeId, `${name}'s auto mode is still on.`)
+    if (u.mode === 'research') {
+      if (p.research) researchFlags(u.nodeId, name, p.research, p.tickets.inProgress, warn, info)
+      else if (p.auto) warn(u.nodeId, `${name}'s research run is still on.`)
+      if (!p.tickets.total) warn(u.nodeId, `${name} has no research tickets.`)
+    } else if (REVIEW_MODES.has(u.mode)) {
       if (!p.review?.runs) warn(u.nodeId, `${name} hasn't run a review yet.`)
       else if (p.review.running) warn(u.nodeId, `${name}'s review is still running.`)
       else if (BAD_VERDICTS[p.review.verdict]) warn(u.nodeId, `${name}'s verdict: ${BAD_VERDICTS[p.review.verdict]}.`)
@@ -781,6 +850,46 @@ export function assembleBriefing(input: {
     incomplete,
     at: input.at,
   }
+}
+
+// ── A research outcome's projects ───────────────────────────────────────────
+
+/** A project a research outcome made, added to the research's graph right after it. */
+export interface OutcomeLink {
+  /** The graph's key (G-n). */
+  graph: string
+  nodeId: string
+  /** The project's key (PROJ-n). */
+  project: string
+}
+
+/** The project types a research outcome's project joins the graph as. */
+export const OUTCOME_NODE_MODES: readonly string[] = ['plan', 'standard']
+
+/**
+ * The nodes and edges to add when a research project's outcome made
+ * `made`: each plan or build project as a node directly after the research
+ * node (one edge, research → it), not moved on into. Nothing when the
+ * research isn't in `graph`; a project of another type, or already in a
+ * graph (`inAGraph`), is left out — a project sits in one node of one graph.
+ */
+export function outcomeNodes(
+  graph: Pick<Graph, 'nodes'>,
+  research: { id: string; key: string },
+  made: ReadonlyArray<{ id: string; mode: string; title: string }>,
+  inAGraph: ReadonlySet<string>,
+  mint: () => string,
+): { nodes: GraphNode[]; edges: GraphEdge[] } {
+  const from = graph.nodes.find((n) => n.projectId === research.id)
+  if (!from) return { nodes: [], edges: [] }
+  const nodes: GraphNode[] = []
+  const placed = new Set(inAGraph)
+  for (const p of made) {
+    if (!OUTCOME_NODE_MODES.includes(p.mode) || placed.has(p.id)) continue
+    placed.add(p.id)
+    nodes.push({ id: mint(), mode: p.mode, projectId: p.id, title: p.title, note: `Made by ${research.key}'s outcome.`, enteredAt: null, enteredNote: '', enteredBriefing: null, stackOn: null })
+  }
+  return { nodes, edges: nodes.map((n) => ({ from: from.id, to: n.id })) }
 }
 
 // ── The one-time seed ───────────────────────────────────────────────────────

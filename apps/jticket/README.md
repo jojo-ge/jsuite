@@ -31,7 +31,7 @@ pnpm dev          # http://localhost:43000
 | `/monitors` | **Monitors** — the selected codebase's repeatable checks of its services and its code: set up, run, and each one's runs (see **Monitors** below) |
 | `/projects` · `/projects/PROJ-1` | Project hub and project detail — the board (frontier cards with their hand-off and herdr buttons), overview, docs, pull requests, agents and loops tabs |
 | `/docs` · `/docs/DOC-1` | Docs list and a doc's block document |
-| `/graphs` · `/graphs/G-1` | **Graphs** — a menu of the codebase's graphs of plan, build and review projects, a card each; a graph's own page draws it, and a node opens its briefing and Move on (see **Graphs** below) |
+| `/graphs` · `/graphs/G-1` | **Graphs** — a menu of the codebase's graphs of research, plan, build and review projects, a card each; a graph's own page draws it, and a node opens its briefing and Move on (see **Graphs** below) |
 | `/api-guide` | Full HTTP API reference, live in the app |
 
 ## Data model

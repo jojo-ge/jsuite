@@ -6,10 +6,15 @@
 // creates the project of a proposed node, records the stacking choice and
 // keeps this briefing on the node; it starts nothing.
 //
+// A research upstream shows what it delivered: its outcome instruction, every
+// outcome with what it made, its findings documents and the tickets an outcome
+// misses.
+//
 // GitHub and git facts are time-boxed on the server; while some read
 // 'unknown' (`incomplete`) the briefing asks again a few times.
 import { sliceDisplay, type Briefing, type ProjectFacts } from '~/utils/graphs'
 import { verdictBadge } from '~/utils/prList'
+import { OUTCOME_MISSING_LABEL } from '~/utils/researchOutcome'
 
 const props = defineProps<{ graphKey: string; nodeId: string; compact?: boolean }>()
 const emit = defineEmits<{ entered: [projectKey: string] }>()
@@ -161,6 +166,38 @@ function rollupText(p: ProjectFacts): string {
                 <span v-else class="text-warning">no spec</span>
               </template>
               <NuxtLink v-if="u.project.outcomeDoc" :to="`/docs/${u.project.outcomeDoc}`" class="text-success hover:underline">outcome report</NuxtLink>
+            </div>
+            <div v-if="u.project && u.project.research" class="mt-2 space-y-1.5 text-xs">
+              <p v-if="u.project.research.runOn || u.project.research.outcomeRunning" class="text-info">
+                {{ u.project.research.runOn ? 'research run on' : '' }}{{ u.project.research.runOn && u.project.research.outcomeRunning ? ' · ' : '' }}{{ u.project.research.outcomeRunning ? 'outcome session out' : '' }}
+              </p>
+              <div>
+                <span class="text-muted">Outcome instruction: </span>
+                <span v-if="u.project.research.instruction" class="whitespace-pre-line">{{ u.project.research.instruction }}</span>
+                <span v-else class="text-warning">none written</span>
+              </div>
+              <div v-if="u.project.research.outcomes.length">
+                <span class="text-muted">Outcome{{ u.project.research.outcomes.length > 1 ? 's' : '' }}:</span>
+                <div v-for="(o, i) in u.project.research.outcomes" :key="i" class="mt-0.5 pl-2">
+                  <span class="text-muted">{{ o.reportedAt.slice(0, 10) }}</span>
+                  <span v-if="o.summary"> — {{ o.summary }}</span>
+                  <span v-for="p in o.products" :key="p.key" class="ml-2">
+                    <a v-if="p.url" :href="p.url" class="text-success hover:underline">{{ p.key }}</a><span v-else>{{ p.key }}</span>
+                    <span class="text-muted"> {{ p.title }}</span>
+                  </span>
+                </div>
+              </div>
+              <p v-else class="text-warning">No outcome produced yet.</p>
+              <div v-if="u.project.research.findings.length">
+                <span class="text-muted">Findings: </span>
+                <span v-for="f in u.project.research.findings" :key="f.docKey" class="mr-2">
+                  <a :href="f.url" class="hover:underline">{{ f.docKey }}</a> <span class="text-muted">{{ f.title }}</span>
+                </span>
+              </div>
+              <div v-if="u.project.research.missing.length" class="text-warning">
+                <span>Missing: </span>
+                <span v-for="m in u.project.research.missing" :key="m.key" class="mr-2">{{ m.key }} ({{ OUTCOME_MISSING_LABEL[m.why] }})</span>
+              </div>
             </div>
           </div>
         </div>

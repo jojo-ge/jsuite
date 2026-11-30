@@ -86,7 +86,7 @@ async function createGraph() {
         <div>
           <h1 class="text-2xl font-bold">Graphs</h1>
           <p class="text-sm text-muted">
-            Large work cut into reviewable slices: plan, build and review projects, and how work passes from one to the next.
+            Large work cut into reviewable slices: research, plan, build and review projects, and how work passes from one to the next.
             <template v-if="graphs.length"> {{ active.length }} under way<template v-if="done.length"> · {{ done.length }} done</template>.</template>
           </p>
         </div>

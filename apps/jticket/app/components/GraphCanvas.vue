@@ -96,6 +96,7 @@ const TYPE_ICON: Record<string, string> = {
   prreview: 'i-lucide-git-pull-request',
   planreview: 'i-lucide-scan-search',
   predeploy: 'i-lucide-bug',
+  research: 'i-lucide-telescope',
 }
 
 const from = ref<string | null>(null)

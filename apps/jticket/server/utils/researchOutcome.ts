@@ -24,6 +24,8 @@ import {
   type OutcomeSession,
 } from '../../app/utils/researchOutcome'
 import { findingsUrl } from '../../app/utils/researchTickets'
+import { linkOutcomeProjects } from './graphs'
+import type { OutcomeLink } from '../../app/utils/graphs'
 
 const base = () => JTICKET_PUBLIC.replace(/\/+$/, '')
 
@@ -123,9 +125,15 @@ async function documentProduct(store: Store, ref: string): Promise<OutcomeProduc
  * outcome keeps the first's) and the running mark comes off. Taken with no
  * session out too (a cancelled session that finished anyway). 400 for a
  * malformed body or a ref that names nothing; 409 when a project it made has
- * auto mode on.
+ * auto mode on. When the research is in a graph, each plan or build project
+ * it made joins that graph directly after it (`linked`) — made since its
+ * session started; with no session out (a cancelled one reporting anyway)
+ * there is no start to tell by, and every one named is taken as made.
  */
-export async function recordResearchOutcome(ref: string | undefined, body: unknown): Promise<{ wasRunning: boolean; record: OutcomeRecord }> {
+export async function recordResearchOutcome(
+  ref: string | undefined,
+  body: unknown,
+): Promise<{ wasRunning: boolean; record: OutcomeRecord; linked: OutcomeLink[] }> {
   const input = outcomeReportInput(body)
   if (!input.ok) throw createError({ statusCode: 400, statusMessage: input.why })
   const store = loadStore()
@@ -164,8 +172,10 @@ export async function recordResearchOutcome(ref: string | undefined, body: unkno
   }
   project.researchOutcomes = withOutcomeRecord(project.researchOutcomes, record)
   project.updatedAt = now()
+  const since = was?.startedAt ?? ''
+  const linked = linkOutcomeProjects(store, project, made.filter((p) => !since || p.createdAt >= since))
   saveStore(store)
-  return { wasRunning: !!was, record }
+  return { wasRunning: !!was, record, linked }
 }
 
 /** DELETE /api/projects/:id/outcome — clear the running mark and close the session's pane (best-effort). Reports stay. */

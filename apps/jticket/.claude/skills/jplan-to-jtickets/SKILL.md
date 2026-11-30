@@ -39,6 +39,21 @@ jt get "/api/docs?projectId=$P" | jq '[.[] | {key, title, documentKey, labels}]'
 jt get /api/projects/$P/ticket-plan                                  # what an earlier run already drafted
 ```
 
+When research sits directly before the plan in its graph, read what it delivered
+alongside the plan's own docs — its outcome (instruction, summary, every document it
+made) and its findings documents. They are sourced facts the spec builds on: cite them
+from the spec rather than restating them, and where the research left tickets open or
+never ran them, say in the spec what that leaves unknown.
+
+```bash
+# Research directly before this plan in its graph — what it delivered
+read G NODE < <(jt get /api/projects/$P/graph | jq -r '"\(.graph.key // "") \(.node.id // "")"')
+[ -n "$G" ] && jt get "/api/graphs/$G/nodes/$NODE/briefing" \
+  | jq '[.upstreams[] | select(.mode == "research" and .project) | {key: .project.key, title, research: .project.research}]'
+# then read each findings document and each outcome document:
+jt get /api/documents/<findings[].documentKey>     # or an outcome product's DOC-n
+```
+
 A plan ticket still open is a decision not yet made: build around it only if
 it doesn't change the shape; otherwise leave the affected work out and say so
 in §7. You are cd'd into the repo: find the code each decision touches, what

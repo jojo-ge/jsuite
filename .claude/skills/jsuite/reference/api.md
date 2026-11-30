@@ -160,11 +160,17 @@ case), a member project's key, or an old `G-PROJ-n`.
   warn — a large slice (over `SLICE_LARGE_FILES` 30 files or
   `SLICE_LARGE_LINES` 800 lines), stacking on one upstream while another is
   unmerged, tickets blocked from outside the graph. `incomplete: true` means a
-  GitHub/git read timed out — ask again.
+  GitHub/git read timed out — ask again. A **research** upstream's facts carry
+  `research: {instruction, findings: [{docKey, title, documentKey, url,
+  tickets}], outcomes: [{reportedAt, summary, products}], missing: [{key, title,
+  why: open|never-run|no-findings}], runOn, outcomeRunning}`, and its flags warn
+  on a run or outcome session still out, no outcome, and tickets open or never
+  run — never a gate.
 - `POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?}` — **Move on**:
   never refused, starts nothing. Creates a proposed node's project (a Review
   node: a PR review project with the upstream build's open roll-up PR
-  attached, else with no PR yet, said in an `info` flag), sets a build's
+  attached, else with no PR yet, said in an `info` flag; a Research node: an
+  empty research project in the graph's codebase, the note as its brief), sets a build's
   `integrationBase` from `stackOn` when it has no integration branch yet,
   stamps `enteredAt` and keeps the briefing → `{graph, node, project, created,
   briefing, flags}`.

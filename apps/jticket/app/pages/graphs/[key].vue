@@ -207,7 +207,7 @@ const graphMenu = computed(() => [
 ])
 
 // ── Add a node ──
-const PROPOSED_TYPES = ['plan', 'planreview', 'standard', 'prreview'].map((value) => ({ label: projectTypeLabel(value), value }))
+const PROPOSED_TYPES = ['research', 'plan', 'planreview', 'standard', 'prreview'].map((value) => ({ label: projectTypeLabel(value), value }))
 const nodeModal = ref({ open: false, kind: 'existing' as 'existing' | 'proposed', projectId: '', mode: 'standard', title: '', note: '', after: [] as string[] })
 const inAGraph = computed(() => new Set([...(listData.value ?? []), ...(graph.value ? [graph.value] : [])].flatMap((g) => g.nodes.map((n) => n.projectId)).filter(Boolean)))
 const projectItems = computed(() =>
