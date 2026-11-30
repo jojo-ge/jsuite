@@ -6,7 +6,7 @@
 // Each function mutates the store it is handed and leaves the save — and the
 // first tick's nudge — to the endpoint (server/api/projects/[id]/research-run.*).
 import { createError } from 'h3'
-import { startResearchRun, type AutoLoop } from '../../app/utils/autoLoop'
+import { isTicketFinished, startResearchRun, type AutoLoop } from '../../app/utils/autoLoop'
 import {
   dismissResearchFollowUps,
   lastResearchRun,
@@ -49,10 +49,10 @@ export interface ResearchRunReading {
 
 function pick(store: Store, project: Project): { open: number; picked: string[] } {
   const mine = store.tickets.filter((t) => t.projectId === project.id)
-  const open = mine.filter((t) => t.status !== 'done' && t.status !== 'merged')
   return {
-    open: open.length,
-    picked: researchRunPick(open.map((t) => ({ key: t.key, status: t.status, ours: !isPeerOwned(t, project.share) && !t.transfer }))),
+    open: mine.filter((t) => !isTicketFinished(t)).length,
+    // researchRunPick is the one filter and order of what a run takes.
+    picked: researchRunPick(mine.map((t) => ({ key: t.key, status: t.status, ours: !isPeerOwned(t, project.share) && !t.transfer }))),
   }
 }
 

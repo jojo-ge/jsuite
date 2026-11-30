@@ -27,15 +27,11 @@
 // Pure and import-light: the server's start/stop (server/utils/researchRun.ts),
 // the project page's strip (<ResearchRunStrip>) and the Running page's card
 // read it alike. See tests/researchRun.test.ts.
-import { soloQueue, type AutoLoop, type AutoPause, type AutoWorldTicket, type RunEndReason } from './autoLoop'
+import { byTicketKey as byKey, isTicketFinished, soloQueue, type AutoLoop, type AutoPause, type AutoWorldTicket, type RunEndReason } from './autoLoop'
 import { STEP_SESSIONS_MAX } from './runPlan'
 
 /** A research run's sessions at once — the implement step's own ceiling. */
 export const RESEARCH_SESSIONS_MAX = STEP_SESSIONS_MAX
-
-const isDone = (status: string) => status === 'done' || status === 'merged'
-const keyNo = (k: string) => Number(k.split('-').pop())
-const byKey = (a: string, b: string) => keyNo(a) - keyNo(b) || a.localeCompare(b)
 
 /** A ticket as the run's start reads it. */
 export interface ResearchPickTicket {
@@ -53,7 +49,7 @@ export interface ResearchPickTicket {
  * "every ticket open at that moment" is exactly what the run ends on.
  */
 export function researchRunPick(tickets: readonly ResearchPickTicket[]): string[] {
-  return tickets.filter((t) => !isDone(t.status) && t.ours).map((t) => t.key).sort(byKey)
+  return tickets.filter((t) => !isTicketFinished(t) && t.ours).map((t) => t.key).sort(byKey)
 }
 
 type BlockerProject = { key: string; mode?: string; repo?: string; auto?: Pick<AutoLoop, 'enabled'> | null; share?: { side?: string } | null }
@@ -136,10 +132,7 @@ export interface ResearchRunView {
 export function researchRunView(auto: AutoLoop | null | undefined, tickets: readonly ResearchRunTicket[]): ResearchRunView | null {
   if (!auto?.enabled || !auto.research) return null
   const by = new Map(tickets.map((t) => [t.key, t]))
-  const done = (k: string) => {
-    const t = by.get(k)
-    return !t || isDone(t.status)
-  }
+  const done = (k: string) => isTicketFinished(by.get(k))
   const pending = auto.tickets.filter((k) => !done(k))
   const flying = pending.filter((k) => auto.dispatched[k])
   const mine = pending.filter((k) => !auto.dispatched[k])
@@ -171,15 +164,27 @@ export function researchRunView(auto: AutoLoop | null | undefined, tickets: read
   }
 }
 
-/** One line for the run: '2 of 6 finished · 4 in flight · 0 queued'. */
-export function researchRunSummary(v: ResearchRunView): string {
+/**
+ * One line for the run, the strip and the Running card alike.
+ *
+ *   'strip' (the default)  '2 of 6 finished · 4 in flight · 0 queued'
+ *   'card'                 '4 sessions in flight (1 stopped), 0 queued' — the
+ *                          card shows "x of y finished" on a line of its own,
+ *                          and flags the sessions it checks in with
+ */
+export function researchRunSummary(v: ResearchRunView, variant: 'strip' | 'card' = 'strip'): string {
+  const card = variant === 'card'
+  const stopped = v.inFlight.filter((f) => f.stopped).length
+  const notStarted = v.queued.length + v.held.length
   return [
-    `${v.finished.length} of ${v.tickets.length} finished`,
-    `${v.inFlight.length} in flight`,
-    v.stopping ? (v.queued.length + v.held.length ? `${v.queued.length + v.held.length} not started` : '') : `${v.queued.length} queued`,
+    card ? '' : `${v.finished.length} of ${v.tickets.length} finished`,
+    card
+      ? `${v.inFlight.length} ${v.inFlight.length === 1 ? 'session' : 'sessions'} in flight${stopped ? ` (${stopped} stopped)` : ''}`
+      : `${v.inFlight.length} in flight`,
+    v.stopping ? (notStarted ? `${notStarted} not started` : '') : `${v.queued.length} queued`,
     !v.stopping && v.held.length ? `${v.held.length} blocked or claimed` : '',
     v.waiting.length ? `${v.waiting.length} waiting on you` : '',
-  ].filter(Boolean).join(' · ')
+  ].filter(Boolean).join(card ? ', ' : ' · ')
 }
 
 /** Why a run that stands still does, and the way on — for the strip and the Running card alike. */
@@ -226,13 +231,10 @@ export function lastResearchRun(auto: AutoLoop | null | undefined, tickets: read
   const rec = auto.history.at(-1)
   if (!rec?.research) return null
   const by = new Map(tickets.map((t) => [t.key, t]))
-  const done = (k: string) => {
-    const t = by.get(k)
-    return !t || isDone(t.status)
-  }
+  const done = (k: string) => isTicketFinished(by.get(k))
   const ran = new Set(rec.tickets)
   const followUps = tickets
-    .filter((t) => !ran.has(t.key) && !isDone(t.status) && !!t.createdAt && t.createdAt >= rec.startedAt && t.createdAt <= rec.endedAt)
+    .filter((t) => !ran.has(t.key) && !isTicketFinished(t) && !!t.createdAt && t.createdAt >= rec.startedAt && t.createdAt <= rec.endedAt)
     .map((t) => t.key)
     .sort(byKey)
   const dismissed = !!rec.followUpsSeenAt

@@ -368,6 +368,8 @@ describe('researchRunView — what the strip shows', () => {
     expect(view.queued).toEqual(['T-6'])
     expect(view).toMatchObject({ max: 4, stopping: false, startedAt: AT, held: [], waiting: [], paused: null })
     expect(researchRunSummary(view)).toBe('1 of 6 finished · 4 in flight · 1 queued')
+    // The Running card's line: no finished count (the card shows it apart), the stopped session flagged.
+    expect(researchRunSummary(view, 'card')).toBe('4 sessions in flight (1 stopped), 1 queued')
   })
 
   it('tells queued from held from waiting on the operator', () => {
@@ -377,6 +379,7 @@ describe('researchRunView — what the strip shows', () => {
     expect(view.held).toEqual(['T-2'])
     expect(view.waiting).toEqual(['T-3'])
     expect(researchRunSummary(view)).toBe('0 of 4 finished · 1 in flight · 1 queued · 1 blocked or claimed · 1 waiting on you')
+    expect(researchRunSummary(view, 'card')).toBe('1 session in flight, 1 queued, 1 blocked or claimed, 1 waiting on you')
   })
 
   it('says when the run stands still: what is left waits on a ticket it does not run', () => {
@@ -418,6 +421,7 @@ describe('researchRunView — what the strip shows', () => {
     const view = researchRunView(state, [flying('T-1'), flying('T-2'), rt('T-3'), rt('T-4'), rt('T-5'), rt('T-6')])!
     expect(view.stopping).toBe(true)
     expect(researchRunSummary(view)).toBe('0 of 6 finished · 2 in flight · 4 not started')
+    expect(researchRunSummary(view, 'card')).toBe('2 sessions in flight, 4 not started')
   })
 })
 

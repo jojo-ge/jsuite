@@ -27,7 +27,7 @@ import { PLAN_STEP_LABELS } from './runPlan'
 import { sortByOrder } from './projectOrder'
 import { coercePrReview } from './prReview'
 import { coercePlanReview } from './planReview'
-import { lastResearchRun, researchRunEndText, researchRunView, researchStandingStillText, type ResearchRunEnded } from './researchRun'
+import { lastResearchRun, researchRunEndText, researchRunSummary, researchRunView, researchStandingStillText, type ResearchRunEnded } from './researchRun'
 
 export const RUN_PHASE_LABEL: Record<AutoPhase, string> = {
   idle: 'Between steps',
@@ -311,14 +311,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     const flying = new Set(view.inFlight.map((f) => f.key))
     // In progress with no session of the run's: launched by hand, in its set or beside it.
     const byHandNow = open.filter((t) => t.status === 'in_progress' && !flying.has(t.key)).map(working)
-    const stopped = view.inFlight.filter((f) => f.stopped).length
-    const notStarted = view.queued.length + view.held.length
-    const parts = [
-      `${plural(view.inFlight.length, 'session')} in flight${stopped ? ` (${stopped} stopped)` : ''}`,
-      auto.stopRequested ? (notStarted ? `${notStarted} not started` : '') : `${view.queued.length} queued`,
-      !auto.stopRequested && view.held.length ? `${view.held.length} blocked or claimed` : '',
-      view.waiting.length ? `${view.waiting.length} waiting on you` : '',
-    ].filter(Boolean)
+    const summary = researchRunSummary(view, 'card')
     const still: RunAttention | null = view.standingStill.length && !auto.paused
       ? { kind: 'standing-still', title: 'Standing still', detail: researchStandingStillText(view), since: auto.phaseStartedAt, blocking: true, retryable: false }
       : null
@@ -334,8 +327,8 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
       doing: auto.paused
         ? auto.paused.detail
         : auto.stopRequested
-          ? `${parts.join(', ')} — no further ticket starts; the run ends once the sessions in flight finish.`
-          : `${parts.join(', ')}. A ticket filed while it runs waits for the next run.`,
+          ? `${summary} — no further ticket starts; the run ends once the sessions in flight finish.`
+          : `${summary}. A ticket filed while it runs waits for the next run.`,
       since: auto.loopStartedAt,
       track: [],
       attention: researchAttention,

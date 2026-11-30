@@ -950,12 +950,17 @@ export type AutoStep =
   | { kind: 'nextPlanStep'; tip: string }
   | { kind: 'finishPlan'; report: boolean }
 
-const finished = (t: Pick<AutoWorldTicket, 'status'> | undefined) => !t || t.status === 'done' || t.status === 'merged'
+const finished = (t: { status: string } | undefined) => !t || t.status === 'done' || t.status === 'merged'
 const landed = (p: AutoWorldPr | undefined) => !p || p.status === 'merged' || p.status === 'closed'
 const byKey = (a: string, b: string) => {
   const n = (k: string) => Number(k.split('-').pop())
   return n(a) - n(b) || a.localeCompare(b)
 }
+
+/** Finished: done or merged — a ticket that no longer exists counts as finished. */
+export { finished as isTicketFinished }
+/** Ticket keys in key order, by number (TICK-9 before TICK-10). */
+export { byKey as byTicketKey }
 
 /**
  * The one decision a tick makes: given the loop's state and the world, what
