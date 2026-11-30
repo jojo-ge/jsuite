@@ -127,16 +127,10 @@ const tabItems = computed(() =>
       ? allTabItems.value.filter((t) => !RESEARCH_HIDDEN_TABS.includes(t.value))
       : allTabItems.value,
 )
-// Where the back link and a delete lead: a review's home is the Reviews board, a monitor run's the Monitors page, research's the Research page.
-const home = computed(() =>
-  isReviewProject(project.value)
-    ? { to: '/reviews', label: 'All reviews' }
-    : isMonitorProject(project.value)
-      ? { to: '/monitors', label: 'All monitors' }
-      : isResearchProject(project.value)
-        ? { to: '/research', label: 'All research' }
-        : { to: '/projects', label: 'All projects' },
-)
+// Where the back link and a delete lead: the project type's own page (Builds,
+// Plans, Predeploy, Research); a review's the Reviews board, a monitor run's the
+// Monitors page, the TODO list's Today — projectHome in ~/utils/projectPages.ts.
+const home = computed(() => projectHome(project.value?.mode))
 // A research project's outcome instruction, rendered on its Overview tab.
 const renderedOutcome = computed(() => {
   const text = researchOutcome(project.value)
@@ -168,7 +162,7 @@ const menuItems = computed(() => {
       [{ label: 'Delete this run', icon: 'i-lucide-trash-2', color: 'error' as const, onSelect: removeProject }],
     ]
   }
-  // A research project has no branch to cut, and isn't on the projects page to hide from.
+  // A research project has no branch to cut.
   const research = isResearchProject(p)
   const branch = research
     ? []
@@ -181,13 +175,13 @@ const menuItems = computed(() => {
     [
       { label: 'New ticket', icon: 'i-lucide-plus', onSelect: () => openNewTicket(p.id) },
       { label: 'Edit project', icon: 'i-lucide-pencil', onSelect: () => openEditProject(p) },
-      // The projects page's Project backlog — parks the project off the list;
-      // nothing about the project itself changes.
-      ...(research
+      // Its type page's Backlog — parks the project off Up next; nothing
+      // about the project itself changes. Only a type page lists one.
+      ...(!isListedMode(p.mode)
         ? []
         : [p.hidden
-            ? { label: 'Unhide on projects page', icon: 'i-lucide-eye', onSelect: () => updateProject(p.id, { hidden: false }) }
-            : { label: 'Hide to project backlog', icon: 'i-lucide-eye-off', onSelect: () => updateProject(p.id, { hidden: true }) }]),
+            ? { label: `Unhide on ${typePageFor(p.mode)!.label}`, icon: 'i-lucide-eye', onSelect: () => updateProject(p.id, { hidden: false }) }
+            : { label: 'Hide to the backlog', icon: 'i-lucide-eye-off', onSelect: () => updateProject(p.id, { hidden: true }) }]),
       // The Done mark comes off here; putting it on is the header's Mark done button.
       ...(p.doneAt ? [{ label: 'Reopen project', icon: 'i-lucide-rotate-ccw', onSelect: () => reopenProject(p) }] : []),
       ...branch,
@@ -233,7 +227,7 @@ async function removeProject() {
           <p class="text-lg font-medium">Project not found</p>
           <p class="text-sm text-muted">It may have been deleted.</p>
         </div>
-        <UButton icon="i-lucide-arrow-left" to="/projects">Back to projects</UButton>
+        <UButton icon="i-lucide-arrow-left" to="/running">Back to Running</UButton>
       </div>
 
       <!-- A review project with no pull request yet: the PR picker and nothing
@@ -279,7 +273,7 @@ async function removeProject() {
       </template>
 
       <template v-else>
-        <!-- A PR review project's home is the Reviews board, not the projects board. -->
+        <!-- Its home: its type's page, or the Reviews board for a review (projectHome). -->
         <UButton
           icon="i-lucide-arrow-left"
           size="sm"

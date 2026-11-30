@@ -48,36 +48,3 @@ export function researchInput(value: unknown): { ok: true; research: ProjectRese
 
 /** A research project's outcome instruction ('' when none is written). */
 export const researchOutcome = (p: { research?: ProjectResearch | null } | null | undefined): string => p?.research?.outcome ?? ''
-
-export interface ResearchRow<P> {
-  project: P
-  total: number
-  open: number
-  done: number
-}
-
-/**
- * The Research page's rows: the research projects among `projects`, each with
- * its ticket counts (a ticket is done when `isDone` says so), newest first.
- */
-export function researchRows<P extends { id: string; mode?: string; createdAt: string }, S extends string>(
-  projects: P[],
-  tickets: ReadonlyArray<{ projectId: string | null; status: S }>,
-  isDone: (status: S) => boolean,
-): ResearchRow<P>[] {
-  const counts = new Map<string, { total: number; done: number }>()
-  for (const t of tickets) {
-    if (!t.projectId) continue
-    const c = counts.get(t.projectId) ?? { total: 0, done: 0 }
-    c.total++
-    if (isDone(t.status)) c.done++
-    counts.set(t.projectId, c)
-  }
-  return projects
-    .filter(isResearchProject)
-    .map((project) => {
-      const c = counts.get(project.id) ?? { total: 0, done: 0 }
-      return { project, total: c.total, done: c.done, open: c.total - c.done }
-    })
-    .sort((a, b) => b.project.createdAt.localeCompare(a.project.createdAt))
-}

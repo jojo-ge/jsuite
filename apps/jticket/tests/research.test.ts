@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { projectTypeLabel, projectTypeNoun } from '../app/utils/projectType'
-import { RESEARCH_OUTCOME_MAX, coerceResearch, isResearchProject, researchInput, researchOutcome, researchRows } from '../app/utils/research'
+import { RESEARCH_OUTCOME_MAX, coerceResearch, isResearchProject, researchInput, researchOutcome } from '../app/utils/research'
 import { createResearchProject, patchResearch, researchModeChangeError } from '../server/utils/research'
 import { coerceProjectMode, loadStore, saveStore, type Project, type Store } from '../server/utils/store'
 import { defaultTicketType } from '../server/utils/ticketTypes'
@@ -123,24 +123,5 @@ describe('the mode is fixed', () => {
     expect(researchModeChangeError('research', 'plan')).toMatch(/cannot become or stop being/)
     expect(researchModeChangeError('research', 'research')).toBeNull()
     expect(researchModeChangeError('standard', 'plan')).toBeNull()
-  })
-})
-
-describe('the Research page', () => {
-  it("lists the research projects with their ticket counts, newest first", () => {
-    const projects = [
-      { id: 'a', mode: 'research', createdAt: TS },
-      { id: 'b', mode: 'standard', createdAt: TS },
-      { id: 'c', mode: 'research', createdAt: '2026-12-01T00:00:00.000Z' },
-    ]
-    const tickets = [
-      { projectId: 'a', status: 'todo' },
-      { projectId: 'a', status: 'done' },
-      { projectId: 'a', status: 'merged' },
-      { projectId: 'b', status: 'todo' },
-      { projectId: null, status: 'todo' },
-    ]
-    const rows = researchRows(projects, tickets, (s) => s === 'done' || s === 'merged')
-    expect(rows.map((r) => [r.project.id, r.total, r.open, r.done])).toEqual([['c', 0, 0, 0], ['a', 3, 1, 2]])
   })
 })

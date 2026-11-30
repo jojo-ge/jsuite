@@ -508,7 +508,7 @@ nothing; the builder then plans only what stayed.
 ## PR review projects and the Reviews board
 
 Mode `prreview` — one GitHub PR, reviewed; the PR itself is never changed, but its findings can be fixed locally (`app/utils/prReview.ts`).
-They leave the projects board and Today for the **Reviews** board
+They leave the type pages and Today for the **Reviews** board
 (`/reviews`, `app/pages/reviews/index.vue`; one in a graph also appears there
 as a Review node, and Move on into a proposed Review node makes one), whose **Open PRs** section reads
 `GET /api/repos/prs?repo=` → `{error, viewer, prs, total, nextCursor, fetchedAt,
@@ -571,7 +571,7 @@ via `gh api`, event `COMMENT` always; "posted" is stamped on each ticket
 Mode `planreview` ("Plan review") — one plan project's spec and ticket plan,
 reviewed before its builds run, never changed (`app/utils/planReview.ts`,
 `server/utils/planReview.ts`). Its tickets are record-only (never frontier, every dispatch path answers 409); it sits on the
-Reviews board beside the PR review projects, off the projects board and Today. State
+Reviews board beside the PR review projects, off the type pages and Today. State
 `project.planReview` = `{planProjectId ('' = none picked yet), runs}` — one run
 per review started (`n`, `status`, `reviewKey`, `verdict?`, `drafts`,
 `builds` — the ticket plan's size then, `startedAt`, `endedAt`).
@@ -688,7 +688,7 @@ half `server/utils/monitors.ts`, sessions `server/utils/monitorSessions.ts`.
 
 Monitor projects are record-only (`isRecordOnly`): no dispatch path, auto
 mode, Mark done or retro takes one; `POST /api/projects` and `PATCH` refuse
-the mode. They live on `/monitors`, off the projects board and Today (which
+the mode. They live on `/monitors`, off the type pages and Today (which
 shows one row for monitors whose latest run is `alert` or `error`). Models:
 `JTICKET_MONITOR_SETUP_MODEL`/`_EFFORT`, `JTICKET_MONITOR_MODEL`/`_EFFORT`.
 Sessions are ledgered with roles `monitor-setup` and `monitor-run`.

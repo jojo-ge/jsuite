@@ -80,8 +80,10 @@ async function act(what: 'continue' | 'retry') {
 </script>
 
 <template>
+  <!-- The id is the anchor a type page's Running mark leads to (/running#run-KEY). -->
   <article
-    class="group/run flex flex-col gap-3 rounded-lg border p-4"
+    :id="runCardId(project.key)"
+    class="group/run flex scroll-mt-6 flex-col gap-3 rounded-lg border p-4 target:ring-2 target:ring-primary"
     :class="run.needsYou ? 'border-warning/60 bg-warning/5' : 'border-default bg-elevated/40'"
   >
     <!-- key · what drives it · time in this phase -->

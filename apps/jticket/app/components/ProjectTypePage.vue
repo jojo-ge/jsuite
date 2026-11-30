@@ -1,0 +1,369 @@
+<script setup lang="ts">
+// One project type's page — Builds, Plans, Predeploy or Research (TYPE_PAGES
+// in ~/utils/projectPages.ts): that type's projects of the selected codebase,
+// in four sections. Up next — every open project, in your order (drag the ⋮⋮
+// handle or Alt+↑/↓), each with what it would take to start it; Recently
+// finished — every ticket finished, waiting for you to mark it done, the
+// latest first; the backlog of hidden projects; and Done, the ones you marked,
+// folded at the bottom. A project with a run on stays in its section, marked
+// Running, the mark leading to its card on the Running page.
+import type { Project } from '~/composables/useTracker'
+import { mergeOrder, moveBy, moveTo, sortByOrder } from '~/utils/projectOrder'
+import { isDraftTicket } from '~/utils/ticketPlan'
+import { projectDoneState, sortRecentlyFinished } from '~/utils/projectDone'
+import { projectReadiness } from '~/utils/projectRuns'
+import { isListedMode, typePageFor, type ListedMode } from '~/utils/projectPages'
+
+const props = defineProps<{ mode: ListedMode }>()
+const page = computed(() => typePageFor(props.mode)!)
+
+useHead({ title: () => page.value.label })
+
+// Codebase-scoped, like every list page — the raw arrays stay in useTracker.
+const { refresh, updateProject, reorderProjects } = useTracker()
+const { scopedProjects, scopedTickets: tickets, selectedPath } = useCodebase()
+const { openNewProject, openEditProject, onDeleteProject } = useTrackerModals()
+
+// Every project the type pages list (all four types), and this page's own.
+const listed = computed(() => scopedProjects.value.filter((p) => isListedMode(p.mode)))
+const ofThisType = (p: Project) => typePageFor(p.mode)?.mode === props.mode
+const projects = computed(() => listed.value.filter(ofThisType))
+
+// ── Import a project bundle (produced by the project page's Export button) ──
+const toast = useToast()
+const bundleInput = ref<HTMLInputElement>()
+const importing = ref(false)
+
+async function importBundle(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  importing.value = true
+  try {
+    const bundle = JSON.parse(await file.text())
+    // ?repo= attaches the imported project to the selected codebase — the
+    // bundle never carries a repo path (it's local to the exporting machine).
+    const res = await $fetch<{ project: Project }>('/api/projects/import', {
+      method: 'POST',
+      body: bundle,
+      query: selectedPath.value ? { repo: selectedPath.value } : undefined,
+    })
+    await refresh()
+    toast.add({ title: `Imported ${res.project.key} · ${res.project.title}`, color: 'success' })
+    navigateTo(`/projects/${res.project.key}`)
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    toast.add({ title: 'Import failed', description: detail, color: 'error' })
+  } finally {
+    importing.value = false
+  }
+}
+
+// Every ticket under a project. A plan's ticket-plan drafts aren't work yet —
+// they count nowhere until approve moves them into their build.
+function ticketsFor(projectId: string | null) {
+  return tickets.value.filter((t) => t.projectId === projectId && !isDraftTicket(t))
+}
+
+// A project is done only once someone marked it done (Mark done). One nobody
+// marked whose tickets are all finished is 'finished': it waits for that mark
+// under Recently finished. An empty, unmarked project is open.
+const doneStates = computed(() => new Map(listed.value.map((p) => [p.id, projectDoneState(p, ticketsFor(p.id))])))
+const stateOf = (project: Project) => doneStates.value.get(project.id) ?? null
+const isOpen = (project: Project) => !stateOf(project)
+
+// Runs, every project type together (useRuns — projectRun in ~/utils/projectRuns.ts).
+const { runs } = useRuns()
+const runningIds = computed(() => new Set(runs.value.map((r) => r.project.id)))
+const runningHere = computed(() => projects.value.filter((p) => runningIds.value.has(p.id)).length)
+
+// The saved order numbers every listed type's open, unhidden projects as one
+// list — the Running page sorts by it across types. This page reorders only
+// its own type's rows, back into the slots that type held (mergeOrder), so
+// every other type's order is left as it was.
+const allActive = computed(() => sortByOrder(listed.value.filter((p) => isOpen(p) && !p.hidden)))
+const upNext = computed(() => allActive.value.filter(ofThisType))
+const hiddenProjects = computed(() => sortByOrder(projects.value.filter((p) => isOpen(p) && p.hidden)))
+const finishedProjects = computed(() =>
+  sortRecentlyFinished(projects.value.filter((p) => stateOf(p) === 'finished'), (p) => ticketsFor(p.id)),
+)
+const doneProjects = computed(() => projects.value.filter((p) => stateOf(p) === 'done'))
+const showDone = ref(false)
+const showFinished = ref(true)
+const showHidden = ref(true)
+
+// What it would take to start each project that isn't running — the hint on its row.
+const readiness = computed(() => new Map(
+  [...upNext.value, ...hiddenProjects.value]
+    .filter((p) => !runningIds.value.has(p.id))
+    .map((p) => [p.id, projectReadiness(p, ticketsFor(p.id), tickets.value)]),
+))
+
+// Tickets in no project — they live on the board; Builds points at them.
+const unassignedCount = computed(() => (props.mode === 'standard' ? tickets.value.filter((t) => !t.projectId).length : 0))
+
+// ── Drag to reorder ──
+// Native drag and drop, started only from a row's ⋮⋮ handle: pointerdown
+// there arms that one wrapper as draggable, so a click anywhere else is still
+// a link. While dragging, `dragOrder` is the live order of the rows; on drop
+// the whole listed order is renumbered in one write (saveOrder).
+const armedId = ref<string | null>(null)
+const dragId = ref<string | null>(null)
+const dragOrder = ref<string[] | null>(null)
+const projectById = computed(() => new Map(projects.value.map((p) => [p.id, p])))
+const orderedUpNext = computed(() =>
+  dragOrder.value
+    ? dragOrder.value.map((id) => projectById.value.get(id)).filter((p): p is Project => !!p)
+    : upNext.value,
+)
+
+function armDrag(e: PointerEvent, id: string) {
+  armedId.value = (e.target as HTMLElement).closest('.drag-handle') ? id : null
+}
+function onDragStart(e: DragEvent, id: string) {
+  if (armedId.value !== id) {
+    e.preventDefault()
+    return
+  }
+  dragId.value = id
+  dragOrder.value = upNext.value.map((p) => p.id)
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', id)
+  }
+}
+function onDragOver(e: DragEvent, targetId: string) {
+  if (!dragId.value || !dragOrder.value) return
+  e.preventDefault()
+  if (targetId === dragId.value) return
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  const after = e.clientY > rect.top + rect.height / 2
+  const next = moveTo(dragOrder.value, dragId.value, targetId, after)
+  if (next.join() !== dragOrder.value.join()) dragOrder.value = next
+}
+async function onDragEnd() {
+  const order = dragOrder.value
+  const before = upNext.value.map((p) => p.id)
+  armedId.value = null
+  dragId.value = null
+  if (order && order.join() !== before.join()) await saveOrder(order)
+  dragOrder.value = null
+}
+// `ids` = this type's rows in their new order.
+async function saveOrder(ids: string[]) {
+  try {
+    await reorderProjects(mergeOrder(allActive.value.map((p) => p.id), ids))
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    toast.add({ title: 'Could not save the new order', description: detail, color: 'error' })
+    await refresh()
+  }
+}
+// Alt+↑/↓ on a handle — the keyboard way to reorder. Focus follows the
+// project to its new place.
+async function moveProject(project: Project, delta: -1 | 1) {
+  const ids = upNext.value.map((p) => p.id)
+  const next = moveBy(ids, project.id, delta)
+  if (next === ids) return
+  await saveOrder(next)
+  await nextTick()
+  document.querySelector<HTMLElement>(`[data-project-id="${project.id}"] .drag-handle`)?.focus()
+}
+
+// ── Hide / unhide — the backlog ──
+// Hiding only changes this list: the project's tickets, auto loop and links
+// carry on. Unhiding brings it back on top — placed explicitly here, since
+// the server can only put it above the placed projects, and before the first
+// drag nothing is placed.
+async function setHidden(project: Project, hidden: boolean) {
+  try {
+    await updateProject(project.id, { hidden })
+    if (!hidden) await reorderProjects([project.id, ...allActive.value.map((p) => p.id).filter((id) => id !== project.id)])
+    toast.add({
+      title: hidden ? `${project.key} moved to the backlog` : `${project.key} is back on top`,
+      icon: hidden ? 'i-lucide-eye-off' : 'i-lucide-eye',
+      actions: hidden ? [{ label: 'Undo', onClick: () => { setHidden(project, false) } }] : undefined,
+    })
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    toast.add({ title: `Could not ${hidden ? 'hide' : 'unhide'} ${project.key}`, description: detail, color: 'error' })
+  }
+}
+</script>
+
+<template>
+  <div class="min-h-screen bg-default">
+    <UContainer class="py-8">
+      <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 class="text-2xl font-bold">{{ page.label }}</h1>
+          <p class="max-w-2xl text-sm text-muted">{{ page.blurb }}</p>
+          <p v-if="projects.length" class="mt-1 text-sm text-muted">
+            {{ upNext.length }} up next<NuxtLink v-if="runningHere" to="/running" class="font-medium text-success hover:underline"> · {{ runningHere }} running</NuxtLink><span v-if="finishedProjects.length" class="font-medium text-success"> · {{ finishedProjects.length }} finished, yours to mark done</span><span v-if="hiddenProjects.length"> · {{ hiddenProjects.length }} in the backlog</span><span v-if="doneProjects.length"> · {{ doneProjects.length }} done</span>
+          </p>
+        </div>
+        <div v-if="selectedPath" class="flex gap-2">
+          <input ref="bundleInput" type="file" accept="application/json,.json" class="hidden" @change="importBundle">
+          <UButton icon="i-lucide-upload" variant="ghost" color="neutral" :loading="importing" @click="bundleInput?.click()">
+            Import
+          </UButton>
+          <UButton :icon="page.icon" variant="soft" color="neutral" @click="openNewProject(mode)">{{ page.newLabel }}</UButton>
+        </div>
+      </div>
+
+      <p v-if="!selectedPath" class="text-sm text-muted">Pick a codebase in the sidebar first.</p>
+
+      <!-- Empty state -->
+      <div v-else-if="!projects.length" class="flex flex-col items-center gap-4 rounded-lg border border-dashed border-default py-20 text-center">
+        <UIcon :name="page.icon" class="size-10 text-muted" />
+        <div>
+          <p class="font-medium">No {{ page.noun }} projects yet</p>
+          <p class="max-w-xl text-sm text-muted">{{ page.blurb }}</p>
+        </div>
+        <UButton :icon="page.icon" @click="openNewProject(mode)">{{ page.newLabel }}</UButton>
+      </div>
+
+      <template v-else>
+        <!-- Up next — every open project of this type, in your order, one line each -->
+        <div class="mb-2 flex items-center gap-2">
+          <h2 class="text-sm font-semibold uppercase tracking-wide text-muted">Up next</h2>
+          <span class="text-xs text-muted">{{ upNext.length }}</span>
+          <span v-if="upNext.length > 1" class="ml-auto inline-flex items-center gap-1 text-xs text-dimmed">
+            <UIcon name="i-lucide-grip-vertical" class="size-3.5" /> drag to reorder
+          </span>
+        </div>
+        <div v-if="orderedUpNext.length" class="flex flex-col border-t border-default">
+          <div
+            v-for="project in orderedUpNext"
+            :key="project.id"
+            :data-project-id="project.id"
+            :draggable="armedId === project.id"
+            class="border-b border-default transition-opacity"
+            :class="dragId === project.id && 'opacity-40'"
+            @pointerdown="armDrag($event, project.id)"
+            @dragstart="onDragStart($event, project.id)"
+            @dragover="onDragOver($event, project.id)"
+            @drop.prevent
+            @dragend="onDragEnd"
+          >
+            <ProjectRow
+              :project="project"
+              :tickets="ticketsFor(project.id)"
+              :all-tickets="tickets"
+              :readiness="readiness.get(project.id)"
+              :running="runningIds.has(project.id)"
+              sortable
+              @edit="openEditProject"
+              @delete="onDeleteProject"
+              @hide="setHidden($event, true)"
+              @move="moveProject"
+            />
+          </div>
+        </div>
+
+        <!-- Nothing open: it is all shipped or parked -->
+        <div v-else class="flex flex-col items-center gap-2 rounded-lg border border-dashed border-default py-12 text-center">
+          <UIcon :name="hiddenProjects.length ? 'i-lucide-eye-off' : 'i-lucide-party-popper'" class="size-8 text-muted" />
+          <p class="font-medium">Nothing up next</p>
+          <p class="text-sm text-muted">
+            {{ hiddenProjects.length ? 'Everything open is in the backlog — unhide one to bring it back.' : finishedProjects.length ? 'Every project is finished — the ones below wait for you to mark them done.' : 'Every project is done.' }}
+          </p>
+        </div>
+
+        <!-- Recently finished — every ticket finished, not marked done: yours to close -->
+        <section v-if="finishedProjects.length" class="mt-8">
+          <UButton
+            :icon="showFinished ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+            variant="ghost"
+            color="neutral"
+            size="sm"
+            @click="showFinished = !showFinished"
+          >
+            Recently finished · {{ finishedProjects.length }}
+          </UButton>
+          <span class="ml-2 text-xs text-dimmed">every ticket is finished — a project is done only once you mark it</span>
+          <div v-if="showFinished" class="mt-2 flex flex-col border-t border-default">
+            <div v-for="project in finishedProjects" :key="project.id" class="border-b border-default">
+              <!-- A run still on (a gate waiting, say): Mark done disables itself and says why (doneBlocker). -->
+              <ProjectRow
+                :project="project"
+                :tickets="ticketsFor(project.id)"
+                :all-tickets="tickets"
+                :running="runningIds.has(project.id)"
+                awaits-mark
+                @edit="openEditProject"
+                @delete="onDeleteProject"
+              />
+            </div>
+          </div>
+        </section>
+
+        <!-- Backlog — hidden projects, parked but not finished -->
+        <section v-if="hiddenProjects.length" class="mt-8">
+          <UButton
+            :icon="showHidden ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+            variant="ghost"
+            color="neutral"
+            size="sm"
+            @click="showHidden = !showHidden"
+          >
+            Backlog · {{ hiddenProjects.length }}
+          </UButton>
+          <span class="ml-2 text-xs text-dimmed">hidden from Up next — their tickets carry on, and a run in one still shows on Running</span>
+          <div v-if="showHidden" class="mt-2 flex flex-col border-t border-default opacity-80">
+            <div v-for="project in hiddenProjects" :key="project.id" class="border-b border-default">
+              <ProjectRow
+                :project="project"
+                :tickets="ticketsFor(project.id)"
+                :all-tickets="tickets"
+                :readiness="readiness.get(project.id)"
+                :running="runningIds.has(project.id)"
+                @edit="openEditProject"
+                @delete="onDeleteProject"
+                @unhide="setHidden($event, false)"
+              />
+            </div>
+          </div>
+        </section>
+
+        <!-- Done — the projects you marked done, out of the way at the bottom -->
+        <section v-if="doneProjects.length" class="mt-6">
+          <UButton
+            :icon="showDone ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+            variant="ghost"
+            color="neutral"
+            size="sm"
+            @click="showDone = !showDone"
+          >
+            Done · {{ doneProjects.length }}
+          </UButton>
+          <div v-if="showDone" class="mt-2 flex flex-col border-t border-default">
+            <div v-for="project in doneProjects" :key="project.id" class="border-b border-default">
+              <ProjectRow
+                :project="project"
+                :tickets="ticketsFor(project.id)"
+                :all-tickets="tickets"
+                :running="runningIds.has(project.id)"
+                done
+                @edit="openEditProject"
+                @delete="onDeleteProject"
+              />
+            </div>
+          </div>
+        </section>
+      </template>
+
+      <!-- Tickets that belong to no project -->
+      <div v-if="unassignedCount" class="mt-8 flex flex-wrap gap-3">
+        <NuxtLink
+          to="/"
+          class="inline-flex items-center gap-2 rounded-md border border-dashed border-default px-3 py-2 text-sm text-muted hover:border-primary hover:text-default"
+        >
+          <UIcon name="i-lucide-layers" class="size-4" />
+          {{ unassignedCount }} unassigned {{ unassignedCount === 1 ? 'ticket' : 'tickets' }}
+        </NuxtLink>
+      </div>
+    </UContainer>
+  </div>
+</template>

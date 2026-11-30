@@ -50,11 +50,59 @@ describe('lastActivity / shortAge', () => {
 
 describe('mergeOrder — reordering the rows shown, inside the whole order', () => {
   it('puts the visible ids back into the slots they held, in their new order', () => {
-    // b and d are running: off the list, but they keep their places.
+    // b and d belong to another type's page: they keep their places.
     expect(mergeOrder(['a', 'b', 'c', 'd', 'e'], ['e', 'a', 'c'])).toEqual(['e', 'b', 'a', 'd', 'c'])
   })
   it('is the new order itself when everything is visible, and the old one when nothing moved', () => {
     expect(mergeOrder(['a', 'b', 'c'], ['c', 'a', 'b'])).toEqual(['c', 'a', 'b'])
     expect(mergeOrder(['a', 'b', 'c'], ['a', 'c'])).toEqual(['a', 'b', 'c'])
+  })
+})
+
+describe('reordering one type page — the order merge', () => {
+  // Every listed type's active projects as one stored order, interleaved.
+  type Row = { id: string; key: string; mode: string; createdAt: string; position: number | null }
+  const row = (n: number, mode: string, position: number | null): Row => ({
+    id: `id-${n}`, key: `PROJ-${n}`, mode, position, createdAt: `2026-09-${String(n).padStart(2, '0')}T00:00:00.000Z`,
+  })
+  // What PUT /api/projects/order does with the ids it is sent.
+  const save = (rows: Row[], ids: string[]): Row[] =>
+    rows.map((r) => (ids.includes(r.id) ? { ...r, position: ids.indexOf(r.id) } : r))
+  const keysOf = (rows: Row[], mode: string) => sortByOrder(rows.filter((r) => r.mode === mode)).map((r) => r.key)
+
+  const stored = [
+    row(1, 'standard', 0),
+    row(2, 'plan', 1),
+    row(3, 'standard', 2),
+    row(4, 'predeploy', 3),
+    row(5, 'research', 4),
+    row(6, 'plan', 5),
+    row(7, 'standard', 6),
+    row(8, 'research', 7),
+  ]
+
+  it('changes the builds\' relative order and leaves plans, predeploy and research as they were', () => {
+    const full = sortByOrder(stored).map((r) => r.id)
+    // On the Builds page, PROJ-7 is dragged to the top.
+    const builds = ['id-7', 'id-1', 'id-3']
+    const after = save(stored, mergeOrder(full, builds))
+
+    expect(keysOf(after, 'standard')).toEqual(['PROJ-7', 'PROJ-1', 'PROJ-3'])
+    for (const mode of ['plan', 'predeploy', 'research']) {
+      expect(keysOf(after, mode)).toEqual(keysOf(stored, mode))
+      // Not only their relative order: the stored positions themselves.
+      expect(after.filter((r) => r.mode === mode).map((r) => r.position)).toEqual(stored.filter((r) => r.mode === mode).map((r) => r.position))
+    }
+    // The builds took the slots builds held: the interleaving across types is unchanged.
+    expect(sortByOrder(after).map((r) => r.mode)).toEqual(sortByOrder(stored).map((r) => r.mode))
+  })
+
+  it('keeps every other type in its relative order when projects were never placed', () => {
+    const fresh = stored.map((r) => ({ ...r, position: null }))
+    const full = sortByOrder(fresh).map((r) => r.id)
+    const builds = sortByOrder(fresh.filter((r) => r.mode === 'standard')).map((r) => r.id).reverse()
+    const after = save(fresh, mergeOrder(full, builds))
+    expect(keysOf(after, 'standard')).toEqual(['PROJ-1', 'PROJ-3', 'PROJ-7'])
+    for (const mode of ['plan', 'predeploy', 'research']) expect(keysOf(after, mode)).toEqual(keysOf(fresh, mode))
   })
 })

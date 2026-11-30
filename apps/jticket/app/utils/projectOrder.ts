@@ -1,4 +1,5 @@
-// The projects page's manual order. `position` is set by dragging (PUT
+// The type pages' manual order (Builds, Plans, Predeploy, Research — one
+// order across them, ~/utils/projectPages.ts). `position` is set by dragging (PUT
 // /api/projects/order numbers the whole list); null means the project was never
 // placed — new from jReview or the architecture scan — and those sort
 // first, newest first, so fresh work lands where you'll see it.
@@ -42,11 +43,12 @@ export function moveTo(ids: string[], id: string, target: string, after: boolean
   return next
 }
 
-// The page reorders only the rows it shows — the projects that aren't running
-// — while the saved order numbers the whole active list, running ones
-// included: a run's project comes back to its place when the run ends. So
-// `visible`, in its new order, goes back into the slots those ids held in
-// `full`, and everything else stays where it was.
+// A type page reorders only its own rows, while the saved order numbers every
+// listed type's active projects as one list (the Running page sorts by it
+// across types). So `visible` — one type's rows, in their new order — goes
+// back into the slots those ids held in `full`, and every other project stays
+// where it was: reordering builds leaves plans, predeploys and research as
+// they were.
 export function mergeOrder(full: string[], visible: string[]): string[] {
   const moving = new Set(visible)
   let next = 0

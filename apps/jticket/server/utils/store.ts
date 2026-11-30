@@ -115,11 +115,11 @@ export interface Project {
   // Legacy: starred once put a project on the (removed) Up next page. Kept
   // because sync, import and export still carry it; nothing reads it.
   starred: boolean
-  // The projects page's manual order and its Project backlog — both
+  // The type pages' manual order and their Backlog — both
   // machine-local view state, like starred: never on the sync wire. position
   // null means "never placed": those sort first, newest first, so a project
   // jReview/the scan just made lands on top. PUT /api/projects/order
-  // numbers a whole list; hidden parks a project in the Project backlog
+  // numbers a whole list; hidden parks a project in its type page's Backlog
   // section (its tickets, loop and links are untouched).
   position: number | null
   hidden: boolean
@@ -175,7 +175,7 @@ export interface Project {
   // a research project that never produced one. Machine-local.
   researchOutcomes?: ResearchOutcomes | null
   // The explicit Done mark (app/utils/projectDone.ts): when the human pressed
-  // Mark done; null/absent = not marked (the projects board still infers
+  // Mark done; null/absent = not marked (its type page still infers
   // "finished" from tickets for those). Set and cleared only through
   // POST / DELETE /api/projects/:id/done, never PATCH. Machine-local.
   doneAt?: string | null

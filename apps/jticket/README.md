@@ -27,9 +27,9 @@ pnpm dev          # http://localhost:43000
 | `/prompts` | **Prompts** — the suite-wide hand-off prompt defaults every codebase and project inherits and can override |
 | `/codebase` | **Codebase settings** — the selected codebase's worktree guide (how it does worktrees, and the branches connected to one) and its prompt overrides |
 | `/fleet` | **Fleet** — the selected codebase's local dev environments: what runs where, the project or ticket each belongs to, their logs as live streams, and the codebase's own commands as buttons (see **Fleet** below) |
-| `/research` | **Research** — the selected codebase's research projects, each with its ticket counts; they stay off the Projects page, the board and Today |
+| `/research` · `/plans` · `/builds` · `/predeploy` | A page per project type, one shared layout (`ProjectTypePage.vue`): **Up next** in the manual order (reordering moves a project only among its own type), **Recently finished** with Mark done, the **Backlog** of hidden projects, **Done**; a project with a run on is marked Running and links to its card on `/running` |
 | `/monitors` | **Monitors** — the selected codebase's repeatable checks of its services and its code: set up, run, and each one's runs (see **Monitors** below) |
-| `/projects` · `/projects/PROJ-1` | Project hub and project detail — the board (frontier cards with their hand-off and herdr buttons), overview, docs, pull requests, agents and loops tabs |
+| `/projects/PROJ-1` | Project detail — the board (frontier cards with their hand-off and herdr buttons), overview, docs, pull requests, agents and loops tabs; the back link goes to its type's page. `/projects` itself redirects to `/running` |
 | `/docs` · `/docs/DOC-1` | Docs list and a doc's block document |
 | `/graphs` · `/graphs/G-1` | **Graphs** — a menu of the codebase's graphs of research, plan, build and review projects, a card each; a graph's own page draws it, and a node opens its briefing and Move on (see **Graphs** below) |
 | `/api-guide` | Full HTTP API reference, live in the app |

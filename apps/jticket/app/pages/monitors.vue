@@ -8,7 +8,7 @@
 // Run starts one Opus 5.5 session on the recipe. Each run is its own project
 // of mode 'monitor' — its findings are record-only tickets there, marked new
 // or recurring against the run before — and those projects live here, off
-// the projects board and Today. Nothing in one is dispatched. See
+// the type pages and Today. Nothing in one is dispatched. See
 // ~/utils/monitors.ts.
 import { RUN_STATUS_META, SEVERITY_META, canRunMonitor, monitorsToRun, runAgo, runCountsText, type MonitorRunSummary, type MonitorView } from '~/utils/monitors'
 

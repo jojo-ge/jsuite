@@ -1,8 +1,8 @@
 // A project read as a RUN: is something running in it right now, how far has
 // it got, what is in flight, and does it need the human. The Running page
 // (/running) puts every run in view at once, one card each (<ProjectRunCard>);
-// the Projects page lists what isn't running, with what it would take to
-// start it (projectReadiness).
+// each type's page (Builds, Plans, Predeploy, Research) lists its projects,
+// with what it would take to start each one (projectReadiness).
 //
 // What counts as running — one rule, runSource, read in this order:
 //   auto mode on (the jButton's loop or a run plan, at a gate and paused

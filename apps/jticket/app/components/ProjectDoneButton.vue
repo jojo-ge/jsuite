@@ -5,7 +5,7 @@
 // its tickets say, and its retro is launched — one session on the global
 // /retro skill that reads the project's sessions and reports findings to the
 // Retro tab. Once done the button is a badge; Reopen lives in the ⋯ menu.
-// `row` is the same button on a Recently finished row of the projects board:
+// `row` is the same button on a Recently finished row of its type's page:
 // smaller, inside the row's link, and the page stays where it is afterwards.
 import type { Project, Ticket } from '~/composables/useTracker'
 import { doneBlocker, openAtDone, openAtDoneWarning, retroBlocker } from '~/utils/projectDone'
@@ -68,7 +68,7 @@ const doneOn = computed(() =>
     <template #body>
       <div class="flex flex-col gap-4 text-sm">
         <p>
-          <span class="font-medium">{{ project.title }}</span> moves to the projects board's Done section and stays there until you reopen it.
+          <span class="font-medium">{{ project.title }}</span> moves to the Done section of its type's page and stays there until you reopen it.
           Nothing is deleted, closed or merged.
         </p>
         <UAlert v-if="open.length" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="openAtDoneWarning(open)">

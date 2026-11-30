@@ -51,8 +51,8 @@ export interface Project {
   // Legacy: starred once put a project on the (removed) Up next page. Kept
   // because sync, import and export still carry it; nothing reads it.
   starred: boolean
-  // The projects page's manual order (null = never placed: sorts first,
-  // newest first) and its Project backlog. Machine-local view state.
+  // The type pages' manual order (null = never placed: sorts first,
+  // newest first) and their Backlog. Machine-local view state.
   position: number | null
   hidden: boolean
   share: ProjectShare | null

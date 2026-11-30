@@ -68,11 +68,10 @@ const links = computed<NavLink[]>(() => [
   { label: 'Today', icon: 'i-lucide-sun', to: '/today' },
   // Every run in the codebase, every project type — the badge counts the ones waiting on you.
   { label: 'Running', icon: 'i-lucide-activity', to: '/running', badge: waitingOnYou.value || undefined, badgeColor: 'warning' },
-  { label: 'Projects', icon: 'i-lucide-folder-tree', to: '/projects' },
-  // PR review projects — kept off the projects board, one row per pull request.
+  // A page per project type — Research, Plans, Builds, Predeploy (TYPE_PAGES, ~/utils/projectPages.ts).
+  ...TYPE_PAGES.map((p) => ({ label: p.label, icon: p.icon, to: p.to })),
+  // PR reviews and plan reviews, and the codebase's open PRs — kept off the type pages.
   { label: 'Reviews', icon: 'i-lucide-git-pull-request', to: '/reviews' },
-  // Research projects — research questions answered with sources, ending in an outcome the operator chose.
-  { label: 'Research', icon: 'i-lucide-telescope', to: '/research' },
   // The codebase's monitors — repeatable checks of its services and its code; each run is a monitor project.
   { label: 'Monitors', icon: 'i-lucide-radar', to: '/monitors' },
   // The codebase's local dev environments — what runs where, their logs, and the commands that drive them.
@@ -94,8 +93,14 @@ const footLinks: NavLink[] = [
   // The mark switcher: every mark to try on, picked per browser.
   { label: 'Logo', icon: 'i-lucide-stamp', to: '/logo' },
 ]
-// A section's own pages light its link too (/projects/PROJ-1 → Projects).
-const isActive = (to: string) => (to === '/' ? route.path === '/' : route.path === to || route.path.startsWith(`${to}/`))
+// A section's own pages light its link too; a project page (/projects/PROJ-1)
+// lights its type's page — the one its back link goes to.
+const activeHome = computed(() => {
+  const project = projects.value.find((p) => p.id === defaultProjectId.value)
+  return project ? projectHome(project.mode).to : null
+})
+const isActive = (to: string) =>
+  to === '/' ? route.path === '/' : route.path === to || route.path.startsWith(`${to}/`) || activeHome.value === to
 
 // Tooltips name the icons only when the labels are gone.
 const tip = { side: 'right' as const }

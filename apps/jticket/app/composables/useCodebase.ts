@@ -138,13 +138,13 @@ export function useCodebase() {
   const scopedPrs = computed(() => prs.value.filter((pr) => scopedProjectIds.value.has(pr.projectId)))
 
   // PR review projects have their own board (/reviews). The home board, the
-  // projects index and Today render these instead, so a review never shows
+  // type pages and Today render these instead, so a review never shows
   // up as a project to work. Ticket modals, the project page and search keep
   // the full scoped views.
   // Monitor projects — one per run of a monitor — live on the Monitors page
   // (/monitors) the same way: a run's findings are records, not work to list.
-  // Research projects live on the Research page (/research) and stay off
-  // the board, the projects page and Today too.
+  // Research projects are listed on their type page (/research) only, and stay
+  // off the board and Today too.
   const reviewProjects = computed(() => scopedProjects.value.filter(isReviewProject))
   const monitorProjects = computed(() => scopedProjects.value.filter(isMonitorProject))
   const researchProjects = computed(() => scopedProjects.value.filter(isResearchProject))

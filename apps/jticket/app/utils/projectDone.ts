@@ -2,10 +2,10 @@
 //
 // A project is done when someone says so, and only then: `project.doneAt` is
 // the explicit mark — set by the Mark done button (the project page's header,
-// or a Recently finished row of the projects board; POST
+// or a Recently finished row of its type's page; POST
 // /api/projects/:id/done), cleared by Reopen (DELETE). A marked project is
 // done whatever its tickets say. One nobody marked whose tickets are all
-// finished is not done, it is **finished**: the projects board lists it under
+// finished is not done, it is **finished**: its type's page lists it under
 // Recently finished, which is the list of projects waiting for the mark.
 //
 // Marking a project done launches its **retro**: one session on the global
@@ -162,7 +162,7 @@ export function coerceDoneAt(raw: unknown): string | null {
 /**
  * Where a project stands: 'done' = someone pressed Mark done — the only way a
  * project is done; 'finished' = nobody did, but it has tickets and every one
- * is finished, so it waits for the mark (the projects board's Recently
+ * is finished, so it waits for the mark (its type page's Recently
  * finished); null = still open. An empty, unmarked project is open — nothing
  * is finished about it, it just hasn't been broken down — and so is a TODO
  * list with every todo ticked: it is never finished, and can't be marked.

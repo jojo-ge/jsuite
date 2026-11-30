@@ -209,7 +209,7 @@ async function save() {
         vars: varState.value.vars,
         research: { outcome: outcome.value },
       })
-      // Research projects live on the Research page, not the projects board — open the new one.
+      // Research projects have a page of their own — open the new one.
       await navigateTo(`/projects/${created.key}?tab=overview`)
     } else if (creatingPlanReview.value) {
       const created = await createProject({ title: form.title, mode: form.mode, plan: planChoice.value } as Partial<Project>)
@@ -217,7 +217,7 @@ async function save() {
       await navigateTo(`/projects/${created.key}?tab=review`)
     } else if (creatingReview.value) {
       const created = await createProject({ title: form.title, mode: form.mode, repo: form.repo })
-      // Review projects aren't on the projects board — go straight to its PR picker.
+      // Review projects aren't on a type page — go straight to its PR picker.
       await navigateTo(`/projects/${created.key}`)
     } else await createProject({ ...form, vars: varState.value.vars })
     emit('saved')

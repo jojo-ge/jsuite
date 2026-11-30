@@ -173,10 +173,10 @@ export function settleRun<R extends SettleableRun>(runs: R[], reviewKey: string,
 
 // ── The Reviews board ───────────────────────────────────────────────────────
 // Review projects — PR reviews and plan reviews (app/utils/planReview.ts) —
-// live on their own board (/reviews), not the projects board, the home
+// live on their own board (/reviews), not the type pages, the home
 // board, Today or Graphs' boards. These are what it reads.
 
-/** A review project (a PR review or a plan review) — the projects board, home board and Today leave these out. */
+/** A review project (a PR review or a plan review) — the type pages, home board and Today leave these out. */
 export const isReviewProject = (p: { mode?: string } | null | undefined) => p?.mode === 'prreview' || p?.mode === 'planreview'
 
 /**
