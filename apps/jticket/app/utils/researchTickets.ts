@@ -12,8 +12,17 @@
 //                 a session with POST /api/tickets {projectId, title,
 //                 followUpOf: "TICK-n"}, and labelled FOLLOW_UP_LABEL.
 //
-// Client-safe and import-free: the server's resolvers (server/utils/research.ts)
-// and the ticket modal read it alike.
+// A research ticket finishes only through the findings gate (findingsGate):
+// it has a findings document, and that document passes the documents
+// package's sources check. The server refuses `done` without it, and the
+// jresearch skill's script runs the same function before the session marks
+// the ticket done — one rule, two callers.
+//
+// Client-safe: its one import is the documents package's pure sources check.
+// The server (server/utils/research.ts), the ticket modal and the jresearch
+// skill's script — run by plain node, which strips the types — read it alike,
+// so it stays free of Nuxt auto-imports and non-erasable TypeScript.
+import { checkSources, wellFormedSources, type SourcedDocument } from '@jsuite/documents/sources'
 
 /** The findings document a research ticket's session published. */
 export interface TicketFindingsDoc {
@@ -128,4 +137,46 @@ export function coerceFollowUpOf(v: unknown): TicketFollowUpOf | null {
   if (!v || typeof v !== 'object') return null
   const r = v as Record<string, unknown>
   return typeof r.ticketId === 'string' && r.ticketId ? { ticketId: r.ticketId, ticketKey: typeof r.ticketKey === 'string' ? r.ticketKey : '' } : null
+}
+
+// ── The findings gate ───────────────────────────────────────────────────────
+
+/** Which half of the gate a research ticket failed. */
+export type FindingsGateFailure = 'no-findings-doc' | 'document-missing' | 'sources'
+
+export type FindingsGate = { ok: true; why?: undefined; failed?: undefined } | { ok: false; failed: FindingsGateFailure; why: string }
+
+/**
+ * Whether a research ticket may finish: it has a findings document, and that
+ * document passes the documents package's sources check (`checkSources` — at
+ * least one well-formed source, or a no-sources reason that is real text).
+ * `document` is its pool document as read — null when it is missing, ignored
+ * when the ticket has none. When it can't, `failed` says which half and `why`
+ * says what to do. Whether a no-sources reason is a GOOD one is the
+ * operator's to judge; this only refuses a missing or placeholder one.
+ */
+export function findingsGate(
+  ticket: { key: string; findingsDoc?: TicketFindingsDoc | null },
+  document: SourcedDocument | null | undefined,
+): FindingsGate {
+  const f = ticket.findingsDoc
+  if (!f) {
+    return {
+      ok: false,
+      failed: 'no-findings-doc',
+      why: `${ticket.key} has no findings document — publish the findings as a doc tagged "${FINDINGS_TAG}" on its project, record it (PATCH /api/tickets/${ticket.key} {findingsDoc: "DOC-n"}), then mark it done`,
+    }
+  }
+  if (!document) {
+    return { ok: false, failed: 'document-missing', why: `${ticket.key}'s findings document ${f.docKey} (${f.documentKey || 'no pool document'}) is missing — publish it again and record the new doc` }
+  }
+  const sources = checkSources(document)
+  if (!sources.ok) return { ok: false, failed: 'sources', why: `${ticket.key}'s findings document ${f.docKey} fails the sources check: ${sources.why}` }
+  return { ok: true }
+}
+
+/** The no-sources reason a findings document gives, for showing beside it — '' when it cites sources or gives none. */
+export function noSourcesReasonOf(document: SourcedDocument | null | undefined): string {
+  if (!document || wellFormedSources(document).length) return ''
+  return typeof document.noSourcesReason === 'string' ? document.noSourcesReason.trim() : ''
 }

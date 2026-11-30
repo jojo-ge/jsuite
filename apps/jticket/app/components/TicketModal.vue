@@ -64,6 +64,24 @@ const findingsTitle = computed(() => {
   const f = live.value?.findingsDoc
   return f ? (docs.value.find((d) => d.id === f.docId)?.title ?? '') : ''
 })
+// A findings document with no sources gives a reason instead: shown here for
+// the operator to judge (the findings gate only refuses a missing or
+// placeholder one). Read from the pool document, so an edit to it shows.
+const findingsReason = ref('')
+watch(
+  () => (props.open ? live.value?.findingsDoc?.documentKey : '') ?? '',
+  async (key) => {
+    findingsReason.value = ''
+    if (!key) return
+    try {
+      const doc = await $fetch<{ sources?: unknown; noSourcesReason?: unknown }>(`/api/documents/${encodeURIComponent(key)}`)
+      if (live.value?.findingsDoc?.documentKey === key) findingsReason.value = noSourcesReasonOf(doc)
+    } catch {
+      // A missing document shows no reason; the link still says where it was.
+    }
+  },
+  { immediate: true },
+)
 const followUpParent = computed(() => {
   const f = live.value?.followUpOf
   return f ? (props.tickets.find((t) => t.id === f.ticketId) ?? null) : null
@@ -300,6 +318,9 @@ const statusOptions = [
             <span>Findings:</span>
             <NuxtLink :to="findingsLink" class="font-mono text-primary hover:underline" @click="emit('update:open', false)">{{ live.findingsDoc.docKey }}</NuxtLink>
             <span v-if="findingsTitle" class="truncate text-muted">{{ findingsTitle }}</span>
+          </p>
+          <p v-if="live.findingsDoc && findingsReason" class="ml-6 rounded-md border border-warning/40 bg-warning/5 px-2.5 py-1.5 text-xs">
+            <span class="font-medium">No sources — the reason given:</span> {{ findingsReason }}
           </p>
           <p v-if="live.followUpOf" class="flex items-center gap-2">
             <UIcon name="i-lucide-corner-down-right" class="size-4 shrink-0 text-muted" />

@@ -75,6 +75,8 @@ export default defineEventHandler(async (event) => {
     createdAt: ts,
     updatedAt: ts,
   }
+  // A research ticket created finished has no findings document yet: refused (409) by the findings gate.
+  await assertResearchCanFinish(store, ticket, null)
   store.tickets.push(ticket)
   saveStore(store)
   setResponseStatus(event, 201)

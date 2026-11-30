@@ -131,7 +131,35 @@ information. Checking a claim against real sources is your job, in this
 session: either you checked it (cite the source) or you could not (say so in
 the gaps). A "verify X" ticket is not a follow-up.
 
-## 5. Close it
+## 5. Check the sources — required
+
+Before you mark the ticket done, run the check script on it. It reads the
+ticket and its findings document from jTicket and applies the documents
+package's sources check — the same check jTicket applies when the ticket is
+marked done:
+
+```bash
+node ~/.claude/skills/jresearch/scripts/check-findings.ts TICK-7
+```
+
+- **Exit 0** — the findings document passes: at least one well-formed source,
+  or a no-sources reason that is real text. Go on to §6.
+- **Exit 1** — the message names what is missing: no findings document
+  recorded, a malformed source, no sources and no reason, or a placeholder
+  reason (`n/a`, `none`, `todo`, one word…). Fix the document — `PATCH
+  /api/documents/<documentKey> {sources}` or `{noSourcesReason}` — and run the
+  script again until it exits 0.
+- **Exit 2** — it couldn't check (jTicket unreachable, no argument): wait,
+  run it again, and if it still can't, say so in a comment on the ticket.
+
+`DOC-n` in place of the ticket key checks a document before it is recorded.
+Skipping this step doesn't get you past the check: jTicket refuses `done` on a
+research ticket whose findings fail it (409, naming what failed), and the
+research run never closes such a ticket for you. A no-sources reason is shown
+on the document and on the ticket for the operator to judge — make it the real
+reason, in a sentence.
+
+## 6. Close it
 
 A short resolution — the answer in two or three lines and the findings doc —
 then mark it done, in one call:
@@ -142,9 +170,12 @@ jt patch /api/tickets/TICK-7 - <<'JSON'
 JSON
 ```
 
+A 409 here is the sources check: fix what it names and send it again (§5).
+
 Nobody is watching the pane when jTicket dispatched you: never end with a
 question for the human. If the research could not be finished, the document
-says what is missing and the ticket is still marked done.
+says what is missing and the ticket is still marked done — its sources still
+hold for what it did find.
 
 ## Gotchas
 

@@ -27,7 +27,7 @@
 // Pure and import-light: the server's start/stop (server/utils/researchRun.ts),
 // the project page's strip (<ResearchRunStrip>) and the Running page's card
 // read it alike. See tests/researchRun.test.ts.
-import { byTicketKey as byKey, isTicketFinished, soloQueue, type AutoLoop, type AutoPause, type AutoWorldTicket, type RunEndReason } from './autoLoop'
+import { byTicketKey as byKey, isTicketFinished, researchInFlight, soloQueue, type AutoLoop, type AutoPause, type AutoWorldTicket, type RunEndReason } from './autoLoop'
 import { STEP_SESSIONS_MAX } from './runPlan'
 
 /** A research run's sessions at once — the implement step's own ceiling. */
@@ -113,6 +113,11 @@ export interface ResearchRunView {
   /** Tickets the watchdog closed because their session was gone. */
   forced: string[]
   /**
+   * Tickets whose session was gone but whose findings fail the sources check:
+   * left open for the operator (fix the findings, mark done) — never closed.
+   */
+  gated: string[]
+  /**
    * The held tickets, when nothing can move them: no session is in flight, none
    * is queued, nobody is working one of them — each waits on a blocker this run
    * doesn't run (a ticket outside its set, a carryover). The run stands still
@@ -134,7 +139,8 @@ export function researchRunView(auto: AutoLoop | null | undefined, tickets: read
   const by = new Map(tickets.map((t) => [t.key, t]))
   const done = (k: string) => isTicketFinished(by.get(k))
   const pending = auto.tickets.filter((k) => !done(k))
-  const flying = pending.filter((k) => auto.dispatched[k])
+  // A ticket held at the findings gate has no session: it is not in flight.
+  const { gated, flying } = researchInFlight(auto, pending)
   const mine = pending.filter((k) => !auto.dispatched[k])
   const waiting = mine.filter((k) => by.get(k)!.hitl)
   const solo = pending.filter((k) => auto.dispatched[k] || !by.get(k)!.hitl)
@@ -158,9 +164,10 @@ export function researchRunView(auto: AutoLoop | null | undefined, tickets: read
     held,
     waiting,
     forced: [...auto.forced],
+    gated,
     standingStill,
     paused: auto.paused,
-    needsYou: !!auto.paused || (idle && waiting.length > 0) || standingStill.length > 0,
+    needsYou: !!auto.paused || (idle && waiting.length > 0) || standingStill.length > 0 || gated.length > 0,
   }
 }
 
@@ -184,6 +191,7 @@ export function researchRunSummary(v: ResearchRunView, variant: 'strip' | 'card'
     v.stopping ? (notStarted ? `${notStarted} not started` : '') : `${v.queued.length} queued`,
     !v.stopping && v.held.length ? `${v.held.length} blocked or claimed` : '',
     v.waiting.length ? `${v.waiting.length} waiting on you` : '',
+    v.gated.length ? `${v.gated.length} held at the sources check` : '',
   ].filter(Boolean).join(card ? ', ' : ' · ')
 }
 

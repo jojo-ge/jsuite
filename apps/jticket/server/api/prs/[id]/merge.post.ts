@@ -25,6 +25,11 @@ export default defineEventHandler(async (event) => {
   if (!project) throw createError({ statusCode: 400, statusMessage: 'the PR\'s project is gone' })
   const path = resolveRepoDir(project.repo)
 
+  // Merging finishes the ticket ('merged'): a research ticket passes the
+  // findings gate first — refused (409) before any git work.
+  const gated = store.tickets.find((t) => t.id === pr.ticketId)
+  if (gated && !isFinishedStatus(gated.status)) await assertResearchCanFinish(store, { ...gated, status: 'merged' }, gated)
+
   // A PR with no commit its base lacks has nothing to land: closed as a
   // no-op, not refused — the ticket keeps the status its session gave it.
   const empty = await emptyPrHead(path, { head: pr.headBranch, base: pr.baseBranch })

@@ -63,6 +63,8 @@ import {
 import { isDecisionGrilling } from '../../app/utils/prompts'
 import type { Project, Store, Ticket } from './store'
 import { findByRef } from './ids'
+import { findingsGateFor } from './research'
+import type { FindingsGate } from '../../app/utils/researchTickets'
 import { readReview, sanitizeReviewKey } from './reviewStore'
 import { createReview, type CreateReviewInput } from './reviewActions'
 import type { SessionMeta } from './herdrDispatch'
@@ -321,6 +323,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
           agents: {},
           watch: {},
           forced: [],
+          gated: [],
           orchestrators: [],
           prs: [],
           prChecks: 0,
@@ -476,12 +479,18 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
     case 'restartOrchestrator':
       return restartOrchestrator(projectId, step.index, step.reason)
 
-    case 'forceClose':
+    case 'forceClose': {
+      // A research ticket closes only through the findings gate — read first
+      // (the pool document is a file read), applied inside the write.
+      const before = loadStore()
+      const project = findProject(before, projectId)
+      const ticket = project?.mode === 'research' ? before.tickets.find((t) => t.key === step.key && t.projectId === project.id) : undefined
+      const gate = ticket ? await findingsGateFor(ticket) : null
       updateAuto(projectId, (auto, store, project) => {
-        forceCloseTicket(store, project, step.key, step.reason)
-        if (!auto.forced.includes(step.key)) auto.forced = [...auto.forced, step.key]
+        forceCloseOrHold(store, project, auto, step.key, step.reason, gate)
       })
       return
+    }
   }
 }
 
@@ -733,6 +742,7 @@ export function researchTicketInstruction(ticketKey: string, projectKey: string)
     `This ticket was dispatched by ${projectKey}'s research run, which is waiting on it and has nobody watching this pane: ` +
     `finish with ${ticketKey} marked done, and never end your turn with a question for the human. ` +
     `If the question can't be fully answered, publish what you found as the findings document — saying what is established and what is not — record it on ${ticketKey} and still mark it done. ` +
+    `${ticketKey} can only be marked done once its findings document passes the sources check — at least one source, or a real reason for having none: run the jresearch skill's check script first, and if marking done is refused, fix what the refusal names and mark it done again. ` +
     `A follow-up research ticket you file is not picked up by this run: it waits for the operator, so don't wait on it. ` +
     `While a search, a fetch or a subagent you started is still running, wait for it — ending your turn to wait for its notification is fine: the run checks in every ${STALL_MINUTES} minutes and leaves a waiting session alone.`
   )
@@ -743,7 +753,7 @@ export function researchNudgePrompt(ticketKey: string, projectKey: string): stri
   return (
     `jTicket's research run on ${projectKey} checking in: ${ticketKey} is still open and this session has been stopped for ${STALL_MINUTES} minutes. You choose what happens next. ` +
     `If something you started is still running — a search, a fetch, a subagent — keep waiting for it and carry on when it ends. ` +
-    `If the research is complete, make sure its findings document is published and recorded on ${ticketKey}, and mark ${ticketKey} done. ` +
+    `If the research is complete, make sure its findings document is published, recorded on ${ticketKey} and passes the sources check (the jresearch skill's check script), and mark ${ticketKey} done — a refusal names what the document lacks: fix it and mark it done again. ` +
     `If you are stuck, publish what you have as the findings document — saying what is established and what is not — record it on ${ticketKey} and mark it done. ` +
     `Don't ask a question — nobody is watching this pane. The run will not close ${ticketKey} for you; it checks in again in ${STALL_MINUTES} minutes if you are still stopped with it open.`
   )
@@ -773,6 +783,43 @@ async function nudgeTicket(projectId: string, key: string) {
   } catch (err) {
     console.error(`[jticket] auto loop could not nudge ${key} (${agent}):`, errText(err))
   }
+}
+
+/**
+ * The watchdog's forceClose step, inside one synchronous store write. A
+ * research ticket whose findings fail the findings gate (`gate`, read by the
+ * caller; null for any other ticket) is not closed past it: it is left open,
+ * flagged with a comment saying why, and listed in `auto.gated` so the
+ * watchdog stops looking at it and the run waits on the operator. Anything
+ * else is force-closed as before. Returns what happened.
+ */
+export function forceCloseOrHold(
+  store: Store,
+  project: Project,
+  auto: AutoLoop,
+  key: string,
+  reason: string,
+  gate: FindingsGate | null,
+): 'closed' | 'held' | 'none' {
+  if (gate && !gate.ok) {
+    if (auto.gated.includes(key)) return 'none'
+    const ticket = store.tickets.find((t) => t.key === key && t.projectId === project.id)
+    if (!ticket || ticket.status === 'done' || ticket.status === 'merged') return 'none'
+    const at = now()
+    ticket.comments.push({
+      id: newId('cmt'),
+      author: 'jticket research run',
+      body: `Not closed by the research run: ${reason}, and ${gate.why}. Left open for you — fix the findings document (or record one) and mark ${key} done, or stop the run.`,
+      createdAt: at,
+      ...entityOwnership(project.share),
+    })
+    ticket.updatedAt = at
+    auto.gated = [...auto.gated, key]
+    return 'held'
+  }
+  if (!forceCloseTicket(store, project, key, reason)) return 'none'
+  if (!auto.forced.includes(key)) auto.forced = [...auto.forced, key]
+  return 'closed'
 }
 
 /**

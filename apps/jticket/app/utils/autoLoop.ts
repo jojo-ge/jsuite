@@ -444,6 +444,12 @@ export interface AutoLoop {
   watch: Record<string, AutoWatch>
   /** Tickets the watchdog closed itself this loop. */
   forced: string[]
+  /**
+   * A research run's tickets whose session was gone but whose findings don't
+   * pass the sources check (findingsGate): the watchdog leaves them open for
+   * the operator instead of closing them, and stops looking at them.
+   */
+  gated: string[]
   /** Orchestrated mode: the current phase's orchestrators, one slot each ([] until first dispatched). */
   orchestrators: AutoOrchestrator[]
   /** The PRs the current merge sweep is landing. */
@@ -624,6 +630,7 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     agents: {},
     watch: {},
     forced: [],
+    gated: [],
     orchestrators: [],
     prs: [],
     prChecks: 0,
@@ -767,6 +774,7 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     agents: raw.agents && typeof raw.agents === 'object' ? { ...raw.agents } : {},
     watch: coerceWatch(raw.watch),
     forced: strs(raw.forced),
+    gated: strs(raw.gated),
     // Before orchestrators ran side by side there was one `orchestrator`; a
     // run caught mid-upgrade keeps it as the one slot, with the whole phase.
     orchestrators: Array.isArray(raw.orchestrators)
@@ -1176,7 +1184,8 @@ export function researchStep(state: AutoLoop, world: AutoWorld): AutoStep {
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
   const pending = state.tickets.filter((k) => !finished(ticket(k)))
   if (!pending.length) return { kind: 'complete' }
-  const flying = pending.filter((k) => state.dispatched[k])
+  // A ticket held at the findings gate has no session left: not in flight, never watched again.
+  const { gated, flying } = researchInFlight(state, pending)
   // One made HITL or paused after its session started still holds that session.
   const solo = pending.filter((k) => state.dispatched[k] || !ticket(k)?.hitl)
   const queueOnHold = !!state.paused && state.paused.reason !== 'waiting-human'
@@ -1195,11 +1204,22 @@ export function researchStep(state: AutoLoop, world: AutoWorld): AutoStep {
   const human = pending.filter((k) => !solo.includes(k))
   const stuck = solo.filter((k) => !state.dispatched[k] && !queued.includes(k))
   const note = [
+    gated.length ? `waiting on you for ${gated.join(', ')}: ${gated.length === 1 ? 'its session is' : 'their sessions are'} gone and the findings fail the sources check — fix the findings document and mark it done` : '',
     human.length ? `waiting on you for ${human.join(', ')} (HITL or paused)` : '',
     queued.length ? `${queued.join(', ')} queued — ${queued.length === 1 ? 'starts' : 'start'} as a session frees` : '',
     stuck.length ? `${stuck.join(', ')} ${stuck.length === 1 ? 'is' : 'are'} blocked or already claimed — dispatched once free` : '',
   ].filter(Boolean).join('; ')
   return { kind: 'wait', pending, ...(note ? { note } : {}) }
+}
+
+/**
+ * A research run's open tickets split by the findings gate: `gated` — held
+ * open because their session was gone and their findings fail the sources
+ * check (no session left) — and `flying`, the dispatched rest.
+ */
+export function researchInFlight(state: Pick<AutoLoop, 'dispatched' | 'gated'>, pending: string[]): { gated: string[]; flying: string[] } {
+  const gated = pending.filter((k) => state.gated.includes(k))
+  return { gated, flying: pending.filter((k) => state.dispatched[k] && !gated.includes(k)) }
 }
 
 /** A research run starting: on, already in its one phase, over `tickets` — its queue, in key order. */
@@ -1660,7 +1680,8 @@ export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, so
   const fixing = state.phase === 'fixing' || state.phase === 'arch-fixing'
   const waiting = solo.filter((k) => !state.dispatched[k])
   const eligible = step || state.research ? waiting.filter((k) => ticket(k)?.frontier) : waiting
-  const running = solo.filter((k) => state.dispatched[k] && !finished(ticket(k))).length
+  // A research ticket held at the findings gate has no session left: it holds no slot.
+  const running = solo.filter((k) => state.dispatched[k] && !finished(ticket(k)) && !state.gated.includes(k)).length
   const slots = step ? stepSoloSlots(stepGroups(step).length) : fixing ? FIX_SESSIONS_MAX : STEP_SESSIONS_MAX
   const free = Math.max(0, slots - running)
   return { ready: eligible.slice(0, free), queued: eligible.slice(free) }

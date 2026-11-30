@@ -18,6 +18,9 @@ export default defineEventHandler(async (event) => {
   const refused = peerWriteError(ticket, project?.share)
   if (refused) throw createError({ statusCode: 403, statusMessage: refused })
 
+  // What the ticket was before this write — the findings gate reads whether it is finishing.
+  const before = { status: ticket.status, projectId: ticket.projectId }
+
   if (body.title !== undefined) ticket.title = body.title.trim()
   if (body.description !== undefined) ticket.description = body.description.trim()
   if (body.acceptanceCriteria !== undefined) {
@@ -102,6 +105,12 @@ export default defineEventHandler(async (event) => {
     // Resolve refs and forbid a ticket blocking itself.
     ticket.blockedBy = resolveTicketRefs(store, body.blockedBy).filter((tid) => tid !== ticket.id)
   }
+
+  // A research ticket finishes only with findings that pass the sources check
+  // (findingsGate, researchTickets.ts) — read after every field above, so a
+  // PATCH that records the findings doc and marks done in one call passes.
+  // 409 before anything is saved; every other mode finishes as before.
+  await assertResearchCanFinish(store, ticket, before)
 
   ticket.updatedAt = now()
   saveStore(store)

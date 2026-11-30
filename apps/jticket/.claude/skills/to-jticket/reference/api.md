@@ -247,7 +247,12 @@ ticket's findings document — a doc on the same project whose pool document is 
 {docId, docKey, documentKey, url, at}`. `POST {title, followUpOf: "TICK-n"}` files a
 **follow-up**: a `research` ticket on the parent's research project (the project may be
 left out; 400 when it isn't the parent's), labelled `research:follow-up`, carrying
-`followUpOf: {ticketId, ticketKey}`. The `/jresearch` skill does both.
+`followUpOf: {ticketId, ticketKey}`. The `/jresearch` skill does both. Marking a research
+ticket `done` (or `merged`; also creating one finished) is **409** unless its findings
+document exists and passes the sources check — at least one well-formed source, or a real
+`noSourcesReason` — with `data: {failed: "no-findings-doc" | "document-missing" | "sources",
+why}`. Recording `findingsDoc` and `status: "done"` in one PATCH is fine. The skill's
+`scripts/check-findings.ts TICK-n` runs the same check first.
 
 **Type vs tags.** `type` is what kind of work the ticket is:
 

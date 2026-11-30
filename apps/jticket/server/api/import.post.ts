@@ -127,6 +127,8 @@ export default defineEventHandler(async (event) => {
       createdAt: ts,
       updatedAt: ts,
     }
+    // A research ticket imported finished has no findings document: the findings gate refuses it (409), and nothing lands.
+    await assertResearchCanFinish(store, ticket, null)
     store.tickets.push(ticket)
     createdTickets.push(ticket)
     importPairs.push({ ticket, src: t })

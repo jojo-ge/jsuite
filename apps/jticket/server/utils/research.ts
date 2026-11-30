@@ -10,6 +10,8 @@ import { researchInput } from '../../app/utils/research'
 import {
   findingsDocOf,
   findingsDocProblem,
+  findingsGate,
+  type FindingsGate,
   followUpProblem,
   type TicketFindingsDoc,
   type TicketFollowUpOf,
@@ -18,7 +20,7 @@ import { findByRef } from './ids'
 import { JTICKET_PUBLIC } from './sandbox'
 import { mergeProjectVars } from '../../app/utils/projectVars'
 import { expandHome } from './github'
-import { newId, nextKey, now, rememberRepo, type Project, type Store, type Ticket } from './store'
+import { isFinishedStatus, newId, nextKey, now, rememberRepo, type Project, type Store, type Ticket } from './store'
 
 export interface ResearchProjectInput {
   title?: unknown
@@ -124,4 +126,55 @@ export function resolveFollowUpOf(store: Store, projectId: string | null, raw: u
   const problem = followUpProblem(projectId, project, parent, selfId)
   if (problem) throw createError({ statusCode: 400, statusMessage: problem })
   return { ticketId: parent.id, ticketKey: parent.key }
+}
+
+// ── The findings gate ───────────────────────────────────────────────────────
+// A research project's ticket finishes only with a findings document that
+// passes the sources check — findingsGate in researchTickets.ts is the rule;
+// these read the pool document it needs and apply it on every route that
+// finishes a ticket (PATCH, POST, import) and in the research run's watchdog.
+
+/** The findings gate for `ticket`, its findings document read from the pool. */
+export async function findingsGateFor(ticket: Pick<Ticket, 'key' | 'findingsDoc'>): Promise<FindingsGate> {
+  const key = ticket.findingsDoc?.documentKey
+  const document = key ? await readDoc(key) : null
+  return findingsGate(ticket, document)
+}
+
+/** A ticket as it was before a write — null when the write creates it. */
+export type TicketBefore = Pick<Ticket, 'status' | 'projectId'> | null
+
+/**
+ * Whether a write finishes `ticket` in a research project: it ends the write
+ * in a finished status in a research project, and either was open before or
+ * has just moved into that project. A ticket that was already finished there
+ * (a resolution edit with `done` sent again) is not finishing.
+ */
+export function finishesResearchTicket(
+  store: Store,
+  ticket: Pick<Ticket, 'status' | 'projectId'>,
+  before: TicketBefore,
+): boolean {
+  if (!isFinishedStatus(ticket.status)) return false
+  const project = ticket.projectId ? store.projects.find((p) => p.id === ticket.projectId) : undefined
+  if (project?.mode !== 'research') return false
+  return !before || !isFinishedStatus(before.status) || before.projectId !== ticket.projectId
+}
+
+/**
+ * Refuse (409, with the gate's reason) a write that would finish a research
+ * ticket without findings that pass. Call before saveStore — nothing is
+ * written. Every other project mode finishes as before.
+ */
+export async function assertResearchCanFinish(
+  store: Store,
+  ticket: Pick<Ticket, 'key' | 'status' | 'projectId' | 'findingsDoc'>,
+  before: TicketBefore,
+): Promise<void> {
+  if (!finishesResearchTicket(store, ticket, before)) return
+  // Created (or imported) finished: it can't have a findings document yet.
+  const gate: FindingsGate = before
+    ? await findingsGateFor(ticket)
+    : { ok: false, failed: 'no-findings-doc', why: `a research ticket can't be created ${ticket.status} — create it open, record its findings document (PATCH {findingsDoc: "DOC-n"}), then mark it done` }
+  if (!gate.ok) throw createError({ statusCode: 409, statusMessage: gate.why.slice(0, 900), data: { failed: gate.failed, why: gate.why } })
 }
