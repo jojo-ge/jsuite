@@ -279,16 +279,40 @@ export function outcomeReportInput(body: unknown): { ok: true; summary: string; 
 
 /**
  * A project the session created that broke the rule "created and nothing
- * more": made after the session started and with auto mode on. null when
- * every project is fine.
+ * more": made after the session started and with work started on it — auto
+ * mode on, an integration branch cut, or a ticket in progress or picked up
+ * (dispatched by hand). null when every project is fine.
  */
 export function startedProjectProblem(
-  projects: ReadonlyArray<{ key: string; createdAt: string; auto?: { enabled?: boolean } | null }>,
+  projects: ReadonlyArray<{ id: string; key: string; createdAt: string; integrationBranch?: string; auto?: { enabled?: boolean } | null }>,
   since: string,
+  tickets: ReadonlyArray<{ key: string; projectId: string | null; status: string; pickedUpAt?: string | null }>,
 ): string | null {
-  const bad = projects.filter((p) => since && p.createdAt >= since && p.auto?.enabled)
-  if (!bad.length) return null
-  return `${bad.map((p) => p.key).join(', ')} ${bad.length === 1 ? 'has' : 'have'} auto mode on — a project the outcome creates is created and nothing more: turn it off (POST /api/projects/<key>/auto {"enabled": false}) and report again`
+  if (!since) return null
+  const problems: string[] = []
+  const fixes = new Set<string>()
+  for (const p of projects) {
+    if (p.createdAt < since) continue
+    const why: string[] = []
+    if (p.auto?.enabled) {
+      why.push('auto mode on')
+      fixes.add('turn auto mode off (POST /api/projects/<key>/auto {"enabled": false})')
+    }
+    const branch = p.integrationBranch?.trim()
+    if (branch) {
+      why.push(`its integration branch cut (${branch})`)
+      fixes.add('unset the branch (PATCH /api/projects/<key> {"integrationBranch": ""}) and delete it from git if you created it there')
+    }
+    const started = tickets.filter((t) => t.projectId === p.id && (t.status === 'in_progress' || !!t.pickedUpAt)).map((t) => t.key)
+    if (started.length) {
+      why.push(`${started.join(', ')} in progress or picked up`)
+      fixes.add('stop that work; a ticket only marked in progress goes back with PATCH /api/tickets/<key> {"status": "todo"}, and a picked-up one cannot be unpicked — delete it (DELETE /api/tickets/<key>) and file it again')
+    }
+    if (why.length) problems.push(`${p.key} has ${why.join(', ')}`)
+  }
+  if (!problems.length) return null
+  const fix = [...fixes].join('; ')
+  return `${problems.join('; ')} — a project the outcome creates is created and nothing more: no run, no branch, no ticket started. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}, then report again`
 }
 
 /** The record after a report: the new one appended, the running mark off. */

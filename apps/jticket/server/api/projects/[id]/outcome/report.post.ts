@@ -10,8 +10,9 @@
 // }
 //
 // 400: a malformed body, or a ref that names nothing. 409: a project made
-// since the session started has auto mode on — an outcome's projects are
-// created and nothing more.
+// since the session started has auto mode on, its integration branch cut, or
+// a ticket in progress or picked up — an outcome's projects are created and
+// nothing more.
 // When the research sits in a graph, each plan or build project named that was
 // made since the session started joins it as a node directly after the research node (not moved on into); outside a
 // graph nothing is made.

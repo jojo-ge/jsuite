@@ -116,7 +116,7 @@ const MISSING_SHOWN = 12
         <p class="text-muted">
           One <span class="font-mono text-xs">{{ shortModel(view.model) }} · {{ view.effort }}</span> session reads the brief, the instruction and
           every findings document above, then makes what the instruction asks for — documents, a plan, a build with tickets. A project it
-          creates is created and nothing more: no run, no auto mode, no branch. What it made lands on the Overview tab.
+          creates is created and nothing more: no run, no auto mode, no branch, no ticket started. What it made lands on the Overview tab.
           <template v-if="view.records.length">The {{ view.records.length === 1 ? 'earlier outcome stays' : `${view.records.length} earlier outcomes stay` }} beside it.</template>
         </p>
       </div>

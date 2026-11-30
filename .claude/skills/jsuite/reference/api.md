@@ -667,7 +667,8 @@ on, a session already out, no instruction, no findings document. It reports
 appended to `project.researchOutcomes.records` (never replacing), the
 `running` mark off, a plan or build it made since it started joining the
 research's graph right after it (`linked`); 400 for an unknown ref, 409 when a
-project it made has auto mode on. `DELETE …/outcome` cancels (mark off, pane
+project it made has auto mode on, its integration branch cut, or a ticket in
+progress or picked up. `DELETE …/outcome` cancels (mark off, pane
 closed, reports kept). Server `server/utils/researchOutcome.ts`.
 
 **Where it shows**: the research page's rows, a card on `/running` while a run

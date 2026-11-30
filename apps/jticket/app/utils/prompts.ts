@@ -301,7 +301,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       'Read every findings document in full, its Sources section included (GET http://localhost:43000/api/documents/<DOC-n>), and the code in {repo} where the instruction needs it — read-only.',
       'Then do exactly what the outcome instruction asks: a summary document, a PRD, a plan project, a build project with tickets, or anything else it describes — documents with /to-jdoc (on {projectKey} unless the instruction names another project), projects and tickets with /to-jticket.',
       'Every document you write that states facts carries sources, drawn from the findings documents (their URLs, or file:line at a commit) — never a claim the findings do not support.',
-      'A project you create is created and nothing more: start no run, turn on no auto mode, cut no branch. Change no files in {repo}, commit nothing and open no PR.',
+      'A project you create is created and nothing more: start no run, turn on no auto mode, cut no branch, dispatch none of its tickets. Change no files in {repo}, commit nothing and open no PR.',
       'Decide what the findings and the instruction settle for yourself; if something only I can decide comes up, ask with the AskUserQuestion tool (it flags this pane) rather than guess. When you are done, POST http://localhost:43000/api/projects/{projectKey}/outcome/report with JSON {"summary": "<two or three sentences: what you produced and what it is missing>", "documents": ["DOC-n", ...], "projects": ["PROJ-n", ...]} — every document and project you made.',
     ].join(' '),
   },

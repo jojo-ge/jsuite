@@ -159,12 +159,45 @@ describe('the record', () => {
 
   it('flags a project made since the session started with auto mode on', () => {
     const made = [
-      { key: 'PROJ-20', createdAt: LATER, auto: { enabled: true } },
-      { key: 'PROJ-1', createdAt: '2026-01-01T00:00:00.000Z', auto: { enabled: true } },
-      { key: 'PROJ-21', createdAt: LATER, auto: null },
+      { id: 'p20', key: 'PROJ-20', createdAt: LATER, auto: { enabled: true } },
+      { id: 'p1', key: 'PROJ-1', createdAt: '2026-01-01T00:00:00.000Z', auto: { enabled: true } },
+      { id: 'p21', key: 'PROJ-21', createdAt: LATER, auto: null },
     ]
-    expect(startedProjectProblem(made, AT)).toMatch(/^PROJ-20 has auto mode on/)
-    expect(startedProjectProblem(made.slice(1), AT)).toBeNull()
+    expect(startedProjectProblem(made, AT, [])).toMatch(/^PROJ-20 has auto mode on/)
+    expect(startedProjectProblem(made.slice(1), AT, [])).toBeNull()
+  })
+
+  it('flags a project made since the session started with its integration branch cut', () => {
+    const made = [
+      { id: 'p20', key: 'PROJ-20', createdAt: LATER, integrationBranch: 'proj/PROJ-20-limiter', auto: null },
+      { id: 'p1', key: 'PROJ-1', createdAt: '2026-01-01T00:00:00.000Z', integrationBranch: 'proj/PROJ-1-old' },
+      { id: 'p21', key: 'PROJ-21', createdAt: LATER, integrationBranch: '  ' },
+    ]
+    expect(startedProjectProblem(made, AT, [])).toMatch(/^PROJ-20 has its integration branch cut \(proj\/PROJ-20-limiter\) — .*integrationBranch/)
+    expect(startedProjectProblem(made.slice(1), AT, [])).toBeNull()
+  })
+
+  it('flags a project made since the session started with a ticket in progress or picked up', () => {
+    const made = [
+      { id: 'p20', key: 'PROJ-20', createdAt: LATER },
+      { id: 'p21', key: 'PROJ-21', createdAt: LATER },
+      { id: 'p1', key: 'PROJ-1', createdAt: '2026-01-01T00:00:00.000Z' },
+    ]
+    const tickets = [
+      { key: 'TICK-5', projectId: 'p20', status: 'in_progress', pickedUpAt: null },
+      { key: 'TICK-6', projectId: 'p20', status: 'todo', pickedUpAt: LATER },
+      { key: 'TICK-7', projectId: 'p21', status: 'todo', pickedUpAt: null },
+      { key: 'TICK-8', projectId: 'p1', status: 'in_progress', pickedUpAt: LATER },
+    ]
+    expect(startedProjectProblem(made, AT, tickets)).toMatch(/^PROJ-20 has TICK-5, TICK-6 in progress or picked up — .*DELETE \/api\/tickets/)
+    expect(startedProjectProblem(made.slice(1), AT, tickets)).toBeNull()
+  })
+
+  it('names every way a project was started, and takes nothing as started with no session start to tell by', () => {
+    const made = [{ id: 'p20', key: 'PROJ-20', createdAt: LATER, integrationBranch: 'proj/x', auto: { enabled: true } }]
+    const tickets = [{ key: 'TICK-5', projectId: 'p20', status: 'in_progress' }]
+    expect(startedProjectProblem(made, AT, tickets)).toMatch(/^PROJ-20 has auto mode on, its integration branch cut \(proj\/x\), TICK-5 in progress or picked up — .* Turn auto mode off/)
+    expect(startedProjectProblem(made, '', tickets)).toBeNull()
   })
 })
 
@@ -311,6 +344,23 @@ describe('Produce outcome, on the server', () => {
     storeMod.saveStore(store)
     await expect(outcome.recordResearchOutcome('PROJ-9', { projects: ['PROJ-21'] })).rejects.toMatchObject({ statusCode: 409 })
     expect(stored().researchOutcomes?.running).not.toBeNull()
+  })
+
+  it('refuses a report naming a project it made with its integration branch cut, or a ticket in progress or picked up', async () => {
+    seed()
+    await outcome.startResearchOutcome('PROJ-9', { confirm: true })
+    const store = storeMod.loadStore()
+    const made = { ...store.projects[0]!, mode: 'standard' as const, research: null, researchOutcomes: null, auto: null, createdAt: '2099-01-01T00:00:00.000Z' }
+    store.projects.push({ ...made, id: 'p22', key: 'PROJ-22', integrationBranch: 'proj/PROJ-22-limiter' })
+    store.projects.push({ ...made, id: 'p23', key: 'PROJ-23' })
+    store.projects.push({ ...made, id: 'p24', key: 'PROJ-24' })
+    store.tickets.push({ ...store.tickets[0]!, id: 't23', key: 'TICK-23', status: 'in_progress', pickedUpAt: null, projectId: 'p23' })
+    store.tickets.push({ ...store.tickets[0]!, id: 't24', key: 'TICK-24', status: 'todo', pickedUpAt: null, projectId: 'p24' })
+    storeMod.saveStore(store)
+    await expect(outcome.recordResearchOutcome('PROJ-9', { projects: ['PROJ-22'] })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringMatching(/^PROJ-22 has its integration branch cut/) })
+    await expect(outcome.recordResearchOutcome('PROJ-9', { projects: ['PROJ-23'] })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringMatching(/^PROJ-23 has TICK-23 in progress or picked up/) })
+    expect(stored().researchOutcomes?.running).not.toBeNull()
+    expect((await outcome.recordResearchOutcome('PROJ-9', { projects: ['PROJ-24'] })).record.products).toMatchObject([{ kind: 'project', key: 'PROJ-24' }])
   })
 
   it('cancelling clears the mark and closes the session\'s pane; earlier reports stay', async () => {

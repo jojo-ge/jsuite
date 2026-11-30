@@ -126,7 +126,8 @@ async function documentProduct(store: Store, ref: string): Promise<OutcomeProduc
  * outcome keeps the first's) and the running mark comes off. Taken with no
  * session out too (a cancelled session that finished anyway). 400 for a
  * malformed body or a ref that names nothing; 409 when a project it made has
- * auto mode on. When the research is in a graph, each plan or build project
+ * work started on it — auto mode on, an integration branch cut, or a ticket
+ * in progress or picked up. When the research is in a graph, each plan or build project
  * it made joins that graph directly after it (`linked`) — made since its
  * session started; with no session out (a cancelled one reporting anyway)
  * there is no start to tell by, and every one named is taken as made.
@@ -160,7 +161,7 @@ export async function recordResearchOutcome(
     products.push({ kind: 'project', key: p.key, title: p.title, url: `${base()}/projects/${p.key}` })
   }
   if (unknown.length) throw createError({ statusCode: 400, statusMessage: `unknown ${unknown.length === 1 ? 'ref' : 'refs'}: ${unknown.join(', ')} — send the DOC key (or pool document key) of every document and the PROJ key of every project you made` })
-  const started = startedProjectProblem(made, was?.startedAt ?? '')
+  const started = startedProjectProblem(made, was?.startedAt ?? '', store.tickets)
   if (started) throw createError({ statusCode: 409, statusMessage: started })
 
   const record: OutcomeRecord = {
