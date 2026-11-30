@@ -240,12 +240,12 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   if (!b?.stopRequested && after.stopRequested) ev('stop-requested')
 
   // ── Merges. ──
-  if (stamped(b?.mergeDispatchedAt, after.mergeDispatchedAt)) ev('merge-dispatched', { data: { prs: after.prs } })
+  if (stamped(b?.mergeDispatchedAt, after.mergeDispatchedAt)) ev('merge-dispatched', { detail: after.mergeVerify === 'light' ? 'light check' : '', data: { prs: after.prs, verify: after.mergeVerify || 'full' } })
   if (stamped(b?.mergeReportedAt, after.mergeReportedAt)) {
     const unmerged = after.mergeReport?.unmerged ?? []
     const verify = after.mergeReport?.verify ?? null
-    const said = [unmerged.map((u) => `${u.pr}: ${u.reason}`).join('; '), verify ? `tip ${verify.status}${verify.summary ? ` — ${verify.summary}` : ''}` : ''].filter(Boolean).join(' · ')
-    ev('merge-reported', { detail: said.slice(0, 500), data: { unmerged, verify, ms: msBetween(after.mergeDispatchedAt, after.mergeReportedAt) } })
+    const said = [unmerged.map((u) => `${u.pr}: ${u.reason}`).join('; '), verify ? `tip ${verify.status}${verify.scope === 'light' ? ' (light check)' : ''}${verify.summary ? ` — ${verify.summary}` : ''}` : ''].filter(Boolean).join(' · ')
+    ev('merge-reported', { detail: said.slice(0, 500), data: { unmerged, verify, ungated: after.ungated, ms: msBetween(after.mergeDispatchedAt, after.mergeReportedAt) } })
   }
   if (b && after.prChecks > b.prChecks) ev('no-pr-look', { data: { look: after.prChecks } })
 

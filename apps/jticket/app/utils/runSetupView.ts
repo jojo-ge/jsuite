@@ -1,0 +1,398 @@
+// What the Run setup tab draws (RunSetup.vue): the plan as a list of steps on
+// the left and one step in full on the right. This file turns the plan, the
+// run (`project.auto`) and the tickets into that — per step its state, what
+// it is in a few words, its tickets with who runs each, what the plan's
+// builder predicted and what it took; per plan how far it is and how much
+// ticket work is left.
+//
+// Pure: no Nuxt, no I/O — tests/runSetupView.test.ts. The tab owns the draft,
+// the modals and every button; nothing here changes anything.
+import { resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord } from './autoLoop'
+import {
+  MERGE_VERIFY_LABELS,
+  mergeVerifyFloor,
+  mergeVerifyFloorNote,
+  mergeVerifyOf,
+  runnerLabel,
+  runnerOf,
+  soloTickets,
+  stepGroupEntries,
+  stepShape,
+  stepShapeLabel,
+  type MergeVerify,
+  type PlanDispatch,
+  type PlanProblem,
+  type PlanStep,
+  type PlanStepKind,
+  type RunPlan,
+  type Runner,
+  type TicketPrediction,
+} from './runPlan'
+import { reviewRanges } from './runPlanGraph'
+
+// ── Where the run is in the plan ────────────────────────────────────────────
+
+export interface PlanRunState {
+  /** Auto mode is on and walking a plan. */
+  planRunning: boolean
+  /** Auto mode is on as the jButton's plain loop. */
+  loopRunning: boolean
+  /** A stopped run, matched against the plan as it is now (resumePlanRun); null when there is none. */
+  resumeStart: PlanResumeStart | null
+  /** Continue has something to do: a stopped run, and a step left after where it got to. */
+  canResume: boolean
+  /** The step in progress (running), the step it would continue at (stopped), else -1. */
+  cursor: number
+  /** How many leading steps are settled: the run has started them, or Continue would skip them. */
+  frozen: number
+}
+
+export function planRunState(auto: AutoLoop | null | undefined, plan: RunPlan): PlanRunState {
+  const planRunning = !!auto?.enabled && !!auto.plan
+  const loopRunning = !!auto?.enabled && !auto.plan
+  const resume = (!auto?.enabled && auto?.resume) || null
+  const resumeStart = resume ? resumePlanRun(resume, plan) : null
+  const canResume = !!resumeStart && resumeStart.cursor < plan.steps.length
+  const cursor = planRunning ? auto!.cursor : canResume ? resumeStart!.cursor : -1
+  const frozen = planRunning ? auto!.cursor + (auto!.phase === 'idle' ? 0 : 1) : canResume ? resumeStart!.cursor : 0
+  return { planRunning, loopRunning, resumeStart, canResume, cursor, frozen }
+}
+
+// ── The view ────────────────────────────────────────────────────────────────
+
+export type RunSetupStepState = 'done' | 'skipped' | 'running' | 'paused' | 'you' | 'next' | 'resume' | 'todo'
+export type RunSetupTicketState = 'done' | 'running' | 'stalled' | 'queued' | 'you' | 'todo'
+
+/** What the view needs to know about a ticket the plan names. */
+export interface RunSetupTicketInput {
+  key: string
+  title: string
+  status: 'todo' | 'in_progress' | 'done' | 'merged'
+  /** HITL, or paused by hand: the run waits on it and never dispatches it. */
+  hitl: boolean
+  pickedUpAt: string | null
+  completedAt: string | null
+  /** Its open blockers, by key. */
+  blockers: string[]
+}
+
+export interface RunSetupTicket {
+  key: string
+  title: string
+  /** False for a key the plan names that no ticket has (deleted since). */
+  known: boolean
+  runner: Runner
+  runnerText: string
+  /** 0 = its own agent; n = orchestrator n's subagent. */
+  group: number
+  /** 1-based place in its own-agent queue, or in its orchestrator's list. */
+  place: number
+  /** An own agent past the step's free sessions: it starts when one frees. */
+  waits: boolean
+  hitl: boolean
+  state: RunSetupTicketState
+  prediction: TicketPrediction | null
+  /** Minutes: predicted; taken, once finished; running for, while its step runs. */
+  est: number | null
+  actual: number | null
+  elapsed: number | null
+  blockers: string[]
+  problems: string[]
+}
+
+export interface RunSetupStep {
+  index: number
+  id: string
+  kind: PlanStepKind
+  step: PlanStep
+  state: RunSetupStepState
+  /** '' for a step the run hasn't reached. */
+  stateLabel: string
+  /** "Implement · 2 tickets", "Merge · light check", "Review · 2 reviewers", "Gate". */
+  title: string
+  /** One plain line under it. */
+  line: string
+  tickets: RunSetupTicket[]
+  solo: RunSetupTicket[]
+  groups: Array<{ n: number; runnerText: string; budget: number; tickets: RunSetupTicket[] }>
+  /** Own agents that run at once. */
+  soloSlots: number
+  /** Sessions it holds at once: implement — agents + orchestrators; merge 1; review — its reviewers; gate 0. */
+  sessions: number
+  /** implement: predicted wall-clock minutes, when every ticket carries a prediction. */
+  est: number | null
+  /** Minutes it took (finished) or has been running. */
+  took: number | null
+  readsSlice: boolean
+  sliceDoc: string
+  merge: { level: MergeVerify; asked: MergeVerify; floorNote: string; why: string; tip: { scope: MergeVerify; status: 'green' | 'red' | 'skipped' } | null; lands: string[] } | null
+  review: { reviewers: number; runnerText: string; archText: string; range: string; fromStep: number; reviewKey: string | null; archReviewKey: string | null; fixTickets: string[] } | null
+  note: string
+  record: PlanStepRecord | null
+  problems: string[]
+}
+
+export interface RunSetupView {
+  steps: RunSetupStep[]
+  /** As PlanRunState.cursor. */
+  cursor: number
+  totals: {
+    tickets: number
+    done: number
+    /** Predicted wall-clock minutes of the implement steps — null unless every ticket is predicted. */
+    est: number | null
+    /** The same, over the tickets still open in steps the run hasn't finished. */
+    estLeft: number | null
+    unpredicted: number
+  }
+  /** One sentence: where the plan is. */
+  status: string
+}
+
+export interface RunSetupInput {
+  plan: RunPlan
+  auto: AutoLoop | null | undefined
+  /** Every ticket the plan can name. */
+  tickets: RunSetupTicketInput[]
+  problems: PlanProblem[]
+  /** What the running phase is waiting on the human for (humanWait). */
+  wait: HumanWait | null
+  /** The run's dispatch, for a step without its own. */
+  runDefault: PlanDispatch
+  now: number
+}
+
+/** A running step's state, by the phase the run is in. */
+export const RUN_PHASE_WORDS: Record<string, string> = {
+  implementing: 'implementing',
+  'slice-reporting': 'writing the slice report',
+  merging: 'merging',
+  reviewing: 'reviewing',
+  fixing: 'fixing findings',
+  'merging-fixes': 'merging fixes',
+  'arch-reviewing': 'architectural review',
+  'arch-fixing': 'fixing architectural findings',
+  'arch-merging': 'merging architectural fixes',
+  gate: 'at the gate',
+  idle: 'between steps',
+}
+
+const finished = (status: RunSetupTicketInput['status'] | undefined) => status === 'done' || status === 'merged'
+
+/** Whole minutes from `a` to `b`, at least 1; null when either is missing or they are out of order. */
+export function minutesBetween(a?: string | null, b?: string | null): number | null {
+  if (!a || !b) return null
+  const ms = new Date(b).getTime() - new Date(a).getTime()
+  return Number.isFinite(ms) && ms >= 0 ? Math.max(1, Math.round(ms / 60_000)) : null
+}
+
+/** "45m", "1h 5m", "2h" — "—" for nothing. */
+export function minutesText(n: number | null | undefined): string {
+  if (n == null) return '—'
+  const total = Math.round(n)
+  if (total < 60) return `${total}m`
+  const m = total % 60
+  return m ? `${Math.floor(total / 60)}h ${m}m` : `${Math.floor(total / 60)}h`
+}
+
+/**
+ * How long `durations` take worked in order by `lanes` sessions, each going to
+ * the session that frees first — the way a step's queue starts its tickets.
+ */
+export function queueMinutes(durations: number[], lanes: number): number {
+  const free = Array.from({ length: Math.max(1, lanes) }, () => 0)
+  for (const d of durations) {
+    let lane = 0
+    for (let i = 1; i < free.length; i++) if (free[i]! < free[lane]!) lane = i
+    free[lane] = free[lane]! + d
+  }
+  return Math.max(0, ...free)
+}
+
+/**
+ * A step's predicted wall-clock minutes over `tickets` (all of them, or the
+ * ones still open): own agents share the step's free sessions, each
+ * orchestrator works its group `budget` at a time, and they all run side by
+ * side. A HITL ticket is the human's and runs beside the rest. Null when a
+ * ticket has no prediction.
+ */
+function wallMinutes(tickets: RunSetupTicket[], soloSlots: number, budget: number): number | null {
+  if (tickets.some((t) => t.est == null)) return null
+  const agents = tickets.filter((t) => t.group === 0 && !t.hitl)
+  const groups = new Map<number, RunSetupTicket[]>()
+  for (const t of tickets) if (t.group > 0) groups.set(t.group, [...(groups.get(t.group) ?? []), t])
+  return Math.max(
+    0,
+    queueMinutes(agents.map((t) => t.est!), Math.max(1, soloSlots)),
+    ...[...groups.values()].map((g) => queueMinutes(g.map((t) => t.est!), budget)),
+    ...tickets.filter((t) => t.group === 0 && t.hitl).map((t) => t.est!),
+  )
+}
+
+export function runSetupView(input: RunSetupInput): RunSetupView {
+  const { plan, tickets, problems, wait, runDefault, now } = input
+  const auto = input.auto ?? null
+  const run = planRunState(auto, plan)
+  const { planRunning, canResume, cursor } = run
+  const byKey = new Map(tickets.map((t) => [t.key, t]))
+  const you = planRunning ? (wait?.tickets ?? []) : []
+  const ranges = reviewRanges(plan)
+  const iso = new Date(now).toISOString()
+  const recordOf = (i: number): PlanStepRecord | null => (planRunning ? auto!.planLog[i] : canResume ? run.resumeStart!.planLog[i] : undefined) ?? null
+  const open: RunSetupTicket[][] = []
+
+  const steps: RunSetupStep[] = plan.steps.map((step, i) => {
+    const record = recordOf(i)
+    const here = planRunning && i === auto!.cursor
+    const active = here && auto!.phase !== 'idle'
+
+    let state: RunSetupStepState = 'todo'
+    if (planRunning || canResume) {
+      if (i < cursor) state = record?.skipped ? 'skipped' : 'done'
+      else if (i === cursor && canResume) state = 'resume'
+      else if (active) state = auto!.paused ? 'paused' : you.length ? 'you' : 'running'
+      else if (here) state = 'next'
+    }
+    const stateLabel =
+      state === 'done'
+        ? 'done'
+        : state === 'skipped'
+          ? `skipped — ${record?.skipped}`
+          : state === 'resume'
+            ? 'continues here'
+            : state === 'paused'
+              ? 'paused'
+              : state === 'you'
+                ? wait?.only
+                  ? 'waiting on you'
+                  : 'running · needs you'
+                : state === 'running'
+                  ? (RUN_PHASE_WORDS[auto!.phase] ?? 'running')
+                  : state === 'next'
+                    ? 'next'
+                    : ''
+
+    const shape = stepShape(step)
+    const budget = (step.dispatch ?? runDefault).budget
+    const ticketOf = (key: string, group: number, place: number, runner: Runner): RunSetupTicket => {
+      const ticket = byKey.get(key)
+      const done = finished(ticket?.status)
+      const hitl = !!ticket?.hitl
+      const prediction = step.predictions[key] ?? null
+      let tState: RunSetupTicketState = 'todo'
+      if (done) tState = 'done'
+      else if (here && you.includes(key)) tState = 'you'
+      else if (active && auto!.phase === 'implementing') tState = auto!.watch[key]?.stoppedSince ? 'stalled' : auto!.dispatched[key] || ticket?.status === 'in_progress' ? 'running' : hitl ? 'todo' : 'queued'
+      else if (ticket?.status === 'in_progress') tState = 'running'
+      return {
+        key,
+        title: ticket?.title ?? '(unknown ticket)',
+        known: !!ticket,
+        runner,
+        runnerText: runnerLabel(runner),
+        group,
+        place,
+        waits: group === 0 && place > shape.soloSlots,
+        hitl,
+        state: tState,
+        prediction,
+        est: prediction?.minutes ?? null,
+        actual: done ? minutesBetween(ticket?.pickedUpAt, ticket?.completedAt) : null,
+        // Only a run in progress has a clock: a ticket a stopped run left in progress has been "running" for days.
+        elapsed: active && (tState === 'running' || tState === 'stalled') ? minutesBetween(auto!.dispatched[key] || ticket?.pickedUpAt, iso) : null,
+        blockers: ticket?.blockers ?? [],
+        problems: problems.filter((p) => p.message.startsWith(`${key} `)).map((p) => p.message),
+      }
+    }
+    const solo = soloTickets(step).map((k, n) => ticketOf(k, 0, n + 1, runnerOf(step, k, runDefault)))
+    const groups = stepGroupEntries(step, runDefault).map((g, gi) => ({ n: gi + 1, runnerText: runnerLabel(g.runner), budget, tickets: g.tickets.map((k, n) => ticketOf(k, gi + 1, n + 1, g.runner)) }))
+    const all = [...solo, ...groups.flatMap((g) => g.tickets)]
+    open.push(state === 'done' || state === 'skipped' ? [] : all.filter((t) => t.state !== 'done'))
+
+    const implement = step.kind === 'implement'
+    const isReview = step.kind === 'review'
+    const level = mergeVerifyOf(plan, i)
+    const range = ranges.find((r) => r.stepIndex === i)
+    const prevMerge = plan.steps.slice(0, i).map((s) => s.kind).lastIndexOf('merge')
+    const lands = step.kind === 'merge' ? plan.steps.slice(prevMerge + 1, i).flatMap((s) => (s.kind === 'implement' ? s.tickets : [])) : []
+    const n = step.tickets.length
+    const title = implement
+      ? `Implement · ${n} ticket${n === 1 ? '' : 's'}`
+      : step.kind === 'merge'
+        ? `Merge · ${MERGE_VERIFY_LABELS[level]}`
+        : isReview
+          ? `Review · ${step.reviewers} reviewers${step.review.arch ? ' + architectural pass' : ''}`
+          : 'Gate'
+    const line = implement
+      ? stepShapeLabel(step, runDefault)
+      : step.kind === 'merge'
+        ? `lands ${lands.length ? lands.join(', ') : 'the open PRs'}`
+        : isReview
+          ? `reads ${range?.label ?? 'the changes so far'}; agreed findings are fixed and merged here`
+          : `waits for Continue${step.note ? ` — ${step.note}` : ''}`
+
+    return {
+      index: i,
+      id: step.id,
+      kind: step.kind,
+      step,
+      state,
+      stateLabel,
+      title,
+      line,
+      tickets: all,
+      solo,
+      groups,
+      soloSlots: shape.soloSlots,
+      sessions: implement ? shape.sessions : isReview ? step.reviewers : step.kind === 'merge' ? 1 : 0,
+      est: implement && all.length ? wallMinutes(all, shape.soloSlots, budget) : null,
+      took: record?.startedAt ? minutesBetween(record.startedAt, record.endedAt || iso) : active ? minutesBetween(auto!.stepStartedAt, iso) : null,
+      readsSlice: implement && plan.steps.slice(0, i).some((s) => s.kind === 'implement'),
+      sliceDoc: record?.sliceDoc || (here ? auto!.lastSliceDoc : '') || '',
+      merge: step.kind === 'merge' ? { level, asked: step.verify, floorNote: mergeVerifyFloorNote(mergeVerifyFloor(plan, i)), why: step.verifyWhy, tip: record?.tip ?? null, lands } : null,
+      review: isReview
+        ? {
+            reviewers: step.reviewers,
+            runnerText: runnerLabel({ model: step.review.model, effort: step.review.effort }),
+            archText: step.review.arch ? runnerLabel(step.review.arch) : '',
+            range: range?.label ?? '',
+            fromStep: range?.fromStep ?? -1,
+            reviewKey: record?.reviewKey ?? (here ? auto!.reviewKey : null) ?? null,
+            archReviewKey: record?.archReviewKey ?? (here ? auto!.archReviewKey : null) ?? null,
+            fixTickets: record?.fixTickets ?? (here ? auto!.fixTickets : []),
+          }
+        : null,
+      note: step.note,
+      record,
+      problems: problems.filter((p) => p.stepId === step.id).map((p) => p.message),
+    }
+  })
+
+  // ── totals
+  const implementSteps = steps.filter((s) => s.kind === 'implement' && s.tickets.length)
+  const all = steps.flatMap((s) => s.tickets)
+  const predicted = implementSteps.length > 0 && implementSteps.every((s) => s.est != null)
+  const totals = {
+    tickets: all.length,
+    done: all.filter((t) => t.state === 'done').length,
+    est: predicted ? implementSteps.reduce((a, s) => a + s.est!, 0) : null,
+    estLeft: predicted ? steps.reduce((a, s, i) => a + (open[i]!.length ? (wallMinutes(open[i]!, s.soloSlots, (s.step.dispatch ?? runDefault).budget) ?? 0) : 0), 0) : null,
+    unpredicted: all.filter((t) => t.est == null).length,
+  }
+
+  // ── the one sentence
+  const n = steps.length
+  const left = totals.estLeft ? ` · ≈${minutesText(totals.estLeft)} of ticket work left` : ''
+  let status: string
+  if (planRunning) {
+    const label = steps[cursor]?.stateLabel
+    status = `Running · step ${Math.min(cursor + 1, n)} of ${n}${label ? ` · ${label}` : ''}${left}`
+  } else if (canResume) status = `Stopped · continues at step ${cursor + 1} of ${n}${left}`
+  else if (!n) status = 'No plan yet'
+  else {
+    const work = totals.estLeft ? ` · ≈${minutesText(totals.estLeft)} of ticket work${totals.done ? ' left' : ''}` : totals.estLeft === 0 ? ' · nothing left to run' : ''
+    status = `Draft · ${n} step${n === 1 ? '' : 's'} · ${totals.tickets} ticket${totals.tickets === 1 ? '' : 's'}${totals.done ? ` (${totals.done} done)` : ''}${work}`
+  }
+
+  return { steps, cursor, totals, status }
+}

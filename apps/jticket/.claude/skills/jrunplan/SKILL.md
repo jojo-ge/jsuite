@@ -54,6 +54,16 @@ jt get "/api/analytics?repo=$REPO" | jq 'def m: (. // 0) / 60000 | round; {all: 
 Minutes are picked up → closed. A codebase with no history answers zeros —
 then the weights are all you have.
 
+What a merge's tip check costs here is measured too — you set each merge's
+check in §4, and this is the price of a `full` one:
+
+```bash
+jt get "/api/harness/journal?kind=merge-reported" | jq --arg repo "$(jt project $P | jq -r .repo)" '[.events[] | select(.repo == $repo and .data.verify != null and .data.verify.status != "skipped") | {scope: (.data.verify.scope // "full"), minutes: (.data.ms / 60000 | round)}] | group_by(.scope) | map({scope: .[0].scope, sweeps: length, medianMinutes: (map(.minutes) | sort | .[length / 2 | floor])})'
+```
+
+No sweeps yet → assume a full gate costs what the codebase's whole test
+suite takes.
+
 Done when, for every open AFK ticket, you can say: its weight, its area, its
 open blockers, and what it unblocks.
 
@@ -238,10 +248,34 @@ Done when the project holds exactly the work its one roll-up PR should carry.
   one run that put four steps before a single merge had 12 of 19 PRs conflict
   and a 38-minute sweep. Leave the merge out between two implement steps only
   when you have checked that the second step's tickets touch none of the
-  files the first's do. The merge sweep also runs the codebase's full gate
-  once on the merged tip (tickets run only the checks their own change
-  needs), so a merge is where breakage between tickets is caught and fixed
-  before the next step builds on it.
+  files the first's do. The merge sweep also checks the merged tip (tickets
+  run only the checks their own change needs), so a merge is where breakage
+  between tickets is caught and fixed before the next step builds on it —
+  how much it checks is yours to set (next bullet).
+- **Set each merge's tip check: `full` or `light`.** Where the merges go is
+  decided by blockers; how much each one checks is decided by risk, and the
+  two don't come at the same pace. `full` runs the codebase's whole pre-PR
+  gate on the merged tip — every suite, the same cost whether one small PR
+  landed or ten (§1 measures what it costs here). `light` runs
+  only lint, typecheck and the merged PRs' own tests, filtered down to the
+  files they touched — a minute or three. A light merge defers the gate, it
+  never drops it: a failure only a whole suite sees is found at the next
+  full merge, with the tickets in between already built on it. So choose
+  per merge, and write one line of why in `verifyWhy`:
+
+  | Make it `full` when | Make it `light` when |
+  | --- | --- |
+  | a ticket it lands carries a migration, a schema or shared-contract change, a dependency or lockfile bump, build or CI config | it lands one or two tickets that stay inside their own module |
+  | a ticket it lands is `heavy` or `risk: high` and later steps build on that work | the tickets are `light`/`medium`, `risk: low`/`medium`, with their own tests |
+  | three or more PRs meet in it | the next full merge is one or two steps on |
+  | four or more tickets have landed since the last full merge | |
+
+  Two are **full whatever you write** — the floor: the last merge before a
+  review (reviewers read a gated tip) and the plan's last merge. A review's
+  own fix merge always runs the full gate. `PUT …/run-plan` answers
+  `merges: [{stepId, verify, asked, floor}]` — what each will run. When in
+  doubt, `full`: light is for the chain of small tickets that merges after
+  every one of them, where a whole suite each time costs more than the work.
 - **Tickets that edit the same file don't run side by side.** Each added row
   in a register (an ADR index, a guard list, a route table, the same
   paragraph of `CLAUDE.md`) conflicts with the next at merge. Put such
@@ -295,7 +329,8 @@ and `kind`; the rest by kind:
   "dispatch": { "mode": "sessions", "model": "opus", "effort": "high", "budget": 2, "orchestrators": 1 },
   "groups": []
 }
-{ "id": "s3", "kind": "merge" }
+{ "id": "s3", "kind": "merge",                                // "verify": "full" (the default) or "light" — §4
+  "verify": "light", "verifyWhy": "one medium ticket inside the season module; the full gate runs at s7, before the review" }
 { "id": "s4", "kind": "review", "reviewers": 2, "base": "",       // "" = since the previous review or plan start; "start"; or an earlier step id
   "review": { "model": "opus", "effort": "medium", "arch": null } } // arch: null, or { "model", "effort" } for the architectural pass first
 { "id": "s5", "kind": "gate", "note": "check the migration on staging" }
@@ -332,7 +367,8 @@ them to their steps' `predictions`, PUT, and report again.
 
 This unlocks the tab. Then reply with a few lines — the steps in order, each
 with its shape (own agents / mixed / two orchestrators), who runs what and
-why that weight, and why the queue is in that order; after a split, the
+why that weight, and why the queue is in that order; which merges run a
+light check and which the full gate, and why; after a split, the
 builds it made and what each waits on; a project kept whole past the
 reviewable line, why it has no safe cut — and stop. Don't start the plan;
 that's the human's button.

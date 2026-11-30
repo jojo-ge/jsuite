@@ -15,6 +15,9 @@ import {
   slotRunner,
   orchestratedKeys,
   planStep,
+  resumePlanRun,
+  sweepVerify,
+  ungatedAfter,
   withPlanHistory,
   type AutoLoop,
   type AutoWorld,
@@ -23,7 +26,12 @@ import {
 import {
   BUDGET_MIN,
   GROUP_MIN,
+  MERGE_VERIFY_WHY_MAX,
   REVIEW_DEFAULT,
+  mergeSummary,
+  mergeVerifyFloor,
+  mergeVerifyFloorNote,
+  mergeVerifyOf,
   coerceGroups,
   liveGroups,
   coercePrediction,
@@ -67,7 +75,10 @@ const s = (id: string, kind: PlanStep['kind'], patch: Partial<PlanStep> = {}): P
   groups: [],
   groupRunners: [],
   runners: {},
+  predictions: {},
   review: { ...REVIEW_DEFAULT },
+  verify: 'full',
+  verifyWhy: '',
   ...patch,
 })
 const plan = (...steps: PlanStep[]): RunPlan => ({ steps })
@@ -718,5 +729,92 @@ describe('group runners — an orchestrator group with its own subagent model an
     // The plain loop: every slot on the run's setting.
     const loop = { ...newAutoLoop(AT), enabled: true, orchestration: { ...run, mode: 'orchestrated' as const }, phase: 'implementing' as const, tickets: keys, orchestrators: [{ ...newOrchestrator(1, keys), dispatchedAt: AT }] }
     expect(slotRunner(loop, 0)).toEqual({ model: 'opus', effort: 'high' })
+  })
+})
+
+describe('merge steps — how much the sweep checks on the merged tip', () => {
+  const light = (id: string) => s(id, 'merge', { verify: 'light' })
+
+  it('a new merge step runs the full gate; light is kept only on a merge step, with its reason', () => {
+    expect(newPlanStep(plan(), 'merge')).toMatchObject({ verify: 'full', verifyWhy: '' })
+    const p = coerceRunPlan({
+      steps: [
+        { id: 's1', kind: 'implement', tickets: ['T-1'], verify: 'light', verifyWhy: 'not a merge' },
+        { id: 's2', kind: 'merge', verify: 'light', verifyWhy: `  one small ticket  ${'x'.repeat(400)}` },
+        { id: 's3', kind: 'merge', verify: 'everything' },
+        { id: 's4', kind: 'merge' },
+      ],
+    })!
+    expect(p.steps.map((x) => x.verify)).toEqual(['full', 'light', 'full', 'full'])
+    expect(p.steps[0]!.verifyWhy).toBe('')
+    expect(p.steps[1]!.verifyWhy.startsWith('one small ticket')).toBe(true)
+    expect(p.steps[1]!.verifyWhy).toHaveLength(MERGE_VERIFY_WHY_MAX)
+  })
+
+  it('the floor: the last merge before a review and the plan\'s last merge run the full gate whatever they say', () => {
+    const chain = plan(s('s1', 'implement'), light('s2'), s('s3', 'implement'), light('s4'), s('s5', 'implement'), light('s6'), s('s7', 'review'))
+    expect(chain.steps.map((_, i) => mergeVerifyFloor(chain, i))).toEqual(['', '', '', '', '', 'review', ''])
+    expect([1, 3, 5].map((i) => mergeVerifyOf(chain, i))).toEqual(['light', 'light', 'full'])
+    // The stored level is left as asked for: moving the step off the floor makes it light again.
+    expect(chain.steps[5]!.verify).toBe('light')
+
+    // No review at all: the last merge is the plan's last check.
+    const bare = plan(s('s1', 'implement'), light('s2'), s('s3', 'implement'), light('s4'))
+    expect([1, 3].map((i) => mergeVerifyFloor(bare, i))).toEqual(['', 'last'])
+    expect(mergeVerifyOf(bare, 3)).toBe('full')
+
+    // A gate between the merge and the review doesn't hide the review; work after it has its own last merge.
+    const gated = plan(s('s1', 'implement'), light('s2'), s('s3', 'gate'), s('s4', 'review'), s('s5', 'implement'), light('s6'))
+    expect([1, 5].map((i) => mergeVerifyFloor(gated, i))).toEqual(['review', 'last'])
+
+    // Two merges in a row: only the second is the last one before the review.
+    const twice = plan(s('s1', 'implement'), light('s2'), light('s3'), s('s4', 'review'))
+    expect([1, 2].map((i) => mergeVerifyOf(twice, i))).toEqual(['light', 'full'])
+  })
+
+  it('says what a merge step does, and why a floored one is full', () => {
+    const p = plan(s('s1', 'implement'), light('s2'), s('s3', 'implement'), light('s4'), s('s5', 'review'))
+    expect(mergeSummary(p, 1)).toContain('light check on the merged tip')
+    expect(mergeSummary(p, 3)).toContain("the codebase's full gate")
+    expect(mergeVerifyFloorNote(mergeVerifyFloor(p, 3))).toContain('a review reads the tip')
+    expect(mergeVerifyFloorNote(mergeVerifyFloor(p, 1))).toBe('')
+    // Not a merge step: full, no floor.
+    expect(mergeVerifyOf(p, 0)).toBe('full')
+    expect(mergeVerifyFloor(p, 0)).toBe('')
+  })
+
+  it('the run reads the level at its cursor — and a stop asked for makes the sweep full', () => {
+    const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), light('s2'), s('s3', 'implement', { tickets: ['T-2'] }), light('s4'), s('s5', 'review'))
+    expect(sweepVerify(running(p, { cursor: 1 }))).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 3 }))).toBe('full')
+    // A review step's own fix merges.
+    expect(sweepVerify(running(p, { cursor: 4 }))).toBe('full')
+    // Stop after this step: the run ends — and pushes — on this tip.
+    expect(sweepVerify(running(p, { cursor: 1, stopRequested: true }))).toBe('full')
+    // The plain loop.
+    expect(sweepVerify(newAutoLoop(AT))).toBe('full')
+  })
+
+  it('a light merge\'s PRs are owed a full gate, carried step to step until one runs', () => {
+    const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), light('s2'), s('s3', 'implement', { tickets: ['T-2'] }), light('s4'), s('s5', 'review'))
+    const green = (scope: 'full' | 'light') => ({ unmerged: [], verify: { status: 'green' as const, scope, summary: '', tickets: [] } })
+    const swept = running(p, { cursor: 1, phase: 'merging', prs: ['PR-1', 'PR-2'], ungated: ['PR-0'], checkpoints: { start: 'sha-0' } })
+    expect(ungatedAfter(swept, 'light', { ...green('light'), unmerged: [{ pr: 'PR-2', reason: 'conflict' }] })).toEqual(['PR-0', 'PR-1'])
+    expect(ungatedAfter(swept, 'full', green('full'))).toEqual([])
+    expect(ungatedAfter(swept, 'full', { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'be: 1 failed', tickets: ['T-9'] } })).toEqual([])
+    // A full gate that could not run, or a sweep that reported none, settles nothing.
+    expect(ungatedAfter(swept, 'full', { unmerged: [], verify: { status: 'skipped', scope: 'full', summary: 'no gate', tickets: [] } })).toEqual(['PR-0'])
+    expect(ungatedAfter(swept, 'full', { unmerged: [], verify: null })).toEqual(['PR-0'])
+
+    // The step's record says what its sweep ran; the list survives the step change and a stop.
+    const reported = { ...swept, ungated: ['PR-0', 'PR-1', 'PR-2'], mergeReport: green('light') }
+    const next = advancePlan(reported, AT, 'sha-2')
+    expect(next.planLog.at(-1)).toMatchObject({ stepId: 's2', kind: 'merge', tip: { scope: 'light', status: 'green' } })
+    expect(next).toMatchObject({ cursor: 2, ungated: ['PR-0', 'PR-1', 'PR-2'], mergeReport: null, mergeVerify: '' })
+    const stopped = withPlanHistory(next, AT)
+    expect(stopped.resume!.ungated).toEqual(['PR-0', 'PR-1', 'PR-2'])
+    expect(resumePlanRun(stopped.resume!, p).ungated).toEqual(['PR-0', 'PR-1', 'PR-2'])
+    // A fresh run starts owing nothing.
+    expect(newAutoLoop(AT, stopped).ungated).toEqual([])
   })
 })

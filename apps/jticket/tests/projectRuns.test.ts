@@ -1,0 +1,265 @@
+import { describe, expect, it } from 'vitest'
+import type { LocalPr, Project, Ticket } from '../app/composables/useTracker'
+import { newAutoLoop, type AutoLoop } from '../app/utils/autoLoop'
+import { newPlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
+import { elapsed, projectReadiness, projectRun, readinessText, sortRuns } from '../app/utils/projectRuns'
+
+// The projects page's reading of a project as a run: what counts as running,
+// where the run is, what is in flight and when it stands still for the human.
+
+const AT = '2026-11-27T22:00:00.000Z'
+
+const ticket = (key: string, over: Partial<Ticket> = {}): Ticket => ({
+  id: key.toLowerCase(),
+  key,
+  title: `Do ${key}`,
+  description: '',
+  acceptanceCriteria: [],
+  type: 'task',
+  status: 'todo',
+  projectId: 'p1',
+  assignee: '',
+  labels: ['afk'],
+  resolution: '',
+  blockedBy: [],
+  comments: [],
+  branch: '',
+  prompt: '',
+  promptMode: '',
+  completedAt: null,
+  pickedUpAt: null,
+  origin: '',
+  owner: '',
+  transfer: '',
+  transferAt: '',
+  createdAt: AT,
+  updatedAt: AT,
+  ...over,
+})
+
+const project = (over: Partial<Project> = {}): Project => ({
+  id: 'p1',
+  key: 'PROJ-1',
+  title: 'Solo seasons',
+  description: '',
+  mode: 'standard',
+  repo: '~/code/app',
+  integrationBranch: 'proj/PROJ-1',
+  integrationBase: '',
+  starred: false,
+  position: 0,
+  hidden: false,
+  share: null,
+  prompts: {},
+  createdAt: AT,
+  updatedAt: AT,
+  ...over,
+})
+
+const auto = (over: Partial<AutoLoop> = {}): AutoLoop => ({ ...newAutoLoop(AT), enabled: true, ...over })
+const plan = (...kinds: PlanStepKind[]): RunPlan => ({ steps: kinds.map((kind, i) => newPlanStep({ steps: [] }, kind, { id: `s${i + 1}` })) })
+const pr = (key: string, status: LocalPr['status'] = 'open'): LocalPr => ({
+  id: key.toLowerCase(), key, title: key, description: '', ticketId: '', projectId: 'p1', headBranch: '', baseBranch: '',
+  status, conflictFiles: [], mergeCommit: '', mergeParent: '', mergedAt: null, createdAt: AT, updatedAt: AT,
+})
+
+describe('projectRun — what counts as running', () => {
+  it('is null for a project with nothing going on', () => {
+    expect(projectRun(project(), [ticket('T-1'), ticket('T-2', { status: 'done' })], [])).toBeNull()
+    // Auto mode that was on once, and is off now, is not a run.
+    expect(projectRun(project({ auto: { ...auto(), enabled: false } }), [ticket('T-1')], [])).toBeNull()
+  })
+
+  it('never reads the TODO inbox as a run', () => {
+    expect(projectRun(project({ mode: 'todo' }), [ticket('T-1', { status: 'in_progress' })], [])).toBeNull()
+  })
+
+  it('reads tickets launched by hand as a run with no steps', () => {
+    const run = projectRun(project(), [ticket('T-1', { status: 'in_progress', pickedUpAt: '2026-11-27T21:50:00.000Z' }), ticket('T-2')], [])!
+    expect(run.kind).toBe('sessions')
+    expect(run.track).toEqual([])
+    expect(run.inFlight.map((f) => f.ticket.key)).toEqual(['T-1'])
+    expect(run.since).toBe('2026-11-27T21:50:00.000Z')
+    expect(run.needsYou).toBe(false)
+  })
+
+  it('ignores a leftover in-progress ticket on a project marked done', () => {
+    expect(projectRun(project({ doneAt: AT }), [ticket('T-1', { status: 'in_progress' })], [])).toBeNull()
+  })
+
+  it('reads a plan build, a ticket-plan draft or a retro out as a run — done project or not', () => {
+    const build = { agent: 'runplan', paneId: 'p', startedAt: AT }
+    expect(projectRun(project({ runPlanBuild: build }), [], [])).toMatchObject({ kind: 'job', kindLabel: 'Building run plan', since: AT })
+    expect(projectRun(project({ ticketPlanBuild: build }), [], [])).toMatchObject({ kind: 'job', kindLabel: 'Drafting ticket plan' })
+    const retro = { running: { agent: 'retro', paneId: 'p', sessionId: 's', startedAt: AT }, reportedAt: null, sessionId: '', summary: '', findings: [] }
+    expect(projectRun(project({ doneAt: AT, retro }), [ticket('T-1', { status: 'done' })], [])).toMatchObject({ kind: 'job', kindLabel: 'Retro' })
+  })
+
+  it('keeps a run whose every ticket is finished — a gate still waiting is not a done project', () => {
+    const run = projectRun(
+      project({ auto: auto({ phase: 'gate', plan: plan('implement', 'merge', 'gate'), cursor: 2 }) }),
+      [ticket('T-1', { status: 'merged' })],
+      [],
+    )!
+    expect(run.kind).toBe('plan')
+    expect(run.needsYou).toBe(true)
+  })
+})
+
+describe('projectRun — the jButton loop', () => {
+  const tickets = [
+    ticket('T-1'),
+    ticket('T-2'),
+    ticket('T-3'),
+    ticket('T-4', { status: 'done' }),
+    ticket('T-5', { labels: ['hitl'] }),
+  ]
+  const implementing = auto({
+    loop: 3,
+    phase: 'implementing',
+    phaseStartedAt: '2026-11-27T21:40:00.000Z',
+    tickets: ['T-1', 'T-2', 'T-3', 'T-4', 'T-5'],
+    dispatched: { 'T-1': '2026-11-27T21:41:00.000Z', 'T-2': '2026-11-27T21:42:00.000Z', 'T-4': '2026-11-27T21:41:30.000Z' },
+    watch: { 'T-2': { stoppedSince: '2026-11-27T21:55:00.000Z', nudgedAt: '' } },
+  })
+
+  it('splits the phase into in flight, stopped, queued and waiting on you', () => {
+    const run = projectRun(project({ auto: implementing }), tickets, [])!
+    expect(run).toMatchObject({ kind: 'loop', kindLabel: 'jButton', where: 'Loop 3', phaseLabel: 'Implementing', since: '2026-11-27T21:40:00.000Z' })
+    expect(run.inFlight.map((f) => [f.ticket.key, f.state])).toEqual([['T-1', 'working'], ['T-2', 'stopped']])
+    expect(run.inFlight[1]!.stoppedSince).toBe('2026-11-27T21:55:00.000Z')
+    expect(run.queued.map((q) => q.ticket.key)).toEqual(['T-3'])
+    expect(run.waiting.map((w) => w.ticket.key)).toEqual(['T-5'])
+    expect(run.doing).toBe('2 running, 1 queued, 1 waiting on you of 5 tickets.')
+  })
+
+  it('marks the loop phase in progress on its five-step track', () => {
+    const run = projectRun(project({ auto: implementing }), tickets, [])!
+    expect(run.track.map((s) => s.state)).toEqual(['current', 'todo', 'todo', 'todo', 'todo'])
+    const fixing = projectRun(project({ auto: auto({ phase: 'fixing', fixTickets: ['T-1'] }) }), tickets, [])!
+    expect(fixing.track.map((s) => s.state)).toEqual(['done', 'done', 'done', 'current', 'todo'])
+    const between = projectRun(project({ auto: auto({ phase: 'idle' }) }), tickets, [])!
+    expect(between.track.every((s) => s.state === 'todo')).toBe(true)
+  })
+
+  it('a HITL ticket beside running ones asks for you without standing the run still', () => {
+    const run = projectRun(project({ auto: implementing }), tickets, [])!
+    expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Needs you', blocking: false })
+    expect(run.needsYou).toBe(false)
+  })
+
+  it('stands still once only HITL tickets are left in the phase', () => {
+    const left = tickets.map((t) => (t.labels.includes('hitl') ? t : { ...t, status: 'done' as const }))
+    const run = projectRun(project({ auto: implementing }), left, [])!
+    expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', blocking: true })
+    expect(run.needsYou).toBe(true)
+  })
+
+  it('counts a ticket launched by hand beside the run as in flight', () => {
+    const run = projectRun(project({ auto: implementing }), [...tickets, ticket('T-9', { status: 'in_progress' })], [])!
+    expect(run.inFlight.map((f) => f.ticket.key)).toEqual(['T-1', 'T-2', 'T-9'])
+  })
+
+  it('lists the PRs a merge sweep is landing', () => {
+    const merging = auto({ phase: 'merging', prs: ['PR-1', 'PR-2', 'PR-9'], mergeDispatchedAt: AT })
+    const run = projectRun(project({ auto: merging }), tickets, [pr('PR-2', 'merged'), pr('PR-1'), pr('PR-7')])!
+    // In the sweep's order; a PR the store no longer has is left out.
+    expect(run.prs.map((p) => p.key)).toEqual(['PR-1', 'PR-2'])
+    expect(run.doing).toBe('Merge sweep landing 3 PRs, then the full gate on the tip.')
+    expect(run.inFlight).toEqual([])
+  })
+
+  it('a pause stands the run still: Retry step is the way out, unless it clears itself', () => {
+    const paused = (reason: 'dispatch-failed' | 'waiting-human') =>
+      projectRun(project({ auto: auto({ phase: 'merging', paused: { reason, detail: 'herdr is down', at: AT } }) }), tickets, [])!
+    expect(paused('dispatch-failed')).toMatchObject({ needsYou: true, doing: 'herdr is down', attention: { kind: 'paused', title: 'Paused', retryable: true, since: AT } })
+    expect(paused('waiting-human').attention).toMatchObject({ kind: 'paused', title: 'Waiting on you', retryable: false })
+  })
+
+  it('carries a stop request and the orchestrators seen stopped', () => {
+    const stopped = { tickets: ['T-1'], dispatchedAt: AT, agent: 'orch-1', paneId: 'p', runs: 1, watch: { stoppedSince: AT, nudgedAt: '' } }
+    const run = projectRun(project({ auto: auto({ ...implementing, stopRequested: true, orchestrators: [stopped, { ...stopped, watch: { stoppedSince: '', nudgedAt: '' } }] }) }), tickets, [])!
+    expect(run.stopRequested).toBe(true)
+    expect(run.orchestratorsStopped).toBe(1)
+  })
+})
+
+describe('projectRun — a run plan', () => {
+  const steps = plan('implement', 'merge', 'implement', 'gate')
+
+  it('says which step it is on and marks it on the plan\'s own track', () => {
+    const run = projectRun(project({ auto: auto({ phase: 'merging-fixes', plan: steps, cursor: 1, prs: ['PR-1'] }) }), [], [pr('PR-1')])!
+    expect(run).toMatchObject({ kind: 'plan', kindLabel: 'Run plan', where: 'Step 2 of 4', phaseLabel: 'Merging fixes' })
+    expect(run.track).toEqual([
+      { label: 'Implement', state: 'done' },
+      { label: 'Merge', state: 'current' },
+      { label: 'Implement', state: 'todo' },
+      { label: 'Gate', state: 'todo' },
+    ])
+  })
+
+  it('a gate waits for Continue with the step\'s note, until it is passed', () => {
+    const gated = { steps: steps.steps.map((s) => (s.kind === 'gate' ? { ...s, note: 'Check the migration first.' } : s)) }
+    const at = auto({ phase: 'gate', plan: gated, cursor: 3, phaseStartedAt: '2026-11-08T12:39:43.198Z' })
+    const run = projectRun(project({ auto: at }), [], [])!
+    expect(run.attention).toEqual({ kind: 'gate', title: 'Gate — waiting for Continue', detail: 'Check the migration first.', since: '2026-11-08T12:39:43.198Z', blocking: true, retryable: false })
+    expect(run.needsYou).toBe(true)
+    expect(projectRun(project({ auto: { ...at, gatePassed: true } }), [], [])!.attention).toBeNull()
+  })
+
+  it('shows the outcome report as the one last phase, without the plan\'s steps', () => {
+    const run = projectRun(project({ auto: auto({ phase: 'reporting', plan: steps, cursor: 3 }) }), [], [])!
+    expect(run).toMatchObject({ kind: 'plan', kindLabel: 'Run plan', where: '' })
+    expect(run.track).toEqual([{ label: 'Outcome report', state: 'current' }])
+  })
+})
+
+describe('sortRuns', () => {
+  it('puts the runs standing still for you first, then the manual order', () => {
+    const run = (key: string, position: number | null, gate: boolean) =>
+      projectRun(project({ id: key, key, position, auto: auto(gate ? { phase: 'gate', plan: plan('gate') } : { phase: 'reviewing' }) }), [], [])!
+    const sorted = sortRuns([run('PROJ-1', 0, false), run('PROJ-2', 2, true), run('PROJ-3', 1, false), run('PROJ-4', null, true)])
+    expect(sorted.map((r) => r.project.key)).toEqual(['PROJ-4', 'PROJ-2', 'PROJ-1', 'PROJ-3'])
+  })
+})
+
+describe('projectReadiness — what it would take to start a project that isn\'t running', () => {
+  const read = (tickets: Ticket[]) => {
+    const r = projectReadiness(project(), tickets, tickets)
+    return [r.state, readinessText(r)]
+  }
+
+  it('is ready while an AFK ticket sits on the frontier', () => {
+    expect(read([ticket('T-1'), ticket('T-2'), ticket('T-3', { labels: ['hitl'] })])).toEqual(['ready', '2 ready to run'])
+  })
+  it('needs you when the frontier is only HITL or paused tickets', () => {
+    expect(read([ticket('T-1', { labels: ['hitl'] })])).toEqual(['needs-you', '1 needs you first'])
+    expect(read([ticket('T-1', { labels: ['hitl'] }), ticket('T-2', { labels: ['afk', 'paused'] })])).toEqual(['needs-you', '2 need you first'])
+  })
+  it('is blocked when every open ticket waits on another — a HITL ticket behind a blocker included', () => {
+    const elsewhere = ticket('X-1', { id: 'x1', projectId: 'other' })
+    const mine = [ticket('T-1', { blockedBy: ['x1'] }), ticket('T-2', { labels: ['hitl'], blockedBy: ['x1'] })]
+    const r = projectReadiness(project(), mine, [...mine, elsewhere])
+    expect([r.state, readinessText(r)]).toEqual(['blocked', '2 blocked'])
+  })
+  it('is idle when the open tickets are claimed, and empty with nothing open', () => {
+    expect(read([ticket('T-1', { assignee: 'claude' })])).toEqual(['idle', 'nothing to start'])
+    expect(read([ticket('T-1', { status: 'merged' })])).toEqual(['empty', ''])
+    expect(read([])).toEqual(['empty', ''])
+  })
+})
+
+describe('elapsed', () => {
+  const now = Date.parse('2026-11-27T22:00:00.000Z')
+  it('reads to the minute, then hours, then days', () => {
+    expect(elapsed('2026-11-27T21:59:40.000Z', now)).toBe('now')
+    expect(elapsed('2026-11-27T21:43:00.000Z', now)).toBe('17m')
+    expect(elapsed('2026-11-27T19:50:00.000Z', now)).toBe('2h 10m')
+    expect(elapsed('2026-11-08T12:39:43.198Z', now)).toBe('19d')
+  })
+  it('is empty for no date, or one that isn\'t', () => {
+    expect(elapsed('', now)).toBe('')
+    expect(elapsed(null, now)).toBe('')
+    expect(elapsed('soon', now)).toBe('')
+  })
+})

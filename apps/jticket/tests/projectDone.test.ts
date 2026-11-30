@@ -9,6 +9,7 @@ import {
   openAtDoneWarning,
   projectDoneState,
   retroBlocker,
+  sortRecentlyFinished,
 } from '../app/utils/projectDone'
 import { PROMPT_KIND_META, resolveRetroPrompt } from '../app/utils/prompts'
 
@@ -17,23 +18,42 @@ const ids = () => {
   return () => `f${++n}`
 }
 
-describe('projectDoneState — the explicit mark, then the old inference', () => {
+describe('projectDoneState — done is the explicit mark, never an inference', () => {
   const open = [{ status: 'done' }, { status: 'todo' }]
   const finished = [{ status: 'done' }, { status: 'merged' }]
 
   it('a marked project is done whatever its tickets say', () => {
-    expect(projectDoneState({ doneAt: '2026-11-15T10:00:00.000Z' }, open)).toBe('marked')
-    expect(projectDoneState({ doneAt: '2026-11-15T10:00:00.000Z' }, [])).toBe('marked')
+    expect(projectDoneState({ doneAt: '2026-11-15T10:00:00.000Z' }, open)).toBe('done')
+    expect(projectDoneState({ doneAt: '2026-11-15T10:00:00.000Z' }, [])).toBe('done')
+    expect(projectDoneState({ doneAt: '2026-11-15T10:00:00.000Z' }, finished)).toBe('done')
   })
 
-  it('an unmarked project is still inferred done once every ticket is finished', () => {
-    expect(projectDoneState({ doneAt: null }, finished)).toBe('tickets')
-    expect(projectDoneState({}, finished)).toBe('tickets')
+  it('an unmarked project whose tickets are all finished is finished, not done — it waits for the mark', () => {
+    expect(projectDoneState({ doneAt: null }, finished)).toBe('finished')
+    expect(projectDoneState({}, finished)).toBe('finished')
   })
 
   it('an unmarked project with open tickets, or none at all, is open', () => {
     expect(projectDoneState({}, open)).toBeNull()
     expect(projectDoneState({}, [])).toBeNull()
+  })
+
+  it('a TODO list is never finished, every todo ticked or not', () => {
+    expect(projectDoneState({ mode: 'todo' }, finished)).toBeNull()
+    expect(projectDoneState({ mode: 'standard' }, finished)).toBe('finished')
+  })
+})
+
+describe('sortRecentlyFinished — the projects waiting for the mark', () => {
+  it('puts the project whose tickets moved last first', () => {
+    const tickets: Record<string, Array<{ updatedAt: string }>> = {
+      a: [{ updatedAt: '2026-11-08T10:00:00.000Z' }, { updatedAt: '2026-11-02T10:00:00.000Z' }],
+      b: [{ updatedAt: '2026-11-26T10:00:00.000Z' }],
+      c: [{ updatedAt: '2026-11-01T10:00:00.000Z' }, { updatedAt: '2026-11-21T10:00:00.000Z' }],
+    }
+    const projects = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+    expect(sortRecentlyFinished(projects, (p) => tickets[p.id]!).map((p) => p.id)).toEqual(['b', 'c', 'a'])
+    expect(projects.map((p) => p.id)).toEqual(['a', 'b', 'c'])
   })
 })
 

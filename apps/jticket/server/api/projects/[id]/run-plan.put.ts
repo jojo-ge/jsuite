@@ -1,15 +1,19 @@
 // Save the project's run plan — the Run setup tab's steps (app/utils/runPlan.ts).
 //
 // Body: { steps: [{ id, kind: 'implement' | 'merge' | 'review' | 'gate',
-//                   tickets?, reviewers?, base?, note? }] }
+//                   tickets?, reviewers?, base?, note?,
+//                   verify?: 'full' | 'light', verifyWhy? (merge) }] }
 //
 // A draft may be half-built: it's saved as sent and the problems that would
 // stop it running come back alongside. While the plan is running it is locked
 // whole (409) — Unlock & stop in Run setup ends the run first. A /jrunplan
 // build saves through here too (its PUTs are how the agent iterates).
 //
-// Returns { plan, problems: [{ stepId, message }] }.
-import { coerceRunPlan } from '../../../../app/utils/runPlan'
+// Returns { plan, problems: [{ stepId, message }], merges } — `merges` is
+// each merge step's tip check as it will run: { stepId, verify, asked, floor }
+// (`floor`: 'review' | 'last' when a merge asked to be light runs the full
+// gate all the same — mergeVerifyFloor).
+import { coerceRunPlan, mergeVerifyFloor, mergeVerifyOf } from '../../../../app/utils/runPlan'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
@@ -24,5 +28,6 @@ export default defineEventHandler(async (event) => {
   }
   const saved = saveRunPlan(store, project, plan)
   saveStore(store)
-  return saved
+  const merges = plan.steps.flatMap((s, i) => (s.kind === 'merge' ? [{ stepId: s.id, verify: mergeVerifyOf(plan, i), asked: s.verify, floor: mergeVerifyFloor(plan, i) }] : []))
+  return { ...saved, merges }
 })

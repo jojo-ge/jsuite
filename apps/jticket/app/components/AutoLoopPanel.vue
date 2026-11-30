@@ -100,7 +100,7 @@ const phaseText = computed(() => {
   }
   if ((a.phase === 'merging' || a.phase === 'merging-fixes' || a.phase === 'arch-merging') && a.mergeDispatchedAt && !a.mergeReportedAt) {
     const n = a.prs.length
-    return `Merge sweep on Sonnet 5 — landing ${n} ${a.phase === 'arch-merging' ? 'architectural fix ' : a.phase === 'merging-fixes' ? 'fix ' : ''}PR${n === 1 ? '' : 's'}; moves on when the sweep reports back.`
+    return `Merge sweep on Sonnet 5.5 high — landing ${n} ${a.phase === 'arch-merging' ? 'architectural fix ' : a.phase === 'merging-fixes' ? 'fix ' : ''}PR${n === 1 ? '' : 's'}, then ${a.mergeVerify === 'light' ? "a light check of the merged tip (lint, typecheck, the PRs' own tests — the full gate runs at a later merge)" : "the codebase's full gate on the merged tip"}; moves on when the sweep reports back.`
   }
   const o = effectiveOrchestration(a)
   const model = PLAN_MODELS[o.model].label
@@ -155,7 +155,7 @@ const phaseText = computed(() => {
     case 'implementing':
       return `Implementing ${a.tickets.length} frontier ticket${a.tickets.length === 1 ? '' : 's'} on ${model}.`
     case 'merging':
-      return `Merge sweep on Sonnet 5 — landing ${a.prs.length} PR${a.prs.length === 1 ? '' : 's'}.`
+      return `Merge sweep on Sonnet 5.5 high — landing ${a.prs.length} PR${a.prs.length === 1 ? '' : 's'}.`
     case 'reviewing':
       return a.reviewKey
         ? 'Two Opus 5.5 reviewers are reading this loop\'s changes; agreed findings come back as tickets.'
@@ -163,7 +163,7 @@ const phaseText = computed(() => {
     case 'fixing':
       return `Fixing ${a.fixTickets.length} finding${a.fixTickets.length === 1 ? '' : 's'} both reviewers agreed on.`
     case 'merging-fixes':
-      return `Merge sweep on Sonnet 5 — landing ${a.prs.length} fix PR${a.prs.length === 1 ? '' : 's'}.`
+      return `Merge sweep on Sonnet 5.5 high — landing ${a.prs.length} fix PR${a.prs.length === 1 ? '' : 's'}.`
     case 'reporting':
       return a.reportedAt
         ? `Outcome report ${a.reportDoc} is in — finishing up.`

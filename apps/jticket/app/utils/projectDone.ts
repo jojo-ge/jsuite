@@ -1,11 +1,12 @@
 // A project's Done mark, and the retro collected when it is pressed.
 //
-// "Done" used to be only an inference: a project whose tickets were all
-// finished folded into the projects board's Done section. `project.doneAt` is
-// the explicit mark — set by the project page's Mark done button
-// (POST /api/projects/:id/done), cleared by Reopen (DELETE). The inference
-// still holds for projects nobody marked, so nothing moves on the board the
-// day this lands; a marked project is done whatever its tickets say.
+// A project is done when someone says so, and only then: `project.doneAt` is
+// the explicit mark — set by the Mark done button (the project page's header,
+// or a Recently finished row of the projects board; POST
+// /api/projects/:id/done), cleared by Reopen (DELETE). A marked project is
+// done whatever its tickets say. One nobody marked whose tickets are all
+// finished is not done, it is **finished**: the projects board lists it under
+// Recently finished, which is the list of projects waiting for the mark.
 //
 // Marking a project done launches its **retro**: one session on the global
 // `/retro` skill (prompt kind `retro`) that reads the project's sessions —
@@ -159,16 +160,30 @@ export function coerceDoneAt(raw: unknown): string | null {
 // ── Is it done? ─────────────────────────────────────────────────────────────
 
 /**
- * Why a project counts as done: 'marked' = someone pressed Mark done;
- * 'tickets' = nobody did, but it has tickets and every one is finished (the
- * old inference); null = still open. An empty, unmarked project is open —
- * nothing is done about it, it just hasn't been broken down.
+ * Where a project stands: 'done' = someone pressed Mark done — the only way a
+ * project is done; 'finished' = nobody did, but it has tickets and every one
+ * is finished, so it waits for the mark (the projects board's Recently
+ * finished); null = still open. An empty, unmarked project is open — nothing
+ * is finished about it, it just hasn't been broken down — and so is a TODO
+ * list with every todo ticked: it is never finished, and can't be marked.
  */
-export type DoneState = 'marked' | 'tickets' | null
+export type DoneState = 'done' | 'finished' | null
 
-export function projectDoneState(project: { doneAt?: string | null }, tickets: Array<{ status: string }>): DoneState {
-  if (project.doneAt) return 'marked'
-  return tickets.length > 0 && tickets.every((t) => t.status === 'done' || t.status === 'merged') ? 'tickets' : null
+export function projectDoneState(project: { doneAt?: string | null; mode?: string | null }, tickets: Array<{ status: string }>): DoneState {
+  if (project.doneAt) return 'done'
+  if (project.mode === 'todo') return null
+  return tickets.length > 0 && tickets.every((t) => t.status === 'done' || t.status === 'merged') ? 'finished' : null
+}
+
+/**
+ * The projects waiting for the mark, most recently finished first — by the
+ * last change to any of their tickets, which for a finished project is when
+ * its last ticket closed (or was touched since). `ticketsOf` gives a
+ * project's own tickets, counted the way the board counts them.
+ */
+export function sortRecentlyFinished<P extends { id: string }>(projects: readonly P[], ticketsOf: (project: P) => ReadonlyArray<{ updatedAt: string }>): P[] {
+  const at = new Map(projects.map((p) => [p.id, ticketsOf(p).reduce((max, t) => (t.updatedAt > max ? t.updatedAt : max), '')]))
+  return [...projects].sort((a, b) => (at.get(b.id) ?? '').localeCompare(at.get(a.id) ?? ''))
 }
 
 /** A ticket a project still has open when it is marked done. */

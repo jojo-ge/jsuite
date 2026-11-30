@@ -61,6 +61,28 @@ describe('auto loop hand-off lines', () => {
     expect(line).toContain('"verify"')
     expect(line).toContain('auto-loop:tip-red')
     expect(line).toContain('do not fix it yourself')
+    // No level given is the full gate — the plain loop, a review's fix merges.
+    expect(mod.mergeReportInstruction('PROJ-2', { level: 'full' })).toBe(line)
+  })
+
+  it('has a light sweep run only the cheap checks — no whole suite', () => {
+    const line = mod.mergeReportInstruction('PROJ-2', { level: 'light', ungated: ['PR-1'] })
+    expect(line).not.toContain('\n')
+    expect(line).toContain('lint, typecheck, and the tests of the files the PRs you just merged added or changed')
+    expect(line).toContain('No whole suite')
+    expect(line).not.toContain("run the codebase's full pre-PR gate")
+    // It still reports, and a red light check is fixed the same way.
+    expect(line).toContain('"verify"')
+    expect(line).toContain('auto-loop:tip-red')
+    expect(line).not.toContain('PR-1')
+  })
+
+  it('tells the full sweep after light ones which PRs landed without the gate', () => {
+    const line = mod.mergeReportInstruction('PROJ-2', { level: 'full', ungated: ['PR-7', 'PR-8', 'PR-7'] })
+    expect(line).not.toContain('\n')
+    expect(line).toContain("run the codebase's full pre-PR gate")
+    expect(line).toContain('landed PR-7, PR-8 with only a light check')
+    expect(line).toContain('the ones you just merged, or PR-7, PR-8')
   })
 })
 

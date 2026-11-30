@@ -42,6 +42,17 @@ export function moveTo(ids: string[], id: string, target: string, after: boolean
   return next
 }
 
+// The page reorders only the rows it shows — the projects that aren't running
+// — while the saved order numbers the whole active list, running ones
+// included: a run's project comes back to its place when the run ends. So
+// `visible`, in its new order, goes back into the slots those ids held in
+// `full`, and everything else stays where it was.
+export function mergeOrder(full: string[], visible: string[]): string[] {
+  const moving = new Set(visible)
+  let next = 0
+  return full.map((id) => (moving.has(id) ? visible[next++]! : id))
+}
+
 // "When did this project last move": its newest ticket edit, as a short age —
 // 'today', '3d', '2w'. null when it has no tickets.
 export function lastActivity(tickets: { updatedAt: string }[]): string | null {

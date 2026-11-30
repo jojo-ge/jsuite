@@ -323,11 +323,32 @@ describe('recordMergeReport — a merge sweep reports back in every merge phase'
 
   it('keeps the sweep\'s tip check: status, summary, and a red tip\'s fix tickets', () => {
     const report = (verify: unknown) => recordMergeReport(project(loop({ phase: 'merging', mergeDispatchedAt: AT })), { unmerged: [], verify }).mergeReport!.verify
-    expect(report({ status: 'green', summary: 'check + unit', tickets: ['T-9'] })).toEqual({ status: 'green', summary: 'check + unit', tickets: [] })
-    expect(report({ status: 'RED', summary: 'unit: 2 failed', tickets: ['T-9', 'T-9', ' T-10 '] })).toEqual({ status: 'red', summary: 'unit: 2 failed', tickets: ['T-9', 'T-10'] })
-    expect(report({ status: 'skipped', summary: 'nothing merged' })).toEqual({ status: 'skipped', summary: 'nothing merged', tickets: [] })
+    expect(report({ status: 'green', summary: 'check + unit', tickets: ['T-9'] })).toEqual({ status: 'green', scope: 'full', summary: 'check + unit', tickets: [] })
+    expect(report({ status: 'RED', summary: 'unit: 2 failed', tickets: ['T-9', 'T-9', ' T-10 '] })).toEqual({ status: 'red', scope: 'full', summary: 'unit: 2 failed', tickets: ['T-9', 'T-10'] })
+    expect(report({ status: 'skipped', summary: 'nothing merged' })).toEqual({ status: 'skipped', scope: 'full', summary: 'nothing merged', tickets: [] })
     expect(report({ status: 'maybe' })).toBeNull()
     expect(report(undefined)).toBeNull()
+  })
+
+  it('stamps what the sweep was asked to run, and keeps a light sweep\'s PRs until a full gate runs', () => {
+    const sweep = (patch: Partial<AutoLoop>, verify: unknown, unmerged: unknown[] = []) =>
+      recordMergeReport(project(loop({ phase: 'merging', prs: ['PR-3', 'PR-4'], mergeDispatchedAt: AT, ...patch })), { unmerged, verify })
+    // The level is the one fixed at dispatch — never the session's word for it.
+    const light = sweep({ mergeVerify: 'light', ungated: ['PR-1'] }, { status: 'green', scope: 'full', summary: 'check + 3 spec files' }, [{ pr: 'PR-4', reason: 'conflicts' }])
+    expect(light.mergeReport!.verify).toMatchObject({ status: 'green', scope: 'light' })
+    expect(light.ungated).toEqual(['PR-1', 'PR-3'])
+    // The full gate that follows settles them all, green or red.
+    expect(sweep({ mergeVerify: 'full', ungated: ['PR-1', 'PR-3'] }, { status: 'green', scope: 'light', summary: 'sweep' })).toMatchObject({ ungated: [], mergeReport: { verify: { scope: 'full' } } })
+    expect(sweep({ mergeVerify: 'full', ungated: ['PR-1'] }, { status: 'red', summary: 'be', tickets: ['T-9'] }).ungated).toEqual([])
+    // One that could not run settles nothing; a sweep from before levels counts as full.
+    expect(sweep({ mergeVerify: 'full', ungated: ['PR-1'] }, { status: 'skipped', summary: 'no gate' }).ungated).toEqual(['PR-1'])
+    expect(sweep({ mergeVerify: '', ungated: ['PR-1'] }, { status: 'green', summary: 'sweep' })).toMatchObject({ ungated: [], mergeReport: { verify: { scope: 'full' } } })
+  })
+
+  it('survives the disk: the sweep\'s level and the PRs owed a gate', () => {
+    const back = coerceAutoLoop(JSON.parse(JSON.stringify(loop({ phase: 'merging', mergeVerify: 'light', ungated: ['PR-1'] }))))!
+    expect(back).toMatchObject({ mergeVerify: 'light', ungated: ['PR-1'] })
+    expect(coerceAutoLoop({ mergeVerify: 'nope', ungated: 'PR-1' })).toMatchObject({ mergeVerify: '', ungated: [] })
   })
 
   it('409s when no sweep is out: a non-merge phase, nothing dispatched, or auto off', () => {

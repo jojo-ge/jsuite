@@ -364,13 +364,15 @@ and start as sessions free; `soloQueue`; `/jimplement`, local PRs) —
 or, in **orchestrated** mode (`project.auto.orchestration`), one Fable 5.2
 `/jorchestrate` session per phase working tickets through Opus 5.5 subagents
 in pooled worktrees — wait for every ticket (finished with no PR → look twice
-more, 20s apart, then skip the merge) → merge sweep on Sonnet 5 — only the PRs
+more, 20s apart, then skip the merge) → merge sweep on Sonnet 5.5 high (`JTICKET_MERGE_MODEL`/`_EFFORT`) — only the PRs
 it was handed; a conflicted one rebased in a scratch worktree, never the main
 checkout; a refused call never re-run; a PR with no commit its base lacks
 closed as a no-op (`POST /api/prs/:id/merge` → `noop: true`) — which then runs
 the codebase's full gate once on the merged tip and reports back via
 `POST …/auto/merge-report {unmerged: [{pr, reason}], verify: {status:
-green|red|skipped, summary, tickets}}` (a PR it couldn't land pauses the loop;
+green|red|skipped, summary, tickets}}` (jTicket stamps `verify.scope:
+full|light` — only a run plan's merge step can ask for the light check, see
+run plans below; a PR it couldn't land pauses the loop;
 a red tip's fix tickets, labelled `auto-loop:tip-red`, are fixed before the
 run builds on the tip — at most `TIP_FIX_ROUNDS_MAX` = 2 rounds, then the
 pause `tip-red`) →
@@ -433,13 +435,14 @@ model/effort or the group's own (`step.groupRunners`), under its own budget.
 Solo agents and orchestrators run side by side (`orchestratedKeys` /
 `runnerFor`; `effectiveOrchestration()` is what the engine, server and strip
 read). HITL tickets are waited on, never dispatched: while a step waits on
-them the strip and the step's card show a **waiting on you** banner with
+them the strip and the tab's step show a **waiting on you** banner with
 **Launch** buttons — `POST …/auto/hitl {tickets?}` starts each (all the
 waited-on ones when left out) in a herdr tab of its own on the run's hand-off
 (slice doc first, local PR, the plan's model/effort) → `{launched, failed}`;
 409 when the run isn't waiting on a named ticket, and a ticket that is only
 paused is unpaused, never launched. **merge** sweeps the
-plan's open PRs. **review** from a checkpoint (plan start, the previous review,
+plan's open PRs and then checks the merged tip at the step's level (`step.verify`, with a one-line `verifyWhy`; `mergeVerifyOf` in `app/utils/runPlan.ts`): `full` — the codebase's whole gate, the default — or `light` — lint, typecheck and the merged PRs' own tests, filtered down to the files they touched, no whole suite. A light merge defers the gate, it never drops it: the last merge before a review and the plan's last merge run the full gate whatever they say (`mergeVerifyFloor`), and so do a review's fix merges, the jButton's plain loop and the sweep of a run asked to stop after this step (`sweepVerify`, `app/utils/autoLoop.ts`); the PRs light sweeps landed are kept in `auto.ungated` and named to the next full sweep, so a failure found late is still pinned on a PR. The merge step's modal sets the level, `/jrunplan` chooses it per merge, and `PUT …/run-plan` answers `merges: [{stepId, verify, asked, floor}]` — what each will run.
+**review** from a checkpoint (plan start, the previous review,
 or any earlier step): optionally an architectural & technical pass first
 (`step.review.arch`; review `pass: 'architecture'`, one reviewer on the global
 `/jarch-review` skill; its `architecture` findings become mandatory fix
@@ -794,8 +797,8 @@ as tickets, Post to PR) goes through the project's routes,
 `/api/projects/:id/reviews/:key/{action,tickets,pr-comments}` (above), which
 404 a review that isn't the project's. The room page is `/reviews/<key>`
 (`/r/<key>` alias) and uses those routes too. Models: reviewers and agreement consensus
-`claude-opus-5-5` (`JREVIEW_MODEL`), consensus `claude-sonnet-5`
-(`JREVIEW_CONSENSUS_MODEL`). Watcher `server/plugins/reviewWatcher.ts` (off in
+`claude-opus-5-5` (`JREVIEW_MODEL`), consensus `claude-sonnet-5-5` at high effort
+(`JREVIEW_CONSENSUS_MODEL`/`_EFFORT`). Watcher `server/plugins/reviewWatcher.ts` (off in
 a sandbox without `--engines`): polls the document pool for the pre-assigned
 report keys, dispatches triage/consensus when every reviewer is in, closes the
 review's herdr panes once the hand-back lands (never a busy one), removes the

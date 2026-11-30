@@ -24,11 +24,13 @@
 import {
   PLAN_START,
   groupRunnerOf,
+  mergeVerifyOf,
   runnerLabel,
   runnerOf,
   soloTickets,
   stepGroupEntries,
   stepShape,
+  type MergeVerify,
   type PlanDispatch,
   type PlanStep,
   type RunPlan,
@@ -96,6 +98,8 @@ export interface GraphNode {
   summary: string
   /** implement: an incoming slice report is read first. */
   readsSlice: boolean
+  /** merge: what its sweep checks on the merged tip (the floor applied) — null for any other step. */
+  verify: MergeVerify | null
   /** The column's width — what the step's boxes take below the node. */
   colW: number
 }
@@ -178,7 +182,7 @@ export const GRAPH = {
   cardGap: 8,
 } as const
 
-const summaryOf = (s: PlanStep, fallback: PlanDispatch): string => {
+const summaryOf = (s: PlanStep, fallback: PlanDispatch, verify: MergeVerify | null): string => {
   if (s.kind === 'implement') {
     const shape = stepShape(s)
     const solo = shape.solo.length
@@ -193,7 +197,7 @@ const summaryOf = (s: PlanStep, fallback: PlanDispatch): string => {
     return `${s.reviewers} reviewers · ${runnerLabel({ model: c.model, effort: c.effort })}${c.arch ? ' · arch pass first' : ''}`
   }
   if (s.kind === 'gate') return s.note || 'waits for Continue'
-  return 'lands the open PRs'
+  return `lands the open PRs, then ${verify === 'light' ? 'a light check of the tip' : 'the full gate on the tip'}`
 }
 
 /**
@@ -226,7 +230,8 @@ export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInf
     flows.push({ from: i - 1, to: i, x1: x, x2: x + GRAPH.gap, y: spineY, slice: readsSlice })
     x += GRAPH.gap
     const colW = s.kind === 'implement' ? GRAPH.implW : s.kind === 'merge' ? GRAPH.mergeW : GRAPH.nodeW
-    nodes.push({ id: s.id, index: i, kind: s.kind, x, y: nodeTop, w: colW, h: nodeH, summary: summaryOf(s, fallback), readsSlice, colW })
+    const verify = s.kind === 'merge' ? mergeVerifyOf(plan, i) : null
+    nodes.push({ id: s.id, index: i, kind: s.kind, x, y: nodeTop, w: colW, h: nodeH, summary: summaryOf(s, fallback, verify), readsSlice, verify, colW })
     if (s.kind === 'implement') {
       seenImplement = true
       const d = s.dispatch ?? fallback

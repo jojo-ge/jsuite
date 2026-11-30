@@ -5,10 +5,12 @@
 // its tickets say, and its retro is launched — one session on the global
 // /retro skill that reads the project's sessions and reports findings to the
 // Retro tab. Once done the button is a badge; Reopen lives in the ⋯ menu.
+// `row` is the same button on a Recently finished row of the projects board:
+// smaller, inside the row's link, and the page stays where it is afterwards.
 import type { Project, Ticket } from '~/composables/useTracker'
 import { doneBlocker, openAtDone, openAtDoneWarning, retroBlocker } from '~/utils/projectDone'
 
-const props = defineProps<{ project: Project; tickets: Ticket[] }>()
+const props = defineProps<{ project: Project; tickets: Ticket[]; row?: boolean }>()
 const { busy, markDone } = useProjectDone()
 const route = useRoute()
 const router = useRouter()
@@ -33,7 +35,7 @@ async function confirm() {
   if (!res) return
   confirmOpen.value = false
   // Where the findings will land — or where the reason it didn't start is shown.
-  if (withRetro.value) router.replace({ query: { ...route.query, tab: 'retro' } })
+  if (withRetro.value && !props.row) router.replace({ query: { ...route.query, tab: 'retro' } })
 }
 
 const doneOn = computed(() =>
@@ -51,11 +53,12 @@ const doneOn = computed(() =>
   >
     <UButton
       icon="i-lucide-circle-check-big"
-      size="sm"
+      :size="row ? 'xs' : 'sm'"
       :color="allFinished ? 'success' : 'neutral'"
       :variant="allFinished ? 'soft' : 'ghost'"
       :disabled="!!blocker || !!busy"
-      @click="ask"
+      class="shrink-0"
+      @click.prevent="ask"
     >
       Mark done
     </UButton>

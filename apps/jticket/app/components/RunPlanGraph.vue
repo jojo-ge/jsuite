@@ -158,6 +158,8 @@ const px = (n: number) => `${n}px`
         <template v-if="n.kind === 'merge'">
           <span class="flex size-8 items-center justify-center rounded-full" :class="KIND.merge.soft"><UIcon :name="KIND.merge.icon" class="size-4" :class="KIND.merge.text" /></span>
           <span v-if="stateDot(n.index)" class="absolute right-1.5 top-1.5 size-2 rounded-full" :class="stateDot(n.index)" />
+          <!-- a light merge: its sweep runs no whole suite — the gate comes at a later merge -->
+          <UIcon v-if="n.verify === 'light'" name="i-lucide-feather" class="absolute bottom-1 right-1.5 size-3 text-sky-500" />
         </template>
         <div v-if="n.kind !== 'merge'" class="w-1.5 shrink-0" :class="KIND[n.kind].accent" />
         <div v-if="n.kind !== 'merge'" class="flex min-w-0 flex-1 flex-col justify-center gap-0.5 px-2.5">
@@ -240,6 +242,7 @@ const px = (n: number) => `${n}px`
     <div class="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-default px-3 py-1.5 text-[10.5px] text-muted">
       <span class="flex items-center gap-1.5"><span class="inline-block size-2 rounded-sm bg-primary" /> implement</span>
       <span class="flex items-center gap-1.5"><span class="inline-block size-2 rounded-sm bg-neutral-500" /> merge</span>
+      <span class="flex items-center gap-1.5" title="A light merge checks lint, typecheck and the merged PRs' own tests; every other merge runs the codebase's full gate"><UIcon name="i-lucide-feather" class="size-3 text-sky-500" /> light check, no full gate</span>
       <span class="flex items-center gap-1.5"><span class="inline-block size-2 rounded-sm bg-violet-500" /> review</span>
       <span class="flex items-center gap-1.5"><span class="inline-block size-2 rounded-sm bg-amber-500" /> gate</span>
       <span class="ml-2 flex items-center gap-1.5"><span class="inline-block h-0 w-5 border-t-2 border-dashed border-violet-500/70" /> what a review reads</span>

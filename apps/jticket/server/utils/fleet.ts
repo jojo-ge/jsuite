@@ -41,7 +41,6 @@ import {
   type FleetService,
   type FleetSnapshot,
 } from '../../app/utils/fleet'
-import { projectDoneState } from '../../app/utils/projectDone'
 import { changedSources, hashSource, normalizeSourcePath, parseWorktreeList } from './worktrees'
 import type { Store } from './store'
 
@@ -233,7 +232,7 @@ export async function readFleet(store: Store, repoPath: string): Promise<FleetSn
         key: p.key,
         title: p.title,
         integrationBranch: p.integrationBranch,
-        done: projectDoneState(p, tickets.filter((t) => t.projectId === p.id && !t.plannedFor)) !== null,
+        done: !!p.doneAt,
       })),
       tickets: tickets.map((t) => ({ key: t.key, title: t.title, status: t.status, branch: t.branch, projectKey: keyById.get(t.projectId ?? '') ?? '' })),
       links: repo?.worktreeLinks ?? [],

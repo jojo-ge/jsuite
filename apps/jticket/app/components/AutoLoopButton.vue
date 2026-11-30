@@ -162,8 +162,8 @@ async function confirmStart() {
             <span class="font-mono text-xs">{{ modelLabel }}</span> subagents, at most {{ budget }} at a time{{ orchestrators > 1 ? ' each' : '' }}, and spec-checks each ticket against its acceptance criteria before marking it done.
           </li>
           <li v-else><span class="font-medium">Implement</span> — every AFK ticket on the frontier gets its own session on <span class="font-mono text-xs">{{ modelLabel }} {{ effort }}</span>, at most {{ STEP_SESSIONS_MAX }} at once; the rest start as sessions free.</li>
-          <li><span class="font-medium">Merge</span> — once they're all done, a merge sweep on <span class="font-mono text-xs">Sonnet 5</span> lands their PRs on <span class="font-mono text-xs">{{ project.integrationBranch || 'the integration branch' }}</span>.</li>
-          <li><span class="font-medium">Review</span> — two <span class="font-mono text-xs">Opus 5.5 high</span> reviewers read this loop's changes; a <span class="font-mono text-xs">Sonnet 5</span> session files only the findings <em>both</em> raised as tickets here.</li>
+          <li><span class="font-medium">Merge</span> — once they're all done, a merge sweep on <span class="font-mono text-xs">Sonnet 5.5 high</span> lands their PRs on <span class="font-mono text-xs">{{ project.integrationBranch || 'the integration branch' }}</span>.</li>
+          <li><span class="font-medium">Review</span> — two <span class="font-mono text-xs">Opus 5.5 high</span> reviewers read this loop's changes; a <span class="font-mono text-xs">Sonnet 5.5 high</span> session files only the findings <em>both</em> raised as tickets here.</li>
           <li>
             <span class="font-medium">Fix</span> — those tickets
             <template v-if="orchestrated">go to a fresh orchestrator the same way</template>

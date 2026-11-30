@@ -1,0 +1,316 @@
+// A project read as a RUN: is something running in it right now, how far has
+// it got, what is in flight, and does it need the human. The projects page
+// puts every run first, one card each (<ProjectRunCard>), so two or three
+// running at once are all in view; everything else on that page is "not
+// running", with what it would take to start it (projectReadiness).
+//
+// "Running" is: auto mode on (the jButton's loop or a run plan — at a gate
+// and paused included, since the run is still on), a session out building the
+// run plan, drafting the ticket plan or collecting the retro, or tickets in
+// progress that were launched by hand on a project nobody marked done.
+//
+// Pure: a project, its tickets and the PRs in — a reading out. Nothing here
+// advances a run. See tests/projectRuns.test.ts.
+import { bucketOf, isFinished, isHitl, isPaused, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
+import { AUTO_PHASES, autoPending, humanWait, type AutoLoop, type AutoPhase } from './autoLoop'
+import { PLAN_STEP_LABELS } from './runPlan'
+import { sortByOrder } from './projectOrder'
+
+export const RUN_PHASE_LABEL: Record<AutoPhase, string> = {
+  idle: 'Between steps',
+  implementing: 'Implementing',
+  merging: 'Merging',
+  reviewing: 'Reviewing',
+  fixing: 'Fixing findings',
+  'merging-fixes': 'Merging fixes',
+  gate: 'Gate',
+  reporting: 'Outcome report',
+  'arch-reviewing': 'Architecture review',
+  'arch-fixing': 'Fixing architecture findings',
+  'arch-merging': 'Merging architecture fixes',
+  'slice-reporting': 'Slice report',
+}
+
+/** What drives the run: a run plan, the jButton's loop, a one-off session of jTicket's own, or sessions launched by hand. */
+export type RunKind = 'plan' | 'loop' | 'job' | 'sessions'
+
+export interface RunTrackStep {
+  label: string
+  state: 'done' | 'current' | 'todo'
+}
+
+/** A ticket of the phase in progress, as the run sees it. */
+export interface RunTicket {
+  ticket: Ticket
+  /** `stopped` = its session was seen stopped with the ticket open; the loop checks in with it. */
+  state: 'working' | 'stopped' | 'queued' | 'waiting'
+  /** When it was dispatched or picked up ('' for one not started). */
+  since: string
+  /** The watchdog's view of a stopped session ('' = not stopped / not yet checked in with). */
+  stoppedSince: string
+  nudgedAt: string
+}
+
+/** Why the run wants the human. */
+export interface RunAttention {
+  /** `gate` → Continue; `hitl` → launch its tickets; `paused` → Retry step, unless it clears itself. */
+  kind: 'gate' | 'hitl' | 'paused'
+  title: string
+  detail: string
+  since: string
+  /** The run stands still until the human acts. */
+  blocking: boolean
+  /** paused: Retry step is the way out (a 'waiting-human' pause clears itself). */
+  retryable: boolean
+}
+
+export interface ProjectRun {
+  project: Project
+  kind: RunKind
+  /** 'Run plan' · 'jButton' · 'Building run plan' · 'By hand' */
+  kindLabel: string
+  /** 'Step 2 of 7' · 'Loop 3' · '' when the run has no steps. */
+  where: string
+  /** null for a job or hand-launched sessions. */
+  phase: AutoPhase | null
+  phaseLabel: string
+  /** One line: what it is doing right now. */
+  doing: string
+  /** When the phase in progress started ('' = unknown). */
+  since: string
+  /** The run's steps — a plan's, or the loop's five phases ([] for a job or sessions). */
+  track: RunTrackStep[]
+  attention: RunAttention | null
+  /** Standing still until the human acts — these sort first. */
+  needsYou: boolean
+  inFlight: RunTicket[]
+  queued: RunTicket[]
+  /** HITL or paused tickets of the phase: the run waits on them and never starts them. */
+  waiting: RunTicket[]
+  /** The PRs the merge sweep in progress is landing. */
+  prs: LocalPr[]
+  /** Orchestrated mode: how many of the phase's orchestrators were seen stopped. */
+  orchestratorsStopped: number
+  stopRequested: boolean
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+const runTicket = (ticket: Ticket, state: RunTicket['state'], since = '', stoppedSince = '', nudgedAt = ''): RunTicket => ({ ticket, state, since, stoppedSince, nudgedAt })
+
+/** jTicket's own one-off sessions on a project — each is a run of its own kind while it is out. */
+function jobOf(project: Project): { label: string; doing: string; since: string } | null {
+  if (project.runPlanBuild) return { label: 'Building run plan', doing: 'A session is reading the project and building its run plan.', since: project.runPlanBuild.startedAt }
+  if (project.ticketPlanBuild) return { label: 'Drafting ticket plan', doing: 'A session is writing the spec and drafting the build tickets.', since: project.ticketPlanBuild.startedAt }
+  if (project.retro?.running) return { label: 'Retro', doing: 'A session is reading how the project\'s sessions went.', since: project.retro.running.startedAt }
+  return null
+}
+
+/**
+ * `project` read as a run — null when nothing is running in it. `tickets` are
+ * the project's own (a plan's ticket-plan drafts left out, as everywhere).
+ */
+export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]): ProjectRun | null {
+  // The TODO inbox is never a run: a todo being grilled is not a project in flight.
+  if (project.mode === 'todo') return null
+  const auto: AutoLoop | null = project.auto?.enabled ? project.auto : null
+  const open = tickets.filter((t) => !isFinished(t.status))
+  const idle = { track: [], attention: null, needsYou: false, queued: [], waiting: [], prs: [], orchestratorsStopped: 0, stopRequested: false }
+
+  if (!auto) {
+    const job = jobOf(project)
+    // Launched by hand: in-progress tickets on a project nobody marked done (a
+    // done project's leftover in-progress ticket is a stale status, not a session).
+    const manual = project.doneAt ? [] : open.filter((t) => t.status === 'in_progress')
+    if (!job && !manual.length) return null
+    const inFlight = manual.map((t) => runTicket(t, 'working', t.pickedUpAt ?? t.updatedAt))
+    if (job) {
+      return { project, kind: 'job', kindLabel: job.label, where: '', phase: null, phaseLabel: job.label, doing: job.doing, since: job.since, inFlight, ...idle }
+    }
+    return {
+      project,
+      kind: 'sessions',
+      kindLabel: 'By hand',
+      where: '',
+      phase: null,
+      phaseLabel: plural(manual.length, 'session'),
+      doing: `${plural(manual.length, 'ticket')} in progress, launched by hand — no loop is driving this project.`,
+      since: inFlight.reduce((min, r) => (!min || (r.since && r.since < min) ? r.since : min), ''),
+      inFlight,
+      ...idle,
+    }
+  }
+
+  // ── Auto mode: the jButton's loop, or a run plan ──
+  // (The outcome report is the project's one last phase, shown without the plan's steps.)
+  const plan = auto.phase === 'reporting' ? null : auto.plan
+  const step = plan?.steps[auto.cursor] ?? null
+  const pending = autoPending(auto)
+  const byKey = new Map(tickets.map((t) => [t.key, t]))
+
+  const inFlight: RunTicket[] = []
+  const queued: RunTicket[] = []
+  const waiting: RunTicket[] = []
+  for (const key of pending.tickets) {
+    const t = byKey.get(key)
+    if (!t || isFinished(t.status)) continue
+    // `dispatched` holds a ticket's own session and an orchestrator's claim alike.
+    const since = auto.dispatched[key] ?? ''
+    const watch = auto.watch[key]
+    if (isHitl(t) || isPaused(t)) waiting.push(runTicket(t, 'waiting'))
+    else if (since || t.status === 'in_progress') inFlight.push(runTicket(t, watch?.stoppedSince ? 'stopped' : 'working', since || (t.pickedUpAt ?? ''), watch?.stoppedSince ?? '', watch?.nudgedAt ?? ''))
+    else queued.push(runTicket(t, 'queued'))
+  }
+  // Anything else in progress on the project — launched by hand beside the run.
+  const phaseKeys = new Set(pending.tickets)
+  for (const t of open) {
+    if (t.status === 'in_progress' && !phaseKeys.has(t.key)) inFlight.push(runTicket(t, 'working', t.pickedUpAt ?? t.updatedAt))
+  }
+
+  const wait = humanWait(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: isHitl(t) || isPaused(t) })))
+  let attention: RunAttention | null = null
+  if (auto.paused) {
+    const self = auto.paused.reason === 'waiting-human'
+    attention = { kind: 'paused', title: self ? 'Waiting on you' : 'Paused', detail: auto.paused.detail, since: auto.paused.at, blocking: true, retryable: !self }
+  } else if (auto.phase === 'gate' && !auto.gatePassed) {
+    attention = { kind: 'gate', title: 'Gate — waiting for Continue', detail: step?.note ?? '', since: auto.phaseStartedAt, blocking: true, retryable: false }
+  } else if (wait) {
+    attention = {
+      kind: 'hitl',
+      title: wait.only ? 'Waiting on you' : 'Needs you',
+      detail: wait.only
+        ? `The run never starts a HITL ticket itself: nothing else is left in this ${plan ? 'step' : 'phase'}, so it stands still until ${wait.tickets.length === 1 ? 'it is' : 'they are'} done.`
+        : 'The run never starts a HITL ticket itself. The others are still running; it moves on once these are done too.',
+      since: auto.phaseStartedAt,
+      blocking: wait.only,
+      retryable: false,
+    }
+  }
+
+  const track: RunTrackStep[] = auto.phase === 'reporting'
+    ? [{ label: RUN_PHASE_LABEL.reporting, state: 'current' }]
+    : plan
+      ? plan.steps.map((s, i) => ({ label: PLAN_STEP_LABELS[s.kind], state: i < auto.cursor ? 'done' : i === auto.cursor ? 'current' : 'todo' }))
+      : loopTrack(auto.phase)
+
+  const orchestratorsStopped = auto.orchestrators.filter((o) => o.watch.stoppedSince).length
+  const sweep = auto.phase === 'merging' ? 'PR' : 'fix PR'
+  const doing = (() => {
+    if (auto.paused) return auto.paused.detail
+    switch (auto.phase) {
+      case 'gate':
+        return step?.note || 'Waiting for you to press Continue.'
+      case 'implementing':
+      case 'fixing':
+      case 'arch-fixing': {
+        const what = plural(pending.tickets.length, auto.phase === 'implementing' ? 'ticket' : 'finding')
+        if (!inFlight.length && !queued.length && !waiting.length) return `Every one of its ${what} is finished — looking for the PRs to merge.`
+        const parts = [`${inFlight.length} running`, queued.length ? `${queued.length} queued` : '', waiting.length ? `${waiting.length} waiting on you` : ''].filter(Boolean)
+        return `${parts.join(', ')} of ${what}${auto.orchestrators.length ? `, through ${plural(auto.orchestrators.length, 'orchestrator')}` : ''}.`
+      }
+      case 'merging':
+      case 'merging-fixes':
+      case 'arch-merging':
+        return auto.mergeDispatchedAt
+          ? `Merge sweep landing ${plural(auto.prs.length, sweep)}, then the full gate on the tip.`
+          : `Starting the merge sweep for ${plural(auto.prs.length, sweep)}.`
+      case 'reviewing':
+      case 'arch-reviewing':
+        return auto.reviewKey ? 'Reviewers are reading the diff; what they agree on comes back as tickets.' : 'Starting the review.'
+      case 'slice-reporting':
+        return 'Writing the slice report the next step\'s sessions read first.'
+      case 'reporting':
+        return auto.reportedAt ? `Outcome report ${auto.reportDoc} is in — finishing up.` : 'Every ticket is finished — writing the project\'s outcome report.'
+      default:
+        return plan ? 'Between steps — starting the next one.' : 'Between loops — picking up the next frontier.'
+    }
+  })()
+
+  return {
+    project,
+    kind: auto.plan ? 'plan' : 'loop',
+    kindLabel: auto.plan ? 'Run plan' : 'jButton',
+    where: plan ? `Step ${Math.min(auto.cursor + 1, plan.steps.length)} of ${plan.steps.length}` : auto.plan ? '' : `Loop ${auto.loop}`,
+    phase: auto.phase,
+    phaseLabel: RUN_PHASE_LABEL[auto.phase] ?? auto.phase,
+    doing,
+    since: auto.phaseStartedAt,
+    track,
+    attention,
+    needsYou: !!attention?.blocking,
+    inFlight,
+    queued,
+    waiting,
+    prs: pending.prs.map((k) => prs.find((p) => p.key === k)).filter((p): p is LocalPr => !!p),
+    orchestratorsStopped,
+    stopRequested: auto.stopRequested,
+  }
+}
+
+/** The plain loop's five phases, with the one in progress marked (none while it is between loops). */
+function loopTrack(phase: AutoPhase): RunTrackStep[] {
+  const at = AUTO_PHASES.findIndex((p) => p.phase === phase)
+  return AUTO_PHASES.map((p, i) => ({ label: p.label, state: at < 0 ? 'todo' : i < at ? 'done' : i === at ? 'current' : 'todo' }))
+}
+
+/** The page's order for runs: the ones standing still for the human first, then the manual order. */
+export function sortRuns(runs: ProjectRun[]): ProjectRun[] {
+  const order = new Map(sortByOrder(runs.map((r) => r.project)).map((p, i) => [p.id, i]))
+  return [...runs].sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || order.get(a.project.id)! - order.get(b.project.id)!)
+}
+
+/**
+ * What it would take to start a project that isn't running:
+ *   ready     — AFK tickets on the frontier: a loop could start on them now
+ *   needs-you — the frontier is only HITL (or paused) tickets: your move first
+ *   blocked   — open tickets, every one blocked
+ *   idle      — open tickets nothing here can start (claimed, or the peer's)
+ *   empty     — no open tickets (none at all, or all finished)
+ */
+export type ReadinessState = 'ready' | 'needs-you' | 'blocked' | 'idle' | 'empty'
+export interface ProjectReadiness {
+  state: ReadinessState
+  /** AFK tickets on the frontier. */
+  ready: number
+  /** HITL or paused tickets on the frontier. */
+  needsYou: number
+  blocked: number
+}
+
+export function projectReadiness(project: Project, tickets: Ticket[], all: Ticket[]): ProjectReadiness {
+  let ready = 0
+  let needsYou = 0
+  let blocked = 0
+  let open = 0
+  for (const t of tickets) {
+    const bucket = bucketOf(t, all, project)
+    if (bucket === 'done') continue
+    open++
+    if (bucket === 'blocked') blocked++
+    else if (bucket === 'frontier') isHitl(t) || isPaused(t) ? needsYou++ : ready++
+  }
+  const state: ReadinessState = !open ? 'empty' : ready ? 'ready' : needsYou ? 'needs-you' : blocked ? 'blocked' : 'idle'
+  return { state, ready, needsYou, blocked }
+}
+
+export function readinessText(r: ProjectReadiness): string {
+  switch (r.state) {
+    case 'ready': return `${r.ready} ready to run`
+    case 'needs-you': return `${r.needsYou} need${r.needsYou === 1 ? 's' : ''} you first`
+    case 'blocked': return `${r.blocked} blocked`
+    case 'idle': return 'nothing to start'
+    default: return ''
+  }
+}
+
+/** How long since `iso`, to the minute: 'now' · '4m' · '2h 10m' · '19d' ('' when it isn't a date). */
+export function elapsed(iso: string | null | undefined, now: number): string {
+  if (!iso) return ''
+  const ms = now - new Date(iso).getTime()
+  if (!Number.isFinite(ms)) return ''
+  if (ms < 60_000) return 'now'
+  const m = Math.floor(ms / 60_000)
+  if (m < 60) return `${m}m`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h}h ${m % 60}m`
+  return `${Math.floor(h / 24)}d`
+}

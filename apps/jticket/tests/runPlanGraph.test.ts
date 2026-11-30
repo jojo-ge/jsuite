@@ -37,7 +37,7 @@ describe('layoutRunPlan — a horizontal pipeline', () => {
       expect(f.y).toBe(l.spineY)
       expect(f.x2 - f.x1).toBe(GRAPH.gap)
     }
-    expect(l.nodes.map((n) => n.summary)).toEqual(['1 own agent', 'lands the open PRs', '2 reviewers · Opus 5.5 medium', 'check staging'])
+    expect(l.nodes.map((n) => n.summary)).toEqual(['1 own agent', 'lands the open PRs, then the full gate on the tip', '2 reviewers · Opus 5.5 medium', 'check staging'])
     // Implement columns are wider than the single-node steps.
     expect(l.nodes[0]!.w).toBe(GRAPH.implW)
     expect(l.nodes[1]!.w).toBe(GRAPH.mergeW)

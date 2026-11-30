@@ -1,19 +1,25 @@
 <script setup lang="ts">
 // Run setup — the project page's tab for building a run plan by hand
-// (~/utils/runPlan.ts). The tab is a BOARD of the plan's steps, read top to
-// bottom; every edit is behind a modal. Adding an implement step is a
-// three-step wizard — pick the tickets, say who runs each (its own agent, or
-// an orchestrator with others — model and effort per agent), confirm — and
-// confirm puts it on the board. Merge / review / gate steps have a small
-// modal each; clicking a step card reopens its modal to edit, move or remove
-// it. Started, the plan is walked by auto mode's engine (the jButton turns
-// on and <AutoLoopPanel> shows the step in progress); the steps it has
+// (~/utils/runPlan.ts) and for watching it run. Two panes, drawn from
+// ~/utils/runSetupView.ts. On the left the whole plan: where it is, its
+// buttons, and every step as one short row. On the right ONE step in full —
+// its tickets with who runs each, what the plan's builder predicted and why,
+// what a merge lands and how it checks the tip, what a review reads and what
+// came of it. The right pane follows the run to the step in progress until a
+// step is picked; the Steps / Graph toggle swaps it for the whole plan as a
+// pipeline (RunPlanGraph). Every edit is behind a modal. Adding an implement
+// step is a three-step wizard — pick the tickets, say who runs each (its own
+// agent, or an orchestrator with others — model and effort per agent),
+// confirm — and confirm puts it on the plan. Merge / review / gate steps have
+// a small modal each; a step's Edit button reopens its modal to edit, move or
+// remove it. Started, the plan is walked by auto mode's engine (the jButton
+// turns on and <AutoLoopPanel> shows the step in progress); the steps it has
 // started are locked and show what they did — the slice report their
 // sessions read, their reviews, the fixes they filed. A step the run is
 // waiting on the human for (its HITL tickets — never dispatched by the engine)
-// says so on its card and carries their Launch buttons (useHitlLauncher).
+// says so in both panes and carries their Launch buttons (useHitlLauncher).
 // Every edit saves straight away (PUT …/run-plan); a half-built draft is
-// fine, and the problems that would stop it running show on the cards.
+// fine, and the problems that would stop it running show on the steps.
 // Started, the plan is locked whole — Unlock & stop ends the run. A run that
 // ended early leaves where it got to (auto.resume): Continue plan picks the
 // plan up at that step, its finished steps shown done, and only the steps
@@ -21,7 +27,6 @@
 // button hands the whole job to one Fable 5.2 session (`/jrunplan`): while
 // it works (project.runPlanBuild) the tab is read-only too.
 import type { Project, Ticket } from '~/composables/useTracker'
-import { resumePlanRun, type PlanStepRecord } from '~/utils/autoLoop'
 import type { GraphTicketInfo } from '~/utils/runPlanGraph'
 import {
   ARCH_DEFAULT,
@@ -39,18 +44,21 @@ import {
   PLAN_REVIEWERS_MAX,
   PLAN_REVIEWERS_MIN,
   REVIEW_DEFAULT,
+  MERGE_VERIFY_DEFAULT,
+  MERGE_VERIFY_LABELS,
+  MERGE_VERIFY_WHY_MAX,
   coerceRunPlan,
   implementSummary,
+  mergeVerifyFloor,
+  mergeVerifyFloorNote,
   newPlanStep,
   planProblems,
   reviewBaseOptions,
   reviewSummary,
   runnerLabel,
-  runnerOf,
-  soloTickets,
   stepGroupEntries,
-  stepGroups,
   type Effort,
+  type MergeVerify,
   type PlanModel,
   type PlanStep,
   type PlanStepKind,
@@ -58,9 +66,10 @@ import {
   type RunPlan,
   type Runner,
 } from '~/utils/runPlan'
+import { minutesText, planRunState, runSetupView, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; allTickets: Ticket[] }>()
-const { busy, startPlan, resumePlan, turnOff } = useAutoLoop()
+const { busy, startPlan, resumePlan, turnOff, continueGate } = useAutoLoop()
 const { refresh } = useTracker()
 const { openEditTicket } = useTrackerModals()
 const toast = useToast()
@@ -105,58 +114,38 @@ async function save() {
 
 // ── Running state ──────────────────────────────────────────────────────────
 const auto = computed(() => props.project.auto ?? null)
-const planRunning = computed(() => !!auto.value?.enabled && !!auto.value.plan)
-const loopRunning = computed(() => !!auto.value?.enabled && !auto.value.plan)
+// Where the run is in the draft (planRunState): walking it, or stopped with a
+// step to continue at — matched by step id, so edits since the stop are
+// allowed for (utils/autoLoop.ts resumePlanRun).
+const run = computed(() => planRunState(auto.value, draft.value))
+const planRunning = computed(() => run.value.planRunning)
+const loopRunning = computed(() => run.value.loopRunning)
 // A /jrunplan session is writing the plan — it owns the draft until it reports back.
 const building = computed(() => !!props.project.runPlanBuild)
 // The plan can be edited: not running (locked whole), not being built.
 const editable = computed(() => !planRunning.value && !building.value)
-// A stopped run, and where the draft would pick it up (matched by step id, so
-// edits since the stop are allowed for — utils/autoLoop.ts resumePlanRun).
+// A stopped run, and where the draft would pick it up.
 const resume = computed(() => (!auto.value?.enabled && auto.value?.resume) || null)
-const resumeStart = computed(() => (resume.value ? resumePlanRun(resume.value, draft.value) : null))
+const resumeStart = computed(() => run.value.resumeStart)
 // Continue has something to do: a stopped run, and a step left after where it got to.
-const canResume = computed(() => !!resumeStart.value && resumeStart.value.cursor < draft.value.steps.length)
+const canResume = computed(() => run.value.canResume)
 // Steps the running plan has started (finished, skipped, or in progress) are
 // locked. Stopped, the steps the run finished aren't locked — but they're not
 // re-checked either: Continue skips them, and their tickets have moved on.
-const frozen = computed(() => {
-  const a = auto.value
-  if (planRunning.value && a) return a.cursor + (a.phase === 'idle' ? 0 : 1)
-  if (canResume.value) return resumeStart.value!.cursor
-  return 0
-})
+const frozen = computed(() => run.value.frozen)
 const locked = (i: number) => !editable.value || (planRunning.value && i < frozen.value)
 // The running step's HITL tickets: the engine waits on them and never starts
-// them, so the step's card says it is waiting on the human and launches them.
+// them, so the step says it is waiting on the human and launches them.
 const { wait: needsYou, rows: humanRows, rowOf: humanRow, unlaunched, herdrUp, herdrDown, launching, launch, focusTab, unpause } = useHitlLauncher(() => props.project, () => props.tickets)
 const needsYouAt = computed(() => (planRunning.value && needsYou.value ? auto.value!.cursor : -1))
-const recordOf = (i: number): PlanStepRecord | undefined => (planRunning.value ? auto.value?.planLog[i] : canResume.value ? resumeStart.value!.planLog[i] : undefined)
-function stepState(i: number): { label: string; color: 'success' | 'info' | 'neutral' | 'warning' } | null {
-  const a = auto.value
-  if (canResume.value) {
-    const { cursor } = resumeStart.value!
-    const record = recordOf(i)
-    if (i < cursor) return record?.skipped ? { label: `skipped — ${record.skipped}`, color: 'neutral' } : { label: 'done', color: 'success' }
-    if (i === cursor) return { label: 'continues here', color: 'warning' }
-    return null
-  }
-  if (!planRunning.value || !a) return null
-  const record = a.planLog[i]
-  if (i < a.cursor) return record?.skipped ? { label: `skipped — ${record.skipped}`, color: 'neutral' } : { label: 'done', color: 'success' }
-  if (i === a.cursor && a.phase !== 'idle' && !a.paused && needsYou.value) return { label: needsYou.value.only ? 'waiting on you' : 'running · needs you', color: 'warning' }
-  if (i === a.cursor && a.phase !== 'idle') return { label: a.paused ? 'paused' : a.phase === 'slice-reporting' ? 'writing the slice report' : 'running', color: a.paused ? 'warning' : 'info' }
-  if (i === a.cursor) return { label: 'next', color: 'info' }
-  return null
-}
-// The slice report an implement step's sessions read: recorded once it ran; while it runs, the loop's latest.
-const sliceDocOf = (i: number) => recordOf(i)?.sliceDoc || (planRunning.value && auto.value?.cursor === i ? auto.value.lastSliceDoc : '')
-const readsSlice = (i: number) => draft.value.steps[i]?.kind === 'implement' && draft.value.steps.slice(0, i).some((s) => s.kind === 'implement')
+// The gate the run is standing at.
+const atGate = (i: number) => planRunning.value && auto.value!.cursor === i && auto.value!.phase === 'gate'
 
-// ── Board or graph ─────────────────────────────────────────────────────────
-// The same plan two ways: the board (cards, top to bottom) or the graph
-// (RunPlanGraph: ticket cards, orchestrator boxes, review brackets, blocker
-// arrows). Remembered per browser.
+// ── Steps or graph ─────────────────────────────────────────────────────────
+// The right pane two ways: one step in full ('board' — the stored value
+// predates the two panes), or the whole plan as a graph (RunPlanGraph: ticket
+// cards, orchestrator boxes, review brackets, blocker arrows). Remembered per
+// browser.
 const view = ref<'board' | 'graph'>('board')
 const VIEW_KEY = 'jticket:run-setup:view'
 onMounted(() => {
@@ -180,12 +169,15 @@ const graphInfo = computed<Record<string, GraphTicketInfo>>(() => {
     ]),
   )
 })
-const graphStates = computed(() => draft.value.steps.map((_, i) => stepState(i)))
-const graphRecords = computed(() => draft.value.steps.map((_, i) => recordOf(i)))
-const graphSliceDocs = computed(() => draft.value.steps.map((_, i) => sliceDocOf(i)))
+const GRAPH_COLOR: Record<RunSetupStepState, 'success' | 'info' | 'neutral' | 'warning'> = { done: 'success', skipped: 'neutral', running: 'info', next: 'info', paused: 'warning', you: 'warning', resume: 'warning', todo: 'neutral' }
+const graphStates = computed(() => planView.value.steps.map((s) => (s.stateLabel ? { label: s.stateLabel, color: GRAPH_COLOR[s.state] } : null)))
+const graphRecords = computed(() => planView.value.steps.map((s) => s.record ?? undefined))
+const graphSliceDocs = computed(() => planView.value.steps.map((s) => s.sliceDoc))
 function editAt(i: number) {
   const step = draft.value.steps[i]
-  if (step) startEdit(step, i)
+  if (!step) return
+  pickedId.value = step.id
+  startEdit(step, i)
 }
 function openKey(key: string) {
   const t = byKey.value.get(key)
@@ -220,18 +212,97 @@ const planWide = computed(() => problems.value.filter((p) => !p.stepId))
 // What a step's agents run as. A step always carries its own dispatch once
 // the wizard has touched it; an older one falls back to the run's setting.
 const runDefault = computed(() => auto.value?.orchestration ?? DEFAULT_DISPATCH)
-const stepSummary = (s: PlanStep) => {
-  if (s.kind === 'implement') return implementSummary(s, runDefault.value)
-  if (s.kind === 'review') return reviewSummary(s)
-  if (s.kind === 'gate') return `waits for Continue${s.note ? ` — ${s.note}` : ''}`
-  return 'lands every open PR the plan has so far on the integration branch'
-}
-const soloRunner = (s: PlanStep, k: string) => runnerOf(s, k, runDefault.value)
 const groupEntries = (s: PlanStep) => stepGroupEntries(s, runDefault.value)
-// The step's shape under the concurrency rule — how many own agents run at once, which queue.
-const shapeOf = (s: PlanStep) => stepShape(s)
-const shapeLabel = (s: PlanStep) => stepShapeLabel(s, runDefault.value)
-const stepBudget = (s: PlanStep) => (s.dispatch ?? runDefault.value).budget
+
+// ── What the two panes draw ────────────────────────────────────────────────
+// A minute clock for "12m so far".
+const clock = ref(Date.now())
+let tick: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  tick = setInterval(() => (clock.value = Date.now()), 30_000)
+})
+onBeforeUnmount(() => clearInterval(tick))
+const viewTickets = computed<RunSetupTicketInput[]>(() =>
+  [...new Set(draft.value.steps.flatMap((s) => s.tickets))].flatMap((k) => {
+    const t = byKey.value.get(k)
+    return t ? [{ key: t.key, title: t.title, status: t.status, hitl: isHitl(t) || isPaused(t), pickedUpAt: t.pickedUpAt, completedAt: t.completedAt, blockers: openBlockers(t).map((b) => b.key) }] : []
+  }),
+)
+const planView = computed(() => runSetupView({ plan: draft.value, auto: auto.value, tickets: viewTickets.value, problems: problems.value, wait: needsYou.value, runDefault: runDefault.value, now: clock.value }))
+
+// The step on the right: the one picked, else the one the run is in (or would
+// continue at), else the first. Picking nothing follows the run.
+const pickedId = ref('')
+const selected = computed<RunSetupStep | null>(() => planView.value.steps.find((s) => s.id === pickedId.value) ?? planView.value.steps[planView.value.cursor] ?? planView.value.steps[0] ?? null)
+const following = computed(() => !planView.value.steps.some((s) => s.id === pickedId.value))
+function showStep(i: number) {
+  const s = planView.value.steps[i]
+  if (!s) return
+  // Picking the step the run is in is the same as following it.
+  pickedId.value = i === planView.value.cursor ? '' : s.id
+  view.value = 'board'
+}
+const neighbour = (by: -1 | 1) => (selected.value ? (planView.value.steps[selected.value.index + by] ?? null) : null)
+
+const STATE_TONE: Record<RunSetupStepState, { dot: string; text: string }> = {
+  done: { dot: 'bg-success', text: 'text-success' },
+  skipped: { dot: 'bg-neutral-400', text: 'text-dimmed' },
+  running: { dot: 'bg-info', text: 'text-info' },
+  next: { dot: 'bg-info/50', text: 'text-info' },
+  paused: { dot: 'bg-warning', text: 'text-warning' },
+  you: { dot: 'bg-warning', text: 'text-warning' },
+  resume: { dot: 'bg-warning', text: 'text-warning' },
+  todo: { dot: 'bg-neutral-300', text: 'text-muted' },
+}
+const TICKET_STATE: Record<RunSetupTicketState, { icon: string; tone: string; label: string }> = {
+  done: { icon: 'i-lucide-circle-check', tone: 'text-success', label: 'done' },
+  running: { icon: 'i-lucide-loader-circle', tone: 'text-info', label: 'in progress' },
+  stalled: { icon: 'i-lucide-alarm-clock', tone: 'text-warning', label: 'session stopped — the run checks in with it' },
+  queued: { icon: 'i-lucide-list-ordered', tone: 'text-amber-600', label: 'queued' },
+  you: { icon: 'i-lucide-hand', tone: 'text-warning', label: 'waiting on you' },
+  todo: { icon: 'i-lucide-circle-dashed', tone: 'text-dimmed', label: 'to do' },
+}
+const MODEL_TONE: Record<PlanModel, string> = {
+  fable: 'bg-violet-500/15 text-violet-600 dark:text-violet-300',
+  opus: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+  sonnet: 'bg-teal-500/15 text-teal-700 dark:text-teal-300',
+  haiku: 'bg-neutral-500/15 text-neutral-600 dark:text-neutral-300',
+}
+const RISK_TONE = { low: 'text-success', medium: 'text-warning', high: 'text-error' } as const
+
+// A step row's time: what it took, else what it is predicted to take.
+const rowTime = (s: RunSetupStep) => (s.took != null ? minutesText(s.took) : s.est != null ? `≈${minutesText(s.est)}` : '')
+const ticketTime = (t: RunSetupTicket) => {
+  const predicted = t.est != null ? `predicted ${minutesText(t.est)}` : 'no prediction'
+  if (t.state === 'done') return t.actual != null ? `took ${minutesText(t.actual)} · ${predicted}` : predicted
+  if (t.elapsed != null) return `${minutesText(t.elapsed)} so far · ${predicted}`
+  return predicted
+}
+// Paused by hand and not HITL: the run dispatches it itself once unpaused.
+const pausedOnly = (key: string) => {
+  const t = byKey.value.get(key)
+  return !!t && !isHitl(t)
+}
+// The selected implement step's tickets, by who runs them: its own agents in queue order, then each orchestrator's.
+const sections = computed(() => {
+  const s = selected.value
+  if (!s || s.kind !== 'implement') return []
+  const queueHint = !s.soloSlots
+    ? `none can run beside ${s.groups.length} orchestrators`
+    : s.solo.length > s.soloSlots
+      ? `${s.soloSlots} at once, in this order — at most ${STEP_SESSIONS_MAX} sessions run at once in a step (an orchestrator counts as one); the rest start as sessions free`
+      : 'all start when the step does'
+  return [
+    ...(s.solo.length ? [{ title: 'Own agent each', hint: queueHint, error: !s.soloSlots, icon: 'i-lucide-user-round', queue: true, tickets: s.solo }] : []),
+    ...s.groups.map((g) => ({ title: `Orchestrator ${g.n}`, hint: `Fable 5.2 working these through ${g.runnerText} subagents, ${g.budget} in flight`, error: false, icon: 'i-lucide-bot', queue: false, tickets: g.tickets })),
+  ]
+})
+// The implement steps a review reads.
+const reads = computed(() => {
+  const s = selected.value
+  if (!s?.review) return []
+  return planView.value.steps.filter((x) => x.index > s.review!.fromStep && x.index < s.index && x.kind === 'implement')
+})
 
 // ── The modal ──────────────────────────────────────────────────────────────
 const open = ref(false)
@@ -251,6 +322,8 @@ const reviewers = ref(PLAN_REVIEWERS_MIN)
 const base = ref('')
 const review = ref({ ...REVIEW_DEFAULT, arch: null as Runner | null })
 const note = ref('')
+const verify = ref<MergeVerify>(MERGE_VERIFY_DEFAULT)
+const verifyWhy = ref('')
 const position = ref(0)
 
 function reset() {
@@ -267,6 +340,8 @@ function reset() {
   base.value = ''
   review.value = { ...REVIEW_DEFAULT, arch: null }
   note.value = ''
+  verify.value = MERGE_VERIFY_DEFAULT
+  verifyWhy.value = ''
 }
 function startAdd(k: PlanStepKind) {
   reset()
@@ -274,7 +349,9 @@ function startAdd(k: PlanStepKind) {
   kind.value = k
   position.value = draft.value.steps.length
   if (k === 'merge') {
-    draft.value.steps.push(newPlanStep(draft.value, 'merge'))
+    const step = newPlanStep(draft.value, 'merge')
+    draft.value.steps.push(step)
+    pickedId.value = step.id
     void save()
     return
   }
@@ -299,6 +376,8 @@ function startEdit(step: PlanStep, i: number) {
   base.value = step.base
   review.value = { ...step.review, arch: step.review.arch ? { ...step.review.arch } : null }
   note.value = step.note
+  verify.value = step.verify
+  verifyWhy.value = step.verifyWhy
   wizard.value = step.kind === 'implement' ? 2 : 0
   open.value = true
 }
@@ -411,6 +490,8 @@ const built = computed<PlanStep>(() => {
     base: kind.value === 'review' ? base.value : '',
     review: kind.value === 'review' ? { ...review.value, arch: review.value.arch ? { ...review.value.arch } : null } : stepBase.review,
     note: kind.value === 'gate' ? note.value.trim() : '',
+    verify: kind.value === 'merge' ? verify.value : MERGE_VERIFY_DEFAULT,
+    verifyWhy: kind.value === 'merge' ? verifyWhy.value.trim().slice(0, MERGE_VERIFY_WHY_MAX) : '',
   }
 })
 const previewPlan = computed<RunPlan>(() => {
@@ -418,6 +499,12 @@ const previewPlan = computed<RunPlan>(() => {
   steps.splice(Math.min(position.value, steps.length), 0, built.value)
   return { steps }
 })
+// Where the merge being edited would sit: on the floor (the last merge before a review, or the plan's last) it runs the full gate whatever is picked.
+const previewFloorNote = computed(() => mergeVerifyFloorNote(mergeVerifyFloor(previewPlan.value, previewPlan.value.steps.findIndex((s) => s.id === built.value.id))))
+const verifyItems: Array<{ value: MergeVerify; label: string; hint: string }> = [
+  { value: 'full', label: 'Full gate', hint: "The codebase's whole pre-PR gate on the merged tip — every suite." },
+  { value: 'light', label: 'Light check', hint: "Lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs at a later merge." },
+]
 const previewProblems = computed(() => planProblems(previewPlan.value, planTickets.value, { frozen: frozen.value }).filter((p) => p.stepId === built.value.id))
 const summary = computed(() => (kind.value === 'implement' ? implementSummary(built.value, runDefault.value) : reviewSummary(built.value)))
 const builtShapeLabel = computed(() => stepShapeLabel(built.value, runDefault.value))
@@ -428,6 +515,8 @@ const positionItems = computed(() => {
 const readsSliceAt = (pos: number) => previewPlan.value.steps.slice(0, pos).some((s) => s.kind === 'implement')
 
 async function confirm() {
+  // The step just added or edited is the one to look at.
+  pickedId.value = built.value.id
   draft.value = previewPlan.value
   open.value = false
   await save()
@@ -509,7 +598,7 @@ const startBlocker = computed(() => {
   if (!p.integrationBranch) return 'Cut an integration branch first (the Branch button) — merges land on it.'
   if (loopRunning.value) return 'The jButton loop is running — turn it off to run a plan instead.'
   if (!canResume.value && !draft.value.steps.some((s) => s.kind === 'implement')) return 'Add an implement step — nothing would run.'
-  if (problems.value.length) return 'Fix the problems on the cards first.'
+  if (problems.value.length) return 'Fix the problems on the steps first.'
   return ''
 })
 const resumeLabel = computed(() => (canResume.value ? `Continue plan · step ${resumeStart.value!.cursor + 1}` : 'Continue plan'))
@@ -531,100 +620,147 @@ async function resumeRun() {
 </script>
 
 <template>
-  <section class="flex flex-col gap-3">
-    <!-- Header: the view's controls only -->
-    <div class="flex flex-wrap items-center gap-2 rounded-lg border border-default bg-elevated/30 px-4 py-2.5 text-sm">
-      <UIcon name="i-lucide-list-ordered" class="size-4 text-primary" />
-      <span class="font-semibold">Run setup</span>
-      <UBadge color="neutral" variant="subtle" size="sm">{{ draft.steps.length }} step{{ draft.steps.length === 1 ? '' : 's' }}</UBadge>
-      <UBadge v-if="unplaced.length" color="warning" variant="subtle" size="sm">{{ unplaced.length }} open ticket{{ unplaced.length === 1 ? '' : 's' }} not in the plan</UBadge>
-      <div class="flex overflow-hidden rounded-md border border-default text-xs" role="tablist" aria-label="Board or graph">
-        <button type="button" role="tab" class="flex items-center gap-1 px-2 py-1" :class="view === 'board' ? 'bg-primary text-inverted' : 'text-muted hover:bg-elevated'" :aria-selected="view === 'board'" @click="view = 'board'"><UIcon name="i-lucide-layout-list" class="size-3.5" /> Board</button>
-        <button type="button" role="tab" class="flex items-center gap-1 px-2 py-1" :class="view === 'graph' ? 'bg-primary text-inverted' : 'text-muted hover:bg-elevated'" :aria-selected="view === 'graph'" @click="view = 'graph'"><UIcon name="i-lucide-git-fork" class="size-3.5" /> Graph</button>
-      </div>
-      <UBadge v-if="planRunning" color="success" variant="subtle" size="sm" icon="i-lucide-lock">running · step {{ (auto?.cursor ?? 0) + 1 }} of {{ draft.steps.length }} · locked</UBadge>
-      <UBadge v-if="needsYouAt >= 0" color="warning" variant="solid" size="sm" icon="i-lucide-hand">step {{ needsYouAt + 1 }} {{ needsYou!.only ? 'is waiting on you' : 'needs you' }}</UBadge>
-      <UBadge v-else-if="canResume" color="warning" variant="subtle" size="sm" icon="i-lucide-octagon-pause">stopped · continues at step {{ resumeStart!.cursor + 1 }} of {{ draft.steps.length }}</UBadge>
-      <UBadge v-else-if="building" color="primary" variant="subtle" size="sm" icon="i-lucide-loader-circle" :ui="{ leadingIcon: 'animate-spin' }">Fable 5.2 is building the plan · read-only</UBadge>
-      <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
-        <!-- running: the one way to edit is to stop -->
-        <template v-if="planRunning">
-          <UTooltip text="Stops the run now and unlocks the plan. To finish the step in progress first, use Stop after this step on the strip above.">
-            <UButton icon="i-lucide-lock-open" color="warning" variant="soft" size="sm" :loading="busy === 'off'" @click="unlockAndStop">Unlock &amp; stop</UButton>
-          </UTooltip>
+  <section class="grid items-start gap-6 lg:grid-cols-[19rem_minmax(0,1fr)]">
+    <!-- Left: the whole plan — where it is, its buttons, every step as one row -->
+    <aside class="rounded-lg border border-default lg:sticky lg:top-4">
+      <div class="border-b border-default p-3">
+        <div class="flex items-center gap-2">
+          <p class="text-xs font-medium uppercase tracking-wide text-muted">Run plan</p>
+          <UTooltip v-if="planRunning" text="Locked while it runs"><UIcon name="i-lucide-lock" class="size-3.5 text-dimmed" /></UTooltip>
+          <div class="ml-auto flex overflow-hidden rounded-md border border-default text-xs" role="tablist" aria-label="Steps or graph">
+            <button type="button" role="tab" class="flex items-center gap-1 px-2 py-0.5" :class="view === 'board' ? 'bg-elevated font-medium' : 'text-muted hover:bg-elevated/50'" :aria-selected="view === 'board'" @click="view = 'board'"><UIcon name="i-lucide-layout-list" class="size-3.5" /> Steps</button>
+            <button type="button" role="tab" class="flex items-center gap-1 px-2 py-0.5" :class="view === 'graph' ? 'bg-elevated font-medium' : 'text-muted hover:bg-elevated/50'" :aria-selected="view === 'graph'" @click="view = 'graph'"><UIcon name="i-lucide-git-fork" class="size-3.5" /> Graph</button>
+          </div>
+        </div>
+        <p class="mt-1.5 text-sm">{{ building ? 'Fable 5.2 is building the plan — read-only until it reports back.' : planView.status }}</p>
+        <template v-if="planView.totals.tickets">
+          <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-elevated">
+            <div class="h-full rounded-full bg-success transition-all" :style="{ width: `${(planView.totals.done / planView.totals.tickets) * 100}%` }" />
+          </div>
+          <p class="mt-1 text-xs text-muted">{{ planView.totals.done }} of {{ planView.totals.tickets }} tickets done</p>
         </template>
+        <button v-if="needsYouAt >= 0" type="button" class="mt-2 flex w-full items-center gap-1.5 rounded-md border border-warning bg-warning/10 px-2 py-1 text-left text-xs font-medium" @click="showStep(needsYouAt)">
+          <UIcon name="i-lucide-hand" class="size-3.5 shrink-0 text-warning" />Step {{ needsYouAt + 1 }} {{ needsYou!.only ? 'is waiting on you' : 'needs you' }}
+        </button>
+
+        <!-- running: the one way to edit is to stop -->
+        <UTooltip v-if="planRunning" text="Stops the run now and unlocks the plan. To finish the step in progress first, use Stop after this step on the strip above.">
+          <UButton block class="mt-3" icon="i-lucide-lock-open" color="warning" variant="soft" size="sm" :loading="busy === 'off'" @click="unlockAndStop">Unlock &amp; stop</UButton>
+        </UTooltip>
         <!-- building: the agent owns the draft -->
         <template v-else-if="building">
-          <span class="text-xs text-muted">since {{ new Date(project.runPlanBuild!.startedAt).toLocaleTimeString() }} · pane {{ project.runPlanBuild!.agent }}</span>
-          <UButton icon="i-lucide-x" color="neutral" variant="soft" size="sm" :loading="buildBusy === 'cancel'" @click="cancelBuild">Cancel build</UButton>
+          <UButton block class="mt-3" icon="i-lucide-x" color="neutral" variant="soft" size="sm" :loading="buildBusy === 'cancel'" @click="cancelBuild">Cancel build</UButton>
+          <p class="mt-1.5 text-xs text-muted">since {{ new Date(project.runPlanBuild!.startedAt).toLocaleTimeString() }} · pane {{ project.runPlanBuild!.agent }}</p>
         </template>
         <template v-else>
-          <span v-if="startBlocker" class="text-xs text-warning">{{ startBlocker }}</span>
-          <UButton v-if="draft.steps.length" size="xs" variant="ghost" color="neutral" icon="i-lucide-eraser" @click="clearPlan">Clear</UButton>
-          <UTooltip :text="buildBlocker || 'One Fable 5.2 session (high effort) reads the project, its docs, every open ticket and the code, and writes the plan — who runs what, on which model and effort, with merges, reviews and gates where they belong'">
-            <UButton icon="i-lucide-wand-sparkles" color="primary" variant="soft" size="sm" :loading="buildBusy === 'build'" :disabled="!!buildBlocker || !!busy" @click="buildWithAgent">Build with Fable</UButton>
+          <UTooltip v-if="canResume" :text="startBlocker || `Pick the plan up where the run stopped ${stoppedAgo}: steps ${resumeStart!.cursor} and before stay done, step ${resumeStart!.cursor + 1} runs next; the plan locks until the run ends`">
+            <UButton block class="mt-3" icon="i-lucide-step-forward" color="success" size="sm" :loading="busy === 'resume'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="resumeRun">{{ resumeLabel }}</UButton>
           </UTooltip>
-          <template v-if="canResume">
-            <UTooltip :text="startBlocker || `Start the plan again from step 1 — the run stopped ${stoppedAgo} is forgotten`">
-              <UButton icon="i-lucide-rotate-ccw" color="neutral" variant="soft" size="sm" :loading="busy === 'plan'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="start">Start from the top</UButton>
-            </UTooltip>
-            <UTooltip :text="startBlocker || `Pick the plan up where the run stopped ${stoppedAgo}: steps ${resumeStart!.cursor} and before stay done, step ${resumeStart!.cursor + 1} runs next; the plan locks until the run ends`">
-              <UButton icon="i-lucide-step-forward" color="success" size="sm" :loading="busy === 'resume'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="resumeRun">{{ resumeLabel }}</UButton>
-            </UTooltip>
-          </template>
           <UTooltip v-else :text="startBlocker || 'Start the plan — the jButton turns on and walks it; the plan locks until the run ends, and the run ends by pushing the branch and opening its roll-up PR'">
-            <UButton icon="i-lucide-play" color="success" size="sm" :loading="busy === 'plan'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="start">Start plan</UButton>
+            <UButton block class="mt-3" icon="i-lucide-play" color="success" size="sm" :loading="busy === 'plan'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="start">Start plan</UButton>
           </UTooltip>
+          <p v-if="startBlocker" class="mt-1.5 text-xs text-warning">{{ startBlocker }}</p>
+          <div class="-mx-1.5 mt-1.5 flex flex-wrap">
+            <UTooltip v-if="canResume" :text="startBlocker || `Start the plan again from step 1 — the run stopped ${stoppedAgo} is forgotten`">
+              <UButton size="xs" variant="ghost" color="neutral" icon="i-lucide-rotate-ccw" :loading="busy === 'plan'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="start">Start from the top</UButton>
+            </UTooltip>
+            <UTooltip :text="buildBlocker || 'One Fable 5.2 session (high effort) reads the project, its docs, every open ticket and the code, and writes the plan — who runs what, on which model and effort, with merges, reviews and gates where they belong'">
+              <UButton size="xs" variant="ghost" color="neutral" icon="i-lucide-wand-sparkles" :loading="buildBusy === 'build'" :disabled="!!buildBlocker || !!busy" @click="buildWithAgent">Build with Fable</UButton>
+            </UTooltip>
+            <UButton v-if="draft.steps.length" size="xs" variant="ghost" color="neutral" icon="i-lucide-eraser" @click="clearPlan">Clear</UButton>
+          </div>
         </template>
       </div>
-    </div>
 
-    <!-- The graph: every step, ticket, orchestrator box, review range and blocker arrow at once -->
-    <div v-if="view === 'graph' && draft.steps.length" class="w-full">
-      <RunPlanGraph
-        :plan="draft"
-        :info="graphInfo"
-        :run-default="runDefault"
-        :states="graphStates"
-        :records="graphRecords"
-        :slice-docs="graphSliceDocs"
-        :editable="editable"
-        @edit="editAt"
-        @open="openKey"
-      />
-      <ul v-if="problems.length && editable" class="mt-2 text-xs text-error">
-        <li v-for="(p, n) in problems" :key="n">⚠ {{ p.message }}</li>
-      </ul>
-    </div>
+      <!-- every step, one row -->
+      <ol class="max-h-[60vh] overflow-y-auto p-1.5">
+        <li v-for="s in planView.steps" :key="s.id">
+          <button
+            type="button"
+            class="flex w-full items-center gap-2 rounded-md border-l-2 px-2 text-left"
+            :class="[
+              view === 'board' && selected?.id === s.id ? 'border-primary bg-elevated' : 'border-transparent hover:bg-elevated/50',
+              s.kind === 'implement' || s.kind === 'review' ? 'py-1.5 text-sm' : 'py-1 text-xs text-muted',
+            ]"
+            :aria-current="view === 'board' && selected?.id === s.id ? 'step' : undefined"
+            @click="showStep(s.index)"
+          >
+            <span class="w-4 shrink-0 text-right text-[11px] tabular-nums text-dimmed">{{ s.index + 1 }}</span>
+            <UIcon v-if="s.state === 'done'" name="i-lucide-check" class="size-3.5 shrink-0 text-success" />
+            <UIcon v-else-if="s.state === 'running'" name="i-lucide-loader-circle" class="size-3.5 shrink-0 animate-spin text-info" />
+            <UIcon v-else-if="s.state === 'you' || s.state === 'paused'" name="i-lucide-hand" class="size-3.5 shrink-0 text-warning" />
+            <UIcon v-else-if="s.state === 'resume'" name="i-lucide-step-forward" class="size-3.5 shrink-0 text-warning" />
+            <UIcon v-else :name="STEP_ICONS[s.kind]" class="size-3.5 shrink-0" :class="s.state === 'next' ? 'text-info' : 'text-dimmed'" />
+            <span class="min-w-0 flex-1 truncate" :class="[(s.state === 'done' || s.state === 'skipped') && 'text-muted', (s.kind === 'implement' || s.kind === 'review') && s.state !== 'done' && s.state !== 'skipped' && 'font-medium']">{{ s.title }}</span>
+            <UIcon v-if="s.problems.length && !locked(s.index)" name="i-lucide-triangle-alert" class="size-3.5 shrink-0 text-error" />
+            <span class="shrink-0 text-[11px] tabular-nums text-dimmed">{{ rowTime(s) }}</span>
+          </button>
+        </li>
+        <li v-if="!planView.steps.length" class="px-2 py-6 text-center text-xs text-muted">No steps yet.</li>
+      </ol>
 
-    <!-- The board -->
-    <div class="mx-auto flex w-full max-w-3xl flex-col gap-2">
-      <div
-        v-for="(step, i) in draft.steps"
-        v-show="view === 'board'"
-        :key="step.id"
-        class="rounded-lg border bg-default px-4 py-3 transition"
-        :class="[
-          stepState(i)?.color === 'info' ? 'border-info ring-2 ring-info/30' : stepState(i)?.color === 'success' ? 'border-success/50 bg-success/5' : stepState(i)?.color === 'warning' ? 'border-warning' : 'border-default',
-          problemsOf(step.id).length && !locked(i) && 'border-error/60',
-          i === needsYouAt && 'ring-2 ring-warning/40',
-          !locked(i) && 'cursor-pointer hover:ring-2 hover:ring-primary/40',
-        ]"
-        :role="locked(i) ? undefined : 'button'"
-        @click="startEdit(step, i)"
-      >
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="flex size-6 items-center justify-center rounded-full bg-elevated text-xs font-medium tabular-nums">{{ i + 1 }}</span>
-          <UIcon :name="STEP_ICONS[step.kind]" class="size-4 text-muted" />
-          <span class="font-medium capitalize">{{ step.kind }}</span>
-          <span class="text-xs text-muted">· {{ stepSummary(step) }}</span>
-          <UBadge v-if="stepState(i)" :color="stepState(i)!.color" variant="subtle" size="xs" class="ml-auto">{{ stepState(i)!.label }}</UBadge>
-          <UIcon v-else-if="locked(i)" name="i-lucide-lock" class="ml-auto size-3.5 text-dimmed" />
-          <UIcon v-else name="i-lucide-pencil" class="ml-auto size-3.5 text-dimmed" />
+      <!-- Add — the only way a step gets on the plan -->
+      <div v-if="editable" class="flex flex-wrap items-center gap-1 border-t border-default p-2">
+        <UButton size="xs" :icon="STEP_ICONS.implement" @click="startAdd('implement')">Add implement step</UButton>
+        <UButton size="xs" variant="soft" color="neutral" :icon="STEP_ICONS.merge" @click="startAdd('merge')">Merge</UButton>
+        <UButton size="xs" variant="soft" color="neutral" :icon="STEP_ICONS.review" @click="startAdd('review')">Review</UButton>
+        <UButton size="xs" variant="soft" color="neutral" :icon="STEP_ICONS.gate" @click="startAdd('gate')">Gate</UButton>
+      </div>
+
+      <!-- open tickets the plan leaves out -->
+      <div v-if="unplaced.length" class="border-t border-default p-3">
+        <p class="text-xs font-medium text-warning">{{ unplaced.length }} open ticket{{ unplaced.length === 1 ? '' : 's' }} not in the plan</p>
+        <ul class="mt-1 max-h-32 overflow-y-auto">
+          <li v-for="t in unplaced" :key="t.id" class="flex items-center gap-1.5 py-0.5 text-xs">
+            <button type="button" class="shrink-0 font-mono text-muted hover:underline" @click="openEditTicket(t)">{{ t.key }}</button>
+            <span class="min-w-0 truncate text-muted">{{ t.title }}</span>
+          </li>
+        </ul>
+      </div>
+    </aside>
+
+    <!-- Right: one step in full — or the whole plan as a graph -->
+    <div class="min-w-0">
+      <UAlert v-if="planWide.length && editable" class="mb-4" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="planWide.map((p) => p.message).join(' ')" />
+      <p v-if="building" class="mb-4 flex items-center justify-center gap-2 rounded-lg border border-dashed border-primary/40 px-4 py-4 text-center text-sm text-muted">
+        <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin text-primary" /> Fable 5.2 is reading the project and writing the plan in herdr; the steps appear here as it saves them.
+      </p>
+
+      <!-- The graph: every step, ticket, orchestrator box, review range and blocker arrow at once -->
+      <div v-if="view === 'graph' && draft.steps.length" class="w-full">
+        <RunPlanGraph
+          :plan="draft"
+          :info="graphInfo"
+          :run-default="runDefault"
+          :states="graphStates"
+          :records="graphRecords"
+          :slice-docs="graphSliceDocs"
+          :editable="editable"
+          @edit="editAt"
+          @open="openKey"
+        />
+        <ul v-if="problems.length && editable" class="mt-2 text-xs text-error">
+          <li v-for="(p, n) in problems" :key="n">⚠ {{ p.message }}</li>
+        </ul>
+      </div>
+
+      <!-- One step -->
+      <article v-else-if="selected">
+        <div class="flex flex-wrap items-start gap-3">
+          <div class="min-w-0 flex-1">
+            <p class="flex flex-wrap items-center gap-2 text-xs text-muted">
+              Step {{ selected.index + 1 }} of {{ planView.steps.length }}
+              <span v-if="selected.stateLabel" class="flex items-center gap-1 font-medium" :class="STATE_TONE[selected.state].text"><span class="size-1.5 rounded-full" :class="STATE_TONE[selected.state].dot" />{{ selected.stateLabel }}</span>
+              <button v-if="!following && planView.cursor >= 0" type="button" class="underline decoration-dotted underline-offset-2 hover:text-default" @click="pickedId = ''">back to step {{ planView.cursor + 1 }}</button>
+            </p>
+            <h2 class="mt-0.5 flex items-center gap-2 text-xl font-semibold"><UIcon :name="STEP_ICONS[selected.kind]" class="size-5 shrink-0 text-muted" />{{ selected.title }}</h2>
+            <p class="mt-1 text-sm text-muted">{{ selected.line }}</p>
+          </div>
+          <UButton v-if="!locked(selected.index)" size="xs" color="neutral" variant="soft" icon="i-lucide-pencil" @click="startEdit(selected.step, selected.index)">Edit step</UButton>
         </div>
 
         <!-- the run is waiting on the human here: say so, and launch from here -->
-        <div v-if="i === needsYouAt" class="mt-2 rounded-md border border-warning bg-warning/10 px-2.5 py-2" role="alert" @click.stop>
+        <div v-if="selected.index === needsYouAt" class="mt-4 rounded-md border border-warning bg-warning/10 px-3 py-2.5" role="alert">
           <div class="flex flex-wrap items-center gap-2">
             <UIcon name="i-lucide-hand" class="size-4 shrink-0 text-warning" />
             <p class="min-w-0 flex-1 text-sm">
@@ -634,88 +770,123 @@ async function resumeRun() {
                 <span v-if="herdrDown" class="text-warning">herdr isn't running — start it to launch.</span>
               </span>
             </p>
-            <UButton v-if="unlaunched.length > 1" size="xs" color="warning" icon="i-lucide-terminal" :loading="launching === 'all'" :disabled="!herdrUp || !!launching" @click.stop="launch()">Launch all {{ unlaunched.length }} in herdr</UButton>
+            <UButton v-if="unlaunched.length > 1" size="xs" color="warning" icon="i-lucide-terminal" :loading="launching === 'all'" :disabled="!herdrUp || !!launching" @click="launch()">Launch all {{ unlaunched.length }} in herdr</UButton>
           </div>
           <!-- a step with no ticket rows of its own (a review's fixes): the launcher's rows go here -->
-          <ul v-if="step.kind !== 'implement'" class="mt-1.5 flex flex-col gap-1">
+          <ul v-if="selected.kind !== 'implement'" class="mt-1.5 flex flex-col gap-1">
             <li v-for="r in humanRows" :key="r.ticket.key" class="flex items-center gap-1.5 text-sm">
-              <NuxtLink :to="`/tickets/${r.ticket.key}`" class="font-mono text-xs text-muted hover:underline" @click.stop>{{ r.ticket.key }}</NuxtLink>
+              <NuxtLink :to="`/tickets/${r.ticket.key}`" class="font-mono text-xs text-muted hover:underline">{{ r.ticket.key }}</NuxtLink>
               <span class="min-w-0 flex-1 truncate">{{ r.ticket.title }}</span>
               <HitlLaunchButton :row="r" :herdr-up="herdrUp" :launching="launching" @launch="launch([r.ticket.key])" @focus="focusTab(r.tab!)" @unpause="unpause(r.ticket)" />
             </li>
           </ul>
         </div>
 
-        <!-- implement: the slice report it reads, then its agents -->
-        <template v-if="step.kind === 'implement'">
-          <div v-if="readsSlice(i)" class="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
-            <UIcon name="i-lucide-file-text" class="size-3.5 text-primary" />
-            <span class="text-muted">Starts by reading the slice report written after step {{ i }} (Opus 5.5 medium, facts only)</span>
-            <NuxtLink v-if="sliceDocOf(i)" :to="`/docs/${sliceDocOf(i)}`" class="font-mono text-primary hover:underline" @click.stop>{{ sliceDocOf(i) }} ↗</NuxtLink>
+        <!-- the step's numbers -->
+        <dl v-if="selected.kind !== 'gate'" class="mt-4 flex flex-wrap gap-x-8 gap-y-2 border-y border-default py-3 text-sm">
+          <div v-if="selected.sessions"><dt class="text-xs text-muted">Sessions at once</dt><dd class="font-medium tabular-nums">{{ selected.sessions }}</dd></div>
+          <div v-if="selected.kind === 'implement'"><dt class="text-xs text-muted">Predicted</dt><dd class="font-medium tabular-nums">{{ selected.est != null ? `≈${minutesText(selected.est)}` : '—' }}</dd></div>
+          <div v-if="selected.took != null"><dt class="text-xs text-muted">{{ selected.state === 'done' || selected.state === 'skipped' ? 'Took' : 'Running for' }}</dt><dd class="font-medium tabular-nums">{{ minutesText(selected.took) }}</dd></div>
+          <div v-if="selected.readsSlice">
+            <dt class="text-xs text-muted">Reads first</dt>
+            <dd class="font-medium">the slice report <NuxtLink v-if="selected.sliceDoc" :to="`/docs/${selected.sliceDoc}`" class="font-mono text-primary hover:underline">{{ selected.sliceDoc }} ↗</NuxtLink><span v-else class="font-normal text-muted">(written just before the step, Opus 5.5 medium, facts only)</span></dd>
           </div>
-          <div class="mt-2 grid gap-2" :class="stepGroups(step).length ? 'sm:grid-cols-2' : ''">
-            <div v-if="soloTickets(step).length" class="rounded-md bg-elevated/40 px-2.5 py-2">
-              <div class="mb-1 flex items-center gap-1 text-xs text-muted">
-                <UIcon name="i-lucide-user-round" class="size-3.5 text-primary" /> Own agent each
-                <span v-if="shapeOf(step).soloSlots === 0" class="text-error">· none can run beside {{ shapeOf(step).orchestrators }} orchestrators</span>
-                <span v-else-if="shapeOf(step).queued.length" :title="`At most ${STEP_SESSIONS_MAX} sessions run at once in a step (an orchestrator counts as one). The rest start, in this order, as sessions free.`">· {{ shapeOf(step).soloSlots }} at once, in this order</span>
-              </div>
-              <template v-for="(k, n) in soloTickets(step)" :key="k">
-                <div v-if="n === shapeOf(step).soloSlots && n > 0" class="my-1 flex items-center gap-2 text-[10px] uppercase tracking-wide text-amber-600">
-                  <span class="h-px flex-1 border-t border-dashed border-amber-500/60" />queued — start as sessions free<span class="h-px flex-1 border-t border-dashed border-amber-500/60" />
-                </div>
-                <div class="flex items-center gap-1.5 py-0.5 text-sm" :class="n >= shapeOf(step).soloSlots && 'opacity-75'">
-                <span class="w-4 shrink-0 text-right text-[10px] tabular-nums" :class="n >= shapeOf(step).soloSlots ? 'text-amber-600' : 'text-dimmed'">{{ n + 1 }}</span>
-                <NuxtLink :to="`/tickets/${k}`" class="font-mono text-xs text-muted hover:underline" @click.stop>{{ k }}</NuxtLink>
-                <span class="min-w-0 flex-1 truncate">{{ byKey.get(k)?.title ?? '(unknown)' }}</span>
-                <UBadge v-if="byKey.get(k) && isHitl(byKey.get(k)!)" color="warning" variant="subtle" size="xs">HITL · waits on you</UBadge>
-                <HitlLaunchButton v-if="i === needsYouAt && humanRow(k)" :row="humanRow(k)!" :herdr-up="herdrUp" :launching="launching" @launch="launch([k])" @focus="focusTab(humanRow(k)!.tab!)" @unpause="unpause(humanRow(k)!.ticket)" />
-                <UIcon v-if="byKey.get(k) && isFinished(byKey.get(k)!.status)" name="i-lucide-circle-check" class="size-3.5 shrink-0 text-success" />
-                <UTooltip v-if="problemsForTicket(k).length" :text="problemsForTicket(k).map((p) => p.message).join(' ')"><UIcon name="i-lucide-triangle-alert" class="size-3.5 shrink-0 text-error" /></UTooltip>
-                <span class="shrink-0 text-xs text-muted">{{ runnerLabel(soloRunner(step, k)) }}</span>
-                </div>
-              </template>
-            </div>
-            <div v-for="(e, gi) in groupEntries(step)" :key="gi" class="rounded-md bg-elevated/40 px-2.5 py-2">
-              <div class="mb-1 flex items-center gap-1 text-xs text-muted"><UIcon name="i-lucide-bot" class="size-3.5 text-primary" /> Orchestrator {{ gi + 1 }} · {{ runnerLabel(e.runner) }} subagents · {{ stepBudget(step) }} in flight</div>
-              <div v-for="k in e.tickets" :key="k" class="flex items-center gap-1.5 py-0.5 text-sm">
-                <NuxtLink :to="`/tickets/${k}`" class="font-mono text-xs text-muted hover:underline" @click.stop>{{ k }}</NuxtLink>
-                <span class="min-w-0 flex-1 truncate">{{ byKey.get(k)?.title ?? '(unknown)' }}</span>
-                <UBadge v-if="byKey.get(k) && isHitl(byKey.get(k)!)" color="warning" variant="subtle" size="xs">HITL · waits on you</UBadge>
-                <HitlLaunchButton v-if="i === needsYouAt && humanRow(k)" :row="humanRow(k)!" :herdr-up="herdrUp" :launching="launching" @launch="launch([k])" @focus="focusTab(humanRow(k)!.tab!)" @unpause="unpause(humanRow(k)!.ticket)" />
-                <UIcon v-if="byKey.get(k) && isFinished(byKey.get(k)!.status)" name="i-lucide-circle-check" class="size-3.5 shrink-0 text-success" />
-                <UTooltip v-if="problemsForTicket(k).length" :text="problemsForTicket(k).map((p) => p.message).join(' ')"><UIcon name="i-lucide-triangle-alert" class="size-3.5 shrink-0 text-error" /></UTooltip>
-              </div>
-            </div>
-            <span v-if="!step.tickets.length" class="text-xs text-dimmed">no tickets</span>
-          </div>
-        </template>
+          <div v-if="selected.merge"><dt class="text-xs text-muted">Tip check</dt><dd class="font-medium">{{ MERGE_VERIFY_LABELS[selected.merge.level] }}</dd></div>
+          <div v-if="selected.merge?.tip"><dt class="text-xs text-muted">Result</dt><dd class="font-medium" :class="selected.merge.tip.status === 'red' ? 'text-error' : selected.merge.tip.status === 'green' ? 'text-success' : ''">tip {{ selected.merge.tip.status }} · {{ MERGE_VERIFY_LABELS[selected.merge.tip.scope] }}</dd></div>
+          <div v-if="selected.review"><dt class="text-xs text-muted">Reviewers</dt><dd class="font-medium">{{ selected.review.reviewers }} × {{ selected.review.runnerText }}</dd></div>
+          <div v-if="selected.review?.archText"><dt class="text-xs text-muted">Architectural pass first</dt><dd class="font-medium">{{ selected.review.archText }}</dd></div>
+        </dl>
 
-        <!-- what a started step did -->
-        <div v-if="recordOf(i) && !recordOf(i)!.skipped" class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-          <NuxtLink v-if="recordOf(i)!.archReviewKey" :to="reviewPath(recordOf(i)!.archReviewKey!)" class="text-primary hover:underline" @click.stop>architectural review</NuxtLink>
-          <NuxtLink v-if="recordOf(i)!.reviewKey" :to="reviewPath(recordOf(i)!.reviewKey!)" class="text-primary hover:underline" @click.stop>review</NuxtLink>
-          <span v-if="recordOf(i)!.fixTickets.length">fixed: {{ recordOf(i)!.fixTickets.join(', ') }}</span>
-          <span v-if="recordOf(i)!.forced?.length">closed by the watchdog: {{ recordOf(i)!.forced!.join(', ') }}</span>
-        </div>
-        <ul v-if="problemsOf(step.id).length && !locked(i)" class="mt-1.5 text-xs text-error">
-          <li v-for="(p, n) in problemsOf(step.id)" :key="n">⚠ {{ p.message }}</li>
+        <ul v-if="selected.problems.length && !locked(selected.index)" class="mt-3 rounded-md border border-error/40 bg-error/5 px-3 py-2 text-sm text-error">
+          <li v-for="(m, n) in selected.problems" :key="n">⚠ {{ m }}</li>
         </ul>
-      </div>
 
-      <p v-if="!draft.steps.length && !building" class="rounded-lg border border-dashed border-default px-4 py-8 text-center text-sm text-muted">No steps yet. Add the first one below — or let Fable 5.2 build the plan.</p>
-      <p v-if="building" class="flex items-center justify-center gap-2 rounded-lg border border-dashed border-primary/40 px-4 py-4 text-center text-sm text-muted">
-        <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin text-primary" /> Fable 5.2 is reading the project and writing the plan in herdr; the steps appear here as it saves them.
-      </p>
-      <UAlert v-if="planWide.length && editable && view === 'board'" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="planWide.map((p) => p.message).join(' ')" />
+        <!-- implement: its own agents in queue order, then each orchestrator's tickets -->
+        <div v-for="sec in sections" :key="sec.title" class="mt-5">
+          <h3 class="flex flex-wrap items-center gap-x-1.5 text-sm font-semibold"><UIcon :name="sec.icon" class="size-4 text-primary" />{{ sec.title }} <span class="font-normal" :class="sec.error ? 'text-error' : 'text-muted'">— {{ sec.hint }}</span></h3>
+          <ul class="mt-2 divide-y divide-default rounded-lg border border-default">
+            <li v-for="t in sec.tickets" :key="t.key" class="flex gap-3 px-3 py-2.5" :class="t.waits && t.state === 'todo' && 'bg-elevated/30'">
+              <span class="flex w-5 shrink-0 flex-col items-center gap-1 pt-0.5">
+                <UTooltip :text="TICKET_STATE[t.state].label"><UIcon :name="TICKET_STATE[t.state].icon" class="size-4" :class="[TICKET_STATE[t.state].tone, t.state === 'running' && 'animate-spin']" /></UTooltip>
+                <span v-if="sec.queue" class="text-[10px] tabular-nums" :class="t.waits ? 'text-amber-600' : 'text-dimmed'">{{ t.place }}</span>
+              </span>
+              <div class="min-w-0 flex-1">
+                <p class="text-sm"><NuxtLink :to="`/tickets/${t.key}`" class="mr-1.5 font-mono text-xs text-muted hover:underline">{{ t.key }}</NuxtLink><span class="font-medium" :class="t.state === 'done' && 'text-muted'">{{ t.title }}</span></p>
+                <p class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
+                  <span :class="TICKET_STATE[t.state].tone">{{ TICKET_STATE[t.state].label }}</span>
+                  <span>· {{ ticketTime(t) }}</span>
+                  <template v-if="t.prediction"><span>· {{ t.prediction.weight }}</span><span :class="RISK_TONE[t.prediction.risk]">· {{ t.prediction.risk }} risk</span></template>
+                  <span v-if="t.waits && t.state !== 'done'" class="text-amber-600">· starts as a session frees</span>
+                  <span v-if="t.blockers.length">· after {{ t.blockers.join(', ') }}</span>
+                </p>
+                <p v-if="t.prediction?.why" class="mt-1 text-xs leading-relaxed text-muted">{{ t.prediction.why }}</p>
+                <template v-if="!locked(selected.index)"><p v-for="(m, n) in t.problems" :key="n" class="mt-1 text-xs text-error">⚠ {{ m }}</p></template>
+              </div>
+              <div class="flex shrink-0 flex-col items-end gap-1">
+                <span v-if="!t.group" class="rounded px-1.5 py-0.5 text-[11px]" :class="MODEL_TONE[t.runner.model]">{{ t.runnerText }}</span>
+                <HitlLaunchButton v-if="selected.index === needsYouAt && humanRow(t.key)" :row="humanRow(t.key)!" :herdr-up="herdrUp" :launching="launching" @launch="launch([t.key])" @focus="focusTab(humanRow(t.key)!.tab!)" @unpause="unpause(humanRow(t.key)!.ticket)" />
+                <UBadge v-else-if="t.hitl && t.state !== 'done'" color="warning" variant="subtle" size="xs">{{ pausedOnly(t.key) ? 'paused · the run waits' : 'HITL · waits on you' }}</UBadge>
+              </div>
+            </li>
+          </ul>
+        </div>
+        <p v-if="selected.kind === 'implement' && !selected.tickets.length" class="mt-5 text-sm text-dimmed">No tickets in this step.</p>
+        <p v-if="selected.record?.forced?.length" class="mt-3 text-xs text-warning">Closed by the watchdog: {{ selected.record.forced.join(', ') }}</p>
 
-      <!-- Add — the only affordance on the board -->
-      <div v-if="editable" class="flex flex-wrap items-center justify-center gap-1.5 pt-1">
-        <UButton size="sm" :icon="STEP_ICONS.implement" @click="startAdd('implement')">Add implement step</UButton>
-        <UButton size="sm" variant="soft" color="neutral" :icon="STEP_ICONS.merge" @click="startAdd('merge')">Merge</UButton>
-        <UButton size="sm" variant="soft" color="neutral" :icon="STEP_ICONS.review" @click="startAdd('review')">Review</UButton>
-        <UButton size="sm" variant="soft" color="neutral" :icon="STEP_ICONS.gate" @click="startAdd('gate')">Gate</UButton>
-      </div>
+        <!-- merge: what lands, then the check on the merged tip and why it is that level -->
+        <div v-if="selected.merge" class="mt-5 grid gap-5 sm:grid-cols-2">
+          <div>
+            <h3 class="text-sm font-semibold">Lands</h3>
+            <ul v-if="selected.merge.lands.length" class="mt-2 space-y-1">
+              <li v-for="k in selected.merge.lands" :key="k" class="flex items-center gap-2 text-sm"><NuxtLink :to="`/tickets/${k}`" class="shrink-0 font-mono text-xs text-muted hover:underline">{{ k }}</NuxtLink><span class="min-w-0 truncate">{{ byKey.get(k)?.title }}</span></li>
+            </ul>
+            <p v-else class="mt-2 text-sm text-muted">Every open PR the plan's tickets have so far. Skipped when there is none.</p>
+          </div>
+          <div>
+            <h3 class="text-sm font-semibold">Then checks the merged tip</h3>
+            <p class="mt-2 text-sm text-muted">{{ selected.merge.level === 'light' ? "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs at a later merge." : "Full gate: the codebase's whole pre-PR gate on the merged tip — every suite." }}</p>
+            <p v-if="selected.merge.asked === 'light' && selected.merge.floorNote" class="mt-1.5 text-sm text-warning">Set to light, but {{ selected.merge.floorNote.replace('Full gate: ', '').replace(/\.$/, '') }} — it runs the full gate.</p>
+            <p v-else-if="selected.merge.why" class="mt-1.5 border-l-2 border-default pl-2 text-sm">{{ selected.merge.why }}</p>
+          </div>
+        </div>
+
+        <!-- review: what it reads, and what came of it -->
+        <div v-if="selected.review" class="mt-5 grid gap-5 sm:grid-cols-2">
+          <div>
+            <h3 class="text-sm font-semibold">Reads</h3>
+            <p class="mt-1 text-xs text-muted">{{ selected.review.range }}</p>
+            <ul class="mt-2 space-y-1">
+              <li v-for="r in reads" :key="r.id" class="text-sm"><button type="button" class="text-primary hover:underline" @click="showStep(r.index)">Step {{ r.index + 1 }}</button> <span class="font-mono text-xs text-muted">{{ r.tickets.map((t) => t.key).join(' ') }}</span></li>
+            </ul>
+          </div>
+          <div>
+            <h3 class="text-sm font-semibold">What comes of it</h3>
+            <p class="mt-2 text-sm text-muted">
+              <template v-if="selected.review.archText">The architectural reviewer goes first: its architectural findings must be fixed and merged before the others read. Then findings</template><template v-else>Findings</template>
+              every reviewer raises are filed as tickets, fixed and merged — all inside this step.
+            </p>
+            <p v-if="selected.review.archReviewKey || selected.review.reviewKey || selected.review.fixTickets.length" class="mt-2 flex flex-wrap gap-x-3 text-sm">
+              <NuxtLink v-if="selected.review.archReviewKey" :to="reviewPath(selected.review.archReviewKey)" class="text-primary hover:underline">architectural review ↗</NuxtLink>
+              <NuxtLink v-if="selected.review.reviewKey" :to="reviewPath(selected.review.reviewKey)" class="text-primary hover:underline">review room ↗</NuxtLink>
+              <span v-if="selected.review.fixTickets.length">fixed: {{ selected.review.fixTickets.join(', ') }}</span>
+            </p>
+          </div>
+        </div>
+
+        <!-- gate -->
+        <div v-if="selected.kind === 'gate'" class="mt-5 rounded-lg border border-default p-4">
+          <p class="text-sm">{{ selected.note || 'The run stops here until you press Continue.' }}</p>
+          <UButton v-if="atGate(selected.index)" class="mt-3" size="sm" color="success" icon="i-lucide-play" :loading="busy === 'continue'" @click="continueGate(project).catch(() => {})">Continue</UButton>
+        </div>
+
+        <!-- the steps either side -->
+        <div class="mt-8 flex items-center justify-between gap-4 border-t border-default pt-3 text-sm">
+          <button v-if="neighbour(-1)" type="button" class="min-w-0 truncate text-muted hover:text-default" @click="showStep(selected.index - 1)">← {{ selected.index }} · {{ neighbour(-1)!.title }}</button><span v-else />
+          <button v-if="neighbour(1)" type="button" class="min-w-0 truncate text-muted hover:text-default" @click="showStep(selected.index + 1)">{{ selected.index + 2 }} · {{ neighbour(1)!.title }} →</button>
+        </div>
+      </article>
+
+      <p v-else-if="!building" class="rounded-lg border border-dashed border-default px-4 py-12 text-center text-sm text-muted">No steps yet. Add the first one on the left — or let Fable 5.2 build the plan.</p>
     </div>
 
     <!-- The modal -->
@@ -842,7 +1013,7 @@ async function resumeRun() {
               <p class="font-medium">{{ summary }}</p>
               <p class="mt-0.5 text-xs text-muted">{{ builtShapeLabel }} · {{ builtShape.sessions }} session{{ builtShape.sessions === 1 ? '' : 's' }} at once</p>
               <div class="mt-2 grid gap-2" :class="groups.length ? 'sm:grid-cols-2' : ''">
-                <div v-if="solos.length" class="rounded bg-elevated/40 px-2 py-1.5">
+                <div v-if="solos.length" class="min-w-0 rounded bg-elevated/40 px-2 py-1.5">
                   <div class="mb-0.5 flex items-center gap-1 text-xs text-muted"><UIcon name="i-lucide-user-round" class="size-3.5" /> Own agent each<span v-if="builtShape.queued.length"> · {{ builtShape.soloSlots }} at once, in this order</span></div>
                   <div v-for="(k, n) in solos" :key="k" class="flex gap-1 text-xs" :class="n >= builtShape.soloSlots && 'opacity-75'">
                     <span class="w-3 shrink-0 text-right tabular-nums" :class="n >= builtShape.soloSlots ? 'text-amber-600' : 'text-dimmed'">{{ n + 1 }}</span>
@@ -851,9 +1022,9 @@ async function resumeRun() {
                     <span class="shrink-0 text-muted">{{ runnerLabel(soloOf(k)) }}</span>
                   </div>
                 </div>
-                <div v-for="(g, gi) in groups" :key="gi" class="rounded bg-elevated/40 px-2 py-1.5">
+                <div v-for="(g, gi) in groups" :key="gi" class="min-w-0 rounded bg-elevated/40 px-2 py-1.5">
                   <div class="mb-0.5 flex items-center gap-1 text-xs text-muted"><UIcon name="i-lucide-bot" class="size-3.5 text-primary" /> Orchestrator {{ gi + 1 }} · {{ runnerLabel(groupRunnerFor(gi)) }} subagents · {{ budget }} in flight</div>
-                  <div v-for="k in g" :key="k" class="text-xs"><span class="font-mono text-muted">{{ k }}</span> {{ byKey.get(k)?.title }}</div>
+                  <div v-for="k in g" :key="k" class="truncate text-xs"><span class="font-mono text-muted">{{ k }}</span> {{ byKey.get(k)?.title }}</div>
                 </div>
               </div>
             </div>
@@ -925,7 +1096,25 @@ async function resumeRun() {
 
         <!-- merge (edit only — adding one needs no modal) -->
         <div v-else class="flex flex-col gap-3">
-          <p class="text-sm text-muted">Lands every open PR the plan's tickets have so far on the integration branch (Sonnet 5 sweep). Skipped when there is none.</p>
+          <p class="text-sm text-muted">Lands every open PR the plan's tickets have so far on the integration branch (Sonnet 5.5 high sweep), then checks the merged tip. Skipped when there is none.</p>
+          <UFormField label="Check on the merged tip">
+            <div class="grid gap-2 sm:grid-cols-2">
+              <button
+                v-for="v in verifyItems"
+                :key="v.value"
+                type="button"
+                class="rounded-md border px-3 py-2 text-left transition"
+                :class="verify === v.value ? 'border-primary bg-primary/5 ring-1 ring-primary/40' : 'border-default hover:bg-elevated/50'"
+                :aria-pressed="verify === v.value"
+                @click="verify = v.value"
+              >
+                <span class="flex items-center gap-1.5 text-sm font-medium"><UIcon :name="v.value === 'light' ? 'i-lucide-feather' : 'i-lucide-shield-check'" class="size-4" :class="verify === v.value ? 'text-primary' : 'text-muted'" />{{ v.label }}</span>
+                <span class="mt-0.5 block text-xs text-muted">{{ v.hint }}</span>
+              </button>
+            </div>
+          </UFormField>
+          <UAlert v-if="verify === 'light' && previewFloorNote" color="warning" variant="subtle" icon="i-lucide-shield-check" :description="`${previewFloorNote} A light check here is lifted to the full gate when the plan runs.`" />
+          <UFormField label="Why this level" hint="optional"><UInput v-model="verifyWhy" size="sm" :maxlength="MERGE_VERIFY_WHY_MAX" placeholder="e.g. one small ticket, nothing shared — the gate runs two steps on" class="w-full" /></UFormField>
           <UFormField label="Position in the plan"><USelect v-model="position" :items="positionItems" size="sm" class="w-48" /></UFormField>
         </div>
       </template>

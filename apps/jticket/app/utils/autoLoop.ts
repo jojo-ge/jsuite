@@ -11,7 +11,7 @@
 //                  Finished with no PR in sight, it looks again twice, 20s
 //                  apart, before deciding there is nothing to merge — an agent
 //                  may still be opening one
-//   merging        the merge sweep over those tickets' local PRs (Sonnet);
+//   merging        the merge sweep over those tickets' local PRs (Sonnet 5.5 high);
 //                  waits for the sweep to report back (POST …/auto/merge-report),
 //                  then moves on if every PR landed, or pauses if any didn't
 //   reviewing      a 2-reviewer consensus review (Opus 5.5 high) over this
@@ -70,6 +70,14 @@
 // sweeps again. TIP_FIX_ROUNDS_MAX rounds a step or loop, then the run
 // pauses ('tip-red') rather than chase a tip that won't go green.
 //
+// How much the check runs is the sweep's level (sweepVerify): 'full' — the
+// whole gate — for the plain loop, a review's fix merges, and a plan's merge
+// steps unless one says 'light' (lint, typecheck, the merged PRs' own tests;
+// app/utils/runPlan.ts has the floor that keeps the last merge before a
+// review and the plan's last merge full). A light sweep defers the gate: the
+// PRs it lands are kept in `ungated` and handed to the next full sweep, which
+// clears them. A red light check is fixed the same way as a red gate.
+//
 // Orchestration: how implementing / fixing hand their tickets to herdr.
 // 'sessions' (the default) is the above — one session per ticket,
 // STEP_SESSIONS_MAX at once. 'orchestrated' trades wall clock for load: Fable orchestrator
@@ -126,15 +134,18 @@ import {
   PLAN_ORCHESTRATORS_MAX,
   STEP_SESSIONS_MAX,
   coerceDispatch,
+  coerceMergeVerify,
   coerceRunPlan,
   groupRunnerOf,
   groupShares,
   liveGroups,
+  mergeVerifyOf,
   reviewBaseSha,
   runnerOf,
   stepGroups,
   stepSoloSlots,
   type DispatchMode,
+  type MergeVerify,
   type PlanDispatch,
   type PlanModel,
   type PlanStep,
@@ -341,6 +352,8 @@ export interface PlanStepRecord {
   sliceDoc?: string
   /** A review step's architectural pass, when it had one. */
   archReviewKey?: string | null
+  /** A merge step's tip check: what its last sweep ran and how it went. */
+  tip?: { scope: MergeVerify; status: TipVerify['status'] }
   /** Why it was skipped ('' = it ran). */
   skipped: string
   startedAt: string
@@ -359,6 +372,8 @@ export interface PlanResume {
   planLog: PlanStepRecord[]
   checkpoints: Record<string, string>
   lastSliceDoc: string
+  /** The PRs light merges had landed with no full gate yet when it stopped. */
+  ungated: string[]
   stoppedAt: string
 }
 
@@ -417,6 +432,8 @@ export interface AutoLoop {
   prCheckAt: string
   /** When the current sweep was handed to herdr ('' = not yet). */
   mergeDispatchedAt: string
+  /** What the sweep out was asked to check on the merged tip (sweepVerify, fixed when it was dispatched); '' = from before sweeps had a level. */
+  mergeVerify: MergeVerify | ''
   /** When the sweep reported back that it's finished ('' = not yet) — the merge phase waits on it. */
   mergeReportedAt: string
   /** What the sweep said it couldn't land, and why — and how its tip check went. */
@@ -425,6 +442,8 @@ export interface AutoLoop {
   tipTickets: string[]
   /** How many times this step (or loop) has gone back to fix a red tip — see TIP_FIX_ROUNDS_MAX. */
   tipRounds: number
+  /** Run plan: the PRs light merge steps landed since the last full gate — the next full sweep is told about them (ungatedAfter). */
+  ungated: string[]
   /** When jReview was asked for this loop's review ('' = not yet). */
   reviewRequestedAt: string
   reviewKey: string | null
@@ -513,6 +532,8 @@ export interface AutoWatch {
 export interface TipVerify {
   /** 'skipped' = it could not be run (no gate the sweep could find, nothing merged). */
   status: 'green' | 'red' | 'skipped'
+  /** What the sweep was asked to run (sweepVerify) — stamped by the server, never the session's word. */
+  scope: MergeVerify
   /** What ran and how it went — a failing check's name and first error when red. */
   summary: string
   /** Red: the fix tickets the sweep filed, one per distinct failure. */
@@ -585,10 +606,13 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     prChecks: 0,
     prCheckAt: '',
     mergeDispatchedAt: '',
+    mergeVerify: '',
     mergeReportedAt: '',
     mergeReport: null,
     tipTickets: [],
     tipRounds: 0,
+    // Carried step to step like lastSliceDoc (not one of stepFields), never run to run.
+    ungated: [],
     reviewRequestedAt: '',
     reviewKey: null,
     archReviewKey: null,
@@ -692,6 +716,7 @@ export function coercePlanResume(raw: any): PlanResume | null {
     planLog: coercePlanLog(raw.planLog),
     checkpoints: coerceCheckpoints(raw.checkpoints),
     lastSliceDoc: str(raw.lastSliceDoc),
+    ungated: strs(raw.ungated),
     stoppedAt: str(raw.stoppedAt),
   }
 }
@@ -729,10 +754,12 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     prChecks: Number.isInteger(raw.prChecks) && raw.prChecks > 0 ? raw.prChecks : 0,
     prCheckAt: str(raw.prCheckAt),
     mergeDispatchedAt: str(raw.mergeDispatchedAt),
+    mergeVerify: raw.mergeVerify === 'light' || raw.mergeVerify === 'full' ? raw.mergeVerify : '',
     mergeReportedAt: str(raw.mergeReportedAt),
     mergeReport: coerceMergeReport(raw.mergeReport),
     tipTickets: strs(raw.tipTickets),
     tipRounds: Number.isInteger(raw.tipRounds) && raw.tipRounds > 0 ? raw.tipRounds : 0,
+    ungated: strs(raw.ungated),
     reviewRequestedAt: str(raw.reviewRequestedAt),
     reviewKey: str(raw.reviewKey) || null,
     archReviewKey: str(raw.archReviewKey) || null,
@@ -782,7 +809,32 @@ export function coerceTipVerify(raw: any): TipVerify | null {
   const word = str(raw.status).trim().toLowerCase()
   const status = word === 'green' || word === 'ok' || word === 'pass' || word === 'passed' ? 'green' : word === 'red' || word === 'fail' || word === 'failed' ? 'red' : word === 'skipped' ? 'skipped' : null
   if (!status) return null
-  return { status, summary: str(raw.summary).trim().slice(0, 600), tickets: status === 'red' ? [...new Set(strs(raw.tickets).map((k) => k.trim()).filter(Boolean))] : [] }
+  return { status, scope: coerceMergeVerify(raw.scope), summary: str(raw.summary).trim().slice(0, 600), tickets: status === 'red' ? [...new Set(strs(raw.tickets).map((k) => k.trim()).filter(Boolean))] : [] }
+}
+
+/**
+ * How much the sweep now out (or about to go out) checks on the merged tip.
+ * Only a run plan's merge step can be light, and only off the floor
+ * (mergeVerifyOf); a review step's fix merges and the plain loop's sweeps are
+ * always full. A run asked to stop after this step ends — and pushes — on
+ * this tip, so its sweep is full too.
+ */
+export function sweepVerify(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested'>): MergeVerify {
+  if (!state.plan || state.stopRequested) return 'full'
+  return mergeVerifyOf(state.plan, state.cursor)
+}
+
+/**
+ * `ungated` once a sweep at `level` has reported: a light sweep adds the PRs
+ * it landed, a full one that ran (green or red — a red one's fix tickets name
+ * them) clears the list, and a full one that could not run leaves it.
+ */
+export function ungatedAfter(state: Pick<AutoLoop, 'ungated' | 'prs'>, level: MergeVerify, report: AutoMergeReport): string[] {
+  if (level === 'light') {
+    const stuck = new Set(report.unmerged.map((u) => u.pr))
+    return [...new Set([...state.ungated, ...state.prs.filter((k) => !stuck.has(k))])]
+  }
+  return report.verify && report.verify.status !== 'skipped' ? [] : state.ungated
 }
 
 // ── The world, as one tick sees it ──────────────────────────────────────────
@@ -1232,6 +1284,7 @@ export function planStepRecord(state: AutoLoop, at: string, skipped = ''): PlanS
     ...(ran && state.forced.length ? { forced: state.forced } : {}),
     ...(ran && step.kind === 'implement' ? { dispatch: { ...effectiveOrchestration({ ...state, phase: 'implementing' }) } } : {}),
     ...(ran && step.kind === 'implement' && state.lastSliceDoc ? { sliceDoc: state.lastSliceDoc } : {}),
+    ...(ran && step.kind === 'merge' && state.mergeReport?.verify ? { tip: { scope: state.mergeReport.verify.scope, status: state.mergeReport.verify.status } } : {}),
     skipped,
     startedAt: state.stepStartedAt || at,
     endedAt: at,
@@ -1272,6 +1325,7 @@ export function stepFields(s: AutoLoop): Partial<AutoLoop> {
     prChecks: s.prChecks,
     prCheckAt: s.prCheckAt,
     mergeDispatchedAt: s.mergeDispatchedAt,
+    mergeVerify: s.mergeVerify,
     mergeReportedAt: s.mergeReportedAt,
     mergeReport: s.mergeReport,
     tipTickets: s.tipTickets,
@@ -1343,6 +1397,7 @@ export function planResumePoint(state: AutoLoop, at: string): PlanResume | null 
     planLog: [...state.planLog],
     checkpoints: { ...state.checkpoints },
     lastSliceDoc: state.lastSliceDoc,
+    ungated: [...state.ungated],
     stoppedAt: at,
   }
 }
@@ -1355,6 +1410,7 @@ export interface PlanResumeStart {
   planLog: PlanStepRecord[]
   checkpoints: Record<string, string>
   lastSliceDoc: string
+  ungated: string[]
 }
 
 /**
@@ -1377,7 +1433,7 @@ export function resumePlanRun(resume: PlanResume, plan: RunPlan): PlanResumeStar
     if (!r || ran.get(step.id) !== JSON.stringify(step)) break
     planLog.push(r)
   }
-  return { cursor: planLog.length, planLog, checkpoints: { ...resume.checkpoints }, lastSliceDoc: resume.lastSliceDoc }
+  return { cursor: planLog.length, planLog, checkpoints: { ...resume.checkpoints }, lastSliceDoc: resume.lastSliceDoc, ungated: [...resume.ungated] }
 }
 
 /**

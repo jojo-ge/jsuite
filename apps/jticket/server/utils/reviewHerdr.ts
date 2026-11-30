@@ -64,9 +64,11 @@ export const REVIEW_MODEL = process.env.JREVIEW_MODEL?.trim() || 'claude-opus-5-
 
 /**
  * The consensus session only matches finished reports and files tickets —
- * Sonnet 5 is plenty; JREVIEW_CONSENSUS_MODEL overrides it.
+ * Sonnet 5.5 at high effort is plenty; JREVIEW_CONSENSUS_MODEL / _EFFORT
+ * override them.
  */
-export const CONSENSUS_MODEL = process.env.JREVIEW_CONSENSUS_MODEL?.trim() || 'claude-sonnet-5'
+export const CONSENSUS_MODEL = process.env.JREVIEW_CONSENSUS_MODEL?.trim() || 'claude-sonnet-5-5'
+export const CONSENSUS_EFFORT = process.env.JREVIEW_CONSENSUS_EFFORT?.trim() || 'high'
 
 /** A review skill the reviewed codebase carries in its own .claude/skills. */
 export interface CodebaseSkill {
@@ -164,7 +166,7 @@ export const triagePrompt = (review: Review) =>
  * the harness capture can find its transcript by the id it was started with.
  * Never throws — the ledger is a record, not part of the dispatch.
  */
-function ledgerReviewSession(review: Review, id: string, role: SessionRole, model: string, agent: string): void {
+function ledgerReviewSession(review: Review, id: string, role: SessionRole, model: string, agent: string, effort = review.effort ?? ''): void {
   try {
     const projectKey = review.project ?? review.consensus?.projectKey ?? ''
     const project = projectKey ? loadStore().projects.find((p) => p.key === projectKey) : undefined
@@ -179,7 +181,7 @@ function ledgerReviewSession(review: Review, id: string, role: SessionRole, mode
         loop: review.consensus?.loop ?? review.agreement?.loop ?? 0,
         stepKind: 'review',
         model,
-        effort: review.effort ?? '',
+        effort,
         agent,
       }),
     )
@@ -268,12 +270,15 @@ export async function dispatchTriage(key: string): Promise<void> {
     await renamePane(paneId, `${votes(review) ? 'consensus' : 'triage'} · ${review.title}`)
     // An agreement review's consensus session also judges approvability and,
     // with `verify`, runs the adversarial verifiers — Opus work, not matching.
-    const model = review.agreement ? REVIEW_MODEL : review.consensus ? CONSENSUS_MODEL : REVIEW_MODEL
+    // The loop's consensus session is the one pinned to an effort
+    // (CONSENSUS_EFFORT); triage and agreement consensus run on the CLI's.
+    const loopConsensus = !review.agreement && !!review.consensus
+    const model = loopConsensus ? CONSENSUS_MODEL : REVIEW_MODEL
     const sessionId = newSessionId()
     const agent = await startClaudeIn(paneId, `jrt-${review.key}`, triagePrompt(review), {
-      args: ['--session-id', sessionId, '--model', model],
+      args: ['--session-id', sessionId, '--model', model, ...(loopConsensus ? ['--effort', CONSENSUS_EFFORT] : [])],
     })
-    ledgerReviewSession(review, sessionId, votes(review) ? 'review-consensus' : 'review-triage', model, agent)
+    ledgerReviewSession(review, sessionId, votes(review) ? 'review-consensus' : 'review-triage', model, agent, loopConsensus ? CONSENSUS_EFFORT : undefined)
     await updateReview(key, (fresh) => {
       if (fresh.triage.status === 'done') return
       Object.assign(fresh.triage, { status: 'running', agent, tabId, error: undefined, dispatchedAt: new Date().toISOString() })

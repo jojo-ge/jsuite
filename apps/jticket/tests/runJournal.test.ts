@@ -78,7 +78,12 @@ describe('journalEvents', () => {
     const a = on({ phase: 'merging' })
     const sweeping = { ...a, prs: ['PR-1', 'PR-2'], mergeDispatchedAt: later(1) }
     const swept = { ...sweeping, mergeReportedAt: later(4), mergeReport: { unmerged: [{ pr: 'PR-2', reason: 'conflict' }] } }
-    expect(journalEvents(a, sweeping, later(1))).toMatchObject([{ kind: 'merge-dispatched', data: { prs: ['PR-1', 'PR-2'] } }])
+    expect(journalEvents(a, sweeping, later(1))).toMatchObject([{ kind: 'merge-dispatched', data: { prs: ['PR-1', 'PR-2'], verify: 'full' } }])
+    // A light sweep says so when it goes out and when it reports, with the PRs now owed a full gate.
+    const lightOut = { ...sweeping, mergeVerify: 'light' as const }
+    expect(journalEvents(a, lightOut, later(1))).toMatchObject([{ kind: 'merge-dispatched', detail: 'light check', data: { verify: 'light' } }])
+    const lightBack = { ...lightOut, mergeReportedAt: later(3), ungated: ['PR-1', 'PR-2'], mergeReport: { unmerged: [], verify: { status: 'green' as const, scope: 'light' as const, summary: 'check + 2 spec files', tickets: [] } } }
+    expect(journalEvents(lightOut, lightBack, later(3))).toMatchObject([{ kind: 'merge-reported', detail: 'tip green (light check) — check + 2 spec files', data: { ungated: ['PR-1', 'PR-2'], verify: { scope: 'light' } } }])
     expect(journalEvents(sweeping, swept, later(4))).toMatchObject([{ kind: 'merge-reported', detail: 'PR-2: conflict', data: { ms: 3 * 60_000 } }])
     expect(kinds(a, { ...a, prChecks: 1 })).toEqual(['no-pr-look'])
     const reviewing = { ...a, reviewKey: 'rv1', reviewRequestedAt: later(5) }

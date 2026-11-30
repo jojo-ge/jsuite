@@ -43,6 +43,8 @@ import {
   slotTickets,
   planStep,
   retryStep,
+  sweepVerify,
+  ungatedAfter,
   AGENT_GONE_MS,
   STALL_NUDGE_MS,
   TIP_RED_LABEL,
@@ -67,7 +69,7 @@ import { outcomeReportPrompt } from './outcomeReport'
 import { sliceReportPrompt } from './sliceReport'
 import { outcomeDocOf } from '../../app/utils/graphs'
 import { projectTypeNoun } from '../../app/utils/projectType'
-import { planProblems, type Effort, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan, type Runner } from '../../app/utils/runPlan'
+import { planProblems, type Effort, type MergeVerify, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan, type Runner } from '../../app/utils/runPlan'
 import { releasedFindingLabels } from '../../app/utils/reviewFindings'
 import { prReviewRunState } from '../../app/utils/prReview'
 
@@ -640,13 +642,16 @@ async function dispatchMerge(projectId: string, prs: string[]) {
   let project = undefined as Project | undefined
   const state = updateAuto(projectId, (auto, store, p) => {
     if (!auto.enabled || auto.paused || auto.mergeDispatchedAt) return false
-    prompt = `${mergeSweepPrompt(store, p, prs)} ${mergeReportInstruction(p.key)}`
+    // The level is fixed here: a stop asked for while the sweep is out doesn't change what it was told to run.
+    const level = sweepVerify(auto)
+    prompt = `${mergeSweepPrompt(store, p, prs)} ${mergeReportInstruction(p.key, { level, ungated: auto.ungated })}`
     project = p
+    auto.mergeVerify = level
     auto.mergeDispatchedAt = now()
   })
   if (!state?.enabled || !project) return
   try {
-    await dispatchMergeSession(project, prompt, { model: MERGE_MODEL, session: loopSessionMeta(state) })
+    await dispatchMergeSession(project, prompt, { model: MERGE_MODEL, effort: MERGE_EFFORT, session: loopSessionMeta(state) })
   } catch (err) {
     updateAuto(projectId, (auto) => {
       auto.mergeDispatchedAt = ''
@@ -789,26 +794,52 @@ export function forceCloseTicket(store: Store, project: Project, key: string, re
  * rest): the loop waits on this report, not on PR statuses, to know the sweep
  * is finished. One line — herdr submits the prompt as typed input.
  */
-export function mergeReportInstruction(projectKey: string): string {
+export function mergeReportInstruction(projectKey: string, check: TipCheck = {}): string {
   return (
-    `${tipVerifyInstruction(projectKey)} ` +
+    `${tipVerifyInstruction(projectKey, check)} ` +
     `When you are finished — every PR merged or stopped on, and the tip checked — report back to jTicket's auto loop: ` +
     `POST http://localhost:43000/api/projects/${projectKey}/auto/merge-report with JSON {"unmerged": [{"pr": "<PR key>", "reason": "<why it did not land>"}], "verify": {"status": "green" | "red" | "skipped", "summary": "<what you ran and how it went>", "tickets": ["<the fix tickets you filed, when red>"]}} ` +
     `("unmerged" is an empty list when everything landed). The loop waits for this report before it moves on.`
   )
 }
 
+/** What a sweep is asked to check on the merged tip: the level (sweepVerify), and the PRs earlier light sweeps landed with no full gate yet. */
+export interface TipCheck {
+  level?: MergeVerify
+  ungated?: string[]
+}
+
 /**
  * The tip check, in the sweep's hand-off: the run's tickets ran only the
  * checks their own change needed, so the codebase's full gate runs here —
- * once, on the merged tip, where branches that were green alone meet. One
- * line.
+ * once, on the merged tip, where branches that were green alone meet. A
+ * light sweep (a run plan's merge step that says so) runs only lint,
+ * typecheck and the merged PRs' own tests — no whole suite: a later merge of
+ * the run carries the gate. The full sweep after light ones is told which
+ * PRs landed without it, so a failure is still pinned on one. One line.
  */
-export function tipVerifyInstruction(projectKey: string): string {
+export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): string {
+  const light = check.level === 'light'
+  const red = (prs: string) =>
+    `Green → say so. Red → do not fix it yourself: file one AFK bug ticket per distinct failure in ${projectKey} (POST http://localhost:43000/api/tickets with "labels": ["afk", "${TIP_RED_LABEL}"]) naming the failing check, its error output, and ${prs} that touch it, and list those tickets in the report — the loop fixes them before it builds on the tip. `
+  if (light) {
+    return (
+      `Then check the merged tip, lightly: this merge's check is the light one — a later merge of this run carries the codebase's full gate — so after the last merge run only the cheap checks on the integration branch, in a worktree of that branch, never in a checkout that is on another branch: lint, typecheck, and the tests of the files the PRs you just merged added or changed, filtered down to those files (the test files they added or touched, and the tests of the source files they changed). ` +
+      `No whole suite: no full unit, backend, frontend or end-to-end run, and not the codebase's verification sweep unless it can be narrowed to exactly that. Wait for what you run to finish. ` +
+      `A failure that passes when its file is run again on its own is a load flake: say so in the summary, and do not count it. ` +
+      red('the PRs you just merged') +
+      `If nothing merged, or the codebase has none of these checks, the status is "skipped" and the summary says why.`
+    )
+  }
+  const ungated = [...new Set(check.ungated ?? [])]
+  const owed = ungated.length
+    ? `Earlier merges of this run landed ${ungated.join(', ')} with only a light check, so this is the first full run over ${ungated.length === 1 ? 'it' : 'them'} too: a failure may come from ${ungated.length === 1 ? 'that PR' : 'those PRs'} as well as the ones you just merged. `
+    : ''
   return (
     `Then check the merged tip, once: after the last merge, run the codebase's full pre-PR gate on the integration branch — the way its docs and worktree guide say to (its verification sweep, or its check and test commands), in a worktree of that branch, never in a checkout that is on another branch. The tickets ran only the checks their own change needed, so this is the one full run: wait for it to finish, however long it queues. ` +
+    owed +
     `A failure that passes when its file is run again on its own is a load flake: say so in the summary, and do not count it. ` +
-    `Green → say so. Red → do not fix it yourself: file one AFK bug ticket per distinct failure in ${projectKey} (POST http://localhost:43000/api/tickets with "labels": ["afk", "${TIP_RED_LABEL}"]) naming the failing check, its error output, and the PRs you just merged that touch it, and list those tickets in the report — the loop fixes them before it builds on the tip. ` +
+    red(ungated.length ? `the PRs (the ones you just merged, or ${ungated.join(', ')})` : 'the PRs you just merged') +
     `If nothing merged, or you can find no gate to run, the status is "skipped" and the summary says why.`
   )
 }
@@ -826,6 +857,11 @@ export function recordMergeReport(project: Project, raw: unknown): AutoLoop {
   if (auto.mergeReportedAt) return auto
   auto.mergeReportedAt = now()
   auto.mergeReport = coerceMergeReport(raw) ?? { unmerged: [] }
+  // What it was asked to run is ours to say, not the session's; and a light
+  // sweep's PRs are owed a full gate until one runs (ungatedAfter).
+  const level = auto.mergeVerify || 'full'
+  if (auto.mergeReport.verify) auto.mergeReport.verify.scope = level
+  auto.ungated = ungatedAfter(auto, level, auto.mergeReport)
   project.updatedAt = auto.mergeReportedAt
   return auto
 }
@@ -1517,7 +1553,7 @@ export function setAutoMode(
     // way the resume point is spent: this run leaves its own when it stops.
     if (patch.plan) auto = { ...auto, once: false, only: [], plan: structuredClone(patch.plan), cursor: 0, resume: null }
     if (patch.plan && patch.resumeAt) {
-      auto = { ...auto, cursor: patch.resumeAt.cursor, planLog: [...patch.resumeAt.planLog], checkpoints: { ...patch.resumeAt.checkpoints }, lastSliceDoc: patch.resumeAt.lastSliceDoc }
+      auto = { ...auto, cursor: patch.resumeAt.cursor, planLog: [...patch.resumeAt.planLog], checkpoints: { ...patch.resumeAt.checkpoints }, lastSliceDoc: patch.resumeAt.lastSliceDoc, ungated: [...(patch.resumeAt.ungated ?? [])] }
     }
     // How this run dispatches — fixed while it runs, remembered for the next.
     if (patch.orchestration) auto.orchestration = coerceOrchestration(patch.orchestration) ?? auto.orchestration

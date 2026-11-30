@@ -17,7 +17,11 @@
 //               start as earlier ones finish. A HITL ticket is never
 //               dispatched — the step waits for the human to finish it
 //   merge       the merge sweep over every open PR the plan's tickets have so
-//               far; skipped when there's none
+//               far; skipped when there's none. Its `verify` says how much the
+//               sweep checks on the merged tip: 'full' (the codebase's whole
+//               gate) or 'light' (lint, typecheck and the merged PRs' own
+//               tests, no whole suite) — see mergeVerifyOf for the merges
+//               that are full whatever they say
 //   review      a consensus review in jReview over base…integration tip, where
 //               base is a checkpoint (the tip when an earlier step finished,
 //               or when the plan started); only the findings every reviewer
@@ -226,6 +230,68 @@ export interface PlanStep {
   predictions: Record<string, TicketPrediction>
   /** review: the reviewers, and the optional architectural pass before them. */
   review: ReviewSetting
+  /** merge: how much the sweep checks on the merged tip — what was asked for; mergeVerifyOf is what runs. */
+  verify: MergeVerify
+  /** merge: one line on why this level — written by whoever chose it (`/jrunplan`, or the human). */
+  verifyWhy: string
+}
+
+// ── A merge step's tip check ────────────────────────────────────────────────
+// Merges are placed by dependencies (a ticket's blocker must be on the tip
+// before it starts), the full gate by risk — and the two don't come at the
+// same pace: a chain of small tickets merges after every one, and a whole
+// suite after each costs more than the tickets do. So a merge step says how
+// much its sweep checks on the merged tip:
+//
+//   full    the codebase's whole pre-PR gate — every suite
+//   light   lint, typecheck and the tests of the files the merged PRs added
+//           or changed, filtered down to them — no whole suite
+//
+// A light merge defers the gate, it never drops it: the last merge before a
+// review and the plan's last merge are full whatever they say (the floor,
+// mergeVerifyFloor), and a review's own fix merge always is. The engine keeps
+// the PRs that landed under light checks (`auto.ungated`) and hands them to
+// the next full sweep, so a failure found late is still pinned on a PR.
+export type MergeVerify = 'full' | 'light'
+export const MERGE_VERIFY_DEFAULT: MergeVerify = 'full'
+export const MERGE_VERIFY_WHY_MAX = 300
+export const MERGE_VERIFY_LABELS: Record<MergeVerify, string> = { full: 'full gate', light: 'light check' }
+export function coerceMergeVerify(raw: unknown): MergeVerify {
+  return raw === 'light' ? 'light' : MERGE_VERIFY_DEFAULT
+}
+
+/**
+ * Why the merge step at `i` runs the full gate whatever its `verify` says —
+ * '' when it is free to be light. 'review': a review step comes before the
+ * next merge, and reviewers read a tip that passed the gate. 'last': no merge
+ * follows it, so it is the last check the plan makes.
+ */
+export function mergeVerifyFloor(plan: RunPlan, i: number): '' | 'review' | 'last' {
+  if (plan.steps[i]?.kind !== 'merge') return ''
+  const next = plan.steps.findIndex((s, j) => j > i && s.kind === 'merge')
+  const until = next < 0 ? plan.steps.length : next
+  if (plan.steps.slice(i + 1, until).some((s) => s.kind === 'review')) return 'review'
+  return next < 0 ? 'last' : ''
+}
+
+/** What the merge step at `i` checks on the merged tip: its own level, lifted to full on the floor. */
+export function mergeVerifyOf(plan: RunPlan, i: number): MergeVerify {
+  const step = plan.steps[i]
+  if (!step || step.kind !== 'merge') return MERGE_VERIFY_DEFAULT
+  return mergeVerifyFloor(plan, i) ? 'full' : step.verify
+}
+
+/** The floor in words — the step's card and its modal. */
+export function mergeVerifyFloorNote(floor: '' | 'review' | 'last'): string {
+  if (floor === 'review') return 'Full gate: a review reads the tip after this merge.'
+  if (floor === 'last') return "Full gate: this is the plan's last merge."
+  return ''
+}
+
+/** One line for a merge step — what its sweep does once the PRs have landed. */
+export function mergeSummary(plan: RunPlan, i: number): string {
+  const check = mergeVerifyOf(plan, i) === 'light' ? "runs a light check on the merged tip (lint, typecheck, the merged PRs' own tests)" : "runs the codebase's full gate on the merged tip"
+  return `lands every open PR the plan has so far on the integration branch, then ${check}`
 }
 
 /** How heavy the plan's builder judged a ticket — the weights `/jrunplan` sorts tickets by. */
@@ -295,7 +361,7 @@ export function newPlanStep(plan: RunPlan, kind: PlanStepKind, patch: Partial<Pl
   const used = new Set(plan.steps.map((s) => s.id))
   let n = plan.steps.length + 1
   while (used.has(`s${n}`)) n++
-  return { id: `s${n}`, kind, tickets: [], reviewers: PLAN_REVIEWERS_DEFAULT, base: '', note: '', dispatch: null, groups: [], groupRunners: [], runners: {}, predictions: {}, review: { ...REVIEW_DEFAULT }, ...patch }
+  return { id: `s${n}`, kind, tickets: [], reviewers: PLAN_REVIEWERS_DEFAULT, base: '', note: '', dispatch: null, groups: [], groupRunners: [], runners: {}, predictions: {}, review: { ...REVIEW_DEFAULT }, verify: MERGE_VERIFY_DEFAULT, verifyWhy: '', ...patch }
 }
 
 const KINDS: PlanStepKind[] = ['implement', 'merge', 'review', 'gate']
@@ -360,6 +426,8 @@ export function coerceRunPlan(raw: any): RunPlan | null {
       runners,
       predictions,
       review: s.kind === 'review' ? coerceReview(s.review) : { ...REVIEW_DEFAULT },
+      verify: s.kind === 'merge' ? coerceMergeVerify(s.verify) : MERGE_VERIFY_DEFAULT,
+      verifyWhy: s.kind === 'merge' ? str(s.verifyWhy).trim().slice(0, MERGE_VERIFY_WHY_MAX) : '',
     })
   }
   return { steps }

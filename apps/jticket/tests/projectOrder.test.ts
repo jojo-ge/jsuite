@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { lastActivity, moveBy, moveTo, shortAge, sortByOrder } from '../app/utils/projectOrder'
+import { lastActivity, mergeOrder, moveBy, moveTo, shortAge, sortByOrder } from '../app/utils/projectOrder'
 
 const p = (key: string, position: number | null, day = 1) => ({
   key,
@@ -45,5 +45,16 @@ describe('lastActivity / shortAge', () => {
     expect(shortAge('2026-09-26T08:00:00Z', now)).toBe('3d')
     expect(shortAge('2026-09-07T08:00:00Z', now)).toBe('3w')
     expect(shortAge('2026-07-01T08:00:00Z', now)).toBe('3mo')
+  })
+})
+
+describe('mergeOrder — reordering the rows shown, inside the whole order', () => {
+  it('puts the visible ids back into the slots they held, in their new order', () => {
+    // b and d are running: off the list, but they keep their places.
+    expect(mergeOrder(['a', 'b', 'c', 'd', 'e'], ['e', 'a', 'c'])).toEqual(['e', 'b', 'a', 'd', 'c'])
+  })
+  it('is the new order itself when everything is visible, and the old one when nothing moved', () => {
+    expect(mergeOrder(['a', 'b', 'c'], ['c', 'a', 'b'])).toEqual(['c', 'a', 'b'])
+    expect(mergeOrder(['a', 'b', 'c'], ['a', 'c'])).toEqual(['a', 'b', 'c'])
   })
 })
