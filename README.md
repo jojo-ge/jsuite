@@ -34,6 +34,8 @@ jTicket's features, by where they live:
 | Feature | Where | Drive it with |
 | --- | --- | --- |
 | Board, local PRs, Today, Analytics | `/`, `/projects/KEY`, `/today`, `/analytics` | `jt`, `to-jticket`, `jimplement`, `jplan` |
+| Projects by type, and every run at once | a sidebar page per type — `/research`, `/plans`, `/builds`, `/predeploy` (up next, recently finished, backlog, done); `/running` (a card per project with a run on, any type). `/projects` redirects to `/running` | — |
+| Research projects (mode `research`) — a brief, one research question per ticket, each worked read-only into a findings document with sources; an outcome the operator chose | `/research`; a research project's **Run research** and **Produce outcome** buttons; a research node in a graph | `to-jresearch`, `jresearch` |
 | Graphs — large work cut into reviewable slices, handed plan → builds → reviews; stacked builds | `/graphs`; a Plan project's **Ticket plan** tab; a build's integration-branch card; a review's **Send back** | `jplan-to-jtickets` |
 | Auto mode (the jButton) and run plans | a project's board and **Run setup** tab | `jorchestrate`, `jrunplan`, `jslice-report` |
 | Documents | `/e` (library), `/e/<key>` (reader); a project's **Docs** tab | `j-explain`, `to-jdoc` |
@@ -281,7 +283,8 @@ small WebSocket broadcast server with the same topic fan-out semantics, and
 
 jTicket owns its Claude skills in `apps/jticket/.claude/skills`: the board's
 (`to-jticket`, `to-jdoc`, `jplan`, `jimplement`,
-`jorchestrate`, `jrunplan`, `jslice-report`, `jreproduce`), documents' and
+`jorchestrate`, `jrunplan`, `jslice-report`, `jreproduce`), research's
+(`to-jresearch`, `jresearch`), documents' and
 charts' (`j-explain`, `j-chart`), reviews' (`jreview-report`, `jreview-triage`, `jreview-consensus`,
 `jarch-review`, `jplan-review`), the
 Diff tab's (`jdiff-tour`) and the monitors' (`jmonitor-setup`,

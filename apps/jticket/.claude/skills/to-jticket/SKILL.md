@@ -40,6 +40,7 @@ Read the response of every write: jTicket **silently drops** refs it cannot reso
 | "add a ticket", "mark TICK-4 done", "what's on the board", any single read or write | [Mode: direct](#mode-direct) |
 | "write a spec/PRD", "document this" | stop; use **`/to-jdoc`** instead |
 | anything plan-mode — charting a map, working a frontier | stop; use **`/jplan`** instead |
+| a topic to research — "break this into research questions", a research project from this conversation | stop; use **`/to-jresearch`** instead (it settles the outcome instruction and writes each question as a standalone brief) |
 
 Ambiguous between tickets and spec? A spec answers *what and why* as one document; tickets
 answer *what to build next, in what order*. If the work is unscoped, `/to-jdoc` first,
@@ -50,7 +51,10 @@ then tickets from that spec. Ask if it is genuinely a coin flip.
 - **Project** `PROJ-n` — `{ key, title, description, mode, repo, integrationBranch }`. `mode` is
   `standard`, `plan` (a map + its tickets — `/jplan`'s territory), `predeploy` (a pre-deploy bug
   sweep — each ticket is one suspected bug and dispatches `/jreproduce`, which reproduces it
-  as a failing test and never fixes it), or the one mode you must never create with a plain
+  as a failing test and never fixes it), `research` (a brief + one research question per
+  ticket, each worked read-only by `/jresearch` into a findings document with sources, ending
+  in a free-form outcome instruction `research.outcome`; the repo is required — see
+  reference/api.md), or the one mode you must never create with a plain
   POST: `todo` (a codebase's auto-created TODO list — see **Codebases** below). `repo` (path to a local clone) +
   `integrationBranch` are the optional GitHub link — see **GitHub** below; both `""` when unset.
   `repo` is also what scopes a project to a **codebase**.
@@ -85,6 +89,10 @@ then tickets from that spec. Ask if it is genuinely a coin flip.
     status change** — sending it does nothing. Editing a done ticket keeps the original stamp;
     moving out of `done` clears it. `GET /api/tickets?finished=true` lists done tickets
     newest-first, `&since=<ISO>` narrows the window.
+  - `findingsDoc` / `followUpOf` (research projects only, `null` elsewhere): the ticket's
+    findings document and, on a follow-up, the research ticket it came from. A research
+    project's ticket can't finish without a findings document that passes the sources
+    check (409) — the **Research tickets** section of reference/api.md has the rules.
   - GET responses also carry derived `blocked` / `claimed` / `frontier` booleans (never persisted)
 - **Doc** `DOC-n` — `{ key, title, documentKey, projectId, labels[], status }`. The
   content is a **block document** in the shared jSuite document system (`documentKey`

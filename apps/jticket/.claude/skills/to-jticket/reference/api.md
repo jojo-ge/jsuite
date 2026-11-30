@@ -144,9 +144,20 @@ POST /api/projects
 { "title": "Checkout",                  // required
   "description": "Everything payments-related",
   "repo": "~/code/my-repo",             // the codebase this project belongs to
-  "mode": "standard" }                  // or "plan" / "predeploy"; anything else → "standard"
+  "mode": "standard" }                  // or "plan" / "predeploy" / "research" (below); anything else → "standard"
                                         // ("todo" has its own endpoint below — don't POST it here)
 ```
+
+A **research** project (mode `research`) is a brief (the `description`), one research
+question per ticket and a free-form **outcome instruction**:
+`POST /api/projects {"mode": "research", "repo": "~/code/my-repo", "title": "…", "description": "the brief", "research": {"outcome": "what it should end in"}}`
+— the repo is required (400 without it); `PATCH /api/projects/:id {"research": {"outcome": "…"}}`
+changes the instruction, and a project can't be PATCHed into or out of the mode. Its
+tickets default to type `research` and dispatch `/jresearch` (read-only, no branch or PR);
+auto mode and a `/jimplement` dispatch are 409 there. Run them with
+`POST /api/projects/:id/research-run`, turn the findings into the outcome with
+`POST /api/projects/:id/outcome {confirm: true}` (both in the table above; see
+**Research tickets** below for the findings document, follow-ups and the done-gate).
 
 A **plan review** project (mode `planreview`) reviews one plan's spec and ticket plan before
 its builds run: `POST /api/projects {"mode": "planreview", "plan": "PROJ-8"}` (title optional,
@@ -247,8 +258,9 @@ ticket's findings document — a doc on the same project whose pool document is 
 {docId, docKey, documentKey, url, at}`. `POST {title, followUpOf: "TICK-n"}` files a
 **follow-up**: a `research` ticket on the parent's research project (the project may be
 left out; 400 when it isn't the parent's), labelled `research:follow-up`, carrying
-`followUpOf: {ticketId, ticketKey}`. The `/jresearch` skill does both. Marking a research
-ticket `done` (or `merged`; also creating one finished) is **409** unless its findings
+`followUpOf: {ticketId, ticketKey}`. The `/jresearch` skill does both. Finishing a research
+project's ticket — PATCH to `done` or `merged`, POST or import straight into a finished
+status, or a local-PR merge — is **409** unless its findings
 document exists and passes the sources check — at least one well-formed source, or a real
 `noSourcesReason` — with `data: {failed: "no-findings-doc" | "document-missing" | "sources",
 why}`. Recording `findingsDoc` and `status: "done"` in one PATCH is fine. The skill's

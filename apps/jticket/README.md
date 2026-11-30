@@ -28,6 +28,7 @@ pnpm dev          # http://localhost:43000
 | `/codebase` | **Codebase settings** — the selected codebase's worktree guide (how it does worktrees, and the branches connected to one) and its prompt overrides |
 | `/fleet` | **Fleet** — the selected codebase's local dev environments: what runs where, the project or ticket each belongs to, their logs as live streams, and the codebase's own commands as buttons (see **Fleet** below) |
 | `/research` · `/plans` · `/builds` · `/predeploy` | A page per project type, one shared layout (`ProjectTypePage.vue`): **Up next** in the manual order (reordering moves a project only among its own type), **Recently finished** with Mark done, the **Backlog** of hidden projects, **Done**; a project with a run on is marked Running and links to its card on `/running` |
+| `/running` | **Running** — a card per project with a run on, any type: auto mode or a run plan, a research run or outcome session, a review out, a plan-build / ticket-plan / retro session, tickets launched by hand (`runSource` in `app/utils/projectRuns.ts`); the ones waiting on you first |
 | `/monitors` | **Monitors** — the selected codebase's repeatable checks of its services and its code: set up, run, and each one's runs (see **Monitors** below) |
 | `/projects/PROJ-1` | Project detail — the board (frontier cards with their hand-off and herdr buttons), overview, docs, pull requests, agents and loops tabs; the back link goes to its type's page. `/projects` itself redirects to `/running` |
 | `/docs` · `/docs/DOC-1` | Docs list and a doc's block document |
@@ -37,7 +38,7 @@ pnpm dev          # http://localhost:43000
 ## Data model
 
 - **Project** — `{ key: "PROJ-1", title, description, mode, repo, integrationBranch }`. Top-level grouping; contains tickets.
-  - `mode`: `standard` (plain tracker) · `plan` (see **Plan mode** below — the `description` *is* the map body) · `todo` (a codebase's todo list, one per repo) · `predeploy` (suspected bugs reproduced before a deploy) · `prreview` (one GitHub PR, reviewed) · `planreview` (one plan's spec and ticket plan, reviewed before its builds run — `planReview: { planProjectId, runs }`, see **Graphs** below) · `research` (research questions as tickets, always in a codebase — `research: { outcome }`, the free-form outcome instruction; `app/utils/research.ts`). The two review modes are record-only and live on the Reviews board. The UI shows the mode as the project's **type** and calls `standard` **Build**, `prreview` **Review** and `planreview` **Plan review** (wording only — `app/utils/projectType.ts`). The mode picks which prompt a ticket's herdr hand-off fires — `/jimplement`, `/jplan`, `/jreproduce`, `/jresearch` (a research ticket: read-only, one findings document, no branch or PR; auto mode refuses research projects).
+  - `mode`: `standard` (plain tracker) · `plan` (see **Plan mode** below — the `description` *is* the map body) · `todo` (a codebase's todo list, one per repo) · `predeploy` (suspected bugs reproduced before a deploy) · `prreview` (one GitHub PR, reviewed) · `planreview` (one plan's spec and ticket plan, reviewed before its builds run — `planReview: { planProjectId, runs }`, see **Graphs** below) · `research` (research questions as tickets, always in a codebase — `research: { outcome }`, the free-form outcome instruction; `app/utils/research.ts`). The two review modes are record-only and live on the Reviews board. The UI shows the mode as the project's **type** and calls `standard` **Build**, `prreview` **Review** and `planreview` **Plan review** (wording only — `app/utils/projectType.ts`). The mode picks which prompt a ticket's herdr hand-off fires — `/jimplement`, `/jplan`, `/jreproduce`, `/jresearch` (a research ticket: read-only, one findings document, no branch or PR; the jButton and run plans refuse research projects, which run with **Run research** — see **Research projects** below).
   - `repo` / `integrationBranch`: the optional GitHub link — see **GitHub** below. Both `""` when unset.
   - `integrationBase`: the branch the integration branch was cut from and the roll-up PR targets — `""` = the repo's default branch, or another build's integration branch when this build is **stacked** on it (see **Graphs** below).
 - **Ticket** — `{ key: "TICK-1", title, description, acceptanceCriteria[], type, status, projectId, assignee, labels[], resolution, blockedBy[], completedAt }`
@@ -113,6 +114,8 @@ See **/api-guide** in the running app. Summary:
 | GET/PATCH/DELETE | `/api/docs/:id` | Read / update / delete a doc (id or key) |
 | GET/POST | `/api/attachments` | List / upload attachments (`{ name, base64 }` or `{ file }`) for ticket markdown |
 | GET | `/api/stream` | SSE — one message per store revision (see **Live updates**) |
+| GET/POST | `/api/projects/:id/research-run` | A research project's **Run research**: no body starts a run over every open ticket (`/jresearch`, 4 at once); `{stop}`, `{retry}`, `{dismiss}`; GET counts the run (see **Research projects**) |
+| GET/POST/DELETE | `/api/projects/:id/outcome` | **Produce outcome**: the confirmation (GET), `{confirm: true}` dispatches the one outcome session, DELETE cancels; it reports to `…/outcome/report` |
 | GET/POST, GET/PATCH/PUT/DELETE | `/api/graphs`, `/api/graphs/:id` | Graphs: list (`?repo=`) / create; one graph (id, `G-n` or a member project key), rename, save its whole shape, delete (see **Graphs**) |
 
 ### Bulk import (recommended for skills)
@@ -388,6 +391,41 @@ All of it degrades: no `herdr` binary or no running server and the buttons
 simply don't render (`GET /api/herdr` → `available: false`). If the binary
 lives somewhere unusual, point `HERDR_BIN` at it.
 
+### Research projects
+
+A research project (mode `research`, on `/research`) is a brief, one research
+question per ticket and a free-form **outcome instruction**. The operator
+makes one from a primed conversation with `/to-jresearch`, or with
+`POST /api/projects {mode: "research", repo, title, description, research: {outcome}}`
+(the repo is required).
+
+- **A ticket** dispatches `/jresearch TICK-n` (prompt kind `research`):
+  read-only in the main checkout, no branch or PR. It publishes one findings
+  document on the project, tagged `research`, with its sources, and records it
+  with `PATCH /api/tickets/:id {findingsDoc: "DOC-n"}`.
+- **Sources are mandatory.** A research project's ticket can't finish (PATCH,
+  POST or import into a finished status, a local-PR merge — 409) unless its
+  findings document passes the documents package's `checkSources`
+  (`findingsGate`, `app/utils/researchTickets.ts`). The skill's
+  `scripts/check-findings.ts` runs the same check.
+- **Follow-ups**: `POST /api/tickets {title, followUpOf: "TICK-n"}` files a
+  `research:follow-up` ticket on the same project. It waits for the next run.
+- **Run research** (`POST /api/projects/:id/research-run`) runs every ticket
+  open at that moment, 4 at once on Opus 5.5 high, the rest queued. It is auto
+  mode with `research` set, on the loop's queue and watchdog; the set is frozen
+  and nothing follows the run.
+- **Produce outcome** (`GET`/`POST /api/projects/:id/outcome`) shows a
+  confirmation — the instruction, the findings it reads, the tickets it will be
+  missing — and only `{confirm: true}` dispatches the one session. What it
+  reports is kept on `project.researchOutcomes.records` and listed on the
+  Overview tab; nothing it creates is started.
+- **In a graph**, a research node's briefing shows the next project what the
+  research delivered, and a plan or build its outcome makes joins the graph
+  after it.
+
+Logic `app/utils/research*.ts`; server `server/utils/research.ts`,
+`researchRun.ts`, `researchOutcome.ts`.
+
 ### Monitors
 
 A codebase depends on things jTicket has never heard of — where it is hosted,
@@ -416,7 +454,7 @@ jTicket knows no tool by name; a setup session works each recipe out.
   then, and **Run all** with none ticked.
 - A check only reads: a run never changes a service or the code. Monitor
   projects hold records, never work — nothing on one is dispatched, and they
-  live on the Monitors page, off the projects board. Today shows a row only
+  live on the Monitors page, off the type pages. Today shows a row only
   for monitors whose latest run is an alert or could not run.
 - A recipe names the repo files it rests on; when one changes the monitor is
   marked **stale** (it still runs) until it is set up again.

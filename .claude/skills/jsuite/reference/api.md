@@ -603,6 +603,79 @@ in no graph is linked instead); the briefing before it shows the plan's
 drafts, proposed builds, spec doc and drafting in progress, and the briefing
 before a build shows an upstream plan review's verdict and open findings.
 
+## Research projects
+
+Mode `research` (`app/utils/research.ts`, `server/utils/research.ts`; page
+`/research`, off the board at `/` and Today). `POST /api/projects {mode:
+"research", repo, title, description?, research: {outcome}}` — the repo is
+required (400 without it), `description` is the brief, `research.outcome` the
+free-form **outcome instruction**; `PATCH /api/projects/:id {research:
+{outcome}}` changes it, and nothing PATCHes into or out of the mode. Made from
+a conversation by the user-invoked `/to-jresearch` (one `research` ticket per
+independent question, created on the operator's approval, nothing started).
+No Run setup, Diff, Pull requests or Review tab; auto mode (`autoModeBlocker`)
+and a `/jimplement` hand-off (`researchHandoffError`) are 409.
+
+**Tickets.** The hand-off is prompt kind `research` — `/jresearch TICK-n`,
+read-only in the main checkout, no branch, worktree or PR. It publishes one
+findings document as a doc on the project tagged `research` (sources in its
+`sources` fields) and records it: `PATCH /api/tickets/:id {findingsDoc:
+"DOC-n"}` (400 unless the doc is on the ticket's project and tagged
+`research`; the ticket carries `{docId, docKey, documentKey, url, at}`).
+**Done-gate**: finishing a research project's ticket — PATCH to
+`done`/`merged`, POST or import straight into a finished status, a local-PR
+merge — is 409 unless that document passes `checkSources` (`findingsGate` in
+`app/utils/researchTickets.ts`, `assertResearchCanFinish`; `data.failed` is
+`no-findings-doc`, `document-missing` or `sources`). The skill's script runs
+the same check first: `node ~/.claude/skills/jresearch/scripts/check-findings.ts
+TICK-n` (exit 0 pass, 1 names what is missing, 2 can't check). A
+**follow-up**: `POST /api/tickets {title, followUpOf: "TICK-n"}` — a
+`research` ticket on the parent's project, labelled `research:follow-up`,
+`followUpOf: {ticketId, ticketKey}` (400 across projects); never a "confirm
+this" ticket. Sessions are ledgered with role `research`.
+
+**Run research**: `POST /api/projects/:id/research-run` with no body takes
+every ticket open now (`researchRunPick`) and works them on `/jresearch`, 4 at
+once on Opus 5.5 high (`JTICKET_RESEARCH_MODEL`/`_EFFORT`), the rest queued in
+key order — auto mode with `research` set (`startResearch` in
+`server/utils/researchRun.ts`; `startResearchRun` and `researchStep` in
+`app/utils/autoLoop.ts`), on
+the loop's queue and watchdog. The set is frozen: a ticket filed mid-run waits
+for the next press, and a hand dispatch holding an AFK ticket is 409 meanwhile
+(`handDispatchRefusal`; HITL tickets stay the human's). A
+gone session's ticket whose findings fail the gate is left open, commented and
+listed in `auto.gated` (`forceCloseOrHold`). Nothing follows the run — no
+merge, review, outcome or push. Bodies: `{stop: true|false}` (no further
+ticket starts; in-flight sessions finish), `{retry: true}` (clear a failed
+dispatch's pause), `{dismiss: true}` (clear an ended run's follow-ups flag);
+anything else is 400 (`researchRunBodyProblem`). 409: another project type, a
+run already on, no open ticket, Stop with no run. `GET …/research-run` →
+`{run: {tickets, finished, inFlight, queued, held, waiting, standingStill,
+needsYou, stopping, paused}, last, blocked, wouldRun}` (`researchRunView`,
+`app/utils/researchRun.ts`). Journaled as run kind `research`.
+
+**Produce outcome**: `GET /api/projects/:id/outcome` is the confirmation, read
+only — `{instruction, findings: [{docKey, title, documentKey, url, tickets}],
+missing: [{key, title, why: open|never-run|no-findings}], model, effort,
+blocker, running, records}` (`outcomeConfirmation`,
+`app/utils/researchOutcome.ts`). `POST …/outcome {confirm: true}` (400
+without it) dispatches one session — prompt kind `research:outcome`, Opus 5.5
+high (`JTICKET_RESEARCH_OUTCOME_MODEL`/`_EFFORT`), role `research-outcome` —
+409 (`outcomeBlocker`) for another type, no repo, a share's other side, a run
+on, a session already out, no instruction, no findings document. It reports
+`POST …/outcome/report {summary?, documents?: [DOC-n], projects?: [PROJ-n]}`:
+appended to `project.researchOutcomes.records` (never replacing), the
+`running` mark off, a plan or build it made since it started joining the
+research's graph right after it (`linked`); 400 for an unknown ref, 409 when a
+project it made has auto mode on. `DELETE …/outcome` cancels (mark off, pane
+closed, reports kept). Server `server/utils/researchOutcome.ts`.
+
+**Where it shows**: the research page's rows, a card on `/running` while a run
+or outcome session is out (and after a run that ended with follow-ups filed,
+until dismissed), the project's Overview (brief, instruction, outcomes) and
+**Docs** tab (the findings), and in a graph a `research` node whose briefing
+carries `project.research` (see Graphs).
+
 ## Monitors
 
 A **monitor** is a per-codebase record (`store.monitors`, key `MON-n`): a
@@ -833,6 +906,9 @@ shows them (or the reason) as a **Sources** section after the last block.
 `checkSources(doc)` there is the one pure check that they hold — a
 well-formed source, or a reason that isn't a placeholder. The reader's
 **Export PDF** is the browser's print dialog over the document's print styles.
+A project's **Docs** tab (`ProjectDocs.vue`, `app/utils/projectDocSidebar.ts`) lists
+its docs grouped by kind beside the selected one, read inline with the reader's
+own article and notes rail (`/projects/KEY?tab=docs&doc=DOC-n`).
 Publish with `j-explain`'s `explain.py` (`$JTICKET_URL` overrides the target).
 `/api/charts` (GET/POST; `:key` GET/PUT/DELETE, `:key/notes` GET/PUT) over
 `.data/jchart/` — the `@jsuite/charting` layer; POST answers `path:

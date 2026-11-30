@@ -6,6 +6,9 @@ slices, each declaring the tickets that **block** it — and publish them to jTi
 This mirrors the `to-tickets` skill; jTicket is the tracker, and `blockedBy` is its
 native blocking relationship.
 
+A topic to break into research questions — a research project's tickets — goes to
+**`/to-jresearch`**: its tickets are standalone briefs, not vertical slices.
+
 ## 1. Gather context
 
 Work from whatever is already in the conversation. If the user passes a reference — a
