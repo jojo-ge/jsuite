@@ -23,6 +23,7 @@
 // the confirmation modal and the Overview tab read it alike. See
 // tests/researchOutcome.test.ts.
 import { byTicketKey as byKey, isTicketFinished } from './autoLoop'
+import { isDraftTicket } from './ticketPlan'
 
 /** The outcome session out — what Cancel closes. */
 export interface OutcomeSession {
@@ -117,6 +118,16 @@ export interface OutcomeConfirmation {
   effort: string
   /** Why it can't be produced right now (a 409) — null when it can. */
   blocker: string | null
+}
+
+/**
+ * A research project's tickets — the ones its outcome is made from: its own,
+ * ticket-plan drafts left out (isDraftTicket). The one selection the Produce
+ * outcome confirmation and the graph briefing's research facts both read, so
+ * the two never disagree about a project's findings or what it is missing.
+ */
+export function researchTicketsOf<T extends { projectId: string | null; plannedFor?: string | null }>(tickets: readonly T[], project: { id: string }): T[] {
+  return tickets.filter((t) => t.projectId === project.id && !isDraftTicket(t))
 }
 
 /**

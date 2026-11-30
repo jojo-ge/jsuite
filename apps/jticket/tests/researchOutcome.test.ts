@@ -10,6 +10,7 @@ import {
   outcomeFindings,
   outcomeMissing,
   outcomeReportInput,
+  researchTicketsOf,
   startedProjectProblem,
   withOutcomeRecord,
   withoutOutcomeSession,
@@ -40,6 +41,18 @@ const research = (over: Record<string, unknown> = {}) => ({
   share: null,
   researchOutcomes: null,
   ...over,
+})
+
+describe("researchTicketsOf — the one selection of a research project's tickets", () => {
+  it("keeps the project's own tickets and leaves out ticket-plan drafts and other projects' tickets", () => {
+    const tickets = [
+      { key: 'TICK-1', projectId: 'p1', plannedFor: null },
+      { key: 'TICK-2', projectId: 'p1' },
+      { key: 'TICK-3', projectId: 'p1', plannedFor: 'node-1' },
+      { key: 'TICK-4', projectId: 'p2', plannedFor: null },
+    ]
+    expect(researchTicketsOf(tickets, { id: 'p1' }).map((x) => x.key)).toEqual(['TICK-1', 'TICK-2'])
+  })
 })
 
 describe('the confirmation — what the session will read, and what the outcome will miss', () => {

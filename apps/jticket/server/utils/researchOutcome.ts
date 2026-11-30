@@ -15,6 +15,7 @@ import { JTICKET_PUBLIC } from './sandbox'
 import {
   outcomeConfirmation,
   outcomeReportInput,
+  researchTicketsOf,
   startedProjectProblem,
   withOutcomeRecord,
   withoutOutcomeSession,
@@ -56,7 +57,7 @@ async function liveConfirmation(store: Store, project: Project): Promise<{ view:
 export function researchOutcomeConfirmation(store: Store, project: Project): OutcomeConfirmation {
   return outcomeConfirmation(
     project,
-    store.tickets.filter((t) => t.projectId === project.id && !t.plannedFor),
+    researchTicketsOf(store.tickets, project),
     store.docs,
     { model: RESEARCH_OUTCOME_MODEL, effort: RESEARCH_OUTCOME_EFFORT },
   )

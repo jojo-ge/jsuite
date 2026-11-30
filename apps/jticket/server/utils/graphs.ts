@@ -47,7 +47,7 @@ import { currentId, findByRef } from './ids'
 import { attachPrToReviewProject, createUnattachedReviewProject, findPrReviewProject } from './prReview'
 import { createPlanReviewProject, findPlanReviewProject, planFactOf } from './planReview'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
-import { outcomeFindings, outcomeMissing } from '../../app/utils/researchOutcome'
+import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'
 import { reviewedUpstream, rollupToAttach } from '../../app/utils/reviewHandoff'
 import { isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
@@ -354,7 +354,7 @@ export async function projectFacts(store: Store, graph: Graph, project: Project,
 
 /** What a research project delivered, for the briefing downstream of it (researchOutcome.ts reads the same tickets and docs). */
 export function researchFactOf(store: Store, project: Project): ResearchFact {
-  const tickets = store.tickets.filter((t) => t.projectId === project.id && !isDraftTicket(t))
+  const tickets = researchTicketsOf(store.tickets, project)
   return {
     instruction: project.research?.outcome ?? '',
     findings: outcomeFindings(tickets, store.docs),
