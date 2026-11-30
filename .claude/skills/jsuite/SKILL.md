@@ -301,7 +301,7 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   (`?stop=i` deep links). Tours live in `.data/jdiff/tours.json`.
 
 Skills (all in `apps/jticket/.claude/skills`): `to-jticket`,
-`to-jdoc`, `jplan`, `jplan-to-jtickets`, `jimplement`, `jorchestrate`, `jreproduce`, `jslice-report`, `jrunplan`, `j-explain`,
+`to-jdoc`, `jplan`, `jplan-to-jtickets`, `jimplement`, `jorchestrate`, `jreproduce`, `jresearch`, `jslice-report`, `jrunplan`, `j-explain`,
 `j-chart`, `jdiff-tour`, `jreview-report`, `jreview-triage`,
 `jreview-consensus`, `jarch-review`, `jplan-review`, `jmonitor-setup`,
 `jmonitor-run`.
