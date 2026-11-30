@@ -32,6 +32,7 @@ export const PROMPT_KINDS = [
   'todo',
   'predeploy',
   'research',
+  'research:outcome',
   'merge',
   'worktree:kickoff',
   'worktree:connect',
@@ -87,6 +88,7 @@ const CONNECT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch',
 const BUILD_PLAN_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const TICKET_PLAN_VARS = ['projectKey', 'projectTitle', 'repo'] as const
 const RETRO_VARS = ['projectKey', 'projectTitle', 'repo'] as const
+const RESEARCH_OUTCOME_VARS = ['projectKey', 'projectTitle', 'repo'] as const
 const BATCH_VARS = ['keys','handoffs', 'projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const MONITOR_DISCOVER_VARS = ['repo', 'monitorsUrl'] as const
 const MONITOR_SETUP_VARS = ['monitorKey', 'monitorName', 'monitorPurpose', 'monitorUrl', 'monitorsUrl', 'repo'] as const
@@ -280,6 +282,28 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     vars: TICKET_VARS,
     template:
       '/jresearch {key} — research it read-only in the main checkout at {repo} (no branch, no worktree, no commits, no PR), publish one findings document on {projectKey} and record it on the ticket, then write a short resolution and mark the ticket done.',
+  },
+  // A research project's Produce outcome (app/utils/researchOutcome.ts): one
+  // session, dispatched only on the operator's confirmation, reads the brief,
+  // the outcome instruction and every findings document, makes what the
+  // instruction asks for, and reports what it made. Whatever it creates is
+  // created and nothing more.
+  'research:outcome': {
+    label: 'Produce outcome',
+    hint: "A research project's Produce outcome button — one session reads the brief, the outcome instruction and every findings document with its sources, makes what the instruction asks for (a summary, a PRD, a plan, a build with tickets…) and reports what it made. A codebase or project override is where to say where outcome documents go or how they are written.",
+    group: 'Research',
+    level: 'project',
+    command: 'Produce outcome',
+    vars: RESEARCH_OUTCOME_VARS,
+    template: [
+      'Produce the outcome of the research project {projectKey} ({projectTitle}) in {repo}.',
+      'GET http://localhost:43000/api/projects/{projectKey}/outcome is what to read: the outcome instruction (verbatim), every findings document by key, and the tickets still open or never run — the outcome is missing those, so say so where it matters. GET http://localhost:43000/api/projects/{projectKey} is the brief (its description).',
+      'Read every findings document in full, its Sources section included (GET http://localhost:43000/api/documents/<DOC-n>), and the code in {repo} where the instruction needs it — read-only.',
+      'Then do exactly what the outcome instruction asks: a summary document, a PRD, a plan project, a build project with tickets, or anything else it describes — documents with /to-jdoc (on {projectKey} unless the instruction names another project), projects and tickets with /to-jticket.',
+      'Every document you write that states facts carries sources, drawn from the findings documents (their URLs, or file:line at a commit) — never a claim the findings do not support.',
+      'A project you create is created and nothing more: start no run, turn on no auto mode, cut no branch. Change no files in {repo}, commit nothing and open no PR.',
+      'Decide what the findings and the instruction settle for yourself; if something only I can decide comes up, ask with the AskUserQuestion tool (it flags this pane) rather than guess. When you are done, POST http://localhost:43000/api/projects/{projectKey}/outcome/report with JSON {"summary": "<two or three sentences: what you produced and what it is missing>", "documents": ["DOC-n", ...], "projects": ["PROJ-n", ...]} — every document and project you made.',
+    ].join(' '),
   },
   merge: {
     label: 'Merge sweep',
@@ -731,6 +755,16 @@ export function resolveRetroPrompt(
   codebase?: CodebasePrompts,
 ): string {
   const { template } = promptTemplateFor('retro', project, defaults, codebase)
+  return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)
+}
+
+/** A research project's Produce outcome — layers 2–5, like the retro (a project-level hand-off with no ticket). */
+export function resolveResearchOutcomePrompt(
+  project: ProjectForPrompt,
+  defaults: PromptOverrides,
+  codebase?: CodebasePrompts,
+): string {
+  const { template } = promptTemplateFor('research:outcome', project, defaults, codebase)
   return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)
 }
 

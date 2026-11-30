@@ -29,6 +29,7 @@ import { cleanProjectVars, type ProjectVars } from '../../app/utils/projectVars'
 import { coerceMonitor, coerceMonitorRun, withFindingPriority, type Monitor, type MonitorRun, type TicketMonitorFinding } from '../../app/utils/monitors'
 import type { TicketPromoted } from '../../app/utils/monitorPromote'
 import { coerceResearch, type ProjectResearch } from '../../app/utils/research'
+import { coerceResearchOutcomes, type ResearchOutcomes } from '../../app/utils/researchOutcome'
 
 export type { ProjectShare, ShareSide } from './ownership'
 // Graphs (app/utils/graphs.ts): stored, hand-built chains of plan, build and
@@ -168,6 +169,11 @@ export interface Project {
   // in, in the operator's words (app/utils/research.ts). Absent/null on every
   // other mode. Machine-local.
   research?: ProjectResearch | null
+  // A research project's Produce outcome: the session out producing it and
+  // every outcome reported so far, oldest first (app/utils/researchOutcome.ts,
+  // server/utils/researchOutcome.ts). Absent/null on every other mode, and on
+  // a research project that never produced one. Machine-local.
+  researchOutcomes?: ResearchOutcomes | null
   // The explicit Done mark (app/utils/projectDone.ts): when the human pressed
   // Mark done; null/absent = not marked (the projects board still infers
   // "finished" from tickets for those). Set and cleared only through
@@ -461,6 +467,7 @@ export function loadStore(): Store {
         planReview: coercePlanReview(p.planReview),
         monitorRun: coerceMonitorRun(p.monitorRun),
         research: p.mode === 'research' ? (coerceResearch(p.research) ?? { outcome: '' }) : null,
+        researchOutcomes: p.mode === 'research' ? coerceResearchOutcomes(p.researchOutcomes) : null,
         doneAt: coerceDoneAt(p.doneAt),
         retro: coerceProjectRetro(p.retro),
       })),

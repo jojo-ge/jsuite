@@ -6,6 +6,7 @@ import type { PlanReview } from '~/utils/planReview'
 import type { ProjectRetro } from '~/utils/projectDone'
 import type { MonitorRun, TicketMonitorFinding } from '~/utils/monitors'
 import type { ProjectResearch } from '~/utils/research'
+import type { ResearchOutcomes } from '~/utils/researchOutcome'
 import type { PromptOverrides, TicketPromptMode } from '~/utils/prompts'
 import type { ProjectVars } from '~/utils/projectVars'
 // Relative, like diffTarget below: vitest runs this file without Nuxt's `~` alias.
@@ -80,6 +81,8 @@ export interface Project {
   monitorRun?: MonitorRun | null
   // A research project's outcome instruction — see ~/utils/research.ts.
   research?: ProjectResearch | null
+  // Its Produce outcome: the session out, and every outcome reported — see ~/utils/researchOutcome.ts.
+  researchOutcomes?: ResearchOutcomes | null
   // The explicit Done mark and the retro it launches — see ~/utils/projectDone.ts.
   // Set through POST / DELETE /api/projects/:id/done, never PATCH.
   doneAt?: string | null

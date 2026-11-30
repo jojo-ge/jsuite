@@ -13,7 +13,9 @@
 //     the operator — prune, then Run research again, or dismiss
 //   a review still out — PR review and plan review projects
 //   a session of jTicket's own out: building the run plan, drafting the
-//     ticket plan, collecting the retro
+//     ticket plan, collecting the retro, producing a research project's
+//     outcome (read before a research run's follow-ups: pressing Produce
+//     outcome is the operator's answer to them)
 //   tickets in progress launched by hand, on a project nobody marked done
 // The monitor and the TODO list are never a run, whatever they say (a
 // monitor's runs live on the Monitors page; a todo being grilled is not a
@@ -122,6 +124,12 @@ function jobOf(project: Project): { label: string; doing: string; since: string 
   return null
 }
 
+/** A research project's Produce outcome session, while it is out. */
+function outcomeJob(project: Project): { label: string; doing: string; since: string } | null {
+  const out = project.mode === 'research' ? project.researchOutcomes?.running : null
+  return out ? { label: 'Producing outcome', doing: 'A session is reading the findings and producing what the outcome instruction asks for.', since: out.startedAt } : null
+}
+
 /** A review project's review still out — its last run, while it is running. */
 function reviewOut(project: Project): ReviewOut | null {
   const subject = project.mode === 'prreview' ? 'pr' : project.mode === 'planreview' ? 'plan' : null
@@ -160,6 +168,10 @@ export function runSource(project: Project, tickets: Ticket[]): RunSource | null
   // A review out and the jButton never overlap (each is 409 while the other
   // runs); the jButton reads first should a record ever say both.
   if (project.auto?.enabled) return { kind: 'auto', auto: project.auto }
+  // A research project's outcome session out — read before a finished run's
+  // follow-ups: pressing Produce outcome is the operator's answer to them.
+  const outcome = outcomeJob(project)
+  if (outcome) return { kind: 'job', ...outcome }
   // A research run that ended with tickets filed during it still wants the
   // operator — unless they marked the project done, which answers it.
   if (project.mode === 'research' && !project.doneAt) {

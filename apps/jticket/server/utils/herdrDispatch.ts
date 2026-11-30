@@ -13,6 +13,7 @@ import {
   resolveTicketPlanPrompt,
   resolveMergePrompt,
   resolveRetroPrompt,
+  resolveResearchOutcomePrompt,
   resolveConnectPrompt,
   resolveMonitorPrompt,
   resolveTicketPrompt,
@@ -450,6 +451,11 @@ export function ticketPlanPrompt(store: Store, project: Project): string {
 /** The Mark done button's retro hand-off (`retro`), layers 2–5 applied. */
 export function retroPrompt(store: Store, project: Project): string {
   return resolveRetroPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
+}
+
+/** A research project's Produce outcome hand-off (`research:outcome`), layers 2–5 applied. */
+export function researchOutcomePrompt(store: Store, project: Project): string {
+  return resolveResearchOutcomePrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
 }
 
 /** The integration branch's connect hand-off (`worktree:connect`), layers 2–5 applied. */

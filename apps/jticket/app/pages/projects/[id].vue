@@ -383,6 +383,8 @@ async function removeProject() {
               />
               <!-- Run research — every open ticket, 4 sessions at once -->
               <ResearchRunButton v-if="project.mode === 'research'" :project="project" :tickets="projectTickets" />
+              <!-- Produce outcome — only on confirmation; while one is out, a badge with Cancel -->
+              <ResearchOutcomeButton v-if="project.mode === 'research'" :project="project" :tickets="projectTickets" />
               <!-- The explicit Done mark — pressing it also launches the project's retro -->
               <ProjectDoneButton v-if="project.mode !== 'todo' && project.mode !== 'monitor'" :project="project" :tickets="projectTickets" />
               <UDropdownMenu :items="menuItems" :content="{ align: 'end' }">
@@ -469,6 +471,8 @@ async function removeProject() {
             <div v-if="renderedOutcome" class="jx-prose rounded-lg border border-default bg-elevated/30 px-4 py-3" v-html="renderedOutcome" />
             <p v-else class="text-sm text-muted">None yet — say what the research should end in: a summary document, a PRD, a plan, a build…</p>
           </div>
+          <!-- What Produce outcome made, every time it ran — and the session out -->
+          <ResearchOutcomes v-if="project.mode === 'research'" :project="project" />
           <ProjectIntegrationBranch v-if="!isReviewProject(project) && !isMonitorProject(project) && !isResearchProject(project)" :project="project" @configure="openEditProject(project)" />
         </section>
 

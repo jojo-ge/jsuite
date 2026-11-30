@@ -58,3 +58,7 @@ export const MONITOR_EFFORT = process.env.JTICKET_MONITOR_EFFORT?.trim() || 'hig
 /** A done project's retro — the latest Opus at high effort: it reads a project's worth of session digests and the transcripts behind the rough ones. */
 export const RETRO_MODEL = process.env.JTICKET_RETRO_MODEL?.trim() || 'claude-opus-5-5'
 export const RETRO_EFFORT = process.env.JTICKET_RETRO_EFFORT?.trim() || 'high'
+
+/** A research project's Produce outcome — Opus 5.5 at high effort: it reads every findings document and their sources, and writes or files what the outcome instruction asks for. */
+export const RESEARCH_OUTCOME_MODEL = process.env.JTICKET_RESEARCH_OUTCOME_MODEL?.trim() || 'claude-opus-5-5'
+export const RESEARCH_OUTCOME_EFFORT = process.env.JTICKET_RESEARCH_OUTCOME_EFFORT?.trim() || 'high'

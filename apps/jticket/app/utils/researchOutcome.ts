@@ -1,0 +1,292 @@
+// Produce outcome — what a research project ends in, on the operator's word.
+//
+// A research project keeps a free-form outcome instruction (research.ts). Its
+// **Produce outcome** button never runs by itself: pressing it shows what is
+// about to happen (outcomeConfirmation) — the instruction verbatim, the
+// findings documents the session will read, the tickets still open or never
+// run (what the outcome will be missing), the model — and only on confirm is
+// ONE session dispatched (prompt kind `research:outcome`, Opus 5.5 high). It
+// reads the brief, the instruction and every findings document with their
+// sources, does what the instruction asks (a summary document, a PRD, a plan
+// project, a build project with tickets, anything) and reports back what it
+// made: a summary and the documents and projects. Each report is kept on the
+// project (`project.researchOutcomes.records`) and a later outcome adds to
+// them — never replaces. A project the session creates is created and nothing
+// more: no run, no auto mode, no branch.
+//
+//   researchOutcomes.running  the session out ({agent, paneId, sessionId,
+//                             startedAt}) — a card on the Running page; the
+//                             button is refused while it is set
+//   researchOutcomes.records  one per report, oldest first
+//
+// Client-safe and import-light: the server (server/utils/researchOutcome.ts),
+// the confirmation modal and the Overview tab read it alike. See
+// tests/researchOutcome.test.ts.
+import { byTicketKey as byKey, isTicketFinished } from './autoLoop'
+
+/** The outcome session out — what Cancel closes. */
+export interface OutcomeSession {
+  agent: string
+  paneId: string
+  sessionId: string
+  startedAt: string
+}
+
+/** One thing an outcome session made: a document or a project, linked. */
+export interface OutcomeProduct {
+  kind: 'document' | 'project'
+  /** DOC-n / PROJ-n — or a pool document's key when it has no tracker doc. */
+  key: string
+  title: string
+  /** Where it opens in jTicket: /e/<documentKey> or /projects/<key>. */
+  url: string
+}
+
+/** One outcome session's report. */
+export interface OutcomeRecord {
+  id: string
+  reportedAt: string
+  /** When its session was dispatched ('' = reported with none out, e.g. after a cancel). */
+  startedAt: string
+  sessionId: string
+  summary: string
+  products: OutcomeProduct[]
+}
+
+export interface ResearchOutcomes {
+  running: OutcomeSession | null
+  records: OutcomeRecord[]
+}
+
+export const OUTCOME_SUMMARY_CAP = 4000
+/** Products kept per report — refused past it, never truncated. */
+export const OUTCOME_PRODUCTS_MAX = 50
+
+const str = (v: unknown, cap = 500): string => (typeof v === 'string' ? v.trim().slice(0, cap) : '')
+
+// ── What the confirmation says ──────────────────────────────────────────────
+
+type ProjectLike = {
+  key: string
+  mode?: string
+  repo?: string
+  research?: { outcome?: string } | null
+  auto?: { enabled?: boolean; research?: unknown } | null
+  share?: { side?: string } | null
+  researchOutcomes?: ResearchOutcomes | null
+}
+
+type TicketLike = {
+  key: string
+  title: string
+  status: string
+  pickedUpAt?: string | null
+  findingsDoc?: { docId: string; docKey: string; documentKey: string; url: string } | null
+}
+
+type DocLike = { id: string; key: string; title: string; documentKey: string }
+
+/** A findings document the session will read. */
+export interface OutcomeFinding {
+  docKey: string
+  title: string
+  documentKey: string
+  url: string
+  /** The research tickets it answers, in key order. */
+  tickets: string[]
+}
+
+/**
+ * A ticket whose findings the outcome will be missing:
+ *   open        still open — it may yet be researched
+ *   never-run   finished without ever being picked up (closed by hand)
+ *   no-findings finished after a session, but recorded no findings document
+ */
+export interface OutcomeMissing {
+  key: string
+  title: string
+  why: 'open' | 'never-run' | 'no-findings'
+}
+
+export interface OutcomeConfirmation {
+  /** The outcome instruction, verbatim. */
+  instruction: string
+  findings: OutcomeFinding[]
+  missing: OutcomeMissing[]
+  model: string
+  effort: string
+  /** Why it can't be produced right now (a 409) — null when it can. */
+  blocker: string | null
+}
+
+/**
+ * The findings documents the session will read: every findings document a
+ * ticket of the project recorded, once each (two tickets may share one),
+ * titled from the tracker doc when it still exists, in key order.
+ */
+export function outcomeFindings(tickets: readonly TicketLike[], docs: readonly DocLike[]): OutcomeFinding[] {
+  const byDoc = new Map<string, OutcomeFinding>()
+  for (const t of [...tickets].sort((a, b) => byKey(a.key, b.key))) {
+    const f = t.findingsDoc
+    if (!f?.docId) continue
+    const seen = byDoc.get(f.docId)
+    if (seen) {
+      seen.tickets.push(t.key)
+      continue
+    }
+    const doc = docs.find((d) => d.id === f.docId)
+    byDoc.set(f.docId, {
+      docKey: doc?.key ?? f.docKey,
+      title: doc?.title || f.docKey,
+      documentKey: doc?.documentKey ?? f.documentKey,
+      url: f.url,
+      tickets: [t.key],
+    })
+  }
+  return [...byDoc.values()]
+}
+
+/** The tickets whose findings the outcome will be missing, in key order. */
+export function outcomeMissing(tickets: readonly TicketLike[]): OutcomeMissing[] {
+  return tickets
+    // Open whatever it recorded so far; finished, only when it left no findings.
+    .filter((t) => !isTicketFinished(t) || !t.findingsDoc?.docId)
+    .map((t): OutcomeMissing => ({
+      key: t.key,
+      title: t.title,
+      why: !isTicketFinished(t) ? 'open' : t.pickedUpAt ? 'no-findings' : 'never-run',
+    }))
+    .sort((a, b) => byKey(a.key, b.key))
+}
+
+export const OUTCOME_MISSING_LABEL: Record<OutcomeMissing['why'], string> = {
+  open: 'still open',
+  'never-run': 'never run',
+  'no-findings': 'no findings recorded',
+}
+
+/**
+ * Why Produce outcome can't start on `project` — null when it can. `findings`
+ * is how many findings documents it would read. Every refusal is a 409.
+ */
+export function outcomeBlocker(project: ProjectLike, findings: number): string | null {
+  if (project.mode !== 'research') return `Produce outcome is a research project's — ${project.key} is not one`
+  if (!project.repo?.trim()) return `${project.key} has no repo — the outcome session runs in its codebase's checkout`
+  if (project.share && project.share.side !== 'creator') return `${project.key} is shared with you — only its creator's side can produce its outcome`
+  if (project.auto?.enabled) return `a research run is on for ${project.key} — let it finish, or Stop it first`
+  const out = project.researchOutcomes?.running
+  if (out) return `an outcome session of ${project.key} is already out (since ${out.startedAt}) — cancel it first to start over`
+  if (!project.research?.outcome?.trim()) return `${project.key} has no outcome instruction — say what the research should end in (Edit project → Outcome instruction)`
+  if (!findings) return `${project.key} has no findings document yet — run its research first`
+  return null
+}
+
+/** Everything the confirmation shows, and whether it may be confirmed. */
+export function outcomeConfirmation(
+  project: ProjectLike,
+  tickets: readonly TicketLike[],
+  docs: readonly DocLike[],
+  runner: { model: string; effort: string },
+): OutcomeConfirmation {
+  const findings = outcomeFindings(tickets, docs)
+  return {
+    instruction: project.research?.outcome ?? '',
+    findings,
+    missing: outcomeMissing(tickets),
+    model: runner.model,
+    effort: runner.effort,
+    blocker: outcomeBlocker(project, findings.length),
+  }
+}
+
+// ── The record ──────────────────────────────────────────────────────────────
+
+function coerceSession(v: unknown): OutcomeSession | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Record<string, unknown>
+  const startedAt = str(r.startedAt, 64)
+  if (!startedAt) return null
+  return { agent: str(r.agent, 200), paneId: str(r.paneId, 200), sessionId: str(r.sessionId, 200), startedAt }
+}
+
+function coerceProduct(v: unknown): OutcomeProduct | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Record<string, unknown>
+  const kind = r.kind === 'project' ? 'project' : r.kind === 'document' ? 'document' : null
+  const key = str(r.key, 200)
+  if (!kind || !key) return null
+  return { kind, key, title: str(r.title) || key, url: str(r.url, 1000) }
+}
+
+function coerceRecord(v: unknown, n: number): OutcomeRecord | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Record<string, unknown>
+  const reportedAt = str(r.reportedAt, 64)
+  if (!reportedAt) return null
+  return {
+    id: str(r.id, 200) || `outcome-${n}`,
+    reportedAt,
+    startedAt: str(r.startedAt, 64),
+    sessionId: str(r.sessionId, 200),
+    summary: str(r.summary, OUTCOME_SUMMARY_CAP),
+    products: (Array.isArray(r.products) ? r.products : []).map(coerceProduct).filter((p): p is OutcomeProduct => !!p),
+  }
+}
+
+/** A stored record as read: null when nothing is out and nothing was reported. */
+export function coerceResearchOutcomes(raw: unknown): ResearchOutcomes | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const running = coerceSession(r.running)
+  let n = 0
+  const records = (Array.isArray(r.records) ? r.records : []).map((x) => coerceRecord(x, ++n)).filter((x): x is OutcomeRecord => !!x)
+  return running || records.length ? { running, records } : null
+}
+
+/** The refs a report names, checked for shape: `{summary?, documents?: [ref], projects?: [ref]}`. */
+export function outcomeReportInput(body: unknown): { ok: true; summary: string; documents: string[]; projects: string[] } | { ok: false; why: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, why: 'send {summary, documents: ["DOC-n"], projects: ["PROJ-n"]}' }
+  const b = body as Record<string, unknown>
+  const refs = (field: 'documents' | 'projects'): string[] | string => {
+    const v = b[field]
+    if (v === undefined || v === null) return []
+    if (!Array.isArray(v) || v.some((x) => typeof x !== 'string' || !x.trim())) {
+      return `${field} must be a list of ${field === 'documents' ? 'DOC keys (or pool document keys)' : 'project keys'} — [] when you made none`
+    }
+    return [...new Set(v.map((x: string) => x.trim()))]
+  }
+  const documents = refs('documents')
+  if (typeof documents === 'string') return { ok: false, why: documents }
+  const projects = refs('projects')
+  if (typeof projects === 'string') return { ok: false, why: projects }
+  if (documents.length + projects.length > OUTCOME_PRODUCTS_MAX) return { ok: false, why: `${documents.length + projects.length} products — at most ${OUTCOME_PRODUCTS_MAX} per report` }
+  if (b.summary !== undefined && b.summary !== null && typeof b.summary !== 'string') return { ok: false, why: 'summary must be text' }
+  const summary = str(b.summary, OUTCOME_SUMMARY_CAP + 1)
+  if (summary.length > OUTCOME_SUMMARY_CAP) return { ok: false, why: `summary is over ${OUTCOME_SUMMARY_CAP} characters — keep it short; the documents carry the detail` }
+  return { ok: true, summary, documents, projects }
+}
+
+/**
+ * A project the session created that broke the rule "created and nothing
+ * more": made after the session started and with auto mode on. null when
+ * every project is fine.
+ */
+export function startedProjectProblem(
+  projects: ReadonlyArray<{ key: string; createdAt: string; auto?: { enabled?: boolean } | null }>,
+  since: string,
+): string | null {
+  const bad = projects.filter((p) => since && p.createdAt >= since && p.auto?.enabled)
+  if (!bad.length) return null
+  return `${bad.map((p) => p.key).join(', ')} ${bad.length === 1 ? 'has' : 'have'} auto mode on — a project the outcome creates is created and nothing more: turn it off (POST /api/projects/<key>/auto {"enabled": false}) and report again`
+}
+
+/** The record after a report: the new one appended, the running mark off. */
+export function withOutcomeRecord(prev: ResearchOutcomes | null | undefined, record: OutcomeRecord): ResearchOutcomes {
+  return { running: null, records: [...(prev?.records ?? []), record] }
+}
+
+/** The record after a cancel: the mark off, the reports kept (null when there are none). */
+export function withoutOutcomeSession(prev: ResearchOutcomes | null | undefined): ResearchOutcomes | null {
+  const records = prev?.records ?? []
+  return records.length ? { running: null, records } : null
+}

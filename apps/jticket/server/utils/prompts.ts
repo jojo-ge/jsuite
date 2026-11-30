@@ -34,6 +34,9 @@
  * - `predeploy` — a pre-deploy bug reproduction
  * - `research` — a research project's ticket: /jresearch, read-only in the main
  *   checkout — one findings document, no branch, no PR
+ * - `research:outcome` — a research project's Produce outcome: one session,
+ *   on the operator's confirmation, makes what its outcome instruction asks
+ *   for from the findings and reports what it made (project-level)
  * - `merge` — the project-level merge sweep (not a ticket; project layer only)
  * - `review:fix` — a PR review project's ticket, fixed locally on its mirror of
  *   the PR head (always a local PR; never pushed)
@@ -64,6 +67,7 @@ export const PROMPT_KINDS = [
   'todo',
   'predeploy',
   'research',
+  'research:outcome',
   'merge',
   'worktree:kickoff',
   'worktree:connect',
