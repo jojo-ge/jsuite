@@ -5,14 +5,18 @@
 // The dispatch follows the retro's (projectRetro.ts): one session (prompt
 // kind `research:outcome`, layers applied; Opus 5.5 high; ledgered as
 // `research-outcome`), `researchOutcomes.running` marks it out, POST
-// …/outcome/report appends its record and clears the mark, DELETE …/outcome
-// cancels it and closes the pane. Nothing here starts a session but
+// …/outcome/report appends its record and — when the report names that
+// session — clears the mark, DELETE …/outcome cancels it and closes the pane.
+// The session id is minted before the dispatch so the prompt can hand it to
+// the session, which sends it back in its report. Nothing here starts a session but
 // startResearchOutcome, and only POST …/outcome {confirm: true} calls it.
 import { readDoc } from '@jsuite/documents/store'
 import type { Project, Store } from './store'
 import { findByRef } from './ids'
 import { JTICKET_PUBLIC } from './sandbox'
+import { newSessionId } from './sessions'
 import {
+  isOutcomeSessionReport,
   outcomeConfirmation,
   outcomeReportInput,
   researchTicketsOf,
@@ -91,11 +95,16 @@ export async function startResearchOutcome(ref: string | undefined, body: unknow
   const project = projectOf(store, ref)
   const { view } = await liveConfirmation(store, project)
   if (view.blocker) throw createError({ statusCode: 409, statusMessage: view.blocker })
-  const prompt = researchOutcomePrompt(store, project)
+  // Minted here, not by the dispatch: the prompt tells the session its id, and
+  // the report carries it back — the only way to tell this session's report
+  // from a cancelled one's.
+  const minted = newSessionId()
+  const prompt = researchOutcomePrompt(store, project, minted)
   const { agent, paneId, sessionId } = await dispatchProjectSession(project, 'outcome', prompt, {
     model: RESEARCH_OUTCOME_MODEL,
     effort: RESEARCH_OUTCOME_EFFORT,
     session: { role: 'research-outcome' },
+    sessionId: minted,
   })
   // Re-read: the dispatch took seconds and the store may have moved on.
   store = loadStore()
@@ -121,16 +130,19 @@ async function documentProduct(store: Store, ref: string): Promise<OutcomeProduc
 }
 
 /**
- * POST /api/projects/:id/outcome/report {summary?, documents?, projects?} —
- * the session reporting what it made. The record is appended (a second
- * outcome keeps the first's) and the running mark comes off. Taken with no
- * session out too (a cancelled session that finished anyway). 400 for a
- * malformed body or a ref that names nothing; 409 when a project it made has
- * work started on it — auto mode on, an integration branch cut, or a ticket
- * in progress or picked up. When the research is in a graph, each plan or build project
- * it made joins that graph directly after it (`linked`) — made since its
- * session started; with no session out (a cancelled one reporting anyway)
- * there is no start to tell by, and every one named is taken as made.
+ * POST /api/projects/:id/outcome/report {session?, summary?, documents?,
+ * projects?} — a session reporting what it made. The record is appended (a
+ * second outcome keeps the first's) either way. When `session` is the id of
+ * the session the running mark names, the report is that session's
+ * (`wasRunning`): the mark comes off, the record is stamped from it, and —
+ * when the research is in a graph — each plan or build project it made since
+ * it started joins that graph directly after it (`linked`). Any other report
+ * (a cancelled session that finished anyway, one with no mark out, one naming
+ * no session or another) is kept as it came, but leaves the mark alone and
+ * links nothing: naming a project is not proof of having made it. 400 for a
+ * malformed body or a ref that names nothing; 409 when a project the live
+ * session made has work started on it — auto mode on, an integration branch
+ * cut, or a ticket in progress or picked up.
  */
 export async function recordResearchOutcome(
   ref: string | undefined,
@@ -141,7 +153,9 @@ export async function recordResearchOutcome(
   const store = loadStore()
   const project = projectOf(store, ref)
   if (project.mode !== 'research') throw createError({ statusCode: 409, statusMessage: `${project.key} is not a research project — only a research project has an outcome` })
-  const was = project.researchOutcomes?.running ?? null
+  // The session out, when this report is its own; null for any other report.
+  const out = project.researchOutcomes?.running ?? null
+  const live = isOutcomeSessionReport(out, input.session) ? out : null
 
   const unknown: string[] = []
   const products: OutcomeProduct[] = []
@@ -161,23 +175,22 @@ export async function recordResearchOutcome(
     products.push({ kind: 'project', key: p.key, title: p.title, url: `${base()}/projects/${p.key}` })
   }
   if (unknown.length) throw createError({ statusCode: 400, statusMessage: `unknown ${unknown.length === 1 ? 'ref' : 'refs'}: ${unknown.join(', ')} — send the DOC key (or pool document key) of every document and the PROJ key of every project you made` })
-  const started = startedProjectProblem(made, was?.startedAt ?? '', store.tickets)
+  const started = startedProjectProblem(made, live?.startedAt ?? '', store.tickets)
   if (started) throw createError({ statusCode: 409, statusMessage: started })
 
   const record: OutcomeRecord = {
     id: newId('outcome'),
     reportedAt: now(),
-    startedAt: was?.startedAt ?? '',
-    sessionId: was?.sessionId ?? '',
+    startedAt: live?.startedAt ?? '',
+    sessionId: live?.sessionId ?? input.session,
     summary: input.summary,
     products,
   }
-  project.researchOutcomes = withOutcomeRecord(project.researchOutcomes, record)
+  project.researchOutcomes = withOutcomeRecord(project.researchOutcomes, record, !!live)
   project.updatedAt = now()
-  const since = was?.startedAt ?? ''
-  const linked = linkOutcomeProjects(store, project, made.filter((p) => !since || p.createdAt >= since))
+  const linked = live ? linkOutcomeProjects(store, project, made.filter((p) => p.createdAt >= live.startedAt)) : []
   saveStore(store)
-  return { wasRunning: !!was, record, linked }
+  return { wasRunning: !!live, record, linked }
 }
 
 /** DELETE /api/projects/:id/outcome — clear the running mark and close the session's pane (best-effort). Reports stay. */

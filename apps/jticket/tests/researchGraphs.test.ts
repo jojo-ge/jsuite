@@ -104,16 +104,25 @@ describe('the briefing after research', () => {
 })
 
 describe('an outcome\'s projects join the graph', () => {
+  /** Mark an outcome session out on PROJ-9, started at `startedAt`. */
+  function markOut(startedAt: string, sessionId = 's') {
+    const store = storeMod.loadStore()
+    store.projects.find((p) => p.key === 'PROJ-9')!.researchOutcomes = { running: { agent: 'a', paneId: 'p', sessionId, startedAt }, records: [] }
+    storeMod.saveStore(store)
+  }
+
   it('puts each plan or build the outcome made directly after the research node', async () => {
     seed()
-    const res = await outcome.recordResearchOutcome('PROJ-9', { summary: 'A plan and a build.', documents: ['DOC-1'], projects: ['PROJ-20', 'PROJ-21', 'PROJ-22'] })
+    markOut('2000-01-01T00:00:00.000Z')
+    const res = await outcome.recordResearchOutcome('PROJ-9', { session: 's', summary: 'A plan and a build.', documents: ['DOC-1'], projects: ['PROJ-20', 'PROJ-21', 'PROJ-22'] })
     expect(res.linked.map((l) => l.project)).toEqual(['PROJ-20', 'PROJ-21'])
     const g = graph()
     const after = g.nodes.filter((n) => n.projectId === 'p20' || n.projectId === 'p21')
     expect(after.map((n) => [n.mode, n.enteredAt])).toEqual([['plan', null], ['standard', null]])
     expect(g.edges).toEqual(after.map((n) => ({ from: 'r', to: n.id })))
     // A second report naming the same projects adds nothing: a project sits in one node.
-    expect((await outcome.recordResearchOutcome('PROJ-9', { projects: ['PROJ-20'] })).linked).toEqual([])
+    markOut('2000-01-01T00:00:00.000Z')
+    expect((await outcome.recordResearchOutcome('PROJ-9', { session: 's', projects: ['PROJ-20'] })).linked).toEqual([])
     expect(graph().nodes).toHaveLength(3)
   })
 
@@ -125,13 +134,31 @@ describe('an outcome\'s projects join the graph', () => {
     const old = store.projects.find((p) => p.key === 'PROJ-21')!
     store.projects.push({ ...old, id: 'p23', key: 'PROJ-23', title: 'Fresh build', createdAt: '2099-01-01T00:01:00.000Z' })
     storeMod.saveStore(store)
-    const res = await outcome.recordResearchOutcome('PROJ-9', { projects: ['PROJ-21', 'PROJ-23'] })
+    const res = await outcome.recordResearchOutcome('PROJ-9', { session: 's', projects: ['PROJ-21', 'PROJ-23'] })
     expect(res.linked.map((l) => l.project)).toEqual(['PROJ-23'])
+  })
+
+  it('links nothing for a report with no session out — naming a project is not proof of making it', async () => {
+    seed()
+    const res = await outcome.recordResearchOutcome('PROJ-9', { session: 'cancelled', projects: ['PROJ-20', 'PROJ-21'] })
+    expect(res).toMatchObject({ wasRunning: false, linked: [] })
+    expect(res.record.products.map((p) => p.key)).toEqual(['PROJ-20', 'PROJ-21'])
+    expect(graph().nodes.map((n) => n.id)).toEqual(['r'])
+  })
+
+  it('links nothing for a report from a session other than the one out', async () => {
+    seed()
+    markOut('2000-01-01T00:00:00.000Z', 'live')
+    const res = await outcome.recordResearchOutcome('PROJ-9', { session: 'cancelled', projects: ['PROJ-20'] })
+    expect(res).toMatchObject({ wasRunning: false, linked: [] })
+    expect(graph().nodes.map((n) => n.id)).toEqual(['r'])
+    expect(storeMod.loadStore().projects.find((p) => p.key === 'PROJ-9')!.researchOutcomes?.running?.sessionId).toBe('live')
   })
 
   it('makes no node when the research is in no graph', async () => {
     seed({ inGraph: false })
-    const res = await outcome.recordResearchOutcome('PROJ-9', { projects: ['PROJ-20'] })
+    markOut('2000-01-01T00:00:00.000Z')
+    const res = await outcome.recordResearchOutcome('PROJ-9', { session: 's', projects: ['PROJ-20'] })
     expect(res.linked).toEqual([])
     expect(graph().nodes).toEqual([])
     expect(storeMod.loadStore().projects.find((p) => p.key === 'PROJ-20')).toBeTruthy()

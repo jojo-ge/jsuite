@@ -47,8 +47,9 @@ export interface OutcomeProduct {
 export interface OutcomeRecord {
   id: string
   reportedAt: string
-  /** When its session was dispatched ('' = reported with none out, e.g. after a cancel). */
+  /** When its session was dispatched ('' = not the session out, e.g. one reporting after a cancel). */
   startedAt: string
+  /** The session that reported — as the report named it when it was not the one out. */
   sessionId: string
   summary: string
   products: OutcomeProduct[]
@@ -254,9 +255,21 @@ export function coerceResearchOutcomes(raw: unknown): ResearchOutcomes | null {
   return running || records.length ? { running, records } : null
 }
 
-/** The refs a report names, checked for shape: `{summary?, documents?: [ref], projects?: [ref]}`. */
-export function outcomeReportInput(body: unknown): { ok: true; summary: string; documents: string[]; projects: string[] } | { ok: false; why: string } {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, why: 'send {summary, documents: ["DOC-n"], projects: ["PROJ-n"]}' }
+/**
+ * The refs a report names, checked for shape: `{session?, summary?, documents?:
+ * [ref], projects?: [ref]}`. `session` is the reporting session's id — the
+ * outcome prompt hands it over — and is what ties the report to the mark.
+ */
+export interface OutcomeReportInput {
+  /** The reporting session's id ('' when the report named none). */
+  session: string
+  summary: string
+  documents: string[]
+  projects: string[]
+}
+
+export function outcomeReportInput(body: unknown): ({ ok: true } & OutcomeReportInput) | { ok: false; why: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, why: 'send {session, summary, documents: ["DOC-n"], projects: ["PROJ-n"]}' }
   const b = body as Record<string, unknown>
   const refs = (field: 'documents' | 'projects'): string[] | string => {
     const v = b[field]
@@ -272,9 +285,10 @@ export function outcomeReportInput(body: unknown): { ok: true; summary: string; 
   if (typeof projects === 'string') return { ok: false, why: projects }
   if (documents.length + projects.length > OUTCOME_PRODUCTS_MAX) return { ok: false, why: `${documents.length + projects.length} products — at most ${OUTCOME_PRODUCTS_MAX} per report` }
   if (b.summary !== undefined && b.summary !== null && typeof b.summary !== 'string') return { ok: false, why: 'summary must be text' }
+  if (b.session !== undefined && b.session !== null && typeof b.session !== 'string') return { ok: false, why: 'session must be text — the session id your prompt gave you' }
   const summary = str(b.summary, OUTCOME_SUMMARY_CAP + 1)
   if (summary.length > OUTCOME_SUMMARY_CAP) return { ok: false, why: `summary is over ${OUTCOME_SUMMARY_CAP} characters — keep it short; the documents carry the detail` }
-  return { ok: true, summary, documents, projects }
+  return { ok: true, session: str(b.session, 200), summary, documents, projects }
 }
 
 /**
@@ -315,9 +329,25 @@ export function startedProjectProblem(
   return `${problems.join('; ')} — a project the outcome creates is created and nothing more: no run, no branch, no ticket started. ${fix.charAt(0).toUpperCase()}${fix.slice(1)}, then report again`
 }
 
-/** The record after a report: the new one appended, the running mark off. */
-export function withOutcomeRecord(prev: ResearchOutcomes | null | undefined, record: OutcomeRecord): ResearchOutcomes {
-  return { running: null, records: [...(prev?.records ?? []), record] }
+/**
+ * Did the report come from the session the mark names? Only then is it the
+ * live session's: it takes the mark off, is stamped from it, and links the
+ * projects made since it started. Any other report — a cancelled session
+ * finishing anyway, one with no mark out, one that names no session — is
+ * kept, but touches neither the mark nor the graph: naming a project is not
+ * proof of having made it.
+ */
+export function isOutcomeSessionReport(running: OutcomeSession | null | undefined, session: string): boolean {
+  return !!running?.sessionId && running.sessionId === session
+}
+
+/**
+ * The record after a report: the new one appended; the running mark off only
+ * when the report came from the session it names (`fromLiveSession`,
+ * isOutcomeSessionReport) — any other report leaves it as it is.
+ */
+export function withOutcomeRecord(prev: ResearchOutcomes | null | undefined, record: OutcomeRecord, fromLiveSession: boolean): ResearchOutcomes {
+  return { running: fromLiveSession ? null : prev?.running ?? null, records: [...(prev?.records ?? []), record] }
 }
 
 /** The record after a cancel: the mark off, the reports kept (null when there are none). */

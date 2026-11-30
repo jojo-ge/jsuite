@@ -216,7 +216,7 @@ export async function dispatchProjectSession(
   project: Project,
   job: string,
   prompt: string,
-  opts: { model?: string; effort?: string; agent?: string; paneLabel?: string; session?: SessionMeta; tickets?: string[] } = {},
+  opts: { model?: string; effort?: string; agent?: string; paneLabel?: string; session?: SessionMeta; tickets?: string[]; sessionId?: string } = {},
 ) {
   const cwd = resolveRepoDir(project.repo)
   const label = `${project.key} · ${job}`
@@ -231,7 +231,8 @@ export async function dispatchProjectSession(
       ;({ tabId, paneId } = await createJobTab(workspaceId, label, cwd))
     }
     await renamePane(paneId, opts.paneLabel ?? label)
-    const sessionId = newSessionId()
+    // A caller that put the id in its prompt (the research outcome) mints it first.
+    const sessionId = opts.sessionId || newSessionId()
     const agent = await startClaudeIn(paneId, opts.agent ?? `${job}-${project.key}`, prompt, claudeArgs(sessionId, opts.model, opts.effort))
     ledger(sessionRow({
       id: sessionId,
@@ -453,9 +454,9 @@ export function retroPrompt(store: Store, project: Project): string {
   return resolveRetroPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
 }
 
-/** A research project's Produce outcome hand-off (`research:outcome`), layers 2–5 applied. */
-export function researchOutcomePrompt(store: Store, project: Project): string {
-  return resolveResearchOutcomePrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
+/** A research project's Produce outcome hand-off (`research:outcome`), layers 2–5 applied, telling the session its id. */
+export function researchOutcomePrompt(store: Store, project: Project, sessionId: string): string {
+  return resolveResearchOutcomePrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project), sessionId)
 }
 
 /** The integration branch's connect hand-off (`worktree:connect`), layers 2–5 applied. */

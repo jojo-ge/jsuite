@@ -3,8 +3,10 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project as ClientProject, Ticket as ClientTicket } from '../app/composables/useTracker'
 import { newAutoLoop } from '../app/utils/autoLoop'
 import { projectRun, runSource } from '../app/utils/projectRuns'
+import { outcomeSessionNote, resolveResearchOutcomePrompt } from '../app/utils/prompts'
 import {
   coerceResearchOutcomes,
+  isOutcomeSessionReport,
   outcomeBlocker,
   outcomeConfirmation,
   outcomeFindings,
@@ -131,9 +133,19 @@ describe('the record', () => {
   const rec = (id: string): OutcomeRecord => ({ id, reportedAt: AT, startedAt: AT, sessionId: 's', summary: 'made it', products: [{ kind: 'document', key: 'DOC-3', title: 'Summary', url: 'https://jticket.local/e/summary' }] })
 
   it('appends each report — a second outcome keeps the first', () => {
-    const one = withOutcomeRecord({ running: { agent: 'a', paneId: 'p', sessionId: 's', startedAt: AT }, records: [] }, rec('o1'))
+    const one = withOutcomeRecord({ running: { agent: 'a', paneId: 'p', sessionId: 's', startedAt: AT }, records: [] }, rec('o1'), true)
     expect(one).toEqual({ running: null, records: [rec('o1')] })
-    expect(withOutcomeRecord(one, rec('o2')).records.map((r) => r.id)).toEqual(['o1', 'o2'])
+    expect(withOutcomeRecord(one, rec('o2'), true).records.map((r) => r.id)).toEqual(['o1', 'o2'])
+  })
+
+  it('takes a report as the live session\'s only by the session id it names — another\'s leaves the mark on', () => {
+    const running = { agent: 'a', paneId: 'p', sessionId: 's', startedAt: AT }
+    expect(isOutcomeSessionReport(running, 's')).toBe(true)
+    expect(isOutcomeSessionReport(running, 'old')).toBe(false)
+    expect(isOutcomeSessionReport(running, '')).toBe(false)
+    expect(isOutcomeSessionReport(null, 's')).toBe(false)
+    expect(isOutcomeSessionReport({ ...running, sessionId: '' }, '')).toBe(false)
+    expect(withOutcomeRecord({ running, records: [] }, rec('o1'), false)).toEqual({ running, records: [rec('o1')] })
   })
 
   it('a cancel takes the mark off and keeps the reports (none left: no record)', () => {
@@ -150,8 +162,9 @@ describe('the record', () => {
   })
 
   it('checks a report\'s shape', () => {
-    expect(outcomeReportInput({ summary: ' s ', documents: ['DOC-1', 'DOC-1'], projects: ['PROJ-2'] })).toEqual({ ok: true, summary: 's', documents: ['DOC-1'], projects: ['PROJ-2'] })
-    expect(outcomeReportInput({})).toEqual({ ok: true, summary: '', documents: [], projects: [] })
+    expect(outcomeReportInput({ session: ' sess-1 ', summary: ' s ', documents: ['DOC-1', 'DOC-1'], projects: ['PROJ-2'] })).toEqual({ ok: true, session: 'sess-1', summary: 's', documents: ['DOC-1'], projects: ['PROJ-2'] })
+    expect(outcomeReportInput({})).toEqual({ ok: true, session: '', summary: '', documents: [], projects: [] })
+    expect(outcomeReportInput({ session: 7 })).toMatchObject({ ok: false })
     expect(outcomeReportInput({ documents: 'DOC-1' })).toMatchObject({ ok: false })
     expect(outcomeReportInput({ projects: [3] })).toMatchObject({ ok: false })
     expect(outcomeReportInput(null)).toMatchObject({ ok: false })
@@ -226,6 +239,7 @@ describe('the Running page', () => {
 const dispatch = vi.fn()
 const agents = vi.fn<() => Promise<Map<string, string> | null>>()
 const herdrJson = vi.fn()
+const prompt = vi.fn((_s: unknown, p: Project, session: string) => `Produce the outcome of ${p.key} as ${session}`)
 
 let storeMod: typeof import('../server/utils/store')
 let outcome: typeof import('../server/utils/researchOutcome')
@@ -241,7 +255,7 @@ beforeAll(async () => {
   vi.stubGlobal('herdrAgents', agents)
   vi.stubGlobal('herdrJson', herdrJson)
   vi.stubGlobal('invalidateHerdrState', () => {})
-  vi.stubGlobal('researchOutcomePrompt', (_s: unknown, p: Project) => `Produce the outcome of ${p.key}`)
+  vi.stubGlobal('researchOutcomePrompt', prompt)
   vi.stubGlobal('dispatchProjectSession', dispatch)
   vi.stubGlobal('RESEARCH_OUTCOME_MODEL', 'claude-opus-5-5')
   vi.stubGlobal('RESEARCH_OUTCOME_EFFORT', 'high')
@@ -268,6 +282,7 @@ beforeEach(() => {
   dispatch.mockReset().mockResolvedValue({ agent: 'outcome-PROJ-9', paneId: 'pane-1', sessionId: 'sess-1' })
   agents.mockReset().mockResolvedValue(new Map([['outcome-PROJ-9', 'working']]))
   herdrJson.mockReset().mockResolvedValue({})
+  prompt.mockClear()
 })
 
 describe('Produce outcome, on the server', () => {
@@ -290,13 +305,21 @@ describe('Produce outcome, on the server', () => {
 
   it('on confirm dispatches one Opus session, ledgered as research-outcome, and marks it out', async () => {
     seed()
-    expect(await outcome.startResearchOutcome('PROJ-9', { confirm: true })).toEqual({ agent: 'outcome-PROJ-9', paneId: 'pane-1', sessionId: 'sess-1' })
-    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ key: 'PROJ-9' }), 'outcome', 'Produce the outcome of PROJ-9', {
+    // The real dispatch starts claude on the id it is handed and answers with it.
+    dispatch.mockImplementationOnce(async (_p: unknown, _j: unknown, _t: unknown, opts: { sessionId: string }) => ({ agent: 'outcome-PROJ-9', paneId: 'pane-1', sessionId: opts.sessionId }))
+    const res = await outcome.startResearchOutcome('PROJ-9', { confirm: true })
+    // The session id is minted before the dispatch, told to the session in its prompt, and used for its claude session.
+    const minted = prompt.mock.calls[0]![2] as string
+    expect(res).toEqual({ agent: 'outcome-PROJ-9', paneId: 'pane-1', sessionId: minted })
+    expect(minted).toMatch(/^[0-9a-f-]{36}$/)
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ key: 'PROJ-9' }), 'outcome', `Produce the outcome of PROJ-9 as ${minted}`, {
       model: 'claude-opus-5-5',
       effort: 'high',
       session: { role: 'research-outcome' },
+      sessionId: minted,
     })
-    expect(stored().researchOutcomes?.running).toMatchObject({ agent: 'outcome-PROJ-9', paneId: 'pane-1', sessionId: 'sess-1' })
+    // The mark holds the id the prompt carried — the one its report will name.
+    expect(stored().researchOutcomes?.running).toMatchObject({ agent: 'outcome-PROJ-9', paneId: 'pane-1', sessionId: minted })
   })
 
   it('answers 409 while a research run is on, while an outcome is out, with no instruction or no findings', async () => {
@@ -323,7 +346,7 @@ describe('Produce outcome, on the server', () => {
     const store = storeMod.loadStore()
     store.projects.push({ ...store.projects[0]!, id: 'p20', key: 'PROJ-20', title: 'Build the limiter', mode: 'standard', research: null, researchOutcomes: null, auto: null, createdAt: storeMod.now() })
     storeMod.saveStore(store)
-    const first = await outcome.recordResearchOutcome('PROJ-9', { summary: 'A summary and a build.', documents: ['DOC-1'], projects: ['PROJ-20'] })
+    const first = await outcome.recordResearchOutcome('PROJ-9', { session: 'sess-1', summary: 'A summary and a build.', documents: ['DOC-1'], projects: ['PROJ-20'] })
     expect(first.wasRunning).toBe(true)
     expect(first.record.products).toEqual([
       { kind: 'document', key: 'DOC-1', title: 'Token buckets', url: expect.stringMatching(/\/e\/doc-1-findings$/) },
@@ -331,7 +354,7 @@ describe('Produce outcome, on the server', () => {
     ])
     expect(stored().researchOutcomes?.running).toBeNull()
     await outcome.startResearchOutcome('PROJ-9', { confirm: true })
-    await outcome.recordResearchOutcome('PROJ-9', { summary: 'Again.' })
+    await outcome.recordResearchOutcome('PROJ-9', { session: 'sess-1', summary: 'Again.' })
     expect(stored().researchOutcomes?.records.map((r) => r.summary)).toEqual(['A summary and a build.', 'Again.'])
   })
 
@@ -342,7 +365,7 @@ describe('Produce outcome, on the server', () => {
     const store = storeMod.loadStore()
     store.projects.push({ ...store.projects[0]!, id: 'p21', key: 'PROJ-21', mode: 'standard', research: null, researchOutcomes: null, auto: { ...newAutoLoop(LATER), enabled: true }, createdAt: '2099-01-01T00:00:00.000Z' })
     storeMod.saveStore(store)
-    await expect(outcome.recordResearchOutcome('PROJ-9', { projects: ['PROJ-21'] })).rejects.toMatchObject({ statusCode: 409 })
+    await expect(outcome.recordResearchOutcome('PROJ-9', { session: 'sess-1', projects: ['PROJ-21'] })).rejects.toMatchObject({ statusCode: 409 })
     expect(stored().researchOutcomes?.running).not.toBeNull()
   })
 
@@ -357,20 +380,62 @@ describe('Produce outcome, on the server', () => {
     store.tickets.push({ ...store.tickets[0]!, id: 't23', key: 'TICK-23', status: 'in_progress', pickedUpAt: null, projectId: 'p23' })
     store.tickets.push({ ...store.tickets[0]!, id: 't24', key: 'TICK-24', status: 'todo', pickedUpAt: null, projectId: 'p24' })
     storeMod.saveStore(store)
-    await expect(outcome.recordResearchOutcome('PROJ-9', { projects: ['PROJ-22'] })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringMatching(/^PROJ-22 has its integration branch cut/) })
-    await expect(outcome.recordResearchOutcome('PROJ-9', { projects: ['PROJ-23'] })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringMatching(/^PROJ-23 has TICK-23 in progress or picked up/) })
+    await expect(outcome.recordResearchOutcome('PROJ-9', { session: 'sess-1', projects: ['PROJ-22'] })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringMatching(/^PROJ-22 has its integration branch cut/) })
+    await expect(outcome.recordResearchOutcome('PROJ-9', { session: 'sess-1', projects: ['PROJ-23'] })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringMatching(/^PROJ-23 has TICK-23 in progress or picked up/) })
     expect(stored().researchOutcomes?.running).not.toBeNull()
-    expect((await outcome.recordResearchOutcome('PROJ-9', { projects: ['PROJ-24'] })).record.products).toMatchObject([{ kind: 'project', key: 'PROJ-24' }])
+    expect((await outcome.recordResearchOutcome('PROJ-9', { session: 'sess-1', projects: ['PROJ-24'] })).record.products).toMatchObject([{ kind: 'project', key: 'PROJ-24' }])
   })
 
   it('cancelling clears the mark and closes the session\'s pane; earlier reports stay', async () => {
     seed()
     await outcome.startResearchOutcome('PROJ-9', { confirm: true })
-    await outcome.recordResearchOutcome('PROJ-9', { summary: 'First.' })
+    await outcome.recordResearchOutcome('PROJ-9', { session: 'sess-1', summary: 'First.' })
     await outcome.startResearchOutcome('PROJ-9', { confirm: true })
     expect(await outcome.cancelResearchOutcome('PROJ-9')).toBe(true)
     expect(herdrJson).toHaveBeenCalledWith(['pane', 'close', 'pane-1'])
     expect(stored().researchOutcomes).toMatchObject({ running: null, records: [{ summary: 'First.' }] })
     expect(await outcome.cancelResearchOutcome('PROJ-9')).toBe(false)
+  })
+
+  it('a cancelled session reporting after a restart neither clears nor restamps the live mark', async () => {
+    seed()
+    dispatch.mockResolvedValueOnce({ agent: 'outcome-PROJ-9', paneId: 'pane-a', sessionId: 'sess-a' })
+    await outcome.startResearchOutcome('PROJ-9', { confirm: true })
+    await outcome.cancelResearchOutcome('PROJ-9')
+    dispatch.mockResolvedValueOnce({ agent: 'outcome-PROJ-9', paneId: 'pane-b', sessionId: 'sess-b' })
+    await outcome.startResearchOutcome('PROJ-9', { confirm: true })
+    const live = stored().researchOutcomes!.running!
+    expect(live.sessionId).toBe('sess-b')
+
+    // Session A was cancelled but kept running, and reports anyway.
+    const stale = await outcome.recordResearchOutcome('PROJ-9', { session: 'sess-a', summary: 'From A.' })
+    expect(stale.wasRunning).toBe(false)
+    expect(stale.record).toMatchObject({ sessionId: 'sess-a', startedAt: '', summary: 'From A.' })
+    expect(stored().researchOutcomes).toEqual({ running: live, records: [stale.record] })
+    // The live session still blocks a third.
+    await expect(outcome.startResearchOutcome('PROJ-9', { confirm: true })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringMatching(/already out/) })
+    // A report naming no session is not the live one's either.
+    expect((await outcome.recordResearchOutcome('PROJ-9', { summary: 'Unnamed.' })).wasRunning).toBe(false)
+    expect(stored().researchOutcomes?.running).toEqual(live)
+
+    // B's own report takes the mark off and is stamped from it.
+    const mine = await outcome.recordResearchOutcome('PROJ-9', { session: 'sess-b', summary: 'From B.' })
+    expect(mine.wasRunning).toBe(true)
+    expect(mine.record).toMatchObject({ sessionId: 'sess-b', startedAt: live.startedAt })
+    expect(stored().researchOutcomes?.running).toBeNull()
+    expect(stored().researchOutcomes?.records.map((r) => r.summary)).toEqual(['From A.', 'Unnamed.', 'From B.'])
+  })
+})
+
+describe('the outcome prompt', () => {
+  const project = { key: 'PROJ-9', title: 'Rate limits', repo: '/tmp/shop', integrationBranch: '', prompts: {} }
+
+  it('ends by telling the session its id and to send it back — whatever the layers say', () => {
+    const text = resolveResearchOutcomePrompt(project, {}, undefined, 'sess-1')
+    expect(text.endsWith(outcomeSessionNote('sess-1'))).toBe(true)
+    expect(text).toContain('"session": "sess-1"')
+    expect(text).toContain('{"session": "<your session id')
+    const overridden = resolveResearchOutcomePrompt(project, { 'research:outcome': 'Just write a summary of {projectKey}.' }, undefined, 'sess-1')
+    expect(overridden).toBe(`Just write a summary of PROJ-9. ${outcomeSessionNote('sess-1')}`)
   })
 })

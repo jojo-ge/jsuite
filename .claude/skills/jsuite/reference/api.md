@@ -662,13 +662,18 @@ blocker, running, records}` (`outcomeConfirmation`,
 without it) dispatches one session — prompt kind `research:outcome`, Opus 5.5
 high (`JTICKET_RESEARCH_OUTCOME_MODEL`/`_EFFORT`), role `research-outcome` —
 409 (`outcomeBlocker`) for another type, no repo, a share's other side, a run
-on, a session already out, no instruction, no findings document. It reports
-`POST …/outcome/report {summary?, documents?: [DOC-n], projects?: [PROJ-n]}`:
-appended to `project.researchOutcomes.records` (never replacing), the
-`running` mark off, a plan or build it made since it started joining the
-research's graph right after it (`linked`); 400 for an unknown ref, 409 when a
-project it made has auto mode on, its integration branch cut, or a ticket in
-progress or picked up. `DELETE …/outcome` cancels (mark off, pane
+on, a session already out, no instruction, no findings document. The session
+id is minted before the dispatch and the prompt's last sentence hands it over;
+the session reports `POST …/outcome/report {session?, summary?, documents?:
+[DOC-n], projects?: [PROJ-n]}`: appended to `project.researchOutcomes.records`
+(never replacing). Only a report whose `session` is the `running` mark's
+(`isOutcomeSessionReport`) takes the mark off, is stamped from it and links a
+plan or build it made since it started into the research's graph right after
+it (`linked`); any other — a cancelled session finishing anyway, none out, no
+`session` — is kept as it came but leaves the mark alone and links nothing.
+400 for an unknown ref, 409 when a project the live session made has auto
+mode on, its integration branch cut, or a ticket in progress or picked up.
+`DELETE …/outcome` cancels (mark off, pane
 closed, reports kept). Server `server/utils/researchOutcome.ts`.
 
 **Where it shows**: the research page's rows, a card on `/running` while a run
