@@ -1,7 +1,7 @@
 // Shared modal state for creating/editing projects and tickets.
 // State lives in useState so any page (board, projects hub, project detail) can
 // open the same modals, which are rendered once globally in app.vue.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, ProjectMode, Ticket } from '~/composables/useTracker'
 
 export function useTrackerModals() {
   const { deleteProject, deleteTicket } = useTracker()
@@ -12,6 +12,8 @@ export function useTrackerModals() {
 
   const projectModalOpen = useState('modal-project-open', () => false)
   const editingProject = useState<Project | null>('modal-project-edit', () => null)
+  // The type a new project's form starts on — the Research page opens it on Research.
+  const newProjectMode = useState<ProjectMode | null>('modal-project-mode', () => null)
 
   // The header's one create button: a tabbed modal that can make any of the
   // three things. Editing still goes through the per-entity modals above.
@@ -32,8 +34,10 @@ export function useTrackerModals() {
     newTicketProjectId.value = null
     ticketModalOpen.value = true
   }
-  function openNewProject() {
+  // `mode` is ignored unless it is a string: a bare @click handler passes the event.
+  function openNewProject(mode?: ProjectMode | Event) {
     editingProject.value = null
+    newProjectMode.value = typeof mode === 'string' ? mode : null
     projectModalOpen.value = true
   }
   function openEditProject(p: Project) {
@@ -56,6 +60,7 @@ export function useTrackerModals() {
     newTicketProjectId,
     projectModalOpen,
     editingProject,
+    newProjectMode,
     createModalOpen,
     createProjectId,
     // openers

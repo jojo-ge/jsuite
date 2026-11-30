@@ -6,7 +6,8 @@ import type { ProjectVarRow } from '~/utils/projectVars'
 
 const props = withDefaults(
   // autofocus is off for the create modal's hidden tabs — see TicketForm.
-  defineProps<{ project?: Project | null; autofocus?: boolean }>(),
+  // mode: the type a new project starts on (ignored when editing).
+  defineProps<{ project?: Project | null; autofocus?: boolean; mode?: ProjectMode | null }>(),
   { autofocus: true },
 )
 const emit = defineEmits<{ saved: [] }>()
@@ -28,6 +29,8 @@ const isPrReviewProject = computed(() => props.project?.mode === 'prreview')
 const isPlanReviewProject = computed(() => props.project?.mode === 'planreview')
 // A monitor project is one run of a monitor — made only by running it, and nothing else becomes one.
 const isMonitorRun = computed(() => props.project?.mode === 'monitor')
+// Nothing becomes or stops being a research project either.
+const editingResearch = computed(() => props.project?.mode === 'research')
 
 const form = reactive({ title: '', description: '', mode: 'standard' as ProjectMode, repo: '', integrationBranch: '' })
 const saving = ref(false)
@@ -42,6 +45,10 @@ const awaitingPr = computed(() => form.mode === 'prreview' && !props.project?.pr
 // not a title (left blank, the plan names it) — its repo is the plan's.
 const creatingPlanReview = computed(() => !props.project && form.mode === 'planreview')
 const planChoice = ref('')
+// A research project always belongs to a codebase, and keeps its outcome
+// instruction — what the research should end in, in the operator's words.
+const researchMode = computed(() => form.mode === 'research')
+const outcome = ref('')
 const planItems = computed(() =>
   projects.value
     .filter((p) => p.mode === 'plan' && (!selectedPath.value || p.repoPath === selectedPath.value))
@@ -58,6 +65,7 @@ const showVars = computed(() => form.mode !== 'prreview' && form.mode !== 'planr
 const canSave = computed(() => {
   if (creatingPlanReview.value) return !!planChoice.value
   if (creatingReview.value) return !!form.repo.trim()
+  if (researchMode.value && !form.repo.trim()) return false
   return !!form.title.trim() && !varState.value.problems.length
 })
 
@@ -156,6 +164,8 @@ const modeOptions = computed(() => [
   // Offered when creating; on an existing project only so its locked select can render.
   ...(!props.project || isPrReviewProject.value ? [{ label: 'Review — reviews one GitHub pull request, never changes it', value: 'prreview' }] : []),
   ...(!props.project || isPlanReviewProject.value ? [{ label: "Plan review — reviews one plan's spec and ticket plan before its builds run", value: 'planreview' }] : []),
+  // Offered when creating; on an existing project only so its locked select can render.
+  ...(!props.project || editingResearch.value ? [{ label: 'Research — research questions, each answered with sources, ending in an outcome you choose', value: 'research' }] : []),
   // Only so the locked select on a monitor run can render its own value.
   ...(isMonitorRun.value ? [{ label: 'Monitor — one run of a monitor and what it found', value: 'monitor' }] : []),
 ])
@@ -163,12 +173,13 @@ const modeOptions = computed(() => [
 function reset() {
   form.title = props.project?.title ?? ''
   form.description = props.project?.description ?? ''
-  form.mode = props.project?.mode ?? 'standard'
+  form.mode = props.project?.mode ?? props.mode ?? 'standard'
   // A new project starts in the selected codebase.
   form.repo = props.project?.repo ?? selectedPath.value ?? ''
   form.integrationBranch = props.project?.integrationBranch ?? ''
   varRows.value = rowsFromVars(props.project?.vars)
   planChoice.value = ''
+  outcome.value = props.project?.research?.outcome ?? ''
 }
 reset()
 
@@ -183,8 +194,24 @@ async function save() {
       await $fetch('/api/repos', { method: 'POST', body: { path: probe.value.path } }).catch(() => {})
     }
     // Variables PATCH per name ('' drops one), so only what changed is sent.
-    if (props.project) await updateProject(props.project.id, { ...form, ...(showVars.value ? { vars: projectVarsPatch(props.project.vars, varState.value.vars) } : {}) })
-    else if (creatingPlanReview.value) {
+    if (props.project) {
+      await updateProject(props.project.id, {
+        ...form,
+        ...(showVars.value ? { vars: projectVarsPatch(props.project.vars, varState.value.vars) } : {}),
+        ...(editingResearch.value ? { research: { outcome: outcome.value } } : {}),
+      })
+    } else if (researchMode.value) {
+      const created = await createProject({
+        title: form.title,
+        description: form.description,
+        mode: form.mode,
+        repo: form.repo,
+        vars: varState.value.vars,
+        research: { outcome: outcome.value },
+      })
+      // Research projects live on the Research page, not the projects board — open the new one.
+      await navigateTo(`/projects/${created.key}?tab=overview`)
+    } else if (creatingPlanReview.value) {
       const created = await createProject({ title: form.title, mode: form.mode, plan: planChoice.value } as Partial<Project>)
       // Plan reviews live on the Reviews board — go straight to its Review tab.
       await navigateTo(`/projects/${created.key}?tab=review`)
@@ -226,9 +253,18 @@ defineExpose({ save, reset, saving, canSave })
           ? 'Created without a pull request: its page opens on a picker of the open PRs in its repo, and the one you pick is what it reviews.'
           : creatingPlanReview
             ? 'Its reviewers read the plan you pick — map, decisions, spec and ticket plan — and the code, and never change either. It lives on the Reviews board.'
-            : 'Plan projects treat the description as a map and surface a takeable frontier of tickets.'"
+            : researchMode
+              ? 'Its tickets are research questions; the description is the brief. It always belongs to a codebase, and lives on the Research page.'
+              : 'Plan projects treat the description as a map and surface a takeable frontier of tickets.'"
     >
-      <USelect v-model="form.mode" :items="modeOptions" :disabled="isTodoProject || isPrReviewProject || isPlanReviewProject || isMonitorRun" class="w-full" />
+      <USelect v-model="form.mode" :items="modeOptions" :disabled="isTodoProject || isPrReviewProject || isPlanReviewProject || isMonitorRun || editingResearch" class="w-full" />
+    </UFormField>
+    <UFormField
+      v-if="researchMode"
+      label="Outcome instruction"
+      help="What the research should end in, in your own words — a summary document, a PRD, a plan project, a build project, anything. It is followed verbatim when you produce the outcome."
+    >
+      <UTextarea v-model="outcome" :rows="3" :maxlength="RESEARCH_OUTCOME_MAX" placeholder="e.g. A one-page recommendation, then a plan project for the option it picks" class="w-full" />
     </UFormField>
     <UFormField v-if="creatingPlanReview" label="Plan to review" required :help="planItems.length ? '' : 'This codebase has no plan projects yet.'">
       <USelect v-model="planChoice" :items="planItems" value-key="value" placeholder="Pick a plan project" class="w-full" />
@@ -240,7 +276,7 @@ defineExpose({ save, reset, saving, canSave })
       <div class="flex items-center gap-2">
         <UIcon name="i-lucide-github" class="size-4 text-muted" />
         <span class="text-xs font-semibold uppercase tracking-wide text-muted">GitHub</span>
-        <span class="text-xs text-muted">{{ creatingReview ? 'required — the pull request is picked from this repo' : 'optional' }}</span>
+        <span class="text-xs text-muted">{{ creatingReview ? 'required — the pull request is picked from this repo' : researchMode ? 'required — research always belongs to a codebase' : 'optional' }}</span>
       </div>
       <!-- Codebase-first: a new project lands in the selected codebase. The
            full repo field stays one click away for the odd project that
@@ -305,7 +341,7 @@ defineExpose({ save, reset, saving, canSave })
         </UTooltip>
       </div>
       <UFormField
-        v-if="!awaitingPr && form.mode !== 'planreview' && form.mode !== 'monitor'"
+        v-if="!awaitingPr && form.mode !== 'planreview' && form.mode !== 'monitor' && form.mode !== 'research'"
         label="Integration branch"
         help="The branch this project's PRs target. Leave blank to cut or pick one from the project page."
       >

@@ -38,6 +38,7 @@ const {
   newTicketProjectId,
   projectModalOpen,
   editingProject,
+  newProjectMode,
   createModalOpen,
   createProjectId,
 } = useTrackerModals()
@@ -60,7 +61,7 @@ const {
       :tickets="tickets"
       :default-project-id="newTicketProjectId"
     />
-    <ProjectModal v-model:open="projectModalOpen" :project="editingProject" />
+    <ProjectModal v-model:open="projectModalOpen" :project="editingProject" :mode="newProjectMode" />
     <CreateModal v-model:open="createModalOpen" :default-project-id="createProjectId" />
   </UApp>
 </template>

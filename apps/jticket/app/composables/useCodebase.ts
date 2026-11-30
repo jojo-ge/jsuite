@@ -14,6 +14,7 @@ import type { Project, Ticket } from '~/composables/useTracker'
 import type { PromptOverrides } from '~/utils/prompts'
 import { isReviewProject } from '~/utils/prReview'
 import { isMonitorProject } from '~/utils/monitors'
+import { isResearchProject } from '~/utils/research'
 import type { FleetRecord, FleetRecordState } from '~/utils/fleet'
 
 // A codebase's worktree guide and links — see server/utils/worktrees.ts.
@@ -142,10 +143,13 @@ export function useCodebase() {
   // the full scoped views.
   // Monitor projects — one per run of a monitor — live on the Monitors page
   // (/monitors) the same way: a run's findings are records, not work to list.
+  // Research projects live on the Research page (/research) and stay off
+  // the board, the projects page and Today too.
   const reviewProjects = computed(() => scopedProjects.value.filter(isReviewProject))
   const monitorProjects = computed(() => scopedProjects.value.filter(isMonitorProject))
-  const boardProjects = computed(() => scopedProjects.value.filter((p) => !isReviewProject(p) && !isMonitorProject(p)))
-  const offBoardIds = computed(() => new Set([...reviewProjects.value, ...monitorProjects.value].map((p) => p.id)))
+  const researchProjects = computed(() => scopedProjects.value.filter(isResearchProject))
+  const boardProjects = computed(() => scopedProjects.value.filter((p) => !isReviewProject(p) && !isMonitorProject(p) && !isResearchProject(p)))
+  const offBoardIds = computed(() => new Set([...reviewProjects.value, ...monitorProjects.value, ...researchProjects.value].map((p) => p.id)))
   const boardTickets = computed(() => scopedTickets.value.filter((t) => !t.projectId || !offBoardIds.value.has(t.projectId)))
 
   // The codebase's TODO list (see POST /api/projects/todo — one per codebase).
@@ -178,6 +182,7 @@ export function useCodebase() {
     scopedPrs,
     reviewProjects,
     monitorProjects,
+    researchProjects,
     boardProjects,
     boardTickets,
     todoProject,

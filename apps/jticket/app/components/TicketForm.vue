@@ -48,9 +48,10 @@ interface FormState {
 }
 
 // A new ticket starts as the type its project's mode implies — a pre-deploy
-// sweep is bugs, a PR review project's tickets are checks — and Task
-// everywhere else (matches defaultTicketType on the server).
-const MODE_DEFAULT_TYPE: Partial<Record<ProjectMode, TicketType>> = { predeploy: 'bug', prreview: 'verification' }
+// sweep is bugs, a PR review project's tickets are checks, a research
+// project's are research questions — and Task everywhere else (matches
+// defaultTicketType on the server).
+const MODE_DEFAULT_TYPE: Partial<Record<ProjectMode, TicketType>> = { predeploy: 'bug', prreview: 'verification', research: 'research' }
 
 function blank(): FormState {
   const mode = props.projects.find((p) => p.id === props.defaultProjectId)?.mode

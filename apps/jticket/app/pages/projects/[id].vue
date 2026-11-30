@@ -51,6 +51,8 @@ const renderedDescription = computed(() =>
 // that used to stack above it. The open tab rides in ?tab= so a reload or a
 // shared link lands on it.
 const MONITOR_TABS = ['board', 'overview', 'analytics']
+// A research project has no branch, no PRs and no review of its own: those tabs never show.
+const RESEARCH_HIDDEN_TABS = ['run', 'diff', 'prs', 'review']
 type ProjectTab = 'board' | 'run' | 'ticket-plan' | 'overview' | 'docs' | 'diff' | 'prs' | 'review' | 'agents' | 'loops' | 'analytics' | 'retro'
 const PROJECT_TABS: ProjectTab[] = ['board', 'run', 'ticket-plan', 'overview', 'docs', 'diff', 'prs', 'review', 'agents', 'loops', 'analytics', 'retro']
 const router = useRouter()
@@ -66,6 +68,7 @@ const tab = computed<ProjectTab>({
     if (project.value?.mode === 'planreview' && (q === 'prs' || q === 'diff')) return 'board'
     // A monitor run is a report: its findings (the board), its description, its session's analytics.
     if (isMonitorProject(project.value) && !MONITOR_TABS.includes(q)) return 'board'
+    if (isResearchProject(project.value) && RESEARCH_HIDDEN_TABS.includes(q)) return 'board'
     return (PROJECT_TABS as string[]).includes(q) ? (q as ProjectTab) : 'board'
   },
   set: (value) => {
@@ -119,12 +122,25 @@ const allTabItems = computed(() => [
 const tabItems = computed(() =>
   isMonitorProject(project.value)
     ? allTabItems.value.filter((t) => MONITOR_TABS.includes(t.value)).map((t) => (t.value === 'board' ? { ...t, label: 'Findings', icon: 'i-lucide-radar' } : t))
-    : allTabItems.value,
+    : isResearchProject(project.value)
+      ? allTabItems.value.filter((t) => !RESEARCH_HIDDEN_TABS.includes(t.value))
+      : allTabItems.value,
 )
-// Where the back link and a delete lead: a review's home is the Reviews board, a monitor run's the Monitors page.
+// Where the back link and a delete lead: a review's home is the Reviews board, a monitor run's the Monitors page, research's the Research page.
 const home = computed(() =>
-  isReviewProject(project.value) ? { to: '/reviews', label: 'All reviews' } : isMonitorProject(project.value) ? { to: '/monitors', label: 'All monitors' } : { to: '/projects', label: 'All projects' },
+  isReviewProject(project.value)
+    ? { to: '/reviews', label: 'All reviews' }
+    : isMonitorProject(project.value)
+      ? { to: '/monitors', label: 'All monitors' }
+      : isResearchProject(project.value)
+        ? { to: '/research', label: 'All research' }
+        : { to: '/projects', label: 'All projects' },
 )
+// A research project's outcome instruction, rendered on its Overview tab.
+const renderedOutcome = computed(() => {
+  const text = researchOutcome(project.value)
+  return text ? renderMd(text) : ''
+})
 
 // The Agents tab's PR-target picker — the same per-browser preference the
 // board's run-all uses.
@@ -151,7 +167,11 @@ const menuItems = computed(() => {
       [{ label: 'Delete this run', icon: 'i-lucide-trash-2', color: 'error' as const, onSelect: removeProject }],
     ]
   }
-  const branch = p.repo && !p.integrationBranch
+  // A research project has no branch to cut, and isn't on the projects page to hide from.
+  const research = isResearchProject(p)
+  const branch = research
+    ? []
+    : p.repo && !p.integrationBranch
     ? [{ label: 'Cut integration branch', icon: 'i-lucide-git-branch-plus', onSelect: () => createBranch(p.id) }]
     : branchDiffUrl.value
       ? [{ label: `Diff ${p.integrationBranch}`, icon: 'i-lucide-git-compare', to: branchDiffUrl.value }]
@@ -162,9 +182,11 @@ const menuItems = computed(() => {
       { label: 'Edit project', icon: 'i-lucide-pencil', onSelect: () => openEditProject(p) },
       // The projects page's Project backlog — parks the project off the list;
       // nothing about the project itself changes.
-      p.hidden
-        ? { label: 'Unhide on projects page', icon: 'i-lucide-eye', onSelect: () => updateProject(p.id, { hidden: false }) }
-        : { label: 'Hide to project backlog', icon: 'i-lucide-eye-off', onSelect: () => updateProject(p.id, { hidden: true }) },
+      ...(research
+        ? []
+        : [p.hidden
+            ? { label: 'Unhide on projects page', icon: 'i-lucide-eye', onSelect: () => updateProject(p.id, { hidden: false }) }
+            : { label: 'Hide to project backlog', icon: 'i-lucide-eye-off', onSelect: () => updateProject(p.id, { hidden: true }) }]),
       // The Done mark comes off here; putting it on is the header's Mark done button.
       ...(p.doneAt ? [{ label: 'Reopen project', icon: 'i-lucide-rotate-ccw', onSelect: () => reopenProject(p) }] : []),
       ...branch,
@@ -329,6 +351,15 @@ async function removeProject() {
                 >
                   {{ projectTypeLabel(project.mode) }}
                 </UBadge>
+                <UBadge
+                  v-else-if="project.mode === 'research'"
+                  color="primary"
+                  variant="subtle"
+                  size="sm"
+                  icon="i-lucide-telescope"
+                >
+                  {{ projectTypeLabel(project.mode) }}
+                </UBadge>
                 <UBadge v-else color="secondary" variant="subtle" size="sm">{{ projectTypeLabel(project.mode) }}</UBadge>
                 <span v-if="project.mode === 'monitor'" class="text-xs text-muted">{{ stats.tickets }} finding{{ stats.tickets === 1 ? '' : 's' }}</span>
                 <span v-else class="text-xs text-muted">{{ stats.done }}/{{ stats.tickets }} tickets done</span>
@@ -416,14 +447,24 @@ async function removeProject() {
         <!-- Overview — the description (a plan project's map), then the
              integration branch: cut or set it, and connect its worktree -->
         <section v-else-if="tab === 'overview'" class="space-y-8">
+          <h2 v-if="project.mode === 'research'" class="-mb-6 text-xs font-semibold uppercase tracking-wide text-muted">Brief</h2>
           <div v-if="renderedDescription" class="jx-prose max-w-3xl" v-html="renderedDescription" />
           <div v-else class="flex flex-col items-center gap-3 rounded-lg border border-dashed border-default py-10 text-center">
-            <p class="text-sm text-muted">No description yet.</p>
+            <p class="text-sm text-muted">{{ project.mode === 'research' ? 'No brief yet.' : 'No description yet.' }}</p>
             <UButton icon="i-lucide-pencil" size="sm" variant="soft" @click="openEditProject(project)">
-              Add a description
+              {{ project.mode === 'research' ? 'Write the brief' : 'Add a description' }}
             </UButton>
           </div>
-          <ProjectIntegrationBranch v-if="!isReviewProject(project) && !isMonitorProject(project)" :project="project" @configure="openEditProject(project)" />
+          <!-- A research project's outcome instruction: what the research should end in -->
+          <div v-if="project.mode === 'research'" class="max-w-3xl space-y-2">
+            <div class="flex items-center gap-2">
+              <h2 class="text-xs font-semibold uppercase tracking-wide text-muted">Outcome instruction</h2>
+              <UButton icon="i-lucide-pencil" size="xs" color="neutral" variant="ghost" aria-label="Edit the outcome instruction" @click="openEditProject(project)" />
+            </div>
+            <div v-if="renderedOutcome" class="jx-prose rounded-lg border border-default bg-elevated/30 px-4 py-3" v-html="renderedOutcome" />
+            <p v-else class="text-sm text-muted">None yet — say what the research should end in: a summary document, a PRD, a plan, a build…</p>
+          </div>
+          <ProjectIntegrationBranch v-if="!isReviewProject(project) && !isMonitorProject(project) && !isResearchProject(project)" :project="project" @configure="openEditProject(project)" />
         </section>
 
         <!-- Documents — a sidebar of the project's documents beside the selected one, read inline -->

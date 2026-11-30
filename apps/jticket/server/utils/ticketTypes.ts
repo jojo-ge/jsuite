@@ -45,6 +45,7 @@ export function defaultTicketType(labels: readonly string[], projectMode?: strin
   if (labels.includes('review:finding')) return 'bug'
   if (projectMode === 'predeploy') return 'bug'
   if (projectMode === 'prreview') return 'verification'
+  if (projectMode === 'research') return 'research'
   return 'task'
 }
 

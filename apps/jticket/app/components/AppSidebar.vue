@@ -71,6 +71,8 @@ const links = computed<NavLink[]>(() => [
   { label: 'Projects', icon: 'i-lucide-folder-tree', to: '/projects' },
   // PR review projects — kept off the projects board, one row per pull request.
   { label: 'Reviews', icon: 'i-lucide-git-pull-request', to: '/reviews' },
+  // Research projects — research questions answered with sources, ending in an outcome the operator chose.
+  { label: 'Research', icon: 'i-lucide-telescope', to: '/research' },
   // The codebase's monitors — repeatable checks of its services and its code; each run is a monitor project.
   { label: 'Monitors', icon: 'i-lucide-radar', to: '/monitors' },
   // The codebase's local dev environments — what runs where, their logs, and the commands that drive them.

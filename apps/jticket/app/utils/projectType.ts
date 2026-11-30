@@ -4,7 +4,8 @@
 // merged and reviewed) and Review (mode 'prreview': one GitHub pull request
 // under review). Plan review (mode 'planreview') reviews one plan project's
 // spec and ticket plan before its builds run. Monitor (mode 'monitor') is one
-// run of a codebase's monitor — what it found. Only the wording is here: the stored modes, the API and what
+// run of a codebase's monitor — what it found. Research (mode 'research') is
+// research questions ending in an outcome the operator chose. Only the wording is here: the stored modes, the API and what
 // each mode does keep their names, so nothing on disk or on the wire changed
 // when 'standard' started reading "Build" and 'prreview' "Review".
 //
@@ -19,6 +20,7 @@ const PROJECT_TYPE_LABEL: Record<string, string> = {
   prreview: 'Review',
   planreview: 'Plan review',
   monitor: 'Monitor',
+  research: 'Research',
 }
 
 /** A badge or option label: "Build", "Review", "Plan"… An unknown mode reads as Build, as the store coerces it to 'standard'. */
@@ -34,6 +36,7 @@ const PROJECT_TYPE_NOUN: Record<string, string> = {
   prreview: 'review',
   planreview: 'plan review',
   monitor: 'monitor',
+  research: 'research',
 }
 
 /** The type mid-sentence: "this is a review project", "auto mode drives build projects". */

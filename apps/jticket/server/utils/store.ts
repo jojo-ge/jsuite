@@ -27,6 +27,7 @@ import { coerceDoneAt, coerceProjectRetro, type ProjectRetro } from '../../app/u
 import { cleanProjectVars, type ProjectVars } from '../../app/utils/projectVars'
 import { coerceMonitor, coerceMonitorRun, withFindingPriority, type Monitor, type MonitorRun, type TicketMonitorFinding } from '../../app/utils/monitors'
 import type { TicketPromoted } from '../../app/utils/monitorPromote'
+import { coerceResearch, type ProjectResearch } from '../../app/utils/research'
 
 export type { ProjectShare, ShareSide } from './ownership'
 // Graphs (app/utils/graphs.ts): stored, hand-built chains of plan, build and
@@ -76,9 +77,13 @@ export type LocalPrStatus = 'open' | 'conflicted' | 'merged' | 'closed'
 // (`monitorRun`): made only by running the monitor (POST
 // /api/monitors/:key/runs), it holds what that run reported — its findings as
 // record-only tickets, never dispatched (app/utils/monitors.ts).
-export type ProjectMode = 'standard' | 'plan' | 'todo' | 'predeploy' | 'prreview' | 'planreview' | 'monitor'
+// In 'research' mode the project's tickets are research questions, always
+// inside a codebase; beside its brief (the description) it keeps a free-form
+// outcome instruction (`research.outcome`) and lives on the Research page
+// (app/utils/research.ts).
+export type ProjectMode = 'standard' | 'plan' | 'todo' | 'predeploy' | 'prreview' | 'planreview' | 'monitor' | 'research'
 
-const PROJECT_MODES: ProjectMode[] = ['plan', 'todo', 'predeploy', 'prreview', 'planreview', 'monitor']
+const PROJECT_MODES: ProjectMode[] = ['plan', 'todo', 'predeploy', 'prreview', 'planreview', 'monitor', 'research']
 
 export function coerceProjectMode(mode: unknown): ProjectMode {
   // Plan mode's old name: stores, bundles, peers and API callers from before
@@ -158,6 +163,10 @@ export interface Project {
   // since the run before (app/utils/monitors.ts). Absent/null on every other
   // mode. Machine-local.
   monitorRun?: MonitorRun | null
+  // A research project's outcome instruction — what the research should end
+  // in, in the operator's words (app/utils/research.ts). Absent/null on every
+  // other mode. Machine-local.
+  research?: ProjectResearch | null
   // The explicit Done mark (app/utils/projectDone.ts): when the human pressed
   // Mark done; null/absent = not marked (the projects board still infers
   // "finished" from tickets for those). Set and cleared only through
@@ -444,6 +453,7 @@ export function loadStore(): Store {
         prReview: coercePrReview(p.prReview),
         planReview: coercePlanReview(p.planReview),
         monitorRun: coerceMonitorRun(p.monitorRun),
+        research: p.mode === 'research' ? (coerceResearch(p.research) ?? { outcome: '' }) : null,
         doneAt: coerceDoneAt(p.doneAt),
         retro: coerceProjectRetro(p.retro),
       })),

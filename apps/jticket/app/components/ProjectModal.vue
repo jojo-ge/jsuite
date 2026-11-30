@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { Project } from '~/composables/useTracker'
+import type { Project, ProjectMode } from '~/composables/useTracker'
 
-const props = defineProps<{ open: boolean; project?: Project | null }>()
+const props = defineProps<{ open: boolean; project?: Project | null; mode?: ProjectMode | null }>()
 const emit = defineEmits<{ 'update:open': [boolean] }>()
 
 const isEdit = computed(() => !!props.project)
@@ -18,7 +18,7 @@ const form = useTemplateRef('form')
     @update:open="emit('update:open', $event)"
   >
     <template #body>
-      <ProjectForm ref="form" :project="project" @saved="emit('update:open', false)" />
+      <ProjectForm ref="form" :project="project" :mode="mode" @saved="emit('update:open', false)" />
     </template>
 
     <template #footer>

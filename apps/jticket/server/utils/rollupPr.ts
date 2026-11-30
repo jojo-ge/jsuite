@@ -22,8 +22,8 @@ export interface RollupPr {
   base?: string
 }
 
-/** A project whose branch is never pushed and has no roll-up PR: a review's local mirror, a record-only project. */
-export const hasNoRollupPr = (mode: Project['mode']) => mode === 'prreview' || mode === 'planreview' || mode === 'monitor'
+/** A project whose branch is never pushed and has no roll-up PR: a review's local mirror, a record-only project, research (no branch at all). */
+export const hasNoRollupPr = (mode: Project['mode']) => mode === 'prreview' || mode === 'planreview' || mode === 'monitor' || mode === 'research'
 
 /**
  * Push the integration branch (so the PR reflects everything merged

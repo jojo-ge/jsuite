@@ -1,4 +1,5 @@
 import { mergeProjectVars } from '../../../app/utils/projectVars'
+import { patchResearch, researchModeChangeError } from '../../utils/research'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
@@ -30,8 +31,15 @@ export default defineEventHandler(async (event) => {
     if (mode !== project.mode && (mode === 'monitor' || project.mode === 'monitor')) {
       throw createError({ statusCode: 400, statusMessage: 'a project cannot become or stop being a monitor run — one is made by running a monitor: POST /api/monitors/MON-n/runs' })
     }
+    const intoResearch = researchModeChangeError(project.mode, mode)
+    if (intoResearch) throw createError({ statusCode: 400, statusMessage: intoResearch })
     project.mode = mode
   }
+  // A research project's outcome instruction — free-form, in the operator's
+  // words. Machine-local like the prompts: never on the sync wire, so no
+  // creator-owned guard.
+  const research = (body as { research?: unknown }).research
+  if (research !== undefined) patchResearch(project, research)
   if (body.starred !== undefined) project.starred = body.starred === true
   if (body.position !== undefined) {
     project.position = typeof body.position === 'number' && Number.isFinite(body.position) ? body.position : null

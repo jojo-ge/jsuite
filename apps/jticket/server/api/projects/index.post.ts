@@ -1,4 +1,5 @@
 import { mergeProjectVars } from '../../../app/utils/projectVars'
+import { createResearchProject, type ResearchProjectInput } from '../../utils/research'
 
 export default defineEventHandler(async (event) => {
   const body = await readBody<Partial<Project>>(event)
@@ -18,6 +19,15 @@ export default defineEventHandler(async (event) => {
     const store = loadStore()
     const plan = planProjectRef(store, (body as { plan?: unknown }).plan)
     const project = createPlanReviewProject(store, { plan, title: body.title, description: body.description })
+    saveStore(store)
+    setResponseStatus(event, 201)
+    return project
+  }
+  // A research project (the create modal's Research type, or the planned /to-jresearch skill)
+  // always belongs to a codebase and carries its outcome instruction.
+  if (coerceProjectMode(body?.mode) === 'research') {
+    const store = loadStore()
+    const project = createResearchProject(store, body as ResearchProjectInput)
     saveStore(store)
     setResponseStatus(event, 201)
     return project
