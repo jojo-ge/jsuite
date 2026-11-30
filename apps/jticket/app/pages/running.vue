@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Everything running in the codebase, one card each, all in view at once:
 // builds, plans and predeploys (auto mode, a job out, tickets launched by
-// hand), PR reviews (a review out, or the jButton fixing its findings) and
+// hand), research (a research run on, or one that ended with tickets filed
+// during it), PR reviews (a review out, or the jButton fixing its findings) and
 // plan reviews (a review out). Monitor runs stay on the Monitors page and the
 // TODO list is never a run — projectRun/runSource in ~/utils/projectRuns.ts
 // hold the rule. The ones standing still for you lead, with the way on right
@@ -57,7 +58,7 @@ const runGrid = computed(() =>
         <UIcon name="i-lucide-activity" class="size-8 text-muted" />
         <p class="font-medium">Nothing is running</p>
         <p class="text-sm text-muted">
-          A project's jButton or its Run setup tab starts a run; a review project's Start review starts a review.
+          A project's jButton or its Run setup tab starts a run; a research project's Run research runs its tickets; a review project's Start review starts a review.
           Monitor runs show on the <NuxtLink to="/monitors" class="text-primary hover:underline">Monitors</NuxtLink> page.
         </p>
       </div>

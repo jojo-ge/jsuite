@@ -52,7 +52,8 @@ const renderedDescription = computed(() =>
 // shared link lands on it.
 const MONITOR_TABS = ['board', 'overview', 'analytics']
 // A research project has no branch, no PRs and no review of its own: those tabs never show.
-const RESEARCH_HIDDEN_TABS = ['run', 'diff', 'prs', 'review']
+// Its runs are research runs, shown on the strip — not loops.
+const RESEARCH_HIDDEN_TABS = ['run', 'diff', 'prs', 'review', 'loops']
 type ProjectTab = 'board' | 'run' | 'ticket-plan' | 'overview' | 'docs' | 'diff' | 'prs' | 'review' | 'agents' | 'loops' | 'analytics' | 'retro'
 const PROJECT_TABS: ProjectTab[] = ['board', 'run', 'ticket-plan', 'overview', 'docs', 'diff', 'prs', 'review', 'agents', 'loops', 'analytics', 'retro']
 const router = useRouter()
@@ -380,6 +381,8 @@ async function removeProject() {
                 :tickets="projectTickets"
                 :all-tickets="tickets"
               />
+              <!-- Run research — every open ticket, 4 sessions at once -->
+              <ResearchRunButton v-if="project.mode === 'research'" :project="project" :tickets="projectTickets" />
               <!-- The explicit Done mark — pressing it also launches the project's retro -->
               <ProjectDoneButton v-if="project.mode !== 'todo' && project.mode !== 'monitor'" :project="project" :tickets="projectTickets" />
               <UDropdownMenu :items="menuItems" :content="{ align: 'end' }">
@@ -416,8 +419,10 @@ async function removeProject() {
         <!-- A monitor run: how it came out, and how its findings stand against the run before -->
         <ProjectMonitorRun v-if="project.mode === 'monitor'" :project="project" :tickets="projectTickets" />
 
+        <!-- A research project's run — finished, in flight, queued, and Stop — or how the last one ended -->
+        <ResearchRunStrip v-if="project.mode === 'research'" :project="project" :tickets="projectTickets" :all-tickets="tickets" />
         <!-- Auto mode's loop — phase, what it's waiting on, the stop button -->
-        <AutoLoopPanel :project="project" :tickets="projectTickets" />
+        <AutoLoopPanel v-else :project="project" :tickets="projectTickets" />
 
         <!-- Pending pull approvals — the serving side's per-pull human gate -->
         <SyncPullRequests :project-id="project.id" class="mb-6" />

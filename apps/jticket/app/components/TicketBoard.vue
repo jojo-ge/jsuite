@@ -369,7 +369,10 @@ function dispatchFor(t: Ticket) {
             aria-label="Where the hand-off prompt points its PR"
           />
           <template v-if="autoOn">
-            <UTooltip v-if="!lean" text="Auto mode is driving this project — the jButton dispatches the frontier each loop">
+            <UTooltip v-if="project?.auto?.research && !lean" text="The research run is working through this project's tickets — it starts each one itself, so the launch buttons wait until it ends">
+              <UBadge color="success" variant="subtle" icon="i-lucide-telescope">Research run</UBadge>
+            </UTooltip>
+            <UTooltip v-else-if="!lean" text="Auto mode is driving this project — the jButton dispatches the frontier each loop">
               <UBadge color="success" variant="subtle" icon="i-lucide-infinity">Auto mode</UBadge>
             </UTooltip>
           </template>

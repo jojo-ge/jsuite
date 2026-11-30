@@ -59,7 +59,8 @@ const doneProjectIds = computed(() => new Set(scopedProjects.value.filter((p) =>
 const work = computed(() => scopedTickets.value.filter((t) => t.projectId !== todoProject.value?.id && !(t.projectId && doneProjectIds.value.has(t.projectId))))
 const waiting = computed(() => work.value.filter((t) => t.labels.includes('hitl') && !isFinished(t.status) && !t.blocked))
 const building = computed(() => work.value.filter((t) => t.status === 'in_progress' && !t.labels.includes('hitl')))
-const loops = computed(() => scopedProjects.value.filter((p) => p.auto?.enabled && p.auto.phase !== 'idle'))
+// A research run stays off Today, like the research project it runs on (it shows on Running).
+const loops = computed(() => scopedProjects.value.filter((p) => p.auto?.enabled && p.auto.phase !== 'idle' && !p.auto.research))
 const openTodos = computed(() => todoTickets.value.filter((t) => !isFinished(t.status)).length)
 
 const CI = {

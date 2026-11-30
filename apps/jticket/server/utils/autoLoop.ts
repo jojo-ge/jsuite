@@ -30,6 +30,7 @@ import {
   enterPlanStep,
   finishPlan,
   withPlanHistory,
+  withResearchHistory,
   finishLoop,
   humanWait,
   isMergePhase,
@@ -269,10 +270,11 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       return pause(projectId, step.reason, step.detail)
 
     case 'complete':
-      return endRun(projectId, 'complete', (auto, at) => newAutoLoop(at, auto))
+      // A research run's one phase ends here, and leaves its record as it goes.
+      return endRun(projectId, 'complete', (auto, at) => newAutoLoop(at, withResearchHistory(auto, at)))
 
     case 'turnOff':
-      return endRun(projectId, 'stopped', (auto, at) => newAutoLoop(at, withPlanHistory(auto, at)))
+      return endRun(projectId, 'stopped', (auto, at) => newAutoLoop(at, withResearchHistory(withPlanHistory(auto, at), at)))
 
     case 'enterPlanStep':
       updateAuto(projectId, (auto) => {
@@ -508,21 +510,44 @@ function loopSessionMeta(auto: AutoLoop): SessionMeta {
 }
 
 /**
+ * The CLI model id and effort a run's ticket session is pinned to: a research
+ * run's own pins (JTICKET_RESEARCH_MODEL / _EFFORT), else what the run or its
+ * plan gave the ticket.
+ */
+function sessionRunner(auto: AutoLoop, key: string): { model: string; effort: string } {
+  if (auto.research) return { model: RESEARCH_MODEL, effort: RESEARCH_EFFORT }
+  const runner = runnerFor(auto, key)
+  return { model: modelIdFor(runner.model), effort: runner.effort }
+}
+
+/** Whether the run on right now is a research run (Run research). */
+function isResearchRun(projectId: string): boolean {
+  return !!findProject(loadStore(), projectId)?.auto?.research
+}
+
+/**
  * Hand each ticket to herdr, one after another (pane packing reads the tab's
  * layout, so parallel splits would race). Each is claimed in `dispatched`
  * before its session starts; a failure un-claims it and pauses the loop.
  */
 async function dispatchTickets(projectId: string, keys: string[]) {
+  // A research ticket is researched in the main checkout: no branch is cut for it.
+  const research = isResearchRun(projectId)
   for (const key of keys) {
-    await ensureTicketBranch(key)
+    if (!research) await ensureTicketBranch(key)
 
     let prompt = ''
     let claimed = false as boolean
     const state = updateAuto(projectId, (auto, store, project) => {
       if (!auto.enabled || auto.paused || auto.dispatched[key]) return false
+      // Stop pressed while this batch was going out: a research run starts no further ticket.
+      if (auto.research && auto.stopRequested) return false
       const ticket = store.tickets.find((t) => t.key === key)
       if (!ticket) return false
-      prompt = `${withSlice(auto, localPrPrompt(store, project, ticket))} ${autoTicketInstruction(ticket.key, project.key)}`
+      // localPrPrompt answers the /jresearch hand-off on a research project.
+      prompt = auto.research
+        ? `${localPrPrompt(store, project, ticket)} ${researchTicketInstruction(ticket.key, project.key)}`
+        : `${withSlice(auto, localPrPrompt(store, project, ticket))} ${autoTicketInstruction(ticket.key, project.key)}`
       auto.dispatched[key] = now()
       claimed = true
     })
@@ -532,8 +557,8 @@ async function dispatchTickets(projectId: string, keys: string[]) {
       const store = loadStore()
       const ticket = store.tickets.find((t) => t.key === key)
       if (!ticket) throw new Error(`${key} no longer exists`)
-      const runner = runnerFor(state, key)
-      const { agent } = await dispatchTicketSession(store, ticket, prompt, { model: modelIdFor(runner.model), effort: runner.effort, session: loopSessionMeta(state) })
+      const runner = sessionRunner(state, key)
+      const { agent } = await dispatchTicketSession(store, ticket, prompt, { model: runner.model, effort: runner.effort, session: loopSessionMeta(state) })
       updateAuto(projectId, (auto) => {
         auto.agents = { ...auto.agents, [key]: agent }
       })
@@ -613,17 +638,17 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
   for (const key of keys.length ? keys : mine) {
     try {
       const grilling = before.tickets.some((t) => t.key === key && isDecisionGrilling(t))
-      if (!grilling) await ensureTicketBranch(key)
+      if (!grilling && !p0.auto.research) await ensureTicketBranch(key)
       const store = loadStore()
       const project = findProject(store, projectId)
       if (!project?.auto?.enabled) throw new Error('auto mode was turned off')
       const ticket = store.tickets.find((t) => t.key === key && t.projectId === project.id)
       if (!ticket) throw new Error(`${key} no longer exists`)
-      const runner = runnerFor(project.auto, key)
+      const runner = sessionRunner(project.auto, key)
       const prompt = withSlice(project.auto, localPrPrompt(store, project, ticket))
       const { agent, tabId } = await dispatchTicketSession(store, ticket, prompt, {
         ownTab: true,
-        model: modelIdFor(runner.model),
+        model: runner.model,
         effort: runner.effort,
         session: loopSessionMeta(project.auto),
       })
@@ -697,6 +722,33 @@ export function autoNudgePrompt(ticketKey: string, projectKey: string): string {
   )
 }
 
+/**
+ * Appended to every ticket a research run dispatches (Run research): the same
+ * "nobody is watching, finish with the ticket done" as the loop's rider, in
+ * research's terms — there is no PR and no check to run, the ticket ends with
+ * its findings document, and a follow-up it files is not this run's. One line.
+ */
+export function researchTicketInstruction(ticketKey: string, projectKey: string): string {
+  return (
+    `This ticket was dispatched by ${projectKey}'s research run, which is waiting on it and has nobody watching this pane: ` +
+    `finish with ${ticketKey} marked done, and never end your turn with a question for the human. ` +
+    `If the question can't be fully answered, publish what you found as the findings document — saying what is established and what is not — record it on ${ticketKey} and still mark it done. ` +
+    `A follow-up research ticket you file is not picked up by this run: it waits for the operator, so don't wait on it. ` +
+    `While a search, a fetch or a subagent you started is still running, wait for it — ending your turn to wait for its notification is fine: the run checks in every ${STALL_MINUTES} minutes and leaves a waiting session alone.`
+  )
+}
+
+/** The research run's check-in with a session that stopped with its ticket open — the choice is the session's. One line. */
+export function researchNudgePrompt(ticketKey: string, projectKey: string): string {
+  return (
+    `jTicket's research run on ${projectKey} checking in: ${ticketKey} is still open and this session has been stopped for ${STALL_MINUTES} minutes. You choose what happens next. ` +
+    `If something you started is still running — a search, a fetch, a subagent — keep waiting for it and carry on when it ends. ` +
+    `If the research is complete, make sure its findings document is published and recorded on ${ticketKey}, and mark ${ticketKey} done. ` +
+    `If you are stuck, publish what you have as the findings document — saying what is established and what is not — record it on ${ticketKey} and mark it done. ` +
+    `Don't ask a question — nobody is watching this pane. The run will not close ${ticketKey} for you; it checks in again in ${STALL_MINUTES} minutes if you are still stopped with it open.`
+  )
+}
+
 /** A check-in is due: none yet, or the last one was STALL_NUDGE_MS ago. Claimed in the same write, so two ticks never prompt twice. */
 function checkInDue(w: { nudgedAt: string } | undefined): boolean {
   return !w?.nudgedAt || Date.now() - Date.parse(w.nudgedAt) >= STALL_NUDGE_MS
@@ -717,7 +769,7 @@ async function nudgeTicket(projectId: string, key: string) {
   })
   if (!state?.enabled || !agent) return
   try {
-    await submitPrompt(agent, autoNudgePrompt(key, projectKey))
+    await submitPrompt(agent, state.research ? researchNudgePrompt(key, projectKey) : autoNudgePrompt(key, projectKey))
   } catch (err) {
     console.error(`[jticket] auto loop could not nudge ${key} (${agent}):`, errText(err))
   }
@@ -737,6 +789,8 @@ export function forceCloseTicket(store: Store, project: Project, key: string, re
   const at = now()
   const pr = store.prs.find((p) => p.ticketId === ticket.id && (p.status === 'open' || p.status === 'conflicted'))
   const repeat = ticket.labels.includes(CARRYOVER_LABEL)
+  // A research project's only run is its research run.
+  const who = project.mode === 'research' ? 'the research run' : 'the auto loop'
 
   const carry: Ticket = {
     id: newId('tick'),
@@ -745,7 +799,7 @@ export function forceCloseTicket(store: Store, project: Project, key: string, re
       : nextKey(store, 'ticket'),
     title: `Finish ${ticket.key}: ${ticket.title}`.slice(0, 200),
     description: [
-      `Carried over by the auto loop: ${ticket.key} was closed unfinished because ${reason}.`,
+      `Carried over by ${who}: ${ticket.key} was closed unfinished because ${reason}.`,
       `Check how far it got — its resolution and comments${ticket.branch ? `, branch \`${ticket.branch}\`` : ''}${pr ? `, and ${pr.key} (merged by the loop's sweep if it was open)` : ''} — and finish what's left.`,
       repeat ? `This is the second time this work was closed unfinished, so it's HITL: look at why before handing it to an agent again.` : '',
       ticket.description ? `---\n\n${ticket.description}` : '',
@@ -780,8 +834,8 @@ export function forceCloseTicket(store: Store, project: Project, key: string, re
     }
   }
 
-  const note = `Closed by the auto loop: ${reason}. Whatever is left is ${carry.key}.`
-  ticket.comments.push({ id: newId('cmt'), author: 'jticket auto loop', body: note, createdAt: at, ...entityOwnership(project.share) })
+  const note = `Closed by ${who}: ${reason}. Whatever is left is ${carry.key}.`
+  ticket.comments.push({ id: newId('cmt'), author: project.mode === 'research' ? 'jticket research run' : 'jticket auto loop', body: note, createdAt: at, ...entityOwnership(project.share) })
   ticket.resolution = ticket.resolution.trim() ? `${ticket.resolution.trim()}\n\n---\n\n**${note}**` : `**${note}**`
   ticket.completedAt = stampCompletion(ticket, 'done', at)
   ticket.status = 'done'
@@ -1562,7 +1616,7 @@ export function setAutoMode(
     // PRs are still worth having); the loop's orchestrators are closed — with
     // no loop to answer to they'd keep a Fable session going for nothing.
     void closeOrchestratorPanes(orchestratorPanes(auto))
-    auto = { ...newAutoLoop(at, withPlanHistory(auto, at)), enabled: false, ended: { reason: 'turned-off', at } }
+    auto = { ...newAutoLoop(at, withResearchHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at } }
   }
   if (patch.continueGate && auto.enabled && auto.phase === 'gate') auto = { ...auto, gatePassed: true }
   if (typeof patch.stopRequested === 'boolean' && auto.enabled) auto = { ...auto, stopRequested: patch.stopRequested }

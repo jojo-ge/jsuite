@@ -25,7 +25,14 @@ export default defineEventHandler(async (event) => {
   // Auto mode owns every AFK ticket of its project; HITL tickets are still the
   // human's to dispatch — the loop never does.
   if (projectAutoEnabled(store, ticket.projectId) && !isHitl(ticket)) {
-    throw createError({ statusCode: 409, statusMessage: 'auto mode is driving this project — turn the jButton off to dispatch AFK tickets by hand' })
+    // A research run owns its project the same way: a ticket filed while it is on waits for the next run.
+    const research = store.projects.find((p) => p.id === ticket.projectId)?.auto?.research
+    throw createError({
+      statusCode: 409,
+      statusMessage: research
+        ? 'a research run is on for this project — its tickets are the run\'s to start, and one filed since waits for the next run (Stop the run to dispatch by hand)'
+        : 'auto mode is driving this project — turn the jButton off to dispatch AFK tickets by hand',
+    })
   }
   return dispatchTicketSession(store, ticket, prompt, { ownTab: !!body?.ownTab })
 })

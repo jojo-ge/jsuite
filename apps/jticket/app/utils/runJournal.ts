@@ -86,8 +86,8 @@ const added = (before: readonly string[] | undefined, after: readonly string[]):
   return after.filter((k) => !had.has(k))
 }
 
-function runKind(auto: AutoLoop): 'plan' | 'once' | 'loop' {
-  return auto.plan ? 'plan' : auto.once ? 'once' : 'loop'
+function runKind(auto: AutoLoop): 'plan' | 'once' | 'loop' | 'research' {
+  return auto.research ? 'research' : auto.plan ? 'plan' : auto.once ? 'once' : 'loop'
 }
 
 /** What a run plan intended for one ticket — frozen into `run-started`, since the plan can be edited afterwards. */
@@ -185,6 +185,8 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
         kind: runKind(after),
         orchestration: after.orchestration,
         only: after.only,
+        // A research run starts already in its one phase, over a set fixed here.
+        ...(after.research ? { tickets: after.tickets } : {}),
         planSteps: after.plan?.steps.map((s) => ({ id: s.id, kind: s.kind })) ?? [],
         planned: plannedTickets(after.plan, after.orchestration),
         // A plan picked up where the last run stopped starts past step 1 with records carried over.

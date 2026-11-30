@@ -9,6 +9,10 @@ export const IMPLEMENT_MODEL = process.env.JTICKET_IMPLEMENT_MODEL?.trim() || 'c
 export const MERGE_MODEL = process.env.JTICKET_MERGE_MODEL?.trim() || 'claude-sonnet-5-5'
 export const MERGE_EFFORT = process.env.JTICKET_MERGE_EFFORT?.trim() || 'high'
 
+/** A research run's sessions (Run research) — Opus 5.5 at high effort: each reads sources and judges what they establish. */
+export const RESEARCH_MODEL = process.env.JTICKET_RESEARCH_MODEL?.trim() || 'claude-opus-5-5'
+export const RESEARCH_EFFORT = process.env.JTICKET_RESEARCH_EFFORT?.trim() || 'high'
+
 /** The auto loop's outcome report — the latest Opus: it reads the project's code and explains it. */
 export const REPORT_MODEL = process.env.JTICKET_REPORT_MODEL?.trim() || 'claude-opus-5-5'
 

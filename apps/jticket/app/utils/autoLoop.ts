@@ -121,6 +121,18 @@
 // to — so Continue plan picks the saved plan up from that step with the same
 // checkpoints, instead of starting from the top (resumePlanRun).
 //
+// Research runs (a research project's Run research button — app/utils/
+// researchRun.ts): auto mode with `research` set, on the same tick, queue and
+// watchdog. It is one 'implementing' phase and nothing else: the run starts
+// already in it, over every ticket open at that moment (`tickets`, frozen —
+// one filed later is never this run's), each on the /jresearch hand-off, at
+// most STEP_SESSIONS_MAX sessions at once and the rest queued in key order
+// (`soloQueue`). A stopped session is checked in with and a gone one's ticket
+// closed, as above. When every one of its tickets is finished the run is
+// over: no merge, no review, no outcome report, no push (`researchStep`). A
+// stop asked for starts no further ticket and ends the run once the sessions
+// in flight have finished.
+//
 // Cleanup: after every step that ends a phase, the loop closes the herdr
 // panes it's finished with (panesToClean) so they don't stack up.
 //
@@ -387,6 +399,10 @@ export interface AutoLoopRecord {
   orchestrated?: boolean
   /** Set when this was a run plan, not a loop: what each of its steps did. */
   plan?: PlanStepRecord[]
+  /** Set when this was a research run (Run research): `tickets` is the set it was started over. */
+  research?: boolean
+  /** A research run: when the operator dismissed the tickets filed during it (researchFollowUps). */
+  followUpsSeenAt?: string
   reviewKey: string | null
   startedAt: string
   endedAt: string
@@ -400,6 +416,12 @@ export interface AutoLoop {
   once: boolean
   /** Ticket keys the next loop is limited to ([] = the whole AFK frontier); cleared once it starts. */
   only: string[]
+  /**
+   * A research run (Run research on a research project): one 'implementing'
+   * phase over `tickets` — every ticket open when it started, never one filed
+   * since — and nothing after it (researchStep).
+   */
+  research: boolean
   /** How implementing / fixing dispatch — kept from run to run, set when the jButton starts it. */
   orchestration: AutoOrchestration
   /** 1-based; the loop in progress (or about to start, while idle). */
@@ -588,6 +610,7 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     stopRequested: false,
     once: false,
     only: [],
+    research: false,
     orchestration: prev?.orchestration ?? { ...DEFAULT_ORCHESTRATION },
     loop: (prev?.history.at(-1)?.loop ?? 0) + 1,
     phase: 'idle',
@@ -731,6 +754,7 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     stopRequested: raw.stopRequested === true,
     once: raw.once === true,
     only: strs(raw.only),
+    research: raw.research === true,
     orchestration: coerceOrchestration(raw.orchestration) ?? { ...DEFAULT_ORCHESTRATION },
     loop: Number.isInteger(raw.loop) && raw.loop > 0 ? raw.loop : 1,
     phase: PHASES.includes(raw.phase) ? raw.phase : 'idle',
@@ -941,6 +965,8 @@ const byKey = (a: string, b: string) => {
 export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // A pause the human has to clear (Retry step) holds everything; waiting on
   // the human's own tickets re-checks itself below.
+  // A research run is one implementing phase with its own ending — and its own reading of a pause.
+  if (state.research) return researchStep(state, world)
   if (state.paused && state.paused.reason !== 'waiting-human') return { kind: 'wait', pending: [], note: state.paused.detail }
   // A phase that is waiting on one session (sweep, review, report) and has
   // heard nothing for too long pauses, so a lost session costs minutes, not a night.
@@ -1127,6 +1153,82 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       return { kind: 'complete' }
     }
   }
+}
+
+/**
+ * A research run's one decision (Run research): its tickets were fixed when it
+ * started, so the world is read only for them — a ticket filed since is not
+ * this run's. The queue and the watchdog are the implement step's: own-agent
+ * tickets go out in key order while a session is free (soloQueue), a HITL or
+ * paused one is waited on and never dispatched, a stopped session is checked
+ * in with and a gone one's ticket closed (watchStep). Every ticket finished →
+ * the run is over, and nothing follows it. A stop starts no further ticket
+ * and ends the run once the sessions it has in flight are finished. A pause (a
+ * dispatch that failed) holds only the queue until Retry: the sessions already
+ * out are still watched, and the run can still finish or be stopped.
+ */
+export function researchStep(state: AutoLoop, world: AutoWorld): AutoStep {
+  const ticket = (k: string) => world.tickets.find((t) => t.key === k)
+  const pending = state.tickets.filter((k) => !finished(ticket(k)))
+  if (!pending.length) return { kind: 'complete' }
+  const flying = pending.filter((k) => state.dispatched[k])
+  // One made HITL or paused after its session started still holds that session.
+  const solo = pending.filter((k) => state.dispatched[k] || !ticket(k)?.hitl)
+  const queueOnHold = !!state.paused && state.paused.reason !== 'waiting-human'
+  let queued: string[] = []
+  if (state.stopRequested) {
+    if (!flying.length) return { kind: 'turnOff' }
+  } else if (!queueOnHold) {
+    const queue = soloQueue(state, world, solo)
+    if (queue.ready.length) return { kind: 'dispatchTickets', keys: queue.ready }
+    queued = queue.queued
+  }
+  const watched = watchStep(state, world, flying)
+  if (watched) return watched
+  if (state.stopRequested) return { kind: 'wait', pending: flying, note: `stopping — no further ticket starts; waiting for ${flying.join(', ')} to finish` }
+  if (queueOnHold) return { kind: 'wait', pending, note: state.paused!.detail }
+  const human = pending.filter((k) => !solo.includes(k))
+  const stuck = solo.filter((k) => !state.dispatched[k] && !queued.includes(k))
+  const note = [
+    human.length ? `waiting on you for ${human.join(', ')} (HITL or paused)` : '',
+    queued.length ? `${queued.join(', ')} queued — ${queued.length === 1 ? 'starts' : 'start'} as a session frees` : '',
+    stuck.length ? `${stuck.join(', ')} ${stuck.length === 1 ? 'is' : 'are'} blocked or already claimed — dispatched once free` : '',
+  ].filter(Boolean).join('; ')
+  return { kind: 'wait', pending, ...(note ? { note } : {}) }
+}
+
+/** A research run starting: on, already in its one phase, over `tickets` — its queue, in key order. */
+export function startResearchRun(prev: AutoLoop | null | undefined, tickets: string[], at: string): AutoLoop {
+  return {
+    ...newAutoLoop(at, prev),
+    enabled: true,
+    ended: null,
+    research: true,
+    // One session per ticket, never an orchestrator — whatever an older record says.
+    orchestration: { ...DEFAULT_ORCHESTRATION },
+    phase: 'implementing',
+    tickets: [...tickets].sort(byKey),
+  }
+}
+
+/** A research run's history record: the set it was started over, and when it ran. */
+export function researchRunRecord(state: AutoLoop, at: string): AutoLoopRecord {
+  return {
+    loop: state.loop,
+    tickets: state.tickets,
+    fixTickets: [],
+    ...(state.forced.length ? { forced: state.forced } : {}),
+    research: true,
+    reviewKey: null,
+    startedAt: state.loopStartedAt,
+    endedAt: at,
+  }
+}
+
+/** A research run ending — finished, stopped or turned off — leaves its record; any other run is returned as it is. */
+export function withResearchHistory(state: AutoLoop, at: string): AutoLoop {
+  if (!state.research) return state
+  return { ...state, history: [...state.history, researchRunRecord(state, at)].slice(-AUTO_HISTORY_CAP) }
 }
 
 /**
@@ -1543,13 +1645,16 @@ function slotStep(o: AutoOrchestrator, index: number, world: AutoWorld, mine: st
  * test suites at the same moment. The plain loop's implementing phase is
  * held to STEP_SESSIONS_MAX, the same ceiling as a plan step of own agents;
  * its tickets were the frontier when the loop started, so none waits on that.
+ * A research run is held to STEP_SESSIONS_MAX too, and — its set being every
+ * ticket open at the start, blocked ones included — waits on the frontier
+ * the way a plan step does.
  */
 export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, solo: string[]): { ready: string[]; queued: string[] } {
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
   const step = implementStep(state)
   const fixing = state.phase === 'fixing' || state.phase === 'arch-fixing'
   const waiting = solo.filter((k) => !state.dispatched[k])
-  const eligible = step ? waiting.filter((k) => ticket(k)?.frontier) : waiting
+  const eligible = step || state.research ? waiting.filter((k) => ticket(k)?.frontier) : waiting
   const running = solo.filter((k) => state.dispatched[k] && !finished(ticket(k))).length
   const slots = step ? stepSoloSlots(stepGroups(step).length) : fixing ? FIX_SESSIONS_MAX : STEP_SESSIONS_MAX
   const free = Math.max(0, slots - running)

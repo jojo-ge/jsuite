@@ -8,6 +8,9 @@
 //   auto mode on (the jButton's loop or a run plan, at a gate and paused
 //     included, since the run is still on) — a build's, a plan's, or a PR
 //     review's jButton fixing its findings
+//   a research run that ended with tickets filed during it (an agent's
+//     follow-ups, a carryover): nothing is running, but the project waits on
+//     the operator — prune, then Run research again, or dismiss
 //   a review still out — PR review and plan review projects
 //   a session of jTicket's own out: building the run plan, drafting the
 //     ticket plan, collecting the retro
@@ -18,12 +21,13 @@
 //
 // Pure: a project, its tickets and the PRs in — a reading out. Nothing here
 // advances a run. See tests/projectRuns.test.ts.
-import { bucketOf, isFinished, isHitl, isPaused, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
+import { bucketOf, isFinished, isFrontier, isHitl, isPaused, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
 import { AUTO_PHASES, autoPending, humanWait, type AutoLoop, type AutoPhase } from './autoLoop'
 import { PLAN_STEP_LABELS } from './runPlan'
 import { sortByOrder } from './projectOrder'
 import { coercePrReview } from './prReview'
 import { coercePlanReview } from './planReview'
+import { lastResearchRun, researchRunEndText, researchRunView, researchStandingStillText, type ResearchRunEnded } from './researchRun'
 
 export const RUN_PHASE_LABEL: Record<AutoPhase, string> = {
   idle: 'Between steps',
@@ -40,8 +44,8 @@ export const RUN_PHASE_LABEL: Record<AutoPhase, string> = {
   'slice-reporting': 'Slice report',
 }
 
-/** What drives the run: a run plan, the jButton's loop, a one-off session of jTicket's own, a review out, or sessions launched by hand. */
-export type RunKind = 'plan' | 'loop' | 'job' | 'review' | 'sessions'
+/** What drives the run: a run plan, the jButton's loop, a research project's Run research, a one-off session of jTicket's own, a review out, or sessions launched by hand. */
+export type RunKind = 'plan' | 'loop' | 'research' | 'job' | 'review' | 'sessions'
 
 export interface RunTrackStep {
   label: string
@@ -62,8 +66,8 @@ export interface RunTicket {
 
 /** Why the run wants the human. */
 export interface RunAttention {
-  /** `gate` → Continue; `hitl` → launch its tickets; `paused` → Retry step, unless it clears itself. */
-  kind: 'gate' | 'hitl' | 'paused'
+  /** `gate` → Continue; `hitl` → launch its tickets; `paused` → Retry step, unless it clears itself; `follow-ups` → a research run ended with tickets filed during it: Run research again, or dismiss; `standing-still` → a research run with nothing left it can start: Stop it. */
+  kind: 'gate' | 'hitl' | 'paused' | 'follow-ups' | 'standing-still'
   title: string
   detail: string
   since: string
@@ -103,6 +107,8 @@ export interface ProjectRun {
   stopRequested: boolean
   /** A review run's review (its room is /reviews/<key>); '' for every other kind. */
   reviewKey: string
+  /** attention `follow-ups`: the tickets filed during the research run that ended ([] otherwise). */
+  followUps: string[]
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
@@ -140,6 +146,7 @@ const working = (t: Ticket) => runTicket(t, 'working', t.pickedUpAt ?? t.updated
 /** Why a project counts as a run right now. */
 export type RunSource =
   | { kind: 'auto'; auto: AutoLoop }
+  | { kind: 'research-ended'; last: ResearchRunEnded }
   | ({ kind: 'review' } & ReviewOut)
   | { kind: 'job'; label: string; doing: string; since: string }
   | { kind: 'sessions'; tickets: Ticket[] }
@@ -153,6 +160,12 @@ export function runSource(project: Project, tickets: Ticket[]): RunSource | null
   // A review out and the jButton never overlap (each is 409 while the other
   // runs); the jButton reads first should a record ever say both.
   if (project.auto?.enabled) return { kind: 'auto', auto: project.auto }
+  // A research run that ended with tickets filed during it still wants the
+  // operator — unless they marked the project done, which answers it.
+  if (project.mode === 'research' && !project.doneAt) {
+    const last = lastResearchRun(project.auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: false, frontier: false, createdAt: t.createdAt })))
+    if (last?.needsYou) return { kind: 'research-ended', last }
+  }
   const review = reviewOut(project)
   if (review) return { kind: 'review', ...review }
   const job = jobOf(project)
@@ -169,7 +182,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
   const source = runSource(project, tickets)
   if (!source) return null
   const open = tickets.filter((t) => !isFinished(t.status))
-  const idle = { track: [], attention: null, needsYou: false, queued: [], waiting: [], prs: [], orchestratorsStopped: 0, stopRequested: false, reviewKey: '' }
+  const idle = { track: [], attention: null, needsYou: false, queued: [], waiting: [], prs: [], orchestratorsStopped: 0, stopRequested: false, reviewKey: '', followUps: [] as string[] }
   // Tickets in progress beside a job or a review, launched by hand.
   const byHand = () => inProgressByHand(project, tickets).map(working)
 
@@ -191,6 +204,32 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
       inFlight: byHand(),
       ...idle,
       reviewKey: source.reviewKey,
+    }
+  }
+  if (source.kind === 'research-ended') {
+    const { last } = source
+    const n = last.followUps.length
+    return {
+      project,
+      kind: 'research',
+      kindLabel: 'Research run',
+      where: '',
+      phase: null,
+      phaseLabel: 'Run ended',
+      doing: researchRunEndText(last),
+      since: last.endedAt,
+      inFlight: byHand(),
+      ...idle,
+      attention: {
+        kind: 'follow-ups',
+        title: `${plural(n, 'ticket')} filed during the run`,
+        detail: `${researchRunEndText(last)}. The run never picks up a ticket filed while it is on (${last.followUps.join(', ')}): prune what you don't want, then press Run research — or dismiss this.`,
+        since: last.endedAt,
+        blocking: true,
+        retryable: false,
+      },
+      needsYou: true,
+      followUps: last.followUps,
     }
   }
   if (source.kind === 'sessions') {
@@ -262,6 +301,56 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
       ? plan.steps.map((s, i) => ({ label: PLAN_STEP_LABELS[s.kind], state: i < auto.cursor ? 'done' : i === auto.cursor ? 'current' : 'todo' }))
       : loopTrack(auto.phase)
 
+  // ── A research run: one phase over a frozen set, and nothing after it ──
+  if (auto.research) {
+    // Counted the way the strip counts it (researchRunView) — blockers read
+    // among the project's own tickets, which is all this page holds.
+    const view = researchRunView(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: isHitl(t) || isPaused(t), frontier: isFrontier(t, tickets, project), createdAt: t.createdAt })))!
+    const of = (keys: string[], state: RunTicket['state']) => keys.flatMap((k) => (byKey.get(k) ? [runTicket(byKey.get(k)!, state)] : []))
+    const sessions = view.inFlight.flatMap((f) => (byKey.get(f.key) ? [runTicket(byKey.get(f.key)!, f.stopped ? 'stopped' : 'working', f.since, f.stoppedSince, f.nudgedAt)] : []))
+    const flying = new Set(view.inFlight.map((f) => f.key))
+    // In progress with no session of the run's: launched by hand, in its set or beside it.
+    const byHandNow = open.filter((t) => t.status === 'in_progress' && !flying.has(t.key)).map(working)
+    const stopped = view.inFlight.filter((f) => f.stopped).length
+    const notStarted = view.queued.length + view.held.length
+    const parts = [
+      `${plural(view.inFlight.length, 'session')} in flight${stopped ? ` (${stopped} stopped)` : ''}`,
+      auto.stopRequested ? (notStarted ? `${notStarted} not started` : '') : `${view.queued.length} queued`,
+      !auto.stopRequested && view.held.length ? `${view.held.length} blocked or claimed` : '',
+      view.waiting.length ? `${view.waiting.length} waiting on you` : '',
+    ].filter(Boolean)
+    const still: RunAttention | null = view.standingStill.length && !auto.paused
+      ? { kind: 'standing-still', title: 'Standing still', detail: researchStandingStillText(view), since: auto.phaseStartedAt, blocking: true, retryable: false }
+      : null
+    // A HITL ticket holds the run once nothing else can move, whatever else is still open behind it.
+    const researchAttention = still ?? (attention?.kind === 'hitl' ? { ...attention, blocking: view.needsYou } : attention)
+    return {
+      project,
+      kind: 'research',
+      kindLabel: 'Research run',
+      where: `${view.finished.length} of ${view.tickets.length} finished`,
+      phase: null,
+      phaseLabel: auto.stopRequested ? 'Stopping' : 'Researching',
+      doing: auto.paused
+        ? auto.paused.detail
+        : auto.stopRequested
+          ? `${parts.join(', ')} — no further ticket starts; the run ends once the sessions in flight finish.`
+          : `${parts.join(', ')}. A ticket filed while it runs waits for the next run.`,
+      since: auto.loopStartedAt,
+      track: [],
+      attention: researchAttention,
+      needsYou: !!researchAttention?.blocking,
+      inFlight: [...sessions, ...byHandNow],
+      queued: of(view.queued, 'queued'),
+      waiting: of(view.waiting, 'waiting'),
+      prs: [],
+      orchestratorsStopped: 0,
+      stopRequested: auto.stopRequested,
+      reviewKey: '',
+      followUps: [],
+    }
+  }
+
   const orchestratorsStopped = auto.orchestrators.filter((o) => o.watch.stoppedSince).length
   const sweep = auto.phase === 'merging' ? 'PR' : 'fix PR'
   const doing = (() => {
@@ -314,6 +403,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     orchestratorsStopped,
     stopRequested: auto.stopRequested,
     reviewKey: '',
+    followUps: [],
   }
 }
 

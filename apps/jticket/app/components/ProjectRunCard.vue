@@ -22,6 +22,7 @@ const props = defineProps<{
 }>()
 
 const { continueGate, retry } = useAutoLoop()
+const research = useResearchRun()
 const { openEditTicket, openEditProject } = useTrackerModals()
 
 const project = computed<Project>(() => props.run.project)
@@ -44,6 +45,7 @@ const PHASE_ICON: Record<AutoPhase, string> = {
 const KIND: Record<RunKind, { color: 'primary' | 'success' | 'info' | 'neutral'; icon: string }> = {
   plan: { color: 'primary', icon: 'i-lucide-list-ordered' },
   loop: { color: 'success', icon: 'i-lucide-infinity' },
+  research: { color: 'success', icon: 'i-lucide-telescope' },
   job: { color: 'info', icon: 'i-lucide-wand-sparkles' },
   review: { color: 'info', icon: 'i-lucide-scan-search' },
   sessions: { color: 'neutral', icon: 'i-lucide-terminal' },
@@ -87,7 +89,7 @@ async function act(what: 'continue' | 'retry') {
       <span class="font-mono text-muted">{{ project.key }}</span>
       <UBadge color="neutral" variant="outline" size="sm">{{ projectTypeLabel(project.mode) }}</UBadge>
       <UBadge :color="KIND[run.kind].color" variant="subtle" size="sm" :icon="KIND[run.kind].icon">{{ run.kindLabel }}</UBadge>
-      <UTooltip v-if="run.stopRequested" :text="run.kind === 'plan' ? 'Auto mode turns off once the step in progress is finished' : 'Auto mode turns off once this loop is finished'">
+      <UTooltip v-if="run.stopRequested" :text="run.kind === 'research' ? 'No further ticket starts; the run ends once the sessions in flight have finished' : run.kind === 'plan' ? 'Auto mode turns off once the step in progress is finished' : 'Auto mode turns off once this loop is finished'">
         <UBadge color="warning" variant="subtle" size="sm" icon="i-lucide-octagon-pause">stopping</UBadge>
       </UTooltip>
       <UButton
@@ -156,6 +158,26 @@ async function act(what: 'continue' | 'retry') {
       >
         Retry step
       </UButton>
+      <!-- A research run with nothing left it can start: stopping it is the way on -->
+      <UButton
+        v-else-if="run.attention.kind === 'standing-still'"
+        class="mt-2"
+        size="xs"
+        color="warning"
+        variant="soft"
+        icon="i-lucide-octagon-pause"
+        :loading="research.isBusy(project, 'stop')"
+        @click="research.stop(project).catch(() => {})"
+      >
+        Stop the run
+      </UButton>
+      <!-- A research run ended with tickets filed during it: run what is left, or let the note go -->
+      <div v-else-if="run.attention.kind === 'follow-ups'" class="mt-2 flex flex-wrap items-center gap-2">
+        <ResearchRunButton :project="project" :tickets="tickets" size="xs" />
+        <UButton size="xs" color="neutral" variant="soft" :loading="research.isBusy(project, 'dismiss')" @click="research.dismiss(project).catch(() => {})">
+          Dismiss
+        </UButton>
+      </div>
     </div>
     <p v-else class="text-sm text-muted">
       {{ run.doing }}

@@ -225,6 +225,7 @@ export function openAtDoneWarning(open: readonly OpenAtDone[]): string {
 export function doneBlocker(project: { key: string; mode: string; auto?: { enabled?: boolean } | null }): string | null {
   if (project.mode === 'todo') return `${project.key} is its codebase's running TODO list — it is never finished`
   if (project.mode === 'monitor') return `${project.key} is one run of a monitor — a report, with nothing to finish`
+  if (project.auto?.enabled && project.mode === 'research') return `${project.key}'s research run is on — Stop it (or let it finish) before marking it done`
   if (project.auto?.enabled) return `${project.key} is in auto mode — turn it off (or let the run finish) before marking it done`
   return null
 }

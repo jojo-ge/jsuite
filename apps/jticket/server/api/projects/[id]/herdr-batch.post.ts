@@ -28,7 +28,12 @@ export default defineEventHandler(async (event) => {
     return t
   })
   if (projectAutoEnabled(store, project.id) && tickets.some((t) => !isHitl(t))) {
-    throw createError({ statusCode: 409, statusMessage: 'auto mode is driving this project — turn the jButton off to batch AFK tickets by hand' })
+    throw createError({
+      statusCode: 409,
+      statusMessage: project.auto?.research
+        ? 'a research run is on for this project — its tickets are the run\'s to start (Stop the run to batch by hand)'
+        : 'auto mode is driving this project — turn the jButton off to batch AFK tickets by hand',
+    })
   }
   return dispatchBatchSession(store, project, tickets, prompt)
 })
