@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { LocalPr, Project, Ticket } from '../app/composables/useTracker'
 import { newAutoLoop, type AutoLoop } from '../app/utils/autoLoop'
 import { newPlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
-import { elapsed, projectReadiness, projectRun, readinessText, sortRuns } from '../app/utils/projectRuns'
+import { elapsed, projectReadiness, projectRun, readinessText, runSource, sortRuns } from '../app/utils/projectRuns'
 
-// The projects page's reading of a project as a run: what counts as running,
+// The Running page's reading of a project as a run: what counts as running,
 // where the run is, what is in flight and when it stands still for the human.
 
 const AT = '2026-11-27T22:00:00.000Z'
@@ -103,6 +103,78 @@ describe('projectRun — what counts as running', () => {
     )!
     expect(run.kind).toBe('plan')
     expect(run.needsYou).toBe(true)
+  })
+})
+
+const prReview = (status: 'running' | 'done' | 'stopped', n = 1) => ({
+  pr: { number: 12, title: 'Fix it', url: '', author: 'a', headRefName: 'fix', baseRefName: 'main', isDraft: false, state: 'OPEN', headSha: 'abc', fetchedAt: AT },
+  runs: [{ n, status, headSha: 'abc', reviewKey: `rev-${n}`, startedAt: AT, endedAt: '' }],
+})
+const planReview = (status: 'running' | 'done' | 'stopped') => ({
+  planProjectId: 'plan1',
+  runs: [{ n: 1, status, reviewKey: 'prv-1', drafts: 3, builds: 1, startedAt: AT, endedAt: '' }],
+})
+const working = [ticket('T-1', { status: 'in_progress' })]
+const job = { agent: 'runplan', paneId: 'p', startedAt: AT }
+
+describe('runSource — the rule for what counts as a run, per project type', () => {
+  for (const mode of ['standard', 'plan', 'predeploy'] as const) {
+    it(`${mode}: auto mode, a job out, or tickets in progress by hand`, () => {
+      expect(runSource(project({ mode }), [ticket('T-1')])).toBeNull()
+      expect(runSource(project({ mode, auto: auto() }), [])).toMatchObject({ kind: 'auto' })
+      expect(runSource(project({ mode, ticketPlanBuild: job }), [])).toMatchObject({ kind: 'job' })
+      expect(runSource(project({ mode }), working)).toMatchObject({ kind: 'sessions' })
+      expect(runSource(project({ mode, doneAt: AT }), working)).toBeNull()
+    })
+  }
+
+  it('PR review: a review still out, its jButton fixing the findings, a retro, or fixes launched by hand', () => {
+    expect(runSource(project({ mode: 'prreview', prReview: prReview('running', 2) }), [])).toEqual({ kind: 'review', subject: 'pr', reviewKey: 'rev-2', n: 2, since: AT })
+    expect(runSource(project({ mode: 'prreview', prReview: prReview('done'), auto: auto() }), [])).toMatchObject({ kind: 'auto' })
+    expect(runSource(project({ mode: 'prreview', prReview: prReview('done') }), working)).toMatchObject({ kind: 'sessions' })
+    const retro = { running: { agent: 'retro', paneId: 'p', sessionId: 's', startedAt: AT }, reportedAt: null, sessionId: '', summary: '', findings: [] }
+    expect(runSource(project({ mode: 'prreview', prReview: prReview('done'), retro }), [])).toMatchObject({ kind: 'job', label: 'Retro' })
+    // A review that came back, or none yet, is not a run; nor is auto mode that was on once.
+    expect(runSource(project({ mode: 'prreview', prReview: prReview('done') }), [ticket('T-1')])).toBeNull()
+    expect(runSource(project({ mode: 'prreview', prReview: null }), [])).toBeNull()
+    expect(runSource(project({ mode: 'prreview', prReview: prReview('stopped'), auto: { ...auto(), enabled: false } }), [])).toBeNull()
+  })
+
+  it('plan review: a review still out', () => {
+    expect(runSource(project({ mode: 'planreview', planReview: planReview('running') }), [])).toEqual({ kind: 'review', subject: 'plan', reviewKey: 'prv-1', n: 1, since: AT })
+    expect(runSource(project({ mode: 'planreview', planReview: planReview('done') }), [ticket('T-1')])).toBeNull()
+    expect(runSource(project({ mode: 'planreview', planReview: null }), [])).toBeNull()
+  })
+
+  it('a build\'s record never reads as a review out', () => {
+    expect(runSource(project({ prReview: prReview('running') }), [])).toBeNull()
+  })
+
+  it('monitor: never — its runs live on the Monitors page', () => {
+    expect(runSource(project({ mode: 'monitor', auto: auto() }), working)).toBeNull()
+  })
+
+  it('TODO list: never', () => {
+    expect(runSource(project({ mode: 'todo', auto: auto(), runPlanBuild: job }), working)).toBeNull()
+  })
+})
+
+describe('projectRun — a review out', () => {
+  it('reads a PR review with its review out as a Review run that needs nobody', () => {
+    const run = projectRun(project({ mode: 'prreview', prReview: prReview('running', 2) }), [], [])!
+    expect(run).toMatchObject({ kind: 'review', kindLabel: 'Review', phaseLabel: 'Reviewing', where: 'Review 2', reviewKey: 'rev-2', since: AT, needsYou: false, attention: null })
+    expect(run.track).toEqual([])
+  })
+
+  it('reads a plan review the same way, with no step count on its first review', () => {
+    const run = projectRun(project({ mode: 'planreview', planReview: planReview('running') }), [], [])!
+    expect(run).toMatchObject({ kind: 'review', where: '', reviewKey: 'prv-1' })
+    expect(run.doing).toMatch(/plan/)
+  })
+
+  it('reads a PR review project\'s jButton as the loop it is', () => {
+    const run = projectRun(project({ mode: 'prreview', prReview: prReview('done'), auto: auto({ phase: 'implementing' }) }), [], [])!
+    expect(run).toMatchObject({ kind: 'loop', kindLabel: 'jButton', reviewKey: '' })
   })
 })
 

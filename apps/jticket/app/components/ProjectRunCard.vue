@@ -1,14 +1,16 @@
 <script setup lang="ts">
-// One running project on the projects page (a ProjectRun, ~/utils/projectRuns.ts):
+// One running project on the Running page (a ProjectRun, ~/utils/projectRuns.ts):
 // where the run has got to, how long it has been in this phase, what is in
 // flight, and — when it stands still for the human — why, with the way on
 // right there: Continue past a gate, Retry a paused step, launch the HITL
-// tickets it waits on. Everything it shows is read off project.auto, which the
-// server's loop keeps current; the buttons are the project strip's own calls.
+// tickets it waits on. Everything it shows is read off project.auto (or, for a
+// review out, the review project's record), which the server keeps current;
+// the buttons are the project strip's own calls.
 import type { Project, Ticket } from '~/composables/useTracker'
 import type { AutoPhase } from '~/utils/autoLoop'
 import { STALL_NUDGE_MS } from '~/utils/autoLoop'
 import { elapsed, type ProjectRun, type RunKind, type RunTicket } from '~/utils/projectRuns'
+import { projectTypeLabel } from '~/utils/projectType'
 
 const props = defineProps<{
   run: ProjectRun
@@ -43,6 +45,7 @@ const KIND: Record<RunKind, { color: 'primary' | 'success' | 'info' | 'neutral';
   plan: { color: 'primary', icon: 'i-lucide-list-ordered' },
   loop: { color: 'success', icon: 'i-lucide-infinity' },
   job: { color: 'info', icon: 'i-lucide-wand-sparkles' },
+  review: { color: 'info', icon: 'i-lucide-scan-search' },
   sessions: { color: 'neutral', icon: 'i-lucide-terminal' },
 }
 const phaseIcon = computed(() => (props.run.phase ? PHASE_ICON[props.run.phase] : KIND[props.run.kind].icon))
@@ -82,6 +85,7 @@ async function act(what: 'continue' | 'retry') {
     <!-- key · what drives it · time in this phase -->
     <div class="flex items-center gap-2 text-xs">
       <span class="font-mono text-muted">{{ project.key }}</span>
+      <UBadge color="neutral" variant="outline" size="sm">{{ projectTypeLabel(project.mode) }}</UBadge>
       <UBadge :color="KIND[run.kind].color" variant="subtle" size="sm" :icon="KIND[run.kind].icon">{{ run.kindLabel }}</UBadge>
       <UTooltip v-if="run.stopRequested" :text="run.kind === 'plan' ? 'Auto mode turns off once the step in progress is finished' : 'Auto mode turns off once this loop is finished'">
         <UBadge color="warning" variant="subtle" size="sm" icon="i-lucide-octagon-pause">stopping</UBadge>
@@ -153,7 +157,10 @@ async function act(what: 'continue' | 'retry') {
         Retry step
       </UButton>
     </div>
-    <p v-else class="text-sm text-muted">{{ run.doing }}</p>
+    <p v-else class="text-sm text-muted">
+      {{ run.doing }}
+      <NuxtLink v-if="run.reviewKey" :to="`/reviews/${run.reviewKey}`" class="whitespace-nowrap text-primary hover:underline">Open the review room</NuxtLink>
+    </p>
 
     <!-- In flight: the sessions out, the PRs landing, what is still queued -->
     <div v-if="run.inFlight.length || run.queued.length || run.prs.length || run.orchestratorsStopped" class="flex flex-wrap items-center gap-1.5">

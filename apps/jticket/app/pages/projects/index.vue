@@ -3,26 +3,15 @@ import type { Project } from '~/composables/useTracker'
 import { mergeOrder, moveBy, moveTo, sortByOrder } from '~/utils/projectOrder'
 import { isDraftTicket } from '~/utils/ticketPlan'
 import { projectDoneState, sortRecentlyFinished } from '~/utils/projectDone'
-import { projectReadiness, projectRun, sortRuns, type ProjectRun } from '~/utils/projectRuns'
+import { projectReadiness } from '~/utils/projectRuns'
 
 useHead({ title: 'Projects' })
 
 // Codebase-scoped, like every list page — the raw arrays stay in useTracker.
-const { refresh, updateProject, reorderProjects, prs } = useTracker()
+const { refresh, updateProject, reorderProjects } = useTracker()
 // PR review projects have their own board (/reviews) and never list here.
 const { boardProjects: projects, boardTickets: tickets, selectedPath } = useCodebase()
 const { openNewProject, openEditProject, onDeleteProject } = useTrackerModals()
-
-// The run cards' "12m in this phase" — one clock for the page, to the minute.
-// useState, so the client hydrates with the instant the server rendered at
-// (a fresh Date.now() there would tip "33m" into "34m" and mismatch).
-const now = useState('jticket-projects-now', () => Date.now())
-let clock: ReturnType<typeof setInterval> | undefined
-onMounted(() => {
-  now.value = Date.now()
-  clock = setInterval(() => { now.value = Date.now() }, 30_000)
-})
-onBeforeUnmount(() => clearInterval(clock))
 
 // ── Import a project bundle (produced by the project page's Export button) ──
 const toast = useToast()
@@ -71,21 +60,13 @@ const doneStates = computed(() => new Map(projects.value.map((p) => [p.id, proje
 const stateOf = (project: Project) => doneStates.value.get(project.id) ?? null
 const isOpen = (project: Project) => !stateOf(project)
 
-// What is running comes first: every project with a run on — auto mode (at a
-// gate or paused included), a plan-build / ticket-plan / retro session out,
-// tickets launched by hand — is a card at the top, all of them in view at
-// once (projectRun, ~/utils/projectRuns.ts). A run shows there whatever else
-// is true of its project: hidden, or with every ticket finished and a gate
-// still waiting. The ones standing still for you lead.
-const runs = computed<ProjectRun[]>(() =>
-  sortRuns(projects.value.flatMap((p) => projectRun(p, ticketsFor(p.id), prs.value) ?? [])),
-)
-const runningIds = computed(() => new Set(runs.value.map((r) => r.project.id)))
-const waitingOnYou = computed(() => runs.value.filter((r) => r.needsYou).length)
-// 1 run = one wide card; 2 = halves; 3 or more = thirds, so three fit above the fold.
-const runGrid = computed(() =>
-  runs.value.length <= 1 ? 'grid-cols-1' : runs.value.length === 2 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1 lg:grid-cols-2 xl:grid-cols-3',
-)
+// What is running lives on the Running page (/running), every project type
+// together; here a running project is only left out of the lists below and
+// counted in the link at the top (useRuns — projectRun in ~/utils/projectRuns.ts).
+// A run shows there whatever else is true of its project: hidden, or with
+// every ticket finished and a gate still waiting.
+const { runs: allRuns, waitingOnYou: allWaiting } = useRuns()
+const runningIds = computed(() => new Set(allRuns.value.map((r) => r.project.id)))
 
 // Then everything that isn't running: Up next in your order, one line each;
 // Recently finished — every ticket finished, waiting for you to mark it done,
@@ -209,8 +190,7 @@ async function setHidden(project: Project, hidden: boolean) {
         <div>
           <h1 class="text-2xl font-bold">Projects</h1>
           <p class="text-sm text-muted">
-            {{ runs.length }} running<span v-if="waitingOnYou" class="font-medium text-warning"> · {{ waitingOnYou }} waiting on you</span>
-            · {{ upNext.length }} up next<span v-if="finishedProjects.length" class="font-medium text-success"> · {{ finishedProjects.length }} finished, yours to mark done</span><span v-if="hiddenProjects.length"> · {{ hiddenProjects.length }} in the backlog</span><span v-if="doneProjects.length"> · {{ doneProjects.length }} done</span>
+            {{ upNext.length }} up next<span v-if="finishedProjects.length" class="font-medium text-success"> · {{ finishedProjects.length }} finished, yours to mark done</span><span v-if="hiddenProjects.length"> · {{ hiddenProjects.length }} in the backlog</span><span v-if="doneProjects.length"> · {{ doneProjects.length }} done</span>
           </p>
         </div>
         <div class="flex gap-2">
@@ -244,28 +224,21 @@ async function setHidden(project: Project, hidden: boolean) {
       </div>
 
       <template v-else>
-        <!-- Running — every run in view at once, the ones waiting on you first -->
-        <div class="mb-2 flex items-center gap-2">
+        <!-- Running — on a page of its own, every project type together -->
+        <NuxtLink
+          to="/running"
+          class="flex items-center gap-2 rounded-lg border px-4 py-3 text-sm hover:border-primary"
+          :class="allWaiting ? 'border-warning/60 bg-warning/5' : 'border-default'"
+        >
           <span class="relative flex size-2">
-            <span v-if="runs.length" class="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60" />
-            <span class="relative inline-flex size-2 rounded-full" :class="runs.length ? 'bg-success' : 'bg-accented'" />
+            <span v-if="allRuns.length" class="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60" />
+            <span class="relative inline-flex size-2 rounded-full" :class="allRuns.length ? 'bg-success' : 'bg-accented'" />
           </span>
-          <h2 class="text-sm font-semibold uppercase tracking-wide text-muted">Running</h2>
-          <span class="text-xs text-muted">{{ runs.length }}</span>
-        </div>
-        <div v-if="runs.length" class="grid gap-3" :class="runGrid">
-          <ProjectRunCard
-            v-for="run in runs"
-            :key="run.project.id"
-            :run="run"
-            :tickets="ticketsFor(run.project.id)"
-            :all-tickets="tickets"
-            :now="now"
-          />
-        </div>
-        <p v-else class="rounded-lg border border-dashed border-default px-4 py-6 text-center text-sm text-muted">
-          Nothing is running. A project's jButton or its Run setup tab starts one.
-        </p>
+          <span class="font-semibold uppercase tracking-wide text-muted">Running</span>
+          <span>{{ allRuns.length ? `${allRuns.length} running` : 'Nothing is running' }}</span>
+          <span v-if="allWaiting" class="font-medium text-warning">· {{ allWaiting }} waiting on you</span>
+          <span class="ml-auto inline-flex items-center gap-1 text-muted">See every run <UIcon name="i-lucide-arrow-right" class="size-4" /></span>
+        </NuxtLink>
 
         <!-- Up next — everything else that's open, in your order, one line each -->
         <div class="mb-2 mt-10 flex items-center gap-2">
@@ -305,10 +278,10 @@ async function setHidden(project: Project, hidden: boolean) {
 
         <!-- Nothing waiting: it is all running, shipped or parked -->
         <div v-else class="flex flex-col items-center gap-2 rounded-lg border border-dashed border-default py-12 text-center">
-          <UIcon :name="runs.length ? 'i-lucide-activity' : hiddenProjects.length ? 'i-lucide-eye-off' : 'i-lucide-party-popper'" class="size-8 text-muted" />
+          <UIcon :name="activeProjects.length ? 'i-lucide-activity' : hiddenProjects.length ? 'i-lucide-eye-off' : 'i-lucide-party-popper'" class="size-8 text-muted" />
           <p class="font-medium">Nothing up next</p>
           <p class="text-sm text-muted">
-            {{ runs.length ? 'Every open project is running.' : hiddenProjects.length ? 'Everything open is in the Project backlog — unhide one to bring it back.' : finishedProjects.length ? 'Every project is finished — the ones below wait for you to mark them done.' : 'Every project is done.' }}
+            {{ activeProjects.length ? 'Every open project is running.' : hiddenProjects.length ? 'Everything open is in the Project backlog — unhide one to bring it back.' : finishedProjects.length ? 'Every project is finished — the ones below wait for you to mark them done.' : 'Every project is done.' }}
           </p>
         </div>
 
@@ -349,7 +322,7 @@ async function setHidden(project: Project, hidden: boolean) {
           >
             Project backlog · {{ hiddenProjects.length }}
           </UButton>
-          <span class="ml-2 text-xs text-dimmed">hidden from Up next — their tickets carry on, and a run in one still shows under Running</span>
+          <span class="ml-2 text-xs text-dimmed">hidden from Up next — their tickets carry on, and a run in one still shows on Running</span>
           <div v-if="showHidden" class="mt-2 flex flex-col border-t border-default opacity-80">
             <div v-for="project in hiddenProjects" :key="project.id" class="border-b border-default">
               <ProjectRow

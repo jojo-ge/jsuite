@@ -1,13 +1,20 @@
 // A project read as a RUN: is something running in it right now, how far has
-// it got, what is in flight, and does it need the human. The projects page
-// puts every run first, one card each (<ProjectRunCard>), so two or three
-// running at once are all in view; everything else on that page is "not
-// running", with what it would take to start it (projectReadiness).
+// it got, what is in flight, and does it need the human. The Running page
+// (/running) puts every run in view at once, one card each (<ProjectRunCard>);
+// the Projects page lists what isn't running, with what it would take to
+// start it (projectReadiness).
 //
-// "Running" is: auto mode on (the jButton's loop or a run plan — at a gate
-// and paused included, since the run is still on), a session out building the
-// run plan, drafting the ticket plan or collecting the retro, or tickets in
-// progress that were launched by hand on a project nobody marked done.
+// What counts as running — one rule, runSource, read in this order:
+//   auto mode on (the jButton's loop or a run plan, at a gate and paused
+//     included, since the run is still on) — a build's, a plan's, or a PR
+//     review's jButton fixing its findings
+//   a review still out — PR review and plan review projects
+//   a session of jTicket's own out: building the run plan, drafting the
+//     ticket plan, collecting the retro
+//   tickets in progress launched by hand, on a project nobody marked done
+// The monitor and the TODO list are never a run, whatever they say (a
+// monitor's runs live on the Monitors page; a todo being grilled is not a
+// project in flight).
 //
 // Pure: a project, its tickets and the PRs in — a reading out. Nothing here
 // advances a run. See tests/projectRuns.test.ts.
@@ -15,6 +22,8 @@ import { bucketOf, isFinished, isHitl, isPaused, type LocalPr, type Project, typ
 import { AUTO_PHASES, autoPending, humanWait, type AutoLoop, type AutoPhase } from './autoLoop'
 import { PLAN_STEP_LABELS } from './runPlan'
 import { sortByOrder } from './projectOrder'
+import { coercePrReview } from './prReview'
+import { coercePlanReview } from './planReview'
 
 export const RUN_PHASE_LABEL: Record<AutoPhase, string> = {
   idle: 'Between steps',
@@ -31,8 +40,8 @@ export const RUN_PHASE_LABEL: Record<AutoPhase, string> = {
   'slice-reporting': 'Slice report',
 }
 
-/** What drives the run: a run plan, the jButton's loop, a one-off session of jTicket's own, or sessions launched by hand. */
-export type RunKind = 'plan' | 'loop' | 'job' | 'sessions'
+/** What drives the run: a run plan, the jButton's loop, a one-off session of jTicket's own, a review out, or sessions launched by hand. */
+export type RunKind = 'plan' | 'loop' | 'job' | 'review' | 'sessions'
 
 export interface RunTrackStep {
   label: string
@@ -92,6 +101,8 @@ export interface ProjectRun {
   /** Orchestrated mode: how many of the phase's orchestrators were seen stopped. */
   orchestratorsStopped: number
   stopRequested: boolean
+  /** A review run's review (its room is /reviews/<key>); '' for every other kind. */
+  reviewKey: string
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
@@ -105,41 +116,100 @@ function jobOf(project: Project): { label: string; doing: string; since: string 
   return null
 }
 
+/** A review project's review still out — its last run, while it is running. */
+function reviewOut(project: Project): ReviewOut | null {
+  const subject = project.mode === 'prreview' ? 'pr' : project.mode === 'planreview' ? 'plan' : null
+  if (!subject) return null
+  const runs = subject === 'pr' ? coercePrReview(project.prReview)?.runs : coercePlanReview(project.planReview)?.runs
+  const last = runs?.at(-1)
+  return last?.status === 'running' ? { subject, reviewKey: last.reviewKey, n: last.n, since: last.startedAt } : null
+}
+
+/** A review out: what it reads, its review, the project's nth, since when. */
+export interface ReviewOut {
+  subject: 'pr' | 'plan'
+  reviewKey: string
+  n: number
+  since: string
+}
+
+/** Launched by hand: in-progress tickets on a project nobody marked done (a done project's leftover is a stale status, not a session). */
+const inProgressByHand = (project: Project, tickets: Ticket[]) => (project.doneAt ? [] : tickets.filter((t) => t.status === 'in_progress'))
+const working = (t: Ticket) => runTicket(t, 'working', t.pickedUpAt ?? t.updatedAt)
+
+/** Why a project counts as a run right now. */
+export type RunSource =
+  | { kind: 'auto'; auto: AutoLoop }
+  | ({ kind: 'review' } & ReviewOut)
+  | { kind: 'job'; label: string; doing: string; since: string }
+  | { kind: 'sessions'; tickets: Ticket[] }
+
+/**
+ * THE rule for what counts as a run, for every project type (see the header)
+ * — null when nothing is running in it. `tickets` are the project's own.
+ */
+export function runSource(project: Project, tickets: Ticket[]): RunSource | null {
+  if (project.mode === 'todo' || project.mode === 'monitor') return null
+  // A review out and the jButton never overlap (each is 409 while the other
+  // runs); the jButton reads first should a record ever say both.
+  if (project.auto?.enabled) return { kind: 'auto', auto: project.auto }
+  const review = reviewOut(project)
+  if (review) return { kind: 'review', ...review }
+  const job = jobOf(project)
+  if (job) return { kind: 'job', ...job }
+  const manual = inProgressByHand(project, tickets)
+  return manual.length ? { kind: 'sessions', tickets: manual } : null
+}
+
 /**
  * `project` read as a run — null when nothing is running in it. `tickets` are
  * the project's own (a plan's ticket-plan drafts left out, as everywhere).
  */
 export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]): ProjectRun | null {
-  // The TODO inbox is never a run: a todo being grilled is not a project in flight.
-  if (project.mode === 'todo') return null
-  const auto: AutoLoop | null = project.auto?.enabled ? project.auto : null
+  const source = runSource(project, tickets)
+  if (!source) return null
   const open = tickets.filter((t) => !isFinished(t.status))
-  const idle = { track: [], attention: null, needsYou: false, queued: [], waiting: [], prs: [], orchestratorsStopped: 0, stopRequested: false }
+  const idle = { track: [], attention: null, needsYou: false, queued: [], waiting: [], prs: [], orchestratorsStopped: 0, stopRequested: false, reviewKey: '' }
+  // Tickets in progress beside a job or a review, launched by hand.
+  const byHand = () => inProgressByHand(project, tickets).map(working)
 
-  if (!auto) {
-    const job = jobOf(project)
-    // Launched by hand: in-progress tickets on a project nobody marked done (a
-    // done project's leftover in-progress ticket is a stale status, not a session).
-    const manual = project.doneAt ? [] : open.filter((t) => t.status === 'in_progress')
-    if (!job && !manual.length) return null
-    const inFlight = manual.map((t) => runTicket(t, 'working', t.pickedUpAt ?? t.updatedAt))
-    if (job) {
-      return { project, kind: 'job', kindLabel: job.label, where: '', phase: null, phaseLabel: job.label, doing: job.doing, since: job.since, inFlight, ...idle }
+  if (source.kind === 'job') {
+    return { project, kind: 'job', kindLabel: source.label, where: '', phase: null, phaseLabel: source.label, doing: source.doing, since: source.since, inFlight: byHand(), ...idle }
+  }
+  if (source.kind === 'review') {
+    return {
+      project,
+      kind: 'review',
+      kindLabel: 'Review',
+      where: source.n > 1 ? `Review ${source.n}` : '',
+      phase: null,
+      phaseLabel: 'Reviewing',
+      doing: source.subject === 'plan'
+        ? 'Reviewers are reading the plan — its spec, decisions and ticket plan; what they all raise comes back as findings.'
+        : 'Reviewers are reading the PR\'s diff; what they all raise comes back as finding tickets.',
+      since: source.since,
+      inFlight: byHand(),
+      ...idle,
+      reviewKey: source.reviewKey,
     }
+  }
+  if (source.kind === 'sessions') {
+    const inFlight = source.tickets.map(working)
     return {
       project,
       kind: 'sessions',
       kindLabel: 'By hand',
       where: '',
       phase: null,
-      phaseLabel: plural(manual.length, 'session'),
-      doing: `${plural(manual.length, 'ticket')} in progress, launched by hand — no loop is driving this project.`,
+      phaseLabel: plural(inFlight.length, 'session'),
+      doing: `${plural(inFlight.length, 'ticket')} in progress, launched by hand — no loop is driving this project.`,
       since: inFlight.reduce((min, r) => (!min || (r.since && r.since < min) ? r.since : min), ''),
       inFlight,
       ...idle,
     }
   }
 
+  const auto = source.auto
   // ── Auto mode: the jButton's loop, or a run plan ──
   // (The outcome report is the project's one last phase, shown without the plan's steps.)
   const plan = auto.phase === 'reporting' ? null : auto.plan
@@ -163,7 +233,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
   // Anything else in progress on the project — launched by hand beside the run.
   const phaseKeys = new Set(pending.tickets)
   for (const t of open) {
-    if (t.status === 'in_progress' && !phaseKeys.has(t.key)) inFlight.push(runTicket(t, 'working', t.pickedUpAt ?? t.updatedAt))
+    if (t.status === 'in_progress' && !phaseKeys.has(t.key)) inFlight.push(working(t))
   }
 
   const wait = humanWait(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: isHitl(t) || isPaused(t) })))
@@ -243,6 +313,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     prs: pending.prs.map((k) => prs.find((p) => p.key === k)).filter((p): p is LocalPr => !!p),
     orchestratorsStopped,
     stopRequested: auto.stopRequested,
+    reviewKey: '',
   }
 }
 
@@ -252,7 +323,7 @@ function loopTrack(phase: AutoPhase): RunTrackStep[] {
   return AUTO_PHASES.map((p, i) => ({ label: p.label, state: at < 0 ? 'todo' : i < at ? 'done' : i === at ? 'current' : 'todo' }))
 }
 
-/** The page's order for runs: the ones standing still for the human first, then the manual order. */
+/** The Running page's order: the ones standing still for the human first, then the manual order. */
 export function sortRuns(runs: ProjectRun[]): ProjectRun[] {
   const order = new Map(sortByOrder(runs.map((r) => r.project)).map((p, i) => [p.id, i]))
   return [...runs].sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || order.get(a.project.id)! - order.get(b.project.id)!)

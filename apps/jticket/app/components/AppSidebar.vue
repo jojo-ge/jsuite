@@ -54,6 +54,9 @@ const LIVE_META = {
 } as const
 const live = computed(() => LIVE_META[liveStatus.value])
 
+// The runs standing still for the human — the Running entry's badge.
+const { waitingOnYou } = useRuns()
+
 const colorMode = useColorMode()
 function toggleTheme() {
   colorMode.preference = colorMode.value === 'dark' ? 'light' : 'dark'
@@ -63,6 +66,8 @@ type NavLink = { label: string; icon: string; to: string; badge?: string | numbe
 const links = computed<NavLink[]>(() => [
   { label: 'Board', icon: 'i-lucide-square-kanban', to: '/' },
   { label: 'Today', icon: 'i-lucide-sun', to: '/today' },
+  // Every run in the codebase, every project type — the badge counts the ones waiting on you.
+  { label: 'Running', icon: 'i-lucide-activity', to: '/running', badge: waitingOnYou.value || undefined, badgeColor: 'warning' },
   { label: 'Projects', icon: 'i-lucide-folder-tree', to: '/projects' },
   // PR review projects — kept off the projects board, one row per pull request.
   { label: 'Reviews', icon: 'i-lucide-git-pull-request', to: '/reviews' },
@@ -148,7 +153,9 @@ const tip = { side: 'right' as const }
     </UTooltip>
 
     <nav v-if="selectedPath" class="flex flex-col gap-0.5" :class="collapsed && 'items-center'" aria-label="Pages">
-      <UTooltip v-for="l in links" :key="l.to" :text="l.label" :content="tip" :disabled="!collapsed">
+      <UTooltip v-for="l in links" :key="l.to" :text="l.badge ? `${l.label} · ${l.badge}` : l.label" :content="tip" :disabled="!collapsed">
+        <!-- Collapsed to the rail, a badge becomes a dot on the icon. -->
+        <UChip :show="collapsed && !!l.badge" :color="l.badgeColor ?? 'info'" size="md" inset :class="!collapsed && 'w-full'">
         <UButton
           :icon="l.icon"
           :to="l.to"
@@ -166,6 +173,7 @@ const tip = { side: 'right' as const }
             <UBadge v-if="l.badge" :color="l.badgeColor ?? 'info'" variant="subtle" size="sm">{{ l.badge }}</UBadge>
           </template>
         </UButton>
+        </UChip>
       </UTooltip>
     </nav>
 
