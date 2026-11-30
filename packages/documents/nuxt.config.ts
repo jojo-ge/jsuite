@@ -14,6 +14,9 @@ import { fileURLToPath } from 'node:url'
 //   - tags, the tag vocabulary and full-text search via
 //     `@jsuite/documents/tags` (client-safe; `tags` on a document,
 //     PATCH /api/documents/:key, GET /api/document-tags, GET /api/documents?q=)
+//   - sources — where a document's content came from, and the pure check
+//     that they hold — via `@jsuite/documents/sources` (client-safe;
+//     `sources` / `noSourcesReason` on a document, rendered after the blocks)
 //   - types via `@jsuite/documents/types` (client-safe) and
 //     `@jsuite/documents/store` (server)
 //   - everything from @jsuite/charting (extended below): <ExcalidrawCanvas>,

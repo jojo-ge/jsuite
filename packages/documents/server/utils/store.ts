@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { appDataDir } from '@jsuite/data'
 import { mediaDir } from './media'
 import { cleanTags, matchDocument, tagCounts, type TagCount } from '../../tags'
+import { sourceFieldsFrom, type SourcedDocument } from '../../sources'
 import type { Block, Explainer, DocNote, DocNotes, ExplainerMeta } from '../../types'
 
 // The shared document pool: one document per pretty-printed file in
@@ -100,6 +101,25 @@ export async function setDocTags(key: string, tags: unknown): Promise<Explainer 
   const doc = await readDoc(key)
   if (!doc) return null
   doc.tags = cleanTags(tags)
+  await writeDoc(key, doc)
+  return doc
+}
+
+/**
+ * Set a document's sources and/or no-sources reason without republishing its
+ * blocks (see ../../sources.ts for the semantics of each field). Answers
+ * `{ error }` for a malformed source, naming the entry, and null when there is
+ * no such document. Unlike tags this is a revision — what the reader shows
+ * changed — so `updatedAt` moves.
+ */
+export async function setDocSources(key: string, body: SourcedDocument): Promise<Explainer | { error: string } | null> {
+  const doc = await readDoc(key)
+  if (!doc) return null
+  const r = sourceFieldsFrom(body, doc)
+  if (r.error !== undefined) return { error: r.error }
+  delete doc.sources
+  delete doc.noSourcesReason
+  Object.assign(doc, r.fields, { updatedAt: new Date().toISOString() })
   await writeDoc(key, doc)
   return doc
 }

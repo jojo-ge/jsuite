@@ -159,6 +159,16 @@ def main():
 
     try:
         res = api(base, "/api/documents", "POST", payload)
+    except urllib.error.HTTPError as e:
+        # The server refused the payload (e.g. a malformed source, named in the
+        # message) — say what it said rather than calling it unreachable.
+        try:
+            body = json.loads(e.read().decode() or "null") or {}
+        except Exception:
+            body = {}
+        msg = body.get("message") or body.get("statusMessage") or e.reason
+        print(f"error: jTicket refused the document ({e.code}): {msg}", file=sys.stderr)
+        return 1
     except urllib.error.URLError:
         return not_running()
 

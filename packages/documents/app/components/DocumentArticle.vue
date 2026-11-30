@@ -246,6 +246,8 @@ defineExpose({ writtenCount, copyNotes })
             <component :is="componentFor(block)" :block="block" />
           </section>
         </div>
+
+        <DocumentSources :doc="doc" />
       </article>
     </main>
 

@@ -48,7 +48,11 @@ Standing rules: always set a stable `key` so `--replace` keeps the URL; read not
   "key": "cache-invalidation-pr-4821",
   "tags": ["explainer"],
   "glossary": { "TTL": "time-to-live — how long a cache entry survives" },
-  "blocks": [ ... ]
+  "blocks": [ ... ],
+  "sources": [
+    { "url": "https://redis.io/docs/latest/commands/expire/", "title": "Redis EXPIRE", "note": "TTL semantics" },
+    { "path": "apps/api/cache/invalidate.ts", "line": "40-58", "commit": "8eed464", "note": "the loop over keys" }
+  ]
 }
 ```
 
@@ -56,6 +60,8 @@ Standing rules: always set a stable `key` so `--replace` keeps the URL; read not
 - `kicker` — small uppercase context line (PR number, subsystem, "post-mortem").
 - `tags` — always set it: ONE tag saying what kind of document this is. The library (`/e`) lists and searches only `explainer` (how something works, a branch walkthrough), `research` (findings, audits, inventories), `decision` (options weighed, a decision record), `spec`, `proposal` (a plan put forward) — pick the one that fits. Any other kind (`status-report` for a progress write-up, and the machine-written `slice-report`, `outcome-report`, `review-output`) is filed behind the library's **Other kinds** switch; `jt get /api/document-tags` lists the kinds in use, and a new one is not coined without the user asking. A `--replace` that sends no `tags` keeps the one the document had. To re-tag without republishing: `jt patch /api/documents/<key> '{"tags": ["decision"]}'`.
 - `glossary` — term → definition; first occurrence per prose block gets a dotted-underline hover definition. Use for jargon, not for words the user knows.
+- `sources` — where the content came from; set it whenever the article rests on something you read. Each entry is a **web** source (`url`, `title`) or a **code** source (`path` repo-relative, `line` or a `"40-58"` range / `endLine`, and the `commit` the lines were read at — `git rev-parse HEAD`); either may carry a short `note` on what it supports. They render as a **Sources** section after the last block (web as links, code as `path:line @ commit`) and print with Export PDF. A malformed entry (no `url` and no `path`, a web source without `title`, a code source without `commit` or `line`) is a 400 naming it.
+- `noSourcesReason` — with no `sources`, one sentence on why there are none; it shows in the Sources section instead. A real reason, not `n/a`/`none`/`todo: …` (the documents package's `checkSources` rejects those). A `--replace` that sends neither field keeps what the document had; to change them without republishing: `jt patch /api/documents/<key> '{"sources": [...]}'` (`[]` / `""` clears).
 
 ## Block vocabulary
 

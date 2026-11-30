@@ -1,5 +1,6 @@
 import type { Explainer } from '@jsuite/documents/store'
 import { cleanTags } from '@jsuite/documents/tags'
+import { sendsSourceFields, sourceFieldsFrom } from '@jsuite/documents/sources'
 
 // Create a tracker doc backed by a document in the shared @jsuite/documents
 // pool (the jExplain block format — see the to-jdoc / j-explain skills).
@@ -7,7 +8,9 @@ import { cleanTags } from '@jsuite/documents/tags'
 // inline: `blocks` (+ optional `subtitle`, `kicker`, `glossary`) creates it.
 // `tags` are the backing document's (what the library filters on) — not the
 // record's `labels`, which the engine reads; on a linked document they replace
-// the tags it had.
+// the tags it had. `sources` / `noSourcesReason` are the backing document's
+// too (see @jsuite/documents/sources): set on a new one, replaced on a linked
+// one; a malformed source is a 400 naming the entry, and nothing is written.
 // `project` accepts a project id, key, or exact title; `projectId` also works.
 export default defineEventHandler(async (event) => {
   const body = await readBody(event)
@@ -35,8 +38,14 @@ export default defineEventHandler(async (event) => {
     if (!(await readDoc(documentKey))) {
       throw createError({ statusCode: 400, statusMessage: `unknown document: ${documentKey}` })
     }
+    if (sendsSourceFields(body)) {
+      const r = await setDocSources(documentKey, body)
+      if (r && 'error' in r) throw createError({ statusCode: 400, statusMessage: r.error })
+    }
     if (body.tags !== undefined) await setDocTags(documentKey, body.tags)
   } else {
+    const sourced = sourceFieldsFrom(body)
+    if (sourced.error !== undefined) throw createError({ statusCode: 400, statusMessage: sourced.error })
     documentKey = await uniqueDocKey(docKeyFromTitle(title))
     const document: Explainer = {
       format: 'j-explain',
@@ -50,6 +59,7 @@ export default defineEventHandler(async (event) => {
       blocks: await materialiseBlocks(documentKey, Array.isArray(body.blocks) ? body.blocks : []),
       glossary: cleanGlossary(body.glossary),
       tags: cleanTags(body.tags),
+      ...sourced.fields,
     }
     await writeDoc(documentKey, document)
   }

@@ -2,6 +2,10 @@
 // jSuite consumer (jExplain articles, jTicket docs). Pure types, importable
 // from both client and server code via `@jsuite/documents/types`.
 
+import type { DocSource } from './sources'
+
+export type { CodeSource, DocSource, WebSource } from './sources'
+
 // ── Block vocabulary ──────────────────────────────────────────────────────────
 // This is the authoring contract the j-explain skill teaches. Every block may
 // carry an `id`; the server assigns b1…bn to any that arrive without one, and
@@ -179,6 +183,14 @@ export interface Explainer {
    * filters on (see ./tags.ts). Absent on documents written before tags.
    */
   tags?: string[]
+  /**
+   * Where the content came from — web pages and places in code (see
+   * ./sources.ts). Shown as a Sources section after the last block. Absent
+   * when there are none.
+   */
+  sources?: DocSource[]
+  /** Why the document has no sources; shown in the Sources section instead. */
+  noSourcesReason?: string
 }
 
 /**

@@ -818,8 +818,15 @@ text. The library lists and searches only `explainer`, `research`,
 `decision`, `spec` and `proposal` (`LIBRARY_KINDS`) and untagged documents;
 every other kind (`review-output`, `slice-report`, `outcome-report`,
 `status-report`, `review-brief`, `reproduction`) waits for its **Other kinds**
-switch (`?all=1`). The reader's **Export PDF** is the
-browser's print dialog over the document's print styles.
+switch (`?all=1`). A document may also carry `sources` — web
+(`{url, title, note?}`) or code (`{path, line, endLine?, commit, note?}`) —
+and a `noSourcesReason` for having none (`packages/documents/sources.ts`):
+POST, `PATCH /api/documents/:key {sources?, noSourcesReason?}` and jTicket's
+`/api/docs` take them, a malformed entry is a 400 naming it, and the reader
+shows them (or the reason) as a **Sources** section after the last block.
+`checkSources(doc)` there is the one pure check that they hold — a
+well-formed source, or a reason that isn't a placeholder. The reader's
+**Export PDF** is the browser's print dialog over the document's print styles.
 Publish with `j-explain`'s `explain.py` (`$JTICKET_URL` overrides the target).
 `/api/charts` (GET/POST; `:key` GET/PUT/DELETE, `:key/notes` GET/PUT) over
 `.data/jchart/` — the `@jsuite/charting` layer; POST answers `path:

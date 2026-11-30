@@ -1,10 +1,15 @@
+import { sendsSourceFields, sourceFieldsFrom } from '@jsuite/documents/sources'
+
 // Update a tracker doc. Metadata fields (title, labels, status, project)
 // update the record; content fields (blocks, glossary, subtitle, kicker)
 // rewrite the backing shared document in place — same replace semantics as
 // POST /api/documents with replace:true (createdAt and the notes sidecar
 // survive, and so do its tags). `documentKey` relinks the record to a
 // different shared document. `tags` re-tags the backing document (the library's
-// tags — not `labels`) without counting as a content revision.
+// tags — not `labels`) without counting as a content revision. `sources` /
+// `noSourcesReason` set the backing document's (see @jsuite/documents/sources);
+// a content rewrite keeps the ones it had unless the body sends its own, and a
+// malformed source is a 400 naming the entry, with nothing written.
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const body = await readBody(event)
@@ -53,8 +58,12 @@ export default defineEventHandler(async (event) => {
   // Content updates rewrite the backing shared document.
   const touchesContent =
     body.blocks !== undefined || body.glossary !== undefined || body.subtitle !== undefined || body.kicker !== undefined
+  const touchesSources = sendsSourceFields(body)
+  const existing = touchesContent || touchesSources ? await readDoc(doc.documentKey) : null
+  // Checked before anything is written, so a bad source leaves the record as it was.
+  const sourced = sourceFieldsFrom(body, existing)
+  if (sourced.error !== undefined) throw createError({ statusCode: 400, statusMessage: sourced.error })
   if (touchesContent) {
-    const existing = await readDoc(doc.documentKey)
     const ts = now()
     await writeDoc(doc.documentKey, {
       format: 'j-explain',
@@ -77,7 +86,11 @@ export default defineEventHandler(async (event) => {
           : (existing?.blocks ?? []),
       glossary: body.glossary !== undefined ? cleanGlossary(body.glossary) : (existing?.glossary ?? {}),
       tags: existing?.tags,
+      ...sourced.fields,
     })
+  } else if (touchesSources) {
+    // The body's sources were checked above, so this write can't refuse.
+    await setDocSources(doc.documentKey, body)
   }
   if (body.tags !== undefined) await setDocTags(doc.documentKey, body.tags)
 

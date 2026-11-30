@@ -105,6 +105,8 @@ jt post /api/docs @doc.json     # or `-` for stdin
 | `project` | optional parent, by id, key or exact title (`projectId` is a synonym); an unknown one is a 400. Omit for a standalone doc |
 | `labels` | string array — `["spec"]` makes a spec findable: `GET /api/docs?label=spec` |
 | `tags` | always set it: ONE tag on the document itself saying what kind it is. The **All documents** library (`/e`) lists and searches only `explainer` (how something works, a branch walkthrough), `research` (findings, audits, inventories), `decision` (options weighed, a decision record), `spec`, `proposal` (a plan put forward) — pick the one that fits; any other kind is filed behind the library's **Other kinds** switch (`jt get /api/document-tags` lists the kinds in use; don't coin one unasked). Not `labels`: those sit on the record and the engine reads them. PATCH `{"tags": [...]}` re-tags without touching the content |
+| `sources` | where the content came from — set it whenever the doc rests on something you read. An array; each entry is a **web** source `{"url": "https://…", "title": "…", "note"?}` or a **code** source `{"path": "apps/x/y.ts", "line": 42, "endLine"?: 58, "commit": "<sha>", "note"?}` (`line: "42-58"` works too; the path is repo-relative and the commit is the one the line numbers were read at — `git rev-parse HEAD`). `note` says in a few words what the source supports. The reader shows them as a **Sources** section at the foot, after the last block: links, and `path:line @ commit`. A malformed entry — no `url` and no `path`, a web source with no `title`, a code source with no `commit` or `line` — is a 400 naming it (`sources[2]: …`) |
+| `noSourcesReason` | with no `sources`, one sentence on why there are none (shown in the Sources section instead). A real reason, not `n/a`, `none` or `todo` — those fail the documents package's check (`checkSources` in `@jsuite/documents/sources`) |
 | `status` | `draft` (default) or `ready` |
 | `documentKey` | link an existing shared document instead of authoring one (promote a `j-explain` article to a tracked doc); an unknown key is a 400 |
 
@@ -124,7 +126,9 @@ jt patch /api/docs/DOC-3 @revised.json          # {"blocks": [...]}
 `kicker`) **rewrites the shared document wholesale** — send the complete blocks
 array, with existing image blocks carrying their stored `src` (media a rewrite
 no longer references is pruned). Notes and `createdAt` survive, and a chart
-whose mermaid didn't change keeps the user's hand edits.
+whose mermaid didn't change keeps the user's hand edits. `sources` and
+`noSourcesReason` are kept unless the body sends its own; sent alone (with no
+content field) they replace just those — `[]` / `""` clears one.
 
 The user's feedback is notes pinned to blocks, and edits to charts:
 
