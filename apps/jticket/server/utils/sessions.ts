@@ -21,6 +21,7 @@ import { loadStore } from './store'
 /** What a session was dispatched to do. */
 export type SessionRole =
   | 'implement' // one ticket's own session (hand dispatch, or the loop's solo agent)
+  | 'research' // one research ticket's /jresearch session — read-only, one findings document, no PR
   | 'batch' // one session over several tickets (the board's One session button)
   | 'orchestrate' // a /jorchestrate phase — its subagents carry the tickets
   | 'merge' // the merge sweep
@@ -98,7 +99,7 @@ export function saveSessions(sessions: SessionRecord[]): void {
   writeFileSync(SESSIONS_FILE, JSON.stringify({ sessions }, null, 2) + '\n', 'utf8')
 }
 
-const ROLES: SessionRole[] = ['implement', 'batch', 'orchestrate', 'merge', 'slice-report', 'outcome-report', 'runplan-build', 'ticketplan-build', 'pr-assess', 'worktree', 'tour', 'review', 'arch-review', 'review-triage', 'review-consensus', 'retro', 'monitor-setup', 'monitor-run', 'other']
+const ROLES: SessionRole[] = ['implement', 'research', 'batch', 'orchestrate', 'merge', 'slice-report', 'outcome-report', 'runplan-build', 'ticketplan-build', 'pr-assess', 'worktree', 'tour', 'review', 'arch-review', 'review-triage', 'review-consensus', 'retro', 'monitor-setup', 'monitor-run', 'other']
 
 function coerceSession(raw: any): SessionRecord | null {
   if (!raw || typeof raw.id !== 'string' || !raw.id) return null

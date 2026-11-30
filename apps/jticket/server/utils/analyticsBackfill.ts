@@ -67,6 +67,11 @@ export function matchPrompt(prompt: string, projects: { id: string; key: string;
     const p = byTicket.get(ticketKeys[0]!)!
     return base('batch', p, '', ticketKeys)
   }
+  if (slash === '/jresearch' && ticketKeys.length) {
+    const first = /\/jresearch\s+([A-Z][A-Z0-9]*-\d+)/.exec(text)?.[1]
+    const key = first && byTicket.has(first) ? first : ticketKeys[0]!
+    return base('research', byTicket.get(key)!, key)
+  }
   if (slash === '/jimplement' && ticketKeys.length) {
     const first = /\/jimplement\s+([A-Z][A-Z0-9]*-\d+)/.exec(text)?.[1]
     const key = first && byTicket.has(first) ? first : ticketKeys[0]!

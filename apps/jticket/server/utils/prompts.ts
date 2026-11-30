@@ -32,6 +32,8 @@
  * - `plan` — a frontier ticket of a plan project
  * - `todo` — a todo-list ticket's grilling
  * - `predeploy` — a pre-deploy bug reproduction
+ * - `research` — a research project's ticket: /jresearch, read-only in the main
+ *   checkout — one findings document, no branch, no PR
  * - `merge` — the project-level merge sweep (not a ticket; project layer only)
  * - `review:fix` — a PR review project's ticket, fixed locally on its mirror of
  *   the PR head (always a local PR; never pushed)
@@ -61,6 +63,7 @@ export const PROMPT_KINDS = [
   'plan',
   'todo',
   'predeploy',
+  'research',
   'merge',
   'worktree:kickoff',
   'worktree:connect',

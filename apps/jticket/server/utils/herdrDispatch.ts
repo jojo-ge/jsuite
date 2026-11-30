@@ -88,6 +88,17 @@ function claudeArgs(sessionId: string, model?: string, effort?: string) {
 }
 
 /**
+ * A research project's tickets are researched, never built: a hand-off that
+ * would run /jimplement there (a stale browser, a hand-written override) is
+ * refused, so no dispatch path cuts a branch or opens a PR for one. null when
+ * the prompt may go.
+ */
+export function researchHandoffError(project: Pick<Project, 'key' | 'mode'>, prompt: string): string | null {
+  if (project.mode !== 'research' || !/(^|\s)\/jimplement\b/.test(prompt)) return null
+  return `${project.key} is a research project — its tickets go to /jresearch (read-only, a findings document, no branch or PR), never /jimplement`
+}
+
+/**
  * Start a ticket's claude session in the project's herdr workspace. Refuses
  * mid-transfer (409) and peer-owned (403) tickets; frames collaborator content
  * on shared projects. `ownTab` gives it a single-pane tab (HITL work) instead
@@ -106,6 +117,8 @@ export async function dispatchTicketSession(
   // button, Run all, the loop), so the rule is enforced here.
   const record = recordOnlyError(ticket, project)
   if (record) throw createError({ statusCode: 409, statusMessage: record })
+  const research = researchHandoffError(project, prompt)
+  if (research) throw createError({ statusCode: 409, statusMessage: research })
 
   // Hard invariant (spec DOC-30): no remote-originated content ever reaches a
   // dispatch endpoint. A peer-owned ticket is refused here at the API — if its
@@ -151,7 +164,7 @@ export async function dispatchTicketSession(
     const agent = await startClaudeIn(paneId, ticket.key, framedPrompt, claudeArgs(sessionId, opts.model, opts.effort))
     ledger(sessionRow({
       id: sessionId,
-      role: 'implement',
+      role: project.mode === 'research' ? 'research' : 'implement',
       ticketKey: ticket.key,
       projectId: project.id,
       projectKey: project.key,
@@ -332,6 +345,8 @@ export async function dispatchBatchSession(
     const record = recordOnlyError(ticket, project)
     if (record) throw createError({ statusCode: 409, statusMessage: record })
   }
+  const research = researchHandoffError(project, prompt)
+  if (research) throw createError({ statusCode: 409, statusMessage: research })
 
   // One appendix for the whole batch: the peer docs linked from any of its
   // tickets' descriptions, framed once (spec DOC-30), same as a single dispatch.
@@ -349,7 +364,8 @@ export async function dispatchBatchSession(
     agent: `batch-${project.key}`,
     paneLabel: `${project.key} · batch · ${keys.join(', ')}`,
     tickets: keys,
-    session: { role: 'batch', ...opts.session },
+    // A One session over research tickets is research, and ledgered so.
+    session: { role: project.mode === 'research' ? 'research' : 'batch', ...opts.session },
   })
   for (const k of keys) stampPickedUp(k)
   return { ...res, tickets: keys }
@@ -413,7 +429,8 @@ export function localPrPrompt(store: Store, project: Project, ticket: Ticket): s
   return resolveTicketPrompt({
     ticket,
     project: { ...project, repoPath: projectRepoPath(project) },
-    mode: project.mode === 'prreview' ? 'prreview' : 'standard',
+    // A research ticket's hand-off is /jresearch whatever asked — it has no PR to open.
+    mode: project.mode === 'prreview' || project.mode === 'research' ? project.mode : 'standard',
     target: 'local',
     defaults: store.promptDefaults,
     codebase: codebasePromptsFor(store, project),

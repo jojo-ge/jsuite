@@ -1,3 +1,5 @@
+import { withFollowUpLabel, withoutFollowUpLabel } from '../../../app/utils/researchTickets'
+
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const body = await readBody<Partial<Ticket>>(event)
@@ -78,6 +80,24 @@ export default defineEventHandler(async (event) => {
   // approving that one ticket.
   if (body.plannedFor !== undefined) ticket.plannedFor = resolvePlannedFor(store, ticket.projectId, body.plannedFor)
   else if (ticket.plannedFor && ticket.projectId !== fromProject) ticket.plannedFor = null
+
+  // A research ticket's findings document (researchTickets.ts): the DOC its
+  // /jresearch session published on this project, tagged `research`; null clears.
+  const patch = body as { findingsDoc?: unknown; followUpOf?: unknown }
+  // Both belong to the research project: a ticket moved out of it leaves them behind, like a draft's plannedFor.
+  const moved = ticket.projectId !== fromProject
+  if (patch.findingsDoc !== undefined) ticket.findingsDoc = await resolveFindingsDoc(store, ticket, patch.findingsDoc)
+  else if (moved) ticket.findingsDoc = null
+  // The research ticket this one follows up — same research project; null clears.
+  // A follow-up is research and says so in its labels, as on POST.
+  const followUpOf = patch.followUpOf !== undefined ? resolveFollowUpOf(store, ticket.projectId, patch.followUpOf, ticket.id) : moved ? null : ticket.followUpOf
+  if (followUpOf) {
+    ticket.type = 'research'
+    ticket.labels = withFollowUpLabel(ticket.labels)
+  } else if (ticket.followUpOf) {
+    ticket.labels = withoutFollowUpLabel(ticket.labels)
+  }
+  ticket.followUpOf = followUpOf ?? null
 
   if (body.blockedBy !== undefined) {
     // Resolve refs and forbid a ticket blocking itself.

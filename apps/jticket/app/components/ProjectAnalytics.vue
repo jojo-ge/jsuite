@@ -36,6 +36,7 @@ async function backfill() {
 }
 
 const ROLE_LABEL: Record<string, string> = {
+  research: 'research',
   merge: 'merge sweep',
   'slice-report': 'slice report',
   'outcome-report': 'outcome report',

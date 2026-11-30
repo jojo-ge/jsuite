@@ -10,6 +10,7 @@ import type { PromptOverrides, TicketPromptMode } from '~/utils/prompts'
 import type { ProjectVars } from '~/utils/projectVars'
 // Relative, like diffTarget below: vitest runs this file without Nuxt's `~` alias.
 import { isRecordOnly, type TicketFinding } from '../utils/reviewFindings'
+import type { TicketFindingsDoc, TicketFollowUpOf } from '../utils/researchTickets'
 import type { TicketSentBack } from '../utils/reviewHandoff'
 import type { TicketPromoted } from '../utils/monitorPromote'
 import { diffTabUrl, ticketDiffTarget } from '../utils/diffTarget'
@@ -153,6 +154,10 @@ export interface Ticket {
   // proposed build it moves into on approve — see ~/utils/ticketPlan.ts.
   // Record-only while set: off the frontier, no hand-off.
   plannedFor?: string | null
+  // A research ticket's findings document, and the research ticket a
+  // follow-up came from — see ~/utils/researchTickets.ts.
+  findingsDoc?: TicketFindingsDoc | null
+  followUpOf?: TicketFollowUpOf | null
   createdAt: string
   updatedAt: string
   // Derived flags the GET endpoints attach (never persisted). Optional so a

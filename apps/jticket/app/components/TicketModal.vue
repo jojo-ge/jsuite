@@ -9,7 +9,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:open': [boolean] }>()
 
-const { projects, updateTicket, deleteTicket, addComment, deleteComment, refresh } = useTracker()
+const { projects, docs, updateTicket, deleteTicket, addComment, deleteComment, refresh } = useTracker()
 const toast = useToast()
 
 const isEdit = computed(() => !!props.ticket)
@@ -53,6 +53,21 @@ const project = computed(() =>
 // A ticket is "in plan mode" when its project is a plan — then
 // the resolution controls appear.
 const isPlan = computed(() => project.value?.mode === 'plan')
+// A research ticket's findings document opens in its project's Docs tab (the
+// inline reader); a follow-up names the ticket it came from.
+const findingsLink = computed(() => {
+  const f = live.value?.findingsDoc
+  if (!f) return ''
+  return project.value ? `/projects/${project.value.key}?tab=docs&doc=${f.docKey}` : `/e/${f.documentKey}`
+})
+const findingsTitle = computed(() => {
+  const f = live.value?.findingsDoc
+  return f ? (docs.value.find((d) => d.id === f.docId)?.title ?? '') : ''
+})
+const followUpParent = computed(() => {
+  const f = live.value?.followUpOf
+  return f ? (props.tickets.find((t) => t.id === f.ticketId) ?? null) : null
+})
 // Peer-owned = the other side of a shared project's ticket — badged with the
 // peer's name; the API refuses writes and dispatch on it.
 const peerName = computed(() => (live.value ? peerNameOf(live.value, project.value) : null))
@@ -275,6 +290,25 @@ const statusOptions = [
           </ul>
         </section>
 
+        <!-- A research ticket's findings document, and the ticket a follow-up came from -->
+        <section v-if="live.findingsDoc || live.followUpOf" class="space-y-1.5 text-sm">
+          <h3 class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">
+            <UIcon name="i-lucide-telescope" class="mr-1 inline size-3.5 align-[-2px]" />Research
+          </h3>
+          <p v-if="live.findingsDoc" class="flex items-center gap-2">
+            <UIcon name="i-lucide-file-search" class="size-4 shrink-0 text-primary" />
+            <span>Findings:</span>
+            <NuxtLink :to="findingsLink" class="font-mono text-primary hover:underline" @click="emit('update:open', false)">{{ live.findingsDoc.docKey }}</NuxtLink>
+            <span v-if="findingsTitle" class="truncate text-muted">{{ findingsTitle }}</span>
+          </p>
+          <p v-if="live.followUpOf" class="flex items-center gap-2">
+            <UIcon name="i-lucide-corner-down-right" class="size-4 shrink-0 text-muted" />
+            <span>A follow-up of</span>
+            <NuxtLink :to="`/tickets/${live.followUpOf.ticketKey}`" class="font-mono text-primary hover:underline">{{ live.followUpOf.ticketKey }}</NuxtLink>
+            <span v-if="followUpParent" class="truncate text-muted">{{ followUpParent.title }}</span>
+          </p>
+        </section>
+
         <section v-if="renderedResolution">
           <h3 class="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-success">
             <UIcon name="i-lucide-circle-check" class="size-3.5" />Resolution
@@ -381,7 +415,7 @@ const statusOptions = [
         :projects="projects"
         :tickets="tickets"
         :default-project-id="defaultProjectId"
-        :plan="isPlan"
+        :plan="isPlan || project?.mode === 'research'"
         @saved="onSaved"
       />
     </template>

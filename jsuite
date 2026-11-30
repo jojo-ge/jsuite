@@ -59,7 +59,7 @@ DOMAINS=(jsuite.local jticket.local jexplain.local jreview.local jchart.local)
 # installs this table's apps/jticket row through `./jsuite skills`.
 SKILLS_MANIFEST=(
   ".|jsuite"
-  "apps/jticket|jimplement jorchestrate jplan jplan-to-jtickets to-jticket to-jdoc jreproduce jslice-report jrunplan j-explain j-chart jdiff-tour jreview-report jreview-triage jreview-consensus jarch-review jplan-review jmonitor-setup jmonitor-run"
+  "apps/jticket|jimplement jorchestrate jplan jplan-to-jtickets to-jticket to-jdoc jreproduce jslice-report jrunplan j-explain j-chart jdiff-tour jreview-report jreview-triage jreview-consensus jarch-review jplan-review jmonitor-setup jmonitor-run jresearch"
 )
 POCOCK_SOURCE="mattpocock/skills"
 

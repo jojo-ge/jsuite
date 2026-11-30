@@ -1,3 +1,5 @@
+import { withFollowUpLabel } from '../../../app/utils/researchTickets'
+
 export default defineEventHandler(async (event) => {
   const body = await readBody<Partial<Ticket>>(event)
   if (!body?.title?.trim()) {
@@ -8,6 +10,12 @@ export default defineEventHandler(async (event) => {
   // Resolve project ref (id or key) if provided.
   let projectId: string | null = null
   let share: ProjectShare | null = null
+  // A follow-up research ticket (researchTickets.ts) is filed on its parent's
+  // project: sent without a project, it takes the parent's.
+  const followUpRef = (body as { followUpOf?: unknown }).followUpOf
+  if (!body.projectId && typeof followUpRef === 'string' && followUpRef.trim()) {
+    body.projectId = findByRef(store.tickets, followUpRef.trim())?.projectId ?? undefined
+  }
   if (body.projectId) {
     const project = findByRef(store.projects, body.projectId)
     if (!project) throw createError({ statusCode: 400, statusMessage: `unknown project: ${body.projectId}` })
@@ -19,12 +27,16 @@ export default defineEventHandler(async (event) => {
   const blockedBy = resolveTicketRefs(store, body.blockedBy ?? [])
   // A ticket-plan draft: the build node it is planned for (ticketPlan.ts) — checked, 400 when it has nowhere to go.
   const plannedFor = resolvePlannedFor(store, projectId, body.plannedFor)
+  // A follow-up: checked against its parent (same research project), 400 otherwise.
+  const followUpOf = resolveFollowUpOf(store, projectId, followUpRef)
 
   // Type + tags: a legacy 'AFK' | 'HITL' type or wayfinder:<sub-type> label is
   // folded in; no type at all takes what the labels or project mode imply.
   const labels = cleanLabels(body.labels)
   const mode = store.projects.find((p) => p.id === projectId)?.mode
-  const kind = normalizeTicketKind({ type: body.type, labels }, defaultTicketType(labels, mode))
+  const normal = normalizeTicketKind({ type: body.type, labels }, defaultTicketType(labels, mode))
+  // A follow-up is research, whatever type was sent, and says so in its labels.
+  const kind = followUpOf ? { type: 'research' as const, labels: withFollowUpLabel(normal.labels) } : normal
 
   const ts = now()
   const status = isStatus(body.status) ? body.status : 'todo'
@@ -58,6 +70,8 @@ export default defineEventHandler(async (event) => {
     transfer: '',
     transferAt: '',
     plannedFor,
+    findingsDoc: null,
+    followUpOf,
     createdAt: ts,
     updatedAt: ts,
   }

@@ -232,7 +232,7 @@ function mergeVerification(parts: VerificationSummary[]): VerificationSummary {
 interface Attributed {
   sessionId: string
   mode: TicketMode
-  role: 'implement' | 'spec-check' | 'batch' | 'other'
+  role: 'implement' | 'research' | 'spec-check' | 'batch' | 'other'
   loop: number
   stepKind: string
   model: string
@@ -314,19 +314,21 @@ export async function buildAnalytics(store: Store, filter: AnalyticsFilter = {},
       continue
     }
     const { session, subagents } = report
-    if (row.role === 'implement') {
+    // A research ticket's own session is that ticket's work, like an implementer's
+    // (a research batch — One session — is split across its tickets below).
+    if (row.role === 'implement' || (row.role === 'research' && keys.length <= 1)) {
       const mode: TicketMode = row.loop > 0 ? 'solo' : 'hand'
       // A solo implementer's own subagents (code-review, explore) are part of its work.
       const own = sumCosts([session.cost, ...subagents.map((s) => s.cost)])
       const merged = mergeVerification([session.verification, ...subagents.map((s) => s.verification)])
-      push(row.ticketKey, { sessionId: row.id, mode, role: 'implement', loop: row.loop, stepKind: row.stepKind, model: row.model || report.session.cost.lines[0]?.model || '', effort: row.effort, metrics: { ...session, cost: own, verification: merged }, sharedBy: 1 })
+      push(row.ticketKey, { sessionId: row.id, mode, role: row.role, loop: row.loop, stepKind: row.stepKind, model: row.model || report.session.cost.lines[0]?.model || '', effort: row.effort, metrics: { ...session, cost: own, verification: merged }, sharedBy: 1 })
       heavy(merged.runs, row.id, row.ticketKey, row)
       continue
     }
-    if (row.role === 'batch') {
+    if (row.role === 'batch' || row.role === 'research') {
       const own = sumCosts([session.cost, ...subagents.map((s) => s.cost)])
       const merged = mergeVerification([session.verification, ...subagents.map((s) => s.verification)])
-      for (const k of keys) push(k, { sessionId: row.id, mode: 'batch', role: 'batch', loop: row.loop, stepKind: row.stepKind, model: row.model, effort: row.effort, metrics: { ...session, cost: own, verification: merged }, sharedBy: keys.length })
+      for (const k of keys) push(k, { sessionId: row.id, mode: 'batch', role: row.role, loop: row.loop, stepKind: row.stepKind, model: row.model, effort: row.effort, metrics: { ...session, cost: own, verification: merged }, sharedBy: keys.length })
       heavy(merged.runs, row.id, keys.join(','), row)
       continue
     }
@@ -438,7 +440,8 @@ function coveredMs(items: { startedAt: string; endedAt: string }[]): number {
 
 async function ticketRow(t: Ticket, p: Project, work: Attributed[], missing: string[], prs: LocalPr[]): Promise<TicketRow> {
   const repo = projectRepoPath(p)
-  const implementers = work.filter((w) => w.role === 'implement' || w.role === 'batch')
+  // The sessions that did the ticket's own work — implementing it, or researching it.
+  const implementers = work.filter((w) => w.role === 'implement' || w.role === 'batch' || w.role === 'research')
   const primary = implementers[0] ?? work[0]
   const all = work.map((w) => w.metrics)
   const sessionStart = min(...implementers.map((w) => w.metrics.startedAt))

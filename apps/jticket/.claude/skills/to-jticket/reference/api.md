@@ -216,7 +216,9 @@ POST /api/tickets
   "labels": ["afk"],                    // tags: exactly one of "afk" | "hitl" (+ optional "prototype"); rest free-form
   "resolution": "",                     // the answer, GFM markdown
   "blockedBy": ["TICK-3"],              // ids or KEYS only — unknown refs DROPPED silently
-  "plannedFor": null }                  // ticket-plan drafts only: a build node id in the plan's graph
+  "plannedFor": null,                   // ticket-plan drafts only: a build node id in the plan's graph
+  "followUpOf": null,                   // research follow-ups only: the research ticket (id or KEY) it came from
+  "findingsDoc": null }                 // PATCH only, research tickets: the findings doc (DOC-n) on its project
 ```
 
 `PATCH /api/tickets/:id` — same fields, all optional.
@@ -232,6 +234,14 @@ build project and clears `plannedFor`; PATCHing `plannedFor: null` makes it a pl
 carries read-only `sentBack: {ticketId, ticketKey, projectId, at}` — the ticket it became,
 labelled `review:sent-back`: an AFK `bug` on the build a review followed, or a HITL `decision`
 on the plan a plan review read.
+
+**Research tickets.** On a research project, `PATCH {findingsDoc: "DOC-n"}` records the
+ticket's findings document — a doc on the same project whose pool document is tagged
+`research` (400 otherwise; `null` clears) — and the ticket then carries `findingsDoc:
+{docId, docKey, documentKey, url, at}`. `POST {title, followUpOf: "TICK-n"}` files a
+**follow-up**: a `research` ticket on the parent's research project (the project may be
+left out; 400 when it isn't the parent's), labelled `research:follow-up`, carrying
+`followUpOf: {ticketId, ticketKey}`. The `/jresearch` skill does both.
 
 **Type vs tags.** `type` is what kind of work the ticket is:
 

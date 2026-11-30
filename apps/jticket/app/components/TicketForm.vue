@@ -12,7 +12,7 @@ const props = withDefaults(
     projects: Project[]
     tickets: Ticket[]
     defaultProjectId?: string | null
-    // Plan projects get the resolution field. The parent
+    // Plan and research projects get the resolution field. The parent
     // decides: it already knows which project the ticket sits under.
     plan?: boolean
     // Off for the create modal's non-visible tabs: an autofocus on a hidden

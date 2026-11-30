@@ -21,6 +21,7 @@ import { coerceRunPlan, coerceRunPlanBuild, type RunPlan, type RunPlanBuild } fr
 import { coercePrReview, type PrReview } from '../../app/utils/prReview'
 import { coercePlanReview, type PlanReview } from '../../app/utils/planReview'
 import { isRecordOnly, type TicketFinding } from '../../app/utils/reviewFindings'
+import { coerceFindingsDoc, coerceFollowUpOf, type TicketFindingsDoc, type TicketFollowUpOf } from '../../app/utils/researchTickets'
 import type { TicketSentBack } from '../../app/utils/reviewHandoff'
 import { coerceGraph, seedGraphsFromBlockers, type Graph } from '../../app/utils/graphs'
 import { coerceDoneAt, coerceProjectRetro, type ProjectRetro } from '../../app/utils/projectDone'
@@ -265,6 +266,12 @@ export interface Ticket {
   // is record-only — off every frontier, never dispatched. null/absent = a
   // plain ticket. Machine-local like graphs (never on the sync wire).
   plannedFor?: string | null
+  // A research ticket's findings document — the doc its /jresearch session
+  // published on the project (app/utils/researchTickets.ts). null until one is recorded.
+  findingsDoc?: TicketFindingsDoc | null
+  // A follow-up research ticket: the ticket on the same research project whose
+  // findings led to it (app/utils/researchTickets.ts). null on any other ticket.
+  followUpOf?: TicketFollowUpOf | null
   createdAt: string
   updatedAt: string
 }
@@ -486,6 +493,9 @@ export function loadStore(): Store {
         transferAt: t.transferAt ?? '',
         // Tickets predating ticket plans are plain tickets.
         plannedFor: typeof t.plannedFor === 'string' && t.plannedFor ? t.plannedFor : null,
+        // Tickets predating research findings have none, and follow nothing up.
+        findingsDoc: coerceFindingsDoc(t.findingsDoc),
+        followUpOf: coerceFollowUpOf(t.followUpOf),
       }))
         // A monitor finding filed before runs triaged reads at the priority its severity implies.
         .map(withFindingPriority),

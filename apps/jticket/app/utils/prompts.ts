@@ -31,6 +31,7 @@ export const PROMPT_KINDS = [
   'plan',
   'todo',
   'predeploy',
+  'research',
   'merge',
   'worktree:kickoff',
   'worktree:connect',
@@ -267,6 +268,19 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     vars: TICKET_VARS,
     template: '/jreproduce {key}',
   },
+  // A research project's ticket: one question, researched by one agent that
+  // publishes one findings document. Read-only in the main checkout — no
+  // branch is cut, no worktree, no PR — so the hand-off picker doesn't apply.
+  research: {
+    label: 'Research ticket',
+    hint: 'Every ticket in a research project — one question researched, one findings document published. No branch, no PR.',
+    group: 'Research',
+    level: 'ticket',
+    command: '/jresearch',
+    vars: TICKET_VARS,
+    template:
+      '/jresearch {key} — research it read-only in the main checkout at {repo} (no branch, no worktree, no commits, no PR), publish one findings document on {projectKey} and record it on the ticket, then write a short resolution and mark the ticket done.',
+  },
   merge: {
     label: 'Merge sweep',
     hint: "The project-level sweep that lands every open local PR. Not a ticket — no per-ticket override.",
@@ -453,7 +467,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
 }
 
 /** The editor's sections, in the order they render. */
-export const PROMPT_GROUPS = ['Build', 'Review', 'Plan', 'Todo', 'Predeploy', 'Merge', 'Worktrees', 'Run setup', 'Retro', 'Monitors'] as const
+export const PROMPT_GROUPS = ['Build', 'Review', 'Plan', 'Research', 'Todo', 'Predeploy', 'Merge', 'Worktrees', 'Run setup', 'Retro', 'Monitors'] as const
 export function promptKindsInGroup(group: string): PromptKind[] {
   return PROMPT_KINDS.filter((k) => PROMPT_KIND_META[k].group === group)
 }
@@ -569,6 +583,8 @@ export function ticketPromptVars(
 // HITL decision ticket skips it: a decision is settled by an interview, not a PR.
 // A PR review project's tickets are fixed locally whatever the picker says
 // (`review:fix`): its branch is a mirror of someone's PR head, never pushed.
+// A research project's tickets are researched (`research`, /jresearch): read-only,
+// no branch and no PR, so no PR target and no decision grilling either.
 // A plan review project has no kind of its own: its tickets are records and
 // are never handed off (isRecordOnly in reviewFindings.ts), so what this
 // answers for one is never fired.
@@ -586,6 +602,8 @@ export function promptKindFor(
   if (mode === 'plan') return 'plan'
   if (mode === 'todo') return 'todo'
   if (mode === 'predeploy') return 'predeploy'
+  // A research ticket is researched, never built — whatever its type or agency.
+  if (mode === 'research') return 'research'
   if (isDecisionGrilling(ticket)) return 'standard:decision'
   if (mode === 'prreview') return 'review:fix'
   return `standard:${target}` as PromptKind
