@@ -24,15 +24,7 @@ export default defineEventHandler(async (event) => {
   if (!ticket) throw createError({ statusCode: 404, statusMessage: 'ticket not found' })
   // Auto mode owns every AFK ticket of its project; HITL tickets are still the
   // human's to dispatch — the loop never does.
-  if (projectAutoEnabled(store, ticket.projectId) && !isHitl(ticket)) {
-    // A research run owns its project the same way: a ticket filed while it is on waits for the next run.
-    const research = store.projects.find((p) => p.id === ticket.projectId)?.auto?.research
-    throw createError({
-      statusCode: 409,
-      statusMessage: research
-        ? 'a research run is on for this project — its tickets are the run\'s to start, and one filed since waits for the next run (Stop the run to dispatch by hand)'
-        : 'auto mode is driving this project — turn the jButton off to dispatch AFK tickets by hand',
-    })
-  }
+  const refused = isHitl(ticket) ? null : handDispatchRefusal(findByRef(store.projects, ticket.projectId), 'dispatch')
+  if (refused) throw createError({ statusCode: 409, statusMessage: refused })
   return dispatchTicketSession(store, ticket, prompt, { ownTab: !!body?.ownTab })
 })

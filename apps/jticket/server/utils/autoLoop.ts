@@ -1558,6 +1558,21 @@ export function autoModeBlocker(store: Store, project: Project): string | null {
 }
 
 /**
+ * Why a hand dispatch of an AFK ticket is refused (409) — null when it isn't.
+ * A project whose run is on (the jButton, or a research run) owns its AFK
+ * tickets; HITL tickets stay the human's, so the caller only asks this for a
+ * dispatch holding an AFK one. One text for every hand-dispatch door — a
+ * card's herdr button (`dispatch`) and One session (`batch`) — so the same
+ * refusal reads the same whichever button was pressed.
+ */
+export function handDispatchRefusal(project: Project | null | undefined, kind: 'dispatch' | 'batch'): string | null {
+  if (!project?.auto?.enabled) return null
+  return project.auto.research
+    ? `a research run is on for this project — its tickets are the run's to start, and one filed since waits for the next run (Stop the run to ${kind} by hand)`
+    : `auto mode is driving this project — turn the jButton off to ${kind} AFK tickets by hand`
+}
+
+/**
  * The jButton starting on a PR review project: its open in-scope findings
  * filed HITL — from when a review board held only records — become AFK, so
  * the loop takes them (releasedFindingLabels). Out-of-scope findings, paused
