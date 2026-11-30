@@ -17,6 +17,7 @@ import {
   coerceFollowUpOf,
   findingsDocProblem,
   findingsUrl,
+  followUpPatchKind,
   followUpProblem,
   withFollowUpLabel,
   withoutFollowUpLabel,
@@ -163,6 +164,29 @@ describe('a follow-up research ticket', () => {
     expect(withoutFollowUpLabel(['afk', FOLLOW_UP_LABEL])).toEqual(['afk'])
     expect(coerceFollowUpOf({ ticketId: 't1', ticketKey: 'TICK-42' })).toEqual({ ticketId: 't1', ticketKey: 'TICK-42' })
     expect(coerceFollowUpOf('TICK-42')).toBeNull()
+  })
+
+  describe('on PATCH', () => {
+    const of = { ticketId: 't1', ticketKey: 'TICK-42' }
+
+    it('keeps a type or labels edit that leaves followUpOf alone', () => {
+      // PATCH TICK-B {type: "decision"} — the follow-up stays one, the type sticks.
+      expect(followUpPatchKind({ type: 'decision', labels: ['afk', FOLLOW_UP_LABEL] }, of, of, false)).toEqual({ type: 'decision', labels: ['afk', FOLLOW_UP_LABEL] })
+      // PATCH TICK-B {labels: ["afk"]} — the label's removal sticks.
+      expect(followUpPatchKind({ type: 'research', labels: ['afk'] }, of, of, false)).toEqual({ type: 'research', labels: ['afk'] })
+    })
+
+    it('makes the ticket research and labels it when followUpOf is sent', () => {
+      expect(followUpPatchKind({ type: 'task', labels: ['afk'] }, null, of, true)).toEqual({ type: 'research', labels: ['afk', FOLLOW_UP_LABEL] })
+      expect(followUpPatchKind({ type: 'decision', labels: ['afk'] }, of, of, true)).toEqual({ type: 'research', labels: ['afk', FOLLOW_UP_LABEL] })
+    })
+
+    it('drops the label once it is no longer a follow-up', () => {
+      expect(followUpPatchKind({ type: 'research', labels: ['afk', FOLLOW_UP_LABEL] }, of, null, true)).toEqual({ type: 'research', labels: ['afk'] })
+      // Moved out of its project: followUpOf goes without being sent.
+      expect(followUpPatchKind({ type: 'research', labels: ['afk', FOLLOW_UP_LABEL] }, of, null, false)).toEqual({ type: 'research', labels: ['afk'] })
+      expect(followUpPatchKind({ type: 'task', labels: ['afk'] }, null, null, false)).toEqual({ type: 'task', labels: ['afk'] })
+    })
   })
 })
 

@@ -94,6 +94,26 @@ export function withoutFollowUpLabel(labels: readonly string[]): string[] {
   return labels.filter((l) => l !== FOLLOW_UP_LABEL)
 }
 
+/**
+ * A ticket's type and labels once a PATCH has settled its follow-up:
+ * `current` is the ticket as the PATCH's other fields left it, `was` its
+ * followUpOf before, `next` after, `sent` whether the PATCH carried followUpOf.
+ * Only a followUpOf sent in this PATCH makes the ticket research and labels
+ * it, as POST does; a follow-up left as it was keeps whatever type and labels
+ * the PATCH gave it — a type or labels edit is not undone. A follow-up that
+ * stops being one (cleared, or moved out of its project) loses the label.
+ */
+export function followUpPatchKind<T extends string>(
+  current: { type: T; labels: readonly string[] },
+  was: TicketFollowUpOf | null | undefined,
+  next: TicketFollowUpOf | null,
+  sent: boolean,
+): { type: T | 'research'; labels: string[] } {
+  if (sent && next) return { type: 'research', labels: withFollowUpLabel(current.labels) }
+  if (!next && was) return { type: current.type, labels: withoutFollowUpLabel(current.labels) }
+  return { type: current.type, labels: [...current.labels] }
+}
+
 /** A stored findingsDoc as read: anything malformed reads as none. */
 export function coerceFindingsDoc(v: unknown): TicketFindingsDoc | null {
   if (!v || typeof v !== 'object') return null

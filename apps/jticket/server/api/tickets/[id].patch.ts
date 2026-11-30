@@ -1,4 +1,4 @@
-import { withFollowUpLabel, withoutFollowUpLabel } from '../../../app/utils/researchTickets'
+import { followUpPatchKind } from '../../../app/utils/researchTickets'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
@@ -89,15 +89,14 @@ export default defineEventHandler(async (event) => {
   if (patch.findingsDoc !== undefined) ticket.findingsDoc = await resolveFindingsDoc(store, ticket, patch.findingsDoc)
   else if (moved) ticket.findingsDoc = null
   // The research ticket this one follows up — same research project; null clears.
-  // A follow-up is research and says so in its labels, as on POST.
-  const followUpOf = patch.followUpOf !== undefined ? resolveFollowUpOf(store, ticket.projectId, patch.followUpOf, ticket.id) : moved ? null : ticket.followUpOf
-  if (followUpOf) {
-    ticket.type = 'research'
-    ticket.labels = withFollowUpLabel(ticket.labels)
-  } else if (ticket.followUpOf) {
-    ticket.labels = withoutFollowUpLabel(ticket.labels)
-  }
-  ticket.followUpOf = followUpOf ?? null
+  // Setting it makes the ticket research and labels it, as on POST; a PATCH
+  // that leaves it alone leaves the type and labels it set alone too.
+  const sentFollowUp = patch.followUpOf !== undefined
+  const followUpOf = sentFollowUp ? resolveFollowUpOf(store, ticket.projectId, patch.followUpOf, ticket.id) : moved ? null : (ticket.followUpOf ?? null)
+  const kind = followUpPatchKind(ticket, ticket.followUpOf, followUpOf, sentFollowUp)
+  ticket.type = kind.type
+  ticket.labels = kind.labels
+  ticket.followUpOf = followUpOf
 
   if (body.blockedBy !== undefined) {
     // Resolve refs and forbid a ticket blocking itself.
