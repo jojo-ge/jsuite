@@ -19,6 +19,7 @@
 // wrappers pass straight through.
 import * as herdr from '@jsuite/herdr'
 import { assertDispatchAllowed, sessionClaudeArgs, sessionPrompt } from './sandbox'
+import { linkedWorkspace, linkWorkspace, noteDispatch } from './herdrBridge'
 
 export {
   HerdrError,
@@ -41,8 +42,37 @@ export function createJobTab(workspaceId: string, baseLabel: string, cwd: string
   return herdr.createJobTab(workspaceId, baseLabel, cwd)
 }
 
-export function startClaudeIn(paneId: string, name: string, prompt: string, opts: { args?: string[] } = {}) {
-  return herdr.startClaudeIn(paneId, name, sessionPrompt(prompt), { ...opts, args: [...(opts.args ?? []), ...sessionClaudeArgs()] })
+/**
+ * A project's workspace (DOC-92): the one it is linked to (recorded id, or
+ * jTicket's `project` token on it), else found or made by title as before —
+ * and linked from then on, so renaming either side never orphans it.
+ */
+export async function ensureProjectWorkspace(project: { key: string; title: string }, cwd: string) {
+  assertDispatchAllowed(cwd)
+  return herdr.withHerdrLock(async () => {
+    const linked = await linkedWorkspace(project)
+    if (linked) return { workspaceId: linked, freshTab: null }
+    const made = await herdr.ensureHerdrWorkspace(project.title, cwd)
+    try {
+      linkWorkspace(project.key, herdr.herdrSessionName(), made.workspaceId, project.title, !!made.freshTab)
+    } catch (err) {
+      console.error(`[jticket] could not link ${project.key} to its herdr workspace:`, (err as Error)?.message ?? err)
+    }
+    return made
+  })
+}
+
+/** The `--session-id` a dispatch hands claude ('' when none). */
+function sessionIdOf(args: string[] | undefined): string {
+  const i = (args ?? []).indexOf('--session-id')
+  return i >= 0 ? String(args![i + 1] ?? '') : ''
+}
+
+export async function startClaudeIn(paneId: string, name: string, prompt: string, opts: { args?: string[] } = {}) {
+  const agent = await herdr.startClaudeIn(paneId, name, sessionPrompt(prompt), { ...opts, args: [...(opts.args ?? []), ...sessionClaudeArgs()] })
+  // The join key (DOC-92): which pane this session lives in, before any token lands.
+  noteDispatch(sessionIdOf(opts.args), paneId)
+  return agent
 }
 
 export function submitPrompt(agentName: string, prompt: string) {

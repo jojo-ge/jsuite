@@ -1,0 +1,43 @@
+# jTicket — Ghostty theme
+#
+# Ink, like the app (apps/jticket/app/assets/css/main.css): a zinc-950 ground,
+# zinc greys for everything that isn't saying something, jTicket's iris for
+# what is ours, and the app's status hues for status — blue working, amber
+# waiting on you, green done, red broken. The ANSI hues are the suite page's
+# feature colours (www/site.css), so Claude Code, git and herdr all read the
+# same way the browser does.
+
+background = #09090b
+foreground = #e4e4e7
+
+cursor-color = #8b9bff
+cursor-text = #09090b
+selection-background = #2a2e48
+selection-foreground = #f4f4f5
+bold-color = #b4bdff
+
+# normal
+palette = 0=#18181b
+palette = 1=#f87171
+palette = 2=#4ade80
+palette = 3=#fbbf24
+palette = 4=#60a5fa
+palette = 5=#8b9bff
+palette = 6=#38bdf8
+palette = 7=#d4d4d8
+# bright
+palette = 8=#71717a
+palette = 9=#fca5a5
+palette = 10=#86efac
+palette = 11=#fcd34d
+palette = 12=#93c5fd
+palette = 13=#b4bdff
+palette = 14=#7dd3fc
+palette = 15=#fafafa
+
+split-divider-color = #27272a
+unfocused-split-opacity = 0.85
+unfocused-split-fill = #09090b
+
+# Dark window chrome, so the titlebar sits on the same ink.
+window-theme = dark

@@ -1,5 +1,5 @@
-// System notifications' one moving part: every few seconds, ask herdr for its
-// agents and tell the human about the ones that have stopped to ask something
+// System notifications' one moving part: every few seconds, read herdr's
+// agents (the herdr bridge's live mirror, so no CLI call while it is up) and tell the human about the ones that have stopped to ask something
 // (`blocked` — a question, a permission prompt). Everything else jTicket
 // notifies about comes from the store's own saves (server/utils/notify.ts),
 // with nothing polling.
@@ -8,7 +8,7 @@
 // one isn't held up by a compile.
 import { notifierApp } from '../utils/notifierApp'
 import { notificationsOff, notifyAgents, readNotificationSettings } from '../utils/notify'
-import { herdrJson } from '../utils/herdr'
+import { bridgeAgents } from '../utils/herdrBridge'
 
 const POLL_MS = 5_000
 
@@ -24,9 +24,10 @@ export default defineNitroPlugin((nitroApp) => {
     try {
       const settings = readNotificationSettings()
       if (!settings.enabled || !settings.kinds.claude) return
-      const list = await herdrJson(['agent', 'list'], { timeoutMs: 10_000 })
+      // The herdr bridge's mirror while it is connected — no CLI call — else `herdr agent list`.
+      const agents = await bridgeAgents()
       notifyAgents(
-        (list?.result?.agents ?? []).map((a: Record<string, unknown>) => ({
+        agents.map((a: Record<string, unknown>) => ({
           name: String(a.name ?? ''),
           status: String(a.agent_status ?? ''),
           title: String(a.terminal_title_stripped ?? ''),

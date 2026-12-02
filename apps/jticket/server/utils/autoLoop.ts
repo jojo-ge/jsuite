@@ -183,7 +183,8 @@ async function orchestratorsSeen(auto: AutoLoop): Promise<Record<number, AutoAge
 /** herdr's named agents → status; null when herdr can't be asked. */
 export async function herdrAgents(): Promise<Map<string, string> | null> {
   try {
-    const agents: Array<{ name?: string; agent_status?: string }> = (await herdrJson<any>(['agent', 'list']))?.result?.agents ?? []
+    // The herdr bridge's mirror while it is connected (no CLI call), else `herdr agent list`.
+    const agents: Array<{ name?: string; agent_status?: string }> = await bridgeAgents()
     return new Map(agents.filter((a) => a.name).map((a) => [a.name!, a.agent_status ?? 'unknown']))
   } catch {
     return null

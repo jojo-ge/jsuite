@@ -1,0 +1,65 @@
+# jTicket writes these tokens itself (source plugin:jticket):
+#   panes       $ticket $project $role $tstatus $pr $run $needs $session
+#               plus the pane title, display_agent and state_labels, so
+#               `state_text` reads in jTicket's words ("asking you",
+#               "finished · PR-212 open", "stopped — ticket still open")
+#   workspaces  $project $ptype $phase $progress $waiting $rollup $codebase
+# An unreported token disappears, and a row with nothing left disappears, so
+# workspaces and panes that aren't jTicket's look as they did.
+# Colours follow the app: iris #8b9bff marks jTicket's own, amber #fbbf24 is
+# "waiting on you", green #4ade80 is finished, zinc greys are everything else.
+[ui.sidebar.spaces]
+rows = [
+  ["state_icon", { token = "workspace", fg = "#f4f4f5", bold = true }, { token = "$project", fg = "#8b9bff" }, { token = "$codebase", fg = "#8b9bff" }],
+  [{ token = "$phase", fg = "#a1a1aa" }, { token = "$progress", fg = "#a1a1aa" }, { token = "$waiting", fg = "#fbbf24", bold = true }],
+  [{ token = "branch", fg = "#71717a" }, "git_status", { token = "$rollup", fg = "#71717a" }],
+]
+
+[ui.sidebar.agents]
+rows = [
+  ["state_icon", "machine", { token = "workspace", fg = "#f4f4f5", bold = true }, { token = "tab", fg = "#a1a1aa" }],
+  [{ token = "agent", fg = "#8b9bff" }],
+]
+
+[ui.sidebar.agents.rows_by_agent]
+claude = [
+  ["state_icon", { token = "$ticket", fg = "#8b9bff", bold = true }, { token = "$role", fg = "#a1a1aa" }, { token = "$pr", fg = "#4ade80" }],
+  [{ token = "state_text", rules = [
+      { contains = "asking", fg = "#fbbf24", bold = true },
+      { contains = "stopped", fg = "#fbbf24" },
+      { starts_with = "finished", fg = "#4ade80" },
+    ] }, { token = "workspace", fg = "#71717a" }],
+  [{ token = "$needs", fg = "#fbbf24", bold = true }],
+]
+
+# The plugin's actions. Pick keys to suit your own [keys]; these assume
+# i, a, f, m and shift+o after the prefix are free (they are in herdr's defaults).
+[[keys.command]]
+key = "prefix+i"
+type = "plugin_action"
+command = "jticket.inbox"
+description = "jTicket: what's waiting on me"
+
+[[keys.command]]
+key = "prefix+a"
+type = "plugin_action"
+command = "jticket.next-waiting"
+description = "jTicket: jump to the next thing waiting on me"
+
+[[keys.command]]
+key = "prefix+f"
+type = "plugin_action"
+command = "jticket.view"
+description = "jTicket: cycle the agent view"
+
+[[keys.command]]
+key = "prefix+m"
+type = "plugin_action"
+command = "jticket.track"
+description = "jTicket: track this session"
+
+[[keys.command]]
+key = "prefix+shift+o"
+type = "plugin_action"
+command = "jticket.open"
+description = "jTicket: open this in the browser"

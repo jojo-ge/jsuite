@@ -205,6 +205,8 @@ export function useLiveTracker() {
         return
       }
       if (msg.kind === 'change') void pull()
+      // The herdr bridge saw herdr change: refresh the one shared herdr fetch (useHerdr).
+      if (msg.kind === 'herdr') void refreshNuxtData('herdr-state')
     }
   }
 

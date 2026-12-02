@@ -34,7 +34,7 @@ export interface HerdrState {
  * (503 not installed, 504 `cli_timeout` after `opts.timeoutMs` — default
  * 30s — or 502 with herdr's error `code`).
  */
-export function herdrJson<T = any>(args: string[], opts?: { timeoutMs?: number }): Promise<T>
+export function herdrJson<T = any>(args: string[], opts?: { timeoutMs?: number; session?: string }): Promise<T>
 
 /**
  * Run `fn` holding the suite-wide herdr dispatch lock — one dispatch at a
@@ -135,3 +135,29 @@ export function trustDialogKeys(screen: string): string[] | null
  * startClaudeIn answers a pending one with "n" and launches once more.
  */
 export function shellQuestion(screen: string): 'pending' | 'passed' | null
+
+// ── The socket API ──────────────────────────────────────────────────────────
+/** herdr's config directory (HERDR_CONFIG_DIR, else ~/.config/herdr). */
+export function herdrConfigDir(): string
+/** The socket a herdr session listens on (`default` = herdr's own default session). */
+export function herdrSocketPath(session: string): string
+/** The session a socket path belongs to, or null. */
+export function herdrSessionForSocket(socketPath: string): string | null
+/**
+ * One socket request on its own connection (herdr answers one request per
+ * connection). Rejects HerdrError: 502 with herdr's `code`, 503
+ * `server_not_running`, 504 `socket_timeout`.
+ */
+export function herdrRequest<T = any>(session: string, method: string, params?: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<T>
+export interface HerdrPushedEvent { event: string; data: any }
+/**
+ * Subscribe to herdr's pushed events. Resolves once acknowledged; `onClose`
+ * fires once with `events_lost`, `closed` or an error code.
+ */
+export function subscribeHerdr(
+  session: string,
+  subscriptions: Array<Record<string, unknown>>,
+  onEvent: (e: HerdrPushedEvent) => void,
+  onClose?: (reason: string) => void,
+  opts?: { timeoutMs?: number },
+): Promise<{ close(): void }>
