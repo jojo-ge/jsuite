@@ -73,8 +73,8 @@ export function herdrSessionName() {
   return process.env.HERDR_SESSION?.trim() || HERDR_SESSION_DEFAULT
 }
 
-function sessionArgs() {
-  return ['--session', herdrSessionName()]
+function sessionArgs(session) {
+  return ['--session', session || herdrSessionName()]
 }
 
 /**
@@ -89,7 +89,7 @@ async function herdrRun(args, opts = {}) {
   }
   const timeoutMs = opts.timeoutMs ?? CLI_TIMEOUT_MS
   try {
-    const { stdout } = await pExecFile(bin, [...sessionArgs(), ...args], { maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, killSignal: 'SIGKILL' })
+    const { stdout } = await pExecFile(bin, [...sessionArgs(opts.session), ...args], { maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, killSignal: 'SIGKILL' })
     return stdout
   } catch (err) {
     if (err?.killed) {
@@ -732,3 +732,6 @@ export function startClaudeIn(paneId, name, prompt, opts = {}) {
     }
   })
 }
+
+// ── The socket API (events, metadata, views) ────────────────────────────────
+export { herdrConfigDir, herdrSocketPath, herdrSessionForSocket, herdrRequest, subscribeHerdr } from './socket.mjs'

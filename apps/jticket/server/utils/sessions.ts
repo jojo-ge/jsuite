@@ -66,8 +66,8 @@ export interface SessionRecord {
   /** The herdr agent name the dispatch returned ('' when the dispatch failed before naming one). */
   agent: string
   dispatchedAt: string
-  /** 'dispatch' = recorded as the session started; 'backfill' = matched to a transcript after the fact. */
-  source: 'dispatch' | 'backfill'
+  /** 'dispatch' = recorded as the session started; 'backfill' = matched to a transcript after the fact; 'adopted' = a hand-started herdr session tracked into a project (DOC-92). */
+  source: 'dispatch' | 'backfill' | 'adopted'
   /**
    * The harness it ran under — a content hash of the engine, skills and
    * suite-wide prompts — with the commit that was checked out and the
@@ -122,7 +122,7 @@ function coerceSession(raw: any): SessionRecord | null {
     effort: str(raw.effort),
     agent: str(raw.agent),
     dispatchedAt: str(raw.dispatchedAt),
-    source: raw.source === 'backfill' ? 'backfill' : 'dispatch',
+    source: raw.source === 'backfill' || raw.source === 'adopted' ? raw.source : 'dispatch',
     harness: str(raw.harness),
     commit: str(raw.commit),
     setup: str(raw.setup),

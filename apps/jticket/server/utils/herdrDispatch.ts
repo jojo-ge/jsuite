@@ -144,7 +144,7 @@ export async function dispatchTicketSession(
   const cwd = resolveRepoDir(project.repo)
 
   return lockedDispatch(ticket.key, async () => {
-    const { workspaceId, freshTab } = await ensureHerdrWorkspace(project.title, cwd)
+    const { workspaceId, freshTab } = await ensureProjectWorkspace(project, cwd)
     let tabId: string, paneId: string
     if (opts.ownTab) {
       const label = `${project.key} · ${ticket.key}`
@@ -221,7 +221,7 @@ export async function dispatchProjectSession(
   const cwd = resolveRepoDir(project.repo)
   const label = `${project.key} · ${job}`
   return lockedDispatch(label, async () => {
-    const { workspaceId, freshTab } = await ensureHerdrWorkspace(project.title, cwd)
+    const { workspaceId, freshTab } = await ensureProjectWorkspace(project, cwd)
     // A fresh workspace's root tab becomes the job's tab; otherwise cut a new one.
     let tabId: string, paneId: string
     if (freshTab) {

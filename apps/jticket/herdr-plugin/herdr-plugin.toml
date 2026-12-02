@@ -1,0 +1,85 @@
+# jTicket's herdr plugin — herdr's half of the herdr ⇄ jTicket surface (DOC-92).
+#
+# A thin client: every script asks a jTicket endpoint (/api/herdr/*) what to do
+# and renders the answer. Which jTicket it talks to comes from sessions.json in
+# HERDR_PLUGIN_CONFIG_DIR, written by jTicket (socket path → URL), so a herdr
+# session jTicket isn't watching gets a quiet note and no calls.
+#
+# Linked, not installed: `./jsuite setup` (or `./jsuite herdr-plugin`) runs
+# `herdr plugin link` on this directory — no build step, no npm deps.
+id = "jticket"
+name = "jTicket"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "jTicket in herdr: what's waiting on you, open in jTicket, track a session"
+platforms = ["macos"]
+
+# herdr (re)started: its metadata tokens are gone — ask jTicket to re-assert them.
+[[startup]]
+command = ["node", "bin/hello.mjs"]
+
+[[actions]]
+id = "open"
+title = "jTicket: open this in the browser"
+description = "Show the focused pane's ticket or project in the jTicket tab already open"
+contexts = ["pane"]
+command = ["node", "bin/open.mjs"]
+
+[[actions]]
+id = "open-link"
+title = "jTicket: open link"
+description = "Show a clicked jTicket link in the jTicket tab already open"
+contexts = ["pane"]
+command = ["node", "bin/open-link.mjs"]
+
+[[actions]]
+id = "next-waiting"
+title = "jTicket: next thing waiting on me"
+description = "Focus the next pane waiting on you — an agent asking, a HITL ticket, a run at a gate"
+contexts = ["global"]
+command = ["node", "bin/next-waiting.mjs"]
+
+[[actions]]
+id = "view"
+title = "jTicket: cycle agent view"
+description = "All → Needs me → This project → jTicket work"
+contexts = ["global"]
+command = ["node", "bin/view.mjs"]
+
+[[actions]]
+id = "inbox"
+title = "jTicket: what's waiting on me"
+contexts = ["global"]
+command = ["node", "bin/open-pane.mjs", "inbox"]
+
+[[actions]]
+id = "track"
+title = "jTicket: track this session"
+description = "Make the focused claude session a jTicket project, or attach it to a ticket"
+contexts = ["pane"]
+command = ["node", "bin/open-pane.mjs", "track"]
+
+[[panes]]
+id = "inbox"
+title = "jTicket — waiting on me"
+placement = "popup"
+width = "80%"
+height = "70%"
+command = ["node", "bin/inbox.mjs"]
+
+[[panes]]
+id = "track"
+title = "jTicket — track this session"
+placement = "popup"
+width = "70%"
+height = "60%"
+command = ["node", "bin/track.mjs"]
+
+# Ctrl-click (with ui.mouse_capture on) a jTicket link an agent printed: show it
+# in the jTicket tab already open instead of a new one. The retired hostnames
+# only redirect into jTicket, and stored text still links to them.
+[[link_handlers]]
+id = "jticket-link"
+title = "Open in jTicket"
+pattern = "^https://(jticket|jexplain|jreview|jchart)\\.local/"
+action = "open-link"

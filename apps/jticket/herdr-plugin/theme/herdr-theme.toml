@@ -1,0 +1,29 @@
+# Ink, like the app: zinc greys carry the chrome, jTicket's iris marks what
+# is ours, and colour otherwise only ever means status — the app's own
+# mapping (working = info blue, waiting on you = warning amber, finished =
+# success green). herdr colours its state icons from fixed slots
+# (working = yellow, blocked = red, done = teal, idle = green), so those
+# slots carry jTicket's status colours rather than their names.
+[theme]
+name = "terminal"
+
+[theme.custom]
+panel_bg      = "reset"     # the terminal's own ground (Ghostty theme: zinc-950)
+sidebar_bg    = "#111113"   # one step up from the ground
+active_row_bg = "#27272a"   # zinc-800
+selection_bg  = "#3f3f46"   # zinc-700
+surface_dim   = "#18181b"   # zinc-900
+surface0      = "#27272a"   # zinc-800
+surface1      = "#3f3f46"   # zinc-700
+overlay0      = "#71717a"   # zinc-500 — dimmed text, unknown state
+overlay1      = "#a1a1aa"   # zinc-400 — muted text
+text          = "#f4f4f5"   # zinc-100
+subtext0      = "#a1a1aa"   # zinc-400
+accent        = "#8b9bff"   # jTicket iris (jsuite.local --ticket)
+mauve         = "#f472b6"   # the mark's accent (pink), lifted for dark
+yellow        = "#60a5fa"   # working → info blue
+red           = "#fbbf24"   # blocked → warning amber (waiting on you)
+teal          = "#4ade80"   # done → success green
+green         = "#22c55e"   # idle → quieter success green
+blue          = "#3987e5"   # research / links (app phase blue)
+peach         = "#d95926"   # build orange (app phase build)

@@ -9,6 +9,7 @@
 //   jticket-notifier --title T [--subtitle S] [--body B] [--group G] [--sound]
 //                    [--url U [--alt-origin O] | --post U [--post-body JSON]]
 //                    [--wait SECONDS]
+//   jticket-notifier --open URL [--alt-origin O]
 //
 // It posts, prints one JSON line ({"ok":true} or {"ok":false,"why":…}) and
 // exits. The notification outlives it: a click makes macOS launch the app
@@ -246,6 +247,14 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     }
     leave()
   }
+}
+
+// `--open URL`: show it in the jTicket tab already open, else open it the usual
+// way — the herdr plugin's open action and link handler (DOC-92). Launched
+// through `open -a`, so macOS asks about controlling the browser for jTicket.
+if let raw = args["open"], let url = URL(string: raw) {
+  if !showInOpenTab(url, altOrigin: args["alt-origin"]) { NSWorkspace.shared.open(url) }
+  exit(0)
 }
 
 if let raw = args["find-tab"], let url = URL(string: raw) {

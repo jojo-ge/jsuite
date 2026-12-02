@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # jsuite — one command for the local suite: jTicket behind its HTTPS edge.
 #
-#   ./jsuite start | stop | restart | status | logs [app] | open [app] | setup
+#   ./jsuite start | stop | restart | status | logs [app] | open [app]
+#   ./jsuite setup [--herdr-plugin|--no-herdr-plugin] [--theme[=herdr|ghostty]|--no-theme]
+#   ./jsuite herdr [same flags]                      (just setup's herdr plugin + theme steps)
 #   ./jsuite skills [--dry-run] [--only <app dir>]   (just setup's skill links)
 #   ./jsuite sandbox [--port N] [--fresh] [--repos A:B] [--engines]
 #
@@ -286,12 +288,141 @@ cmd_skills() {
   link_skills "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills" "$dry" "$only"
 }
 
+# ------------------------------------------------------- herdr + terminal --
+# herdr [--herdr-plugin|--no-herdr-plugin] [--theme[=herdr|ghostty]|--no-theme]
+#
+# The optional half of setup, three questions: link jTicket's herdr plugin
+# (apps/jticket/herdr-plugin) with the sidebar rows and keybindings it needs;
+# the jTicket theme for herdr; the jTicket theme for Ghostty. The config
+# writes are herdr-plugin/theme/apply.mjs (--herdr-plugin, --herdr-theme,
+# --ghostty), which backs up and is idempotent. Each is asked on a terminal and
+# is a no without one; --herdr-plugin and --theme[=herdr|ghostty] (or their
+# --no- forms) answer instead. Nothing is remembered — every run asks
+# again — except that a plugin already linked from this checkout isn't asked
+# about at all. `setup` passes its own flags straight through.
+HERDR_PLUGIN_DIR="$HERE/apps/jticket/herdr-plugin"
+HERDR_PLUGIN_MIN=0.9.5
+
+_ask() { # _ask <question> — yes only on a terminal and only for y/yes
+  [[ -t 0 ]] || return 1
+  local answer
+  read -r -p "  $1 [y/N] " answer || return 1
+  [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+_decide() { # _decide <yes|no|ask> <question> — does this step run?
+  case "$1" in
+    yes) return 0 ;;
+    no) return 1 ;;
+    *) _ask "$2" ;;
+  esac
+}
+
+# The herdr binary, if it is installed and new enough for the plugin; else a
+# reason on stdout and status 1.
+_herdr_ready() {
+  local bin="${HERDR_BIN:-herdr}" version
+  command -v "$bin" >/dev/null 2>&1 || { echo "herdr is not installed"; return 1; }
+  version="$("$bin" --version 2>/dev/null | awk '{print $2}')"
+  [[ -n "$version" ]] || { echo "can't read herdr's version"; return 1; }
+  if [[ "$(printf '%s\n%s\n' "$HERDR_PLUGIN_MIN" "$version" | sort -V | head -1)" != "$HERDR_PLUGIN_MIN" ]]; then
+    echo "herdr $version is older than $HERDR_PLUGIN_MIN"
+    return 1
+  fi
+  echo "$bin"
+}
+
+# Is the plugin already linked from this checkout? (herdr's registry is global:
+# one link serves every herdr session.)
+_herdr_plugin_linked() {
+  "$1" plugin list --json 2>/dev/null | node -e '
+    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      try {
+        const plugins = JSON.parse(s)?.result?.plugins ?? []
+        process.exit(plugins.some((p) => p.plugin_id === "jticket" && p.plugin_root === process.argv[1]) ? 0 : 1)
+      } catch { process.exit(1) }
+    })' "$HERDR_PLUGIN_DIR"
+}
+
+cmd_herdr() {
+  local plugin=ask theme_herdr=ask theme_ghostty=ask theme_set=false
+  while (($#)); do
+    case "$1" in
+      --herdr-plugin) plugin=yes ;;
+      --no-herdr-plugin) plugin=no ;;
+      --theme | --theme=herdr | --theme=ghostty | --no-theme)
+        # The first theme flag settles both targets; a named one turns only itself on.
+        $theme_set || { theme_herdr=no; theme_ghostty=no; theme_set=true; }
+        case "$1" in
+          --theme) theme_herdr=yes; theme_ghostty=yes ;;
+          --theme=herdr) theme_herdr=yes ;;
+          --theme=ghostty) theme_ghostty=yes ;;
+        esac
+        ;;
+      *) die "unknown option '$1' (usage: [--herdr-plugin|--no-herdr-plugin] [--theme[=herdr|ghostty]|--no-theme])" ;;
+    esac
+    shift
+  done
+
+  # Every config write is one apply.mjs run, collected here: the plugin's half
+  # (sidebar rows + its keybindings) goes with the link, then the two themes.
+  local apply="${JSUITE_THEME_APPLY:-$HERDR_PLUGIN_DIR/theme/apply.mjs}" parts=()
+
+  bold "herdr plugin"
+  local bin
+  if ! bin="$(_herdr_ready)"; then
+    warn "skipped — $bin"
+  elif _herdr_plugin_linked "$bin"; then
+    ok "jticket already linked from $HERDR_PLUGIN_DIR"
+    # Asked for outright: refresh its rows and keys too (apply is idempotent).
+    [[ "$plugin" == yes ]] && parts+=(--herdr-plugin)
+  elif _decide "$plugin" "Link the jTicket plugin into herdr (sidebar rows + keys too)?"; then
+    if "$bin" plugin link "$HERDR_PLUGIN_DIR" >/dev/null; then
+      ok "jticket linked from $HERDR_PLUGIN_DIR"
+      dim "  herdr sessions already running pick it up when they restart"
+      parts+=(--herdr-plugin)
+    else
+      warn "herdr plugin link failed — is a herdr server running? (retry: $0 herdr --herdr-plugin)"
+    fi
+  else
+    dim "  not linked (later: $0 herdr --herdr-plugin)"
+  fi
+
+  bold "theme"
+  _decide "$theme_herdr" "Apply the jTicket theme to herdr?" && parts+=(--herdr-theme)
+  _decide "$theme_ghostty" "Apply the jTicket theme to Ghostty?" && parts+=(--ghostty)
+  if ((${#parts[@]} == 0)); then
+    dim "  unchanged (later: $0 herdr --theme, or --theme=herdr / --theme=ghostty)"
+  elif [[ ! -f "$apply" ]]; then
+    warn "skipped — $apply not found"
+  else
+    local status=0
+    node "$apply" "${parts[@]}" | sed 's/^/  /' || status=$?
+    case "$status" in
+      0) ;;
+      1) warn "a check refused a write — nothing changed in that file (node $apply ${parts[*]})" ;;
+      *) warn "theme apply failed (node $apply ${parts[*]})" ;;
+    esac
+  fi
+}
+
 # One-shot onboarding: verify OrbStack is in charge (it does DNS + HTTPS for
 # the .local names via the dev.orbstack.domains label in docker-compose.yml),
 # install workspace deps, install every jskill globally, migrate older .data
-# shapes, and sweep up leftovers from the old mkcert/hosts-file edge.
-# Re-runnable.
+# shapes, and sweep up leftovers from the old mkcert/hosts-file edge, then
+# (optionally — asked, or set by flags) link jTicket's herdr plugin and theme
+# herdr and Ghostty. Re-runnable.
 cmd_setup() {
+  # The herdr/theme flags (cmd_herdr's) are checked up front, so a typo fails
+  # before the slow steps rather than after them.
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --herdr-plugin | --no-herdr-plugin | --theme | --theme=herdr | --theme=ghostty | --no-theme) ;;
+      *) die "setup: unknown option '$arg' (usage: setup [--herdr-plugin|--no-herdr-plugin] [--theme[=herdr|ghostty]|--no-theme])" ;;
+    esac
+  done
+
   bold "orbstack"
   command -v orb >/dev/null || die "OrbStack not installed — https://orbstack.dev (brew install orbstack)"
   docker info >/dev/null 2>&1 || die "Docker isn't running — start OrbStack first"
@@ -354,6 +485,9 @@ cmd_setup() {
   else
     ok "no ./certs directory"
   fi
+
+  cmd_herdr "$@"
+
   echo
   dim "First HTTPS visit: OrbStack asks once to trust its local CA."
   bold "Now run: $0 start"
@@ -434,10 +568,11 @@ case "${1:-start}" in
   status) cmd_status ;;
   logs) shift; cmd_logs "$@" ;;
   open) shift; cmd_open "$@" ;;
-  setup) cmd_setup ;;
+  setup) shift; cmd_setup "$@" ;;
+  herdr) shift; cmd_herdr "$@" ;;
   sandbox) shift; cmd_sandbox "$@" ;;
   skills) shift; cmd_skills "$@" ;;
   # Where this checkout lives, for skills and scripts: `$(jsuite root)/.data/jchart`.
   root) echo "$HERE" ;;
-  *) die "usage: $0 {start|stop|restart|status|logs [app|edge]|open [app]|setup|skills|sandbox|root}" ;;
+  *) die "usage: $0 {start|stop|restart|status|logs [app|edge]|open [app]|setup|herdr|skills|sandbox|root}" ;;
 esac

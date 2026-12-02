@@ -26,6 +26,9 @@ export default defineEventHandler((event) => {
   const off = onStoreChange((revision) => {
     push('change', { revision })
   })
+  // herdr changed (a pane opened or closed, an agent started asking): the
+  // client refetches /api/herdr — the bridge's mirror, no CLI call.
+  const offHerdr = onHerdrChange(() => push('herdr'))
   // Nothing between here and the browser buffers SSE, but an idle connection
   // through Caddy still wants traffic — and the ping is what a paused laptop's
   // EventSource trips over on wake, which is how the client notices it is stale.
@@ -33,6 +36,7 @@ export default defineEventHandler((event) => {
 
   stream.onClosed(() => {
     off()
+    offHerdr()
     clearInterval(beat)
   })
 
