@@ -8,6 +8,7 @@
 // view never waits on gh past FACT_WAIT_MS. A fact with no answer by then
 // reads 'unknown' (and the fetch carries on into the cache, so asking again
 // shortly gets it) — never a guess.
+import { realpathSync } from 'node:fs'
 import {
   assembleBriefing,
   branchSharers,
@@ -54,7 +55,7 @@ import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'
 import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
-import { guideSlotVar, moveOnSlot, type MoveOnSlot } from '../../app/utils/fleetSlots'
+import { guideSlotVar, moveOnSlot, type MainCheckout, type MoveOnSlot } from '../../app/utils/fleetSlots'
 import { setSlotVar, slotProjects, type AssignedSlot } from './fleetSlots'
 import { expandHome } from './github'
 
@@ -420,7 +421,22 @@ async function buildSlot(store: Store, graph: Graph, node: GraphNode): Promise<M
   // resolveRepoDir throws for a codebase that's gone: inside the async, so it reads as no fleet.
   const fleet = await within((async () => getFleet(resolveRepoDir(graph.repo)))().catch(() => null), SLOT_WAIT_MS, null)
   if (!fleet) return null
-  return moveOnSlot({ guide, fleet, projects: slotProjects(store, graph.repo), build: project })
+  // Each environment by its real path too, so a symlinked dir still reads as the main checkout.
+  const environments = fleet.environments.map((e) => ({ ...e, dir: realOr(e.dir) }))
+  return moveOnSlot({ guide, fleet: { ...fleet, environments }, projects: slotProjects(store, graph.repo), build: project, main: mainCheckoutOf(store, graph.repo) })
+}
+
+/** A path's real path; the path as given when it can't be resolved (or is ''). */
+function realOr(path: string): string {
+  if (!path) return path
+  try { return realpathSync(path) } catch { return path }
+}
+
+/** The codebase's main checkout — its root (as given and real) and default branch — which Move on never proposes as a slot. */
+function mainCheckoutOf(store: Store, repo: string): MainCheckout {
+  let dir = ''
+  try { dir = resolveRepoDir(repo) } catch { return {} }
+  return { dirs: [...new Set([dir, realOr(dir)])], branch: findKnownRepo(store, expandHome(repo))?.defaultBranch ?? '' }
 }
 
 /** How long a briefing waits on the fleet's state command for a slot proposal. */

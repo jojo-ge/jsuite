@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createError } from 'h3'
@@ -54,8 +54,20 @@ describe('slotValuesFor — which environments are slots', () => {
     expect(slotValuesFor([env('main'), env('slot-1'), env('slot-2')], 'slot_environment')).toEqual(['1', '2'])
   })
 
-  it('takes every root environment when no kind matches', () => {
-    expect(slotValuesFor([env('a', { kind: 'box' }), env('b', { kind: '' })], 'slot_environment')).toEqual(['a', 'b'])
+  it('takes none when the environments carry kinds and none is named in the variable — it cannot tell a slot from the main checkout (TICK-1291)', () => {
+    expect(slotValuesFor([env('a', { kind: 'box' }), env('b', { kind: '' })], 'slot_environment')).toEqual([])
+    expect(slotValuesFor([env('main', { kind: 'primary', branch: 'master' }), env('one', { kind: 'box' })], 'slot_environment')).toEqual([])
+  })
+
+  it("never takes the repo's main checkout, even when its kind is named in the variable", () => {
+    const envs = [env('main', { kind: 'env', dir: '/r/shop' }), env('env-1', { kind: 'env', dir: '/r/shop/.wt/1', branch: 'master' })]
+    expect(slotValuesFor(envs, 'slot_environment', { dirs: ['/r/shop'], branch: 'master' })).toEqual(['1'])
+  })
+
+  it('takes every root environment of a fleet with no kinds — except the main checkout, by its directory or the default branch (TICK-1291)', () => {
+    const envs = [env('root', { kind: '', dir: '/r/shop/' }), env('a', { kind: '', dir: '/r/a' }), env('b', { kind: '', dir: '/r/b', branch: 'master' })]
+    expect(slotValuesFor(envs, 'slot_environment')).toEqual(['root', 'a', 'b'])
+    expect(slotValuesFor(envs, 'slot_environment', { dirs: ['/r/shop'], branch: 'master' })).toEqual(['a'])
   })
 })
 
@@ -94,6 +106,29 @@ describe('moveOnSlot — the proposal the briefing shows', () => {
   it("doesn't count the build's own reservation against it", () => {
     const s = moveOnSlot({ guide: GUIDE, fleet: fleet([env('slot-1', { exists: false })]), projects: [proj('PROJ-100', '')], build: { key: 'PROJ-100', vars: {} } })
     expect(s?.proposed?.value).toBe('1')
+  })
+
+  it('never proposes the main checkout: kinds that the variable does not name propose nothing, and say why (TICK-1291)', () => {
+    const s = moveOnSlot({
+      guide: GUIDE,
+      fleet: fleet([env('main', { kind: 'primary', branch: 'master', dir: '/r/shop' }), env('two', { kind: 'box', exists: false })]),
+      projects: [],
+      build: { key: 'PROJ-100', vars: {} },
+      main: { dirs: ['/r/shop'], branch: 'master' },
+    })!
+    expect(s.proposed).toBeNull()
+    expect(s.slots).toEqual([])
+    expect(s.summary).toBe("No slot proposed: none of the fleet's environment kinds (primary, box) is named in slot_environment, so jTicket can't tell its slots from the main checkout. Move on goes ahead without one; set slot_environment by hand.")
+  })
+
+  it('in a fleet with no kinds, proposes another environment over the idle main checkout — and nothing when only the main checkout is left', () => {
+    const main = env('main', { kind: '', branch: 'master', dir: '/r/shop' })
+    const s = moveOnSlot({ guide: GUIDE, fleet: fleet([main, env('box-1', { kind: '', branch: 'proj/PROJ-9-x' })]), projects: [], build: null, main: { dirs: ['/r/shop'], branch: 'master' } })!
+    expect(s.proposed).toMatchObject({ env: 'box-1', state: 'idle' })
+    expect(s.slots.map((x) => x.env)).toEqual(['box-1'])
+    const only = moveOnSlot({ guide: GUIDE, fleet: fleet([main]), projects: [], build: null, main: { dirs: ['/r/shop'] } })!
+    expect(only.proposed).toBeNull()
+    expect(only.summary).toBe('No slot proposed: the fleet holds only the main checkout, which is never a slot. Move on goes ahead without one; set slot_environment by hand.')
   })
 
   it('proposes nothing in a codebase with no slots, or for a build that has its slot already', () => {
@@ -179,6 +214,24 @@ describe('the briefing before a build with no slot', () => {
     seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, LATER] })
     fleetNow = { source: 'introspected', environments: [env('slot-1')] }
     expect((await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')).slot).toBeNull()
+  })
+
+  it("never proposes the codebase's main checkout from a fleet with no kinds — its root directory or default branch (TICK-1291)", async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', 'p2')], projects: [UP, LATER] })
+    fleetNow = { source: 'contract', environments: [env('main', { kind: '', dir: REPO, branch: 'master' }), env('box', { kind: '', dir: '/elsewhere/box', branch: 'master' })] }
+    const b = await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')
+    expect(b.slot).toMatchObject({ proposed: null, slots: [] })
+    expect(b.slot!.summary).toContain("every environment other than the repo's root holds master")
+    fleetNow = { source: 'contract', environments: [env('main', { kind: '', dir: REPO, branch: 'master' }), env('box', { kind: '', dir: '/elsewhere/box', exists: false })] }
+    const c = await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')
+    expect(c.slot!.slots.map((s) => s.env)).toEqual(['box'])
+    expect(c.slot!.proposed).toMatchObject({ env: 'box', state: 'free' })
+    // The fleet may name the main checkout by another path to it: a symlink still reads as the repo's root.
+    const link = join(mkdtempSync(join(tmpdir(), 'shop-link-')), 'shop')
+    symlinkSync(REPO, link)
+    fleetNow = { source: 'contract', environments: [env('main', { kind: '', dir: link }), env('box', { kind: '', dir: '/elsewhere/box', exists: false })] }
+    const d = await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')
+    expect(d.slot!.slots.map((s) => s.env)).toEqual(['box'])
   })
 
   it('proposes nothing before a plan node', async () => {

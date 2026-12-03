@@ -15,7 +15,7 @@
 //
 // A slot is proposed, never taken: the proposal is the first free slot, else
 // the first idle one, else none ("No slot yet").
-import type { FleetEnvView } from './fleet'
+import { samePath, type FleetEnvView } from './fleet'
 
 export type SlotState = 'free' | 'idle' | 'held'
 
@@ -48,12 +48,15 @@ export interface SlotProject {
   vars?: Record<string, string> | null
 }
 
+/** An environment's kind, trimmed ('' = it names none). */
+const envKind = (env: Pick<FleetEnvView, 'kind'>) => (env.kind || '').trim()
+
 /**
  * The value a slot variable takes for an environment: its id with the kind's
  * prefix taken off (`slot-1` of kind `slot` → `1`), else its id.
  */
 export function slotValueOf(env: Pick<FleetEnvView, 'id' | 'kind'>): string {
-  const kind = (env.kind || '').trim()
+  const kind = envKind(env)
   if (kind && env.id.startsWith(`${kind}-`) && env.id.length > kind.length + 1) return env.id.slice(kind.length + 1)
   return env.id
 }
@@ -145,16 +148,42 @@ export function guideSlotVar(body: string | null | undefined): string {
   return find(section) || (start >= 0 ? find(text) : '')
 }
 
+/** The repo's main checkout, as the server knows it: never a slot (TICK-1291). */
+export interface MainCheckout {
+  /** The repo root's path — and its real path, when it differs. */
+  dirs?: readonly string[]
+  /** The codebase's default branch ('' = unknown). */
+  branch?: string
+}
+
+/** Is this environment the repo's main checkout — its root directory? */
+function isMainCheckout(env: Pick<FleetEnvView, 'dir'>, main: MainCheckout = {}): boolean {
+  const dir = (env.dir || '').trim()
+  return (main.dirs ?? []).some((d) => samePath(dir, d.trim()))
+}
+
+/** Does this environment hold the codebase's default branch? */
+function holdsDefaultBranch(env: Pick<FleetEnvView, 'branch'>, main: MainCheckout): boolean {
+  const branch = (main.branch ?? '').trim()
+  return !!branch && (env.branch || '').trim() === branch
+}
+
 /**
  * The values of the root environments that are slots for `slotVar`: those
  * whose kind the variable is named after (kind `slot` ⊂ `slot_environment`,
- * so tnt's `main` is not one), else — no kind matches — every root
- * environment.
+ * so tnt's `main` is not one). When the environments carry kinds and none is
+ * named in the variable, none is a slot — jTicket can't tell them apart from
+ * the main checkout. Only a fleet that names no kinds at all falls back to
+ * every root environment but the one holding the default branch. The repo's
+ * main checkout (its root directory) is never a slot either way (TICK-1291).
  */
-export function slotValuesFor(environments: readonly FleetEnvView[], slotVar: string): string[] {
+export function slotValuesFor(environments: readonly FleetEnvView[], slotVar: string, main: MainCheckout = {}): string[] {
   const name = slotVar.toLowerCase()
-  const kinded = environments.filter((e) => { const k = (e.kind || '').trim().toLowerCase(); return !!k && name.includes(k) })
-  return (kinded.length ? kinded : environments).map(slotValueOf)
+  const notMain = environments.filter((e) => !isMainCheckout(e, main))
+  const kinded = notMain.filter((e) => { const k = envKind(e).toLowerCase(); return !!k && name.includes(k) })
+  if (kinded.length) return kinded.map(slotValueOf)
+  if (environments.some((e) => envKind(e))) return []
+  return notMain.filter((e) => !holdsDefaultBranch(e, main)).map(slotValueOf)
 }
 
 export interface MoveOnSlot {
@@ -172,7 +201,9 @@ export interface MoveOnSlot {
  * The slot to propose when moving on into a build (TICK-1230's rule, through
  * slotCandidates). null — nothing to propose — when the codebase has no slots
  * (its guide names no slot variable, it has no fleet record, or the fleet
- * lists no slot) or the build already has its slot variable set.
+ * lists no environment) or the build already has its slot variable set. A
+ * fleet whose environments can't be told to be slots (slotValuesFor) answers
+ * no slots and no proposal, its summary saying why.
  */
 export function moveOnSlot(input: {
   /** The worktree guide's body ('' / null = no guide). */
@@ -183,12 +214,25 @@ export function moveOnSlot(input: {
   projects: readonly SlotProject[]
   /** The build moved on into: its key (reserves nothing against itself) and its variables; null = still proposed. */
   build: { key: string; vars?: Record<string, string> | null } | null
+  /** The repo's main checkout, which is never proposed as a slot. */
+  main?: MainCheckout
 }): MoveOnSlot | null {
   const slotVar = guideSlotVar(input.guide)
   if (!slotVar || !input.fleet || input.fleet.source !== 'contract') return null
   if ((input.build?.vars?.[slotVar] ?? '').trim()) return null
-  const allowed = slotValuesFor(input.fleet.environments, slotVar)
-  if (!allowed.length) return null
+  const allowed = slotValuesFor(input.fleet.environments, slotVar, input.main)
+  if (!allowed.length) {
+    if (!input.fleet.environments.length) return null
+    // There are environments, but none can be told to be a slot: say so, propose nothing.
+    const kinds = [...new Set(input.fleet.environments.map(envKind).filter(Boolean))]
+    const branch = (input.main?.branch ?? '').trim()
+    const summary = kinds.length
+      ? `No slot proposed: none of the fleet's environment kinds (${kinds.join(', ')}) is named in ${slotVar}, so jTicket can't tell its slots from the main checkout. Move on goes ahead without one; set ${slotVar} by hand.`
+      : input.fleet.environments.every((e) => isMainCheckout(e, input.main))
+        ? `No slot proposed: the fleet holds only the main checkout, which is never a slot. Move on goes ahead without one; set ${slotVar} by hand.`
+        : `No slot proposed: the fleet names no kinds, and every environment other than the repo's root holds ${branch || 'the default branch'} — jTicket takes none on the default branch for a slot, as it may be the main checkout. Move on goes ahead without one; set ${slotVar} by hand.`
+    return { slotVar, proposed: null, slots: [], summary }
+  }
   const choice = slotCandidates(input.fleet.environments, input.projects, slotVar, { allowed, exclude: input.build?.key })
   if (!choice.slots.length) return null
   const held = choice.slots.filter((s) => s.state === 'held')
