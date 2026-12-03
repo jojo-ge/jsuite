@@ -4,21 +4,22 @@
 // A plan project's Ticket plan button dispatches one `/jplan-to-jtickets`
 // session (prompt kind `ticketplan:build`). It writes the spec as a doc on the
 // plan, drafts the build tickets ON THE PLAN PROJECT, and proposes the graph's
-// shape: proposed build nodes (each with a `note` saying what the slice is and
-// how large its diff should be), a Review node after each build, and a plan
-// review first when the plan is large or risky. A draft is a ticket with
+// shape: proposed build nodes, each with a `note` saying what the slice is and
+// how large its diff should be — no Review or Plan review nodes (a build
+// reviews its own work in its run; a graph refuses new ones). Review nodes an
+// older ticket plan proposed still read here. A draft is a ticket with
 // `plannedFor` = the graph node id of the build it will move into.
 //
 // A draft is not work yet: it is off every frontier and refused by every
 // dispatch path (it is record-only — isRecordOnly in reviewFindings.ts reads
 // isDraftTicket). Approve (POST …/ticket-plan/approve) gives each build node
 // that has drafts its project and moves the drafts in, clearing plannedFor;
-// it starts nothing and enters nothing. Review and plan review nodes stay
-// proposed until the human moves on into them.
+// it starts nothing and enters nothing. Review and plan review nodes an older
+// ticket plan proposed stay proposed: Move on into them is refused.
 //
 // Pure: no Nuxt, no I/O — tests/ticketPlan.test.ts. The store side is
 // server/utils/ticketPlan.ts (ticketPlanOf is the one read every caller uses).
-import { graphLayers, upstreamNodes, downstreamNodes, type Graph, type GraphNode } from './graphs'
+import { graphLayers, isReviewNodeMode, upstreamNodes, downstreamNodes, type Graph, type GraphNode } from './graphs'
 import { projectTypeLabel, projectTypeNoun } from './projectType'
 
 /** A ticket that is a draft of the ticket plan: planned for a build, not work yet. */
@@ -31,9 +32,6 @@ export function draftError(ticket: { key: string }, project: { key: string } | n
 
 /** A node's type as shown. */
 export const nodeTypeLabel = (mode: string) => projectTypeLabel(mode)
-
-/** The node modes a ticket plan proposes after its builds. */
-export const REVIEW_NODE_MODES = ['prreview', 'planreview'] as const
 
 /**
  * Why `nodeId` can't be a draft's plannedFor on this project, or '' when it
@@ -191,7 +189,7 @@ export function assembleTicketPlan(input: {
     else unplaced.push(t)
   }
 
-  const isReview = (n: GraphNode) => (REVIEW_NODE_MODES as readonly string[]).includes(n.mode)
+  const isReview = (n: GraphNode) => isReviewNodeMode(n.mode)
   const builds: TicketPlanBuild[] = nodes
     .filter((n) => n.mode === 'standard' && (!n.projectId || draftsOf.has(n.id)))
     .map((n) => n.id)
@@ -242,7 +240,7 @@ export function assembleTicketPlan(input: {
 /**
  * What the human should know before approving — never a gate: approve works
  * whatever this says. Warnings are things approve can't carry over as meant;
- * info is advice the proposer weighed (a build with no review after it).
+ * info is advice the proposer weighed (a draft waiting on an open plan ticket).
  */
 export function ticketPlanProblems(
   graph: Pick<Graph, 'nodes' | 'edges'>,
@@ -255,7 +253,6 @@ export function ticketPlanProblems(
   for (const t of unplaced) out.push({ level: 'warning', nodeId: '', ticket: t.key, message: `${t.key} ${t.title} is planned for a build that is no longer in the graph — move it to one, or delete it.` })
   for (const b of builds) {
     if (b.proposed && !b.drafts.length) out.push({ level: 'warning', nodeId: b.nodeId, ticket: '', message: `${b.title} has no draft tickets — approve leaves it proposed.` })
-    if (b.drafts.length && !b.reviews.length) out.push({ level: 'info', nodeId: b.nodeId, ticket: '', message: `${b.title} has no review after it.` })
     // A draft waiting on a draft of another build: that build has to come
     // first, so it must be upstream in the graph — or the build projects
     // would wait on each other with nothing in the graph saying so.

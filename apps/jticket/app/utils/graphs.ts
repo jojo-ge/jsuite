@@ -1,16 +1,18 @@
 // Graphs — how a large piece of work is cut into reviewable slices and handed
-// along: a stored, hand-built set of plan, build and review projects (nodes)
-// joined by directed edges ("work passes from this project to that one").
-// Research projects may sit in front of the plan or build they inform.
-// Any combination of project types is allowed, a project sits in at most one
-// node of one graph, and a node may be PROPOSED (no project yet — it gets one
-// when the human moves on into it).
+// along: a stored, hand-built set of plan and build projects (nodes) joined
+// by directed edges ("work passes from this project to that one"). Research
+// projects may sit in front of the plan or build they inform. A project sits
+// in at most one node of one graph, and a node may be PROPOSED (no project
+// yet — it gets one when the human moves on into it). New review and plan
+// review nodes are refused (a build reviews its own work in its run); graphs
+// that already hold them keep them, read and saved as they are.
 //
-// Nothing here gates anything. Before each node is one briefing covering all
+// Nothing here gates a run. Before each node is one briefing covering all
 // of its upstreams: what jTicket can look up itself (tickets, running work,
 // roll-up PRs, reviews, the slice's size) plus `flags` — the things not in the
-// expected state, as warnings. "Move on" (enter) always works; the briefing
-// shown at that moment is kept on the node as a record.
+// expected state, as warnings. "Move on" (enter) works into every node but a
+// proposed review one; the briefing shown at that moment is kept on the node
+// as a record.
 //
 // Machine-local: graphs never go on the share-sync wire. Cross-project ticket
 // blockers are plain ticket facts and no longer make a graph (the one-time
@@ -69,7 +71,7 @@ export interface GraphProblem {
   message: string
 }
 
-/** The modes a node may name: every project mode, plus the plan review still to come. */
+/** The modes a stored node may name: every project mode but monitor. A graph takes no new REVIEW_NODE_MODES node; stored ones still read. */
 export const GRAPH_NODE_MODES = ['research', 'plan', 'planreview', 'standard', 'prreview', 'predeploy', 'todo'] as const
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
@@ -177,6 +179,54 @@ export function mergeGraphShape(
     if (from && to && (!ids.has(from) || !ids.has(to))) notes.push({ nodeId: '', message: `An edge ${from} → ${to} names a node that isn't in the graph — it was left out.` })
   }
   return { nodes, edges: cleanEdges(rawEdges, ids), notes }
+}
+
+// ── Review nodes: read, never added ─────────────────────────────────────────
+
+/**
+ * The review modes — a graph takes no new node of either. A build reviews its
+ * own work inside its run, so a Review node after it reviewed it twice;
+ * reviews are for other people's PRs (the Reviews board) and for extra review
+ * on demand (a build's Review tab). Graphs that already hold review nodes keep
+ * them: they load, draw and save as they are.
+ */
+export const REVIEW_NODE_MODES = ['prreview', 'planreview'] as const
+
+export const isReviewNodeMode = (mode: string) => (REVIEW_NODE_MODES as readonly string[]).includes(mode)
+
+/** Why — said by every refusal. */
+export const REVIEW_NODE_WHY =
+  "a build reviews its own work in its run; for more review use the build's Review tab, or the Reviews board for someone else's PR"
+
+/**
+ * The refusal of a shape that adds a review or plan-review node, or '' when it
+ * adds none. `nodes` is the shape about to be stored, each node's mode already
+ * following its project. A review node the stored graph already holds (same
+ * id) is kept as long as it names the project it had, or none — so a graph
+ * that has them saves unchanged, but a proposed review node can't be given a
+ * project, nor a review node swapped onto another review, by a save.
+ */
+export function newReviewNodeRefusal(stored: Pick<Graph, 'nodes'>, nodes: ReadonlyArray<Pick<GraphNode, 'id' | 'mode' | 'title' | 'projectId'>>): string {
+  const was = new Map(stored.nodes.map((n) => [n.id, n]))
+  const kept = (n: Pick<GraphNode, 'id' | 'projectId'>) => {
+    const prev = was.get(n.id)
+    return !!prev && isReviewNodeMode(prev.mode) && (n.projectId === null || n.projectId === prev.projectId)
+  }
+  const added = nodes.filter((n) => isReviewNodeMode(n.mode) && !kept(n))
+  if (!added.length) return ''
+  const names = added.map((n) => `${n.title.trim() || projectTypeLabel(n.mode)} (${projectTypeLabel(n.mode)})`).join(', ')
+  return `Graphs take no new review or plan-review nodes — ${names} refused: ${REVIEW_NODE_WHY}.`
+}
+
+/**
+ * Why Move on isn't offered into a node, or '' when it is: only a proposed
+ * review or plan-review node (no project yet) is refused — making its project
+ * would start the second review the build's run already did. A review node
+ * that has its project is moved on into as before.
+ */
+export function moveOnRefusal(node: { mode: string; proposed: boolean }): string {
+  if (!node.proposed || !isReviewNodeMode(node.mode)) return ''
+  return `No Move on into a proposed ${projectTypeLabel(node.mode)} node: ${REVIEW_NODE_WHY}.`
 }
 
 // ── Lookups ─────────────────────────────────────────────────────────────────

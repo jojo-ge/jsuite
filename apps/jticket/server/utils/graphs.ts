@@ -17,6 +17,9 @@ import {
   graphUrl,
   graphProblems,
   mergeGraphShape,
+  isReviewNodeMode,
+  moveOnRefusal,
+  newReviewNodeRefusal,
   nodeStates,
   outcomeDocOf,
   outcomeNodes,
@@ -44,19 +47,15 @@ import { ghCached, ghKey } from './ghCache'
 import { resolveRepoDir, run } from './github'
 import { integrationBranchState, type IntegrationBranchState } from './integrationBase'
 import { currentId, findByRef } from './ids'
-import { attachPrToReviewProject, createUnattachedReviewProject, findPrReviewProject } from './prReview'
-import { createPlanReviewProject, findPlanReviewProject, planFactOf } from './planReview'
+import { planFactOf } from './planReview'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'
-import { reviewedUpstream, rollupToAttach } from '../../app/utils/reviewHandoff'
 import { isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
 import { expandHome } from './github'
 
 /** How long a page waits on any one GitHub or git fact before calling it unknown. */
 export const FACT_WAIT_MS = 1500
-/** How long Move on into a Review node waits on GitHub for the build's roll-up PR before making the review unattached. */
-const ATTACH_WAIT_MS = 10_000
 
 const notFound = (what: string) => createError({ statusCode: 404, statusMessage: what })
 const bad = (statusMessage: string) => createError({ statusCode: 400, statusMessage })
@@ -183,6 +182,10 @@ export function saveGraphShape(store: Store, graph: Graph, raw: any): GraphProbl
       n.mode = p.mode
     }
   }
+  // A new review or plan-review node is refused whole, before anything is
+  // stored; review nodes the graph already holds save as they are.
+  const refusal = newReviewNodeRefusal(graph, nodes)
+  if (refusal) throw bad(refusal)
   graph.nodes = nodes
   graph.edges = edges
   if (typeof raw?.title === 'string') graph.title = raw.title.trim().slice(0, 200)
@@ -235,7 +238,7 @@ function ciOf(checks: Check[]): RollupFact['ci'] {
  * open first, else the latest merged, else closed. Through the gh cache under
  * the repo's 'prs' keys, so a push or a new PR (forgetRepoGithub) drops it.
  */
-async function readRollup(project: Project, force = false): Promise<RollupFact> {
+async function readRollup(project: Project): Promise<RollupFact> {
   const branch = project.integrationBranch.trim()
   if (!project.repo.trim() || !branch) return { state: 'no-branch', ci: 'none' }
   const repoDir = resolveRepoDir(project.repo)
@@ -249,7 +252,6 @@ async function readRollup(project: Project, force = false): Promise<RollupFact> 
         baseRefName: string
         statusCheckRollup?: Check[]
       }>,
-    { force },
   )
   const list = hit.value
   const pr = list.find((p) => p.state === 'OPEN') ?? list.find((p) => p.state === 'MERGED') ?? list[0]
@@ -421,23 +423,16 @@ function newPlainProject(store: Store, input: { title: string; description: stri
  *
  *  - build / plan / predeploy: a plain project in the graph's codebase, titled
  *    and described from the node.
- *  - review: a review project titled from the node, with the reviewed build's
- *    roll-up PR attached when one is open on GitHub (attachPrToReviewProject —
- *    fetches the PR head onto jreview/pr-<n>), else with no PR yet (its page
- *    is the PR picker) and a note saying why. A review of that PR already made
- *    by hand, in no graph, is linked instead of a second one.
  *  - research: an empty research project in the graph's codebase, the node's
  *    note as its brief, no outcome instruction yet.
- *  - planreview: a plan review project pointed at the plan directly before
- *    the node (reviewHandoff.ts's pick, upstream mode 'plan'), or at none
- *    yet — its Review tab asks for the plan — with a note saying why. A plan
- *    review of that plan already made by hand, in no graph, is linked instead.
+ *  - review / plan review: refused (409, moveOnRefusal) — a proposed review
+ *    node never gets a project; the build's run reviews its own work.
  *
  * Returns the project, plus notes on what was chosen. Already-real nodes are
  * answered as they are.
  */
 export async function createNodeProject(graphRef: string, nodeId: string): Promise<{ project: Project; created: boolean; notes: string[] }> {
-  let store = loadStore()
+  const store = loadStore()
   let graph = findGraph(store, graphRef)
   let node = findGraphNode(graph, nodeId)
   const existing = projectOfNode(store, node)
@@ -446,51 +441,8 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
   const notes: string[] = []
   let projectId: string
 
-  if (node.mode === 'prreview') {
-    if (!graph.repo) throw bad(`${graph.key} has no codebase — a review project needs the repo its pull request lives in`)
-    // The build it reviews (reviewHandoff.ts — the same pick Send back makes),
-    // and that build's roll-up PR, read fresh: a stale "none" would leave the
-    // review unattached for nothing.
-    const up = reviewedUpstream({ graph, nodeId: node.id, projects: store.projects, upstreamMode: 'standard' })
-    const rollup = up.target?.integrationBranch.trim()
-      ? await within(readRollup(up.target, true), ATTACH_WAIT_MS, { state: 'unknown', ci: 'unknown' } as RollupFact)
-      : null
-    const decision = rollupToAttach(up.target, rollup, up.candidates.length ? up.why : '')
-    const repoDir = resolveRepoDir(graph.repo)
-    const already = decision.pr ? findPrReviewProject(store, repoDir, decision.pr) : undefined
-    if (already && !graphOfProject(store.graphs, already.id)) {
-      // A review of that PR made by hand, in no graph: it becomes this node's project, not a second review of the same PR.
-      projectId = already.id
-      notes.push(`Linked ${already.key}, which already reviews ${up.target!.key}'s roll-up PR #${decision.pr}.`)
-    } else {
-      projectId = (await createUnattachedReviewProject({ repo: graph.repo, title, description: noteMarkdown(node.note) })).id
-      if (decision.pr && already) {
-        notes.push(`${already.key} already reviews ${up.target!.key}'s roll-up PR #${decision.pr} (in another graph) — this review was made with no PR yet.`)
-      } else if (decision.pr) {
-        // The attach fetches the PR head onto jreview/pr-<n> — a git write, so
-        // the sandbox guard on run() applies; a refusal or a failed fetch
-        // leaves the project unattached, said in the note.
-        try {
-          await attachPrToReviewProject(projectId, decision.pr)
-          notes.push(`Attached ${up.target!.key}'s roll-up PR #${decision.pr}.`)
-        } catch (err: any) {
-          const why = String(err?.statusMessage ?? err?.message ?? err).slice(0, 300)
-          notes.push(`${up.target!.key}'s roll-up PR #${decision.pr} is open, but attaching it failed (${why}) — pick the PR on the review's page.`)
-        }
-      } else if (decision.note) notes.push(decision.note)
-    }
-    store = loadStore()
-  } else if (node.mode === 'planreview') {
-    const up = reviewedUpstream({ graph, nodeId: node.id, projects: store.projects, upstreamMode: 'plan' })
-    const already = up.target ? findPlanReviewProject(store, up.target.id) : undefined
-    if (already && !graphOfProject(store.graphs, already.id)) {
-      projectId = already.id
-      notes.push(`Linked ${already.key}, which already reviews ${up.target!.key}.`)
-    } else {
-      projectId = createPlanReviewProject(store, { plan: up.target, repo: graph.repo, title: /^plan review$/i.test(node.title.trim()) ? '' : node.title.trim(), note: node.note }).id
-      if (up.target) notes.push(`Reviews ${up.target.key}, the plan before it.`)
-      else notes.push(`No plan to review yet: ${up.candidates.length ? up.why : 'no plan project sits directly before this node'} — pick it on the plan review's Review tab.`)
-    }
+  if (isReviewNodeMode(node.mode)) {
+    throw createError({ statusCode: 409, statusMessage: moveOnRefusal({ mode: node.mode, proposed: true }) })
   } else if (node.mode === 'research') {
     if (!graph.repo) throw bad(`${graph.key} has no codebase — a research project belongs to one`)
     projectId = createResearchProject(store, { repo: graph.repo, title, description: noteMarkdown(node.note) }).id
@@ -515,7 +467,8 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
 // ── Move on ─────────────────────────────────────────────────────────────────
 
 /**
- * POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?} — always works:
+ * POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?} — works for
+ * every node but a proposed review or plan-review one (409, moveOnRefusal):
  * creates the node's project if it is still proposed, records the stacking
  * choice (a build whose project has no integration branch yet gets its base
  * set to the upstream build's integration branch; one that already has a
@@ -527,6 +480,8 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
   let store = loadStore()
   let graph = findGraph(store, graphRef)
   let node = findGraphNode(graph, nodeId)
+  const refusal = moveOnRefusal({ mode: node.mode, proposed: !projectOfNode(store, node) })
+  if (refusal) throw createError({ statusCode: 409, statusMessage: refusal })
   const stackOn = body.stackOn === undefined ? node.stackOn : typeof body.stackOn === 'string' && body.stackOn ? body.stackOn : null
   if (stackOn) {
     const on = graph.nodes.find((n) => n.id === stackOn)

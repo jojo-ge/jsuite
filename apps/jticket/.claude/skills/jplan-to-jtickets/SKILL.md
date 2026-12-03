@@ -1,6 +1,6 @@
 ---
 name: jplan-to-jtickets
-description: Turn a resolved jTicket plan project into a ticket plan — write the spec as a doc on the plan, draft the build tickets on it (each planned for a proposed build), and propose the graph's shape (builds sized as reviewable slices, a review after each, a plan review first when the plan is large or risky); then report back. Proposes only. Invoked as "/jplan-to-jtickets [PROJ-n]" by a plan project's Ticket plan button. Not for general use.
+description: Turn a resolved jTicket plan project into a ticket plan — write the spec as a doc on the plan, draft the build tickets on it (each planned for a proposed build), and propose the graph's shape (builds sized as reviewable slices — no review or plan-review nodes); then report back. Proposes only. Invoked as "/jplan-to-jtickets [PROJ-n]" by a plan project's Ticket plan button. Not for general use.
 disable-model-invocation: true
 argument-hint: "[PROJ-n]"
 ---
@@ -78,7 +78,7 @@ hold in their head, verifiable on its own. Size it by its diff:
 | --- | --- |
 | up to ~400 changed lines, ~15 files | a good slice |
 | ~400–800 lines | acceptable when it is one idea; say why in the note |
-| over ~800 lines or ~30 files | too large — the review briefing flags it; split it |
+| over ~800 lines or ~30 files | too large — its graph node flags it; split it |
 
 - **Split a large build** along seams the code already has (a prefactor
   first, then the feature; the data layer, then the screens that use it;
@@ -95,12 +95,10 @@ hold in their head, verifiable on its own. Size it by its diff:
   merged. The human chooses the base at Move on, so write the upstream it
   expects to stack on in its note. Builds that don't need each other's code
   come off the plan side by side.
-- **Review after every build** — a Review node right after it — unless the
-  build is trivial (a doc, config, a handful of lines); then say in its note
-  why it goes unreviewed. When in doubt, review.
-- **Plan review first** when the plan is large (roughly four builds or more)
-  or risky (a migration, a security boundary, a public contract, a decision
-  that was close): a `planreview` node between the plan and the first builds.
+- **No Review or Plan review nodes.** A build reviews its own work inside
+  its run, so a Review node after it would review it twice; the graph
+  refuses one (400). Where a build deserves more review than its run gives,
+  say so in its note — the human asks for it on the build's Review tab.
 
 Every node's `note` is what the human reads beside the drafts. For a build:
 
@@ -111,9 +109,6 @@ Every node's `note` is what the human reads beside the drafts. For a build:
 **Stacks on:** <upstream build's title> | the default branch
 **Why its own build:** <the seam it cuts along>
 ```
-
-For a review: what to look hardest at. For a plan review: why the plan
-warrants one.
 
 ## 4. Propose the shape
 
@@ -130,23 +125,19 @@ after it with an edge to nothing, which is dropped silently:
 
 ```bash
 add() { local id; id=$(jt post /api/graphs/$G/nodes "$1" | jq -r '.node.id // empty'); [ -n "$id" ] || { echo "add failed: $1" >&2; return 1; }; echo "$id"; }
-PR=$(add "$(jq -n --arg note "$PR_NOTE" --arg plan "$PLAN" '{mode:"planreview", title:"Plan review", note:$note, after:[$plan]}')")
-B1=$(add "$(jq -n --arg note "$B1_NOTE" --arg up "$PR" '{mode:"standard", title:"Cart schema and API", note:$note, after:[$up]}')")
-R1=$(add "$(jq -n --arg b "$B1" '{mode:"prreview", title:"Review: Cart schema and API", note:"…", after:[$b]}')")
-B2=$(add "$(jq -n --arg note "$B2_NOTE" --arg b "$B1" --arg r "$R1" '{mode:"standard", title:"Cart UI", note:$note, after:[$b, $r]}')")
+B1=$(add "$(jq -n --arg note "$B1_NOTE" --arg plan "$PLAN" '{mode:"standard", title:"Cart schema and API", note:$note, after:[$plan]}')")
+B2=$(add "$(jq -n --arg note "$B2_NOTE" --arg b "$B1" '{mode:"standard", title:"Cart UI", note:$note, after:[$b]}')")
 ```
 
 Edges carry work from one node to the next and decide what each briefing
 shows:
 
-- first builds come after the plan (or after the plan review);
-- a review comes after its build;
+- first builds come after the plan;
 - a stacked build comes after the build it stacks on (stacking needs that
-  direct edge) **and** after that build's review, so its briefing shows the
-  verdict.
+  direct edge).
 
-Leave `stackOn` unset: it is the human's choice at Move on. Title a plan
-review node `Plan review` — its project is then named after the plan.
+Every node is `mode: "standard"` (a build): a `prreview` or `planreview` node
+is refused. Leave `stackOn` unset: it is the human's choice at Move on.
 Write each note line by line as in §3 (one `**Label:**` per line); the
 Ticket plan tab keeps the line breaks.
 
@@ -181,20 +172,21 @@ upstream would leave two builds waiting on each other. An import with a bad
 ## 6. Check it
 
 ```bash
-jt get /api/projects/$P/ticket-plan | jq '{builds: [.builds[] | {title, drafts: (.drafts | length), after, reviews}], unplaced: (.unplaced | length), problems}'
+jt get /api/projects/$P/ticket-plan | jq '{builds: [.builds[] | {title, drafts: (.drafts | length), after}], unplaced: (.unplaced | length), problems}'
 ```
 
 `problems` are warnings for the human, never refusals. Fix each `warning`
 (a proposed build with no drafts, a draft whose build is gone, a blocker in a
-build that isn't upstream); an `info` may stand when you meant it (a trivial
-build with no review). Done when every build has drafts and every warning
+build that isn't upstream); an `info` may stand when you meant it (a draft
+waiting on a plan ticket still open). Done when every build has drafts and every warning
 left is one you intend.
 
 **Revising an earlier ticket plan** (§1 found one): change it in place.
 `jt set TICK-n plannedFor=<node>` moves a draft, `jt patch` edits it,
 `jt delete /api/tickets/TICK-n` drops one; a node's title or note, or an
 edge, is a whole-shape `PUT /api/graphs/$G` — GET the graph, change it, send
-every node and edge back:
+every node and edge back (review nodes an older run proposed may stay — the
+graph keeps them — but add none, and change no build into one):
 
 ```bash
 jt get /api/graphs/$G | jq '{nodes: [.nodes[] | {id, mode, projectId, title, note, stackOn}], edges}' > shape.json
@@ -205,9 +197,9 @@ jt put /api/graphs/$G @shape.json | jq .problems
 ## 7. Report back — last
 
 ```bash
-jt post /api/projects/$P/ticket-plan/built '{"summary": "<one line: N builds (sizes), M reviews, plan review or not, anything left out>"}'
+jt post /api/projects/$P/ticket-plan/built '{"summary": "<one line: N builds (sizes), what stacks on what, anything left out>"}'
 ```
 
 This unlocks the tab. Then reply with a few lines — each build with its
-slice and size, what stacks on what, where the reviews sit and why — and
-stop. The build projects, Approve and every Move on are the human's.
+slice and size, what stacks on what, and any build whose note asks for
+extra review — and stop. The build projects, Approve and every Move on are the human's.

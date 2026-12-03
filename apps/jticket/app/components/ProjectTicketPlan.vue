@@ -4,11 +4,11 @@
 // sitting (app/utils/ticketPlan.ts). The Draft button dispatches one
 // /jplan-to-jtickets session that writes the spec, drafts the build tickets
 // here (plannedFor = the proposed build each goes into) and proposes the
-// graph's shape — builds, a review after each, a plan review first when the
-// plan is large or risky. Drafts are not work: off the board and never
-// dispatched. The human moves, edits and deletes them, then approves — which
-// creates each build's project and moves its drafts in. Approve starts
-// nothing and enters nothing; reviews get their projects at Move on.
+// graph's shape — its builds (no review nodes: a build reviews its own work
+// in its run; review nodes an older plan proposed still show). Drafts are not
+// work: off the board and never dispatched. The human moves, edits and
+// deletes them, then approves — which creates each build's project and moves
+// its drafts in. Approve starts nothing and enters nothing.
 import type { TicketPlanBuild, TicketPlanProblem, TicketPlanReview, TicketPlanView, DraftView } from '~/utils/ticketPlan'
 import { noteMarkdown, type GraphView } from '~/utils/graphs'
 import type { Project, Ticket, TicketType } from '~/composables/useTracker'
@@ -164,7 +164,7 @@ const blockerColor = (where: string) => (where === 'done' ? 'success' : where ==
           <UButton icon="i-lucide-x" color="neutral" variant="soft" size="sm" :loading="busy === 'cancel'" @click="cancel">Cancel</UButton>
         </template>
         <template v-else>
-          <UTooltip :text="buildBlocker || 'One Fable 5.2 session reads the map, the resolutions, the docs and the code, writes the spec as a doc, drafts the build tickets here and proposes the builds and reviews. It only proposes.'">
+          <UTooltip :text="buildBlocker || 'One Fable 5.2 session reads the map, the resolutions, the docs and the code, writes the spec as a doc, drafts the build tickets here and proposes the builds. It only proposes.'">
             <UButton icon="i-lucide-wand-sparkles" color="primary" variant="soft" size="sm" :loading="busy === 'build'" :disabled="!!buildBlocker || !!busy" @click="draft">
               {{ plan?.drafts ? 'Draft again' : 'Draft ticket plan' }}
             </UButton>
@@ -304,9 +304,9 @@ const blockerColor = (where: string) => (where === 'done' ? 'success' : where ==
         </ul>
       </section>
 
-      <!-- Reviews that follow the builds (each gets its project when you move on into it) -->
-      <p v-if="plan.reviews.some((r) => r.mode === 'prreview')" class="text-xs text-muted">
-        Reviews aren't created by approve: each becomes a project when you move on into it from the graph, with the build's roll-up PR attached.
+      <!-- Review nodes an older ticket plan proposed: kept, never given a project -->
+      <p v-if="plan.reviews.some((r) => r.proposed)" class="text-xs text-muted">
+        Proposed reviews get no project: each build reviews its own work in its run, and its Review tab is there for more.
       </p>
     </template>
   </div>

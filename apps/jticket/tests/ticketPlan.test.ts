@@ -132,7 +132,7 @@ describe('assembleTicketPlan', () => {
     expect(msgs).toContain('warning:TICK-6') // no build
     expect(msgs).toContain('warning:TICK-5') // blocked by a build that isn't upstream
     expect(msgs).toContain('info:TICK-4') // waits on an open plan ticket
-    expect(msgs).toContain('info:b3') // no review after it
+    expect(msgs).not.toContain('info:b3') // a build reviews itself in its run: no review node is asked for
     expect(msgs).not.toContain('warning:TICK-4') // b1 is upstream of b2: fine
   })
 

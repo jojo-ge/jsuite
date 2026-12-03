@@ -405,7 +405,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   // the human edits the drafts and approves; nothing is created or started.
   'ticketplan:build': {
     label: 'Draft the ticket plan',
-    hint: "A plan project's Ticket plan button — one session writes the spec, drafts the build tickets and proposes the builds and reviews they go into. A codebase or project override is where to say \"keep builds under 400 lines\" or \"always review\".",
+    hint: "A plan project's Ticket plan button — one session writes the spec, drafts the build tickets and proposes the builds they go into. A codebase or project override is where to say \"keep builds under 400 lines\".",
     group: 'Plan',
     level: 'project',
     command: '/jplan-to-jtickets',
@@ -413,7 +413,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     template: [
       "/jplan-to-jtickets {projectKey} — turn the plan {projectKey} ({projectTitle}) into a ticket plan.",
       'Read the map, every resolved ticket and the plan\'s docs (GET http://localhost:43000/api/projects/{projectKey}, /api/docs?projectId={projectKey}), then the code in {repo}.',
-      'Write the spec as a doc on {projectKey}, draft the build tickets on {projectKey} with plannedFor set to the proposed build each belongs to, and propose the graph\'s shape: builds sized so a person can review each roll-up PR in one sitting (split a large one into stacked builds), a Review after every build unless it is trivial, and a plan review first when the plan is large or risky.',
+      'Write the spec as a doc on {projectKey}, draft the build tickets on {projectKey} with plannedFor set to the proposed build each belongs to, and propose the graph\'s shape: builds sized so a person can review each roll-up PR in one sitting (split a large one into stacked builds) — no Review or Plan review nodes: a build reviews its own work in its run.',
       'Propose only — create no build projects and start nothing.',
       'Check GET http://localhost:43000/api/projects/{projectKey}/ticket-plan until its warnings are the ones you mean, then POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/built.',
       "Don't ask questions — nobody is watching this pane.",

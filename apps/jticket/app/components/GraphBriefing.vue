@@ -2,9 +2,10 @@
 // The briefing in front of one graph node, and its Move on button. It informs
 // and never refuses: every upstream's state, the node's own project, the
 // base a build would start from (and the upstream builds it could stack on),
-// then the flags — what isn't in the expected state. Move on always works: it
-// creates the project of a proposed node, records the stacking choice and
-// keeps this briefing on the node; it starts nothing.
+// then the flags — what isn't in the expected state. Move on works into every
+// node but a proposed review or plan-review one (moveOnRefusal — said in its
+// place): it creates the project of a proposed node, records the stacking
+// choice and keeps this briefing on the node; it starts nothing.
 //
 // A research upstream shows what it delivered: its outcome instruction, every
 // outcome with what it made, its findings documents and the tickets an outcome
@@ -12,7 +13,7 @@
 //
 // GitHub and git facts are time-boxed on the server; while some read
 // 'unknown' (`incomplete`) the briefing asks again a few times.
-import { sliceDisplay, type Briefing, type ProjectFacts } from '~/utils/graphs'
+import { moveOnRefusal, sliceDisplay, type Briefing, type ProjectFacts } from '~/utils/graphs'
 import { verdictBadge } from '~/utils/prList'
 import { OUTCOME_MISSING_LABEL } from '~/utils/researchOutcome'
 
@@ -100,6 +101,8 @@ async function moveOn() {
   }
 }
 
+// A proposed review node: no Move on (no form, no button), the reason instead.
+const noMoveOn = computed(() => (briefing.value ? moveOnRefusal(briefing.value.node) : ''))
 const warnings = computed(() => briefing.value?.flags.filter((f) => f.level === 'warning') ?? [])
 const infos = computed(() => briefing.value?.flags.filter((f) => f.level === 'info') ?? [])
 
@@ -207,12 +210,16 @@ function rollupText(p: ProjectFacts): string {
           <USelect :model-value="stackOn || DEFAULT_BASE" :items="baseItems" value-key="value" class="w-full" :disabled="!briefing.base.options.length" @update:model-value="pickBase(String($event ?? ''))" />
         </UFormField>
 
-        <UFormField label="Note" hint="optional — kept with this moment">
+        <UFormField v-if="!noMoveOn" label="Note" hint="optional — kept with this moment">
           <UTextarea v-model="note" :rows="2" autoresize class="w-full" placeholder="Why now, what you checked…" />
         </UFormField>
       </template>
 
-      <div class="flex items-center gap-2">
+      <p v-if="noMoveOn" class="flex items-start gap-2 text-sm text-muted">
+        <UIcon name="i-lucide-circle-slash" class="mt-0.5 size-4 shrink-0" />
+        <span>{{ noMoveOn }}</span>
+      </p>
+      <div v-else class="flex items-center gap-2">
         <UButton icon="i-lucide-circle-arrow-right" :loading="entering" @click="moveOn">
           {{ briefing.node.proposed ? `Move on — create the ${briefing.node.type.toLowerCase()} project` : briefing.node.enteredAt ? 'Move on again' : 'Move on' }}
         </UButton>
