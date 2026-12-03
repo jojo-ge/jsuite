@@ -37,9 +37,16 @@ Field formats (descriptions, notes, doc blocks): the `to-jdoc` skill.
 jt project $P | jq -r .description                                   # the map: Destination, Notes, Decisions so far, Out of scope
 jt ls projectId=$P --json | jq '[.[] | {key, title, type, labels, status, description, resolution}]'
 jt get "/api/docs?projectId=$P" | jq '[.[] | {key, title, documentKey, labels}]'   # read content: jt get /api/documents/<documentKey>
-jt ls projectId=$P --json | jq '[.[] | select(.decisionDoc) | {key, title, doc: .decisionDoc.docKey, documentKey: .decisionDoc.documentKey}]'   # each Figure-out ticket's decision doc — the decisions' one home
+jt get /api/projects/$P/ticket-plan | jq '.decisions'               # every Figure-out ticket, with its decision doc (doc.docKey) or null — still open
 jt get /api/projects/$P/ticket-plan                                  # what an earlier run already drafted
 ```
+
+**The decision docs are what you build from.** Read every one in full
+(`jt get /api/documents/DOC-n`): what was decided, why, and what it rules out.
+They are the decisions' one home — the spec cites them and each draft names
+the ones it implements; neither restates them. A plan from before decision docs
+keeps its decisions in the resolutions: read those the same way, and cite the
+ticket instead.
 
 When research sits directly before the plan in its graph, read what it delivered
 alongside the plan's own docs — its outcome (instruction, summary, every document it
@@ -56,9 +63,13 @@ read G NODE < <(jt get /api/projects/$P/graph | jq -r '"\(.graph.key // "") \(.n
 jt get /api/documents/<findings[].documentKey>     # or an outcome product's DOC-n
 ```
 
-A plan ticket still open is a decision not yet made: build around it only if
-it doesn't change the shape; otherwise leave the affected work out and say so
-in §7. You are cd'd into the repo: find the code each decision touches, what
+A **Figure-out still open** (a `decisions` row with no `doc`, or not
+`finished`) is a decision not yet made. Draft no work that rests on it — not
+even a guess — and leave it out: the ticket plan lists it as an `info`
+problem, the spec says what waits on it, and §7 names it as work left out.
+Other open plan tickets (supporting research, a prototype): build around one
+only if it doesn't change the shape; otherwise leave the affected work out and
+say so in §7. You are cd'd into the repo: find the code each decision touches, what
 already exists, and how large each change really is.
 
 Done when you can name every change the destination needs, the area of code
@@ -67,9 +78,13 @@ each lands in, and its rough size in changed lines.
 ## 2. Write the spec
 
 One doc on the plan, labelled `spec`, following `to-jdoc` (status `draft`).
-It states what will be built and why, from the plan's decisions; it links the
-deciding tickets rather than restating them. If a `spec` doc is already on
-the plan, revise that one (`to-jdoc` → Revise) instead of adding another.
+It states what will be built and why, from the plan's decisions, and **cites
+each decision doc it builds on by key** (`DOC-n`, with its title) where it
+uses it — every decision doc on the plan appears in the spec, or the spec says
+why it doesn't apply. It links the decisions rather than restating them. A
+section **Left out** names each Figure-out still open and the work that waits
+on it. If a `spec` doc is already on the plan, revise that one (`to-jdoc` →
+Revise) instead of adding another.
 
 ## 3. Cut the builds
 
@@ -97,6 +112,9 @@ hold in their head, verifiable on its own. Size it by its diff:
   merged. The human chooses the base at Move on, so write the upstream it
   expects to stack on in its note. Builds that don't need each other's code
   come off the plan side by side.
+- **Size here, not later.** A build project's Build with Fable can still
+  split a build that grows past a reviewable slice once it runs — that is the
+  fallback, not a reason to cut loosely now.
 - **No Review or Plan review nodes.** A build reviews its own work inside
   its run, so a Review node after it would review it twice; the graph
   refuses one (400). Where a build deserves more review than its run gives,
@@ -152,12 +170,17 @@ slicing and the ticket body (§3 vertical slices, §5 template); skip its quiz
 step — the Ticket plan tab is where the human answers. Every draft is work an
 agent or the human does in its build: `type` explicit (`story`, `task`, `bug`,
 `docs`, …), exactly one of `afk`/`hitl`, a description that cites the spec's
-`DOC-n`, checkable `acceptanceCriteria`.
+`DOC-n` **and names the decision docs it implements** — a line
+`**Implements:** DOC-a (<title>), DOC-b (<title>)` — and checkable
+`acceptanceCriteria`. A draft that implements no decision (a prefactor, a
+docs ticket) says `**Implements:** no decision — <why>`. The Ticket plan tab
+reads the keys off the description (`drafts[].decisions`), so write them as
+`DOC-n`.
 
 ```jsonc
 { "tickets": [
   { "title": "Persist the cart", "project": "PROJ-3", "plannedFor": "<B1>",
-    "type": "story", "labels": ["afk"], "description": "…DOC-12…", "acceptanceCriteria": ["…"] },
+    "type": "story", "labels": ["afk"], "description": "…spec DOC-12…\n\n**Implements:** DOC-9 (Cart storage)", "acceptanceCriteria": ["…"] },
   { "title": "Edit quantities", "project": "PROJ-3", "plannedFor": "<B2>",
     "type": "story", "labels": ["afk"], "blockedBy": ["Persist the cart"], "acceptanceCriteria": ["…"] }
 ] }
@@ -174,13 +197,15 @@ upstream would leave two builds waiting on each other. An import with a bad
 ## 6. Check it
 
 ```bash
-jt get /api/projects/$P/ticket-plan | jq '{builds: [.builds[] | {title, drafts: (.drafts | length), after}], unplaced: (.unplaced | length), problems}'
+jt get /api/projects/$P/ticket-plan | jq '{builds: [.builds[] | {title, drafts: [.drafts[] | {key, decisions}], after}], unplaced: (.unplaced | length), problems}'
 ```
 
 `problems` are warnings for the human, never refusals. Fix each `warning`
 (a proposed build with no drafts, a draft whose build is gone, a blocker in a
 build that isn't upstream); an `info` may stand when you meant it (a draft
-waiting on a plan ticket still open). Done when every build has drafts and every warning
+waiting on a plan ticket still open, a Figure-out still open, a draft that
+implements no decision and says so). A draft that names no decision doc
+because you forgot is fixed, not left. Done when every build has drafts and every warning
 left is one you intend.
 
 **Revising an earlier ticket plan** (§1 found one): change it in place.
@@ -199,9 +224,11 @@ jt put /api/graphs/$G @shape.json | jq .problems
 ## 7. Report back — last
 
 ```bash
-jt post /api/projects/$P/ticket-plan/built '{"summary": "<one line: N builds (sizes), what stacks on what, anything left out>"}'
+jt post /api/projects/$P/ticket-plan/built '{"summary": "<one line: N builds (sizes), what stacks on what; left out: TICK-n Figure out: … (still open), …>"}'
 ```
 
-This unlocks the tab. Then reply with a few lines — each build with its
-slice and size, what stacks on what, and any build whose note asks for
-extra review — and stop. The build projects, Approve and every Move on are the human's.
+The summary names **every Figure-out still open** by key and title as work
+left out (or says `left out: nothing`). This unlocks the tab. Then reply with
+a few lines — each build with its slice and size, what stacks on what, any
+build whose note asks for extra review, and the Figure-outs left out — and
+stop. The build projects, Approve and every Move on are the human's.

@@ -62,7 +62,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | GET | `/api/graphs/:id/nodes/:nodeId/briefing` | What stands before a node — every upstream's state (a research upstream's `project.research`: instruction, findings, outcomes, missing tickets, run/outcome still out) and `flags` (warnings only, never a gate); `?stackOn=` previews a base |
 | POST | `/api/graphs/:id/nodes/:nodeId/enter` | **Move on** `{note?, stackOn?}`: always works, starts nothing — creates a proposed node's project, records the base, keeps the briefing |
 | GET | `/api/projects/:id/graph` | The graph and node a project sits in, with the projects before and after it (`{graph: null}` when none) |
-| GET | `/api/projects/:id/ticket-plan` | A plan project's ticket plan: its graph, proposed builds with their drafts, the reviews after them, problems |
+| GET | `/api/projects/:id/ticket-plan` | A plan project's ticket plan: its graph, proposed builds with their drafts (each with the decision docs it names, `decisions`), the reviews after them, the plan's `decisions` (each Figure-out with its decision doc or none yet), problems |
 | POST | `/api/projects/:id/ticket-plan/graph` | Get-or-create the plan's graph → `{graph, planNodeId, created}` |
 | POST / DELETE | `/api/projects/:id/ticket-plan/build` | Dispatch / cancel the Fable `/jplan-to-jtickets` session that drafts the ticket plan |
 | POST | `/api/projects/:id/ticket-plan/built` | That session reports back `{summary?}` |

@@ -8,12 +8,13 @@
 // session (`ticketplan:build`, prompt layers applied), `project.ticketPlanBuild`
 // marks it in progress, POST …/ticket-plan/built clears it, DELETE …/build
 // cancels it and closes the pane.
-import type { Project, Store, Ticket } from './store'
+import { isFinishedStatus, type Project, type Store, type Ticket } from './store'
 import { assembleTicketPlan, approvableBuilds, plannedForProblem, type TicketPlanView } from '../../app/utils/ticketPlan'
 import { graphOfProject, type Graph, type GraphView } from '../../app/utils/graphs'
 import { projectTypeNoun } from '../../app/utils/projectType'
 import { createNodeProject, ensureGraphAround, graphView } from './graphs'
 import { findByRef } from './ids'
+import { planDecisionRows } from '../../app/utils/decisionDocs'
 
 export interface TicketPlan extends TicketPlanView {
   project: { id: string; key: string; title: string; mode: string; repo: string }
@@ -26,12 +27,14 @@ export interface TicketPlan extends TicketPlanView {
 /**
  * The ticket plan of a plan project: its graph, the proposed builds with the
  * drafts planned for each (and each node's note — what the slice is, how
- * large), the reviews after them, drafts that lost their node, and the
+ * large), the reviews after them, drafts that lost their node, the plan's
+ * decisions (each Figure-out with its decision doc, or still open), and the
  * warnings worth reading before approve. Read-only, no git or gh.
  */
 export function ticketPlanOf(store: Store, project: Project): TicketPlan {
   const graph = graphOfProject(store.graphs, project.id)?.graph ?? null
-  const view = assembleTicketPlan({ project, graph, tickets: store.tickets, projects: store.projects })
+  const decisions = planDecisionRows(project, store.tickets, store.docs, isFinishedStatus)
+  const view = assembleTicketPlan({ project, graph, tickets: store.tickets, projects: store.projects, decisions })
   return {
     project: { id: project.id, key: project.key, title: project.title, mode: project.mode, repo: project.repo },
     graph: graph ? graphView(store, graph) : null,

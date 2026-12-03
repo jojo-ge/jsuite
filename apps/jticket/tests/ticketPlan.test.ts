@@ -4,6 +4,7 @@ import {
   assembleTicketPlan,
   draftError,
   isDraftTicket,
+  namedDocs,
   plannedForProblem,
   type DraftTicketLike,
 } from '../app/utils/ticketPlan'
@@ -84,6 +85,55 @@ describe('a draft', () => {
     expect(ticketIsRecordOnly(store, d as StoreTicket)).toBe(true)
     expect(ticketIsFrontier(d as StoreTicket, [d as StoreTicket], null)).toBe(false)
     expect(ticketIsFrontier(plain as StoreTicket, [plain as StoreTicket], null)).toBe(true)
+  })
+})
+
+describe("the plan's decision docs", () => {
+  const row = (key: string, docKey: string | null, finished = !!docKey) => ({
+    ticketId: key.toLowerCase(),
+    ticketKey: key,
+    ticketTitle: `Figure out: ${key}`,
+    finished,
+    doc: docKey ? { docKey, title: `${docKey} title`, url: `/e/${docKey}` } : null,
+  })
+  const g = graph([node('pn', 'plan', 'plan'), node('b1', 'standard')], [['pn', 'b1']])
+  const decisions = [row('TICK-20', 'DOC-1'), row('TICK-21', 'DOC-12'), row('TICK-22', null, false)]
+
+  it('reads whole DOC keys only', () => {
+    expect(namedDocs('Implements: DOC-12 (storage)', ['DOC-1', 'DOC-12'])).toEqual(['DOC-12'])
+    expect(namedDocs('see doc-1, and DOC-12.', ['DOC-1', 'DOC-12'])).toEqual(['DOC-1', 'DOC-12'])
+    expect(namedDocs('DOC-123 and XDOC-1', ['DOC-1', 'DOC-12'])).toEqual([])
+  })
+
+  it('carries the decisions and names the ones each draft implements, from its description or criteria', () => {
+    const p = assembleTicketPlan({
+      project: { id: 'plan' },
+      graph: g,
+      tickets: [
+        t('TICK-2', { plannedFor: 'b1', description: '**Implements:** DOC-1 (storage)' }),
+        t('TICK-3', { plannedFor: 'b1', acceptanceCriteria: ['DOC-12 holds'] }),
+      ],
+      projects,
+      decisions,
+    })
+    expect(p.decisions).toEqual(decisions)
+    expect(p.builds[0]!.drafts.map((d) => [d.key, d.decisions])).toEqual([['TICK-2', ['DOC-1']], ['TICK-3', ['DOC-12']]])
+  })
+
+  it('names a Figure-out still open as work left out, and a draft that names no decision doc', () => {
+    const p = assembleTicketPlan({ project: { id: 'plan' }, graph: g, tickets: [t('TICK-2', { plannedFor: 'b1' }), t('TICK-3', { plannedFor: 'b1', description: 'DOC-1' })], projects, decisions })
+    const info = p.problems.filter((x) => x.level === 'info')
+    expect(info.map((x) => x.ticket)).toEqual(['TICK-22', 'TICK-2'])
+    expect(info[0]!.message).toMatch(/still open — the work it decides is left out/)
+    expect(info[1]).toMatchObject({ nodeId: 'b1' })
+    expect(info[1]!.message).toMatch(/names none of the plan's decision docs/)
+    expect(p.problems.some((x) => x.level === 'warning')).toBe(false)
+  })
+
+  it('asks nothing of drafts while the plan has no decision doc', () => {
+    const p = assembleTicketPlan({ project: { id: 'plan' }, graph: g, tickets: [t('TICK-2', { plannedFor: 'b1' })], projects, decisions: [row('TICK-22', null, false)] })
+    expect(p.problems.map((x) => x.ticket)).toEqual(['TICK-22'])
+    expect(assembleTicketPlan({ project: { id: 'plan' }, graph: g, tickets: [t('TICK-2', { plannedFor: 'b1' })], projects }).problems).toEqual([])
   })
 })
 
@@ -174,6 +224,9 @@ describe('the ticketplan:build prompt', () => {
     expect(text).toContain('POST http://localhost:43000/api/projects/PROJ-1/ticket-plan/built')
     expect(text).toContain('~/code/cart')
     expect(text).toContain('Propose only')
+    expect(text).toContain('citing each decision doc it builds on')
+    expect(text).toContain('naming the decision docs it implements')
+    expect(text).toContain('names every Figure-out still open as work left out')
     expect(text).not.toMatch(/[{}\n]/)
   })
 

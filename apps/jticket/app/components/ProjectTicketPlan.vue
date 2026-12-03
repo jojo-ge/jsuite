@@ -266,6 +266,10 @@ const blockerColor = (where: string) => (where === 'done' ? 'success' : where ==
               <UIcon name="i-lucide-lock" class="size-3" />
               <UBadge v-for="x in d.blockedBy" :key="x.key" :color="blockerColor(x.where)" variant="outline" size="sm" :title="x.title">{{ x.key }}</UBadge>
             </span>
+            <span v-if="d.decisions?.length" class="flex flex-wrap items-center gap-1 text-xs text-muted" title="The decision docs this draft implements">
+              <UIcon name="i-lucide-scale" class="size-3" />
+              <UBadge v-for="k in d.decisions" :key="k" color="neutral" variant="outline" size="sm" :to="`/docs/${k}`">{{ k }}</UBadge>
+            </span>
             <UDropdownMenu v-if="editable" :items="draftMenu(d, b.nodeId)" :content="{ align: 'end' }">
               <UButton class="ml-auto" icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" aria-label="Draft actions" />
             </UDropdownMenu>
