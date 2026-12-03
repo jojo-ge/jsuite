@@ -21,7 +21,7 @@ afterAll(async () => {
 
 describe('arming the creator side at share time', () => {
   it('first share arms project.share and stamps pre-existing entities with the creator side', async () => {
-    const project = await ok(A, 'POST', '/api/projects', { title: 'Billing revamp' })
+    const project = await ok(A, 'POST', '/api/projects', { mode: 'standard', title: 'Billing revamp' })
     const preTicket = await ok(A, 'POST', '/api/tickets', { title: 'pre-share ticket', projectId: project.id })
     await ok(A, 'POST', `/api/tickets/${preTicket.id}/comments`, { author: 'jo', body: 'before the share' })
     const preDoc = await ok(A, 'POST', '/api/docs', { title: 'pre-share doc', projectId: project.id })
@@ -50,7 +50,7 @@ describe('arming the creator side at share time', () => {
   })
 
   it("requires the coworker's name on first share; a re-share keeps it without one", async () => {
-    const project = await ok(A, 'POST', '/api/projects', { title: 'Search relaunch' })
+    const project = await ok(A, 'POST', '/api/projects', { mode: 'standard', title: 'Search relaunch' })
     const nameless = await api(A, 'POST', `/api/projects/${project.id}/share`, { sharedKey: 'SRCH' })
     expect(nameless.status).toBe(400)
     expect(nameless.body.statusMessage ?? nameless.body.message).toMatch(/name/i)
@@ -62,7 +62,7 @@ describe('arming the creator side at share time', () => {
   })
 
   it('refuses to share a project this machine imported — the share is the creator’s', async () => {
-    const project = await ok(A, 'POST', '/api/projects', { title: 'Payments' })
+    const project = await ok(A, 'POST', '/api/projects', { mode: 'standard', title: 'Payments' })
     const { share } = await ok(A, 'POST', `/api/projects/${project.id}/share`, { sharedKey: 'PAY', peerName: 'Ana' })
     const { project: imported } = await ok(B, 'POST', '/api/shares/import', {
       fragment: share.link.split('#')[1]!,

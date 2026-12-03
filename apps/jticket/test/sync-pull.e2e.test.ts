@@ -82,7 +82,7 @@ let projectB: { id: string }
 describe('pull flow end-to-end', () => {
   it('an approved pull lands the peer half on the importer, with the change summary', async () => {
     // The creator's board: a project, two tickets, a doc with a body.
-    projectA = await api(A, 'POST', '/api/projects', { title: 'Cart rework', description: 'the plan' })
+    projectA = await api(A, 'POST', '/api/projects', { mode: 'standard', title: 'Cart rework', description: 'the plan' })
     await api(A, 'POST', '/api/tickets', { title: 'Persist the cart', projectId: projectA.id, description: 'big'.repeat(20_000) })
     await api(A, 'POST', '/api/tickets', { title: 'Wire the totals endpoint', projectId: projectA.id })
     await api(A, 'POST', '/api/docs', {

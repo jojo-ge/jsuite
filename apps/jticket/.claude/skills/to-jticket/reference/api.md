@@ -144,7 +144,8 @@ POST /api/projects
 { "title": "Checkout",                  // required
   "description": "Everything payments-related",
   "repo": "~/code/my-repo",             // the codebase this project belongs to
-  "mode": "standard" }                  // or "plan" / "predeploy" / "research" (below); anything else → "standard"
+  "mode": "standard" }                  // required: "standard" (a build) or "plan" / "predeploy" / "research" (below);
+                                        // no mode, or one jTicket doesn't know, → 400 naming the valid modes
                                         // ("todo" has its own endpoint below — don't POST it here)
 ```
 
@@ -502,6 +503,8 @@ that resolves references by **title**, which is what makes it usable before any 
 → 201 { "projects": [...], "tickets": [...] }   // with generated keys
 ```
 
+- Every project entry names its `mode`, as `POST /api/projects` does: one with no mode
+  or an unknown one refuses the whole import (400) and creates nothing.
 - Both arrays are optional. Order within the call does not matter: projects are
   created, then tickets, then `blockedBy` edges are wired in a second pass — so a
   ticket may block-reference one declared later in the same array.

@@ -159,7 +159,7 @@ ups`) — find it by title, create it when there isn't one:
 ```sh
 jt projects --json | jq -r '.[] | select(.title == "PROJ-7 follow ups") | .key'
 # none → create it on the same repo (no integration branch; the human cuts one when they pick it up)
-jt post /api/projects '{"title": "PROJ-7 follow ups", "repo": "<repoPath>", "description": "Out-of-scope findings from PROJ-7 reviews — agreed by every reviewer, left for later so the run stayed on task."}'
+jt post /api/projects '{"title": "PROJ-7 follow ups", "mode": "standard", "repo": "<repoPath>", "description": "Out-of-scope findings from PROJ-7 reviews — agreed by every reviewer, left for later so the run stayed on task."}'
 ```
 
 The title match can return several keys when duplicate follow-ups projects

@@ -105,7 +105,7 @@ See **/api-guide** in the running app. Summary:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET/POST | `/api/projects` | List / create projects |
+| GET/POST | `/api/projects` | List / create projects (a new project names its `mode` — no mode, or an unknown one, is a 400 naming the modes) |
 | GET/PATCH/DELETE | `/api/projects/:id` | Read / update / delete a project (id or key) |
 | GET/POST | `/api/tickets` | List (`?projectId=`, `?status=`, `?finished=true`, `?since=`) / create tickets |
 | GET/PATCH/DELETE | `/api/tickets/:id` | Read / update / delete a ticket (id or key) |
@@ -122,11 +122,12 @@ See **/api-guide** in the running app. Summary:
 
 `POST /api/import` authors an entire breakdown in one call. Reference each ticket's
 `project` by **title or key**, and `blockedBy` by ticket **title or key** — generated
-ids are resolved for you after everything is created. `projects` is optional.
+ids are resolved for you after everything is created. `projects` is optional; each
+entry names its `mode` (`standard` is a build), and one without refuses the whole import.
 
 ```bash
 curl -s http://localhost:43000/api/import -H 'content-type: application/json' -d '{
-  "projects": [{ "title": "Checkout", "description": "Everything payments-related" }],
+  "projects": [{ "title": "Checkout", "description": "Everything payments-related", "mode": "standard" }],
   "tickets": [
     { "title": "Add cart schema", "description": "Persist a cart.", "type": "task", "labels": ["afk"],
       "project": "Checkout", "acceptanceCriteria": ["Survives refresh"] },

@@ -63,7 +63,7 @@ describe('relay config from sync.json (no env)', () => {
     // There is no room to register any more: a room is a broadcast topic named
     // by its id, so a share is usable the moment it is cut. That the fictitious
     // project above is unreachable must not stop the link being minted.
-    const project = await api(A, 'POST', '/api/projects', { title: 'Wizard-wired' })
+    const project = await api(A, 'POST', '/api/projects', { mode: 'standard', title: 'Wizard-wired' })
     const { share } = await api(A, 'POST', `/api/projects/${project.id}/share`, { sharedKey: 'WIZ', peerName: 'Bo' })
     expect(share.link).toContain('#')
     expect(share.status).toBe('active')
@@ -80,7 +80,7 @@ describe('no relay configured anywhere', () => {
 
   it('a pull refuses with a clear 503 naming the wizard — no crash', async () => {
     // B imports A's share so it holds the pulling (importer) side.
-    const project = await api(A, 'POST', '/api/projects', { title: 'Unreachable' })
+    const project = await api(A, 'POST', '/api/projects', { mode: 'standard', title: 'Unreachable' })
     const { share } = await api(A, 'POST', `/api/projects/${project.id}/share`, { sharedKey: 'FAR', peerName: 'Bo' })
     const imported = await api(B, 'POST', '/api/shares/import', { fragment: share.link.split('#')[1], peerName: 'Ana' })
 

@@ -21,7 +21,7 @@ afterAll(async () => {
 
 /** Share a fresh project on `instance` under `sharedKey` → the link's fragment. */
 async function shareOut(instance: Instance, title: string, sharedKey: string): Promise<string> {
-  const project = await ok(instance, 'POST', '/api/projects', { title })
+  const project = await ok(instance, 'POST', '/api/projects', { mode: 'standard', title })
   const { share } = await ok(instance, 'POST', `/api/projects/${project.id}/share`, { sharedKey, peerName: 'Bo' })
   return share.link.split('#')[1]!
 }
@@ -48,7 +48,7 @@ describe('importing a share link across two instances', () => {
   })
 
   it('re-importing a re-armed link lands on the same project with the fresh room', async () => {
-    const projectA = await ok(A, 'POST', '/api/projects', { title: 'Search relaunch' })
+    const projectA = await ok(A, 'POST', '/api/projects', { mode: 'standard', title: 'Search relaunch' })
     const first = await ok(A, 'POST', `/api/projects/${projectA.id}/share`, { sharedKey: 'SRCH', peerName: 'Bo' })
     const imported = await ok(B, 'POST', '/api/shares/import', {
       fragment: first.share.link.split('#')[1]!,

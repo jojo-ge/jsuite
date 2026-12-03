@@ -87,11 +87,32 @@ export type ProjectMode = 'standard' | 'plan' | 'todo' | 'predeploy' | 'prreview
 
 const PROJECT_MODES: ProjectMode[] = ['plan', 'todo', 'predeploy', 'prreview', 'planreview', 'monitor', 'research']
 
+// How a stored project, bundle or peer's mode reads: an unknown or missing one
+// loads as 'standard', as it always has. A NEW project gets no such fallback
+// (newProjectMode, below).
 export function coerceProjectMode(mode: unknown): ProjectMode {
+  return newProjectMode(mode).mode ?? 'standard'
+}
+
+// The modes a caller is told to choose from when it names none or an unknown
+// one. 'todo' and 'monitor' are known (newProjectMode accepts them, and the
+// create route answers a monitor with its own 400) but each has its own way
+// in — POST /api/projects/todo, running the monitor — so they aren't offered.
+export const NEW_PROJECT_MODES: ProjectMode[] = ['standard', 'plan', 'research', 'predeploy', 'prreview', 'planreview']
+
+// The mode a NEW project is made with — POST /api/projects and the import's
+// project entries. Unlike coerceProjectMode (which keeps stored projects,
+// bundles and peers loading as they always have), nothing falls back to
+// 'standard' here: a caller that never chose a type is refused, so "figure it
+// out" work doesn't quietly land in a build. 'wayfinder' still reads as plan.
+export function newProjectMode(mode: unknown): { mode: ProjectMode; problem?: undefined } | { mode?: undefined; problem: string } {
+  const valid = `one of ${NEW_PROJECT_MODES.join(', ')}`
+  if (mode === undefined || mode === null || mode === '') return { problem: `a new project must name its mode — ${valid}` }
   // Plan mode's old name: stores, bundles, peers and API callers from before
   // the rename still say 'wayfinder'.
-  if (mode === 'wayfinder') return 'plan'
-  return PROJECT_MODES.includes(mode as ProjectMode) ? (mode as ProjectMode) : 'standard'
+  if (mode === 'wayfinder') return { mode: 'plan' }
+  if (mode === 'standard' || PROJECT_MODES.includes(mode as ProjectMode)) return { mode: mode as ProjectMode }
+  return { problem: `unknown project mode ${JSON.stringify(mode)} — ${valid}` }
 }
 
 export interface Project {

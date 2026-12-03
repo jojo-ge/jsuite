@@ -5,7 +5,7 @@ const importExample =`curl -s http://localhost:43000/api/import \\
   -H 'content-type: application/json' \\
   -d '{
   "projects": [
-    { "title": "Checkout", "description": "Everything payments-related" }
+    { "title": "Checkout", "description": "Everything payments-related", "mode": "standard" }
   ],
   "tickets": [
     {
@@ -31,7 +31,7 @@ const importExample =`curl -s http://localhost:43000/api/import \\
 const endpoints = [
   { m: 'GET', p: '/api/projects', d: 'List projects (?repo= narrows to one codebase — path, ~/…, or slug); rows carry derived repoPath' },
   { m: 'POST', p: '/api/projects/todo', d: "Get-or-create a codebase's TODO project { repo } — idempotent, one todo-mode project per codebase" },
-  { m: 'POST', p: '/api/projects', d: 'Create a project { title, description, mode?, repo?, integrationBranch?, vars?, starred? } — vars are its own name → value settings (e.g. { slot_environment: "1" }), named in every hand-off and explained by the worktree guide of its codebase; starred is legacy and read by nothing; mode "planreview" takes { plan: PROJ-n } instead of a repo; mode "research" needs a repo and takes { research: { outcome } } — the outcome instruction, free-form (PATCH changes it; nothing moves into or out of the mode)' },
+  { m: 'POST', p: '/api/projects', d: 'Create a project { title, description, mode, repo?, integrationBranch?, vars?, starred? } — mode is required (standard is a build; none, or an unknown one, is a 400 naming the modes; wayfinder reads as plan); vars are its own name → value settings (e.g. { slot_environment: "1" }), named in every hand-off and explained by the worktree guide of its codebase; starred is legacy and read by nothing; mode "planreview" takes { plan: PROJ-n } instead of a repo; mode "research" needs a repo and takes { research: { outcome } } — the outcome instruction, free-form (PATCH changes it; nothing moves into or out of the mode)' },
   { m: 'GET', p: '/api/projects/:id', d: 'Get one project (id or key) + its tickets' },
   { m: 'PATCH', p: '/api/projects/:id', d: "Update a project; `prompts` merges per kind (a kind set to '' falls back to the global default). `vars` merges per name ('' or null drops one; letters, digits and _ only; 400 for a name that shadows a built-in prompt variable). `hidden: true` parks it in its type page's Backlog (view only — tickets and loops carry on); `position` is its place in the manual order (null = never placed, sorts first)" },
   { m: 'PUT', p: '/api/projects/order', d: 'Renumber the order the type pages show { ids: [top, …] } — each named project gets position = its index; others keep theirs' },
