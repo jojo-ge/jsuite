@@ -782,8 +782,9 @@ flagged as waiting on you while the grilling asks. Journaled as run kind
 
 **Produce outcome**: `GET /api/projects/:id/outcome` is the confirmation, read
 only — `{instruction, findings: [{docKey, title, documentKey, url, tickets}],
-missing: [{key, title, why: open|never-run|no-findings}], model, effort,
-blocker, running, records}` (`outcomeConfirmation`,
+missing: [{key, title, why: open|never-run|no-findings}], sources: [{ticketId,
+ticketKey, title, status, buildKey, copy: {ticketKey, …}, doc: {docKey, url} |
+null}], model, effort, blocker, running, records}` (`outcomeConfirmation`,
 `app/utils/researchOutcome.ts`). `POST …/outcome {confirm: true}` (400
 without it) dispatches one session — prompt kind `research:outcome`, Opus 5.5
 high (`JTICKET_RESEARCH_OUTCOME_MODEL`/`_EFFORT`), role `research-outcome` —
@@ -801,6 +802,21 @@ it (`linked`); any other — a cancelled session finishing anyway, none out, no
 mode on, its integration branch cut, or a ticket in progress or picked up.
 `DELETE …/outcome` cancels (mark off, pane
 closed, reports kept). Server `server/utils/researchOutcome.ts`.
+
+**Amending the sources** (TICK-1269): `sources` are the build tickets still
+open, on a build not marked done, that one of the project's research
+questions was copied up from (Copy up), each with its copy and the copy's
+findings document (`researchCopySources`, `app/utils/planningWork.ts`). The
+outcome prompt lists them after every layer (`outcomeSourcesNote`), and the
+session amends each with `POST …/outcome/amend {ticket, comment,
+description?, acceptanceCriteria?}`: jTicket posts the comment, authored
+`PROJ-n outcome`, with a link to the findings document and the copy, and
+replaces description / criteria only when sent (`amendCopySource`). Status,
+labels, blockers and assignee are never touched; nothing is recorded on the
+project and no session needs to be out. 400 for a ticket none of the
+project's questions was copied from or a bad body, 409 off a research
+project, on a share's other side, for a finished source or one on a build
+marked done (`researchAmendProblem`) → `{ticket, doc, copy, described, at}`.
 
 **Where it shows**: the research page's rows, a card on `/running` while a run
 or outcome session is out (and after a run that ended with follow-ups filed,

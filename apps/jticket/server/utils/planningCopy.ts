@@ -185,11 +185,11 @@ export function amendCopySource(
   if (ticket.transfer === 'pending') return { ok: false, status: 409, error: `${ticket.key} is being handed over — it is frozen until that settles` }
 
   const comment = typeof body.comment === 'string' ? body.comment.trim() : ''
-  if (!comment) return { ok: false, status: 400, error: 'comment says what the decision decided for this ticket' }
-  if (comment.length > AMEND_COMMENT_MAX) return { ok: false, status: 400, error: `comment is over ${AMEND_COMMENT_MAX} characters — link the decision doc rather than repeat it` }
+  if (!comment) return { ok: false, status: 400, error: 'comment says what the decision or the findings settled for this ticket' }
+  if (comment.length > AMEND_COMMENT_MAX) return { ok: false, status: 400, error: `comment is over ${AMEND_COMMENT_MAX} characters — link the decision or findings document rather than repeat it` }
   let description: string | null = null
   if (body.description !== undefined && body.description !== null) {
-    if (typeof body.description !== 'string' || !body.description.trim()) return { ok: false, status: 400, error: 'description is the whole rewritten description — leave it out when the decision changes nothing' }
+    if (typeof body.description !== 'string' || !body.description.trim()) return { ok: false, status: 400, error: 'description is the whole rewritten description — leave it out when nothing changes the work' }
     if (body.description.length > AMEND_DESCRIPTION_MAX) return { ok: false, status: 400, error: `description is over ${AMEND_DESCRIPTION_MAX} characters` }
     description = body.description.trim()
   }

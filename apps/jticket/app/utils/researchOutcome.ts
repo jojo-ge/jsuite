@@ -4,7 +4,9 @@
 // **Produce outcome** button never runs by itself: pressing it shows what is
 // about to happen (outcomeConfirmation) — the instruction verbatim, the
 // findings documents the session will read, the tickets still open or never
-// run (what the outcome will be missing), the model — and only on confirm is
+// run (what the outcome will be missing), the build tickets its questions were
+// copied up from (which the session amends from the findings), the model —
+// and only on confirm is
 // ONE session dispatched (prompt kind `research:outcome`, Opus 5.5 high). It
 // reads the brief, the instruction and every findings document with their
 // sources, does what the instruction asks (a summary document, a PRD, a plan
@@ -23,6 +25,7 @@
 // the confirmation modal and the Overview tab read it alike. See
 // tests/researchOutcome.test.ts.
 import { byTicketKey as byKey, isTicketFinished } from './autoLoop'
+import type { CopySource } from './planningWork'
 import { isDraftTicket } from './ticketPlan'
 
 /** The outcome session out — what Cancel closes. */
@@ -115,6 +118,13 @@ export interface OutcomeConfirmation {
   instruction: string
   findings: OutcomeFinding[]
   missing: OutcomeMissing[]
+  /**
+   * The build tickets, still open on a build nobody marked done, that the
+   * project's research questions were copied up from — each with its copy's
+   * findings document. The session amends each (researchCopySources,
+   * app/utils/planningWork.ts; POST …/outcome/amend).
+   */
+  sources: CopySource[]
   model: string
   effort: string
   /** Why it can't be produced right now (a 409) — null when it can. */
@@ -199,12 +209,14 @@ export function outcomeConfirmation(
   tickets: readonly TicketLike[],
   docs: readonly DocLike[],
   runner: { model: string; effort: string },
+  sources: readonly CopySource[] = [],
 ): OutcomeConfirmation {
   const findings = outcomeFindings(tickets, docs)
   return {
     instruction: project.research?.outcome ?? '',
     findings,
     missing: outcomeMissing(tickets),
+    sources: [...sources],
     model: runner.model,
     effort: runner.effort,
     blocker: outcomeBlocker(project, findings.length),

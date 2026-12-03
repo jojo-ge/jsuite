@@ -8,6 +8,7 @@
 // guarded, framed and laid out exactly like a button press. They throw h3
 // errors; callers that must not throw catch them.
 import type { Store, Ticket, Project } from './store'
+import type { CopySource } from '../../app/utils/planningWork'
 import {
   resolveBuildPlanPrompt,
   resolveTicketPlanPrompt,
@@ -463,8 +464,8 @@ export function retroPrompt(store: Store, project: Project): string {
 }
 
 /** A research project's Produce outcome hand-off (`research:outcome`), layers 2–5 applied, telling the session its id. */
-export function researchOutcomePrompt(store: Store, project: Project, sessionId: string): string {
-  return resolveResearchOutcomePrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project), sessionId)
+export function researchOutcomePrompt(store: Store, project: Project, sessionId: string, sources: readonly CopySource[] = []): string {
+  return resolveResearchOutcomePrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project), sessionId, sources)
 }
 
 /** The integration branch's connect hand-off (`worktree:connect`), layers 2–5 applied. */

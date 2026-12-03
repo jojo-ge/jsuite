@@ -23,7 +23,9 @@
 // it lists the plan's sources (planCopySources) — each build ticket still open
 // that one of its tickets was copied from — and amends each from the decision
 // that covers it: a comment with the decision doc, the description rewritten
-// where the decision changes the work.
+// where the decision changes the work. A research project's Produce outcome
+// does the same from its findings (researchCopySources,
+// server/utils/researchOutcome.ts), skipping a build marked done.
 //
 // Pure: no Nuxt, no store, no I/O — tests/planningWork.test.ts. The store
 // side is server/utils/planningCopy.ts.
@@ -234,18 +236,67 @@ export function ticketCopyIndex(
 export const AMEND_COMMENT_MAX = 4_000
 export const AMEND_DESCRIPTION_MAX = 20_000
 
-/** A build ticket still open that one of the plan's tickets was copied from. */
-export interface PlanCopySource {
+/** A decision or findings document, as a source's amendment links it. */
+export type CopyDocRef = { docKey: string; url: string }
+
+/**
+ * A build ticket still open that one of a plan's or research project's
+ * tickets was copied from — what that project's last step amends.
+ */
+export interface CopySource {
   ticketId: string
   ticketKey: string
   title: string
   status: string
   /** The build it sits on. */
   buildKey: string
-  /** Its copy on the plan. */
+  /** Its copy on the plan or research project. */
   copy: { ticketId: string; ticketKey: string; title: string; status: string }
-  /** The copy's decision doc — the decision that covers the source; null while it has none. */
-  doc: { docKey: string; url: string } | null
+  /**
+   * What covers the source: on a plan, the copy's decision doc; on a research
+   * project, the copy's findings document. null while it has none.
+   */
+  doc: CopyDocRef | null
+}
+/** A plan's source. */
+export type PlanCopySource = CopySource
+
+type SourceTicketLike = CopyTicketLike & { title: string; plannedFor?: string | null }
+
+/**
+ * The sources of the project `owner`, in the source's key order: for each of
+ * its tickets (drafts left out) copied from a ticket that still exists, is
+ * still open and sits on a build `keepBuild` takes, that ticket, its copy and
+ * what `docOf` says covers it.
+ */
+function copySourcesOf<T extends SourceTicketLike>(
+  owner: { id: string },
+  tickets: readonly T[],
+  projects: readonly { id: string; key: string; doneAt?: string | null }[],
+  docOf: (copy: T) => CopyDocRef | null | undefined,
+  keepBuild: (build: { doneAt?: string | null } | undefined) => boolean,
+): CopySource[] {
+  const byId = new Map(tickets.map((t) => [t.id, t]))
+  const projectById = new Map(projects.map((p) => [p.id, p]))
+  const out: CopySource[] = []
+  for (const copy of tickets) {
+    if (copy.projectId !== owner.id || copy.plannedFor || !copy.copiedFrom) continue
+    const source = byId.get(copy.copiedFrom.ticketId)
+    if (!source || !isOpen(source) || source.projectId === owner.id) continue
+    const build = source.projectId ? projectById.get(source.projectId) : undefined
+    if (!keepBuild(build)) continue
+    const doc = docOf(copy)
+    out.push({
+      ticketId: source.id,
+      ticketKey: source.key,
+      title: source.title,
+      status: source.status,
+      buildKey: build?.key || copy.copiedFrom.projectKey,
+      copy: { ticketId: copy.id, ticketKey: copy.key, title: copy.title, status: copy.status },
+      doc: doc ? { docKey: doc.docKey, url: doc.url } : null,
+    })
+  }
+  return out.sort((a, b) => keyNumber(a.ticketKey) - keyNumber(b.ticketKey))
 }
 
 /**
@@ -255,25 +306,41 @@ export interface PlanCopySource {
  */
 export function planCopySources(
   plan: { id: string },
-  tickets: readonly (CopyTicketLike & { title: string; plannedFor?: string | null; decisionDoc?: { docKey: string; url: string } | null })[],
+  tickets: readonly (SourceTicketLike & { decisionDoc?: CopyDocRef | null })[],
   projects: readonly { id: string; key: string }[],
 ): PlanCopySource[] {
-  const byId = new Map(tickets.map((t) => [t.id, t]))
-  const projectKey = new Map(projects.map((p) => [p.id, p.key]))
-  const out: PlanCopySource[] = []
-  for (const copy of tickets) {
-    if (copy.projectId !== plan.id || copy.plannedFor || !copy.copiedFrom) continue
-    const source = byId.get(copy.copiedFrom.ticketId)
-    if (!source || !isOpen(source) || source.projectId === plan.id) continue
-    out.push({
-      ticketId: source.id,
-      ticketKey: source.key,
-      title: source.title,
-      status: source.status,
-      buildKey: (source.projectId && projectKey.get(source.projectId)) || copy.copiedFrom.projectKey,
-      copy: { ticketId: copy.id, ticketKey: copy.key, title: copy.title, status: copy.status },
-      doc: copy.decisionDoc ? { docKey: copy.decisionDoc.docKey, url: copy.decisionDoc.url } : null,
-    })
-  }
-  return out.sort((a, b) => keyNumber(a.ticketKey) - keyNumber(b.ticketKey))
+  return copySourcesOf(plan, tickets, projects, (c) => c.decisionDoc, () => true)
+}
+
+/**
+ * A research project's sources — what its Produce outcome amends — in the
+ * source's key order: for each of its research questions copied up from a
+ * build ticket that still exists and is still open, on a build nobody marked
+ * done, that ticket, its copy and the copy's findings document.
+ */
+export function researchCopySources(
+  research: { id: string },
+  tickets: readonly (SourceTicketLike & { findingsDoc?: CopyDocRef | null })[],
+  projects: readonly { id: string; key: string; doneAt?: string | null }[],
+): CopySource[] {
+  return copySourcesOf(research, tickets, projects, (c) => c.findingsDoc, (b) => !b?.doneAt)
+}
+
+/**
+ * Why a research project's outcome may not amend `ticket` — null when it may.
+ * 400: none of the project's tickets was copied up from it; 409: it is
+ * finished, or its build is marked done.
+ */
+export function researchAmendProblem(
+  research: { id: string; key: string },
+  ticket: { id: string; key: string; status: string; projectId: string | null },
+  tickets: readonly { projectId: string | null; plannedFor?: string | null; copiedFrom?: TicketCopiedFrom | null }[],
+  projects: readonly { id: string; key: string; doneAt?: string | null }[],
+): { status: 400 | 409; why: string } | null {
+  const copied = ticket.projectId !== research.id && tickets.some((t) => t.projectId === research.id && !t.plannedFor && t.copiedFrom?.ticketId === ticket.id)
+  if (!copied) return { status: 400, why: `${ticket.key} is not a build ticket ${research.key}'s research was copied up from` }
+  if (!isOpen(ticket)) return { status: 409, why: `${ticket.key} is ${ticket.status} — only a source still open is amended` }
+  const build = ticket.projectId ? projects.find((p) => p.id === ticket.projectId) : undefined
+  if (build?.doneAt) return { status: 409, why: `${ticket.key}'s build ${build.key} is marked done — a finished build's tickets are not amended` }
+  return null
 }

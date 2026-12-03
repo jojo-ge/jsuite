@@ -29,8 +29,10 @@ import {
   type OutcomeSession,
 } from '../../app/utils/researchOutcome'
 import { docReaderUrl } from '../../app/utils/ticketDocs'
+import { researchAmendProblem, researchCopySources, type CopySource } from '../../app/utils/planningWork'
 import { linkOutcomeProjects } from './graphs'
 import type { OutcomeLink } from '../../app/utils/graphs'
+import { amendCopySource, type AmendBody } from './planningCopy'
 
 const base = () => JTICKET_PUBLIC.replace(/\/+$/, '')
 
@@ -57,6 +59,15 @@ async function liveConfirmation(store: Store, project: Project): Promise<{ view:
   return { view, running }
 }
 
+/**
+ * The build tickets `project`'s research questions were copied up from, still
+ * open on a build nobody marked done, each with its copy's findings document
+ * — what the outcome session amends.
+ */
+export function researchSources(store: Store, project: Project): CopySource[] {
+  return researchCopySources(project, store.tickets, store.projects)
+}
+
 /** The confirmation for `project` as the store holds it. */
 export function researchOutcomeConfirmation(store: Store, project: Project): OutcomeConfirmation {
   return outcomeConfirmation(
@@ -64,6 +75,7 @@ export function researchOutcomeConfirmation(store: Store, project: Project): Out
     researchTicketsOf(store.tickets, project),
     store.docs,
     { model: RESEARCH_OUTCOME_MODEL, effort: RESEARCH_OUTCOME_EFFORT },
+    researchSources(store, project),
   )
 }
 
@@ -99,7 +111,7 @@ export async function startResearchOutcome(ref: string | undefined, body: unknow
   // the report carries it back — the only way to tell this session's report
   // from a cancelled one's.
   const minted = newSessionId()
-  const prompt = researchOutcomePrompt(store, project, minted)
+  const prompt = researchOutcomePrompt(store, project, minted, view.sources)
   const { agent, paneId, sessionId } = await dispatchProjectSession(project, 'outcome', prompt, {
     model: RESEARCH_OUTCOME_MODEL,
     effort: RESEARCH_OUTCOME_EFFORT,
@@ -191,6 +203,46 @@ export async function recordResearchOutcome(
   const linked = live ? linkOutcomeProjects(store, project, made.filter((p) => p.createdAt >= live.startedAt)) : []
   saveStore(store)
   return { wasRunning: !!live, record, linked }
+}
+
+/**
+ * POST /api/projects/:id/outcome/amend {ticket, comment, description?,
+ * acceptanceCriteria?} — one build ticket the research's questions were
+ * copied up from, amended from the findings that cover it. jTicket posts the
+ * comment with a line linking the copy's findings document and the copy;
+ * `description` and `acceptanceCriteria`, sent only where the findings change
+ * the work, replace the ticket's whole. Its status, labels, blockers and
+ * assignee are never touched (amendCopySource). Needs no session out: an
+ * amend is the ticket's comment, nothing is recorded on the project. 400: not
+ * a ticket this research was copied up from, or a bad body; 409: not a
+ * research project, the other side of a share, the ticket finished, on a
+ * build marked done, the other side's, or being handed over.
+ */
+export function amendResearchSource(ref: string | undefined, body: AmendBody & { ticket?: unknown }) {
+  const store = loadStore()
+  const project = projectOf(store, ref)
+  if (project.mode !== 'research') throw createError({ statusCode: 409, statusMessage: `${project.key} is not a research project — a plan amends its sources from its Ticket plan's last step` })
+  if (project.share && project.share.side !== 'creator') throw createError({ statusCode: 409, statusMessage: `${project.key} is shared with you — its sources are amended on the creator's side` })
+  const tref = String(body.ticket ?? '').trim()
+  const ticket = tref ? findByRef(store.tickets, tref) : undefined
+  if (!ticket) throw createError({ statusCode: 400, statusMessage: `${tref || '(no ticket)'} is not a ticket — name the source by its key` })
+  // The sources as the confirmation lists them are the authority; researchAmendProblem only says why one isn't among them.
+  const sources = researchSources(store, project)
+  const source = sources.find((s) => s.ticketId === ticket.id)
+  if (!source) {
+    const problem = researchAmendProblem(project, ticket, store.tickets, store.projects) ?? { status: 400, why: `${ticket.key} is not one of ${project.key}'s sources` }
+    throw createError({ statusCode: problem.status, statusMessage: `${problem.why} — its sources still open are ${sources.map((s) => s.ticketKey).join(', ') || 'none'}` })
+  }
+
+  // The findings that cover it: the copy's findings document, read now.
+  const docLink = source.doc ? `[${source.doc.docKey}](${source.doc.url || `${base()}/docs/${source.doc.docKey}`})` : ''
+  const copyKey = source.copy.ticketKey
+  const footer = `Amended by the research [${project.key}](${base()}/projects/${project.key})'s outcome — ${source.doc ? `the findings ${docLink}` : 'no findings document'}, from [${copyKey}](${base()}/tickets/${copyKey}), the research question this ticket was copied up as.`
+  const at = now()
+  const done = amendCopySource(store, ticket, body, { footer, author: `${project.key} outcome` }, at)
+  if (!done.ok) throw createError({ statusCode: done.status, statusMessage: done.error })
+  saveStore(store)
+  return { ticket: ticket.key, doc: source.doc?.docKey ?? '', copy: copyKey, described: done.described, at }
 }
 
 /** DELETE /api/projects/:id/outcome — clear the running mark and close the session's pane (best-effort). Reports stay. */

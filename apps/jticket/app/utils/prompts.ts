@@ -20,6 +20,7 @@
 
 import type { Project, ProjectMode, Ticket } from '../composables/useTracker'
 import type { ProjectVars } from './projectVars'
+import type { CopySource } from './planningWork'
 
 export const PROMPT_KINDS = [
   'standard:local',
@@ -849,9 +850,29 @@ export function resolveResearchOutcomePrompt(
   defaults: PromptOverrides,
   codebase: CodebasePrompts | undefined,
   sessionId: string,
+  sources: readonly CopySource[] = [],
 ): string {
   const { template } = promptTemplateFor('research:outcome', project, defaults, codebase)
-  return `${withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)} ${outcomeSessionNote(sessionId)}`
+  const amend = outcomeSourcesNote(project.key, sources)
+  return `${withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)}${amend ? ` ${amend}` : ''} ${outcomeSessionNote(sessionId)}`
+}
+
+/**
+ * The outcome prompt's amend step, after every layer so no override drops it:
+ * the build tickets the research's questions were copied up from, still open
+ * (researchCopySources), each with its copy's findings document, and the one
+ * endpoint that amends them. '' when there are none.
+ */
+export function outcomeSourcesNote(projectKey: string, sources: readonly CopySource[]): string {
+  if (!sources.length) return ''
+  const list = sources
+    .map((s) => `${s.ticketKey} on ${s.buildKey}, copied up as ${s.copy.ticketKey} — ${s.doc ? `findings ${s.doc.docKey}` : `no findings document: read ${s.copy.ticketKey}'s resolution`}`)
+    .join('; ')
+  return [
+    `Before you report, amend the build tickets this research was copied up from, still open: ${list}.`,
+    `For each, read the findings that cover it and POST http://localhost:43000/api/projects/${projectKey}/outcome/amend {ticket: <its key>, comment, description?, acceptanceCriteria?}: the comment says in a few lines what the research found for this ticket (jTicket adds the link to the findings document); send description and acceptanceCriteria, each rewritten whole, only where the findings change the work.`,
+    'Leave its status, labels and blockers alone.',
+  ].join(' ')
 }
 
 /** The outcome prompt's last sentence: the session's id, to send back in its report. */

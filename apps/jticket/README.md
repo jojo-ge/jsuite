@@ -115,7 +115,7 @@ See **/api-guide** in the running app. Summary:
 | GET/POST | `/api/attachments` | List / upload attachments (`{ name, base64 }` or `{ file }`) for ticket markdown |
 | GET | `/api/stream` | SSE — one message per store revision (see **Live updates**) |
 | GET/POST | `/api/projects/:id/research-run` | A research project's **Run research**: no body starts a run over every open ticket (`/jresearch`, 4 at once); `{stop}`, `{retry}`, `{dismiss}`; GET counts the run (see **Research projects**) |
-| GET/POST/DELETE | `/api/projects/:id/outcome` | **Produce outcome**: the confirmation (GET), `{confirm: true}` dispatches the one outcome session, DELETE cancels; it reports to `…/outcome/report` |
+| GET/POST/DELETE | `/api/projects/:id/outcome` | **Produce outcome**: the confirmation (GET), `{confirm: true}` dispatches the one outcome session, DELETE cancels; it reports to `…/outcome/report` and amends the build tickets its questions were copied up from through `…/outcome/amend` |
 | GET/POST, GET/PATCH/PUT/DELETE | `/api/graphs`, `/api/graphs/:id` | Graphs: list (`?repo=`) / create; one graph (id, `G-n` or a member project key), rename, save its whole shape, delete (see **Graphs**) |
 
 ### Bulk import (recommended for skills)
@@ -417,9 +417,13 @@ makes one from a primed conversation with `/to-jresearch`, or with
   and nothing follows the run.
 - **Produce outcome** (`GET`/`POST /api/projects/:id/outcome`) shows a
   confirmation — the instruction, the findings it reads, the tickets it will be
-  missing — and only `{confirm: true}` dispatches the one session. What it
-  reports is kept on `project.researchOutcomes.records` and listed on the
-  Overview tab; nothing it creates is started.
+  missing, the build tickets its questions were copied up from — and only
+  `{confirm: true}` dispatches the one session. The session amends each of
+  those build tickets still open (`POST …/outcome/amend`: a comment linking the
+  findings, the description rewritten only where they change the work; a build
+  marked done is left alone). What it reports is kept on
+  `project.researchOutcomes.records` and listed on the Overview tab; nothing it
+  creates is started.
 - **In a graph**, a research node's briefing shows the next project what the
   research delivered, and a plan or build its outcome makes joins the graph
   after it.
