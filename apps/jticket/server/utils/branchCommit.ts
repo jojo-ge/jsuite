@@ -50,6 +50,11 @@ export async function branchFileClashes(repo: string, branch: string, files: Rea
   return oid ? (await filesAgainstBranch(repo, oid, files)).clashes : []
 }
 
+/** The content of `path` on `branch`, or null when the branch or the file isn't there. */
+export async function branchFile(repo: string, branch: string, path: string): Promise<string | null> {
+  return tryGit(repo, ['cat-file', 'blob', `refs/heads/${branch}:${path}`])
+}
+
 /**
  * Add `files` to `branch` in one commit. A file already on the branch with
  * other content is refused (reason `exists`) — nothing is overwritten; one

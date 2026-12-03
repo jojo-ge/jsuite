@@ -269,11 +269,14 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
     worktree holding it moves along; `server/utils/branchCommit.ts`), each
     branch pushed, so a stacked build carries them after Sync from upstream.
     Each build's commit and push is recorded (`ready.adrs`, one entry per
-    build); a retry commits nothing new onto a branch that carries them. 409
+    build); a retry commits nothing new onto a branch that carries them, and a
+    decision an earlier round recorded on a build keeps the ADR that branch
+    holds — path and content, whatever is sent (`reused` in the answer) — so a
+    reworded rerun commits no second set. 409
     for a path already on any of those branches with other content (nothing
     committed anywhere); a failed commit or push is recorded on its build with
     why, and the others go ahead. → `{ok, adrs, builds: [{key, branch, ok,
-    written, unchanged}]}`.
+    written, unchanged}], reused: [{doc, path, from}]}`.
   - `POST …/ready/slot {project, slotVar, value, why?}` — the human's answer
     to the session's last question (AskUserQuestion, one per build that starts
     now; two builds are never proposed the same slot): stored as the value

@@ -23,6 +23,7 @@ import {
   readyIssues,
   readyingBuilds,
   readyRow,
+  recordedAdrs,
   mergeAdrs,
   stackProblem,
   type PlanReady,
@@ -261,6 +262,22 @@ describe('the ADRs', () => {
     expect(adrPathProblem('.git/hooks/x.md')).toContain('.git')
     expect(adrPathProblem('docs/adr/x.txt')).toContain('.md')
   })
+
+  it('recordedAdrs says where each decision was recorded, by doc key, in the record order (TICK-1292)', () => {
+    const entry = (projectKey: string, branch: string, files: ReadyAdrs['files']): ReadyAdrs => ({ projectKey, branch, commit: 'c', pushed: true, why: '', files, at: 'T' })
+    const got = recordedAdrs([
+      entry('PROJ-2', 'proj/a', [{ path: 'docs/adr/0001-a.md', docKey: 'doc-7' }]),
+      entry('PROJ-3', 'proj/b', [{ path: 'docs/adr/0001-a.md', docKey: 'DOC-7' }, { path: 'docs/adr/0002-b.md', docKey: 'DOC-9' }]),
+      entry('PROJ-4', '', [{ path: 'docs/adr/0003-c.md', docKey: 'DOC-9' }]),
+    ])
+    expect(Object.fromEntries(got)).toEqual({
+      'DOC-7': [
+        { projectKey: 'PROJ-2', branch: 'proj/a', path: 'docs/adr/0001-a.md' },
+        { projectKey: 'PROJ-3', branch: 'proj/b', path: 'docs/adr/0001-a.md' },
+      ],
+      'DOC-9': [{ projectKey: 'PROJ-3', branch: 'proj/b', path: 'docs/adr/0002-b.md' }],
+    })
+  })
 })
 
 // ── What the plan shows ─────────────────────────────────────────────────────
@@ -366,6 +383,8 @@ describe('the ticketplan:ready prompt', () => {
     const text = resolvePlanReadyPrompt({ key: 'PROJ-1', title: 'Cart plan', repo: '~/code/cart', integrationBranch: '', prompts: {} } as never, {})
     expect(text).toContain('/api/projects/PROJ-1/ticket-plan/ready')
     expect(text).toContain('/ticket-plan/ready/adrs')
+    // A 409 is never a reason to re-path an ADR a build already carries (TICK-1292).
+    expect(text).toContain('never renumber or re-path an ADR to get past a 409')
     expect(text).toContain('/ticket-plan/ready/slot')
     expect(text).toContain('/ticket-plan/ready/report')
     expect(text).toContain('AskUserQuestion')

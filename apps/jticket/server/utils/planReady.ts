@@ -48,6 +48,7 @@ import {
   readyingBuilds,
   readyIssues,
   readyRow,
+  recordedAdrs,
   stackProblem,
   mergeAdrs,
   READY_SUMMARY_MAX,
@@ -64,7 +65,7 @@ import { slotCandidates, type SlotChoice } from '../../app/utils/fleetSlots'
 import { applyCut, cutIntegrationBranch } from './integrationCut'
 import { assignSlot, slotProjects } from './fleetSlots'
 import { amendCopySource } from './planningCopy'
-import { branchFileClashes, commitFilesOnBranch, pushBranch } from './branchCommit'
+import { branchFile, branchFileClashes, commitFilesOnBranch, pushBranch } from './branchCommit'
 import { findByRef } from './ids'
 
 const errText = (err: any) => String(err?.statusMessage || err?.message || err).trim().slice(0, 300)
@@ -293,40 +294,56 @@ function cleanAdrFiles(raw: unknown): AdrFile[] {
  * POST …/ticket-plan/ready/adrs {files: [{doc, path, content}]} — one ADR per
  * decision doc, each linking back to it (400 with `data.problems` otherwise),
  * committed in one commit onto every build that starts now and each branch
- * pushed. A file already on any of those branches with other content is a 409
- * naming the build (pick another path) and nothing is committed anywhere; one
- * already there as given is left alone, so a retry commits nothing new onto a
- * branch that carries them. Each build's commit and push is recorded on the
- * plan; one that failed is recorded with its build and why, and the others go
- * ahead all the same.
+ * pushed. A decision an earlier round recorded on a build keeps the ADR that
+ * build's branch holds — its path and content, whatever is sent for it now,
+ * named in the answer's `reused` — so a rerun that rewords or renumbers its
+ * ADRs commits no second set (reuseRecordedAdrs). Any other file already on
+ * one of those branches with other content is a 409 naming the build (pick
+ * another path) and nothing is committed anywhere; one already there as given
+ * is left alone, so a retry commits nothing new onto a branch that carries
+ * them. Each build's commit and push is recorded on the plan; one that failed
+ * is recorded with its build and why, and the others go ahead all the same.
  */
 export async function commitPlanAdrs(planRef: string, body: { files?: unknown }) {
   const store = loadStore()
   const plan = loadPlan(store, planRef)
   assertOwnPlan(plan)
   const record = recordOf(plan)
-  const files = cleanAdrFiles(body.files)
+  const sent = cleanAdrFiles(body.files)
   const decisions = decisionDocs(store, plan)
   if (!decisions.length) throw createError({ statusCode: 409, statusMessage: `${plan.key} has no decision docs — there are no ADRs to write` })
-  const problems = adrFilesProblems(files, decisions)
+  const problems = adrFilesProblems(sent, decisions)
   if (problems.length) throw createError({ statusCode: 400, statusMessage: problems[0], data: { problems } })
   const targets = adrBuilds(record.builds)
   if (!targets.length) throw createError({ statusCode: 409, statusMessage: `no build of ${plan.key} that starts now has an integration branch for the ADRs to go on` })
   const builds = targets.map((t) => ({ target: t, build: findByRef(store.projects, t.projectId) ?? null }))
 
+  // A decision an earlier round already put on a build keeps that ADR: a rerun
+  // reworded or re-pathed is not a second ADR, on that build or on any other.
+  const { files, forBuild, reused } = await reuseRecordedAdrs(store, record, sent, decisions, builds)
+  const keptPaths = () => reused.map((r) => `${r.doc} at ${r.path}`).join(', ')
+  if (reused.length) {
+    for (const { target } of builds) {
+      const again = adrFilesProblems(forBuild.get(target.key) ?? files, decisions)
+      if (again.length) throw createError({ statusCode: 400, statusMessage: `${again[0]} on ${target.branch} (${target.key}) — the ADRs already committed keep their paths (${keptPaths()})`, data: { problems: again, reused } })
+    }
+  }
+
   // Refuse a clash before writing onto any branch, so a retry with other paths doesn't leave two sets behind.
+  // A decision's own ADR never clashes here (each build keeps its copy), so only a path holding something else does.
   const clashes: string[] = []
   for (const { target, build } of builds) {
     if (!build) continue
-    const paths = await branchFileClashes(resolveRepoDir(build.repo), target.branch, files)
+    const paths = await branchFileClashes(resolveRepoDir(build.repo), target.branch, forBuild.get(target.key) ?? files)
     if (paths.length) clashes.push(`already on ${target.branch} (${target.key}) with other content: ${paths.join(', ')}`)
   }
-  if (clashes.length) throw createError({ statusCode: 409, statusMessage: `${clashes.join('; ')} — give those ADRs other paths`, data: { problems: clashes } })
+  if (clashes.length) throw createError({ statusCode: 409, statusMessage: `${clashes.join('; ')} — give those ADRs other paths${reused.length ? ` (not the ones already committed, which keep theirs: ${keptPaths()})` : ''}`, data: { problems: clashes, reused } })
 
-  const fileRows = files.map((f) => ({ path: f.path, docKey: f.doc.toUpperCase() }))
   const results: AdrBuildResult[] = []
   for (const { target, build } of builds) {
     const previous = adrsOf(record, target.key)
+    const buildFiles = forBuild.get(target.key) ?? files
+    const fileRows = buildFiles.map((f) => ({ path: f.path, docKey: f.doc.toUpperCase() }))
     const entry: ReadyAdrs = { projectKey: target.key, branch: target.branch, commit: '', pushed: false, why: '', files: fileRows, at: now() }
     if (!build) {
       entry.why = `not committed onto ${target.branch}: ${target.key} is gone`
@@ -334,8 +351,8 @@ export async function commitPlanAdrs(planRef: string, body: { files?: unknown })
       continue
     }
     const repo = resolveRepoDir(build.repo)
-    const message = [`${build.key} docs(adr): the decisions of the plan ${plan.key}`, '', ...files.map((f) => `- ${f.path} — ${f.doc}`)].join('\n')
-    const outcome = await commitFilesOnBranch(repo, target.branch, files, message)
+    const message = [`${build.key} docs(adr): the decisions of the plan ${plan.key}`, '', ...buildFiles.map((f) => `- ${f.path} — ${f.doc}`)].join('\n')
+    const outcome = await commitFilesOnBranch(repo, target.branch, buildFiles, message)
     if (!outcome.ok) entry.why = `not committed onto ${target.branch}: ${outcome.detail}`
     else {
       // A retry commits nothing new: the branch keeps the commit that first carried them.
@@ -356,7 +373,91 @@ export async function commitPlanAdrs(planRef: string, body: { files?: unknown })
     ok: results.every(ok),
     adrs,
     builds: results.map((x) => ({ key: x.adrs.projectKey, branch: x.adrs.branch, ok: ok(x), written: x.written, unchanged: x.unchanged })),
+    reused,
   }
+}
+
+/** A decision whose ADR an earlier round committed: what was sent for it is set aside for what the branch holds. */
+interface ReusedAdr {
+  doc: string
+  /** The path it was committed at, which it keeps. */
+  path: string
+  /** The build whose branch it was read from. */
+  from: string
+}
+
+/**
+ * The ADRs to commit onto each build, with each decision an earlier round
+ * recorded (ready.adrs[].files) kept as it was committed, whatever this round
+ * sent for it. A readying rerun often rewords its ADRs or numbers them afresh;
+ * taking those as new files would commit a second ADR for the same decision
+ * onto the builds that carry the first, and give a build the first round
+ * missed wording (and a path) its siblings don't, which collide when both
+ * merge. So, decision by decision:
+ *
+ * - a build whose branch holds the decision's ADR at a recorded path keeps its
+ *   own copy, as it is there — even if that copy was edited since and differs
+ *   from a sibling's, so it never clashes with itself;
+ * - a build that lacks it is given the first recorded copy still on its
+ *   branch (`files`, the same for every such build);
+ * - a decision recorded nowhere that still holds it goes on as sent.
+ *
+ * A recorded file counts only while it is on its branch and still links back
+ * to its decision doc — so a failed round's record, or a path since taken by
+ * something else, is never mistaken for the ADR. `reused` names each decision
+ * whose kept copy differs from what was sent. Once committed, an ADR is never
+ * rewritten by a rerun.
+ */
+async function reuseRecordedAdrs(
+  store: Store,
+  record: PlanReady,
+  sent: AdrFile[],
+  decisions: ReadonlyArray<{ docKey: string; url: string }>,
+  builds: ReadonlyArray<{ target: ReadyBuild; build: Project | null }>,
+): Promise<{ files: AdrFile[]; forBuild: Map<string, AdrFile[]>; reused: ReusedAdr[] }> {
+  const recorded = recordedAdrs(record.adrs)
+  const byDoc = new Map(decisions.map((d) => [d.docKey.toUpperCase(), d]))
+  const linksBack = (doc: string, content: string) => {
+    const d = byDoc.get(doc)
+    return !!d && ((!!d.url && content.includes(d.url)) || content.toUpperCase().includes(doc))
+  }
+  const repoOf = (key: string) => {
+    const p = findByRef(store.projects, key)
+    return p?.repo ? resolveRepoDir(p.repo) : null
+  }
+  /** The decision's ADR on `branch` at one of `paths`, or null. */
+  const adrOn = async (repo: string, branch: string, doc: string, paths: readonly string[], sentDoc: string): Promise<AdrFile | null> => {
+    for (const path of paths) {
+      const content = await branchFile(repo, branch, path)
+      if (content !== null && linksBack(doc, content)) return { doc: sentDoc, path, content }
+    }
+    return null
+  }
+
+  const files: AdrFile[] = []
+  const forBuild = new Map<string, AdrFile[]>(builds.filter((b) => b.build).map((b) => [b.target.key, []]))
+  const reused: ReusedAdr[] = []
+  for (const f of sent) {
+    const doc = f.doc.toUpperCase()
+    const at = recorded.get(doc) ?? []
+    let first: AdrFile | null = null
+    for (const r of at) {
+      const repo = repoOf(r.projectKey)
+      first = repo ? await adrOn(repo, r.branch, doc, [r.path], f.doc) : null
+      if (first) {
+        if (first.path !== f.path || first.content !== f.content) reused.push({ doc, path: first.path, from: r.projectKey })
+        break
+      }
+    }
+    files.push(first ?? f)
+    const paths = [...new Set(at.map((r) => r.path))]
+    for (const { target, build } of builds) {
+      if (!build) continue
+      const own = paths.length ? await adrOn(resolveRepoDir(build.repo), target.branch, doc, paths, f.doc) : null
+      forBuild.get(target.key)!.push(own ?? first ?? f)
+    }
+  }
+  return { files, forBuild, reused }
 }
 
 /** One build's round of POST …/ready/adrs: what it records, and which files it wrote or found there. */

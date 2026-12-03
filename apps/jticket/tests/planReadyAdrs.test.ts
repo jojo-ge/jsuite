@@ -225,6 +225,106 @@ describe('commitPlanAdrs — every build that starts now carries the ADRs', () =
     expect(recordOf(plan.id).adrs).toEqual([])
   })
 
+  // TICK-1292: a rerun that rewords its ADRs — or, told by a 409 to pick other
+  // paths, renumbers them — used to commit a second set onto the builds that
+  // carried the first. A decision already recorded on a build keeps that ADR.
+  const reworded = [
+    { doc: 'DOC-7', path: 'docs/adr/0003-slots-again.md', content: `# Slots, reworded\n\nFrom ${BASE}/e/doc-7\n` },
+    { doc: 'DOC-9', path: 'docs/adr/0002-branches.md', content: '# Branches, reworded\n\nFrom DOC-9\n' },
+  ]
+  const adrFilesOn = (branch: string) => git('ls-tree', '-r', '--name-only', branch, 'docs/adr').split('\n').filter(Boolean)
+
+  it('a rerun with reworded or renumbered ADRs reuses the ones a build carries: no second set, no 409', async () => {
+    const { plan } = seed()
+    await ready.commitPlanAdrs(plan.key, { files })
+    const before = { a: oid('proj/a'), b: oid('proj/b') }
+    const again = await ready.commitPlanAdrs(plan.key, { files: reworded })
+    expect(again.ok).toBe(true)
+    expect(again.reused).toEqual([
+      { doc: 'DOC-7', path: files[0]!.path, from: 'PROJ-2' },
+      { doc: 'DOC-9', path: files[1]!.path, from: 'PROJ-2' },
+    ])
+    expect(again.builds.map((x) => [x.key, x.written, x.unchanged.length])).toEqual([
+      ['PROJ-2', [], 2],
+      ['PROJ-3', [], 2],
+    ])
+    expect({ a: oid('proj/a'), b: oid('proj/b') }).toEqual(before)
+    for (const branch of ['proj/a', 'proj/b']) expect(adrFilesOn(branch)).toEqual(files.map((f) => f.path))
+    const rows = [{ path: files[0]!.path, docKey: 'DOC-7' }, { path: files[1]!.path, docKey: 'DOC-9' }]
+    expect(recordOf(plan.id).adrs.map((x) => x.files)).toEqual([rows, rows])
+  })
+
+  it('after a round that reached only one build, a reworded rerun gives the other the same ADRs, at the same paths', async () => {
+    const { plan } = seed()
+    // The first round reached proj/a alone: proj/b's commit failed (a dirty worktree holds it).
+    const wt = join(realpathSync(mkdtempSync(join(tmpdir(), 'plan-ready-wt-'))), 'b')
+    git('worktree', 'add', '-q', wt, 'proj/b')
+    writeFileSync(join(wt, 'app.txt'), 'dirty\n')
+    const first = await ready.commitPlanAdrs(plan.key, { files })
+    expect(first.builds.map((x) => [x.key, x.ok])).toEqual([
+      ['PROJ-2', true],
+      ['PROJ-3', false],
+    ])
+    git('worktree', 'remove', '--force', wt)
+
+    const again = await ready.commitPlanAdrs(plan.key, { files: reworded })
+    expect(again.ok).toBe(true)
+    expect(again.builds.map((x) => [x.key, x.written.length, x.unchanged.length])).toEqual([
+      ['PROJ-2', 0, 2],
+      ['PROJ-3', 2, 0],
+    ])
+    for (const f of files) expect(`${git('show', `proj/b:${f.path}`)}\n`).toBe(f.content)
+    expect(adrFilesOn('proj/b')).toEqual(files.map((f) => f.path))
+  })
+
+  it('a build whose copy was edited since keeps it, beside a sibling with the original — no 409 a retry cannot get past', async () => {
+    const { plan } = seed()
+    await ready.commitPlanAdrs(plan.key, { files })
+    // Someone edits the first ADR on proj/a: rewrite the blob through a plain commit.
+    const scratch = join(realpathSync(mkdtempSync(join(tmpdir(), 'plan-ready-edit-'))), 'a')
+    git('worktree', 'add', '-q', scratch, 'proj/a')
+    writeFileSync(join(scratch, files[0]!.path), `# Slots, edited on the build\n\nFrom ${BASE}/e/doc-7\n`)
+    gitIn(scratch, 'commit', '-q', '-am', 'edit the ADR')
+    git('worktree', 'remove', '--force', scratch)
+    const before = { a: oid('proj/a'), b: oid('proj/b') }
+
+    const again = await ready.commitPlanAdrs(plan.key, { files: reworded })
+    expect(again.ok).toBe(true)
+    expect(again.builds.map((x) => [x.key, x.written])).toEqual([
+      ['PROJ-2', []],
+      ['PROJ-3', []],
+    ])
+    expect({ a: oid('proj/a'), b: oid('proj/b') }).toEqual(before)
+    expect(git('show', `proj/a:${files[0]!.path}`)).toContain('edited on the build')
+    expect(`${git('show', `proj/b:${files[0]!.path}`)}\n`).toBe(files[0]!.content)
+  })
+
+  it('a recorded path that now holds something else, not linking to the decision, is not taken for its ADR', async () => {
+    const { plan } = seed()
+    const { commitFilesOnBranch } = await import('../server/utils/branchCommit')
+    await commitFilesOnBranch(repo, 'proj/a', [{ path: 'docs/adr/0009-other.md', content: '# Something else\n' }], 'other')
+    const store = storeMod.loadStore()
+    const p = store.projects.find((x) => x.id === plan.id)!
+    // A failed round recorded DOC-7 at that path; the path holds another file now.
+    p.ticketPlanReady!.adrs = [{ projectKey: 'PROJ-2', branch: 'proj/a', commit: '', pushed: false, why: 'not committed onto proj/a: …', files: [{ path: 'docs/adr/0009-other.md', docKey: 'DOC-7' }], at: 'T' }]
+    storeMod.saveStore(store)
+    const out = await ready.commitPlanAdrs(plan.key, { files })
+    expect(out.reused).toEqual([])
+    expect(out.builds.map((x) => x.written)).toEqual([files.map((f) => f.path), files.map((f) => f.path)])
+  })
+
+  it('a recorded ADR gone from every branch is not reused: what is sent goes on', async () => {
+    const { plan } = seed()
+    const store = storeMod.loadStore()
+    const p = store.projects.find((x) => x.id === plan.id)!
+    // A record pointing at a path no branch holds (the branches were reset since).
+    p.ticketPlanReady!.adrs = [{ projectKey: 'PROJ-2', branch: 'proj/a', commit: 'gone', pushed: true, why: '', files: [{ path: 'docs/adr/0009-gone.md', docKey: 'DOC-7' }], at: 'T' }]
+    storeMod.saveStore(store)
+    const out = await ready.commitPlanAdrs(plan.key, { files })
+    expect(out.reused).toEqual([])
+    expect(out.builds.map((x) => x.written)).toEqual([files.map((f) => f.path), files.map((f) => f.path)])
+  })
+
   it('records a failed commit or push on its own build, with why, and readies the other all the same', async () => {
     const { plan, b } = seed()
     // origin's proj/b moved on without us: our push of it is not a fast-forward.

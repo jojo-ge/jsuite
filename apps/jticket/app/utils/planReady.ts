@@ -232,6 +232,33 @@ export function mergeAdrs(previous: readonly ReadyAdrs[], round: readonly ReadyA
   return targets.map((b) => byKey.get(b.key)).filter((a): a is ReadyAdrs => !!a)
 }
 
+/** Where an earlier round recorded one decision's ADR: the build, its branch, the path. */
+export interface RecordedAdr {
+  projectKey: string
+  branch: string
+  path: string
+}
+
+/**
+ * Where each decision's ADR was recorded, by doc key, in the record's order.
+ * A rerun reuses the first of these still on its branch — that path and that
+ * content — rather than commit a second ADR for the same decision under
+ * another path (TICK-1292). The record is only where to look: the branch says
+ * whether the file is really there.
+ */
+export function recordedAdrs(adrs: readonly ReadyAdrs[]): Map<string, RecordedAdr[]> {
+  const out = new Map<string, RecordedAdr[]>()
+  for (const a of adrs) {
+    if (!a.branch) continue
+    for (const f of a.files) {
+      if (!f.path || !f.docKey) continue
+      const doc = f.docKey.toUpperCase()
+      out.set(doc, [...(out.get(doc) ?? []), { projectKey: a.projectKey, branch: a.branch, path: f.path }])
+    }
+  }
+  return out
+}
+
 // ── The ADRs ────────────────────────────────────────────────────────────────
 
 export interface AdrFile {
