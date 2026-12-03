@@ -173,8 +173,16 @@ case), a member project's key, or an old `G-PROJ-n`.
   tickets}], outcomes: [{reportedAt, summary, products}], missing: [{key, title,
   why: open|never-run|no-findings}], runOn, outcomeRunning}`, and its flags warn
   on a run or outcome session still out, no outcome, and tickets open or never
-  run — never a gate.
-- `POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?}` — **Move on**:
+  run — never a gate. Before a **build** whose project hasn't set the
+  codebase's slot variable — the first backticked name with "slot" in the
+  worktree guide's Project variables section (`guideSlotVar`) — in a codebase
+  with a fleet record, `slot` = `{slotVar, proposed, slots, summary}`
+  (`moveOnSlot`, `app/utils/fleetSlots.ts`): the root environments whose kind
+  the variable is named after (else all), each `free`/`idle`/`held` with
+  `why` and `heldBy`, `proposed` the first free else idle one (`null` = none),
+  and `summary` repeated as an info flag; `null` for any other node or a
+  codebase with no slots.
+- `POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?, slot?}` — **Move on**:
   starts nothing, and no upstream's state holds it back. Its one refusal: a
   proposed review or plan-review node an older graph still holds (409,
   `moveOnRefusal`; one that already has its project can still be entered).
@@ -182,7 +190,14 @@ case), a member project's key, or an old `G-PROJ-n`.
   project in the graph's codebase, the note as its brief), sets a build's
   `integrationBase` from `stackOn` when it has no integration branch yet,
   stamps `enteredAt` and keeps the briefing → `{graph, node, project, created,
-  briefing, flags}`.
+  briefing, slot, flags}`. `slot` (a build): the slot the human confirmed from
+  the briefing's `slot` proposal, checked against the slots it offered and set
+  as the codebase's slot variable on the build — no connect (a cut connects
+  it; a branch cut already needs Connect worktree); `''`/`null` = none,
+  omitted = nothing set. Never refused for it, never overwriting a slot the
+  build has: a slot that names none offered, a build with its slot already, no
+  fleet record or no slot variable is a warning flag, and the answer's `slot`
+  is `null`.
 - `GET /api/projects/:id/graph` → `{graph, node, upstream, downstream}` (or
   `{graph: null}`) — the project page's strip, and its Move on banner while the
   node isn't entered.
@@ -261,7 +276,7 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
     the guide reads (`1`, however it was named), then connected through the
     cut-and-connect path (`connectAfterCut`); `value: ""` = no slot yet, why
     recorded, nothing set or connected. 409 for a stacked build — it gets its
-    slot when moved on into (TICK-1252).
+    slot when moved on into (Move on's `slot`).
   - `POST …/ready/amend {ticket, comment, description?, acceptanceCriteria?}`
     — one of the plan's **sources** (the GET's `sources`: each build ticket
     still open that one of the plan's tickets was copied up from, with the

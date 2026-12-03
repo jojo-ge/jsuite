@@ -5,11 +5,18 @@
 //
 // It knows nothing of who asked: the plan's readying step
 // (server/utils/planReady.ts, POST …/ticket-plan/ready/slot) calls it for a
-// build that starts now, and Move on into a later build is meant to (TICK-1252).
-import { findSlot, slotCandidates, unknownSlotProblem } from '../../app/utils/fleetSlots'
+// build that starts now. Move on into a later build (server/utils/graphs.ts)
+// doesn't: it sets the variable itself, against the slots its briefing just
+// read, and connects nothing.
+import { findSlot, slotCandidates, unknownSlotProblem, type SlotProject } from '../../app/utils/fleetSlots'
 import { mergeProjectVars, projectVarKeyProblem } from '../../app/utils/projectVars'
-import type { Project } from './store'
+import type { Project, Store } from './store'
 import { connectAfterCut } from './cutConnect'
+
+/** A codebase's projects as the slot rules read them: each one's key, whether it is done, and its variables — the reservations. */
+export function slotProjects(store: Pick<Store, 'projects'>, repo: string): SlotProject[] {
+  return store.projects.filter((p) => p.repo === repo).map((p) => ({ key: p.key, done: !!p.doneAt, vars: p.vars ?? null }))
+}
 
 export interface AssignedSlot {
   /** The variable set, and the value stored in it ('1', not 'slot-1'). */

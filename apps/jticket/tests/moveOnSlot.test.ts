@@ -1,0 +1,259 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createError } from 'h3'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FleetEnvView } from '../app/utils/fleet'
+import { guideSlotVar, moveOnSlot, slotValuesFor, type SlotProject } from '../app/utils/fleetSlots'
+import type { Graph, GraphNode } from '../app/utils/graphs'
+import type { Project } from '../server/utils/store'
+
+// Moving on into a build with no slot proposes a free or idle one (TICK-1252):
+// the slot variable read off the worktree guide, which environments are
+// slots, the proposal and its words (pure); then the briefing and Move on over
+// the real store in the per-worker throwaway data root, the fleet stubbed.
+// The free/idle/held rules themselves are tests/planReady.test.ts.
+
+const env = (id: string, over: Partial<FleetEnvView> = {}): FleetEnvView =>
+  ({ id, name: id.replace('-', ' '), kind: id.startsWith('slot') ? 'slot' : 'main', exists: true, dir: `/r/${id}`, branch: '', project: null, ticket: null, flags: [], children: [], ...over }) as FleetEnvView
+const proj = (key: string, slot: string | null, done = false): SlotProject => ({ key, done, vars: slot === null ? {} : { slot_environment: slot } })
+
+const GUIDE = [
+  '# shop — worktree guide',
+  '',
+  'Use `bin/wt-create.ts` for a `slot-<n>`.',
+  '',
+  '## 8. Project variables',
+  '',
+  'One variable.',
+  '',
+  '| `slot_environment` | checkout |',
+  '|---|---|',
+  '| `1` or `2` | `.worktrees/slot-<n>/` |',
+  '',
+  '## 9. Teardown',
+  '',
+  'Run `slot_cleanup`.',
+].join('\n')
+
+describe('guideSlotVar — the slot variable a worktree guide names', () => {
+  it('reads it off the Project variables section', () => {
+    expect(guideSlotVar(GUIDE)).toBe('slot_environment')
+  })
+
+  it('reads the whole guide when it has no such section, and finds nothing in one that names none', () => {
+    expect(guideSlotVar('Set `env_slot` on the project.')).toBe('env_slot')
+    expect(guideSlotVar('# guide\n\n## Project variables\n\nNone. Use `region`.')).toBe('')
+    expect(guideSlotVar('')).toBe('')
+    expect(guideSlotVar(null)).toBe('')
+  })
+})
+
+describe('slotValuesFor — which environments are slots', () => {
+  it('takes the environments whose kind the variable is named after — not main', () => {
+    expect(slotValuesFor([env('main'), env('slot-1'), env('slot-2')], 'slot_environment')).toEqual(['1', '2'])
+  })
+
+  it('takes every root environment when no kind matches', () => {
+    expect(slotValuesFor([env('a', { kind: 'box' }), env('b', { kind: '' })], 'slot_environment')).toEqual(['a', 'b'])
+  })
+})
+
+describe('moveOnSlot — the proposal the briefing shows', () => {
+  const fleet = (environments: FleetEnvView[]) => ({ source: 'contract', environments })
+
+  it('proposes the first free slot, else the first idle one, with why — and lists the held ones with who holds them', () => {
+    const s = moveOnSlot({
+      guide: GUIDE,
+      fleet: fleet([
+        env('main', { project: { key: 'PROJ-78', title: 'x', done: true } as never }),
+        env('slot-1', { branch: 'proj/PROJ-97-x', project: { key: 'PROJ-97', title: 'x', done: false } as never }),
+        env('slot-2', { branch: 'proj/PROJ-90-y', project: { key: 'PROJ-90', title: 'y', done: true } as never }),
+      ]),
+      projects: [],
+      build: { key: 'PROJ-100', vars: {} },
+    })!
+    expect(s.slotVar).toBe('slot_environment')
+    // main is idle too, but it isn't a slot.
+    expect(s.proposed).toMatchObject({ value: '2', state: 'idle', why: 'idle: PROJ-90 is done' })
+    expect(s.slots.map((x) => [x.value, x.state, x.heldBy])).toEqual([['2', 'idle', []], ['1', 'held', ['PROJ-97']]])
+    expect(s.summary).toBe('Proposed slot: slot 2 (idle: PROJ-90 is done) — Move on sets slot_environment = 2. Held: slot 1 held by PROJ-97.')
+  })
+
+  it("never proposes a slot an open project's variable names; with none free or idle it says who holds which", () => {
+    const s = moveOnSlot({
+      guide: GUIDE,
+      fleet: fleet([env('slot-1', { exists: false }), env('slot-2', { branch: 'master' })]),
+      projects: [proj('PROJ-97', '1'), proj('PROJ-93', '2'), proj('PROJ-75', '2', true)],
+      build: null,
+    })!
+    expect(s.proposed).toBeNull()
+    expect(s.summary).toBe('No slot is free or idle — slot 1 held by PROJ-97; slot 2 held by PROJ-93. Move on goes ahead without one, or with a held slot picked deliberately.')
+  })
+
+  it("doesn't count the build's own reservation against it", () => {
+    const s = moveOnSlot({ guide: GUIDE, fleet: fleet([env('slot-1', { exists: false })]), projects: [proj('PROJ-100', '')], build: { key: 'PROJ-100', vars: {} } })
+    expect(s?.proposed?.value).toBe('1')
+  })
+
+  it('proposes nothing in a codebase with no slots, or for a build that has its slot already', () => {
+    const f = fleet([env('slot-1', { exists: false })])
+    expect(moveOnSlot({ guide: '', fleet: f, projects: [], build: null })).toBeNull()
+    expect(moveOnSlot({ guide: 'No variables here.', fleet: f, projects: [], build: null })).toBeNull()
+    expect(moveOnSlot({ guide: GUIDE, fleet: null, projects: [], build: null })).toBeNull()
+    expect(moveOnSlot({ guide: GUIDE, fleet: { source: 'introspected', environments: [env('slot-1')] }, projects: [], build: null })).toBeNull()
+    expect(moveOnSlot({ guide: GUIDE, fleet: fleet([]), projects: [], build: null })).toBeNull()
+    expect(moveOnSlot({ guide: GUIDE, fleet: f, projects: [], build: { key: 'PROJ-100', vars: { slot_environment: '2' } } })).toBeNull()
+  })
+})
+
+// ── On the server ────────────────────────────────────────────────────────────
+
+const connectAfterCut = vi.fn()
+vi.mock('../server/utils/cutConnect', () => ({ connectAfterCut: (...a: unknown[]) => connectAfterCut(...a) }))
+
+let fleetNow: { source: string; environments: FleetEnvView[]; error?: string }
+const getFleet = vi.fn(async () => fleetNow)
+let storeMod: typeof import('../server/utils/store')
+let graphs: typeof import('../server/utils/graphs')
+
+beforeAll(async () => {
+  storeMod = await import('../server/utils/store')
+  vi.stubGlobal('createError', createError)
+  vi.stubGlobal('loadStore', storeMod.loadStore)
+  vi.stubGlobal('saveStore', storeMod.saveStore)
+  vi.stubGlobal('now', storeMod.now)
+  vi.stubGlobal('newId', storeMod.newId)
+  vi.stubGlobal('herdrAgents', async () => new Map())
+  vi.stubGlobal('dispatchProjectSession', vi.fn())
+  vi.stubGlobal('getFleet', getFleet)
+  vi.stubGlobal('resolveRepoDir', (r: string) => r) // server/utils/fleetSlots.ts reads it as Nitro's auto-import
+  graphs = await import('../server/utils/graphs')
+})
+
+// A real directory: the briefing resolves the codebase before reading its fleet.
+const REPO = mkdtempSync(join(tmpdir(), 'shop-slots-'))
+const node = (id: string, mode: string, projectId: string | null, extra: Partial<GraphNode> = {}): GraphNode => ({
+  id, mode, projectId, title: id, note: '', enteredAt: null, enteredNote: '', enteredBriefing: null, stackOn: null, ...extra,
+})
+
+function seed(opts: { guide?: string | null; nodes: GraphNode[]; projects?: Array<Partial<Project> & { key: string; id: string }> }) {
+  const store = storeMod.loadStore()
+  const ts = storeMod.now()
+  const base = { description: '', repo: REPO, integrationBranch: '', integrationBase: '', starred: false, position: null, hidden: false, share: null, prompts: {}, vars: {}, auto: null, createdAt: ts, updatedAt: ts, mode: 'standard', title: 'x' }
+  store.projects = (opts.projects ?? []).map((p) => ({ ...base, ...p }) as Project)
+  store.tickets = []
+  store.repos = store.repos.filter((r) => r.path !== REPO)
+  store.repos.push({
+    path: REPO, slug: '', defaultBranch: 'master', lastUsedAt: ts, prompts: {}, worktreeLinks: [], fleet: null, verificationRules: [],
+    worktreeGuide: opts.guide ? { body: opts.guide, root: '', sources: [], verified: true, author: '', updatedAt: ts } : null,
+  } as never)
+  const g: Graph = { id: 'g-slots', key: 'G-1', title: 'Slots', description: '', repo: REPO, nodes: opts.nodes, edges: [{ from: 'a', to: 'b' }], createdAt: ts, updatedAt: ts }
+  store.graphs = [g]
+  storeMod.saveStore(store)
+}
+const projectByKey = (key: string) => storeMod.loadStore().projects.find((p) => p.key === key)!
+
+beforeEach(() => {
+  getFleet.mockClear()
+  connectAfterCut.mockReset()
+  fleetNow = { source: 'contract', environments: [env('main'), env('slot-1', { exists: false }), env('slot-2')] }
+})
+
+const UP = { id: 'p1', key: 'PROJ-1', title: 'First', vars: { slot_environment: '2' } }
+const LATER = { id: 'p2', key: 'PROJ-2', title: 'Later' }
+
+describe('the briefing before a build with no slot', () => {
+  it('proposes a free or idle slot, with why, and lists the held ones with who holds them', async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', 'p2')], projects: [UP, LATER] })
+    const b = await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')
+    expect(b.slot).toMatchObject({ slotVar: 'slot_environment', proposed: { value: '1', state: 'free' } })
+    expect(b.slot!.slots.find((s) => s.value === '2')).toMatchObject({ state: 'held', heldBy: ['PROJ-1'] })
+    expect(b.flags.find((f) => f.message.startsWith('Proposed slot'))?.message).toContain('Held: slot 2 held by PROJ-1')
+  })
+
+  it('proposes nothing in a codebase with no slot variable or no fleet record, and never reads the fleet without one', async () => {
+    seed({ guide: null, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, LATER] })
+    expect((await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')).slot).toBeNull()
+    expect(getFleet).not.toHaveBeenCalled()
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, LATER] })
+    fleetNow = { source: 'introspected', environments: [env('slot-1')] }
+    expect((await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')).slot).toBeNull()
+  })
+
+  it('proposes nothing before a plan node', async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'plan', null)], projects: [UP] })
+    expect((await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')).slot).toBeNull()
+  })
+})
+
+describe('Move on sets the slot the human confirms', () => {
+  it("sets it as the codebase's slot variable on a proposed build's new project, and connects nothing", async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', null, { title: 'Next build' })], projects: [UP] })
+    const res = await graphs.enterGraphNode('G-1', 'b', { slot: '1' })
+    expect(res.created).toBe(true)
+    expect(res.slot).toEqual({ slotVar: 'slot_environment', value: '1' })
+    expect(res.project.vars).toEqual({ slot_environment: '1' })
+    expect(storeMod.loadStore().projects.find((p) => p.id === res.project.id)!.vars).toEqual({ slot_environment: '1' })
+    expect(res.flags.map((f) => f.message)).toContain(`${res.project.key}'s slot_environment is now 1 — its integration branch is connected there when it is cut.`)
+    expect(connectAfterCut).not.toHaveBeenCalled()
+    expect(storeMod.loadStore().graphs[0]!.nodes.find((n) => n.id === 'b')!.enteredAt).toBeTruthy()
+  })
+
+  it('points a build whose branch is cut already at Connect worktree', async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, { ...LATER, integrationBranch: 'proj/PROJ-2-later' }] })
+    const res = await graphs.enterGraphNode('G-1', 'b', { slot: 'slot-1' })
+    expect(res.slot).toEqual({ slotVar: 'slot_environment', value: '1' })
+    expect(res.flags.map((f) => f.message)).toContain("PROJ-2's slot_environment is now 1 — press Connect worktree on its Overview tab to check proj/PROJ-2-later out there.")
+    expect(connectAfterCut).not.toHaveBeenCalled()
+  })
+
+  it('never overwrites a slot the build has already: nothing is offered, and a sent one is a warning', async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, { ...LATER, vars: { slot_environment: '2' } }] })
+    const res = await graphs.enterGraphNode('G-1', 'b', { slot: '1' })
+    expect(res.briefing.slot).toBeNull()
+    expect(res.slot).toBeNull()
+    expect(res.flags.find((f) => f.level === 'warning')?.message).toBe('No slot set: PROJ-2 already has slot_environment = 2 — left as it is.')
+    expect(projectByKey('PROJ-2').vars).toEqual({ slot_environment: '2' })
+  })
+
+  it('sets none on "No slot yet"', async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, LATER] })
+    const res = await graphs.enterGraphNode('G-1', 'b', { slot: '' })
+    expect(res.slot).toBeNull()
+    expect(projectByKey('PROJ-2').vars).toEqual({})
+    expect(res.flags.map((f) => f.message)).toContain('PROJ-2 has no slot yet — set slot_environment on it when it needs one.')
+  })
+
+  it('with no free or idle slot still succeeds, the briefing saying which slots are held by whom', async () => {
+    fleetNow = { source: 'contract', environments: [env('slot-1'), env('slot-2')] }
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [{ ...UP, vars: { slot_environment: '1' } }, { id: 'p3', key: 'PROJ-3', vars: { slot_environment: '2' } }, LATER] })
+    const res = await graphs.enterGraphNode('G-1', 'b', { slot: '' })
+    expect(res.briefing.slot?.proposed).toBeNull()
+    expect(res.briefing.flags.map((f) => f.message)).toContain('No slot is free or idle — slot 1 held by PROJ-1; slot 2 held by PROJ-3. Move on goes ahead without one, or with a held slot picked deliberately.')
+    expect(storeMod.loadStore().graphs[0]!.nodes.find((n) => n.id === 'b')!.enteredAt).toBeTruthy()
+  })
+
+  it('never refuses: a slot that names nothing, or a codebase with no slot variable, is a warning and Move on goes ahead', async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, LATER] })
+    const bad = await graphs.enterGraphNode('G-1', 'b', { slot: '9' })
+    expect(bad.slot).toBeNull()
+    expect(bad.flags.find((f) => f.level === 'warning')?.message).toMatch(/^No slot set: no slot 9 .* PROJ-2 moved on without one\.$/)
+    // main is in the fleet, but it isn't a slot.
+    expect((await graphs.enterGraphNode('G-1', 'b', { slot: 'main' })).slot).toBeNull()
+    expect(projectByKey('PROJ-2').vars).toEqual({})
+
+    seed({ guide: null, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, LATER] })
+    const none = await graphs.enterGraphNode('G-1', 'b', { slot: '1' })
+    expect(none.slot).toBeNull()
+    expect(none.flags.find((f) => f.level === 'warning')?.message).toContain('no slot variable in the worktree guide')
+  })
+
+  it('sets nothing when no slot is sent', async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, LATER] })
+    const res = await graphs.enterGraphNode('G-1', 'b', {})
+    expect(res.slot).toBeNull()
+    expect(projectByKey('PROJ-2').vars).toEqual({})
+    expect(res.flags.some((f) => /slot/.test(f.message))).toBe(false)
+  })
+})

@@ -7,6 +7,11 @@
 // place): it creates the project of a proposed node, records the stacking
 // choice and keeps this briefing on the node; it starts nothing.
 //
+// A build with no slot variable, in a codebase with slots, is proposed one
+// (TICK-1252): the first free slot, else the first idle one, with why; the
+// held ones are listed with who holds them. Move on sets the pick as the
+// codebase's slot variable — or none, on "No slot yet".
+//
 // A research upstream shows what it delivered: its outcome instruction, every
 // outcome with what it made, its findings documents and the tickets an outcome
 // misses.
@@ -30,6 +35,10 @@ const stackOn = ref<string>('')
 const picked = ref(false)
 const note = ref('')
 const entering = ref(false)
+// The slot to set on Move on: the proposal until the human picks another.
+const NO_SLOT = '__none'
+const slotPick = ref(NO_SLOT)
+const slotPicked = ref(false)
 
 let polls = 0
 let timer: ReturnType<typeof setTimeout> | null = null
@@ -41,6 +50,7 @@ async function load(again = false) {
     const q = picked.value ? `?stackOn=${encodeURIComponent(stackOn.value)}` : ''
     briefing.value = await $fetch<Briefing>(`/api/graphs/${props.graphKey}/nodes/${props.nodeId}/briefing${q}`)
     error.value = ''
+    if (!slotPicked.value) slotPick.value = briefing.value.slot?.proposed?.value ?? NO_SLOT
     if (briefing.value.incomplete && polls++ < 3) timer = setTimeout(() => load(true), 2500)
   } catch (err: any) {
     error.value = String(err?.data?.statusMessage ?? err?.message ?? err)
@@ -58,6 +68,7 @@ watch(
     picked.value = false
     stackOn.value = ''
     note.value = ''
+    slotPicked.value = false
     await load()
     stackOn.value = briefing.value?.base?.stackOn ?? ''
   },
@@ -79,13 +90,35 @@ const baseItems = computed(() => [
   })),
 ])
 
+// Proposed first, the other free or idle slots, "No slot yet", then the held
+// ones with who holds them — "No slot yet" first when nothing is free or idle.
+const slotItems = computed(() => {
+  const s = briefing.value?.slot
+  if (!s) return []
+  const open = s.slots.filter((x) => x.state !== 'held')
+  const held = s.slots.filter((x) => x.state === 'held')
+  const item = (x: (typeof s.slots)[number]) => ({ label: `${x.name} — ${x.why}${x.value === s.proposed?.value ? ' (proposed)' : ''}`, value: x.value })
+  return [...open.map(item), { label: 'No slot yet', value: NO_SLOT }, ...held.map(item)]
+})
+function pickSlot(v: string) {
+  slotPick.value = v || NO_SLOT
+  slotPicked.value = true
+}
+
 async function moveOn() {
   if (!briefing.value) return
   entering.value = true
   try {
     const res = await $fetch<{ project: { key: string }; created: boolean; flags: Array<{ message: string; level: string }> }>(
       `/api/graphs/${props.graphKey}/nodes/${props.nodeId}/enter`,
-      { method: 'POST', body: { note: note.value, ...(briefing.value.base ? { stackOn: stackOn.value || null } : {}) } },
+      {
+        method: 'POST',
+        body: {
+          note: note.value,
+          ...(briefing.value.base ? { stackOn: stackOn.value || null } : {}),
+          ...(briefing.value.slot ? { slot: slotPick.value === NO_SLOT ? '' : slotPick.value } : {}),
+        },
+      },
     )
     toast.add({
       title: res.created ? `Moved on — ${res.project.key} created` : `Moved on into ${res.project.key}`,
@@ -220,6 +253,11 @@ function rollupText(p: ProjectFacts): string {
           <UTextarea v-model="note" :rows="2" autoresize class="w-full" placeholder="Why now, what you checked…" />
         </UFormField>
       </template>
+
+      <!-- A build's slot: shown compact too, since Move on sets it -->
+      <UFormField v-if="briefing.slot && !noMoveOn" label="Slot" :hint="`set as ${briefing.slot.slotVar} — the proposal is free, else idle`">
+        <USelect :model-value="slotPick" :items="slotItems" value-key="value" class="w-full" @update:model-value="pickSlot(String($event ?? ''))" />
+      </UFormField>
 
       <p v-if="noMoveOn" class="flex items-start gap-2 text-sm text-muted">
         <UIcon name="i-lucide-circle-slash" class="mt-0.5 size-4 shrink-0" />

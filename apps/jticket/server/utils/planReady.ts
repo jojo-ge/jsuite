@@ -58,7 +58,7 @@ import {
 } from '../../app/utils/planReady'
 import { slotCandidates, type SlotChoice } from '../../app/utils/fleetSlots'
 import { applyCut, cutIntegrationBranch } from './integrationCut'
-import { assignSlot } from './fleetSlots'
+import { assignSlot, slotProjects } from './fleetSlots'
 import { amendCopySource } from './planningCopy'
 import { commitFilesOnBranch, pushBranch } from './branchCommit'
 import { findByRef } from './ids'
@@ -131,9 +131,7 @@ export async function planReadyOf(store: Store, plan: Project, opts: { slotVar?:
         const fleet = await getFleet(resolveRepoDir(plan.repo))
         if (fleet.source !== 'contract') slots.why = fleet.error ? `the codebase's fleet record can't be read: ${fleet.error}` : 'the codebase has no fleet record, so jTicket knows none of its slots'
         else {
-          const projects = store.projects
-            .filter((p) => p.repo === plan.repo)
-            .map((p) => ({ key: p.key, done: !!p.doneAt, vars: p.vars ?? null }))
+          const projects = slotProjects(store, plan.repo)
           // One round of questions: what one build is proposed is held for the next, so no two are proposed the same slot.
           const pending: Array<{ key: string; value: string }> = []
           for (const b of starting) {

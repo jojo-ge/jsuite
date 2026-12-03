@@ -629,9 +629,13 @@ ticket facts and make no graph.
   unpushed commits, the base a build would start from — and `flags`, which
   only warn. A slice over 30 files or 800 lines is flagged large: split it
   into stacked builds. **Move on** (`POST …/nodes/:nodeId/enter {note?,
-  stackOn?}`) starts nothing and no upstream's state holds it back: it
+  stackOn?, slot?}`) starts nothing and no upstream's state holds it back: it
   creates a proposed node's project, records the stacking choice, and keeps
-  the briefing on the node. A graph takes no new review or plan-review node
+  the briefing on the node. Before a build with no slot, in a codebase with
+  slots (a fleet record and a slot variable named in its worktree guide), the
+  briefing proposes one — the first free slot, else the first idle one — and
+  lists the held ones with who holds them; Move on sets the one the human
+  confirms as the codebase's slot variable, or none. A graph takes no new review or plan-review node
   (a save adding one is a 400, Move on into a proposed one a 409): a build is
   reviewed whole by its own run's final review, and a plan reviews itself.
   An older graph's review nodes still load, draw and save. A project

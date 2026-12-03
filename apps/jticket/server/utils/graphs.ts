@@ -53,7 +53,10 @@ import { readFinalReview, storedFinalReview } from './finalReview'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'
-import { isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
+import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
+import { findSlot, guideSlotVar, moveOnSlot, unknownSlotProblem, type MoveOnSlot } from '../../app/utils/fleetSlots'
+import { mergeProjectVars } from '../../app/utils/projectVars'
+import { slotProjects, type AssignedSlot } from './fleetSlots'
 import { expandHome } from './github'
 
 /** How long a page waits on any one GitHub or git fact before calling it unknown. */
@@ -394,8 +397,35 @@ export async function graphBriefing(store: Store, graph: Graph, nodeId: string, 
       facts.set(p.id, await projectFacts(store, graph, p, deep))
     }),
   )
-  return assembleBriefing({ graph, nodeId: node.id, facts, stackOn: opts.stackOn, at: now() })
+  const slot = node.mode === 'standard' ? await buildSlot(store, graph, node) : null
+  return assembleBriefing({ graph, nodeId: node.id, facts, stackOn: opts.stackOn, slot, at: now() })
 }
+
+/** The worktree guide's body of a graph's codebase ('' = no guide). */
+function guideOf(store: Store, graph: Graph): string {
+  const path = graph.repo ? expandHome(graph.repo) : ''
+  return (path && findKnownRepo(store, path)?.worktreeGuide?.body) || ''
+}
+
+/**
+ * The slot Move on proposes for a build node (moveOnSlot): read only when the
+ * codebase's worktree guide names a slot variable the build hasn't set, so a
+ * codebase with no slots never runs its fleet command here. A fleet that
+ * can't be read, or hasn't answered in SLOT_WAIT_MS, proposes nothing.
+ */
+async function buildSlot(store: Store, graph: Graph, node: GraphNode): Promise<MoveOnSlot | null> {
+  const guide = guideOf(store, graph)
+  const project = projectOfNode(store, node) ?? null
+  const slotVar = guideSlotVar(guide)
+  if (!slotVar || !graph.repo || (project?.vars?.[slotVar] ?? '').trim()) return null
+  // resolveRepoDir throws for a codebase that's gone: inside the async, so it reads as no fleet.
+  const fleet = await within((async () => getFleet(resolveRepoDir(graph.repo)))().catch(() => null), SLOT_WAIT_MS, null)
+  if (!fleet) return null
+  return moveOnSlot({ guide, fleet, projects: slotProjects(store, graph.repo), build: project })
+}
+
+/** How long a briefing waits on the fleet's state command for a slot proposal. */
+const SLOT_WAIT_MS = 5000
 
 // ── Creating a proposed node's project ──────────────────────────────────────
 
@@ -474,7 +504,7 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
 // ── Move on ─────────────────────────────────────────────────────────────────
 
 /**
- * POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?} — works for
+ * POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?, slot?} — works for
  * every node but a proposed review or plan-review one (409, moveOnRefusal):
  * creates the node's project if it is still proposed, records the stacking
  * choice (a build whose project has no integration branch yet gets its base
@@ -482,8 +512,15 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
  * branch is left alone and flagged), and stamps enteredAt with the briefing
  * shown. Starts nothing. `stackOn` omitted keeps the node's stored choice;
  * null or '' means the default branch.
+ *
+ * `slot` (a build): the slot the human confirmed from the briefing's
+ * proposal (TICK-1252), set as the codebase's slot variable — the one its
+ * worktree guide names — on the build; '' or null = none. It connects
+ * nothing (the cut does, once the build has its variable) and never refuses:
+ * a slot that can't be set is a warning flag, and Move on goes ahead without
+ * it. Omitted, no slot is set.
  */
-export async function enterGraphNode(graphRef: string, nodeId: string, body: { note?: unknown; stackOn?: unknown }) {
+export async function enterGraphNode(graphRef: string, nodeId: string, body: { note?: unknown; stackOn?: unknown; slot?: unknown }) {
   let store = loadStore()
   let graph = findGraph(store, graphRef)
   let node = findGraphNode(graph, nodeId)
@@ -520,9 +557,55 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
   node.enteredAt = now()
   node.enteredNote = String(body.note ?? '').trim()
   node.enteredBriefing = briefing
+  const slot = node.mode === 'standard' ? enterSlot(store, graph, project, briefing, body.slot, (level, message) => flags.push({ level, nodeId: node.id, message })) : null
   graph.updatedAt = node.enteredAt
   saveStore(store)
-  return { graph: graphView(store, graph), node: graphView(store, graph).nodes.find((n) => n.id === node.id)!, project, created: !!made?.created, briefing, flags }
+  const view = graphView(store, graph)
+  return { graph: view, node: view.nodes.find((n) => n.id === node.id)!, project, created: !!made?.created, briefing, slot, flags }
+}
+
+/**
+ * Move on's slot: set `asked` (the human's confirmed pick) as the codebase's
+ * slot variable on `project`, in `store` — the caller saves. Checked against
+ * the slots the briefing just offered (`briefing.slot`), so the fleet isn't
+ * read twice; a held slot may be picked deliberately. Only a build with no
+ * slot variable is offered one, so a set slot is never overwritten. Connects
+ * nothing. Never throws: what went wrong is a warning flag.
+ */
+function enterSlot(store: Store, graph: Graph, project: Project, briefing: Briefing, asked: unknown, flag: (level: BriefingFlag['level'], message: string) => void): AssignedSlot | null {
+  if (asked === undefined) return null
+  const value = asked === null ? '' : String(asked).trim()
+  const offer = briefing.slot
+  if (!offer) {
+    if (!value) return null
+    const slotVar = guideSlotVar(guideOf(store, graph))
+    const has = slotVar ? (project.vars?.[slotVar] ?? '').trim() : ''
+    flag('warning', has
+      ? `No slot set: ${project.key} already has ${slotVar} = ${has} — left as it is.`
+      : `No slot set: the briefing offered none (no slot variable in the worktree guide, no fleet record, or the fleet didn't answer) — ${project.key} moved on without one.`)
+    return null
+  }
+  if (!value) {
+    flag('info', `${project.key} has no slot yet — set ${offer.slotVar} on it when it needs one.`)
+    return null
+  }
+  const pick = findSlot(offer, value)
+  if (!pick) {
+    flag('warning', `No slot set: ${unknownSlotProblem(offer, value)} — ${project.key} moved on without one.`)
+    return null
+  }
+  const merged = mergeProjectVars(project.vars, { [offer.slotVar]: pick.value })
+  if (merged.problems.length) {
+    flag('warning', `No slot set: ${merged.problems[0]} — ${project.key} moved on without one.`)
+    return null
+  }
+  project.vars = merged.vars
+  project.updatedAt = now()
+  const branch = project.integrationBranch.trim()
+  flag('info', branch
+    ? `${project.key}'s ${offer.slotVar} is now ${pick.value} — press Connect worktree on its Overview tab to check ${branch} out there.`
+    : `${project.key}'s ${offer.slotVar} is now ${pick.value} — its integration branch is connected there when it is cut.`)
+  return { slotVar: offer.slotVar, value: pick.value }
 }
 
 // ── A research outcome's projects ───────────────────────────────────────────

@@ -24,6 +24,7 @@ import { OUTCOME_LABEL } from './autoLoop'
 import { finalReviewSummary, staleLine, type FinalReviewFact } from './finalReview'
 import { projectTypeLabel } from './projectType'
 import type { OutcomeFinding, OutcomeMissing, OutcomeProduct } from './researchOutcome'
+import type { MoveOnSlot } from './fleetSlots'
 
 // ── The stored shape (store.graphs) ─────────────────────────────────────────
 
@@ -674,6 +675,12 @@ export interface Briefing {
   upstreams: BriefingUpstream[]
   /** Build nodes: the base it would start from, and the upstream builds it could stack on. */
   base: { stackOn: string | null; branch: string; label: string; options: Array<{ nodeId: string; title: string; projectKey: string | null; branch: string }> } | null
+  /**
+   * Build nodes with no slot variable, in a codebase that has slots: the slot
+   * Move on proposes (free, else idle), and every slot with who holds it
+   * (moveOnSlot, TICK-1252). null = nothing to propose.
+   */
+  slot: MoveOnSlot | null
   flags: BriefingFlag[]
   /** Some GitHub or git fact had no answer yet ('unknown' above) — ask again shortly. */
   incomplete: boolean
@@ -756,6 +763,8 @@ export function assembleBriefing(input: {
   facts: Map<string, ProjectFacts>
   titleOf?: (node: GraphNode) => string
   stackOn?: string | null
+  /** The slot to propose, read on the server (moveOnSlot); kept for build nodes only. */
+  slot?: MoveOnSlot | null
   at: string
 }): Briefing {
   const { graph, facts } = input
@@ -916,6 +925,8 @@ export function assembleBriefing(input: {
   if (!node.projectId) info(node.id, `Moving on creates the ${projectTypeLabel(node.mode).toLowerCase()} project.`)
   if (node.enteredAt) info(node.id, `You moved on into this on ${node.enteredAt.slice(0, 10)}.`)
   if (!upstreams.length) info(node.id, 'Nothing comes before this in the graph.')
+  const slot = node.mode === 'standard' ? (input.slot ?? null) : null
+  if (slot) info(node.id, slot.summary)
 
   return {
     graph: { id: graph.id, key: graph.key, title: graph.title },
@@ -923,6 +934,7 @@ export function assembleBriefing(input: {
     project: self,
     upstreams,
     base,
+    slot,
     flags,
     incomplete,
     at: input.at,

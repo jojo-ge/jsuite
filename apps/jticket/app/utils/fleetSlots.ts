@@ -1,7 +1,7 @@
 // A codebase's slots: which of its long-lived environments a build can be
 // given, read from the fleet (GET /api/fleet) and the projects' slot variable.
 // Pure — the plan's readying step (server/utils/planReady.ts) reads it, and
-// Move on into a later build is meant to (TICK-1252); setting a slot on a
+// so does Move on into a later build (moveOnSlot, TICK-1252); setting a slot on a
 // project is server/utils/fleetSlots.ts (assignSlot). TICK-1230 decided the rule:
 //
 // - Only ROOT environments are slots; children (slim test worktrees) are not.
@@ -113,6 +113,90 @@ export function slotCandidates(
   const order: Record<SlotState, number> = { free: 0, idle: 1, held: 2 }
   const sorted = slots.map((s, i) => ({ s, i })).sort((a, b) => order[a.s.state] - order[b.s.state] || a.i - b.i).map((x) => x.s)
   return { slotVar: name, slots: sorted, proposed: sorted.find((s) => s.state !== 'held') ?? null }
+}
+
+// ── Move on into a build with no slot (TICK-1252) ───────────────────────────
+// A later build gets its slot when it is moved on into. jTicket has no session
+// to ask the worktree guide there, so it reads the two things itself: the
+// slot variable the guide names, and which of the fleet's environments are
+// slots.
+
+const VAR_NAME = /^[A-Za-z_]\w*$/
+
+/**
+ * The slot variable a codebase's worktree guide names — '' when it names
+ * none. The first backticked variable name with "slot" in it, read from the
+ * guide's "Project variables" section when it has one (the worktree kickoff
+ * asks for it), else from the whole guide. tnt's guide reads
+ * `slot_environment`.
+ */
+export function guideSlotVar(body: string | null | undefined): string {
+  const text = String(body ?? '')
+  const lines = text.split('\n')
+  const start = lines.findIndex((l) => /^#{1,6}\s.*project variables/i.test(l))
+  let section = text
+  if (start >= 0) {
+    const level = /^#+/.exec(lines[start]!)![0].length
+    const rest = lines.slice(start + 1)
+    const end = rest.findIndex((l) => { const m = /^(#{1,6})\s/.exec(l); return !!m && m[1]!.length <= level })
+    section = (end < 0 ? rest : rest.slice(0, end)).join('\n')
+  }
+  const find = (s: string) => [...s.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]!.trim()).find((n) => VAR_NAME.test(n) && /slot/i.test(n)) ?? ''
+  return find(section) || (start >= 0 ? find(text) : '')
+}
+
+/**
+ * The values of the root environments that are slots for `slotVar`: those
+ * whose kind the variable is named after (kind `slot` ⊂ `slot_environment`,
+ * so tnt's `main` is not one), else — no kind matches — every root
+ * environment.
+ */
+export function slotValuesFor(environments: readonly FleetEnvView[], slotVar: string): string[] {
+  const name = slotVar.toLowerCase()
+  const kinded = environments.filter((e) => { const k = (e.kind || '').trim().toLowerCase(); return !!k && name.includes(k) })
+  return (kinded.length ? kinded : environments).map(slotValueOf)
+}
+
+export interface MoveOnSlot {
+  /** The variable Move on sets. */
+  slotVar: string
+  /** The first free slot, else the first idle one; null = none is free or idle. */
+  proposed: SlotCandidate | null
+  /** Every slot: free, idle, then held — with who holds each. */
+  slots: SlotCandidate[]
+  /** One line for the briefing: the proposal and why, then the held slots and who holds them. */
+  summary: string
+}
+
+/**
+ * The slot to propose when moving on into a build (TICK-1230's rule, through
+ * slotCandidates). null — nothing to propose — when the codebase has no slots
+ * (its guide names no slot variable, it has no fleet record, or the fleet
+ * lists no slot) or the build already has its slot variable set.
+ */
+export function moveOnSlot(input: {
+  /** The worktree guide's body ('' / null = no guide). */
+  guide: string | null | undefined
+  /** The fleet as read; null or anything but a contract read = no fleet record. */
+  fleet: { source: string; environments: readonly FleetEnvView[] } | null
+  /** The codebase's projects, for the reservations their slot variables make. */
+  projects: readonly SlotProject[]
+  /** The build moved on into: its key (reserves nothing against itself) and its variables; null = still proposed. */
+  build: { key: string; vars?: Record<string, string> | null } | null
+}): MoveOnSlot | null {
+  const slotVar = guideSlotVar(input.guide)
+  if (!slotVar || !input.fleet || input.fleet.source !== 'contract') return null
+  if ((input.build?.vars?.[slotVar] ?? '').trim()) return null
+  const allowed = slotValuesFor(input.fleet.environments, slotVar)
+  if (!allowed.length) return null
+  const choice = slotCandidates(input.fleet.environments, input.projects, slotVar, { allowed, exclude: input.build?.key })
+  if (!choice.slots.length) return null
+  const held = choice.slots.filter((s) => s.state === 'held')
+  const heldText = held.map((s) => `${s.name} held by ${s.heldBy.join(', ')}`).join('; ')
+  const summary = choice.proposed
+    ? `Proposed slot: ${choice.proposed.name} (${choice.proposed.why}) — Move on sets ${slotVar} = ${choice.proposed.value}.${held.length ? ` Held: ${heldText}.` : ''}`
+    : `No slot is free or idle — ${heldText}. Move on goes ahead without one, or with a held slot picked deliberately.`
+  return { slotVar, proposed: choice.proposed, slots: choice.slots, summary }
 }
 
 /** The slot `value` names — by value, environment id or name; null = none. */
