@@ -471,6 +471,8 @@ async function removeProject() {
           </div>
           <!-- What Produce outcome made, every time it ran — and the session out -->
           <ResearchOutcomes v-if="project.mode === 'research'" :project="project" />
+          <!-- A build's final review: its work reviewed whole — when, the head it read, the verdict, what is still open -->
+          <ProjectFinalReview v-if="project.mode === 'standard'" :key="`final-review-${project.id}`" :project="project" />
           <ProjectIntegrationBranch v-if="!isReviewProject(project) && !isMonitorProject(project) && !isResearchProject(project)" :project="project" @configure="openEditProject(project)" />
         </section>
 

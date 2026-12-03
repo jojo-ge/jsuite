@@ -155,7 +155,9 @@ case), a member project's key, or an old `G-PROJ-n`.
 - `GET /api/graphs/:id/nodes/:nodeId/briefing` (`?stackOn=<nodeId>` or `''`
   previews a base) → `{graph, node, project, upstreams, base, flags, incomplete,
   at}`: each upstream's tickets, running work, roll-up PR (state, CI), review
-  verdict and open findings, integration branch behind/unpushed, outcome doc,
+  verdict and open findings, an upstream build's final review (`finalReview`:
+  its verdict, open findings, and `stale` when reviewed at an older head — none
+  yet warns), integration branch behind/unpushed, outcome doc,
   slice size; a build's base and stack options. `flags` (`warning`|`info`) only
   warn — a large slice (over `SLICE_LARGE_FILES` 30 files or
   `SLICE_LARGE_LINES` 800 lines), stacking on one upstream while another is
@@ -418,10 +420,20 @@ going to: the outcome report when no ticket was open (`final.report`), then
 the push. Never run for a one-loop run, a run asked to stop or turned off, a
 PR review project or a research run; skipped when the base can't be resolved,
 the branch has no commit of its own, or nothing landed since the last one.
-The result is `project.auto.finalReview` = `{base, tip, reviewKey,
-archReviewKey, fixTickets, startedAt, endedAt}` (kept across runs) and a
+The result is `project.auto.finalReview` = `{base, tip, head, reviewKey,
+archReviewKey, fixTickets, startedAt, endedAt}` (kept across runs; `head` is
+the commit its regular reviewers read, `tip` the branch after its fixes
+merged) and a
 `final: true` record in `project.auto.history`; sessions it dispatches are
-ledgered with `stepKind: 'final-review'`.
+ledgered with `stepKind: 'final-review'`. It is the build's recorded verdict:
+`GET /api/projects/:id/final-review` → `{finalReview: {running, last,
+branchTip, stale}}` (null for a non-build; `last: null` = none yet), `last` =
+`{startedAt, endedAt, head, tip, base, reviewKey, archReviewKey, verdict:
+clean|fixed|findings-open, findings, openFindings}` — the verdict read off the
+fix tickets it filed and their status now, `stale` = the branch tip is no
+longer `tip` (reviewed at an older head). The build's Overview tab shows it,
+and a graph briefing reads it for every upstream build (`finalReview` on its
+facts).
 
 With no open
 ticket left, a last Opus 5.5 session writes the ≤500-word `outcome`-labelled

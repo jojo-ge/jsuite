@@ -15,6 +15,7 @@
 // 'unknown' (`incomplete`) the briefing asks again a few times.
 import { moveOnRefusal, sliceDisplay, type Briefing, type ProjectFacts } from '~/utils/graphs'
 import { verdictBadge } from '~/utils/prList'
+import { finalReviewChip } from '~/utils/finalReview'
 import { OUTCOME_MISSING_LABEL } from '~/utils/researchOutcome'
 
 const props = defineProps<{ graphKey: string; nodeId: string; compact?: boolean }>()
@@ -106,6 +107,10 @@ const noMoveOn = computed(() => (briefing.value ? moveOnRefusal(briefing.value.n
 const warnings = computed(() => briefing.value?.flags.filter((f) => f.level === 'warning') ?? [])
 const infos = computed(() => briefing.value?.flags.filter((f) => f.level === 'info') ?? [])
 
+const CHIP_TONE = { info: 'text-info', success: 'text-success', warning: 'text-warning' } as const
+/** An upstream build's final review as a chip — zero or one, so the template reads it once. */
+const finalChips = (p: ProjectFacts) => { const c = finalReviewChip(p.finalReview); return c ? [c] : [] }
+
 function rollupText(p: ProjectFacts): string {
   const r = p.rollup
   if (r.state === 'unknown') return r.error ? 'roll-up PR: GitHub couldn’t be asked' : 'roll-up PR: GitHub hasn’t answered yet'
@@ -158,6 +163,7 @@ function rollupText(p: ProjectFacts): string {
                 <span v-if="u.project.sharedWith?.length" class="text-warning" :title="sliceDisplay(u.project.slice, u.project.sharedWith).title">{{ sliceDisplay(u.project.slice, u.project.sharedWith).text }}</span>
                 <span v-else-if="u.project.slice.state !== 'unknown'" :class="sliceDisplay(u.project.slice).large ? 'text-warning' : ''">slice: {{ sliceDisplay(u.project.slice).text }}</span>
                 <span v-if="u.project.branch.known">{{ u.project.branch.behind }} behind · {{ u.project.branch.unpushed ?? '?' }} unpushed</span>
+                <span v-for="chip in finalChips(u.project)" :key="chip.text" :class="CHIP_TONE[chip.tone]" :title="chip.title">{{ chip.text }}</span>
               </template>
               <template v-if="u.project.review">
                 <span v-if="verdictBadge(u.project.review.verdict)">verdict: {{ verdictBadge(u.project.review.verdict)!.label }}</span>

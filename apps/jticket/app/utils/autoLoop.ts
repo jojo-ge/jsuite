@@ -466,6 +466,8 @@ export interface FinalReviewRecord {
   base: string
   /** The integration tip when it ended, its fixes merged. Nothing landed since → the next run's end does not review again. */
   tip: string
+  /** The commit its regular reviewers read — the review record's head ('' = not known; records before this field). */
+  head: string
   /** The consensus review (null when the architectural pass left nothing to read). */
   reviewKey: string | null
   archReviewKey: string | null
@@ -834,6 +836,7 @@ export function coerceFinalRecord(raw: any): FinalReviewRecord | null {
   return {
     base: str(raw.base),
     tip: str(raw.tip),
+    head: str(raw.head),
     reviewKey: str(raw.reviewKey) || null,
     archReviewKey: str(raw.archReviewKey) || null,
     fixTickets: strs(raw.fixTickets),
@@ -1423,8 +1426,10 @@ export function enterFinalReview(state: AutoLoop, step: Extract<AutoStep, { kind
  * The final review is over: it becomes the build's `finalReview` and a history
  * record of its own, and the run goes where it was headed — the outcome
  * report (the state stays on), or its end (the caller pushes first).
+ * `head` is the commit its regular reviewers read (the review record's
+ * headSha), kept so the record says what was reviewed (finalReview.ts).
  */
-export function finishFinalReview(state: AutoLoop, tip: string, at: string): AutoLoop {
+export function finishFinalReview(state: AutoLoop, tip: string, at: string, head = ''): AutoLoop {
   const final = state.final
   if (!final) return state
   const fixTickets = [...new Set([...state.archTickets, ...state.fixTickets])]
@@ -1441,7 +1446,7 @@ export function finishFinalReview(state: AutoLoop, tip: string, at: string): Aut
   }
   const next: AutoLoop = {
     ...newAutoLoop(at, { ...state, history: [...state.history, record].slice(-AUTO_HISTORY_CAP) }),
-    finalReview: { base: final.base, tip, reviewKey: state.reviewKey, archReviewKey: state.archReviewKey, fixTickets, startedAt: final.startedAt, endedAt: at },
+    finalReview: { base: final.base, tip, head, reviewKey: state.reviewKey, archReviewKey: state.archReviewKey, fixTickets, startedAt: final.startedAt, endedAt: at },
   }
   const then = afterFinalReview(final)
   return then === 'report' ? { ...next, enabled: true, ended: null, phase: 'reporting', phaseStartedAt: at } : { ...next, enabled: false, ended: { reason: then, at } }

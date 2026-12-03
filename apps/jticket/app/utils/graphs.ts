@@ -21,6 +21,7 @@
 // Pure: no Nuxt, no I/O — tests/graphs.test.ts. The facts a briefing reads are
 // gathered by server/utils/graphs.ts and handed in already fetched.
 import { OUTCOME_LABEL } from './autoLoop'
+import { finalReviewSummary, staleLine, type FinalReviewFact } from './finalReview'
 import { projectTypeLabel } from './projectType'
 import type { OutcomeFinding, OutcomeMissing, OutcomeProduct } from './researchOutcome'
 
@@ -599,6 +600,8 @@ export interface ProjectFacts {
   outcomeDoc: string | null
   /** Review projects (PR and plan reviews): the latest review's verdict and the findings still open. */
   review: { runs: number; running: boolean; verdict: string; openFindings: number } | null
+  /** Builds: the final review — the one review of its work whole — with its verdict, open findings and whether the branch moved since (finalReview.ts). Null for other types. */
+  finalReview?: FinalReviewFact | null
   /** Plan projects: what its ticket plan holds — drafts, builds (and how many are still proposed), its spec doc — and whether a session is still drafting it. Its drafts are not in `tickets`. */
   plan?: PlanFact | null
   /** Research projects: what the research delivered — its outcome instruction, findings documents, outcomes, the tickets an outcome misses, and what is still out. */
@@ -716,6 +719,29 @@ function researchFlags(
     info(nodeId, `${name}'s outcome${r.outcomes.length > 1 ? ` (the latest of ${r.outcomes.length})` : ''}, ${last.reportedAt.slice(0, 10)}: ${made.length ? `made ${made.join(', ')}` : 'made nothing it named'}.`)
   }
 }
+/**
+ * An upstream build's final review — the recorded fact that its work was
+ * reviewed whole, where a review node's verdict used to be read. None yet, or
+ * one still running, warns; the finished one is info, its open findings and a
+ * branch that moved on after it warnings.
+ */
+function finalReviewFlags(
+  nodeId: string,
+  name: string,
+  f: FinalReviewFact,
+  warn: (nodeId: string, message: string) => void,
+  info: (nodeId: string, message: string) => void,
+) {
+  if (f.running) warn(nodeId, `${name}'s final review is still running.`)
+  if (!f.last) {
+    if (!f.running) warn(nodeId, `${name} has no final review yet — its work hasn't been reviewed whole.`)
+    return
+  }
+  info(nodeId, `${name}'s final review${f.running ? ' before this one' : ''}, ${finalReviewSummary(f.last)}.`)
+  if (f.last.openFindings.length) warn(nodeId, `${name}'s final review left ${plural(f.last.openFindings.length, 'finding')} open: ${f.last.openFindings.join(', ')}.`)
+  const stale = staleLine(f)
+  if (stale) warn(nodeId, `${name}: ${stale}.`)
+}
 const BAD_VERDICTS: Record<string, string> = { 'request-changes': 'changes needed', 'needs-discussion': 'needs discussion' }
 
 /**
@@ -780,6 +806,7 @@ export function assembleBriefing(input: {
     } else if (!p.tickets.total) {
       warn(u.nodeId, `${name} has no tickets.`)
     }
+    if (u.mode === 'standard' && p.finalReview) finalReviewFlags(u.nodeId, name, p.finalReview, warn, info)
   }
 
   const builds = upstreams.filter((u) => u.mode === 'standard' && u.project)

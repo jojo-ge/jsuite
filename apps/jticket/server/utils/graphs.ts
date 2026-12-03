@@ -49,6 +49,7 @@ import { resolveRepoDir, run } from './github'
 import { integrationBranchState, type IntegrationBranchState } from './integrationBase'
 import { currentId, findByRef } from './ids'
 import { planFactOf } from './planReview'
+import { readFinalReview, storedFinalReview } from './finalReview'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'
@@ -306,7 +307,7 @@ async function readBranch(store: Store, project: Project): Promise<BranchFact> {
 }
 
 /** Every fact the briefing reads about one project. GitHub/git facts only when `deep`. */
-export async function projectFacts(store: Store, graph: Graph, project: Project, deep: { github: boolean; git: boolean }): Promise<ProjectFacts> {
+export async function projectFacts(store: Store, graph: Graph, project: Project, deep: { github: boolean; git: boolean; finalReview?: boolean }): Promise<ProjectFacts> {
   // A plan's ticket-plan drafts aren't its tickets (they are counted in `plan`).
   const mine = store.tickets.filter((t) => t.projectId === project.id && !isDraftTicket(t))
   const open = mine.filter((t) => !isFinishedStatus(t.status))
@@ -320,10 +321,13 @@ export async function projectFacts(store: Store, graph: Graph, project: Project,
   )
   const reviewRuns = project.mode === 'prreview' ? project.prReview?.runs : project.mode === 'planreview' ? project.planReview?.runs : undefined
   const lastRun = reviewRuns?.at(-1)
-  const [rollup, branch, slice] = await Promise.all([
+  const [rollup, branch, slice, finalReview] = await Promise.all([
     deep.github ? within(readRollup(project).catch(rollupError), FACT_WAIT_MS, { state: 'unknown', ci: 'unknown' } as RollupFact) : Promise.resolve({ state: 'unknown', ci: 'unknown' } as RollupFact),
     deep.git ? within(readBranch(store, project), FACT_WAIT_MS, { known: false } as BranchFact) : Promise.resolve({ known: false } as BranchFact),
     deep.git ? within(readSlice(store, project), FACT_WAIT_MS, { state: 'unknown' } as SliceFact) : Promise.resolve({ state: 'unknown' } as SliceFact),
+    // An upstream build's final review: the stored record, with the branch tip
+    // read for "reviewed at an older head" — slow, it is the record alone.
+    deep.finalReview ? within(readFinalReview(store, project).catch(() => storedFinalReview(store, project)), FACT_WAIT_MS, storedFinalReview(store, project)) : Promise.resolve(null),
   ])
   return {
     id: project.id,
@@ -345,6 +349,7 @@ export async function projectFacts(store: Store, graph: Graph, project: Project,
       project.mode === 'prreview' || project.mode === 'planreview'
         ? { runs: reviewRuns?.length ?? 0, running: lastRun?.status === 'running', verdict: lastRun?.verdict ?? '', openFindings: open.length }
         : null,
+    finalReview,
     plan: project.mode === 'plan' ? planFactOf(store, project) : null,
     research: project.mode === 'research' ? researchFactOf(store, project) : null,
     sharedWith: project.mode === 'standard' ? branchSharers(store.projects, project) : [],
@@ -372,7 +377,8 @@ export function researchFactOf(store: Store, project: Project): ResearchFact {
  * The briefing in front of a node (GET …/nodes/:nodeId/briefing): the facts
  * about every upstream and the node's own project, then the flags. GitHub is
  * asked about upstream builds only (their roll-up PRs); git about upstream
- * builds before a review (the slice and branch state).
+ * builds before a review (the slice and branch state), and for every upstream
+ * build's tip (its final review: reviewed at an older head?).
  */
 export async function graphBriefing(store: Store, graph: Graph, nodeId: string, opts: { stackOn?: string | null } = {}): Promise<Briefing> {
   const node = findGraphNode(graph, nodeId)
@@ -384,7 +390,7 @@ export async function graphBriefing(store: Store, graph: Graph, nodeId: string, 
       const p = projectOfNode(store, n)
       if (!p) return
       const build = p.mode === 'standard'
-      const deep = { github: upstream && build, git: upstream && build && node.mode === 'prreview' }
+      const deep = { github: upstream && build, git: upstream && build && node.mode === 'prreview', finalReview: upstream && build }
       facts.set(p.id, await projectFacts(store, graph, p, deep))
     }),
   )

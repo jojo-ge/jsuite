@@ -73,7 +73,7 @@ import type { FindingsGate } from '../../app/utils/researchTickets'
 import { integrationDiffBase } from './integrationBase'
 import { resolveRepoDir } from './github'
 import { commitOid } from './integrationSync'
-import { readReview, sanitizeReviewKey } from './reviewStore'
+import { readReview, reviewHead, sanitizeReviewKey } from './reviewStore'
 import { createReview, type CreateReviewInput } from './reviewActions'
 import type { SessionMeta } from './herdrDispatch'
 import { outcomeReportPrompt } from './outcomeReport'
@@ -474,14 +474,17 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       })
       return
 
-    case 'finishFinalReview':
+    case 'finishFinalReview': {
+      // The commit its regular reviewers read, kept on the record (finalReview.ts).
+      const head = await reviewHead(findProject(loadStore(), projectId)?.auto?.reviewKey ?? null)
       // With a report to write the run goes on (it ends, and is pushed, once
       // the report is in — 'complete'); without one it ends here, pushed.
-      if (step.then !== 'report') return endRun(projectId, step.then, (auto, at) => finishFinalReview(auto, step.tip, at))
+      if (step.then !== 'report') return endRun(projectId, step.then, (auto, at) => finishFinalReview(auto, step.tip, at, head))
       updateAuto(projectId, (auto) => {
-        Object.assign(auto, finishFinalReview(auto, step.tip, at))
+        Object.assign(auto, finishFinalReview(auto, step.tip, at, head))
       })
       return
+    }
 
     case 'enterReport':
       updateAuto(projectId, (auto) => {

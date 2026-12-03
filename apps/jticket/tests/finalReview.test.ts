@@ -213,8 +213,8 @@ describe('the final review — ending it', () => {
   })
 
   it('becomes the build\'s finalReview and a history record of its own, then the outcome report runs — and the push after it', () => {
-    const s = finishFinalReview(running(), 'sha-fixed', later(30))
-    expect(s.finalReview).toEqual({ base: 'sha-base', tip: 'sha-fixed', reviewKey: 'R-2', archReviewKey: 'R-1', fixTickets: ['T-7', 'T-8', 'T-9'], startedAt: AT, endedAt: later(30) })
+    const s = finishFinalReview(running(), 'sha-fixed', later(30), 'sha-read')
+    expect(s.finalReview).toEqual({ base: 'sha-base', tip: 'sha-fixed', head: 'sha-read', reviewKey: 'R-2', archReviewKey: 'R-1', fixTickets: ['T-7', 'T-8', 'T-9'], startedAt: AT, endedAt: later(30) })
     expect(s.history.at(-1)).toMatchObject({ final: true, tickets: [], fixTickets: ['T-7', 'T-8', 'T-9'], reviewKey: 'R-2', archReviewKey: 'R-1', startedAt: AT, endedAt: later(30) })
     expect(s).toMatchObject({ enabled: true, phase: 'reporting', final: null, ended: null })
     // The report is in → the run completes, and a run that completes is pushed.
