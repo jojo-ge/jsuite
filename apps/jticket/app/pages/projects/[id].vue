@@ -412,6 +412,9 @@ async function removeProject() {
           <ProjectFleetStrip v-if="project.mode === 'standard'" :key="`fleet-${project.id}`" :project="project" />
         </ClientOnly>
 
+        <!-- A build whose open tickets are mostly planning says so — a warning only, it holds nothing -->
+        <PlanningWarning v-if="project.mode === 'standard' && !project.share" :key="`planning-${project.id}`" :project="project" :tickets="projectTickets" />
+
         <!-- A monitor run: how it came out, and how its findings stand against the run before -->
         <ProjectMonitorRun v-if="project.mode === 'monitor'" :project="project" :tickets="projectTickets" />
 
