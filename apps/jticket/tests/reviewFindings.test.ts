@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  architectureFindingKind,
   findingLabels,
+  findingTicketKind,
   findingRecord,
   findingReviews,
   findingsForTickets,
@@ -212,6 +214,24 @@ describe('finding → ticket matching', () => {
     expect(titleSimilarity('Retry loop never backs off', 'retry LOOP never backs off!')).toBe(1)
     expect(titleSimilarity('alpha beta', 'gamma delta')).toBe(0)
     expect(titleSimilarity('', 'x')).toBe(0)
+  })
+})
+
+describe('an architecture pass\'s finding kinds', () => {
+  it('takes the kind sent, else reads it off the category — advisory unless architecture', () => {
+    expect(architectureFindingKind('advisory', 'architecture')).toBe('advisory')
+    expect(architectureFindingKind(undefined, 'architecture')).toBe('mandatory')
+    expect(architectureFindingKind('', 'technical')).toBe('advisory')
+    // One the session didn't place is the human's, never refused.
+    expect(architectureFindingKind(undefined, 'correctness')).toBe('advisory')
+    expect(architectureFindingKind('optional', 'architecture')).toBeNull()
+  })
+
+  it('tells a ticket\'s kind by its label', () => {
+    expect(findingTicketKind({ labels: ['afk', 'review:architecture'], finding: { review: 'r', id: 'f1' } })).toBe('mandatory')
+    expect(findingTicketKind({ labels: ['hitl', 'review:advisory'] })).toBe('advisory')
+    expect(findingTicketKind({ labels: ['afk', 'review:finding'] })).toBe('finding')
+    expect(findingTicketKind({ labels: ['afk'] })).toBeNull()
   })
 })
 

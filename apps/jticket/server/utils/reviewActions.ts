@@ -488,9 +488,11 @@ export function fileAgreementTickets(review: Review): AgreementFiling | null {
 
 /**
  * A consensus review's hand-back, when it sends its agreed in-scope findings
+ * (a regular pass's, or an architecture pass's mandatory and advisory ones)
  * rather than tickets it filed itself: file them on `consensus.projectKey` —
- * matching the project's open finding tickets (a slice review's finding a
- * later review raises again) rather than filing duplicates. Called inside the
+ * matching the project's open tickets of each finding's kind (a slice
+ * review's finding a later review raises again) rather than filing
+ * duplicates. Called inside the
  * hand-back's updateReview, before the review flips to `ticketed`. Throws 404
  * when the project is gone: the loop's fix tickets have nowhere to go.
  */

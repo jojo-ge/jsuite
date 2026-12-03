@@ -28,7 +28,7 @@ kinds differ in who files them and what the tickets are for:
 | Who asked | jTicket's auto loop or a run plan — the diff is this loop's own changes | a PR review project's Review tab — the diff is someone else's pull request (or a plan's own Start review — §P) |
 | You run on | Sonnet 5.5 high — match and file, don't re-review | Opus 5.5 — you also verify each finding and judge approvability |
 | Follow | §2 (or §2a) → §3 → §4 | §A, in place of §2a–§4 |
-| Tickets | **jTicket** files one per agreed in-scope finding you hand back (§3) — or updates the open finding ticket it matches — work the loop implements next; **you** file the follow-ups (§3a) and an architecture pass's (§2a) | **jTicket** files one per finding you hand back (§A5) — the human posts them to the PR or has them fixed locally; a plan review's land on the plan as HITL decision tickets. You file none |
+| Tickets | **jTicket** files one per agreed in-scope finding you hand back (§3) — or updates the open finding ticket it matches — work the loop implements next; an architecture pass's too (§2a); **you** file only the follow-ups (§3a) | **jTicket** files one per finding you hand back (§A5) — the human posts them to the PR or has them fixed locally; a plan review's land on the plan as HITL decision tickets. You file none |
 | You write | no document | the consensus document (§A4) |
 | You POST | the findings (and any keys you filed) to `/consensus` (§4) — never `/findings` | the findings + assessment to `/findings` (§A5) — never `/consensus` |
 
@@ -83,22 +83,40 @@ usually with `**Where:**` and `**Category:**` lines.
 With `pass: architecture` there is one report and agreement means nothing.
 Instead:
 
-- Every finding with `**Category:** architecture` is **mandatory**: file it
-  yourself as an AFK ticket with §3a's import into `consensus.projectKey`
-  (type `task`; labels `["afk", "jreview", "review:architecture",
-  "severity:…", "category:architecture", "auto-loop:<n>"]`; §3's description;
-  no `blockedBy`). The loop implements
-  and merges these before the regular reviewers run.
-- Every finding with `**Category:** technical` is **advisory**: file it as
-  a ticket the loop leaves alone — the same import, `"project":
-  "<consensus.projectKey>"` (the loop's project, never the follow-ups one),
-  labels `["hitl", "jreview", "review:advisory", "severity:…",
-  "category:technical", "auto-loop:<n>"]`, no `blockedBy`. The human decides
-  later.
+You file nothing here either: every finding you keep is handed back in §4's
+POST, as §3 describes, with one more field — its `kind`:
+
+- Every finding with `**Category:** architecture` is **mandatory**
+  (`"kind": "mandatory"`, `"category": "architecture"`): jTicket files it on
+  `consensus.projectKey` as an AFK `task` (labels `afk`, `jreview`,
+  `review:architecture`, `severity:…`, `category:architecture`,
+  `auto-loop:<n>`; no `blockedBy`). The loop implements and merges these
+  before the regular reviewers run.
+- Every finding with `**Category:** technical` is **advisory**
+  (`"kind": "advisory"`, `"category": "technical"`): jTicket files it as a
+  HITL `task` the loop leaves alone (labels `hitl`, `jreview`,
+  `review:advisory`, `severity:…`, `category:technical`, `auto-loop:<n>`) on
+  the loop's project, never the follow-ups one. The human decides later.
+- **Matching**: an earlier architecture pass — a slice review's — may have
+  left the same decision open. jTicket matches each finding against the
+  project's OPEN tickets **of its own kind** (mandatory against
+  `review:architecture`, advisory against `review:advisory`) by title and
+  file, and updates the one it matches (`finding.reviews` gains this review,
+  a comment carries how you put it) instead of filing a duplicate. For the
+  ones only a reader can tell are the same, read them and send the ticket's
+  key as `ticketKey`:
+
+  ```sh
+  jt ls projectId=<consensus.projectKey> --json \
+    | jq '[.[] | select((.labels | index("review:architecture") or index("review:advisory")) and (.status == "todo" or .status == "in_progress")) | {key, title, labels, description}]'
+  ```
+
+  A ticket of the other kind is never matched, whatever `ticketKey` says.
+- Each finding's `description` is §3's, standing on its own.
 - Drop a finding only when the code shows it plainly wrong; say so.
 - `considered` = every finding in the report; `kept` = the mandatory ones.
-- In §4, `ticketKeys` are the **mandatory** keys only — the advisory ones
-  exist in jTicket but are not the loop's to fix.
+- The answer's `ticketKeys` are the **mandatory** tickets only — the advisory
+  ones (`tickets.advisory`) exist in jTicket but are not the loop's to fix.
 
 ## 3. The in-scope findings — jTicket files them
 
@@ -222,9 +240,12 @@ jt post /api/reviews/<key>/consensus @consensus.json
 The answer's `ticketKeys` are the loop's fix tickets, and `tickets: {created,
 matched}` says which were filed new and which open tickets were updated.
 
-An architecture pass (§2a) filed its own tickets: it sends their keys instead
-— `{"ticketKeys": ["TICK-41", "TICK-42"], "considered": 9, "kept": 2}` (the
-mandatory ones only); `findings` is refused there.
+An architecture pass (§2a) sends every kept finding, mandatory and advisory,
+each with its `kind` — `{"findings": [{"kind": "mandatory", "category":
+"architecture", …}, {"kind": "advisory", "category": "technical", …}],
+"considered": 9, "kept": 1}`; the answer's `tickets.advisory` names the
+advisory ones, which stay out of `ticketKeys`. A regular pass's findings
+carry no `kind` (refused there).
 
 Zero agreed findings is a normal outcome — POST `{"findings": [],
 "considered": <n>, "kept": 0}` so the loop moves on.

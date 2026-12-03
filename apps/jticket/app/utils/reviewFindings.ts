@@ -66,6 +66,45 @@ type Labelled = { labels: readonly string[]; finding?: unknown; plannedFor?: str
 /** A ticket a review finding became. */
 export const isFindingTicket = (t: Labelled) => !!t.finding || t.labels.includes(FINDING_LABEL)
 
+/** An architecture pass's mandatory finding (`category: architecture`): AFK work the loop fixes before the regular reviewers run. */
+export const ARCHITECTURE_LABEL = 'review:architecture'
+/** An architecture pass's advisory finding (`category: technical`): HITL, for the human to decide; the loop leaves it alone. */
+export const ADVISORY_LABEL = 'review:advisory'
+
+/**
+ * Which kind of finding a consensus review's ticket is: a regular pass's
+ * (`finding`), or an architecture pass's `mandatory` or `advisory` one. A
+ * finding only ever matches an open ticket of its own kind.
+ */
+export type ConsensusFindingKind = 'finding' | 'mandatory' | 'advisory'
+
+/** Each kind's tickets: the label that marks them, and their agency when filed — only an advisory one is the human's. */
+export const FINDING_KINDS: Record<ConsensusFindingKind, { label: string; agency: 'afk' | 'hitl' }> = {
+  finding: { label: FINDING_LABEL, agency: 'afk' },
+  mandatory: { label: ARCHITECTURE_LABEL, agency: 'afk' },
+  advisory: { label: ADVISORY_LABEL, agency: 'hitl' },
+}
+
+/**
+ * An architecture pass finding's kind, as its session hands it back: the
+ * `kind` it sent, else its category's — `architecture` → mandatory, anything
+ * else advisory (a finding the session didn't place is the human's to decide,
+ * never refused: one stray finding must not hold the loop's review). Null
+ * only when the kind sent is neither.
+ */
+export function architectureFindingKind(sent: unknown, category: string): 'mandatory' | 'advisory' | null {
+  if (sent === 'mandatory' || sent === 'advisory') return sent
+  if (sent !== undefined && sent !== null && sent !== '') return null
+  return category === 'architecture' ? 'mandatory' : 'advisory'
+}
+
+/** A ticket's consensus finding kind, by its label — null when it is no finding ticket. The architecture labels win over a finding record. */
+export function findingTicketKind(t: Labelled): ConsensusFindingKind | null {
+  if (t.labels.includes(ARCHITECTURE_LABEL)) return 'mandatory'
+  if (t.labels.includes(ADVISORY_LABEL)) return 'advisory'
+  return isFindingTicket(t) ? 'finding' : null
+}
+
 /**
  * The record-only rule: a plan review project reviews a plan before its
  * builds run, so every ticket on it is a record — a finding the review filed,

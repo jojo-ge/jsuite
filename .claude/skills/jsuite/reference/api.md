@@ -1018,12 +1018,17 @@ worktree go; tickets and reports stay).
 `GET/DELETE /api/reviews/:key`, `GET …/watch` (SSE), `POST …/findings`
 (the triager's or agreement session's hand-back), `POST …/consensus` (the
 consensus session's hand-back: `{findings: [{title, severity, category, file?,
-line?, description, acceptanceCriteria?, ticketKey?}], considered, kept}` —
+line?, description, acceptanceCriteria?, ticketKey?, kind?}], considered, kept}` —
 jTicket files each agreed in-scope finding on `consensus.projectKey`, or
 updates the open `review:finding` ticket it matches (`finding.reviews` gains
 the review, a comment notes it) instead of filing a duplicate; a finished
 ticket's finding is filed anew; answers `ticketKeys` and `tickets: {created,
-matched}` — or, from an architecture pass, `{ticketKeys}` it filed itself). That is all `/api/reviews` serves: every
+matched, advisory}`. An architecture pass sends its findings the same way,
+each with `kind: mandatory|advisory` (else read off the category: `architecture` → mandatory, anything else advisory;
+a regular pass's carry none, 400 otherwise): mandatory ones filed as AFK
+`review:architecture` tasks, advisory ones as HITL `review:advisory` tasks,
+each matched against the open tickets of its own label; advisory keys are
+left out of `ticketKeys` — the human's, not the loop's). That is all `/api/reviews` serves: every
 human action on a review (retry/skip a reviewer, retry triage, file findings
 as tickets, Post to PR) goes through the project's routes,
 `/api/projects/:id/reviews/:key/{action,tickets,pr-comments}` (above), which
