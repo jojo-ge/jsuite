@@ -64,6 +64,8 @@ export function carriesLocalFixes(localTip: string | null | undefined, fetchedHe
 export const REVIEW_REVIEWERS_MIN = 2
 export const REVIEW_REVIEWERS_MAX = 4
 export const REVIEW_REVIEWERS_DEFAULT = 3
+/** The Reviewers select of an agreement review (a PR review's, a plan's own): 2…4. */
+export const REVIEW_REVIEWER_ITEMS = Array.from({ length: REVIEW_REVIEWERS_MAX - REVIEW_REVIEWERS_MIN + 1 }, (_, i) => i + REVIEW_REVIEWERS_MIN).map((n) => ({ label: `${n} reviewers`, value: n }))
 /** The reviewers' model and effort. */
 export const REVIEW_RUNNER = { model: 'opus' as PlanModel, effort: 'high' as Effort }
 

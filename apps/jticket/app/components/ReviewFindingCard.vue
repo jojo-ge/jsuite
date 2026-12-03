@@ -6,7 +6,8 @@
 import type { Ticket } from '~/composables/useTracker'
 import type { Finding } from '~/utils/reviewTypes'
 
-// `sentBack` is the ticket a Send back turned the finding's ticket into, on the build before the review.
+// `sentBack` is the ticket a Send back turned the finding's ticket into: on a plan review's plan, or on a
+// build, for what a PR review sent while it could.
 const props = defineProps<{ finding: Finding; selectable: boolean; ticket?: Ticket | null; sentBack?: Ticket | null }>()
 const posted = computed(() => !!(props.ticket?.finding?.postedAt ?? props.finding.postedAt))
 const selected = defineModel<boolean>('selected', { default: true })

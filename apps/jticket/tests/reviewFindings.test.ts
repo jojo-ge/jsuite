@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  architectureFindingKind,
   findingLabels,
+  findingTicketKind,
   findingRecord,
+  findingReviews,
   findingsForTickets,
   isFindingTicket,
   isRecordOnly,
@@ -214,6 +217,24 @@ describe('finding → ticket matching', () => {
   })
 })
 
+describe('an architecture pass\'s finding kinds', () => {
+  it('takes the kind sent, else reads it off the category — advisory unless architecture', () => {
+    expect(architectureFindingKind('advisory', 'architecture')).toBe('advisory')
+    expect(architectureFindingKind(undefined, 'architecture')).toBe('mandatory')
+    expect(architectureFindingKind('', 'technical')).toBe('advisory')
+    // One the session didn't place is the human's, never refused.
+    expect(architectureFindingKind(undefined, 'correctness')).toBe('advisory')
+    expect(architectureFindingKind('optional', 'architecture')).toBeNull()
+  })
+
+  it('tells a ticket\'s kind by its label', () => {
+    expect(findingTicketKind({ labels: ['afk', 'review:architecture'], finding: { review: 'r', id: 'f1' } })).toBe('mandatory')
+    expect(findingTicketKind({ labels: ['hitl', 'review:advisory'] })).toBe('advisory')
+    expect(findingTicketKind({ labels: ['afk', 'review:finding'] })).toBe('finding')
+    expect(findingTicketKind({ labels: ['afk'] })).toBeNull()
+  })
+})
+
 describe('what a finding ticket carries', () => {
   const f = finding('f2', 'Retry loop never backs off', { file: 'src/retry.ts', line: 42, scope: 'in', verdict: 'confirmed', verification: 'Ran it: four requests in 40ms.' })
 
@@ -236,6 +257,16 @@ describe('what a finding ticket carries', () => {
     const next = findingRecord('run-2', { ...f, id: 'f1', line: 48 }, was)
     expect(next).toMatchObject({ review: 'run-2', id: 'f1', line: 48, postedAt: was.postedAt, postedUrl: was.postedUrl })
     expect(next.withdrawnAt).toBeUndefined()
+  })
+
+  it('records every review that raised it, once each, oldest first', () => {
+    const first = findingRecord('run-1', f)
+    expect(first.reviews).toBeUndefined()
+    expect(findingReviews(first)).toEqual(['run-1'])
+    const second = findingRecord('run-2', f, first)
+    expect(second.reviews).toEqual(['run-1', 'run-2'])
+    expect(findingRecord('run-2', f, second).reviews).toEqual(['run-1', 'run-2'])
+    expect(findingReviews(findingRecord('run-3', f, second))).toEqual(['run-1', 'run-2', 'run-3'])
   })
 
   it('labels a record-only ticket HITL with its scope and verdict, a triage ticket AFK without', () => {

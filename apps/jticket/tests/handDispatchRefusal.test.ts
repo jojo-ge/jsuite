@@ -10,7 +10,7 @@ describe('handDispatchRefusal', () => {
 
   it('refuses nothing while no run is on', () => {
     expect(handDispatchRefusal(project(null), 'dispatch')).toBeNull()
-    expect(handDispatchRefusal(project({ enabled: false, research: { at: 'x' } }), 'batch')).toBeNull()
+    expect(handDispatchRefusal(project({ enabled: false, queue: 'research' }), 'batch')).toBeNull()
     expect(handDispatchRefusal(undefined, 'dispatch')).toBeNull()
   })
 
@@ -24,7 +24,7 @@ describe('handDispatchRefusal', () => {
   })
 
   it('names the research run, with one wording for both doors', () => {
-    const run = project({ enabled: true, research: { tickets: [] } })
+    const run = project({ enabled: true, queue: 'research' })
     const single = handDispatchRefusal(run, 'dispatch')
     const batch = handDispatchRefusal(run, 'batch')
     expect(single).toBe(

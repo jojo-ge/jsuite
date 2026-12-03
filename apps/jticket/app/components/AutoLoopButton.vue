@@ -42,10 +42,10 @@ const runTickets = computed(() =>
   review.value ? props.tickets.map((t) => ({ ...t, labels: [...releasedFindingLabels(t)] })) : props.tickets,
 )
 const afkFrontier = computed(() =>
-  runTickets.value.filter((t) => isFrontier(t, props.allTickets, props.project) && !isHitl(t) && !isPaused(t)),
+  runTickets.value.filter((t) => isFrontier(t, props.allTickets, props.project) && !heldFromAgents(props.project.mode, t)),
 )
 const hitlFrontier = computed(() =>
-  runTickets.value.filter((t) => isFrontier(t, props.allTickets, props.project) && (isHitl(t) || isPaused(t))),
+  runTickets.value.filter((t) => isFrontier(t, props.allTickets, props.project) && heldFromAgents(props.project.mode, t)),
 )
 // How many loops pressing it would run — each a layer of the blocker graph the
 // AFK frontier works through (utils/autoForecast.ts). The review's fix tickets
@@ -59,6 +59,8 @@ const runningLoop = computed(() => {
 })
 const countLabel = computed(() => {
   const a = props.project.auto
+  // The build is finished: its whole branch is being reviewed before the push.
+  if (on.value && a?.final) return 'final review'
   // A run plan counts its own steps, not forecast loops.
   if (on.value && a?.plan) return a.phase === 'reporting' ? '' : `step ${Math.min(a.cursor + 1, a.plan.steps.length)} of ${a.plan.steps.length}`
   if (on.value) {

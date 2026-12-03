@@ -10,7 +10,8 @@ export interface OrderedProject {
   position: number | null
 }
 
-const keyNumber = (key: string) => Number(key.split('-').pop()) || 0
+/** A key's number — TICK-9 before TICK-10. */
+export const keyNumber = (key: string) => Number(key.split('-').pop()) || 0
 
 export function sortByOrder<T extends OrderedProject>(projects: T[]): T[] {
   return [...projects].sort((a, b) => {

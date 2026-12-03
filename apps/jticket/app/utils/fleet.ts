@@ -437,7 +437,8 @@ export interface FleetJoinInput {
 }
 
 const finished = (status: string) => status === 'done' || status === 'merged'
-const samePath = (a: string, b: string) => !!a && a.replace(/\/+$/, '') === b.replace(/\/+$/, '')
+/** Do two paths name the same directory, trailing slashes aside? An empty `a` names none. */
+export const samePath = (a: string, b: string) => !!a && a.replace(/\/+$/, '') === b.replace(/\/+$/, '')
 
 /**
  * Attach jTicket's records to the environments, by branch: a project's

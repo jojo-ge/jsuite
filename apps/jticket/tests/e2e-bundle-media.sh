@@ -98,7 +98,7 @@ JSON
 echo "== export from store A =="
 start_server "$A"
 PROJ=$(curl -sf -X POST "$BASE/api/projects" -H 'content-type: application/json' \
-  -d '{ "title": "E2E Media" }' | jq -r '.key // .project.key')
+  -d '{ "title": "E2E Media", "mode": "standard" }' | jq -r '.key // .project.key')
 [[ -n $PROJ && $PROJ != null ]] || fail "could not create project"
 curl -sf -X POST "$BASE/api/docs" -H 'content-type: application/json' \
   -d "{ \"title\": \"E2E Ref\", \"documentKey\": \"e2e-ref\", \"project\": \"$PROJ\" }" >/dev/null \

@@ -1,6 +1,6 @@
 ---
 name: jplan
-description: Plan a huge chunk of work — more than one agent session can hold — as a shared map of investigation tickets in the local jTicket app (a plan-mode project), and resolve them one at a time until the way to the destination is clear. Invoked as "/jplan [destination]" with a loose idea to chart a map, or with a map's project key or name (and optionally a ticket) to resolve exactly one ticket. Planning only — building is /jimplement.
+description: Plan a huge chunk of work — more than one agent session can hold — as a shared map of Figure-out tickets in the local jTicket app (a plan-mode project), each a feature's worth of decisions grilled with the human in one sitting into a decision doc on the plan, until the way to the destination is clear. Invoked as "/jplan [destination]" with a loose idea to chart a map, or with a map's project key or name (and optionally a ticket) to work exactly one Figure-out ticket. Planning only — building is /jimplement.
 disable-model-invocation: true
 argument-hint: "[destination]"
 ---
@@ -13,13 +13,27 @@ not charging at the destination. This skill charts the way as a **shared map** i
 [jTicket](http://localhost:43000), then works its tickets one at a time until the route is
 clear.
 
+Planning happens a feature at a time, so the map's tickets are **Figure-out bundles**:
+`Figure out: account deletion` is a set of related decisions about one feature, grilled
+with the human in one sitting. Working one ends in a **decision doc** on the plan — what
+was decided, why, and what it rules out. That doc is the decision's one home: the
+ticket's resolution links it, the map's **Decisions so far** gists it, later steps
+(`/jplan-to-jtickets`, the plan review, the builds) read it, and the plan's last step
+turns it into an ADR.
+
 The destination varies per effort, and naming it is the first act of charting — it shapes
 every ticket. It might be a spec to hand off and iterate on, a decision to lock before
 planning starts, or a change made in place like a data-structure migration. The map is
 domain-agnostic — engineering work, course content, whatever fits the shape.
 
-Two rules hold throughout: **plan, don't do** (below), and **never resolve more than one
-ticket per session**.
+Two rules hold throughout: **plan, don't do** (below), and **never work more than one
+Figure-out ticket per session**.
+
+The plan page's **Grill Figure-outs** button runs this skill over the map's open Figure-out
+tickets one session at a time, in key order. A session it starts ends its prompt with a
+"started by …'s Figure-out queue" line. The queue starts the next ticket only after this one
+is marked done with its decision doc. If the human stops partway, leave the ticket open and
+record what was decided in a comment.
 
 ## Connect first — always
 
@@ -67,17 +81,20 @@ stand in for it:
 | --- | --- |
 | The effort | a **project** with `"mode": "plan"` |
 | Map | the project's `description` **is** the map body |
-| Ticket | a **ticket** whose `projectId` is that project; its `description` is the question |
-| Ticket sub-type | the ticket's **`type`** — `research`, `decision` or `task`; a prototype is `research` plus the **`prototype` tag** |
+| Figure-out bundle | a **ticket** titled `Figure out: <feature>`, `type: "decision"`, tag `hitl`; its `description` lists the bundle's decisions |
+| Decision doc | a **doc** on the plan tagged `decision` (`POST /api/docs {project, tags: ["decision"], …}`), recorded on its ticket as `decisionDoc` |
+| Supporting ticket | rare: a `research` (AFK), prototype (`research` + **`prototype` tag**) or `task` ticket that blocks the bundle it serves |
 | HITL / AFK | a **`hitl` / `afk` tag** in `labels` — exactly one per ticket |
 | Blocking | **`blockedBy`** (ticket keys) — rendered natively in the UI |
 | Claim | set **`assignee`** — an assigned ticket leaves the frontier |
 | Frontier | `jt ls projectId=PROJ-n frontier=true` — key-ordered |
-| Close | `status: "done"` |
-| Resolution comment | the ticket's **`resolution`** field — comments are for discussion, not the answer |
+| Close | `status: "done"` — a Figure-out ticket only with its `decisionDoc` recorded (409 otherwise) |
+| Resolution | the ticket's **`resolution`** field: a short gist linking the decision doc — comments are for discussion, not the answer |
 
 A plan project renders its tickets grouped into **Frontier · In progress ·
-Blocked · Resolved**, frontier ring-highlighted, map body one click away above them.
+Blocked · Resolved**, frontier ring-highlighted, map body one click away above them; each
+resolved ticket's row carries its decision doc, and the Overview tab lists every
+**Decision** — each Figure-out ticket beside the doc it ended in.
 
 One project holds one map. When an effort splits into independent territories,
 give each its own plan project.
@@ -103,7 +120,7 @@ ticket.>
 <!-- the index — one line per resolved ticket: enough to judge relevance, then open the
      ticket for the detail it holds -->
 
-- [<resolved ticket title>](<ticket url>) — <one-line gist of the answer>
+- [<Figure-out ticket title>](<ticket url>) — <one-line gist> · [decision doc](<doc url>)
 
 ## Not yet specified
 
@@ -115,23 +132,35 @@ ticket.>
 ```
 
 The map is an **index**, not a store. It lists the decisions made and points at the
-tickets that hold their detail; a decision lives in exactly one place — its ticket — so
-the map never restates it, only gists it and links. Open tickets are **not** listed; they
-are found by query.
+decision docs that hold them; a decision lives in exactly one place — its decision doc —
+so the map and the ticket's resolution never restate it, only gist it and link. Open
+tickets are **not** listed; they are found by query.
 
 ## Tickets
 
-Each ticket belongs to the project. Its `description` is the question, sized to one
-100K-token agent session:
+Each ticket belongs to the project. A **Figure-out bundle** is one feature's decisions —
+the ones you'd settle together in one sitting with the human, sized to one 100K-token
+session. Title it `Figure out: <feature>`; its `description` names the feature and lists
+the decisions the grilling must settle:
 
 ```markdown
-## Question
+## Feature
 
-<the decision or investigation this ticket resolves>
+<what this feature is, in the domain's words — and why it needs deciding now>
+
+## Decisions
+
+- <a decision this sitting settles — phrased as the question>
+- <…>
 ```
 
-Its `resolution` is empty until it resolves. Assets created while resolving are **linked**
-from the resolution, not pasted into it.
+Cut bundles by feature, not by question: one ticket per sitting, never one per question.
+Two bundles that can't be grilled apart are one bundle; one that wouldn't fit a sitting is
+two features. A bundle that needs another's answers first is `blockedBy` it.
+
+Its `resolution` is empty until it resolves, then a short gist linking the decision doc.
+Assets created while resolving — the decision doc, a prototype, a research note — are
+**linked** from the resolution, not pasted into it.
 
 A session **claims** a ticket by setting `assignee` to the dev driving the map, **first**,
 before any work, so concurrent sessions skip it. That assignee *is* the claim: a `todo`,
@@ -150,6 +179,18 @@ that live exchange; the agent never stands in for the human's side of it (a gril
 that answers its own questions has broken this). This is the `hitl` / `afk` tag in the
 ticket's `labels`; the sub-type below is its `type` (plus the `prototype` tag).
 
+- **Figure-out** (HITL) — `type: "decision"`, tag `hitl`, titled `Figure out: <feature>`.
+  **The default, and nearly every ticket on a map.** A grilling, one question at a time,
+  run **in this terminal** with the `/grilling` skill and `/domain-modeling` alongside — the
+  human comes to the herdr pane to answer — through every decision the bundle lists (and
+  any the sitting turns up). It ends in a **decision doc** on the plan (see *Work through
+  the map*), and jTicket refuses to close it without one.
+
+The rest are **supporting tickets** — filed only when a bundle can't be grilled without
+them, each one `blockedBy`-linked ahead of the bundle it serves. When the research a plan
+needs is more than a ticket or two, it belongs in a research project before the plan
+(`/to-jresearch`), not on the map.
+
 - **Research** (AFK) — `type: "research"`, tag `afk`. Reading documentation, third-party APIs, or
   local resources like knowledge bases. Creates a markdown summary as a linked asset —
   in jTicket that's a **doc** (`POST /api/docs`, labelled `plan:asset`, tagged `["research"]`), linked from
@@ -159,9 +200,6 @@ ticket's `labels`; the sub-type below is its `type` (plus the `prototype` tag).
   or UI/logic code via the `/prototype` skill. Links the prototype as an asset. Use when
   "how should it look" or "how should it behave" is the key question. The `prototype`
   tag is what makes a research ticket this one — throwaway, never shipped.
-- **Grilling** (HITL) — `type: "decision"`, tag `hitl`. Conversation one question at a time,
-  run **in this terminal** with the `/grilling` skill and `/domain-modeling`
-  alongside — the human comes to the herdr pane to answer. The default case.
 - **Task** (HITL or AFK) — `type: "task"`, tag `afk` or `hitl`. Manual work that must happen before a
   *decision* can be made — nothing to decide, prototype, or research, but the discussion
   is blocked until it's done. Signing up for a service so its API can be judged,
@@ -212,14 +250,16 @@ only if the destination is redrawn, and then as a fresh effort, not a resumption
 Ruling something out of scope is a scoping act, not a step on the route. When a ticket
 that already exists turns out to sit past the destination — mis-scoped in while charting,
 or exposed by a resolution — **close it** (`status: "done"`, so it is unambiguously off
-the frontier), label it `plan:out-of-scope` so it is distinguishable from a ticket
-that was actually walked, and leave one line in the map's **Out of scope** section: the
+the frontier) and label it `plan:out-of-scope` so it is distinguishable from a ticket
+that was actually walked — **in one PATCH**: the label is what lets a Figure-out ticket
+close with no decision doc (`jt patch /api/tickets/TICK-n '{"status":"done","labels":[…,"plan:out-of-scope"]}'`,
+the labels read and appended first), and leave one line in the map's **Out of scope** section: the
 gist plus why it's out of scope, linking the closed ticket. It stays out of **Decisions so
 far**, which records the route actually walked — a scope boundary isn't a step on it.
 
 ## Invocation
 
-Two modes. Either way, **never resolve more than one ticket per session.**
+Two modes. Either way, **never work more than one Figure-out ticket per session.**
 
 ### Chart the map
 
@@ -249,12 +289,14 @@ because it was made by **Move on** in a graph or by a research project's outcome
    what this map is finding its way to — the spec, decision, or change. The destination
    fixes the scope, so it's settled first.
 2. **Map the frontier.** Grill again, **breadth-first** this time: fan out across the
-   whole space rather than deep on any one thread, surfacing the open decisions and the
-   first steps takeable now. **If this surfaces no fog** — the way to the destination is
+   whole space rather than deep on any one thread, surfacing the open decisions — then
+   **group them by feature** into Figure-out bundles, the ones that would be settled
+   together in one sitting. **If this surfaces no fog** — the way to the destination is
    already clear, the whole journey small enough for one session — you don't need a map.
    Stop and ask the user how they'd like to proceed.
-3. **Create the project (its description is the map) and the tickets you can specify
-   now** — one `jt post /api/import @map.json`. When the plan project already exists,
+3. **Create the project (its description is the map) and the Figure-out tickets you can
+   specify now**, plus any supporting ticket a bundle can't be grilled without — one
+   `jt post /api/import @map.json`. When the plan project already exists,
    write the map into it instead (`jt patch /api/projects/PROJ-n` with its
    `description`) and import only the tickets, referencing it by key. Import resolves `project` and `blockedBy` by **title
    or key**, and wires edges in a second pass after every ticket exists, so a single
@@ -271,12 +313,12 @@ jt post /api/import - <<'JSON'
   "projects": [{ "title": "Rive Story Assets", "mode": "plan",
                  "description": "## Destination\n\n…\n\n## Notes\n\n…\n\n## Decisions so far\n\n## Not yet specified\n\n- …\n\n## Out of scope\n\n" }],
   "tickets":  [
-    { "title": "Choose the Rive runtime", "project": "Rive Story Assets",
-      "type": "research", "labels": ["afk"],
-      "description": "## Question\n\nWhich Rive runtime fits a Nuxt app — web, or the canvas build?" },
-    { "title": "Decide the asset hand-off format", "project": "Rive Story Assets",
-      "type": "decision", "labels": ["hitl"], "blockedBy": ["Choose the Rive runtime"],
-      "description": "## Question\n\nWhat does a designer hand over, and where does it live?" }
+    { "title": "Figure out: the Rive runtime", "project": "Rive Story Assets",
+      "type": "decision", "labels": ["hitl"],
+      "description": "## Feature\n\nHow Rive files play in the Nuxt app.\n\n## Decisions\n\n- Web runtime or the canvas build?\n- Loaded per story, or bundled?\n- What happens on a device with no WebGL?" },
+    { "title": "Figure out: the designer hand-off", "project": "Rive Story Assets",
+      "type": "decision", "labels": ["hitl"], "blockedBy": ["Figure out: the Rive runtime"],
+      "description": "## Feature\n\nWhat a designer hands over and how it reaches a story.\n\n## Decisions\n\n- The file format and naming?\n- Where the files live, and who reviews them?" }
   ]
 }
 JSON
@@ -316,19 +358,37 @@ without one, you pick the next decision, not the user.
    jt set TICK-7 assignee=claude status=in_progress
    ```
 
-3. **Resolve it — zoom as needed.** Fetch the full body of any related or resolved ticket
-   on demand (`jt show TICK-n | jq '{description, resolution}'`); invoke the
-   skills the map's `## Notes` names. If in doubt, use `/grilling` and `/domain-modeling`.
-   Respect the ticket's kind: `type` + tags say which sub-type above it is (`research`
-   with the `prototype` tag → Prototype; `decision` → Grilling), and a `hitl` ticket
-   resolves only through live exchange with the human — never answer their side of it.
+3. **Resolve it — zoom as needed.** Read the decision docs of the bundles it builds on
+   (`jt show TICK-n | jq .decisionDoc`, then `jt get /api/documents/<documentKey>`) and
+   any related ticket on demand; invoke the skills the map's `## Notes` names. Respect the
+   ticket's kind: a **Figure-out** ticket is a grilling — `/grilling` and
+   `/domain-modeling` in this terminal, through every decision its description lists,
+   one question at a time — and a `hitl` ticket resolves only through live exchange with
+   the human: never answer their side of it. (A supporting ticket is worked as its
+   sub-type above says, and closes with its resolution — no decision doc.)
 
-4. **Record the resolution** — the answer into `resolution`, close the ticket, then append
-   a one-line gist to the map's **Decisions so far**:
+4. **Write the decision doc** — a Figure-out ticket's answer. With the `to-jdoc` skill,
+   publish a doc **on the plan**, tagged `decision`, titled for the feature
+   (`Account deletion — decisions`). It holds, for each decision the sitting settled:
+   **what was decided**, **why** (the reasons and constraints the human gave), and **what
+   it rules out** (the options rejected, and the doors it closes). Write it so a build
+   session that reads only this doc gets the decisions right. Then record it on the
+   ticket, write the resolution and close — one PATCH:
 
    ```bash
-   jt set TICK-7 status=done resolution=@answer.md
+   jt post /api/docs @decision.json          # {"project": "PROJ-3", "tags": ["decision"], "title": "…", "blocks": […]}
+   # → {"key": "DOC-12", …}
+   cat > answer.md <<'MD'
+   Decided in [Account deletion — decisions](http://localhost:43000/projects/PROJ-3?tab=docs&doc=DOC-12):
+   soft delete for 30 days, then a hard purge; exports are the user's own job.
+   MD
+   jt patch /api/tickets/TICK-7 "$(jq -n --rawfile r answer.md '{decisionDoc: "DOC-12", resolution: $r, status: "done"}')"
    ```
+
+   jTicket refuses (409) to close a plan's Figure-out ticket without its `decisionDoc` —
+   a doc on the plan whose document is tagged `decision` (400 for any other). Then
+   append a one-line gist to the map's **Decisions so far**, linking the ticket and the
+   decision doc.
 
    The map body is a whole-field replace: `jt project PROJ-3 | jq -r .description` to a
    file, insert the line under **Decisions so far**, then PATCH the complete body back
@@ -366,5 +426,10 @@ appended a decision since you loaded it.
   Ticket **comments** (`jt comment TICK-n "body"`) are for discussion only — human direction left
   before handoff (read them before working a ticket) and your own questions or progress
   notes, never the resolution itself.
+- Closing a plan's Figure-out ticket (`done`/`merged`; POST or import straight into a
+  finished status too) is **409** unless it carries `decisionDoc`; the answer's
+  `data.failed` is `no-decision-doc` or `document-missing`. Record the doc and the
+  status in one PATCH. A ticket labelled `plan:out-of-scope` and a supporting ticket
+  (research, task) close without one.
 - Deletes are immediate and unrecoverable — the store is one JSON file. Delete a ticket
   only when the user asks for that ticket by key.

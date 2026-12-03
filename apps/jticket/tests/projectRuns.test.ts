@@ -91,6 +91,9 @@ describe('projectRun — what counts as running', () => {
     const build = { agent: 'runplan', paneId: 'p', startedAt: AT }
     expect(projectRun(project({ runPlanBuild: build }), [], [])).toMatchObject({ kind: 'job', kindLabel: 'Building run plan', since: AT })
     expect(projectRun(project({ ticketPlanBuild: build }), [], [])).toMatchObject({ kind: 'job', kindLabel: 'Drafting ticket plan' })
+    const ready = { startedAt: AT, finishedAt: null, session: { agent: 'ready', paneId: 'p', startedAt: AT }, cuttingSince: null, sessionWhy: '', builds: [], adrs: [], summary: '' }
+    expect(projectRun(project({ ticketPlanReady: ready }), [], [])).toMatchObject({ kind: 'job', kindLabel: 'Readying builds', since: AT })
+    expect(projectRun(project({ ticketPlanReady: { ...ready, session: null, finishedAt: AT } }), [], [])).toBeNull()
     const retro = { running: { agent: 'retro', paneId: 'p', sessionId: 's', startedAt: AT }, reportedAt: null, sessionId: '', summary: '', findings: [] }
     expect(projectRun(project({ doneAt: AT, retro }), [ticket('T-1', { status: 'done' })], [])).toMatchObject({ kind: 'job', kindLabel: 'Retro' })
   })
@@ -144,6 +147,11 @@ describe('runSource — the rule for what counts as a run, per project type', ()
     expect(runSource(project({ mode: 'planreview', planReview: planReview('running') }), [])).toEqual({ kind: 'review', subject: 'plan', reviewKey: 'prv-1', n: 1, since: AT })
     expect(runSource(project({ mode: 'planreview', planReview: planReview('done') }), [ticket('T-1')])).toBeNull()
     expect(runSource(project({ mode: 'planreview', planReview: null }), [])).toBeNull()
+  })
+
+  it("a plan's review of its own spec and ticket plan: a review still out", () => {
+    expect(runSource(project({ mode: 'plan', planReview: planReview('running') }), [])).toEqual({ kind: 'review', subject: 'plan', reviewKey: 'prv-1', n: 1, since: AT })
+    expect(runSource(project({ mode: 'plan', planReview: planReview('done') }), [])).toBeNull()
   })
 
   it('a build\'s record never reads as a review out', () => {
@@ -214,6 +222,18 @@ describe('projectRun — the jButton loop', () => {
     expect(between.track.every((s) => s.state === 'todo')).toBe(true)
   })
 
+  it('reads a finished build\'s final review as its own six-step track, not a loop', () => {
+    const final = { base: 'sha-base', after: 'loop' as const, report: true, startedAt: AT }
+    const run = projectRun(project({ auto: auto({ phase: 'reviewing', final, reviewKey: 'R-2', archReviewKey: 'R-1' }) }), tickets, [])!
+    expect(run).toMatchObject({ kind: 'loop', where: 'Final review', phaseLabel: 'Reviewing' })
+    expect(run.track.map((s) => s.state)).toEqual(['done', 'done', 'done', 'current', 'todo', 'todo'])
+    expect(run.doing).toContain('whole branch against its base')
+    // A plan's final review runs past its last step: still the plan's run.
+    const afterPlan = projectRun(project({ auto: auto({ phase: 'arch-reviewing', final: { ...final, after: 'plan' } }) }), tickets, [])!
+    expect(afterPlan).toMatchObject({ kind: 'plan', kindLabel: 'Run plan', where: 'Final review' })
+    expect(afterPlan.track[0]).toEqual({ label: 'Architecture review', state: 'current' })
+  })
+
   it('a HITL ticket beside running ones asks for you without standing the run still', () => {
     const run = projectRun(project({ auto: implementing }), tickets, [])!
     expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Needs you', blocking: false })
@@ -223,6 +243,14 @@ describe('projectRun — the jButton loop', () => {
   it('stands still once only HITL tickets are left in the phase', () => {
     const left = tickets.map((t) => (t.labels.includes('hitl') ? t : { ...t, status: 'done' as const }))
     const run = projectRun(project({ auto: implementing }), left, [])!
+    expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', blocking: true })
+    expect(run.needsYou).toBe(true)
+  })
+
+  it('an AFK "Figure out: …" ticket waits on you like a HITL one — the loop never takes it (TICK-1223)', () => {
+    const figureOut = [ticket('T-1', { status: 'done' }), ticket('T-2', { title: 'Figure out: account deletion', labels: ['afk'] })]
+    const run = projectRun(project({ auto: auto({ phase: 'implementing', tickets: ['T-1', 'T-2'] }) }), figureOut, [])!
+    expect(run.waiting.map((w) => w.ticket.key)).toEqual(['T-2'])
     expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', blocking: true })
     expect(run.needsYou).toBe(true)
   })
@@ -307,6 +335,7 @@ describe('projectReadiness — what it would take to start a project that isn\'t
   it('needs you when the frontier is only HITL or paused tickets', () => {
     expect(read([ticket('T-1', { labels: ['hitl'] })])).toEqual(['needs-you', '1 needs you first'])
     expect(read([ticket('T-1', { labels: ['hitl'] }), ticket('T-2', { labels: ['afk', 'paused'] })])).toEqual(['needs-you', '2 need you first'])
+    expect(read([ticket('T-1', { title: 'Figure out: account deletion', labels: ['afk'] })])).toEqual(['needs-you', '1 needs you first'])
   })
   it('is blocked when every open ticket waits on another — a HITL ticket behind a blocker included', () => {
     const elsewhere = ticket('X-1', { id: 'x1', projectId: 'other' })

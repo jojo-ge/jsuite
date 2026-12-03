@@ -2,9 +2,15 @@
 // The briefing in front of one graph node, and its Move on button. It informs
 // and never refuses: every upstream's state, the node's own project, the
 // base a build would start from (and the upstream builds it could stack on),
-// then the flags — what isn't in the expected state. Move on always works: it
-// creates the project of a proposed node, records the stacking choice and
-// keeps this briefing on the node; it starts nothing.
+// then the flags — what isn't in the expected state. Move on works into every
+// node but a proposed review or plan-review one (moveOnRefusal — said in its
+// place): it creates the project of a proposed node, records the stacking
+// choice and keeps this briefing on the node; it starts nothing.
+//
+// A build with no slot variable, in a codebase with slots, is proposed one
+// (TICK-1252): the first free slot, else the first idle one, with why; the
+// held ones are listed with who holds them. Move on sets the pick as the
+// codebase's slot variable — or none, on "No slot yet".
 //
 // A research upstream shows what it delivered: its outcome instruction, every
 // outcome with what it made, its findings documents and the tickets an outcome
@@ -12,8 +18,9 @@
 //
 // GitHub and git facts are time-boxed on the server; while some read
 // 'unknown' (`incomplete`) the briefing asks again a few times.
-import { sliceDisplay, type Briefing, type ProjectFacts } from '~/utils/graphs'
+import { moveOnRefusal, sliceDisplay, type Briefing, type ProjectFacts } from '~/utils/graphs'
 import { verdictBadge } from '~/utils/prList'
+import { finalReviewChip } from '~/utils/finalReview'
 import { OUTCOME_MISSING_LABEL } from '~/utils/researchOutcome'
 
 const props = defineProps<{ graphKey: string; nodeId: string; compact?: boolean }>()
@@ -28,6 +35,10 @@ const stackOn = ref<string>('')
 const picked = ref(false)
 const note = ref('')
 const entering = ref(false)
+// The slot to set on Move on: the proposal until the human picks another.
+const NO_SLOT = '__none'
+const slotPick = ref(NO_SLOT)
+const slotPicked = ref(false)
 
 let polls = 0
 let timer: ReturnType<typeof setTimeout> | null = null
@@ -39,6 +50,7 @@ async function load(again = false) {
     const q = picked.value ? `?stackOn=${encodeURIComponent(stackOn.value)}` : ''
     briefing.value = await $fetch<Briefing>(`/api/graphs/${props.graphKey}/nodes/${props.nodeId}/briefing${q}`)
     error.value = ''
+    if (!slotPicked.value) slotPick.value = briefing.value.slot?.proposed?.value ?? NO_SLOT
     if (briefing.value.incomplete && polls++ < 3) timer = setTimeout(() => load(true), 2500)
   } catch (err: any) {
     error.value = String(err?.data?.statusMessage ?? err?.message ?? err)
@@ -56,6 +68,7 @@ watch(
     picked.value = false
     stackOn.value = ''
     note.value = ''
+    slotPicked.value = false
     await load()
     stackOn.value = briefing.value?.base?.stackOn ?? ''
   },
@@ -77,13 +90,35 @@ const baseItems = computed(() => [
   })),
 ])
 
+// Proposed first, the other free or idle slots, "No slot yet", then the held
+// ones with who holds them — "No slot yet" first when nothing is free or idle.
+const slotItems = computed(() => {
+  const s = briefing.value?.slot
+  if (!s) return []
+  const open = s.slots.filter((x) => x.state !== 'held')
+  const held = s.slots.filter((x) => x.state === 'held')
+  const item = (x: (typeof s.slots)[number]) => ({ label: `${x.name} — ${x.why}${x.value === s.proposed?.value ? ' (proposed)' : ''}`, value: x.value })
+  return [...open.map(item), { label: 'No slot yet', value: NO_SLOT }, ...held.map(item)]
+})
+function pickSlot(v: string) {
+  slotPick.value = v || NO_SLOT
+  slotPicked.value = true
+}
+
 async function moveOn() {
   if (!briefing.value) return
   entering.value = true
   try {
     const res = await $fetch<{ project: { key: string }; created: boolean; flags: Array<{ message: string; level: string }> }>(
       `/api/graphs/${props.graphKey}/nodes/${props.nodeId}/enter`,
-      { method: 'POST', body: { note: note.value, ...(briefing.value.base ? { stackOn: stackOn.value || null } : {}) } },
+      {
+        method: 'POST',
+        body: {
+          note: note.value,
+          ...(briefing.value.base ? { stackOn: stackOn.value || null } : {}),
+          ...(briefing.value.slot ? { slot: slotPick.value === NO_SLOT ? '' : slotPick.value } : {}),
+        },
+      },
     )
     toast.add({
       title: res.created ? `Moved on — ${res.project.key} created` : `Moved on into ${res.project.key}`,
@@ -100,8 +135,14 @@ async function moveOn() {
   }
 }
 
+// A proposed review node: no Move on (no form, no button), the reason instead.
+const noMoveOn = computed(() => (briefing.value ? moveOnRefusal(briefing.value.node) : ''))
 const warnings = computed(() => briefing.value?.flags.filter((f) => f.level === 'warning') ?? [])
 const infos = computed(() => briefing.value?.flags.filter((f) => f.level === 'info') ?? [])
+
+const CHIP_TONE = { info: 'text-info', success: 'text-success', warning: 'text-warning' } as const
+/** An upstream build's final review as a chip — zero or one, so the template reads it once. */
+const finalChips = (p: ProjectFacts) => { const c = finalReviewChip(p.finalReview); return c ? [c] : [] }
 
 function rollupText(p: ProjectFacts): string {
   const r = p.rollup
@@ -155,6 +196,7 @@ function rollupText(p: ProjectFacts): string {
                 <span v-if="u.project.sharedWith?.length" class="text-warning" :title="sliceDisplay(u.project.slice, u.project.sharedWith).title">{{ sliceDisplay(u.project.slice, u.project.sharedWith).text }}</span>
                 <span v-else-if="u.project.slice.state !== 'unknown'" :class="sliceDisplay(u.project.slice).large ? 'text-warning' : ''">slice: {{ sliceDisplay(u.project.slice).text }}</span>
                 <span v-if="u.project.branch.known">{{ u.project.branch.behind }} behind · {{ u.project.branch.unpushed ?? '?' }} unpushed</span>
+                <span v-for="chip in finalChips(u.project)" :key="chip.text" :class="CHIP_TONE[chip.tone]" :title="chip.title">{{ chip.text }}</span>
               </template>
               <template v-if="u.project.review">
                 <span v-if="verdictBadge(u.project.review.verdict)">verdict: {{ verdictBadge(u.project.review.verdict)!.label }}</span>
@@ -207,12 +249,21 @@ function rollupText(p: ProjectFacts): string {
           <USelect :model-value="stackOn || DEFAULT_BASE" :items="baseItems" value-key="value" class="w-full" :disabled="!briefing.base.options.length" @update:model-value="pickBase(String($event ?? ''))" />
         </UFormField>
 
-        <UFormField label="Note" hint="optional — kept with this moment">
+        <UFormField v-if="!noMoveOn" label="Note" hint="optional — kept with this moment">
           <UTextarea v-model="note" :rows="2" autoresize class="w-full" placeholder="Why now, what you checked…" />
         </UFormField>
       </template>
 
-      <div class="flex items-center gap-2">
+      <!-- A build's slot: shown compact too, since Move on sets it -->
+      <UFormField v-if="briefing.slot && !noMoveOn" label="Slot" :hint="`set as ${briefing.slot.slotVar} — the proposal is free, else idle`">
+        <USelect :model-value="slotPick" :items="slotItems" value-key="value" class="w-full" @update:model-value="pickSlot(String($event ?? ''))" />
+      </UFormField>
+
+      <p v-if="noMoveOn" class="flex items-start gap-2 text-sm text-muted">
+        <UIcon name="i-lucide-circle-slash" class="mt-0.5 size-4 shrink-0" />
+        <span>{{ noMoveOn }}</span>
+      </p>
+      <div v-else class="flex items-center gap-2">
         <UButton icon="i-lucide-circle-arrow-right" :loading="entering" @click="moveOn">
           {{ briefing.node.proposed ? `Move on — create the ${briefing.node.type.toLowerCase()} project` : briefing.node.enteredAt ? 'Move on again' : 'Move on' }}
         </UButton>

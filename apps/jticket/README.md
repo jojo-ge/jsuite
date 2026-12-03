@@ -38,7 +38,7 @@ pnpm dev          # http://localhost:43000
 ## Data model
 
 - **Project** — `{ key: "PROJ-1", title, description, mode, repo, integrationBranch }`. Top-level grouping; contains tickets.
-  - `mode`: `standard` (plain tracker) · `plan` (see **Plan mode** below — the `description` *is* the map body) · `todo` (a codebase's todo list, one per repo) · `predeploy` (suspected bugs reproduced before a deploy) · `prreview` (one GitHub PR, reviewed) · `planreview` (one plan's spec and ticket plan, reviewed before its builds run — `planReview: { planProjectId, runs }`, see **Graphs** below) · `research` (research questions as tickets, always in a codebase — `research: { outcome }`, the free-form outcome instruction; `app/utils/research.ts`). The two review modes are record-only and live on the Reviews board. The UI shows the mode as the project's **type** and calls `standard` **Build**, `prreview` **Review** and `planreview` **Plan review** (wording only — `app/utils/projectType.ts`). The mode picks which prompt a ticket's herdr hand-off fires — `/jimplement`, `/jplan`, `/jreproduce`, `/jresearch` (a research ticket: read-only, one findings document, no branch or PR; the jButton and run plans refuse research projects, which run with **Run research** — see **Research projects** below).
+  - `mode`: `standard` (plain tracker) · `plan` (see **Plan mode** below — the `description` *is* the map body) · `todo` (a codebase's todo list, one per repo) · `predeploy` (suspected bugs reproduced before a deploy) · `prreview` (one GitHub PR, reviewed) · `planreview` (retired — a new one is a 400; a plan reviews its own spec and ticket plan, see **Plan review** below) · `research` (research questions as tickets, always in a codebase — `research: { outcome }`, the free-form outcome instruction; `app/utils/research.ts`). The two review modes are record-only and live on the Reviews board. The UI shows the mode as the project's **type** and calls `standard` **Build**, `prreview` **Review** and `planreview` **Plan review** (wording only — `app/utils/projectType.ts`). The mode picks which prompt a ticket's herdr hand-off fires — `/jimplement`, `/jplan`, `/jreproduce`, `/jresearch` (a research ticket: read-only, one findings document, no branch or PR; the jButton and run plans refuse research projects, which run with **Run research** — see **Research projects** below).
   - `repo` / `integrationBranch`: the optional GitHub link — see **GitHub** below. Both `""` when unset.
   - `integrationBase`: the branch the integration branch was cut from and the roll-up PR targets — `""` = the repo's default branch, or another build's integration branch when this build is **stacked** on it (see **Graphs** below).
 - **Ticket** — `{ key: "TICK-1", title, description, acceptanceCriteria[], type, status, projectId, assignee, labels[], resolution, blockedBy[], completedAt }`
@@ -51,7 +51,7 @@ pnpm dev          # http://localhost:43000
   - `blockedBy`: ids of tickets that must finish first
   - `completedAt`: ISO timestamp of when the ticket last became `done`; `null` while unfinished. **Set by the server on the status change, never by the caller** — PATCHing it is ignored. Re-saving an already-done ticket keeps the original stamp, so fixing a resolution doesn't move it up the `?finished=true` order; moving a ticket out of `done` clears it, and moving it back stamps afresh. Tickets finished before the field existed were backfilled from `updatedAt`.
   - `plannedFor`: on a Plan project's ticket-plan **draft**, the id of the proposed build node it will move into; `null` on every other ticket. A draft is off the frontier and never dispatched.
-  - `sentBack`: on a review finding sent back to its build, `{ ticketId, ticketKey, projectId, at }` — the fix ticket it became.
+  - `sentBack`: on a review finding sent back while Send back was offered (it is retired), `{ ticketId, ticketKey, projectId, at }` — the ticket it became (on a plan review's plan; on a build for older PR review findings).
   - `findingsDoc`: on a research ticket, `{ docId, docKey, documentKey, url, at }` — the findings document its `/jresearch` session published on the project (tagged `research`), set with `PATCH {findingsDoc: "DOC-n"}`; `null` otherwise. A research ticket can't be marked done until this document passes the sources check (409 otherwise — `findingsGate`).
   - `followUpOf`: on a follow-up research ticket, `{ ticketId, ticketKey }` — the ticket on the same research project whose findings led to it (`POST {followUpOf: "TICK-n"}`; labelled `research:follow-up`); `null` otherwise. Both are cleared when a ticket moves out of its project (`app/utils/researchTickets.ts`).
   - GET responses also attach derived booleans **`blocked`**, **`claimed`**, **`frontier`** (never persisted). `frontier` means takeable *here*: on a shared project a ticket the peer owns, or one mid-ownership-transfer, is read-only and undispatchable on this machine, so it never reads as frontier.
@@ -105,7 +105,7 @@ See **/api-guide** in the running app. Summary:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET/POST | `/api/projects` | List / create projects |
+| GET/POST | `/api/projects` | List / create projects (a new project names its `mode` — no mode, or an unknown one, is a 400 naming the modes) |
 | GET/PATCH/DELETE | `/api/projects/:id` | Read / update / delete a project (id or key) |
 | GET/POST | `/api/tickets` | List (`?projectId=`, `?status=`, `?finished=true`, `?since=`) / create tickets |
 | GET/PATCH/DELETE | `/api/tickets/:id` | Read / update / delete a ticket (id or key) |
@@ -115,18 +115,19 @@ See **/api-guide** in the running app. Summary:
 | GET/POST | `/api/attachments` | List / upload attachments (`{ name, base64 }` or `{ file }`) for ticket markdown |
 | GET | `/api/stream` | SSE — one message per store revision (see **Live updates**) |
 | GET/POST | `/api/projects/:id/research-run` | A research project's **Run research**: no body starts a run over every open ticket (`/jresearch`, 4 at once); `{stop}`, `{retry}`, `{dismiss}`; GET counts the run (see **Research projects**) |
-| GET/POST/DELETE | `/api/projects/:id/outcome` | **Produce outcome**: the confirmation (GET), `{confirm: true}` dispatches the one outcome session, DELETE cancels; it reports to `…/outcome/report` |
+| GET/POST/DELETE | `/api/projects/:id/outcome` | **Produce outcome**: the confirmation (GET), `{confirm: true}` dispatches the one outcome session, DELETE cancels; it reports to `…/outcome/report` and amends the build tickets its questions were copied up from through `…/outcome/amend` |
 | GET/POST, GET/PATCH/PUT/DELETE | `/api/graphs`, `/api/graphs/:id` | Graphs: list (`?repo=`) / create; one graph (id, `G-n` or a member project key), rename, save its whole shape, delete (see **Graphs**) |
 
 ### Bulk import (recommended for skills)
 
 `POST /api/import` authors an entire breakdown in one call. Reference each ticket's
 `project` by **title or key**, and `blockedBy` by ticket **title or key** — generated
-ids are resolved for you after everything is created. `projects` is optional.
+ids are resolved for you after everything is created. `projects` is optional; each
+entry names its `mode` (`standard` is a build), and one without refuses the whole import.
 
 ```bash
 curl -s http://localhost:43000/api/import -H 'content-type: application/json' -d '{
-  "projects": [{ "title": "Checkout", "description": "Everything payments-related" }],
+  "projects": [{ "title": "Checkout", "description": "Everything payments-related", "mode": "standard" }],
   "tickets": [
     { "title": "Add cart schema", "description": "Persist a cart.", "type": "task", "labels": ["afk"],
       "project": "Checkout", "acceptanceCriteria": ["Survives refresh"] },
@@ -412,13 +413,17 @@ makes one from a primed conversation with `/to-jresearch`, or with
   `research:follow-up` ticket on the same project. It waits for the next run.
 - **Run research** (`POST /api/projects/:id/research-run`) runs every ticket
   open at that moment, 4 at once on Opus 5.5 high, the rest queued. It is auto
-  mode with `research` set, on the loop's queue and watchdog; the set is frozen
+  mode with `queue: 'research'`, on the loop's queue and watchdog; the set is frozen
   and nothing follows the run.
 - **Produce outcome** (`GET`/`POST /api/projects/:id/outcome`) shows a
   confirmation — the instruction, the findings it reads, the tickets it will be
-  missing — and only `{confirm: true}` dispatches the one session. What it
-  reports is kept on `project.researchOutcomes.records` and listed on the
-  Overview tab; nothing it creates is started.
+  missing, the build tickets its questions were copied up from — and only
+  `{confirm: true}` dispatches the one session. The session amends each of
+  those build tickets still open (`POST …/outcome/amend`: a comment linking the
+  findings, the description rewritten only where they change the work; a build
+  marked done is left alone). What it reports is kept on
+  `project.researchOutcomes.records` and listed on the Overview tab; nothing it
+  creates is started.
 - **In a graph**, a research node's briefing shows the next project what the
   research delivered, and a plan or build its outcome makes joins the graph
   after it.
@@ -573,13 +578,14 @@ Set a project's `mode` to `plan` and it becomes a home for a plan's map — the 
 | Plan concept | jTicket |
 | --- | --- |
 | Map | the project's **description** (the map body: Destination / Notes / Decisions / Fog / Out-of-scope) |
-| Ticket | a **ticket** under that project; body = the question |
-| Ticket sub-type | the ticket **`type`**: research → `research`, prototype → `research` + the `prototype` tag, grilling → `decision`, task → `task` |
+| Figure-out bundle | a **ticket** titled `Figure out: <feature>`, `type: "decision"`, tag `hitl` — a feature's worth of decisions, grilled with `/jplan` in one sitting (or the plan's **Grill Figure-outs** queue); never built, never dispatched to `/jimplement` |
+| Decision doc | a **doc** on the plan tagged `decision`, recorded on its ticket with `PATCH /api/tickets/:id {decisionDoc: "DOC-n"}` |
+| Supporting ticket | rare: a `research` (AFK), prototype (`research` + the `prototype` tag) or `task` ticket that blocks the bundle it serves |
 | AFK / HITL | the **`afk` / `hitl` tag** in `labels` |
 | Blocking | **`blockedBy`** |
 | Claim | set **`assignee`** (an assigned ticket leaves the frontier) |
 | Frontier | `GET /api/tickets?projectId=<project>&frontier=true` — todo + all `blockedBy` done + unassigned + takeable on this machine, key-ordered |
-| Resolve | set `status: "done"`, fill **`resolution`**, add a gist to the map's *Decisions so far* |
+| Resolve | record the decision doc, fill **`resolution`** with a gist linking it, set `status: "done"` — a Figure-out ticket can't finish without its decision doc (409) |
 
 In the UI, **every** project — plan or standard — renders its tickets grouped into **Frontier · In progress · Not takeable here · Blocked · Resolved**, key-ordered within each group, with frontier tickets ring-highlighted. *Not takeable here* holds the peer's open work and anything frozen mid-ownership-transfer, so it is only ever non-empty on a shared project; empty groups aren't rendered, so a local-only board still reads as the four it always did. What a wayfinder project adds on top is the map body (behind the board's Brief button); every card carries its type badge.
 
@@ -588,15 +594,15 @@ In the UI, **every** project — plan or standard — renders its tickets groupe
 ```jsonc
 {
   "projects": [{ "title": "Rive Story Assets", "mode": "plan", "description": "## Destination\n…" }],
-  "tickets":  [{ "title": "Choose the runtime", "project": "Rive Story Assets", "type": "research", "labels": ["afk"] }]
+  "tickets":  [{ "title": "Figure out: the runtime", "project": "Rive Story Assets", "type": "decision", "labels": ["hitl"] }]
 }
 ```
 
 ## Graphs
 
 A project is a slice of work a person can review in one sitting; a **graph**
-is how a larger piece of work is cut into such slices and handed along — plan →
-builds → reviews, in any combination (`app/utils/graphs.ts`,
+is how a larger piece of work is cut into such slices and handed along —
+research → plan → builds, in any combination (`app/utils/graphs.ts`,
 `server/utils/graphs.ts`). It is stored (`store.graphs`, key `G-n`,
 machine-local — never synced): **nodes**, each a project or a **proposed** one
 (a mode, title and `note`, no project yet), joined by directed, acyclic
@@ -617,14 +623,22 @@ ticket facts and make no graph.
   whole-shape save (`PUT /api/graphs/:id`) answers `problems` like a run plan.
 - **No hard gates.** Clicking a node opens its **briefing**
   (`GraphBriefing.vue`, `GET /api/graphs/:id/nodes/:nodeId/briefing`): every
-  upstream's tickets and running work, roll-up PRs and CI, review verdicts and
-  open findings, whether an integration branch is behind its base or has
+  upstream's tickets and running work, roll-up PRs and CI, each upstream
+  build's final review (its verdict, open findings, and whether the branch
+  moved since), an older graph's review node's verdict, whether an integration branch is behind its base or has
   unpushed commits, the base a build would start from — and `flags`, which
   only warn. A slice over 30 files or 800 lines is flagged large: split it
   into stacked builds. **Move on** (`POST …/nodes/:nodeId/enter {note?,
-  stackOn?}`) always works and starts nothing: it creates a proposed node's
-  project (a Review node gets the upstream build's open roll-up PR attached),
-  records the stacking choice, and keeps the briefing on the node. A project
+  stackOn?, slot?}`) starts nothing and no upstream's state holds it back: it
+  creates a proposed node's project, records the stacking choice, and keeps
+  the briefing on the node. Before a build with no slot, in a codebase with
+  slots (a fleet record and a slot variable named in its worktree guide), the
+  briefing proposes one — the first free slot, else the first idle one — and
+  lists the held ones with who holds them; Move on sets the one the human
+  confirms as the codebase's slot variable, or none. A graph takes no new review or plan-review node
+  (a save adding one is a 400, Move on into a proposed one a 409): a build is
+  reviewed whole by its own run's final review, and a plan reviews itself.
+  An older graph's review nodes still load, draw and save. A project
   whose node wasn't entered still runs; its page shows the graph strip
   (`ProjectGraphStrip.vue`, `GET /api/projects/:id/graph`) and the briefing as
   a banner with Move on.
@@ -643,29 +657,32 @@ ticket facts and make no graph.
   plan** (`POST /api/projects/:id/ticket-plan/build`) dispatches one Fable 5.2
   `/jplan-to-jtickets` session that writes the spec as a doc, drafts the build
   tickets on the plan (`plannedFor` = the proposed build node), and proposes
-  the graph's builds — each sized as a reviewable slice — with a Review after
-  each non-trivial one. Drafts are record-only and editable in the tab.
+  the graph's builds — each sized as a reviewable slice, builds only, no
+  review nodes. Drafts are record-only and editable in the tab.
   **Approve** (`POST …/ticket-plan/approve`) creates the build projects and
-  moves the drafts in; it starts and enters nothing.
-- **Plan review.** A plan review project (mode `planreview`; the create
-  modal's **Plan review** type, `POST /api/projects {mode: "planreview",
-  plan}`, or Move on into a proposed plan review node, which points it at the
-  plan before it) reviews one plan before its builds run. Its Review tab's
-  **Start review** (`POST /api/projects/:id/reviews {reviewers?}`,
-  `startPlanReview` in `server/utils/planReview.ts`) runs one agreement review
-  whose subject is the plan — no branch, worktree or diff: 2–4 reviewers run
-  `/jplan-review` over the plan's map, resolutions, docs, ticket plan and the
-  code, `/jreview-consensus` keeps what they all raised, and the findings land
-  as record-only tickets. It is refused while the ticket plan is being drafted
-  and for a plan with nothing to read. One with no plan yet picks it on its
-  Review tab (`POST /api/projects/:id/plan-review {plan}`).
-- **Send back.** The Review tab's **Send back**
-  (`POST /api/projects/:id/findings/send-back {ticketKeys}`) turns the picked
-  finding tickets into tickets where they get fixed: from a review directly
-  after a build, AFK `bug` tickets on the build; from a plan review, HITL
-  `decision` tickets on its plan, in a graph or not (`review:sent-back`; the
-  finding records it in `sentBack`). Fix or decide them there, then **Rerun
-  review**.
+  moves the drafts in; it starts and enters no build. Then it readies them
+  (`server/utils/planReady.ts`): every approved build's integration branch is
+  cut — later ones stacked on their upstream — and one `ticketplan:ready`
+  session writes an ADR per decision doc (jTicket commits them onto every
+  build that starts now and pushes each, recording each commit and push, so
+  stacked builds take them in when they sync from upstream), then, as its last question, asks for a slot for each build
+  that can start now (a free slot proposed, else an idle one —
+  `app/utils/fleetSlots.ts`), sets it as the project variable and connects the
+  worktree. The tab shows what was readied and, build by build, what wasn't
+  and why.
+- **Plan review.** A plan reviews its own spec and ticket plan before
+  Approve: the Ticket plan tab's **Start review** (also on its Review tab;
+  `POST /api/projects/:id/reviews {reviewers?}` on the plan, `startPlanReview`
+  in `server/utils/planReview.ts`) runs one agreement review whose subject is
+  the plan — no branch, worktree or diff: 2–4 reviewers run `/jplan-review`
+  over the plan's resolutions, docs, ticket plan and the code,
+  `/jreview-consensus` keeps what they all raised, and each finding lands on
+  the plan as a HITL `decision` ticket. It is refused while the ticket plan is
+  being drafted and for a plan with nothing to read. **Approve** says when the
+  review hasn't run, is still out, or read an older draft (the spec or a draft
+  changed after it started) — and approves all the same. Plan review projects
+  (mode `planreview`) and **Send back** are retired; one stored before still
+  loads.
 
 ## Pointing the `to-tickets` skill here
 

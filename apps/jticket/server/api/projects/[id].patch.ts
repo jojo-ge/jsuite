@@ -26,7 +26,7 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 400, statusMessage: 'a project cannot become or stop being a review project — make one with POST /api/projects/pr-review {repo, pr}, or POST /api/projects {mode: "prreview", repo} and pick its PR after' })
     }
     if (mode !== project.mode && (mode === 'planreview' || project.mode === 'planreview')) {
-      throw createError({ statusCode: 400, statusMessage: 'a project cannot become or stop being a plan review project — make one with POST /api/projects {mode: "planreview", plan: PROJ-n}' })
+      throw createError({ statusCode: 400, statusMessage: "a project cannot become or stop being a plan review project — plan review projects are retired: a plan reviews its own spec and ticket plan from its Ticket plan tab" })
     }
     if (mode !== project.mode && (mode === 'monitor' || project.mode === 'monitor')) {
       throw createError({ statusCode: 400, statusMessage: 'a project cannot become or stop being a monitor run — one is made by running a monitor: POST /api/monitors/MON-n/runs' })

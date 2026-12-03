@@ -4,22 +4,31 @@
 // A plan project's Ticket plan button dispatches one `/jplan-to-jtickets`
 // session (prompt kind `ticketplan:build`). It writes the spec as a doc on the
 // plan, drafts the build tickets ON THE PLAN PROJECT, and proposes the graph's
-// shape: proposed build nodes (each with a `note` saying what the slice is and
-// how large its diff should be), a Review node after each build, and a plan
-// review first when the plan is large or risky. A draft is a ticket with
+// shape: proposed build nodes, each with a `note` saying what the slice is and
+// how large its diff should be — no Review or Plan review nodes (a build
+// reviews its own work in its run; a graph refuses new ones). Review nodes an
+// older ticket plan proposed still read here. A draft is a ticket with
 // `plannedFor` = the graph node id of the build it will move into.
 //
 // A draft is not work yet: it is off every frontier and refused by every
 // dispatch path (it is record-only — isRecordOnly in reviewFindings.ts reads
 // isDraftTicket). Approve (POST …/ticket-plan/approve) gives each build node
 // that has drafts its project and moves the drafts in, clearing plannedFor;
-// it starts nothing and enters nothing. Review and plan review nodes stay
-// proposed until the human moves on into them.
+// it starts nothing and enters nothing. Review and plan review nodes an older
+// ticket plan proposed stay proposed: Move on into them is refused.
+//
+// The plan's decisions are its Figure-out tickets' decision docs
+// (decisionDocs.ts). The view carries them (`decisions`), each draft names the
+// decision docs it implements (`DraftView.decisions`, read off its description
+// and criteria), and the problems say which Figure-outs are still open — the
+// work they decide is left out, and the report back says so — and which drafts
+// name no decision doc.
 //
 // Pure: no Nuxt, no I/O — tests/ticketPlan.test.ts. The store side is
 // server/utils/ticketPlan.ts (ticketPlanOf is the one read every caller uses).
-import { graphLayers, upstreamNodes, downstreamNodes, type Graph, type GraphNode } from './graphs'
+import { graphLayers, isReviewNodeMode, upstreamNodes, downstreamNodes, type Graph, type GraphNode } from './graphs'
 import { projectTypeLabel, projectTypeNoun } from './projectType'
+import type { PlanDecisionRow } from './decisionDocs'
 
 /** A ticket that is a draft of the ticket plan: planned for a build, not work yet. */
 export const isDraftTicket = (t: { plannedFor?: string | null }): boolean => !!t.plannedFor
@@ -31,9 +40,6 @@ export function draftError(ticket: { key: string }, project: { key: string } | n
 
 /** A node's type as shown. */
 export const nodeTypeLabel = (mode: string) => projectTypeLabel(mode)
-
-/** The node modes a ticket plan proposes after its builds. */
-export const REVIEW_NODE_MODES = ['prreview', 'planreview'] as const
 
 /**
  * Why `nodeId` can't be a draft's plannedFor on this project, or '' when it
@@ -66,6 +72,7 @@ export interface DraftTicketLike {
   labels: readonly string[]
   blockedBy: readonly string[]
   acceptanceCriteria?: readonly string[]
+  description?: string
   projectId: string | null
   plannedFor?: string | null
 }
@@ -86,6 +93,8 @@ export interface DraftView {
   hitl: boolean
   criteria: number
   blockedBy: DraftBlocker[]
+  /** The plan's decision docs (DOC-n) the draft names in its description or criteria — what it implements. */
+  decisions: string[]
 }
 
 export interface TicketPlanBuild {
@@ -133,6 +142,8 @@ export interface TicketPlanView {
   unplaced: DraftView[]
   /** Every draft, placed or not. */
   drafts: number
+  /** The plan's decisions: one row per Figure-out ticket, with its decision doc or none yet (planDecisionRows). */
+  decisions: PlanDecisionRow[]
   problems: TicketPlanProblem[]
 }
 
@@ -148,8 +159,12 @@ export function assembleTicketPlan(input: {
   graph: Pick<Graph, 'nodes' | 'edges'> | null
   tickets: DraftTicketLike[]
   projects: Array<{ id: string; key: string; title: string }>
+  /** The plan's decisions (planDecisionRows) — none when left out. */
+  decisions?: PlanDecisionRow[]
 }): TicketPlanView {
   const { project, graph } = input
+  const decisions = input.decisions ?? []
+  const decisionKeys = decisions.flatMap((d) => (d.doc ? [d.doc.docKey] : []))
   const drafts = input.tickets.filter((t) => t.projectId === project.id && isDraftTicket(t))
   const byId = new Map(input.tickets.map((t) => [t.id, t]))
   const projectsById = new Map(input.projects.map((p) => [p.id, p]))
@@ -181,6 +196,7 @@ export function assembleTicketPlan(input: {
       .map((id) => byId.get(id))
       .filter((b): b is DraftTicketLike => !!b)
       .map((b) => ({ key: b.key, title: b.title, where: where(b) })),
+    decisions: namedDocs([t.description ?? '', ...(t.acceptanceCriteria ?? [])].join('\n'), decisionKeys),
   })
   const byKeyNumber = (a: { key: string }, b: { key: string }) => Number(a.key.split('-')[1] ?? 0) - Number(b.key.split('-')[1] ?? 0)
 
@@ -191,7 +207,7 @@ export function assembleTicketPlan(input: {
     else unplaced.push(t)
   }
 
-  const isReview = (n: GraphNode) => (REVIEW_NODE_MODES as readonly string[]).includes(n.mode)
+  const isReview = (n: GraphNode) => isReviewNodeMode(n.mode)
   const builds: TicketPlanBuild[] = nodes
     .filter((n) => n.mode === 'standard' && (!n.projectId || draftsOf.has(n.id)))
     .map((n) => n.id)
@@ -235,14 +251,42 @@ export function assembleTicketPlan(input: {
     reviews,
     unplaced: unplaced.sort(byKeyNumber).map(viewOf),
     drafts: drafts.length,
-    problems: graph ? ticketPlanProblems(graph, builds, unplaced.map(viewOf), drafts.length) : drafts.length ? [{ level: 'warning', nodeId: '', ticket: '', message: 'The plan is in no graph, so its drafts have no build to go to.' }] : [],
+    decisions,
+    problems: [
+      ...(graph ? ticketPlanProblems(graph, builds, unplaced.map(viewOf), drafts.length) : drafts.length ? [{ level: 'warning' as const, nodeId: '', ticket: '', message: 'The plan is in no graph, so its drafts have no build to go to.' }] : []),
+      ...decisionProblems(decisions, [...builds.flatMap((b) => b.drafts.map((d) => ({ d, nodeId: b.nodeId }))), ...unplaced.map((u) => ({ d: viewOf(u), nodeId: '' }))]),
+    ],
   }
+}
+
+/** Which of `keys` (DOC-n) `text` names — whole keys only (DOC-1 is not DOC-12), in `keys`' order. */
+export function namedDocs(text: string, keys: readonly string[]): string[] {
+  return [...new Set(keys)].filter((k) => new RegExp(`(^|[^\\w-])${k.replace(/[^\w-]/g, '')}(?![\\w-])`, 'i').test(text))
+}
+
+/**
+ * What the plan's decisions say about the drafts — info only, never a gate.
+ * A Figure-out still open is a decision not made: the work it decides is left
+ * out of the ticket plan, and the report back names it. Once the plan has
+ * decision docs, a draft naming none of them is worth a look — most build
+ * work implements one, though a prefactor may implement none.
+ */
+export function decisionProblems(decisions: readonly PlanDecisionRow[], drafts: ReadonlyArray<{ d: DraftView; nodeId: string }>): TicketPlanProblem[] {
+  const out: TicketPlanProblem[] = []
+  for (const r of decisions) {
+    if (!r.finished) out.push({ level: 'info', nodeId: '', ticket: r.ticketKey, message: `${r.ticketKey} ${r.ticketTitle} is still open — the work it decides is left out until it is made; name it in the report back.` })
+  }
+  if (!decisions.some((r) => r.doc)) return out
+  for (const { d, nodeId } of drafts) {
+    if (!d.decisions.length) out.push({ level: 'info', nodeId, ticket: d.key, message: `${d.key} ${d.title} names none of the plan's decision docs — say which it implements (DOC-n), if any.` })
+  }
+  return out
 }
 
 /**
  * What the human should know before approving — never a gate: approve works
  * whatever this says. Warnings are things approve can't carry over as meant;
- * info is advice the proposer weighed (a build with no review after it).
+ * info is advice the proposer weighed (a draft waiting on an open plan ticket).
  */
 export function ticketPlanProblems(
   graph: Pick<Graph, 'nodes' | 'edges'>,
@@ -255,7 +299,6 @@ export function ticketPlanProblems(
   for (const t of unplaced) out.push({ level: 'warning', nodeId: '', ticket: t.key, message: `${t.key} ${t.title} is planned for a build that is no longer in the graph — move it to one, or delete it.` })
   for (const b of builds) {
     if (b.proposed && !b.drafts.length) out.push({ level: 'warning', nodeId: b.nodeId, ticket: '', message: `${b.title} has no draft tickets — approve leaves it proposed.` })
-    if (b.drafts.length && !b.reviews.length) out.push({ level: 'info', nodeId: b.nodeId, ticket: '', message: `${b.title} has no review after it.` })
     // A draft waiting on a draft of another build: that build has to come
     // first, so it must be upstream in the graph — or the build projects
     // would wait on each other with nothing in the graph saying so.

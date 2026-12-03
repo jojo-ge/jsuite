@@ -7,7 +7,7 @@
 // server's loop keeps current; nothing here advances the loop.
 import type { LocalPr, Project, Ticket } from '~/composables/useTracker'
 import { localStamp } from '~/composables/useTracker'
-import { AUTO_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, type AutoLoop } from '~/utils/autoLoop'
+import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, type AutoLoop } from '~/utils/autoLoop'
 import { outcomeDocOf } from '~/utils/graphs'
 import { PLAN_MODELS, PLAN_STEP_LABELS, runnerLabel, soloTickets, stepShape } from '~/utils/runPlan'
 
@@ -39,6 +39,8 @@ function since(iso: string) {
 const plan = computed(() => (auto.value?.phase === 'reporting' ? null : auto.value?.plan ?? null))
 const phases = computed(() => {
   if (auto.value?.phase === 'reporting') return [REPORT_PHASE]
+  // A finished build's final review has its own six phases.
+  if (auto.value?.final) return FINAL_REVIEW_PHASES
   if (plan.value) return plan.value.steps.map((s) => ({ phase: s.id, label: PLAN_STEP_LABELS[s.kind] }))
   return AUTO_PHASES
 })
@@ -120,6 +122,28 @@ const phaseText = computed(() => {
     const cap = count > 1 ? `${flying.value.length} of ${o.budget * count} in flight (${o.budget} each)` : `${flying.value.length} of ${o.budget} in flight`
     return `${at}${who} working ${what} through ${model} subagents at ${o.effort} effort — ${cap}, each spec-checked before it's done.${beside}`
   }
+  // The final review: the whole branch against its base, before the run ends and pushes.
+  if (a.final) {
+    const n = a.fixTickets.length
+    switch (a.phase) {
+      case 'arch-reviewing':
+        return a.reviewKey
+          ? `The build is finished. Final review: the architectural & technical reviewer (${runnerLabel(FINAL_REVIEW.arch)}) is reading the whole branch against its base; its architectural findings come back as tickets, then get fixed and merged before the regular reviewers run.`
+          : 'The build is finished — starting its final review: the whole branch against its base, the architectural pass first.'
+      case 'arch-fixing':
+        return `Final review: fixing ${n} architectural finding${n === 1 ? '' : 's'} — mandatory — before the regular reviewers run.`
+      case 'arch-merging':
+        return 'Final review: merge sweep landing the architectural fixes; then the regular reviewers read the result.'
+      case 'reviewing':
+        return a.reviewKey
+          ? `Final review: ${FINAL_REVIEWERS} reviewers (${runnerLabel({ model: FINAL_REVIEW.model, effort: FINAL_REVIEW.effort })}) are reading the whole branch against its base${a.archReviewKey ? ', architectural fixes included' : ''}; findings they all raise come back as tickets, then get fixed and merged before the push.`
+          : 'Final review: starting the reviewers on the whole branch against its base.'
+      case 'fixing':
+        return `Final review: fixing ${n} finding${n === 1 ? '' : 's'}; a finding left for you stays open and holds nothing. Then the run ends and the branch is pushed.`
+      case 'merging-fixes':
+        return 'Final review: merge sweep landing the fixes; then the run ends and the branch is pushed.'
+    }
+  }
   if (plan.value) {
     const n = a.tickets.length
     switch (a.phase) {
@@ -184,7 +208,7 @@ const needsYouTitle = computed(() => {
   const hitl = humanRows.value.filter((r) => !r.pausedOnly).length
   const paused = humanRows.value.length - hitl
   const what = [hitl ? `${hitl} HITL ticket${hitl === 1 ? '' : 's'}` : '', paused ? `${paused} paused ticket${paused === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')
-  const where = plan.value ? planStepNo.value : `Loop ${auto.value?.loop ?? ''}`.trim()
+  const where = auto.value?.final ? 'The final review' : plan.value ? planStepNo.value : `Loop ${auto.value?.loop ?? ''}`.trim()
   return w.only ? `${where} is waiting on you — ${what}` : `${where} needs you — ${what}`
 })
 const needsYouText = computed(() => {
@@ -235,6 +259,8 @@ const endedText = computed(() => {
   const e = auto.value?.ended
   if (!e) return ''
   const when = localStamp(e.at)
+  // A run that ended on its final review may leave findings for the human open.
+  if (e.reason === 'complete' && auto.value?.history.at(-1)?.final) return `Auto mode finished — the build's final review ran, and what it could fix is merged (${when}).${outcomeDoc.value ? '' : ' No outcome report was recorded.'}`
   if (e.reason === 'complete') return `Auto mode finished — no open work left (${when}).${outcomeDoc.value ? '' : ' No outcome report was recorded.'}`
   if (e.reason === 'stopped') return `Auto mode stopped at the end of a ${auto.value?.history.at(-1)?.plan ? 'plan step' : 'loop'}, as asked (${when}).`
   if (e.reason === 'plan-finished') return `The run plan finished (${when}) — open tickets remain; plan the next run in the Run setup tab.`
@@ -265,7 +291,8 @@ async function turnOffNow() {
       <div class="flex items-center gap-1.5">
         <UIcon name="i-lucide-infinity" class="size-4" :class="needsYou ? 'text-warning' : 'text-success'" />
         <h2 class="text-sm font-semibold">
-          <template v-if="plan">Run plan · step {{ Math.min(auto.cursor + 1, plan.steps.length) }} of {{ plan.steps.length }}</template>
+          <template v-if="auto.final">Final review</template>
+          <template v-else-if="plan">Run plan · step {{ Math.min(auto.cursor + 1, plan.steps.length) }} of {{ plan.steps.length }}</template>
           <template v-else>Loop {{ auto.loop }}</template>
         </h2>
         <UBadge v-if="auto.paused" color="warning" variant="subtle" size="sm">
@@ -295,7 +322,7 @@ async function turnOffNow() {
       <span v-if="auto.phase !== 'idle'" class="text-xs text-muted">{{ since(auto.phaseStartedAt) }}</span>
 
       <div class="ml-auto flex items-center gap-1">
-        <!-- Stop is moot once the project is finished and only its report is left -->
+        <!-- Stop is moot once the project is finished and only its final review and report are left -->
         <UButton
           v-if="auto.phase === 'gate'"
           size="xs"
@@ -307,7 +334,7 @@ async function turnOffNow() {
           Continue
         </UButton>
         <UButton
-          v-if="auto.phase !== 'reporting' && !auto.stopRequested"
+          v-if="auto.phase !== 'reporting' && !auto.final && !auto.stopRequested"
           size="xs"
           color="warning"
           variant="soft"
@@ -317,7 +344,7 @@ async function turnOffNow() {
         >
           {{ plan ? 'Stop after this step' : 'Stop at the end of next loop' }}
         </UButton>
-        <template v-else-if="auto.phase !== 'reporting'">
+        <template v-else-if="auto.phase !== 'reporting' && !auto.final">
           <UTooltip
             :text="plan ? 'Auto mode turns off once the step in progress is finished; the rest of the plan stays in Run setup.' : 'Auto mode turns off once this loop\'s fixes are merged (or after the outcome report, if this loop finishes the project).'"
           >

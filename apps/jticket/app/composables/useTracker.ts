@@ -3,6 +3,7 @@ import type { AutoLoop } from '~/utils/autoLoop'
 import type { RunPlan, RunPlanBuild } from '~/utils/runPlan'
 import type { PrReview } from '~/utils/prReview'
 import type { PlanReview } from '~/utils/planReview'
+import type { PlanReady } from '~/utils/planReady'
 import type { ProjectRetro } from '~/utils/projectDone'
 import type { MonitorRun, TicketMonitorFinding } from '~/utils/monitors'
 import type { ProjectResearch } from '~/utils/research'
@@ -12,6 +13,8 @@ import type { ProjectVars } from '~/utils/projectVars'
 // Relative, like diffTarget below: vitest runs this file without Nuxt's `~` alias.
 import { isRecordOnly, type TicketFinding } from '../utils/reviewFindings'
 import type { TicketFindingsDoc, TicketFollowUpOf } from '../utils/researchTickets'
+import type { TicketDecisionDoc } from '../utils/decisionDocs'
+import type { TicketCopiedFrom, TicketCopyLink } from '../utils/planningWork'
 import type { TicketSentBack } from '../utils/reviewHandoff'
 import type { TicketPromoted } from '../utils/monitorPromote'
 import { diffTabUrl, ticketDiffTarget } from '../utils/diffTarget'
@@ -73,6 +76,8 @@ export interface Project {
   runPlanBuild?: RunPlanBuild | null
   // A plan project's /jplan-to-jtickets session writing its ticket plan — see ~/utils/ticketPlan.ts.
   ticketPlanBuild?: RunPlanBuild | null
+  // A plan's last step after Approve: the builds it readied — see ~/utils/planReady.ts.
+  ticketPlanReady?: PlanReady | null
   // A PR review project's PR and the reviews it has started — see ~/utils/prReview.ts.
   prReview?: PrReview | null
   // A plan review project's plan and the reviews it has started — see ~/utils/planReview.ts.
@@ -145,8 +150,8 @@ export interface Ticket {
   // In a plan review project every ticket is record-only: no hand-off. A PR
   // review project's is work that is fixed locally, on its mirror of the PR head.
   finding?: TicketFinding
-  // Set on a finding ticket Send back turned into a ticket on the upstream
-  // project — see ~/utils/reviewHandoff.ts.
+  // Set on a finding ticket Send back turned into a ticket on another
+  // project, while Send back was offered — see ~/utils/reviewHandoff.ts.
   sentBack?: TicketSentBack | null
   // Set on a ticket a monitor run's finding became — see ~/utils/monitors.ts. Record-only.
   monitorFinding?: TicketMonitorFinding
@@ -161,6 +166,11 @@ export interface Ticket {
   // follow-up came from — see ~/utils/researchTickets.ts.
   findingsDoc?: TicketFindingsDoc | null
   followUpOf?: TicketFollowUpOf | null
+  // A plan's Figure-out ticket's decision doc — see ~/utils/decisionDocs.ts.
+  decisionDoc?: TicketDecisionDoc | null
+  // A copy Copy up made of a build ticket: the build ticket it came from —
+  // see ~/utils/planningWork.ts.
+  copiedFrom?: TicketCopiedFrom | null
   createdAt: string
   updatedAt: string
   // Derived flags the GET endpoints attach (never persisted). Optional so a
@@ -168,6 +178,9 @@ export interface Ticket {
   blocked?: boolean
   claimed?: boolean
   frontier?: boolean
+  // A build ticket's copies in plan or research projects (Copy up), derived
+  // from the copies' copiedFrom — absent when it has none.
+  copies?: TicketCopyLink[]
 }
 
 // A local pull request (see server/utils/store.ts) as GET /api/prs returns it:

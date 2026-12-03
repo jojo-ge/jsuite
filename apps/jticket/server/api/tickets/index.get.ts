@@ -1,3 +1,5 @@
+import { ticketCopyIndex } from '../../../app/utils/planningWork'
+
 export default defineEventHandler((event) => {
   const q = getQuery(event)
   const store = loadStore()
@@ -37,5 +39,7 @@ export default defineEventHandler((event) => {
     const since = String(q.since)
     tickets = tickets.filter((t) => !!t.completedAt && t.completedAt >= since)
   }
-  return tickets.map((t) => withDerived(t, all, shareForTicket(store, t), ticketIsRecordOnly(store, t)))
+  // A build ticket's copies (Copy up) are derived from the copies' copiedFrom, once per request.
+  const copies = ticketCopyIndex(all, store.projects)
+  return tickets.map((t) => withDerived(t, all, shareForTicket(store, t), ticketIsRecordOnly(store, t), copies.get(t.id)))
 })

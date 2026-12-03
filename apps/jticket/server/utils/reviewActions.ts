@@ -27,6 +27,7 @@ import {
   type ReviewSubject,
 } from '../../app/utils/reviewTypes'
 import { findingsForTickets, reviewProjectProblem } from '../../app/utils/reviewFindings'
+import { findByRef } from './ids'
 import { readReview, uniqueReviewKey, updateReview, writeReview } from './reviewStore'
 import {
   addReviewWorktree,
@@ -42,7 +43,7 @@ import {
 } from './reviewGit'
 import { dispatchQueuedReviewers, dispatchReviewer, dispatchTriage } from './reviewHerdr'
 import { postPrReview } from './reviewGithub'
-import { fileAgreementFindings, fileTriageFindings, stampPosted, type AgreementFiling } from './reviewTickets'
+import { fileAgreementFindings, fileConsensusFindings, fileTriageFindings, stampPosted, type AgreementFiling, type ConsensusFiling, type ConsensusFinding } from './reviewTickets'
 import { JTICKET_PUBLIC } from './sandbox'
 import { findKnownRepo, loadStore, saveStore } from './store'
 // The guide's URL as every prompt names it; sessionPrompt points it at a sandbox.
@@ -97,8 +98,8 @@ export interface CreateReviewInput {
  *
  * - `agreement` — { loop? }: an agreement review (needs `project`): only what
  *   every reviewer raised survives, handed back as findings with an
- *   approvability assessment — and filed on the project as record-only
- *   tickets as they land (fileAgreementTickets). `verify: true` asks the
+ *   approvability assessment — and filed on the project as tickets as they
+ *   land (fileAgreementTickets). `verify: true` asks the
  *   consensus session to have every agreed finding adversarially verified
  *   first. `context.brief` (DOC-n) and `context.checks` ([TICK-n]) are what
  *   the reviewers read before the diff.
@@ -110,9 +111,9 @@ export interface CreateReviewInput {
  *   what the reviewers read first: jTicket docs, and an earlier review of the
  *   same diff whose findings are already fixed.
  *
- * - `subject` — { kind: 'plan', projectKey }: a plan review (a plan review
- *   project's) — what is read is that plan project's map, decisions, spec and
- *   ticket plan, not a diff. No branch, base, PR or worktree: `branch`/`base`
+ * - `subject` — { kind: 'plan', projectKey }: a plan review (the plan's own,
+ *   started from its Ticket plan tab) — what is read is that plan project's
+ *   decisions, spec and ticket plan, not a diff. No branch, base, PR or worktree: `branch`/`base`
  *   are recorded '' and every session runs in the codebase's main checkout,
  *   where the reviewers read the code read-only. Needs `agreement`.
  *
@@ -449,7 +450,7 @@ export async function fileReviewTickets(
 
 /**
  * An agreement review's hand-back: file `review.findings` on its project as
- * record-only tickets — or match the project's open finding tickets (a rerun,
+ * tickets (fileAgreementFindings says which kind) — or match the project's open finding tickets (a rerun,
  * a re-POST) rather than filing duplicates — and write each ticket's key (and
  * its posted stamp, when an earlier run posted it) onto its finding. Called
  * inside the hand-back's updateReview, so it mutates `review` in place.
@@ -482,6 +483,26 @@ export function fileAgreementTickets(review: Review): AgreementFiling | null {
     ticketKeys: [...new Set(filing.byFinding.values())],
     createdAt: review.tickets?.createdAt ?? at,
   }
+  return filing
+}
+
+/**
+ * A consensus review's hand-back, when it sends its agreed in-scope findings
+ * (a regular pass's, or an architecture pass's mandatory and advisory ones)
+ * rather than tickets it filed itself: file them on `consensus.projectKey` —
+ * matching the project's open tickets of each finding's kind (a slice
+ * review's finding a later review raises again) rather than filing
+ * duplicates. Called inside the
+ * hand-back's updateReview, before the review flips to `ticketed`. Throws 404
+ * when the project is gone: the loop's fix tickets have nowhere to go.
+ */
+export function fileConsensusTickets(review: Review, findings: ConsensusFinding[]): ConsensusFiling {
+  const projectKey = review.consensus?.projectKey ?? ''
+  const store = loadStore()
+  const project = findByRef(store.projects, projectKey)
+  if (!project) throw createError({ statusCode: 404, message: `project ${projectKey} not found — a consensus review files its findings there` })
+  const filing = fileConsensusFindings(store, project, review, findings, new Date().toISOString(), JTICKET_PUBLIC)
+  saveStore(store)
   return filing
 }
 

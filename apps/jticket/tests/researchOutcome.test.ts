@@ -109,7 +109,7 @@ describe('the confirmation — what the session will read, and what the outcome 
 
 describe('the refusals', () => {
   it('refuses while a research run is on', () => {
-    expect(outcomeBlocker(research({ auto: { enabled: true, research: true } }), 2)).toMatch(/research run is on/)
+    expect(outcomeBlocker(research({ auto: { enabled: true, queue: 'research' } }), 2)).toMatch(/research run is on/)
   })
   it('refuses while an outcome session is out', () => {
     expect(outcomeBlocker(research({ researchOutcomes: { running: { agent: 'a', paneId: 'p', sessionId: 's', startedAt: AT }, records: [] } }), 2)).toMatch(/already out/)
@@ -125,7 +125,7 @@ describe('the refusals', () => {
   })
   it('lets a research run that is over, and an earlier outcome, stand', () => {
     const records = [{ id: 'o1', reportedAt: AT, startedAt: AT, sessionId: 's', summary: '', products: [] }]
-    expect(outcomeBlocker(research({ auto: { enabled: false, research: true }, researchOutcomes: { running: null, records } }), 1)).toBeNull()
+    expect(outcomeBlocker(research({ auto: { enabled: false, queue: 'research' }, researchOutcomes: { running: null, records } }), 1)).toBeNull()
   })
 })
 
@@ -228,7 +228,7 @@ describe('the Running page', () => {
   })
 
   it('reads the outcome session before a research run\'s waiting follow-ups', () => {
-    const off = { ...newAutoLoop(LATER), enabled: false, research: true, ended: { reason: 'complete' as const, at: LATER } }
+    const off = { ...newAutoLoop(LATER), enabled: false, queue: 'research' as const, ended: { reason: 'complete' as const, at: LATER } }
     const follow = [{ key: 'T-7', status: 'todo', createdAt: LATER } as ClientTicket]
     expect(runSource(project({ auto: off, researchOutcomes: running }), follow)).toMatchObject({ kind: 'job', label: 'Producing outcome' })
   })
@@ -323,7 +323,7 @@ describe('Produce outcome, on the server', () => {
   })
 
   it('answers 409 while a research run is on, while an outcome is out, with no instruction or no findings', async () => {
-    seed({ auto: { ...newAutoLoop(AT), enabled: true, research: true } as Project['auto'] })
+    seed({ auto: { ...newAutoLoop(AT), enabled: true, queue: 'research' } as Project['auto'] })
     await expect(outcome.startResearchOutcome('PROJ-9', { confirm: true })).rejects.toMatchObject({ statusCode: 409 })
     seed({ researchOutcomes: { running: { agent: 'outcome-PROJ-9', paneId: 'p', sessionId: 's', startedAt: AT }, records: [] } })
     await expect(outcome.startResearchOutcome('PROJ-9', { confirm: true })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringMatching(/already out/) })

@@ -20,7 +20,8 @@
 //
 // A CONSENSUS review (jTicket's auto loop) skips all of that: once every
 // reviewer is in, a consensus session keeps only the findings every reviewer
-// raised and files each straight into the caller's jTicket project as a ticket.
+// raised and hands them back; the server files each into the caller's jTicket
+// project as a ticket — or updates the open finding ticket it matches — and
 // jReview records just the ticket keys — no triage document, no findings.
 //
 // An AGREEMENT review (a PR review project's Review tab) filters the same way —
@@ -227,6 +228,12 @@ export interface ReviewConsensus {
   /** Distinct findings the consensus session weighed — `kept` of them agreed. */
   considered?: number
   kept?: number
+  /**
+   * The open finding tickets this review's findings matched, when the server
+   * filed them (the hand-back's `findings`) — updated in place, not filed
+   * again. They are in `tickets.ticketKeys` too.
+   */
+  matched?: string[]
 }
 
 /** An open pull request, as `gh pr list` reports it. */

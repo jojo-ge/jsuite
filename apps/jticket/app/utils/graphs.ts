@@ -1,16 +1,18 @@
 // Graphs — how a large piece of work is cut into reviewable slices and handed
-// along: a stored, hand-built set of plan, build and review projects (nodes)
-// joined by directed edges ("work passes from this project to that one").
-// Research projects may sit in front of the plan or build they inform.
-// Any combination of project types is allowed, a project sits in at most one
-// node of one graph, and a node may be PROPOSED (no project yet — it gets one
-// when the human moves on into it).
+// along: a stored, hand-built set of plan and build projects (nodes) joined
+// by directed edges ("work passes from this project to that one"). Research
+// projects may sit in front of the plan or build they inform. A project sits
+// in at most one node of one graph, and a node may be PROPOSED (no project
+// yet — it gets one when the human moves on into it). New review and plan
+// review nodes are refused (a build reviews its own work in its run); graphs
+// that already hold them keep them, read and saved as they are.
 //
-// Nothing here gates anything. Before each node is one briefing covering all
+// Nothing here gates a run. Before each node is one briefing covering all
 // of its upstreams: what jTicket can look up itself (tickets, running work,
 // roll-up PRs, reviews, the slice's size) plus `flags` — the things not in the
-// expected state, as warnings. "Move on" (enter) always works; the briefing
-// shown at that moment is kept on the node as a record.
+// expected state, as warnings. "Move on" (enter) works into every node but a
+// proposed review one; the briefing shown at that moment is kept on the node
+// as a record.
 //
 // Machine-local: graphs never go on the share-sync wire. Cross-project ticket
 // blockers are plain ticket facts and no longer make a graph (the one-time
@@ -19,8 +21,10 @@
 // Pure: no Nuxt, no I/O — tests/graphs.test.ts. The facts a briefing reads are
 // gathered by server/utils/graphs.ts and handed in already fetched.
 import { OUTCOME_LABEL } from './autoLoop'
+import { finalReviewSummary, staleLine, type FinalReviewFact } from './finalReview'
 import { projectTypeLabel } from './projectType'
 import type { OutcomeFinding, OutcomeMissing, OutcomeProduct } from './researchOutcome'
+import type { MoveOnSlot } from './fleetSlots'
 
 // ── The stored shape (store.graphs) ─────────────────────────────────────────
 
@@ -69,7 +73,7 @@ export interface GraphProblem {
   message: string
 }
 
-/** The modes a node may name: every project mode, plus the plan review still to come. */
+/** The modes a stored node may name: every project mode but monitor. A graph takes no new REVIEW_NODE_MODES node; stored ones still read. */
 export const GRAPH_NODE_MODES = ['research', 'plan', 'planreview', 'standard', 'prreview', 'predeploy', 'todo'] as const
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
@@ -177,6 +181,54 @@ export function mergeGraphShape(
     if (from && to && (!ids.has(from) || !ids.has(to))) notes.push({ nodeId: '', message: `An edge ${from} → ${to} names a node that isn't in the graph — it was left out.` })
   }
   return { nodes, edges: cleanEdges(rawEdges, ids), notes }
+}
+
+// ── Review nodes: read, never added ─────────────────────────────────────────
+
+/**
+ * The review modes — a graph takes no new node of either. A build reviews its
+ * own work inside its run, so a Review node after it reviewed it twice;
+ * reviews are for other people's PRs (the Reviews board) and for extra review
+ * on demand (a build's Review tab). Graphs that already hold review nodes keep
+ * them: they load, draw and save as they are.
+ */
+export const REVIEW_NODE_MODES = ['prreview', 'planreview'] as const
+
+export const isReviewNodeMode = (mode: string) => (REVIEW_NODE_MODES as readonly string[]).includes(mode)
+
+/** Why — said by every refusal. */
+export const REVIEW_NODE_WHY =
+  "a build reviews its own work in its run; for more review use the build's Review tab, or the Reviews board for someone else's PR"
+
+/**
+ * The refusal of a shape that adds a review or plan-review node, or '' when it
+ * adds none. `nodes` is the shape about to be stored, each node's mode already
+ * following its project. A review node the stored graph already holds (same
+ * id) is kept as long as it names the project it had, or none — so a graph
+ * that has them saves unchanged, but a proposed review node can't be given a
+ * project, nor a review node swapped onto another review, by a save.
+ */
+export function newReviewNodeRefusal(stored: Pick<Graph, 'nodes'>, nodes: ReadonlyArray<Pick<GraphNode, 'id' | 'mode' | 'title' | 'projectId'>>): string {
+  const was = new Map(stored.nodes.map((n) => [n.id, n]))
+  const kept = (n: Pick<GraphNode, 'id' | 'projectId'>) => {
+    const prev = was.get(n.id)
+    return !!prev && isReviewNodeMode(prev.mode) && (n.projectId === null || n.projectId === prev.projectId)
+  }
+  const added = nodes.filter((n) => isReviewNodeMode(n.mode) && !kept(n))
+  if (!added.length) return ''
+  const names = added.map((n) => `${n.title.trim() || projectTypeLabel(n.mode)} (${projectTypeLabel(n.mode)})`).join(', ')
+  return `Graphs take no new review or plan-review nodes — ${names} refused: ${REVIEW_NODE_WHY}.`
+}
+
+/**
+ * Why Move on isn't offered into a node, or '' when it is: only a proposed
+ * review or plan-review node (no project yet) is refused — making its project
+ * would start the second review the build's run already did. A review node
+ * that has its project is moved on into as before.
+ */
+export function moveOnRefusal(node: { mode: string; proposed: boolean }): string {
+  if (!node.proposed || !isReviewNodeMode(node.mode)) return ''
+  return `No Move on into a proposed ${projectTypeLabel(node.mode)} node: ${REVIEW_NODE_WHY}.`
 }
 
 // ── Lookups ─────────────────────────────────────────────────────────────────
@@ -549,6 +601,8 @@ export interface ProjectFacts {
   outcomeDoc: string | null
   /** Review projects (PR and plan reviews): the latest review's verdict and the findings still open. */
   review: { runs: number; running: boolean; verdict: string; openFindings: number } | null
+  /** Builds: the final review — the one review of its work whole — with its verdict, open findings and whether the branch moved since (finalReview.ts). Null for other types. */
+  finalReview?: FinalReviewFact | null
   /** Plan projects: what its ticket plan holds — drafts, builds (and how many are still proposed), its spec doc — and whether a session is still drafting it. Its drafts are not in `tickets`. */
   plan?: PlanFact | null
   /** Research projects: what the research delivered — its outcome instruction, findings documents, outcomes, the tickets an outcome misses, and what is still out. */
@@ -621,6 +675,12 @@ export interface Briefing {
   upstreams: BriefingUpstream[]
   /** Build nodes: the base it would start from, and the upstream builds it could stack on. */
   base: { stackOn: string | null; branch: string; label: string; options: Array<{ nodeId: string; title: string; projectKey: string | null; branch: string }> } | null
+  /**
+   * Build nodes with no slot variable, in a codebase that has slots: the slot
+   * Move on proposes (free, else idle), and every slot with who holds it
+   * (moveOnSlot, TICK-1252). null = nothing to propose.
+   */
+  slot: MoveOnSlot | null
   flags: BriefingFlag[]
   /** Some GitHub or git fact had no answer yet ('unknown' above) — ask again shortly. */
   incomplete: boolean
@@ -666,6 +726,29 @@ function researchFlags(
     info(nodeId, `${name}'s outcome${r.outcomes.length > 1 ? ` (the latest of ${r.outcomes.length})` : ''}, ${last.reportedAt.slice(0, 10)}: ${made.length ? `made ${made.join(', ')}` : 'made nothing it named'}.`)
   }
 }
+/**
+ * An upstream build's final review — the recorded fact that its work was
+ * reviewed whole, where a review node's verdict used to be read. None yet, or
+ * one still running, warns; the finished one is info, its open findings and a
+ * branch that moved on after it warnings.
+ */
+function finalReviewFlags(
+  nodeId: string,
+  name: string,
+  f: FinalReviewFact,
+  warn: (nodeId: string, message: string) => void,
+  info: (nodeId: string, message: string) => void,
+) {
+  if (f.running) warn(nodeId, `${name}'s final review is still running.`)
+  if (!f.last) {
+    if (!f.running) warn(nodeId, `${name} has no final review yet — its work hasn't been reviewed whole.`)
+    return
+  }
+  info(nodeId, `${name}'s final review${f.running ? ' before this one' : ''}, ${finalReviewSummary(f.last)}.`)
+  if (f.last.openFindings.length) warn(nodeId, `${name}'s final review left ${plural(f.last.openFindings.length, 'finding')} open: ${f.last.openFindings.join(', ')}.`)
+  const stale = staleLine(f)
+  if (stale) warn(nodeId, `${name}: ${stale}.`)
+}
 const BAD_VERDICTS: Record<string, string> = { 'request-changes': 'changes needed', 'needs-discussion': 'needs discussion' }
 
 /**
@@ -680,6 +763,8 @@ export function assembleBriefing(input: {
   facts: Map<string, ProjectFacts>
   titleOf?: (node: GraphNode) => string
   stackOn?: string | null
+  /** The slot to propose, read on the server (moveOnSlot); kept for build nodes only. */
+  slot?: MoveOnSlot | null
   at: string
 }): Briefing {
   const { graph, facts } = input
@@ -730,6 +815,7 @@ export function assembleBriefing(input: {
     } else if (!p.tickets.total) {
       warn(u.nodeId, `${name} has no tickets.`)
     }
+    if (u.mode === 'standard' && p.finalReview) finalReviewFlags(u.nodeId, name, p.finalReview, warn, info)
   }
 
   const builds = upstreams.filter((u) => u.mode === 'standard' && u.project)
@@ -839,6 +925,8 @@ export function assembleBriefing(input: {
   if (!node.projectId) info(node.id, `Moving on creates the ${projectTypeLabel(node.mode).toLowerCase()} project.`)
   if (node.enteredAt) info(node.id, `You moved on into this on ${node.enteredAt.slice(0, 10)}.`)
   if (!upstreams.length) info(node.id, 'Nothing comes before this in the graph.')
+  const slot = node.mode === 'standard' ? (input.slot ?? null) : null
+  if (slot) info(node.id, slot.summary)
 
   return {
     graph: { id: graph.id, key: graph.key, title: graph.title },
@@ -846,6 +934,7 @@ export function assembleBriefing(input: {
     project: self,
     upstreams,
     base,
+    slot,
     flags,
     incomplete,
     at: input.at,

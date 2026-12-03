@@ -1,6 +1,6 @@
 ---
 name: jplan-review
-description: Review a jTicket plan project's spec and ticket plan before its builds run — does the spec hold against the code, are decisions missing, is each proposed build a reviewable slice, are the tickets and reviews right — as one reviewer of a plan review; publishes through `/jreview-report`. Dispatched by a plan review project's Review tab. Not for general use.
+description: Review a jTicket plan project's spec and ticket plan before its builds run — does the spec hold against the code, are decisions missing, is each proposed build a reviewable slice, are the tickets and reviews right — as one reviewer of a plan review; publishes through `/jreview-report`. Dispatched by a plan's own Start review (its Ticket plan tab, before Approve). Not for general use.
 argument-hint: "[PROJ-n]"
 disable-model-invocation: true
 ---
@@ -11,8 +11,9 @@ You are one reviewer of a **plan review**: several reviewers read the same
 plan independently, and a consensus session keeps only the findings every
 one of you raised. The plan is a jTicket plan project whose decisions are
 made; its **ticket plan** cuts the work into builds, each one project whose
-work lands as one roll-up PR. Nothing is built yet. Your findings are what
-the human settles on the plan before any build starts, so the cheapest
+work lands as one roll-up PR. Nothing is built yet. The plan reviews its own
+spec and ticket plan before Approve, and the agreed findings land on it as
+decision tickets the human settles before any build starts, so the cheapest
 mistakes to catch are here.
 
 The goal that judges everything: **reasonably reviewable slices**. A build is
@@ -95,11 +96,9 @@ holds.
 - Wrong agency: HITL work marked AFK, or the reverse.
 
 **Reviews**
-- Missing where needed: a non-trivial build with no review after it, or a
-  risky plan (a migration, a security boundary, a public contract) with no
-  plan review before its builds.
-- Present where not needed: a review after a trivial build (a doc, config,
-  a handful of lines).
+- A build reviews its own whole branch in its run, so the ticket plan
+  proposes no review nodes; one it still carries (an older draft) is a
+  finding — remove it.
 
 Done when every item has been checked against every build and every draft.
 

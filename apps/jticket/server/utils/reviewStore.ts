@@ -36,6 +36,12 @@ export async function uniqueReviewKey(base: string): Promise<string> {
   return `${root}-${Date.now()}`
 }
 
+/** The commit a review's reviewers read ('' = no key, no such review, or it recorded none). */
+export async function reviewHead(key: string | null): Promise<string> {
+  if (!key) return ''
+  return (await readReview(sanitizeReviewKey(key)))?.headSha ?? ''
+}
+
 export async function readReview(key: string): Promise<Review | null> {
   const p = reviewPath(key)
   if (!existsSync(p)) return null

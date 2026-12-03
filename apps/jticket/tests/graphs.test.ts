@@ -11,6 +11,8 @@ import {
   graphThumbnail,
   graphUrl,
   mergeGraphShape,
+  moveOnRefusal,
+  newReviewNodeRefusal,
   nodeStates,
   outcomeDocOf,
   outcomeNodes,
@@ -161,6 +163,56 @@ describe('shape and layout', () => {
     expect(g.nodes).toEqual([node('a', 'plan', null, { title: '' })])
     expect(g.edges).toEqual([])
     expect(coerceGraph({})).toBeNull()
+  })
+})
+
+describe('review nodes: read, never added', () => {
+  // G-2's shape: builds each followed by a Review node, a plan review first.
+  const g2 = () =>
+    graph(
+      [node('plan', 'plan', 'p0'), node('pr', 'planreview', 'p5'), node('a', 'standard', 'p1'), node('ra', 'prreview', 'p6'), node('b', 'standard'), node('rb', 'prreview')],
+      [['plan', 'pr'], ['pr', 'a'], ['a', 'ra'], ['a', 'b'], ['ra', 'b'], ['b', 'rb']],
+    )
+
+  it('a graph that already holds review nodes saves unchanged', () => {
+    const stored = g2()
+    const { nodes } = mergeGraphShape(stored, { nodes: stored.nodes, edges: stored.edges }, () => 'minted')
+    expect(nodes).toEqual(stored.nodes)
+    expect(newReviewNodeRefusal(stored, nodes)).toBe('')
+    // Its review nodes may be retitled, re-noted or dropped like any other.
+    expect(newReviewNodeRefusal(stored, [...nodes.slice(0, 3), { ...nodes[3]!, title: 'Renamed' }])).toBe('')
+    // …or have their project taken off (it was deleted, say).
+    expect(newReviewNodeRefusal(stored, nodes.map((n) => (n.id === 'ra' ? { ...n, projectId: null } : n)))).toBe('')
+  })
+
+  it("refuses a save that gives a stored proposed review node a project, or swaps a review node's project", () => {
+    const stored = g2()
+    expect(newReviewNodeRefusal(stored, stored.nodes.map((n) => (n.id === 'rb' ? { ...n, projectId: 'p9' } : n)))).toMatch(/^Graphs take no new review/)
+    expect(newReviewNodeRefusal(stored, stored.nodes.map((n) => (n.id === 'ra' ? { ...n, projectId: 'p9' } : n)))).toMatch(/^Graphs take no new review/)
+  })
+
+  it('refuses a shape that adds a review or plan-review node, naming each', () => {
+    const stored = chain()
+    const sent = [...stored.nodes, node('new-r', 'prreview', null, { title: 'Review: B' }), node('new-pr', 'planreview', null, { title: '' })]
+    const why = newReviewNodeRefusal(stored, sent)!
+    expect(why).toContain('Review: B (Review)')
+    expect(why).toContain('Plan review (Plan review)')
+    expect(why).toMatch(/Review tab/)
+    // Plan, build and research nodes are added as before.
+    expect(newReviewNodeRefusal(stored, [...stored.nodes, node('r', 'research'), node('c', 'standard')])).toBe('')
+  })
+
+  it("refuses a stored build turned into a review (the server reads each node's mode off its project first)", () => {
+    const stored = chain()
+    expect(newReviewNodeRefusal(stored, stored.nodes.map((n) => (n.id === 'b' ? { ...n, mode: 'prreview' } : n)))).toMatch(/^Graphs take no new review/)
+  })
+
+  it('offers Move on into every node but a proposed review or plan-review one', () => {
+    expect(moveOnRefusal({ mode: 'prreview', proposed: true })).toMatch(/No Move on into a proposed Review node/)
+    expect(moveOnRefusal({ mode: 'planreview', proposed: true })).toMatch(/proposed Plan review node/)
+    expect(moveOnRefusal({ mode: 'prreview', proposed: false })).toBe('')
+    expect(moveOnRefusal({ mode: 'standard', proposed: true })).toBe('')
+    expect(moveOnRefusal({ mode: 'research', proposed: true })).toBe('')
   })
 })
 

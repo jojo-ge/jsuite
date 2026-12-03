@@ -60,7 +60,7 @@ let projectB: { id: string }
 
 describe('ownership transfer end-to-end', () => {
   it('sets up the shared pair', async () => {
-    projectA = await ok(A, 'POST', '/api/projects', { title: 'Cart rework' })
+    projectA = await ok(A, 'POST', '/api/projects', { mode: 'standard', title: 'Cart rework' })
     const { share } = await ok(A, 'POST', `/api/projects/${projectA.id}/share`, { sharedKey: 'CART', peerName: 'Blake' })
     const imported = await ok(B, 'POST', '/api/shares/import', { fragment: share.link.split('#')[1], peerName: 'Avery' })
     projectB = imported.project

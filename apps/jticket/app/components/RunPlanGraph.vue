@@ -6,7 +6,9 @@
 // slice-report markers on the spine. An own-agent box past its free sessions
 // draws a queue line: the cards below it start as sessions free, and each
 // wears its place in the queue. Started, each node wears its state and
-// what it did. Clicking a node opens the step's modal (when editable);
+// what it did. After the last step sits the engine's final review — the
+// whole branch, reviewed once the build is finished; no step places it, so it
+// is drawn dashed and opens nothing. Clicking a node opens the step's modal (when editable);
 // clicking a card opens the ticket.
 import type { PlanStepRecord } from '~/utils/autoLoop'
 import type { PlanDispatch, RunPlan } from '~/utils/runPlan'
@@ -28,6 +30,8 @@ const props = defineProps<{
   records: Array<PlanStepRecord | undefined>
   /** Per step: the slice report its agents read (DOC-n), when known. */
   sliceDocs: string[]
+  /** The engine's final review, while it runs; null otherwise. */
+  finalState?: GraphStepState | null
   editable: boolean
 }>()
 const emit = defineEmits<{ edit: [index: number]; open: [key: string] }>()
@@ -231,6 +235,28 @@ const px = (n: number) => `${n}px`
         <p class="truncate text-xs font-medium leading-snug">{{ t.title }}</p>
         <p class="mt-auto truncate text-[10px] text-dimmed">{{ t.runner }}</p>
       </button>
+
+      <!-- the engine's final review: not a step of the plan -->
+      <div
+        v-if="layout.final"
+        class="absolute flex overflow-hidden rounded-lg border border-dashed bg-default shadow-sm"
+        :class="finalState ? 'border-info ring-4 ring-info/20' : 'border-violet-500/50'"
+        :style="{ left: px(layout.final.x), top: px(layout.final.y), width: px(layout.final.w), height: px(layout.final.h) }"
+        :title="`Final review — run by the engine, not the plan: once the build is finished it reviews the whole branch (${layout.final.summary}) and fixes and merges what the reviewers agree on, before the push`"
+      >
+        <div class="w-1.5 shrink-0 bg-violet-500/50" />
+        <div class="flex min-w-0 flex-1 flex-col justify-center gap-0.5 px-2.5">
+          <div class="flex items-center gap-1.5 text-sm">
+            <UIcon :name="KIND.review.icon" class="size-4" :class="KIND.review.text" />
+            <span class="font-semibold">Final review</span>
+            <span v-if="finalState" class="ml-auto size-2 animate-pulse rounded-full bg-info" :title="finalState.label" />
+          </div>
+          <p class="truncate text-[11px] text-muted">engine · {{ layout.final.summary }}</p>
+        </div>
+      </div>
+      <span v-if="layout.final && finalState" class="absolute -translate-x-1/2 rounded-full bg-info/15 px-2 py-px text-[10px] font-medium text-info" :style="{ left: px(layout.final.x + layout.final.w / 2), top: px(layout.final.y + layout.final.h + 3) }">
+        {{ finalState.label }}
+      </span>
 
       <!-- End -->
       <div class="absolute flex items-center justify-center gap-1.5 rounded-full border border-dashed border-default bg-default text-xs font-medium text-muted" :style="{ left: px(layout.end.x), top: px(layout.end.y), width: px(layout.end.w), height: px(layout.end.h) }" title="Auto turns off; with no ticket left open, the outcome report is written first">

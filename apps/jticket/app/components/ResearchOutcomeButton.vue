@@ -3,7 +3,8 @@
 // It never runs by itself: pressing it opens a confirmation that says what is
 // about to happen — the outcome instruction verbatim, the findings documents
 // the session will read, the tickets still open or never run (what the
-// outcome will be missing), the model — read from the server, and only
+// outcome will be missing), the build tickets it amends (the ones its
+// questions were copied up from), the model — read from the server, and only
 // Confirm dispatches the session. While one is out the button is a badge with
 // Cancel.
 import type { Project, Ticket } from '~/composables/useTracker'
@@ -112,6 +113,25 @@ const MISSING_SHOWN = 12
             </ul>
           </template>
         </UAlert>
+
+        <section v-if="view.sources.length" class="space-y-1.5">
+          <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">
+            Build tickets it amends ({{ view.sources.length }}) — copied up as this research's questions
+          </h3>
+          <ul class="flex flex-col gap-0.5">
+            <li v-for="s in view.sources" :key="s.ticketId" class="flex items-baseline gap-2">
+              <a :href="`/tickets/${s.ticketKey}`" target="_blank" class="shrink-0 font-mono text-xs text-primary hover:underline">{{ s.ticketKey }}</a>
+              <span class="min-w-0 flex-1 truncate">{{ s.title }}</span>
+              <span class="shrink-0 font-mono text-xs text-muted">{{ s.buildKey }} · {{ s.copy.ticketKey }}</span>
+              <a v-if="s.doc" :href="s.doc.url || `/docs/${s.doc.docKey}`" target="_blank" class="shrink-0 font-mono text-xs text-primary hover:underline">{{ s.doc.docKey }}</a>
+              <span v-else class="shrink-0 text-xs text-muted">no findings</span>
+            </li>
+          </ul>
+          <p class="text-xs text-muted">
+            Each gets a comment linking its findings, and its description or criteria rewritten only where the findings change the work —
+            never its status, labels or blockers.
+          </p>
+        </section>
 
         <p class="text-muted">
           One <span class="font-mono text-xs">{{ shortModel(view.model) }} · {{ view.effort }}</span> session reads the brief, the instruction and

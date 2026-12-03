@@ -1,19 +1,28 @@
 // A plan project's ticket plan on the server — the read every caller shares
 // (ticketPlanOf: the Ticket plan tab, the /jplan-to-jtickets session, and the
-// plan review that reads the drafts and the proposed shape), the plan's graph
-// (get-or-create), the button's dispatch / report-back / cancel, and Approve.
+// plan's own review, which reads the drafts and the proposed shape), the
+// plan's graph (get-or-create), the button's dispatch / report-back / cancel,
+// and Approve — which says when that review hasn't run, or ran on an older
+// draft, and approves all the same.
 // The rules and the view's shape are app/utils/ticketPlan.ts.
 //
 // The dispatch follows the run plan's Build button (runPlanBuild.ts): one
 // session (`ticketplan:build`, prompt layers applied), `project.ticketPlanBuild`
 // marks it in progress, POST …/ticket-plan/built clears it, DELETE …/build
 // cancels it and closes the pane.
-import type { Project, Store, Ticket } from './store'
+import { isFinishedStatus, type Project, type Store, type Ticket } from './store'
 import { assembleTicketPlan, approvableBuilds, plannedForProblem, type TicketPlanView } from '../../app/utils/ticketPlan'
 import { graphOfProject, type Graph, type GraphView } from '../../app/utils/graphs'
 import { projectTypeNoun } from '../../app/utils/projectType'
-import { createGraph, createNodeProject, graphView, saveGraphShape } from './graphs'
+import { createNodeProject, ensureGraphAround, graphView } from './graphs'
 import { findByRef } from './ids'
+import { planDecisionRows } from '../../app/utils/decisionDocs'
+import { isFindingTicket } from '../../app/utils/reviewFindings'
+import type { PlanReviewView } from '../../app/utils/planReview'
+import { planReviewStateOf } from './planReview'
+import { readyIssues, type PlanReady, type ReadyIssue } from '../../app/utils/planReady'
+import { planSources, startPlanReadying } from './planReady'
+import type { PlanCopySource } from '../../app/utils/planningWork'
 
 export interface TicketPlan extends TicketPlanView {
   project: { id: string; key: string; title: string; mode: string; repo: string }
@@ -21,21 +30,39 @@ export interface TicketPlan extends TicketPlanView {
   graph: GraphView | null
   /** The /jplan-to-jtickets session writing it, while one is. */
   building: { agent: string; paneId: string; startedAt: string } | null
+  /**
+   * The plan's review of its own spec and ticket plan: where it stands against
+   * the drafts as they are now (its `warning` is what Approve says first), and
+   * the finding tickets it filed on the plan.
+   */
+  review: PlanReviewView
+  /** The plan's last step: the builds it readied after Approve, and what did not get readied, with why. */
+  ready: PlanReady | null
+  readyIssues: ReadyIssue[]
+  /** The build tickets still open the plan was copied up from — what its last step amends. */
+  sources: PlanCopySource[]
 }
 
 /**
  * The ticket plan of a plan project: its graph, the proposed builds with the
  * drafts planned for each (and each node's note — what the slice is, how
- * large), the reviews after them, drafts that lost their node, and the
+ * large), the reviews after them, drafts that lost their node, the plan's
+ * decisions (each Figure-out with its decision doc, or still open), and the
  * warnings worth reading before approve. Read-only, no git or gh.
  */
 export function ticketPlanOf(store: Store, project: Project): TicketPlan {
   const graph = graphOfProject(store.graphs, project.id)?.graph ?? null
-  const view = assembleTicketPlan({ project, graph, tickets: store.tickets, projects: store.projects })
+  const decisions = planDecisionRows(project, store.tickets, store.docs, isFinishedStatus)
+  const view = assembleTicketPlan({ project, graph, tickets: store.tickets, projects: store.projects, decisions })
+  const findings = store.tickets.filter((t) => t.projectId === project.id && isFindingTicket(t))
   return {
     project: { id: project.id, key: project.key, title: project.title, mode: project.mode, repo: project.repo },
     graph: graph ? graphView(store, graph) : null,
     building: project.ticketPlanBuild ?? null,
+    review: { ...planReviewStateOf(store, project), findings: { open: findings.filter((t) => !isFinishedStatus(t.status)).length, total: findings.length } },
+    ready: project.ticketPlanReady ?? null,
+    readyIssues: project.ticketPlanReady ? readyIssues(project.ticketPlanReady) : [],
+    sources: planSources(store, project),
     ...view,
   }
 }
@@ -44,14 +71,8 @@ export function ticketPlanOf(store: Store, project: Project): TicketPlan {
 
 /** The graph the plan project sits in — made around it (titled after the plan, in its codebase) when it's in none. Mutates `store`; the caller saves. */
 export function ensurePlanGraph(store: Store, project: Project): { graph: Graph; planNodeId: string; created: boolean } {
-  const hit = graphOfProject(store.graphs, project.id)
-  if (hit) return { graph: hit.graph, planNodeId: hit.node.id, created: false }
-  const graph = createGraph(store, { title: project.title, repo: project.repo })
-  saveGraphShape(store, graph, { nodes: [{ projectId: project.id, mode: project.mode, title: project.title }], edges: [] })
-  // The plan is the graph's start and already being worked: it counts as moved
-  // on into, so its page doesn't ask the human to move on into it.
-  graph.nodes[0]!.enteredAt = graph.createdAt
-  return { graph, planNodeId: graph.nodes[0]!.id, created: true }
+  const { graph, nodeId, created } = ensureGraphAround(store, project)
+  return { graph, planNodeId: nodeId, created }
 }
 
 /**
@@ -156,8 +177,20 @@ export interface ApprovedBuild {
  * are. One build at a time, saved as each lands, so a failure part-way
  * leaves every build either fully moved or untouched. Review and plan review
  * nodes stay proposed; nothing is entered, nothing started.
+ *
+ * `warning` is what the plan's review said before approving — never run,
+ * still running, or run on an older draft ('' = it read these drafts). It is
+ * never a reason to refuse.
+ *
+ * Then the plan's last step, unless `ready: false`: every approved build's
+ * integration branch is cut and the readying session dispatched
+ * (startPlanReadying, server/utils/planReady.ts). It never fails the approve:
+ * `ready.why` says why it didn't run.
  */
-export async function approveTicketPlan(projectRef: string, body: { nodes?: unknown }): Promise<{ approved: ApprovedBuild[]; plan: TicketPlan }> {
+export async function approveTicketPlan(
+  projectRef: string,
+  body: { nodes?: unknown; ready?: unknown },
+): Promise<{ approved: ApprovedBuild[]; plan: TicketPlan; warning: string; ready: { started: boolean; why: string; issues: ReadyIssue[] } }> {
   let store = loadStore()
   let project = findByRef(store.projects, projectRef)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
@@ -174,6 +207,7 @@ export async function approveTicketPlan(projectRef: string, body: { nodes?: unkn
   }
   if (!builds.length) throw createError({ statusCode: 409, statusMessage: `${project.key}'s ticket plan has no drafts to approve${only?.length ? ' in those builds' : ''}` })
 
+  const warning = plan.review.warning
   const graphId = plan.graph.id
   const approved: ApprovedBuild[] = []
   for (const b of builds) {
@@ -190,7 +224,16 @@ export async function approveTicketPlan(projectRef: string, body: { nodes?: unkn
     saveStore(store)
     approved.push({ nodeId: b.nodeId, project: { id: made.project.id, key: made.project.key, title: made.project.title }, created: made.created, moved: moved.map((t) => t.key), notes: made.notes })
   }
+  let ready: { started: boolean; why: string; issues: ReadyIssue[] } = { started: false, why: 'not asked for (ready: false)', issues: [] }
+  if (body.ready !== false) {
+    try {
+      const res = await startPlanReadying(project.id)
+      ready = { started: true, why: '', issues: res.issues }
+    } catch (err: any) {
+      ready = { started: false, why: String(err?.statusMessage || err?.message || err).slice(0, 300), issues: [] }
+    }
+  }
   store = loadStore()
   project = store.projects.find((p) => p.id === project!.id)!
-  return { approved, plan: ticketPlanOf(store, project) }
+  return { approved, plan: ticketPlanOf(store, project), warning, ready }
 }

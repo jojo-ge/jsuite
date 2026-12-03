@@ -8,9 +8,11 @@
 // guarded, framed and laid out exactly like a button press. They throw h3
 // errors; callers that must not throw catch them.
 import type { Store, Ticket, Project } from './store'
+import type { CopySource } from '../../app/utils/planningWork'
 import {
   resolveBuildPlanPrompt,
   resolveTicketPlanPrompt,
+  resolvePlanReadyPrompt,
   resolveMergePrompt,
   resolveRetroPrompt,
   resolveResearchOutcomePrompt,
@@ -48,6 +50,7 @@ function roleForJob(job: string): SessionRole {
   if (job === 'slice report') return 'slice-report'
   if (job === 'run plan') return 'runplan-build'
   if (job === 'ticket plan') return 'ticketplan-build'
+  if (job === 'ready builds') return 'plan-ready'
   if (job === 'worktree') return 'worktree'
   if (job === 'retro') return 'retro'
   if (job.startsWith('tour')) return 'tour'
@@ -431,8 +434,9 @@ export function localPrPrompt(store: Store, project: Project, ticket: Ticket): s
   return resolveTicketPrompt({
     ticket,
     project: { ...project, repoPath: projectRepoPath(project) },
-    // A research ticket's hand-off is /jresearch whatever asked — it has no PR to open.
-    mode: project.mode === 'prreview' || project.mode === 'research' ? project.mode : 'standard',
+    // A research ticket's hand-off is /jresearch whatever asked — it has no PR to open —
+    // and a plan ticket's is /jplan, the grilling a Figure-out queue starts.
+    mode: project.mode === 'prreview' || project.mode === 'research' || project.mode === 'plan' ? project.mode : 'standard',
     target: 'local',
     defaults: store.promptDefaults,
     codebase: codebasePromptsFor(store, project),
@@ -449,14 +453,19 @@ export function ticketPlanPrompt(store: Store, project: Project): string {
   return resolveTicketPlanPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
 }
 
+/** A plan's readying hand-off after Approve (`ticketplan:ready`), layers 2–5 applied. */
+export function planReadyPrompt(store: Store, project: Project): string {
+  return resolvePlanReadyPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
+}
+
 /** The Mark done button's retro hand-off (`retro`), layers 2–5 applied. */
 export function retroPrompt(store: Store, project: Project): string {
   return resolveRetroPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
 }
 
 /** A research project's Produce outcome hand-off (`research:outcome`), layers 2–5 applied, telling the session its id. */
-export function researchOutcomePrompt(store: Store, project: Project, sessionId: string): string {
-  return resolveResearchOutcomePrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project), sessionId)
+export function researchOutcomePrompt(store: Store, project: Project, sessionId: string, sources: readonly CopySource[] = []): string {
+  return resolveResearchOutcomePrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project), sessionId, sources)
 }
 
 /** The integration branch's connect hand-off (`worktree:connect`), layers 2–5 applied. */
