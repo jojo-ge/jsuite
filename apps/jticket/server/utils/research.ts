@@ -5,11 +5,9 @@
 // never moves into or out of the mode: the mode and its `research` record
 // come and go together. Nothing here dispatches anything.
 import { createError } from 'h3'
-import { readDoc } from '@jsuite/documents/store'
 import { researchInput } from '../../app/utils/research'
 import {
-  findingsDocOf,
-  findingsDocProblem,
+  FINDINGS_DOC,
   findingsGate,
   type FindingsGate,
   followUpProblem,
@@ -17,7 +15,7 @@ import {
   type TicketFollowUpOf,
 } from '../../app/utils/researchTickets'
 import { findByRef } from './ids'
-import { JTICKET_PUBLIC } from './sandbox'
+import { recordedDocument, resolveTicketDoc } from './ticketDocs'
 import { mergeProjectVars } from '../../app/utils/projectVars'
 import { expandHome } from './github'
 import { isFinishedStatus, newId, nextKey, now, rememberRepo, type Project, type Store, type Ticket } from './store'
@@ -100,16 +98,8 @@ export function patchResearch(project: Project, value: unknown): void {
  * findings were published as, checked: a doc on the ticket's research project
  * whose pool document is tagged `research`. null or '' clears it.
  */
-export async function resolveFindingsDoc(store: Store, ticket: Ticket, raw: unknown): Promise<TicketFindingsDoc | null> {
-  if (raw === null || raw === undefined || raw === '') return null
-  if (typeof raw !== 'string') throw createError({ statusCode: 400, statusMessage: 'findingsDoc is a doc key (DOC-n) or id, or null' })
-  const doc = findByRef(store.docs, raw.trim())
-  if (!doc) throw createError({ statusCode: 400, statusMessage: `unknown doc: ${raw} — publish the findings with POST /api/docs first, then send its DOC key` })
-  const project = store.projects.find((p) => p.id === ticket.projectId)
-  const document = doc.documentKey ? await readDoc(doc.documentKey) : null
-  const problem = findingsDocProblem(ticket, project, doc, document ? (document.tags ?? []) : null)
-  if (problem) throw createError({ statusCode: 400, statusMessage: problem })
-  return findingsDocOf(doc, now(), JTICKET_PUBLIC)
+export function resolveFindingsDoc(store: Store, ticket: Ticket, raw: unknown): Promise<TicketFindingsDoc | null> {
+  return resolveTicketDoc(store, ticket, raw, FINDINGS_DOC)
 }
 
 /**
@@ -136,9 +126,7 @@ export function resolveFollowUpOf(store: Store, projectId: string | null, raw: u
 
 /** The findings gate for `ticket`, its findings document read from the pool. */
 export async function findingsGateFor(ticket: Pick<Ticket, 'key' | 'findingsDoc'>): Promise<FindingsGate> {
-  const key = ticket.findingsDoc?.documentKey
-  const document = key ? await readDoc(key) : null
-  return findingsGate(ticket, document)
+  return findingsGate(ticket, await recordedDocument(ticket.findingsDoc))
 }
 
 /** A ticket as it was before a write — null when the write creates it. */

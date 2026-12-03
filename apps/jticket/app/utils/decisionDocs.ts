@@ -19,24 +19,32 @@
 // scope (labelled OUT_OF_SCOPE_LABEL) and a ticket-plan draft are exempt —
 // neither is a decision walked on the route.
 //
+// A decision doc is a tagged doc recorded on a ticket — the record, its
+// coercion and the doc check are ticketDocs.ts, shared with a research
+// ticket's findings document; DECISION_DOC is what makes it the decision kind.
+//
 // Client-safe and pure: the server (server/utils/decisionDocs.ts), the ticket
 // modal and the plan's Overview read it alike.
 import { isDecisionGrilling } from './prompts'
-import { findingsUrl } from './researchTickets'
+import { coerceTicketDoc, ticketDocOf, ticketDocProblem, type TicketDoc, type TicketDocKind } from './ticketDocs'
 
 /** The decision doc a plan's Figure-out ticket ended in. */
-export interface TicketDecisionDoc {
-  /** The tracker doc — the id is what's looked up, the key is for display. */
-  docId: string
-  docKey: string
-  /** Its document in the shared pool, and where the reader shows it. */
-  documentKey: string
-  url: string
-  at: string
-}
+export type TicketDecisionDoc = TicketDoc
 
 /** The document tag a decision doc must carry (`@jsuite/documents/tags`). */
 export const DECISION_TAG = 'decision'
+
+/** A plan Figure-out ticket's decision doc, as a kind of recorded doc. */
+export const DECISION_DOC: TicketDocKind = {
+  field: 'decisionDoc',
+  mode: 'plan',
+  tag: DECISION_TAG,
+  projectNoun: 'a plan project',
+  recorder: "a plan's ticket",
+  docNoun: 'a decision doc',
+  makeIt: 'write the decision doc',
+  wrongProjectHint: (projectKey) => `write the decision doc on the plan (POST /api/docs {project: "${projectKey}", tags: ["${DECISION_TAG}"], …})`,
+}
 
 /** A plan ticket closed because it sits past the destination (the jplan skill's label). */
 export const OUT_OF_SCOPE_LABEL = 'plan:out-of-scope'
@@ -75,26 +83,14 @@ export function decisionDocProblem(
   doc: DocLike,
   tags: readonly string[] | null,
 ): string | null {
-  if (project?.mode !== 'plan') return `${ticket.key} is not in a plan project — only a plan's ticket records a decision doc`
-  if (doc.projectId !== project.id) return `${doc.key} is not a doc on ${project.key} — write the decision doc on the plan (POST /api/docs {project: "${project.key}", tags: ["${DECISION_TAG}"], …})`
-  if (tags === null) return `${doc.key}'s document ${doc.documentKey || '(none)'} is missing from the pool`
-  if (!tags.includes(DECISION_TAG)) return `${doc.key}'s document is not tagged "${DECISION_TAG}" — a decision doc carries that tag (PATCH /api/documents/${doc.documentKey} {tags: ["${DECISION_TAG}"]})`
-  return null
+  return ticketDocProblem(DECISION_DOC, ticket, project, doc, tags)
 }
 
 /** The record a decision doc leaves on its ticket. */
-export function decisionDocOf(doc: DocLike, at: string, base?: string): TicketDecisionDoc {
-  return { docId: doc.id, docKey: doc.key, documentKey: doc.documentKey, url: findingsUrl(doc.documentKey, base), at }
-}
+export const decisionDocOf: (doc: DocLike, at: string, base?: string) => TicketDecisionDoc = ticketDocOf
 
 /** A stored decisionDoc as read: anything malformed reads as none. */
-export function coerceDecisionDoc(v: unknown): TicketDecisionDoc | null {
-  if (!v || typeof v !== 'object') return null
-  const r = v as Record<string, unknown>
-  const s = (x: unknown) => (typeof x === 'string' ? x : '')
-  if (!s(r.docId)) return null
-  return { docId: s(r.docId), docKey: s(r.docKey), documentKey: s(r.documentKey), url: s(r.url) || findingsUrl(s(r.documentKey)), at: s(r.at) }
-}
+export const coerceDecisionDoc: (v: unknown) => TicketDecisionDoc | null = coerceTicketDoc
 
 // ── The decision gate ───────────────────────────────────────────────────────
 

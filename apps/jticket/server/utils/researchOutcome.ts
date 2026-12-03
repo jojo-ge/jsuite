@@ -28,7 +28,7 @@ import {
   type OutcomeRecord,
   type OutcomeSession,
 } from '../../app/utils/researchOutcome'
-import { findingsUrl } from '../../app/utils/researchTickets'
+import { docReaderUrl } from '../../app/utils/ticketDocs'
 import { linkOutcomeProjects } from './graphs'
 import type { OutcomeLink } from '../../app/utils/graphs'
 
@@ -120,13 +120,13 @@ export async function startResearchOutcome(ref: string | undefined, body: unknow
 /** A document ref (DOC-n / id, or a pool document's key) as a product — null when unknown. */
 async function documentProduct(store: Store, ref: string): Promise<OutcomeProduct | null> {
   const doc = findByRef(store.docs, ref)
-  if (doc) return { kind: 'document', key: doc.key, title: doc.title || doc.key, url: doc.documentKey ? findingsUrl(doc.documentKey, base()) : '' }
+  if (doc) return { kind: 'document', key: doc.key, title: doc.title || doc.key, url: doc.documentKey ? docReaderUrl(doc.documentKey, base()) : '' }
   const pooled = await readDoc(ref).catch(() => null)
   if (!pooled) return null
   const key = pooled.key || ref
   // A pool document a tracker doc wraps is named by that doc.
   const wrapped = store.docs.find((d) => d.documentKey === key)
-  return { kind: 'document', key: wrapped?.key ?? key, title: wrapped?.title || pooled.title || key, url: findingsUrl(key, base()) }
+  return { kind: 'document', key: wrapped?.key ?? key, title: wrapped?.title || pooled.title || key, url: docReaderUrl(key, base()) }
 }
 
 /**
