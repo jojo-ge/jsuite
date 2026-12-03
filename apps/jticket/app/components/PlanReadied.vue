@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // The plan's last step, on its Ticket plan tab: what Approve readied for each
 // build (app/utils/planReady.ts) — its integration branch and what it stacks
-// on, its slot and worktree connect, the ADRs on the first build's branch —
+// on, its slot and worktree connect, the ADRs on each build that starts now
+// (each one's commit and push) —
 // and, build by build, what didn't get readied and why. Ready again reruns it
 // (cuts what has no branch, dispatches the session again); Cancel closes the
 // session while it is out.
-import type { PlanReady, ReadyBuild, ReadyIssue } from '~/utils/planReady'
+import { adrsOf, type PlanReady, type ReadyBuild, type ReadyIssue } from '~/utils/planReady'
 
 const props = defineProps<{ project: { id: string; key: string }; ready: PlanReady; issues: ReadyIssue[] }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -31,6 +32,13 @@ function slotText(b: ReadyBuild): string {
   if (!b.slot) return running.value ? 'slot: asked last, in the session' : 'slot: not asked'
   if (!b.slot.value) return `no slot yet — ${b.slot.why}`
   return `slot ${b.slot.value}`
+}
+function adrText(b: ReadyBuild): string {
+  const a = adrsOf(props.ready, b.key)
+  if (!a) return b.upstream && props.ready.adrs.length ? `ADRs come in from ${b.upstream} on Sync` : ''
+  const n = `${a.files.length} ADR${a.files.length === 1 ? '' : 's'}`
+  if (!a.commit && a.why) return `${n} not committed`
+  return [n, a.commit ? a.commit.slice(0, 7) : 'already there', a.pushed ? 'pushed' : 'not pushed'].join(' · ')
 }
 function connectText(b: ReadyBuild): string {
   if (!b.connect) return ''
@@ -80,7 +88,7 @@ async function cancel() {
     </div>
     <p class="mt-1 text-xs text-muted">
       Approve cuts each build's integration branch — the first on the default branch, later ones stacked on the build before them — then one session
-      writes an ADR per decision doc onto the first build's branch and, last, asks you for a slot for each build that can start now.
+      writes an ADR per decision doc onto each build that starts now and, last, asks you for a slot for each build that can start now.
     </p>
 
     <ul class="mt-3 divide-y divide-default">
@@ -95,9 +103,7 @@ async function cancel() {
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
           <span class="flex items-center gap-1"><UIcon name="i-lucide-server" class="size-3" />{{ slotText(b) }}</span>
           <span v-if="connectText(b)" class="flex items-center gap-1"><UIcon name="i-lucide-folder-git-2" class="size-3" />{{ connectText(b) }}</span>
-          <span v-if="ready.adrs?.projectKey === b.key" class="flex items-center gap-1">
-            <UIcon name="i-lucide-scale" class="size-3" />{{ ready.adrs.files.length }} ADR{{ ready.adrs.files.length === 1 ? '' : 's' }}<template v-if="ready.adrs.commit"> · {{ ready.adrs.commit.slice(0, 7) }}</template>{{ ready.adrs.pushed ? ' · pushed' : '' }}
-          </span>
+          <span v-if="adrText(b)" class="flex items-center gap-1"><UIcon name="i-lucide-scale" class="size-3" />{{ adrText(b) }}</span>
         </div>
         <ul v-if="issuesOf(b.key).length" class="space-y-0.5 text-xs text-warning">
           <li v-for="(i, n) in issuesOf(b.key)" :key="n" class="flex items-start gap-1.5"><UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0" />{{ i.message }}</li>

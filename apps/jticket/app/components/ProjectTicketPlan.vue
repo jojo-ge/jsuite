@@ -18,7 +18,7 @@
 // the same.
 //
 // Approving is the plan's last step: it readies the builds — branches cut,
-// an ADR per decision doc on the first build's branch, a slot asked for each
+// an ADR per decision doc on each build that starts now, a slot asked for each
 // build that can start now and its worktree connected (app/utils/planReady.ts,
 // shown by PlanReadied) and amends each build ticket still open that the plan
 // was copied up from (PlanCopySources). No build starts.

@@ -1,7 +1,7 @@
 // Commit files onto a branch without checking it out: git plumbing in the
 // main clone (a throwaway index, hash-object, write-tree, commit-tree, then a
 // branch moved by advanceBranch, server/utils/gitBranch.ts). A plan's
-// readying step commits its ADRs onto the first build's integration branch
+// readying step commits its ADRs onto each first build's integration branch
 // this way — the branch is checked out nowhere yet, or only in a clean
 // worktree, which is moved along with it (as Sync from upstream does).
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -25,6 +25,31 @@ export type BranchCommitOutcome =
     }
   | { ok: false; reason: 'missing' | 'exists' | 'dirty-worktree' | 'failed'; detail: string }
 
+/** Which of `files` are on the branch at `oid` already, as given, and which with other content. */
+async function filesAgainstBranch(repo: string, oid: string, files: ReadonlyArray<{ path: string; content: string }>) {
+  const written: string[] = []
+  const unchanged: string[] = []
+  const clashes: string[] = []
+  for (const f of files) {
+    const current = await tryGit(repo, ['cat-file', 'blob', `${oid}:${f.path}`])
+    if (current === null) written.push(f.path)
+    else if (current === f.content) unchanged.push(f.path)
+    else clashes.push(f.path)
+  }
+  return { written, unchanged, clashes }
+}
+
+/**
+ * The paths of `files` already on `branch` with other content — what
+ * commitFilesOnBranch would refuse. [] for a branch not in the clone (the
+ * commit says so itself). Lets a caller committing onto several branches
+ * refuse before it writes onto any.
+ */
+export async function branchFileClashes(repo: string, branch: string, files: ReadonlyArray<{ path: string; content: string }>): Promise<string[]> {
+  const oid = await branchOid(repo, branch)
+  return oid ? (await filesAgainstBranch(repo, oid, files)).clashes : []
+}
+
 /**
  * Add `files` to `branch` in one commit. A file already on the branch with
  * other content is refused (reason `exists`) — nothing is overwritten; one
@@ -40,15 +65,7 @@ export async function commitFilesOnBranch(
   const before = await branchOid(repo, branch)
   if (!before) return { ok: false, reason: 'missing', detail: `${branch} is not in this clone` }
 
-  const written: string[] = []
-  const unchanged: string[] = []
-  const clashes: string[] = []
-  for (const f of files) {
-    const current = await tryGit(repo, ['cat-file', 'blob', `${before}:${f.path}`])
-    if (current === null) written.push(f.path)
-    else if (current === f.content) unchanged.push(f.path)
-    else clashes.push(f.path)
-  }
+  const { written, unchanged, clashes } = await filesAgainstBranch(repo, before, files)
   if (clashes.length) return { ok: false, reason: 'exists', detail: `already on ${branch} with other content: ${clashes.join(', ')}` }
   if (!written.length) return { ok: true, commit: '', written, unchanged, worktree: null }
 

@@ -125,7 +125,7 @@ const runTicket = (ticket: Ticket, state: RunTicket['state'], since = '', stoppe
 function jobOf(project: Project): { label: string; doing: string; since: string } | null {
   if (project.runPlanBuild) return { label: 'Building run plan', doing: 'A session is reading the project and building its run plan.', since: project.runPlanBuild.startedAt }
   if (project.ticketPlanBuild) return { label: 'Drafting ticket plan', doing: 'A session is writing the spec and drafting the build tickets.', since: project.ticketPlanBuild.startedAt }
-  if (project.ticketPlanReady?.session) return { label: 'Readying builds', doing: 'A session is writing the ADRs onto the first build\'s branch, then asks you for the slots.', since: project.ticketPlanReady.session.startedAt }
+  if (project.ticketPlanReady?.session) return { label: 'Readying builds', doing: 'A session is writing the ADRs onto the builds that start now, then asks you for the slots.', since: project.ticketPlanReady.session.startedAt }
   if (project.retro?.running) return { label: 'Retro', doing: 'A session is reading how the project\'s sessions went.', since: project.retro.running.startedAt }
   return null
 }

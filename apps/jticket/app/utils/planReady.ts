@@ -8,8 +8,9 @@
 //    order: a build with no build of the plan upstream of it on the default
 //    branch, a later one stacked on its upstream build's branch.
 // 2. One session (prompt kind `ticketplan:ready`) writes an ADR per decision
-//    doc — the server commits them onto the first build's branch and pushes
-//    it, so the stacked builds take them in when they sync from upstream —
+//    doc — the server commits the same ADRs onto every build that starts now
+//    (each with no build of the plan upstream of it) and pushes each branch,
+//    so the stacked builds take them in when they sync from upstream —
 //    then, as its last question, asks the human for a slot for each build
 //    that can start now (TICK-1230: proposing a free slot, else an idle one,
 //    app/utils/fleetSlots.ts), sets it as the project variable the worktree
@@ -49,6 +50,7 @@ export interface ReadyBuild {
   connect: { dispatched: boolean; why: string } | null
 }
 
+/** The ADRs on one build's branch — one per build that starts now. */
 export interface ReadyAdrs {
   /** The build whose branch carries them. */
   projectKey: string
@@ -95,7 +97,8 @@ export interface PlanReady {
   /** Why no session was started ('' = one was). */
   sessionWhy: string
   builds: ReadyBuild[]
-  adrs: ReadyAdrs | null
+  /** The ADRs on each build that starts now, one entry per build ([] = none committed yet). */
+  adrs: ReadyAdrs[]
   /** The build tickets still open the plan was copied up from, when the readying started. */
   sources: ReadySource[]
   /** The sources the session amended (kept across a Ready again). */
@@ -199,9 +202,34 @@ export function stackProblem(row: Pick<ReadyBuild, 'upstream'>, upstreamBranch: 
   return ''
 }
 
-/** The build the ADRs go on: the first one that starts now and has a branch. */
-export function adrBuild(builds: readonly ReadyBuild[]): ReadyBuild | null {
-  return builds.find((b) => b.startsNow && b.branch && (b.cut === 'cut' || b.cut === 'adopted' || b.cut === 'already')) ?? null
+/**
+ * The builds the ADRs go on: every one that starts now and has a branch. A
+ * plan whose graph has several independent first builds gives each the same
+ * ADRs; a stacked build takes them in from its upstream on Sync.
+ */
+export function adrBuilds(builds: readonly ReadyBuild[]): ReadyBuild[] {
+  return builds.filter((b) => b.startsNow && b.branch && (b.cut === 'cut' || b.cut === 'adopted' || b.cut === 'already'))
+}
+
+/**
+ * The ADR record of one build the ADRs go on now — null when its branch was
+ * never given them, or when it no longer starts now (a Ready again stacked
+ * it, or its cut failed): an old record of such a build is not its story.
+ */
+export function adrsOf(r: Pick<PlanReady, 'adrs' | 'builds'>, key: string): ReadyAdrs | null {
+  if (!adrBuilds(r.builds).some((b) => b.key === key)) return null
+  return r.adrs.find((a) => a.projectKey === key) ?? null
+}
+
+/**
+ * The plan's ADR records after a commit round: `round`'s entries replace the
+ * same builds' earlier ones, the rest are kept — only for `targets`, the
+ * builds the ADRs go on now — in their order.
+ */
+export function mergeAdrs(previous: readonly ReadyAdrs[], round: readonly ReadyAdrs[], targets: readonly Pick<ReadyBuild, 'key'>[]): ReadyAdrs[] {
+  const byKey = new Map(previous.map((a) => [a.projectKey, a]))
+  for (const a of round) byKey.set(a.projectKey, a)
+  return targets.map((b) => byKey.get(b.key)).filter((a): a is ReadyAdrs => !!a)
 }
 
 // ── The ADRs ────────────────────────────────────────────────────────────────
@@ -283,8 +311,14 @@ export function readyIssues(r: PlanReady): ReadyIssue[] {
     if (b.connect && !b.connect.dispatched) out.push({ key: b.key, message: `worktree not connected: ${b.connect.why}` })
     if (r.finishedAt && !b.slot && b.branch) out.push({ key: b.key, message: 'no slot was asked for' })
   }
-  if (r.adrs?.why) out.push({ key: r.adrs.projectKey, message: `ADRs: ${r.adrs.why}` })
-  else if (r.finishedAt && !r.adrs && !r.sessionWhy && r.builds.length) out.push({ key: '', message: 'no ADRs were committed' })
+  const targets = adrBuilds(r.builds)
+  const records = targets.map((b) => adrsOf(r, b.key))
+  for (const a of records) if (a?.why) out.push({ key: a.projectKey, message: `ADRs: ${a.why}` })
+  if (r.finishedAt && !r.sessionWhy && r.builds.length) {
+    if (!records.some(Boolean)) out.push({ key: '', message: 'no ADRs were committed' })
+    // Some builds got them, but not every build that starts now.
+    else for (const [i, b] of targets.entries()) if (!records[i]) out.push({ key: b.key, message: 'ADRs: none committed onto its branch' })
+  }
   if (r.finishedAt && !r.sessionWhy) {
     const amended = new Set(r.amended.map((a) => a.ticketId))
     for (const s of r.sources) if (!amended.has(s.ticketId)) out.push({ key: '', message: `${s.ticketKey} on ${s.buildKey} was not amended with ${s.docKey ? `the decision ${s.docKey}` : `what ${s.copyKey} decided`}` })
@@ -336,9 +370,21 @@ function coerceReadyAmend(raw: any): ReadyAmend | null {
 
 const listOf = <T>(raw: unknown, fn: (x: any) => T | null): T[] => (Array.isArray(raw) ? raw.map(fn).filter((x): x is T => !!x) : [])
 
+function coerceReadyAdrs(a: any): ReadyAdrs | null {
+  if (!a || typeof a !== 'object' || !str(a.projectKey)) return null
+  return {
+    projectKey: str(a.projectKey),
+    branch: str(a.branch),
+    commit: str(a.commit),
+    pushed: a.pushed === true,
+    why: str(a.why),
+    files: Array.isArray(a.files) ? a.files.map((f: any) => ({ path: str(f?.path), docKey: str(f?.docKey) })).filter((f: { path: string }) => f.path) : [],
+    at: str(a.at),
+  }
+}
+
 export function coercePlanReady(raw: any): PlanReady | null {
   if (!raw || typeof raw !== 'object' || !str(raw.startedAt)) return null
-  const a = raw.adrs
   return {
     startedAt: str(raw.startedAt),
     finishedAt: str(raw.finishedAt) || null,
@@ -346,17 +392,8 @@ export function coercePlanReady(raw: any): PlanReady | null {
     cuttingSince: str(raw.cuttingSince) || null,
     sessionWhy: str(raw.sessionWhy),
     builds: Array.isArray(raw.builds) ? raw.builds.map(coerceReadyBuild).filter((b: ReadyBuild | null): b is ReadyBuild => !!b) : [],
-    adrs: a && typeof a === 'object' && str(a.projectKey)
-      ? {
-          projectKey: str(a.projectKey),
-          branch: str(a.branch),
-          commit: str(a.commit),
-          pushed: a.pushed === true,
-          why: str(a.why),
-          files: Array.isArray(a.files) ? a.files.map((f: any) => ({ path: str(f?.path), docKey: str(f?.docKey) })).filter((f: { path: string }) => f.path) : [],
-          at: str(a.at),
-        }
-      : null,
+    // Records from before every first build carried the ADRs held one object.
+    adrs: listOf(Array.isArray(raw.adrs) ? raw.adrs : raw.adrs ? [raw.adrs] : [], coerceReadyAdrs),
     // Records predating Copy up's amendments listed no sources.
     sources: listOf(raw.sources, coerceReadySource),
     amended: listOf(raw.amended, coerceReadyAmend),

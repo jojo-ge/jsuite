@@ -8,10 +8,11 @@
 // dispatches one `ticketplan:ready` session. That session hands its work
 // back through three calls, each recorded on the plan as it lands:
 //
-// - POST …/ready/adrs   — one ADR per decision doc; jTicket commits them onto
-//                         the first build's branch (git plumbing, nothing
-//                         checked out) and pushes it, so the stacked builds
-//                         take them in when they sync from upstream.
+// - POST …/ready/adrs   — one ADR per decision doc; jTicket commits the same
+//                         ADRs onto every build that starts now (git
+//                         plumbing, nothing checked out) and pushes each, so
+//                         the stacked builds take them in when they sync from
+//                         upstream. Each build's commit and push is recorded.
 // - POST …/ready/slot   — the slot the human picked for a build that starts
 //                         now: set as the project variable the worktree guide
 //                         names, then connected through the cut-and-connect
@@ -40,7 +41,7 @@ import { planCopySources, type PlanCopySource } from '../../app/utils/planningWo
 import { projectTypeNoun } from '../../app/utils/projectType'
 import { projectVarKeyProblem } from '../../app/utils/projectVars'
 import {
-  adrBuild,
+  adrBuilds,
   adrFilesProblems,
   amendProblem,
   cuttingNow,
@@ -48,9 +49,12 @@ import {
   readyIssues,
   readyRow,
   stackProblem,
+  mergeAdrs,
   READY_SUMMARY_MAX,
   type AdrFile,
   type PlanReady,
+  adrsOf,
+  type ReadyAdrs,
   type ReadyAmend,
   type ReadyBuild,
   type ReadySource,
@@ -60,7 +64,7 @@ import { slotCandidates, type SlotChoice } from '../../app/utils/fleetSlots'
 import { applyCut, cutIntegrationBranch } from './integrationCut'
 import { assignSlot, slotProjects } from './fleetSlots'
 import { amendCopySource } from './planningCopy'
-import { commitFilesOnBranch, pushBranch } from './branchCommit'
+import { branchFileClashes, commitFilesOnBranch, pushBranch } from './branchCommit'
 import { findByRef } from './ids'
 
 const errText = (err: any) => String(err?.statusMessage || err?.message || err).trim().slice(0, 300)
@@ -103,8 +107,8 @@ export interface PlanReadyView {
   ready: PlanReady | null
   /** One ADR per entry. */
   decisions: Array<{ ticketKey: string; docKey: string; title: string; url: string }>
-  /** The build whose branch the ADRs go on; null = none that starts now has a branch. */
-  adrBuild: { key: string; branch: string } | null
+  /** The builds whose branches the ADRs go on — every one that starts now and has a branch; [] = none. */
+  adrBuilds: Array<{ key: string; branch: string }>
   /** The build tickets still open the plan was copied up from, each with its copy and decision doc — to amend. */
   sources: PlanCopySource[]
   /**
@@ -118,7 +122,6 @@ export interface PlanReadyView {
 /** GET …/ticket-plan/ready[?slotVar=&slots=1,2] — the record, the ADRs to write, and (asked) the slots to offer. */
 export async function planReadyOf(store: Store, plan: Project, opts: { slotVar?: string; slots?: string[] } = {}): Promise<PlanReadyView> {
   const ready = plan.ticketPlanReady ?? null
-  const target = ready ? adrBuild(ready.builds) : null
   let slots: PlanReadyView['slots'] = null
   const slotVar = (opts.slotVar ?? '').trim()
   if (slotVar && ready) {
@@ -149,7 +152,7 @@ export async function planReadyOf(store: Store, plan: Project, opts: { slotVar?:
     plan: { id: plan.id, key: plan.key, title: plan.title, repo: plan.repo },
     ready,
     decisions: decisionDocs(store, plan),
-    adrBuild: target ? { key: target.key, branch: target.branch } : null,
+    adrBuilds: ready ? adrBuilds(ready.builds).map((b) => ({ key: b.key, branch: b.branch })) : [],
     sources: planSources(store, plan),
     slots,
     issues: ready ? readyIssues(ready) : [],
@@ -194,7 +197,7 @@ export async function startPlanReadying(planRef: string): Promise<{ ready: PlanR
     cuttingSince: now(),
     sessionWhy: '',
     builds: rows,
-    adrs: previous?.adrs ?? null,
+    adrs: previous?.adrs ?? [],
     sources,
     amended: previous?.amended ?? [],
     summary: '',
@@ -289,10 +292,13 @@ function cleanAdrFiles(raw: unknown): AdrFile[] {
 /**
  * POST …/ticket-plan/ready/adrs {files: [{doc, path, content}]} — one ADR per
  * decision doc, each linking back to it (400 with `data.problems` otherwise),
- * committed in one commit onto the first build's branch and pushed. A file
- * already there with other content is a 409 (pick another path); one already
- * there as given is left alone, so a retry commits nothing new. A failed
- * commit or push is recorded on the plan with why.
+ * committed in one commit onto every build that starts now and each branch
+ * pushed. A file already on any of those branches with other content is a 409
+ * naming the build (pick another path) and nothing is committed anywhere; one
+ * already there as given is left alone, so a retry commits nothing new onto a
+ * branch that carries them. Each build's commit and push is recorded on the
+ * plan; one that failed is recorded with its build and why, and the others go
+ * ahead all the same.
  */
 export async function commitPlanAdrs(planRef: string, body: { files?: unknown }) {
   const store = loadStore()
@@ -304,42 +310,60 @@ export async function commitPlanAdrs(planRef: string, body: { files?: unknown })
   if (!decisions.length) throw createError({ statusCode: 409, statusMessage: `${plan.key} has no decision docs — there are no ADRs to write` })
   const problems = adrFilesProblems(files, decisions)
   if (problems.length) throw createError({ statusCode: 400, statusMessage: problems[0], data: { problems } })
-  const target = adrBuild(record.builds)
-  if (!target) throw createError({ statusCode: 409, statusMessage: `no build of ${plan.key} that starts now has an integration branch for the ADRs to go on` })
-  const build = store.projects.find((p) => p.id === target.projectId)
-  if (!build) throw createError({ statusCode: 409, statusMessage: `${target.key} is gone` })
+  const targets = adrBuilds(record.builds)
+  if (!targets.length) throw createError({ statusCode: 409, statusMessage: `no build of ${plan.key} that starts now has an integration branch for the ADRs to go on` })
+  const builds = targets.map((t) => ({ target: t, build: findByRef(store.projects, t.projectId) ?? null }))
 
-  const repo = resolveRepoDir(build.repo)
-  const message = [
-    `${build.key} docs(adr): the decisions of the plan ${plan.key}`,
-    '',
-    ...files.map((f) => `- ${f.path} — ${f.doc}`),
-  ].join('\n')
-  const outcome = await commitFilesOnBranch(repo, target.branch, files, message)
-  if (!outcome.ok && outcome.reason === 'exists') throw createError({ statusCode: 409, statusMessage: `${outcome.detail} — give those ADRs other paths` })
+  // Refuse a clash before writing onto any branch, so a retry with other paths doesn't leave two sets behind.
+  const clashes: string[] = []
+  for (const { target, build } of builds) {
+    if (!build) continue
+    const paths = await branchFileClashes(resolveRepoDir(build.repo), target.branch, files)
+    if (paths.length) clashes.push(`already on ${target.branch} (${target.key}) with other content: ${paths.join(', ')}`)
+  }
+  if (clashes.length) throw createError({ statusCode: 409, statusMessage: `${clashes.join('; ')} — give those ADRs other paths`, data: { problems: clashes } })
 
-  let pushed = false
-  let why = ''
-  if (!outcome.ok) why = `not committed onto ${target.branch}: ${outcome.detail}`
-  else {
-    const push = await pushBranch(repo, target.branch)
-    pushed = push.ok
-    why = push.why ? `committed onto ${target.branch}, but ${push.why} — the stacked builds get the ADRs once it is pushed` : ''
-    if (push.ok) forgetRepoGithub(repo)
+  const fileRows = files.map((f) => ({ path: f.path, docKey: f.doc.toUpperCase() }))
+  const results: AdrBuildResult[] = []
+  for (const { target, build } of builds) {
+    const previous = adrsOf(record, target.key)
+    const entry: ReadyAdrs = { projectKey: target.key, branch: target.branch, commit: '', pushed: false, why: '', files: fileRows, at: now() }
+    if (!build) {
+      entry.why = `not committed onto ${target.branch}: ${target.key} is gone`
+      results.push({ adrs: entry, written: [], unchanged: [] })
+      continue
+    }
+    const repo = resolveRepoDir(build.repo)
+    const message = [`${build.key} docs(adr): the decisions of the plan ${plan.key}`, '', ...files.map((f) => `- ${f.path} — ${f.doc}`)].join('\n')
+    const outcome = await commitFilesOnBranch(repo, target.branch, files, message)
+    if (!outcome.ok) entry.why = `not committed onto ${target.branch}: ${outcome.detail}`
+    else {
+      // A retry commits nothing new: the branch keeps the commit that first carried them.
+      entry.commit = outcome.commit || (previous?.branch === target.branch ? previous.commit : '')
+      const push = await pushBranch(repo, target.branch)
+      entry.pushed = push.ok
+      if (push.ok) forgetRepoGithub(repo)
+      else entry.why = `committed onto ${target.branch}, but ${push.why} — the builds stacked on ${target.key} get the ADRs once it is pushed`
+    }
+    results.push({ adrs: entry, written: outcome.ok ? outcome.written : [], unchanged: outcome.ok ? outcome.unchanged : [] })
   }
-  const adrs = {
-    projectKey: target.key,
-    branch: target.branch,
-    commit: outcome.ok ? outcome.commit || record.adrs?.commit || '' : '',
-    pushed,
-    why,
-    files: files.map((f) => ({ path: f.path, docKey: f.doc.toUpperCase() })),
-    at: now(),
-  }
-  updateRecord(plan.id, (r) => {
-    r.adrs = adrs
+  const adrs = updateRecord(plan.id, (r) => {
+    r.adrs = mergeAdrs(r.adrs, results.map((x) => x.adrs), adrBuilds(r.builds))
+    return structuredClone(r.adrs)
   })
-  return { ok: outcome.ok && pushed, adrs, written: outcome.ok ? outcome.written : [], unchanged: outcome.ok ? outcome.unchanged : [] }
+  const ok = (x: AdrBuildResult) => !x.adrs.why && x.adrs.pushed
+  return {
+    ok: results.every(ok),
+    adrs,
+    builds: results.map((x) => ({ key: x.adrs.projectKey, branch: x.adrs.branch, ok: ok(x), written: x.written, unchanged: x.unchanged })),
+  }
+}
+
+/** One build's round of POST …/ready/adrs: what it records, and which files it wrote or found there. */
+interface AdrBuildResult {
+  adrs: ReadyAdrs
+  written: string[]
+  unchanged: string[]
 }
 
 // ── The slots ───────────────────────────────────────────────────────────────

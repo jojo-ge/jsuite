@@ -1,7 +1,7 @@
 // A plan's last step: ready its approved builds (TICK-1235). The pure rules —
 // which builds, in which order, what each stacks on (app/utils/planReady.ts),
 // the slot reading TICK-1230 decided (app/utils/fleetSlots.ts), the ADR checks
-// — and the git half against real throwaway repos: ADRs committed onto the
+// — and the git half against real throwaway repos: ADRs committed onto a
 // first build's branch without a checkout, pushed, and taken in by a stacked
 // build when it syncs from upstream.
 import { execFileSync } from 'node:child_process'
@@ -12,8 +12,9 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { findSlot, slotCandidates, slotValueOf, unknownSlotProblem, type SlotProject } from '../app/utils/fleetSlots'
 import type { FleetEnvView } from '../app/utils/fleet'
 import {
-  adrBuild,
+  adrBuilds,
   adrFilesProblems,
+  adrsOf,
   adrPathProblem,
   amendProblem,
   coercePlanReady,
@@ -22,8 +23,10 @@ import {
   readyIssues,
   readyingBuilds,
   readyRow,
+  mergeAdrs,
   stackProblem,
   type PlanReady,
+  type ReadyAdrs,
   type ReadyBuild,
   type ReadyProjectLike,
 } from '../app/utils/planReady'
@@ -218,9 +221,19 @@ describe('the ADRs', () => {
   ]
   const adr = (doc: string, path: string, content = `See ${doc}.`) => ({ doc, path, content })
 
-  it('go on the first build that starts now and has a branch', () => {
-    expect(adrBuild([row('B1', { cut: 'failed', branch: '' }), row('B2'), row('B3', { startsNow: false })])?.key).toBe('B2')
-    expect(adrBuild([row('B1', { startsNow: false })])).toBeNull()
+  it('go on every build that starts now and has a branch — never a stacked one (TICK-1262)', () => {
+    const keys = (bs: ReadyBuild[]) => adrBuilds(bs).map((b) => b.key)
+    expect(keys([row('B1', { cut: 'failed', branch: '' }), row('B2'), row('B3', { startsNow: false, upstream: 'B2' }), row('B4', { cut: 'already' }), row('B5', { cut: 'skipped', branch: '' })])).toEqual(['B2', 'B4'])
+    expect(keys([row('B1', { startsNow: false })])).toEqual([])
+  })
+
+  it('keep one record per build: a round replaces its builds\' records, the rest stay, in the builds\' order', () => {
+    const a = (key: string, commit: string): ReadyAdrs => ({ projectKey: key, branch: `proj/${key}`, commit, pushed: true, why: '', files: [], at: 'T' })
+    expect(mergeAdrs([a('B2', 'old2'), a('B1', 'old1')], [a('B2', 'new2'), a('B3', 'new3')], [row('B1'), row('B2'), row('B3')]).map((x) => [x.projectKey, x.commit])).toEqual([
+      ['B1', 'old1'],
+      ['B2', 'new2'],
+      ['B3', 'new3'],
+    ])
   })
 
   it('accept one ADR per decision doc, each linking back to it', () => {
@@ -253,7 +266,7 @@ describe('the ADRs', () => {
 // ── What the plan shows ─────────────────────────────────────────────────────
 
 describe('readyIssues — which build, and why', () => {
-  const record = (over: Partial<PlanReady> = {}): PlanReady => ({ startedAt: 'T', finishedAt: null, session: null, cuttingSince: null, sessionWhy: '', builds: [], adrs: null, sources: [], amended: [], summary: '', ...over })
+  const record = (over: Partial<PlanReady> = {}): PlanReady => ({ startedAt: 'T', finishedAt: null, session: null, cuttingSince: null, sessionWhy: '', builds: [], adrs: [], sources: [], amended: [], summary: '', ...over })
   const source = (key: string, docKey = 'DOC-5') => ({ ticketId: `id-${key}`, ticketKey: key, buildKey: 'PROJ-4', copyKey: `C-${key}`, docKey })
 
   it('names each build left without a branch, a slot or a connect, and the rest are not flagged', () => {
@@ -266,7 +279,10 @@ describe('readyIssues — which build, and why', () => {
           row('B3', { startsNow: false, upstream: 'B1', cut: 'skipped', cutWhy: 'its upstream B1 has no integration branch to stack on', branch: '' }),
           row('B4', { slot: { value: '1', why: '', at: 'T' }, connect: { dispatched: true, why: '' } }),
         ],
-        adrs: { projectKey: 'B1', branch: 'proj/B1', commit: 'abc', pushed: false, why: 'the push to origin failed: offline', files: [], at: 'T' },
+        adrs: [
+          { projectKey: 'B1', branch: 'proj/B1', commit: 'abc', pushed: false, why: 'the push to origin failed: offline', files: [], at: 'T' },
+          { projectKey: 'B2', branch: 'proj/B2', commit: 'def', pushed: true, why: '', files: [], at: 'T' },
+        ],
       }),
     )
     expect(issues).toEqual([
@@ -274,7 +290,19 @@ describe('readyIssues — which build, and why', () => {
       { key: 'B2', message: 'worktree not connected: the codebase has no worktree guide yet' },
       { key: 'B3', message: 'branch not cut: its upstream B1 has no integration branch to stack on' },
       { key: 'B1', message: 'ADRs: the push to origin failed: offline' },
+      // B4 starts now too, and its branch never got them.
+      { key: 'B4', message: 'ADRs: none committed onto its branch' },
     ])
+  })
+
+  it('forgets the ADR record of a build that no longer starts now — a Ready again stacked it, or its cut failed', () => {
+    const stale = { projectKey: 'B2', branch: 'proj/B2', commit: '', pushed: false, why: 'not committed onto proj/B2: offline', files: [], at: 'T' }
+    const kept = { projectKey: 'B1', branch: 'proj/B1', commit: 'abc', pushed: true, why: '', files: [], at: 'T' }
+    const r = record({ builds: [row('B1'), row('B2', { startsNow: false, upstream: 'B1' }), row('B3', { cut: 'failed', branch: '', cutWhy: 'boom' })], adrs: [kept, stale, { ...stale, projectKey: 'B3' }] })
+    expect(readyIssues(r)).toEqual([{ key: 'B3', message: 'branch not cut: boom' }])
+    expect(adrsOf(r, 'B2')).toBeNull()
+    expect(adrsOf(r, 'B1')).toEqual(kept)
+    expect(mergeAdrs(r.adrs, [], adrBuilds(r.builds))).toEqual([kept])
   })
 
   it('says when the session never started, or finished without asking for a slot or committing ADRs', () => {
@@ -316,6 +344,11 @@ describe('readyIssues — which build, and why', () => {
     expect(coercePlanReady(JSON.parse(JSON.stringify(r)))).toEqual(r)
     // A record from before the amendments reads with none.
     expect(coercePlanReady({ startedAt: 'T', builds: [], sources: [{ ticketKey: 'x' }] })).toMatchObject({ sources: [], amended: [] })
+    // A record from when only the first build carried the ADRs held one object.
+    const one = { projectKey: 'B1', branch: 'proj/B1', commit: 'abc', pushed: true, why: '', files: [{ path: 'docs/adr/0001-a.md', docKey: 'DOC-7' }], at: 'T' }
+    expect(coercePlanReady({ startedAt: 'T', builds: [], adrs: one })?.adrs).toEqual([one])
+    expect(coercePlanReady({ startedAt: 'T', builds: [], adrs: null })?.adrs).toEqual([])
+    expect(coercePlanReady({ startedAt: 'T', builds: [], adrs: [one, { branch: 'x' }] })?.adrs).toEqual([one])
     expect(coercePlanReady(null)).toBeNull()
     expect(coercePlanReady({ builds: [] })).toBeNull()
     expect(coercePlanReady({ startedAt: 'T', builds: [{ key: 'x' }, row('B1', { cut: 'bogus' as never })] })?.builds).toEqual([row('B1', { cut: 'skipped' })])

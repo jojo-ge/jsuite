@@ -9,7 +9,7 @@
 //        held; app/utils/fleetSlots.ts), or `slots.why` says why there are none.
 //        slots? — the values the guide accepts, comma-separated (1,2).
 //
-// Returns { plan, ready, decisions, adrBuild, slots, issues }.
+// Returns { plan, ready, decisions, adrBuilds, slots, issues }.
 export default defineEventHandler(async (event) => {
   const store = loadStore()
   const plan = findByRef(store.projects, getRouterParam(event, 'id'))

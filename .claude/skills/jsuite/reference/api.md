@@ -256,8 +256,8 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
   skipped with why. Then one Opus 5.5 medium session (prompt kind
   `ticketplan:ready`, overridable; `JTICKET_PLANREADY_MODEL`/`_EFFORT`; ledger
   role `plan-ready`) does the rest through:
-  - `GET …/ready[?slotVar=&slots=1,2]` → `{plan, ready, decisions, adrBuild,
-    slots, issues}` — the record, the decision docs, the build the ADRs go on;
+  - `GET …/ready[?slotVar=&slots=1,2]` → `{plan, ready, decisions, adrBuilds,
+    slots, issues}` — the record, the decision docs, the builds the ADRs go on;
     with `slotVar`, `slots.builds[KEY]` = the slots for each build that starts
     now (`{slots: [{env, value, state: free|idle|held, why, heldBy}],
     proposed}` — free first, then idle, held last; an open project's slot
@@ -265,11 +265,15 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
     else `slots.why`).
   - `POST …/ready/adrs {files: [{doc, path, content}]}` — one ADR per decision
     doc, each linking back to it (400 `data.problems` otherwise), committed in
-    one commit onto the first build's branch without a checkout (a clean
-    worktree holding it moves along; `server/utils/branchCommit.ts`) and
-    pushed, so a stacked build carries them after Sync from upstream. 409 for
-    a path already there with other content; a failed commit or push is
-    recorded with why.
+    one commit onto every build that starts now without a checkout (a clean
+    worktree holding it moves along; `server/utils/branchCommit.ts`), each
+    branch pushed, so a stacked build carries them after Sync from upstream.
+    Each build's commit and push is recorded (`ready.adrs`, one entry per
+    build); a retry commits nothing new onto a branch that carries them. 409
+    for a path already on any of those branches with other content (nothing
+    committed anywhere); a failed commit or push is recorded on its build with
+    why, and the others go ahead. → `{ok, adrs, builds: [{key, branch, ok,
+    written, unchanged}]}`.
   - `POST …/ready/slot {project, slotVar, value, why?}` — the human's answer
     to the session's last question (AskUserQuestion, one per build that starts
     now; two builds are never proposed the same slot): stored as the value
