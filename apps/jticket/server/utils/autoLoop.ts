@@ -35,7 +35,9 @@ import {
   enterPlanStep,
   finishPlan,
   withPlanHistory,
-  withResearchHistory,
+  withQueueHistory,
+  queuePolicy,
+  type QueueKind,
   finishLoop,
   humanWait,
   isMergePhase,
@@ -307,11 +309,11 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       return pause(projectId, step.reason, step.detail)
 
     case 'complete':
-      // A research run's one phase ends here, and leaves its record as it goes.
-      return endRun(projectId, 'complete', (auto, at) => newAutoLoop(at, withResearchHistory(auto, at)))
+      // A queue run's one phase ends here, and leaves its record as it goes.
+      return endRun(projectId, 'complete', (auto, at) => newAutoLoop(at, withQueueHistory(auto, at)))
 
     case 'turnOff':
-      return endRun(projectId, 'stopped', (auto, at) => newAutoLoop(at, withResearchHistory(withPlanHistory(auto, at), at)))
+      return endRun(projectId, 'stopped', (auto, at) => newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)))
 
     case 'enterPlanStep':
       updateAuto(projectId, (auto) => {
@@ -533,8 +535,8 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       return restartOrchestrator(projectId, step.index, step.reason)
 
     case 'forceClose': {
-      // A Figure-out queue never closes a grilling the human didn't finish: it holds it for them.
-      if (findProject(loadStore(), projectId)?.auto?.figureOut) {
+      // A queue that holds its gone sessions' tickets (a Figure-out queue) never closes one the human didn't finish.
+      if (queuePolicy(findProject(loadStore(), projectId)?.auto)?.gone === 'hold') {
         updateAuto(projectId, (auto, store, project) => {
           holdFigureOut(store, project, auto, step.key, step.reason)
         })
@@ -563,8 +565,9 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
  * turned off by hand while the push was out stays as the human left it.
  */
 async function endRun(projectId: string, reason: Exclude<RunEndReason, 'turned-off'>, next: (auto: AutoLoop, at: string) => AutoLoop): Promise<void> {
-  // A plan's Figure-out queue has no branch to push: its grillings end in decision docs.
-  const shipped = findProject(loadStore(), projectId)?.auto?.figureOut ? null : await shipRun(projectId, reason)
+  // A queue run that doesn't ship (Run research, a Figure-out queue) has no branch to push.
+  const queue = queuePolicy(findProject(loadStore(), projectId)?.auto)
+  const shipped = queue && !queue.ships ? null : await shipRun(projectId, reason)
   const at = now()
   let panes: string[] = []
   updateAuto(projectId, (auto) => {
@@ -580,20 +583,40 @@ function loopSessionMeta(auto: AutoLoop): SessionMeta {
 }
 
 /**
- * The CLI model id and effort a run's ticket session is pinned to: a research
- * run's own pins (JTICKET_RESEARCH_MODEL / _EFFORT), else what the run or its
- * plan gave the ticket.
+ * A queue run's sessions, by kind: what the server says to them and who runs
+ * them — the text and env pins beside the app's QUEUE_POLICY, which holds how
+ * the engine treats the kind. A Record, so a new kind can't be left out.
+ *
+ *   rider    appended to the hand-off of every ticket the run dispatches
+ *   nudge    the check-in typed into a session stopped with its ticket open
+ *            (only read when the policy checks in)
+ *   runner   the model and effort its sessions are pinned to, read when a
+ *            session starts — null: what the run gives the ticket (runnerFor)
+ */
+export const QUEUE_SESSIONS: Readonly<Record<QueueKind, {
+  rider: (ticketKey: string, projectKey: string) => string
+  nudge: (ticketKey: string, projectKey: string) => string
+  runner: (() => { model: string; effort: string }) | null
+}>> = {
+  research: { rider: researchTicketInstruction, nudge: researchNudgePrompt, runner: () => ({ model: RESEARCH_MODEL, effort: RESEARCH_EFFORT }) },
+  'figure-out': { rider: figureOutTicketInstruction, nudge: autoNudgePrompt, runner: null },
+}
+
+/**
+ * The CLI model id and effort a run's ticket session is pinned to: a queue
+ * run's own pins (QUEUE_SESSIONS — Run research's JTICKET_RESEARCH_MODEL /
+ * _EFFORT), else what the run or its plan gave the ticket.
  */
 function sessionRunner(auto: AutoLoop, key: string): { model: string; effort: string } {
-  if (auto.research) return { model: RESEARCH_MODEL, effort: RESEARCH_EFFORT }
+  const pinned = auto.queue ? QUEUE_SESSIONS[auto.queue].runner : null
+  if (pinned) return pinned()
   const runner = runnerFor(auto, key)
   return { model: modelIdFor(runner.model), effort: runner.effort }
 }
 
-/** Whether the run on right now works its tickets with no branch — a research run (Run research), or a plan's Figure-out queue. */
+/** Whether the run on right now works its tickets with no branch (QUEUE_POLICY's `branchless`). */
 function isBranchlessRun(projectId: string): boolean {
-  const auto = findProject(loadStore(), projectId)?.auto
-  return !!(auto?.research || auto?.figureOut)
+  return !!queuePolicy(findProject(loadStore(), projectId)?.auto)?.branchless
 }
 
 /**
@@ -602,7 +625,7 @@ function isBranchlessRun(projectId: string): boolean {
  * before its session starts; a failure un-claims it and pauses the loop.
  */
 async function dispatchTickets(projectId: string, keys: string[]) {
-  // A research ticket is researched in the main checkout, a Figure-out grilled: no branch is cut for either.
+  // A branchless queue's ticket is worked in the main checkout (researched, grilled): no branch is cut.
   const branchless = isBranchlessRun(projectId)
   for (const key of keys) {
     if (!branchless) await ensureTicketBranch(key)
@@ -611,17 +634,15 @@ async function dispatchTickets(projectId: string, keys: string[]) {
     let claimed = false as boolean
     const state = updateAuto(projectId, (auto, store, project) => {
       if (!auto.enabled || auto.paused || auto.dispatched[key]) return false
-      // Stop pressed while this batch was going out: a research run or Figure-out queue starts no further ticket.
-      if ((auto.research || auto.figureOut) && auto.stopRequested) return false
+      // Stop pressed while this batch was going out: a queue run starts no further ticket.
+      if (auto.queue && auto.stopRequested) return false
       const ticket = store.tickets.find((t) => t.key === key)
       if (!ticket) return false
-      // localPrPrompt answers the /jresearch hand-off on a research project.
-      // …and the plan's /jplan hand-off — the grilling — on a plan.
-      prompt = auto.research
-        ? `${localPrPrompt(store, project, ticket)} ${researchTicketInstruction(ticket.key, project.key)}`
-        : auto.figureOut
-          ? `${localPrPrompt(store, project, ticket)} ${figureOutTicketInstruction(ticket.key, project.key)}`
-          : `${withSlice(auto, localPrPrompt(store, project, ticket))} ${autoTicketInstruction(ticket.key, project.key)}`
+      // localPrPrompt answers the /jresearch hand-off on a research project and the plan's /jplan
+      // hand-off — the grilling — on a plan; a queue run adds its kind's rider.
+      prompt = auto.queue
+        ? `${localPrPrompt(store, project, ticket)} ${QUEUE_SESSIONS[auto.queue].rider(ticket.key, project.key)}`
+        : `${withSlice(auto, localPrPrompt(store, project, ticket))} ${autoTicketInstruction(ticket.key, project.key)}`
       auto.dispatched[key] = now()
       claimed = true
     })
@@ -712,7 +733,7 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
   for (const key of keys.length ? keys : mine) {
     try {
       const grilling = before.tickets.some((t) => t.key === key && isDecisionGrilling(t))
-      if (!grilling && !p0.auto.research && !p0.auto.figureOut) await ensureTicketBranch(key)
+      if (!grilling && !queuePolicy(p0.auto)?.branchless) await ensureTicketBranch(key)
       const store = loadStore()
       const project = findProject(store, projectId)
       if (!project?.auto?.enabled) throw new Error('auto mode was turned off')
@@ -893,7 +914,7 @@ async function nudgeTicket(projectId: string, key: string) {
   })
   if (!state?.enabled || !agent) return
   try {
-    await submitPrompt(agent, state.research ? researchNudgePrompt(key, projectKey) : autoNudgePrompt(key, projectKey))
+    await submitPrompt(agent, state.queue ? QUEUE_SESSIONS[state.queue].nudge(key, projectKey) : autoNudgePrompt(key, projectKey))
   } catch (err) {
     console.error(`[jticket] auto loop could not nudge ${key} (${agent}):`, errText(err))
   }
@@ -1717,11 +1738,11 @@ export function autoModeBlocker(store: Store, project: Project): string | null {
  * refusal reads the same whichever button was pressed.
  */
 export function handDispatchRefusal(project: Project | null | undefined, kind: 'dispatch' | 'batch'): string | null {
-  // A plan's Figure-out queue runs only its Figure-outs — the plan's AFK supporting tickets stay the human's to dispatch.
-  if (!project?.auto?.enabled || project.auto.figureOut) return null
-  return project.auto.research
-    ? `a research run is on for this project — its tickets are the run's to start, and one filed since waits for the next run (Stop the run to ${kind} by hand)`
-    : `auto mode is driving this project — turn the jButton off to ${kind} AFK tickets by hand`
+  if (!project?.auto?.enabled) return null
+  // A queue run that doesn't own the AFK tickets (a Figure-out queue runs only its Figure-outs) leaves them the human's to dispatch.
+  const queue = queuePolicy(project.auto)
+  if (queue) return queue.ownsAfk ? `a ${queue.name} is on for this project — its tickets are the run's to start, and one filed since waits for the next run (Stop the run to ${kind} by hand)` : null
+  return `auto mode is driving this project — turn the jButton off to ${kind} AFK tickets by hand`
 }
 
 /**
@@ -1783,7 +1804,7 @@ export function setAutoMode(
     // PRs are still worth having); the loop's orchestrators are closed — with
     // no loop to answer to they'd keep a Fable session going for nothing.
     void closeOrchestratorPanes(orchestratorPanes(auto))
-    auto = { ...newAutoLoop(at, withResearchHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at } }
+    auto = { ...newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at } }
   }
   if (patch.continueGate && auto.enabled && auto.phase === 'gate') auto = { ...auto, gatePassed: true }
   if (typeof patch.stopRequested === 'boolean' && auto.enabled) auto = { ...auto, stopRequested: patch.stopRequested }

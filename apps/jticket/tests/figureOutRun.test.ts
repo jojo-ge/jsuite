@@ -6,8 +6,11 @@ import {
   coerceAutoLoop,
   humanWait,
   planStep,
-  startFigureOutRun,
-  withResearchHistory,
+  QUEUE_KINDS,
+  QUEUE_POLICY,
+  soloQueue,
+  startQueueRun,
+  withQueueHistory,
   type AutoLoop,
   type AutoWorld,
   type AutoWorldTicket,
@@ -16,18 +19,20 @@ import { projectRun } from '../app/utils/projectRuns'
 import {
   FIGURE_OUT_RUN_LABEL,
   figureOutRunBlocker,
-  figureOutRunBodyProblem,
   figureOutRunPick,
   figureOutRunSummary,
   figureOutRunView,
 } from '../app/utils/figureOutRun'
 import { journalEvents } from '../app/utils/runJournal'
+import { STEP_SESSIONS_MAX } from '../app/utils/runPlan'
+import { queueRunBodyProblem } from '../app/utils/queueRun'
 import { figureOutTicketInstruction, handDispatchRefusal, holdFigureOut } from '../server/utils/autoLoop'
-import { figureOutPick, readFigureOutRun, startFigureOut, stopFigureOut } from '../server/utils/figureOutRun'
+import { FIGURE_OUT_RUN, figureOutPick, readFigureOutRun, startFigureOut, stopFigureOut } from '../server/utils/figureOutRun'
+import { queueRunCalls } from '../server/utils/queueRun'
 import type { Store } from '../server/utils/store'
 
 // Grill Figure-outs: a plan project's one button. The queue is auto mode with
-// `figureOut` set — the loop's own tick and watchdog — over the plan's open
+// `queue: 'figure-out'` — the loop's own tick and watchdog — over the plan's open
 // Figure-out tickets, frozen when it starts, ONE grilling at a time.
 
 const AT = '2026-12-03T10:00:00.000Z'
@@ -41,16 +46,19 @@ function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
 function world(tickets: AutoWorldTicket[], patch: Partial<AutoWorld> = {}): AutoWorld {
   return { tickets, prs: [], tip: null, review: null, now: Date.parse(AT), ...patch }
 }
-const run = (keys: string[] = KEYS, patch: Partial<AutoLoop> = {}): AutoLoop => ({ ...startFigureOutRun(null, keys, AT), ...patch })
+const run = (keys: string[] = KEYS, patch: Partial<AutoLoop> = {}): AutoLoop => ({ ...startQueueRun('figure-out', null, keys, AT), ...patch })
 const dispatched = (state: AutoLoop, keys: string[], at = AT): AutoLoop => ({ ...state, dispatched: { ...state.dispatched, ...Object.fromEntries(keys.map((k) => [k, at])) } })
 const working = (key: string) => t(key, { status: 'in_progress', frontier: false, claimed: true })
 const done = (key: string) => t(key, { status: 'done', frontier: false })
 
 describe('the Figure-out queue — the engine', () => {
   it('starts on, in its one phase, over the set in key order', () => {
-    const s = startFigureOutRun(null, ['T-10', 'T-2', 'T-1'], AT)
-    expect(s).toMatchObject({ enabled: true, figureOut: true, research: false, phase: 'implementing', tickets: ['T-1', 'T-2', 'T-10'] })
-    expect(coerceAutoLoop(JSON.parse(JSON.stringify(s)))!.figureOut).toBe(true)
+    const s = startQueueRun('figure-out', null, ['T-10', 'T-2', 'T-1'], AT)
+    expect(s).toMatchObject({ enabled: true, queue: 'figure-out', phase: 'implementing', tickets: ['T-1', 'T-2', 'T-10'] })
+    expect(coerceAutoLoop(JSON.parse(JSON.stringify(s)))!.queue).toBe('figure-out')
+    // A queue stored with the boolean it was once told apart by loads as the same kind.
+    const { queue: _q, ...stored } = JSON.parse(JSON.stringify(s))
+    expect(coerceAutoLoop({ ...stored, figureOut: true })!.queue).toBe('figure-out')
   })
 
   it('starts the first Figure-out — and only one, HITL as it is', () => {
@@ -119,11 +127,24 @@ describe('the Figure-out queue — the engine', () => {
   })
 
   it('leaves a history record and journals its kind', () => {
-    const ended = withResearchHistory(run(), LATER)
-    expect(ended.history.at(-1)).toMatchObject({ figureOut: true, tickets: KEYS })
-    expect(ended.history.at(-1)!.research).toBeUndefined()
+    const ended = withQueueHistory(run(), LATER)
+    expect(ended.history.at(-1)).toMatchObject({ queue: 'figure-out', tickets: KEYS })
     const events = journalEvents(null, run(), { project: 'PROJ-1', at: AT })
     expect(events.find((e) => e.kind === 'run-started')).toMatchObject({ detail: 'figure-out', data: { kind: 'figure-out', tickets: KEYS } })
+  })
+})
+
+describe('QUEUE_POLICY — what the engine reads instead of the kind', () => {
+  it('one row per kind: research runs four at once and checks in; a Figure-out queue runs one and holds what a gone session left', () => {
+    expect(Object.keys(QUEUE_POLICY).sort()).toEqual([...QUEUE_KINDS].sort())
+    expect(QUEUE_POLICY.research).toMatchObject({ sessions: STEP_SESSIONS_MAX, branchless: true, ships: false, checkIn: true, gone: 'close', ownsAfk: true, waitsOn: 'hitl' })
+    expect(QUEUE_POLICY['figure-out']).toMatchObject({ sessions: 1, branchless: true, ships: false, checkIn: false, gone: 'hold', ownsAfk: false, waitsOn: 'held' })
+  })
+
+  it('soloQueue holds a queue run to its kind\'s sessions and the frontier', () => {
+    const tickets = ['T-1', 'T-2', 'T-3'].map((key) => ({ key, status: 'todo' as const, frontier: key !== 'T-3', hitl: false, claimed: false }))
+    expect(soloQueue(run(['T-1', 'T-2', 'T-3']), { tickets }, ['T-1', 'T-2', 'T-3'])).toEqual({ ready: ['T-1'], queued: ['T-2'] })
+    expect(soloQueue(startQueueRun('research', null, ['T-1', 'T-2', 'T-3'], AT), { tickets }, ['T-1', 'T-2', 'T-3'])).toEqual({ ready: ['T-1', 'T-2'], queued: [] })
   })
 })
 
@@ -140,21 +161,24 @@ describe('the Figure-out queue — its rules', () => {
     for (const mode of ['standard', 'research', 'prreview', 'planreview', 'predeploy', 'todo', 'monitor']) {
       expect(figureOutRunBlocker({ ...plan, mode }, mode, 2)).toContain(`${FIGURE_OUT_RUN_LABEL} works a plan's Figure-out tickets`)
     }
-    expect(figureOutRunBlocker({ ...plan, auto: { enabled: true, figureOut: true } }, 'plan', 2)).toContain('already on')
+    expect(figureOutRunBlocker({ ...plan, auto: { enabled: true } }, 'plan', 2)).toContain('already on')
     expect(figureOutRunBlocker({ ...plan, repo: '' }, 'plan', 2)).toContain('no repo')
     expect(figureOutRunBlocker({ ...plan, share: { side: 'joiner' } }, 'plan', 2)).toContain('shared with you')
     expect(figureOutRunBlocker(plan, 'plan', 0)).toContain('no open Figure-out')
   })
 
   it('starts only on an empty body', () => {
-    expect(figureOutRunBodyProblem(undefined)).toBeNull()
-    expect(figureOutRunBodyProblem({})).toBeNull()
-    expect(figureOutRunBodyProblem({ stop: true })).toBeNull()
-    expect(figureOutRunBodyProblem({ retry: true })).toBeNull()
-    expect(figureOutRunBodyProblem({ stpo: true })).toContain('unknown field')
-    expect(figureOutRunBodyProblem({ stop: 'yes' })).toContain('true or false')
-    expect(figureOutRunBodyProblem({ stop: true, retry: true })).toContain('not both')
-    expect(figureOutRunBodyProblem([])).toContain('JSON object')
+    const calls = queueRunCalls(FIGURE_OUT_RUN)
+    expect(calls).toEqual(['stop', 'retry'])
+    expect(queueRunBodyProblem(undefined, calls)).toBeNull()
+    expect(queueRunBodyProblem({}, calls)).toBeNull()
+    expect(queueRunBodyProblem({ stop: true }, calls)).toBeNull()
+    expect(queueRunBodyProblem({ retry: true }, calls)).toBeNull()
+    expect(queueRunBodyProblem({ stpo: true }, calls)).toContain('unknown field')
+    expect(queueRunBodyProblem({ dismiss: true }, calls)).toContain('unknown field dismiss — send {} to start, {stop: true|false} or {retry: true}')
+    expect(queueRunBodyProblem({ stop: 'yes' }, calls)).toContain('true or false')
+    expect(queueRunBodyProblem({ stop: true, retry: true }, calls)).toContain('one of stop and retry at a time')
+    expect(queueRunBodyProblem([], calls)).toContain('JSON object')
   })
 
   it('reads the grilling out — asking or not — and what is queued and held', () => {
@@ -163,7 +187,7 @@ describe('the Figure-out queue — its rules', () => {
     const view = figureOutRunView(state, tickets)!
     expect(view).toMatchObject({ finished: ['T-1'], current: { key: 'T-2', agent: 'tick-2', asking: true, askingSince: LATER }, queued: ['T-3'], held: [], needsYou: true, standingStill: false })
     expect(figureOutRunSummary(view)).toBe('1 of 3 grilled · T-2 asking you · 1 queued')
-    expect(figureOutRunView({ ...state, figureOut: false, research: true }, tickets)).toBeNull()
+    expect(figureOutRunView({ ...state, queue: 'research' }, tickets)).toBeNull()
   })
 
   it('stands still when what is left is blocked, and needs you when only held tickets are left', () => {
@@ -236,7 +260,7 @@ describe('the Figure-out queue — server side', () => {
     expect(figureOutPick(s, p)).toEqual(['T-1', 'T-2'])
     expect(readFigureOutRun(s, p)).toMatchObject({ project: 'PROJ-1', run: null, blocked: null, wouldRun: ['T-1', 'T-2'] })
     const auto = startFigureOut(s, p)
-    expect(auto).toMatchObject({ enabled: true, figureOut: true, tickets: ['T-1', 'T-2'] })
+    expect(auto).toMatchObject({ enabled: true, queue: 'figure-out', tickets: ['T-1', 'T-2'] })
     expect(() => startFigureOut(s, p)).toThrow(/already on/)
     expect(stopFigureOut(p).stopRequested).toBe(true)
   })
@@ -253,7 +277,7 @@ describe('the Figure-out queue — server side', () => {
   it('holds a gone grilling\'s ticket open for the human, once', () => {
     const s = store()
     const p = s.projects[0]!
-    const auto = startFigureOutRun(null, ['T-1'], AT)
+    const auto = startQueueRun('figure-out', null, ['T-1'], AT)
     const t1 = s.tickets.find((x) => x.key === 'T-1')!
     Object.assign(t1, { status: 'in_progress', assignee: 'claude' })
     expect(holdFigureOut(s, p, auto, 'T-1', 'its herdr session is gone')).toBe('held')
@@ -265,7 +289,7 @@ describe('the Figure-out queue — server side', () => {
   })
 
   it('never refuses a hand dispatch of the plan\'s supporting tickets, and tells the grilling how to end', () => {
-    expect(handDispatchRefusal({ auto: startFigureOutRun(null, ['T-1'], AT) } as any, 'dispatch')).toBeNull()
+    expect(handDispatchRefusal({ auto: startQueueRun('figure-out', null, ['T-1'], AT) } as any, 'dispatch')).toBeNull()
     const line = figureOutTicketInstruction('T-1', 'PROJ-1')
     expect(line).toContain('one at a time')
     expect(line).toContain('decision doc')

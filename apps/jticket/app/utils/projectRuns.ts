@@ -320,7 +320,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
       : phaseTrack(auto.final ? FINAL_REVIEW_PHASES : AUTO_PHASES, auto.phase)
 
   // ── A research run: one phase over a frozen set, and nothing after it ──
-  if (auto.research) {
+  if (auto.queue === 'research') {
     // Counted the way the strip counts it (researchRunView) — blockers read
     // among the project's own tickets, which is all this page holds.
     const view = researchRunView(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: heldFromAgents(project.mode, t), frontier: isFrontier(t, tickets, project), createdAt: t.createdAt })))!
@@ -363,7 +363,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
   }
 
   // ── A plan's Figure-out queue: one grilling at a time, the human answering ──
-  if (auto.figureOut) {
+  if (auto.queue === 'figure-out') {
     const view = figureOutRunView(auto, tickets.map((t) => ({ key: t.key, status: t.status, frontier: isFrontier(t, tickets, project), paused: t.labels.includes('paused') })))!
     const of = (keys: string[], state: RunTicket['state']) => keys.flatMap((k) => (byKey.get(k) ? [runTicket(byKey.get(k)!, state)] : []))
     const current = view.current && byKey.get(view.current.key)

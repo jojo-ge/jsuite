@@ -4,7 +4,7 @@
 // is asking you, with a button to its herdr pane — what is queued and held,
 // and Stop, which starts no further Figure-out and lets the grilling in
 // flight finish. Everything reads project.auto (the queue is auto mode with
-// `figureOut` set), which the server keeps current; nothing here advances it.
+// `queue: 'figure-out'`), which the server keeps current; nothing here advances it.
 import type { Project, Ticket } from '~/composables/useTracker'
 import { localStamp } from '~/composables/useTracker'
 import { FIGURE_OUT_RUN_KIND, figureOutRunSummary, figureOutRunView, figureOutStandingStillText } from '~/utils/figureOutRun'

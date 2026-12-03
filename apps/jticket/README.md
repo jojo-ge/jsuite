@@ -413,7 +413,7 @@ makes one from a primed conversation with `/to-jresearch`, or with
   `research:follow-up` ticket on the same project. It waits for the next run.
 - **Run research** (`POST /api/projects/:id/research-run`) runs every ticket
   open at that moment, 4 at once on Opus 5.5 high, the rest queued. It is auto
-  mode with `research` set, on the loop's queue and watchdog; the set is frozen
+  mode with `queue: 'research'`, on the loop's queue and watchdog; the set is frozen
   and nothing follows the run.
 - **Produce outcome** (`GET`/`POST /api/projects/:id/outcome`) shows a
   confirmation — the instruction, the findings it reads, the tickets it will be

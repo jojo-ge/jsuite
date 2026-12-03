@@ -1,5 +1,5 @@
 // Grill Figure-outs from the page's side: the button's and the strip's calls.
-// The queue itself is auto mode with `figureOut` set, driven on the server
+// The queue itself is auto mode with `queue: 'figure-out'` set, driven on the server
 // (server/plugins/autoLoop.ts); every change lands in project.auto and
 // reaches the page over /api/stream.
 import type { Project, Ticket } from '~/composables/useTracker'

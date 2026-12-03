@@ -17,39 +17,9 @@
 //             ticket out again. 409 with no queue on.
 //
 // Returns the project's run state (project.auto). The queue is auto mode with
-// `figureOut` set, advanced by server/plugins/autoLoop.ts; starting nudges
+// `queue: 'figure-out'`, advanced by server/plugins/autoLoop.ts; starting nudges
 // the first tick straight away. GET reads the queue counted.
-import { figureOutRunBodyProblem } from '../../../../app/utils/figureOutRun'
-
-export default defineEventHandler(async (event) => {
-  const id = getRouterParam(event, 'id')
-  const raw = await readBody<unknown>(event)
-  const body = (raw ?? {}) as { stop?: unknown; retry?: unknown }
-  // Only an empty body starts a run: a mistyped stop must never start a grilling.
-  const problem = figureOutRunBodyProblem(raw)
-  if (problem) throw createError({ statusCode: 400, statusMessage: problem })
-  const store = loadStore()
-  const project = findByRef(store.projects, id)
-  if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
-
-  if (typeof body.stop === 'boolean') {
-    const auto = stopFigureOut(project, body.stop)
-    saveStore(store)
-    // Nothing in flight: the next tick ends the run — don't make the page wait for it.
-    void advanceAutoLoop(project.id)
-    return auto
-  }
-  if (body.retry === true) {
-    // The retry itself is the engine's (retryStep) — only a Figure-out queue's is this endpoint's to ask for.
-    figureOutRunOn(project)
-    const auto = setAutoMode(store, project, { retry: true })
-    saveStore(store)
-    void advanceAutoLoop(project.id)
-    return auto
-  }
-
-  const auto = startFigureOut(store, project)
-  saveStore(store)
-  void advanceAutoLoop(project.id)
-  return auto
-})
+//
+// Body parsing, start, stop and retry are every queue run's (queueRunPost,
+// server/utils/queueRun.ts); this kind's own part is FIGURE_OUT_RUN.
+export default defineEventHandler((event) => queueRunPost(event, FIGURE_OUT_RUN))

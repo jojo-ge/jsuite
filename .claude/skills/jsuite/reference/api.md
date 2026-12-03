@@ -739,9 +739,10 @@ this" ticket. Sessions are ledgered with role `research`.
 **Run research**: `POST /api/projects/:id/research-run` with no body takes
 every ticket open now (`researchRunPick`) and works them on `/jresearch`, 4 at
 once on Opus 5.5 high (`JTICKET_RESEARCH_MODEL`/`_EFFORT`), the rest queued in
-key order — auto mode with `research` set (`startResearch` in
-`server/utils/researchRun.ts`; `startResearchRun` and `researchStep` in
-`app/utils/autoLoop.ts`), on
+key order — auto mode with `queue: 'research'` (`startResearch` in
+`server/utils/researchRun.ts`, over the shared `startQueue` in
+`server/utils/queueRun.ts`; `startQueueRun` and `researchStep` in
+`app/utils/autoLoop.ts`, its behaviour the `research` row of `QUEUE_POLICY`), on
 the loop's queue and watchdog. The set is frozen: a ticket filed mid-run waits
 for the next press, and a hand dispatch holding an AFK ticket is 409 meanwhile
 (`handDispatchRefusal`; HITL tickets stay the human's). A
@@ -750,7 +751,7 @@ listed in `auto.gated` (`forceCloseOrHold`). Nothing follows the run — no
 merge, review, outcome or push. Bodies: `{stop: true|false}` (no further
 ticket starts; in-flight sessions finish), `{retry: true}` (clear a failed
 dispatch's pause), `{dismiss: true}` (clear an ended run's follow-ups flag);
-anything else is 400 (`researchRunBodyProblem`). 409: another project type, a
+anything else is 400 (`queueRunBodyProblem`, `app/utils/queueRun.ts`). 409: another project type, a
 run already on, no open ticket, Stop with no run. `GET …/research-run` →
 `{run: {tickets, finished, inFlight, queued, held, waiting, standingStill,
 needsYou, stopping, paused}, last, blocked, wouldRun}` (`researchRunView`,
@@ -761,15 +762,16 @@ needsYou, stopping, paused}, last, blocked, wouldRun}` (`researchRunView`,
 Figure-out tickets (`isPlanFigureOut`, not paused, ours — `figureOutRunPick`)
 and grills them ONE at a time in key order, each in its own herdr session on
 the plan's `/jplan TICK-n` hand-off plus `figureOutTicketInstruction` — auto
-mode with `figureOut` set (`startFigureOut` in `server/utils/figureOutRun.ts`;
-`startFigureOutRun` and `figureOutStep` in `app/utils/autoLoop.ts`). The next
+mode with `queue: 'figure-out'` (`startFigureOut` in `server/utils/figureOutRun.ts`;
+`startQueueRun` and `figureOutStep` in `app/utils/autoLoop.ts`, its behaviour
+the `figure-out` row of `QUEUE_POLICY`). The next
 starts once nothing of the set is in flight (a run session, or one launched by
 hand) and it is on the frontier. A stopped session is a grilling asking the
 human — never nudged; a gone one's open ticket is held (`holdFigureOut` →
 `auto.gated`, its Launch button via `humanWait`) and the queue moves on. The
 set is frozen; the plan's AFK supporting tickets stay hand-dispatchable.
 Nothing follows it — no merge, review or push. Bodies: `{stop: true|false}`,
-`{retry: true}`; anything else is 400 (`figureOutRunBodyProblem`). 409: another
+`{retry: true}`; anything else is 400 (`queueRunBodyProblem`). 409: another
 project type, a run already on, no repo, the other side of a share, no open
 Figure-out. `GET …/figure-out-run` → `{run: {tickets, finished, current: {key,
 agent, since, asking, askingSince}, byHand, queued, held, standingStill,

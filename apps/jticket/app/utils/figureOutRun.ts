@@ -5,7 +5,7 @@
 // once the one in flight is done, and the run waits on the human meanwhile.
 // Named so it can't be read as a build's run plan (Start plan).
 //
-// It is not an engine of its own. The run is auto mode with `figureOut` set
+// It is not an engine of its own. The run is auto mode with `queue: 'figure-out'`
 // (project.auto, app/utils/autoLoop.ts → figureOutStep): the same tick, the
 // same watchdog. What is different:
 //
@@ -26,7 +26,7 @@
 // Pure: the server's start/stop (server/utils/figureOutRun.ts), the plan
 // page's button and strip, and the Running page's card read it alike. See
 // tests/figureOutRun.test.ts.
-import { byTicketKey as byKey, figureOutNext, isTicketFinished, researchInFlight, type AutoLoop, type AutoPause, type AutoWorldTicket } from './autoLoop'
+import { byTicketKey as byKey, figureOutNext, isTicketFinished, queueInFlight, type AutoLoop, type AutoPause, type AutoWorldTicket } from './autoLoop'
 
 /** The button's name — never "plan" or "run": a build's run plan is Start plan. */
 export const FIGURE_OUT_RUN_LABEL = 'Grill Figure-outs'
@@ -54,7 +54,7 @@ export function figureOutRunPick(tickets: readonly FigureOutPickTicket[]): strin
   return tickets.filter((t) => t.figureOut && t.ours && !t.paused && !isTicketFinished(t)).map((t) => t.key).sort(byKey)
 }
 
-type BlockerProject = { key: string; mode?: string; repo?: string; auto?: Pick<AutoLoop, 'enabled' | 'figureOut'> | null; share?: { side?: string } | null }
+type BlockerProject = { key: string; mode?: string; repo?: string; auto?: Pick<AutoLoop, 'enabled'> | null; share?: { side?: string } | null }
 
 /**
  * Why Grill Figure-outs can't start on `project` — null when it can. `picked`
@@ -67,24 +67,6 @@ export function figureOutRunBlocker(project: BlockerProject, typeNoun: string, p
   if (!project.repo?.trim()) return `${project.key} has no repo — a grilling runs in its codebase's checkout`
   if (project.share && project.share.side !== 'creator') return `${project.key} is shared with you — only its creator's side can run its Figure-outs`
   if (!picked) return `${project.key} has no open Figure-out ticket this machine can run — nothing to grill`
-  return null
-}
-
-/**
- * Only an empty body starts a run: a mistyped stop must never start a
- * grilling. Null when the body is fine; the 400's text otherwise.
- */
-export function figureOutRunBodyProblem(raw: unknown): string | null {
-  if (raw === undefined || raw === null || raw === '') return null
-  if (typeof raw !== 'object' || Array.isArray(raw)) return 'the body is a JSON object: {} to start, {stop: true|false}, or {retry: true}'
-  const body = raw as Record<string, unknown>
-  const keys = Object.keys(body)
-  const known = ['stop', 'retry']
-  const stray = keys.filter((k) => !known.includes(k))
-  if (stray.length) return `unknown field${stray.length === 1 ? '' : 's'} ${stray.join(', ')} — send {} to start, {stop: true|false}, or {retry: true}`
-  if (keys.length > 1) return 'send one of stop or retry, not both'
-  if ('stop' in body && typeof body.stop !== 'boolean') return 'stop is true or false'
-  if ('retry' in body && body.retry !== true) return 'retry is true'
   return null
 }
 
@@ -130,12 +112,12 @@ export interface FigureOutRunView {
 
 /** The Figure-out queue on right now, read for the page — null when none is on. */
 export function figureOutRunView(auto: AutoLoop | null | undefined, tickets: readonly FigureOutRunTicket[]): FigureOutRunView | null {
-  if (!auto?.enabled || !auto.figureOut) return null
+  if (!auto?.enabled || auto.queue !== 'figure-out') return null
   const world = { tickets: [...tickets] as AutoWorldTicket[] }
   const byKeyMap = new Map(tickets.map((t) => [t.key, t]))
   const done = (k: string) => isTicketFinished(byKeyMap.get(k))
   const pending = auto.tickets.filter((k) => !done(k))
-  const { gated, flying } = researchInFlight(auto, pending)
+  const { gated, flying } = queueInFlight(auto, pending)
   const key = flying[0]
   const watch = key ? auto.watch[key] : undefined
   const current: FigureOutSession | null = key

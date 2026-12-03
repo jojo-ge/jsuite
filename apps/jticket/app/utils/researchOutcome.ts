@@ -73,7 +73,7 @@ type ProjectLike = {
   mode?: string
   repo?: string
   research?: { outcome?: string } | null
-  auto?: { enabled?: boolean; research?: unknown } | null
+  auto?: { enabled?: boolean; queue?: unknown } | null
   share?: { side?: string } | null
   researchOutcomes?: ResearchOutcomes | null
 }

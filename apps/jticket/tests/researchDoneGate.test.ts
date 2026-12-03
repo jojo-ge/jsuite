@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { appDataDir } from '@jsuite/data'
 import { writeDoc } from '@jsuite/documents/store'
 import { findingsGate, noSourcesReasonOf, type TicketFindingsDoc } from '../app/utils/researchTickets'
-import { planStep, soloQueue, startResearchRun, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
+import { planStep, soloQueue, startQueueRun, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
 import { researchRunSummary, researchRunView } from '../app/utils/researchRun'
 import { assertResearchCanFinish, finishesResearchTicket } from '../server/utils/research'
 import { forceCloseOrHold } from '../server/utils/autoLoop'
@@ -138,7 +138,7 @@ describe('the research run\'s watchdog and the gate', () => {
 
   it('leaves a gone session\'s ticket open and flagged when its findings fail, instead of closing it', () => {
     const store = { projects: [project], tickets: [tk('T-1')], prs: [] } as unknown as Store
-    const auto = startResearchRun(null, ['T-1'], AT)
+    const auto = startQueueRun('research', null, ['T-1'], AT)
     expect(forceCloseOrHold(store, project, auto, 'T-1', 'its herdr session is gone', failing)).toBe('held')
     expect(store.tickets).toHaveLength(1)
     expect(store.tickets[0]).toMatchObject({ status: 'in_progress' })
@@ -153,7 +153,7 @@ describe('the research run\'s watchdog and the gate', () => {
   it('closes it as before when its findings pass, and any other ticket (no gate)', () => {
     for (const gate of [{ ok: true } as const, null]) {
       const store = { projects: [project], tickets: [tk('T-1')], prs: [] } as unknown as Store
-      const auto = startResearchRun(null, ['T-1'], AT)
+      const auto = startQueueRun('research', null, ['T-1'], AT)
       expect(forceCloseOrHold(store, project, auto, 'T-1', 'its herdr session is gone', gate)).toBe('closed')
       expect(store.tickets[0]).toMatchObject({ status: 'done' })
       expect(auto.forced).toEqual(['T-1'])
@@ -163,7 +163,7 @@ describe('the research run\'s watchdog and the gate', () => {
   const t = (key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket => ({ key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch })
   const world = (tickets: AutoWorldTicket[], patch: Partial<AutoWorld> = {}): AutoWorld => ({ tickets, prs: [], tip: null, review: null, now: Date.parse(AT) + 60 * 60_000, ...patch })
   const held = (patch: Partial<AutoLoop> = {}): AutoLoop => ({
-    ...startResearchRun(null, ['T-1', 'T-2', 'T-3', 'T-4', 'T-5'], AT),
+    ...startQueueRun('research', null, ['T-1', 'T-2', 'T-3', 'T-4', 'T-5'], AT),
     dispatched: { 'T-1': AT, 'T-2': AT, 'T-3': AT, 'T-4': AT },
     watch: { 'T-1': { stoppedSince: AT, nudgedAt: '' } },
     gated: ['T-1'],

@@ -86,7 +86,7 @@ describe('the final review — when a finished build gets one', () => {
   it('is never a PR review project\'s, a research run\'s, or an empty project\'s', () => {
     const tickets = [done('T-1')]
     expect(planStep(loop(), world({ tickets, reviewProject: true }))).toEqual({ kind: 'complete' })
-    expect(finalReviewDue(loop({ research: true, phase: 'implementing' }), { tickets })).toBe(false)
+    expect(finalReviewDue(loop({ queue: 'research', phase: 'implementing' }), { tickets })).toBe(false)
     expect(planStep(loop(), world())).toEqual({ kind: 'complete' })
   })
 

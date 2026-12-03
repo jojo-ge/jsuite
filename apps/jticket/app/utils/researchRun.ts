@@ -3,7 +3,7 @@
 // hand-off: at most RESEARCH_SESSIONS_MAX sessions at once, the rest queued in
 // key order and started as sessions free.
 //
-// It is not an engine of its own. The run is auto mode with `research` set
+// It is not an engine of its own. The run is auto mode with `queue: 'research'`
 // (project.auto, app/utils/autoLoop.ts): the same tick, the same queue
 // (soloQueue), the same watchdog (a session stopped with its ticket open is
 // checked in with; only a session that is gone has its ticket closed and the
@@ -27,11 +27,10 @@
 // Pure and import-light: the server's start/stop (server/utils/researchRun.ts),
 // the project page's strip (<ResearchRunStrip>) and the Running page's card
 // read it alike. See tests/researchRun.test.ts.
-import { byTicketKey as byKey, isTicketFinished, researchInFlight, soloQueue, type AutoLoop, type AutoPause, type AutoWorldTicket, type RunEndReason } from './autoLoop'
-import { STEP_SESSIONS_MAX } from './runPlan'
+import { byTicketKey as byKey, isTicketFinished, queueInFlight, soloQueue, QUEUE_POLICY, type AutoLoop, type AutoPause, type AutoWorldTicket, type RunEndReason } from './autoLoop'
 
-/** A research run's sessions at once — the implement step's own ceiling. */
-export const RESEARCH_SESSIONS_MAX = STEP_SESSIONS_MAX
+/** A research run's sessions at once — the implement step's own ceiling (QUEUE_POLICY.research.sessions). */
+export const RESEARCH_SESSIONS_MAX = QUEUE_POLICY.research.sessions
 
 /** A ticket as the run's start reads it. */
 export interface ResearchPickTicket {
@@ -135,12 +134,12 @@ export interface ResearchRunView {
  * the set that no longer exists counts as finished, as it does for the engine.
  */
 export function researchRunView(auto: AutoLoop | null | undefined, tickets: readonly ResearchRunTicket[]): ResearchRunView | null {
-  if (!auto?.enabled || !auto.research) return null
+  if (!auto?.enabled || auto.queue !== 'research') return null
   const by = new Map(tickets.map((t) => [t.key, t]))
   const done = (k: string) => isTicketFinished(by.get(k))
   const pending = auto.tickets.filter((k) => !done(k))
   // A ticket held at the findings gate has no session: it is not in flight.
-  const { gated, flying } = researchInFlight(auto, pending)
+  const { gated, flying } = queueInFlight(auto, pending)
   const mine = pending.filter((k) => !auto.dispatched[k])
   const waiting = mine.filter((k) => by.get(k)!.hitl)
   const solo = pending.filter((k) => auto.dispatched[k] || !by.get(k)!.hitl)
@@ -237,7 +236,7 @@ export interface ResearchRunEnded {
 export function lastResearchRun(auto: AutoLoop | null | undefined, tickets: readonly ResearchRunTicket[]): ResearchRunEnded | null {
   if (!auto || auto.enabled) return null
   const rec = auto.history.at(-1)
-  if (!rec?.research) return null
+  if (rec?.queue !== 'research') return null
   const by = new Map(tickets.map((t) => [t.key, t]))
   const done = (k: string) => isTicketFinished(by.get(k))
   const ran = new Set(rec.tickets)
@@ -272,28 +271,8 @@ export function researchRunEndText(e: ResearchRunEnded): string {
 /** `auto` with the last research run's follow-ups flag dismissed at `at` — unchanged when there is no such run. */
 export function dismissResearchFollowUps(auto: AutoLoop, at: string): AutoLoop {
   const rec = auto.history.at(-1)
-  if (!rec?.research || rec.followUpsSeenAt) return auto
+  if (rec?.queue !== 'research' || rec.followUpsSeenAt) return auto
   return { ...auto, history: [...auto.history.slice(0, -1), { ...rec, followUpsSeenAt: at }] }
-}
-
-/**
- * What is wrong with a research-run POST body, or null. No body (or `{}`)
- * starts a run; `{stop: boolean}`, `{retry: true}` and `{dismiss: true}` are
- * the other calls. Anything else is refused rather than read as a start — a
- * mistyped Stop must never dispatch sessions.
- */
-export function researchRunBodyProblem(body: unknown): string | null {
-  if (body == null || body === '') return null
-  if (typeof body !== 'object' || Array.isArray(body)) return 'the body must be a JSON object: {} to start, {stop: true|false}, {retry: true} or {dismiss: true}'
-  const b = body as Record<string, unknown>
-  const keys = Object.keys(b)
-  const unknown = keys.filter((k) => !['stop', 'retry', 'dismiss'].includes(k))
-  if (unknown.length) return `unknown field${unknown.length === 1 ? '' : 's'} ${unknown.join(', ')} — send {} to start, {stop: true|false}, {retry: true} or {dismiss: true}`
-  if (keys.length > 1) return `send one of stop, retry and dismiss at a time (got ${keys.join(', ')})`
-  if ('stop' in b && typeof b.stop !== 'boolean') return 'stop must be true or false'
-  if ('retry' in b && b.retry !== true) return 'retry must be true'
-  if ('dismiss' in b && b.dismiss !== true) return 'dismiss must be true'
-  return null
 }
 
 /** The confirm line the Run research button shows before it starts. */
