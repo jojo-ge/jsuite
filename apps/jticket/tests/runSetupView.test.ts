@@ -229,3 +229,25 @@ describe('runSetupView — a run', () => {
     expect(v.status).toBe('Stopped · continues at step 3 of 5 · ≈20m of ticket work left')
   })
 })
+
+describe('the final review after the last step', () => {
+  it('a plan that implements anything shows the engine\'s whole-branch review after its last step', () => {
+    const v = view(five(), fiveTickets())
+    expect(v.final).toMatchObject({ state: 'todo', stateLabel: '', title: 'Final review · whole branch', reviewers: 2, runnerText: 'Opus 5.5 medium', archText: 'Opus 5.5 high' })
+    expect(v.final!.line).toMatch(/engine, not the plan/)
+  })
+  it('a plan with no implement step has none', () => {
+    expect(view(plan({ kind: 'gate' }), []).final).toBeNull()
+  })
+  it('reads running while the engine reviews this plan\'s build — auto.plan is gone by then', () => {
+    const p = five()
+    const auto: AutoLoop = { ...newAutoLoop(AT), enabled: true, plan: null, phase: 'arch-reviewing', final: { base: 'sha-base', after: 'plan', report: false, startedAt: AT } }
+    const v = view(p, fiveTickets(), { auto })
+    expect(v.final).toMatchObject({ state: 'running', stateLabel: 'architectural review' })
+    expect(v.status).toBe('Running · final review · architectural review')
+  })
+  it('a final review after the jButton\'s loop is not this plan\'s', () => {
+    const auto: AutoLoop = { ...newAutoLoop(AT), enabled: true, plan: null, phase: 'reviewing', final: { base: 'sha-base', after: 'loop', report: false, startedAt: AT } }
+    expect(view(five(), fiveTickets(), { auto }).final).toMatchObject({ state: 'todo', stateLabel: '' })
+  })
+})

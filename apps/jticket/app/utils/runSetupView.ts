@@ -3,11 +3,12 @@
 // run (`project.auto`) and the tickets into that — per step its state, what
 // it is in a few words, its tickets with who runs each, what the plan's
 // builder predicted and what it took; per plan how far it is and how much
-// ticket work is left.
+// ticket work is left; and after the last step, the engine's final review of
+// the finished build, which no step places.
 //
 // Pure: no Nuxt, no I/O — tests/runSetupView.test.ts. The tab owns the draft,
 // the modals and every button; nothing here changes anything.
-import { resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord } from './autoLoop'
+import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord } from './autoLoop'
 import {
   MERGE_VERIFY_LABELS,
   mergeVerifyFloor,
@@ -132,8 +133,28 @@ export interface RunSetupStep {
   problems: string[]
 }
 
+/**
+ * The engine's own whole-branch review after the plan's last step — not a step
+ * of the plan: a build that finishes (no AFK ticket left open) is reviewed
+ * whole, architectural pass first, before its push. Null for a plan with no
+ * implement step, which builds nothing to review.
+ */
+export interface RunSetupFinal {
+  /** 'running' while the engine's final review of this plan's build is out. */
+  state: 'running' | 'todo'
+  /** '' until it runs. */
+  stateLabel: string
+  title: string
+  line: string
+  reviewers: number
+  runnerText: string
+  archText: string
+}
+
 export interface RunSetupView {
   steps: RunSetupStep[]
+  /** After the last step: the final review the engine runs. */
+  final: RunSetupFinal | null
   /** As PlanRunState.cursor. */
   cursor: number
   totals: {
@@ -228,6 +249,10 @@ function wallMinutes(tickets: RunSetupTicket[], soloSlots: number, budget: numbe
     ...tickets.filter((t) => t.group === 0 && t.hitl).map((t) => t.est!),
   )
 }
+
+/** What the engine's final review is, in one line — the steps list says it under the row. */
+export const FINAL_REVIEW_LINE =
+  "run by the engine, not the plan: once the build is finished it reads the whole branch against its base — architectural pass first — and its agreed findings are fixed and merged before the push"
 
 export function runSetupView(input: RunSetupInput): RunSetupView {
   const { plan, tickets, problems, wait, runDefault, now } = input
@@ -394,5 +419,21 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
     status = `Draft · ${n} step${n === 1 ? '' : 's'} · ${totals.tickets} ticket${totals.tickets === 1 ? '' : 's'}${totals.done ? ` (${totals.done} done)` : ''}${work}`
   }
 
-  return { steps, cursor, totals, status }
+  // ── the engine's final review, after the last step
+  const finalRunning = !!auto?.enabled && auto.final?.after === 'plan'
+  const final: RunSetupFinal | null = planHasFinalReview(plan)
+    ? {
+        state: finalRunning ? 'running' : 'todo',
+        stateLabel: finalRunning ? (RUN_PHASE_WORDS[auto!.phase] ?? 'running') : '',
+        title: 'Final review · whole branch',
+        line: FINAL_REVIEW_LINE,
+        reviewers: FINAL_REVIEWERS,
+        runnerText: runnerLabel({ model: FINAL_REVIEW.model, effort: FINAL_REVIEW.effort }),
+        archText: runnerLabel(FINAL_REVIEW.arch),
+      }
+    : null
+  if (finalRunning) status = `Running · final review${final?.stateLabel ? ` · ${final.stateLabel}` : ''}`
+
+  return { steps, final, cursor, totals, status }
 }
+

@@ -15,12 +15,17 @@
 // (the Start node, or the end of an earlier step) over to the review node.
 // Arcs that overlap stack into lanes, the shorter ones nearer the spine.
 //
+// After the last step, when the plan implements anything, the FINAL node: the
+// engine's own whole-branch review (FINAL_REVIEW), which no step places. Its
+// arc leaves the Start node on the topmost lane — it reads everything.
+//
 // Between cards, a BLOCKER edge joins a ticket to one it waits on in an
 // earlier column; `ok` is false when the order is wrong (same or later step,
 // or no merge between) — planProblems says the same in words.
 //
 // Pure: no Nuxt, no I/O — tests/runPlanGraph.test.ts. Running state (done /
 // running / next) is the component's overlay, not the layout's business.
+import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview } from './autoLoop'
 import {
   PLAN_START,
   groupRunnerOf,
@@ -105,6 +110,7 @@ export interface GraphNode {
 }
 
 export interface GraphReviewArc {
+  /** The review step's index — plan.steps.length for the engine's final review. */
   stepIndex: number
   /** 0 = nearest the spine. */
   lane: number
@@ -132,7 +138,7 @@ export interface GraphBlockerEdge {
 export interface GraphFlowEdge {
   /** Node index it leaves (-1 = Start) … */
   from: number
-  /** … and enters (plan.steps.length = End). */
+  /** … and enters (plan.steps.length = the final review when there is one, else End; past it, End). */
   to: number
   x1: number
   x2: number
@@ -148,6 +154,8 @@ export interface RunPlanGraphLayout {
   spineY: number
   start: { x: number; y: number; w: number; h: number }
   end: { x: number; y: number; w: number; h: number }
+  /** The engine's final review after the last step — null for a plan that implements nothing. */
+  final: { x: number; y: number; w: number; h: number; summary: string } | null
   nodes: GraphNode[]
   boxes: GraphBox[]
   tickets: GraphTicket[]
@@ -210,7 +218,10 @@ export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInf
   const { pad, nodeH } = GRAPH
   const arcs = reviewRanges(plan)
   const lanes = assignLanes(arcs)
-  const laneCount = lanes.length ? Math.max(...lanes) + 1 : 0
+  const hasFinal = planHasFinalReview(plan)
+  // The final review's arc spans every other: it takes the lane above them all.
+  const finalLane = lanes.length ? Math.max(...lanes) + 1 : 0
+  const laneCount = finalLane + (hasFinal ? 1 : 0)
   const nodeTop = pad + (laneCount ? GRAPH.laneGap + laneCount * GRAPH.laneH : 0)
   const spineY = nodeTop + nodeH / 2
 
@@ -276,7 +287,14 @@ export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInf
     x += colW
   })
 
-  flows.push({ from: plan.steps.length - 1, to: plan.steps.length, x1: x, x2: x + GRAPH.gap, y: spineY, slice: false })
+  let final: RunPlanGraphLayout['final'] = null
+  if (hasFinal) {
+    flows.push({ from: plan.steps.length - 1, to: plan.steps.length, x1: x, x2: x + GRAPH.gap, y: spineY, slice: false })
+    x += GRAPH.gap
+    final = { x, y: nodeTop, w: GRAPH.nodeW, h: nodeH, summary: `${FINAL_REVIEWERS} reviewers · ${runnerLabel({ model: FINAL_REVIEW.model, effort: FINAL_REVIEW.effort })} · arch pass first (${runnerLabel(FINAL_REVIEW.arch)})` }
+    x += GRAPH.nodeW
+  }
+  flows.push({ from: plan.steps.length - (hasFinal ? 0 : 1), to: plan.steps.length + (hasFinal ? 1 : 0), x1: x, x2: x + GRAPH.gap, y: spineY, slice: false })
   x += GRAPH.gap
   const end = { x, y: nodeTop, w: GRAPH.endW, h: nodeH }
   x += GRAPH.endW + pad
@@ -287,6 +305,9 @@ export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInf
     const lane = lanes[n]!
     return { stepIndex: a.stepIndex, lane, fromX: from.x + from.w, toX: node.x + node.w / 2, laneY: nodeTop - GRAPH.laneGap - lane * GRAPH.laneH, nodeTop, label: a.label }
   })
+  if (final) {
+    reviews.push({ stepIndex: plan.steps.length, lane: finalLane, fromX: start.x + start.w, toX: final.x + final.w / 2, laneY: nodeTop - GRAPH.laneGap - finalLane * GRAPH.laneH, nodeTop, label: 'the whole branch, once the build is finished' })
+  }
 
   const placed = new Map(tickets.map((t) => [t.key, t]))
   const mergeBetween = (from: number, to: number) => plan.steps.slice(from + 1, to).some((s) => s.kind === 'merge')
@@ -310,7 +331,7 @@ export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInf
     }
   }
 
-  return { width: x, height: bottom + pad, spineY, start, end, nodes, boxes, tickets, flows, reviews, blockers }
+  return { width: x, height: bottom + pad, spineY, start, end, final, nodes, boxes, tickets, flows, reviews, blockers }
 }
 
 interface ReviewRange {

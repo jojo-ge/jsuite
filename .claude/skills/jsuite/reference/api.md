@@ -514,7 +514,9 @@ implement step with a merge between (`runPlanProblems`).
 cancels) dispatches one Fable 5.2 high `/jrunplan` session (prompt kind
 `runplan:build`) that reads the project, docs, open tickets and code, weighs
 each ticket, chooses who runs what on which model/effort, places
-merges/reviews/gates sparingly (always a review at the end; HITL tickets in
+merges/reviews/gates sparingly (reviews between slices only — the engine ends
+a finished build with its own whole-branch review, which the Run setup tab
+draws after the last step; HITL tickets in
 their own step + gate, or left out), keeps every implement step to the
 concurrency rule — at most 4 sessions at once, an orchestrator counting as one:
 own agents only (4 at once), mixed (1 orchestrator + 3), or 2 orchestrators

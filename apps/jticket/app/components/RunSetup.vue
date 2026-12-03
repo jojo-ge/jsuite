@@ -171,6 +171,7 @@ const graphInfo = computed<Record<string, GraphTicketInfo>>(() => {
 })
 const GRAPH_COLOR: Record<RunSetupStepState, 'success' | 'info' | 'neutral' | 'warning'> = { done: 'success', skipped: 'neutral', running: 'info', next: 'info', paused: 'warning', you: 'warning', resume: 'warning', todo: 'neutral' }
 const graphStates = computed(() => planView.value.steps.map((s) => (s.stateLabel ? { label: s.stateLabel, color: GRAPH_COLOR[s.state] } : null)))
+const graphFinalState = computed(() => (planView.value.final?.state === 'running' ? { label: planView.value.final.stateLabel, color: 'info' as const } : null))
 const graphRecords = computed(() => planView.value.steps.map((s) => s.record ?? undefined))
 const graphSliceDocs = computed(() => planView.value.steps.map((s) => s.sliceDoc))
 function editAt(i: number) {
@@ -696,6 +697,17 @@ async function resumeRun() {
             <span class="shrink-0 text-[11px] tabular-nums text-dimmed">{{ rowTime(s) }}</span>
           </button>
         </li>
+        <!-- the engine's final review: after the last step, not a step of the plan -->
+        <li v-if="planView.final" class="mt-1 border-t border-dashed border-default pt-1">
+          <div class="flex w-full items-center gap-2 px-2 py-1.5 text-sm" :title="`Final review — ${planView.final.line}. ${planView.final.reviewers} × ${planView.final.runnerText}, architectural pass ${planView.final.archText}.`">
+            <span class="w-4 shrink-0" />
+            <UIcon v-if="planView.final.state === 'running'" name="i-lucide-loader-circle" class="size-3.5 shrink-0 animate-spin text-info" />
+            <UIcon v-else :name="STEP_ICONS.review" class="size-3.5 shrink-0 text-dimmed" />
+            <span class="min-w-0 flex-1 truncate text-muted">{{ planView.final.title }}</span>
+            <span class="shrink-0 text-[11px] text-dimmed">{{ planView.final.stateLabel || 'engine' }}</span>
+          </div>
+          <p class="px-2 pb-1 pl-8 text-[11px] leading-snug text-dimmed">{{ planView.final.reviewers }} × {{ planView.final.runnerText }}, architectural pass first ({{ planView.final.archText }}) — {{ planView.final.line }}.</p>
+        </li>
         <li v-if="!planView.steps.length" class="px-2 py-6 text-center text-xs text-muted">No steps yet.</li>
       </ol>
 
@@ -735,6 +747,7 @@ async function resumeRun() {
           :states="graphStates"
           :records="graphRecords"
           :slice-docs="graphSliceDocs"
+          :final-state="graphFinalState"
           :editable="editable"
           @edit="editAt"
           @open="openKey"

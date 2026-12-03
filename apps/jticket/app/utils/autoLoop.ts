@@ -223,6 +223,9 @@ export const REPORT_PHASE = { phase: 'reporting', label: 'Outcome report' } as c
 export const FINAL_REVIEW: ReviewSetting & { arch: Runner } = { ...REVIEW_DEFAULT, arch: { ...ARCH_DEFAULT } }
 export const FINAL_REVIEWERS = PLAN_REVIEWERS_DEFAULT
 
+/** A run plan the engine closes with its final review once it finishes: one that implements anything. The Run setup tab draws it after the last step. */
+export const planHasFinalReview = (plan: { steps: ReadonlyArray<{ kind: string }> }): boolean => plan.steps.some((s) => s.kind === 'implement')
+
 /** The final review's phases, in order — the stepper shown while `final` is set. */
 export const FINAL_REVIEW_PHASES: ReadonlyArray<{ phase: Exclude<AutoPhase, 'idle'>; label: string }> = [
   { phase: 'arch-reviewing', label: 'Architecture review' },

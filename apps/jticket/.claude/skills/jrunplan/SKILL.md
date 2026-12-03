@@ -285,9 +285,14 @@ Done when the project holds exactly the work its one roll-up PR should carry.
 - **Reviews are for drift and breakage, not polish.** Reviewing after every
   step breeds out-of-scope work. Guidance, not law — scale it to the project:
   on a large board, two or three implement steps and roughly ten landed
-  tickets between reviews; on a small one, a single review at the end is
-  right. Always end the plan with a review when anything was implemented.
-  Reviewer count 2 (3–4 only for a slice where disagreement is likely).
+  tickets between reviews; on a small one, none at all. Place reviews
+  **between slices only** — after an implement step and its merge, before
+  the next slice builds on it — never as the plan's last step: the engine
+  ends a finished build (no AFK ticket left open) with its own whole-branch
+  review, architectural pass first, before the push, and the Run setup tab
+  draws it after your last step. A review you put at the end would read the
+  same branch twice. End the plan with its last merge (or a gate, when a
+  human must look). Reviewer count 2 (3–4 only for a slice where disagreement is likely).
   Pick the reviewers' effort by how technical the slice was: `low`/`medium`
   for routine work, `high` for a slice that changed contracts or concurrency.
   Turn on the architectural pass (`review.arch`) only after a slice that

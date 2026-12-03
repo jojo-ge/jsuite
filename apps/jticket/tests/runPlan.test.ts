@@ -819,3 +819,13 @@ describe('merge steps — how much the sweep checks on the merged tip', () => {
     expect(newAutoLoop(AT, stopped).ungated).toEqual([])
   })
 })
+
+describe('planProblems — a closing review', () => {
+  it('a plan that still ends with its own review step validates (the engine reviews the finished build anyway)', () => {
+    const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge'), s('s3', 'review'))
+    expect(planProblems(p, [pt('T-1')])).toEqual([])
+  })
+  it('and so does one that ends without a review', () => {
+    expect(planProblems(plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge')), [pt('T-1')])).toEqual([])
+  })
+})

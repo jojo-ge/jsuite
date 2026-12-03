@@ -28,11 +28,12 @@ describe('layoutRunPlan — a horizontal pipeline', () => {
     expect(l.nodes.map((n) => n.kind)).toEqual(['implement', 'merge', 'review', 'gate'])
     expect(l.start.x + l.start.w).toBeLessThan(l.nodes[0]!.x)
     for (let i = 1; i < l.nodes.length; i++) expect(l.nodes[i]!.x).toBeGreaterThan(l.nodes[i - 1]!.x + l.nodes[i - 1]!.w)
-    expect(l.end.x).toBeGreaterThan(l.nodes[3]!.x + l.nodes[3]!.w)
+    expect(l.final!.x).toBeGreaterThan(l.nodes[3]!.x + l.nodes[3]!.w)
+    expect(l.end.x).toBeGreaterThan(l.final!.x + l.final!.w)
     expect(l.width).toBeGreaterThan(l.end.x + l.end.w)
     for (const n of [l.start, ...l.nodes, l.end]) expect(n.y + n.h / 2).toBe(l.spineY)
-    // One flow edge into each node and one into End, each spanning the gap on the spine.
-    expect(l.flows.map((f) => f.to)).toEqual([0, 1, 2, 3, 4])
+    // One flow edge into each node, one into the engine's final review and one into End, each spanning the gap on the spine.
+    expect(l.flows.map((f) => f.to)).toEqual([0, 1, 2, 3, 4, 5])
     for (const f of l.flows) {
       expect(f.y).toBe(l.spineY)
       expect(f.x2 - f.x1).toBe(GRAPH.gap)
@@ -156,8 +157,10 @@ describe('review arcs — what each review reads', () => {
     expect(a!.laneY).toBeLessThan(l.nodes[0]!.y)
     expect(c!.laneY).toBeLessThan(a!.laneY)
     expect(c!.laneY).toBeGreaterThan(0)
-    // No review → the nodes start at the top padding.
-    expect(layoutRunPlan(plan(s('s1', 'implement', { tickets: ['T-1'] })), info(['T-1']), run).nodes[0]!.y).toBe(GRAPH.pad)
+    // No review step and nothing implemented → no arc at all, and the nodes start at the top padding.
+    expect(layoutRunPlan(plan(s('s1', 'gate')), {}, run).nodes[0]!.y).toBe(GRAPH.pad)
+    // A plan that implements gets the final review's arc on its own lane, above the rest.
+    expect(layoutRunPlan(plan(s('s1', 'implement', { tickets: ['T-1'] })), info(['T-1']), run).nodes[0]!.y).toBe(GRAPH.pad + GRAPH.laneGap + GRAPH.laneH)
   })
 })
 
@@ -188,5 +191,29 @@ describe('blocker edges', () => {
     const t2 = l.tickets.find((t) => t.key === 'T-2')!
     const t3 = l.tickets.find((t) => t.key === 'T-3')!
     expect(same).toMatchObject({ x1: t2.x + t2.w / 2, y1: t2.y + t2.h, x2: t3.x + t3.w / 2, y2: t3.y })
+  })
+})
+
+describe('layoutRunPlan — the engine\'s final review', () => {
+  it('sits on the spine after the last step, before End, with an arc from Start over everything on the top lane', () => {
+    const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge'), s('s3', 'review'))
+    const l = layoutRunPlan(p, info(['T-1']), run)
+    const f = l.final!
+    expect(f.x).toBeGreaterThan(l.nodes[2]!.x + l.nodes[2]!.w)
+    expect(l.end.x).toBeGreaterThan(f.x + f.w)
+    expect(f.y + f.h / 2).toBe(l.spineY)
+    expect(f.summary).toBe('2 reviewers · Opus 5.5 medium · arch pass first (Opus 5.5 high)')
+    // Into each step, into the final review, into End.
+    expect(l.flows.map((x) => x.to)).toEqual([0, 1, 2, 3, 4])
+    expect(l.flows.at(-1)).toMatchObject({ from: 3, to: 4, x1: f.x + f.w })
+    const arc = l.reviews.find((a) => a.stepIndex === 3)!
+    expect(arc).toMatchObject({ fromX: l.start.x + l.start.w, toX: f.x + f.w / 2 })
+    expect(arc.lane).toBeGreaterThan(l.reviews.find((a) => a.stepIndex === 2)!.lane)
+  })
+  it('is left out of a plan that implements nothing', () => {
+    const l = layoutRunPlan(plan(s('s1', 'gate')), {}, run)
+    expect(l.final).toBeNull()
+    expect(l.reviews).toEqual([])
+    expect(l.flows.map((x) => x.to)).toEqual([0, 1])
   })
 })
