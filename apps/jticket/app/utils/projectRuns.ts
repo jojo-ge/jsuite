@@ -23,9 +23,9 @@
 //
 // Pure: a project, its tickets and the PRs in — a reading out. Nothing here
 // advances a run. See tests/projectRuns.test.ts.
-import { bucketOf, isFinished, isFrontier, isHitl, isPaused, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
+import { bucketOf, isFinished, isFrontier, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
 import { AUTO_PHASES, FINAL_REVIEW_PHASES, autoPending, humanWait, type AutoLoop, type AutoPhase } from './autoLoop'
-import { isHumanWork } from './prompts'
+import { heldFromAgents } from './prompts'
 import { PLAN_STEP_LABELS } from './runPlan'
 import { sortByOrder } from './projectOrder'
 import { coercePrReview } from './prReview'
@@ -278,7 +278,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     // `dispatched` holds a ticket's own session and an orchestrator's claim alike.
     const since = auto.dispatched[key] ?? ''
     const watch = auto.watch[key]
-    if (isHumanWork(t) || isPaused(t)) waiting.push(runTicket(t, 'waiting'))
+    if (heldFromAgents(project.mode, t)) waiting.push(runTicket(t, 'waiting'))
     else if (since || t.status === 'in_progress') inFlight.push(runTicket(t, watch?.stoppedSince ? 'stopped' : 'working', since || (t.pickedUpAt ?? ''), watch?.stoppedSince ?? '', watch?.nudgedAt ?? ''))
     else queued.push(runTicket(t, 'queued'))
   }
@@ -288,7 +288,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     if (t.status === 'in_progress' && !phaseKeys.has(t.key)) inFlight.push(working(t))
   }
 
-  const wait = humanWait(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: isHumanWork(t) || isPaused(t) })))
+  const wait = humanWait(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: heldFromAgents(project.mode, t) })))
   let attention: RunAttention | null = null
   if (auto.paused) {
     const self = auto.paused.reason === 'waiting-human'
@@ -318,7 +318,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
   if (auto.research) {
     // Counted the way the strip counts it (researchRunView) — blockers read
     // among the project's own tickets, which is all this page holds.
-    const view = researchRunView(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: isHitl(t) || isPaused(t), frontier: isFrontier(t, tickets, project), createdAt: t.createdAt })))!
+    const view = researchRunView(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: heldFromAgents(project.mode, t), frontier: isFrontier(t, tickets, project), createdAt: t.createdAt })))!
     const of = (keys: string[], state: RunTicket['state']) => keys.flatMap((k) => (byKey.get(k) ? [runTicket(byKey.get(k)!, state)] : []))
     const sessions = view.inFlight.flatMap((f) => (byKey.get(f.key) ? [runTicket(byKey.get(f.key)!, f.stopped ? 'stopped' : 'working', f.since, f.stoppedSince, f.nudgedAt)] : []))
     const flying = new Set(view.inFlight.map((f) => f.key))
@@ -456,7 +456,7 @@ export function projectReadiness(project: Project, tickets: Ticket[], all: Ticke
     if (bucket === 'done') continue
     open++
     if (bucket === 'blocked') blocked++
-    else if (bucket === 'frontier') isHumanWork(t) || isPaused(t) ? needsYou++ : ready++
+    else if (bucket === 'frontier') heldFromAgents(project.mode, t) ? needsYou++ : ready++
   }
   const state: ReadinessState = !open ? 'empty' : ready ? 'ready' : needsYou ? 'needs-you' : blocked ? 'blocked' : 'idle'
   return { state, ready, needsYou, blocked }

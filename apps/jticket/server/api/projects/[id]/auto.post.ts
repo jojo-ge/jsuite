@@ -39,7 +39,7 @@
 // server/plugins/autoLoop.ts; enabling nudges the first tick straight away.
 import { coerceOrchestration, resumePlanRun, type PlanResumeStart } from '../../../../app/utils/autoLoop'
 import { PLAN_STEP_LABELS } from '../../../../app/utils/runPlan'
-import { isHumanWork } from '../../../../app/utils/prompts'
+import { waitsOnHuman } from '../../../../app/utils/prompts'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
@@ -104,7 +104,7 @@ export default defineEventHandler(async (event) => {
     const asked = new Set(body.tickets.filter((k): k is string => typeof k === 'string'))
     only = store.tickets
       .filter((t) => t.projectId === project.id && asked.has(t.key))
-      .filter((t) => ticketIsFrontier(t, store.tickets, project.share) && !isHumanWork(t))
+      .filter((t) => ticketIsFrontier(t, store.tickets, project.share) && !waitsOnHuman(project.mode, t))
       .map((t) => t.key)
     if (asked.size && !only.length) {
       throw createError({ statusCode: 409, statusMessage: `none of ${[...asked].join(', ')} is an AFK ticket on ${project.key}'s frontier — the loop only runs those` })

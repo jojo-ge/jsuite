@@ -1,4 +1,4 @@
-import { isHumanWork } from '../../../../app/utils/prompts'
+import { waitsOnHuman } from '../../../../app/utils/prompts'
 
 // Dispatch several tickets into ONE claude session — the board's One session
 // button. A new single-pane tab in the project's workspace
@@ -29,9 +29,7 @@ export default defineEventHandler(async (event) => {
     if (!t) throw createError({ statusCode: 404, statusMessage: `ticket not found: ${ref}` })
     return t
   })
-  // A build's loop never takes a Figure-out ticket either; a research run does.
-  const humans = (t: (typeof tickets)[number]) => (project.mode === 'research' ? isHitl(t) : isHumanWork(t))
-  const refused = tickets.some((t) => !humans(t)) ? handDispatchRefusal(project, 'batch') : null
+  const refused = tickets.some((t) => !waitsOnHuman(project.mode, t)) ? handDispatchRefusal(project, 'batch') : null
   if (refused) throw createError({ statusCode: 409, statusMessage: refused })
   return dispatchBatchSession(store, project, tickets, prompt)
 })

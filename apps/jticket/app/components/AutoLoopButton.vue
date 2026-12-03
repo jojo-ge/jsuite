@@ -42,10 +42,10 @@ const runTickets = computed(() =>
   review.value ? props.tickets.map((t) => ({ ...t, labels: [...releasedFindingLabels(t)] })) : props.tickets,
 )
 const afkFrontier = computed(() =>
-  runTickets.value.filter((t) => isFrontier(t, props.allTickets, props.project) && !isHumanWork(t) && !isPaused(t)),
+  runTickets.value.filter((t) => isFrontier(t, props.allTickets, props.project) && !heldFromAgents(props.project.mode, t)),
 )
 const hitlFrontier = computed(() =>
-  runTickets.value.filter((t) => isFrontier(t, props.allTickets, props.project) && (isHumanWork(t) || isPaused(t))),
+  runTickets.value.filter((t) => isFrontier(t, props.allTickets, props.project) && heldFromAgents(props.project.mode, t)),
 )
 // How many loops pressing it would run — each a layer of the blocker graph the
 // AFK frontier works through (utils/autoForecast.ts). The review's fix tickets

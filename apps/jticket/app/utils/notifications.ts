@@ -12,7 +12,8 @@
 // Pure: states in, notices out. Delivery is server/utils/notify.ts.
 // See tests/notifications.test.ts.
 import { humanWait, type AutoLoop } from './autoLoop'
-import { isHumanWork } from './prompts'
+import { waitsOnHuman } from './prompts'
+import type { ProjectMode } from '../composables/useTracker'
 
 // ── Settings ────────────────────────────────────────────────────────────────
 
@@ -91,6 +92,7 @@ export interface SnapshotProjectInput {
   id: string
   key: string
   title: string
+  mode?: ProjectMode
   auto?: AutoLoop | null
 }
 
@@ -108,7 +110,9 @@ const isDone = (status: string) => status === 'done' || status === 'merged'
 
 /** What the store holds right now, cut down to what a notification could be about. Holds no reference into the store. */
 export function noticeSnapshot(projects: readonly SnapshotProjectInput[], tickets: readonly SnapshotTicketInput[]): NoticeSnapshot {
-  const world = tickets.map((t) => ({ key: t.key, status: t.status as 'todo' | 'in_progress' | 'done' | 'merged', hitl: isHumanWork(t) }))
+  // Who a ticket waits on depends on its project's mode (waitsOnHuman), so each project reads its own world.
+  const worldOf = (p: SnapshotProjectInput) =>
+    tickets.map((t) => ({ key: t.key, status: t.status as 'todo' | 'in_progress' | 'done' | 'merged', hitl: waitsOnHuman(p.mode, t) }))
   return {
     projects: projects.map((p) => {
       const auto = p.auto ?? null
@@ -120,7 +124,7 @@ export function noticeSnapshot(projects: readonly SnapshotProjectInput[], ticket
         on,
         phase: auto?.phase ?? 'idle',
         pause: on && auto!.paused ? { reason: auto!.paused.reason, detail: auto!.paused.detail } : null,
-        wait: on ? [...(humanWait(auto, world)?.tickets ?? [])] : [],
+        wait: on ? [...(humanWait(auto, worldOf(p))?.tickets ?? [])] : [],
         ended: auto?.ended?.reason ?? '',
         shipped: auto?.shipped ? { ok: auto.shipped.ok, url: auto.shipped.url, created: auto.shipped.created, why: auto.shipped.why } : null,
       }

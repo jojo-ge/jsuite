@@ -640,6 +640,23 @@ describe('server — starting, stopping and reading a run', () => {
     expect(api.readResearchRun(store, project).run).toMatchObject({ tickets: ['T-2', 'T-4', 'T-10'], finished: [], queued: ['T-2', 'T-10'], held: ['T-4'] })
   })
 
+  it('dispatches an AFK "Figure out: …" ticket — a question to research, not the human\'s work', () => {
+    const { store, project } = fixture([tk('T-1', { title: 'Figure out: pricing model' }), tk('T-2', { title: 'Figure out: the tiers', labels: ['hitl'] })])
+    const state = api.startResearch(store, project)
+    const seen = engine.storeWorld(store, project).tickets
+    expect(seen.map((x) => [x.key, x.hitl])).toEqual([['T-1', false], ['T-2', true]])
+    expect(api.researchRunTickets(store, project).map((x) => [x.key, x.hitl])).toEqual([['T-1', false], ['T-2', true]])
+    expect(planStep(state, world(seen))).toEqual({ kind: 'dispatchTickets', keys: ['T-1'] })
+  })
+
+  it('leaves a build waiting on an AFK Figure-out ticket, as on a HITL one', () => {
+    const { store, project } = fixture([tk('T-1', { title: 'Figure out: pricing model' }), tk('T-2')], 'standard')
+    const seen = engine.storeWorld(store, project).tickets
+    expect(seen.map((x) => [x.key, x.hitl])).toEqual([['T-1', true], ['T-2', false]])
+    const build: AutoLoop = { ...newAutoLoop(AT), enabled: true, phase: 'implementing', tickets: ['T-1', 'T-2'] }
+    expect(humanWait(build, seen)).toEqual({ tickets: ['T-1'], only: false })
+  })
+
   it('answers 409 while a run is on', () => {
     const { store, project } = fixture()
     api.startResearch(store, project)

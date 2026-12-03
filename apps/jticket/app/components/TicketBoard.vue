@@ -266,7 +266,7 @@ async function runAllFrontier() {
 const batchRows = computed(() => pickedFrontier.value)
 const batchHint = computed(() => {
   const n = batchRows.value.length
-  const hitl = batchRows.value.filter(isHumanWork).length
+  const hitl = batchRows.value.filter((t) => waitsOnHuman(mode.value, t)).length
   return `One claude session, in its own tab, works the ${n} ticked tickets one after another in key order (${batchRows.value.map((t) => t.key).join(', ')}) — each on its own hand-off. For small tasks and decision tickets; not the orchestrator${hitl ? `. ${hitl} HITL — it will stop and ask you in that pane` : ''}`
 })
 async function runInOneSession() {
@@ -285,7 +285,7 @@ const { busy: autoBusy, runLoop } = useAutoLoop()
 // A review project's findings filed HITL become AFK as the loop starts
 // (releasedFindingLabels — the server does it), so those count as loop rows.
 const loopable = (t: Ticket) =>
-  !isPaused(t) && !isHumanWork(mode.value === 'prreview' ? { labels: releasedFindingLabels(t) as string[], title: t.title } : t)
+  !heldFromAgents(mode.value, mode.value === 'prreview' ? { labels: releasedFindingLabels(t) as string[], title: t.title } : t)
 const loopRows = computed(() => runRows.value.filter(loopable))
 const loopBlocker = computed(() => {
   const p = props.project
@@ -328,7 +328,7 @@ function dispatchFor(t: Ticket) {
     custom: isCustomPrompt(t, mode.value),
     copied: copied.value === t.id,
     dispatching: dispatching.value === t.id,
-    herdr: herdrUp.value && !(autoOn.value && !isHumanWork(t) && !isPaused(t)),
+    herdr: herdrUp.value && !(autoOn.value && !heldFromAgents(mode.value, t)),
   }
 }
 </script>

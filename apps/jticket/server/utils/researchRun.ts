@@ -20,7 +20,7 @@ import {
 import { projectTypeNoun } from '../../app/utils/projectType'
 import { isPeerOwned } from './ownership'
 import { now, ticketIsFrontier, type Project, type Store } from './store'
-import { isHitl, isPaused } from './ticketTypes'
+import { heldFromAgents } from '../../app/utils/prompts'
 
 /** The project's tickets as the run's readers see them (a plan's drafts don't exist on a research project). */
 export function researchRunTickets(store: Store, project: Project): ResearchRunTicket[] {
@@ -29,7 +29,7 @@ export function researchRunTickets(store: Store, project: Project): ResearchRunT
     .map((t) => ({
       key: t.key,
       status: t.status,
-      hitl: isHitl(t) || isPaused(t),
+      hitl: heldFromAgents(project.mode, t),
       frontier: ticketIsFrontier(t, store.tickets, project.share),
       createdAt: t.createdAt,
     }))

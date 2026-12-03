@@ -11,7 +11,7 @@ export function researchRunTicketsOf(project: Project, tickets: Ticket[], all: T
   return tickets.map((t) => ({
     key: t.key,
     status: t.status,
-    hitl: isHitl(t) || isPaused(t),
+    hitl: heldFromAgents(project.mode, t),
     frontier: isFrontier(t, all, project),
     createdAt: t.createdAt,
   }))

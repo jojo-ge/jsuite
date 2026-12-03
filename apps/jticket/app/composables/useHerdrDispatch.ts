@@ -135,7 +135,7 @@ export function useHerdrDispatch() {
     const branch = await resolveBranch(t, mode)
     return await $fetch<{ agent: string; tabId: string }>(`/api/tickets/${t.id}/herdr`, {
       method: 'POST',
-      body: { prompt: commandFor(t, mode, branch), ownTab: isHumanWork(t) },
+      body: { prompt: commandFor(t, mode, branch), ownTab: waitsOnHuman(mode, t) },
     })
   }
 

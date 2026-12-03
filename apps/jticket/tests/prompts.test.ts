@@ -6,6 +6,7 @@ import {
   PROMPT_KINDS,
   isDecisionGrilling,
   isFigureOut,
+  heldFromAgents,
   isHumanWork,
   promptKindFor,
   promptKindsInGroup,
@@ -19,6 +20,7 @@ import {
   resolveMergePrompt,
   resolveTicketPrompt,
   TICKET_PROMPT_KINDS,
+  waitsOnHuman,
   ticketPromptVars,
   worktreeGuideUrl,
   type PromptOverrides,
@@ -183,6 +185,21 @@ describe('Figure-out tickets', () => {
     expect(isHumanWork({ labels: ['afk'], title: 'Figure out: the queue' })).toBe(true)
     expect(isHumanWork({ labels: ['afk'], title: 'Wire the queue' })).toBe(false)
     expect(isHumanWork({ labels: ['afk'] })).toBe(false)
+  })
+
+  it('waitsOnHuman knows the mode: a research project\'s Figure-out ticket is researched, a build\'s is the human\'s', () => {
+    const figureOut = { labels: ['afk'], title: 'Figure out: pricing model' }
+    expect(waitsOnHuman('research', figureOut)).toBe(false)
+    expect(waitsOnHuman('research', { labels: ['hitl'], title: 'Pricing' })).toBe(true)
+    for (const mode of ['standard', 'prreview', undefined] as const) expect(waitsOnHuman(mode, figureOut)).toBe(true)
+    expect(waitsOnHuman('standard', { labels: ['afk'], title: 'Wire the queue' })).toBe(false)
+  })
+
+  it('heldFromAgents adds a ticket paused by hand, in every mode', () => {
+    expect(heldFromAgents('research', { labels: ['afk', 'paused'], title: 'Pricing' })).toBe(true)
+    expect(heldFromAgents('standard', { labels: ['afk', 'paused'], title: 'Wire the queue' })).toBe(true)
+    expect(heldFromAgents('research', { labels: ['afk'], title: 'Figure out: pricing model' })).toBe(false)
+    expect(heldFromAgents('standard', { labels: ['afk'], title: 'Figure out: pricing model' })).toBe(true)
   })
 })
 

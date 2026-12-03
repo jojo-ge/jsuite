@@ -1,4 +1,4 @@
-import { isHumanWork } from '../../../../app/utils/prompts'
+import { waitsOnHuman } from '../../../../app/utils/prompts'
 
 // Dispatch a ticket's hand-off prompt straight into Herdr instead of the
 // clipboard: workspace = the project (title, cwd = repo), pane = a fresh shell
@@ -24,11 +24,10 @@ export default defineEventHandler(async (event) => {
   const store = loadStore()
   const ticket = findByRef(store.tickets, id)
   if (!ticket) throw createError({ statusCode: 404, statusMessage: 'ticket not found' })
-  // Auto mode owns every AFK ticket of its project; HITL tickets are still the
-  // human's to dispatch — the loop never does. Nor does a build's loop take a
-  // Figure-out ticket, whatever its agency; a research run does (it researches it).
+  // Auto mode owns every AFK ticket of its project; the human's work (HITL, and
+  // a build's Figure-out tickets — waitsOnHuman) is still theirs to dispatch.
   const project = findByRef(store.projects, ticket.projectId)
-  const humans = project?.mode === 'research' ? isHitl(ticket) : isHumanWork(ticket)
+  const humans = waitsOnHuman(project?.mode, ticket)
   const refused = humans ? null : handDispatchRefusal(project, 'dispatch')
   if (refused) throw createError({ statusCode: 409, statusMessage: refused })
   return dispatchTicketSession(store, ticket, prompt, { ownTab: !!body?.ownTab })

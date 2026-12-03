@@ -642,6 +642,25 @@ export function isHumanWork(ticket: { labels?: readonly string[]; title?: string
   return (ticket.labels ?? []).includes('hitl') || isFigureOut(ticket)
 }
 
+/**
+ * Whether a ticket of a project in `mode` is the human's to work — the one
+ * rule the engine, the dispatch routes and the pages share. Only a HITL tag
+ * makes a research project's ticket the human's: a "Figure out: …" title is a
+ * question to research there, and its run dispatches it. Everywhere else it is
+ * `isHumanWork`. Leaves paused tickets out — `heldFromAgents` adds them.
+ */
+export function waitsOnHuman(mode: ProjectMode | null | undefined, ticket: { labels?: readonly string[]; title?: string }): boolean {
+  return mode === 'research' ? (ticket.labels ?? []).includes('hitl') : isHumanWork(ticket)
+}
+
+/**
+ * What a run never hands an agent and waits on instead: the human's work
+ * (`waitsOnHuman`), or a ticket paused by hand until the label comes off.
+ */
+export function heldFromAgents(mode: ProjectMode | null | undefined, ticket: { labels?: readonly string[]; title?: string }): boolean {
+  return waitsOnHuman(mode, ticket) || (ticket.labels ?? []).includes('paused')
+}
+
 export function promptKindFor(
   mode: ProjectMode,
   ticket: GrillingTicket,

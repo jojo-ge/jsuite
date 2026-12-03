@@ -65,8 +65,8 @@ import {
   type HerdrPaneSeen,
   type RunEndReason,
 } from '../../app/utils/autoLoop'
-import { isDecisionGrilling, isHumanWork } from '../../app/utils/prompts'
-import type { Project, Store, Ticket } from './store'
+import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
+import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
 import { findByRef } from './ids'
 import { findingsGateFor } from './research'
 import type { FindingsGate } from '../../app/utils/researchTickets'
@@ -235,7 +235,7 @@ function resolveAgent(key: string, recorded: string | undefined, byName: Map<str
 }
 
 /** The synchronous half of the world: tickets and PRs, straight off the store. */
-function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tickets' | 'prs'> {
+export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tickets' | 'prs'> {
   const all = store.tickets
   const mine = all.filter((t) => t.projectId === project.id)
   const keyOf = new Map(mine.map((t) => [t.id, t.key]))
@@ -244,7 +244,7 @@ function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tickets' |
       key: t.key,
       status: t.status,
       frontier: ticketIsFrontier(t, all, project.share),
-      hitl: isHumanWork(t) || isPaused(t),
+      hitl: heldFromAgents(project.mode, t),
       claimed: !!t.assignee,
     })),
     prs: store.prs
@@ -677,7 +677,7 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
   if (!wait) throw createError({ statusCode: 409, statusMessage: `${p0.key}'s run is not waiting on a HITL ticket` })
   // A ticket paused by hand is waited on too, but it isn't the human's to run:
   // unpaused, the engine dispatches it itself.
-  const mine = wait.tickets.filter((k) => before.tickets.some((t) => t.key === k && isHumanWork(t)))
+  const mine = wait.tickets.filter((k) => before.tickets.some((t) => t.key === k && waitsOnHuman(p0.mode, t)))
   const stray = keys.filter((k) => !mine.includes(k))
   if (stray.length) {
     const paused = stray.filter((k) => wait.tickets.includes(k))
@@ -1352,7 +1352,7 @@ async function dispatchOrchestrator(projectId: string, index: number) {
     // paused) — the orchestrator never sees those.
     const afk = slotTickets(auto, index, phaseTickets(auto)).filter((k) => {
       const t = store.tickets.find((x) => x.key === k && x.projectId === p.id)
-      return !t || !(isHumanWork(t) || isPaused(t) || t.status === 'done' || t.status === 'merged')
+      return !t || !(heldFromAgents(p.mode, t) || t.status === 'done' || t.status === 'merged')
     })
     // The slot's own runner (its group's, on a plan step), under the phase's budget.
     const { budget } = effectiveOrchestration(auto)
@@ -1552,7 +1552,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
             ? 'other'
             : auto.dispatched[k]
               ? 'in-flight'
-              : t && (isHumanWork(t) || isPaused(t))
+              : t && heldFromAgents(project.mode, t)
                 ? 'human'
                 : 'waiting',
     }

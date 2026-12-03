@@ -165,7 +165,7 @@ const graphInfo = computed<Record<string, GraphTicketInfo>>(() => {
   return Object.fromEntries(
     rows.map((t) => [
       t.key,
-      { key: t.key, title: t.title, hitl: isHumanWork(t), paused: isPaused(t), finished: isFinished(t.status), blockedBy: t.blockedBy.map((id) => byId.value.get(id)?.key).filter((k): k is string => !!k) },
+      { key: t.key, title: t.title, hitl: waitsOnHuman(props.project.mode, t), paused: isPaused(t), finished: isFinished(t.status), blockedBy: t.blockedBy.map((id) => byId.value.get(id)?.key).filter((k): k is string => !!k) },
     ]),
   )
 })
@@ -225,7 +225,7 @@ onBeforeUnmount(() => clearInterval(tick))
 const viewTickets = computed<RunSetupTicketInput[]>(() =>
   [...new Set(draft.value.steps.flatMap((s) => s.tickets))].flatMap((k) => {
     const t = byKey.value.get(k)
-    return t ? [{ key: t.key, title: t.title, status: t.status, hitl: isHumanWork(t) || isPaused(t), pickedUpAt: t.pickedUpAt, completedAt: t.completedAt, blockers: openBlockers(t).map((b) => b.key) }] : []
+    return t ? [{ key: t.key, title: t.title, status: t.status, hitl: heldFromAgents(props.project.mode, t), pickedUpAt: t.pickedUpAt, completedAt: t.completedAt, blockers: openBlockers(t).map((b) => b.key) }] : []
   }),
 )
 const planView = computed(() => runSetupView({ plan: draft.value, auto: auto.value, tickets: viewTickets.value, problems: problems.value, wait: needsYou.value, runDefault: runDefault.value, now: clock.value }))
@@ -281,7 +281,7 @@ const ticketTime = (t: RunSetupTicket) => {
 // Paused by hand and not HITL: the run dispatches it itself once unpaused.
 const pausedOnly = (key: string) => {
   const t = byKey.value.get(key)
-  return !!t && !isHumanWork(t)
+  return !!t && !waitsOnHuman(props.project.mode, t)
 }
 // The selected implement step's tickets, by who runs them: its own agents in queue order, then each orchestrator's.
 const sections = computed(() => {
