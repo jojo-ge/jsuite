@@ -25,6 +25,7 @@
 // advances a run. See tests/projectRuns.test.ts.
 import { bucketOf, isFinished, isFrontier, isHitl, isPaused, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
 import { AUTO_PHASES, autoPending, humanWait, type AutoLoop, type AutoPhase } from './autoLoop'
+import { isHumanWork } from './prompts'
 import { PLAN_STEP_LABELS } from './runPlan'
 import { sortByOrder } from './projectOrder'
 import { coercePrReview } from './prReview'
@@ -277,7 +278,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     // `dispatched` holds a ticket's own session and an orchestrator's claim alike.
     const since = auto.dispatched[key] ?? ''
     const watch = auto.watch[key]
-    if (isHitl(t) || isPaused(t)) waiting.push(runTicket(t, 'waiting'))
+    if (isHumanWork(t) || isPaused(t)) waiting.push(runTicket(t, 'waiting'))
     else if (since || t.status === 'in_progress') inFlight.push(runTicket(t, watch?.stoppedSince ? 'stopped' : 'working', since || (t.pickedUpAt ?? ''), watch?.stoppedSince ?? '', watch?.nudgedAt ?? ''))
     else queued.push(runTicket(t, 'queued'))
   }
@@ -287,7 +288,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     if (t.status === 'in_progress' && !phaseKeys.has(t.key)) inFlight.push(working(t))
   }
 
-  const wait = humanWait(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: isHitl(t) || isPaused(t) })))
+  const wait = humanWait(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: isHumanWork(t) || isPaused(t) })))
   let attention: RunAttention | null = null
   if (auto.paused) {
     const self = auto.paused.reason === 'waiting-human'
@@ -452,7 +453,7 @@ export function projectReadiness(project: Project, tickets: Ticket[], all: Ticke
     if (bucket === 'done') continue
     open++
     if (bucket === 'blocked') blocked++
-    else if (bucket === 'frontier') isHitl(t) || isPaused(t) ? needsYou++ : ready++
+    else if (bucket === 'frontier') isHumanWork(t) || isPaused(t) ? needsYou++ : ready++
   }
   const state: ReadinessState = !open ? 'empty' : ready ? 'ready' : needsYou ? 'needs-you' : blocked ? 'blocked' : 'idle'
   return { state, ready, needsYou, blocked }

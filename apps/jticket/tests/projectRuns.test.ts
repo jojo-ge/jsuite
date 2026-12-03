@@ -227,6 +227,14 @@ describe('projectRun — the jButton loop', () => {
     expect(run.needsYou).toBe(true)
   })
 
+  it('an AFK "Figure out: …" ticket waits on you like a HITL one — the loop never takes it (TICK-1223)', () => {
+    const figureOut = [ticket('T-1', { status: 'done' }), ticket('T-2', { title: 'Figure out: account deletion', labels: ['afk'] })]
+    const run = projectRun(project({ auto: auto({ phase: 'implementing', tickets: ['T-1', 'T-2'] }) }), figureOut, [])!
+    expect(run.waiting.map((w) => w.ticket.key)).toEqual(['T-2'])
+    expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', blocking: true })
+    expect(run.needsYou).toBe(true)
+  })
+
   it('counts a ticket launched by hand beside the run as in flight', () => {
     const run = projectRun(project({ auto: implementing }), [...tickets, ticket('T-9', { status: 'in_progress' })], [])!
     expect(run.inFlight.map((f) => f.ticket.key)).toEqual(['T-1', 'T-2', 'T-9'])
@@ -307,6 +315,7 @@ describe('projectReadiness — what it would take to start a project that isn\'t
   it('needs you when the frontier is only HITL or paused tickets', () => {
     expect(read([ticket('T-1', { labels: ['hitl'] })])).toEqual(['needs-you', '1 needs you first'])
     expect(read([ticket('T-1', { labels: ['hitl'] }), ticket('T-2', { labels: ['afk', 'paused'] })])).toEqual(['needs-you', '2 need you first'])
+    expect(read([ticket('T-1', { title: 'Figure out: account deletion', labels: ['afk'] })])).toEqual(['needs-you', '1 needs you first'])
   })
   it('is blocked when every open ticket waits on another — a HITL ticket behind a blocker included', () => {
     const elsewhere = ticket('X-1', { id: 'x1', projectId: 'other' })

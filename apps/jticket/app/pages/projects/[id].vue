@@ -28,7 +28,7 @@ const projectTickets = computed(() =>
 // An auto-mode run that is waiting on this human's HITL tickets marks the
 // browser tab too — the page is usually in the background while a run works.
 const needsHuman = computed(() =>
-  humanWait(project.value?.auto, projectTickets.value.map((t) => ({ key: t.key, status: t.status, hitl: isHitl(t) || isPaused(t) }))),
+  humanWait(project.value?.auto, projectTickets.value.map((t) => ({ key: t.key, status: t.status, hitl: isHumanWork(t) || isPaused(t) }))),
 )
 useHead(() => ({
   title: project.value ? `${needsHuman.value ? '✋ ' : ''}${project.value.key} ${project.value.title}` : projectRef.value,

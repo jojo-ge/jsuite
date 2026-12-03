@@ -185,12 +185,13 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     template:
       '/jimplement {key} in a worktree and open a PR to the integration branch. When done tear down the worktree.',
   },
-  // A HITL decision ticket on a standard board: there is no code to write, so
+  // A Figure-out ticket — a HITL decision, or titled "Figure out: …" — on a
+  // build or PR review board: there is no code to write, so
   // the hand-off picker doesn't apply — the session interviews the human in
   // its herdr pane and records what was decided. No branch is cut for it.
   'standard:decision': {
     label: 'Decision grilling',
-    hint: 'A HITL decision ticket in a build project — an interview in the herdr terminal, whatever the hand-off picker says.',
+    hint: 'A Figure-out ticket in a build project — a HITL decision, or titled "Figure out: …" — an interview in the herdr terminal, whatever the hand-off picker says.',
     group: 'Build',
     level: 'ticket',
     command: '/grilling',
@@ -604,7 +605,8 @@ export function ticketPromptVars(
 // The same branching the dispatch used to do inline: a project's mode picks
 // the family.
 // Standard mode is the only one the hand-off picker applies to — and there a
-// HITL decision ticket skips it: a decision is settled by an interview, not a PR.
+// Figure-out ticket (a HITL decision, or titled "Figure out: …") skips it: a
+// decision is settled by an interview, not a PR. So does a PR review project's.
 // A PR review project's tickets are fixed locally whatever the picker says
 // (`review:fix`): its branch is a mirror of someone's PR head, never pushed.
 // A research project's tickets are researched (`research`, /jresearch): read-only,
@@ -613,14 +615,36 @@ export function ticketPromptVars(
 // are never handed off (isRecordOnly in reviewFindings.ts), so what this
 // answers for one is never fired.
 
-/** A decision the human has to make: its hand-off is a grilling, and it gets no branch. */
-export function isDecisionGrilling(ticket: Pick<Ticket, 'labels'> & { type?: Ticket['type'] }): boolean {
-  return ticket.type === 'decision' && ticket.labels.includes('hitl')
+type GrillingTicket = Pick<Ticket, 'labels'> & { type?: Ticket['type']; title?: string }
+
+const FIGURE_OUT = /^\s*figure[\s-]*out\s*:/i
+
+/** Titled "Figure out: …" — decisions still to be made, whatever its type or agency. */
+export function isFigureOut(ticket: { title?: string }): boolean {
+  return FIGURE_OUT.test(ticket.title ?? '')
+}
+
+/**
+ * A Figure-out ticket — decisions the human has to make: a HITL `decision`
+ * ticket, or one titled "Figure out: …" whatever its type or agency. Its
+ * hand-off is a grilling, and it gets no branch, worktree or PR.
+ */
+export function isDecisionGrilling(ticket: GrillingTicket): boolean {
+  return isFigureOut(ticket) || (ticket.type === 'decision' && ticket.labels.includes('hitl'))
+}
+
+/**
+ * The human's to work, never the auto loop's: a HITL ticket, or a Figure-out
+ * ticket even when it is tagged AFK — a build waits on it, with its Launch
+ * button, as it does on any HITL ticket, and never hands it to /jimplement.
+ */
+export function isHumanWork(ticket: { labels?: readonly string[]; title?: string }): boolean {
+  return (ticket.labels ?? []).includes('hitl') || isFigureOut(ticket)
 }
 
 export function promptKindFor(
   mode: ProjectMode,
-  ticket: Pick<Ticket, 'labels'> & { type?: Ticket['type'] },
+  ticket: GrillingTicket,
   target: 'local' | 'master' | 'integration',
 ): PromptKind {
   if (mode === 'plan') return 'plan'

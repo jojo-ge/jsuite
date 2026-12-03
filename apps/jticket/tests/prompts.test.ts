@@ -4,6 +4,9 @@ import {
   PROMPT_GROUPS,
   PROMPT_KIND_META,
   PROMPT_KINDS,
+  isDecisionGrilling,
+  isFigureOut,
+  isHumanWork,
   promptKindFor,
   promptKindsInGroup,
   promptTemplateFor,
@@ -124,6 +127,66 @@ describe('promptKindFor', () => {
     expect(PROMPT_KIND_META['standard:decision'].template).toMatch(/\/grilling.*No branch, no PR/)
   })
 
+  // TICK-1223: a "Figure out: …" ticket holds decisions still to be made, so it is
+  // grilled with the human wherever it sits — never handed to /jimplement.
+  it('a HITL ticket titled "Figure out: …" is a grilling in a build, whatever its type', () => {
+    for (const type of ['task', 'story', 'docs', 'decision'] as const) {
+      const figureOut = { labels: ['hitl'], type, title: 'Figure out: account deletion' }
+      for (const target of ['local', 'master', 'integration'] as const) {
+        expect(promptKindFor('standard', figureOut, target)).toBe('standard:decision')
+      }
+      expect(promptKindFor('prreview', figureOut, 'local')).toBe('standard:decision')
+    }
+    // Research tickets are still researched, plans and todos keep their own hand-off.
+    const figureOut = { labels: ['hitl'], type: 'task' as const, title: 'Figure out: account deletion' }
+    expect(promptKindFor('research', figureOut, 'local')).toBe('research')
+    expect(promptKindFor('plan', figureOut, 'local')).toBe('plan')
+  })
+
+  it('an AFK "Figure out: …" ticket dispatched by hand is a grilling too', () => {
+    expect(promptKindFor('standard', { labels: ['afk'], type: 'task', title: 'Figure out: account deletion' }, 'local')).toBe('standard:decision')
+  })
+
+  it('the grilling hand-off cuts no branch and opens no PR', () => {
+    const text = resolveTicketPrompt({
+      ticket: ticket({ title: 'Figure out: account deletion', labels: ['hitl'], type: 'task' }),
+      project: project(),
+      mode: 'standard',
+      target: 'local',
+      defaults: {},
+    })
+    expect(text.kind).toBe('standard:decision')
+    expect(text.text).toMatch(/No branch, no PR/)
+    expect(text.text).not.toMatch(/\/jimplement|worktree/)
+  })
+})
+
+describe('Figure-out tickets', () => {
+  it('reads the title, case and spacing aside', () => {
+    expect(isFigureOut({ title: 'Figure out: account deletion' })).toBe(true)
+    expect(isFigureOut({ title: '  figure out : retention' })).toBe(true)
+    expect(isFigureOut({ title: 'Figure-out: retention' })).toBe(true)
+    expect(isFigureOut({ title: 'Figure out the retention policy' })).toBe(false)
+    expect(isFigureOut({ title: 'Build: figure out: nothing' })).toBe(false)
+    expect(isFigureOut({})).toBe(false)
+  })
+
+  it('a HITL decision is still a grilling; an AFK decision and a plain HITL task are not', () => {
+    expect(isDecisionGrilling({ labels: ['hitl'], type: 'decision', title: 'Pick a queue' })).toBe(true)
+    expect(isDecisionGrilling({ labels: ['afk'], type: 'decision', title: 'Pick a queue' })).toBe(false)
+    expect(isDecisionGrilling({ labels: ['hitl'], type: 'task', title: 'Wire the queue' })).toBe(false)
+    expect(isDecisionGrilling({ labels: ['afk'], type: 'task', title: 'Figure out: the queue' })).toBe(true)
+  })
+
+  it('needs the human — HITL, or a Figure-out ticket even when tagged AFK — so the loop never takes it', () => {
+    expect(isHumanWork({ labels: ['hitl'], title: 'Wire the queue' })).toBe(true)
+    expect(isHumanWork({ labels: ['afk'], title: 'Figure out: the queue' })).toBe(true)
+    expect(isHumanWork({ labels: ['afk'], title: 'Wire the queue' })).toBe(false)
+    expect(isHumanWork({ labels: ['afk'] })).toBe(false)
+  })
+})
+
+describe('promptKindFor, other modes', () => {
   it('ignores the picker everywhere else', () => {
     expect(promptKindFor('plan', { labels: [] }, 'master')).toBe('plan')
     expect(promptKindFor('todo', { labels: [] }, 'master')).toBe('todo')

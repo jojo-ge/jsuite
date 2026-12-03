@@ -60,7 +60,7 @@ import {
   type HerdrPaneSeen,
   type RunEndReason,
 } from '../../app/utils/autoLoop'
-import { isDecisionGrilling } from '../../app/utils/prompts'
+import { isDecisionGrilling, isHumanWork } from '../../app/utils/prompts'
 import type { Project, Store, Ticket } from './store'
 import { findByRef } from './ids'
 import { findingsGateFor } from './research'
@@ -217,7 +217,7 @@ function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tickets' |
       key: t.key,
       status: t.status,
       frontier: ticketIsFrontier(t, all, project.share),
-      hitl: isHitl(t) || isPaused(t),
+      hitl: isHumanWork(t) || isPaused(t),
       claimed: !!t.assignee,
     })),
     prs: store.prs
@@ -630,7 +630,7 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
   if (!wait) throw createError({ statusCode: 409, statusMessage: `${p0.key}'s run is not waiting on a HITL ticket` })
   // A ticket paused by hand is waited on too, but it isn't the human's to run:
   // unpaused, the engine dispatches it itself.
-  const mine = wait.tickets.filter((k) => before.tickets.some((t) => t.key === k && isHitl(t)))
+  const mine = wait.tickets.filter((k) => before.tickets.some((t) => t.key === k && isHumanWork(t)))
   const stray = keys.filter((k) => !mine.includes(k))
   if (stray.length) {
     const paused = stray.filter((k) => wait.tickets.includes(k))
@@ -1302,7 +1302,7 @@ async function dispatchOrchestrator(projectId: string, index: number) {
     // paused) — the orchestrator never sees those.
     const afk = slotTickets(auto, index, phaseTickets(auto)).filter((k) => {
       const t = store.tickets.find((x) => x.key === k && x.projectId === p.id)
-      return !t || !(isHitl(t) || isPaused(t) || t.status === 'done' || t.status === 'merged')
+      return !t || !(isHumanWork(t) || isPaused(t) || t.status === 'done' || t.status === 'merged')
     })
     // The slot's own runner (its group's, on a plan step), under the phase's budget.
     const { budget } = effectiveOrchestration(auto)
@@ -1502,7 +1502,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
             ? 'other'
             : auto.dispatched[k]
               ? 'in-flight'
-              : t && (isHitl(t) || isPaused(t))
+              : t && (isHumanWork(t) || isPaused(t))
                 ? 'human'
                 : 'waiting',
     }

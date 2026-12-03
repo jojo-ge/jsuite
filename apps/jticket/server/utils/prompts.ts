@@ -25,7 +25,8 @@
 /**
  * Every prompt jTicket fires, keyed by what picks it:
  * - `standard:*` — the three PR targets of the hand-off picker (an implementation ticket)
- * - `standard:decision` — a HITL decision ticket on a standard board: a grilling
+ * - `standard:decision` — a Figure-out ticket (a HITL decision, or titled
+ *   "Figure out: …") on a standard board: a grilling
  *   in the herdr pane, no branch and no PR, whatever the picker says
  * - `batch` — the board's One session button: several ticked tickets worked in
  *   order by one session, each on its own hand-off (project-level; not a ticket)

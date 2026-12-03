@@ -12,6 +12,7 @@
 // Pure: states in, notices out. Delivery is server/utils/notify.ts.
 // See tests/notifications.test.ts.
 import { humanWait, type AutoLoop } from './autoLoop'
+import { isHumanWork } from './prompts'
 
 // ── Settings ────────────────────────────────────────────────────────────────
 
@@ -107,7 +108,7 @@ const isDone = (status: string) => status === 'done' || status === 'merged'
 
 /** What the store holds right now, cut down to what a notification could be about. Holds no reference into the store. */
 export function noticeSnapshot(projects: readonly SnapshotProjectInput[], tickets: readonly SnapshotTicketInput[]): NoticeSnapshot {
-  const world = tickets.map((t) => ({ key: t.key, status: t.status as 'todo' | 'in_progress' | 'done' | 'merged', hitl: (t.labels ?? []).includes('hitl') }))
+  const world = tickets.map((t) => ({ key: t.key, status: t.status as 'todo' | 'in_progress' | 'done' | 'merged', hitl: isHumanWork(t) }))
   return {
     projects: projects.map((p) => {
       const auto = p.auto ?? null

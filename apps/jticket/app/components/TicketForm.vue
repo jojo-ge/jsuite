@@ -149,7 +149,7 @@ const promptModeOptions = [
 const promptProject = computed(() => props.projects.find((p) => p.id === form.projectId) ?? null)
 const projectMode = computed<ProjectMode>(() => promptProject.value?.mode ?? 'standard')
 const promptKind = computed(() =>
-  promptKindFor(projectMode.value, { labels: live.value?.labels ?? [], type: live.value?.type }, promptTarget.value),
+  promptKindFor(projectMode.value, { labels: live.value?.labels ?? [], type: live.value?.type, title: live.value?.title ?? form.title }, promptTarget.value),
 )
 // A plan review project's ticket (or a ticket-plan draft) is a record: it has no hand-off to show or override.
 const recordOnly = computed(() => !!live.value && isRecordOnly(live.value, projectMode.value))
