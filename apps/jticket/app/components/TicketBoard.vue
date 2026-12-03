@@ -87,7 +87,7 @@ const BUCKET_META: Record<GroupKey, { label: string; icon: string; dot: string; 
   // anything frozen mid-transfer. Muted like Blocked: it is not yours to act
   // on, and the card underneath already says whose it is.
   notTakeable: { label: 'Not takeable here', icon: 'i-lucide-user-lock', dot: 'bg-warning', text: 'text-warning', hint: 'the peer’s, or frozen mid-transfer' },
-  records: { label: 'Review records', icon: 'i-lucide-scan-search', dot: 'bg-warning', text: 'text-warning', hint: 'what the review found in the plan, and any note beside it — nothing to run; Send back makes a finding a decision on the plan' },
+  records: { label: 'Review records', icon: 'i-lucide-scan-search', dot: 'bg-warning', text: 'text-warning', hint: 'what the review found in the plan, and any note beside it — nothing to run (a retired plan review project; the plan reviewing itself files its findings on the plan as decisions)' },
   next: { label: 'Next frontier', icon: 'i-lucide-flag-triangle-right', dot: 'bg-secondary', text: 'text-secondary', hint: 'unblocked by what’s running' },
   blocked: { label: 'Blocked', icon: 'i-lucide-lock', dot: 'bg-error', text: 'text-error', hint: 'waiting on a blocker' },
   done: { label: 'Resolved', icon: 'i-lucide-check', dot: 'bg-success', text: 'text-success', hint: 'decided' },

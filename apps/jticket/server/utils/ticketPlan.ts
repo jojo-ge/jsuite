@@ -1,7 +1,9 @@
 // A plan project's ticket plan on the server — the read every caller shares
 // (ticketPlanOf: the Ticket plan tab, the /jplan-to-jtickets session, and the
-// plan review that reads the drafts and the proposed shape), the plan's graph
-// (get-or-create), the button's dispatch / report-back / cancel, and Approve.
+// plan's own review, which reads the drafts and the proposed shape), the
+// plan's graph (get-or-create), the button's dispatch / report-back / cancel,
+// and Approve — which says when that review hasn't run, or ran on an older
+// draft, and approves all the same.
 // The rules and the view's shape are app/utils/ticketPlan.ts.
 //
 // The dispatch follows the run plan's Build button (runPlanBuild.ts): one
@@ -15,6 +17,9 @@ import { projectTypeNoun } from '../../app/utils/projectType'
 import { createNodeProject, ensureGraphAround, graphView } from './graphs'
 import { findByRef } from './ids'
 import { planDecisionRows } from '../../app/utils/decisionDocs'
+import { isFindingTicket } from '../../app/utils/reviewFindings'
+import type { PlanReviewView } from '../../app/utils/planReview'
+import { planReviewStateOf } from './planReview'
 
 export interface TicketPlan extends TicketPlanView {
   project: { id: string; key: string; title: string; mode: string; repo: string }
@@ -22,6 +27,12 @@ export interface TicketPlan extends TicketPlanView {
   graph: GraphView | null
   /** The /jplan-to-jtickets session writing it, while one is. */
   building: { agent: string; paneId: string; startedAt: string } | null
+  /**
+   * The plan's review of its own spec and ticket plan: where it stands against
+   * the drafts as they are now (its `warning` is what Approve says first), and
+   * the finding tickets it filed on the plan.
+   */
+  review: PlanReviewView
 }
 
 /**
@@ -35,10 +46,12 @@ export function ticketPlanOf(store: Store, project: Project): TicketPlan {
   const graph = graphOfProject(store.graphs, project.id)?.graph ?? null
   const decisions = planDecisionRows(project, store.tickets, store.docs, isFinishedStatus)
   const view = assembleTicketPlan({ project, graph, tickets: store.tickets, projects: store.projects, decisions })
+  const findings = store.tickets.filter((t) => t.projectId === project.id && isFindingTicket(t))
   return {
     project: { id: project.id, key: project.key, title: project.title, mode: project.mode, repo: project.repo },
     graph: graph ? graphView(store, graph) : null,
     building: project.ticketPlanBuild ?? null,
+    review: { ...planReviewStateOf(store, project), findings: { open: findings.filter((t) => !isFinishedStatus(t.status)).length, total: findings.length } },
     ...view,
   }
 }
@@ -153,8 +166,12 @@ export interface ApprovedBuild {
  * are. One build at a time, saved as each lands, so a failure part-way
  * leaves every build either fully moved or untouched. Review and plan review
  * nodes stay proposed; nothing is entered, nothing started.
+ *
+ * `warning` is what the plan's review said before approving — never run,
+ * still running, or run on an older draft ('' = it read these drafts). It is
+ * never a reason to refuse.
  */
-export async function approveTicketPlan(projectRef: string, body: { nodes?: unknown }): Promise<{ approved: ApprovedBuild[]; plan: TicketPlan }> {
+export async function approveTicketPlan(projectRef: string, body: { nodes?: unknown }): Promise<{ approved: ApprovedBuild[]; plan: TicketPlan; warning: string }> {
   let store = loadStore()
   let project = findByRef(store.projects, projectRef)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
@@ -171,6 +188,7 @@ export async function approveTicketPlan(projectRef: string, body: { nodes?: unkn
   }
   if (!builds.length) throw createError({ statusCode: 409, statusMessage: `${project.key}'s ticket plan has no drafts to approve${only?.length ? ' in those builds' : ''}` })
 
+  const warning = plan.review.warning
   const graphId = plan.graph.id
   const approved: ApprovedBuild[] = []
   for (const b of builds) {
@@ -189,5 +207,5 @@ export async function approveTicketPlan(projectRef: string, body: { nodes?: unkn
   }
   store = loadStore()
   project = store.projects.find((p) => p.id === project!.id)!
-  return { approved, plan: ticketPlanOf(store, project) }
+  return { approved, plan: ticketPlanOf(store, project), warning }
 }

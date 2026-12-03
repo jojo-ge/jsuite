@@ -10,7 +10,8 @@ import { APPROVAL_VERDICTS, SEVERITIES, reviewPath, type Finding, type ReviewAss
  * acts on it: the review engine never approves a PR.
  *
  * An agreement review's findings are FILED HERE, by the server, as
- * record-only tickets on the review's project (fileAgreementTickets) — the
+ * tickets on the review's project (fileAgreementTickets: a PR review's
+ * fixable locally, a plan's own review's HITL decisions on the plan) — the
  * session files nothing itself. A rerun's findings match the project's open
  * finding tickets instead of duplicating them; a finding may name the ticket
  * it is (`ticketKey`, one of the project's open finding tickets) when the

@@ -26,6 +26,7 @@ import {
   ticketFindingOf,
 } from '../../app/utils/reviewFindings'
 import { reviewPath, type Finding, type Review } from '../../app/utils/reviewTypes'
+import { PLAN_FINDING_ACCEPTANCE } from '../../app/utils/planReview'
 import { entityOwnership, sharedTicketKey } from './ownership'
 import { cleanLabels, isFinishedStatus, newId, nextKey, stampCompletion, type Project, type Store, type Ticket } from './store'
 
@@ -114,11 +115,10 @@ export function agreementTicketDescription(r: ReviewForTicket, f: Finding, base:
 }
 
 /**
- * A plan review's finding ticket: what every reviewer found in the plan. The
- * build, ticket or decision it concerns is in its title and summary (a plan
- * finding is pinned to a file only when it is about code). The footer opens
- * "A record, not work:" — Send back strips the footer by that opening
- * (RECORD_FOOTER in app/utils/reviewHandoff.ts).
+ * A plan review's finding ticket: a decision on the plan, about what every
+ * reviewer found in its spec or ticket plan. The build, ticket or decision it
+ * concerns is in its title and summary (a plan finding is pinned to a file
+ * only when it is about code).
  */
 function planFindingDescription(r: ReviewForTicket, f: Finding, base: string): string {
   const plan = r.subject!.projectKey
@@ -137,8 +137,8 @@ function planFindingDescription(r: ReviewForTicket, f: Finding, base: string): s
     ...(f.verification ? ['', `**Verification:** ${f.verification}`] : []),
     '',
     '---',
-    `A record, not work: ${f.reviewers.length ? `every reviewer (${f.reviewers.join(', ')}) raised this` : 'a check raised this'} in the plan review [${r.title}](${base}${reviewPath(r.key)})${r.agreement?.loop ? ` (run ${r.agreement.loop})` : ''} of [${plan}](${base}/projects/${plan}) — see the [consensus report](${base}/e/${r.triage.docKey}). ` +
-      'Nothing here is dispatched: Send back makes it a decision ticket on the plan, from this project\'s Review tab; or close it when it no longer stands.',
+    `${FINDING_FOOTER} ${f.reviewers.length ? `every reviewer (${f.reviewers.join(', ')}) raised this` : 'a check raised this'} in the review [${r.title}](${base}${reviewPath(r.key)})${r.agreement?.loop ? ` (run ${r.agreement.loop})` : ''} of [${plan}](${base}/projects/${plan})'s spec and ticket plan — see the [consensus report](${base}/e/${r.triage.docKey}). ` +
+      'Decide it on this plan (grill it, write the decision in the resolution), revise the spec and the ticket plan to match, then rerun the review from the Ticket plan tab — or close it when it no longer stands.',
   ].join('\n')
 }
 
@@ -177,9 +177,10 @@ export interface AgreementFiling {
 }
 
 /**
- * File an agreement review's findings on its review project: each becomes a
- * ticket carrying its scope, verdict, file and line (record-only on a plan
- * review; fixable locally on a PR review, where an in-scope one is AFK) — or, when
+ * File an agreement review's findings on its project: each becomes a
+ * ticket carrying its scope, verdict, file and line (a HITL decision on a
+ * plan reviewing itself; fixable locally on a PR review, where an in-scope
+ * one is AFK; record-only on a retired plan review project) — or, when
  * the project already holds an open ticket for it (a rerun, a re-POST),
  * updates that ticket instead of filing a duplicate. Each finding may name
  * the ticket it is (`ticketKey`, the consensus session's own match).
@@ -189,8 +190,11 @@ export function fileAgreementFindings(store: Store, project: Project, review: Re
   const byKey = new Map(mine.map((t) => [t.key, t]))
   const plan = planFindingTickets({ reviewKey: review.key, findings, tickets: mine })
 
-  // A PR review's findings can be fixed on its local mirror; a plan review's are records.
+  // A PR review's findings can be fixed on its local mirror. A plan's own
+  // review files decisions on the plan: HITL, for the human to settle there.
+  // A retired plan review project's are records.
   const fixable = project.mode === 'prreview'
+  const onPlan = project.mode === 'plan'
   const byFinding = new Map<string, string>()
   const created: string[] = []
   const matched: string[] = []
@@ -198,11 +202,11 @@ export function fileAgreementFindings(store: Store, project: Project, review: Re
     const fields = {
       title: f.title,
       description: agreementTicketDescription(review, f, base),
-      acceptanceCriteria: [] as string[],
+      acceptanceCriteria: onPlan ? [PLAN_FINDING_ACCEPTANCE] : ([] as string[]),
     }
     const ticket = byKey.get(plan.link.get(f.id) ?? '')
     if (!ticket) {
-      const fresh = mintTicket(store, project, { ...fields, labels: findingLabels(f, { recordOnly: true, fixable }), finding: findingRecord(review.key, f) }, ts)
+      const fresh = mintTicket(store, project, { ...fields, ...(onPlan ? { type: 'decision' as const } : {}), labels: findingLabels(f, { recordOnly: true, fixable }), finding: findingRecord(review.key, f) }, ts)
       byFinding.set(f.id, fresh.key)
       created.push(fresh.key)
       continue
@@ -213,7 +217,9 @@ export function fileAgreementFindings(store: Store, project: Project, review: Re
       ticket.status = 'todo'
       ticket.resolution = ''
     }
-    Object.assign(ticket, fields, {
+    // A plan's decision is the human's once filed — they may have reworded it
+    // while settling it: a rerun refreshes its labels and finding record only.
+    Object.assign(ticket, onPlan ? {} : fields, {
       labels: cleanLabels(findingLabels(f, { recordOnly: true, fixable, keep: ticket.labels })),
       finding: findingRecord(review.key, f, ticket.finding),
       updatedAt: ts,

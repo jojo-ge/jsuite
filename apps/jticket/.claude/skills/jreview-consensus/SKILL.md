@@ -25,10 +25,10 @@ kinds differ in who files them and what the tickets are for:
 
 | | **Consensus review** (`consensus` is set) | **Agreement review** (`agreement` is set) |
 | --- | --- | --- |
-| Who asked | jTicket's auto loop or a run plan — the diff is this loop's own changes | a PR review project's Review tab — the diff is someone else's pull request |
+| Who asked | jTicket's auto loop or a run plan — the diff is this loop's own changes | a PR review project's Review tab — the diff is someone else's pull request (or a plan's own Start review — §P) |
 | You run on | Sonnet 5.5 high — match and file, don't re-review | Opus 5.5 — you also verify each finding and judge approvability |
 | Follow | §2 (or §2a) → §3 → §4 | §A, in place of §2a–§4 |
-| Tickets | **jTicket** files one per agreed in-scope finding you hand back (§3) — or updates the open finding ticket it matches — work the loop implements next; **you** file the follow-ups (§3a) and an architecture pass's (§2a) | **jTicket** files one per finding you hand back (§A5) — the human posts them to the PR or has them fixed locally; a plan review's are record-only. You file none |
+| Tickets | **jTicket** files one per agreed in-scope finding you hand back (§3) — or updates the open finding ticket it matches — work the loop implements next; **you** file the follow-ups (§3a) and an architecture pass's (§2a) | **jTicket** files one per finding you hand back (§A5) — the human posts them to the PR or has them fixed locally; a plan review's land on the plan as HITL decision tickets. You file none |
 | You write | no document | the consensus document (§A4) |
 | You POST | the findings (and any keys you filed) to `/consensus` (§4) — never `/findings` | the findings + assessment to `/findings` (§A5) — never `/consensus` |
 
@@ -417,6 +417,5 @@ the code. There is no diff, no branch and no PR (`branch`, `base` are empty,
   is the build, ticket, decision or section it concerns.
 - **A5.** Each finding's title names the build, ticket or decision it
   concerns. Send `file`/`line` only for a finding about code. jTicket files
-  the findings on the plan review project (`project`) as record-only
-  tickets; the human sends the ones they pick back to the plan as decision
-  tickets — nothing goes onto the plan from you.
+  the findings on the plan itself (`project` is the plan) as HITL decision
+  tickets for the human to settle — you file nothing.

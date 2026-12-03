@@ -27,16 +27,24 @@ describe('newProjectMode — the rule for a new project', () => {
   })
 
   it('takes every known mode, and reads wayfinder as plan', () => {
-    for (const m of ['standard', 'plan', 'todo', 'predeploy', 'prreview', 'planreview', 'monitor', 'research']) {
+    for (const m of ['standard', 'plan', 'todo', 'predeploy', 'prreview', 'monitor', 'research']) {
       expect(newProjectMode(m)).toEqual({ mode: m })
     }
     expect(newProjectMode('wayfinder')).toEqual({ mode: 'plan' })
   })
 
-  it('leaves stored projects coercing as before: no mode loads as standard', () => {
+  it('refuses planreview, retired — a plan reviews its own spec and ticket plan', () => {
+    const r = newProjectMode('planreview')
+    expect(r.mode).toBeUndefined()
+    expect(r.problem).toMatch(/plan review projects are retired.*Ticket plan tab/)
+    expect(NEW_PROJECT_MODES).not.toContain('planreview')
+  })
+
+  it('leaves stored projects coercing as before: no mode loads as standard, a retired plan review stays one', () => {
     expect(coerceProjectMode(undefined)).toBe('standard')
     expect(coerceProjectMode('nope')).toBe('standard')
     expect(coerceProjectMode('wayfinder')).toBe('plan')
+    expect(coerceProjectMode('planreview')).toBe('planreview')
   })
 })
 
@@ -57,6 +65,7 @@ describe('the routes refuse before creating anything', () => {
   it('POST /api/projects with no mode, or an unknown one, is a 400 naming the modes', async () => {
     await expect(call('../server/api/projects/index.post', { title: 'No type' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('standard, plan') })
     await expect(call('../server/api/projects/index.post', { title: 'Odd type', mode: 'build' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('unknown project mode "build"') })
+    await expect(call('../server/api/projects/index.post', { mode: 'planreview', plan: 'PROJ-1' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('plan review projects are retired') })
   })
 
   it('an import with one project entry missing its mode is refused whole, and creates nothing', async () => {

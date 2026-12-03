@@ -147,7 +147,7 @@ export interface Ticket {
   // review project's is work that is fixed locally, on its mirror of the PR head.
   finding?: TicketFinding
   // Set on a finding ticket Send back turned into a ticket on another
-  // project — see ~/utils/reviewHandoff.ts.
+  // project, while Send back was offered — see ~/utils/reviewHandoff.ts.
   sentBack?: TicketSentBack | null
   // Set on a ticket a monitor run's finding became — see ~/utils/monitors.ts. Record-only.
   monitorFinding?: TicketMonitorFinding

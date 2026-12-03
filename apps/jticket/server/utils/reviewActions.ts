@@ -98,8 +98,8 @@ export interface CreateReviewInput {
  *
  * - `agreement` — { loop? }: an agreement review (needs `project`): only what
  *   every reviewer raised survives, handed back as findings with an
- *   approvability assessment — and filed on the project as record-only
- *   tickets as they land (fileAgreementTickets). `verify: true` asks the
+ *   approvability assessment — and filed on the project as tickets as they
+ *   land (fileAgreementTickets). `verify: true` asks the
  *   consensus session to have every agreed finding adversarially verified
  *   first. `context.brief` (DOC-n) and `context.checks` ([TICK-n]) are what
  *   the reviewers read before the diff.
@@ -111,9 +111,9 @@ export interface CreateReviewInput {
  *   what the reviewers read first: jTicket docs, and an earlier review of the
  *   same diff whose findings are already fixed.
  *
- * - `subject` — { kind: 'plan', projectKey }: a plan review (a plan review
- *   project's) — what is read is that plan project's map, decisions, spec and
- *   ticket plan, not a diff. No branch, base, PR or worktree: `branch`/`base`
+ * - `subject` — { kind: 'plan', projectKey }: a plan review (the plan's own,
+ *   started from its Ticket plan tab) — what is read is that plan project's
+ *   decisions, spec and ticket plan, not a diff. No branch, base, PR or worktree: `branch`/`base`
  *   are recorded '' and every session runs in the codebase's main checkout,
  *   where the reviewers read the code read-only. Needs `agreement`.
  *
@@ -450,7 +450,7 @@ export async function fileReviewTickets(
 
 /**
  * An agreement review's hand-back: file `review.findings` on its project as
- * record-only tickets — or match the project's open finding tickets (a rerun,
+ * tickets (fileAgreementFindings says which kind) — or match the project's open finding tickets (a rerun,
  * a re-POST) rather than filing duplicates — and write each ticket's key (and
  * its posted stamp, when an earlier run posted it) onto its finding. Called
  * inside the hand-back's updateReview, so it mutates `review` in place.

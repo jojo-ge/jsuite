@@ -146,6 +146,11 @@ describe('runSource — the rule for what counts as a run, per project type', ()
     expect(runSource(project({ mode: 'planreview', planReview: null }), [])).toBeNull()
   })
 
+  it("a plan's review of its own spec and ticket plan: a review still out", () => {
+    expect(runSource(project({ mode: 'plan', planReview: planReview('running') }), [])).toEqual({ kind: 'review', subject: 'plan', reviewKey: 'prv-1', n: 1, since: AT })
+    expect(runSource(project({ mode: 'plan', planReview: planReview('done') }), [])).toBeNull()
+  })
+
   it('a build\'s record never reads as a review out', () => {
     expect(runSource(project({ prReview: prReview('running') }), [])).toBeNull()
   })

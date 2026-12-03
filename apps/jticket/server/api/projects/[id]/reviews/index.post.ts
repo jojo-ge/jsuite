@@ -6,8 +6,10 @@
 // head re-fetched, `reviewers` 2…4 (default 3), a consensus session in place
 // of the triage. It takes no branch or base, and 409s while one is still out.
 //
-// A plan review project's is its plan's (startPlanReview): no branch, no
-// base, no worktree — the reviewers read the plan through jTicket.
+// A plan's is its own spec and ticket plan's (startPlanReview — the Ticket
+// plan tab's Start review): no branch, no base, no worktree — the reviewers
+// read the plan through jTicket, and the findings are filed on the plan. A
+// retired plan review project starts nothing (409).
 //
 // Body: { branch?, base?, reviewers? }
 //   branch    — defaults to the integration branch; a branch that's only on
@@ -29,11 +31,14 @@ export default defineEventHandler(async (event) => {
     const res = await startPrReview(project.id, body.reviewers)
     return { key: res.key, url: `${JTICKET_PUBLIC}${res.path}` }
   }
-  // A plan review project's is its plan's review: the same agreement review,
-  // reading the plan's spec and ticket plan instead of a diff (startPlanReview).
-  if (project.mode === 'planreview') {
+  // A plan reviews its own spec and ticket plan: the same agreement review,
+  // reading the plan instead of a diff (startPlanReview).
+  if (project.mode === 'plan') {
     const res = await startPlanReview(project.id, body.reviewers)
     return { key: res.key, url: `${JTICKET_PUBLIC}${res.path}` }
+  }
+  if (project.mode === 'planreview') {
+    throw createError({ statusCode: 409, statusMessage: `${project.key} is a plan review project, and those are retired — start the review from the plan's Ticket plan tab` })
   }
 
   const path = resolveRepoDir(project.repo)

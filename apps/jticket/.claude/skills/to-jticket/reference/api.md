@@ -52,8 +52,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | PUT | `/api/projects/:id/run-plan` | Save the Run setup tab's plan `{steps}` (409 while it runs) |
 | POST / DELETE | `/api/projects/:id/run-plan/build` | Dispatch / cancel the Fable `/jrunplan` session that writes the plan |
 | POST | `/api/projects/:id/run-plan/built` | `/jrunplan` reports the plan written `{summary?}` → `{plan, problems}` |
-| GET / POST | `/api/projects/:id/reviews` | The project's reviews / start one `{branch?, base?, reviewers?}` (a PR or plan review project takes only `{reviewers?}`: 2–4, default 3) |
-| POST | `/api/projects/:id/plan-review` | A plan review project: pick its plan `{plan}` (409 once it has reviewed another plan that still exists) |
+| GET / POST | `/api/projects/:id/reviews` | The project's reviews / start one `{branch?, base?, reviewers?}` (a PR review project or a plan takes only `{reviewers?}`: 2–4, default 3 — on a plan, the review of its own spec and ticket plan, its findings filed on the plan as HITL `decision` tickets) |
 | GET | `/api/projects/:id/reviews/:key` | One review, whole (polled while reviewers work) |
 | POST | `/api/projects/:id/reviews/:key/action` | `{action: 'retry-reviewer' \| 'skip-reviewer', n}` or `{action: 'retry-triage'}` |
 | POST | `/api/projects/:id/reviews/:key/tickets` | File a triage review's findings `{findingIds}` into this project as tickets (a PR review project's agreement findings are filed as tickets when they land — no call; in-scope ones AFK, fixable locally by its jButton) |
@@ -64,11 +63,11 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | GET | `/api/graphs/:id/nodes/:nodeId/briefing` | What stands before a node — every upstream's state (a research upstream's `project.research`: instruction, findings, outcomes, missing tickets, run/outcome still out) and `flags` (warnings only, never a gate); `?stackOn=` previews a base |
 | POST | `/api/graphs/:id/nodes/:nodeId/enter` | **Move on** `{note?, stackOn?}`: always works, starts nothing — creates a proposed node's project, records the base, keeps the briefing |
 | GET | `/api/projects/:id/graph` | The graph and node a project sits in, with the projects before and after it (`{graph: null}` when none) |
-| GET | `/api/projects/:id/ticket-plan` | A plan project's ticket plan: its graph, proposed builds with their drafts (each with the decision docs it names, `decisions`), the reviews after them, the plan's `decisions` (each Figure-out with its decision doc or none yet), problems |
+| GET | `/api/projects/:id/ticket-plan` | A plan project's ticket plan: its graph, proposed builds with their drafts (each with the decision docs it names, `decisions`), the reviews after them, the plan's `decisions` (each Figure-out with its decision doc or none yet), problems, and `review` — the plan's review of its spec and ticket plan: `status` (`none`, `running`, `stale` — read an older draft — or `current`), `run`, `warning`, `findings: {open, total}` |
 | POST | `/api/projects/:id/ticket-plan/graph` | Get-or-create the plan's graph → `{graph, planNodeId, created}` |
 | POST / DELETE | `/api/projects/:id/ticket-plan/build` | Dispatch / cancel the Fable `/jplan-to-jtickets` session that drafts the ticket plan |
 | POST | `/api/projects/:id/ticket-plan/built` | That session reports back `{summary?}` |
-| POST | `/api/projects/:id/ticket-plan/approve` | `{nodes?}` — give each build node with drafts its project and move the drafts in; starts nothing |
+| POST | `/api/projects/:id/ticket-plan/approve` | `{nodes?}` — give each build node with drafts its project and move the drafts in; starts nothing. Answers `warning` when the plan's review hasn't run, is still out, or read an older draft — it never refuses for it |
 | POST / DELETE | `/api/projects/:id/done` | Mark done `{retro?}` — stamps `project.doneAt` and launches the retro (one `/retro` session over the project's sessions) unless `retro: false` / reopen |
 | POST / DELETE | `/api/projects/:id/retro` | Run (or rerun) the retro / cancel it |
 | POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?}]}` |
@@ -78,7 +77,6 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/monitors/:key/runs` | Run it: a new project of mode `monitor` and one Opus `/jmonitor-run` session (409 for a draft or while one is out) |
 | POST | `/api/projects/:id/monitor-run/report` | The run reports back `{status?, summary?, headOid?, findings: [{fingerprint?, severity?, priority?, priorityWhy?, title, detail?, evidence?, suggestion?, url?, where?}]}` — each finding a record-only ticket, new or recurring, tagged `priority:critical\|high\|medium\|low` (the run's triage; read off the severity when left out). `DELETE /api/projects/:id/monitor-run` cancels the run |
 | GET / POST | `/api/projects/:id/monitor-run/promote` | **Move to build**: what a move would work with (`findings` with `movable`, `counts` and the new project's `titles` per level) / make a NEW build project and file the findings at a priority and up on it as `bug` tickets `{level: critical\|high\|medium\|low\|all, ticketKeys?, title?, agency?: afk\|hitl}` → `{project, sent, already, refused}` — never into an existing project, and copies: the findings stay on the run and record the ticket they became; one whose work ticket is still open files nothing |
-| GET / POST | `/api/projects/:id/findings/send-back` | Where a plan review's findings go back to / send `{ticketKeys}`: HITL `decision` tickets on its plan (409 when not offered — any other project) |
 | GET | `/api/today/github?repo=` | My open PRs with CI rolled up + PRs waiting on my review, via `gh` (drafts left out unless `&drafts=1`; cached — `&force=1` reads GitHub now) |
 | GET / POST | `/api/docs` | List / create docs |
 | GET / PATCH / DELETE | `/api/docs/:id` | One doc record (id or key) — metadata only; content is at `/api/documents/<documentKey>` |
@@ -162,10 +160,10 @@ auto mode and a `/jimplement` dispatch are 409 there. Run them with
 `POST /api/projects/:id/outcome {confirm: true}` (both in the table above; see
 **Research tickets** below for the findings document, follow-ups and the done-gate).
 
-A **plan review** project (mode `planreview`) reviews one plan's spec and ticket plan before
-its builds run: `POST /api/projects {"mode": "planreview", "plan": "PROJ-8"}` (title optional,
-the repo is the plan's; 409 unless `plan` is a plan project). A project can't be PATCHed into
-or out of that mode.
+Mode `planreview` (a plan review project) is retired: `POST /api/projects {"mode": "planreview"}`
+is a 400. A plan reviews its own spec and ticket plan instead — `POST /api/projects/:id/reviews`
+on the plan (its Ticket plan tab's **Start review**). A project can't be PATCHed into or out of
+that mode.
 
 `PATCH /api/projects/:id` accepts the same fields; omitted fields are untouched. It also
 takes `integrationBase` — the branch the integration branch was cut from and the roll-up
@@ -251,10 +249,10 @@ never dispatched. Approve (`POST /api/projects/:id/ticket-plan/approve`) moves i
 build project and clears `plannedFor`; PATCHing `plannedFor: null` makes it a plain ticket.
 `/api/import` takes `plannedFor` per ticket too.
 
-**Sent back.** A review finding sent back (`POST /api/projects/:id/findings/send-back`)
+**Sent back.** Send back is retired. A review finding sent back while it was offered
 carries read-only `sentBack: {ticketId, ticketKey, projectId, at}` — the ticket it became,
-labelled `review:sent-back`: a HITL `decision` on the plan a plan review read. Older PR review
-findings may point at an AFK `bug` on a build; PR reviews no longer send back.
+labelled `review:sent-back`: a HITL `decision` on the plan a plan review read, or an AFK
+`bug` on a build for older PR review findings.
 
 **Research tickets.** On a research project, `PATCH {findingsDoc: "DOC-n"}` records the
 ticket's findings document — a doc on the same project whose pool document is tagged

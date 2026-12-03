@@ -5,6 +5,7 @@ export default defineEventHandler(async (event) => {
   const body = await readBody<Partial<Project>>(event)
   // A new project names its type: no mode, or one jTicket doesn't know, is
   // refused rather than made a build (newProjectMode, server/utils/store.ts).
+  // So is 'planreview', retired: a plan reviews its own spec and ticket plan.
   const chosen = newProjectMode(body?.mode)
   if (chosen.problem !== undefined) throw createError({ statusCode: 400, statusMessage: chosen.problem })
   const mode = chosen.mode
@@ -16,17 +17,6 @@ export default defineEventHandler(async (event) => {
   if (mode === 'prreview') {
     setResponseStatus(event, 201)
     return createUnattachedReviewProject({ repo: body.repo, title: body.title, description: body.description })
-  }
-  // A plan review project (the create modal's Plan review type) is made
-  // pointed at its plan — `plan`, a plan project's key or id — in that plan's
-  // codebase. The title is optional: left blank, the plan names it.
-  if (mode === 'planreview') {
-    const store = loadStore()
-    const plan = planProjectRef(store, (body as { plan?: unknown }).plan)
-    const project = createPlanReviewProject(store, { plan, title: body.title, description: body.description })
-    saveStore(store)
-    setResponseStatus(event, 201)
-    return project
   }
   // A research project (the create modal's Research type, or the planned /to-jresearch skill)
   // always belongs to a codebase and carries its outcome instruction.

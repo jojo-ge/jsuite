@@ -391,7 +391,7 @@ const projectLink = computed(() =>
                   Filed by the consensus session for {{ review.consensus.loop ? `auto loop ${review.consensus.loop}` : 'the project' }}.
                 </p>
                 <p v-else-if="review.agreement" class="mt-1 text-xs text-muted">
-                  <template v-if="review.subject?.kind === 'plan'">Filed as the findings landed — record-only tickets, never dispatched. Send them back to the plan from</template>
+                  <template v-if="review.subject?.kind === 'plan'">Filed on the plan as the findings landed — HITL decision tickets to settle before Approve. Rerun the review from</template>
                   <template v-else>Filed as the findings landed. Post them to the PR — or have the jButton fix them locally — from</template>
                   <NuxtLink v-if="projectLink" :to="projectLink" class="text-primary hover:underline">{{ projectKey }}'s Review tab</NuxtLink><template v-else>the project's Review tab</template>.
                 </p>

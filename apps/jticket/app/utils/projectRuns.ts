@@ -13,7 +13,8 @@
 //   a research run that ended with tickets filed during it (an agent's
 //     follow-ups, a carryover): nothing is running, but the project waits on
 //     the operator — prune, then Run research again, or dismiss
-//   a review still out — PR review and plan review projects
+//   a review still out — PR review projects, and a plan's review of its own
+//     spec and ticket plan (a retired plan review project's too)
 //   a session of jTicket's own out: building the run plan, drafting the
 //     ticket plan, collecting the retro, producing a research project's
 //     outcome (read before a research run's follow-ups: pressing Produce
@@ -134,9 +135,9 @@ function outcomeJob(project: Project): { label: string; doing: string; since: st
   return out ? { label: 'Producing outcome', doing: 'A session is reading the findings and producing what the outcome instruction asks for.', since: out.startedAt } : null
 }
 
-/** A review project's review still out — its last run, while it is running. */
+/** A review still out — a PR review project's, or a plan's review of itself — its last run, while it is running. */
 function reviewOut(project: Project): ReviewOut | null {
-  const subject = project.mode === 'prreview' ? 'pr' : project.mode === 'planreview' ? 'plan' : null
+  const subject = project.mode === 'prreview' ? 'pr' : project.mode === 'plan' || project.mode === 'planreview' ? 'plan' : null
   if (!subject) return null
   const runs = subject === 'pr' ? coercePrReview(project.prReview)?.runs : coercePlanReview(project.planReview)?.runs
   const last = runs?.at(-1)

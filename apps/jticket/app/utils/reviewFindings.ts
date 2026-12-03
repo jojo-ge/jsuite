@@ -81,7 +81,7 @@ export const isFindingTicket = (t: Labelled) => !!t.finding || t.labels.includes
  */
 export const isRecordOnly = (t: Labelled, projectMode: string | null | undefined) => isDraftTicket(t) || isRecordOnlyMode(projectMode)
 
-/** The modes whose every ticket is a record: a plan review's (a plan, before its builds run) and a monitor run's (what the run found). */
+/** The modes whose every ticket is a record: a retired plan review project's (what its review found in a plan) and a monitor run's (what the run found). A plan's own review files decisions on the plan instead — work, not records. */
 export const isRecordOnlyMode = (mode: string | null | undefined) => mode === 'planreview' || mode === 'monitor'
 
 /** Why a ticket can't be dispatched — it is record-only — or '' when the rule doesn't apply. */
@@ -90,7 +90,7 @@ export function recordOnlyError(ticket: Labelled & { key: string }, project: { k
   if (isDraftTicket(ticket)) return draftError(ticket, project)
   if (project?.mode === 'monitor') return monitorRecordError(ticket, project)
   return isFindingTicket(ticket)
-    ? `${ticket.key} is a review finding on ${project!.key} — a record of what the review found in the plan, not work: it has no hand-off and is never dispatched (Send back makes it a decision ticket on the plan)`
+    ? `${ticket.key} is a review finding on ${project!.key} — a record of what the review found in the plan, not work: it has no hand-off and is never dispatched (plan review projects are retired — the plan reviews itself now, and its findings land on it as decision tickets)`
     : `${ticket.key} is a note on ${project!.key}, a plan review project — its tickets record what the review found in a plan, they are not work: it has no hand-off and is never dispatched`
 }
 

@@ -38,7 +38,7 @@ pnpm dev          # http://localhost:43000
 ## Data model
 
 - **Project** — `{ key: "PROJ-1", title, description, mode, repo, integrationBranch }`. Top-level grouping; contains tickets.
-  - `mode`: `standard` (plain tracker) · `plan` (see **Plan mode** below — the `description` *is* the map body) · `todo` (a codebase's todo list, one per repo) · `predeploy` (suspected bugs reproduced before a deploy) · `prreview` (one GitHub PR, reviewed) · `planreview` (one plan's spec and ticket plan, reviewed before its builds run — `planReview: { planProjectId, runs }`, see **Graphs** below) · `research` (research questions as tickets, always in a codebase — `research: { outcome }`, the free-form outcome instruction; `app/utils/research.ts`). The two review modes are record-only and live on the Reviews board. The UI shows the mode as the project's **type** and calls `standard` **Build**, `prreview` **Review** and `planreview` **Plan review** (wording only — `app/utils/projectType.ts`). The mode picks which prompt a ticket's herdr hand-off fires — `/jimplement`, `/jplan`, `/jreproduce`, `/jresearch` (a research ticket: read-only, one findings document, no branch or PR; the jButton and run plans refuse research projects, which run with **Run research** — see **Research projects** below).
+  - `mode`: `standard` (plain tracker) · `plan` (see **Plan mode** below — the `description` *is* the map body) · `todo` (a codebase's todo list, one per repo) · `predeploy` (suspected bugs reproduced before a deploy) · `prreview` (one GitHub PR, reviewed) · `planreview` (retired — a new one is a 400; a plan reviews its own spec and ticket plan, see **Plan review** below) · `research` (research questions as tickets, always in a codebase — `research: { outcome }`, the free-form outcome instruction; `app/utils/research.ts`). The two review modes are record-only and live on the Reviews board. The UI shows the mode as the project's **type** and calls `standard` **Build**, `prreview` **Review** and `planreview` **Plan review** (wording only — `app/utils/projectType.ts`). The mode picks which prompt a ticket's herdr hand-off fires — `/jimplement`, `/jplan`, `/jreproduce`, `/jresearch` (a research ticket: read-only, one findings document, no branch or PR; the jButton and run plans refuse research projects, which run with **Run research** — see **Research projects** below).
   - `repo` / `integrationBranch`: the optional GitHub link — see **GitHub** below. Both `""` when unset.
   - `integrationBase`: the branch the integration branch was cut from and the roll-up PR targets — `""` = the repo's default branch, or another build's integration branch when this build is **stacked** on it (see **Graphs** below).
 - **Ticket** — `{ key: "TICK-1", title, description, acceptanceCriteria[], type, status, projectId, assignee, labels[], resolution, blockedBy[], completedAt }`
@@ -51,7 +51,7 @@ pnpm dev          # http://localhost:43000
   - `blockedBy`: ids of tickets that must finish first
   - `completedAt`: ISO timestamp of when the ticket last became `done`; `null` while unfinished. **Set by the server on the status change, never by the caller** — PATCHing it is ignored. Re-saving an already-done ticket keeps the original stamp, so fixing a resolution doesn't move it up the `?finished=true` order; moving a ticket out of `done` clears it, and moving it back stamps afresh. Tickets finished before the field existed were backfilled from `updatedAt`.
   - `plannedFor`: on a Plan project's ticket-plan **draft**, the id of the proposed build node it will move into; `null` on every other ticket. A draft is off the frontier and never dispatched.
-  - `sentBack`: on a review finding that was sent back, `{ ticketId, ticketKey, projectId, at }` — the ticket it became (on a plan review's plan; on a build for older PR review findings).
+  - `sentBack`: on a review finding sent back while Send back was offered (it is retired), `{ ticketId, ticketKey, projectId, at }` — the ticket it became (on a plan review's plan; on a build for older PR review findings).
   - `findingsDoc`: on a research ticket, `{ docId, docKey, documentKey, url, at }` — the findings document its `/jresearch` session published on the project (tagged `research`), set with `PATCH {findingsDoc: "DOC-n"}`; `null` otherwise. A research ticket can't be marked done until this document passes the sources check (409 otherwise — `findingsGate`).
   - `followUpOf`: on a follow-up research ticket, `{ ticketId, ticketKey }` — the ticket on the same research project whose findings led to it (`POST {followUpOf: "TICK-n"}`; labelled `research:follow-up`); `null` otherwise. Both are cleared when a ticket moves out of its project (`app/utils/researchTickets.ts`).
   - GET responses also attach derived booleans **`blocked`**, **`claimed`**, **`frontier`** (never persisted). `frontier` means takeable *here*: on a shared project a ticket the peer owns, or one mid-ownership-transfer, is read-only and undispatchable on this machine, so it never reads as frontier.
@@ -648,24 +648,19 @@ ticket facts and make no graph.
   each non-trivial one. Drafts are record-only and editable in the tab.
   **Approve** (`POST …/ticket-plan/approve`) creates the build projects and
   moves the drafts in; it starts and enters nothing.
-- **Plan review.** A plan review project (mode `planreview`; the create
-  modal's **Plan review** type, `POST /api/projects {mode: "planreview",
-  plan}`, or Move on into a proposed plan review node, which points it at the
-  plan before it) reviews one plan before its builds run. Its Review tab's
-  **Start review** (`POST /api/projects/:id/reviews {reviewers?}`,
-  `startPlanReview` in `server/utils/planReview.ts`) runs one agreement review
-  whose subject is the plan — no branch, worktree or diff: 2–4 reviewers run
-  `/jplan-review` over the plan's map, resolutions, docs, ticket plan and the
-  code, `/jreview-consensus` keeps what they all raised, and the findings land
-  as record-only tickets. It is refused while the ticket plan is being drafted
-  and for a plan with nothing to read. One with no plan yet picks it on its
-  Review tab (`POST /api/projects/:id/plan-review {plan}`).
-- **Send back.** A plan review's **Send back** (Review tab;
-  `POST /api/projects/:id/findings/send-back {ticketKeys}`) turns the picked
-  finding tickets into HITL `decision` tickets on its plan, in a graph or not
-  (`review:sent-back`; the finding records it in `sentBack`). Decide them
-  there, then **Rerun review**. A PR review sends nothing back: a build's own
-  reviews file their findings on the build.
+- **Plan review.** A plan reviews its own spec and ticket plan before
+  Approve: the Ticket plan tab's **Start review** (also on its Review tab;
+  `POST /api/projects/:id/reviews {reviewers?}` on the plan, `startPlanReview`
+  in `server/utils/planReview.ts`) runs one agreement review whose subject is
+  the plan — no branch, worktree or diff: 2–4 reviewers run `/jplan-review`
+  over the plan's resolutions, docs, ticket plan and the code,
+  `/jreview-consensus` keeps what they all raised, and each finding lands on
+  the plan as a HITL `decision` ticket. It is refused while the ticket plan is
+  being drafted and for a plan with nothing to read. **Approve** says when the
+  review hasn't run, is still out, or read an older draft (the spec or a draft
+  changed after it started) — and approves all the same. Plan review projects
+  (mode `planreview`) and **Send back** are retired; one stored before still
+  loads.
 
 ## Pointing the `to-tickets` skill here
 

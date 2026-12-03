@@ -203,7 +203,10 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
 `/api/projects/:id/ticket-plan` (409 on a non-plan project):
 - `GET` → `{project, graph, planNodeId, drafts, building, builds: [{nodeId,
   title, note, proposed, project, after, reviews, layer, drafts}], reviews,
-  unplaced, problems}`.
+  unplaced, problems, review}` — `review` is the plan's review of its own spec
+  and ticket plan (below): `{status: none|running|stale|current, run, runs,
+  warning, findings: {open, total}}`; `stale` = the spec or a draft changed
+  after the last review that came back started.
 - `POST …/graph` — get-or-create the plan's graph → `{graph, planNodeId,
   created}` (201 when made).
 - `POST …/build` (202 `{agent, paneId, graph}`; 409 without a repo, on a shared
@@ -213,20 +216,17 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
   `project.ticketPlanBuild`. It reports back with `POST …/built {summary?}` →
   `{wasBuilding, summary, plan}`.
 - `POST …/approve {nodes?}` → `{approved: [{nodeId, project, created, moved,
-  notes}], plan}` — each build node with drafts gets its project and its drafts
+  notes}], plan, warning}` — each build node with drafts gets its project and its drafts
   move in (`projectId` ← the build, `plannedFor` ← null; blockers carry over).
-  Starts and enters nothing; review nodes stay proposed. 409 shared, drafting,
+  Starts and enters nothing; review nodes stay proposed. `warning` is the
+  plan's review state before approving (never run, still out, or read an
+  older draft; '' when current) — it warns, never refuses. 409 shared, drafting,
   in no graph, or nothing to approve.
 
-**Send back** (`app/utils/reviewHandoff.ts`, `server/utils/reviewHandoff.ts`):
-`GET /api/projects/:id/findings/send-back` → `{offered, why, graph, target,
-ticketType}`. Offered only on a plan review project whose plan still exists,
-graph or not; each finding becomes a HITL `decision` on the plan. `POST …
-{ticketKeys}` → `{target, sent: [{key, ticketKey}], already, refused}`, 409
-when not offered. Every new ticket is labelled `review:sent-back`; the finding
-records it in `ticket.sentBack {ticketId, ticketKey, projectId, at}`, and one
-already sent files nothing new. Starts nothing. A PR review sends nothing back
-(what older ones sent to a build keeps its label and link).
+**Send back** is retired: no review sends findings to another project. What
+was sent while it was offered keeps its `review:sent-back` label and the
+finding's `ticket.sentBack {ticketId, ticketKey, projectId, at}`, shown beside
+the finding on the Review tab (`app/utils/reviewHandoff.ts`).
 
 **Analytics** (passive — nothing is reported by agents): `GET /api/analytics`
 (`?repo=` path or slug, `?from=`/`?to=` ISO dates on dispatch time, `?rows=1`
@@ -619,42 +619,36 @@ body}` (human-only; the old `{findingIds}` body is refused): one GitHub review
 via `gh api`, event `COMMENT` always; "posted" is stamped on each ticket
 (`finding.postedAt`, label `pr:posted`).
 
-## Plan review projects
+## A plan's review of its own spec and ticket plan
 
-Mode `planreview` ("Plan review") — one plan project's spec and ticket plan,
-reviewed before its builds run, never changed (`app/utils/planReview.ts`,
-`server/utils/planReview.ts`). Its tickets are record-only (never frontier, every dispatch path answers 409); it sits on the
-Reviews board beside the PR review projects, off the type pages. State
-`project.planReview` = `{planProjectId ('' = none picked yet), runs}` — one run
-per review started (`n`, `status`, `reviewKey`, `verdict?`, `drafts`,
+A plan reviews its own spec and ticket plan before Approve, never changing
+either (`app/utils/planReview.ts`, `server/utils/planReview.ts`). State
+`project.planReview` on the plan = `{planProjectId (the plan itself), runs}` —
+one run per review started (`n`, `status`, `reviewKey`, `verdict?`, `drafts`,
 `builds` — the ticket plan's size then, `startedAt`, `endedAt`).
-- `POST /api/projects {mode: "planreview", plan, title?, description?}` — the
-  create modal's **Plan review** type (its plan picker); `plan` is a plan
-  project's key or id (400 without, 404 unknown, 409 not a plan); the repo is
-  the plan's. `PATCH /api/projects/:id` refuses a `mode` change into or out of
-  `planreview` (400).
-- `POST /api/projects/:id/plan-review {plan}` — pick or change the plan (one
-  made by a graph node with no plan before it, or whose plan was deleted);
-  starts nothing; 409 once it has reviewed another plan that still exists, or
-  on the peer side of a share.
-- `POST /api/projects/:id/reviews {reviewers?}` — Start / Rerun review
-  (`startPlanReview`): 2–4 reviewers (default 3) on Opus 5.5 high, `agreement:
-  {loop}`, `verify: true`, `subject: {kind: 'plan', projectKey}` — no branch,
-  PR, base, worktree or head sha. 409 while the last review is still out, while
-  a session is drafting the plan's ticket plan, for a plan with no repo, or one
-  with no ticket plan and no docs; 404 when the plan is gone.
+- `POST /api/projects/:id/reviews {reviewers?}` on a plan — the Ticket plan
+  tab's (and the Review tab's) Start / Rerun review (`startPlanReview`): 2–4
+  reviewers (default 3) on Opus 5.5 high, `agreement: {loop}`, `verify: true`,
+  `subject: {kind: 'plan', projectKey}`, `project` = the plan — no branch, PR,
+  base, worktree or head sha. 409 while the last review is still out, while a
+  session is drafting the ticket plan, on the peer side of a share, for a plan
+  with no repo, or one with no ticket plan and no docs.
 Each reviewer runs `/jplan-review` in the main checkout (never the codebase's
-own review skill): it reads the plan through jTicket — map, resolutions, docs
-(the spec is the `spec`-labelled one), the ticket plan — and the code read-only,
+own review skill): it reads the plan through jTicket — resolutions, docs (the
+spec is the `spec`-labelled one), the ticket plan — and the code read-only,
 and publishes its report through `/jreview-report` (plan variant: `BASE: plan
-PROJ-n`). The watcher, `/jreview-consensus` (its plan-review section) and the
-filing of findings as tickets are the PR review's (record-only here). Send back files
-the picked findings as HITL `decision` tickets on the plan (above). In a graph,
-Move on into a proposed plan review node creates the project pointed at the
-plan directly before it (else none yet; an existing plan review of that plan
-in no graph is linked instead); the briefing before it shows the plan's
-drafts, proposed builds, spec doc and drafting in progress, and the briefing
-before a build shows an upstream plan review's verdict and open findings.
+PROJ-n`). The watcher and `/jreview-consensus` (its plan-review section) are
+the PR review's; jTicket files each agreed finding on the plan as a HITL
+`decision` ticket (`review:finding`, acceptance: the decision made and the spec
+and ticket plan revised; a rerun updates the open one). Approve reads the runs
+(`planReviewApproveState`): it warns when none came back, one is still out, or
+the spec or a draft changed after the last one started.
+
+Plan review projects (mode `planreview`) are retired: `POST /api/projects
+{mode: "planreview"}` is a 400, `PATCH` refuses a `mode` change into or out of
+it, and a review started on one is a 409. One stored before still loads on the
+Reviews board, its tickets record-only; an older graph's plan review node still
+briefs the build after it with that review's verdict and open findings.
 
 ## Research projects
 
@@ -941,7 +935,7 @@ PR's base; a branch not checked out is reviewed in a detached worktree),
 `project: KEY`, `reviewers` (4 by default; 2 for consensus), `consensus:
 {projectKey, loop}`, `pass: 'architecture'`, `context.review` — or, from a PR
 review project, `pr: N`, `agreement: {loop}`, `verify: true`, `context: {brief:
-DOC-n, checks: [TICK-n]}` — or, from a plan review project, `subject: {kind:
+DOC-n, checks: [TICK-n]}` — or, for a plan's own review, `subject: {kind:
 'plan', projectKey: PROJ-n}` (no branch or target; stored with the plan's
 `title`). Returns `{key, path: "/reviews/<key>"}`.
 `GET /api/reviews?orphaned=1` lists the reviews no project's Review tab shows

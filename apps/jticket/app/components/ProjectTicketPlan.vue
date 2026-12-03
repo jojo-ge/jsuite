@@ -9,9 +9,18 @@
 // work: off the board and never dispatched. The human moves, edits and
 // deletes them, then approves — which creates each build's project and moves
 // its drafts in. Approve starts nothing and enters nothing.
+//
+// Before Approve the plan reviews its own spec and ticket plan: Start review
+// sends 2–4 reviewers and a consensus session over them (POST
+// /api/projects/:id/reviews — app/utils/planReview.ts), and the agreed
+// findings land on this plan as decision tickets. Approve says when that
+// review hasn't run, is still out, or read an older draft — and approves all
+// the same.
 import type { TicketPlanBuild, TicketPlanProblem, TicketPlanReview, TicketPlanView, DraftView } from '~/utils/ticketPlan'
 import { noteMarkdown, type GraphView } from '~/utils/graphs'
 import type { Project, Ticket, TicketType } from '~/composables/useTracker'
+import type { PlanReviewView } from '~/utils/planReview'
+import { REVIEW_REVIEWER_ITEMS, REVIEW_REVIEWERS_DEFAULT } from '~/utils/prReview'
 
 const props = defineProps<{ project: Project }>()
 
@@ -19,6 +28,7 @@ interface Plan extends TicketPlanView {
   project: { id: string; key: string; title: string; mode: string; repo: string }
   graph: GraphView | null
   building: { agent: string; paneId: string; startedAt: string } | null
+  review: PlanReviewView
 }
 
 const toast = useToast()
@@ -84,7 +94,7 @@ function draftMenu(d: DraftView, from: string) {
 }
 
 // ── The button: draft / cancel ──
-const busy = ref<'' | 'build' | 'cancel' | 'approve'>('')
+const busy = ref<'' | 'build' | 'cancel' | 'approve' | 'review'>('')
 const buildBlocker = computed(() => (props.project.repo ? '' : 'This plan has no repo — set one first; the session reads the code to size the builds.'))
 async function draft() {
   const n = plan.value?.drafts ?? 0
@@ -113,6 +123,41 @@ async function cancel() {
   }
 }
 
+// ── The plan's review of its own spec and ticket plan ──
+const { available: herdrUp } = useHerdr()
+const reviewers = ref(REVIEW_REVIEWERS_DEFAULT)
+const review = computed(() => plan.value?.review ?? null)
+const reviewRunning = computed(() => review.value?.status === 'running')
+const reviewLink = (key: string) => `/projects/${props.project.key}?tab=review&review=${key}`
+const REVIEW_STATUS = {
+  none: { color: 'warning', icon: 'i-lucide-circle-dashed', label: 'Not reviewed' },
+  running: { color: 'primary', icon: 'i-lucide-loader-circle', label: 'Review running' },
+  stale: { color: 'warning', icon: 'i-lucide-history', label: 'Reviewed an older draft' },
+  current: { color: 'success', icon: 'i-lucide-circle-check', label: 'Reviewed' },
+} as const
+const reviewBlocker = computed(() => {
+  if (!props.project.repo) return 'This plan has no repo — set one first; the reviewers read the code the plan changes.'
+  if (building.value) return 'A session is drafting the ticket plan — review it once that session reports back.'
+  return ''
+})
+async function startReview() {
+  busy.value = 'review'
+  try {
+    const res = await $fetch<{ key: string }>(`/api/projects/${props.project.id}/reviews`, { method: 'POST', body: { reviewers: reviewers.value } })
+    toast.add({
+      title: review.value?.runs ? 'Rerunning the plan review' : 'Plan review started',
+      description: `${reviewers.value} reviewers going into herdr against the spec and the drafts as they are now — the verdict lands on the Review tab, the findings on this plan as decision tickets.`,
+      icon: 'i-lucide-scan-search',
+      actions: [{ label: 'Follow it', onClick: () => { navigateTo(reviewLink(res.key)) } }],
+    })
+  } catch (err) {
+    fail('Plan review', err)
+  } finally {
+    busy.value = ''
+    await Promise.all([refreshTracker(), refresh()])
+  }
+}
+
 // ── Approve ──
 const approvable = computed(() => (plan.value?.builds ?? []).filter((b) => b.drafts.length))
 async function approve(only?: TicketPlanBuild) {
@@ -120,14 +165,20 @@ async function approve(only?: TicketPlanBuild) {
   const made = builds.filter((b) => b.proposed).length
   const moved = builds.reduce((n, b) => n + b.drafts.length, 0)
   const what = only ? `“${only.title}”` : `${builds.length} build${builds.length === 1 ? '' : 's'}`
-  if (!window.confirm(`Approve ${what}? ${made ? `${made} build project${made === 1 ? ' is' : 's are'} created and ` : ''}${moved} draft${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''} into ${builds.length === 1 ? 'it' : 'them'}. Nothing starts: you move on into each build from its graph when you're ready.`)) return
+  const warning = review.value?.warning ? `${review.value.warning} You can approve anyway.\n\n` : ''
+  if (!window.confirm(`${warning}Approve ${what}? ${made ? `${made} build project${made === 1 ? ' is' : 's are'} created and ` : ''}${moved} draft${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''} into ${builds.length === 1 ? 'it' : 'them'}. Nothing starts: you move on into each build from its graph when you're ready.`)) return
   busy.value = 'approve'
   try {
-    const res = await $fetch<{ approved: Array<{ project: { key: string }; moved: string[] }> }>(`/api/projects/${props.project.id}/ticket-plan/approve`, {
+    const res = await $fetch<{ approved: Array<{ project: { key: string }; moved: string[] }>; warning: string }>(`/api/projects/${props.project.id}/ticket-plan/approve`, {
       method: 'POST',
       body: only ? { nodes: [only.nodeId] } : {},
     })
-    toast.add({ title: 'Ticket plan approved', description: res.approved.map((a) => `${a.project.key}: ${a.moved.length} ticket${a.moved.length === 1 ? '' : 's'}`).join(' · '), icon: 'i-lucide-check' })
+    toast.add({
+      title: 'Ticket plan approved',
+      description: [res.approved.map((a) => `${a.project.key}: ${a.moved.length} ticket${a.moved.length === 1 ? '' : 's'}`).join(' · '), res.warning].filter(Boolean).join(' — '),
+      color: res.warning ? 'warning' : 'success',
+      icon: 'i-lucide-check',
+    })
   } catch (err) {
     fail('Approve', err)
   } finally {
@@ -169,7 +220,7 @@ const blockerColor = (where: string) => (where === 'done' ? 'success' : where ==
               {{ plan?.drafts ? 'Draft again' : 'Draft ticket plan' }}
             </UButton>
           </UTooltip>
-          <UTooltip text="Creates each build's project and moves its drafts in. Starts nothing.">
+          <UTooltip :text="review?.warning ? `${review.warning} Approve still works.` : 'Creates each build\'s project and moves its drafts in. Starts nothing.'">
             <UButton icon="i-lucide-check-check" color="success" size="sm" :loading="busy === 'approve'" :disabled="!approvable.length || !!busy" @click="approve()">Approve</UButton>
           </UTooltip>
         </template>
@@ -179,6 +230,54 @@ const blockerColor = (where: string) => (where === 'done' ? 'success' : where ==
     <div v-if="status === 'pending' && !plan" class="py-12 text-center text-sm text-muted">Loading…</div>
 
     <template v-else-if="plan">
+      <!-- The plan reviews its own spec and ticket plan before Approve -->
+      <section class="rounded-lg border px-4 py-3" :class="review && review.status !== 'current' ? 'border-warning/50' : 'border-default'">
+        <div class="flex flex-wrap items-end gap-3">
+          <div class="min-w-0 flex-1 space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <UIcon name="i-lucide-scan-search" class="size-4 text-muted" />
+              <span class="font-medium">Review of the spec and ticket plan</span>
+              <UBadge
+                v-if="review"
+                :color="REVIEW_STATUS[review.status].color"
+                variant="subtle"
+                size="sm"
+                :icon="REVIEW_STATUS[review.status].icon"
+                :ui="reviewRunning ? { leadingIcon: 'animate-spin' } : undefined"
+              >
+                {{ REVIEW_STATUS[review.status].label }}
+              </UBadge>
+              <NuxtLink v-if="review?.run" :to="reviewLink(review.run.reviewKey)" class="font-mono text-xs text-muted hover:underline">
+                {{ review.run.reviewKey }}<template v-if="review.run.verdict"> · {{ review.run.verdict }}</template>
+              </NuxtLink>
+              <NuxtLink v-if="review?.findings.total" :to="`/projects/${project.key}`" class="text-xs text-muted hover:underline">
+                {{ review.findings.open }} of {{ review.findings.total }} finding{{ review.findings.total === 1 ? '' : 's' }} open on the board
+              </NuxtLink>
+            </div>
+            <p class="text-xs text-muted">
+              <template v-if="review?.warning">{{ review.warning }} Approve still works. </template>
+              Each reviewer reads the plan's decisions, spec and drafts and the code they change, read-only; a consensus session
+              keeps what every reviewer raised, verifies each and judges whether the builds can run as planned. The findings
+              land on this plan as decision tickets — settle them, revise the drafts, and rerun.
+            </p>
+          </div>
+          <UFormField label="Reviewers" class="w-36">
+            <USelect v-model="reviewers" :items="REVIEW_REVIEWER_ITEMS" value-key="value" :disabled="reviewRunning" class="w-full" />
+          </UFormField>
+          <UTooltip :text="reviewBlocker || (herdrUp ? '' : 'herdr isn\'t running — start it first, or the reviewers can\'t be dispatched.')" :disabled="!reviewBlocker && herdrUp">
+            <UButton
+              :icon="review?.runs ? 'i-lucide-refresh-cw' : 'i-lucide-scan-search'"
+              size="sm"
+              :loading="busy === 'review'"
+              :disabled="reviewRunning || !!reviewBlocker || !herdrUp || !!busy"
+              @click="startReview"
+            >
+              {{ review?.runs ? 'Rerun review' : 'Start review' }}
+            </UButton>
+          </UTooltip>
+        </div>
+      </section>
+
       <div v-if="!plan.builds.length && !plan.unplaced.length && !approvedBuilds.length" class="rounded-lg border border-dashed border-default px-4 py-10 text-center text-sm text-muted">
         No ticket plan yet. Resolve the plan's tickets first, then draft one: the session proposes the builds and their tickets here for you to edit and approve.
       </div>

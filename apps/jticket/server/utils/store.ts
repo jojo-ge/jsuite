@@ -72,10 +72,10 @@ export type LocalPrStatus = 'open' | 'conflicted' | 'merged' | 'closed'
 // tickets (app/utils/prReview.ts). Those can be fixed locally — from the
 // board, or by the jButton's loop — as local PRs merged into that mirror;
 // nothing is pushed. No run plan.
-// In 'planreview' mode the project reviews one plan project's spec and ticket
-// plan (`planReview.planProjectId`) before its builds run, on the same
-// engine with no diff; its findings are record-only tickets, and Send
-// back makes them decision tickets on the plan (app/utils/planReview.ts).
+// 'planreview' is retired: such a project reviewed one plan project's spec
+// and ticket plan before its builds run. A plan reviews its own now, from its
+// Ticket plan tab (app/utils/planReview.ts), so none is made any more; one
+// stored before still loads, read-only in what it can start.
 // In 'monitor' mode the project is ONE run of a codebase's monitor
 // (`monitorRun`): made only by running the monitor (POST
 // /api/monitors/:key/runs), it holds what that run reported — its findings as
@@ -92,6 +92,7 @@ const PROJECT_MODES: ProjectMode[] = ['plan', 'todo', 'predeploy', 'prreview', '
 // loads as 'standard', as it always has. A NEW project gets no such fallback
 // (newProjectMode, below).
 export function coerceProjectMode(mode: unknown): ProjectMode {
+  if (mode === 'planreview') return 'planreview'
   return newProjectMode(mode).mode ?? 'standard'
 }
 
@@ -99,7 +100,9 @@ export function coerceProjectMode(mode: unknown): ProjectMode {
 // one. 'todo' and 'monitor' are known (newProjectMode accepts them, and the
 // create route answers a monitor with its own 400) but each has its own way
 // in — POST /api/projects/todo, running the monitor — so they aren't offered.
-export const NEW_PROJECT_MODES: ProjectMode[] = ['standard', 'plan', 'research', 'predeploy', 'prreview', 'planreview']
+// 'planreview' is retired and refused (newProjectMode says where a plan's
+// review is now).
+export const NEW_PROJECT_MODES: ProjectMode[] = ['standard', 'plan', 'research', 'predeploy', 'prreview']
 
 // The mode a NEW project is made with — POST /api/projects and the import's
 // project entries. Unlike coerceProjectMode (which keeps stored projects,
@@ -112,6 +115,7 @@ export function newProjectMode(mode: unknown): { mode: ProjectMode; problem?: un
   // Plan mode's old name: stores, bundles, peers and API callers from before
   // the rename still say 'wayfinder'.
   if (mode === 'wayfinder') return { mode: 'plan' }
+  if (mode === 'planreview') return { problem: `plan review projects are retired — a plan reviews its own spec and ticket plan: Start review on the plan's Ticket plan tab (POST /api/projects/PROJ-n/reviews on the plan). Choose ${valid}` }
   if (mode === 'standard' || PROJECT_MODES.includes(mode as ProjectMode)) return { mode: mode as ProjectMode }
   return { problem: `unknown project mode ${JSON.stringify(mode)} — ${valid}` }
 }
@@ -180,8 +184,9 @@ export interface Project {
   // A PR review project's pull request and the reviews it has started
   // (app/utils/prReview.ts). Absent/null on every other mode. Machine-local.
   prReview?: PrReview | null
-  // A plan review project's plan and the reviews it has started
-  // (app/utils/planReview.ts). Absent/null on every other mode. Machine-local.
+  // A plan's reviews of its own spec and ticket plan (app/utils/planReview.ts;
+  // a retired plan review project's are here too). Absent/null until one is
+  // started. Machine-local.
   planReview?: PlanReview | null
   // A monitor project's run: which monitor, how it came out, what has gone
   // since the run before (app/utils/monitors.ts). Absent/null on every other
@@ -278,9 +283,9 @@ export interface Ticket {
   // verification verdict, and when it was posted to the PR. In a PR review
   // project every ticket is record-only — never dispatched.
   finding?: TicketFinding
-  // Set on a finding ticket Send back turned into a ticket elsewhere
-  // (app/utils/reviewHandoff.ts) — the ticket it became: on a plan review's
-  // plan, or, sent when PR reviews could, on the build before one in a graph.
+  // Set on a finding ticket Send back turned into a ticket elsewhere, while
+  // Send back was offered (app/utils/reviewHandoff.ts; retired) — the ticket
+  // it became: on a plan review's plan, or on the build before a PR review.
   sentBack?: TicketSentBack | null
   // Set on a ticket a monitor run's finding became (app/utils/monitors.ts):
   // its fingerprint, severity, the priority the run triaged it as and whether
