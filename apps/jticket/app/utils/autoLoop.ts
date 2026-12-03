@@ -147,6 +147,17 @@
 // stop asked for starts no further ticket and ends the run once the sessions
 // in flight have finished.
 //
+// Figure-out queues (a plan project's Grill Figure-outs button — app/utils/
+// figureOutRun.ts): auto mode with `figureOut` set, on the same tick and
+// watchdog. Like a research run it is one 'implementing' phase over a frozen
+// set — the plan's Figure-out tickets open when it started, in key order — and
+// nothing follows it. Unlike one, its tickets are the human's: each is a
+// grilling on the plan's /jplan hand-off, so they go out ONE at a time, and a
+// session seen stopped is asking the human, never checked in with. A session
+// gone with its ticket open leaves the ticket open for the human — held, like
+// a research ticket at the findings gate — and the queue moves on
+// (`figureOutStep`).
+//
 // Cleanup: after every step that ends a phase, the loop closes the herdr
 // panes it's finished with (panesToClean) so they don't stack up.
 //
@@ -439,6 +450,8 @@ export interface AutoLoopRecord {
   plan?: PlanStepRecord[]
   /** Set when this was a research run (Run research): `tickets` is the set it was started over. */
   research?: boolean
+  /** Set when this was a plan's Figure-out queue (Grill Figure-outs): `tickets` is the set it was started over. */
+  figureOut?: boolean
   /** A research run: when the operator dismissed the tickets filed during it (researchFollowUps). */
   followUpsSeenAt?: string
   /** Set when this was a finished build's final review, not a loop: `fixTickets` are its findings, `reviewKey` its consensus review. */
@@ -491,6 +504,12 @@ export interface AutoLoop {
    * since — and nothing after it (researchStep).
    */
   research: boolean
+  /**
+   * A plan's Figure-out queue (Grill Figure-outs): one 'implementing' phase
+   * over `tickets` — the plan's Figure-out tickets open when it started — each
+   * a grilling session, one at a time (figureOutStep).
+   */
+  figureOut: boolean
   /** How implementing / fixing dispatch — kept from run to run, set when the jButton starts it. */
   orchestration: AutoOrchestration
   /** 1-based; the loop in progress (or about to start, while idle). */
@@ -516,7 +535,9 @@ export interface AutoLoop {
   /**
    * A research run's tickets whose session was gone but whose findings don't
    * pass the sources check (findingsGate): the watchdog leaves them open for
-   * the operator instead of closing them, and stops looking at them.
+   * the operator instead of closing them, and stops looking at them. A
+   * Figure-out queue's tickets whose grilling session was gone with the
+   * ticket open are held here the same way.
    */
   gated: string[]
   /** Orchestrated mode: the current phase's orchestrators, one slot each ([] until first dispatched). */
@@ -690,6 +711,7 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     once: false,
     only: [],
     research: false,
+    figureOut: false,
     orchestration: prev?.orchestration ?? { ...DEFAULT_ORCHESTRATION },
     loop: (prev?.history.at(-1)?.loop ?? 0) + 1,
     phase: 'idle',
@@ -856,6 +878,7 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     once: raw.once === true,
     only: strs(raw.only),
     research: raw.research === true,
+    figureOut: raw.figureOut === true,
     orchestration: coerceOrchestration(raw.orchestration) ?? { ...DEFAULT_ORCHESTRATION },
     loop: Number.isInteger(raw.loop) && raw.loop > 0 ? raw.loop : 1,
     phase: PHASES.includes(raw.phase) ? raw.phase : 'idle',
@@ -975,6 +998,8 @@ export interface AutoWorldTicket {
   hitl: boolean
   /** Assigned — an agent claimed it. */
   claimed: boolean
+  /** Paused by hand — a Figure-out queue starts it only once the label comes off (left out = not paused). */
+  paused?: boolean
 }
 
 export interface AutoWorldPr {
@@ -1089,6 +1114,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // the human's own tickets re-checks itself below.
   // A research run is one implementing phase with its own ending — and its own reading of a pause.
   if (state.research) return researchStep(state, world)
+  // So is a plan's Figure-out queue — one grilling at a time.
+  if (state.figureOut) return figureOutStep(state, world)
   if (state.paused && state.paused.reason !== 'waiting-human') return { kind: 'wait', pending: [], note: state.paused.detail }
   // A phase that is waiting on one session (sweep, review, report) and has
   // heard nothing for too long pauses, so a lost session costs minutes, not a night.
@@ -1334,6 +1361,70 @@ export function researchInFlight(state: Pick<AutoLoop, 'dispatched' | 'gated'>, 
   return { gated, flying: pending.filter((k) => state.dispatched[k] && !gated.includes(k)) }
 }
 
+/**
+ * A plan's Figure-out queue's one decision (Grill Figure-outs). Its tickets
+ * were fixed when it started. They go out one at a time, in key order: the
+ * next starts only once nothing of the set is in flight — a session of the
+ * run's, or a ticket of its set someone launched by hand — and only once it is
+ * on the frontier (a blocked or claimed one is passed over until it is free).
+ * A session seen stopped is a grilling asking the human: it is recorded
+ * (`watch`), never checked in with. A session gone with its ticket open
+ * leaves the ticket held for the human (forceClose → held, server side) and
+ * the queue moves on past it; launched again by the human, it holds the
+ * queue like any ticket of the set in progress by hand. Every ticket finished → the run is over, and nothing
+ * follows it. A stop starts nothing further and ends the run once the session
+ * in flight is finished. A pause (a dispatch that failed) holds the queue until
+ * Retry.
+ */
+export function figureOutStep(state: AutoLoop, world: AutoWorld): AutoStep {
+  const ticket = (k: string) => world.tickets.find((t) => t.key === k)
+  const pending = state.tickets.filter((k) => !finished(ticket(k)))
+  if (!pending.length) return { kind: 'complete' }
+  const { gated, flying } = researchInFlight(state, pending)
+  // Anything of the set in progress with no session of the run's holds the queue — launched by
+  // hand, or a held ticket the human launched again (holding put it back to todo).
+  const byHand = pending.filter((k) => !flying.includes(k) && ticket(k)?.status === 'in_progress')
+  const queueOnHold = !!state.paused && state.paused.reason !== 'waiting-human'
+  const next = figureOutNext(state, world, pending)
+  if (state.stopRequested) {
+    if (!flying.length) return { kind: 'turnOff' }
+  } else if (!queueOnHold && !flying.length && !byHand.length && next) {
+    return { kind: 'dispatchTickets', keys: [next] }
+  }
+  const watched = watchStep(state, world, flying, { checkIn: false })
+  if (watched) return watched
+  if (state.stopRequested) return { kind: 'wait', pending: flying, note: `stopping — no further Figure-out starts; waiting for ${flying.join(', ')} to finish` }
+  if (queueOnHold) return { kind: 'wait', pending, note: state.paused!.detail }
+  const note = [
+    flying.length ? `grilling ${flying.join(', ')}` : '',
+    byHand.length ? `${byHand.join(', ')} in progress, launched by hand` : '',
+    gated.length ? `waiting on you for ${gated.join(', ')}: ${gated.length === 1 ? 'its session is' : 'their sessions are'} gone with the ticket open — launch it again, or finish it with its decision doc` : '',
+    !flying.length && !byHand.length && !next && pending.length > gated.length ? 'nothing left it can start: the rest are blocked or claimed' : '',
+  ].filter(Boolean).join('; ')
+  return { kind: 'wait', pending, ...(note ? { note } : {}) }
+}
+
+/** The Figure-out queue's next ticket to start: the first of its set not yet started, not held, on the frontier — null when none is. */
+export function figureOutNext(state: Pick<AutoLoop, 'dispatched' | 'gated'>, world: Pick<AutoWorld, 'tickets'>, pending: string[]): string | null {
+  return pending.find((k) => {
+    const t = world.tickets.find((x) => x.key === k)
+    return !state.dispatched[k] && !state.gated.includes(k) && !!t?.frontier && !t.paused
+  }) ?? null
+}
+
+/** A plan's Figure-out queue starting: on, already in its one phase, over `tickets`, in key order. */
+export function startFigureOutRun(prev: AutoLoop | null | undefined, tickets: string[], at: string): AutoLoop {
+  return {
+    ...newAutoLoop(at, prev),
+    enabled: true,
+    ended: null,
+    figureOut: true,
+    orchestration: { ...DEFAULT_ORCHESTRATION },
+    phase: 'implementing',
+    tickets: [...tickets].sort(byKey),
+  }
+}
+
 /** A research run starting: on, already in its one phase, over `tickets` — its queue, in key order. */
 export function startResearchRun(prev: AutoLoop | null | undefined, tickets: string[], at: string): AutoLoop {
   return {
@@ -1355,16 +1446,16 @@ export function researchRunRecord(state: AutoLoop, at: string): AutoLoopRecord {
     tickets: state.tickets,
     fixTickets: [],
     ...(state.forced.length ? { forced: state.forced } : {}),
-    research: true,
+    ...(state.figureOut ? { figureOut: true } : { research: true }),
     reviewKey: null,
     startedAt: state.loopStartedAt,
     endedAt: at,
   }
 }
 
-/** A research run ending — finished, stopped or turned off — leaves its record; any other run is returned as it is. */
+/** A research run or a Figure-out queue ending — finished, stopped or turned off — leaves its record; any other run is returned as it is. */
 export function withResearchHistory(state: AutoLoop, at: string): AutoLoop {
-  if (!state.research) return state
+  if (!state.research && !state.figureOut) return state
   return { ...state, history: [...state.history, researchRunRecord(state, at)].slice(-AUTO_HISTORY_CAP) }
 }
 
@@ -1783,7 +1874,7 @@ export function planHistoryRecord(state: AutoLoop, at: string): AutoLoopRecord {
  * The watchdog's one step for this tick, or null when every open dispatched
  * ticket's session is working, within its grace, or unknown.
  */
-export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[]): AutoStep | null {
+export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[], opts: { checkIn?: boolean } = {}): AutoStep | null {
   const at = new Date(world.now).toISOString()
   for (const key of pending) {
     if (!state.dispatched[key]) continue
@@ -1802,7 +1893,8 @@ export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[]):
     }
     // Still there, so the ticket is its to close: check in, and again every
     // STALL_NUDGE_MS — a session waiting on its own gate says so and waits on.
-    if (checkInDue(w, stoppedFor, world.now)) return { kind: 'nudge', key }
+    // A Figure-out queue's stopped session is a grilling asking the human: never checked in with.
+    if (opts.checkIn !== false && checkInDue(w, stoppedFor, world.now)) return { kind: 'nudge', key }
   }
   return null
 }
@@ -2013,7 +2105,9 @@ export function autoPending(state: AutoLoop): { tickets: string[]; prs: string[]
  * What the phase in progress is waiting on the human for: its open HITL
  * tickets, which the engine waits on and never dispatches. `only` = nothing
  * else is open in the phase, so the run stands still until they're done.
- * Null when auto is off or the phase has none.
+ * A Figure-out queue dispatches its HITL tickets itself, so it waits on the
+ * human only for one held after its session went (`gated`) — the human
+ * launches that one again. Null when auto is off or the phase has none.
  */
 export interface HumanWait {
   tickets: string[]
@@ -2024,7 +2118,9 @@ export function humanWait(state: AutoLoop | null | undefined, tickets: Array<Pic
   const byTicket = new Map(tickets.map((t) => [t.key, t]))
   // A ticket that no longer exists counts as finished, as it does for the engine.
   const open = phaseTickets(state).filter((k) => !finished(byTicket.get(k)))
-  const mine = open.filter((k) => byTicket.get(k)!.hitl)
+  // A Figure-out queue starts its HITL tickets itself: only one held after its session went is the human's to launch.
+  // (Launched again, it is in progress: no longer waiting on a launch.)
+  const mine = state.figureOut ? open.filter((k) => state.gated.includes(k) && byTicket.get(k)!.status !== 'in_progress') : open.filter((k) => byTicket.get(k)!.hitl)
   return mine.length ? { tickets: mine, only: mine.length === open.length } : null
 }
 

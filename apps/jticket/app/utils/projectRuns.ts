@@ -7,7 +7,9 @@
 // What counts as running — one rule, runSource, read in this order:
 //   auto mode on (the jButton's loop or a run plan, at a gate and paused
 //     included, since the run is still on) — a build's, a plan's, or a PR
-//     review's jButton fixing its findings
+//     review's jButton fixing its findings; a research project's Run
+//     research; a plan's Figure-out queue (Grill Figure-outs), flagged as
+//     waiting on you while its grilling asks
 //   a research run that ended with tickets filed during it (an agent's
 //     follow-ups, a carryover): nothing is running, but the project waits on
 //     the operator — prune, then Run research again, or dismiss
@@ -30,6 +32,7 @@ import { PLAN_STEP_LABELS } from './runPlan'
 import { sortByOrder } from './projectOrder'
 import { coercePrReview } from './prReview'
 import { coercePlanReview } from './planReview'
+import { FIGURE_OUT_RUN_KIND, figureOutHeldText, figureOutRunSummary, figureOutRunView, figureOutStandingStillText } from './figureOutRun'
 import { lastResearchRun, researchRunEndText, researchRunSummary, researchRunView, researchStandingStillText, type ResearchRunEnded } from './researchRun'
 
 export const RUN_PHASE_LABEL: Record<AutoPhase, string> = {
@@ -47,8 +50,8 @@ export const RUN_PHASE_LABEL: Record<AutoPhase, string> = {
   'slice-reporting': 'Slice report',
 }
 
-/** What drives the run: a run plan, the jButton's loop, a research project's Run research, a one-off session of jTicket's own, a review out, or sessions launched by hand. */
-export type RunKind = 'plan' | 'loop' | 'research' | 'job' | 'review' | 'sessions'
+/** What drives the run: a run plan, the jButton's loop, a research project's Run research, a plan's Figure-out queue, a one-off session of jTicket's own, a review out, or sessions launched by hand. */
+export type RunKind = 'plan' | 'loop' | 'research' | 'figure-out' | 'job' | 'review' | 'sessions'
 
 export interface RunTrackStep {
   label: string
@@ -69,8 +72,8 @@ export interface RunTicket {
 
 /** Why the run wants the human. */
 export interface RunAttention {
-  /** `gate` → Continue; `hitl` → launch its tickets; `paused` → Retry step, unless it clears itself; `follow-ups` → a research run ended with tickets filed during it: Run research again, or dismiss; `standing-still` → a research run with nothing left it can start: Stop it. */
-  kind: 'gate' | 'hitl' | 'paused' | 'follow-ups' | 'standing-still'
+  /** `gate` → Continue; `hitl` → launch its tickets; `paused` → Retry step, unless it clears itself; `follow-ups` → a research run ended with tickets filed during it: Run research again, or dismiss; `standing-still` → a research run or Figure-out queue with nothing left it can start: Stop it; `asking` → a Figure-out queue's grilling is asking you in its herdr pane. */
+  kind: 'gate' | 'hitl' | 'paused' | 'follow-ups' | 'standing-still' | 'asking'
   title: string
   detail: string
   since: string
@@ -349,6 +352,60 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
       inFlight: [...sessions, ...byHandNow],
       queued: of(view.queued, 'queued'),
       waiting: of(view.waiting, 'waiting'),
+      prs: [],
+      orchestratorsStopped: 0,
+      stopRequested: auto.stopRequested,
+      reviewKey: '',
+      followUps: [],
+    }
+  }
+
+  // ── A plan's Figure-out queue: one grilling at a time, the human answering ──
+  if (auto.figureOut) {
+    const view = figureOutRunView(auto, tickets.map((t) => ({ key: t.key, status: t.status, frontier: isFrontier(t, tickets, project), paused: t.labels.includes('paused') })))!
+    const of = (keys: string[], state: RunTicket['state']) => keys.flatMap((k) => (byKey.get(k) ? [runTicket(byKey.get(k)!, state)] : []))
+    const current = view.current && byKey.get(view.current.key)
+      ? [runTicket(byKey.get(view.current.key)!, view.current.asking ? 'stopped' : 'working', view.current.since, view.current.askingSince)]
+      : []
+    const inSet = new Set(view.current ? [view.current.key] : [])
+    // In progress with no session of the run's: launched by hand, in its set or beside it.
+    const byHandNow = open.filter((t) => t.status === 'in_progress' && !inSet.has(t.key)).map(working)
+    const summary = figureOutRunSummary(view)
+    const figureOutAttention: RunAttention | null = auto.paused
+      ? attention
+      : view.current?.asking
+        ? {
+            kind: 'asking',
+            title: 'Grilling — waiting on you',
+            detail: `${view.current.key}'s grilling is asking you a question in its herdr pane. The next Figure-out starts once it is done.`,
+            since: view.current.askingSince,
+            blocking: true,
+            retryable: false,
+          }
+        : view.standingStill
+          ? { kind: 'standing-still', title: 'Standing still', detail: figureOutStandingStillText(view), since: auto.phaseStartedAt, blocking: true, retryable: false }
+          : attention?.kind === 'hitl'
+            ? { ...attention, title: view.needsYou ? 'Waiting on you' : 'Needs you', detail: figureOutHeldText(view), blocking: view.needsYou }
+            : null
+    return {
+      project,
+      kind: 'figure-out',
+      kindLabel: FIGURE_OUT_RUN_KIND,
+      where: `${view.finished.length} of ${view.tickets.length} grilled`,
+      phase: null,
+      phaseLabel: auto.stopRequested ? 'Stopping' : view.current?.asking ? 'Asking you' : 'Grilling',
+      doing: auto.paused
+        ? auto.paused.detail
+        : auto.stopRequested
+          ? `${summary} — no further Figure-out starts; the run ends once the grilling in flight is finished.`
+          : `${summary}. One grilling at a time, in key order.`,
+      since: view.current?.asking ? view.current.askingSince : auto.phaseStartedAt,
+      track: view.tickets.map((k) => ({ label: k, state: view.finished.includes(k) ? 'done' : k === view.current?.key ? 'current' : 'todo' })),
+      attention: figureOutAttention,
+      needsYou: !!figureOutAttention?.blocking,
+      inFlight: [...current, ...byHandNow],
+      queued: of(view.queued, 'queued'),
+      waiting: of(view.held, 'waiting'),
       prs: [],
       orchestratorsStopped: 0,
       stopRequested: auto.stopRequested,

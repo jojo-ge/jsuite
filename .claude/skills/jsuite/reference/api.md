@@ -707,6 +707,28 @@ run already on, no open ticket, Stop with no run. `GET …/research-run` →
 needsYou, stopping, paused}, last, blocked, wouldRun}` (`researchRunView`,
 `app/utils/researchRun.ts`). Journaled as run kind `research`.
 
+**Grill Figure-outs** (a plan project's Figure-out queue):
+`POST /api/projects/:id/figure-out-run` with no body takes the plan's open
+Figure-out tickets (`isPlanFigureOut`, not paused, ours — `figureOutRunPick`)
+and grills them ONE at a time in key order, each in its own herdr session on
+the plan's `/jplan TICK-n` hand-off plus `figureOutTicketInstruction` — auto
+mode with `figureOut` set (`startFigureOut` in `server/utils/figureOutRun.ts`;
+`startFigureOutRun` and `figureOutStep` in `app/utils/autoLoop.ts`). The next
+starts once nothing of the set is in flight (a run session, or one launched by
+hand) and it is on the frontier. A stopped session is a grilling asking the
+human — never nudged; a gone one's open ticket is held (`holdFigureOut` →
+`auto.gated`, its Launch button via `humanWait`) and the queue moves on. The
+set is frozen; the plan's AFK supporting tickets stay hand-dispatchable.
+Nothing follows it — no merge, review or push. Bodies: `{stop: true|false}`,
+`{retry: true}`; anything else is 400 (`figureOutRunBodyProblem`). 409: another
+project type, a run already on, no repo, the other side of a share, no open
+Figure-out. `GET …/figure-out-run` → `{run: {tickets, finished, current: {key,
+agent, since, asking, askingSince}, byHand, queued, held, standingStill,
+needsYou, stopping, paused}, blocked, wouldRun}` (`figureOutRunView`,
+`app/utils/figureOutRun.ts`). Running shows it as a **Figure-out queue** card,
+flagged as waiting on you while the grilling asks. Journaled as run kind
+`figure-out`.
+
 **Produce outcome**: `GET /api/projects/:id/outcome` is the confirmation, read
 only — `{instruction, findings: [{docKey, title, documentKey, url, tickets}],
 missing: [{key, title, why: open|never-run|no-findings}], model, effort,

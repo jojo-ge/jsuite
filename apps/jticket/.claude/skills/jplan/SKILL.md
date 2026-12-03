@@ -29,6 +29,12 @@ domain-agnostic — engineering work, course content, whatever fits the shape.
 Two rules hold throughout: **plan, don't do** (below), and **never work more than one
 Figure-out ticket per session**.
 
+The plan page's **Grill Figure-outs** button runs this skill over the map's open Figure-out
+tickets one session at a time, in key order. A session it starts ends its prompt with a
+"started by …'s Figure-out queue" line. The queue starts the next ticket only after this one
+is marked done with its decision doc. If the human stops partway, leave the ticket open and
+record what was decided in a comment.
+
 ## Connect first — always
 
 ```bash

@@ -1,0 +1,274 @@
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import type { Project, Ticket } from '../app/composables/useTracker'
+import {
+  AGENT_GONE_MS,
+  STALL_NUDGE_MS,
+  coerceAutoLoop,
+  humanWait,
+  planStep,
+  startFigureOutRun,
+  withResearchHistory,
+  type AutoLoop,
+  type AutoWorld,
+  type AutoWorldTicket,
+} from '../app/utils/autoLoop'
+import { projectRun } from '../app/utils/projectRuns'
+import {
+  FIGURE_OUT_RUN_LABEL,
+  figureOutRunBlocker,
+  figureOutRunBodyProblem,
+  figureOutRunPick,
+  figureOutRunSummary,
+  figureOutRunView,
+} from '../app/utils/figureOutRun'
+import { journalEvents } from '../app/utils/runJournal'
+import { figureOutTicketInstruction, handDispatchRefusal, holdFigureOut } from '../server/utils/autoLoop'
+import { figureOutPick, readFigureOutRun, startFigureOut, stopFigureOut } from '../server/utils/figureOutRun'
+import type { Store } from '../server/utils/store'
+
+// Grill Figure-outs: a plan project's one button. The queue is auto mode with
+// `figureOut` set — the loop's own tick and watchdog — over the plan's open
+// Figure-out tickets, frozen when it starts, ONE grilling at a time.
+
+const AT = '2026-12-03T10:00:00.000Z'
+const LATER = '2026-12-03T10:30:00.000Z'
+const KEYS = ['T-1', 'T-2', 'T-3']
+
+// A Figure-out is HITL: the world reads it as held from agents, which this queue starts anyway.
+function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
+  return { key, status: 'todo', frontier: true, hitl: true, claimed: false, ...patch }
+}
+function world(tickets: AutoWorldTicket[], patch: Partial<AutoWorld> = {}): AutoWorld {
+  return { tickets, prs: [], tip: null, review: null, now: Date.parse(AT), ...patch }
+}
+const run = (keys: string[] = KEYS, patch: Partial<AutoLoop> = {}): AutoLoop => ({ ...startFigureOutRun(null, keys, AT), ...patch })
+const dispatched = (state: AutoLoop, keys: string[], at = AT): AutoLoop => ({ ...state, dispatched: { ...state.dispatched, ...Object.fromEntries(keys.map((k) => [k, at])) } })
+const working = (key: string) => t(key, { status: 'in_progress', frontier: false, claimed: true })
+const done = (key: string) => t(key, { status: 'done', frontier: false })
+
+describe('the Figure-out queue — the engine', () => {
+  it('starts on, in its one phase, over the set in key order', () => {
+    const s = startFigureOutRun(null, ['T-10', 'T-2', 'T-1'], AT)
+    expect(s).toMatchObject({ enabled: true, figureOut: true, research: false, phase: 'implementing', tickets: ['T-1', 'T-2', 'T-10'] })
+    expect(coerceAutoLoop(JSON.parse(JSON.stringify(s)))!.figureOut).toBe(true)
+  })
+
+  it('starts the first Figure-out — and only one, HITL as it is', () => {
+    expect(planStep(run(), world(KEYS.map((k) => t(k))))).toEqual({ kind: 'dispatchTickets', keys: ['T-1'] })
+  })
+
+  it('starts nothing more while a grilling is out, then the next once it is done', () => {
+    const one = dispatched(run(), ['T-1'])
+    expect(planStep(one, world([working('T-1'), t('T-2'), t('T-3')]))).toMatchObject({ kind: 'wait' })
+    expect(planStep(one, world([done('T-1'), t('T-2'), t('T-3')]))).toEqual({ kind: 'dispatchTickets', keys: ['T-2'] })
+  })
+
+  it('waits for a ticket of its set launched by hand before starting another', () => {
+    expect(planStep(run(), world([working('T-1'), t('T-2')]))).toMatchObject({ kind: 'wait' })
+  })
+
+  it('passes over a blocked ticket and starts the next free one', () => {
+    expect(planStep(run(), world([t('T-1', { frontier: false }), t('T-2'), t('T-3')]))).toEqual({ kind: 'dispatchTickets', keys: ['T-2'] })
+  })
+
+  it('passes over a ticket paused after the queue started', () => {
+    expect(planStep(run(), world([t('T-1', { paused: true }), t('T-2'), t('T-3')]))).toEqual({ kind: 'dispatchTickets', keys: ['T-2'] })
+  })
+
+  it('ends when every one of its tickets is finished — a ticket filed since is not its', () => {
+    expect(planStep(dispatched(run(), KEYS), world([...KEYS.map(done), t('T-9')]))).toEqual({ kind: 'complete' })
+  })
+
+  it('records a stopped grilling as asking and never checks in with it', () => {
+    const one = dispatched(run(), ['T-1'])
+    const asking = { ...world([working('T-1'), t('T-2')]), agents: { 'T-1': 'stopped' as const } }
+    expect(planStep(one, asking)).toEqual({ kind: 'watch', key: 'T-1', stoppedSince: AT })
+    const long = { ...one, watch: { 'T-1': { stoppedSince: AT, nudgedAt: '' } } }
+    const later = { ...asking, now: Date.parse(AT) + STALL_NUDGE_MS * 3 }
+    expect(planStep(long, later)).toMatchObject({ kind: 'wait' })
+  })
+
+  it('hands a gone session to forceClose (held server side), then moves on past the held ticket', () => {
+    const one = { ...dispatched(run(), ['T-1']), watch: { 'T-1': { stoppedSince: AT, nudgedAt: '' } } }
+    const gone = { ...world([working('T-1'), t('T-2')]), agents: { 'T-1': 'gone' as const }, now: Date.parse(AT) + AGENT_GONE_MS }
+    expect(planStep(one, gone)).toMatchObject({ kind: 'forceClose', key: 'T-1' })
+    // Held (holding put it back to todo): the queue moves on past it…
+    const held = { ...one, gated: ['T-1'] }
+    expect(planStep(held, world([t('T-1'), t('T-2')]))).toEqual({ kind: 'dispatchTickets', keys: ['T-2'] })
+    // …but launched again by the human it is in progress, and holds the queue: one grilling at a time.
+    expect(planStep(held, world([working('T-1'), t('T-2')]))).toMatchObject({ kind: 'wait' })
+    expect(humanWait(held, [{ key: 'T-1', status: 'in_progress', hitl: true }])).toBeNull()
+  })
+
+  it('Stop starts nothing further and ends once the grilling in flight is finished', () => {
+    const stopping = { ...dispatched(run(), ['T-1']), stopRequested: true }
+    expect(planStep(stopping, world([working('T-1'), t('T-2')]))).toMatchObject({ kind: 'wait' })
+    expect(planStep(stopping, world([done('T-1'), t('T-2')]))).toEqual({ kind: 'turnOff' })
+    expect(planStep({ ...run(), stopRequested: true }, world(KEYS.map((k) => t(k))))).toEqual({ kind: 'turnOff' })
+  })
+
+  it('a failed dispatch holds the queue until Retry', () => {
+    const paused = { ...run(), paused: { reason: 'dispatch-failed' as const, detail: 'T-1: herdr down', at: AT } }
+    expect(planStep(paused, world(KEYS.map((k) => t(k))))).toMatchObject({ kind: 'wait', note: 'T-1: herdr down' })
+  })
+
+  it('waits on the human only for a held ticket — never the ones it starts itself', () => {
+    const tickets = KEYS.map((k) => ({ key: k, status: 'todo', hitl: true }))
+    expect(humanWait(dispatched(run(), ['T-1']), tickets)).toBeNull()
+    expect(humanWait({ ...dispatched(run(), ['T-1']), gated: ['T-1'] }, tickets)).toEqual({ tickets: ['T-1'], only: false })
+  })
+
+  it('leaves a history record and journals its kind', () => {
+    const ended = withResearchHistory(run(), LATER)
+    expect(ended.history.at(-1)).toMatchObject({ figureOut: true, tickets: KEYS })
+    expect(ended.history.at(-1)!.research).toBeUndefined()
+    const events = journalEvents(null, run(), { project: 'PROJ-1', at: AT })
+    expect(events.find((e) => e.kind === 'run-started')).toMatchObject({ detail: 'figure-out', data: { kind: 'figure-out', tickets: KEYS } })
+  })
+})
+
+describe('the Figure-out queue — its rules', () => {
+  const pt = (key: string, patch: Partial<Parameters<typeof figureOutRunPick>[0][number]> = {}) => ({ key, status: 'todo', figureOut: true, paused: false, ours: true, ...patch })
+
+  it('picks the open Figure-outs that are ours and not paused, in key order', () => {
+    expect(figureOutRunPick([pt('T-10'), pt('T-2'), pt('T-3', { status: 'done' }), pt('T-4', { figureOut: false }), pt('T-5', { paused: true }), pt('T-6', { ours: false })])).toEqual(['T-2', 'T-10'])
+  })
+
+  it('is refused on every other project type, while a run is on, and with nothing to grill', () => {
+    const plan = { key: 'PROJ-1', mode: 'plan', repo: '~/code/x' }
+    expect(figureOutRunBlocker(plan, 'plan', 2)).toBeNull()
+    for (const mode of ['standard', 'research', 'prreview', 'planreview', 'predeploy', 'todo', 'monitor']) {
+      expect(figureOutRunBlocker({ ...plan, mode }, mode, 2)).toContain(`${FIGURE_OUT_RUN_LABEL} works a plan's Figure-out tickets`)
+    }
+    expect(figureOutRunBlocker({ ...plan, auto: { enabled: true, figureOut: true } }, 'plan', 2)).toContain('already on')
+    expect(figureOutRunBlocker({ ...plan, repo: '' }, 'plan', 2)).toContain('no repo')
+    expect(figureOutRunBlocker({ ...plan, share: { side: 'joiner' } }, 'plan', 2)).toContain('shared with you')
+    expect(figureOutRunBlocker(plan, 'plan', 0)).toContain('no open Figure-out')
+  })
+
+  it('starts only on an empty body', () => {
+    expect(figureOutRunBodyProblem(undefined)).toBeNull()
+    expect(figureOutRunBodyProblem({})).toBeNull()
+    expect(figureOutRunBodyProblem({ stop: true })).toBeNull()
+    expect(figureOutRunBodyProblem({ retry: true })).toBeNull()
+    expect(figureOutRunBodyProblem({ stpo: true })).toContain('unknown field')
+    expect(figureOutRunBodyProblem({ stop: 'yes' })).toContain('true or false')
+    expect(figureOutRunBodyProblem({ stop: true, retry: true })).toContain('not both')
+    expect(figureOutRunBodyProblem([])).toContain('JSON object')
+  })
+
+  it('reads the grilling out — asking or not — and what is queued and held', () => {
+    const tickets = [{ key: 'T-1', status: 'done' as const, frontier: false }, { key: 'T-2', status: 'in_progress' as const, frontier: false }, { key: 'T-3', status: 'todo' as const, frontier: true }]
+    const state = { ...dispatched(run(), ['T-1', 'T-2']), agents: { 'T-2': 'tick-2' }, watch: { 'T-2': { stoppedSince: LATER, nudgedAt: '' } } }
+    const view = figureOutRunView(state, tickets)!
+    expect(view).toMatchObject({ finished: ['T-1'], current: { key: 'T-2', agent: 'tick-2', asking: true, askingSince: LATER }, queued: ['T-3'], held: [], needsYou: true, standingStill: false })
+    expect(figureOutRunSummary(view)).toBe('1 of 3 grilled · T-2 asking you · 1 queued')
+    expect(figureOutRunView({ ...state, figureOut: false, research: true }, tickets)).toBeNull()
+  })
+
+  it('stands still when what is left is blocked, and needs you when only held tickets are left', () => {
+    const blocked = figureOutRunView(run(['T-1']), [{ key: 'T-1', status: 'todo', frontier: false }])!
+    expect(blocked.standingStill).toBe(true)
+    const held = figureOutRunView({ ...dispatched(run(['T-1']), ['T-1']), gated: ['T-1'] }, [{ key: 'T-1', status: 'todo', frontier: true }])!
+    expect(figureOutRunView(run(['T-1']), [{ key: 'T-1', status: 'todo', frontier: true, paused: true }])!.standingStill).toBe(true)
+    expect(held).toMatchObject({ current: null, held: ['T-1'], needsYou: true, standingStill: false })
+  })
+})
+
+describe('the Running page — a plan\'s Figure-out queue as a run', () => {
+  const ticket = (key: string, over: Partial<Ticket> = {}): Ticket => ({
+    id: key.toLowerCase(), key, title: `Figure out: ${key}`, description: '', acceptanceCriteria: [], type: 'decision', status: 'todo', projectId: 'p1',
+    assignee: '', labels: ['hitl'], resolution: '', blockedBy: [], comments: [], branch: '', prompt: '', promptMode: '', completedAt: null, pickedUpAt: null,
+    origin: '', owner: '', transfer: '', transferAt: '', createdAt: AT, updatedAt: AT, ...over,
+  } as Ticket)
+  const project = (auto: AutoLoop | null): Project => ({
+    id: 'p1', key: 'PROJ-1', title: 'Accounts', description: '', mode: 'plan', repo: '~/code/x', integrationBranch: '', integrationBase: '',
+    starred: false, position: 0, hidden: false, share: null, prompts: {}, createdAt: AT, updatedAt: AT, auto,
+  } as Project)
+
+  it('has a card while the queue runs', () => {
+    const state = dispatched(run(), ['T-1'])
+    const card = projectRun(project(state), [ticket('T-1', { status: 'in_progress' }), ticket('T-2'), ticket('T-3')], [])!
+    expect(card).toMatchObject({ kind: 'figure-out', kindLabel: 'Figure-out queue', where: '0 of 3 grilled', phaseLabel: 'Grilling', needsYou: false, attention: null })
+    expect(card.inFlight.map((f) => [f.ticket.key, f.state])).toEqual([['T-1', 'working']])
+    expect(card.queued.map((q) => q.ticket.key)).toEqual(['T-2', 'T-3'])
+    expect(card.track.map((s) => s.state)).toEqual(['current', 'todo', 'todo'])
+  })
+
+  it('is flagged as waiting on you while the grilling asks', () => {
+    const state = { ...dispatched(run(), ['T-1']), watch: { 'T-1': { stoppedSince: LATER, nudgedAt: '' } } }
+    const card = projectRun(project(state), [ticket('T-1', { status: 'in_progress' }), ticket('T-2'), ticket('T-3')], [])!
+    expect(card).toMatchObject({ phaseLabel: 'Asking you', needsYou: true, attention: { kind: 'asking', blocking: true, since: LATER } })
+    expect(card.inFlight.map((f) => [f.ticket.key, f.state])).toEqual([['T-1', 'stopped']])
+  })
+
+  it('offers a held ticket for launch, standing still on you when nothing else can start', () => {
+    const state = { ...dispatched(run(['T-1']), ['T-1']), gated: ['T-1'] }
+    const card = projectRun(project(state), [ticket('T-1')], [])!
+    expect(card.attention).toMatchObject({ kind: 'hitl', blocking: true })
+    expect(card.waiting.map((w) => w.ticket.key)).toEqual(['T-1'])
+  })
+
+  it('has no card once the queue is off', () => {
+    expect(projectRun(project({ ...run(), enabled: false }), [ticket('T-1')], [])).toBeNull()
+  })
+})
+
+describe('the Figure-out queue — server side', () => {
+  // Nitro's auto-imports, as the server utils see them.
+  beforeAll(() => {
+    vi.stubGlobal('createError', (e: { statusCode: number; statusMessage: string }) => Object.assign(new Error(e.statusMessage), e))
+    vi.stubGlobal('now', () => AT)
+    vi.stubGlobal('newId', () => 'cmt-1')
+    vi.stubGlobal('entityOwnership', () => ({ origin: '', owner: '' }))
+  })
+  const ticket = (key: string, over: Record<string, unknown> = {}) => ({
+    id: `id-${key}`, key, title: `Figure out: ${key}`, description: '', acceptanceCriteria: [], type: 'decision', status: 'todo', projectId: 'p1',
+    assignee: '', labels: ['hitl'], resolution: '', blockedBy: [], comments: [] as any[], branch: '', prompt: '', promptMode: '', completedAt: null, pickedUpAt: null,
+    origin: '', owner: '', transfer: '', transferAt: '', plannedFor: null, createdAt: AT, updatedAt: AT, ...over,
+  })
+  const store = (mode = 'plan', tickets = [ticket('T-2'), ticket('T-1'), ticket('T-3', { title: 'Read the auth code', type: 'research', labels: ['afk'] }), ticket('T-4', { plannedFor: 'n1' })]) =>
+    ({ projects: [{ id: 'p1', key: 'PROJ-1', mode, repo: '~/code/x', share: null, auto: null, updatedAt: AT }], tickets, prs: [] } as unknown as Store)
+
+  it('picks the plan\'s open Figure-outs — not its supporting tickets or drafts — and starts on them', () => {
+    const s = store()
+    const p = s.projects[0]!
+    expect(figureOutPick(s, p)).toEqual(['T-1', 'T-2'])
+    expect(readFigureOutRun(s, p)).toMatchObject({ project: 'PROJ-1', run: null, blocked: null, wouldRun: ['T-1', 'T-2'] })
+    const auto = startFigureOut(s, p)
+    expect(auto).toMatchObject({ enabled: true, figureOut: true, tickets: ['T-1', 'T-2'] })
+    expect(() => startFigureOut(s, p)).toThrow(/already on/)
+    expect(stopFigureOut(p).stopRequested).toBe(true)
+  })
+
+  it('refuses every other project type', () => {
+    for (const mode of ['standard', 'research', 'prreview']) {
+      const s = store(mode)
+      expect(() => startFigureOut(s, s.projects[0]!)).toThrow(/works a plan's Figure-out tickets/)
+      expect(() => readFigureOutRun(s, s.projects[0]!)).toThrow(/only a plan project/)
+      expect(() => stopFigureOut(s.projects[0]!)).toThrow(/only a plan project/)
+    }
+  })
+
+  it('holds a gone grilling\'s ticket open for the human, once', () => {
+    const s = store()
+    const p = s.projects[0]!
+    const auto = startFigureOutRun(null, ['T-1'], AT)
+    const t1 = s.tickets.find((x) => x.key === 'T-1')!
+    Object.assign(t1, { status: 'in_progress', assignee: 'claude' })
+    expect(holdFigureOut(s, p, auto, 'T-1', 'its herdr session is gone')).toBe('held')
+    expect(holdFigureOut(s, p, auto, 'T-1', 'its herdr session is gone')).toBe('none')
+    // The gone session's claim goes with it: back to todo, unassigned, for the human to launch.
+    expect(t1).toMatchObject({ status: 'todo', assignee: '' })
+    expect(t1.comments).toHaveLength(1)
+    expect(auto.gated).toEqual(['T-1'])
+  })
+
+  it('never refuses a hand dispatch of the plan\'s supporting tickets, and tells the grilling how to end', () => {
+    expect(handDispatchRefusal({ auto: startFigureOutRun(null, ['T-1'], AT) } as any, 'dispatch')).toBeNull()
+    const line = figureOutTicketInstruction('T-1', 'PROJ-1')
+    expect(line).toContain('one at a time')
+    expect(line).toContain('decision doc')
+    expect(line).not.toContain('\n')
+  })
+})

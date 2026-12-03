@@ -375,6 +375,8 @@ async function removeProject() {
                 :tickets="projectTickets"
                 :all-tickets="tickets"
               />
+              <!-- Grill Figure-outs — the plan's open Figure-out tickets, one grilling at a time -->
+              <FigureOutRunButton v-if="project.mode === 'plan'" :project="project" :tickets="projectTickets" />
               <!-- Run research — every open ticket, 4 sessions at once -->
               <ResearchRunButton v-if="project.mode === 'research'" :project="project" :tickets="projectTickets" />
               <!-- Produce outcome — only on confirmation; while one is out, a badge with Cancel -->
@@ -420,6 +422,8 @@ async function removeProject() {
 
         <!-- A research project's run — finished, in flight, queued, and Stop — or how the last one ended -->
         <ResearchRunStrip v-if="project.mode === 'research'" :project="project" :tickets="projectTickets" :all-tickets="tickets" />
+        <!-- A plan's Figure-out queue — the grilling out now (asking you?), queued, held, and Stop -->
+        <FigureOutRunStrip v-else-if="project.mode === 'plan'" :project="project" :tickets="projectTickets" :all-tickets="tickets" />
         <!-- Auto mode's loop — phase, what it's waiting on, the stop button -->
         <AutoLoopPanel v-else :project="project" :tickets="projectTickets" />
 

@@ -431,8 +431,9 @@ export function localPrPrompt(store: Store, project: Project, ticket: Ticket): s
   return resolveTicketPrompt({
     ticket,
     project: { ...project, repoPath: projectRepoPath(project) },
-    // A research ticket's hand-off is /jresearch whatever asked — it has no PR to open.
-    mode: project.mode === 'prreview' || project.mode === 'research' ? project.mode : 'standard',
+    // A research ticket's hand-off is /jresearch whatever asked — it has no PR to open —
+    // and a plan ticket's is /jplan, the grilling a Figure-out queue starts.
+    mode: project.mode === 'prreview' || project.mode === 'research' || project.mode === 'plan' ? project.mode : 'standard',
     target: 'local',
     defaults: store.promptDefaults,
     codebase: codebasePromptsFor(store, project),

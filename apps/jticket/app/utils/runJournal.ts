@@ -103,8 +103,8 @@ export function journalPhase(auto: Pick<AutoLoop, 'phase' | 'final'>): string {
   return auto.final ? `final-${auto.phase}` : auto.phase
 }
 
-function runKind(auto: AutoLoop): 'plan' | 'once' | 'loop' | 'research' {
-  return auto.research ? 'research' : auto.plan ? 'plan' : auto.once ? 'once' : 'loop'
+function runKind(auto: AutoLoop): 'plan' | 'once' | 'loop' | 'research' | 'figure-out' {
+  return auto.research ? 'research' : auto.figureOut ? 'figure-out' : auto.plan ? 'plan' : auto.once ? 'once' : 'loop'
 }
 
 /** What a run plan intended for one ticket — frozen into `run-started`, since the plan can be edited afterwards. */
@@ -212,7 +212,7 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
         orchestration: after.orchestration,
         only: after.only,
         // A research run starts already in its one phase, over a set fixed here.
-        ...(after.research ? { tickets: after.tickets } : {}),
+        ...(after.research || after.figureOut ? { tickets: after.tickets } : {}),
         planSteps: after.plan?.steps.map((s) => ({ id: s.id, kind: s.kind })) ?? [],
         planned: plannedTickets(after.plan, after.orchestration),
         // A plan picked up where the last run stopped starts past step 1 with records carried over.

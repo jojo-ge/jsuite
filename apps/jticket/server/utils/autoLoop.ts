@@ -64,6 +64,7 @@ import {
   type AutoWorld,
   type HerdrPaneSeen,
   type RunEndReason,
+  isTicketFinished,
 } from '../../app/utils/autoLoop'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
@@ -246,6 +247,7 @@ export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tic
       frontier: ticketIsFrontier(t, all, project.share),
       hitl: heldFromAgents(project.mode, t),
       claimed: !!t.assignee,
+      paused: t.labels.includes('paused'),
     })),
     prs: store.prs
       .filter((p) => keyOf.has(p.ticketId))
@@ -531,6 +533,13 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       return restartOrchestrator(projectId, step.index, step.reason)
 
     case 'forceClose': {
+      // A Figure-out queue never closes a grilling the human didn't finish: it holds it for them.
+      if (findProject(loadStore(), projectId)?.auto?.figureOut) {
+        updateAuto(projectId, (auto, store, project) => {
+          holdFigureOut(store, project, auto, step.key, step.reason)
+        })
+        return
+      }
       // A research ticket closes only through the findings gate — read first
       // (the pool document is a file read), applied inside the write.
       const before = loadStore()
@@ -554,7 +563,8 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
  * turned off by hand while the push was out stays as the human left it.
  */
 async function endRun(projectId: string, reason: Exclude<RunEndReason, 'turned-off'>, next: (auto: AutoLoop, at: string) => AutoLoop): Promise<void> {
-  const shipped = await shipRun(projectId, reason)
+  // A plan's Figure-out queue has no branch to push: its grillings end in decision docs.
+  const shipped = findProject(loadStore(), projectId)?.auto?.figureOut ? null : await shipRun(projectId, reason)
   const at = now()
   let panes: string[] = []
   updateAuto(projectId, (auto) => {
@@ -580,9 +590,10 @@ function sessionRunner(auto: AutoLoop, key: string): { model: string; effort: st
   return { model: modelIdFor(runner.model), effort: runner.effort }
 }
 
-/** Whether the run on right now is a research run (Run research). */
-function isResearchRun(projectId: string): boolean {
-  return !!findProject(loadStore(), projectId)?.auto?.research
+/** Whether the run on right now works its tickets with no branch — a research run (Run research), or a plan's Figure-out queue. */
+function isBranchlessRun(projectId: string): boolean {
+  const auto = findProject(loadStore(), projectId)?.auto
+  return !!(auto?.research || auto?.figureOut)
 }
 
 /**
@@ -591,23 +602,26 @@ function isResearchRun(projectId: string): boolean {
  * before its session starts; a failure un-claims it and pauses the loop.
  */
 async function dispatchTickets(projectId: string, keys: string[]) {
-  // A research ticket is researched in the main checkout: no branch is cut for it.
-  const research = isResearchRun(projectId)
+  // A research ticket is researched in the main checkout, a Figure-out grilled: no branch is cut for either.
+  const branchless = isBranchlessRun(projectId)
   for (const key of keys) {
-    if (!research) await ensureTicketBranch(key)
+    if (!branchless) await ensureTicketBranch(key)
 
     let prompt = ''
     let claimed = false as boolean
     const state = updateAuto(projectId, (auto, store, project) => {
       if (!auto.enabled || auto.paused || auto.dispatched[key]) return false
-      // Stop pressed while this batch was going out: a research run starts no further ticket.
-      if (auto.research && auto.stopRequested) return false
+      // Stop pressed while this batch was going out: a research run or Figure-out queue starts no further ticket.
+      if ((auto.research || auto.figureOut) && auto.stopRequested) return false
       const ticket = store.tickets.find((t) => t.key === key)
       if (!ticket) return false
       // localPrPrompt answers the /jresearch hand-off on a research project.
+      // …and the plan's /jplan hand-off — the grilling — on a plan.
       prompt = auto.research
         ? `${localPrPrompt(store, project, ticket)} ${researchTicketInstruction(ticket.key, project.key)}`
-        : `${withSlice(auto, localPrPrompt(store, project, ticket))} ${autoTicketInstruction(ticket.key, project.key)}`
+        : auto.figureOut
+          ? `${localPrPrompt(store, project, ticket)} ${figureOutTicketInstruction(ticket.key, project.key)}`
+          : `${withSlice(auto, localPrPrompt(store, project, ticket))} ${autoTicketInstruction(ticket.key, project.key)}`
       auto.dispatched[key] = now()
       claimed = true
     })
@@ -698,7 +712,7 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
   for (const key of keys.length ? keys : mine) {
     try {
       const grilling = before.tickets.some((t) => t.key === key && isDecisionGrilling(t))
-      if (!grilling && !p0.auto.research) await ensureTicketBranch(key)
+      if (!grilling && !p0.auto.research && !p0.auto.figureOut) await ensureTicketBranch(key)
       const store = loadStore()
       const project = findProject(store, projectId)
       if (!project?.auto?.enabled) throw new Error('auto mode was turned off')
@@ -799,6 +813,55 @@ export function researchTicketInstruction(ticketKey: string, projectKey: string)
   )
 }
 
+/**
+ * Appended to every ticket a plan's Figure-out queue dispatches (Grill
+ * Figure-outs): the human IS at this pane — it is a grilling — but the queue
+ * waits on the ticket to start the next one, so it ends done, with its
+ * decision doc recorded. One line.
+ */
+export function figureOutTicketInstruction(ticketKey: string, projectKey: string): string {
+  return (
+    `This ticket was started by ${projectKey}'s Figure-out queue, which grills the plan's Figure-out tickets one at a time and starts the next once ${ticketKey} is done. ` +
+    `The human answers in this pane: grill them here, asking each question with the AskUserQuestion tool so herdr flags the pane. ` +
+    `Finish by publishing the decision doc, recording it on ${ticketKey} and marking ${ticketKey} done — the queue waits for that. ` +
+    `If the human wants to stop partway, record what was decided so far in a comment on ${ticketKey} and leave it open; the queue holds it for them and moves on only once this session ends.`
+  )
+}
+
+/**
+ * A Figure-out queue's watchdog step for a grilling whose session is gone
+ * with its ticket open, inside one synchronous store write: the ticket is
+ * never closed for the human — it is left open with a comment saying why and
+ * listed in `auto.gated`, so the watchdog stops looking at it, the run waits
+ * on the human for it (humanWait → its Launch button) and the queue moves on.
+ */
+export function holdFigureOut(store: Store, project: Project, auto: AutoLoop, key: string, reason: string): 'held' | 'none' {
+  // Its session is gone: the claim it made goes too, so the held ticket holds no queue slot
+  // until the human launches it again.
+  const ticket = store.tickets.find((t) => t.key === key && t.projectId === project.id)
+  if (ticket && ticket.status === 'in_progress' && !auto.gated.includes(key)) {
+    ticket.status = 'todo'
+    ticket.assignee = ''
+  }
+  return holdTicket(store, project, auto, key, 'jticket Figure-out queue', `Not closed by the Figure-out queue: ${reason}, and ${key} is still open. Left open for you — launch it again from the run, or finish it with its decision doc and mark it done. The queue moves on to the next Figure-out.`)
+}
+
+/**
+ * Leave a run's open ticket open for the human instead of closing it: a
+ * comment saying why, and the key in `auto.gated` so the watchdog stops
+ * looking at it. Once per ticket; a finished one is left alone.
+ */
+function holdTicket(store: Store, project: Project, auto: AutoLoop, key: string, author: string, body: string): 'held' | 'none' {
+  if (auto.gated.includes(key)) return 'none'
+  const ticket = store.tickets.find((t) => t.key === key && t.projectId === project.id)
+  if (!ticket || isTicketFinished(ticket)) return 'none'
+  const at = now()
+  ticket.comments.push({ id: newId('cmt'), author, body, createdAt: at, ...entityOwnership(project.share) })
+  ticket.updatedAt = at
+  auto.gated = [...auto.gated, key]
+  return 'held'
+}
+
 /** The research run's check-in with a session that stopped with its ticket open — the choice is the session's. One line. */
 export function researchNudgePrompt(ticketKey: string, projectKey: string): string {
   return (
@@ -853,20 +916,7 @@ export function forceCloseOrHold(
   gate: FindingsGate | null,
 ): 'closed' | 'held' | 'none' {
   if (gate && !gate.ok) {
-    if (auto.gated.includes(key)) return 'none'
-    const ticket = store.tickets.find((t) => t.key === key && t.projectId === project.id)
-    if (!ticket || ticket.status === 'done' || ticket.status === 'merged') return 'none'
-    const at = now()
-    ticket.comments.push({
-      id: newId('cmt'),
-      author: 'jticket research run',
-      body: `Not closed by the research run: ${reason}, and ${gate.why}. Left open for you — fix the findings document (or record one) and mark ${key} done, or stop the run.`,
-      createdAt: at,
-      ...entityOwnership(project.share),
-    })
-    ticket.updatedAt = at
-    auto.gated = [...auto.gated, key]
-    return 'held'
+    return holdTicket(store, project, auto, key, 'jticket research run', `Not closed by the research run: ${reason}, and ${gate.why}. Left open for you — fix the findings document (or record one) and mark ${key} done, or stop the run.`)
   }
   if (!forceCloseTicket(store, project, key, reason)) return 'none'
   if (!auto.forced.includes(key)) auto.forced = [...auto.forced, key]
@@ -1667,7 +1717,8 @@ export function autoModeBlocker(store: Store, project: Project): string | null {
  * refusal reads the same whichever button was pressed.
  */
 export function handDispatchRefusal(project: Project | null | undefined, kind: 'dispatch' | 'batch'): string | null {
-  if (!project?.auto?.enabled) return null
+  // A plan's Figure-out queue runs only its Figure-outs — the plan's AFK supporting tickets stay the human's to dispatch.
+  if (!project?.auto?.enabled || project.auto.figureOut) return null
   return project.auto.research
     ? `a research run is on for this project — its tickets are the run's to start, and one filed since waits for the next run (Stop the run to ${kind} by hand)`
     : `auto mode is driving this project — turn the jButton off to ${kind} AFK tickets by hand`

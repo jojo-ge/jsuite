@@ -23,6 +23,18 @@ const props = defineProps<{
 
 const { continueGate, retry } = useAutoLoop()
 const research = useResearchRun()
+const figureOut = useFigureOutRun()
+const { focus } = useHerdr()
+const toast = useToast()
+// A Figure-out queue's grilling, asking you: its herdr pane.
+const askingAgent = computed(() => (props.run.kind === 'figure-out' ? props.run.inFlight.find((f) => f.state === 'stopped' && project.value.auto?.agents[f.ticket.key]) : null))
+async function goToGrilling() {
+  const agent = askingAgent.value && project.value.auto?.agents[askingAgent.value.ticket.key]
+  if (!agent) return
+  await focus({ agent }).catch((err) => toast.add({ title: 'herdr', description: herdrErrorText(err), color: 'error', icon: 'i-lucide-triangle-alert' }))
+}
+// Stop for whichever queue this card is: a research run, or a plan's Figure-out queue.
+const queue = computed(() => (props.run.kind === 'figure-out' ? figureOut : research))
 const { openEditTicket, openEditProject } = useTrackerModals()
 
 const project = computed<Project>(() => props.run.project)
@@ -46,6 +58,7 @@ const KIND: Record<RunKind, { color: 'primary' | 'success' | 'info' | 'neutral';
   plan: { color: 'primary', icon: 'i-lucide-list-ordered' },
   loop: { color: 'success', icon: 'i-lucide-infinity' },
   research: { color: 'success', icon: 'i-lucide-telescope' },
+  'figure-out': { color: 'success', icon: 'i-lucide-messages-square' },
   job: { color: 'info', icon: 'i-lucide-wand-sparkles' },
   review: { color: 'info', icon: 'i-lucide-scan-search' },
   sessions: { color: 'neutral', icon: 'i-lucide-terminal' },
@@ -91,7 +104,7 @@ async function act(what: 'continue' | 'retry') {
       <span class="font-mono text-muted">{{ project.key }}</span>
       <UBadge color="neutral" variant="outline" size="sm">{{ projectTypeLabel(project.mode) }}</UBadge>
       <UBadge :color="KIND[run.kind].color" variant="subtle" size="sm" :icon="KIND[run.kind].icon">{{ run.kindLabel }}</UBadge>
-      <UTooltip v-if="run.stopRequested" :text="run.kind === 'research' ? 'No further ticket starts; the run ends once the sessions in flight have finished' : run.kind === 'plan' ? 'Auto mode turns off once the step in progress is finished' : 'Auto mode turns off once this loop is finished'">
+      <UTooltip v-if="run.stopRequested" :text="run.kind === 'research' ? 'No further ticket starts; the run ends once the sessions in flight have finished' : run.kind === 'figure-out' ? 'No further Figure-out starts; the queue ends once the grilling in flight has finished' : run.kind === 'plan' ? 'Auto mode turns off once the step in progress is finished' : 'Auto mode turns off once this loop is finished'">
         <UBadge color="warning" variant="subtle" size="sm" icon="i-lucide-octagon-pause">stopping</UBadge>
       </UTooltip>
       <UButton
@@ -160,7 +173,18 @@ async function act(what: 'continue' | 'retry') {
       >
         Retry step
       </UButton>
-      <!-- A research run with nothing left it can start: stopping it is the way on -->
+      <!-- A Figure-out queue's grilling is asking: its pane is where you answer -->
+      <UButton
+        v-else-if="run.attention.kind === 'asking' && askingAgent"
+        class="mt-2"
+        size="xs"
+        color="warning"
+        icon="i-lucide-square-terminal"
+        @click="goToGrilling"
+      >
+        Go to grilling
+      </UButton>
+      <!-- A research run or Figure-out queue with nothing left it can start: stopping it is the way on -->
       <UButton
         v-else-if="run.attention.kind === 'standing-still'"
         class="mt-2"
@@ -168,8 +192,8 @@ async function act(what: 'continue' | 'retry') {
         color="warning"
         variant="soft"
         icon="i-lucide-octagon-pause"
-        :loading="research.isBusy(project, 'stop')"
-        @click="research.stop(project).catch(() => {})"
+        :loading="queue.isBusy(project, 'stop')"
+        @click="queue.stop(project).catch(() => {})"
       >
         Stop the run
       </UButton>
