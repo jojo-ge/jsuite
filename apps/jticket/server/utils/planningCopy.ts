@@ -4,14 +4,19 @@
 // threshold, what a copy carries, which projects can take copies — are
 // app/utils/planningWork.ts; this file looks things up, mints and reports.
 //
-// It never moves and never writes the build: each copy records the build
+// Copying never moves and never writes the build: each copy records the build
 // ticket it came from (`copiedFrom`), the original's `copies` are derived on
-// read, and every run, dispatch and merge goes on as before.
+// read, and every run, dispatch and merge goes on as before. Later, once the
+// planning decided something, amendCopySource writes a comment (and, where the
+// work changed, the description) back onto the build ticket a copy came from —
+// the plan's last step calls it (server/utils/planReady.ts).
 //
 // Explicit imports, no Nitro globals: tests/planningWork.test.ts runs these
 // over a plain Store object. Errors come back as values so the handler owns
 // the status code.
 import {
+  AMEND_COMMENT_MAX,
+  AMEND_DESCRIPTION_MAX,
   copyTargetProblem,
   isCopiedUp,
   isPlanningTarget,
@@ -28,7 +33,8 @@ import { mintTicket } from './reviewTickets'
 import { findByRef } from './ids'
 import { newPlainProject } from './graphs'
 import { createResearchProject } from './research'
-import { cleanLabels, isFinishedStatus, type Project, type Store } from './store'
+import { entityOwnership, isPeerOwned } from './ownership'
+import { cleanLabels, isFinishedStatus, newId, shareForTicket, type Project, type Store, type Ticket } from './store'
 
 const TITLE_CAP = 200
 
@@ -147,4 +153,55 @@ export function copyPlanningUp(
     ok: true,
     result: { project: { id: project.id, key: project.key, title: project.title, mode: to, url: `/projects/${project.key}`, created: !existing }, sent, already, refused },
   }
+}
+
+// ── Amend a source ──────────────────────────────────────────────────────────
+
+export type AmendBody = { comment?: unknown; description?: unknown; acceptanceCriteria?: unknown }
+
+/**
+ * Amend one build ticket a plan or research project was copied up from, on a
+ * store the caller loaded and saves: a
+ * comment — the body's, then `note.footer` saying where the amendment came
+ * from — and, sent only where the work changed, `description` and
+ * `acceptanceCriteria`, each replacing the ticket's whole. Its status,
+ * labels, blockers and assignee are never touched; nothing is saved here.
+ *
+ * Which tickets are amendable is the caller's to decide (the plan's readying
+ * takes only the sources it listed). This refuses what no caller may amend:
+ * 409 for a finished ticket, the other side's, or one being handed over;
+ * 400 for a bad body. The comment is authored `note.author`.
+ */
+export function amendCopySource(
+  store: Store,
+  ticket: Ticket,
+  body: AmendBody,
+  note: { footer: string; author: string },
+  ts: string,
+): { ok: true; described: boolean } | Refusal {
+  if (isFinishedStatus(ticket.status)) return { ok: false, status: 409, error: `${ticket.key} is ${ticket.status} — only a source still open is amended` }
+  const share = shareForTicket(store, ticket)
+  if (isPeerOwned(ticket, share)) return { ok: false, status: 409, error: `${ticket.key} is the other side's — it is read-only here` }
+  if (ticket.transfer === 'pending') return { ok: false, status: 409, error: `${ticket.key} is being handed over — it is frozen until that settles` }
+
+  const comment = typeof body.comment === 'string' ? body.comment.trim() : ''
+  if (!comment) return { ok: false, status: 400, error: 'comment says what the decision decided for this ticket' }
+  if (comment.length > AMEND_COMMENT_MAX) return { ok: false, status: 400, error: `comment is over ${AMEND_COMMENT_MAX} characters — link the decision doc rather than repeat it` }
+  let description: string | null = null
+  if (body.description !== undefined && body.description !== null) {
+    if (typeof body.description !== 'string' || !body.description.trim()) return { ok: false, status: 400, error: 'description is the whole rewritten description — leave it out when the decision changes nothing' }
+    if (body.description.length > AMEND_DESCRIPTION_MAX) return { ok: false, status: 400, error: `description is over ${AMEND_DESCRIPTION_MAX} characters` }
+    description = body.description.trim()
+  }
+  let criteria: string[] | null = null
+  if (body.acceptanceCriteria !== undefined && body.acceptanceCriteria !== null) {
+    if (!Array.isArray(body.acceptanceCriteria) || body.acceptanceCriteria.some((c) => typeof c !== 'string')) return { ok: false, status: 400, error: 'acceptanceCriteria is the whole rewritten list of criteria' }
+    criteria = (body.acceptanceCriteria as string[]).map((c) => c.trim()).filter(Boolean)
+  }
+
+  ticket.comments.push({ id: newId('cmt'), author: note.author, body: `${comment}\n\n${note.footer}`, createdAt: ts, ...entityOwnership(share) })
+  if (description !== null) ticket.description = description
+  if (criteria !== null) ticket.acceptanceCriteria = criteria
+  ticket.updatedAt = ts
+  return { ok: true, described: description !== null || criteria !== null }
 }

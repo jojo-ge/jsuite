@@ -105,9 +105,6 @@ export interface PlanReady {
 }
 
 export const READY_SUMMARY_MAX = 1_000
-/** An amendment's comment, and a rewritten description. */
-export const AMEND_COMMENT_MAX = 4_000
-export const AMEND_DESCRIPTION_MAX = 20_000
 
 /**
  * Why a readying session may not amend `ticket` — null when it may: it must

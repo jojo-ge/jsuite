@@ -1,0 +1,98 @@
+import { createError } from 'h3'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FleetEnvView } from '../app/utils/fleet'
+import type { Project, Store } from '../server/utils/store'
+
+// Setting a project's slot with no plan around it (TICK-1271): assignSlot
+// reads the fleet, checks the value names a slot, stores it as the guide
+// reads it, merges the variable and connects — over the real store in the
+// per-worker throwaway data root. The fleet and the connect session are
+// stubbed; the slot rules themselves are tests/planReady.test.ts.
+
+const connectAfterCut = vi.fn()
+vi.mock('../server/utils/cutConnect', () => ({ connectAfterCut: (...a: unknown[]) => connectAfterCut(...a) }))
+
+let fleet: { source: string; environments: FleetEnvView[]; error?: string }
+let storeMod: typeof import('../server/utils/store')
+let slots: typeof import('../server/utils/fleetSlots')
+
+beforeAll(async () => {
+  storeMod = await import('../server/utils/store')
+  vi.stubGlobal('createError', createError)
+  vi.stubGlobal('loadStore', storeMod.loadStore)
+  vi.stubGlobal('saveStore', storeMod.saveStore)
+  vi.stubGlobal('now', storeMod.now)
+  vi.stubGlobal('resolveRepoDir', (r: string) => r)
+  vi.stubGlobal('getFleet', async () => fleet)
+  slots = await import('../server/utils/fleetSlots')
+})
+
+const env = (id: string, over: Partial<FleetEnvView> = {}): FleetEnvView =>
+  ({ id, name: id.replace('-', ' '), kind: id.startsWith('slot') ? 'slot' : 'main', exists: true, dir: `/r/${id}`, branch: '', project: null, ticket: null, children: [], ...over }) as FleetEnvView
+
+function seed(over: Partial<Project> = {}): Project {
+  const store = storeMod.loadStore()
+  store.projects = []
+  store.tickets = []
+  const ts = storeMod.now()
+  const p = {
+    id: storeMod.newId('proj'),
+    key: 'PROJ-7',
+    title: 'Build',
+    description: '',
+    mode: 'standard',
+    repo: '/tmp/shop',
+    integrationBranch: 'proj/PROJ-7-build',
+    integrationBase: '',
+    share: null,
+    prompts: {},
+    vars: { region: 'eu' },
+    createdAt: ts,
+    updatedAt: ts,
+    ...over,
+  } as Project
+  store.projects.push(p)
+  storeMod.saveStore(store)
+  return p
+}
+const fresh = (id: string) => (storeMod.loadStore() as Store).projects.find((p) => p.id === id)!
+
+beforeEach(() => {
+  fleet = { source: 'contract', environments: [env('main'), env('slot-1', { exists: false }), env('slot-2')] }
+  connectAfterCut.mockReset().mockResolvedValue({ dispatched: true, why: '', agent: 'worktree-PROJ-7' })
+})
+
+describe('assignSlot — a slot set on any project, no readying record', () => {
+  it("stores the slot as the guide reads it, keeps the project's other variables, and connects", async () => {
+    const p = seed()
+    const res = await slots.assignSlot(p, { slotVar: 'slot_environment', value: 'slot-1', connect: true })
+    expect(res).toEqual({ slot: { slotVar: 'slot_environment', value: '1' }, connect: { dispatched: true, why: '' } })
+    expect(fresh(p.id).vars).toEqual({ region: 'eu', slot_environment: '1' })
+    expect(connectAfterCut).toHaveBeenCalledOnce()
+    expect(connectAfterCut.mock.calls[0]![1]).toMatchObject({ id: p.id, vars: { slot_environment: '1' } })
+  })
+
+  it('sets a held slot too, connects nothing when not asked, and says why with no integration branch', async () => {
+    const p = seed()
+    expect(await slots.assignSlot(p, { slotVar: 'slot_environment', value: '2', connect: false })).toEqual({ slot: { slotVar: 'slot_environment', value: '2' }, connect: null })
+    const q = seed({ integrationBranch: '' })
+    const res = await slots.assignSlot(q, { slotVar: 'slot_environment', value: 'slot 2', connect: true })
+    expect(res.connect).toEqual({ dispatched: false, why: 'PROJ-7 has no integration branch to connect' })
+    expect(connectAfterCut).not.toHaveBeenCalled()
+  })
+
+  it('refuses a missing or bad variable, an empty or unknown value, a codebase with no fleet record and a gone project — setting nothing', async () => {
+    const p = seed()
+    await expect(slots.assignSlot(p, { slotVar: ' ', value: '1', connect: true })).rejects.toMatchObject({ statusCode: 400, statusMessage: expect.stringContaining('slotVar') })
+    await expect(slots.assignSlot(p, { slotVar: 'not a name', value: '1', connect: true })).rejects.toMatchObject({ statusCode: 400 })
+    await expect(slots.assignSlot(p, { slotVar: 'slot_environment', value: '', connect: true })).rejects.toMatchObject({ statusCode: 400 })
+    await expect(slots.assignSlot(p, { slotVar: 'slot_environment', value: '9', connect: true })).rejects.toMatchObject({ statusCode: 400, statusMessage: expect.stringContaining('no slot 9') })
+    fleet = { source: 'introspected', environments: [] }
+    await expect(slots.assignSlot(p, { slotVar: 'slot_environment', value: '1', connect: true })).rejects.toMatchObject({ statusCode: 409, statusMessage: 'the codebase has no fleet record, so jTicket knows none of its slots' })
+    await expect(slots.assignSlot(p, { slotVar: 'slot_environment', value: '1', connect: true, noFleetHint: 'pick none' })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringMatching(/ — pick none$/) })
+    fleet = { source: 'contract', environments: [env('slot-1')] }
+    await expect(slots.assignSlot({ id: 'gone', key: 'PROJ-8', repo: '/tmp/shop' }, { slotVar: 'slot_environment', value: '1', connect: true })).rejects.toMatchObject({ statusCode: 409, statusMessage: 'PROJ-8 is gone' })
+    expect(fresh(p.id).vars).toEqual({ region: 'eu' })
+    expect(connectAfterCut).not.toHaveBeenCalled()
+  })
+})

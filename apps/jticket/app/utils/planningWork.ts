@@ -230,6 +230,10 @@ export function ticketCopyIndex(
 
 // ── The plan's sources: what its last step amends ───────────────────────────
 
+/** Amending a copied-up source: its comment, and a rewritten description. */
+export const AMEND_COMMENT_MAX = 4_000
+export const AMEND_DESCRIPTION_MAX = 20_000
+
 /** A build ticket still open that one of the plan's tickets was copied from. */
 export interface PlanCopySource {
   ticketId: string

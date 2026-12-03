@@ -1,7 +1,8 @@
 // A codebase's slots: which of its long-lived environments a build can be
 // given, read from the fleet (GET /api/fleet) and the projects' slot variable.
 // Pure — the plan's readying step (server/utils/planReady.ts) reads it, and
-// Move on into a later build is meant to (TICK-1252); TICK-1230 decided the rule:
+// Move on into a later build is meant to (TICK-1252); setting a slot on a
+// project is server/utils/fleetSlots.ts (assignSlot). TICK-1230 decided the rule:
 //
 // - Only ROOT environments are slots; children (slim test worktrees) are not.
 // - free  — the environment doesn't exist yet (`exists: false`): room for one.

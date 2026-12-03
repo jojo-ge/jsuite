@@ -15,13 +15,16 @@
 // - POST …/ready/slot   — the slot the human picked for a build that starts
 //                         now: set as the project variable the worktree guide
 //                         names, then connected through the cut-and-connect
-//                         path (connectAfterCut). '' = no slot yet, with why.
+//                         path — assignSlot (server/utils/fleetSlots.ts), which
+//                         any project's slot goes through. '' = no slot yet,
+//                         with why.
 // - POST …/ready/amend  — one build ticket still open that the plan was
 //                         copied up from (Copy up, app/utils/planningWork.ts),
 //                         amended from the decision that covers it: a comment
 //                         linking the decision doc, the description rewritten
 //                         where the decision changes the work. Never its
-//                         status, labels or blockers.
+//                         status, labels or blockers. The amend itself is
+//                         amendCopySource (server/utils/planningCopy.ts).
 // - POST …/ready/report — the session's summary; the mark comes off.
 //
 // A plan copied up from a build may approve no builds of its own: with
@@ -35,13 +38,11 @@ import { graphOfProject } from '../../app/utils/graphs'
 import { planDecisionRows } from '../../app/utils/decisionDocs'
 import { planCopySources, type PlanCopySource } from '../../app/utils/planningWork'
 import { projectTypeNoun } from '../../app/utils/projectType'
-import { mergeProjectVars, projectVarKeyProblem } from '../../app/utils/projectVars'
+import { projectVarKeyProblem } from '../../app/utils/projectVars'
 import {
   adrBuild,
   adrFilesProblems,
   amendProblem,
-  AMEND_COMMENT_MAX,
-  AMEND_DESCRIPTION_MAX,
   cuttingNow,
   readyingBuilds,
   readyIssues,
@@ -55,9 +56,10 @@ import {
   type ReadySource,
   type ReadyIssue,
 } from '../../app/utils/planReady'
-import { findSlot, slotCandidates, unknownSlotProblem, type SlotChoice } from '../../app/utils/fleetSlots'
+import { slotCandidates, type SlotChoice } from '../../app/utils/fleetSlots'
 import { applyCut, cutIntegrationBranch } from './integrationCut'
-import { connectAfterCut } from './cutConnect'
+import { assignSlot } from './fleetSlots'
+import { amendCopySource } from './planningCopy'
 import { commitFilesOnBranch, pushBranch } from './branchCommit'
 import { findByRef } from './ids'
 
@@ -353,7 +355,7 @@ export async function commitPlanAdrs(planRef: string, body: { files?: unknown })
  * connected through the cut-and-connect path, whose answer is recorded.
  */
 export async function setReadySlot(planRef: string, body: { project?: unknown; slotVar?: unknown; value?: unknown; why?: unknown }) {
-  let store = loadStore()
+  const store = loadStore()
   const plan = loadPlan(store, planRef)
   assertOwnPlan(plan)
   const record = recordOf(plan)
@@ -375,34 +377,13 @@ export async function setReadySlot(planRef: string, body: { project?: unknown; s
     return { build: row.key, slot, connect: null }
   }
 
-  const slotVar = String(body.slotVar ?? '').trim()
-  if (!slotVar) throw createError({ statusCode: 400, statusMessage: 'slotVar names the project variable the worktree guide reads the slot from' })
-  const varProblem = projectVarKeyProblem(slotVar)
-  if (varProblem) throw createError({ statusCode: 400, statusMessage: varProblem })
-  const fleet = await getFleet(resolveRepoDir(plan.repo))
-  if (fleet.source !== 'contract') throw createError({ statusCode: 409, statusMessage: 'the codebase has no fleet record, so jTicket knows none of its slots — set value "" with why' })
-  const choice = slotCandidates(fleet.environments, [], slotVar)
-  const unknown = unknownSlotProblem(choice, value)
-  if (unknown) throw createError({ statusCode: 400, statusMessage: unknown })
-  // Stored as the guide reads it ('1', not 'slot-1'), whichever way it was named.
-  const slotValue = findSlot(choice, value)!.value
-
-  store = loadStore()
-  const project = store.projects.find((p) => p.id === row.projectId)
-  if (!project) throw createError({ statusCode: 409, statusMessage: `${row.key} is gone` })
-  const merged = mergeProjectVars(project.vars, { [slotVar]: slotValue })
-  if (merged.problems.length) throw createError({ statusCode: 400, statusMessage: merged.problems[0] })
-  project.vars = merged.vars
-  project.updatedAt = at
-  saveStore(store)
-
-  let connect: NonNullable<ReadyBuild['connect']>
-  if (!project.integrationBranch.trim()) connect = { dispatched: false, why: `${project.key} has no integration branch to connect` }
-  else {
-    const answer = await connectAfterCut(store, project, true)
-    connect = { dispatched: answer.dispatched, why: answer.why }
-  }
-  const slot = { value: slotValue, why: why || `${slotVar} = ${slotValue}`, at }
+  // The build keeps the plan's codebase: its fleet is the plan's.
+  const assigned = await assignSlot(
+    { id: row.projectId, key: row.key, repo: plan.repo },
+    { slotVar: String(body.slotVar ?? ''), value, connect: true, noFleetHint: 'set value "" with why' },
+  )
+  const connect = assigned.connect!
+  const slot = { value: assigned.slot.value, why: why || `${assigned.slot.slotVar} = ${assigned.slot.value}`, at }
   updateRecord(plan.id, (r) => {
     const b = r.builds.find((x) => x.projectId === row.projectId)
     if (b) (b.slot = slot), (b.connect = connect)
@@ -431,25 +412,9 @@ export function amendReadySource(planRef: string, body: { ticket?: unknown; comm
   const ref = String(body.ticket ?? '').trim()
   const ticket = ref ? findByRef(store.tickets, ref) : undefined
   if (!ticket) throw createError({ statusCode: 400, statusMessage: `${ref || '(no ticket)'} is not a ticket — name the source by its key` })
+  // Only the sources this readying listed; the rest of the rules are amendCopySource's.
   const problem = amendProblem(record, ticket, isFinishedStatus(ticket.status))
   if (problem) throw createError({ statusCode: problem.status, statusMessage: problem.why })
-  if (isPeerOwned(ticket, shareForTicket(store, ticket))) throw createError({ statusCode: 409, statusMessage: `${ticket.key} is the other side's — it is read-only here` })
-  if (ticket.transfer === 'pending') throw createError({ statusCode: 409, statusMessage: `${ticket.key} is being handed over — it is frozen until that settles` })
-
-  const comment = typeof body.comment === 'string' ? body.comment.trim() : ''
-  if (!comment) throw createError({ statusCode: 400, statusMessage: 'comment says what the decision decided for this ticket' })
-  if (comment.length > AMEND_COMMENT_MAX) throw createError({ statusCode: 400, statusMessage: `comment is over ${AMEND_COMMENT_MAX} characters — link the decision doc rather than repeat it` })
-  let description: string | null = null
-  if (body.description !== undefined && body.description !== null) {
-    if (typeof body.description !== 'string' || !body.description.trim()) throw createError({ statusCode: 400, statusMessage: 'description is the whole rewritten description — leave it out when the decision changes nothing' })
-    if (body.description.length > AMEND_DESCRIPTION_MAX) throw createError({ statusCode: 400, statusMessage: `description is over ${AMEND_DESCRIPTION_MAX} characters` })
-    description = body.description.trim()
-  }
-  let criteria: string[] | null = null
-  if (body.acceptanceCriteria !== undefined && body.acceptanceCriteria !== null) {
-    if (!Array.isArray(body.acceptanceCriteria) || body.acceptanceCriteria.some((c) => typeof c !== 'string')) throw createError({ statusCode: 400, statusMessage: 'acceptanceCriteria is the whole rewritten list of criteria' })
-    criteria = (body.acceptanceCriteria as string[]).map((c) => c.trim()).filter(Boolean)
-  }
 
   // The decision that covers it: its copy's decision doc, read now (it may have been written since the readying started).
   const source = record.sources.find((s) => s.ticketId === ticket.id)!
@@ -460,14 +425,10 @@ export function amendReadySource(planRef: string, body: { ticket?: unknown; comm
   const docLink = doc ? `[${doc.docKey}](${doc.url || `${base}/docs/${doc.docKey}`})` : ''
   const footer = `Amended by the plan [${plan.key}](${base}/projects/${plan.key})'s last step — ${doc ? `the decision ${docLink}` : 'no decision doc'}, from [${copyKey}](${base}/tickets/${copyKey}), the copy this ticket was copied up as.`
   const at = now()
-  ticket.comments.push({ id: newId('cmt'), author: `${plan.key} readying`, body: `${comment}
+  const done = amendCopySource(store, ticket, body, { footer, author: `${plan.key} readying` }, at)
+  if (!done.ok) throw createError({ statusCode: done.status, statusMessage: done.error })
 
-${footer}`, createdAt: at, ...entityOwnership(shareForTicket(store, ticket)) })
-  if (description !== null) ticket.description = description
-  if (criteria !== null) ticket.acceptanceCriteria = criteria
-  ticket.updatedAt = at
-
-  const amend: ReadyAmend = { ticketId: ticket.id, ticketKey: ticket.key, docKey: doc?.docKey ?? '', described: description !== null || criteria !== null, at }
+  const amend: ReadyAmend = { ticketId: ticket.id, ticketKey: ticket.key, docKey: doc?.docKey ?? '', described: done.described, at }
   plan.ticketPlanReady = { ...record, amended: [...record.amended.filter((a) => a.ticketId !== ticket.id), amend] }
   plan.updatedAt = at
   saveStore(store)

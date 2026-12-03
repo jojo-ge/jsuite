@@ -176,6 +176,30 @@ describe("the plan's last step amends the build tickets it was copied up from", 
     expect(fresh(a.id).comments).toEqual([])
   })
 
+  it('amends a copied-up source with no readying record, through the planning-copy module', () => {
+    const { a } = seed()
+    const store = storeMod.loadStore()
+    const ticket = store.tickets.find((t) => t.id === a.id)!
+    const res = copy.amendCopySource(store, ticket, { comment: 'Decided: Redis.', acceptanceCriteria: [' cached in Redis ', ''] }, { footer: 'From the research PROJ-9.', author: 'PROJ-9 outcome' }, 'T1')
+    expect(res).toEqual({ ok: true, described: true })
+    expect(ticket.comments).toMatchObject([{ author: 'PROJ-9 outcome', body: 'Decided: Redis.\n\nFrom the research PROJ-9.', createdAt: 'T1' }])
+    expect(ticket.acceptanceCriteria).toEqual(['cached in Redis'])
+    expect(ticket.description).toBe('Cache the cart.')
+
+    // Refusals come back as values and write nothing.
+    const refuse = (over: Partial<Ticket>, body: Record<string, unknown> = { comment: 'x' }) => {
+      const t = { ...ticket, comments: [], ...over } as Ticket
+      const r = copy.amendCopySource(store, t, body, { footer: 'f', author: 'a' }, 'T2')
+      expect(t.comments).toEqual([])
+      return r
+    }
+    expect(refuse({ status: 'done' })).toMatchObject({ ok: false, status: 409 })
+    expect(refuse({ transfer: 'pending' })).toMatchObject({ ok: false, status: 409, error: expect.stringContaining('handed over') })
+    expect(refuse({}, { comment: '' })).toMatchObject({ ok: false, status: 400, error: expect.stringContaining('comment') })
+    expect(refuse({}, { comment: 'x'.repeat(4_001) })).toMatchObject({ ok: false, status: 400, error: expect.stringContaining('4000') })
+    expect(refuse({}, { comment: 'x', description: '  ' })).toMatchObject({ ok: false, status: 400, error: expect.stringContaining('description') })
+  })
+
   it('refuses a ticket that is not a source, a finished source and a bad body', async () => {
     const { plan, a } = seed()
     await ready.startPlanReadying(plan.key)
