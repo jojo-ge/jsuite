@@ -1379,6 +1379,37 @@ export function queueInFlight(state: Pick<AutoLoop, 'dispatched' | 'gated'>, pen
 }
 
 /**
+ * A Figure-out queue's tickets in progress with no session of the run's: one
+ * launched by hand from the board, or a held one the human launched again
+ * before the run took its session on (adoptQueueSession). They hold the queue
+ * like a grilling of its own, and a Stop waits for them. The engine and the
+ * view read this one rule.
+ */
+export function queueByHand(state: Pick<AutoLoop, 'dispatched' | 'gated'>, tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status'>>, pending: string[]): string[] {
+  const { flying } = queueInFlight(state, pending)
+  return pending.filter((k) => !flying.includes(k) && tickets.find((t) => t.key === k)?.status === 'in_progress')
+}
+
+/**
+ * A queue run taking on `agent`, a session of one of its tickets it didn't
+ * start — a held Figure-out the human launched again, or one of its set
+ * launched by hand: it is no longer held, it is the run's session in flight
+ * (Stop waits for it, the watchdog watches it — asking, or gone and held
+ * again), with a fresh watch. Mutates `auto`; false when the ticket isn't of
+ * the run's set or the session is already the one recorded.
+ */
+export function adoptQueueSession(auto: AutoLoop, key: string, agent: string, at: string): boolean {
+  if (!auto.tickets.includes(key)) return false
+  if (auto.dispatched[key] && !auto.gated.includes(key) && auto.agents[key] === agent) return false
+  const { [key]: _old, ...watch } = auto.watch
+  auto.gated = auto.gated.filter((k) => k !== key)
+  auto.dispatched = { ...auto.dispatched, [key]: at }
+  auto.agents = { ...auto.agents, [key]: agent }
+  auto.watch = watch
+  return true
+}
+
+/**
  * A plan's Figure-out queue's one decision (Grill Figure-outs). Its tickets
  * were fixed when it started. They go out one at a time, in key order: the
  * next starts only once nothing of the set is in flight — a session of the
@@ -1387,10 +1418,13 @@ export function queueInFlight(state: Pick<AutoLoop, 'dispatched' | 'gated'>, pen
  * A session seen stopped is a grilling asking the human: it is recorded
  * (`watch`), never checked in with. A session gone with its ticket open
  * leaves the ticket held for the human (forceClose → held, server side) and
- * the queue moves on past it; launched again by the human, it holds the
- * queue like any ticket of the set in progress by hand. Every ticket finished → the run is over, and nothing
- * follows it. A stop starts nothing further and ends the run once the session
- * in flight is finished. A pause (a dispatch that failed) holds the queue until
+ * the queue moves on past it. A ticket of the set in progress by hand — a
+ * held one launched again, or one launched from the board — holds the queue
+ * until the server takes its session on as the run's (adoptQueueSession):
+ * then it is watched like the run's own, and held again if its session goes.
+ * Every ticket finished → the run is over, and nothing follows it. A stop
+ * starts nothing further and ends the run once every grilling of the set
+ * still going — the run's or launched by hand — is finished. A pause (a dispatch that failed) holds the queue until
  * Retry.
  */
 export function figureOutStep(state: AutoLoop, world: AutoWorld): AutoStep {
@@ -1399,24 +1433,29 @@ export function figureOutStep(state: AutoLoop, world: AutoWorld): AutoStep {
   if (!pending.length) return { kind: 'complete' }
   const { gated, flying } = queueInFlight(state, pending)
   // Anything of the set in progress with no session of the run's holds the queue — launched by
-  // hand, or a held ticket the human launched again (holding put it back to todo).
-  const byHand = pending.filter((k) => !flying.includes(k) && ticket(k)?.status === 'in_progress')
+  // hand, or a held ticket the human launched again (holding put it back to todo) before the
+  // server took its session on (adoptQueueSession).
+  const byHand = queueByHand(state, world.tickets, pending)
+  // Held and not launched again: what waits on the human.
+  const held = gated.filter((k) => !byHand.includes(k))
   const queueOnHold = !!state.paused && state.paused.reason !== 'waiting-human'
   const next = figureOutNext(state, world, pending)
+  // A stop waits for every grilling of the set still going, the run's or launched by hand.
+  const stillGrilling = [...flying, ...byHand]
   if (state.stopRequested) {
-    if (!flying.length) return { kind: 'turnOff' }
+    if (!stillGrilling.length) return { kind: 'turnOff' }
   } else if (!queueOnHold && flying.length + byHand.length < QUEUE_POLICY['figure-out'].sessions && next) {
     return { kind: 'dispatchTickets', keys: [next] }
   }
   const watched = watchStep(state, world, flying, { checkIn: QUEUE_POLICY['figure-out'].checkIn })
   if (watched) return watched
-  if (state.stopRequested) return { kind: 'wait', pending: flying, note: `stopping — no further Figure-out starts; waiting for ${flying.join(', ')} to finish` }
+  if (state.stopRequested) return { kind: 'wait', pending: stillGrilling, note: `stopping — no further Figure-out starts; waiting for ${stillGrilling.join(', ')} to finish` }
   if (queueOnHold) return { kind: 'wait', pending, note: state.paused!.detail }
   const note = [
     flying.length ? `grilling ${flying.join(', ')}` : '',
     byHand.length ? `${byHand.join(', ')} in progress, launched by hand` : '',
-    gated.length ? `waiting on you for ${gated.join(', ')}: ${gated.length === 1 ? 'its session is' : 'their sessions are'} gone with the ticket open — launch it again, or finish it with its decision doc` : '',
-    !flying.length && !byHand.length && !next && pending.length > gated.length ? 'nothing left it can start: the rest are blocked or claimed' : '',
+    held.length ? `waiting on you for ${held.join(', ')}: ${held.length === 1 ? 'its session is' : 'their sessions are'} gone with the ticket open — launch it again, or finish it with its decision doc` : '',
+    !flying.length && !byHand.length && !next && pending.length > held.length ? 'nothing left it can start: the rest are blocked or claimed' : '',
   ].filter(Boolean).join('; ')
   return { kind: 'wait', pending, ...(note ? { note } : {}) }
 }

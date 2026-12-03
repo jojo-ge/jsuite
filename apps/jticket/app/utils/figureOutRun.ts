@@ -26,7 +26,7 @@
 // Pure: the server's start/stop (server/utils/figureOutRun.ts), the plan
 // page's button and strip, and the Running page's card read it alike. See
 // tests/figureOutRun.test.ts.
-import { byTicketKey as byKey, figureOutNext, isTicketFinished, queueInFlight, type AutoLoop, type AutoPause, type AutoWorldTicket } from './autoLoop'
+import { byTicketKey as byKey, figureOutNext, isTicketFinished, queueByHand, queueInFlight, type AutoLoop, type AutoPause, type AutoWorldTicket } from './autoLoop'
 
 /** The button's name — never "plan" or "run": a build's run plan is Start plan. */
 export const FIGURE_OUT_RUN_LABEL = 'Grill Figure-outs'
@@ -98,7 +98,7 @@ export interface FigureOutRunView {
   finished: string[]
   /** The grilling out right now — null between them. */
   current: FigureOutSession | null
-  /** Tickets of the set in progress with no session of the run's — launched by hand. The queue waits for them too. */
+  /** Tickets of the set in progress with no session of the run's — launched by hand, or held and launched again. The queue, and a Stop, wait for them too. */
   byHand: string[]
   /** Not started yet, in the order they start (a paused one waits until the label comes off). */
   queued: string[]
@@ -118,12 +118,15 @@ export function figureOutRunView(auto: AutoLoop | null | undefined, tickets: rea
   const done = (k: string) => isTicketFinished(byKeyMap.get(k))
   const pending = auto.tickets.filter((k) => !done(k))
   const { gated, flying } = queueInFlight(auto, pending)
-  const key = flying[0]
+  // One grilling at a time, but a held one launched again can run beside the queue's own: the one asking leads.
+  const key = flying.find((k) => auto.watch[k]?.stoppedSince) ?? flying[0]
   const watch = key ? auto.watch[key] : undefined
   const current: FigureOutSession | null = key
     ? { key, agent: auto.agents[key] ?? '', since: auto.dispatched[key] ?? '', asking: !!watch?.stoppedSince, askingSince: watch?.stoppedSince ?? '' }
     : null
-  const byHand = pending.filter((k) => !flying.includes(k) && !gated.includes(k) && byKeyMap.get(k)?.status === 'in_progress')
+  // The engine's rule: a held ticket launched again is in progress, not held.
+  const byHand = queueByHand(auto, tickets, pending)
+  const held = gated.filter((k) => !byHand.includes(k))
   const queued = pending.filter((k) => !auto.dispatched[k] && !gated.includes(k) && !byHand.includes(k))
   const standingStill = !current && !byHand.length && !auto.stopRequested && !auto.paused && queued.length > 0 && !figureOutNext(auto, world, pending)
   return {
@@ -135,9 +138,9 @@ export function figureOutRunView(auto: AutoLoop | null | undefined, tickets: rea
     current,
     byHand,
     queued,
-    held: gated,
+    held,
     standingStill,
-    needsYou: !!current?.asking || (!current && !byHand.length && gated.length > 0 && !figureOutNext(auto, world, pending)),
+    needsYou: !!current?.asking || (!current && !byHand.length && held.length > 0 && !figureOutNext(auto, world, pending)),
   }
 }
 

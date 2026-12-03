@@ -67,6 +67,8 @@ import {
   type HerdrPaneSeen,
   type RunEndReason,
   isTicketFinished,
+  adoptQueueSession,
+  queueByHand,
 } from '../../app/utils/autoLoop'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
@@ -274,6 +276,7 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     const before = loadStore()
     const p0 = findProject(before, projectId)
     if (!p0?.auto?.enabled) return null
+    await adoptHandSessions(before, p0)
     const tip = await integrationTip(p0)
     const review = p0.auto.phase === 'reviewing' || p0.auto.phase === 'arch-reviewing' ? await reviewState(p0.auto.reviewKey) : null
     const agents = await agentsSeen(p0.auto, before, p0)
@@ -297,6 +300,48 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
   } finally {
     advancing.delete(projectId)
   }
+}
+
+/**
+ * A Figure-out queue taking on the tickets of its set in progress with no
+ * session of its own (queueByHand) — a held ticket launched again from the
+ * board, or one launched by hand before the queue reached it — as its own
+ * sessions in flight (adoptQueueSession): watched, flagged when it asks, held
+ * again when it goes. herdr down → nothing taken on this tick.
+ */
+async function adoptHandSessions(store: Store, project: Project): Promise<void> {
+  const auto = project.auto
+  if (!auto || queuePolicy(auto)?.gone !== 'hold') return
+  // Nothing in progress by hand → no herdr read.
+  if (!handSessionsToAdopt(auto, storeWorld(store, project).tickets, new Map()).length) return
+  const byName = await herdrAgents()
+  if (!byName) return
+  updateAuto(project.id, (auto, store, project) => {
+    if (!auto.enabled || queuePolicy(auto)?.gone !== 'hold') return false
+    // Read again inside the write: a Launch may have taken one on since herdr was read.
+    const found = handSessionsToAdopt(auto, storeWorld(store, project).tickets, byName)
+    let adopted = false
+    for (const [key, agent] of found) adopted = adoptQueueSession(auto, key, agent, now()) || adopted
+    if (!adopted) return false
+  })
+}
+
+/**
+ * Which tickets of a queue run's set to take on, and under which herdr agent:
+ * each one in progress by hand (queueByHand), under the one session herdr
+ * lists by its name (resolveAgent) — or, when herdr lists none, under the
+ * ticket's own default name, so the watchdog reads it as gone and, past
+ * AGENT_GONE_MS, holds the ticket for the human instead of leaving the queue
+ * and a Stop waiting on a session nobody is running. Several sessions by its
+ * name are ambiguous: it is taken on under the default name too, and the
+ * watchdog reads it as resolveAgent does for any of the run's tickets.
+ */
+export function handSessionsToAdopt(auto: AutoLoop, tickets: Array<Pick<Ticket, 'key' | 'status'>>, byName: Map<string, string>): Array<readonly [string, string]> {
+  const pending = auto.tickets.filter((k) => !isTicketFinished(tickets.find((t) => t.key === k)))
+  return queueByHand(auto, tickets, pending).map((k) => {
+    const agent = resolveAgent(k, undefined, byName)
+    return [k, agent && agent !== 'gone' ? agent.name : k.toLowerCase()] as const
+  })
 }
 
 async function apply(projectId: string, step: AutoStep): Promise<void> {
@@ -702,7 +747,10 @@ export interface HumanLaunch {
  * effort the plan gave the ticket — minus the "nobody is watching" rider,
  * each in a tab of its own. Nothing is recorded on the run: the engine keeps
  * waiting on the tickets, and its watchdog leaves a session it didn't start
- * alone. One after another (tab creation races otherwise). 409 when the run
+ * alone — except a queue that holds its gone sessions' tickets (a Figure-out
+ * queue): the held ticket it relaunches becomes the run's session in flight
+ * again (adoptQueueSession), so a Stop waits for it and the watchdog watches
+ * it. One after another (tab creation races otherwise). 409 when the run
  * isn't waiting on a named ticket; a launch where nothing started rethrows
  * the first failure.
  */
@@ -747,6 +795,13 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
         effort: runner.effort,
         session: loopSessionMeta(project.auto),
       })
+      // A queue that holds its gone sessions' tickets (a Figure-out queue) takes the relaunch on as
+      // its own session in flight: no longer held, watched again, and waited for by a Stop.
+      if (queuePolicy(project.auto)?.gone === 'hold') {
+        updateAuto(projectId, (auto) => {
+          if (!auto.enabled || !adoptQueueSession(auto, key, agent, now())) return false
+        })
+      }
       out.launched.push({ ticket: key, agent, tabId })
     } catch (err) {
       firstError ??= err

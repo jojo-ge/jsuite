@@ -3,6 +3,7 @@ import type { Project, Ticket } from '../app/composables/useTracker'
 import {
   AGENT_GONE_MS,
   STALL_NUDGE_MS,
+  adoptQueueSession,
   coerceAutoLoop,
   humanWait,
   planStep,
@@ -26,7 +27,7 @@ import {
 import { journalEvents } from '../app/utils/runJournal'
 import { STEP_SESSIONS_MAX } from '../app/utils/runPlan'
 import { queueRunBodyProblem } from '../app/utils/queueRun'
-import { figureOutTicketInstruction, handDispatchRefusal, holdFigureOut } from '../server/utils/autoLoop'
+import { figureOutTicketInstruction, handDispatchRefusal, handSessionsToAdopt, holdFigureOut } from '../server/utils/autoLoop'
 import { FIGURE_OUT_RUN, figureOutPick, readFigureOutRun, startFigureOut, stopFigureOut } from '../server/utils/figureOutRun'
 import { queueRunCalls } from '../server/utils/queueRun'
 import type { Store } from '../server/utils/store'
@@ -115,6 +116,39 @@ describe('the Figure-out queue — the engine', () => {
     expect(planStep({ ...run(), stopRequested: true }, world(KEYS.map((k) => t(k))))).toEqual({ kind: 'turnOff' })
   })
 
+  it('Stop waits for a ticket of its set in progress by hand — a held one launched again included', () => {
+    const held = { ...dispatched(run(), ['T-1']), gated: ['T-1'], stopRequested: true }
+    expect(planStep(held, world([working('T-1'), t('T-2')]))).toMatchObject({ kind: 'wait', pending: ['T-1'] })
+    expect(planStep({ ...run(), stopRequested: true }, world([working('T-2'), t('T-1')]))).toMatchObject({ kind: 'wait', pending: ['T-2'] })
+    expect(planStep(held, world([done('T-1'), t('T-2')]))).toEqual({ kind: 'turnOff' })
+  })
+
+  it('takes a held Figure-out launched again on as its session in flight: watched, flagged, held again when it goes', () => {
+    const held = { ...dispatched(run(), ['T-1']), gated: ['T-1'], agents: { 'T-1': 'tick-1' }, watch: { 'T-1': { stoppedSince: AT, nudgedAt: '' } } }
+    const relaunched = structuredClone(held)
+    expect(adoptQueueSession(relaunched, 'T-1', 'tick-1-2', LATER)).toBe(true)
+    expect(relaunched).toMatchObject({ gated: [], dispatched: { 'T-1': LATER }, agents: { 'T-1': 'tick-1-2' }, watch: {} })
+    // Once is enough; a ticket outside the set is never taken on.
+    expect(adoptQueueSession(relaunched, 'T-1', 'tick-1-2', LATER)).toBe(false)
+    expect(adoptQueueSession(relaunched, 'T-9', 'tick-9', LATER)).toBe(false)
+    // In flight: no Launch button, the queue holds, and a Stop waits for it.
+    expect(humanWait(relaunched, [{ key: 'T-1', status: 'todo', hitl: true }])).toBeNull()
+    expect(planStep(relaunched, world([working('T-1'), t('T-2')]))).toMatchObject({ kind: 'wait' })
+    expect(planStep({ ...relaunched, stopRequested: true }, world([working('T-1'), t('T-2')]))).toMatchObject({ kind: 'wait', pending: ['T-1'] })
+    // Watched: a grilling that asks is recorded as asking…
+    expect(planStep(relaunched, { ...world([working('T-1'), t('T-2')]), agents: { 'T-1': 'stopped' } })).toEqual({ kind: 'watch', key: 'T-1', stoppedSince: AT })
+    // …and one that goes with the ticket open is handed to forceClose, which holds it for the human again.
+    const gone = { ...relaunched, watch: { 'T-1': { stoppedSince: AT, nudgedAt: '' } } }
+    expect(planStep(gone, { ...world([working('T-1'), t('T-2')]), agents: { 'T-1': 'gone' }, now: Date.parse(AT) + AGENT_GONE_MS })).toMatchObject({ kind: 'forceClose', key: 'T-1' })
+  })
+
+  it('says it waits on you only for a held ticket not launched again', () => {
+    const held = { ...dispatched(run(), ['T-1']), gated: ['T-1'] }
+    const relaunched = planStep(held, world([working('T-1'), t('T-2')])) as { note?: string }
+    expect(relaunched.note).toContain('T-1 in progress, launched by hand')
+    expect(relaunched.note).not.toContain('waiting on you')
+  })
+
   it('a failed dispatch holds the queue until Retry', () => {
     const paused = { ...run(), paused: { reason: 'dispatch-failed' as const, detail: 'T-1: herdr down', at: AT } }
     expect(planStep(paused, world(KEYS.map((k) => t(k))))).toMatchObject({ kind: 'wait', note: 'T-1: herdr down' })
@@ -188,6 +222,29 @@ describe('the Figure-out queue — its rules', () => {
     expect(view).toMatchObject({ finished: ['T-1'], current: { key: 'T-2', agent: 'tick-2', asking: true, askingSince: LATER }, queued: ['T-3'], held: [], needsYou: true, standingStill: false })
     expect(figureOutRunSummary(view)).toBe('1 of 3 grilled · T-2 asking you · 1 queued')
     expect(figureOutRunView({ ...state, queue: 'research' }, tickets)).toBeNull()
+  })
+
+  it('reads a held ticket launched again as in progress — not held — and once taken on as the grilling, asking or gone', () => {
+    const tickets = [{ key: 'T-1', status: 'in_progress' as const, frontier: false }, { key: 'T-2', status: 'todo' as const, frontier: true }]
+    const held = { ...dispatched(run(['T-1', 'T-2']), ['T-1']), gated: ['T-1'] }
+    // Launched again, before the run took its session on: by hand, as the engine reads it.
+    expect(figureOutRunView(held, tickets)).toMatchObject({ current: null, byHand: ['T-1'], held: [], queued: ['T-2'], needsYou: false, standingStill: false })
+    expect(figureOutRunSummary(figureOutRunView(held, tickets)!)).toBe('0 of 2 grilled · T-1 launched by hand · 1 queued')
+    // Taken on: the run's grilling, flagged as waiting on you when it asks.
+    const relaunched = structuredClone(held)
+    adoptQueueSession(relaunched, 'T-1', 'tick-1-2', LATER)
+    expect(figureOutRunView(relaunched, tickets)).toMatchObject({ current: { key: 'T-1', agent: 'tick-1-2', asking: false }, byHand: [], held: [] })
+    const asking = { ...relaunched, watch: { 'T-1': { stoppedSince: LATER, nudgedAt: '' } } }
+    expect(figureOutRunView(asking, tickets)).toMatchObject({ current: { key: 'T-1', asking: true }, needsYou: true })
+    // Gone and held again (back to todo): held for you, and with nothing else to start, waiting on you.
+    const again = { ...relaunched, gated: ['T-1'] }
+    expect(figureOutRunView(again, [{ key: 'T-1', status: 'todo', frontier: true }, { key: 'T-2', status: 'done', frontier: false }])).toMatchObject({ current: null, held: ['T-1'], needsYou: true })
+  })
+
+  it('leads with the grilling that asks when a relaunched one runs beside the queue\'s own', () => {
+    const tickets = [{ key: 'T-1', status: 'in_progress' as const, frontier: false }, { key: 'T-2', status: 'in_progress' as const, frontier: false }]
+    const both = { ...dispatched(run(['T-1', 'T-2']), ['T-1', 'T-2']), watch: { 'T-2': { stoppedSince: LATER, nudgedAt: '' } } }
+    expect(figureOutRunView(both, tickets)).toMatchObject({ current: { key: 'T-2', asking: true }, needsYou: true })
   })
 
   it('stands still when what is left is blocked, and needs you when only held tickets are left', () => {
@@ -286,6 +343,22 @@ describe('the Figure-out queue — server side', () => {
     expect(t1).toMatchObject({ status: 'todo', assignee: '' })
     expect(t1.comments).toHaveLength(1)
     expect(auto.gated).toEqual(['T-1'])
+  })
+
+  it('takes on the tickets of its set in progress by hand: under the session herdr lists, else the default name the watchdog reads as gone', () => {
+    const auto = { ...startQueueRun('figure-out', null, ['T-1', 'T-2', 'T-3', 'T-4'], AT), dispatched: { 'T-1': AT, 'T-4': AT }, gated: ['T-1'], agents: { 'T-4': 't-4' } }
+    const tickets = [
+      { key: 'T-1', status: 'in_progress' }, // held, launched again from the board
+      { key: 'T-2', status: 'in_progress' }, // launched by hand before the queue reached it
+      { key: 'T-3', status: 'todo' }, // queued: not taken on
+      { key: 'T-4', status: 'in_progress' }, // the run's own grilling: already its
+    ]
+    expect(handSessionsToAdopt(auto, tickets, new Map([['t-1-2', 'working'], ['t-4', 'working']]))).toEqual([['T-1', 't-1-2'], ['T-2', 't-2']])
+    // Taken on with no session herdr lists: the watchdog finds it gone and, past AGENT_GONE_MS, holds it for the human.
+    const adopted = structuredClone(auto)
+    for (const [k, a] of handSessionsToAdopt(auto, tickets, new Map())) adoptQueueSession(adopted, k, a, AT)
+    const w = { ...world([working('T-1'), working('T-2'), t('T-3'), working('T-4')]), agents: { 'T-2': 'gone' as const }, now: Date.parse(AT) + AGENT_GONE_MS }
+    expect(planStep({ ...adopted, watch: { 'T-2': { stoppedSince: AT, nudgedAt: '' } } }, w)).toMatchObject({ kind: 'forceClose', key: 'T-2' })
   })
 
   it('never refuses a hand dispatch of the plan\'s supporting tickets, and tells the grilling how to end', () => {
