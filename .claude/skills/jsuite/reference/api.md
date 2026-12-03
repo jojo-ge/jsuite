@@ -388,6 +388,33 @@ codebase → global → built-in): hand-offs per ticket kind, `batch`,
 `worktree:kickoff`, `worktree:connect`, `runplan:build`, `ticketplan:build`. Codebase settings
 (`/codebase`) hold a codebase's overrides.
 
+**Planning warning and Copy up**: a build's page warns when at least 3 of its
+open tickets are planning work (type `research` or `decision`, or titled
+"Figure out: …") and they are more than half of the open ones
+(`planningWarning`, `app/utils/planningWork.ts`; `PlanningWarning.vue`). It
+only warns: no run, dispatch or merge is held.
+`POST /api/projects/:id/planning/copy {to?, project?, ticketKeys?, title?,
+outcome?}` (also the board's button on ticked cards, `CopyUpModal.vue`;
+`server/utils/planningCopy.ts`) copies build tickets up. `project` (key or id)
+names an existing plan or research project in the build's codebase; without it
+`to: "plan"|"research"` makes a new one (`title` defaults to the build's title
+with "— plan" / "— research"; `outcome` is a new research project's outcome
+instruction). With both, `to` must match the project's type. `ticketKeys` takes
+any open ticket of the build; left out, every open planning ticket with no copy
+yet. A plan gets each as a HITL `decision` "Figure out: …", a research project
+as an AFK `research` question, each linking back, labelled
+`planning:from-build`, with `copiedFrom`; the source's `copies` are derived on
+read, so the build is never written. Nothing is started, and with nothing to
+copy no project is made.
+Answers `{project: {id, key, title, mode, url, created} | null, sent: [{key,
+ticketKey}], already: [key], refused: [{key, why}]}` — 201 when something was
+copied, else 200; `refused` is a named ticket that is finished or not the
+build's. Refusals: 400 for a bad body (no valid `to` and no `project`, a `to`
+that doesn't match, `title`/`outcome` beside `project`, `ticketKeys` not a
+list); 404 for an unknown build or `project`; 409 for a source that isn't a
+build, is shared or has no codebase, and for a `project` that isn't a plan or
+research project, is in another codebase, is shared or is marked done.
+
 **Project variables** (`project.vars`, `app/utils/projectVars.ts`): free-form
 name → value pairs on a project, e.g. `{"slot_environment": "1"}` — set with
 `POST /api/projects {…, vars}` or `PATCH /api/projects/:id {vars}` (merged per
