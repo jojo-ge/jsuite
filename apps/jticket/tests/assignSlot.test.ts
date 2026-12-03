@@ -1,6 +1,7 @@
 import { createError } from 'h3'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FleetEnvView } from '../app/utils/fleet'
+import type { SlotChoice } from '../app/utils/fleetSlots'
 import type { Project, Store } from '../server/utils/store'
 
 // Setting a project's slot with no plan around it (TICK-1271): assignSlot
@@ -94,5 +95,35 @@ describe('assignSlot — a slot set on any project, no readying record', () => {
     await expect(slots.assignSlot({ id: 'gone', key: 'PROJ-8', repo: '/tmp/shop' }, { slotVar: 'slot_environment', value: '1', connect: true })).rejects.toMatchObject({ statusCode: 409, statusMessage: 'PROJ-8 is gone' })
     expect(fresh(p.id).vars).toEqual({ region: 'eu' })
     expect(connectAfterCut).not.toHaveBeenCalled()
+  })
+})
+
+// The one rule both setters share (TICK-1293): assignSlot above, and Move on
+// into a build (tests/moveOnSlot.test.ts), which flags its problem instead.
+describe('setSlotVar — a named slot into a project\'s variables', () => {
+  const choice = (): SlotChoice => ({
+    slotVar: 'slot_environment',
+    slots: [
+      { value: '1', env: 'slot-1', name: 'slot 1', state: 'free', why: '', heldBy: [] },
+      { value: '2', env: 'slot-2', name: 'slot 2', state: 'idle', why: '', heldBy: [] },
+    ],
+    proposed: null,
+  })
+
+  it('stores the value the guide reads, however it was named, and keeps the other variables', () => {
+    const p = { vars: { region: 'eu' }, updatedAt: 'then' }
+    expect(slots.setSlotVar(p, choice(), 'slot 2')).toEqual({ slot: { slotVar: 'slot_environment', value: '2' }, problem: '' })
+    expect(p.vars).toEqual({ region: 'eu', slot_environment: '2' })
+    expect(p.updatedAt).not.toBe('then')
+  })
+
+  it('answers a value that names no slot, or a variable the project cannot hold, with a problem — changing nothing', () => {
+    const p = { vars: { region: 'eu' }, updatedAt: 'then' }
+    const unknown = slots.setSlotVar(p, choice(), '9')
+    expect(unknown).toEqual({ slot: null, problem: expect.stringContaining('no slot 9') })
+    const badVar = slots.setSlotVar(p, { ...choice(), slotVar: 'repo' }, '1')
+    expect(badVar.slot).toBeNull()
+    expect(badVar.problem).not.toBe('')
+    expect(p).toEqual({ vars: { region: 'eu' }, updatedAt: 'then' })
   })
 })

@@ -6,9 +6,10 @@
 // It knows nothing of who asked: the plan's readying step
 // (server/utils/planReady.ts, POST …/ticket-plan/ready/slot) calls it for a
 // build that starts now. Move on into a later build (server/utils/graphs.ts)
-// doesn't: it sets the variable itself, against the slots its briefing just
-// read, and connects nothing.
-import { findSlot, slotCandidates, unknownSlotProblem, type SlotProject } from '../../app/utils/fleetSlots'
+// doesn't: it sets the variable against the slots its briefing just read and
+// connects nothing. Both set it through setSlotVar, the one rule for putting
+// a named slot into a project's variables.
+import { findSlot, slotCandidates, unknownSlotProblem, type SlotChoice, type SlotProject } from '../../app/utils/fleetSlots'
 import { mergeProjectVars, projectVarKeyProblem } from '../../app/utils/projectVars'
 import type { Project, Store } from './store'
 import { connectAfterCut } from './cutConnect'
@@ -22,6 +23,29 @@ export interface AssignedSlot {
   /** The variable set, and the value stored in it ('1', not 'slot-1'). */
   slotVar: string
   value: string
+}
+
+/**
+ * Set the slot `value` names — by value, environment id or name, held or
+ * not — as `project`'s `choice.slotVar`, stored as the worktree guide reads
+ * it ('1', not 'slot-1'). Mutates `project` (vars and updatedAt); the caller
+ * saves. Reads nothing and throws nothing: a value that names no slot of
+ * `choice`, or a variable the project can't hold, is the `problem`, and the
+ * project is left as it was. The caller decides what a problem is — a 400
+ * (assignSlot) or a warning flag (Move on).
+ */
+export function setSlotVar(
+  project: Pick<Project, 'vars' | 'updatedAt'>,
+  choice: SlotChoice,
+  value: string,
+): { slot: AssignedSlot; problem: '' } | { slot: null; problem: string } {
+  const pick = findSlot(choice, value)
+  if (!pick) return { slot: null, problem: unknownSlotProblem(choice, value) || 'no slot named' }
+  const merged = mergeProjectVars(project.vars, { [choice.slotVar]: pick.value })
+  if (merged.problems.length) return { slot: null, problem: merged.problems[0]! }
+  project.vars = merged.vars
+  project.updatedAt = now()
+  return { slot: { slotVar: choice.slotVar, value: pick.value }, problem: '' }
 }
 
 export interface SlotConnect {
@@ -63,18 +87,16 @@ export async function assignSlot(
     throw createError({ statusCode: 409, statusMessage: `the codebase has no fleet record, so jTicket knows none of its slots${hint ? ` — ${hint}` : ''}` })
   }
   const choice = slotCandidates(fleet.environments, [], slotVar)
+  // Checked before the store is loaded, so a value that names no slot is a
+  // 400 whether or not the project is still there.
   const unknown = unknownSlotProblem(choice, value)
   if (unknown) throw createError({ statusCode: 400, statusMessage: unknown })
-  // Stored as the guide reads it ('1', not 'slot-1'), whichever way it was named.
-  const slotValue = findSlot(choice, value)!.value
 
   const store = loadStore()
   const project = store.projects.find((p) => p.id === target.id)
   if (!project) throw createError({ statusCode: 409, statusMessage: `${target.key} is gone` })
-  const merged = mergeProjectVars(project.vars, { [slotVar]: slotValue })
-  if (merged.problems.length) throw createError({ statusCode: 400, statusMessage: merged.problems[0] })
-  project.vars = merged.vars
-  project.updatedAt = now()
+  const { slot, problem } = setSlotVar(project, choice, value)
+  if (!slot) throw createError({ statusCode: 400, statusMessage: problem })
   saveStore(store)
 
   let connect: SlotConnect | null = null
@@ -85,5 +107,5 @@ export async function assignSlot(
       connect = { dispatched: answer.dispatched, why: answer.why }
     }
   }
-  return { slot: { slotVar, value: slotValue }, connect }
+  return { slot, connect }
 }

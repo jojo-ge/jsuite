@@ -54,9 +54,8 @@ import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'
 import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
-import { findSlot, guideSlotVar, moveOnSlot, unknownSlotProblem, type MoveOnSlot } from '../../app/utils/fleetSlots'
-import { mergeProjectVars } from '../../app/utils/projectVars'
-import { slotProjects, type AssignedSlot } from './fleetSlots'
+import { guideSlotVar, moveOnSlot, type MoveOnSlot } from '../../app/utils/fleetSlots'
+import { setSlotVar, slotProjects, type AssignedSlot } from './fleetSlots'
 import { expandHome } from './github'
 
 /** How long a page waits on any one GitHub or git fact before calling it unknown. */
@@ -589,23 +588,16 @@ function enterSlot(store: Store, graph: Graph, project: Project, briefing: Brief
     flag('info', `${project.key} has no slot yet — set ${offer.slotVar} on it when it needs one.`)
     return null
   }
-  const pick = findSlot(offer, value)
-  if (!pick) {
-    flag('warning', `No slot set: ${unknownSlotProblem(offer, value)} — ${project.key} moved on without one.`)
+  const { slot, problem } = setSlotVar(project, offer, value)
+  if (!slot) {
+    flag('warning', `No slot set: ${problem} — ${project.key} moved on without one.`)
     return null
   }
-  const merged = mergeProjectVars(project.vars, { [offer.slotVar]: pick.value })
-  if (merged.problems.length) {
-    flag('warning', `No slot set: ${merged.problems[0]} — ${project.key} moved on without one.`)
-    return null
-  }
-  project.vars = merged.vars
-  project.updatedAt = now()
   const branch = project.integrationBranch.trim()
   flag('info', branch
-    ? `${project.key}'s ${offer.slotVar} is now ${pick.value} — press Connect worktree on its Overview tab to check ${branch} out there.`
-    : `${project.key}'s ${offer.slotVar} is now ${pick.value} — its integration branch is connected there when it is cut.`)
-  return { slotVar: offer.slotVar, value: pick.value }
+    ? `${project.key}'s ${slot.slotVar} is now ${slot.value} — press Connect worktree on its Overview tab to check ${branch} out there.`
+    : `${project.key}'s ${slot.slotVar} is now ${slot.value} — its integration branch is connected there when it is cut.`)
+  return slot
 }
 
 // ── A research outcome's projects ───────────────────────────────────────────
