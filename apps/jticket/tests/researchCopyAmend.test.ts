@@ -217,4 +217,26 @@ describe('researchAmendProblem', () => {
     expect(researchAmendProblem(research, { id: 's', key: 'TICK-2', status: 'merged', projectId: 'b' }, copies, [])).toMatchObject({ status: 409 })
     expect(researchAmendProblem(research, { id: 's', key: 'TICK-2', status: 'todo', projectId: 'b' }, copies, [{ id: 'b', key: 'PROJ-4', doneAt: 'T' }])).toMatchObject({ status: 409 })
   })
+  it('accepts exactly the tickets researchCopySources lists', () => {
+    const from = (id: string, key: string, projectId: string) => ({ ticketId: id, ticketKey: key, projectId, projectKey: projectId, at: 'T' })
+    const tickets = [
+      { id: 's1', key: 'TICK-1', title: 'open, live build', status: 'todo', projectId: 'b' },
+      { id: 's2', key: 'TICK-2', title: 'merged', status: 'merged', projectId: 'b' },
+      { id: 's3', key: 'TICK-3', title: 'on a done build', status: 'todo', projectId: 'd' },
+      { id: 's4', key: 'TICK-4', title: 'only a draft copied it', status: 'todo', projectId: 'b' },
+      { id: 's5', key: 'TICK-5', title: 'on the research itself', status: 'todo', projectId: 'r' },
+      { id: 's6', key: 'TICK-6', title: 'never copied', status: 'todo', projectId: 'b' },
+      { id: 'c1', key: 'TICK-11', title: 'q', status: 'todo', projectId: 'r', copiedFrom: from('s1', 'TICK-1', 'b') },
+      { id: 'c2', key: 'TICK-12', title: 'q', status: 'todo', projectId: 'r', copiedFrom: from('s2', 'TICK-2', 'b') },
+      { id: 'c3', key: 'TICK-13', title: 'q', status: 'todo', projectId: 'r', copiedFrom: from('s3', 'TICK-3', 'd') },
+      { id: 'c4', key: 'TICK-14', title: 'q', status: 'todo', projectId: 'r', plannedFor: 'node-1', copiedFrom: from('s4', 'TICK-4', 'b') },
+      { id: 'c5', key: 'TICK-15', title: 'q', status: 'todo', projectId: 'r', copiedFrom: from('s5', 'TICK-5', 'r') },
+    ]
+    const projects = [{ id: 'b', key: 'PROJ-4' }, { id: 'd', key: 'PROJ-5', doneAt: 'T' }, { id: 'r', key: 'PROJ-9' }]
+    const listed = researchCopySources(research, tickets, projects).map((s) => s.ticketKey)
+    const accepted = tickets.filter((t) => t.id.startsWith('s') && researchAmendProblem(research, t, tickets, projects) === null).map((t) => t.key)
+    expect(listed).toEqual(['TICK-1'])
+    expect(accepted).toEqual(listed)
+    expect(researchAmendProblem(research, tickets[4]!, tickets, projects)).toMatchObject({ status: 400 })
+  })
 })

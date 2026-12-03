@@ -263,6 +263,40 @@ export type PlanCopySource = CopySource
 
 type SourceTicketLike = CopyTicketLike & { title: string; plannedFor?: string | null }
 
+type BuildLike = { doneAt?: string | null }
+/** Which builds' tickets a project's sources may sit on. */
+type KeepBuild = (build: BuildLike | undefined) => boolean
+
+/** A ticket of `owner` standing as a copy: on it, not a draft, copied from somewhere. */
+function isCopyOn<T extends { projectId: string | null; plannedFor?: string | null; copiedFrom?: TicketCopiedFrom | null }>(
+  owner: { id: string },
+  t: T,
+): t is T & { copiedFrom: TicketCopiedFrom } {
+  return t.projectId === owner.id && !t.plannedFor && !!t.copiedFrom
+}
+
+/**
+ * Why a ticket one of `owner`'s copies was copied from is not one of its
+ * sources — null when it is: `own` it sits on `owner` itself, `finished` it
+ * is closed, `build` its build is one `keepBuild` leaves out. The one rule
+ * behind both the sources listed (copySourcesOf) and the refusals that
+ * explain a missing one (researchAmendProblem).
+ */
+function sourceExclusion(
+  owner: { id: string },
+  source: { projectId: string | null; status: string },
+  build: BuildLike | undefined,
+  keepBuild: KeepBuild,
+): 'own' | 'finished' | 'build' | null {
+  if (source.projectId === owner.id) return 'own'
+  if (!isOpen(source)) return 'finished'
+  if (!keepBuild(build)) return 'build'
+  return null
+}
+
+/** A research project's sources sit only on builds nobody marked done. */
+const researchKeepsBuild: KeepBuild = (b) => !b?.doneAt
+
 /**
  * The sources of the project `owner`, in the source's key order: for each of
  * its tickets (drafts left out) copied from a ticket that still exists, is
@@ -274,17 +308,17 @@ function copySourcesOf<T extends SourceTicketLike>(
   tickets: readonly T[],
   projects: readonly { id: string; key: string; doneAt?: string | null }[],
   docOf: (copy: T) => CopyDocRef | null | undefined,
-  keepBuild: (build: { doneAt?: string | null } | undefined) => boolean,
+  keepBuild: KeepBuild,
 ): CopySource[] {
   const byId = new Map(tickets.map((t) => [t.id, t]))
   const projectById = new Map(projects.map((p) => [p.id, p]))
   const out: CopySource[] = []
   for (const copy of tickets) {
-    if (copy.projectId !== owner.id || copy.plannedFor || !copy.copiedFrom) continue
+    if (!isCopyOn(owner, copy)) continue
     const source = byId.get(copy.copiedFrom.ticketId)
-    if (!source || !isOpen(source) || source.projectId === owner.id) continue
+    if (!source) continue
     const build = source.projectId ? projectById.get(source.projectId) : undefined
-    if (!keepBuild(build)) continue
+    if (sourceExclusion(owner, source, build, keepBuild)) continue
     const doc = docOf(copy)
     out.push({
       ticketId: source.id,
@@ -323,7 +357,7 @@ export function researchCopySources(
   tickets: readonly (SourceTicketLike & { findingsDoc?: CopyDocRef | null })[],
   projects: readonly { id: string; key: string; doneAt?: string | null }[],
 ): CopySource[] {
-  return copySourcesOf(research, tickets, projects, (c) => c.findingsDoc, (b) => !b?.doneAt)
+  return copySourcesOf(research, tickets, projects, (c) => c.findingsDoc, researchKeepsBuild)
 }
 
 /**
@@ -337,10 +371,11 @@ export function researchAmendProblem(
   tickets: readonly { projectId: string | null; plannedFor?: string | null; copiedFrom?: TicketCopiedFrom | null }[],
   projects: readonly { id: string; key: string; doneAt?: string | null }[],
 ): { status: 400 | 409; why: string } | null {
-  const copied = ticket.projectId !== research.id && tickets.some((t) => t.projectId === research.id && !t.plannedFor && t.copiedFrom?.ticketId === ticket.id)
-  if (!copied) return { status: 400, why: `${ticket.key} is not a build ticket ${research.key}'s research was copied up from` }
-  if (!isOpen(ticket)) return { status: 409, why: `${ticket.key} is ${ticket.status} — only a source still open is amended` }
+  const copied = tickets.some((t) => isCopyOn(research, t) && t.copiedFrom.ticketId === ticket.id)
   const build = ticket.projectId ? projects.find((p) => p.id === ticket.projectId) : undefined
-  if (build?.doneAt) return { status: 409, why: `${ticket.key}'s build ${build.key} is marked done — a finished build's tickets are not amended` }
+  const excluded = copied ? sourceExclusion(research, ticket, build, researchKeepsBuild) : 'own'
+  if (excluded === 'own') return { status: 400, why: `${ticket.key} is not a build ticket ${research.key}'s research was copied up from` }
+  if (excluded === 'finished') return { status: 409, why: `${ticket.key} is ${ticket.status} — only a source still open is amended` }
+  if (excluded === 'build') return { status: 409, why: `${ticket.key}'s build ${build?.key ?? ''} is marked done — a finished build's tickets are not amended` }
   return null
 }
