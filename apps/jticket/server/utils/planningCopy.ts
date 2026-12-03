@@ -20,9 +20,12 @@ import {
   planningWarning,
   type PlanningCopyResult,
 } from '../../app/utils/planningWork'
+import { researchInput } from '../../app/utils/research'
 import { mintTicket } from './reviewTickets'
 import { findByRef } from './ids'
-import { cleanLabels, newId, nextKey, type Project, type Store } from './store'
+import { newPlainProject } from './graphs'
+import { createResearchProject } from './research'
+import { cleanLabels, type Project, type Store } from './store'
 
 const TITLE_CAP = 200
 
@@ -54,6 +57,9 @@ export function copyPlanningUp(
   if (!isPlanningTarget(body.to)) return { ok: false, status: 400, error: 'to is plan or research — the type of the new project the tickets are copied into' }
   if (body.title !== undefined && typeof body.title !== 'string') return { ok: false, status: 400, error: "title must be text — the new project's title" }
   if (body.outcome !== undefined && typeof body.outcome !== 'string') return { ok: false, status: 400, error: "outcome must be text — the research project's outcome instruction" }
+  // The research creator's own check, up front: a refusal makes no project and copies nothing.
+  const research = body.to === 'research' ? researchInput({ outcome: body.outcome }) : null
+  if (research && !research.ok) return { ok: false, status: 400, error: research.why }
   if (body.ticketKeys !== undefined && !Array.isArray(body.ticketKeys)) return { ok: false, status: 400, error: 'ticketKeys is a list of the build\'s ticket keys' }
   const to = body.to
 
@@ -81,26 +87,19 @@ export function copyPlanningUp(
   if (!pick.length) return { ok: true, result: { project: null, sent: [], already, refused } }
 
   const title = (typeof body.title === 'string' ? body.title.trim().slice(0, TITLE_CAP) : '') || planningCopyTitle(build, to)
-  const project: Project = {
-    id: newId('proj'),
-    key: nextKey(store, 'project'),
-    title,
-    description: planningCopyDescription(build, to, pick.length, base),
-    mode: to,
-    repo: build.repo,
-    integrationBranch: '',
-    integrationBase: '',
-    starred: false,
-    position: null,
-    hidden: false,
-    share: null,
-    prompts: {},
-    vars: {},
-    ...(to === 'research' ? { research: { outcome: typeof body.outcome === 'string' ? body.outcome.trim() : '' } } : {}),
-    createdAt: ts,
-    updatedAt: ts,
+  const description = planningCopyDescription(build, to, pick.length, base)
+  // Made by the creators project create and Move on use, so a copied-up
+  // project gets every check and field theirs do (the codebase remembered too).
+  let project: Project
+  try {
+    project =
+      to === 'research'
+        ? createResearchProject(store, { title, description, repo: build.repo, research: { outcome: body.outcome } })
+        : newPlainProject(store, { title, description, mode: to, repo: build.repo })
+  } catch (e) {
+    const err = e as { statusCode?: number; statusMessage?: string; message?: string }
+    return { ok: false, status: err.statusCode ?? 500, error: err.statusMessage || err.message || 'the new project could not be made' }
   }
-  store.projects.push(project)
 
   const byKey = new Map(tickets.map((t) => [t.key, t]))
   const sent: PlanningCopyResult['sent'] = []

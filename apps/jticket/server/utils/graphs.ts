@@ -393,7 +393,7 @@ export async function graphBriefing(store: Store, graph: Graph, nodeId: string, 
 
 // ── Creating a proposed node's project ──────────────────────────────────────
 
-function newPlainProject(store: Store, input: { title: string; description: string; mode: Project['mode']; repo: string }): Project {
+export function newPlainProject(store: Store, input: { title: string; description: string; mode: Project['mode']; repo: string }): Project {
   const ts = now()
   const project = {
     id: newId('proj'),

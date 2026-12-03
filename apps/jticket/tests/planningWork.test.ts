@@ -8,6 +8,7 @@ import {
   planningWarningText,
   type PlanningTicket,
 } from '../app/utils/planningWork'
+import { RESEARCH_OUTCOME_MAX } from '../app/utils/research'
 import { copyPlanningUp } from '../server/utils/planningCopy'
 import type { Project, Store, Ticket } from '../server/utils/store'
 
@@ -140,6 +141,25 @@ describe('copyPlanningUp', () => {
     const made = s.projects.find((p) => p.key === res.result.project?.key)!
     expect(made).toMatchObject({ mode: 'research', title: 'Why', research: { outcome: 'a plan' } })
     expect(s.tickets.filter((x) => x.projectId === made.id).every((x) => x.type === 'research')).toBe(true)
+  })
+
+  it('makes the project through the creators, so the codebase is remembered', () => {
+    for (const to of ['plan', 'research'] as const) {
+      const { s, build } = setup()
+      const res = copyPlanningUp(s, build, { to }, 'now', BASE)
+      if (!res.ok) throw new Error(res.error)
+      expect(s.repos.map((r) => r.path)).toEqual(['/r'])
+    }
+  })
+
+  it('refuses an over-long research outcome, making no project and copying nothing', () => {
+    const { s, build, a } = setup()
+    const before = { projects: s.projects.length, tickets: s.tickets.length }
+    const res = copyPlanningUp(s, build, { to: 'research', outcome: 'x'.repeat(RESEARCH_OUTCOME_MAX + 1) }, 'now', BASE)
+    expect(res).toMatchObject({ ok: false, status: 400 })
+    if (!res.ok) expect(res.error).toContain(String(RESEARCH_OUTCOME_MAX))
+    expect({ projects: s.projects.length, tickets: s.tickets.length }).toEqual(before)
+    expect(a.labels).not.toContain(COPIED_UP_LABEL)
   })
 
   it('never copies a ticket twice, and makes no project with nothing to copy', () => {
