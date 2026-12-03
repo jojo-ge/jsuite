@@ -1,7 +1,7 @@
 // The run journal's diff: two saves of a project's loop state in, the events
 // between them out (app/utils/runJournal.ts).
 import { describe, expect, it } from 'vitest'
-import { newAutoLoop, type AutoLoop, type PlanStepRecord } from '../app/utils/autoLoop'
+import { enterFinalReview, finishFinalReview, finishLoop, newAutoLoop, type AutoLoop, type PlanStepRecord } from '../app/utils/autoLoop'
 import { eventCounts, journalEvents, journalRuns, newRunId, plannedTickets, type JournalLine } from '../app/utils/runJournal'
 import { coerceRunPlan, type RunPlan } from '../app/utils/runPlan'
 
@@ -143,6 +143,59 @@ describe('journalEvents', () => {
     const evs = journalEvents(running, off, later(90))
     expect(evs.map((e) => e.kind)).toEqual(['loop-finished', 'run-ended'])
     expect(evs[0]).toMatchObject({ loop: 1, data: { forced: ['T-1'], reviewKey: 'rv1', ms: 90 * 60_000 } })
+  })
+})
+
+describe('journalEvents — a finished build\'s final review is a phase of its own', () => {
+  const ENTER = { kind: 'enterFinalReview', base: 'sha-base', report: true } as const
+  // The jButton's last loop is over and the build is finished: idle, about to end.
+  const idle = finishLoop(on({ phase: 'merging-fixes', loopStartedAt: AT, tickets: ['T-1'] }), later(1))
+  const entered = enterFinalReview(idle, ENTER, later(2))
+
+  it('starts as a final review, not a loop, and names its phases final-…', () => {
+    const evs = journalEvents(idle, entered, later(2))
+    expect(evs.map((e) => e.kind)).toEqual(['final-review-started', 'phase'])
+    expect(evs[0]).toMatchObject({ phase: 'final-arch-reviewing', detail: 'sha-base', data: { base: 'sha-base', after: 'loop', report: true } })
+    expect(evs[1]).toMatchObject({ phase: 'final-arch-reviewing', detail: 'idle → final-arch-reviewing', data: { from: 'idle', to: 'final-arch-reviewing', ms: 60_000 } })
+  })
+
+  it('every event inside it carries the final phase, and its reviews say whose they are', () => {
+    const asked = { ...entered, reviewRequestedAt: later(3), reviewKey: 'R-1' }
+    expect(journalEvents(entered, asked, later(3))).toMatchObject([{ kind: 'review-requested', phase: 'final-arch-reviewing', data: { reviewKey: 'R-1', final: true } }])
+    const fixing = { ...asked, phase: 'arch-fixing' as const, phaseStartedAt: later(20), archReviewKey: 'R-1', archTickets: ['T-7'], fixTickets: ['T-7'] }
+    const evs = journalEvents(asked, fixing, later(20))
+    expect(evs.find((e) => e.kind === 'phase')).toMatchObject({ detail: 'final-arch-reviewing → final-arch-fixing', data: { ms: 18 * 60_000 } })
+    expect(evs.filter((e) => e.kind === 'fix-tickets-filed').every((e) => e.phase === 'final-arch-fixing' && e.data!.final === true)).toBe(true)
+    // The same phases outside a final review keep their plain names.
+    expect(journalEvents(on({ phase: 'reviewing' }), on({ phase: 'fixing', fixTickets: ['T-3'] }), later(1)).find((e) => e.kind === 'phase')!.detail).toBe('reviewing → fixing')
+  })
+
+  const reviewed = { ...entered, phase: 'merging-fixes' as const, phaseStartedAt: later(50), reviewKey: 'R-2', archReviewKey: 'R-1', archTickets: ['T-7'], fixTickets: ['T-8'] }
+
+  it('ends with what it reviewed and filed — and is never counted as a loop', () => {
+    const reporting = finishFinalReview(reviewed, 'sha-fixed', later(62))
+    const evs = journalEvents(reviewed, reporting, later(62))
+    expect(evs.map((e) => e.kind)).toEqual(['final-review-finished', 'phase'])
+    expect(evs[0]).toMatchObject({ phase: 'final-merging-fixes', detail: 'R-1, R-2', data: { base: 'sha-base', tip: 'sha-fixed', reviewKey: 'R-2', archReviewKey: 'R-1', fixTickets: ['T-7', 'T-8'], ms: 60 * 60_000 } })
+    expect(evs[1]).toMatchObject({ detail: 'final-merging-fixes → reporting' })
+  })
+
+  it('a run that ends on it records it before the push and the end', () => {
+    const noReport = { ...reviewed, final: { ...reviewed.final!, after: 'plan' as const, report: false } }
+    const ended = { ...finishFinalReview(noReport, 'sha-fixed', later(62)), shipped: { at: later(62), ok: true, branch: 'proj/x', base: 'main', url: 'https://github.com/o/r/pull/1', created: true, why: '' } }
+    const evs = journalEvents(noReport, ended, later(62))
+    expect(evs.map((e) => e.kind)).toEqual(['final-review-finished', 'run-shipped', 'run-ended'])
+    expect(evs[2]).toMatchObject({ detail: 'plan-finished', phase: 'final-merging-fixes', data: { phaseAtEnd: 'final-merging-fixes' } })
+  })
+
+  it('a plan\'s own record still lands as it hands over to the final review', () => {
+    const rec: PlanStepRecord = { stepId: 's1', kind: 'merge', tickets: [], fixTickets: [], prs: ['PR-1'], reviewKey: null, skipped: '', startedAt: AT, endedAt: later(1) }
+    const plan = coerceRunPlan({ steps: [{ id: 's1', kind: 'merge' }] })!
+    const atEnd = on({ plan, cursor: 1, planLog: [rec], checkpoints: { start: 'sha-0', s1: 'sha-tip' } })
+    const evs = journalEvents(atEnd, enterFinalReview(atEnd, { ...ENTER, report: false }, later(2)), later(2))
+    expect(evs.map((e) => e.kind)).toEqual(['loop-finished', 'final-review-started', 'phase'])
+    expect(evs[0]).toMatchObject({ phase: 'idle', step: 1 })
+    expect(evs[1]).toMatchObject({ data: { after: 'plan', report: false } })
   })
 })
 

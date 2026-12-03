@@ -35,6 +35,20 @@
 //                  'outcome'-labelled doc, then reports back
 //                  (POST …/auto/outcome-report); the Graphs page shows it
 //
+// The final review: a build whose run is about to end with nothing left to do
+// — the jButton out of work, a run plan past its last step with no open AFK
+// ticket — is reviewed whole first (finalReviewDue). One review of the
+// integration branch against its base (`world.base`: where the branch's own
+// work starts, the slice base for a stacked build), the kind a run plan's
+// review step runs with the architecture pass on (FINAL_REVIEW): arch-reviewing
+// → arch-fixing → arch-merging → reviewing → fixing → merging-fixes, with
+// `final` set for as long as it runs. Its AFK findings are fixed and merged; a
+// HITL finding stays open and holds nothing. Then the run ends the way it was
+// going to — the outcome report if no ticket was open, and the push — and what
+// it reviewed is kept as `finalReview`. A one-loop run and a run asked to stop
+// are not a finished build: they end without it. Nothing landed since the
+// last one (`finalReview.tip`) → it is not run again.
+//
 // A PR review project runs the same loop over its findings (world.
 // reviewProject): the fixes are local PRs merged into its mirror of the PR
 // head, which nothing pushes. Its HITL tickets are findings left for the
@@ -140,10 +154,13 @@
 // survives a restart and every change reaches the page over /api/stream.
 
 import {
+  ARCH_DEFAULT,
   DEFAULT_DISPATCH,
   GROUP_MIN,
   PLAN_BUDGET_MAX,
   PLAN_ORCHESTRATORS_MAX,
+  PLAN_REVIEWERS_DEFAULT,
+  REVIEW_DEFAULT,
   STEP_SESSIONS_MAX,
   coerceDispatch,
   coerceMergeVerify,
@@ -162,6 +179,7 @@ import {
   type PlanModel,
   type PlanStep,
   type PlanStepKind,
+  type ReviewSetting,
   type RunPlan,
   type Runner,
 } from './runPlan'
@@ -197,6 +215,23 @@ export const AUTO_PHASES: ReadonlyArray<{ phase: Exclude<AutoPhase, 'idle'>; lab
 
 /** The once-per-project last phase — shown in place of the loop stepper while it runs. */
 export const REPORT_PHASE = { phase: 'reporting', label: 'Outcome report' } as const
+
+/**
+ * The final review's reviewers: a run plan's review step as it comes, with
+ * the architectural & technical reviewer on.
+ */
+export const FINAL_REVIEW: ReviewSetting & { arch: Runner } = { ...REVIEW_DEFAULT, arch: { ...ARCH_DEFAULT } }
+export const FINAL_REVIEWERS = PLAN_REVIEWERS_DEFAULT
+
+/** The final review's phases, in order — the stepper shown while `final` is set. */
+export const FINAL_REVIEW_PHASES: ReadonlyArray<{ phase: Exclude<AutoPhase, 'idle'>; label: string }> = [
+  { phase: 'arch-reviewing', label: 'Architecture review' },
+  { phase: 'arch-fixing', label: 'Fix' },
+  { phase: 'arch-merging', label: 'Merge' },
+  { phase: 'reviewing', label: 'Review' },
+  { phase: 'fixing', label: 'Fix' },
+  { phase: 'merging-fixes', label: 'Merge fixes' },
+]
 
 /** The label that marks a project's outcome report among its docs. */
 export const OUTCOME_LABEL = 'outcome'
@@ -403,7 +438,36 @@ export interface AutoLoopRecord {
   research?: boolean
   /** A research run: when the operator dismissed the tickets filed during it (researchFollowUps). */
   followUpsSeenAt?: string
+  /** Set when this was a finished build's final review, not a loop: `fixTickets` are its findings, `reviewKey` its consensus review. */
+  final?: boolean
+  /** A final review's architectural pass. */
+  archReviewKey?: string | null
   reviewKey: string | null
+  startedAt: string
+  endedAt: string
+}
+
+/** A finished build's final review, while it runs. */
+export interface FinalReviewRun {
+  /** The commit it reads from: where the integration branch's own work starts (the slice base for a stacked build). */
+  base: string
+  /** What the run was when its build finished — a plan with a ticket left open ends 'plan-finished', as it would have. */
+  after: 'plan' | 'loop'
+  /** No ticket was open when it started: the outcome report follows it. */
+  report: boolean
+  startedAt: string
+}
+
+/** The last final review that ran to its end — the whole build, reviewed. */
+export interface FinalReviewRecord {
+  base: string
+  /** The integration tip when it ended, its fixes merged. Nothing landed since → the next run's end does not review again. */
+  tip: string
+  /** The consensus review (null when the architectural pass left nothing to read). */
+  reviewKey: string | null
+  archReviewKey: string | null
+  /** The findings it filed as fix tickets — both passes', and a red tip's. */
+  fixTickets: string[]
   startedAt: string
   endedAt: string
 }
@@ -505,6 +569,10 @@ export interface AutoLoop {
   gatePassed: boolean
   /** Where the last plan run stopped early — what Continue plan picks up from (null = nothing to continue). */
   resume: PlanResume | null
+  /** The final review in progress (null = none): the review, fix and merge phases are its own while it is set. */
+  final: FinalReviewRun | null
+  /** The build's last finished final review — outlives the run that ran it. */
+  finalReview: FinalReviewRecord | null
   history: AutoLoopRecord[]
   /** Why auto mode last turned itself off. */
   ended: null | { reason: RunEndReason; at: string }
@@ -664,6 +732,9 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     gatePassed: false,
     // Outlives the run that left it: a plain loop in between doesn't lose it.
     resume: prev?.resume ?? null,
+    final: null,
+    // The build's, not the run's: every later run carries it.
+    finalReview: prev?.finalReview ?? null,
     history: prev?.history ?? [],
     ended: prev?.ended ?? null,
     // Belongs to the run that ended: the callers that end a run carry it over, a fresh start doesn't.
@@ -751,6 +822,23 @@ export function coercePlanResume(raw: any): PlanResume | null {
   }
 }
 
+function coerceFinalRun(raw: any): FinalReviewRun | null {
+  if (!raw || typeof raw !== 'object' || !str(raw.base)) return null
+  return { base: str(raw.base), after: raw.after === 'plan' ? 'plan' : 'loop', report: raw.report === true, startedAt: str(raw.startedAt) }
+}
+export function coerceFinalRecord(raw: any): FinalReviewRecord | null {
+  if (!raw || typeof raw !== 'object' || !str(raw.endedAt)) return null
+  return {
+    base: str(raw.base),
+    tip: str(raw.tip),
+    reviewKey: str(raw.reviewKey) || null,
+    archReviewKey: str(raw.archReviewKey) || null,
+    fixTickets: strs(raw.fixTickets),
+    startedAt: str(raw.startedAt),
+    endedAt: str(raw.endedAt),
+  }
+}
+
 /** Whatever is on disk, made safe to drive — null when there's nothing usable. */
 export function coerceAutoLoop(raw: any): AutoLoop | null {
   if (!raw || typeof raw !== 'object') return null
@@ -811,6 +899,8 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     checkpoints: coerceCheckpoints(raw.checkpoints),
     gatePassed: raw.gatePassed === true,
     resume: coercePlanResume(raw.resume),
+    final: coerceFinalRun(raw.final),
+    finalReview: coerceFinalRecord(raw.finalReview),
     history: Array.isArray(raw.history) ? raw.history.slice(-AUTO_HISTORY_CAP) : [],
     ended: raw.ended && typeof raw.ended === 'object' ? raw.ended : null,
     shipped: coerceShipped(raw.shipped),
@@ -895,6 +985,15 @@ export interface AutoWorld {
   /** The integration branch tip; null when it doesn't resolve. */
   tip: string | null
   /**
+   * The commit the integration branch's own work starts from — where it meets
+   * its base, the slice base for a stacked build. Only read as a finished
+   * build's run is about to end (finalReviewDue), so only gathered then. Left
+   * out = not gathered: the tick that finds it due waits for the next one,
+   * which gathers it. null = it does not resolve, and the final review is
+   * skipped.
+   */
+  base?: string | null
+  /**
    * This loop's review: null when there is none to look at (no key yet),
    * 'missing' when the review store no longer has it. The engine runs in
    * jTicket's own server, so it is never unreachable.
@@ -936,6 +1035,10 @@ export type AutoStep =
   /** `tip`: these are (or include) a red tip's fix tickets — the round counts against TIP_FIX_ROUNDS_MAX. */
   | { kind: 'enterFix'; tickets: string[]; tip?: boolean }
   | { kind: 'finishLoop' }
+  /** A finished build: review the whole branch (base…tip) before the run ends. `report`: the outcome report follows it. */
+  | { kind: 'enterFinalReview'; base: string; report: boolean }
+  /** The final review is over — its fixes merged, or nothing to fix: on to the outcome report, or the run's end. */
+  | { kind: 'finishFinalReview'; tip: string; then: ReturnType<typeof afterFinalReview> }
   | { kind: 'enterReport' }
   | { kind: 'dispatchReport' }
   | { kind: 'watch'; key: string; stoppedSince: string }
@@ -990,6 +1093,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // Where the loop would move on to its next phase, a run plan moves on to its next step.
   const plan = !!state.plan
   const nextStep: AutoStep = { kind: 'nextPlanStep', tip: world.tip ?? '' }
+  // Where a loop would end and the next begin, the final review ends — and the run with it.
+  const endLoop: AutoStep = state.final ? { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) } : { kind: 'finishLoop' }
 
   switch (state.phase) {
     case 'idle': {
@@ -998,7 +1103,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // report, whether or not a stop was asked for (an empty project has
       // nothing to report).
       const open = world.tickets.filter((t) => !finished(t))
-      if (!open.length) return world.tickets.length && !world.reviewProject ? { kind: 'enterReport' } : { kind: 'complete' }
+      // …once the build as a whole has been reviewed (finalReviewStep).
+      if (!open.length) return finalReviewStep(state, world) ?? (world.tickets.length && !world.reviewProject ? { kind: 'enterReport' } : { kind: 'complete' })
       // Between loops: nothing is in flight, so a stop takes effect now.
       if (state.stopRequested) return { kind: 'turnOff' }
       if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
@@ -1080,14 +1186,14 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // The architectural fixes are in (or there were none to merge): on to the regular reviewers.
       if (state.phase === 'arch-fixing') return { kind: 'enterReview' }
       if (plan) return nextStep
-      return state.phase === 'implementing' ? { kind: 'enterReview' } : { kind: 'finishLoop' }
+      return state.phase === 'implementing' ? { kind: 'enterReview' } : endLoop
     }
 
     case 'merging':
     case 'merging-fixes':
     case 'arch-merging': {
       const next: AutoStep =
-        state.phase === 'arch-merging' ? { kind: 'enterReview' } : plan ? nextStep : state.phase === 'merging' ? { kind: 'enterReview' } : { kind: 'finishLoop' }
+        state.phase === 'arch-merging' ? { kind: 'enterReview' } : plan ? nextStep : state.phase === 'merging' ? { kind: 'enterReview' } : endLoop
       const pending = state.prs.filter((k) => !landed(world.prs.find((p) => p.key === k)))
       if (!state.mergeDispatchedAt) return pending.length ? { kind: 'dispatchMerge', prs: pending } : next
       // The sweep says when it's finished; until then it may still be rebasing.
@@ -1129,7 +1235,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       const arch = state.phase === 'arch-reviewing'
       if (!state.reviewRequestedAt) {
         // Nothing landed this loop (every ticket finished without a PR) — nothing to review.
-        if (world.tip && world.tip === state.baseSha) return plan ? nextStep : { kind: 'finishLoop' }
+        if (world.tip && world.tip === state.baseSha) return plan ? nextStep : endLoop
         return { kind: 'startReview' }
       }
       if (!state.reviewKey) {
@@ -1145,7 +1251,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       if (fixes.length) return { kind: 'enterFix', tickets: fixes, ...(tip.length ? { tip: true } : {}) }
       // The architectural pass found nothing to fix: straight on to the regular reviewers.
       if (arch) return { kind: 'enterReview' }
-      return plan ? nextStep : { kind: 'finishLoop' }
+      return plan ? nextStep : endLoop
     }
 
     case 'slice-reporting': {
@@ -1257,6 +1363,88 @@ export function withResearchHistory(state: AutoLoop, at: string): AutoLoop {
 }
 
 /**
+ * Is this run about to end on a finished build? The jButton's loop with no
+ * open ticket left, or a run plan past its last step with no open AFK ticket
+ * (a HITL one — or one paused by hand — is the human's, and holds nothing:
+ * the plan ends past it either way). Never a one-loop run or a
+ * run asked to stop — it ends where it was told to, not because the build is
+ * done — nor a PR review project, a research run, or a project with no ticket.
+ * The server reads this to know when `world.base` is worth resolving.
+ */
+export function finalReviewDue(state: AutoLoop, world: Pick<AutoWorld, 'tickets' | 'reviewProject'>): boolean {
+  if (!state.enabled || state.phase !== 'idle' || state.research || world.reviewProject) return false
+  if (state.stopRequested || state.once || !world.tickets.length) return false
+  if (state.plan) return state.cursor >= state.plan.steps.length && !world.tickets.some((t) => !finished(t) && !t.hitl)
+  return world.tickets.every(finished)
+}
+
+/**
+ * The final review's start, when it is due and there is something to read:
+ * the branch has commits of its own (base ≠ tip), and something landed since
+ * the last final review. Null = the run ends as it always did; a wait = the
+ * base was not gathered this tick.
+ */
+function finalReviewStep(state: AutoLoop, world: AutoWorld): AutoStep | null {
+  if (!finalReviewDue(state, world)) return null
+  const { tip, base } = world
+  if (!tip || state.finalReview?.tip === tip) return null
+  // The build finished between this tick's reads (a ticket closed by hand): the next tick brings its base.
+  if (base === undefined) return { kind: 'wait', pending: [], note: 'the build is finished — reading where its branch starts, for the final review' }
+  if (!base || base === tip) return null
+  return { kind: 'enterFinalReview', base, report: world.tickets.every(finished) }
+}
+
+/** Where the run goes once its final review is over: the outcome report, or its end — under the reason it would have had. */
+export function afterFinalReview(final: FinalReviewRun): 'report' | Extract<RunEndReason, 'complete' | 'plan-finished'> {
+  return final.report ? 'report' : final.after === 'plan' ? 'plan-finished' : 'complete'
+}
+
+/**
+ * Into the final review: the run's work is over — a plan's record goes into
+ * history the way finishPlan leaves it, with nothing left to continue — and a
+ * fresh state starts on the architectural pass, reading from the build's base.
+ */
+export function enterFinalReview(state: AutoLoop, step: Extract<AutoStep, { kind: 'enterFinalReview' }>, at: string): AutoLoop {
+  const closed: AutoLoop = state.plan ? { ...withPlanHistory(state, at), resume: null } : state
+  return {
+    ...newAutoLoop(at, closed),
+    enabled: true,
+    ended: null,
+    phase: 'arch-reviewing',
+    baseSha: step.base,
+    final: { base: step.base, after: state.plan ? 'plan' : 'loop', report: step.report, startedAt: at },
+  }
+}
+
+/**
+ * The final review is over: it becomes the build's `finalReview` and a history
+ * record of its own, and the run goes where it was headed — the outcome
+ * report (the state stays on), or its end (the caller pushes first).
+ */
+export function finishFinalReview(state: AutoLoop, tip: string, at: string): AutoLoop {
+  const final = state.final
+  if (!final) return state
+  const fixTickets = [...new Set([...state.archTickets, ...state.fixTickets])]
+  const record: AutoLoopRecord = {
+    loop: state.loop,
+    tickets: [],
+    fixTickets,
+    ...(state.forced.length ? { forced: state.forced } : {}),
+    final: true,
+    archReviewKey: state.archReviewKey,
+    reviewKey: state.reviewKey,
+    startedAt: final.startedAt,
+    endedAt: at,
+  }
+  const next: AutoLoop = {
+    ...newAutoLoop(at, { ...state, history: [...state.history, record].slice(-AUTO_HISTORY_CAP) }),
+    finalReview: { base: final.base, tip, reviewKey: state.reviewKey, archReviewKey: state.archReviewKey, fixTickets, startedAt: final.startedAt, endedAt: at },
+  }
+  const then = afterFinalReview(final)
+  return then === 'report' ? { ...next, enabled: true, ended: null, phase: 'reporting', phaseStartedAt: at } : { ...next, enabled: false, ended: { reason: then, at } }
+}
+
+/**
  * The watchdog for the phases that wait on a single session rather than on
  * tickets: a merge sweep, slice report or outcome report that was dispatched
  * and hasn't reported back in JOB_STALL_MS (a sweep: MERGE_STALL_MS), or a review asked for
@@ -1302,7 +1490,8 @@ export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
 function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   const plan = state.plan!
   const step = plan.steps[state.cursor]
-  if (!step) return { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
+  // Past the last step. A build with no open AFK ticket left is reviewed whole before the plan's end.
+  if (!step) return finalReviewStep(state, world) ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
   // Between steps nothing is in flight, so a stop takes effect now.
   if (state.stopRequested) return { kind: 'turnOff' }
   if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
@@ -1845,6 +2034,8 @@ export const CLEANUP_STEPS: ReadonlySet<AutoStep['kind']> = new Set<AutoStep['ki
   'enterReview',
   'enterFix',
   'finishLoop',
+  'enterFinalReview',
+  'finishFinalReview',
   'enterReport',
   'complete',
   'turnOff',

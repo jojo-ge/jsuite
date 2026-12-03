@@ -143,6 +143,14 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   for a light check instead — next bullet). Pane cleanup after each phase never
   closes a working/blocked agent, an open ticket's pane or an unlabelled pane;
   a review's tabs are the review watcher's to close.
+  **The final review**: a build whose run is about to end with nothing left
+  to do (the jButton out of work; a run plan past its last step with no open
+  AFK ticket) is reviewed whole first — the integration branch against its
+  base (the slice base for a stacked build), architecture pass first, then 2
+  reviewers; its AFK findings are fixed and merged, a HITL finding stays open
+  and holds nothing — and only then does the run end and push. A one-loop
+  run, a run asked to stop and a PR review project end without it. Kept on
+  `project.auto.finalReview`; `project.auto.final` is set while it runs.
   With nothing open left, a last Opus 5.5 session writes the ≤500-word
   `outcome` doc (`…/auto/outcome-report`). "Stop at the end of next loop"
   finishes the loop in progress. State `project.auto`.

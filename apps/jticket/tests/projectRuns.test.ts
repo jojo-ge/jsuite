@@ -214,6 +214,18 @@ describe('projectRun — the jButton loop', () => {
     expect(between.track.every((s) => s.state === 'todo')).toBe(true)
   })
 
+  it('reads a finished build\'s final review as its own six-step track, not a loop', () => {
+    const final = { base: 'sha-base', after: 'loop' as const, report: true, startedAt: AT }
+    const run = projectRun(project({ auto: auto({ phase: 'reviewing', final, reviewKey: 'R-2', archReviewKey: 'R-1' }) }), tickets, [])!
+    expect(run).toMatchObject({ kind: 'loop', where: 'Final review', phaseLabel: 'Reviewing' })
+    expect(run.track.map((s) => s.state)).toEqual(['done', 'done', 'done', 'current', 'todo', 'todo'])
+    expect(run.doing).toContain('whole branch against its base')
+    // A plan's final review runs past its last step: still the plan's run.
+    const afterPlan = projectRun(project({ auto: auto({ phase: 'arch-reviewing', final: { ...final, after: 'plan' } }) }), tickets, [])!
+    expect(afterPlan).toMatchObject({ kind: 'plan', kindLabel: 'Run plan', where: 'Final review' })
+    expect(afterPlan.track[0]).toEqual({ label: 'Architecture review', state: 'current' })
+  })
+
   it('a HITL ticket beside running ones asks for you without standing the run still', () => {
     const run = projectRun(project({ auto: implementing }), tickets, [])!
     expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Needs you', blocking: false })

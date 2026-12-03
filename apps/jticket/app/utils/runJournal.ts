@@ -18,6 +18,14 @@ export type RunEventKind =
   | 'run-ended'
   | 'loop-started'
   | 'loop-finished'
+  /**
+   * A finished build's final review — the whole branch against its base —
+   * began (`data.base`) or ended (`data`: its reviews, the fix tickets it
+   * filed, the tip it left, `ms`). Every event in between carries a phase of
+   * its own, `final-…` (journalPhase).
+   */
+  | 'final-review-started'
+  | 'final-review-finished'
   /** The loop moved to another phase; `data.from`, `data.ms` = time in the phase left. */
   | 'phase'
   /** A run plan's step finished or was skipped — `data` is its record. */
@@ -86,6 +94,15 @@ const added = (before: readonly string[] | undefined, after: readonly string[]):
   return after.filter((k) => !had.has(k))
 }
 
+/**
+ * The phase as the journal names it: the final review's phases are its own —
+ * `final-arch-reviewing`, `final-reviewing`, `final-fixing`, … — so its time
+ * and events are never read as a loop's or a plan step's review.
+ */
+export function journalPhase(auto: Pick<AutoLoop, 'phase' | 'final'>): string {
+  return auto.final ? `final-${auto.phase}` : auto.phase
+}
+
 function runKind(auto: AutoLoop): 'plan' | 'once' | 'loop' | 'research' {
   return auto.research ? 'research' : auto.plan ? 'plan' : auto.once ? 'once' : 'loop'
 }
@@ -149,7 +166,14 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   const out: RunEvent[] = []
   const stepOf = (s: AutoLoop) => (s.plan ? { step: s.cursor, stepId: s.plan.steps[s.cursor]?.id ?? '' } : { step: -1, stepId: '' })
   const ev = (kind: RunEventKind, patch: Partial<RunEvent> = {}, of: AutoLoop = after) => {
-    out.push({ at, kind, loop: of.loop, phase: of.phase, ...stepOf(of), ticket: '', orchestrator: 0, detail: '', ...patch })
+    out.push({ at, kind, loop: of.loop, phase: journalPhase(of), ...stepOf(of), ticket: '', orchestrator: 0, detail: '', ...patch })
+  }
+  // The final review ended in this save: its record is the build's `finalReview`, newly written.
+  // (Stamped from the state it ended in — `after` is already the report, or off.)
+  const finalEnded = (b: AutoLoop | null) => {
+    const f = after.finalReview
+    if (!b?.final || !f || f.endedAt === b.finalReview?.endedAt) return
+    ev('final-review-finished', { detail: [f.archReviewKey, f.reviewKey].filter(Boolean).join(', '), data: { base: f.base, tip: f.tip, reviewKey: f.reviewKey, archReviewKey: f.archReviewKey, fixTickets: f.fixTickets, startedAt: f.startedAt, endedAt: f.endedAt, ms: msBetween(f.startedAt, f.endedAt) } }, b)
   }
 
   // ── The run ends: the state was reset, so describe it from `before`. ──
@@ -157,9 +181,11 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
     const last = after.history.at(-1)
     const prev = before!.history.at(-1)
     // A plan run's steps are folded into its history record as it ends.
-    if (last && (last.startedAt !== prev?.startedAt || last.endedAt !== prev?.endedAt)) {
+    // (A final review's record is not a loop: `final-review-finished` says it.)
+    if (last && !last.final && (last.startedAt !== prev?.startedAt || last.endedAt !== prev?.endedAt)) {
       ev('loop-finished', { loop: last.loop, data: { tickets: last.tickets, fixTickets: last.fixTickets, forced: last.forced ?? [], reviewKey: last.reviewKey, startedAt: last.startedAt, endedAt: last.endedAt, ms: msBetween(last.startedAt, last.endedAt) } }, before!)
     }
+    finalEnded(before)
     // The push that ended it (rollupPr.ts) lands in the same save as the end.
     if (after.shipped) {
       const s = after.shipped
@@ -169,7 +195,7 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
       'run-ended',
       {
         detail: after.ended?.reason ?? '',
-        data: { reason: after.ended?.reason ?? '', pausedAs: before!.paused?.reason ?? '', pausedDetail: before!.paused?.detail ?? '', resumable: !!after.resume, phaseAtEnd: before!.phase },
+        data: { reason: after.ended?.reason ?? '', pausedAs: before!.paused?.reason ?? '', pausedDetail: before!.paused?.detail ?? '', resumable: !!after.resume, phaseAtEnd: journalPhase(before!) },
       },
       before!,
     )
@@ -199,13 +225,19 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   // ── Loops and phases. ──
   // The engine stamps loopStartedAt as a loop's first phase begins (startLoop) —
   // a fresh state's own stamp, while still idle, is the run starting, not a loop.
-  if (b && after.phase !== 'idle' && stamped(b.loopStartedAt, after.loopStartedAt)) ev('loop-started', { data: { tickets: after.tickets, baseSha: after.baseSha } })
+  // The final review begins on a fresh state too, and so does the outcome report after it (or after a plan): neither is a loop.
+  const finalStarted = !!after.final && !b?.final
+  if (b && !finalStarted && after.phase !== 'idle' && after.phase !== 'reporting' && stamped(b.loopStartedAt, after.loopStartedAt)) ev('loop-started', { data: { tickets: after.tickets, baseSha: after.baseSha } })
   const lastRec = after.history.at(-1)
   const prevRec = b?.history.at(-1)
-  if (b && lastRec && (lastRec.startedAt !== prevRec?.startedAt || lastRec.endedAt !== prevRec?.endedAt)) {
-    ev('loop-finished', { loop: lastRec.loop, data: { tickets: lastRec.tickets, fixTickets: lastRec.fixTickets, forced: lastRec.forced ?? [], reviewKey: lastRec.reviewKey, startedAt: lastRec.startedAt, endedAt: lastRec.endedAt, ms: msBetween(lastRec.startedAt, lastRec.endedAt) } })
+  if (b && lastRec && !lastRec.final && (lastRec.startedAt !== prevRec?.startedAt || lastRec.endedAt !== prevRec?.endedAt)) {
+    // A plan handing over to its final review: the record is the plan's, not the review's first phase's.
+    ev('loop-finished', { loop: lastRec.loop, data: { tickets: lastRec.tickets, fixTickets: lastRec.fixTickets, forced: lastRec.forced ?? [], reviewKey: lastRec.reviewKey, startedAt: lastRec.startedAt, endedAt: lastRec.endedAt, ms: msBetween(lastRec.startedAt, lastRec.endedAt) } }, finalStarted ? b : after)
   }
-  if (b && b.phase !== after.phase) ev('phase', { detail: `${b.phase} → ${after.phase}`, data: { from: b.phase, to: after.phase, ms: msBetween(b.phaseStartedAt, at) } })
+  if (finalStarted) ev('final-review-started', { detail: after.final!.base, data: { base: after.final!.base, after: after.final!.after, report: after.final!.report } })
+  finalEnded(b)
+  const [from, to] = [b ? journalPhase(b) : '', journalPhase(after)]
+  if (b && from !== to) ev('phase', { detail: `${from} → ${to}`, data: { from, to, ms: msBetween(b.phaseStartedAt, at) } })
 
   // ── Run plan steps (a resumed run's carried-over records are not news). ──
   if (b) {
@@ -252,14 +284,15 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   if (b && after.prChecks > b.prChecks) ev('no-pr-look', { data: { look: after.prChecks } })
 
   // ── Reviews and what they filed. ──
-  if (stamped(b?.archReviewKey, after.archReviewKey)) ev('review-requested', { detail: after.archReviewKey, data: { reviewKey: after.archReviewKey, pass: 'architecture' } })
-  if (stamped(b?.reviewKey, after.reviewKey)) ev('review-requested', { detail: after.reviewKey, data: { reviewKey: after.reviewKey, pass: 'consensus' } })
+  const finalTag = after.final ? { final: true } : {}
+  if (stamped(b?.archReviewKey, after.archReviewKey)) ev('review-requested', { detail: after.archReviewKey, data: { reviewKey: after.archReviewKey, pass: 'architecture', ...finalTag } })
+  if (stamped(b?.reviewKey, after.reviewKey)) ev('review-requested', { detail: after.reviewKey, data: { reviewKey: after.reviewKey, pass: 'consensus', ...finalTag } })
   const archFixes = added(b?.archTickets, after.archTickets)
-  if (archFixes.length) ev('fix-tickets-filed', { detail: archFixes.join(', '), data: { tickets: archFixes, reviewKey: after.archReviewKey, pass: 'architecture' } })
+  if (archFixes.length) ev('fix-tickets-filed', { detail: archFixes.join(', '), data: { tickets: archFixes, reviewKey: after.archReviewKey, pass: 'architecture', ...finalTag } })
   const fixes = added(b?.fixTickets, after.fixTickets)
   // A round that went back for a red tip (tipRounds moved) names it: those tickets came from the merge sweep's tip check, not only a review.
   const tipRound = (after.tipRounds ?? 0) > (b?.tipRounds ?? 0)
-  if (fixes.length) ev('fix-tickets-filed', { detail: fixes.join(', '), data: { tickets: fixes, reviewKey: after.reviewKey, pass: 'consensus', ...(tipRound ? { tip: true } : {}) } })
+  if (fixes.length) ev('fix-tickets-filed', { detail: fixes.join(', '), data: { tickets: fixes, reviewKey: after.reviewKey, pass: 'consensus', ...(tipRound ? { tip: true } : {}), ...finalTag } })
 
   // ── Slice and outcome reports. ──
   if (stamped(b?.sliceDispatchedAt, after.sliceDispatchedAt)) ev('slice-dispatched')

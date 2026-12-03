@@ -91,7 +91,8 @@ function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
   return { key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch }
 }
 function world(patch: Partial<AutoWorld> = {}): AutoWorld {
-  return { tickets: [], prs: [], tip: 'sha-tip', review: null, now: Date.parse(AT), ...patch }
+  // base: null — no final review in this suite (tests/finalReview.test.ts has it).
+  return { tickets: [], prs: [], tip: 'sha-tip', base: null, review: null, now: Date.parse(AT), ...patch }
 }
 
 describe('planProblems — strict order', () => {

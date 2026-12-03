@@ -269,7 +269,9 @@ is a done project's retro; kept under `.data/jticket/harness/` so it outlives cl
 transcript cleanup). `GET /api/harness/journal` (`?project=`, `?run=`,
 `?kind=a,b`, `?from=`/`?to=`) is the **run journal**: one event per change in
 an auto-mode run's state — `run-started`/`run-ended`, `loop-started`/
-`loop-finished`, `phase`, `step-finished`, `dispatched`, `ticket-stopped`,
+`loop-finished`, `final-review-started`/`final-review-finished` (a finished
+build's final review; every event inside it carries a phase of its own,
+`final-arch-reviewing` … `final-merging-fixes`), `phase`, `step-finished`, `dispatched`, `ticket-stopped`,
 `nudged`, `forced`, `orchestrator-dispatched`/`-replaced`/`-nudged`, `paused`/
 `resumed` (reason, detail, how long), `gate-passed`, `stop-requested`,
 `merge-dispatched`/`merge-reported`, `no-pr-look`, `review-requested`,
@@ -396,7 +398,32 @@ run builds on the tip — at most `TIP_FIX_ROUNDS_MAX` = 2 rounds, then the
 pause `tip-red`) →
 2-reviewer consensus review on Opus 5.5 high (`reviewers: 2, consensus:
 {projectKey, loop}`; `AUTO_REVIEW_RUNNER`) → implement (3 at once) + merge the
-agreed findings → next loop. With no open
+agreed findings → next loop.
+
+**The final review** — a finished build is reviewed whole before its run ends
+and pushes. When a run is about to end with nothing left on the build to do
+(the jButton with no open ticket; a run plan past its last step with no open
+AFK ticket — `finalReviewDue`), the engine reviews the integration branch
+against its base: where the branch's own work starts, the slice base for a
+stacked build (`integrationBaseSha`, off `integrationDiffBase`). It is a run
+plan's review step with the architecture pass on (`FINAL_REVIEW`,
+`FINAL_REVIEWERS`: one architectural & technical reviewer on Opus 5.5 high,
+then 2 reviewers on Opus 5.5 medium; both `consensus: {projectKey, loop}`
+reviews titled `PROJ-n · final review …`), on the phases `arch-reviewing` →
+`arch-fixing` → `arch-merging` → `reviewing` → `fixing` → `merging-fixes`
+with `project.auto.final` = `{base, after: 'plan'|'loop', report, startedAt}`
+set throughout. AFK findings are fixed (3 at once) and merged — full gate on
+the tip — and a HITL finding never holds it. Then the run ends the way it was
+going to: the outcome report when no ticket was open (`final.report`), then
+the push. Never run for a one-loop run, a run asked to stop or turned off, a
+PR review project or a research run; skipped when the base can't be resolved,
+the branch has no commit of its own, or nothing landed since the last one.
+The result is `project.auto.finalReview` = `{base, tip, reviewKey,
+archReviewKey, fixTickets, startedAt, endedAt}` (kept across runs) and a
+`final: true` record in `project.auto.history`; sessions it dispatches are
+ledgered with `stepKind: 'final-review'`.
+
+With no open
 ticket left, a last Opus 5.5 session writes the ≤500-word `outcome`-labelled
 doc and reports back via `POST …/auto/outcome-report {doc}`; then auto turns off.
 

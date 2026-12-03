@@ -22,7 +22,12 @@ import {
   currentPlanStep,
   effectiveOrchestration,
   enterSlice,
+  enterFinalReview,
+  finalReviewDue,
+  finishFinalReview,
   finishSlice,
+  FINAL_REVIEW,
+  FINAL_REVIEWERS,
   orchestratedKeys,
   runnerFor,
   SLICE_LABEL,
@@ -65,6 +70,9 @@ import type { Project, Store, Ticket } from './store'
 import { findByRef } from './ids'
 import { findingsGateFor } from './research'
 import type { FindingsGate } from '../../app/utils/researchTickets'
+import { integrationDiffBase } from './integrationBase'
+import { resolveRepoDir } from './github'
+import { commitOid } from './integrationSync'
 import { readReview, sanitizeReviewKey } from './reviewStore'
 import { createReview, type CreateReviewInput } from './reviewActions'
 import type { SessionMeta } from './herdrDispatch'
@@ -116,6 +124,25 @@ async function integrationTip(project: Project): Promise<string | null> {
   try {
     return await branchOid(resolveRepoDir(project.repo), branch)
   } catch {
+    return null
+  }
+}
+
+/**
+ * Where the integration branch's own work starts, as a commit — what a
+ * finished build's final review reads from: where the branch meets the
+ * default branch, or, stacked, its slice base (integrationDiffBase — the same
+ * point the Diff tab and the slice size are measured from). Null when it
+ * can't be resolved; the run then ends without the review rather than wait.
+ */
+export async function integrationBaseSha(store: Store, project: Project): Promise<string | null> {
+  try {
+    const dir = resolveRepoDir(project.repo)
+    const base = await commitOid(dir, (await integrationDiffBase(project, dir, store)).ref)
+    if (!base) console.error(`[jticket] ${project.key}: the integration branch's base does not resolve — its run ends without the final review`)
+    return base
+  } catch (err) {
+    console.error(`[jticket] ${project.key}: could not read the integration branch's base — its run ends without the final review:`, errText(err))
     return null
   }
 }
@@ -247,11 +274,16 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     const review = p0.auto.phase === 'reviewing' || p0.auto.phase === 'arch-reviewing' ? await reviewState(p0.auto.reviewKey) : null
     const agents = await agentsSeen(p0.auto, before, p0)
     const orchestrators = await orchestratorsSeen(p0.auto)
+    // Only a finished build about to end needs its base: a few git reads, not
+    // some every tick. Left undefined, a build that finishes between the two
+    // store reads waits one tick for it (finalReviewStep) rather than end unreviewed.
+    const reviewProject = p0.mode === 'prreview'
+    const base = finalReviewDue(p0.auto, { ...storeWorld(before, p0), reviewProject }) ? await integrationBaseSha(before, p0) : undefined
 
     const store = loadStore()
     const project = findProject(store, projectId)
     if (!project?.auto?.enabled) return null
-    const step = planStep(project.auto, { ...storeWorld(store, project), tip, review, now: Date.now(), agents, orchestrators, reviewProject: project.mode === 'prreview' })
+    const step = planStep(project.auto, { ...storeWorld(store, project), tip, base, review, now: Date.now(), agents, orchestrators, reviewProject })
     await apply(project.id, step)
     if (CLEANUP_STEPS.has(step.kind)) await cleanUpHerdr(project.id)
     return step
@@ -436,6 +468,21 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       })
       return
 
+    case 'enterFinalReview':
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, enterFinalReview(auto, step, at))
+      })
+      return
+
+    case 'finishFinalReview':
+      // With a report to write the run goes on (it ends, and is pushed, once
+      // the report is in — 'complete'); without one it ends here, pushed.
+      if (step.then !== 'report') return endRun(projectId, step.then, (auto, at) => finishFinalReview(auto, step.tip, at))
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, finishFinalReview(auto, step.tip, at))
+      })
+      return
+
     case 'enterReport':
       updateAuto(projectId, (auto) => {
         auto.phase = 'reporting'
@@ -516,7 +563,7 @@ async function endRun(projectId: string, reason: Exclude<RunEndReason, 'turned-o
 }
 
 function loopSessionMeta(auto: AutoLoop): SessionMeta {
-  return { loop: auto.loop, stepKind: currentPlanStep(auto)?.kind ?? '' }
+  return { loop: auto.loop, stepKind: auto.final ? 'final-review' : (currentPlanStep(auto)?.kind ?? '') }
 }
 
 /**
@@ -1130,15 +1177,18 @@ async function startReview(projectId: string) {
   const state = updateAuto(projectId, (auto, _store, project) => {
     if (!auto.enabled || auto.paused || auto.reviewRequestedAt) return false
     const step = currentPlanStep(auto)
-    const setting = step?.kind === 'review' ? step.review : null
+    // A finished build's final review is a plan's review step as it comes, architecture pass on.
+    const final = !!auto.final
+    const setting = final ? FINAL_REVIEW : step?.kind === 'review' ? step.review : null
     const arch = auto.phase === 'arch-reviewing'
     const runner: Runner = arch ? (setting?.arch ?? { model: 'opus', effort: 'high' }) : setting ? { model: setting.model, effort: setting.effort } : AUTO_REVIEW_RUNNER
+    const what = final ? `final review${arch ? ' (architecture)' : ''}` : auto.plan ? `run plan ${auto.loop}, step ${auto.cursor + 1}${arch ? ' (architecture)' : ''}` : `auto loop ${auto.loop}`
     body = {
       repoPath: resolveRepoDir(project.repo),
       branch: project.integrationBranch,
       base: auto.baseSha,
-      title: `${project.key} · ${auto.plan ? `run plan ${auto.loop}, step ${auto.cursor + 1}${arch ? ' (architecture)' : ''}` : `auto loop ${auto.loop}`} · ${basename(project.repo.trim()) || project.title}`,
-      reviewers: arch ? 1 : step?.kind === 'review' ? step.reviewers : AUTO_REVIEWERS,
+      title: `${project.key} · ${what} · ${basename(project.repo.trim()) || project.title}`,
+      reviewers: arch ? 1 : final ? FINAL_REVIEWERS : step?.kind === 'review' ? step.reviewers : AUTO_REVIEWERS,
       consensus: { projectKey: project.key, loop: auto.loop },
       // The pass: an architectural review's architectural findings are mandatory;
       // the regular pass keeps only what every reviewer raised.

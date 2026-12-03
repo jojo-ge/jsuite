@@ -24,7 +24,7 @@
 // Pure: a project, its tickets and the PRs in — a reading out. Nothing here
 // advances a run. See tests/projectRuns.test.ts.
 import { bucketOf, isFinished, isFrontier, isHitl, isPaused, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
-import { AUTO_PHASES, autoPending, humanWait, type AutoLoop, type AutoPhase } from './autoLoop'
+import { AUTO_PHASES, FINAL_REVIEW_PHASES, autoPending, humanWait, type AutoLoop, type AutoPhase } from './autoLoop'
 import { isHumanWork } from './prompts'
 import { PLAN_STEP_LABELS } from './runPlan'
 import { sortByOrder } from './projectOrder'
@@ -312,7 +312,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     ? [{ label: RUN_PHASE_LABEL.reporting, state: 'current' }]
     : plan
       ? plan.steps.map((s, i) => ({ label: PLAN_STEP_LABELS[s.kind], state: i < auto.cursor ? 'done' : i === auto.cursor ? 'current' : 'todo' }))
-      : loopTrack(auto.phase)
+      : phaseTrack(auto.final ? FINAL_REVIEW_PHASES : AUTO_PHASES, auto.phase)
 
   // ── A research run: one phase over a frozen set, and nothing after it ──
   if (auto.research) {
@@ -380,6 +380,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
           : `Starting the merge sweep for ${plural(auto.prs.length, sweep)}.`
       case 'reviewing':
       case 'arch-reviewing':
+        if (auto.final) return auto.reviewKey ? 'The build is finished: reviewers are reading its whole branch against its base. What they find is fixed and merged, then the branch is pushed.' : 'The build is finished — starting its final review.'
         return auto.reviewKey ? 'Reviewers are reading the diff; what they agree on comes back as tickets.' : 'Starting the review.'
       case 'slice-reporting':
         return 'Writing the slice report the next step\'s sessions read first.'
@@ -390,11 +391,13 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     }
   })()
 
+  // A plan's final review runs past its last step, the plan itself already in history: still the plan's run.
+  const ofPlan = !!auto.plan || auto.final?.after === 'plan'
   return {
     project,
-    kind: auto.plan ? 'plan' : 'loop',
-    kindLabel: auto.plan ? 'Run plan' : 'jButton',
-    where: plan ? `Step ${Math.min(auto.cursor + 1, plan.steps.length)} of ${plan.steps.length}` : auto.plan ? '' : `Loop ${auto.loop}`,
+    kind: ofPlan ? 'plan' : 'loop',
+    kindLabel: ofPlan ? 'Run plan' : 'jButton',
+    where: auto.final ? 'Final review' : plan ? `Step ${Math.min(auto.cursor + 1, plan.steps.length)} of ${plan.steps.length}` : auto.plan ? '' : `Loop ${auto.loop}`,
     phase: auto.phase,
     phaseLabel: RUN_PHASE_LABEL[auto.phase] ?? auto.phase,
     doing,
@@ -413,10 +416,10 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
   }
 }
 
-/** The plain loop's five phases, with the one in progress marked (none while it is between loops). */
-function loopTrack(phase: AutoPhase): RunTrackStep[] {
-  const at = AUTO_PHASES.findIndex((p) => p.phase === phase)
-  return AUTO_PHASES.map((p, i) => ({ label: p.label, state: at < 0 ? 'todo' : i < at ? 'done' : i === at ? 'current' : 'todo' }))
+/** The plain loop's five phases — or the final review's six — with the one in progress marked (none while it is between loops). */
+function phaseTrack(phases: typeof AUTO_PHASES, phase: AutoPhase): RunTrackStep[] {
+  const at = phases.findIndex((p) => p.phase === phase)
+  return phases.map((p, i) => ({ label: p.label, state: at < 0 ? 'todo' : i < at ? 'done' : i === at ? 'current' : 'todo' }))
 }
 
 /** The Running page's order: the ones standing still for the human first, then the manual order. */

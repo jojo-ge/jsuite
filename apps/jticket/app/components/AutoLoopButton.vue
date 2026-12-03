@@ -59,6 +59,8 @@ const runningLoop = computed(() => {
 })
 const countLabel = computed(() => {
   const a = props.project.auto
+  // The build is finished: its whole branch is being reviewed before the push.
+  if (on.value && a?.final) return 'final review'
   // A run plan counts its own steps, not forecast loops.
   if (on.value && a?.plan) return a.phase === 'reporting' ? '' : `step ${Math.min(a.cursor + 1, a.plan.steps.length)} of ${a.plan.steps.length}`
   if (on.value) {
