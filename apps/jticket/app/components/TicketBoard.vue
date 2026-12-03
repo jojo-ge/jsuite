@@ -48,6 +48,14 @@ const viewOptions = [
   { key: 'map' as const, label: 'Graph', icon: 'i-lucide-workflow' },
 ]
 
+// A plan's Figure-out ticket's decision doc, read in the project's Docs tab
+// beside the board — shown on the ticket's row (decisionDocs.ts).
+function decisionDocLink(t: Ticket): string {
+  const d = t.decisionDoc
+  if (!d) return ''
+  return props.project ? `/projects/${props.project.key}?tab=docs&doc=${d.docKey}` : `/e/${d.documentKey}`
+}
+
 function byKey(a: Ticket, b: Ticket) {
   const n = (k: string) => Number(k.split('-').pop()) || 0
   return n(a.key) - n(b.key)
@@ -479,6 +487,14 @@ function dispatchFor(t: Ticket) {
         <span class="truncate" :class="stateOf(t) === 'frontier' ? 'font-medium' : ''">{{ t.title }}</span>
         <UBadge v-if="t.status === 'merged'" color="secondary" variant="subtle" size="sm" class="shrink-0" icon="i-lucide-git-merge">Merged</UBadge>
         <TicketTags :ticket="t" hide-afk />
+        <!-- A span, not a link: the digest row is a <button>, which can't hold one -->
+        <span
+          v-if="t.decisionDoc"
+          class="inline-flex shrink-0 items-center gap-1 rounded border border-primary/30 px-1.5 py-0.5 font-mono text-xs text-primary"
+          :title="`The decision doc ${t.key} ended in`"
+        >
+          <UIcon name="i-lucide-file-check" class="size-3" />{{ t.decisionDoc.docKey }}
+        </span>
         <span v-if="t.assignee" class="shrink-0 text-xs text-info">{{ t.assignee }}</span>
         <template v-if="stateOf(t) === 'blocked' && blockersOf(t).length">
           <span class="ml-auto shrink-0 text-xs text-muted">blocked by</span>
@@ -572,6 +588,15 @@ function dispatchFor(t: Ticket) {
                 <span class="truncate text-sm">{{ t.title }}</span>
                 <UBadge v-if="t.status === 'merged'" color="secondary" variant="subtle" size="sm" class="shrink-0" icon="i-lucide-git-merge">Merged</UBadge>
                 <TicketTags :ticket="t" />
+                <NuxtLink
+                  v-if="t.decisionDoc"
+                  :to="decisionDocLink(t)"
+                  class="inline-flex shrink-0 items-center gap-1 rounded border border-primary/30 px-1.5 py-0.5 font-mono text-xs text-primary hover:bg-primary/10"
+                  :title="`The decision doc ${t.key} ended in`"
+                  @click.stop
+                >
+                  <UIcon name="i-lucide-file-check" class="size-3" />{{ t.decisionDoc.docKey }}
+                </NuxtLink>
                 <template v-if="g.key === 'blocked' && blockersOf(t).length">
                   <span class="ml-auto shrink-0 text-xs text-muted">blocked by</span>
                   <UBadge

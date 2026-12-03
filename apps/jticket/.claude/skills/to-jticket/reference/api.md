@@ -236,7 +236,8 @@ POST /api/tickets
   "blockedBy": ["TICK-3"],              // ids or KEYS only — unknown refs DROPPED silently
   "plannedFor": null,                   // ticket-plan drafts only: a build node id in the plan's graph
   "followUpOf": null,                   // research follow-ups only: the research ticket (id or KEY) it came from
-  "findingsDoc": null }                 // PATCH only, research tickets: the findings doc (DOC-n) on its project
+  "findingsDoc": null,                  // PATCH only, research tickets: the findings doc (DOC-n) on its project
+  "decisionDoc": null }                 // PATCH only, a plan's Figure-out tickets: the decision doc (DOC-n) on the plan
 ```
 
 `PATCH /api/tickets/:id` — same fields, all optional.
@@ -266,6 +267,16 @@ document exists and passes the sources check — at least one well-formed source
 `noSourcesReason` — with `data: {failed: "no-findings-doc" | "document-missing" | "sources",
 why}`. Recording `findingsDoc` and `status: "done"` in one PATCH is fine. The skill's
 `scripts/check-findings.ts TICK-n` runs the same check first.
+
+**Figure-out tickets on a plan.** A plan's Figure-out ticket — titled `Figure out: …`, or a
+HITL `decision` — ends in a **decision doc**: `PATCH {decisionDoc: "DOC-n"}` records a doc
+on the same plan whose pool document is tagged `decision` (400 otherwise; `null` clears),
+and the ticket then carries `decisionDoc: {docId, docKey, documentKey, url, at}`. Finishing
+one — PATCH to `done`/`merged`, POST or import straight into a finished status, a local-PR
+merge — is **409** without it (`data: {failed: "no-decision-doc" | "document-missing", why}`);
+recording it and `status: "done"` in one PATCH is fine. A ticket labelled
+`plan:out-of-scope`, a ticket-plan draft and a supporting ticket (research, task) are exempt.
+The `/jplan` skill does this.
 
 **Type vs tags.** `type` is what kind of work the ticket is:
 

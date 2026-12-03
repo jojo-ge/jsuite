@@ -72,11 +72,14 @@ export default defineEventHandler(async (event) => {
     plannedFor,
     findingsDoc: null,
     followUpOf,
+    decisionDoc: null,
     createdAt: ts,
     updatedAt: ts,
   }
   // A research ticket created finished has no findings document yet: refused (409) by the findings gate.
   await assertResearchCanFinish(store, ticket, null)
+  // So is a plan's Figure-out ticket created finished: it has no decision doc yet.
+  await assertDecisionCanFinish(store, ticket, null)
   store.tickets.push(ticket)
   saveStore(store)
   setResponseStatus(event, 201)

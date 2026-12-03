@@ -22,6 +22,7 @@ import { coercePrReview, type PrReview } from '../../app/utils/prReview'
 import { coercePlanReview, type PlanReview } from '../../app/utils/planReview'
 import { isRecordOnly, type TicketFinding } from '../../app/utils/reviewFindings'
 import { coerceFindingsDoc, coerceFollowUpOf, type TicketFindingsDoc, type TicketFollowUpOf } from '../../app/utils/researchTickets'
+import { coerceDecisionDoc, type TicketDecisionDoc } from '../../app/utils/decisionDocs'
 import type { TicketSentBack } from '../../app/utils/reviewHandoff'
 import { coerceGraph, seedGraphsFromBlockers, type Graph } from '../../app/utils/graphs'
 import { coerceDoneAt, coerceProjectRetro, type ProjectRetro } from '../../app/utils/projectDone'
@@ -299,6 +300,9 @@ export interface Ticket {
   // A follow-up research ticket: the ticket on the same research project whose
   // findings led to it (app/utils/researchTickets.ts). null on any other ticket.
   followUpOf?: TicketFollowUpOf | null
+  // A plan's Figure-out ticket's decision doc — the doc its grilling ended in,
+  // on the plan and tagged `decision` (app/utils/decisionDocs.ts). null until one is recorded.
+  decisionDoc?: TicketDecisionDoc | null
   createdAt: string
   updatedAt: string
 }
@@ -524,6 +528,8 @@ export function loadStore(): Store {
         // Tickets predating research findings have none, and follow nothing up.
         findingsDoc: coerceFindingsDoc(t.findingsDoc),
         followUpOf: coerceFollowUpOf(t.followUpOf),
+        // Tickets predating decision docs have none.
+        decisionDoc: coerceDecisionDoc(t.decisionDoc),
       }))
         // A monitor finding filed before runs triaged reads at the priority its severity implies.
         .map(withFindingPriority),

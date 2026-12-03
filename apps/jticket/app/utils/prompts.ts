@@ -242,7 +242,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   },
   plan: {
     label: 'Plan ticket',
-    hint: 'Every ticket in a plan project — research, prototypes, grillings.',
+    hint: 'Every ticket in a plan project — Figure-out bundles, each grilled into a decision doc.',
     group: 'Plan',
     level: 'ticket',
     command: '/jplan',

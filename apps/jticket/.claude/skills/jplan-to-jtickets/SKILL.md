@@ -8,7 +8,8 @@ argument-hint: "[PROJ-n]"
 # jPlan → jTickets — draft the ticket plan
 
 A plan project's Ticket plan button handed you a **plan** whose map has been
-walked: its decisions are in its tickets' resolutions. You turn it into a
+walked: its decisions are in its Figure-out tickets' **decision docs** (each ticket's
+`decisionDoc`, tagged `decision`; older plans keep them in the resolutions). You turn it into a
 **ticket plan**: the spec, the build tickets, and the builds they go into.
 
 The goal that decides every choice: **reasonably reviewable slices.** Each
@@ -36,6 +37,7 @@ Field formats (descriptions, notes, doc blocks): the `to-jdoc` skill.
 jt project $P | jq -r .description                                   # the map: Destination, Notes, Decisions so far, Out of scope
 jt ls projectId=$P --json | jq '[.[] | {key, title, type, labels, status, description, resolution}]'
 jt get "/api/docs?projectId=$P" | jq '[.[] | {key, title, documentKey, labels}]'   # read content: jt get /api/documents/<documentKey>
+jt ls projectId=$P --json | jq '[.[] | select(.decisionDoc) | {key, title, doc: .decisionDoc.docKey, documentKey: .decisionDoc.documentKey}]'   # each Figure-out ticket's decision doc — the decisions' one home
 jt get /api/projects/$P/ticket-plan                                  # what an earlier run already drafted
 ```
 

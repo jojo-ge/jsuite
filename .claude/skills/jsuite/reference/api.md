@@ -178,6 +178,21 @@ case), a member project's key, or an old `G-PROJ-n`.
   `{graph: null}`) — the project page's strip, and its Move on banner while the
   node isn't entered.
 
+**Figure-out tickets and decision docs** (a Plan project's tickets;
+`app/utils/decisionDocs.ts`, `server/utils/decisionDocs.ts`). A plan's tickets are
+Figure-out bundles — titled `Figure out: <feature>` (or a HITL `decision`), each
+grilled with `/jplan` in one sitting into a **decision doc**: a doc on the plan
+tagged `decision`, recorded with `PATCH /api/tickets/:id {decisionDoc: "DOC-n"}`
+(400 unless the doc is on the ticket's plan and tagged `decision`; `null` clears;
+the ticket carries `{docId, docKey, documentKey, url, at}`). **Done-gate**:
+finishing one — PATCH to `done`/`merged`, POST or import straight into a finished
+status, a local-PR merge — is 409 without it (`decisionGate`,
+`assertDecisionCanFinish`; `data.failed` is `no-decision-doc` or
+`document-missing`). Exempt: a ticket labelled `plan:out-of-scope`, a ticket-plan
+draft, supporting research/task tickets. The plan's Overview lists every
+Figure-out ticket beside its decision doc (`PlanDecisions.vue`,
+`planDecisionRows`), and its board rows carry the doc's key.
+
 **Ticket plan** (a Plan project's tab, `ProjectTicketPlan.vue`;
 `app/utils/ticketPlan.ts`, `server/utils/ticketPlan.ts`). A **draft** is a
 ticket on the plan project with `plannedFor` = a build node's id in the plan's

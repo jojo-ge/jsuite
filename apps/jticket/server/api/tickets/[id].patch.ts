@@ -86,7 +86,7 @@ export default defineEventHandler(async (event) => {
 
   // A research ticket's findings document (researchTickets.ts): the DOC its
   // /jresearch session published on this project, tagged `research`; null clears.
-  const patch = body as { findingsDoc?: unknown; followUpOf?: unknown }
+  const patch = body as { findingsDoc?: unknown; followUpOf?: unknown; decisionDoc?: unknown }
   // Both belong to the research project: a ticket moved out of it leaves them behind, like a draft's plannedFor.
   const moved = ticket.projectId !== fromProject
   if (patch.findingsDoc !== undefined) ticket.findingsDoc = await resolveFindingsDoc(store, ticket, patch.findingsDoc)
@@ -100,6 +100,11 @@ export default defineEventHandler(async (event) => {
   ticket.type = kind.type
   ticket.labels = kind.labels
   ticket.followUpOf = followUpOf
+  // A plan's Figure-out ticket's decision doc (decisionDocs.ts): the DOC its
+  // grilling ended in, on this plan and tagged `decision`; null clears. A
+  // ticket moved out of the plan leaves it behind.
+  if (patch.decisionDoc !== undefined) ticket.decisionDoc = await resolveDecisionDoc(store, ticket, patch.decisionDoc)
+  else if (moved) ticket.decisionDoc = null
 
   if (body.blockedBy !== undefined) {
     // Resolve refs and forbid a ticket blocking itself.
@@ -111,6 +116,9 @@ export default defineEventHandler(async (event) => {
   // PATCH that records the findings doc and marks done in one call passes.
   // 409 before anything is saved; every other mode finishes as before.
   await assertResearchCanFinish(store, ticket, before)
+  // A plan's Figure-out ticket finishes only with its decision doc
+  // (decisionGate, decisionDocs.ts) — recording it and marking done in one PATCH passes.
+  await assertDecisionCanFinish(store, ticket, before)
 
   ticket.updatedAt = now()
   saveStore(store)

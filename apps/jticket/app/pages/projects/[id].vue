@@ -458,6 +458,8 @@ async function removeProject() {
               {{ project.mode === 'research' ? 'Write the brief' : 'Add a description' }}
             </UButton>
           </div>
+          <!-- A plan's decisions: each Figure-out ticket beside the decision doc it ended in -->
+          <PlanDecisions v-if="project.mode === 'plan'" :project="project" :tickets="projectTickets" :docs="projectDocs" @open-ticket="openEditTicket" />
           <!-- A research project's outcome instruction: what the research should end in -->
           <div v-if="project.mode === 'research'" class="max-w-3xl space-y-2">
             <div class="flex items-center gap-2">

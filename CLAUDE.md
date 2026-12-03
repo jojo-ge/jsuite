@@ -17,7 +17,12 @@ The UI names a project's type, not its mode: a `standard` project reads
 project" means mode `standard` and "a review project" mode `prreview`. Only
 the wording differs (`app/utils/projectType.ts`); the stored modes, the API
 and the prompt kinds keep their names. A **Plan** project is mode `plan` — a
-map plus research and decision tickets, worked with the `jplan` skill. It was
+map of **Figure-out** tickets, each a feature's decisions grilled with the
+`jplan` skill in one sitting into a **decision doc** on the plan (a doc tagged
+`decision`, recorded on the ticket with `PATCH /api/tickets/:id {decisionDoc:
+"DOC-n"}`; closing a plan's Figure-out ticket without one is 409 —
+`decisionGate` in `app/utils/decisionDocs.ts`, `assertDecisionCanFinish`; the
+Overview lists each ticket beside its decision doc, `PlanDecisions.vue`). It was
 called wayfinder (mode `wayfinder`, command `/jwayfinder`) before the rename;
 the API still reads `"mode": "wayfinder"` as `plan`. A **Plan review** project
 is mode `planreview` — a review of one plan's spec and ticket plan before its
