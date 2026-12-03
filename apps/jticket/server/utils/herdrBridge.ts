@@ -29,7 +29,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { appDataFile } from '@jsuite/data'
 import { herdrConfigDir, herdrJson, herdrRequest, herdrSessionName, herdrSocketPath, subscribeHerdr, type HerdrPushedEvent } from '@jsuite/herdr'
-import { agentPaneKey, agentStatusSubscriptions, applyHerdrEvent, emptyMirror, MIRROR_SUBSCRIPTIONS, mirrorAgents, mirrorFromSnapshot, type HerdrMirror } from '../../app/utils/herdrMirror'
+import { agentPaneKey, agentStatusSubscriptions, applyAgentList, applyHerdrEvent, emptyMirror, MIRROR_SUBSCRIPTIONS, mirrorAgents, mirrorFromSnapshot, mirrorKnowsAgents, type HerdrMirror } from '../../app/utils/herdrMirror'
 import {
   AGENT_VIEWS,
   coerceLinks,
@@ -171,11 +171,29 @@ export function joinedPanes(): JoinedPane[] {
 /**
  * The agents of the dispatch session, as `herdr agent list` gives them — from
  * the mirror while the bridge is connected, else from the CLI (the old path).
+ *
+ * Its readers look agents up by name and take a missing name for a session
+ * that is gone (the watchdog closes that ticket), so the mirror answers only
+ * when it holds every agent's name. herdr pushes no event when an agent is
+ * named, so after a dispatch it doesn't: herdr is asked then, over the socket,
+ * and its own list is the answer.
  */
 export async function bridgeAgents(): Promise<Array<{ name: string; agent_status: string; terminal_title_stripped: string; pane_id: string; agent: string }>> {
-  const m = mirrorOf(herdrSessionName())
-  if (m) return mirrorAgents(m)
+  const c = conns.get(herdrSessionName())
+  if (c?.connected) {
+    if (mirrorKnowsAgents(c.mirror)) return mirrorAgents(c.mirror)
+    const asked = await readAgents(c)
+    if (asked) return asked
+  }
   return (await herdrJson<any>(['agent', 'list'], { timeoutMs: 10_000 }))?.result?.agents ?? []
+}
+
+/** herdr's own agent list, folded into the mirror (names, a status that moved unseen); null when it can't be asked. */
+async function readAgents(c: Conn): Promise<any[] | null> {
+  const list = await herdrRequest(c.session, 'agent.list', {}).catch(() => null)
+  if (!Array.isArray(list?.agents)) return null
+  if (applyAgentList(c.mirror, list.agents)) changed()
+  return list.agents
 }
 
 /** Be told whenever any mirror changes (settled). Returns the unsubscribe. */
@@ -266,17 +284,9 @@ async function resubscribeStatuses(c: Conn): Promise<void> {
       : null
     old?.close()
     c.agentKey = key
-    // A status that changed between the snapshot and this subscription: read the agents once.
-    if (subs.length) {
-      const list = await herdrRequest(c.session, 'agent.list', {}).catch(() => null)
-      for (const a of list?.agents ?? []) {
-        const p = c.mirror.panes[a.pane_id]
-        if (p && a.agent_status && p.status !== a.agent_status) {
-          p.status = a.agent_status
-          changed()
-        }
-      }
-    }
+    // A status that changed between the snapshot and this subscription, and the
+    // names of agents that started since: read the agents once.
+    if (subs.length) await readAgents(c)
   } catch (err) {
     console.error(`[herdr-bridge] ${c.session}: status subscription failed:`, (err as Error)?.message ?? err)
   } finally {

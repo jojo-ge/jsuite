@@ -8,6 +8,8 @@
 //
 //   state  an argv that prints the environments as JSON (FLEET_CONTRACT below)
 //   run    an argv template that performs one action on one environment
+//   locks  optional: an argv that prints the codebase's verification locks —
+//          who holds each, who waits (app/utils/fleetLocks.ts)
 //
 // jTicket runs those — never a shell, never an LLM — and is otherwise a
 // generic page: environments with their children, services, actions as
@@ -20,6 +22,7 @@
 //
 // Everything here is pure — shared by the page and the server, and tested in
 // tests/fleet.test.ts.
+import type { FleetLockView } from './fleetLocks'
 
 // ── The record ──────────────────────────────────────────────────────────────
 export interface FleetSource {
@@ -34,6 +37,8 @@ export interface FleetRecord {
   state: string[]
   /** argv template for one action — `{env}`, `{action}` and `{params}` (JSON) are filled in. [] = a read-only fleet. */
   run: string[]
+  /** argv, run in the repo root, whose stdout is the codebase's locks as JSON (FLEET_LOCKS_CONTRACT). [] = none watched. */
+  locks: string[]
   /** Markdown, for people and agents: what this codebase's environments are. */
   notes: string
   sources: FleetSource[]
@@ -65,6 +70,7 @@ export function cleanFleetRecord(input: unknown): FleetRecord | null {
   return {
     state,
     run: cleanArgv(r.run) ?? [],
+    locks: cleanArgv(r.locks) ?? [],
     notes: typeof r.notes === 'string' ? r.notes.slice(0, FLEET_NOTES_CAP) : '',
     sources: Array.isArray(r.sources)
       ? r.sources
@@ -78,7 +84,7 @@ export function cleanFleetRecord(input: unknown): FleetRecord | null {
   }
 }
 
-export type FleetRecordInput = { state?: unknown; run?: unknown; notes?: unknown; sources?: unknown; verified?: unknown; author?: unknown }
+export type FleetRecordInput = { state?: unknown; run?: unknown; locks?: unknown; notes?: unknown; sources?: unknown; verified?: unknown; author?: unknown }
 
 /**
  * The record a setup session PUTs, validated — everything but the sources,
@@ -94,11 +100,13 @@ export function checkFleetRecord(input: FleetRecordInput): { ok: true; record: O
     const joined = run.join(' ')
     if (!joined.includes('{env}') || !joined.includes('{action}')) return { ok: false, error: 'run must carry {env} and {action} — and {params} when any action takes parameters' }
   }
+  const locks = input.locks === undefined || input.locks === null ? [] : cleanArgv(input.locks)
+  if (!locks) return { ok: false, error: 'locks must be an argv (array of strings) — or left out when there are no locks to watch' }
   const notes = typeof input.notes === 'string' ? input.notes.trim() : ''
   if (notes.length > FLEET_NOTES_CAP) return { ok: false, error: `notes is over ${FLEET_NOTES_CAP} characters` }
   return {
     ok: true,
-    record: { state, run, notes, verified: input.verified === true, author: typeof input.author === 'string' ? input.author.trim().slice(0, 80) : '' },
+    record: { state, run, locks, notes, verified: input.verified === true, author: typeof input.author === 'string' ? input.author.trim().slice(0, 80) : '' },
   }
 }
 
@@ -478,6 +486,10 @@ export interface FleetSnapshot {
   error: string
   environments: FleetEnvView[]
   jobs: FleetJob[]
+  /** The codebase's verification locks as its `locks` command reported them, each run placed in the fleet. [] with no such command. */
+  locks: FleetLockView[]
+  /** Why the `locks` command could not be used — '' when it could (or there is none). */
+  locksError: string
   readAt: string
 }
 
@@ -553,6 +565,7 @@ PUT http://localhost:43000/api/fleet/record?repo=<path>
 {
   "state":   ["./bin/fleet", "state"],
   "run":     ["./bin/fleet", "run", "{env}", "{action}", "{params}"],
+  "locks":   ["node", "./bin/fleet-locks.mjs"],
   "notes":   "<markdown: what the environments are, in a few lines>",
   "sources": ["<repo-relative files these commands rest on>"],
   "verified": true,
@@ -569,6 +582,8 @@ PUT http://localhost:43000/api/fleet/record?repo=<path>
   and \`{params}\` a JSON object of the action's parameters (\`{}\` when it has
   none). It must not prompt: jTicket has already asked the human. Its output is
   the environment's job log; its exit code is the result.
+- \`locks\` — optional. An argv that prints the codebase's verification locks;
+  see **Locks** at the end.
 - \`sources\` are hashed at save. When one changes, the record reads as stale.
 
 ## What \`state\` prints

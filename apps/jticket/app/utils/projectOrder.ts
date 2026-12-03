@@ -68,3 +68,29 @@ export function shortAge(iso: string | null, now = new Date()): string {
   if (days < 60) return `${Math.floor(days / 7)}w`
   return `${Math.floor(days / 30)}mo`
 }
+
+// The project lists nest their rows under the graph each project sits in: a
+// group per graph, in the order its first project comes in `projects`, its
+// projects in that same order beneath it; then the projects in no graph, on
+// their own at the bottom. `graphOf` names a project's graph (null for none).
+export interface GraphGroup<G, P> {
+  graph: G
+  projects: P[]
+}
+export function groupByGraph<G extends { id: string }, P extends { id: string }>(
+  projects: P[],
+  graphOf: (p: P) => G | null,
+): { groups: GraphGroup<G, P>[]; loose: P[] } {
+  const groups = new Map<string, GraphGroup<G, P>>()
+  const loose: P[] = []
+  for (const p of projects) {
+    const graph = graphOf(p)
+    if (!graph) {
+      loose.push(p)
+      continue
+    }
+    const group = groups.get(graph.id) ?? groups.set(graph.id, { graph, projects: [] }).get(graph.id)!
+    group.projects.push(p)
+  }
+  return { groups: [...groups.values()], loose }
+}

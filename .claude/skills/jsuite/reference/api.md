@@ -806,24 +806,29 @@ codebase itself answers — its **fleet record** (`repo.fleet`, machine-local,
 never synced). jTicket runs them with `execFile` in the repo root: no shell,
 no LLM. Rules `app/utils/fleet.ts`, server `server/utils/fleet.ts`, log
 following `server/utils/fleetLogs.ts`, job logs `.data/jfleet/<repo>/`.
+Test locks: rules `app/utils/fleetLocks.ts`, server `server/utils/fleetLocks.ts`,
+sampler `server/plugins/fleetLocks.ts`.
 
 - `GET /api/fleet/contract` — the contract as markdown: what `state` prints
   (`{environments: [{id, name, kind, exists, dir, branch, dirty, status,
   summary, url, facts, services, logs, actions, children}]}` — ids unique
   across the fleet, children one level, `exists: false` a free place,
-  `status` up|partial|down|free|unknown) and what `run` receives.
+  `status` up|partial|down|free|unknown), what `run` receives, and the
+  optional `locks` command (its **Locks** section).
 - `GET /api/fleet/record?repo=` → `{repo, record, state: missing|ready|stale,
   changed}`. `PUT /api/fleet/record?repo= {state: argv, run?: argv template
-  with {env} {action} {params}, notes?, sources?, verified?, author?}`
-  replaces it: `state` is run once and a record that doesn't hold the
-  contract is refused (400) with the first problem; `sources` are hashed, so
+  with {env} {action} {params}, locks?: argv, notes?, sources?, verified?,
+  author?}` replaces it: `state` (and `locks`, when given) is run once and a
+  record that doesn't hold the contract is refused (400) with the first
+  problem; `sources` are hashed, so
   a changed one reads as stale. `DELETE` drops it.
 - `POST /api/fleet/setup?repo= {prompt}` dispatches the setup session into
   herdr (prompt kind `fleet:setup`, codebase-level, resolved by the client):
   it reads the contract and the worktree guide, wraps the repo's own
   commands, asks before adding a tracked file, proves `state`, and PUTs.
 - `GET /api/fleet?repo=` → `{repo, source: contract|introspected, record,
-  state, changed, error, environments, jobs, readAt}` (`?fresh=1` skips a
+  state, changed, error, environments, jobs, locks, locksError, readAt}`
+  (`?fresh=1` skips a
   1.5 s cache). Each environment and child also carries `project` (`{key,
   title, done}` — its integration branch, or the worktree link naming its
   directory), `ticket` (`{key, title, status, finished, projectKey}` — its
@@ -852,6 +857,27 @@ following `server/utils/fleetLogs.ts`, job logs `.data/jfleet/<repo>/`.
   one `service`), `command` — or `job`. `&follow=0` → the tail once, as
   `text/plain` (400 for a `command` source).
 - `GET /api/fleet/branches?repo=` → `{branches}`, most recent first.
+- **Test locks.** `locks` in the snapshot is what the record's `locks`
+  command printed — `[{id, name, about, order: fifo|any, holder: {pid,
+  command, dir, queuedAt, acquiredAt, step, stepStartedAt, place} | null,
+  waiting: [{pid, command, dir, queuedAt, place}]}]`, waiters in the order
+  they asked; `place` = `{env, envName, rootName, project, ticket}`, the
+  deepest environment the run's `dir` sits inside (`rootName` the checkout a
+  sandbox sits in; project and ticket only from that environment's own
+  branch). The command is read
+  at most every 2.5 s whoever asks. A sampler reads it every 5 s whether or
+  not anyone watches (on with the engines; `JTICKET_FLEET_LOCKS=on|off`)
+  and keeps each run that ended — one per run per lock: `{lock, pid,
+  command, dir, env, project, ticket, queuedAt, acquiredAt, endedAt, waitMs,
+  heldMs, steps: [{name, startedAt, endedAt}], ended: released|left-queue}` —
+  in `.data/jfleet/<repo>/lock-runs-YYYY-MM.jsonl`; a run gone after the
+  sampler was away over 30 s ends when it was last seen.
+  `GET /api/fleet/locks?repo=&days=` (1–90, default 7) → `{from, to, open,
+  recent (newest first, ≤200), stats: [{lock, lockName, runs, leftQueue,
+  wait, busy (0–1 share of the window held), commands: [{command, runs,
+  held, wait, spread, steps}]}], recording}` — durations as `{count,
+  median, p90, min, max}`, `spread` = p90 ÷ median (null under 3 runs),
+  commands longest-held first.
 
 `GET /api/repos` rows carry `fleet` and `fleetStanding: {state, changed}`.
 

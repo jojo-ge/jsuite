@@ -14,6 +14,9 @@
 //              job outlives a jTicket restart and its result is read back from
 //              the log, never from memory
 //   watching   one poller per codebase while anyone is subscribed
+//   locks      the record's optional `locks` command, read with the state and
+//              placed in it — the command, its cache and the history it feeds
+//              are fleetLocks.ts
 //
 // Job logs live in .data/jfleet/<repo>/. Log following is fleetLogs.ts.
 import { execFile, spawn } from 'node:child_process'
@@ -41,6 +44,8 @@ import {
   type FleetService,
   type FleetSnapshot,
 } from '../../app/utils/fleet'
+import { joinFleetLocks } from '../../app/utils/fleetLocks'
+import { currentLocks } from './fleetLocks'
 import { changedSources, hashSource, normalizeSourcePath, parseWorktreeList } from './worktrees'
 import type { Store } from './store'
 
@@ -207,6 +212,8 @@ export async function readFleet(store: Store, repoPath: string): Promise<FleetSn
   let source: FleetSnapshot['source'] = 'introspected'
   let error = ''
   let environments: FleetEnvironment[] = []
+  // The locks are read beside the state, not after it: one doesn't wait on the other.
+  const locksRead = currentLocks(repoPath, record)
   if (record) {
     const res = await readContractState(repoPath, record)
     if (res.ok) {
@@ -217,27 +224,31 @@ export async function readFleet(store: Store, repoPath: string): Promise<FleetSn
     }
   }
   if (source === 'introspected') environments = await introspectFleet(repoPath)
+  const locks = await locksRead
 
   const projects = store.projects.filter((p) => projectRepoPath(p) === repoPath)
   const keyById = new Map(projects.map((p) => [p.id, p.key]))
   const tickets = store.tickets.filter((t) => keyById.has(t.projectId ?? ''))
+  const joined = joinFleet(environments, {
+    projects: projects.map((p) => ({
+      key: p.key,
+      title: p.title,
+      integrationBranch: p.integrationBranch,
+      done: !!p.doneAt,
+    })),
+    tickets: tickets.map((t) => ({ key: t.key, title: t.title, status: t.status, branch: t.branch, projectKey: keyById.get(t.projectId ?? '') ?? '' })),
+    links: repo?.worktreeLinks ?? [],
+  })
   return {
     repo: repoPath,
     source,
     record,
     ...fleetRecordState(repoPath, record),
     error,
-    environments: joinFleet(environments, {
-      projects: projects.map((p) => ({
-        key: p.key,
-        title: p.title,
-        integrationBranch: p.integrationBranch,
-        done: !!p.doneAt,
-      })),
-      tickets: tickets.map((t) => ({ key: t.key, title: t.title, status: t.status, branch: t.branch, projectKey: keyById.get(t.projectId ?? '') ?? '' })),
-      links: repo?.worktreeLinks ?? [],
-    }),
+    environments: joined,
     jobs: listFleetJobs(repoPath),
+    locks: locks.ok ? joinFleetLocks(locks.locks, joined) : [],
+    locksError: locks.ok ? '' : locks.error,
     readAt: new Date().toISOString(),
   }
 }
@@ -308,7 +319,8 @@ export function subscribeFleet(repoPath: string, cb: (snapshot: FleetSnapshot) =
 }
 
 // ── Jobs ────────────────────────────────────────────────────────────────────
-function fleetDir(repoPath: string): string {
+/** A codebase's own directory under .data/jfleet/ — its job logs and lock history. */
+export function fleetDir(repoPath: string): string {
   const slug = `${basename(repoPath).replace(/[^A-Za-z0-9._-]/g, '-') || 'repo'}-${createHash('sha256').update(repoPath).digest('hex').slice(0, 8)}`
   const dir = join(appDataDir('jfleet'), slug)
   mkdirSync(dir, { recursive: true })

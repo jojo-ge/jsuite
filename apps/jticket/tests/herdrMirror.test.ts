@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentPaneKey, agentStatusSubscriptions, applyHerdrEvent, mirrorAgents, mirrorFromSnapshot, mirrorWorkspaces } from '../app/utils/herdrMirror'
+import { agentPaneKey, agentStatusSubscriptions, applyAgentList, applyHerdrEvent, mirrorAgents, mirrorFromSnapshot, mirrorKnowsAgents, mirrorWorkspaces } from '../app/utils/herdrMirror'
 
 // jTicket's live copy of a herdr session (DOC-92): a snapshot, then herdr's
 // pushed events. The payloads below are herdr 0.9.5's, captured from a live
@@ -106,6 +106,70 @@ describe('the per-pane status subscriptions', () => {
     expect(agentPaneKey(m)).toBe(key)
     applyHerdrEvent(m, 'pane_agent_detected', { agent: 'claude', pane_id: 'w1:p1' })
     expect(agentPaneKey(m)).not.toBe(key)
+  })
+})
+
+// herdr's events carry panes, and a pane object has no name — only an agent
+// object does. A session dispatched after the snapshot is therefore nameless
+// in the mirror until `agent.list` is read, and the watchdog, which looks a
+// ticket's session up by name, once took every such session for a gone one.
+describe('agent names', () => {
+  // What a dispatch looks like from the socket: the pane, then the agent in it.
+  const dispatched = () => {
+    const m = mirrorFromSnapshot('jticket', snapshot)
+    applyHerdrEvent(m, 'pane_created', { pane: { pane_id: 'w1:p3', workspace_id: 'w1', tab_id: 'w1:t1', cwd: '/code/app', agent_status: 'unknown' } })
+    applyHerdrEvent(m, 'pane_agent_detected', { agent: 'claude', pane_id: 'w1:p3' })
+    applyHerdrEvent(m, 'pane.agent_status_changed', { agent: 'claude', agent_status: 'working', pane_id: 'w1:p3' })
+    return m
+  }
+  const listed = [
+    { pane_id: 'w1:p2', name: 'tick-7', agent: 'claude', agent_status: 'working', workspace_id: 'w1', tab_id: 'w1:t1' },
+    { pane_id: 'w1:p3', name: 'tick-8', agent: 'claude', agent_status: 'working', workspace_id: 'w1', tab_id: 'w1:t1' },
+  ]
+
+  it('a snapshot knows every agent it listed', () => {
+    expect(mirrorKnowsAgents(mirrorFromSnapshot('jticket', snapshot))).toBe(true)
+  })
+
+  it('an agent started since is not known by name until the list is read', () => {
+    const m = dispatched()
+    expect(mirrorKnowsAgents(m)).toBe(false)
+    expect(mirrorAgents(m).map((a) => a.name)).toEqual(['tick-7', ''])
+    expect(applyAgentList(m, listed)).toBe(true)
+    expect(mirrorKnowsAgents(m)).toBe(true)
+    expect(mirrorAgents(m).map((a) => a.name)).toEqual(['tick-7', 'tick-8'])
+    // Read again with nothing new: nothing changes.
+    expect(applyAgentList(m, listed)).toBe(false)
+  })
+
+  it('an agent herdr lists with no name is known to have none', () => {
+    const m = dispatched()
+    applyAgentList(m, [{ pane_id: 'w1:p3', name: null, agent: 'claude', agent_status: 'idle', workspace_id: 'w1', tab_id: 'w1:t1' }])
+    expect(mirrorKnowsAgents(m)).toBe(true)
+    expect(m.panes['w1:p3']).toMatchObject({ name: '', status: 'idle' })
+  })
+
+  it('a pane event leaves a name that was read alone', () => {
+    const m = dispatched()
+    applyAgentList(m, listed)
+    applyHerdrEvent(m, 'pane_updated', { pane: { pane_id: 'w1:p3', workspace_id: 'w1', tab_id: 'w1:t1', title: 'TICK-8 · x' } })
+    expect(m.panes['w1:p3']).toMatchObject({ name: 'tick-8', title: 'TICK-8 · x' })
+    expect(mirrorKnowsAgents(m)).toBe(true)
+  })
+
+  it('a new agent in a pane is not the one whose name was held', () => {
+    const m = dispatched()
+    applyAgentList(m, listed)
+    applyHerdrEvent(m, 'pane_agent_detected', { agent: 'claude', pane_id: 'w1:p3' })
+    expect(m.panes['w1:p3']?.name).toBe('')
+    expect(mirrorKnowsAgents(m)).toBe(false)
+  })
+
+  it('the list never brings back a pane that closed while it was being read', () => {
+    const m = dispatched()
+    applyHerdrEvent(m, 'pane_closed', { pane_id: 'w1:p3', workspace_id: 'w1' })
+    expect(applyAgentList(m, listed)).toBe(false)
+    expect(m.panes['w1:p3']).toBeUndefined()
   })
 })
 

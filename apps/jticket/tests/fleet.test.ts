@@ -160,7 +160,7 @@ describe('the fleet record', () => {
   it("runs the state command in the repo and checks what it prints", async () => {
     const repo = mkdtempSync(join(tmpdir(), 'fleet-state-'))
     writeFileSync(join(repo, 'state.json'), JSON.stringify({ environments: [{ id: 'main', branch: 'master' }] }))
-    const record = (state: string[]) => ({ state, run: [], notes: '', sources: [], verified: false, author: '', updatedAt: '' })
+    const record = (state: string[]) => ({ state, run: [], locks: [], notes: '', sources: [], verified: false, author: '', updatedAt: '' })
     const ok = await readContractState(repo, record(['cat', 'state.json']))
     expect(ok).toMatchObject({ ok: true, environments: [{ id: 'main', branch: 'master' }] })
     const missing = await readContractState(repo, record(['cat', 'nope.json']))

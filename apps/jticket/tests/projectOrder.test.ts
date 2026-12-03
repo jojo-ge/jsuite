@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { lastActivity, mergeOrder, moveBy, moveTo, shortAge, sortByOrder } from '../app/utils/projectOrder'
+import { groupByGraph, lastActivity, mergeOrder, moveBy, moveTo, shortAge, sortByOrder } from '../app/utils/projectOrder'
 
 const p = (key: string, position: number | null, day = 1) => ({
   key,
@@ -104,5 +104,25 @@ describe('reordering one type page — the order merge', () => {
     const after = save(fresh, mergeOrder(full, builds))
     expect(keysOf(after, 'standard')).toEqual(['PROJ-1', 'PROJ-3', 'PROJ-7'])
     for (const mode of ['plan', 'predeploy', 'research']) expect(keysOf(after, mode)).toEqual(keysOf(fresh, mode))
+  })
+})
+
+describe('groupByGraph — the lists nested by graph', () => {
+  const g1 = { id: 'g1', key: 'G-1' }
+  const g2 = { id: 'g2', key: 'G-2' }
+  const inGraph: Record<string, typeof g1 | null> = { a: g2, b: null, c: g1, d: g2, e: null }
+  const rows = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ id }))
+
+  it('groups each graph by its first project, keeps the order inside, and leaves the rest at the bottom', () => {
+    const { groups, loose } = groupByGraph(rows, (p) => inGraph[p.id] ?? null)
+    expect(groups.map((g) => [g.graph.key, g.projects.map((p) => p.id)])).toEqual([
+      ['G-2', ['a', 'd']],
+      ['G-1', ['c']],
+    ])
+    expect(loose.map((p) => p.id)).toEqual(['b', 'e'])
+  })
+
+  it('with no graphs, every project is loose', () => {
+    expect(groupByGraph(rows, () => null)).toEqual({ groups: [], loose: rows })
   })
 })

@@ -13,6 +13,7 @@ import { mergeOrder, moveBy, moveTo, sortByOrder } from '~/utils/projectOrder'
 import { isDraftTicket } from '~/utils/ticketPlan'
 import { projectDoneState, sortRecentlyFinished } from '~/utils/projectDone'
 import { projectReadiness } from '~/utils/projectRuns'
+import type { GraphView } from '~/utils/graphs'
 import { ALL_PROJECTS_PAGE, isListedMode, typePageFor, type ListedMode } from '~/utils/projectPages'
 
 const props = defineProps<{ mode: ListedMode | 'all' }>()
@@ -65,6 +66,24 @@ async function importBundle(e: Event) {
     importing.value = false
   }
 }
+
+// The graph each project sits in: every section nests its rows under their
+// graph (ProjectGraphGroups), the projects in no graph on their own below.
+const { revision } = useLiveStatus()
+const { data: graphData, refresh: refreshGraphs } = await useAsyncData(
+  'project-list-graphs',
+  () => $fetch<GraphView[]>('/api/graphs', { query: selectedPath.value ? { repo: selectedPath.value } : {} }),
+  { watch: [selectedPath], default: () => [] as GraphView[] },
+)
+watch(revision, () => refreshGraphs())
+const graphByProject = computed(() => {
+  const map = new Map<string, GraphView>()
+  for (const g of graphData.value ?? []) for (const n of g.nodes) if (n.projectId) map.set(n.projectId, g)
+  return map
+})
+const graphOf = (p: Project) => graphByProject.value.get(p.id) ?? null
+// Rows reorder only among their own group: a graph's projects, or the ones in none.
+const groupOf = (id: string) => graphByProject.value.get(id)?.id ?? ''
 
 // Every ticket under a project. A plan's ticket-plan drafts aren't work yet —
 // they count nowhere until approve moves them into their build.
@@ -140,7 +159,7 @@ function onDragStart(e: DragEvent, id: string) {
 function onDragOver(e: DragEvent, targetId: string) {
   if (!dragId.value || !dragOrder.value) return
   e.preventDefault()
-  if (targetId === dragId.value) return
+  if (targetId === dragId.value || groupOf(targetId) !== groupOf(dragId.value)) return
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
   const after = e.clientY > rect.top + rect.height / 2
   const next = moveTo(dragOrder.value, dragId.value, targetId, after)
@@ -165,12 +184,13 @@ async function saveOrder(ids: string[]) {
   }
 }
 // Alt+↑/↓ on a handle — the keyboard way to reorder. Focus follows the
-// project to its new place.
+// project to its new place, within its graph's group.
 async function moveProject(project: Project, delta: -1 | 1) {
-  const ids = upNext.value.map((p) => p.id)
+  const all = upNext.value.map((p) => p.id)
+  const ids = all.filter((id) => groupOf(id) === groupOf(project.id))
   const next = moveBy(ids, project.id, delta)
   if (next === ids) return
-  await saveOrder(next)
+  await saveOrder(mergeOrder(all, next))
   await nextTick()
   document.querySelector<HTMLElement>(`[data-project-id="${project.id}"] .drag-handle`)?.focus()
 }
@@ -234,38 +254,38 @@ async function setHidden(project: Project, hidden: boolean) {
           <h2 class="text-sm font-semibold uppercase tracking-wide text-muted">Up next</h2>
           <span class="text-xs text-muted">{{ upNext.length }}</span>
           <span v-if="upNext.length > 1" class="ml-auto inline-flex items-center gap-1 text-xs text-dimmed">
-            <UIcon name="i-lucide-grip-vertical" class="size-3.5" /> drag to reorder
+            <UIcon name="i-lucide-grip-vertical" class="size-3.5" /> drag to reorder within a group
           </span>
         </div>
-        <div v-if="orderedUpNext.length" class="flex flex-col border-t border-default">
-          <div
-            v-for="project in orderedUpNext"
-            :key="project.id"
-            :data-project-id="project.id"
-            :draggable="armedId === project.id"
-            class="border-b border-default transition-opacity"
-            :class="dragId === project.id && 'opacity-40'"
-            @pointerdown="armDrag($event, project.id)"
-            @dragstart="onDragStart($event, project.id)"
-            @dragover="onDragOver($event, project.id)"
-            @drop.prevent
-            @dragend="onDragEnd"
-          >
-            <ProjectRow
-              :project="project"
-              :tickets="ticketsFor(project.id)"
-              :all-tickets="tickets"
-              :show-type="all"
-              :readiness="readiness.get(project.id)"
-              :running="runningIds.has(project.id)"
-              sortable
-              @edit="openEditProject"
-              @delete="onDeleteProject"
-              @hide="setHidden($event, true)"
-              @move="moveProject"
-            />
-          </div>
-        </div>
+        <ProjectGraphGroups v-if="orderedUpNext.length" :projects="orderedUpNext" :graph-of="graphOf">
+          <template #row="{ project }">
+            <div
+              :data-project-id="project.id"
+              :draggable="armedId === project.id"
+              class="transition-opacity"
+              :class="dragId === project.id && 'opacity-40'"
+              @pointerdown="armDrag($event, project.id)"
+              @dragstart="onDragStart($event, project.id)"
+              @dragover="onDragOver($event, project.id)"
+              @drop.prevent
+              @dragend="onDragEnd"
+            >
+              <ProjectRow
+                :project="project"
+                :tickets="ticketsFor(project.id)"
+                :all-tickets="tickets"
+                :show-type="all"
+                :readiness="readiness.get(project.id)"
+                :running="runningIds.has(project.id)"
+                sortable
+                @edit="openEditProject"
+                @delete="onDeleteProject"
+                @hide="setHidden($event, true)"
+                @move="moveProject"
+              />
+            </div>
+          </template>
+        </ProjectGraphGroups>
 
         <!-- Nothing open: it is all shipped or parked -->
         <div v-else class="flex flex-col items-center gap-2 rounded-lg border border-dashed border-default py-12 text-center">
@@ -288,8 +308,8 @@ async function setHidden(project: Project, hidden: boolean) {
             Recently finished · {{ finishedProjects.length }}
           </UButton>
           <span class="ml-2 text-xs text-dimmed">every ticket is finished — a project is done only once you mark it</span>
-          <div v-if="showFinished" class="mt-2 flex flex-col border-t border-default">
-            <div v-for="project in finishedProjects" :key="project.id" class="border-b border-default">
+          <ProjectGraphGroups v-if="showFinished" class="mt-2" :projects="finishedProjects" :graph-of="graphOf">
+            <template #row="{ project }">
               <!-- A run still on (a gate waiting, say): Mark done disables itself and says why (doneBlocker). -->
               <ProjectRow
                 :project="project"
@@ -301,8 +321,8 @@ async function setHidden(project: Project, hidden: boolean) {
                 @edit="openEditProject"
                 @delete="onDeleteProject"
               />
-            </div>
-          </div>
+            </template>
+          </ProjectGraphGroups>
         </section>
 
         <!-- Backlog — hidden projects, parked but not finished -->
@@ -317,8 +337,8 @@ async function setHidden(project: Project, hidden: boolean) {
             Backlog · {{ hiddenProjects.length }}
           </UButton>
           <span class="ml-2 text-xs text-dimmed">hidden from Up next — their tickets carry on, and a run in one still shows on Running</span>
-          <div v-if="showHidden" class="mt-2 flex flex-col border-t border-default opacity-80">
-            <div v-for="project in hiddenProjects" :key="project.id" class="border-b border-default">
+          <ProjectGraphGroups v-if="showHidden" class="mt-2 opacity-80" :projects="hiddenProjects" :graph-of="graphOf">
+            <template #row="{ project }">
               <ProjectRow
                 :project="project"
                 :tickets="ticketsFor(project.id)"
@@ -330,8 +350,8 @@ async function setHidden(project: Project, hidden: boolean) {
                 @delete="onDeleteProject"
                 @unhide="setHidden($event, false)"
               />
-            </div>
-          </div>
+            </template>
+          </ProjectGraphGroups>
         </section>
 
         <!-- Done — the projects you marked done, out of the way at the bottom -->
@@ -345,8 +365,8 @@ async function setHidden(project: Project, hidden: boolean) {
           >
             Done · {{ doneProjects.length }}
           </UButton>
-          <div v-if="showDone" class="mt-2 flex flex-col border-t border-default">
-            <div v-for="project in doneProjects" :key="project.id" class="border-b border-default">
+          <ProjectGraphGroups v-if="showDone" class="mt-2" :projects="doneProjects" :graph-of="graphOf">
+            <template #row="{ project }">
               <ProjectRow
                 :project="project"
                 :tickets="ticketsFor(project.id)"
@@ -357,8 +377,8 @@ async function setHidden(project: Project, hidden: boolean) {
                 @edit="openEditProject"
                 @delete="onDeleteProject"
               />
-            </div>
-          </div>
+            </template>
+          </ProjectGraphGroups>
         </section>
       </template>
 

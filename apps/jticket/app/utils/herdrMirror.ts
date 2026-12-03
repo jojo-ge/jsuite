@@ -31,8 +31,15 @@ export interface MirrorPane {
   cwd: string
   /** The recognised agent kind ('claude', …), '' for a plain shell. */
   agent: string
-  /** herdr's live agent name ('' when none). */
+  /** herdr's live agent name ('' when none, or not read yet — see `named`). */
   name: string
+  /**
+   * Whether `name` was read from herdr since this pane's agent was detected.
+   * herdr's pushed events carry panes, and a pane object has no name: only an
+   * agent object does (the snapshot's `agents`, `agent.list`). So an agent
+   * that starts after the snapshot is nameless here until the list is read.
+   */
+  named: boolean
   status: HerdrAgentStatus
   /** The terminal's own title, escape-stripped. */
   terminalTitle: string
@@ -96,6 +103,7 @@ function paneFrom(p: any, prev?: MirrorPane): MirrorPane {
     cwd: str(p.cwd) || prev?.cwd || '',
     agent: p.agent !== undefined ? str(p.agent) : prev?.agent ?? '',
     name: p.name !== undefined ? str(p.name) : prev?.name ?? '',
+    named: p.name !== undefined ? true : prev?.named ?? false,
     status: p.agent_status !== undefined ? statusOf(p.agent_status) : prev?.status ?? 'unknown',
     terminalTitle: p.terminal_title_stripped !== undefined ? str(p.terminal_title_stripped) : prev?.terminalTitle ?? '',
     focused: p.focused !== undefined ? !!p.focused : prev?.focused ?? false,
@@ -216,6 +224,7 @@ export function applyHerdrEvent(m: HerdrMirror, event: string, data: any): boole
       if (!p) return false
       p.agent = ''
       p.name = ''
+      p.named = false
       p.status = 'unknown'
       return true
     }
@@ -223,6 +232,9 @@ export function applyHerdrEvent(m: HerdrMirror, event: string, data: any): boole
       const p = m.panes[str(data?.pane_id)]
       if (!p) return false
       p.agent = str(data.agent)
+      // Whoever runs here now, the name we held was the last agent's.
+      p.name = ''
+      p.named = false
       return true
     }
     case 'pane_agent_status_changed': {
@@ -265,7 +277,39 @@ export function agentStatusSubscriptions(m: HerdrMirror): Array<{ type: string; 
   return Object.values(m.panes).filter((p) => p.agent).map((p) => ({ type: 'pane.agent_status_changed', pane_id: p.paneId }))
 }
 
-/** The mirror's agents, as `herdr agent list` gives them (name, status, title) — for readers that used to poll the CLI. */
+/**
+ * Fold `agent.list`'s answer into the mirror: the one way it learns the name
+ * of an agent started after the snapshot. Only panes the mirror holds are
+ * touched — the list was read a moment ago, and a pane closed since must not
+ * come back. Returns whether anything changed. Mutates `m`.
+ */
+export function applyAgentList(m: HerdrMirror, agents: unknown): boolean {
+  let changed = false
+  for (const a of Array.isArray(agents) ? agents : []) {
+    const prev = m.panes[str(a?.pane_id)]
+    if (!prev) continue
+    const next = paneFrom(a, prev)
+    if (JSON.stringify(next) === JSON.stringify(prev)) continue
+    m.panes[prev.paneId] = next
+    changed = true
+  }
+  return changed
+}
+
+/**
+ * Whether the mirror can answer for the agents by name: every agent pane's
+ * name has been read from herdr. While one hasn't, a reader that looks an
+ * agent up by name would take a live session for a gone one.
+ */
+export function mirrorKnowsAgents(m: HerdrMirror): boolean {
+  return Object.values(m.panes).every((p) => !p.agent || p.named)
+}
+
+/**
+ * The mirror's agents, as `herdr agent list` gives them (name, status, title)
+ * — for readers that used to poll the CLI. The names are only all there while
+ * mirrorKnowsAgents(m).
+ */
 export function mirrorAgents(m: HerdrMirror): Array<{ name: string; agent_status: HerdrAgentStatus; terminal_title_stripped: string; pane_id: string; agent: string }> {
   return Object.values(m.panes)
     .filter((p) => p.agent)
