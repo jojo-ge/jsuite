@@ -85,12 +85,7 @@ export function triageTicketDescription(r: ReviewForTicket, f: Finding, base: st
   ].join('\n')
 }
 
-/**
- * How a PR finding's footer opens. Send back strips the footer by this
- * opening (RECORD_FOOTER in app/utils/reviewHandoff.ts) — a plan finding's
- * and the tickets filed while a PR review's were records open "A record, not
- * work:" instead.
- */
+/** How a PR finding's footer opens — the tickets filed while a PR review's were records open "A record, not work:" instead. */
 export const FINDING_FOOTER = 'A review finding:'
 
 /** An agreement finding's ticket: what the review found in the PR — scope, verdict, file and line included. */
@@ -122,7 +117,8 @@ export function agreementTicketDescription(r: ReviewForTicket, f: Finding, base:
  * A plan review's finding ticket: what every reviewer found in the plan. The
  * build, ticket or decision it concerns is in its title and summary (a plan
  * finding is pinned to a file only when it is about code). The footer opens
- * "A record, not work:" like a PR finding's, so Send back strips it the same way.
+ * "A record, not work:" — Send back strips the footer by that opening
+ * (RECORD_FOOTER in app/utils/reviewHandoff.ts).
  */
 function planFindingDescription(r: ReviewForTicket, f: Finding, base: string): string {
   const plan = r.subject!.projectKey

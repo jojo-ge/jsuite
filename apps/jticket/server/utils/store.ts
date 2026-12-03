@@ -278,8 +278,9 @@ export interface Ticket {
   // verification verdict, and when it was posted to the PR. In a PR review
   // project every ticket is record-only — never dispatched.
   finding?: TicketFinding
-  // Set on a finding ticket a review's Send back turned into a ticket on the
-  // upstream project (app/utils/reviewHandoff.ts) — the ticket it became.
+  // Set on a finding ticket Send back turned into a ticket elsewhere
+  // (app/utils/reviewHandoff.ts) — the ticket it became: on a plan review's
+  // plan, or, sent when PR reviews could, on the build before one in a graph.
   sentBack?: TicketSentBack | null
   // Set on a ticket a monitor run's finding became (app/utils/monitors.ts):
   // its fingerprint, severity, the priority the run triaged it as and whether

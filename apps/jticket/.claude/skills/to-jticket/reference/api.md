@@ -76,7 +76,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/monitors/:key/runs` | Run it: a new project of mode `monitor` and one Opus `/jmonitor-run` session (409 for a draft or while one is out) |
 | POST | `/api/projects/:id/monitor-run/report` | The run reports back `{status?, summary?, headOid?, findings: [{fingerprint?, severity?, priority?, priorityWhy?, title, detail?, evidence?, suggestion?, url?, where?}]}` — each finding a record-only ticket, new or recurring, tagged `priority:critical\|high\|medium\|low` (the run's triage; read off the severity when left out). `DELETE /api/projects/:id/monitor-run` cancels the run |
 | GET / POST | `/api/projects/:id/monitor-run/promote` | **Move to build**: what a move would work with (`findings` with `movable`, `counts` and the new project's `titles` per level) / make a NEW build project and file the findings at a priority and up on it as `bug` tickets `{level: critical\|high\|medium\|low\|all, ticketKeys?, title?, agency?: afk\|hitl}` → `{project, sent, already, refused}` — never into an existing project, and copies: the findings stay on the run and record the ticket they became; one whose work ticket is still open files nothing |
-| GET / POST | `/api/projects/:id/findings/send-back` | Where a review's findings go back to / send `{ticketKeys, to?}`: a review after a build in a graph → AFK `bug` tickets on the build; a plan review → HITL `decision` tickets on its plan (409 when not offered) |
+| GET / POST | `/api/projects/:id/findings/send-back` | Where a plan review's findings go back to / send `{ticketKeys}`: HITL `decision` tickets on its plan (409 when not offered — any other project) |
 | GET | `/api/today/github?repo=` | My open PRs with CI rolled up + PRs waiting on my review, via `gh` (drafts left out unless `&drafts=1`; cached — `&force=1` reads GitHub now) |
 | GET / POST | `/api/docs` | List / create docs |
 | GET / PATCH / DELETE | `/api/docs/:id` | One doc record (id or key) — metadata only; content is at `/api/documents/<documentKey>` |
@@ -251,8 +251,8 @@ build project and clears `plannedFor`; PATCHing `plannedFor: null` makes it a pl
 
 **Sent back.** A review finding sent back (`POST /api/projects/:id/findings/send-back`)
 carries read-only `sentBack: {ticketId, ticketKey, projectId, at}` — the ticket it became,
-labelled `review:sent-back`: an AFK `bug` on the build a review followed, or a HITL `decision`
-on the plan a plan review read.
+labelled `review:sent-back`: a HITL `decision` on the plan a plan review read. Older PR review
+findings may point at an AFK `bug` on a build; PR reviews no longer send back.
 
 **Research tickets.** On a research project, `PATCH {findingsDoc: "DOC-n"}` records the
 ticket's findings document — a doc on the same project whose pool document is tagged

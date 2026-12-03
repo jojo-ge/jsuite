@@ -1,15 +1,15 @@
 import { createError } from 'h3'
 import { describe, expect, it, vi } from 'vitest'
 import type { Graph, GraphNode } from '../app/utils/graphs'
-import { planSendBack, reviewedUpstream, rollupToAttach, SEND_BACK_RULES, SENT_BACK_LABEL, sendBackDraft, type SendBackSource } from '../app/utils/reviewHandoff'
+import { planSendBack, SEND_BACK_RULES, SENT_BACK_LABEL, sendBackDraft, type SendBackSource } from '../app/utils/reviewHandoff'
 import { sendBackFindings, sendBackPlace } from '../server/utils/reviewHandoff'
 import type { Project, Store, Ticket } from '../server/utils/store'
 
 vi.stubGlobal('createError', createError)
 
-// A review node and the build before it in a graph: which build it reviews,
-// whether entering it attaches that build's roll-up PR, and Send back — the
-// picked findings become dispatchable bugs on the build, once each.
+// Send back — a plan review's picked findings become decision tickets on its
+// plan, once each. A PR review sends nothing to the build before it in a graph;
+// what it sent while it did is left as it was.
 
 const BASE = 'https://jticket.local'
 const TS = '2026-11-12T10:00:00.000Z'
@@ -23,77 +23,12 @@ const graph = (nodes: GraphNode[], edges: Array<[string, string]>): Graph => ({
 const proj = (id: string, key: string, mode: string, integrationBranch = ''): Project =>
   ({ id, key, title: `${key} title`, mode, repo: '/r', integrationBranch, integrationBase: '', share: null, prReview: null }) as unknown as Project
 
-describe('reviewedUpstream', () => {
-  const build = proj('pb', 'PROJ-1', 'standard', 'proj/PROJ-1-a')
-  const build2 = proj('pc', 'PROJ-2', 'standard', 'proj/PROJ-2-b')
-  const review = proj('pr', 'PROJ-3', 'prreview')
-  const projects = [build, build2, review]
-
-  it('is the one build directly before the review', () => {
-    const g = graph([node('b', 'standard', 'pb'), node('r', 'prreview', 'pr')], [['b', 'r']])
-    expect(reviewedUpstream({ graph: g, nodeId: 'r', projects, upstreamMode: 'standard' }).target?.key).toBe('PROJ-1')
-  })
-
-  it('has none outside a build — a plan before the review, or a proposed build', () => {
-    const plan = graph([node('p', 'plan', 'pb'), node('r', 'prreview', 'pr')], [['p', 'r']])
-    expect(reviewedUpstream({ graph: plan, nodeId: 'r', projects, upstreamMode: 'standard' })).toMatchObject({ target: null, candidates: [] })
-    const proposed = graph([node('b', 'standard', null), node('r', 'prreview', 'pr')], [['b', 'r']])
-    expect(reviewedUpstream({ graph: proposed, nodeId: 'r', projects, upstreamMode: 'standard' }).target).toBeNull()
-  })
-
-  it('only looks one step back', () => {
-    const g = graph([node('b', 'standard', 'pb'), node('p', 'plan', null), node('r', 'prreview', 'pr')], [['b', 'p'], ['p', 'r']])
-    expect(reviewedUpstream({ graph: g, nodeId: 'r', projects, upstreamMode: 'standard' }).candidates).toEqual([])
-  })
-
-  it('with two builds, takes the one whose roll-up PR is reviewed, then the latest slice, else asks', () => {
-    const fan = graph([node('b', 'standard', 'pb'), node('c', 'standard', 'pc'), node('r', 'prreview', 'pr')], [['b', 'r'], ['c', 'r']])
-    const pick = (over: { prHead?: string; prefer?: string } = {}, g = fan) => reviewedUpstream({ graph: g, nodeId: 'r', projects, upstreamMode: 'standard', ...over })
-    expect(pick({ prHead: 'proj/PROJ-2-b' }).target?.key).toBe('PROJ-2')
-    const ask = pick()
-    expect(ask.target).toBeNull()
-    expect(ask.candidates.map((p) => p.key)).toEqual(['PROJ-1', 'PROJ-2'])
-    expect(ask.why).toMatch(/PROJ-1, PROJ-2/)
-    // c stacked on b, both into r: c is the later slice.
-    const stacked = graph([node('b', 'standard', 'pb'), node('c', 'standard', 'pc'), node('r', 'prreview', 'pr')], [['b', 'c'], ['b', 'r'], ['c', 'r']])
-    expect(pick({}, stacked).target?.key).toBe('PROJ-2')
-  })
-
-  it('takes the human\'s pick when it is a candidate, and says so when it is not', () => {
-    const fan = graph([node('b', 'standard', 'pb'), node('c', 'standard', 'pc'), node('r', 'prreview', 'pr')], [['b', 'r'], ['c', 'r']])
-    expect(reviewedUpstream({ graph: fan, nodeId: 'r', projects, upstreamMode: 'standard', prefer: 'proj-1', prHead: 'proj/PROJ-2-b' }).target?.key).toBe('PROJ-1')
-    const bad = reviewedUpstream({ graph: fan, nodeId: 'r', projects, upstreamMode: 'standard', prefer: 'PROJ-3' })
-    expect(bad.target).toBeNull()
-    expect(bad.why).toMatch(/PROJ-3 is not directly before/)
-  })
-})
-
-describe('rollupToAttach — entering a proposed Review node', () => {
-  const build = { key: 'PROJ-1', integrationBranch: 'proj/PROJ-1-a' }
-  it('attaches an open roll-up PR', () => {
-    expect(rollupToAttach(build, { state: 'open', number: 12 })).toEqual({ pr: 12, note: '' })
-  })
-  it('leaves the review unattached, saying why, for anything else', () => {
-    expect(rollupToAttach(build, { state: 'merged', number: 12 }).note).toMatch(/#12 is already merged/)
-    expect(rollupToAttach(build, { state: 'closed', number: 12 }).note).toMatch(/#12 is closed/)
-    expect(rollupToAttach(build, { state: 'none' }).note).toMatch(/no roll-up PR open/)
-    expect(rollupToAttach(build, { state: 'unknown' }).note).toMatch(/GitHub couldn't say/)
-    expect(rollupToAttach(build, null).note).toMatch(/GitHub couldn't say/)
-    expect(rollupToAttach({ ...build, integrationBranch: '' }, null).note).toMatch(/no integration branch yet/)
-    for (const s of ['merged', 'closed', 'none', 'unknown'] as const) expect(rollupToAttach(build, { state: s, number: 3 }).pr).toBeNull()
-  })
-  it('says nothing when no build leads into it, and why when the pick is ambiguous', () => {
-    expect(rollupToAttach(null, null)).toEqual({ pr: null, note: '' })
-    expect(rollupToAttach(null, null, 'PROJ-1, PROJ-2 all lead into this review').note).toMatch(/No build to review/)
-  })
-})
-
 const findingTicket = (key: string, over: Partial<SendBackSource> = {}): SendBackSource & Ticket =>
   ({
     id: `id-${key}`,
     key,
     title: `Finding ${key}`,
-    description: '**Severity:** high · **Category:** correctness · **Where:** `src/a.ts:4`\n\nIt breaks.\n\n---\nA record, not work: every reviewer raised this. The code is someone else\'s.',
+    description: '**Severity:** high · **Category:** correctness · **Where:** `src/a.ts:4`\n\nIt breaks.\n\n---\nA record, not work: every reviewer raised this in the plan review.',
     labels: ['hitl', 'jreview', 'review:finding', 'severity:high', 'category:correctness'],
     finding: { review: 'rv', id: 'f1', severity: 'high', category: 'correctness', file: 'src/a.ts', line: 4 },
     status: 'todo',
@@ -124,12 +59,12 @@ describe('planSendBack', () => {
 })
 
 describe('sendBackDraft', () => {
-  const ctx = { rule: SEND_BACK_RULES.prreview!, review: { key: 'PROJ-3', title: 'PR #12 · A' }, base: BASE }
+  const ctx = { rule: SEND_BACK_RULES.planreview!, review: { key: 'PROJ-3', title: 'Plan review · A' }, base: BASE }
   it('carries the title, the description without the record-only footer, and a link back', () => {
     const d = sendBackDraft(findingTicket('TICK-1'), ctx)
     expect(d.title).toBe('Finding TICK-1')
-    expect(d.type).toBe('bug')
-    expect(d.labels).toEqual(['afk', SENT_BACK_LABEL, 'severity:high', 'category:correctness'])
+    expect(d.type).toBe('decision')
+    expect(d.labels).toEqual(['hitl', SENT_BACK_LABEL, 'severity:high', 'category:correctness'])
     expect(d.description).toContain('`src/a.ts:4`')
     expect(d.description).toContain('It breaks.')
     expect(d.description).not.toMatch(/A record, not work/)
@@ -141,42 +76,34 @@ describe('sendBackDraft', () => {
     const d = sendBackDraft(findingTicket('TICK-1', { description: 'Just words.' }), ctx)
     expect(d.description.startsWith('**Where:** `src/a.ts:4`')).toBe(true)
   })
-  it('takes its type and agency from the rule — a plan review sends decisions', () => {
-    const rule = { ...SEND_BACK_RULES.prreview!, upstreamMode: 'plan', type: 'decision', agency: 'hitl' as const }
-    const d = sendBackDraft(findingTicket('TICK-1'), { ...ctx, rule })
-    expect(d.type).toBe('decision')
-    expect(d.labels[0]).toBe('hitl')
-  })
 })
 
 describe('sendBackFindings on a store', () => {
-  const setup = (withGraph = true) => {
-    const build = proj('pb', 'PROJ-1', 'standard', 'proj/PROJ-1-a')
-    const review = proj('pr', 'PROJ-3', 'prreview')
-    const g = graph([node('b', 'standard', 'pb'), node('r', 'prreview', 'pr')], [['b', 'r']])
+  const setup = () => {
+    const plan = proj('pp', 'PROJ-1', 'plan')
+    const review = { ...proj('pr', 'PROJ-3', 'planreview'), planReview: { planProjectId: 'pp', runs: [] } } as Project
     return {
-      projects: [build, review],
+      projects: [plan, review],
       tickets: [findingTicket('TICK-1'), findingTicket('TICK-2')],
       docs: [],
       prs: [],
-      graphs: withGraph ? [g] : [],
+      graphs: [],
       counters: { project: 3, ticket: 10, doc: 0, pr: 0, graph: 1 },
     } as unknown as Store
   }
 
-  it('files one AFK bug per finding on the build and records it on the finding', () => {
+  it('files one ticket per finding on the plan and records it on the finding', () => {
     const store = setup()
     const res = sendBackFindings(store, 'PROJ-3', { ticketKeys: ['TICK-1', 'TICK-2'] }, TS, BASE)
     expect(res.target.key).toBe('PROJ-1')
     expect(res.sent.map((s) => s.key)).toEqual(['TICK-1', 'TICK-2'])
-    const fixes = store.tickets.filter((t) => t.projectId === 'pb')
-    expect(fixes).toHaveLength(2)
-    expect(fixes[0]).toMatchObject({ type: 'bug', status: 'todo', title: 'Finding TICK-1' })
-    expect(fixes[0]!.labels).toContain('afk')
-    expect(fixes[0]!.labels).not.toContain('review:finding')
-    expect(fixes[0]!.finding).toBeUndefined()
+    const made = store.tickets.filter((t) => t.projectId === 'pp')
+    expect(made).toHaveLength(2)
+    expect(made[0]).toMatchObject({ type: 'decision', status: 'todo', title: 'Finding TICK-1' })
+    expect(made[0]!.labels).not.toContain('review:finding')
+    expect(made[0]!.finding).toBeUndefined()
     const f1 = store.tickets.find((t) => t.key === 'TICK-1')!
-    expect(f1.sentBack).toEqual({ ticketId: fixes[0]!.id, ticketKey: fixes[0]!.key, projectId: 'pb', at: TS })
+    expect(f1.sentBack).toEqual({ ticketId: made[0]!.id, ticketKey: made[0]!.key, projectId: 'pp', at: TS })
   })
 
   it('is idempotent: sending again files nothing', () => {
@@ -185,17 +112,48 @@ describe('sendBackFindings on a store', () => {
     const again = sendBackFindings(store, 'PROJ-3', { ticketKeys: ['TICK-1'] }, TS, BASE)
     expect(again.sent).toEqual([])
     expect(again.already).toHaveLength(1)
-    expect(store.tickets.filter((t) => t.projectId === 'pb')).toHaveLength(1)
+    expect(store.tickets.filter((t) => t.projectId === 'pp')).toHaveLength(1)
   })
 
-  it('is refused outside a graph, and not offered there', () => {
-    const store = setup(false)
-    expect(() => sendBackFindings(store, 'PROJ-3', { ticketKeys: ['TICK-1'] }, TS, BASE)).toThrow(/not in a graph/)
-    expect(sendBackPlace(store, store.projects[1]!).offered).toBe(false)
-    expect(sendBackPlace(store, store.projects[0]!).why).toMatch(/only a review sends findings back/)
+  it('is not offered for a project that is no plan review', () => {
+    const store = setup()
+    expect(sendBackPlace(store, store.projects[0]!).why).toMatch(/only a plan review sends findings back/)
   })
 
   it('refuses an empty pick', () => {
     expect(() => sendBackFindings(setup(), 'PROJ-3', { ticketKeys: [] }, TS, BASE)).toThrow(/ticketKeys/)
+  })
+})
+
+describe('a PR review after a build in a graph', () => {
+  // A review from before the rule went: one finding already sent back to the build, one not.
+  const setup = () => {
+    const build = proj('pb', 'PROJ-1', 'standard', 'proj/PROJ-1-a')
+    const review = proj('pr', 'PROJ-3', 'prreview')
+    const sentBack = { ticketId: 'fix-1', ticketKey: 'TICK-9', projectId: 'pb', at: TS }
+    return {
+      projects: [build, review],
+      tickets: [
+        findingTicket('TICK-1', { sentBack }),
+        findingTicket('TICK-2'),
+        { id: 'fix-1', key: 'TICK-9', projectId: 'pb', labels: ['afk', SENT_BACK_LABEL], status: 'todo' } as unknown as Ticket,
+      ],
+      docs: [],
+      prs: [],
+      graphs: [graph([node('b', 'standard', 'pb'), node('r', 'prreview', 'pr')], [['b', 'r']])],
+      counters: { project: 3, ticket: 10, doc: 0, pr: 0, graph: 1 },
+    } as unknown as Store
+  }
+
+  it('is not offered Send back to that build', () => {
+    const store = setup()
+    expect(sendBackPlace(store, store.projects[1]!)).toMatchObject({ offered: false, target: null, why: expect.stringMatching(/only a plan review sends findings back/) })
+  })
+
+  it('refuses a send, filing nothing and leaving what was sent before as it was', () => {
+    const store = setup()
+    const before = structuredClone(store)
+    expect(() => sendBackFindings(store, 'PROJ-3', { ticketKeys: ['TICK-2'] }, TS, BASE)).toThrow(/only a plan review sends findings back/)
+    expect(store).toEqual(before)
   })
 })

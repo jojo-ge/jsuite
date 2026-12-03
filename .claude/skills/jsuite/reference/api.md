@@ -218,16 +218,13 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
 
 **Send back** (`app/utils/reviewHandoff.ts`, `server/utils/reviewHandoff.ts`):
 `GET /api/projects/:id/findings/send-back` → `{offered, why, graph, target,
-candidates, ticketType}` — per `SEND_BACK_RULES` (keyed by review mode). On a
-PR review project it is offered only directly after a build in a graph
-(`?to=PROJ-n` picks the build when several lead in), and each finding becomes
-an AFK `bug` on the build (with its file, line and a link back). On a plan
-review project it is offered whenever its plan still exists, graph or not, and
-each finding becomes a HITL `decision` on the plan. `POST … {ticketKeys, to?}`
-→ `{target, sent: [{key, ticketKey}], already, refused}`, 409 when not offered.
-Every new ticket is labelled `review:sent-back`; the finding records it in
-`ticket.sentBack {ticketId, ticketKey, projectId, at}`, and one already sent
-files nothing new. Starts nothing.
+ticketType}`. Offered only on a plan review project whose plan still exists,
+graph or not; each finding becomes a HITL `decision` on the plan. `POST …
+{ticketKeys}` → `{target, sent: [{key, ticketKey}], already, refused}`, 409
+when not offered. Every new ticket is labelled `review:sent-back`; the finding
+records it in `ticket.sentBack {ticketId, ticketKey, projectId, at}`, and one
+already sent files nothing new. Starts nothing. A PR review sends nothing back
+(what older ones sent to a build keeps its label and link).
 
 **Analytics** (passive — nothing is reported by agents): `GET /api/analytics`
 (`?repo=` path or slug, `?from=`/`?to=` ISO dates on dispatch time, `?rows=1`

@@ -51,7 +51,7 @@ pnpm dev          # http://localhost:43000
   - `blockedBy`: ids of tickets that must finish first
   - `completedAt`: ISO timestamp of when the ticket last became `done`; `null` while unfinished. **Set by the server on the status change, never by the caller** — PATCHing it is ignored. Re-saving an already-done ticket keeps the original stamp, so fixing a resolution doesn't move it up the `?finished=true` order; moving a ticket out of `done` clears it, and moving it back stamps afresh. Tickets finished before the field existed were backfilled from `updatedAt`.
   - `plannedFor`: on a Plan project's ticket-plan **draft**, the id of the proposed build node it will move into; `null` on every other ticket. A draft is off the frontier and never dispatched.
-  - `sentBack`: on a review finding sent back to its build, `{ ticketId, ticketKey, projectId, at }` — the fix ticket it became.
+  - `sentBack`: on a review finding that was sent back, `{ ticketId, ticketKey, projectId, at }` — the ticket it became (on a plan review's plan; on a build for older PR review findings).
   - `findingsDoc`: on a research ticket, `{ docId, docKey, documentKey, url, at }` — the findings document its `/jresearch` session published on the project (tagged `research`), set with `PATCH {findingsDoc: "DOC-n"}`; `null` otherwise. A research ticket can't be marked done until this document passes the sources check (409 otherwise — `findingsGate`).
   - `followUpOf`: on a follow-up research ticket, `{ ticketId, ticketKey }` — the ticket on the same research project whose findings led to it (`POST {followUpOf: "TICK-n"}`; labelled `research:follow-up`); `null` otherwise. Both are cleared when a ticket moves out of its project (`app/utils/researchTickets.ts`).
   - GET responses also attach derived booleans **`blocked`**, **`claimed`**, **`frontier`** (never persisted). `frontier` means takeable *here*: on a shared project a ticket the peer owns, or one mid-ownership-transfer, is read-only and undispatchable on this machine, so it never reads as frontier.
@@ -660,13 +660,12 @@ ticket facts and make no graph.
   as record-only tickets. It is refused while the ticket plan is being drafted
   and for a plan with nothing to read. One with no plan yet picks it on its
   Review tab (`POST /api/projects/:id/plan-review {plan}`).
-- **Send back.** The Review tab's **Send back**
-  (`POST /api/projects/:id/findings/send-back {ticketKeys}`) turns the picked
-  finding tickets into tickets where they get fixed: from a review directly
-  after a build, AFK `bug` tickets on the build; from a plan review, HITL
-  `decision` tickets on its plan, in a graph or not (`review:sent-back`; the
-  finding records it in `sentBack`). Fix or decide them there, then **Rerun
-  review**.
+- **Send back.** A plan review's **Send back** (Review tab;
+  `POST /api/projects/:id/findings/send-back {ticketKeys}`) turns the picked
+  finding tickets into HITL `decision` tickets on its plan, in a graph or not
+  (`review:sent-back`; the finding records it in `sentBack`). Decide them
+  there, then **Rerun review**. A PR review sends nothing back: a build's own
+  reviews file their findings on the build.
 
 ## Pointing the `to-tickets` skill here
 

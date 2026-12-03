@@ -16,9 +16,8 @@
 // lands (a rerun matches the open ones), so there is no Add button — fixing
 // them locally is the board's and the jButton's. The consensus session's verdict and summary head the review. Post to PR
 // picks finding TICKETS — a finding is posted through its ticket, and the
-// ticket is what gets stamped "posted". When the project sits after a build in
-// a graph, Send back (beside Post to PR) turns picked finding tickets into fix
-// tickets on that build, and each finding then shows its fix ticket's status.
+// ticket is what gets stamped "posted". A finding that was sent back to a
+// build, while PR reviews could, still shows that ticket's status.
 //
 // A plan review project starts its plan's review the same way (Start / Rerun
 // review — an agreement review with no diff: the reviewers read the plan's
@@ -347,29 +346,26 @@ async function postToPr() {
   }
 }
 
-// ── Send back — a review in a graph, after a build ──
-// The picked finding tickets become normal AFK bug tickets on the build before
-// this review (findings/send-back); each finding ticket records the ticket it
-// became, so a second press files nothing. Offered only where the graph puts
-// a build directly before this project. The rows are the board's finding
-// tickets, not one review's: a finding outlives the run that raised it.
+// ── Send back — a plan review's findings, onto its plan ──
+// The picked finding tickets become HITL decision tickets on the plan
+// (findings/send-back); each finding ticket records the ticket it became, so a
+// second press files nothing. The rows are the board's finding tickets, not
+// one review's: a finding outlives the run that raised it.
 interface SendBackProject { id: string; key: string; title: string; url: string }
-const { data: sendBackData, refresh: refreshSendBack } = useFetch<{ offered: boolean; why: string; target: SendBackProject | null; candidates: SendBackProject[]; ticketType: string }>(
+const { data: sendBackData, refresh: refreshSendBack } = useFetch<{ offered: boolean; target: SendBackProject | null }>(
   () => `/api/projects/${props.project.id}/findings/send-back`,
-  { lazy: true, server: false, immediate: props.project.mode === 'prreview' || props.project.mode === 'planreview' },
+  { lazy: true, server: false, immediate: props.project.mode === 'planreview' },
 )
-const sendBack = computed(() => (sendBackData.value?.offered ? sendBackData.value : null))
-// Several builds lead in and none is the reviewed PR's: the human picks.
-const sendBackTo = ref('')
-const sendBackTarget = computed(() => sendBack.value?.target ?? sendBack.value?.candidates.find((c) => c.key === sendBackTo.value) ?? null)
+/** The plan the findings go to; null when Send back isn't offered. */
+const sendBackTarget = computed(() => (sendBackData.value?.offered ? sendBackData.value.target : null))
 const ticketById = computed(() => new Map(tickets.value.map((t) => [t.id, t])))
-/** The ticket a finding ticket became on the build, when it was sent back and that ticket is still there. */
+/** The ticket a finding ticket became, when it was sent back and that ticket is still there. */
 const sentBackTicket = (findingTicket: { sentBack?: { ticketId: string } | null } | null | undefined) =>
   (findingTicket?.sentBack ? ticketById.value.get(findingTicket.sentBack.ticketId) : undefined) ?? null
 const sendBackRows = computed(() =>
   tickets.value
     .filter((t) => t.projectId === props.project.id && isFindingTicket(t))
-    .map((t) => ({ ticket: t, fix: sentBackTicket(t) })),
+    .map((t) => ({ ticket: t, sent: sentBackTicket(t) })),
 )
 const sendBackOpen = ref(false)
 const sendBackPicked = ref(new Set<string>())
@@ -377,9 +373,8 @@ const sendingBack = ref(false)
 function openSendBack() {
   // In-scope, still-open findings not sent yet start ticked.
   sendBackPicked.value = new Set(
-    sendBackRows.value.filter((r) => !r.fix && r.ticket.finding?.scope !== 'out' && !isFinished(r.ticket.status)).map((r) => r.ticket.key),
+    sendBackRows.value.filter((r) => !r.sent && r.ticket.finding?.scope !== 'out' && !isFinished(r.ticket.status)).map((r) => r.ticket.key),
   )
-  sendBackTo.value = ''
   sendBackOpen.value = true
 }
 function toggleSendBack(key: string, on: boolean) {
@@ -394,7 +389,7 @@ async function sendFindingsBack() {
   try {
     const res = await $fetch<{ target: SendBackProject; sent: { key: string; ticketKey: string }[]; already: unknown[]; refused: { key: string; why: string }[] }>(
       `/api/projects/${props.project.id}/findings/send-back`,
-      { method: 'POST', body: { ticketKeys: [...sendBackPicked.value], to: sendBackTarget.value.key } },
+      { method: 'POST', body: { ticketKeys: [...sendBackPicked.value] } },
     )
     sendBackOpen.value = false
     const skipped = [res.already.length ? `${res.already.length} already sent` : '', res.refused.length ? `${res.refused.length} refused (${res.refused.map((r) => r.key).join(', ')})` : ''].filter(Boolean).join(' · ')
@@ -617,10 +612,10 @@ const severityCounts = computed(() => {
       <div v-else-if="!reviews.length" class="flex flex-col items-center gap-2 rounded-lg border border-dashed border-default py-8 text-center text-sm text-muted">
         <p>No reviews for {{ project.key }} yet.</p>
         <!-- Finding tickets with no review record (filed by hand, or the review was forgotten) can still go back. -->
-        <p v-if="sendBack && sendBackRows.length" class="flex flex-wrap items-center justify-center gap-2">
+        <p v-if="sendBackTarget && sendBackRows.length" class="flex flex-wrap items-center justify-center gap-2">
           {{ sendBackRows.length }} finding ticket{{ sendBackRows.length === 1 ? '' : 's' }} on this board.
           <UButton icon="i-lucide-undo-2" size="sm" color="neutral" variant="soft" @click="openSendBack">
-            Send back<template v-if="sendBack.target"> to {{ sendBack.target.key }}</template>
+            Send back to {{ sendBackTarget.key }}
           </UButton>
         </p>
       </div>
@@ -895,7 +890,7 @@ const severityCounts = computed(() => {
                     Post to PR #{{ review.pr!.number }}
                   </UButton>
                   <UButton
-                    v-if="sendBack && sendBackRows.length"
+                    v-if="sendBackTarget && sendBackRows.length"
                     icon="i-lucide-undo-2"
                     size="sm"
                     color="neutral"
@@ -903,7 +898,7 @@ const severityCounts = computed(() => {
                     :class="canPost ? '' : 'ml-auto'"
                     @click="openSendBack"
                   >
-                    Send back<template v-if="sendBack.target"> to {{ sendBack.target.key }}</template>
+                    Send back to {{ sendBackTarget.key }}
                   </UButton>
                   <UButton
                     v-if="canAdd && openFindings.length"
@@ -1006,33 +1001,17 @@ const severityCounts = computed(() => {
       </template>
     </UModal>
 
-    <!-- Send back: picked findings become fix tickets on the build before this review -->
+    <!-- Send back: picked findings become decision tickets on the plan -->
     <UModal v-model:open="sendBackOpen" :title="sendBackTarget ? `Send back to ${sendBackTarget.key}` : 'Send back'" :ui="{ content: 'sm:max-w-3xl' }">
       <template #body>
-        <div v-if="sendBack" class="space-y-3">
+        <div v-if="sendBackTarget" class="space-y-3">
           <p class="text-xs text-muted">
-            <template v-if="sendBack.ticketType === 'decision'">
-              Each finding you pick becomes a HITL decision ticket on the plan — its title, description and a link back here —
-              to settle like any other decision there, then revise the spec and the ticket plan. The finding stays on this board
-              and shows that ticket's status. A finding already sent back isn't sent again. Then rerun the review.
-            </template>
-            <template v-else>
-              Each finding you pick becomes an AFK bug ticket on the build — its title, description, file and line, and a link
-              back here — ready to run like any other ticket. The finding stays on this board and shows that ticket's status.
-              A finding already sent back isn't sent again. Then rerun the review.
-            </template>
+            Each finding you pick becomes a HITL decision ticket on the plan — its title, description and a link back here —
+            to settle like any other decision there, then revise the spec and the ticket plan. The finding stays on this board
+            and shows that ticket's status. A finding already sent back isn't sent again. Then rerun the review.
           </p>
-          <UFormField v-if="!sendBack.target" label="Send to" :hint="sendBack.why">
-            <USelect
-              v-model="sendBackTo"
-              :items="sendBack.candidates.map((c) => ({ label: `${c.key} · ${c.title}`, value: c.key }))"
-              value-key="value"
-              placeholder="Pick the build"
-              class="w-full"
-            />
-          </UFormField>
-          <p v-else class="text-sm">
-            To <NuxtLink :to="sendBack.target.url" class="font-mono hover:underline">{{ sendBack.target.key }}</NuxtLink> · {{ sendBack.target.title }}
+          <p class="text-sm">
+            To <NuxtLink :to="sendBackTarget.url" class="font-mono hover:underline">{{ sendBackTarget.key }}</NuxtLink> · {{ sendBackTarget.title }}
           </p>
           <div class="space-y-1">
             <p class="text-xs font-semibold text-muted">Finding tickets · {{ sendBackPicked.size }} of {{ sendBackRows.length }}</p>
@@ -1040,11 +1019,11 @@ const severityCounts = computed(() => {
               v-for="r in sendBackRows"
               :key="r.ticket.key"
               class="flex items-start gap-2 rounded-md border border-default px-2.5 py-1.5 text-sm"
-              :class="[r.fix ? 'cursor-default' : 'cursor-pointer', r.fix || !sendBackPicked.has(r.ticket.key) ? 'opacity-60' : '']"
+              :class="[r.sent ? 'cursor-default' : 'cursor-pointer', r.sent || !sendBackPicked.has(r.ticket.key) ? 'opacity-60' : '']"
             >
               <UCheckbox
-                :model-value="!r.fix && sendBackPicked.has(r.ticket.key)"
-                :disabled="!!r.fix"
+                :model-value="!r.sent && sendBackPicked.has(r.ticket.key)"
+                :disabled="!!r.sent"
                 class="mt-0.5"
                 @update:model-value="toggleSendBack(r.ticket.key, !!$event)"
               />
@@ -1062,9 +1041,9 @@ const severityCounts = computed(() => {
                   <template v-if="r.ticket.finding?.file"><span class="font-mono">{{ r.ticket.finding.file }}<template v-if="r.ticket.finding.line">:{{ r.ticket.finding.line }}</template></span></template>
                   <template v-else>not pinned to a file</template>
                   <template v-if="r.ticket.finding?.scope === 'out'"> · pre-existing</template>
-                  <template v-if="r.fix">
-                    · sent back as <NuxtLink :to="`/tickets/${r.fix.key}`" class="font-mono hover:underline">{{ r.fix.key }}</NuxtLink>
-                    ({{ STATUS_META[r.fix.status].label }})
+                  <template v-if="r.sent">
+                    · sent back as <NuxtLink :to="`/tickets/${r.sent.key}`" class="font-mono hover:underline">{{ r.sent.key }}</NuxtLink>
+                    ({{ STATUS_META[r.sent.status].label }})
                   </template>
                 </span>
               </span>

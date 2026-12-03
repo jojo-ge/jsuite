@@ -146,7 +146,7 @@ export interface Ticket {
   // In a plan review project every ticket is record-only: no hand-off. A PR
   // review project's is work that is fixed locally, on its mirror of the PR head.
   finding?: TicketFinding
-  // Set on a finding ticket Send back turned into a ticket on the upstream
+  // Set on a finding ticket Send back turned into a ticket on another
   // project — see ~/utils/reviewHandoff.ts.
   sentBack?: TicketSentBack | null
   // Set on a ticket a monitor run's finding became — see ~/utils/monitors.ts. Record-only.
