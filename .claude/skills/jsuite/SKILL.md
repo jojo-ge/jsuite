@@ -339,7 +339,7 @@ Skills (all in `apps/jticket/.claude/skills`): `to-jticket`,
 `to-jdoc`, `jplan`, `jplan-to-jtickets`, `jimplement`, `jorchestrate`, `jreproduce`, `to-jresearch`, `jresearch`, `jslice-report`, `jrunplan`, `j-explain`,
 `j-chart`, `jdiff-tour`, `jreview-report`, `jreview-triage`,
 `jreview-consensus`, `jarch-review`, `jplan-review`, `jmonitor-setup`,
-`jmonitor-run`.
+`jmonitor-run`, `jintake`.
 
 ## How it fits together
 
