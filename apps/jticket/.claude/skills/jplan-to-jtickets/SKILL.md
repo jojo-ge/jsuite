@@ -1,6 +1,6 @@
 ---
 name: jplan-to-jtickets
-description: Turn a resolved jTicket plan project into a ticket plan — write the spec as a doc on the plan, draft the build tickets on it (each planned for a proposed build), and propose the graph's shape (builds sized as reviewable slices, a review after each, a plan review first when the plan is large or risky); then report back. Proposes only. Invoked as "/jplan-to-jtickets [PROJ-n]" by a plan project's Ticket plan button. Not for general use.
+description: Turn a resolved jTicket plan project into a ticket plan — write the spec as a doc on the plan, draft the build tickets on it (each planned for a proposed build), and propose the graph's shape (builds sized as reviewable slices — no review or plan-review nodes); then report back. Proposes only. Invoked as "/jplan-to-jtickets [PROJ-n]" by a plan project's Ticket plan button. Not for general use.
 disable-model-invocation: true
 argument-hint: "[PROJ-n]"
 ---
@@ -8,7 +8,8 @@ argument-hint: "[PROJ-n]"
 # jPlan → jTickets — draft the ticket plan
 
 A plan project's Ticket plan button handed you a **plan** whose map has been
-walked: its decisions are in its tickets' resolutions. You turn it into a
+walked: its decisions are in its Figure-out tickets' **decision docs** (each ticket's
+`decisionDoc`, tagged `decision`; older plans keep them in the resolutions). You turn it into a
 **ticket plan**: the spec, the build tickets, and the builds they go into.
 
 The goal that decides every choice: **reasonably reviewable slices.** Each
@@ -36,8 +37,16 @@ Field formats (descriptions, notes, doc blocks): the `to-jdoc` skill.
 jt project $P | jq -r .description                                   # the map: Destination, Notes, Decisions so far, Out of scope
 jt ls projectId=$P --json | jq '[.[] | {key, title, type, labels, status, description, resolution}]'
 jt get "/api/docs?projectId=$P" | jq '[.[] | {key, title, documentKey, labels}]'   # read content: jt get /api/documents/<documentKey>
+jt get /api/projects/$P/ticket-plan | jq '.decisions'               # every Figure-out ticket, with its decision doc (doc.docKey) or null — still open
 jt get /api/projects/$P/ticket-plan                                  # what an earlier run already drafted
 ```
+
+**The decision docs are what you build from.** Read every one in full
+(`jt get /api/documents/DOC-n`): what was decided, why, and what it rules out.
+They are the decisions' one home — the spec cites them and each draft names
+the ones it implements; neither restates them. A plan from before decision docs
+keeps its decisions in the resolutions: read those the same way, and cite the
+ticket instead.
 
 When research sits directly before the plan in its graph, read what it delivered
 alongside the plan's own docs — its outcome (instruction, summary, every document it
@@ -54,9 +63,13 @@ read G NODE < <(jt get /api/projects/$P/graph | jq -r '"\(.graph.key // "") \(.n
 jt get /api/documents/<findings[].documentKey>     # or an outcome product's DOC-n
 ```
 
-A plan ticket still open is a decision not yet made: build around it only if
-it doesn't change the shape; otherwise leave the affected work out and say so
-in §7. You are cd'd into the repo: find the code each decision touches, what
+A **Figure-out still open** (a `decisions` row with no `doc`, or not
+`finished`) is a decision not yet made. Draft no work that rests on it — not
+even a guess — and leave it out: the ticket plan lists it as an `info`
+problem, the spec says what waits on it, and §7 names it as work left out.
+Other open plan tickets (supporting research, a prototype): build around one
+only if it doesn't change the shape; otherwise leave the affected work out and
+say so in §7. You are cd'd into the repo: find the code each decision touches, what
 already exists, and how large each change really is.
 
 Done when you can name every change the destination needs, the area of code
@@ -65,9 +78,13 @@ each lands in, and its rough size in changed lines.
 ## 2. Write the spec
 
 One doc on the plan, labelled `spec`, following `to-jdoc` (status `draft`).
-It states what will be built and why, from the plan's decisions; it links the
-deciding tickets rather than restating them. If a `spec` doc is already on
-the plan, revise that one (`to-jdoc` → Revise) instead of adding another.
+It states what will be built and why, from the plan's decisions, and **cites
+each decision doc it builds on by key** (`DOC-n`, with its title) where it
+uses it — every decision doc on the plan appears in the spec, or the spec says
+why it doesn't apply. It links the decisions rather than restating them. A
+section **Left out** names each Figure-out still open and the work that waits
+on it. If a `spec` doc is already on the plan, revise that one (`to-jdoc` →
+Revise) instead of adding another.
 
 ## 3. Cut the builds
 
@@ -78,7 +95,7 @@ hold in their head, verifiable on its own. Size it by its diff:
 | --- | --- |
 | up to ~400 changed lines, ~15 files | a good slice |
 | ~400–800 lines | acceptable when it is one idea; say why in the note |
-| over ~800 lines or ~30 files | too large — the review briefing flags it; split it |
+| over ~800 lines or ~30 files | too large — its graph node flags it; split it |
 
 - **Split a large build** along seams the code already has (a prefactor
   first, then the feature; the data layer, then the screens that use it;
@@ -95,12 +112,13 @@ hold in their head, verifiable on its own. Size it by its diff:
   merged. The human chooses the base at Move on, so write the upstream it
   expects to stack on in its note. Builds that don't need each other's code
   come off the plan side by side.
-- **Review after every build** — a Review node right after it — unless the
-  build is trivial (a doc, config, a handful of lines); then say in its note
-  why it goes unreviewed. When in doubt, review.
-- **Plan review first** when the plan is large (roughly four builds or more)
-  or risky (a migration, a security boundary, a public contract, a decision
-  that was close): a `planreview` node between the plan and the first builds.
+- **Size here, not later.** A build project's Build with Fable can still
+  split a build that grows past a reviewable slice once it runs — that is the
+  fallback, not a reason to cut loosely now.
+- **No Review or Plan review nodes.** A build reviews its own work inside
+  its run, so a Review node after it would review it twice; the graph
+  refuses one (400). Where a build deserves more review than its run gives,
+  say so in its note — the human asks for it on the build's Review tab.
 
 Every node's `note` is what the human reads beside the drafts. For a build:
 
@@ -111,9 +129,6 @@ Every node's `note` is what the human reads beside the drafts. For a build:
 **Stacks on:** <upstream build's title> | the default branch
 **Why its own build:** <the seam it cuts along>
 ```
-
-For a review: what to look hardest at. For a plan review: why the plan
-warrants one.
 
 ## 4. Propose the shape
 
@@ -130,23 +145,19 @@ after it with an edge to nothing, which is dropped silently:
 
 ```bash
 add() { local id; id=$(jt post /api/graphs/$G/nodes "$1" | jq -r '.node.id // empty'); [ -n "$id" ] || { echo "add failed: $1" >&2; return 1; }; echo "$id"; }
-PR=$(add "$(jq -n --arg note "$PR_NOTE" --arg plan "$PLAN" '{mode:"planreview", title:"Plan review", note:$note, after:[$plan]}')")
-B1=$(add "$(jq -n --arg note "$B1_NOTE" --arg up "$PR" '{mode:"standard", title:"Cart schema and API", note:$note, after:[$up]}')")
-R1=$(add "$(jq -n --arg b "$B1" '{mode:"prreview", title:"Review: Cart schema and API", note:"…", after:[$b]}')")
-B2=$(add "$(jq -n --arg note "$B2_NOTE" --arg b "$B1" --arg r "$R1" '{mode:"standard", title:"Cart UI", note:$note, after:[$b, $r]}')")
+B1=$(add "$(jq -n --arg note "$B1_NOTE" --arg plan "$PLAN" '{mode:"standard", title:"Cart schema and API", note:$note, after:[$plan]}')")
+B2=$(add "$(jq -n --arg note "$B2_NOTE" --arg b "$B1" '{mode:"standard", title:"Cart UI", note:$note, after:[$b]}')")
 ```
 
 Edges carry work from one node to the next and decide what each briefing
 shows:
 
-- first builds come after the plan (or after the plan review);
-- a review comes after its build;
+- first builds come after the plan;
 - a stacked build comes after the build it stacks on (stacking needs that
-  direct edge) **and** after that build's review, so its briefing shows the
-  verdict.
+  direct edge).
 
-Leave `stackOn` unset: it is the human's choice at Move on. Title a plan
-review node `Plan review` — its project is then named after the plan.
+Every node is `mode: "standard"` (a build): a `prreview` or `planreview` node
+is refused. Leave `stackOn` unset: it is the human's choice at Move on.
 Write each note line by line as in §3 (one `**Label:**` per line); the
 Ticket plan tab keeps the line breaks.
 
@@ -159,12 +170,17 @@ slicing and the ticket body (§3 vertical slices, §5 template); skip its quiz
 step — the Ticket plan tab is where the human answers. Every draft is work an
 agent or the human does in its build: `type` explicit (`story`, `task`, `bug`,
 `docs`, …), exactly one of `afk`/`hitl`, a description that cites the spec's
-`DOC-n`, checkable `acceptanceCriteria`.
+`DOC-n` **and names the decision docs it implements** — a line
+`**Implements:** DOC-a (<title>), DOC-b (<title>)` — and checkable
+`acceptanceCriteria`. A draft that implements no decision (a prefactor, a
+docs ticket) says `**Implements:** no decision — <why>`. The Ticket plan tab
+reads the keys off the description (`drafts[].decisions`), so write them as
+`DOC-n`.
 
 ```jsonc
 { "tickets": [
   { "title": "Persist the cart", "project": "PROJ-3", "plannedFor": "<B1>",
-    "type": "story", "labels": ["afk"], "description": "…DOC-12…", "acceptanceCriteria": ["…"] },
+    "type": "story", "labels": ["afk"], "description": "…spec DOC-12…\n\n**Implements:** DOC-9 (Cart storage)", "acceptanceCriteria": ["…"] },
   { "title": "Edit quantities", "project": "PROJ-3", "plannedFor": "<B2>",
     "type": "story", "labels": ["afk"], "blockedBy": ["Persist the cart"], "acceptanceCriteria": ["…"] }
 ] }
@@ -181,20 +197,23 @@ upstream would leave two builds waiting on each other. An import with a bad
 ## 6. Check it
 
 ```bash
-jt get /api/projects/$P/ticket-plan | jq '{builds: [.builds[] | {title, drafts: (.drafts | length), after, reviews}], unplaced: (.unplaced | length), problems}'
+jt get /api/projects/$P/ticket-plan | jq '{builds: [.builds[] | {title, drafts: [.drafts[] | {key, decisions}], after}], unplaced: (.unplaced | length), problems}'
 ```
 
 `problems` are warnings for the human, never refusals. Fix each `warning`
 (a proposed build with no drafts, a draft whose build is gone, a blocker in a
-build that isn't upstream); an `info` may stand when you meant it (a trivial
-build with no review). Done when every build has drafts and every warning
+build that isn't upstream); an `info` may stand when you meant it (a draft
+waiting on a plan ticket still open, a Figure-out still open, a draft that
+implements no decision and says so). A draft that names no decision doc
+because you forgot is fixed, not left. Done when every build has drafts and every warning
 left is one you intend.
 
 **Revising an earlier ticket plan** (§1 found one): change it in place.
 `jt set TICK-n plannedFor=<node>` moves a draft, `jt patch` edits it,
 `jt delete /api/tickets/TICK-n` drops one; a node's title or note, or an
 edge, is a whole-shape `PUT /api/graphs/$G` — GET the graph, change it, send
-every node and edge back:
+every node and edge back (review nodes an older run proposed may stay — the
+graph keeps them — but add none, and change no build into one):
 
 ```bash
 jt get /api/graphs/$G | jq '{nodes: [.nodes[] | {id, mode, projectId, title, note, stackOn}], edges}' > shape.json
@@ -205,9 +224,11 @@ jt put /api/graphs/$G @shape.json | jq .problems
 ## 7. Report back — last
 
 ```bash
-jt post /api/projects/$P/ticket-plan/built '{"summary": "<one line: N builds (sizes), M reviews, plan review or not, anything left out>"}'
+jt post /api/projects/$P/ticket-plan/built '{"summary": "<one line: N builds (sizes), what stacks on what; left out: TICK-n Figure out: … (still open), …>"}'
 ```
 
-This unlocks the tab. Then reply with a few lines — each build with its
-slice and size, what stacks on what, where the reviews sit and why — and
+The summary names **every Figure-out still open** by key and title as work
+left out (or says `left out: nothing`). This unlocks the tab. Then reply with
+a few lines — each build with its slice and size, what stacks on what, any
+build whose note asks for extra review, and the Figure-outs left out — and
 stop. The build projects, Approve and every Move on are the human's.

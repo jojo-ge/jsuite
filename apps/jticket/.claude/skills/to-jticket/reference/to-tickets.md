@@ -102,7 +102,7 @@ Write the payload to a file, then import it:
 ```jsonc
 // tickets.json
 {
-  "projects": [{ "title": "Checkout", "description": "Everything payments-related" }],
+  "projects": [{ "title": "Checkout", "description": "Everything payments-related", "mode": "standard" }],
   "tickets": [
     { "title": "Add cart schema", "description": "Persist a cart across sessions.",
       "type": "story", "labels": ["afk"], "project": "Checkout",

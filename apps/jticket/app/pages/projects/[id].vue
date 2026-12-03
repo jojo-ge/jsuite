@@ -28,7 +28,7 @@ const projectTickets = computed(() =>
 // An auto-mode run that is waiting on this human's HITL tickets marks the
 // browser tab too — the page is usually in the background while a run works.
 const needsHuman = computed(() =>
-  humanWait(project.value?.auto, projectTickets.value.map((t) => ({ key: t.key, status: t.status, hitl: isHitl(t) || isPaused(t) }))),
+  humanWait(project.value?.auto, projectTickets.value.map((t) => ({ key: t.key, status: t.status, hitl: heldFromAgents(project.value?.mode, t) }))),
 )
 useHead(() => ({
   title: project.value ? `${needsHuman.value ? '✋ ' : ''}${project.value.key} ${project.value.title}` : projectRef.value,
@@ -375,6 +375,8 @@ async function removeProject() {
                 :tickets="projectTickets"
                 :all-tickets="tickets"
               />
+              <!-- Grill Figure-outs — the plan's open Figure-out tickets, one grilling at a time -->
+              <FigureOutRunButton v-if="project.mode === 'plan'" :project="project" :tickets="projectTickets" />
               <!-- Run research — every open ticket, 4 sessions at once -->
               <ResearchRunButton v-if="project.mode === 'research'" :project="project" :tickets="projectTickets" />
               <!-- Produce outcome — only on confirmation; while one is out, a badge with Cancel -->
@@ -412,11 +414,16 @@ async function removeProject() {
           <ProjectFleetStrip v-if="project.mode === 'standard'" :key="`fleet-${project.id}`" :project="project" />
         </ClientOnly>
 
+        <!-- A build whose open tickets are mostly planning says so — a warning only, it holds nothing -->
+        <PlanningWarning v-if="project.mode === 'standard' && !project.share" :key="`planning-${project.id}`" :project="project" :tickets="projectTickets" />
+
         <!-- A monitor run: how it came out, and how its findings stand against the run before -->
         <ProjectMonitorRun v-if="project.mode === 'monitor'" :project="project" :tickets="projectTickets" />
 
         <!-- A research project's run — finished, in flight, queued, and Stop — or how the last one ended -->
         <ResearchRunStrip v-if="project.mode === 'research'" :project="project" :tickets="projectTickets" :all-tickets="tickets" />
+        <!-- A plan's Figure-out queue — the grilling out now (asking you?), queued, held, and Stop -->
+        <FigureOutRunStrip v-else-if="project.mode === 'plan'" :project="project" :tickets="projectTickets" :all-tickets="tickets" />
         <!-- Auto mode's loop — phase, what it's waiting on, the stop button -->
         <AutoLoopPanel v-else :project="project" :tickets="projectTickets" />
 
@@ -455,6 +462,8 @@ async function removeProject() {
               {{ project.mode === 'research' ? 'Write the brief' : 'Add a description' }}
             </UButton>
           </div>
+          <!-- A plan's decisions: each Figure-out ticket beside the decision doc it ended in -->
+          <PlanDecisions v-if="project.mode === 'plan'" :project="project" :tickets="projectTickets" :docs="projectDocs" @open-ticket="openEditTicket" />
           <!-- A research project's outcome instruction: what the research should end in -->
           <div v-if="project.mode === 'research'" class="max-w-3xl space-y-2">
             <div class="flex items-center gap-2">
@@ -466,6 +475,8 @@ async function removeProject() {
           </div>
           <!-- What Produce outcome made, every time it ran — and the session out -->
           <ResearchOutcomes v-if="project.mode === 'research'" :project="project" />
+          <!-- A build's final review: its work reviewed whole — when, the head it read, the verdict, what is still open -->
+          <ProjectFinalReview v-if="project.mode === 'standard'" :key="`final-review-${project.id}`" :project="project" />
           <ProjectIntegrationBranch v-if="!isReviewProject(project) && !isMonitorProject(project) && !isResearchProject(project)" :project="project" @configure="openEditProject(project)" />
         </section>
 

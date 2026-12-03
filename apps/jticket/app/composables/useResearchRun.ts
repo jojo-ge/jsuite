@@ -1,6 +1,6 @@
 // Run research from the page's side: the button's calls, and a research
 // project's tickets read the way the run reads them. The run itself is auto
-// mode with `research` set, driven on the server (server/plugins/autoLoop.ts);
+// mode with `queue: 'research'` set, driven on the server (server/plugins/autoLoop.ts);
 // every change lands in project.auto and reaches the page over /api/stream.
 import type { Project, Ticket } from '~/composables/useTracker'
 import type { AutoLoop } from '~/utils/autoLoop'
@@ -11,7 +11,7 @@ export function researchRunTicketsOf(project: Project, tickets: Ticket[], all: T
   return tickets.map((t) => ({
     key: t.key,
     status: t.status,
-    hitl: isHitl(t) || isPaused(t),
+    hitl: heldFromAgents(project.mode, t),
     frontier: isFrontier(t, all, project),
     createdAt: t.createdAt,
   }))

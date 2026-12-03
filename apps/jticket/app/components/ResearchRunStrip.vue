@@ -5,7 +5,7 @@
 // and lets the sessions in flight finish. Once it has ended: how it ended,
 // and the tickets filed during it, which the run never picked up — the
 // operator prunes them and presses Run research again, or dismisses the note.
-// Everything reads project.auto (the run is auto mode with `research` set),
+// Everything reads project.auto (the run is auto mode with `queue: 'research'`),
 // which the server keeps current; nothing here advances the run.
 import type { Project, Ticket } from '~/composables/useTracker'
 import { localStamp } from '~/composables/useTracker'

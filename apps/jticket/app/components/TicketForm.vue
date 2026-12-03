@@ -149,7 +149,7 @@ const promptModeOptions = [
 const promptProject = computed(() => props.projects.find((p) => p.id === form.projectId) ?? null)
 const projectMode = computed<ProjectMode>(() => promptProject.value?.mode ?? 'standard')
 const promptKind = computed(() =>
-  promptKindFor(projectMode.value, { labels: live.value?.labels ?? [], type: live.value?.type }, promptTarget.value),
+  promptKindFor(projectMode.value, { labels: live.value?.labels ?? [], type: live.value?.type, title: live.value?.title ?? form.title }, promptTarget.value),
 )
 // A plan review project's ticket (or a ticket-plan draft) is a record: it has no hand-off to show or override.
 const recordOnly = computed(() => !!live.value && isRecordOnly(live.value, projectMode.value))
@@ -352,8 +352,8 @@ defineExpose({ save, reset, saving, canSave })
         <template v-else-if="live?.monitorFinding">The run's Move to build files it as work on a new build project.</template>
       </span>
       <span v-else-if="live && isFindingTicket(live)">
-        A review finding — a record of what the review found in the plan. It has no hand-off and is never dispatched:
-        Send back makes it a decision ticket on the plan (the project's Review tab), or close it when it no longer stands.
+        A review finding of a retired plan review project — a record of what the review found in the plan. It has no hand-off
+        and is never dispatched: settle it on the plan, or close it when it no longer stands.
       </span>
       <span v-else>
         A note on a plan review project — its tickets record what the review found in a plan, so nothing here is work.

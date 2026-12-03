@@ -3,8 +3,10 @@
 // briefing with Move on (?node=<id> opens it — the project page's strip links
 // there), and all editing: add nodes (an existing project, or a proposed one
 // that gets its project when you move on into it), connect and disconnect
-// them, remove a node, rename, delete (projects are untouched). Move on never
-// refuses: the briefing only says what isn't where it should be. Each
+// them, remove a node, rename, delete (projects are untouched). No new review
+// or plan-review node is offered (the server refuses one); a graph that holds
+// them already shows them as before. Move on never refuses but into a proposed
+// review node: the briefing only says what isn't where it should be. Each
 // project's outcome report follows underneath, in the order work flows.
 //
 // The API resolves a graph by key, id, a member project's key or the old
@@ -14,6 +16,7 @@ import {
   graphRows,
   graphSummary,
   graphUrl,
+  isReviewNodeMode,
   NODE_STATE_LABEL,
   outcomeDocOf,
   sliceDisplay,
@@ -207,12 +210,13 @@ const graphMenu = computed(() => [
 ])
 
 // ── Add a node ──
-const PROPOSED_TYPES = ['research', 'plan', 'planreview', 'standard', 'prreview'].map((value) => ({ label: projectTypeLabel(value), value }))
+// No review types: a build reviews its own work in its run (newReviewNodeRefusal).
+const PROPOSED_TYPES = ['research', 'plan', 'standard'].map((value) => ({ label: projectTypeLabel(value), value }))
 const nodeModal = ref({ open: false, kind: 'existing' as 'existing' | 'proposed', projectId: '', mode: 'standard', title: '', note: '', after: [] as string[] })
 const inAGraph = computed(() => new Set([...(listData.value ?? []), ...(graph.value ? [graph.value] : [])].flatMap((g) => g.nodes.map((n) => n.projectId)).filter(Boolean)))
 const projectItems = computed(() =>
   (selectedPath.value ? scopedProjects.value : projects.value)
-    .filter((p) => !inAGraph.value.has(p.id) && p.mode !== 'todo')
+    .filter((p) => !inAGraph.value.has(p.id) && p.mode !== 'todo' && !isReviewNodeMode(p.mode))
     .map((p) => ({ label: `${p.key} · ${p.title}`, value: p.id })),
 )
 const afterItems = computed(() => (graph.value?.nodes ?? []).map((n) => ({ label: n.project ? `${n.project.key} · ${n.title}` : n.title, value: n.id })))

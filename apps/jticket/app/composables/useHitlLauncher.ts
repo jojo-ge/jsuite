@@ -29,7 +29,7 @@ export function useHitlLauncher(project: MaybeRefOrGetter<Project>, tickets: May
 
   const wait = computed(() => {
     const p = toValue(project)
-    return humanWait(p.auto, toValue(tickets).map((t) => ({ key: t.key, status: t.status, hitl: isHitl(t) || isPaused(t) })))
+    return humanWait(p.auto, toValue(tickets).map((t) => ({ key: t.key, status: t.status, hitl: heldFromAgents(p.mode, t) })))
   })
   const rows = computed<HitlWaitRow[]>(() => {
     const p = toValue(project)
@@ -38,7 +38,7 @@ export function useHitlLauncher(project: MaybeRefOrGetter<Project>, tickets: May
     return (wait.value?.tickets ?? []).flatMap((k) => {
       const ticket = byKey.get(k)
       if (!ticket) return []
-      return [{ ticket, pausedOnly: !isHitl(ticket), tab: tabs.find((t) => t.label === `${p.key} · ${k}`) ?? null }]
+      return [{ ticket, pausedOnly: !waitsOnHuman(p.mode, ticket), tab: tabs.find((t) => t.label === `${p.key} · ${k}`) ?? null }]
     })
   })
   const rowOf = (key: string) => rows.value.find((r) => r.ticket.key === key) ?? null

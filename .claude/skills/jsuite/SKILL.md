@@ -30,42 +30,54 @@ too. Plain HTTP on a `.local` name returns a 400.
 
 ## Routing a request
 
+**New work: ask which project type it gets first**, before any row below —
+by what is known, not by its size:
+**Outcome unknown → research; outcome known but decisions open → plan; acceptance criteria writable now → build.**
+The model-invocable `jintake` skill states the rule and what to run for each
+answer; read it before any `POST /api/projects`, which must name its `mode`
+(400 without one). A huge piece of work whose criteria can be written today is
+still a build — split it into stacked builds, not a plan.
+
 The UI names a project's type, not its mode: a `standard` project reads
 **Build** and a `prreview` (PR review) project reads **Review** — so "a build
 project" means mode `standard` and "a review project" mode `prreview`. Only
 the wording differs: the stored modes, the API and the prompt kinds keep
-their names. A **Plan** project is mode `plan`, and a **Plan review** project
-mode `planreview`.
+their names. A **Plan** project is mode `plan`: Figure-out tickets, each a
+feature's decisions grilled in one sitting into a decision doc on the plan. A
+plan reviews its own spec and ticket plan before Approve; **Plan review**
+projects (mode `planreview`) are retired.
 
 | The user wants… | Use |
 | --- | --- |
-| break a plan/spec into tickets, query or update the board | `to-jticket` (drives :43000 through the `jt` CLI) |
+| new work — "build X", "we should…", "look into Y", turning a conversation into a project; which project type it gets — **the first question** | `jintake`, asked in order, stopping at the first yes: outcome unknown → a **Research** project (`/to-jresearch`; then **Run research** and **Produce outcome**); outcome known but decisions open → a **Plan** project (`/jplan`; **Grill Figure-outs** works its Figure-outs into decision docs, then the **Ticket plan** tab drafts, reviews, approves and readies its builds); acceptance criteria writable now → a **Build** (mode `standard`; `/to-jticket`, then `/jimplement`, the board's run buttons or the **jButton**). A build whose open tickets turn out to be planning or research warns, and can copy them up into a plan or research project — the build's own tickets are left as they are |
+| break a plan/spec into tickets, query or update the board | `to-jticket` (drives :43000 through the `jt` CLI). A build whose open tickets are mostly research, decision or Figure-out work warns on its page (it holds nothing; `planningWarning`, `app/utils/planningWork.ts`, `PlanningWarning.vue`); **Copy up** — on the warning or on ticked board cards (`CopyUpModal.vue`) — copies tickets into a new or existing plan or research project, the build unwritten (`POST /api/projects/:id/planning/copy`, `server/utils/planningCopy.ts`) |
 | write a spec, design doc or any page onto the board for review (block document); the format every ticket and project field takes | `to-jdoc` (it absorbed `to-jspec`) |
-| plan work too big for one session | `jplan` (a **Plan** project — mode `plan`; called wayfinder / `jwayfinder` before the rename) |
+| chart or work a plan — the outcome is known but decisions are open | `jplan` (a **Plan** project — mode `plan`; called wayfinder / `jwayfinder` before the rename): Figure-out tickets, each grilled in one sitting into a `decision` doc recorded on it (`decisionDoc`; closing one without it is 409) |
 | execute already-ticketed work | `jimplement` (claim, build, local PR, record the outcome) |
 | a rich explainer / walkthrough / post-mortem | `j-explain` → read at `https://jticket.local/e/<key>`; every document is listed at `/e` |
 | a project's own documents — read one beside the board, its notes, a new one | the project's **Docs** tab (every project but a monitor run): a sidebar of its docs grouped by kind, narrowed by a kind select and a text filter, beside the selected doc read inline with the reader's own article and notes rail — a note there is the reader's note; `/projects/KEY?tab=docs&doc=DOC-n`; **Open in reader**, **Edit**, **New doc** |
 | a diagram the human can edit and annotate | `j-chart` → the editor at `https://jticket.local/charts/<key>` |
 | be grilled about a plan | `grilling` in the terminal — always; a todo's **Grill** button, and the herdr button on a HITL `decision` ticket of a standard project, dispatch it into its own tab (prompt kinds `todo`, `standard:decision`; no branch, no PR) |
-| a thorough multi-reviewer review of a project's branch, findings → tickets | the project's **Review** tab (`POST /api/projects/:id/reviews`): 4 Opus 5.5 reviewers on the global `/code-review` (`jreview-report`), then `jreview-triage`; the human files the picked findings as tickets in that project. The room is `/reviews/<key>` |
+| a thorough multi-reviewer review of a project's branch, findings → tickets | the project's **Review** tab (`POST /api/projects/:id/reviews`): 4 Opus 5.5 reviewers on the global `/code-review` (`jreview-report`), then `jreview-triage`; the human files the picked findings as tickets in that project. The room is `/reviews/<key>`. On a build it is the on-demand extra review — the build's recorded verdict is its run's own **final review**; on a plan the Review tab is the plan's own review |
 | review someone's GitHub PR with several reviewers, findings → post to the PR | the **Reviews** board (`/reviews`): its **Open PRs** list's **Make review project** (makes the project only — the human presses **Start review** on its Review tab), or the create modal's **Review** type (a review project with no PR yet — its page is a picker of the repo's open PRs until one is picked: `POST /api/projects/:id/pr-review {pr}`) → a **PR review project** (mode `prreview`): Start review re-fetches the PR head and runs one agreement review — 2–4 reviewers, then consensus + adversarial verification + approvability + a summary — which files each finding as a ticket on the project; the Review tab's **Post to PR** sends the picked finding tickets, with the summary, as a COMMENT review under your gh auth (never an approval) and **Rerun review** reviews the new head. The findings can be fixed **locally**: the project's **jButton** (or the board's cards / Run selected / Loop selected) fixes them as local PRs merged into `jreview/pr-<n>`, the mirror of the PR head — nothing is pushed, the PR is never touched |
 | read a diff — integration branch, a local PR, a GitHub PR, two refs — or a guided tour of it | the project's **Diff** tab (`/projects/KEY?tab=diff` — the integration branch against its base, so a stacked build shows only its own work; `&pr=PR-n` / `&gh=N` / `&head=&base=`); **Build tour** dispatches one Opus `/jdiff-tour` session. Tours are for humans, never handed to reviewers |
 | a few small tasks/decision tickets in ONE session ("run these together") | jTicket board: tick 2+ frontier cards → **One session** — one claude session, tickets in key order, each on its own hand-off; prompt kind `batch` (overridable per project/codebase/global); no claims, budget or subagents; HITL asks in that pane; 409 under auto mode unless every ticket is HITL (`POST /api/projects/:id/herdr-batch`) |
 | a project's integration branch — cut/set it, stack a build on another, sync from upstream, connect a worktree, open the roll-up PR | the **Overview** tab (integration-branch card: base picker, **Sync from upstream** — `POST /api/projects/:id/integration-branch/sync`, a local merge, never a rebase or push — Connect worktree) and the **Pull requests** tab (roll-up PR to the project's base, `POST …/integration-pr`) |
 | per-project settings an agent must know — which environment/slot a project's integration branch lives in | **project variables**: free-form name → value on the project (`vars`, e.g. `{"slot_environment": "1"}`) — the create/edit modal's **Variables** section, `POST /api/projects {…, vars}`, `PATCH /api/projects/:id {vars}` (per name; `''` drops one). jTicket gives them no meaning: `{name}` renders in any hand-off template and every hand-off of the project ends by naming them; the codebase's worktree guide says what each means. Cutting the integration branch (`POST …/integration-branch {connect?}`) also dispatches the connect session that checks it out where the guide and the variables say — by default only for a project with variables |
 | the TODO inbox; my PRs' CI and review requests | no page of their own (the Board and Today pages are retired; the homepage is All projects): the TODO inbox is the codebase's todo-mode project (`POST /api/projects/todo`), read on its own page `/projects/KEY`; `GET /api/today/github?repo=` rolls up my PRs' CI and review requests |
-| everything running now, every project type — how far each run has got, which is waiting on me | jTicket's **Running** page (`/running`; the sidebar entry is badged with the runs waiting on you): a card per run, the project's type named — auto mode on (at a gate or paused too, a PR review's jButton included, a research project's **Run research** too), a research outcome session out (**Producing outcome**), a research run that ended with tickets filed during it (waiting on you until dismissed or run), a review out (PR review / plan review), a plan-build / ticket-plan / retro session out, or tickets launched by hand; never a monitor or the TODO list (`runSource`) — with its phase, tickets in flight and, when it stands still for the human, **Continue** / **Retry step** / the HITL **Launch** buttons; the ones waiting on you first |
+| everything running now, every project type — how far each run has got, which is waiting on me | jTicket's **Running** page (`/running`; the sidebar entry is badged with the runs waiting on you): a card per run, the project's type named — auto mode on (at a gate or paused too, a PR review's jButton included, a research project's **Run research** too), a research outcome session out (**Producing outcome**), a research run that ended with tickets filed during it (waiting on you until dismissed or run), a review out (a PR review project's, or a plan's own review), a plan-build / ticket-plan / retro session out, or tickets launched by hand; never a monitor or the TODO list (`runSource`) — with its phase, tickets in flight and, when it stands still for the human, **Continue** / **Retry step** / the HITL **Launch** buttons; the ones waiting on you first |
 | every project at once, or a project type's projects — what is up next, what each needs to start | jTicket's sidebar page per type — **Research** (`/research`), **Plans** (`/plans`), **Builds** (`/builds`), **Predeploy** (`/predeploy`); one layout: **Up next** rows in the manual order (drag, `PUT /api/projects/order {ids}`; a page reorders only its own type) with what each needs to start and a **Running** mark on one with a run on, **Recently finished** (every ticket finished, not marked done yet — each row has **Mark done**), the **Backlog** (hidden) and **Done** (marked done only). **All projects** (`/`, the homepage) is the same layout over all four types at once, each row naming its type; `/projects` redirects to it; a project's page stays `/projects/KEY` |
-| run a project hands-off: implement → merge → review → fix loops | the project's **jButton** (auto mode; `POST /api/projects/:id/auto`) — see below |
+| run a project hands-off: implement → merge → review → fix loops, then one whole-build review before it pushes | the project's **jButton** (auto mode; `POST /api/projects/:id/auto`) — see below |
 | run exactly one loop, or one loop over ticked tickets | board **Loop frontier / Loop selected** (`{enabled: true, once: true, tickets?: [keys]}`) |
 | a hand-built sequence — which tickets go together, who runs each, where merges/reviews/gates sit | the project's **Run setup** tab (run plan: every step listed on the left, one step in full on the right, or the graph view) — **Build with Fable** drafts it, **Start plan** runs it; see below |
-| run a research project's tickets; stop the run; why a follow-up wasn't picked up | the research project's **Run research** button (`POST /api/projects/:id/research-run`, no body): every ticket open at that moment, each in its own `/jresearch` session (Opus 5.5 high; `JTICKET_RESEARCH_MODEL`/`_EFFORT`), 4 at once, the rest queued in key order — auto mode with `research` set, so the loop's queue and watchdog drive it (a gone session's ticket whose findings fail the sources check is left open and waited on, never closed — `auto.gated`). The set is frozen: a ticket filed mid-run waits for the next press. It ends when its tickets are finished and nothing follows (no merge, review, outcome or push). `{stop: true}` starts no further ticket and lets the sessions in flight finish; `{retry: true}` clears a failed dispatch; `{dismiss: true}` clears the ended run's follow-ups flag; `GET` reads it counted; anything else in the body is a 400. A run left with only tickets blocked by ones it doesn't run is flagged as standing still — Stop it. 409 for other project types, a run already on, or no open ticket. Shown on the project's strip and on **Running** |
-| produce a research project's outcome — the summary, PRD, plan or build its outcome instruction asks for | the research project's **Produce outcome** button: a confirmation first (`GET /api/projects/:id/outcome` — the instruction verbatim, the findings documents it reads, the tickets still open or never run, the model), then `POST /api/projects/:id/outcome {confirm: true}` dispatches one Opus 5.5 high session (prompt kind `research:outcome`, role `research-outcome`) that makes what the instruction asks for and reports `POST …/outcome/report {session?, summary, documents, projects}` (only a report naming the session out clears its mark and links projects into a graph); each report is kept on the project and listed on its Overview tab — a later outcome adds to them. Whatever it creates is created and nothing more. 409 while a research run is on, while an outcome session is out, with no outcome instruction or no findings document; `DELETE …/outcome` cancels. A card on **Running** while it is out |
-| cut large work into reviewable slices handed plan → builds → reviews; how projects lead into each other; **Move on** to the next one | jTicket **Graphs** (`/graphs` menu, one graph at `/graphs/G-n`): stored, hand-built graphs of research/plan/build/review nodes (proposed ones have no project yet; a research outcome's plan or build joins after its research node). `GET /api/graphs?repo=`, `GET /api/graphs/G-n` (a member project key works too); no hard gates — a briefing with warning `flags` before each node, and Move on (`POST /api/graphs/:id/nodes/:nodeId/enter`) always works and starts nothing |
-| turn a finished plan into build tickets and a proposed graph | a Plan project's **Ticket plan** tab: **Draft ticket plan** dispatches `jplan-to-jtickets` (spec doc, draft tickets with `plannedFor`, proposed builds and reviews sized as reviewable slices); **Approve** makes the build projects and moves the drafts in (`POST /api/projects/:id/ticket-plan/approve`) |
+| run a research project's tickets; stop the run; why a follow-up wasn't picked up | the research project's **Run research** button (`POST /api/projects/:id/research-run`, no body): every ticket open at that moment, each in its own `/jresearch` session (Opus 5.5 high; `JTICKET_RESEARCH_MODEL`/`_EFFORT`), 4 at once, the rest queued in key order — auto mode with `queue: 'research'` (its behaviour the `research` row of `QUEUE_POLICY`), so the loop's queue and watchdog drive it (a gone session's ticket whose findings fail the sources check is left open and waited on, never closed — `auto.gated`). The set is frozen: a ticket filed mid-run waits for the next press. It ends when its tickets are finished and nothing follows (no merge, review, outcome or push). `{stop: true}` starts no further ticket and lets the sessions in flight finish; `{retry: true}` clears a failed dispatch; `{dismiss: true}` clears the ended run's follow-ups flag; `GET` reads it counted; anything else in the body is a 400. A run left with only tickets blocked by ones it doesn't run is flagged as standing still — Stop it. 409 for other project types, a run already on, or no open ticket. Shown on the project's strip and on **Running** |
+| grill a plan's Figure-out tickets one after another; how far the queue has got; stop it | a plan project's **Grill Figure-outs** button (`POST /api/projects/:id/figure-out-run`, no body): the plan's open Figure-outs, one grilling session at a time in key order on `/jplan TICK-n` — auto mode with `queue: 'figure-out'` (the `figure-out` row of `QUEUE_POLICY`); a stopped session is the grilling asking you (the Running card flags it), a gone one's ticket is held for you and the queue moves on; `{stop: true}` ends it after the grilling in flight; 409 on every other project type. `GET …/figure-out-run` reads it |
+| produce a research project's outcome — the summary, PRD, plan or build its outcome instruction asks for | the research project's **Produce outcome** button: a confirmation first (`GET /api/projects/:id/outcome` — the instruction verbatim, the findings documents it reads, the tickets still open or never run, the build tickets still open its questions were copied up from with each copy's findings document, the model), then `POST /api/projects/:id/outcome {confirm: true}` dispatches one Opus 5.5 high session (prompt kind `research:outcome`, role `research-outcome`) that makes what the instruction asks for, amends each of those build tickets (`POST …/outcome/amend {ticket, comment, description?, acceptanceCriteria?}` — a comment linking the findings, description/criteria only when sent, never status, labels or blockers; not on a build marked done) and reports `POST …/outcome/report {session?, summary, documents, projects}` (only a report naming the session out clears its mark and links projects into a graph); each report is kept on the project and listed on its Overview tab — a later outcome adds to them. Whatever it creates is created and nothing more. 409 while a research run is on, while an outcome session is out, with no outcome instruction or no findings document; `DELETE …/outcome` cancels. A card on **Running** while it is out |
+| cut large work into reviewable slices handed research → plan → builds; how projects lead into each other and what each delivered; **Move on** to the next one | jTicket **Graphs** (`/graphs` menu, one graph at `/graphs/G-n`): stored, hand-built graphs of research/plan/build nodes (proposed ones have no project yet; a research outcome's plan or build joins after its research node, a graph made around the research if it sat in none). A graph takes no new review or plan-review node (a save adding one is a 400; an older graph's, G-2's among them, still load) — a build is reviewed whole by its own run's final review, which the briefing after it reads as its verdict. `GET /api/graphs?repo=`, `GET /api/graphs/G-n` (a member project key works too); no hard gates — a briefing with warning `flags` before each node, and Move on (`POST /api/graphs/:id/nodes/:nodeId/enter`) starts nothing and no upstream holds it back; its one refusal is a proposed review node an older graph still holds (409) |
+| turn a finished plan into build tickets and a proposed graph; ready the builds to start | a Plan project's **Ticket plan** tab: **Draft ticket plan** dispatches `jplan-to-jtickets` (spec doc citing the plan's decision docs, draft tickets with `plannedFor` each naming the decision docs it implements, proposed build nodes only — sized as reviewable slices, no Review or Plan review node; a Figure-out still open is left out and named in the report back); the plan's own review (the plan review row) runs before **Approve**, which warns — never refuses — when it is missing, out or stale, then makes the build projects, moves the drafts in and readies them — branches cut, an ADR per decision doc on each build that starts now, a slot asked for each build that can start now (`POST /api/projects/:id/ticket-plan/approve`; `…/ticket-plan/ready`) |
 | research projects — a brief, research questions as tickets, an outcome the operator chose | a **Research** project (mode `research`; made from a primed conversation with skill `to-jresearch` — user-invoked: outcome instruction, one `research` ticket per independent question, created on the operator's approval, nothing started — or `POST /api/projects {mode: "research", repo, title, research: {outcome}}` — the repo is required; `PATCH … {research: {outcome}}` changes the outcome instruction; nothing moves into or out of the mode). Listed on the **Research** page (`/research`); its findings documents read on its **Docs** tab; no branch, Diff, Pull requests or Review tab. Its tickets' hand-off is `/jresearch TICK-n` (prompt kind `research`): read-only in the main checkout, one findings document on the project tagged `research` and recorded on the ticket (`PATCH /api/tickets/:id {findingsDoc: "DOC-n"}`) — done is 409 until that document passes the sources check (the skill's `scripts/check-findings.ts` runs it first; a gone session's ticket that fails it is left open, not closed), follow-ups filed with `POST /api/tickets {title, followUpOf: "TICK-n"}` (labelled `research:follow-up`); never `/jimplement`, no auto mode (409); ledger role `research` |
-| review a plan before it is built — spec against the code, missing decisions, builds sized as reviewable slices | a **Plan review** project (mode `planreview`; the create modal's Plan review type, `POST /api/projects {mode: "planreview", plan}`, or Move on into a plan review node): its Review tab's **Start review** (`POST /api/projects/:id/reviews`) runs one agreement review of the plan — no diff — with each reviewer on `jplan-review`; findings are record-only tickets on it. Lives on the Reviews board |
-| send review findings back to where they get fixed | the review project's Review tab → **Send back** (`POST /api/projects/:id/findings/send-back {ticketKeys}`): a review after a build in a graph files AFK `bug` tickets on that build; a plan review files HITL `decision` tickets on its plan; then **Rerun review** |
+| review a plan before it is built — spec against the code, missing decisions, builds sized as reviewable slices | the plan's **Ticket plan** tab (or its Review tab) → **Start review** (`POST /api/projects/:id/reviews` on the plan): one agreement review of the plan — no diff — with each reviewer on `jplan-review`; agreed findings are HITL `decision` tickets on the plan; `GET /api/projects/:id/ticket-plan` carries the review's state and Approve warns (never refuses) when it is missing, out or stale. Plan review projects (mode `planreview`) are retired |
+| send review findings back to where they get fixed | retired — **Send back** no longer exists; old `review:sent-back` tickets and `ticket.sentBack` links still show on the Review tab. Every review files its findings where they get fixed: a build's Review tab and its run's final review on the build, a PR review on its PR review project, a plan's own review on the plan (as HITL `decision` tickets) |
 | how long tickets take / what they cost, per ticket, project or across projects; verification time, whole-suite vs filtered runs, orchestrator overhead | project **Analytics** tab (`GET /api/projects/:id/analytics`) and the **Analytics** page (`/analytics`; `GET /api/analytics?repo=&from=&to=&rows=1`) — passive, read off claude transcripts via the session ledger; `POST /api/analytics/backfill {project?}` adds older sessions |
 | how a run went and what got in the way — nudges, pauses, forced closes, tool errors, refused API calls, human interventions, which ticket a review finding came from | **harness capture** (no page yet; mechanical, kept in `.data/jticket/harness/`): the run journal `GET /api/harness/journal?project=&run=&kind=`, runs and their snapshots `GET /api/harness/runs` / `GET /api/harness/runs/:id`, session digests with friction `GET /api/harness/sessions?project=&repo=&role=&harness=&full=1`; `POST /api/harness/capture {force?}` freezes what is ready now |
 | mark a project done / reopen it; a retro over how its sessions went | the project header's **Mark done** (`POST /api/projects/:id/done {retro?}`, `DELETE` reopens): stamps `project.doneAt` — done whatever its tickets say; the mark is the only way a project is done: an unmarked one whose tickets are all finished waits under its type page's **Recently finished**, each row with its own Mark done — and launches the **retro**, one Opus session on the global `/retro` skill (prompt kind `retro`) that reads the project's sessions via the harness capture and reports findings (`POST /api/projects/:id/retro/findings`), shown on the project's **Retro** tab. Rerun `POST /api/projects/:id/retro`, cancel with `DELETE` |
@@ -130,7 +142,8 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   `…/auto/merge-report {unmerged, verify}`; an unlandable PR pauses the loop, a
   red tip's fix tickets are worked before the run builds on it), starts a 2-reviewer **consensus review** on Opus 5.5 high
   (Sonnet 5.5 high `/jreview-consensus` files only findings BOTH raised — in-scope, or
-  any critical break, as tickets in the project; out-of-scope into a
+  any critical break, as tickets in the project (handed back to jTicket, which
+  updates the open finding ticket a finding matches instead of filing a duplicate); out-of-scope into a
   `<PROJ-key> follow ups` project; reviewers mark `scope: in|out`), implements
   + merges those, loops again. HITL is never auto-dispatched. Watchdog: a
   session stopped with its ticket open 10m is checked in with — it chooses:
@@ -142,6 +155,14 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   for a light check instead — next bullet). Pane cleanup after each phase never
   closes a working/blocked agent, an open ticket's pane or an unlabelled pane;
   a review's tabs are the review watcher's to close.
+  **The final review**: a build whose run is about to end with nothing left
+  to do (the jButton out of work; a run plan past its last step with no open
+  AFK ticket) is reviewed whole first — the integration branch against its
+  base (the slice base for a stacked build), architecture pass first, then 2
+  reviewers; its AFK findings are fixed and merged, a HITL finding stays open
+  and holds nothing — and only then does the run end and push. A one-loop
+  run, a run asked to stop and a PR review project end without it. Kept on
+  `project.auto.finalReview`; `project.auto.final` is set while it runs.
   With nothing open left, a last Opus 5.5 session writes the ≤500-word
   `outcome` doc (`…/auto/outcome-report`). "Stop at the end of next loop"
   finishes the loop in progress. State `project.auto`.
@@ -156,7 +177,9 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   whatever they say, and the PRs light merges landed are named to the next
   full sweep; `/jrunplan` chooses per merge), **review** from a checkpoint (optional `/jarch-review` pass first:
   `arch-reviewing` → `arch-fixing` → `arch-merging`; then a 2–4 reviewer
-  consensus review, Opus 5.5 medium by default), **gate** (`{continue: true}`).
+  consensus review, Opus 5.5 medium by default — placed between slices only:
+  the engine's final review closes a finished build, and the tab draws it
+  after the last step), **gate** (`{continue: true}`).
   Before every implement step after the first, when the tip moved, a
   `/jslice-report` session writes a ≤300-word `slice` doc (`…/auto/slice-report`)
   that the step's agents read first. Strict ordering: open blockers must sit in
@@ -188,14 +211,19 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   silent (45 min; reviews 90) pauses the run — Retry step re-runs it.
 - **Graphs** (`/graphs`) — how a large piece of work is cut into slices a
   person can review in one sitting and handed along: a stored graph (`G-n`) of
-  research, plan, build and review nodes joined by directed edges, any mix, a project in
-  at most one node; a **proposed** node has no project yet. Each node shows its
+  research, plan and build nodes joined by directed edges, any mix, a project in
+  at most one node; a **proposed** node has no project yet. A graph takes no
+  new review or plan-review node (a save that adds one is a 400) — a build is
+  reviewed whole by its own run's final review; an older graph's review nodes
+  (G-2's) still load, draw and save. Each node shows its
   project's progress and outcome report, and each build its slice size
   (flagged past 30 files or 800 lines — split it into stacked builds). **No
   hard gates**: before each node is a briefing over all its upstreams (tickets,
-  running work, roll-up PRs and CI, review verdicts, the base) whose `flags`
-  only warn; **Move on** always works, creates a proposed node's project (a
-  Review node gets the build's open roll-up PR attached) and starts nothing.
+  running work, roll-up PRs and CI, each upstream build's final review — its
+  verdict, open findings, and whether the branch moved since — the base) whose
+  `flags` only warn; **Move on** creates a proposed node's project and starts
+  nothing; its one refusal is a proposed review node an older graph still
+  holds (409).
   The briefing after a research node shows its findings, outcomes and the
   tickets an outcome misses; a plan or build its outcome makes joins the graph
   right after it.
@@ -204,14 +232,16 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
 - **Ticket plan** (Plan projects' tab) — **Draft ticket plan** runs one Fable
   5.2 `/jplan-to-jtickets` session: the spec as a doc, draft build tickets on
   the plan (`plannedFor` = a proposed build node; record-only, off the
-  frontier), and the proposed builds and reviews in the plan's graph.
-  **Approve** creates the build projects and moves the drafts in; it starts
-  and enters nothing.
-- **Send back** — a review project directly after a build in a graph sends
-  picked findings back as AFK `bug` tickets on that build; a plan review sends
-  them to its plan as HITL `decision` tickets, in a graph or not
-  (`ticket.sentBack` records where each went); fix or decide there, then
-  Rerun review.
+  frontier), and the proposed builds — builds only, no review nodes — in the
+  plan's graph. The plan then reviews its own spec and ticket plan (below).
+  **Approve** warns, never refuses, when that review is missing, out or
+  stale; it creates the build projects and moves the drafts in, then readies
+  them (branches cut, ADRs committed, a slot asked for each build that can
+  start now); it starts no build and enters nothing.
+- **Send back** — retired. Every review files its findings where they get
+  fixed: a build's Review tab and its run's final review on the build, a PR
+  review on its PR review project, a plan's own review on the plan. What was
+  sent before keeps its `review:sent-back` label and `ticket.sentBack` link.
 - **Analytics** (`/analytics`, and a project's Analytics tab) — session
   timing and cost per ticket, measured passively: dispatches run claude with
   `--session-id` and log it to `.data/jticket/sessions.json`; the transcript
@@ -223,7 +253,7 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   question per `research` ticket, and a free-form outcome instruction
   (`project.research.outcome`). `/to-jresearch` makes one from a primed
   conversation; **Run research** runs every open ticket on `/jresearch`
-  (read-only, 4 at once, a frozen set; auto mode with `research` set), each
+  (read-only, 4 at once, a frozen set; auto mode with `queue: 'research'`), each
   publishing one findings document with sources — a ticket can't finish
   without one that passes the sources check (`findingsGate`; the skill's
   `check-findings.ts`); follow-ups (`followUpOf`) wait for the next run;
@@ -279,8 +309,8 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   review live. State `.data/jreview/`.
 - **PR review projects and the Reviews board** — mode `prreview`, one GitHub
   PR, reviewed and never changed. They leave the type pages for
-  the **Reviews** board (`/reviews`; one in a graph also appears there as a
-  Review node), which also lists the
+  the **Reviews** board (`/reviews`; they join no new graph — one an older
+  graph already holds still shows there as a Review node), which also lists the
   codebase's open PRs a page at a time (`GET /api/repos/prs?repo=`; drafts left
   out unless `&drafts=1`). The project's Review tab's **Start review**
   (`POST /api/projects/:id/reviews {reviewers?}`, 2–4) re-fetches the PR head
@@ -301,16 +331,17 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   Rerun review is 409 while it runs. Once the branch carries merged fixes a
   re-fetch MERGES the PR head into it instead of fetching over it (409 on a
   conflict), and Post to PR anchors to the PR's own head (`review.prHeadSha`).
-- **Plan review projects** — mode `planreview`, one plan project
-  (`project.planReview = {planProjectId, runs}`), reviewed before its builds
-  run and never changed; on the Reviews board with the PR reviews. Start review
-  runs the same agreement review with the plan as its subject (no branch,
+- **A plan's own review** — a plan reviews its own spec and ticket plan
+  before Approve (`project.planReview = {planProjectId (the plan itself),
+  runs}`), never changing either. Start review on its Ticket plan (or Review)
+  tab runs the same agreement review with the plan as its subject (no branch,
   worktree or diff): reviewers run `/jplan-review` in the main checkout over
-  the plan's map, resolutions, docs and ticket plan and the code, then
-  `/jreview-consensus`; findings are record-only tickets. Refused (409) while
-  the plan's ticket plan is being drafted, or for a plan with no ticket plan
-  and no docs. One made with no plan picks it on its Review tab
-  (`POST /api/projects/:id/plan-review {plan}`).
+  the plan's resolutions, docs and ticket plan and the code, then
+  `/jreview-consensus`; agreed findings are HITL `decision` tickets on the
+  plan. Refused (409) while the ticket plan is being drafted, or for a plan
+  with no ticket plan and no docs. Approve warns, never refuses, when the
+  review is missing, out or stale. Plan review projects (mode `planreview`)
+  are retired: new ones are a 400; stored ones still load on the Reviews board.
 - **Diff tab and tours** — side-by-side, server-highlighted rows, expandable
   context, full-file view, for the project's own branch or a `?pr=` / `?gh=` /
   `?head=&base=` target. The file list's chips show only some kinds of file
@@ -323,7 +354,7 @@ Skills (all in `apps/jticket/.claude/skills`): `to-jticket`,
 `to-jdoc`, `jplan`, `jplan-to-jtickets`, `jimplement`, `jorchestrate`, `jreproduce`, `to-jresearch`, `jresearch`, `jslice-report`, `jrunplan`, `j-explain`,
 `j-chart`, `jdiff-tour`, `jreview-report`, `jreview-triage`,
 `jreview-consensus`, `jarch-review`, `jplan-review`, `jmonitor-setup`,
-`jmonitor-run`.
+`jmonitor-run`, `jintake`.
 
 ## How it fits together
 

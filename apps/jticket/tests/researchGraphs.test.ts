@@ -155,12 +155,46 @@ describe('an outcome\'s projects join the graph', () => {
     expect(storeMod.loadStore().projects.find((p) => p.key === 'PROJ-9')!.researchOutcomes?.running?.sessionId).toBe('live')
   })
 
-  it('makes no node when the research is in no graph', async () => {
+  it('makes a graph around research in no graph, the outcome\'s project its next node, briefed on what the research delivered', async () => {
     seed({ inGraph: false })
+    markOut('2000-01-01T00:00:00.000Z')
+    const res = await outcome.recordResearchOutcome('PROJ-9', { session: 's', summary: 'A plan.', projects: ['PROJ-20', 'PROJ-22'] })
+    const store = storeMod.loadStore()
+    expect(store.graphs).toHaveLength(2)
+    const made = store.graphs.find((g) => g.id !== 'g1')!
+    expect(made).toMatchObject({ title: 'Rate limits', repo: '/tmp/shop' })
+    const [r, p, ...rest] = made.nodes
+    expect(rest).toEqual([])
+    // The research is the graph's start and already worked: it counts as moved on into.
+    expect(r).toMatchObject({ mode: 'research', projectId: 'p9' })
+    expect(r!.enteredAt).toBeTruthy()
+    expect(p).toMatchObject({ mode: 'plan', projectId: 'p20', enteredAt: null })
+    expect(made.edges).toEqual([{ from: r!.id, to: p!.id }])
+    expect(res.linked).toEqual([{ graph: made.key, nodeId: p!.id, project: 'PROJ-20' }])
+    // The graph the research wasn't in is left as it was.
+    expect(store.graphs.find((g) => g.id === 'g1')!.nodes).toEqual([])
+
+    const b = await graphs.graphBriefing(store, made, p!.id)
+    expect(b.upstreams[0]!.project!.research).toMatchObject({
+      instruction: 'Make a plan.',
+      findings: [{ docKey: 'DOC-1' }],
+      outcomes: [expect.objectContaining({ summary: 'A plan.' })],
+    })
+  })
+
+  it('makes no graph around research in no graph when the outcome made no plan or build to join it', async () => {
+    seed({ inGraph: false })
+    markOut('2000-01-01T00:00:00.000Z')
+    const res = await outcome.recordResearchOutcome('PROJ-9', { session: 's', projects: ['PROJ-22'] })
+    expect(res.linked).toEqual([])
+    expect(storeMod.loadStore().graphs).toHaveLength(1)
+  })
+
+  it('makes no graph when the plan the outcome names already sits in another graph', async () => {
+    seed({ inGraph: false, nodes: [node('x', 'plan', 'p20')] })
     markOut('2000-01-01T00:00:00.000Z')
     const res = await outcome.recordResearchOutcome('PROJ-9', { session: 's', projects: ['PROJ-20'] })
     expect(res.linked).toEqual([])
-    expect(graph().nodes).toEqual([])
-    expect(storeMod.loadStore().projects.find((p) => p.key === 'PROJ-20')).toBeTruthy()
+    expect(storeMod.loadStore().graphs).toHaveLength(1)
   })
 })

@@ -91,7 +91,8 @@ function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
   return { key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch }
 }
 function world(patch: Partial<AutoWorld> = {}): AutoWorld {
-  return { tickets: [], prs: [], tip: 'sha-tip', review: null, now: Date.parse(AT), ...patch }
+  // base: null — no final review in this suite (tests/finalReview.test.ts has it).
+  return { tickets: [], prs: [], tip: 'sha-tip', base: null, review: null, now: Date.parse(AT), ...patch }
 }
 
 describe('planProblems — strict order', () => {
@@ -816,5 +817,15 @@ describe('merge steps — how much the sweep checks on the merged tip', () => {
     expect(resumePlanRun(stopped.resume!, p).ungated).toEqual(['PR-0', 'PR-1', 'PR-2'])
     // A fresh run starts owing nothing.
     expect(newAutoLoop(AT, stopped).ungated).toEqual([])
+  })
+})
+
+describe('planProblems — a closing review', () => {
+  it('a plan that still ends with its own review step validates (the engine reviews the finished build anyway)', () => {
+    const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge'), s('s3', 'review'))
+    expect(planProblems(p, [pt('T-1')])).toEqual([])
+  })
+  it('and so does one that ends without a review', () => {
+    expect(planProblems(plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge')), [pt('T-1')])).toEqual([])
   })
 })

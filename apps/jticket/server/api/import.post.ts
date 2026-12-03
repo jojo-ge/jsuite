@@ -49,6 +49,16 @@ export default defineEventHandler(async (event) => {
     projects?: ImportProject[]
     tickets?: ImportTicket[]
   }>(event)
+  // Every project entry names its type (newProjectMode, server/utils/store.ts)
+  // — checked for all of them before anything is created, so a refused
+  // import makes nothing.
+  const modes = new Map<ImportProject, ProjectMode>()
+  for (const p of body?.projects ?? []) {
+    if (!p?.title?.trim()) continue
+    const chosen = newProjectMode(p.mode)
+    if (chosen.problem !== undefined) throw createError({ statusCode: 400, statusMessage: `project "${p.title.trim()}": ${chosen.problem}` })
+    modes.set(p, chosen.mode)
+  }
   const store = loadStore()
   const ts = now()
 
@@ -63,7 +73,7 @@ export default defineEventHandler(async (event) => {
       key: nextKey(store, 'project'),
       title: p.title.trim(),
       description: p.description?.trim() ?? '',
-      mode: coerceProjectMode(p.mode),
+      mode: modes.get(p)!,
       repo: p.repo?.trim() ?? '',
       integrationBranch: p.integrationBranch?.trim() ?? '',
       integrationBase: '',
@@ -129,6 +139,8 @@ export default defineEventHandler(async (event) => {
     }
     // A research ticket imported finished has no findings document: the findings gate refuses it (409), and nothing lands.
     await assertResearchCanFinish(store, ticket, null)
+    // So is a plan's Figure-out ticket imported finished: it has no decision doc.
+    await assertDecisionCanFinish(store, ticket, null)
     store.tickets.push(ticket)
     createdTickets.push(ticket)
     importPairs.push({ ticket, src: t })

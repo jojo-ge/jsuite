@@ -48,6 +48,14 @@ const viewOptions = [
   { key: 'map' as const, label: 'Graph', icon: 'i-lucide-workflow' },
 ]
 
+// A plan's Figure-out ticket's decision doc, read in the project's Docs tab
+// beside the board — shown on the ticket's row (decisionDocs.ts).
+function decisionDocLink(t: Ticket): string {
+  const d = t.decisionDoc
+  if (!d) return ''
+  return props.project ? `/projects/${props.project.key}?tab=docs&doc=${d.docKey}` : `/e/${d.documentKey}`
+}
+
 function byKey(a: Ticket, b: Ticket) {
   const n = (k: string) => Number(k.split('-').pop()) || 0
   return n(a.key) - n(b.key)
@@ -79,7 +87,7 @@ const BUCKET_META: Record<GroupKey, { label: string; icon: string; dot: string; 
   // anything frozen mid-transfer. Muted like Blocked: it is not yours to act
   // on, and the card underneath already says whose it is.
   notTakeable: { label: 'Not takeable here', icon: 'i-lucide-user-lock', dot: 'bg-warning', text: 'text-warning', hint: 'the peer’s, or frozen mid-transfer' },
-  records: { label: 'Review records', icon: 'i-lucide-scan-search', dot: 'bg-warning', text: 'text-warning', hint: 'what the review found in the plan, and any note beside it — nothing to run; Send back makes a finding a decision on the plan' },
+  records: { label: 'Review records', icon: 'i-lucide-scan-search', dot: 'bg-warning', text: 'text-warning', hint: 'what the review found in the plan, and any note beside it — nothing to run (a retired plan review project; the plan reviewing itself files its findings on the plan as decisions)' },
   next: { label: 'Next frontier', icon: 'i-lucide-flag-triangle-right', dot: 'bg-secondary', text: 'text-secondary', hint: 'unblocked by what’s running' },
   blocked: { label: 'Blocked', icon: 'i-lucide-lock', dot: 'bg-error', text: 'text-error', hint: 'waiting on a blocker' },
   done: { label: 'Resolved', icon: 'i-lucide-check', dot: 'bg-success', text: 'text-success', hint: 'decided' },
@@ -258,7 +266,7 @@ async function runAllFrontier() {
 const batchRows = computed(() => pickedFrontier.value)
 const batchHint = computed(() => {
   const n = batchRows.value.length
-  const hitl = batchRows.value.filter(isHitl).length
+  const hitl = batchRows.value.filter((t) => waitsOnHuman(mode.value, t)).length
   return `One claude session, in its own tab, works the ${n} ticked tickets one after another in key order (${batchRows.value.map((t) => t.key).join(', ')}) — each on its own hand-off. For small tasks and decision tickets; not the orchestrator${hitl ? `. ${hitl} HITL — it will stop and ask you in that pane` : ''}`
 })
 async function runInOneSession() {
@@ -270,6 +278,16 @@ async function runInOneSession() {
   picked.value = new Set()
 }
 
+// ── Copy up — the ticked cards of a build into a plan or research project ──
+// Copying writes nothing on the build, so it is offered under auto mode too;
+// the copied cards stay ticked-off here (CopyUpModal, ~/utils/planningWork.ts).
+const copyUpOpen = ref(false)
+const canCopyUp = computed(() => mode.value === 'standard' && !!props.project && !props.project.share && !!props.project.repo)
+const copyUpRows = computed(() => pickedFrontier.value.filter((t) => !isCopiedUp(t)))
+function copiedUp() {
+  picked.value = new Set()
+}
+
 // ── Run as loop — one jButton loop over the same rows ──
 // Implement → merge → review → fix, once, then auto turns itself off. Only the
 // AFK rows go in: the loop never dispatches HITL work.
@@ -277,7 +295,7 @@ const { busy: autoBusy, runLoop } = useAutoLoop()
 // A review project's findings filed HITL become AFK as the loop starts
 // (releasedFindingLabels — the server does it), so those count as loop rows.
 const loopable = (t: Ticket) =>
-  !isPaused(t) && !isHitl(mode.value === 'prreview' ? { labels: releasedFindingLabels(t) as string[] } : t)
+  !heldFromAgents(mode.value, mode.value === 'prreview' ? { labels: releasedFindingLabels(t) as string[], title: t.title } : t)
 const loopRows = computed(() => runRows.value.filter(loopable))
 const loopBlocker = computed(() => {
   const p = props.project
@@ -320,7 +338,7 @@ function dispatchFor(t: Ticket) {
     custom: isCustomPrompt(t, mode.value),
     copied: copied.value === t.id,
     dispatching: dispatching.value === t.id,
-    herdr: herdrUp.value && !(autoOn.value && !isHitl(t) && !isPaused(t)),
+    herdr: herdrUp.value && !(autoOn.value && !heldFromAgents(mode.value, t)),
   }
 }
 </script>
@@ -369,7 +387,7 @@ function dispatchFor(t: Ticket) {
             aria-label="Where the hand-off prompt points its PR"
           />
           <template v-if="autoOn">
-            <UTooltip v-if="project?.auto?.research && !lean" text="The research run is working through this project's tickets — it starts each one itself, so the launch buttons wait until it ends">
+            <UTooltip v-if="project?.auto?.queue === 'research' && !lean" text="The research run is working through this project's tickets — it starts each one itself, so the launch buttons wait until it ends">
               <UBadge color="success" variant="subtle" icon="i-lucide-telescope">Research run</UBadge>
             </UTooltip>
             <UTooltip v-else-if="!lean" text="Auto mode is driving this project — the jButton dispatches the frontier each loop">
@@ -420,6 +438,12 @@ function dispatchFor(t: Ticket) {
             >
               {{ pickedFrontier.length ? 'Loop selected' : 'Loop frontier' }} ({{ loopRows.length }})
             </UButton>
+          </UTooltip>
+          <UTooltip
+            v-if="canCopyUp && copyUpRows.length"
+            text="Copy the ticked tickets into a new or existing plan (as Figure-outs) or research project (as questions). Nothing on this build changes; the plan's last step amends each one still open with its decision"
+          >
+            <UButton icon="i-lucide-copy" color="neutral" variant="soft" size="xs" @click="copyUpOpen = true">Copy up ({{ copyUpRows.length }})</UButton>
           </UTooltip>
         </template>
         <HerdrTabChips v-if="project && !lean" :project="project" />
@@ -479,6 +503,14 @@ function dispatchFor(t: Ticket) {
         <span class="truncate" :class="stateOf(t) === 'frontier' ? 'font-medium' : ''">{{ t.title }}</span>
         <UBadge v-if="t.status === 'merged'" color="secondary" variant="subtle" size="sm" class="shrink-0" icon="i-lucide-git-merge">Merged</UBadge>
         <TicketTags :ticket="t" hide-afk />
+        <!-- A span, not a link: the digest row is a <button>, which can't hold one -->
+        <span
+          v-if="t.decisionDoc"
+          class="inline-flex shrink-0 items-center gap-1 rounded border border-primary/30 px-1.5 py-0.5 font-mono text-xs text-primary"
+          :title="`The decision doc ${t.key} ended in`"
+        >
+          <UIcon name="i-lucide-file-check" class="size-3" />{{ t.decisionDoc.docKey }}
+        </span>
         <span v-if="t.assignee" class="shrink-0 text-xs text-info">{{ t.assignee }}</span>
         <template v-if="stateOf(t) === 'blocked' && blockersOf(t).length">
           <span class="ml-auto shrink-0 text-xs text-muted">blocked by</span>
@@ -572,6 +604,15 @@ function dispatchFor(t: Ticket) {
                 <span class="truncate text-sm">{{ t.title }}</span>
                 <UBadge v-if="t.status === 'merged'" color="secondary" variant="subtle" size="sm" class="shrink-0" icon="i-lucide-git-merge">Merged</UBadge>
                 <TicketTags :ticket="t" />
+                <NuxtLink
+                  v-if="t.decisionDoc"
+                  :to="decisionDocLink(t)"
+                  class="inline-flex shrink-0 items-center gap-1 rounded border border-primary/30 px-1.5 py-0.5 font-mono text-xs text-primary hover:bg-primary/10"
+                  :title="`The decision doc ${t.key} ended in`"
+                  @click.stop
+                >
+                  <UIcon name="i-lucide-file-check" class="size-3" />{{ t.decisionDoc.docKey }}
+                </NuxtLink>
                 <template v-if="g.key === 'blocked' && blockersOf(t).length">
                   <span class="ml-auto shrink-0 text-xs text-muted">blocked by</span>
                   <UBadge
@@ -609,5 +650,6 @@ function dispatchFor(t: Ticket) {
         <div class="jx-prose jx-prose-sm max-h-[70vh] overflow-y-auto" v-html="renderedBody" />
       </template>
     </UModal>
+    <CopyUpModal v-if="canCopyUp && project" v-model:open="copyUpOpen" :project="project" :tickets="copyUpRows" @copied="copiedUp" />
   </section>
 </template>

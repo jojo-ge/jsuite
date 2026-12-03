@@ -4,8 +4,11 @@
 //
 //   triage review     the human picks findings in the Review tab; each becomes
 //                     an AFK bug ticket on the review's own project
-//   consensus review  the consensus session files the agreed findings into the
-//                     loop's project (it always did)
+//   consensus review  the consensus session hands the agreed in-scope findings
+//                     back and the server files them on the loop's project —
+//                     matching its open finding tickets, as a rerun does,
+//                     so a later review re-raising a slice review's open
+//                     finding updates that ticket instead of duplicating it
 //   agreement review  a PR review project's run: every verified finding is
 //                     filed on the project by the server as the consensus
 //                     session hands it back. A rerun matches the project's
@@ -20,7 +23,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/reviewFindings.test.ts. The store side is
 // server/utils/reviewTickets.ts.
-import type { Finding, Review, Severity } from './reviewTypes'
+import { SEVERITIES, type Finding, type Review, type Severity } from './reviewTypes'
 import { draftError, isDraftTicket } from './ticketPlan'
 import { monitorRecordError } from './monitors'
 
@@ -28,12 +31,20 @@ import { monitorRecordError } from './monitors'
 export const FINDING_LABEL = 'review:finding'
 /** Stamped on a finding ticket once it has been posted to the PR. */
 export const POSTED_LABEL = 'pr:posted'
+/** The acceptance criterion a finding ticket filed as work carries when nothing more specific was sent. */
+export const FINDING_ACCEPTANCE = 'The failure scenario described above no longer occurs, and a test covers it'
 
 /** What a finding ticket records about its finding (`ticket.finding`). */
 export interface TicketFinding {
   /** The review that last raised it, and its id there (f1, f2, …). */
   review: string
   id: string
+  /**
+   * Every review that raised it, oldest first — set once a second review
+   * matched it (a rerun, a later consensus review); absent, `review` is the
+   * only one. Read it with findingReviews.
+   */
+  reviews?: string[]
   severity: Severity
   category: string
   file?: string
@@ -55,6 +66,45 @@ type Labelled = { labels: readonly string[]; finding?: unknown; plannedFor?: str
 /** A ticket a review finding became. */
 export const isFindingTicket = (t: Labelled) => !!t.finding || t.labels.includes(FINDING_LABEL)
 
+/** An architecture pass's mandatory finding (`category: architecture`): AFK work the loop fixes before the regular reviewers run. */
+export const ARCHITECTURE_LABEL = 'review:architecture'
+/** An architecture pass's advisory finding (`category: technical`): HITL, for the human to decide; the loop leaves it alone. */
+export const ADVISORY_LABEL = 'review:advisory'
+
+/**
+ * Which kind of finding a consensus review's ticket is: a regular pass's
+ * (`finding`), or an architecture pass's `mandatory` or `advisory` one. A
+ * finding only ever matches an open ticket of its own kind.
+ */
+export type ConsensusFindingKind = 'finding' | 'mandatory' | 'advisory'
+
+/** Each kind's tickets: the label that marks them, and their agency when filed — only an advisory one is the human's. */
+export const FINDING_KINDS: Record<ConsensusFindingKind, { label: string; agency: 'afk' | 'hitl' }> = {
+  finding: { label: FINDING_LABEL, agency: 'afk' },
+  mandatory: { label: ARCHITECTURE_LABEL, agency: 'afk' },
+  advisory: { label: ADVISORY_LABEL, agency: 'hitl' },
+}
+
+/**
+ * An architecture pass finding's kind, as its session hands it back: the
+ * `kind` it sent, else its category's — `architecture` → mandatory, anything
+ * else advisory (a finding the session didn't place is the human's to decide,
+ * never refused: one stray finding must not hold the loop's review). Null
+ * only when the kind sent is neither.
+ */
+export function architectureFindingKind(sent: unknown, category: string): 'mandatory' | 'advisory' | null {
+  if (sent === 'mandatory' || sent === 'advisory') return sent
+  if (sent !== undefined && sent !== null && sent !== '') return null
+  return category === 'architecture' ? 'mandatory' : 'advisory'
+}
+
+/** A ticket's consensus finding kind, by its label — null when it is no finding ticket. The architecture labels win over a finding record. */
+export function findingTicketKind(t: Labelled): ConsensusFindingKind | null {
+  if (t.labels.includes(ARCHITECTURE_LABEL)) return 'mandatory'
+  if (t.labels.includes(ADVISORY_LABEL)) return 'advisory'
+  return isFindingTicket(t) ? 'finding' : null
+}
+
 /**
  * The record-only rule: a plan review project reviews a plan before its
  * builds run, so every ticket on it is a record — a finding the review filed,
@@ -70,7 +120,7 @@ export const isFindingTicket = (t: Labelled) => !!t.finding || t.labels.includes
  */
 export const isRecordOnly = (t: Labelled, projectMode: string | null | undefined) => isDraftTicket(t) || isRecordOnlyMode(projectMode)
 
-/** The modes whose every ticket is a record: a plan review's (a plan, before its builds run) and a monitor run's (what the run found). */
+/** The modes whose every ticket is a record: a retired plan review project's (what its review found in a plan) and a monitor run's (what the run found). A plan's own review files decisions on the plan instead — work, not records. */
 export const isRecordOnlyMode = (mode: string | null | undefined) => mode === 'planreview' || mode === 'monitor'
 
 /** Why a ticket can't be dispatched — it is record-only — or '' when the rule doesn't apply. */
@@ -79,7 +129,7 @@ export function recordOnlyError(ticket: Labelled & { key: string }, project: { k
   if (isDraftTicket(ticket)) return draftError(ticket, project)
   if (project?.mode === 'monitor') return monitorRecordError(ticket, project)
   return isFindingTicket(ticket)
-    ? `${ticket.key} is a review finding on ${project!.key} — a record of what the review found in the plan, not work: it has no hand-off and is never dispatched (Send back makes it a decision ticket on the plan)`
+    ? `${ticket.key} is a review finding on ${project!.key} — a record of what the review found in the plan, not work: it has no hand-off and is never dispatched (plan review projects are retired — the plan reviews itself now, and its findings land on it as decision tickets)`
     : `${ticket.key} is a note on ${project!.key}, a plan review project — its tickets record what the review found in a plan, they are not work: it has no hand-off and is never dispatched`
 }
 
@@ -202,11 +252,25 @@ export function planFindingTickets(input: { reviewKey: string; findings: Matchab
 
 // ── What a finding ticket carries ───────────────────────────────────────────
 
-/** The record a ticket keeps of its finding. `was` is the ticket's earlier record: its posted stamp survives a rerun. */
-export function findingRecord(reviewKey: string, f: Finding, was?: TicketFinding): TicketFinding {
+/** Every review that raised a finding ticket's finding, oldest first. */
+export const findingReviews = (f: Pick<TicketFinding, 'review' | 'reviews'>): string[] => f.reviews ?? (f.review ? [f.review] : [])
+
+/**
+ * The record a ticket keeps of its finding. `was` is the ticket's earlier
+ * record: its posted stamp survives a rerun, and the reviews that raised it
+ * before are kept, this one appended.
+ */
+export function findingRecord(
+  reviewKey: string,
+  f: Pick<Finding, 'id' | 'severity' | 'category' | 'file' | 'line' | 'scope' | 'verdict' | 'verification'>,
+  was?: Pick<TicketFinding, 'review' | 'reviews' | 'postedAt' | 'postedUrl'>,
+): TicketFinding {
+  const before = was ? findingReviews(was) : []
+  const reviews = before.includes(reviewKey) ? before : [...before, reviewKey]
   return {
     review: reviewKey,
     id: f.id,
+    ...(reviews.length > 1 ? { reviews } : {}),
     severity: f.severity,
     category: f.category,
     ...(f.file ? { file: f.file } : {}),
@@ -215,6 +279,29 @@ export function findingRecord(reviewKey: string, f: Finding, was?: TicketFinding
     ...(f.verdict ? { verdict: f.verdict } : {}),
     ...(f.verification ? { verification: f.verification } : {}),
     ...(was?.postedAt ? { postedAt: was.postedAt, ...(was.postedUrl ? { postedUrl: was.postedUrl } : {}) } : {}),
+  }
+}
+
+/**
+ * What a finding ticket filed before tickets kept a finding record (a
+ * consensus session's /api/import) says of its finding — read off its
+ * `severity:`/`category:` labels, its description's `**Where:**` line and the
+ * review its footer links — so the matcher can place it.
+ */
+export function ticketFindingOf(t: { labels: readonly string[]; description: string; finding?: TicketFinding | null }): TicketFinding {
+  if (t.finding) return t.finding
+  const label = (prefix: string) => t.labels.find((l) => l.startsWith(prefix))?.slice(prefix.length)
+  const severity = label('severity:')
+  const category = label('category:')
+  const where = /\*\*Where:\*\* `([^`:]+)(?::(\d+))?`/.exec(t.description)
+  const review = /\/reviews\/([A-Za-z0-9_-]+)\)/.exec(t.description)?.[1] ?? ''
+  return {
+    review,
+    id: '',
+    severity: SEVERITIES.includes(severity as Severity) ? (severity as Severity) : 'medium',
+    category: category ?? '',
+    ...(where ? { file: where[1] } : {}),
+    ...(where?.[2] ? { line: Number(where[2]) } : {}),
   }
 }
 
@@ -230,7 +317,7 @@ const OWNED_LABEL = /^(severity|category|scope|verdict):/
  * loop leaves it alone. Anything else on `keep` (the ticket's current labels)
  * that the finding doesn't own stays.
  */
-export function findingLabels(f: Finding, opts: { recordOnly: boolean; fixable?: boolean; keep?: readonly string[] }): string[] {
+export function findingLabels(f: Pick<Finding, 'severity' | 'category' | 'scope' | 'verdict'>, opts: { recordOnly: boolean; fixable?: boolean; keep?: readonly string[] }): string[] {
   const own = [
     opts.recordOnly && !(opts.fixable && f.scope !== 'out') ? 'hitl' : 'afk',
     'jreview',

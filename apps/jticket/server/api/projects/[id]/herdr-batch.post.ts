@@ -1,3 +1,5 @@
+import { waitsOnHuman } from '../../../../app/utils/prompts'
+
 // Dispatch several tickets into ONE claude session — the board's One session
 // button. A new single-pane tab in the project's workspace
 // ('PROJ-n · batch · TICK-3, TICK-4 …') running the batch prompt the client
@@ -27,7 +29,7 @@ export default defineEventHandler(async (event) => {
     if (!t) throw createError({ statusCode: 404, statusMessage: `ticket not found: ${ref}` })
     return t
   })
-  const refused = tickets.some((t) => !isHitl(t)) ? handDispatchRefusal(project, 'batch') : null
+  const refused = tickets.some((t) => !waitsOnHuman(project.mode, t)) ? handDispatchRefusal(project, 'batch') : null
   if (refused) throw createError({ statusCode: 409, statusMessage: refused })
   return dispatchBatchSession(store, project, tickets, prompt)
 })

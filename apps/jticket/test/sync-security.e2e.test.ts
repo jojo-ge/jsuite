@@ -84,7 +84,7 @@ let projectB: { id: string }
 
 describe('sync security — HTTP surface', () => {
   it('sets up a shared pair with one synced ticket', async () => {
-    projectA = await ok(A, 'POST', '/api/projects', { title: 'Cart rework', description: 'the plan' })
+    projectA = await ok(A, 'POST', '/api/projects', { mode: 'standard', title: 'Cart rework', description: 'the plan' })
     await ok(A, 'POST', '/api/tickets', {
       title: 'Persist the cart',
       projectId: projectA.id,

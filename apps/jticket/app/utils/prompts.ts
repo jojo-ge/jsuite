@@ -20,6 +20,7 @@
 
 import type { Project, ProjectMode, Ticket } from '../composables/useTracker'
 import type { ProjectVars } from './projectVars'
+import type { CopySource } from './planningWork'
 
 export const PROMPT_KINDS = [
   'standard:local',
@@ -39,6 +40,7 @@ export const PROMPT_KINDS = [
   'fleet:setup',
   'runplan:build',
   'ticketplan:build',
+  'ticketplan:ready',
   'retro',
   'monitor:discover',
   'monitor:setup',
@@ -87,6 +89,7 @@ const FLEET_SETUP_VARS = ['repo', 'fleetRecord', 'worktreeGuide'] as const
 const CONNECT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const BUILD_PLAN_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const TICKET_PLAN_VARS = ['projectKey', 'projectTitle', 'repo'] as const
+const PLAN_READY_VARS = ['projectKey', 'projectTitle', 'repo', 'worktreeGuide'] as const
 const RETRO_VARS = ['projectKey', 'projectTitle', 'repo'] as const
 const RESEARCH_OUTCOME_VARS = ['projectKey', 'projectTitle', 'repo'] as const
 const BATCH_VARS = ['keys','handoffs', 'projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
@@ -185,12 +188,13 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     template:
       '/jimplement {key} in a worktree and open a PR to the integration branch. When done tear down the worktree.',
   },
-  // A HITL decision ticket on a standard board: there is no code to write, so
+  // A Figure-out ticket — a HITL decision, or titled "Figure out: …" — on a
+  // build or PR review board: there is no code to write, so
   // the hand-off picker doesn't apply — the session interviews the human in
   // its herdr pane and records what was decided. No branch is cut for it.
   'standard:decision': {
     label: 'Decision grilling',
-    hint: 'A HITL decision ticket in a build project — an interview in the herdr terminal, whatever the hand-off picker says.',
+    hint: 'A Figure-out ticket in a build project — a HITL decision, or titled "Figure out: …" — an interview in the herdr terminal, whatever the hand-off picker says.',
     group: 'Build',
     level: 'ticket',
     command: '/grilling',
@@ -241,7 +245,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   },
   plan: {
     label: 'Plan ticket',
-    hint: 'Every ticket in a plan project — research, prototypes, grillings.',
+    hint: 'Every ticket in a plan project — Figure-out bundles, each grilled into a decision doc.',
     group: 'Plan',
     level: 'ticket',
     command: '/jplan',
@@ -392,7 +396,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     template: [
       "/jrunplan {projectKey} — build {projectKey} ({projectTitle})'s run plan.",
       'Read the project, its docs and every open ticket (GET http://localhost:43000/api/projects/{projectKey}, /api/docs?projectId={projectKey}, /api/tickets?projectId={projectKey}), then the code in {repo} (integration branch {integrationBranch}; worktree guide {worktreeGuide}) to judge what each ticket touches and how heavy it is.',
-      'Group related small tickets under orchestrators and give heavy ones their own agent; pick the model and effort per agent to match the work; put merges where later tickets build on earlier ones; place reviews sparingly — a few implement steps and a good number of landed tickets between them, scaled to the project, always one at the end — and a gate only where a human must look.',
+      'Group related small tickets under orchestrators and give heavy ones their own agent; pick the model and effort per agent to match the work; put merges where later tickets build on earlier ones; place reviews sparingly — a few implement steps and a good number of landed tickets between them, scaled to the project, between slices only: the engine ends a finished build with its own whole-branch review, so never one as the last step — and a gate only where a human must look.',
       "Record a prediction for every ticket you place (weight, minutes, risk, why — its step's predictions): the run is scored against it.",
       "First size the project's one roll-up PR: when its open work is past what a person can review in one sitting (about 800 changed lines or 30 files) and can be cut where everything before the cut would run on production on its own, propose splitting it into stacked builds with the AskUserQuestion tool and wait for my answer — apply the split (POST http://localhost:43000/api/projects/{projectKey}/run-plan/split) only if I accept it, then plan what stays in this project.",
       'Save with PUT http://localhost:43000/api/projects/{projectKey}/run-plan until it reports no problems, then POST http://localhost:43000/api/projects/{projectKey}/run-plan/built.',
@@ -404,18 +408,43 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   // the human edits the drafts and approves; nothing is created or started.
   'ticketplan:build': {
     label: 'Draft the ticket plan',
-    hint: "A plan project's Ticket plan button — one session writes the spec, drafts the build tickets and proposes the builds and reviews they go into. A codebase or project override is where to say \"keep builds under 400 lines\" or \"always review\".",
+    hint: "A plan project's Ticket plan button — one session writes the spec, drafts the build tickets and proposes the builds they go into. A codebase or project override is where to say \"keep builds under 400 lines\".",
     group: 'Plan',
     level: 'project',
     command: '/jplan-to-jtickets',
     vars: TICKET_PLAN_VARS,
     template: [
       "/jplan-to-jtickets {projectKey} — turn the plan {projectKey} ({projectTitle}) into a ticket plan.",
-      'Read the map, every resolved ticket and the plan\'s docs (GET http://localhost:43000/api/projects/{projectKey}, /api/docs?projectId={projectKey}), then the code in {repo}.',
-      'Write the spec as a doc on {projectKey}, draft the build tickets on {projectKey} with plannedFor set to the proposed build each belongs to, and propose the graph\'s shape: builds sized so a person can review each roll-up PR in one sitting (split a large one into stacked builds), a Review after every build unless it is trivial, and a plan review first when the plan is large or risky.',
+      'Read the map, every resolved ticket, the plan\'s decision docs (GET http://localhost:43000/api/projects/{projectKey}/ticket-plan → decisions) and its other docs (GET http://localhost:43000/api/projects/{projectKey}, /api/docs?projectId={projectKey}), then the code in {repo}.',
+      'Write the spec as a doc on {projectKey} citing each decision doc it builds on, draft the build tickets on {projectKey}, each naming the decision docs it implements, with plannedFor set to the proposed build it belongs to, and propose the graph\'s shape: builds sized so a person can review each roll-up PR in one sitting (split a large one into stacked builds) — no Review or Plan review nodes: a build reviews its own work in its run.',
       'Propose only — create no build projects and start nothing.',
-      'Check GET http://localhost:43000/api/projects/{projectKey}/ticket-plan until its warnings are the ones you mean, then POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/built.',
+      'Draft no work resting on a Figure-out still open — leave it out.',
+      'Check GET http://localhost:43000/api/projects/{projectKey}/ticket-plan until its warnings are the ones you mean, then POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/built with a summary that names every Figure-out still open as work left out.',
       "Don't ask questions — nobody is watching this pane.",
+    ].join(' '),
+  },
+  // A plan's last step, after Approve: jTicket has cut the builds' branches;
+  // one session writes an ADR per decision doc (jTicket commits them onto
+  // every build that starts now), amends the build tickets the plan was copied up
+  // from (app/utils/planningWork.ts) and, last, asks the human for each
+  // starting build's slot, which jTicket sets and connects (app/utils/planReady.ts).
+  'ticketplan:ready': {
+    label: "Ready the plan's builds",
+    hint: "After Approve — one session writes an ADR per decision doc onto each build that starts now, amends each build ticket still open that the plan was copied up from with the decision that covers it, then asks you for a slot for each build that can start now and connects its worktree. A codebase or project override is where to say where ADRs go or how they are numbered.",
+    group: 'Plan',
+    level: 'project',
+    command: 'Ready builds',
+    vars: PLAN_READY_VARS,
+    template: [
+      "Ready the builds the plan {projectKey} ({projectTitle}) approved, so each can start the moment the plan is done.",
+      'jTicket has cut their integration branches already: GET http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready shows each build — its branch, what it stacks on, what failed and why — the plan\'s decision docs and the builds the ADRs go on (adrBuilds).',
+      "1. ADRs. Read each decision doc (GET http://localhost:43000/api/documents/DOC-n) and how the codebase in {repo} keeps ADRs (an existing docs/adr or docs/decisions folder, its numbering and template; none → docs/adr/NNNN-<slug>.md). Write one ADR per decision doc — context, decision, the options rejected, consequences — each linking back to its doc's url. Write nothing in the repo yourself: POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/adrs {files: [{doc, path, content}]} and jTicket commits the same ADRs onto every build that starts now (adrBuilds) and pushes each; fix what a 400 or 409 names and send again — a retry commits nothing new onto a branch that carries them, and a decision whose ADR an earlier round committed keeps that ADR (its path and content, named in the answer's reused) whatever you send for it, so never renumber or re-path an ADR to get past a 409: another path is only for a path that holds something else. The answer's builds say how each went; name any that failed, with why, in the report. With no decision docs, or no build to carry them (adrBuilds is empty), skip this step and say why in the report.",
+      "2. The build tickets this plan was copied up from: `sources` in the same answer — each build ticket still open that one of the plan's tickets was copied from, with that copy and the copy's decision doc (doc null: read the copy's resolution instead). For each, read the decision that covers it and POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/amend {ticket: <its key>, comment, description?, acceptanceCriteria?}: the comment says in a few lines what was decided for this ticket (jTicket adds the link to the decision doc); send description and acceptanceCriteria, each rewritten whole, only where the decision changes the work. Leave its status, labels and blockers alone. With no sources, skip this step.",
+      "3. Slots, last. With no build that starts now, skip this step. Read the codebase's worktree guide ({worktreeGuide}) for the project variable that names a build's environment and the values it takes. With no guide, or one that names no such variable, set none: POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/slot {project: <build key>, value: \"\", why} for each build that starts now, why saying what is missing.",
+      "Otherwise GET http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready?slotVar=<name>&slots=<the values it takes, comma-separated>: each build with startsNow carries its slots, the proposed one first — when slots.why says there are none (no fleet record), set none as above with that why and ask nothing. As the very last thing, ask me with the AskUserQuestion tool, one question per such build: the proposed slot (with its why), the other free or idle ones, then \"No slot yet\", then the held ones with who holds them — with nothing free or idle, \"No slot yet\" first.",
+      "For each answer POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/slot {project, slotVar, value} (value \"\" = no slot yet, with why) — jTicket sets the variable and connects the worktree through the cut-and-connect path.",
+      "4. POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/report {summary} — what was readied and which build tickets were amended, and every build left without a branch, a slot or a connect, with why.",
+      'Ask nothing but the slot questions, and start no build, run or ticket.',
     ].join(' '),
   },
   // The project page's Mark done button: one session on the global /retro
@@ -604,7 +633,8 @@ export function ticketPromptVars(
 // The same branching the dispatch used to do inline: a project's mode picks
 // the family.
 // Standard mode is the only one the hand-off picker applies to — and there a
-// HITL decision ticket skips it: a decision is settled by an interview, not a PR.
+// Figure-out ticket (a HITL decision, or titled "Figure out: …") skips it: a
+// decision is settled by an interview, not a PR. So does a PR review project's.
 // A PR review project's tickets are fixed locally whatever the picker says
 // (`review:fix`): its branch is a mirror of someone's PR head, never pushed.
 // A research project's tickets are researched (`research`, /jresearch): read-only,
@@ -613,14 +643,55 @@ export function ticketPromptVars(
 // are never handed off (isRecordOnly in reviewFindings.ts), so what this
 // answers for one is never fired.
 
-/** A decision the human has to make: its hand-off is a grilling, and it gets no branch. */
-export function isDecisionGrilling(ticket: Pick<Ticket, 'labels'> & { type?: Ticket['type'] }): boolean {
-  return ticket.type === 'decision' && ticket.labels.includes('hitl')
+type GrillingTicket = Pick<Ticket, 'labels'> & { type?: Ticket['type']; title?: string }
+
+const FIGURE_OUT = /^\s*figure[\s-]*out\s*:/i
+
+/** Titled "Figure out: …" — decisions still to be made, whatever its type or agency. */
+export function isFigureOut(ticket: { title?: string }): boolean {
+  return FIGURE_OUT.test(ticket.title ?? '')
+}
+
+/**
+ * A Figure-out ticket — decisions the human has to make: a HITL `decision`
+ * ticket, or one titled "Figure out: …" whatever its type or agency. Its
+ * hand-off is a grilling, and it gets no branch, worktree or PR.
+ */
+export function isDecisionGrilling(ticket: GrillingTicket): boolean {
+  return isFigureOut(ticket) || (ticket.type === 'decision' && ticket.labels.includes('hitl'))
+}
+
+/**
+ * The human's to work, never the auto loop's: a HITL ticket, or a Figure-out
+ * ticket even when it is tagged AFK — a build waits on it, with its Launch
+ * button, as it does on any HITL ticket, and never hands it to /jimplement.
+ */
+export function isHumanWork(ticket: { labels?: readonly string[]; title?: string }): boolean {
+  return (ticket.labels ?? []).includes('hitl') || isFigureOut(ticket)
+}
+
+/**
+ * Whether a ticket of a project in `mode` is the human's to work — the one
+ * rule the engine, the dispatch routes and the pages share. Only a HITL tag
+ * makes a research project's ticket the human's: a "Figure out: …" title is a
+ * question to research there, and its run dispatches it. Everywhere else it is
+ * `isHumanWork`. Leaves paused tickets out — `heldFromAgents` adds them.
+ */
+export function waitsOnHuman(mode: ProjectMode | null | undefined, ticket: { labels?: readonly string[]; title?: string }): boolean {
+  return mode === 'research' ? (ticket.labels ?? []).includes('hitl') : isHumanWork(ticket)
+}
+
+/**
+ * What a run never hands an agent and waits on instead: the human's work
+ * (`waitsOnHuman`), or a ticket paused by hand until the label comes off.
+ */
+export function heldFromAgents(mode: ProjectMode | null | undefined, ticket: { labels?: readonly string[]; title?: string }): boolean {
+  return waitsOnHuman(mode, ticket) || (ticket.labels ?? []).includes('paused')
 }
 
 export function promptKindFor(
   mode: ProjectMode,
-  ticket: Pick<Ticket, 'labels'> & { type?: Ticket['type'] },
+  ticket: GrillingTicket,
   target: 'local' | 'master' | 'integration',
 ): PromptKind {
   if (mode === 'plan') return 'plan'
@@ -748,6 +819,16 @@ export function resolveTicketPlanPrompt(
   return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)
 }
 
+/** A plan's readying session after Approve (`ticketplan:ready`) — layers 2–5, a project-level hand-off with no ticket. */
+export function resolvePlanReadyPrompt(
+  project: ProjectForPrompt,
+  defaults: PromptOverrides,
+  codebase?: CodebasePrompts,
+): string {
+  const { template } = promptTemplateFor('ticketplan:ready', project, defaults, codebase)
+  return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)
+}
+
 /** The Mark done button's retro — layers 2–5, like the run plan's Build (a project-level hand-off with no ticket). */
 export function resolveRetroPrompt(
   project: ProjectForPrompt,
@@ -769,9 +850,29 @@ export function resolveResearchOutcomePrompt(
   defaults: PromptOverrides,
   codebase: CodebasePrompts | undefined,
   sessionId: string,
+  sources: readonly CopySource[] = [],
 ): string {
   const { template } = promptTemplateFor('research:outcome', project, defaults, codebase)
-  return `${withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)} ${outcomeSessionNote(sessionId)}`
+  const amend = outcomeSourcesNote(project.key, sources)
+  return `${withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)}${amend ? ` ${amend}` : ''} ${outcomeSessionNote(sessionId)}`
+}
+
+/**
+ * The outcome prompt's amend step, after every layer so no override drops it:
+ * the build tickets the research's questions were copied up from, still open
+ * (researchCopySources), each with its copy's findings document, and the one
+ * endpoint that amends them. '' when there are none.
+ */
+export function outcomeSourcesNote(projectKey: string, sources: readonly CopySource[]): string {
+  if (!sources.length) return ''
+  const list = sources
+    .map((s) => `${s.ticketKey} on ${s.buildKey}, copied up as ${s.copy.ticketKey} — ${s.doc ? `findings ${s.doc.docKey}` : `no findings document: read ${s.copy.ticketKey}'s resolution`}`)
+    .join('; ')
+  return [
+    `Before you report, amend the build tickets this research was copied up from, still open: ${list}.`,
+    `For each, read the findings that cover it and POST http://localhost:43000/api/projects/${projectKey}/outcome/amend {ticket: <its key>, comment, description?, acceptanceCriteria?}: the comment says in a few lines what the research found for this ticket (jTicket adds the link to the findings document); send description and acceptanceCriteria, each rewritten whole, only where the findings change the work.`,
+    'Leave its status, labels and blockers alone.',
+  ].join(' ')
 }
 
 /** The outcome prompt's last sentence: the session's id, to send back in its report. */

@@ -35,6 +35,20 @@
 //                  'outcome'-labelled doc, then reports back
 //                  (POST …/auto/outcome-report); the Graphs page shows it
 //
+// The final review: a build whose run is about to end with nothing left to do
+// — the jButton out of work, a run plan past its last step with no open AFK
+// ticket — is reviewed whole first (finalReviewDue). One review of the
+// integration branch against its base (`world.base`: where the branch's own
+// work starts, the slice base for a stacked build), the kind a run plan's
+// review step runs with the architecture pass on (FINAL_REVIEW): arch-reviewing
+// → arch-fixing → arch-merging → reviewing → fixing → merging-fixes, with
+// `final` set for as long as it runs. Its AFK findings are fixed and merged; a
+// HITL finding stays open and holds nothing. Then the run ends the way it was
+// going to — the outcome report if no ticket was open, and the push — and what
+// it reviewed is kept as `finalReview`. A one-loop run and a run asked to stop
+// are not a finished build: they end without it. Nothing landed since the
+// last one (`finalReview.tip`) → it is not run again.
+//
 // A PR review project runs the same loop over its findings (world.
 // reviewProject): the fixes are local PRs merged into its mirror of the PR
 // head, which nothing pushes. Its HITL tickets are findings left for the
@@ -121,8 +135,15 @@
 // to — so Continue plan picks the saved plan up from that step with the same
 // checkpoints, instead of starting from the top (resumePlanRun).
 //
+// Queue runs: auto mode with `queue` set — one 'implementing' phase over a
+// frozen set, and nothing after it. What differs by kind is one table,
+// QUEUE_POLICY (sessions at once, branchless, ships, check-ins, what a gone
+// session leaves, who owns the AFK tickets, what it waits on the human for,
+// its step); the server's hand-off text and runner pins are QUEUE_SESSIONS in
+// server/utils/autoLoop.ts. Two kinds:
+//
 // Research runs (a research project's Run research button — app/utils/
-// researchRun.ts): auto mode with `research` set, on the same tick, queue and
+// researchRun.ts): `queue: 'research'`, on the same tick, queue and
 // watchdog. It is one 'implementing' phase and nothing else: the run starts
 // already in it, over every ticket open at that moment (`tickets`, frozen —
 // one filed later is never this run's), each on the /jresearch hand-off, at
@@ -133,6 +154,17 @@
 // stop asked for starts no further ticket and ends the run once the sessions
 // in flight have finished.
 //
+// Figure-out queues (a plan project's Grill Figure-outs button — app/utils/
+// figureOutRun.ts): `queue: 'figure-out'`, on the same tick and
+// watchdog. Like a research run it is one 'implementing' phase over a frozen
+// set — the plan's Figure-out tickets open when it started, in key order — and
+// nothing follows it. Unlike one, its tickets are the human's: each is a
+// grilling on the plan's /jplan hand-off, so they go out ONE at a time, and a
+// session seen stopped is asking the human, never checked in with. A session
+// gone with its ticket open leaves the ticket open for the human — held, like
+// a research ticket at the findings gate — and the queue moves on
+// (`figureOutStep`).
+//
 // Cleanup: after every step that ends a phase, the loop closes the herdr
 // panes it's finished with (panesToClean) so they don't stack up.
 //
@@ -140,10 +172,13 @@
 // survives a restart and every change reaches the page over /api/stream.
 
 import {
+  ARCH_DEFAULT,
   DEFAULT_DISPATCH,
   GROUP_MIN,
   PLAN_BUDGET_MAX,
   PLAN_ORCHESTRATORS_MAX,
+  PLAN_REVIEWERS_DEFAULT,
+  REVIEW_DEFAULT,
   STEP_SESSIONS_MAX,
   coerceDispatch,
   coerceMergeVerify,
@@ -162,6 +197,7 @@ import {
   type PlanModel,
   type PlanStep,
   type PlanStepKind,
+  type ReviewSetting,
   type RunPlan,
   type Runner,
 } from './runPlan'
@@ -197,6 +233,26 @@ export const AUTO_PHASES: ReadonlyArray<{ phase: Exclude<AutoPhase, 'idle'>; lab
 
 /** The once-per-project last phase — shown in place of the loop stepper while it runs. */
 export const REPORT_PHASE = { phase: 'reporting', label: 'Outcome report' } as const
+
+/**
+ * The final review's reviewers: a run plan's review step as it comes, with
+ * the architectural & technical reviewer on.
+ */
+export const FINAL_REVIEW: ReviewSetting & { arch: Runner } = { ...REVIEW_DEFAULT, arch: { ...ARCH_DEFAULT } }
+export const FINAL_REVIEWERS = PLAN_REVIEWERS_DEFAULT
+
+/** A run plan the engine closes with its final review once it finishes: one that implements anything. The Run setup tab draws it after the last step. */
+export const planHasFinalReview = (plan: { steps: ReadonlyArray<{ kind: string }> }): boolean => plan.steps.some((s) => s.kind === 'implement')
+
+/** The final review's phases, in order — the stepper shown while `final` is set. */
+export const FINAL_REVIEW_PHASES: ReadonlyArray<{ phase: Exclude<AutoPhase, 'idle'>; label: string }> = [
+  { phase: 'arch-reviewing', label: 'Architecture review' },
+  { phase: 'arch-fixing', label: 'Fix' },
+  { phase: 'arch-merging', label: 'Merge' },
+  { phase: 'reviewing', label: 'Review' },
+  { phase: 'fixing', label: 'Fix' },
+  { phase: 'merging-fixes', label: 'Merge fixes' },
+]
 
 /** The label that marks a project's outcome report among its docs. */
 export const OUTCOME_LABEL = 'outcome'
@@ -399,11 +455,42 @@ export interface AutoLoopRecord {
   orchestrated?: boolean
   /** Set when this was a run plan, not a loop: what each of its steps did. */
   plan?: PlanStepRecord[]
-  /** Set when this was a research run (Run research): `tickets` is the set it was started over. */
-  research?: boolean
+  /** Set when this was a queue run — Run research, or a plan's Grill Figure-outs: `tickets` is the set it was started over. */
+  queue?: QueueKind
   /** A research run: when the operator dismissed the tickets filed during it (researchFollowUps). */
   followUpsSeenAt?: string
+  /** Set when this was a finished build's final review, not a loop: `fixTickets` are its findings, `reviewKey` its consensus review. */
+  final?: boolean
+  /** A final review's architectural pass. */
+  archReviewKey?: string | null
   reviewKey: string | null
+  startedAt: string
+  endedAt: string
+}
+
+/** A finished build's final review, while it runs. */
+export interface FinalReviewRun {
+  /** The commit it reads from: where the integration branch's own work starts (the slice base for a stacked build). */
+  base: string
+  /** What the run was when its build finished — a plan with a ticket left open ends 'plan-finished', as it would have. */
+  after: 'plan' | 'loop'
+  /** No ticket was open when it started: the outcome report follows it. */
+  report: boolean
+  startedAt: string
+}
+
+/** The last final review that ran to its end — the whole build, reviewed. */
+export interface FinalReviewRecord {
+  base: string
+  /** The integration tip when it ended, its fixes merged. Nothing landed since → the next run's end does not review again. */
+  tip: string
+  /** The commit its regular reviewers read — the review record's head ('' = not known; records before this field). */
+  head: string
+  /** The consensus review (null when the architectural pass left nothing to read). */
+  reviewKey: string | null
+  archReviewKey: string | null
+  /** The findings it filed as fix tickets — both passes', and a red tip's. */
+  fixTickets: string[]
   startedAt: string
   endedAt: string
 }
@@ -417,11 +504,13 @@ export interface AutoLoop {
   /** Ticket keys the next loop is limited to ([] = the whole AFK frontier); cleared once it starts. */
   only: string[]
   /**
-   * A research run (Run research on a research project): one 'implementing'
-   * phase over `tickets` — every ticket open when it started, never one filed
-   * since — and nothing after it (researchStep).
+   * A queue run — one 'implementing' phase over `tickets`, frozen when it
+   * started, and nothing after it — and which: 'research' (Run research on a
+   * research project, researchStep) or 'figure-out' (a plan's Grill
+   * Figure-outs, one grilling at a time, figureOutStep). null for every other
+   * run. How the kinds differ is QUEUE_POLICY.
    */
-  research: boolean
+  queue: QueueKind | null
   /** How implementing / fixing dispatch — kept from run to run, set when the jButton starts it. */
   orchestration: AutoOrchestration
   /** 1-based; the loop in progress (or about to start, while idle). */
@@ -447,7 +536,9 @@ export interface AutoLoop {
   /**
    * A research run's tickets whose session was gone but whose findings don't
    * pass the sources check (findingsGate): the watchdog leaves them open for
-   * the operator instead of closing them, and stops looking at them.
+   * the operator instead of closing them, and stops looking at them. A
+   * Figure-out queue's tickets whose grilling session was gone with the
+   * ticket open are held here the same way.
    */
   gated: string[]
   /** Orchestrated mode: the current phase's orchestrators, one slot each ([] until first dispatched). */
@@ -505,6 +596,10 @@ export interface AutoLoop {
   gatePassed: boolean
   /** Where the last plan run stopped early — what Continue plan picks up from (null = nothing to continue). */
   resume: PlanResume | null
+  /** The final review in progress (null = none): the review, fix and merge phases are its own while it is set. */
+  final: FinalReviewRun | null
+  /** The build's last finished final review — outlives the run that ran it. */
+  finalReview: FinalReviewRecord | null
   history: AutoLoopRecord[]
   /** Why auto mode last turned itself off. */
   ended: null | { reason: RunEndReason; at: string }
@@ -616,7 +711,7 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     stopRequested: false,
     once: false,
     only: [],
-    research: false,
+    queue: null,
     orchestration: prev?.orchestration ?? { ...DEFAULT_ORCHESTRATION },
     loop: (prev?.history.at(-1)?.loop ?? 0) + 1,
     phase: 'idle',
@@ -664,6 +759,9 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     gatePassed: false,
     // Outlives the run that left it: a plain loop in between doesn't lose it.
     resume: prev?.resume ?? null,
+    final: null,
+    // The build's, not the run's: every later run carries it.
+    finalReview: prev?.finalReview ?? null,
     history: prev?.history ?? [],
     ended: prev?.ended ?? null,
     // Belongs to the run that ended: the callers that end a run carry it over, a fresh start doesn't.
@@ -751,6 +849,24 @@ export function coercePlanResume(raw: any): PlanResume | null {
   }
 }
 
+function coerceFinalRun(raw: any): FinalReviewRun | null {
+  if (!raw || typeof raw !== 'object' || !str(raw.base)) return null
+  return { base: str(raw.base), after: raw.after === 'plan' ? 'plan' : 'loop', report: raw.report === true, startedAt: str(raw.startedAt) }
+}
+export function coerceFinalRecord(raw: any): FinalReviewRecord | null {
+  if (!raw || typeof raw !== 'object' || !str(raw.endedAt)) return null
+  return {
+    base: str(raw.base),
+    tip: str(raw.tip),
+    head: str(raw.head),
+    reviewKey: str(raw.reviewKey) || null,
+    archReviewKey: str(raw.archReviewKey) || null,
+    fixTickets: strs(raw.fixTickets),
+    startedAt: str(raw.startedAt),
+    endedAt: str(raw.endedAt),
+  }
+}
+
 /** Whatever is on disk, made safe to drive — null when there's nothing usable. */
 export function coerceAutoLoop(raw: any): AutoLoop | null {
   if (!raw || typeof raw !== 'object') return null
@@ -761,7 +877,7 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     stopRequested: raw.stopRequested === true,
     once: raw.once === true,
     only: strs(raw.only),
-    research: raw.research === true,
+    queue: coerceQueueKind(raw),
     orchestration: coerceOrchestration(raw.orchestration) ?? { ...DEFAULT_ORCHESTRATION },
     loop: Number.isInteger(raw.loop) && raw.loop > 0 ? raw.loop : 1,
     phase: PHASES.includes(raw.phase) ? raw.phase : 'idle',
@@ -811,10 +927,31 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     checkpoints: coerceCheckpoints(raw.checkpoints),
     gatePassed: raw.gatePassed === true,
     resume: coercePlanResume(raw.resume),
-    history: Array.isArray(raw.history) ? raw.history.slice(-AUTO_HISTORY_CAP) : [],
+    final: coerceFinalRun(raw.final),
+    finalReview: coerceFinalRecord(raw.finalReview),
+    history: Array.isArray(raw.history) ? raw.history.filter((r: unknown) => !!r && typeof r === 'object').slice(-AUTO_HISTORY_CAP).map(coerceHistoryRecord) : [],
     ended: raw.ended && typeof raw.ended === 'object' ? raw.ended : null,
     shipped: coerceShipped(raw.shipped),
   }
+}
+
+/**
+ * A run's queue kind, from `queue` — or from the booleans runs were stored
+ * with before it (`research`, `figureOut`), so an old run or history record
+ * loads as the same kind. One field: two kinds can never both be set.
+ */
+export function coerceQueueKind(raw: any): QueueKind | null {
+  if (QUEUE_KINDS.includes(raw?.queue)) return raw.queue
+  if (raw?.research === true) return 'research'
+  if (raw?.figureOut === true) return 'figure-out'
+  return null
+}
+
+/** A history record as stored, its queue kind read the same way (coerceQueueKind); the old booleans go. */
+function coerceHistoryRecord(raw: Record<string, any>): AutoLoopRecord {
+  const { research: _research, figureOut: _figureOut, queue: _queue, ...rest } = raw
+  const queue = coerceQueueKind(raw)
+  return { ...rest, ...(queue ? { queue } : {}) } as AutoLoopRecord
 }
 
 function coerceWatch(raw: any): Record<string, AutoWatch> {
@@ -879,6 +1016,8 @@ export interface AutoWorldTicket {
   hitl: boolean
   /** Assigned — an agent claimed it. */
   claimed: boolean
+  /** Paused by hand — a Figure-out queue starts it only once the label comes off (left out = not paused). */
+  paused?: boolean
 }
 
 export interface AutoWorldPr {
@@ -894,6 +1033,15 @@ export interface AutoWorld {
   prs: AutoWorldPr[]
   /** The integration branch tip; null when it doesn't resolve. */
   tip: string | null
+  /**
+   * The commit the integration branch's own work starts from — where it meets
+   * its base, the slice base for a stacked build. Only read as a finished
+   * build's run is about to end (finalReviewDue), so only gathered then. Left
+   * out = not gathered: the tick that finds it due waits for the next one,
+   * which gathers it. null = it does not resolve, and the final review is
+   * skipped.
+   */
+  base?: string | null
   /**
    * This loop's review: null when there is none to look at (no key yet),
    * 'missing' when the review store no longer has it. The engine runs in
@@ -936,6 +1084,10 @@ export type AutoStep =
   /** `tip`: these are (or include) a red tip's fix tickets — the round counts against TIP_FIX_ROUNDS_MAX. */
   | { kind: 'enterFix'; tickets: string[]; tip?: boolean }
   | { kind: 'finishLoop' }
+  /** A finished build: review the whole branch (base…tip) before the run ends. `report`: the outcome report follows it. */
+  | { kind: 'enterFinalReview'; base: string; report: boolean }
+  /** The final review is over — its fixes merged, or nothing to fix: on to the outcome report, or the run's end. */
+  | { kind: 'finishFinalReview'; tip: string; then: ReturnType<typeof afterFinalReview> }
   | { kind: 'enterReport' }
   | { kind: 'dispatchReport' }
   | { kind: 'watch'; key: string; stoppedSince: string }
@@ -978,8 +1130,8 @@ export { byKey as byTicketKey }
 export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // A pause the human has to clear (Retry step) holds everything; waiting on
   // the human's own tickets re-checks itself below.
-  // A research run is one implementing phase with its own ending — and its own reading of a pause.
-  if (state.research) return researchStep(state, world)
+  // A queue run is one implementing phase with its own ending — and its own reading of a pause.
+  if (state.queue) return QUEUE_POLICY[state.queue].step(state, world)
   if (state.paused && state.paused.reason !== 'waiting-human') return { kind: 'wait', pending: [], note: state.paused.detail }
   // A phase that is waiting on one session (sweep, review, report) and has
   // heard nothing for too long pauses, so a lost session costs minutes, not a night.
@@ -990,6 +1142,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // Where the loop would move on to its next phase, a run plan moves on to its next step.
   const plan = !!state.plan
   const nextStep: AutoStep = { kind: 'nextPlanStep', tip: world.tip ?? '' }
+  // Where a loop would end and the next begin, the final review ends — and the run with it.
+  const endLoop: AutoStep = state.final ? { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) } : { kind: 'finishLoop' }
 
   switch (state.phase) {
     case 'idle': {
@@ -998,7 +1152,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // report, whether or not a stop was asked for (an empty project has
       // nothing to report).
       const open = world.tickets.filter((t) => !finished(t))
-      if (!open.length) return world.tickets.length && !world.reviewProject ? { kind: 'enterReport' } : { kind: 'complete' }
+      // …once the build as a whole has been reviewed (finalReviewStep).
+      if (!open.length) return finalReviewStep(state, world) ?? (world.tickets.length && !world.reviewProject ? { kind: 'enterReport' } : { kind: 'complete' })
       // Between loops: nothing is in flight, so a stop takes effect now.
       if (state.stopRequested) return { kind: 'turnOff' }
       if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
@@ -1080,14 +1235,14 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // The architectural fixes are in (or there were none to merge): on to the regular reviewers.
       if (state.phase === 'arch-fixing') return { kind: 'enterReview' }
       if (plan) return nextStep
-      return state.phase === 'implementing' ? { kind: 'enterReview' } : { kind: 'finishLoop' }
+      return state.phase === 'implementing' ? { kind: 'enterReview' } : endLoop
     }
 
     case 'merging':
     case 'merging-fixes':
     case 'arch-merging': {
       const next: AutoStep =
-        state.phase === 'arch-merging' ? { kind: 'enterReview' } : plan ? nextStep : state.phase === 'merging' ? { kind: 'enterReview' } : { kind: 'finishLoop' }
+        state.phase === 'arch-merging' ? { kind: 'enterReview' } : plan ? nextStep : state.phase === 'merging' ? { kind: 'enterReview' } : endLoop
       const pending = state.prs.filter((k) => !landed(world.prs.find((p) => p.key === k)))
       if (!state.mergeDispatchedAt) return pending.length ? { kind: 'dispatchMerge', prs: pending } : next
       // The sweep says when it's finished; until then it may still be rebasing.
@@ -1129,7 +1284,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       const arch = state.phase === 'arch-reviewing'
       if (!state.reviewRequestedAt) {
         // Nothing landed this loop (every ticket finished without a PR) — nothing to review.
-        if (world.tip && world.tip === state.baseSha) return plan ? nextStep : { kind: 'finishLoop' }
+        if (world.tip && world.tip === state.baseSha) return plan ? nextStep : endLoop
         return { kind: 'startReview' }
       }
       if (!state.reviewKey) {
@@ -1145,7 +1300,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       if (fixes.length) return { kind: 'enterFix', tickets: fixes, ...(tip.length ? { tip: true } : {}) }
       // The architectural pass found nothing to fix: straight on to the regular reviewers.
       if (arch) return { kind: 'enterReview' }
-      return plan ? nextStep : { kind: 'finishLoop' }
+      return plan ? nextStep : endLoop
     }
 
     case 'slice-reporting': {
@@ -1185,7 +1340,7 @@ export function researchStep(state: AutoLoop, world: AutoWorld): AutoStep {
   const pending = state.tickets.filter((k) => !finished(ticket(k)))
   if (!pending.length) return { kind: 'complete' }
   // A ticket held at the findings gate has no session left: not in flight, never watched again.
-  const { gated, flying } = researchInFlight(state, pending)
+  const { gated, flying } = queueInFlight(state, pending)
   // One made HITL or paused after its session started still holds that session.
   const solo = pending.filter((k) => state.dispatched[k] || !ticket(k)?.hitl)
   const queueOnHold = !!state.paused && state.paused.reason !== 'waiting-human'
@@ -1197,7 +1352,7 @@ export function researchStep(state: AutoLoop, world: AutoWorld): AutoStep {
     if (queue.ready.length) return { kind: 'dispatchTickets', keys: queue.ready }
     queued = queue.queued
   }
-  const watched = watchStep(state, world, flying)
+  const watched = watchStep(state, world, flying, { checkIn: QUEUE_POLICY.research.checkIn })
   if (watched) return watched
   if (state.stopRequested) return { kind: 'wait', pending: flying, note: `stopping — no further ticket starts; waiting for ${flying.join(', ')} to finish` }
   if (queueOnHold) return { kind: 'wait', pending, note: state.paused!.detail }
@@ -1213,22 +1368,113 @@ export function researchStep(state: AutoLoop, world: AutoWorld): AutoStep {
 }
 
 /**
- * A research run's open tickets split by the findings gate: `gated` — held
- * open because their session was gone and their findings fail the sources
- * check (no session left) — and `flying`, the dispatched rest.
+ * A queue run's open tickets split by what its session left: `gated` — held
+ * open for the human because their session was gone (a research ticket whose
+ * findings fail the sources check, a Figure-out the human didn't finish) —
+ * and `flying`, the dispatched rest.
  */
-export function researchInFlight(state: Pick<AutoLoop, 'dispatched' | 'gated'>, pending: string[]): { gated: string[]; flying: string[] } {
+export function queueInFlight(state: Pick<AutoLoop, 'dispatched' | 'gated'>, pending: string[]): { gated: string[]; flying: string[] } {
   const gated = pending.filter((k) => state.gated.includes(k))
   return { gated, flying: pending.filter((k) => state.dispatched[k] && !gated.includes(k)) }
 }
 
-/** A research run starting: on, already in its one phase, over `tickets` — its queue, in key order. */
-export function startResearchRun(prev: AutoLoop | null | undefined, tickets: string[], at: string): AutoLoop {
+/**
+ * A Figure-out queue's tickets in progress with no session of the run's: one
+ * launched by hand from the board, or a held one the human launched again
+ * before the run took its session on (adoptQueueSession). They hold the queue
+ * like a grilling of its own, and a Stop waits for them. The engine and the
+ * view read this one rule.
+ */
+export function queueByHand(state: Pick<AutoLoop, 'dispatched' | 'gated'>, tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status'>>, pending: string[]): string[] {
+  const { flying } = queueInFlight(state, pending)
+  return pending.filter((k) => !flying.includes(k) && tickets.find((t) => t.key === k)?.status === 'in_progress')
+}
+
+/**
+ * A queue run taking on `agent`, a session of one of its tickets it didn't
+ * start — a held Figure-out the human launched again, or one of its set
+ * launched by hand: it is no longer held, it is the run's session in flight
+ * (Stop waits for it, the watchdog watches it — asking, or gone and held
+ * again), with a fresh watch. Mutates `auto`; false when the ticket isn't of
+ * the run's set or the session is already the one recorded.
+ */
+export function adoptQueueSession(auto: AutoLoop, key: string, agent: string, at: string): boolean {
+  if (!auto.tickets.includes(key)) return false
+  if (auto.dispatched[key] && !auto.gated.includes(key) && auto.agents[key] === agent) return false
+  const { [key]: _old, ...watch } = auto.watch
+  auto.gated = auto.gated.filter((k) => k !== key)
+  auto.dispatched = { ...auto.dispatched, [key]: at }
+  auto.agents = { ...auto.agents, [key]: agent }
+  auto.watch = watch
+  return true
+}
+
+/**
+ * A plan's Figure-out queue's one decision (Grill Figure-outs). Its tickets
+ * were fixed when it started. They go out one at a time, in key order: the
+ * next starts only once nothing of the set is in flight — a session of the
+ * run's, or a ticket of its set someone launched by hand — and only once it is
+ * on the frontier (a blocked or claimed one is passed over until it is free).
+ * A session seen stopped is a grilling asking the human: it is recorded
+ * (`watch`), never checked in with. A session gone with its ticket open
+ * leaves the ticket held for the human (forceClose → held, server side) and
+ * the queue moves on past it. A ticket of the set in progress by hand — a
+ * held one launched again, or one launched from the board — holds the queue
+ * until the server takes its session on as the run's (adoptQueueSession):
+ * then it is watched like the run's own, and held again if its session goes.
+ * Every ticket finished → the run is over, and nothing follows it. A stop
+ * starts nothing further and ends the run once every grilling of the set
+ * still going — the run's or launched by hand — is finished. A pause (a dispatch that failed) holds the queue until
+ * Retry.
+ */
+export function figureOutStep(state: AutoLoop, world: AutoWorld): AutoStep {
+  const ticket = (k: string) => world.tickets.find((t) => t.key === k)
+  const pending = state.tickets.filter((k) => !finished(ticket(k)))
+  if (!pending.length) return { kind: 'complete' }
+  const { gated, flying } = queueInFlight(state, pending)
+  // Anything of the set in progress with no session of the run's holds the queue — launched by
+  // hand, or a held ticket the human launched again (holding put it back to todo) before the
+  // server took its session on (adoptQueueSession).
+  const byHand = queueByHand(state, world.tickets, pending)
+  // Held and not launched again: what waits on the human.
+  const held = gated.filter((k) => !byHand.includes(k))
+  const queueOnHold = !!state.paused && state.paused.reason !== 'waiting-human'
+  const next = figureOutNext(state, world, pending)
+  // A stop waits for every grilling of the set still going, the run's or launched by hand.
+  const stillGrilling = [...flying, ...byHand]
+  if (state.stopRequested) {
+    if (!stillGrilling.length) return { kind: 'turnOff' }
+  } else if (!queueOnHold && flying.length + byHand.length < QUEUE_POLICY['figure-out'].sessions && next) {
+    return { kind: 'dispatchTickets', keys: [next] }
+  }
+  const watched = watchStep(state, world, flying, { checkIn: QUEUE_POLICY['figure-out'].checkIn })
+  if (watched) return watched
+  if (state.stopRequested) return { kind: 'wait', pending: stillGrilling, note: `stopping — no further Figure-out starts; waiting for ${stillGrilling.join(', ')} to finish` }
+  if (queueOnHold) return { kind: 'wait', pending, note: state.paused!.detail }
+  const note = [
+    flying.length ? `grilling ${flying.join(', ')}` : '',
+    byHand.length ? `${byHand.join(', ')} in progress, launched by hand` : '',
+    held.length ? `waiting on you for ${held.join(', ')}: ${held.length === 1 ? 'its session is' : 'their sessions are'} gone with the ticket open — launch it again, or finish it with its decision doc` : '',
+    !flying.length && !byHand.length && !next && pending.length > held.length ? 'nothing left it can start: the rest are blocked or claimed' : '',
+  ].filter(Boolean).join('; ')
+  return { kind: 'wait', pending, ...(note ? { note } : {}) }
+}
+
+/** The Figure-out queue's next ticket to start: the first of its set not yet started, not held, on the frontier — null when none is. */
+export function figureOutNext(state: Pick<AutoLoop, 'dispatched' | 'gated'>, world: Pick<AutoWorld, 'tickets'>, pending: string[]): string | null {
+  return pending.find((k) => {
+    const t = world.tickets.find((x) => x.key === k)
+    return !state.dispatched[k] && !state.gated.includes(k) && !!t?.frontier && !t.paused
+  }) ?? null
+}
+
+/** A queue run starting: on, already in its one phase, over `tickets` — its queue, in key order. */
+export function startQueueRun(queue: QueueKind, prev: AutoLoop | null | undefined, tickets: string[], at: string): AutoLoop {
   return {
     ...newAutoLoop(at, prev),
     enabled: true,
     ended: null,
-    research: true,
+    queue,
     // One session per ticket, never an orchestrator — whatever an older record says.
     orchestration: { ...DEFAULT_ORCHESTRATION },
     phase: 'implementing',
@@ -1236,24 +1482,176 @@ export function startResearchRun(prev: AutoLoop | null | undefined, tickets: str
   }
 }
 
-/** A research run's history record: the set it was started over, and when it ran. */
-export function researchRunRecord(state: AutoLoop, at: string): AutoLoopRecord {
+/** A queue run's history record: its kind, the set it was started over, and when it ran. */
+export function queueRunRecord(state: AutoLoop & { queue: QueueKind }, at: string): AutoLoopRecord {
   return {
     loop: state.loop,
     tickets: state.tickets,
     fixTickets: [],
     ...(state.forced.length ? { forced: state.forced } : {}),
-    research: true,
+    queue: state.queue,
     reviewKey: null,
     startedAt: state.loopStartedAt,
     endedAt: at,
   }
 }
 
-/** A research run ending — finished, stopped or turned off — leaves its record; any other run is returned as it is. */
-export function withResearchHistory(state: AutoLoop, at: string): AutoLoop {
-  if (!state.research) return state
-  return { ...state, history: [...state.history, researchRunRecord(state, at)].slice(-AUTO_HISTORY_CAP) }
+/** A queue run ending — finished, stopped or turned off — leaves its record; any other run is returned as it is. */
+export function withQueueHistory(state: AutoLoop, at: string): AutoLoop {
+  if (!state.queue) return state
+  return { ...state, history: [...state.history, queueRunRecord(state as AutoLoop & { queue: QueueKind }, at)].slice(-AUTO_HISTORY_CAP) }
+}
+
+// ── Queue kinds ─────────────────────────────────────────────────────────────
+
+/** A queue run's kind (`auto.queue`): Run research, or a plan's Grill Figure-outs. */
+export type QueueKind = 'research' | 'figure-out'
+export const QUEUE_KINDS: readonly QueueKind[] = ['research', 'figure-out']
+
+/**
+ * Everything the engine does differently by queue kind — read here, never by
+ * testing the kind at the site. A new kind is a new row (the Record makes it
+ * a type error to leave one out), plus its row in the server's QUEUE_SESSIONS
+ * (its hand-off text and runner pins).
+ */
+export interface QueuePolicy {
+  /** What the run is called in a refusal or a note ("a research run is on…"). */
+  name: string
+  /** Sessions it holds at once — the rest of its set waits in key order. */
+  sessions: number
+  /** Its tickets are worked with no branch cut: no ticket branch, no worktree, no PR. */
+  branchless: boolean
+  /** Its end pushes the integration branch and opens the roll-up PR (shipRun). */
+  ships: boolean
+  /** A session seen stopped with its ticket open is checked in with — else it is the human's, asking, and only recorded. */
+  checkIn: boolean
+  /**
+   * A session gone with its ticket open: 'close' — closed the watchdog's way
+   * (forceCloseOrHold: on a research project only through the findings gate,
+   * left open and held when it fails); 'hold' — never closed, left open and
+   * held for the human.
+   */
+  gone: 'close' | 'hold'
+  /** While it is on, the project's AFK tickets are its own to start — a hand dispatch of one is refused. */
+  ownsAfk: boolean
+  /** What it waits on the human for (humanWait): 'hitl' — its HITL tickets, never dispatched; 'held' — only tickets held after their session went (it starts its HITL ones itself). */
+  waitsOn: 'hitl' | 'held'
+  /** Its one decision per tick. */
+  step: (state: AutoLoop, world: AutoWorld) => AutoStep
+}
+
+export const QUEUE_POLICY: Readonly<Record<QueueKind, QueuePolicy>> = {
+  research: {
+    name: 'research run',
+    sessions: STEP_SESSIONS_MAX,
+    branchless: true,
+    ships: false,
+    checkIn: true,
+    gone: 'close',
+    ownsAfk: true,
+    waitsOn: 'hitl',
+    step: researchStep,
+  },
+  'figure-out': {
+    name: 'Figure-out queue',
+    sessions: 1,
+    branchless: true,
+    ships: false,
+    checkIn: false,
+    gone: 'hold',
+    ownsAfk: false,
+    waitsOn: 'held',
+    step: figureOutStep,
+  },
+}
+
+/** The policy of the queue run `auto` is — null when it isn't one (or auto is missing). */
+export function queuePolicy(auto: Pick<AutoLoop, 'queue'> | null | undefined): QueuePolicy | null {
+  return auto?.queue ? QUEUE_POLICY[auto.queue] : null
+}
+
+/**
+ * Is this run about to end on a finished build? The jButton's loop with no
+ * open ticket left, or a run plan past its last step with no open AFK ticket
+ * (a HITL one — or one paused by hand — is the human's, and holds nothing:
+ * the plan ends past it either way). Never a one-loop run or a
+ * run asked to stop — it ends where it was told to, not because the build is
+ * done — nor a PR review project, a research run, or a project with no ticket.
+ * The server reads this to know when `world.base` is worth resolving.
+ */
+export function finalReviewDue(state: AutoLoop, world: Pick<AutoWorld, 'tickets' | 'reviewProject'>): boolean {
+  if (!state.enabled || state.phase !== 'idle' || state.queue || world.reviewProject) return false
+  if (state.stopRequested || state.once || !world.tickets.length) return false
+  if (state.plan) return state.cursor >= state.plan.steps.length && !world.tickets.some((t) => !finished(t) && !t.hitl)
+  return world.tickets.every(finished)
+}
+
+/**
+ * The final review's start, when it is due and there is something to read:
+ * the branch has commits of its own (base ≠ tip), and something landed since
+ * the last final review. Null = the run ends as it always did; a wait = the
+ * base was not gathered this tick.
+ */
+function finalReviewStep(state: AutoLoop, world: AutoWorld): AutoStep | null {
+  if (!finalReviewDue(state, world)) return null
+  const { tip, base } = world
+  if (!tip || state.finalReview?.tip === tip) return null
+  // The build finished between this tick's reads (a ticket closed by hand): the next tick brings its base.
+  if (base === undefined) return { kind: 'wait', pending: [], note: 'the build is finished — reading where its branch starts, for the final review' }
+  if (!base || base === tip) return null
+  return { kind: 'enterFinalReview', base, report: world.tickets.every(finished) }
+}
+
+/** Where the run goes once its final review is over: the outcome report, or its end — under the reason it would have had. */
+export function afterFinalReview(final: FinalReviewRun): 'report' | Extract<RunEndReason, 'complete' | 'plan-finished'> {
+  return final.report ? 'report' : final.after === 'plan' ? 'plan-finished' : 'complete'
+}
+
+/**
+ * Into the final review: the run's work is over — a plan's record goes into
+ * history the way finishPlan leaves it, with nothing left to continue — and a
+ * fresh state starts on the architectural pass, reading from the build's base.
+ */
+export function enterFinalReview(state: AutoLoop, step: Extract<AutoStep, { kind: 'enterFinalReview' }>, at: string): AutoLoop {
+  const closed: AutoLoop = state.plan ? { ...withPlanHistory(state, at), resume: null } : state
+  return {
+    ...newAutoLoop(at, closed),
+    enabled: true,
+    ended: null,
+    phase: 'arch-reviewing',
+    baseSha: step.base,
+    final: { base: step.base, after: state.plan ? 'plan' : 'loop', report: step.report, startedAt: at },
+  }
+}
+
+/**
+ * The final review is over: it becomes the build's `finalReview` and a history
+ * record of its own, and the run goes where it was headed — the outcome
+ * report (the state stays on), or its end (the caller pushes first).
+ * `head` is the commit its regular reviewers read (the review record's
+ * headSha), kept so the record says what was reviewed (finalReview.ts).
+ */
+export function finishFinalReview(state: AutoLoop, tip: string, at: string, head = ''): AutoLoop {
+  const final = state.final
+  if (!final) return state
+  const fixTickets = [...new Set([...state.archTickets, ...state.fixTickets])]
+  const record: AutoLoopRecord = {
+    loop: state.loop,
+    tickets: [],
+    fixTickets,
+    ...(state.forced.length ? { forced: state.forced } : {}),
+    final: true,
+    archReviewKey: state.archReviewKey,
+    reviewKey: state.reviewKey,
+    startedAt: final.startedAt,
+    endedAt: at,
+  }
+  const next: AutoLoop = {
+    ...newAutoLoop(at, { ...state, history: [...state.history, record].slice(-AUTO_HISTORY_CAP) }),
+    finalReview: { base: final.base, tip, head, reviewKey: state.reviewKey, archReviewKey: state.archReviewKey, fixTickets, startedAt: final.startedAt, endedAt: at },
+  }
+  const then = afterFinalReview(final)
+  return then === 'report' ? { ...next, enabled: true, ended: null, phase: 'reporting', phaseStartedAt: at } : { ...next, enabled: false, ended: { reason: then, at } }
 }
 
 /**
@@ -1302,7 +1700,8 @@ export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
 function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   const plan = state.plan!
   const step = plan.steps[state.cursor]
-  if (!step) return { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
+  // Past the last step. A build with no open AFK ticket left is reviewed whole before the plan's end.
+  if (!step) return finalReviewStep(state, world) ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
   // Between steps nothing is in flight, so a stop takes effect now.
   if (state.stopRequested) return { kind: 'turnOff' }
   if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
@@ -1586,7 +1985,7 @@ export function planHistoryRecord(state: AutoLoop, at: string): AutoLoopRecord {
  * The watchdog's one step for this tick, or null when every open dispatched
  * ticket's session is working, within its grace, or unknown.
  */
-export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[]): AutoStep | null {
+export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[], opts: { checkIn?: boolean } = {}): AutoStep | null {
   const at = new Date(world.now).toISOString()
   for (const key of pending) {
     if (!state.dispatched[key]) continue
@@ -1605,7 +2004,8 @@ export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[]):
     }
     // Still there, so the ticket is its to close: check in, and again every
     // STALL_NUDGE_MS — a session waiting on its own gate says so and waits on.
-    if (checkInDue(w, stoppedFor, world.now)) return { kind: 'nudge', key }
+    // A Figure-out queue's stopped session is a grilling asking the human: never checked in with.
+    if (opts.checkIn !== false && checkInDue(w, stoppedFor, world.now)) return { kind: 'nudge', key }
   }
   return null
 }
@@ -1670,19 +2070,19 @@ function slotStep(o: AutoOrchestrator, index: number, world: AutoWorld, mine: st
  * test suites at the same moment. The plain loop's implementing phase is
  * held to STEP_SESSIONS_MAX, the same ceiling as a plan step of own agents;
  * its tickets were the frontier when the loop started, so none waits on that.
- * A research run is held to STEP_SESSIONS_MAX too, and — its set being every
- * ticket open at the start, blocked ones included — waits on the frontier
- * the way a plan step does.
+ * A queue run is held to its kind's sessions (QUEUE_POLICY), and — its set
+ * frozen at the start, blocked ones included — waits on the frontier the way
+ * a plan step does.
  */
 export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, solo: string[]): { ready: string[]; queued: string[] } {
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
   const step = implementStep(state)
   const fixing = state.phase === 'fixing' || state.phase === 'arch-fixing'
   const waiting = solo.filter((k) => !state.dispatched[k])
-  const eligible = step || state.research ? waiting.filter((k) => ticket(k)?.frontier) : waiting
-  // A research ticket held at the findings gate has no session left: it holds no slot.
+  const eligible = step || state.queue ? waiting.filter((k) => ticket(k)?.frontier) : waiting
+  // A queue ticket held after its session went has no session left: it holds no slot.
   const running = solo.filter((k) => state.dispatched[k] && !finished(ticket(k)) && !state.gated.includes(k)).length
-  const slots = step ? stepSoloSlots(stepGroups(step).length) : fixing ? FIX_SESSIONS_MAX : STEP_SESSIONS_MAX
+  const slots = step ? stepSoloSlots(stepGroups(step).length) : state.queue ? QUEUE_POLICY[state.queue].sessions : fixing ? FIX_SESSIONS_MAX : STEP_SESSIONS_MAX
   const free = Math.max(0, slots - running)
   return { ready: eligible.slice(0, free), queued: eligible.slice(free) }
 }
@@ -1816,7 +2216,9 @@ export function autoPending(state: AutoLoop): { tickets: string[]; prs: string[]
  * What the phase in progress is waiting on the human for: its open HITL
  * tickets, which the engine waits on and never dispatches. `only` = nothing
  * else is open in the phase, so the run stands still until they're done.
- * Null when auto is off or the phase has none.
+ * A Figure-out queue dispatches its HITL tickets itself, so it waits on the
+ * human only for one held after its session went (`gated`) — the human
+ * launches that one again. Null when auto is off or the phase has none.
  */
 export interface HumanWait {
   tickets: string[]
@@ -1827,7 +2229,9 @@ export function humanWait(state: AutoLoop | null | undefined, tickets: Array<Pic
   const byTicket = new Map(tickets.map((t) => [t.key, t]))
   // A ticket that no longer exists counts as finished, as it does for the engine.
   const open = phaseTickets(state).filter((k) => !finished(byTicket.get(k)))
-  const mine = open.filter((k) => byTicket.get(k)!.hitl)
+  // A queue that starts its HITL tickets itself (a Figure-out queue) waits on the human only for one held
+  // after its session went. (Launched again, it is in progress: no longer waiting on a launch.)
+  const mine = queuePolicy(state)?.waitsOn === 'held' ? open.filter((k) => state.gated.includes(k) && byTicket.get(k)!.status !== 'in_progress') : open.filter((k) => byTicket.get(k)!.hitl)
   return mine.length ? { tickets: mine, only: mine.length === open.length } : null
 }
 
@@ -1845,6 +2249,8 @@ export const CLEANUP_STEPS: ReadonlySet<AutoStep['kind']> = new Set<AutoStep['ki
   'enterReview',
   'enterFix',
   'finishLoop',
+  'enterFinalReview',
+  'finishFinalReview',
   'enterReport',
   'complete',
   'turnOff',

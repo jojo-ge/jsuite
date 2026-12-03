@@ -82,6 +82,16 @@ watch(
   },
   { immediate: true },
 )
+// A plan's Figure-out ticket's decision doc opens in the plan's Docs tab too.
+const decisionLink = computed(() => {
+  const d = live.value?.decisionDoc
+  if (!d) return ''
+  return project.value ? `/projects/${project.value.key}?tab=docs&doc=${d.docKey}` : `/e/${d.documentKey}`
+})
+const decisionTitle = computed(() => {
+  const d = live.value?.decisionDoc
+  return d ? (docs.value.find((x) => x.id === d.docId)?.title ?? '') : ''
+})
 const followUpParent = computed(() => {
   const f = live.value?.followUpOf
   return f ? (props.tickets.find((t) => t.id === f.ticketId) ?? null) : null
@@ -327,6 +337,38 @@ const statusOptions = [
             <span>A follow-up of</span>
             <NuxtLink :to="`/tickets/${live.followUpOf.ticketKey}`" class="font-mono text-primary hover:underline">{{ live.followUpOf.ticketKey }}</NuxtLink>
             <span v-if="followUpParent" class="truncate text-muted">{{ followUpParent.title }}</span>
+          </p>
+        </section>
+
+        <!-- A plan's Figure-out ticket: the decision doc its grilling ended in -->
+        <section v-if="live.decisionDoc" class="space-y-1.5 text-sm">
+          <h3 class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">
+            <UIcon name="i-lucide-scale" class="mr-1 inline size-3.5 align-[-2px]" />Decision
+          </h3>
+          <p class="flex items-center gap-2">
+            <UIcon name="i-lucide-file-check" class="size-4 shrink-0 text-primary" />
+            <span>Decision doc:</span>
+            <NuxtLink :to="decisionLink" class="font-mono text-primary hover:underline" @click="emit('update:open', false)">{{ live.decisionDoc.docKey }}</NuxtLink>
+            <span v-if="decisionTitle" class="truncate text-muted">{{ decisionTitle }}</span>
+          </p>
+        </section>
+
+        <!-- Copy up: the build ticket this copy came from, or where this build ticket was copied to -->
+        <section v-if="live.copiedFrom || live.copies?.length" class="space-y-1.5 text-sm">
+          <h3 class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">
+            <UIcon name="i-lucide-copy" class="mr-1 inline size-3.5 align-[-2px]" />Copied up
+          </h3>
+          <p v-if="live.copiedFrom" class="flex items-center gap-2">
+            <UIcon name="i-lucide-corner-left-down" class="size-4 shrink-0 text-muted" />
+            <span>Copied from</span>
+            <NuxtLink :to="`/tickets/${live.copiedFrom.ticketKey}`" class="font-mono text-primary hover:underline">{{ live.copiedFrom.ticketKey }}</NuxtLink>
+            <span class="truncate text-muted">on the build {{ live.copiedFrom.projectKey }}</span>
+          </p>
+          <p v-for="c in live.copies ?? []" :key="c.ticketId" class="flex items-center gap-2">
+            <UIcon name="i-lucide-corner-right-up" class="size-4 shrink-0 text-primary" />
+            <span>Copied up as</span>
+            <NuxtLink :to="`/tickets/${c.ticketKey}`" class="font-mono text-primary hover:underline">{{ c.ticketKey }}</NuxtLink>
+            <span class="truncate text-muted">in the {{ c.projectMode === 'research' ? 'research project' : c.projectMode }} {{ c.projectKey }} · {{ c.status }}</span>
           </p>
         </section>
 

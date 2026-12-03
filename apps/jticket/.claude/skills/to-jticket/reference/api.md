@@ -40,9 +40,12 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/auto/hitl` | The human launches the HITL tickets the run is waiting on, `{tickets?}` (none = all) — each in its own herdr tab on the run's hand-off → `{launched, failed}`; 409 when it isn't waiting on a named ticket |
 | POST | `/api/projects/:id/research-run` | **Run research** on a research project: no body = start a run over every ticket open now (each in its own `/jresearch` session, 4 at once, the rest queued in key order; the set is frozen — a ticket filed mid-run waits for the next); `{stop: true\|false}` = start no further ticket and let the sessions in flight finish (or carry on); `{retry: true}` clears a failed dispatch; `{dismiss: true}` clears the ended run's follow-ups flag. Any other body is a 400 (it never starts a run). 409 for any other project type, a run already on, no open ticket |
 | GET | `/api/projects/:id/research-run` | The run counted: `{run: {tickets, finished, inFlight, queued, held, waiting, standingStill, needsYou, stopping, paused}, last, blocked, wouldRun}` |
-| GET | `/api/projects/:id/outcome` | **Produce outcome**'s confirmation, read only: `{instruction, findings: [{docKey, title, documentKey, url, tickets}], missing: [{key, title, why: open\|never-run\|no-findings}], model, effort, blocker, running, records}` |
+| POST | `/api/projects/:id/figure-out-run` | **Grill Figure-outs** on a plan project: no body = start a queue over the plan's open Figure-out tickets, grilled ONE at a time in key order, each in its own `/jplan` session (the set is frozen); `{stop: true\|false}` = start no further one, the grilling in flight finishes; `{retry: true}` = clear a failed dispatch's pause. 409 for any other project type, a run already on, no open Figure-out |
+| GET | `/api/projects/:id/figure-out-run` | The queue counted: `{run: {tickets, finished, current: {key, agent, since, asking, askingSince}, byHand, queued, held, standingStill, needsYou, stopping, paused}, blocked, wouldRun}` |
+| GET | `/api/projects/:id/outcome` | **Produce outcome**'s confirmation, read only: `{instruction, findings: [{docKey, title, documentKey, url, tickets}], missing: [{key, title, why: open\|never-run\|no-findings}], sources: [{ticketKey, title, buildKey, copy, doc}], model, effort, blocker, running, records}` — `sources` are the build tickets still open (on a build not marked done) its questions were copied up from, each with the copy's findings document |
 | POST | `/api/projects/:id/outcome` | `{confirm: true}` (400 without it) dispatches the outcome session (prompt kind `research:outcome`, Opus 5.5 high); 409 for another project type, a research run on, an outcome session out, no outcome instruction, no findings document |
-| POST | `/api/projects/:id/outcome/report` | The outcome session's report `{session?, summary?, documents?: [DOC-n], projects?: [PROJ-n]}` — appended to `project.researchOutcomes.records`. Only when `session` (the id the outcome prompt hands over) is the running mark's: mark off, and a plan or build project it made since it started joins the research's graph (when it is in one) directly after it → `linked`; any other report (a cancelled session, none out) is kept but leaves the mark alone and links nothing (`wasRunning: false`); 400 for an unknown ref, 409 when a project the live session made has auto mode on, its integration branch cut, or a ticket in progress or picked up |
+| POST | `/api/projects/:id/outcome/report` | The outcome session's report `{session?, summary?, documents?: [DOC-n], projects?: [PROJ-n]}` — appended to `project.researchOutcomes.records`. Only when `session` (the id the outcome prompt hands over) is the running mark's: mark off, and a plan or build project it made since it started joins the research's graph directly after it (research in no graph has one made around it)  → `linked`; any other report (a cancelled session, none out) is kept but leaves the mark alone and links nothing (`wasRunning: false`); 400 for an unknown ref, 409 when a project the live session made has auto mode on, its integration branch cut, or a ticket in progress or picked up |
+| POST | `/api/projects/:id/outcome/amend` | `{ticket, comment, description?, acceptanceCriteria?}` — amend one of the outcome's `sources` from the findings: a comment linking the copy's findings document, description / criteria replaced only when sent; status, labels and blockers untouched. 400 for a ticket none of its questions was copied from, 409 for a finished one or one on a build marked done |
 | DELETE | `/api/projects/:id/outcome` | Cancel the outcome session: mark off, pane closed; reports stay → `{cancelled}` |
 | POST | `/api/projects/:id/auto/slice-report` | `/jslice-report` reports its slice doc back to the engine |
 | POST | `/api/projects/:id/auto/merge-report` | The merge sweep reports what landed / couldn't, and its one run of the codebase's full gate on the merged tip: `{unmerged: [{pr, reason}], verify: {status: green\|red\|skipped, summary, tickets}}` |
@@ -50,33 +53,37 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | PUT | `/api/projects/:id/run-plan` | Save the Run setup tab's plan `{steps}` (409 while it runs) |
 | POST / DELETE | `/api/projects/:id/run-plan/build` | Dispatch / cancel the Fable `/jrunplan` session that writes the plan |
 | POST | `/api/projects/:id/run-plan/built` | `/jrunplan` reports the plan written `{summary?}` → `{plan, problems}` |
-| GET / POST | `/api/projects/:id/reviews` | The project's reviews / start one `{branch?, base?, reviewers?}` (a PR or plan review project takes only `{reviewers?}`: 2–4, default 3) |
-| POST | `/api/projects/:id/plan-review` | A plan review project: pick its plan `{plan}` (409 once it has reviewed another plan that still exists) |
+| GET / POST | `/api/projects/:id/reviews` | The project's reviews / start one `{branch?, base?, reviewers?}` (a PR review project or a plan takes only `{reviewers?}`: 2–4, default 3 — on a plan, the review of its own spec and ticket plan, its findings filed on the plan as HITL `decision` tickets) |
 | GET | `/api/projects/:id/reviews/:key` | One review, whole (polled while reviewers work) |
 | POST | `/api/projects/:id/reviews/:key/action` | `{action: 'retry-reviewer' \| 'skip-reviewer', n}` or `{action: 'retry-triage'}` |
 | POST | `/api/projects/:id/reviews/:key/tickets` | File a triage review's findings `{findingIds}` into this project as tickets (a PR review project's agreement findings are filed as tickets when they land — no call; in-scope ones AFK, fixable locally by its jButton) |
 | GET / PATCH | `/api/prompts` | Suite-wide hand-off prompt overrides `{prompts: {kind: text}}` (`''` drops one back to the built-in) |
-| GET / POST | `/api/graphs` | Stored graphs of plan, build and review nodes (`?repo=`) / create one `{title, repo, description?, nodes?, edges?}` |
+| GET / POST | `/api/graphs` | Stored graphs of research, plan and build nodes — a save adding a review or plan-review node is a 400; an older graph's still load (`?repo=`) / create one `{title, repo, description?, nodes?, edges?}` |
 | GET / PATCH / PUT / DELETE | `/api/graphs/:id` | One graph — `:id` is its id, `G-n`, or a member project's key. PATCH `{title?, description?}`; PUT the whole shape `{nodes, edges}` → `{graph, problems}`; DELETE leaves its projects alone |
 | POST | `/api/graphs/:id/nodes` | Add a node: `{projectId}` or a proposed `{mode, title, note?}`, plus `after?: [nodeId]`, `stackOn?` |
-| GET | `/api/graphs/:id/nodes/:nodeId/briefing` | What stands before a node — every upstream's state (a research upstream's `project.research`: instruction, findings, outcomes, missing tickets, run/outcome still out) and `flags` (warnings only, never a gate); `?stackOn=` previews a base |
-| POST | `/api/graphs/:id/nodes/:nodeId/enter` | **Move on** `{note?, stackOn?}`: always works, starts nothing — creates a proposed node's project, records the base, keeps the briefing |
+| GET | `/api/graphs/:id/nodes/:nodeId/briefing` | What stands before a node — every upstream's state (a research upstream's `project.research`: instruction, findings, outcomes, missing tickets, run/outcome still out) and `flags` (warnings only, never a gate); before a build with no slot variable in a codebase with slots, `slot` — the proposed free/idle slot with why, and the held ones with who holds them; `?stackOn=` previews a base |
+| POST | `/api/graphs/:id/nodes/:nodeId/enter` | **Move on** `{note?, stackOn?, slot?}`: starts nothing — creates a proposed node's project, records the base, sets a build's confirmed `slot` as the codebase's slot variable (`''` = none; never refused for it), keeps the briefing; 409 only for a proposed review or plan-review node an older graph still holds |
 | GET | `/api/projects/:id/graph` | The graph and node a project sits in, with the projects before and after it (`{graph: null}` when none) |
-| GET | `/api/projects/:id/ticket-plan` | A plan project's ticket plan: its graph, proposed builds with their drafts, the reviews after them, problems |
+| GET | `/api/projects/:id/ticket-plan` | A plan project's ticket plan: its graph, proposed builds with their drafts (each with the decision docs it names, `decisions`), any review nodes an older graph holds after them, the plan's `decisions` (each Figure-out with its decision doc or none yet), problems, and `review` — the plan's review of its spec and ticket plan: `status` (`none`, `running`, `stale` — read an older draft — or `current`), `run`, `warning`, `findings: {open, total}` |
 | POST | `/api/projects/:id/ticket-plan/graph` | Get-or-create the plan's graph → `{graph, planNodeId, created}` |
 | POST / DELETE | `/api/projects/:id/ticket-plan/build` | Dispatch / cancel the Fable `/jplan-to-jtickets` session that drafts the ticket plan |
 | POST | `/api/projects/:id/ticket-plan/built` | That session reports back `{summary?}` |
-| POST | `/api/projects/:id/ticket-plan/approve` | `{nodes?}` — give each build node with drafts its project and move the drafts in; starts nothing |
+| POST | `/api/projects/:id/ticket-plan/approve` | `{nodes?, ready?}` — give each build node with drafts its project and move the drafts in; starts no build. Answers `warning` when the plan's review hasn't run, is still out, or read an older draft — it never refuses for it. Then readies the builds unless `ready: false` (answer's `ready: {started, why, issues}`) |
+| GET / POST / DELETE | `/api/projects/:id/ticket-plan/ready` | The plan's readied builds `?slotVar=&slots=` (each build's branch, base, slot, connect, the ADRs, `issues`; with `slotVar` the slots to offer each build that starts now) / ready again (cut every approved build's integration branch, upstream first, stacked on its upstream, then dispatch the `ticketplan:ready` session) / cancel that session |
+| POST | `/api/projects/:id/ticket-plan/ready/adrs` | `{files: [{doc, path, content}]}` — one ADR per decision doc, each linking back to it; committed onto every build that starts now and each pushed (each build's commit and push recorded; a decision already committed by an earlier round keeps that ADR's path and content, named in `reused`; any other clash on a branch is a 409 and commits nothing) |
+| POST | `/api/projects/:id/ticket-plan/ready/slot` | `{project, slotVar, value, why?}` — set a starting build's slot variable and connect its worktree (`value: ""` = no slot yet, why recorded) |
+| POST | `/api/projects/:id/ticket-plan/ready/amend` | `{ticket, comment, description?, acceptanceCriteria?}` — amend a build ticket still open that the plan was copied up from (one of the GET's `sources`) with the decision that covers it: the comment gets a link to the decision doc; description and criteria replace the whole, sent only where the decision changes the work. Never status, labels or blockers. 400 not a listed source, 409 finished |
+| POST | `/api/projects/:id/ticket-plan/ready/report` | The readying session reports back `{summary?}` |
 | POST / DELETE | `/api/projects/:id/done` | Mark done `{retro?}` — stamps `project.doneAt` and launches the retro (one `/retro` session over the project's sessions) unless `retro: false` / reopen |
 | POST / DELETE | `/api/projects/:id/retro` | Run (or rerun) the retro / cancel it |
 | POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?}]}` |
+| POST | `/api/projects/:id/planning/copy` | **Copy up** a build's tickets `{to?: 'plan'\|'research', project?, ticketKeys?, title?, outcome?}` — `project` an existing plan or research project in the build's codebase, else `to` makes a new one (`title`, `outcome` for it only); `ticketKeys` left out = every open research, decision or Figure-out ticket not copied yet. The build is not written; nothing starts → `{project \| null, sent: [{key, ticketKey}], already, refused: [{key, why}]}` (201 when something was copied). 400 bad body; 404 unknown build or `project`; 409 a source that isn't a build, is shared or has no codebase, or a `project` of the wrong type or codebase, shared or marked done |
 | GET / POST | `/api/monitors` | The codebase's **monitors** (`?repo=`) — read-only checks of its services or its code, each with its state and runs / create one `{repo, purpose, name?}` (a draft) or whole, with `recipe` |
 | GET / PUT / DELETE | `/api/monitors/:key` | One monitor (`MON-n`) plus `previous`, the last reported run's findings / write its recipe `{name?, tool?, purpose?, recipe, access?, sources?, verified?, author?}` / delete it with its runs |
 | POST / DELETE | `/api/monitors/:key/setup` | Dispatch / cancel the Fable `/jmonitor-setup` session that writes the recipe. `POST /api/monitors/discover {repo}` has it propose monitors instead |
 | POST | `/api/monitors/:key/runs` | Run it: a new project of mode `monitor` and one Opus `/jmonitor-run` session (409 for a draft or while one is out) |
 | POST | `/api/projects/:id/monitor-run/report` | The run reports back `{status?, summary?, headOid?, findings: [{fingerprint?, severity?, priority?, priorityWhy?, title, detail?, evidence?, suggestion?, url?, where?}]}` — each finding a record-only ticket, new or recurring, tagged `priority:critical\|high\|medium\|low` (the run's triage; read off the severity when left out). `DELETE /api/projects/:id/monitor-run` cancels the run |
 | GET / POST | `/api/projects/:id/monitor-run/promote` | **Move to build**: what a move would work with (`findings` with `movable`, `counts` and the new project's `titles` per level) / make a NEW build project and file the findings at a priority and up on it as `bug` tickets `{level: critical\|high\|medium\|low\|all, ticketKeys?, title?, agency?: afk\|hitl}` → `{project, sent, already, refused}` — never into an existing project, and copies: the findings stay on the run and record the ticket they became; one whose work ticket is still open files nothing |
-| GET / POST | `/api/projects/:id/findings/send-back` | Where a review's findings go back to / send `{ticketKeys, to?}`: a review after a build in a graph → AFK `bug` tickets on the build; a plan review → HITL `decision` tickets on its plan (409 when not offered) |
 | GET | `/api/today/github?repo=` | My open PRs with CI rolled up + PRs waiting on my review, via `gh` (drafts left out unless `&drafts=1`; cached — `&force=1` reads GitHub now) |
 | GET / POST | `/api/docs` | List / create docs |
 | GET / PATCH / DELETE | `/api/docs/:id` | One doc record (id or key) — metadata only; content is at `/api/documents/<documentKey>` |
@@ -144,7 +151,8 @@ POST /api/projects
 { "title": "Checkout",                  // required
   "description": "Everything payments-related",
   "repo": "~/code/my-repo",             // the codebase this project belongs to
-  "mode": "standard" }                  // or "plan" / "predeploy" / "research" (below); anything else → "standard"
+  "mode": "standard" }                  // required: "standard" (a build) or "plan" / "predeploy" / "research" (below);
+                                        // no mode, or one jTicket doesn't know, → 400 naming the valid modes
                                         // ("todo" has its own endpoint below — don't POST it here)
 ```
 
@@ -159,10 +167,10 @@ auto mode and a `/jimplement` dispatch are 409 there. Run them with
 `POST /api/projects/:id/outcome {confirm: true}` (both in the table above; see
 **Research tickets** below for the findings document, follow-ups and the done-gate).
 
-A **plan review** project (mode `planreview`) reviews one plan's spec and ticket plan before
-its builds run: `POST /api/projects {"mode": "planreview", "plan": "PROJ-8"}` (title optional,
-the repo is the plan's; 409 unless `plan` is a plan project). A project can't be PATCHed into
-or out of that mode.
+Mode `planreview` (a plan review project) is retired: `POST /api/projects {"mode": "planreview"}`
+is a 400. A plan reviews its own spec and ticket plan instead — `POST /api/projects/:id/reviews`
+on the plan (its Ticket plan tab's **Start review**). A project can't be PATCHed into or out of
+that mode.
 
 `PATCH /api/projects/:id` accepts the same fields; omitted fields are untouched. It also
 takes `integrationBase` — the branch the integration branch was cut from and the roll-up
@@ -235,7 +243,8 @@ POST /api/tickets
   "blockedBy": ["TICK-3"],              // ids or KEYS only — unknown refs DROPPED silently
   "plannedFor": null,                   // ticket-plan drafts only: a build node id in the plan's graph
   "followUpOf": null,                   // research follow-ups only: the research ticket (id or KEY) it came from
-  "findingsDoc": null }                 // PATCH only, research tickets: the findings doc (DOC-n) on its project
+  "findingsDoc": null,                  // PATCH only, research tickets: the findings doc (DOC-n) on its project
+  "decisionDoc": null }                 // PATCH only, a plan's Figure-out tickets: the decision doc (DOC-n) on the plan
 ```
 
 `PATCH /api/tickets/:id` — same fields, all optional.
@@ -247,10 +256,10 @@ never dispatched. Approve (`POST /api/projects/:id/ticket-plan/approve`) moves i
 build project and clears `plannedFor`; PATCHing `plannedFor: null` makes it a plain ticket.
 `/api/import` takes `plannedFor` per ticket too.
 
-**Sent back.** A review finding sent back (`POST /api/projects/:id/findings/send-back`)
+**Sent back.** Send back is retired. A review finding sent back while it was offered
 carries read-only `sentBack: {ticketId, ticketKey, projectId, at}` — the ticket it became,
-labelled `review:sent-back`: an AFK `bug` on the build a review followed, or a HITL `decision`
-on the plan a plan review read.
+labelled `review:sent-back`: a HITL `decision` on the plan a plan review read, or an AFK
+`bug` on a build for older PR review findings.
 
 **Research tickets.** On a research project, `PATCH {findingsDoc: "DOC-n"}` records the
 ticket's findings document — a doc on the same project whose pool document is tagged
@@ -265,6 +274,16 @@ document exists and passes the sources check — at least one well-formed source
 `noSourcesReason` — with `data: {failed: "no-findings-doc" | "document-missing" | "sources",
 why}`. Recording `findingsDoc` and `status: "done"` in one PATCH is fine. The skill's
 `scripts/check-findings.ts TICK-n` runs the same check first.
+
+**Figure-out tickets on a plan.** A plan's Figure-out ticket — titled `Figure out: …`, or a
+HITL `decision` — ends in a **decision doc**: `PATCH {decisionDoc: "DOC-n"}` records a doc
+on the same plan whose pool document is tagged `decision` (400 otherwise; `null` clears),
+and the ticket then carries `decisionDoc: {docId, docKey, documentKey, url, at}`. Finishing
+one — PATCH to `done`/`merged`, POST or import straight into a finished status, a local-PR
+merge — is **409** without it (`data: {failed: "no-decision-doc" | "document-missing", why}`);
+recording it and `status: "done"` in one PATCH is fine. A ticket labelled
+`plan:out-of-scope`, a ticket-plan draft and a supporting ticket (research, task) are exempt.
+The `/jplan` skill does this.
 
 **Type vs tags.** `type` is what kind of work the ticket is:
 
@@ -502,6 +521,8 @@ that resolves references by **title**, which is what makes it usable before any 
 → 201 { "projects": [...], "tickets": [...] }   // with generated keys
 ```
 
+- Every project entry names its `mode`, as `POST /api/projects` does: one with no mode
+  or an unknown one refuses the whole import (400) and creates nothing.
 - Both arrays are optional. Order within the call does not matter: projects are
   created, then tickets, then `blockedBy` edges are wired in a second pass — so a
   ticket may block-reference one declared later in the same array.

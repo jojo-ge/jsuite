@@ -149,13 +149,21 @@ case), a member project's key, or an old `G-PROJ-n`.
 - `PUT /api/graphs/:id {nodes, edges}` — the whole shape, saved as sent (a node
   without a known id is new; entered records are kept) → `{graph, problems:
   [{nodeId, message}]}`: a cycle, a project in two nodes or graphs, a `stackOn`
-  that isn't a direct upstream build.
+  that isn't a direct upstream build. **No new review or plan-review node**:
+  a save that adds one — a new node of mode `prreview` or `planreview`, or a
+  proposed one given a project — is a 400 with nothing stored, whichever
+  route made it (PUT, create, add a node, the ticket-plan graph, a run-plan
+  split; `newReviewNodeRefusal` in `app/utils/graphs.ts`). A build is
+  reviewed whole by its own run's final review instead. An older graph's
+  review nodes (G-2's among them) load, draw and save unchanged.
 - `POST /api/graphs/:id/nodes` — `{projectId}` or `{mode, title, note?}`, plus
   `after?: [nodeId]` and `stackOn?` → 201 `{node, graph, problems}`.
 - `GET /api/graphs/:id/nodes/:nodeId/briefing` (`?stackOn=<nodeId>` or `''`
   previews a base) → `{graph, node, project, upstreams, base, flags, incomplete,
-  at}`: each upstream's tickets, running work, roll-up PR (state, CI), review
-  verdict and open findings, integration branch behind/unpushed, outcome doc,
+  at}`: each upstream's tickets, running work, roll-up PR (state, CI), an older
+  graph's review node's verdict and open findings, an upstream build's final review (`finalReview`:
+  its verdict, open findings, and `stale` when reviewed at an older head — none
+  yet warns), integration branch behind/unpushed, outcome doc,
   slice size; a build's base and stack options. `flags` (`warning`|`info`) only
   warn — a large slice (over `SLICE_LARGE_FILES` 30 files or
   `SLICE_LARGE_LINES` 800 lines), stacking on one upstream while another is
@@ -165,18 +173,49 @@ case), a member project's key, or an old `G-PROJ-n`.
   tickets}], outcomes: [{reportedAt, summary, products}], missing: [{key, title,
   why: open|never-run|no-findings}], runOn, outcomeRunning}`, and its flags warn
   on a run or outcome session still out, no outcome, and tickets open or never
-  run — never a gate.
-- `POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?}` — **Move on**:
-  never refused, starts nothing. Creates a proposed node's project (a Review
-  node: a PR review project with the upstream build's open roll-up PR
-  attached, else with no PR yet, said in an `info` flag; a Research node: an
-  empty research project in the graph's codebase, the note as its brief), sets a build's
+  run — never a gate. Before a **build** whose project hasn't set the
+  codebase's slot variable — the first backticked name with "slot" in the
+  worktree guide's Project variables section (`guideSlotVar`) — in a codebase
+  with a fleet record, `slot` = `{slotVar, proposed, slots, summary}`
+  (`moveOnSlot`, `app/utils/fleetSlots.ts`): the root environments whose kind
+  the variable is named after (else all), each `free`/`idle`/`held` with
+  `why` and `heldBy`, `proposed` the first free else idle one (`null` = none),
+  and `summary` repeated as an info flag; `null` for any other node or a
+  codebase with no slots.
+- `POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?, slot?}` — **Move on**:
+  starts nothing, and no upstream's state holds it back. Its one refusal: a
+  proposed review or plan-review node an older graph still holds (409,
+  `moveOnRefusal`; one that already has its project can still be entered).
+  Creates a proposed node's project (a Research node: an empty research
+  project in the graph's codebase, the note as its brief), sets a build's
   `integrationBase` from `stackOn` when it has no integration branch yet,
   stamps `enteredAt` and keeps the briefing → `{graph, node, project, created,
-  briefing, flags}`.
+  briefing, slot, flags}`. `slot` (a build): the slot the human confirmed from
+  the briefing's `slot` proposal, checked against the slots it offered and set
+  as the codebase's slot variable on the build — no connect (a cut connects
+  it; a branch cut already needs Connect worktree); `''`/`null` = none,
+  omitted = nothing set. Never refused for it, never overwriting a slot the
+  build has: a slot that names none offered, a build with its slot already, no
+  fleet record or no slot variable is a warning flag, and the answer's `slot`
+  is `null`.
 - `GET /api/projects/:id/graph` → `{graph, node, upstream, downstream}` (or
   `{graph: null}`) — the project page's strip, and its Move on banner while the
   node isn't entered.
+
+**Figure-out tickets and decision docs** (a Plan project's tickets;
+`app/utils/decisionDocs.ts`, `server/utils/decisionDocs.ts`). A plan's tickets are
+Figure-out bundles — titled `Figure out: <feature>` (or a HITL `decision`), each
+grilled with `/jplan` in one sitting into a **decision doc**: a doc on the plan
+tagged `decision`, recorded with `PATCH /api/tickets/:id {decisionDoc: "DOC-n"}`
+(400 unless the doc is on the ticket's plan and tagged `decision`; `null` clears;
+the ticket carries `{docId, docKey, documentKey, url, at}`). **Done-gate**:
+finishing one — PATCH to `done`/`merged`, POST or import straight into a finished
+status, a local-PR merge — is 409 without it (`decisionGate`,
+`assertDecisionCanFinish`; `data.failed` is `no-decision-doc` or
+`document-missing`). Exempt: a ticket labelled `plan:out-of-scope`, a ticket-plan
+draft, supporting research/task tickets. The plan's Overview lists every
+Figure-out ticket beside its decision doc (`PlanDecisions.vue`,
+`planDecisionRows`), and its board rows carry the doc's key.
 
 **Ticket plan** (a Plan project's tab, `ProjectTicketPlan.vue`;
 `app/utils/ticketPlan.ts`, `server/utils/ticketPlan.ts`). A **draft** is a
@@ -186,7 +225,10 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
 `/api/projects/:id/ticket-plan` (409 on a non-plan project):
 - `GET` → `{project, graph, planNodeId, drafts, building, builds: [{nodeId,
   title, note, proposed, project, after, reviews, layer, drafts}], reviews,
-  unplaced, problems}`.
+  unplaced, problems, review}` — `review` is the plan's review of its own spec
+  and ticket plan (below): `{status: none|running|stale|current, run, runs,
+  warning, findings: {open, total}}`; `stale` = the spec or a draft changed
+  after the last review that came back started.
 - `POST …/graph` — get-or-create the plan's graph → `{graph, planNodeId,
   created}` (201 when made).
 - `POST …/build` (202 `{agent, paneId, graph}`; 409 without a repo, on a shared
@@ -196,23 +238,72 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
   `project.ticketPlanBuild`. It reports back with `POST …/built {summary?}` →
   `{wasBuilding, summary, plan}`.
 - `POST …/approve {nodes?}` → `{approved: [{nodeId, project, created, moved,
-  notes}], plan}` — each build node with drafts gets its project and its drafts
+  notes}], plan, warning}` — each build node with drafts gets its project and its drafts
   move in (`projectId` ← the build, `plannedFor` ← null; blockers carry over).
-  Starts and enters nothing; review nodes stay proposed. 409 shared, drafting,
-  in no graph, or nothing to approve.
+  Starts and enters nothing. `warning` is the
+  plan's review state before approving (never run, still out, or read an
+  older draft; '' when current) — it warns, never refuses. 409 shared, drafting,
+  in no graph, or nothing to approve. Then, unless `{ready: false}`, the plan's
+  last step **readies the builds** (answer's `ready: {started, why, issues}`;
+  it never fails the approve) — below.
+- **Readying** (`app/utils/planReady.ts`, `server/utils/planReady.ts`,
+  `project.ticketPlanReady`; slots `app/utils/fleetSlots.ts`). jTicket cuts
+  every approved build's integration branch, upstream first — a build with no
+  build of the plan upstream of it on the default branch, a later one stacked
+  on its upstream build (the node's `stackOn` is set) — through the cut the
+  integration-branch route uses (`server/utils/integrationCut.ts`); a build
+  that has a branch keeps it, a stacked build whose upstream has none is
+  skipped with why. Then one Opus 5.5 medium session (prompt kind
+  `ticketplan:ready`, overridable; `JTICKET_PLANREADY_MODEL`/`_EFFORT`; ledger
+  role `plan-ready`) does the rest through:
+  - `GET …/ready[?slotVar=&slots=1,2]` → `{plan, ready, decisions, adrBuilds,
+    slots, issues}` — the record, the decision docs, the builds the ADRs go on;
+    with `slotVar`, `slots.builds[KEY]` = the slots for each build that starts
+    now (`{slots: [{env, value, state: free|idle|held, why, heldBy}],
+    proposed}` — free first, then idle, held last; an open project's slot
+    variable reserves a slot; only a codebase with a fleet record has slots,
+    else `slots.why`).
+  - `POST …/ready/adrs {files: [{doc, path, content}]}` — one ADR per decision
+    doc, each linking back to it (400 `data.problems` otherwise), committed in
+    one commit onto every build that starts now without a checkout (a clean
+    worktree holding it moves along; `server/utils/branchCommit.ts`), each
+    branch pushed, so a stacked build carries them after Sync from upstream.
+    Each build's commit and push is recorded (`ready.adrs`, one entry per
+    build); a retry commits nothing new onto a branch that carries them, and a
+    decision an earlier round recorded on a build keeps the ADR that branch
+    holds — path and content, whatever is sent (`reused` in the answer) — so a
+    reworded rerun commits no second set. 409
+    for a path already on any of those branches with other content (nothing
+    committed anywhere); a failed commit or push is recorded on its build with
+    why, and the others go ahead. → `{ok, adrs, builds: [{key, branch, ok,
+    written, unchanged}], reused: [{doc, path, from}]}`.
+  - `POST …/ready/slot {project, slotVar, value, why?}` — the human's answer
+    to the session's last question (AskUserQuestion, one per build that starts
+    now; two builds are never proposed the same slot): stored as the value
+    the guide reads (`1`, however it was named), then connected through the
+    cut-and-connect path (`connectAfterCut`); `value: ""` = no slot yet, why
+    recorded, nothing set or connected. 409 for a stacked build — it gets its
+    slot when moved on into (Move on's `slot`).
+  - `POST …/ready/amend {ticket, comment, description?, acceptanceCriteria?}`
+    — one of the plan's **sources** (the GET's `sources`: each build ticket
+    still open that one of the plan's tickets was copied up from, with the
+    copy and its decision doc; listed on the record as `sources` when the
+    readying starts, `amended` as they land) amended from the decision that
+    covers it: jTicket posts the comment with a link to the decision doc and
+    the copy, and replaces description / criteria only when sent. Status,
+    labels and blockers are never touched. 400 for a ticket the readying
+    didn't list, 409 for a finished one. A plan with no approved builds but
+    sources is readied for those alone.
+  - `POST …/ready/report {summary?}` — the session is done.
+  `POST …/ready` reruns it (202; 409 while its session is out), `DELETE …/ready`
+  cancels the session. The Ticket plan tab shows each build's branch, base,
+  slot, connect and the ADRs, and every step that failed with which build and
+  why (`readyIssues`); the session out is a run on **Running**.
 
-**Send back** (`app/utils/reviewHandoff.ts`, `server/utils/reviewHandoff.ts`):
-`GET /api/projects/:id/findings/send-back` → `{offered, why, graph, target,
-candidates, ticketType}` — per `SEND_BACK_RULES` (keyed by review mode). On a
-PR review project it is offered only directly after a build in a graph
-(`?to=PROJ-n` picks the build when several lead in), and each finding becomes
-an AFK `bug` on the build (with its file, line and a link back). On a plan
-review project it is offered whenever its plan still exists, graph or not, and
-each finding becomes a HITL `decision` on the plan. `POST … {ticketKeys, to?}`
-→ `{target, sent: [{key, ticketKey}], already, refused}`, 409 when not offered.
-Every new ticket is labelled `review:sent-back`; the finding records it in
-`ticket.sentBack {ticketId, ticketKey, projectId, at}`, and one already sent
-files nothing new. Starts nothing.
+**Send back** is retired: no review sends findings to another project. What
+was sent while it was offered keeps its `review:sent-back` label and the
+finding's `ticket.sentBack {ticketId, ticketKey, projectId, at}`, shown beside
+the finding on the Review tab (`app/utils/reviewHandoff.ts`).
 
 **Analytics** (passive — nothing is reported by agents): `GET /api/analytics`
 (`?repo=` path or slug, `?from=`/`?to=` ISO dates on dispatch time, `?rows=1`
@@ -257,7 +348,9 @@ is a done project's retro; kept under `.data/jticket/harness/` so it outlives cl
 transcript cleanup). `GET /api/harness/journal` (`?project=`, `?run=`,
 `?kind=a,b`, `?from=`/`?to=`) is the **run journal**: one event per change in
 an auto-mode run's state — `run-started`/`run-ended`, `loop-started`/
-`loop-finished`, `phase`, `step-finished`, `dispatched`, `ticket-stopped`,
+`loop-finished`, `final-review-started`/`final-review-finished` (a finished
+build's final review; every event inside it carries a phase of its own,
+`final-arch-reviewing` … `final-merging-fixes`), `phase`, `step-finished`, `dispatched`, `ticket-stopped`,
 `nudged`, `forced`, `orchestrator-dispatched`/`-replaced`/`-nudged`, `paused`/
 `resumed` (reason, detail, how long), `gate-passed`, `stop-requested`,
 `merge-dispatched`/`merge-reported`, `no-pr-look`, `review-requested`,
@@ -301,6 +394,33 @@ review's panes close.
 codebase → global → built-in): hand-offs per ticket kind, `batch`,
 `worktree:kickoff`, `worktree:connect`, `runplan:build`, `ticketplan:build`. Codebase settings
 (`/codebase`) hold a codebase's overrides.
+
+**Planning warning and Copy up**: a build's page warns when at least 3 of its
+open tickets are planning work (type `research` or `decision`, or titled
+"Figure out: …") and they are more than half of the open ones
+(`planningWarning`, `app/utils/planningWork.ts`; `PlanningWarning.vue`). It
+only warns: no run, dispatch or merge is held.
+`POST /api/projects/:id/planning/copy {to?, project?, ticketKeys?, title?,
+outcome?}` (also the board's button on ticked cards, `CopyUpModal.vue`;
+`server/utils/planningCopy.ts`) copies build tickets up. `project` (key or id)
+names an existing plan or research project in the build's codebase; without it
+`to: "plan"|"research"` makes a new one (`title` defaults to the build's title
+with "— plan" / "— research"; `outcome` is a new research project's outcome
+instruction). With both, `to` must match the project's type. `ticketKeys` takes
+any open ticket of the build; left out, every open planning ticket with no copy
+yet. A plan gets each as a HITL `decision` "Figure out: …", a research project
+as an AFK `research` question, each linking back, labelled
+`planning:from-build`, with `copiedFrom`; the source's `copies` are derived on
+read, so the build is never written. Nothing is started, and with nothing to
+copy no project is made.
+Answers `{project: {id, key, title, mode, url, created} | null, sent: [{key,
+ticketKey}], already: [key], refused: [{key, why}]}` — 201 when something was
+copied, else 200; `refused` is a named ticket that is finished or not the
+build's. Refusals: 400 for a bad body (no valid `to` and no `project`, a `to`
+that doesn't match, `title`/`outcome` beside `project`, `ticketKeys` not a
+list); 404 for an unknown build or `project`; 409 for a source that isn't a
+build, is shared or has no codebase, and for a `project` that isn't a plan or
+research project, is in another codebase, is shared or is marked done.
 
 **Project variables** (`project.vars`, `app/utils/projectVars.ts`): free-form
 name → value pairs on a project, e.g. `{"slot_environment": "1"}` — set with
@@ -384,7 +504,42 @@ run builds on the tip — at most `TIP_FIX_ROUNDS_MAX` = 2 rounds, then the
 pause `tip-red`) →
 2-reviewer consensus review on Opus 5.5 high (`reviewers: 2, consensus:
 {projectKey, loop}`; `AUTO_REVIEW_RUNNER`) → implement (3 at once) + merge the
-agreed findings → next loop. With no open
+agreed findings → next loop.
+
+**The final review** — a finished build is reviewed whole before its run ends
+and pushes. When a run is about to end with nothing left on the build to do
+(the jButton with no open ticket; a run plan past its last step with no open
+AFK ticket — `finalReviewDue`), the engine reviews the integration branch
+against its base: where the branch's own work starts, the slice base for a
+stacked build (`integrationBaseSha`, off `integrationDiffBase`). It is a run
+plan's review step with the architecture pass on (`FINAL_REVIEW`,
+`FINAL_REVIEWERS`: one architectural & technical reviewer on Opus 5.5 high,
+then 2 reviewers on Opus 5.5 medium; both `consensus: {projectKey, loop}`
+reviews titled `PROJ-n · final review …`), on the phases `arch-reviewing` →
+`arch-fixing` → `arch-merging` → `reviewing` → `fixing` → `merging-fixes`
+with `project.auto.final` = `{base, after: 'plan'|'loop', report, startedAt}`
+set throughout. AFK findings are fixed (3 at once) and merged — full gate on
+the tip — and a HITL finding never holds it. Then the run ends the way it was
+going to: the outcome report when no ticket was open (`final.report`), then
+the push. Never run for a one-loop run, a run asked to stop or turned off, a
+PR review project or a research run; skipped when the base can't be resolved,
+the branch has no commit of its own, or nothing landed since the last one.
+The result is `project.auto.finalReview` = `{base, tip, head, reviewKey,
+archReviewKey, fixTickets, startedAt, endedAt}` (kept across runs; `head` is
+the commit its regular reviewers read, `tip` the branch after its fixes
+merged) and a
+`final: true` record in `project.auto.history`; sessions it dispatches are
+ledgered with `stepKind: 'final-review'`. It is the build's recorded verdict:
+`GET /api/projects/:id/final-review` → `{finalReview: {running, last,
+branchTip, stale}}` (null for a non-build; `last: null` = none yet), `last` =
+`{startedAt, endedAt, head, tip, base, reviewKey, archReviewKey, verdict:
+clean|fixed|findings-open, findings, openFindings}` — the verdict read off the
+fix tickets it filed and their status now, `stale` = the branch tip is no
+longer `tip` (reviewed at an older head). The build's Overview tab shows it,
+and a graph briefing reads it for every upstream build (`finalReview` on its
+facts).
+
+With no open
 ticket left, a last Opus 5.5 session writes the ≤500-word `outcome`-labelled
 doc and reports back via `POST …/auto/outcome-report {doc}`; then auto turns off.
 
@@ -475,7 +630,9 @@ implement step with a merge between (`runPlanProblems`).
 cancels) dispatches one Fable 5.2 high `/jrunplan` session (prompt kind
 `runplan:build`) that reads the project, docs, open tickets and code, weighs
 each ticket, chooses who runs what on which model/effort, places
-merges/reviews/gates sparingly (always a review at the end; HITL tickets in
+merges/reviews/gates sparingly (reviews between slices only — the engine ends
+a finished build with its own whole-branch review, which the Run setup tab
+draws after the last step; HITL tickets in
 their own step + gate, or left out), keeps every implement step to the
 concurrency rule — at most 4 sessions at once, an orchestrator counting as one:
 own agents only (4 at once), mixed (1 orchestrator + 3), or 2 orchestrators
@@ -509,8 +666,8 @@ nothing; the builder then plans only what stayed.
 
 Mode `prreview` — one GitHub PR, reviewed; the PR itself is never changed, but its findings can be fixed locally (`app/utils/prReview.ts`).
 They leave the type pages for the **Reviews** board
-(`/reviews`, `app/pages/reviews/index.vue`; one in a graph also appears there
-as a Review node, and Move on into a proposed Review node makes one), whose **Open PRs** section reads
+(`/reviews`, `app/pages/reviews/index.vue`; they join no new graph — one an
+older graph already holds still shows there as a Review node), whose **Open PRs** section reads
 `GET /api/repos/prs?repo=` → `{error, viewer, prs, total, nextCursor, fetchedAt,
 refreshing}` — one GitHub search, 25 a page (`&limit=`, 50 at most), most
 recently updated first: drafts are left out unless `&drafts=1`, `&mine=1` keeps
@@ -566,42 +723,36 @@ body}` (human-only; the old `{findingIds}` body is refused): one GitHub review
 via `gh api`, event `COMMENT` always; "posted" is stamped on each ticket
 (`finding.postedAt`, label `pr:posted`).
 
-## Plan review projects
+## A plan's review of its own spec and ticket plan
 
-Mode `planreview` ("Plan review") — one plan project's spec and ticket plan,
-reviewed before its builds run, never changed (`app/utils/planReview.ts`,
-`server/utils/planReview.ts`). Its tickets are record-only (never frontier, every dispatch path answers 409); it sits on the
-Reviews board beside the PR review projects, off the type pages. State
-`project.planReview` = `{planProjectId ('' = none picked yet), runs}` — one run
-per review started (`n`, `status`, `reviewKey`, `verdict?`, `drafts`,
+A plan reviews its own spec and ticket plan before Approve, never changing
+either (`app/utils/planReview.ts`, `server/utils/planReview.ts`). State
+`project.planReview` on the plan = `{planProjectId (the plan itself), runs}` —
+one run per review started (`n`, `status`, `reviewKey`, `verdict?`, `drafts`,
 `builds` — the ticket plan's size then, `startedAt`, `endedAt`).
-- `POST /api/projects {mode: "planreview", plan, title?, description?}` — the
-  create modal's **Plan review** type (its plan picker); `plan` is a plan
-  project's key or id (400 without, 404 unknown, 409 not a plan); the repo is
-  the plan's. `PATCH /api/projects/:id` refuses a `mode` change into or out of
-  `planreview` (400).
-- `POST /api/projects/:id/plan-review {plan}` — pick or change the plan (one
-  made by a graph node with no plan before it, or whose plan was deleted);
-  starts nothing; 409 once it has reviewed another plan that still exists, or
-  on the peer side of a share.
-- `POST /api/projects/:id/reviews {reviewers?}` — Start / Rerun review
-  (`startPlanReview`): 2–4 reviewers (default 3) on Opus 5.5 high, `agreement:
-  {loop}`, `verify: true`, `subject: {kind: 'plan', projectKey}` — no branch,
-  PR, base, worktree or head sha. 409 while the last review is still out, while
-  a session is drafting the plan's ticket plan, for a plan with no repo, or one
-  with no ticket plan and no docs; 404 when the plan is gone.
+- `POST /api/projects/:id/reviews {reviewers?}` on a plan — the Ticket plan
+  tab's (and the Review tab's) Start / Rerun review (`startPlanReview`): 2–4
+  reviewers (default 3) on Opus 5.5 high, `agreement: {loop}`, `verify: true`,
+  `subject: {kind: 'plan', projectKey}`, `project` = the plan — no branch, PR,
+  base, worktree or head sha. 409 while the last review is still out, while a
+  session is drafting the ticket plan, on the peer side of a share, for a plan
+  with no repo, or one with no ticket plan and no docs.
 Each reviewer runs `/jplan-review` in the main checkout (never the codebase's
-own review skill): it reads the plan through jTicket — map, resolutions, docs
-(the spec is the `spec`-labelled one), the ticket plan — and the code read-only,
+own review skill): it reads the plan through jTicket — resolutions, docs (the
+spec is the `spec`-labelled one), the ticket plan — and the code read-only,
 and publishes its report through `/jreview-report` (plan variant: `BASE: plan
-PROJ-n`). The watcher, `/jreview-consensus` (its plan-review section) and the
-filing of findings as tickets are the PR review's (record-only here). Send back files
-the picked findings as HITL `decision` tickets on the plan (above). In a graph,
-Move on into a proposed plan review node creates the project pointed at the
-plan directly before it (else none yet; an existing plan review of that plan
-in no graph is linked instead); the briefing before it shows the plan's
-drafts, proposed builds, spec doc and drafting in progress, and the briefing
-before a build shows an upstream plan review's verdict and open findings.
+PROJ-n`). The watcher and `/jreview-consensus` (its plan-review section) are
+the PR review's; jTicket files each agreed finding on the plan as a HITL
+`decision` ticket (`review:finding`, acceptance: the decision made and the spec
+and ticket plan revised; a rerun updates the open one). Approve reads the runs
+(`planReviewApproveState`): it warns when none came back, one is still out, or
+the spec or a draft changed after the last one started.
+
+Plan review projects (mode `planreview`) are retired: `POST /api/projects
+{mode: "planreview"}` is a 400, `PATCH` refuses a `mode` change into or out of
+it, and a review started on one is a 409. One stored before still loads on the
+Reviews board, its tickets record-only; an older graph's plan review node still
+briefs the build after it with that review's verdict and open findings.
 
 ## Research projects
 
@@ -637,9 +788,10 @@ this" ticket. Sessions are ledgered with role `research`.
 **Run research**: `POST /api/projects/:id/research-run` with no body takes
 every ticket open now (`researchRunPick`) and works them on `/jresearch`, 4 at
 once on Opus 5.5 high (`JTICKET_RESEARCH_MODEL`/`_EFFORT`), the rest queued in
-key order — auto mode with `research` set (`startResearch` in
-`server/utils/researchRun.ts`; `startResearchRun` and `researchStep` in
-`app/utils/autoLoop.ts`), on
+key order — auto mode with `queue: 'research'` (`startResearch` in
+`server/utils/researchRun.ts`, over the shared `startQueue` in
+`server/utils/queueRun.ts`; `startQueueRun` and `researchStep` in
+`app/utils/autoLoop.ts`, its behaviour the `research` row of `QUEUE_POLICY`), on
 the loop's queue and watchdog. The set is frozen: a ticket filed mid-run waits
 for the next press, and a hand dispatch holding an AFK ticket is 409 meanwhile
 (`handDispatchRefusal`; HITL tickets stay the human's). A
@@ -648,16 +800,40 @@ listed in `auto.gated` (`forceCloseOrHold`). Nothing follows the run — no
 merge, review, outcome or push. Bodies: `{stop: true|false}` (no further
 ticket starts; in-flight sessions finish), `{retry: true}` (clear a failed
 dispatch's pause), `{dismiss: true}` (clear an ended run's follow-ups flag);
-anything else is 400 (`researchRunBodyProblem`). 409: another project type, a
+anything else is 400 (`queueRunBodyProblem`, `app/utils/queueRun.ts`). 409: another project type, a
 run already on, no open ticket, Stop with no run. `GET …/research-run` →
 `{run: {tickets, finished, inFlight, queued, held, waiting, standingStill,
 needsYou, stopping, paused}, last, blocked, wouldRun}` (`researchRunView`,
 `app/utils/researchRun.ts`). Journaled as run kind `research`.
 
+**Grill Figure-outs** (a plan project's Figure-out queue):
+`POST /api/projects/:id/figure-out-run` with no body takes the plan's open
+Figure-out tickets (`isPlanFigureOut`, not paused, ours — `figureOutRunPick`)
+and grills them ONE at a time in key order, each in its own herdr session on
+the plan's `/jplan TICK-n` hand-off plus `figureOutTicketInstruction` — auto
+mode with `queue: 'figure-out'` (`startFigureOut` in `server/utils/figureOutRun.ts`;
+`startQueueRun` and `figureOutStep` in `app/utils/autoLoop.ts`, its behaviour
+the `figure-out` row of `QUEUE_POLICY`). The next
+starts once nothing of the set is in flight (a run session, or one launched by
+hand) and it is on the frontier. A stopped session is a grilling asking the
+human — never nudged; a gone one's open ticket is held (`holdFigureOut` →
+`auto.gated`, its Launch button via `humanWait`) and the queue moves on. The
+set is frozen; the plan's AFK supporting tickets stay hand-dispatchable.
+Nothing follows it — no merge, review or push. Bodies: `{stop: true|false}`,
+`{retry: true}`; anything else is 400 (`queueRunBodyProblem`). 409: another
+project type, a run already on, no repo, the other side of a share, no open
+Figure-out. `GET …/figure-out-run` → `{run: {tickets, finished, current: {key,
+agent, since, asking, askingSince}, byHand, queued, held, standingStill,
+needsYou, stopping, paused}, blocked, wouldRun}` (`figureOutRunView`,
+`app/utils/figureOutRun.ts`). Running shows it as a **Figure-out queue** card,
+flagged as waiting on you while the grilling asks. Journaled as run kind
+`figure-out`.
+
 **Produce outcome**: `GET /api/projects/:id/outcome` is the confirmation, read
 only — `{instruction, findings: [{docKey, title, documentKey, url, tickets}],
-missing: [{key, title, why: open|never-run|no-findings}], model, effort,
-blocker, running, records}` (`outcomeConfirmation`,
+missing: [{key, title, why: open|never-run|no-findings}], sources: [{ticketId,
+ticketKey, title, status, buildKey, copy: {ticketKey, …}, doc: {docKey, url} |
+null}], model, effort, blocker, running, records}` (`outcomeConfirmation`,
 `app/utils/researchOutcome.ts`). `POST …/outcome {confirm: true}` (400
 without it) dispatches one session — prompt kind `research:outcome`, Opus 5.5
 high (`JTICKET_RESEARCH_OUTCOME_MODEL`/`_EFFORT`), role `research-outcome` —
@@ -675,6 +851,21 @@ it (`linked`); any other — a cancelled session finishing anyway, none out, no
 mode on, its integration branch cut, or a ticket in progress or picked up.
 `DELETE …/outcome` cancels (mark off, pane
 closed, reports kept). Server `server/utils/researchOutcome.ts`.
+
+**Amending the sources** (TICK-1269): `sources` are the build tickets still
+open, on a build not marked done, that one of the project's research
+questions was copied up from (Copy up), each with its copy and the copy's
+findings document (`researchCopySources`, `app/utils/planningWork.ts`). The
+outcome prompt lists them after every layer (`outcomeSourcesNote`), and the
+session amends each with `POST …/outcome/amend {ticket, comment,
+description?, acceptanceCriteria?}`: jTicket posts the comment, authored
+`PROJ-n outcome`, with a link to the findings document and the copy, and
+replaces description / criteria only when sent (`amendCopySource`). Status,
+labels, blockers and assignee are never touched; nothing is recorded on the
+project and no session needs to be out. 400 for a ticket none of the
+project's questions was copied from or a bad body, 409 off a research
+project, on a share's other side, for a finished source or one on a build
+marked done (`researchAmendProblem`) → `{ticket, doc, copy, described, at}`.
 
 **Where it shows**: the research page's rows, a card on `/running` while a run
 or outcome session is out (and after a run that ended with follow-ups filed,
@@ -866,7 +1057,7 @@ PR's base; a branch not checked out is reviewed in a detached worktree),
 `project: KEY`, `reviewers` (4 by default; 2 for consensus), `consensus:
 {projectKey, loop}`, `pass: 'architecture'`, `context.review` — or, from a PR
 review project, `pr: N`, `agreement: {loop}`, `verify: true`, `context: {brief:
-DOC-n, checks: [TICK-n]}` — or, from a plan review project, `subject: {kind:
+DOC-n, checks: [TICK-n]}` — or, for a plan's own review, `subject: {kind:
 'plan', projectKey: PROJ-n}` (no branch or target; stored with the plan's
 `title`). Returns `{key, path: "/reviews/<key>"}`.
 `GET /api/reviews?orphaned=1` lists the reviews no project's Review tab shows
@@ -875,7 +1066,18 @@ project**. `DELETE /api/reviews/:key` is the room's **Forget** (record and
 worktree go; tickets and reports stay).
 `GET/DELETE /api/reviews/:key`, `GET …/watch` (SSE), `POST …/findings`
 (the triager's or agreement session's hand-back), `POST …/consensus` (the
-consensus session's ticket keys). That is all `/api/reviews` serves: every
+consensus session's hand-back: `{findings: [{title, severity, category, file?,
+line?, description, acceptanceCriteria?, ticketKey?, kind?}], considered, kept}` —
+jTicket files each agreed in-scope finding on `consensus.projectKey`, or
+updates the open `review:finding` ticket it matches (`finding.reviews` gains
+the review, a comment notes it) instead of filing a duplicate; a finished
+ticket's finding is filed anew; answers `ticketKeys` and `tickets: {created,
+matched, advisory}`. An architecture pass sends its findings the same way,
+each with `kind: mandatory|advisory` (else read off the category: `architecture` → mandatory, anything else advisory;
+a regular pass's carry none, 400 otherwise): mandatory ones filed as AFK
+`review:architecture` tasks, advisory ones as HITL `review:advisory` tasks,
+each matched against the open tickets of its own label; advisory keys are
+left out of `ticketKeys` — the human's, not the loop's). That is all `/api/reviews` serves: every
 human action on a review (retry/skip a reviewer, retry triage, file findings
 as tickets, Post to PR) goes through the project's routes,
 `/api/projects/:id/reviews/:key/{action,tickets,pr-comments}` (above), which

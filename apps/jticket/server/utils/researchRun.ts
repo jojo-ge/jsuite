@@ -1,12 +1,15 @@
-// Run research, server side — starting, stopping and reading a research
-// project's run. The rules are app/utils/researchRun.ts; the run itself is
-// auto mode with `research` set, so the auto loop's plugin, queue and watchdog
-// drive it (server/utils/autoLoop.ts) and nothing here dispatches a session.
+// Run research, server side — what a research project's run picks, why it
+// can't start, how it reads, and its dismiss. The rules are
+// app/utils/researchRun.ts; the run itself is auto mode with `queue:
+// 'research'`, so the auto loop's plugin, queue and watchdog drive it
+// (server/utils/autoLoop.ts) and nothing here dispatches a session. Start,
+// stop and retry are every queue run's (server/utils/queueRun.ts), handed
+// RESEARCH_RUN.
 //
 // Each function mutates the store it is handed and leaves the save — and the
 // first tick's nudge — to the endpoint (server/api/projects/[id]/research-run.*).
 import { createError } from 'h3'
-import { isTicketFinished, startResearchRun, type AutoLoop } from '../../app/utils/autoLoop'
+import { isTicketFinished, type AutoLoop } from '../../app/utils/autoLoop'
 import {
   dismissResearchFollowUps,
   lastResearchRun,
@@ -20,7 +23,8 @@ import {
 import { projectTypeNoun } from '../../app/utils/projectType'
 import { isPeerOwned } from './ownership'
 import { now, ticketIsFrontier, type Project, type Store } from './store'
-import { isHitl, isPaused } from './ticketTypes'
+import { heldFromAgents } from '../../app/utils/prompts'
+import { startQueue, stopQueue, type QueueRunKind } from './queueRun'
 
 /** The project's tickets as the run's readers see them (a plan's drafts don't exist on a research project). */
 export function researchRunTickets(store: Store, project: Project): ResearchRunTicket[] {
@@ -29,7 +33,7 @@ export function researchRunTickets(store: Store, project: Project): ResearchRunT
     .map((t) => ({
       key: t.key,
       status: t.status,
-      hitl: isHitl(t) || isPaused(t),
+      hitl: heldFromAgents(project.mode, t),
       frontier: ticketIsFrontier(t, store.tickets, project.share),
       createdAt: t.createdAt,
     }))
@@ -59,7 +63,7 @@ function pick(store: Store, project: Project): { open: number; picked: string[] 
 /** GET /api/projects/:id/research-run — the run as it stands. 409 for any project that isn't a research project. */
 export function readResearchRun(store: Store, project: Project): ResearchRunReading {
   if (project.mode !== 'research') {
-    throw createError({ statusCode: 409, statusMessage: `${project.key} is a ${projectTypeNoun(project.mode)} project — only a research project has a research run` })
+    throw createError({ statusCode: 409, statusMessage: RESEARCH_RUN.wrongType(project) })
   }
   const tickets = researchRunTickets(store, project)
   const { open, picked } = pick(store, project)
@@ -72,43 +76,28 @@ export function readResearchRun(store: Store, project: Project): ResearchRunRead
   }
 }
 
+/** Run research's own part of a queue run (server/utils/queueRun.ts). */
+export const RESEARCH_RUN: QueueRunKind = {
+  queue: 'research',
+  mode: 'research',
+  wrongType: (project) => `${project.key} is a ${projectTypeNoun(project.mode)} project — only a research project has a research run`,
+  noneOn: (project) => `no research run is on for ${project.key} — press Run research first`,
+  pick: (store, project) => {
+    const { open, picked } = pick(store, project)
+    return { picked, blocked: researchRunBlocker(project, projectTypeNoun(project.mode), open, picked.length) }
+  },
+  dismiss: (store, project) => dismissResearch(store, project),
+}
+
 /**
  * Run research: start a run over every open ticket of `project`, the set
  * fixed here. 409 — with the reason — for any other project type, while a run
  * is on, and when there is no open ticket to run.
  */
-export function startResearch(store: Store, project: Project): AutoLoop {
-  const { open, picked } = pick(store, project)
-  const blocked = researchRunBlocker(project, projectTypeNoun(project.mode), open, picked.length)
-  if (blocked) throw createError({ statusCode: 409, statusMessage: blocked })
-  const at = now()
-  project.auto = startResearchRun(project.auto, picked, at)
-  project.updatedAt = at
-  return project.auto
-}
+export const startResearch = (store: Store, project: Project): AutoLoop => startQueue(store, project, RESEARCH_RUN)
 
-/** The research run on `project`, or a 409 saying there is none. */
-export function researchRunOn(project: Project): AutoLoop {
-  if (project.mode !== 'research') {
-    throw createError({ statusCode: 409, statusMessage: `${project.key} is a ${projectTypeNoun(project.mode)} project — only a research project has a research run` })
-  }
-  if (!project.auto?.enabled || !project.auto.research) {
-    throw createError({ statusCode: 409, statusMessage: `no research run is on for ${project.key} — press Run research first` })
-  }
-  return project.auto
-}
-
-/**
- * Stop: the run starts no further ticket and leaves the sessions in flight
- * alone; the engine ends it once they finish (`stop: false` takes the request
- * back while the run is still on).
- */
-export function stopResearch(project: Project, stop = true): AutoLoop {
-  const auto = researchRunOn(project)
-  project.auto = { ...auto, stopRequested: stop }
-  project.updatedAt = now()
-  return project.auto
-}
+/** Stop: no further ticket starts; the run ends once the sessions in flight finish (`stop: false` takes it back). */
+export const stopResearch = (project: Project, stop = true): AutoLoop => stopQueue(project, RESEARCH_RUN, stop)
 
 /**
  * The operator has seen the tickets filed during the last run and isn't

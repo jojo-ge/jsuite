@@ -277,6 +277,7 @@ function runTicketRoles(events: JournalLine[]): Map<string, RunTicket['role']> {
       note(strings(e.data?.fixTickets), 'fix')
     }
     if (e.kind === 'fix-tickets-filed') note(strings(e.data?.tickets), 'fix')
+    if (e.kind === 'final-review-finished') note(strings(e.data?.fixTickets), 'fix')
   }
   return roles
 }

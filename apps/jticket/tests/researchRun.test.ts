@@ -9,20 +9,20 @@ import {
   planStep,
   researchStep,
   retryStep,
-  startResearchRun,
-  withResearchHistory,
+  startQueueRun,
+  withQueueHistory,
   type AutoLoop,
   type AutoStep,
   type AutoWorld,
   type AutoWorldTicket,
 } from '../app/utils/autoLoop'
 import { projectRun, runSource } from '../app/utils/projectRuns'
+import { queueRunBodyProblem } from '../app/utils/queueRun'
 import {
   RESEARCH_SESSIONS_MAX,
   dismissResearchFollowUps,
   lastResearchRun,
   researchRunBlocker,
-  researchRunBodyProblem,
   researchRunConfirm,
   researchRunEndText,
   researchRunPick,
@@ -51,7 +51,7 @@ function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
 function world(tickets: AutoWorldTicket[], patch: Partial<AutoWorld> = {}): AutoWorld {
   return { tickets, prs: [], tip: null, review: null, now: Date.parse(AT), ...patch }
 }
-const run = (keys: string[] = KEYS, patch: Partial<AutoLoop> = {}): AutoLoop => ({ ...startResearchRun(null, keys, AT), ...patch })
+const run = (keys: string[] = KEYS, patch: Partial<AutoLoop> = {}): AutoLoop => ({ ...startQueueRun('research', null, keys, AT), ...patch })
 /** `state` after the engine applied a dispatch step: each key claimed, as dispatchTickets does. */
 const dispatched = (state: AutoLoop, keys: string[], at = AT): AutoLoop => ({ ...state, dispatched: { ...state.dispatched, ...Object.fromEntries(keys.map((k) => [k, at])) } })
 const working = (key: string) => t(key, { status: 'in_progress', frontier: false, claimed: true })
@@ -59,23 +59,36 @@ const done = (key: string) => t(key, { status: 'done', frontier: false })
 
 describe('starting a research run', () => {
   it('is auto mode on, already in its one phase, over the set it was given — in key order', () => {
-    const state = startResearchRun(null, ['T-10', 'T-2', 'T-9'], AT)
-    expect(state).toMatchObject({ enabled: true, research: true, phase: 'implementing', tickets: ['T-2', 'T-9', 'T-10'], stopRequested: false, plan: null, ended: null })
+    const state = startQueueRun('research', null, ['T-10', 'T-2', 'T-9'], AT)
+    expect(state).toMatchObject({ enabled: true, queue: 'research', phase: 'implementing', tickets: ['T-2', 'T-9', 'T-10'], stopRequested: false, plan: null, ended: null })
     expect(state.orchestration.mode).toBe('sessions')
     expect(state.loopStartedAt).toBe(AT)
   })
 
   it('numbers itself after the project\'s last run and never inherits an orchestrated setting', () => {
-    const prev = withResearchHistory(run(['T-1']), END)
-    const next = startResearchRun({ ...prev, enabled: false, orchestration: { ...prev.orchestration, mode: 'orchestrated' } }, ['T-7'], LATER)
+    const prev = withQueueHistory(run(['T-1']), END)
+    const next = startQueueRun('research', { ...prev, enabled: false, orchestration: { ...prev.orchestration, mode: 'orchestrated' } }, ['T-7'], LATER)
     expect(next.loop).toBe(2)
     expect(next.orchestration.mode).toBe('sessions')
     expect(next.history).toHaveLength(1)
   })
 
   it('survives the store round trip as a research run', () => {
-    expect(coerceAutoLoop(JSON.parse(JSON.stringify(run())))?.research).toBe(true)
-    expect(coerceAutoLoop(JSON.parse(JSON.stringify(newAutoLoop(AT))))?.research).toBe(false)
+    expect(coerceAutoLoop(JSON.parse(JSON.stringify(run())))?.queue).toBe('research')
+    expect(coerceAutoLoop(JSON.parse(JSON.stringify(newAutoLoop(AT))))?.queue).toBeNull()
+  })
+
+  it('loads a run and its history stored with the old research boolean as the same kind', () => {
+    const { queue: _q, ...stored } = JSON.parse(JSON.stringify(run()))
+    const old = coerceAutoLoop({ ...stored, research: true, history: [{ loop: 1, tickets: ['T-1'], fixTickets: [], research: true, reviewKey: null, startedAt: AT, endedAt: END }] })!
+    expect(old.queue).toBe('research')
+    expect(old.history[0]).toEqual({ loop: 1, tickets: ['T-1'], fixTickets: [], queue: 'research', reviewKey: null, startedAt: AT, endedAt: END })
+    // `queue` names the kind when present; with neither, it is no queue run.
+    expect(coerceAutoLoop({ ...stored, queue: 'figure-out', research: true })!.queue).toBe('figure-out')
+    expect(coerceAutoLoop({ ...stored, queue: 'bogus' })!.queue).toBeNull()
+    // An ended run stored the old way still reads as the last research run.
+    const ended = coerceAutoLoop({ ...stored, enabled: false, research: false, history: [{ loop: 1, tickets: ['T-1'], fixTickets: [], research: true, reviewKey: null, startedAt: AT, endedAt: END }] })
+    expect(lastResearchRun(ended, [])).toMatchObject({ n: 1, tickets: ['T-1'] })
   })
 
   it('takes every open ticket that is this machine\'s to run, in key order', () => {
@@ -222,11 +235,11 @@ describe('researchStep — the end of the run', () => {
 
   it('leaves a history record of the set it ran over, marked as research', () => {
     const state = { ...dispatched(run(['T-1', 'T-2']), ['T-1', 'T-2']), forced: ['T-2'] }
-    const closed = withResearchHistory(state, END)
-    expect(closed.history).toEqual([{ loop: 1, tickets: ['T-1', 'T-2'], fixTickets: [], forced: ['T-2'], research: true, reviewKey: null, startedAt: AT, endedAt: END }])
+    const closed = withQueueHistory(state, END)
+    expect(closed.history).toEqual([{ loop: 1, tickets: ['T-1', 'T-2'], fixTickets: [], forced: ['T-2'], queue: 'research', reviewKey: null, startedAt: AT, endedAt: END }])
     // Any other run is left as it is.
     const plain = { ...newAutoLoop(AT), enabled: true }
-    expect(withResearchHistory(plain, END)).toBe(plain)
+    expect(withQueueHistory(plain, END)).toBe(plain)
   })
 })
 
@@ -328,9 +341,10 @@ describe('researchRunBlocker — who may press Run research', () => {
   })
 })
 
-describe('researchRunBodyProblem — only an empty body starts a run', () => {
+describe('queueRunBodyProblem (Run research\'s calls) — only an empty body starts a run', () => {
+  const calls = ['stop', 'retry', 'dismiss'] as const
   it.each([undefined, null, '', {}, { stop: true }, { stop: false }, { retry: true }, { dismiss: true }])('accepts %j', (body) => {
-    expect(researchRunBodyProblem(body)).toBeNull()
+    expect(queueRunBodyProblem(body, calls)).toBeNull()
   })
 
   it.each([
@@ -342,7 +356,13 @@ describe('researchRunBodyProblem — only an empty body starts a run', () => {
     ['{stop: true', 'must be a JSON object'],
     [[], 'must be a JSON object'],
   ])('refuses %j rather than starting a run', (body, why) => {
-    expect(researchRunBodyProblem(body)).toContain(why)
+    expect(queueRunBodyProblem(body, calls)).toContain(why)
+  })
+
+  it('words its refusals as Run research always has', () => {
+    expect(queueRunBodyProblem([], calls)).toBe('the body must be a JSON object: {} to start, {stop: true|false}, {retry: true} or {dismiss: true}')
+    expect(queueRunBodyProblem({ go: 1 }, calls)).toBe('unknown field go — send {} to start, {stop: true|false}, {retry: true} or {dismiss: true}')
+    expect(queueRunBodyProblem({ stop: true, retry: true }, calls)).toBe('send one of stop, retry and dismiss at a time (got stop, retry)')
   })
 })
 
@@ -428,7 +448,7 @@ describe('researchRunView — what the strip shows', () => {
 describe('the run that ended — follow-ups wait for the operator', () => {
   const rt = (key: string, patch: Partial<ResearchRunTicket> = {}): ResearchRunTicket => ({ key, status: 'done', hitl: false, frontier: false, createdAt: '2026-11-30T09:00:00.000Z', ...patch })
   const ended = (reason: 'complete' | 'stopped' | 'turned-off' = 'complete'): AutoLoop => {
-    const closed = withResearchHistory(dispatched(run(['T-1', 'T-2']), ['T-1', 'T-2']), END)
+    const closed = withQueueHistory(dispatched(run(['T-1', 'T-2']), ['T-1', 'T-2']), END)
     return { ...newAutoLoop(END, closed), enabled: false, ended: { reason, at: END } }
   }
 
@@ -536,7 +556,7 @@ describe('the Running page — a research project as a run', () => {
   })
 
   it('is flagged as waiting on the operator once the run has ended with tickets filed during it', () => {
-    const closed = withResearchHistory(dispatched(run(['T-1']), ['T-1']), END)
+    const closed = withQueueHistory(dispatched(run(['T-1']), ['T-1']), END)
     const off: AutoLoop = { ...newAutoLoop(END, closed), enabled: false, ended: { reason: 'complete', at: END } }
     const tickets = [ticket('T-1', { status: 'done' }), ticket('T-7', { createdAt: LATER })]
     expect(runSource(project(off), tickets)).toMatchObject({ kind: 'research-ended' })
@@ -569,7 +589,7 @@ describe('the Running page — a research project as a run', () => {
   })
 
   it('asks nothing of the operator about a project they marked done', () => {
-    const closed = withResearchHistory(dispatched(run(['T-1']), ['T-1']), END)
+    const closed = withQueueHistory(dispatched(run(['T-1']), ['T-1']), END)
     const off: AutoLoop = { ...newAutoLoop(END, closed), enabled: false, ended: { reason: 'complete', at: END } }
     const tickets = [ticket('T-1', { status: 'done' }), ticket('T-7', { createdAt: LATER })]
     expect(projectRun(project(off, { doneAt: END } as Partial<Project>), tickets, [])).toBeNull()
@@ -590,7 +610,7 @@ describe('the run journal — a research run is a run', () => {
     const out = { ...dispatched(started, ['T-1']), agents: { 'T-1': 'tick-1' } }
     expect(journalEvents(started, out, AT)).toMatchObject([{ kind: 'dispatched', ticket: 'T-1' }])
 
-    const off: AutoLoop = { ...newAutoLoop(END, withResearchHistory(out, END)), enabled: false, ended: { reason: 'complete', at: END }, shipped: null }
+    const off: AutoLoop = { ...newAutoLoop(END, withQueueHistory(out, END)), enabled: false, ended: { reason: 'complete', at: END }, shipped: null }
     const last = journalEvents(out, off, END)
     expect(last.map((e) => e.kind)).toEqual(['loop-finished', 'run-ended'])
     expect(last[1]).toMatchObject({ detail: 'complete' })
@@ -632,12 +652,29 @@ describe('server — starting, stopping and reading a run', () => {
   it('starts a run over every open ticket, the set fixed at the press', () => {
     const { store, project } = fixture([tk('T-10'), tk('T-2'), tk('T-3', { status: 'done' }), tk('T-4', { status: 'in_progress', assignee: 'claude' })])
     const auto = api.startResearch(store, project)
-    expect(auto).toMatchObject({ enabled: true, research: true, phase: 'implementing', tickets: ['T-2', 'T-4', 'T-10'] })
+    expect(auto).toMatchObject({ enabled: true, queue: 'research', phase: 'implementing', tickets: ['T-2', 'T-4', 'T-10'] })
     expect(project.auto).toBe(auto)
     // A ticket filed now is not in it.
     store.tickets.push(tk('T-11') as never)
     expect(project.auto!.tickets).toEqual(['T-2', 'T-4', 'T-10'])
     expect(api.readResearchRun(store, project).run).toMatchObject({ tickets: ['T-2', 'T-4', 'T-10'], finished: [], queued: ['T-2', 'T-10'], held: ['T-4'] })
+  })
+
+  it('dispatches an AFK "Figure out: …" ticket — a question to research, not the human\'s work', () => {
+    const { store, project } = fixture([tk('T-1', { title: 'Figure out: pricing model' }), tk('T-2', { title: 'Figure out: the tiers', labels: ['hitl'] })])
+    const state = api.startResearch(store, project)
+    const seen = engine.storeWorld(store, project).tickets
+    expect(seen.map((x) => [x.key, x.hitl])).toEqual([['T-1', false], ['T-2', true]])
+    expect(api.researchRunTickets(store, project).map((x) => [x.key, x.hitl])).toEqual([['T-1', false], ['T-2', true]])
+    expect(planStep(state, world(seen))).toEqual({ kind: 'dispatchTickets', keys: ['T-1'] })
+  })
+
+  it('leaves a build waiting on an AFK Figure-out ticket, as on a HITL one', () => {
+    const { store, project } = fixture([tk('T-1', { title: 'Figure out: pricing model' }), tk('T-2')], 'standard')
+    const seen = engine.storeWorld(store, project).tickets
+    expect(seen.map((x) => [x.key, x.hitl])).toEqual([['T-1', true], ['T-2', false]])
+    const build: AutoLoop = { ...newAutoLoop(AT), enabled: true, phase: 'implementing', tickets: ['T-1', 'T-2'] }
+    expect(humanWait(build, seen)).toEqual({ tickets: ['T-1'], only: false })
   })
 
   it('answers 409 while a run is on', () => {
@@ -669,10 +706,15 @@ describe('server — starting, stopping and reading a run', () => {
     expect(api.stopResearch(project, false).stopRequested).toBe(false)
   })
 
+  it('takes dismiss besides stop and retry — the calls its POST parses', async () => {
+    const { queueRunCalls } = await import('../server/utils/queueRun')
+    expect(queueRunCalls(api.RESEARCH_RUN)).toEqual(['stop', 'retry', 'dismiss'])
+  })
+
   it('dismisses the last run\'s follow-ups, and refuses with no ended run', () => {
     const { store, project } = fixture([tk('T-1', { status: 'done' }), tk('T-7', { createdAt: LATER })])
     expect(statusOf(() => api.dismissResearch(store, project))[0]).toBe(409)
-    const closed = withResearchHistory(dispatched(run(['T-1']), ['T-1']), END)
+    const closed = withQueueHistory(dispatched(run(['T-1']), ['T-1']), END)
     project.auto = { ...newAutoLoop(END, closed), enabled: false, ended: { reason: 'complete', at: END } }
     expect(api.readResearchRun(store, project)).toMatchObject({ run: null, last: { followUps: ['T-7'], needsYou: true }, blocked: null, wouldRun: ['T-7'] })
     api.dismissResearch(store, project)

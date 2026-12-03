@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Reviews: the codebase's review projects — PR reviews (mode 'prreview'), one
-// row per pull request, and plan reviews (mode 'planreview'), one row per
-// plan review project, done once its last review came back. They live here, not on the type pages;
+// row per pull request, and plan reviews (mode 'planreview', retired: a plan
+// reviews itself now, so only ones made before list), done once its last review came back. They live here, not on the type pages;
 // one that sits in a graph also appears there, as its review node. A row is done when its PR is merged or closed, or its last
 // review came back — never from ticket counts (prReviewDone in ~/utils/prReview).
 // Below them, Open PRs lists the codebase's GitHub PRs (OpenPrList), each
@@ -10,7 +10,7 @@
 // can still be opened and forgotten.
 import type { Project } from '~/composables/useTracker'
 import { prReviewDone, prReviewRunState, prReviewVerdict, reviewNeedsPr, type PrReviewRunState } from '~/utils/prReview'
-import { planReviewDone, planReviewNeedsPlan, planReviewRunState, planReviewVerdict } from '~/utils/planReview'
+import { planReviewDone, planReviewRunState, planReviewVerdict } from '~/utils/planReview'
 import { verdictBadge } from '~/utils/prList'
 import { reviewPath, type ReviewMeta } from '~/utils/reviewTypes'
 
@@ -102,7 +102,7 @@ async function forget(r: ReviewMeta) {
             <li v-for="p in section.rows" :key="p.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
               <!-- Made from the create modal, pull request not picked yet: its page is the picker. -->
               <template v-if="isPlan(p)">
-                <UBadge v-if="planReviewNeedsPlan(p) || !planOf(p)" color="warning" variant="subtle" icon="i-lucide-compass" class="shrink-0">no plan yet</UBadge>
+                <UBadge v-if="!planOf(p)" color="warning" variant="subtle" icon="i-lucide-compass" class="shrink-0">no plan yet</UBadge>
                 <UBadge v-else color="primary" variant="subtle" icon="i-lucide-compass" class="shrink-0">plan</UBadge>
               </template>
               <UBadge v-else-if="reviewNeedsPr(p)" color="warning" variant="subtle" icon="i-lucide-git-pull-request-draft" class="shrink-0">no PR yet</UBadge>

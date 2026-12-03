@@ -8,6 +8,7 @@
 // view never waits on gh past FACT_WAIT_MS. A fact with no answer by then
 // reads 'unknown' (and the fetch carries on into the cache, so asking again
 // shortly gets it) — never a guess.
+import { realpathSync } from 'node:fs'
 import {
   assembleBriefing,
   branchSharers,
@@ -17,9 +18,13 @@ import {
   graphUrl,
   graphProblems,
   mergeGraphShape,
+  isReviewNodeMode,
+  moveOnRefusal,
+  newReviewNodeRefusal,
   nodeStates,
   outcomeDocOf,
   outcomeNodes,
+  OUTCOME_NODE_MODES,
   projectWorkFinished,
   resolveGraph,
   graphOfProject,
@@ -44,19 +49,18 @@ import { ghCached, ghKey } from './ghCache'
 import { resolveRepoDir, run } from './github'
 import { integrationBranchState, type IntegrationBranchState } from './integrationBase'
 import { currentId, findByRef } from './ids'
-import { attachPrToReviewProject, createUnattachedReviewProject, findPrReviewProject } from './prReview'
-import { createPlanReviewProject, findPlanReviewProject, planFactOf } from './planReview'
+import { planFactOf } from './planReview'
+import { readFinalReview, storedFinalReview } from './finalReview'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'
-import { reviewedUpstream, rollupToAttach } from '../../app/utils/reviewHandoff'
-import { isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
+import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
+import { guideSlotVar, moveOnSlot, type MainCheckout, type MoveOnSlot } from '../../app/utils/fleetSlots'
+import { setSlotVar, slotProjects, type AssignedSlot } from './fleetSlots'
 import { expandHome } from './github'
 
 /** How long a page waits on any one GitHub or git fact before calling it unknown. */
 export const FACT_WAIT_MS = 1500
-/** How long Move on into a Review node waits on GitHub for the build's roll-up PR before making the review unattached. */
-const ATTACH_WAIT_MS = 10_000
 
 const notFound = (what: string) => createError({ statusCode: 404, statusMessage: what })
 const bad = (statusMessage: string) => createError({ statusCode: 400, statusMessage })
@@ -183,6 +187,10 @@ export function saveGraphShape(store: Store, graph: Graph, raw: any): GraphProbl
       n.mode = p.mode
     }
   }
+  // A new review or plan-review node is refused whole, before anything is
+  // stored; review nodes the graph already holds save as they are.
+  const refusal = newReviewNodeRefusal(graph, nodes)
+  if (refusal) throw bad(refusal)
   graph.nodes = nodes
   graph.edges = edges
   if (typeof raw?.title === 'string') graph.title = raw.title.trim().slice(0, 200)
@@ -235,7 +243,7 @@ function ciOf(checks: Check[]): RollupFact['ci'] {
  * open first, else the latest merged, else closed. Through the gh cache under
  * the repo's 'prs' keys, so a push or a new PR (forgetRepoGithub) drops it.
  */
-async function readRollup(project: Project, force = false): Promise<RollupFact> {
+async function readRollup(project: Project): Promise<RollupFact> {
   const branch = project.integrationBranch.trim()
   if (!project.repo.trim() || !branch) return { state: 'no-branch', ci: 'none' }
   const repoDir = resolveRepoDir(project.repo)
@@ -249,7 +257,6 @@ async function readRollup(project: Project, force = false): Promise<RollupFact> 
         baseRefName: string
         statusCheckRollup?: Check[]
       }>,
-    { force },
   )
   const list = hit.value
   const pr = list.find((p) => p.state === 'OPEN') ?? list.find((p) => p.state === 'MERGED') ?? list[0]
@@ -303,7 +310,7 @@ async function readBranch(store: Store, project: Project): Promise<BranchFact> {
 }
 
 /** Every fact the briefing reads about one project. GitHub/git facts only when `deep`. */
-export async function projectFacts(store: Store, graph: Graph, project: Project, deep: { github: boolean; git: boolean }): Promise<ProjectFacts> {
+export async function projectFacts(store: Store, graph: Graph, project: Project, deep: { github: boolean; git: boolean; finalReview?: boolean }): Promise<ProjectFacts> {
   // A plan's ticket-plan drafts aren't its tickets (they are counted in `plan`).
   const mine = store.tickets.filter((t) => t.projectId === project.id && !isDraftTicket(t))
   const open = mine.filter((t) => !isFinishedStatus(t.status))
@@ -317,10 +324,13 @@ export async function projectFacts(store: Store, graph: Graph, project: Project,
   )
   const reviewRuns = project.mode === 'prreview' ? project.prReview?.runs : project.mode === 'planreview' ? project.planReview?.runs : undefined
   const lastRun = reviewRuns?.at(-1)
-  const [rollup, branch, slice] = await Promise.all([
+  const [rollup, branch, slice, finalReview] = await Promise.all([
     deep.github ? within(readRollup(project).catch(rollupError), FACT_WAIT_MS, { state: 'unknown', ci: 'unknown' } as RollupFact) : Promise.resolve({ state: 'unknown', ci: 'unknown' } as RollupFact),
     deep.git ? within(readBranch(store, project), FACT_WAIT_MS, { known: false } as BranchFact) : Promise.resolve({ known: false } as BranchFact),
     deep.git ? within(readSlice(store, project), FACT_WAIT_MS, { state: 'unknown' } as SliceFact) : Promise.resolve({ state: 'unknown' } as SliceFact),
+    // An upstream build's final review: the stored record, with the branch tip
+    // read for "reviewed at an older head" — slow, it is the record alone.
+    deep.finalReview ? within(readFinalReview(store, project).catch(() => storedFinalReview(store, project)), FACT_WAIT_MS, storedFinalReview(store, project)) : Promise.resolve(null),
   ])
   return {
     id: project.id,
@@ -342,6 +352,7 @@ export async function projectFacts(store: Store, graph: Graph, project: Project,
       project.mode === 'prreview' || project.mode === 'planreview'
         ? { runs: reviewRuns?.length ?? 0, running: lastRun?.status === 'running', verdict: lastRun?.verdict ?? '', openFindings: open.length }
         : null,
+    finalReview,
     plan: project.mode === 'plan' ? planFactOf(store, project) : null,
     research: project.mode === 'research' ? researchFactOf(store, project) : null,
     sharedWith: project.mode === 'standard' ? branchSharers(store.projects, project) : [],
@@ -369,7 +380,8 @@ export function researchFactOf(store: Store, project: Project): ResearchFact {
  * The briefing in front of a node (GET …/nodes/:nodeId/briefing): the facts
  * about every upstream and the node's own project, then the flags. GitHub is
  * asked about upstream builds only (their roll-up PRs); git about upstream
- * builds before a review (the slice and branch state).
+ * builds before a review (the slice and branch state), and for every upstream
+ * build's tip (its final review: reviewed at an older head?).
  */
 export async function graphBriefing(store: Store, graph: Graph, nodeId: string, opts: { stackOn?: string | null } = {}): Promise<Briefing> {
   const node = findGraphNode(graph, nodeId)
@@ -381,16 +393,58 @@ export async function graphBriefing(store: Store, graph: Graph, nodeId: string, 
       const p = projectOfNode(store, n)
       if (!p) return
       const build = p.mode === 'standard'
-      const deep = { github: upstream && build, git: upstream && build && node.mode === 'prreview' }
+      const deep = { github: upstream && build, git: upstream && build && node.mode === 'prreview', finalReview: upstream && build }
       facts.set(p.id, await projectFacts(store, graph, p, deep))
     }),
   )
-  return assembleBriefing({ graph, nodeId: node.id, facts, stackOn: opts.stackOn, at: now() })
+  const slot = node.mode === 'standard' ? await buildSlot(store, graph, node) : null
+  return assembleBriefing({ graph, nodeId: node.id, facts, stackOn: opts.stackOn, slot, at: now() })
 }
+
+/** The worktree guide's body of a graph's codebase ('' = no guide). */
+function guideOf(store: Store, graph: Graph): string {
+  const path = graph.repo ? expandHome(graph.repo) : ''
+  return (path && findKnownRepo(store, path)?.worktreeGuide?.body) || ''
+}
+
+/**
+ * The slot Move on proposes for a build node (moveOnSlot): read only when the
+ * codebase's worktree guide names a slot variable the build hasn't set, so a
+ * codebase with no slots never runs its fleet command here. A fleet that
+ * can't be read, or hasn't answered in SLOT_WAIT_MS, proposes nothing.
+ */
+async function buildSlot(store: Store, graph: Graph, node: GraphNode): Promise<MoveOnSlot | null> {
+  const guide = guideOf(store, graph)
+  const project = projectOfNode(store, node) ?? null
+  const slotVar = guideSlotVar(guide)
+  if (!slotVar || !graph.repo || (project?.vars?.[slotVar] ?? '').trim()) return null
+  // resolveRepoDir throws for a codebase that's gone: inside the async, so it reads as no fleet.
+  const fleet = await within((async () => getFleet(resolveRepoDir(graph.repo)))().catch(() => null), SLOT_WAIT_MS, null)
+  if (!fleet) return null
+  // Each environment by its real path too, so a symlinked dir still reads as the main checkout.
+  const environments = fleet.environments.map((e) => ({ ...e, dir: realOr(e.dir) }))
+  return moveOnSlot({ guide, fleet: { ...fleet, environments }, projects: slotProjects(store, graph.repo), build: project, main: mainCheckoutOf(store, graph.repo) })
+}
+
+/** A path's real path; the path as given when it can't be resolved (or is ''). */
+function realOr(path: string): string {
+  if (!path) return path
+  try { return realpathSync(path) } catch { return path }
+}
+
+/** The codebase's main checkout — its root (as given and real) and default branch — which Move on never proposes as a slot. */
+function mainCheckoutOf(store: Store, repo: string): MainCheckout {
+  let dir = ''
+  try { dir = resolveRepoDir(repo) } catch { return {} }
+  return { dirs: [...new Set([dir, realOr(dir)])], branch: findKnownRepo(store, expandHome(repo))?.defaultBranch ?? '' }
+}
+
+/** How long a briefing waits on the fleet's state command for a slot proposal. */
+const SLOT_WAIT_MS = 5000
 
 // ── Creating a proposed node's project ──────────────────────────────────────
 
-function newPlainProject(store: Store, input: { title: string; description: string; mode: Project['mode']; repo: string }): Project {
+export function newPlainProject(store: Store, input: { title: string; description: string; mode: Project['mode']; repo: string }): Project {
   const ts = now()
   const project = {
     id: newId('proj'),
@@ -421,23 +475,16 @@ function newPlainProject(store: Store, input: { title: string; description: stri
  *
  *  - build / plan / predeploy: a plain project in the graph's codebase, titled
  *    and described from the node.
- *  - review: a review project titled from the node, with the reviewed build's
- *    roll-up PR attached when one is open on GitHub (attachPrToReviewProject —
- *    fetches the PR head onto jreview/pr-<n>), else with no PR yet (its page
- *    is the PR picker) and a note saying why. A review of that PR already made
- *    by hand, in no graph, is linked instead of a second one.
  *  - research: an empty research project in the graph's codebase, the node's
  *    note as its brief, no outcome instruction yet.
- *  - planreview: a plan review project pointed at the plan directly before
- *    the node (reviewHandoff.ts's pick, upstream mode 'plan'), or at none
- *    yet — its Review tab asks for the plan — with a note saying why. A plan
- *    review of that plan already made by hand, in no graph, is linked instead.
+ *  - review / plan review: refused (409, moveOnRefusal) — a proposed review
+ *    node never gets a project; the build's run reviews its own work.
  *
  * Returns the project, plus notes on what was chosen. Already-real nodes are
  * answered as they are.
  */
 export async function createNodeProject(graphRef: string, nodeId: string): Promise<{ project: Project; created: boolean; notes: string[] }> {
-  let store = loadStore()
+  const store = loadStore()
   let graph = findGraph(store, graphRef)
   let node = findGraphNode(graph, nodeId)
   const existing = projectOfNode(store, node)
@@ -446,51 +493,8 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
   const notes: string[] = []
   let projectId: string
 
-  if (node.mode === 'prreview') {
-    if (!graph.repo) throw bad(`${graph.key} has no codebase — a review project needs the repo its pull request lives in`)
-    // The build it reviews (reviewHandoff.ts — the same pick Send back makes),
-    // and that build's roll-up PR, read fresh: a stale "none" would leave the
-    // review unattached for nothing.
-    const up = reviewedUpstream({ graph, nodeId: node.id, projects: store.projects, upstreamMode: 'standard' })
-    const rollup = up.target?.integrationBranch.trim()
-      ? await within(readRollup(up.target, true), ATTACH_WAIT_MS, { state: 'unknown', ci: 'unknown' } as RollupFact)
-      : null
-    const decision = rollupToAttach(up.target, rollup, up.candidates.length ? up.why : '')
-    const repoDir = resolveRepoDir(graph.repo)
-    const already = decision.pr ? findPrReviewProject(store, repoDir, decision.pr) : undefined
-    if (already && !graphOfProject(store.graphs, already.id)) {
-      // A review of that PR made by hand, in no graph: it becomes this node's project, not a second review of the same PR.
-      projectId = already.id
-      notes.push(`Linked ${already.key}, which already reviews ${up.target!.key}'s roll-up PR #${decision.pr}.`)
-    } else {
-      projectId = (await createUnattachedReviewProject({ repo: graph.repo, title, description: noteMarkdown(node.note) })).id
-      if (decision.pr && already) {
-        notes.push(`${already.key} already reviews ${up.target!.key}'s roll-up PR #${decision.pr} (in another graph) — this review was made with no PR yet.`)
-      } else if (decision.pr) {
-        // The attach fetches the PR head onto jreview/pr-<n> — a git write, so
-        // the sandbox guard on run() applies; a refusal or a failed fetch
-        // leaves the project unattached, said in the note.
-        try {
-          await attachPrToReviewProject(projectId, decision.pr)
-          notes.push(`Attached ${up.target!.key}'s roll-up PR #${decision.pr}.`)
-        } catch (err: any) {
-          const why = String(err?.statusMessage ?? err?.message ?? err).slice(0, 300)
-          notes.push(`${up.target!.key}'s roll-up PR #${decision.pr} is open, but attaching it failed (${why}) — pick the PR on the review's page.`)
-        }
-      } else if (decision.note) notes.push(decision.note)
-    }
-    store = loadStore()
-  } else if (node.mode === 'planreview') {
-    const up = reviewedUpstream({ graph, nodeId: node.id, projects: store.projects, upstreamMode: 'plan' })
-    const already = up.target ? findPlanReviewProject(store, up.target.id) : undefined
-    if (already && !graphOfProject(store.graphs, already.id)) {
-      projectId = already.id
-      notes.push(`Linked ${already.key}, which already reviews ${up.target!.key}.`)
-    } else {
-      projectId = createPlanReviewProject(store, { plan: up.target, repo: graph.repo, title: /^plan review$/i.test(node.title.trim()) ? '' : node.title.trim(), note: node.note }).id
-      if (up.target) notes.push(`Reviews ${up.target.key}, the plan before it.`)
-      else notes.push(`No plan to review yet: ${up.candidates.length ? up.why : 'no plan project sits directly before this node'} — pick it on the plan review's Review tab.`)
-    }
+  if (isReviewNodeMode(node.mode)) {
+    throw createError({ statusCode: 409, statusMessage: moveOnRefusal({ mode: node.mode, proposed: true }) })
   } else if (node.mode === 'research') {
     if (!graph.repo) throw bad(`${graph.key} has no codebase — a research project belongs to one`)
     projectId = createResearchProject(store, { repo: graph.repo, title, description: noteMarkdown(node.note) }).id
@@ -515,18 +519,28 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
 // ── Move on ─────────────────────────────────────────────────────────────────
 
 /**
- * POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?} — always works:
+ * POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?, slot?} — works for
+ * every node but a proposed review or plan-review one (409, moveOnRefusal):
  * creates the node's project if it is still proposed, records the stacking
  * choice (a build whose project has no integration branch yet gets its base
  * set to the upstream build's integration branch; one that already has a
  * branch is left alone and flagged), and stamps enteredAt with the briefing
  * shown. Starts nothing. `stackOn` omitted keeps the node's stored choice;
  * null or '' means the default branch.
+ *
+ * `slot` (a build): the slot the human confirmed from the briefing's
+ * proposal (TICK-1252), set as the codebase's slot variable — the one its
+ * worktree guide names — on the build; '' or null = none. It connects
+ * nothing (the cut does, once the build has its variable) and never refuses:
+ * a slot that can't be set is a warning flag, and Move on goes ahead without
+ * it. Omitted, no slot is set.
  */
-export async function enterGraphNode(graphRef: string, nodeId: string, body: { note?: unknown; stackOn?: unknown }) {
+export async function enterGraphNode(graphRef: string, nodeId: string, body: { note?: unknown; stackOn?: unknown; slot?: unknown }) {
   let store = loadStore()
   let graph = findGraph(store, graphRef)
   let node = findGraphNode(graph, nodeId)
+  const refusal = moveOnRefusal({ mode: node.mode, proposed: !projectOfNode(store, node) })
+  if (refusal) throw createError({ statusCode: 409, statusMessage: refusal })
   const stackOn = body.stackOn === undefined ? node.stackOn : typeof body.stackOn === 'string' && body.stackOn ? body.stackOn : null
   if (stackOn) {
     const on = graph.nodes.find((n) => n.id === stackOn)
@@ -558,30 +572,86 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
   node.enteredAt = now()
   node.enteredNote = String(body.note ?? '').trim()
   node.enteredBriefing = briefing
+  const slot = node.mode === 'standard' ? enterSlot(store, graph, project, briefing, body.slot, (level, message) => flags.push({ level, nodeId: node.id, message })) : null
   graph.updatedAt = node.enteredAt
   saveStore(store)
-  return { graph: graphView(store, graph), node: graphView(store, graph).nodes.find((n) => n.id === node.id)!, project, created: !!made?.created, briefing, flags }
+  const view = graphView(store, graph)
+  return { graph: view, node: view.nodes.find((n) => n.id === node.id)!, project, created: !!made?.created, briefing, slot, flags }
+}
+
+/**
+ * Move on's slot: set `asked` (the human's confirmed pick) as the codebase's
+ * slot variable on `project`, in `store` — the caller saves. Checked against
+ * the slots the briefing just offered (`briefing.slot`), so the fleet isn't
+ * read twice; a held slot may be picked deliberately. Only a build with no
+ * slot variable is offered one, so a set slot is never overwritten. Connects
+ * nothing. Never throws: what went wrong is a warning flag.
+ */
+function enterSlot(store: Store, graph: Graph, project: Project, briefing: Briefing, asked: unknown, flag: (level: BriefingFlag['level'], message: string) => void): AssignedSlot | null {
+  if (asked === undefined) return null
+  const value = asked === null ? '' : String(asked).trim()
+  const offer = briefing.slot
+  if (!offer) {
+    if (!value) return null
+    const slotVar = guideSlotVar(guideOf(store, graph))
+    const has = slotVar ? (project.vars?.[slotVar] ?? '').trim() : ''
+    flag('warning', has
+      ? `No slot set: ${project.key} already has ${slotVar} = ${has} — left as it is.`
+      : `No slot set: the briefing offered none (no slot variable in the worktree guide, no fleet record, or the fleet didn't answer) — ${project.key} moved on without one.`)
+    return null
+  }
+  if (!value) {
+    flag('info', `${project.key} has no slot yet — set ${offer.slotVar} on it when it needs one.`)
+    return null
+  }
+  const { slot, problem } = setSlotVar(project, offer, value)
+  if (!slot) {
+    flag('warning', `No slot set: ${problem} — ${project.key} moved on without one.`)
+    return null
+  }
+  const branch = project.integrationBranch.trim()
+  flag('info', branch
+    ? `${project.key}'s ${slot.slotVar} is now ${slot.value} — press Connect worktree on its Overview tab to check ${branch} out there.`
+    : `${project.key}'s ${slot.slotVar} is now ${slot.value} — its integration branch is connected there when it is cut.`)
+  return slot
 }
 
 // ── A research outcome's projects ───────────────────────────────────────────
 
 /**
- * A research project's outcome made `made`: when the research is in a graph,
- * each plan or build project among them (in no graph yet) becomes a node
- * directly after the research node — not moved on into. Outside a graph
- * nothing is made. Mutates `store` (the caller saves); returns what it added.
+ * The graph `project` sits in — made around it (titled after it, in its
+ * codebase) when it's in none. A project a graph is made around is the
+ * graph's start and already being worked, so its node counts as moved on
+ * into: its page doesn't ask the human to move on into it. Mutates `store`;
+ * the caller saves.
+ */
+export function ensureGraphAround(store: Store, project: Project): { graph: Graph; nodeId: string; created: boolean } {
+  const hit = graphOfProject(store.graphs, project.id)
+  if (hit) return { graph: hit.graph, nodeId: hit.node.id, created: false }
+  const graph = createGraph(store, { title: project.title, repo: project.repo })
+  saveGraphShape(store, graph, { nodes: [{ projectId: project.id, mode: project.mode, title: project.title }], edges: [] })
+  graph.nodes[0]!.enteredAt = graph.createdAt
+  return { graph, nodeId: graph.nodes[0]!.id, created: true }
+}
+
+/**
+ * A research project's outcome made `made`: each plan or build project among
+ * them (in no graph yet) becomes a node directly after the research node —
+ * not moved on into. Research in no graph has one made around it first, but
+ * only when such a project is there to join it. Mutates `store` (the caller
+ * saves); returns what it added.
  */
 export function linkOutcomeProjects(store: Store, research: Project, made: Project[]): OutcomeLink[] {
-  const hit = graphOfProject(store.graphs, research.id)
-  if (!hit) return []
   const inAGraph = new Set(store.graphs.flatMap((g) => g.nodes.map((n) => n.projectId)).filter((id): id is string => !!id))
-  const { nodes, edges } = outcomeNodes(hit.graph, research, made, inAGraph, () => newId('gnode'))
+  if (!made.some((p) => OUTCOME_NODE_MODES.includes(p.mode) && !inAGraph.has(p.id))) return []
+  const { graph } = ensureGraphAround(store, research)
+  const { nodes, edges } = outcomeNodes(graph, research, made, inAGraph, () => newId('gnode'))
   if (!nodes.length) return []
-  hit.graph.nodes.push(...nodes)
-  hit.graph.edges.push(...edges)
-  hit.graph.updatedAt = now()
+  graph.nodes.push(...nodes)
+  graph.edges.push(...edges)
+  graph.updatedAt = now()
   const keyOf = new Map(made.map((p) => [p.id, p.key]))
-  return nodes.map((n) => ({ graph: hit.graph.key, nodeId: n.id, project: keyOf.get(n.projectId!)! }))
+  return nodes.map((n) => ({ graph: graph.key, nodeId: n.id, project: keyOf.get(n.projectId!)! }))
 }
 
 // ── A project's place in its graph (the project page's strip) ───────────────

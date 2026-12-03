@@ -18,22 +18,20 @@
 // jresearch skill's script runs the same function before the session marks
 // the ticket done — one rule, two callers.
 //
-// Client-safe: its one import is the documents package's pure sources check.
+// The findings document is a tagged doc recorded on a ticket — the record,
+// its coercion and the doc check are ticketDocs.ts, shared with a plan's
+// decision docs; FINDINGS_DOC is what makes it the findings kind.
+//
+// Client-safe: its imports are the documents package's pure sources check and
+// ticketDocs.ts (imported with its extension, so plain node resolves it).
 // The server (server/utils/research.ts), the ticket modal and the jresearch
 // skill's script — run by plain node, which strips the types — read it alike,
 // so it stays free of Nuxt auto-imports and non-erasable TypeScript.
 import { checkSources, wellFormedSources, type SourcedDocument } from '@jsuite/documents/sources'
+import { coerceTicketDoc, docReaderUrl, ticketDocOf, ticketDocProblem, type TicketDoc, type TicketDocKind } from './ticketDocs.ts'
 
 /** The findings document a research ticket's session published. */
-export interface TicketFindingsDoc {
-  /** The tracker doc — the id is what's looked up, the key is for display. */
-  docId: string
-  docKey: string
-  /** Its document in the shared pool, and where the reader shows it. */
-  documentKey: string
-  url: string
-  at: string
-}
+export type TicketFindingsDoc = TicketDoc
 
 /** The research ticket a follow-up came from. */
 export interface TicketFollowUpOf {
@@ -47,9 +45,20 @@ export const FOLLOW_UP_LABEL = 'research:follow-up'
 /** The document tag a findings document must carry (`@jsuite/documents/tags`). */
 export const FINDINGS_TAG = 'research'
 
-/** Where the reader shows a pool document — `base` is this jTicket's public address (a sandbox's own). */
-export const findingsUrl = (documentKey: string, base = 'https://jticket.local'): string =>
-  documentKey ? `${base.replace(/\/+$/, '')}/e/${documentKey}` : ''
+/** A research ticket's findings document, as a kind of recorded doc. */
+export const FINDINGS_DOC: TicketDocKind = {
+  field: 'findingsDoc',
+  mode: 'research',
+  tag: FINDINGS_TAG,
+  projectNoun: 'a research project',
+  recorder: 'a research ticket',
+  docNoun: 'a findings document',
+  makeIt: 'publish the findings',
+  wrongProjectHint: (projectKey) => `publish the findings as a doc on the ticket's project (POST /api/docs {project: "${projectKey}", …})`,
+}
+
+/** Where the reader shows a pool document (docReaderUrl, by its older name). */
+export const findingsUrl = docReaderUrl
 
 type ProjectLike = { id: string; key: string; mode?: string }
 type DocLike = { id: string; key: string; documentKey: string; projectId: string | null }
@@ -65,17 +74,11 @@ export function findingsDocProblem(
   doc: DocLike,
   tags: readonly string[] | null,
 ): string | null {
-  if (project?.mode !== 'research') return `${ticket.key} is not in a research project — only a research ticket records a findings document`
-  if (doc.projectId !== project.id) return `${doc.key} is not a doc on ${project.key} — publish the findings as a doc on the ticket's project (POST /api/docs {project: "${project.key}", …})`
-  if (tags === null) return `${doc.key}'s document ${doc.documentKey || '(none)'} is missing from the pool`
-  if (!tags.includes(FINDINGS_TAG)) return `${doc.key}'s document is not tagged "${FINDINGS_TAG}" — a findings document carries that tag (PATCH /api/documents/${doc.documentKey} {tags: ["${FINDINGS_TAG}"]})`
-  return null
+  return ticketDocProblem(FINDINGS_DOC, ticket, project, doc, tags)
 }
 
 /** The record a findings document leaves on its ticket. */
-export function findingsDocOf(doc: DocLike, at: string, base?: string): TicketFindingsDoc {
-  return { docId: doc.id, docKey: doc.key, documentKey: doc.documentKey, url: findingsUrl(doc.documentKey, base), at }
-}
+export const findingsDocOf: (doc: DocLike, at: string, base?: string) => TicketFindingsDoc = ticketDocOf
 
 /**
  * Why a ticket in `projectId` can't be a follow-up of `parent` — null when it
@@ -124,13 +127,7 @@ export function followUpPatchKind<T extends string>(
 }
 
 /** A stored findingsDoc as read: anything malformed reads as none. */
-export function coerceFindingsDoc(v: unknown): TicketFindingsDoc | null {
-  if (!v || typeof v !== 'object') return null
-  const r = v as Record<string, unknown>
-  const s = (x: unknown) => (typeof x === 'string' ? x : '')
-  if (!s(r.docId)) return null
-  return { docId: s(r.docId), docKey: s(r.docKey), documentKey: s(r.documentKey), url: s(r.url) || findingsUrl(s(r.documentKey)), at: s(r.at) }
-}
+export const coerceFindingsDoc: (v: unknown) => TicketFindingsDoc | null = coerceTicketDoc
 
 /** A stored followUpOf as read: anything malformed reads as none. */
 export function coerceFollowUpOf(v: unknown): TicketFollowUpOf | null {

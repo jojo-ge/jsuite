@@ -26,6 +26,7 @@ const showRepoField = computed(() => !!props.project || customRepo.value || !sel
 const isTodoProject = computed(() => props.project?.mode === 'todo')
 // A review project's mode is fixed once made: nothing becomes or stops being one.
 const isPrReviewProject = computed(() => props.project?.mode === 'prreview')
+// A plan review project (retired: a plan reviews its own spec and ticket plan) is never made here; one made before stays locked.
 const isPlanReviewProject = computed(() => props.project?.mode === 'planreview')
 // A monitor project is one run of a monitor — made only by running it, and nothing else becomes one.
 const isMonitorRun = computed(() => props.project?.mode === 'monitor')
@@ -41,19 +42,10 @@ const creatingReview = computed(() => !props.project && form.mode === 'prreview'
 // Its branch is the PR head's local mirror, set when the PR is attached —
 // never typed in.
 const awaitingPr = computed(() => form.mode === 'prreview' && !props.project?.prReview)
-// A new plan review project is made pointed at its plan: it needs the plan,
-// not a title (left blank, the plan names it) — its repo is the plan's.
-const creatingPlanReview = computed(() => !props.project && form.mode === 'planreview')
-const planChoice = ref('')
 // A research project always belongs to a codebase, and keeps its outcome
 // instruction — what the research should end in, in the operator's words.
 const researchMode = computed(() => form.mode === 'research')
 const outcome = ref('')
-const planItems = computed(() =>
-  projects.value
-    .filter((p) => p.mode === 'plan' && (!selectedPath.value || p.repoPath === selectedPath.value))
-    .map((p) => ({ label: `${p.key} · ${p.title}`, value: p.key })),
-)
 // ── Variables ──
 // The project's own name=value settings (~/utils/projectVars.ts), e.g. which
 // environment its integration branch lives in. Set here so they are in place
@@ -63,7 +55,6 @@ const varState = computed(() => varsFromRows(varRows.value))
 const showVars = computed(() => form.mode !== 'prreview' && form.mode !== 'planreview' && form.mode !== 'monitor')
 
 const canSave = computed(() => {
-  if (creatingPlanReview.value) return !!planChoice.value
   if (creatingReview.value) return !!form.repo.trim()
   if (researchMode.value && !form.repo.trim()) return false
   return !!form.title.trim() && !varState.value.problems.length
@@ -163,7 +154,8 @@ const modeOptions = computed(() => [
   ...(isTodoProject.value ? [{ label: "TODO — the codebase's todo list (one per codebase, auto-created)", value: 'todo' }] : []),
   // Offered when creating; on an existing project only so its locked select can render.
   ...(!props.project || isPrReviewProject.value ? [{ label: 'Review — reviews one GitHub pull request, never changes it', value: 'prreview' }] : []),
-  ...(!props.project || isPlanReviewProject.value ? [{ label: "Plan review — reviews one plan's spec and ticket plan before its builds run", value: 'planreview' }] : []),
+  // Retired — only so a plan review project made before can render its locked select.
+  ...(isPlanReviewProject.value ? [{ label: "Plan review — retired: a plan reviews its own spec and ticket plan", value: 'planreview' }] : []),
   // Offered when creating; on an existing project only so its locked select can render.
   ...(!props.project || editingResearch.value ? [{ label: 'Research — research questions, each answered with sources, ending in an outcome you choose', value: 'research' }] : []),
   // Only so the locked select on a monitor run can render its own value.
@@ -178,7 +170,6 @@ function reset() {
   form.repo = props.project?.repo ?? selectedPath.value ?? ''
   form.integrationBranch = props.project?.integrationBranch ?? ''
   varRows.value = rowsFromVars(props.project?.vars)
-  planChoice.value = ''
   outcome.value = props.project?.research?.outcome ?? ''
 }
 reset()
@@ -211,10 +202,6 @@ async function save() {
       })
       // Research projects have a page of their own — open the new one.
       await navigateTo(`/projects/${created.key}?tab=overview`)
-    } else if (creatingPlanReview.value) {
-      const created = await createProject({ title: form.title, mode: form.mode, plan: planChoice.value } as Partial<Project>)
-      // Plan reviews live on the Reviews board — go straight to its Review tab.
-      await navigateTo(`/projects/${created.key}?tab=review`)
     } else if (creatingReview.value) {
       const created = await createProject({ title: form.title, mode: form.mode, repo: form.repo })
       // Review projects aren't on a type page — go straight to its PR picker.
@@ -222,7 +209,7 @@ async function save() {
     } else await createProject({ ...form, vars: varState.value.vars })
     emit('saved')
   } catch (err: any) {
-    if (!creatingReview.value && !creatingPlanReview.value) throw err
+    if (!creatingReview.value) throw err
     useToast().add({ title: "Couldn't create the review project", description: errorText(err), color: 'error', icon: 'i-lucide-triangle-alert' })
   } finally {
     saving.value = false
@@ -234,15 +221,15 @@ defineExpose({ save, reset, saving, canSave })
 
 <template>
   <div class="space-y-4">
-    <UFormField label="Title" :required="!creatingReview && !creatingPlanReview">
+    <UFormField label="Title" :required="!creatingReview">
       <UInput
         v-model="form.title"
-        :placeholder="creatingReview ? 'Leave blank to name it after the pull request' : creatingPlanReview ? 'Leave blank to name it after the plan' : 'Project name'"
+        :placeholder="creatingReview ? 'Leave blank to name it after the pull request' : 'Project name'"
         class="w-full"
         :autofocus="autofocus"
       />
     </UFormField>
-    <UFormField v-if="!creatingReview && !creatingPlanReview" label="Description">
+    <UFormField v-if="!creatingReview" label="Description">
       <UTextarea v-model="form.description" :rows="4" placeholder="What this project covers…" class="w-full" />
     </UFormField>
     <UFormField
@@ -251,11 +238,9 @@ defineExpose({ save, reset, saving, canSave })
         ? 'The TODO project is auto-created, one per codebase — its type is fixed.'
         : creatingReview
           ? 'Created without a pull request: its page opens on a picker of the open PRs in its repo, and the one you pick is what it reviews.'
-          : creatingPlanReview
-            ? 'Its reviewers read the plan you pick — map, decisions, spec and ticket plan — and the code, and never change either. It lives on the Reviews board.'
-            : researchMode
-              ? 'Its tickets are research questions; the description is the brief. It always belongs to a codebase, and lives on the Research page.'
-              : 'Plan projects treat the description as a map and surface a takeable frontier of tickets.'"
+          : researchMode
+            ? 'Its tickets are research questions; the description is the brief. It always belongs to a codebase, and lives on the Research page.'
+            : 'Plan projects treat the description as a map and surface a takeable frontier of tickets.'"
     >
       <USelect v-model="form.mode" :items="modeOptions" :disabled="isTodoProject || isPrReviewProject || isPlanReviewProject || isMonitorRun || editingResearch" class="w-full" />
     </UFormField>
@@ -266,13 +251,10 @@ defineExpose({ save, reset, saving, canSave })
     >
       <UTextarea v-model="outcome" :rows="3" :maxlength="RESEARCH_OUTCOME_MAX" placeholder="e.g. A one-page recommendation, then a plan project for the option it picks" class="w-full" />
     </UFormField>
-    <UFormField v-if="creatingPlanReview" label="Plan to review" required :help="planItems.length ? '' : 'This codebase has no plan projects yet.'">
-      <USelect v-model="planChoice" :items="planItems" value-key="value" placeholder="Pick a plan project" class="w-full" />
-    </UFormField>
 
     <!-- GitHub link. Optional: with a repo the project view lists the project's
          open PRs and can cut its integration branch. -->
-    <div v-if="!creatingPlanReview" class="space-y-4 border-t border-default pt-4">
+    <div class="space-y-4 border-t border-default pt-4">
       <div class="flex items-center gap-2">
         <UIcon name="i-lucide-github" class="size-4 text-muted" />
         <span class="text-xs font-semibold uppercase tracking-wide text-muted">GitHub</span>

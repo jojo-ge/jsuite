@@ -22,7 +22,12 @@ import {
   currentPlanStep,
   effectiveOrchestration,
   enterSlice,
+  enterFinalReview,
+  finalReviewDue,
+  finishFinalReview,
   finishSlice,
+  FINAL_REVIEW,
+  FINAL_REVIEWERS,
   orchestratedKeys,
   runnerFor,
   SLICE_LABEL,
@@ -30,7 +35,9 @@ import {
   enterPlanStep,
   finishPlan,
   withPlanHistory,
-  withResearchHistory,
+  withQueueHistory,
+  queuePolicy,
+  type QueueKind,
   finishLoop,
   humanWait,
   isMergePhase,
@@ -59,13 +66,19 @@ import {
   type AutoWorld,
   type HerdrPaneSeen,
   type RunEndReason,
+  isTicketFinished,
+  adoptQueueSession,
+  queueByHand,
 } from '../../app/utils/autoLoop'
-import { isDecisionGrilling } from '../../app/utils/prompts'
-import type { Project, Store, Ticket } from './store'
+import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
+import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
 import { findByRef } from './ids'
 import { findingsGateFor } from './research'
 import type { FindingsGate } from '../../app/utils/researchTickets'
-import { readReview, sanitizeReviewKey } from './reviewStore'
+import { integrationDiffBase } from './integrationBase'
+import { resolveRepoDir } from './github'
+import { commitOid } from './integrationSync'
+import { readReview, reviewHead, sanitizeReviewKey } from './reviewStore'
 import { createReview, type CreateReviewInput } from './reviewActions'
 import type { SessionMeta } from './herdrDispatch'
 import { outcomeReportPrompt } from './outcomeReport'
@@ -116,6 +129,25 @@ async function integrationTip(project: Project): Promise<string | null> {
   try {
     return await branchOid(resolveRepoDir(project.repo), branch)
   } catch {
+    return null
+  }
+}
+
+/**
+ * Where the integration branch's own work starts, as a commit — what a
+ * finished build's final review reads from: where the branch meets the
+ * default branch, or, stacked, its slice base (integrationDiffBase — the same
+ * point the Diff tab and the slice size are measured from). Null when it
+ * can't be resolved; the run then ends without the review rather than wait.
+ */
+export async function integrationBaseSha(store: Store, project: Project): Promise<string | null> {
+  try {
+    const dir = resolveRepoDir(project.repo)
+    const base = await commitOid(dir, (await integrationDiffBase(project, dir, store)).ref)
+    if (!base) console.error(`[jticket] ${project.key}: the integration branch's base does not resolve — its run ends without the final review`)
+    return base
+  } catch (err) {
+    console.error(`[jticket] ${project.key}: could not read the integration branch's base — its run ends without the final review:`, errText(err))
     return null
   }
 }
@@ -208,7 +240,7 @@ function resolveAgent(key: string, recorded: string | undefined, byName: Map<str
 }
 
 /** The synchronous half of the world: tickets and PRs, straight off the store. */
-function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tickets' | 'prs'> {
+export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tickets' | 'prs'> {
   const all = store.tickets
   const mine = all.filter((t) => t.projectId === project.id)
   const keyOf = new Map(mine.map((t) => [t.id, t.key]))
@@ -217,8 +249,9 @@ function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tickets' |
       key: t.key,
       status: t.status,
       frontier: ticketIsFrontier(t, all, project.share),
-      hitl: isHitl(t) || isPaused(t),
+      hitl: heldFromAgents(project.mode, t),
       claimed: !!t.assignee,
+      paused: t.labels.includes('paused'),
     })),
     prs: store.prs
       .filter((p) => keyOf.has(p.ticketId))
@@ -243,15 +276,21 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     const before = loadStore()
     const p0 = findProject(before, projectId)
     if (!p0?.auto?.enabled) return null
+    await adoptHandSessions(before, p0)
     const tip = await integrationTip(p0)
     const review = p0.auto.phase === 'reviewing' || p0.auto.phase === 'arch-reviewing' ? await reviewState(p0.auto.reviewKey) : null
     const agents = await agentsSeen(p0.auto, before, p0)
     const orchestrators = await orchestratorsSeen(p0.auto)
+    // Only a finished build about to end needs its base: a few git reads, not
+    // some every tick. Left undefined, a build that finishes between the two
+    // store reads waits one tick for it (finalReviewStep) rather than end unreviewed.
+    const reviewProject = p0.mode === 'prreview'
+    const base = finalReviewDue(p0.auto, { ...storeWorld(before, p0), reviewProject }) ? await integrationBaseSha(before, p0) : undefined
 
     const store = loadStore()
     const project = findProject(store, projectId)
     if (!project?.auto?.enabled) return null
-    const step = planStep(project.auto, { ...storeWorld(store, project), tip, review, now: Date.now(), agents, orchestrators, reviewProject: project.mode === 'prreview' })
+    const step = planStep(project.auto, { ...storeWorld(store, project), tip, base, review, now: Date.now(), agents, orchestrators, reviewProject })
     await apply(project.id, step)
     if (CLEANUP_STEPS.has(step.kind)) await cleanUpHerdr(project.id)
     return step
@@ -261,6 +300,48 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
   } finally {
     advancing.delete(projectId)
   }
+}
+
+/**
+ * A Figure-out queue taking on the tickets of its set in progress with no
+ * session of its own (queueByHand) — a held ticket launched again from the
+ * board, or one launched by hand before the queue reached it — as its own
+ * sessions in flight (adoptQueueSession): watched, flagged when it asks, held
+ * again when it goes. herdr down → nothing taken on this tick.
+ */
+async function adoptHandSessions(store: Store, project: Project): Promise<void> {
+  const auto = project.auto
+  if (!auto || queuePolicy(auto)?.gone !== 'hold') return
+  // Nothing in progress by hand → no herdr read.
+  if (!handSessionsToAdopt(auto, storeWorld(store, project).tickets, new Map()).length) return
+  const byName = await herdrAgents()
+  if (!byName) return
+  updateAuto(project.id, (auto, store, project) => {
+    if (!auto.enabled || queuePolicy(auto)?.gone !== 'hold') return false
+    // Read again inside the write: a Launch may have taken one on since herdr was read.
+    const found = handSessionsToAdopt(auto, storeWorld(store, project).tickets, byName)
+    let adopted = false
+    for (const [key, agent] of found) adopted = adoptQueueSession(auto, key, agent, now()) || adopted
+    if (!adopted) return false
+  })
+}
+
+/**
+ * Which tickets of a queue run's set to take on, and under which herdr agent:
+ * each one in progress by hand (queueByHand), under the one session herdr
+ * lists by its name (resolveAgent) — or, when herdr lists none, under the
+ * ticket's own default name, so the watchdog reads it as gone and, past
+ * AGENT_GONE_MS, holds the ticket for the human instead of leaving the queue
+ * and a Stop waiting on a session nobody is running. Several sessions by its
+ * name are ambiguous: it is taken on under the default name too, and the
+ * watchdog reads it as resolveAgent does for any of the run's tickets.
+ */
+export function handSessionsToAdopt(auto: AutoLoop, tickets: Array<Pick<Ticket, 'key' | 'status'>>, byName: Map<string, string>): Array<readonly [string, string]> {
+  const pending = auto.tickets.filter((k) => !isTicketFinished(tickets.find((t) => t.key === k)))
+  return queueByHand(auto, tickets, pending).map((k) => {
+    const agent = resolveAgent(k, undefined, byName)
+    return [k, agent && agent !== 'gone' ? agent.name : k.toLowerCase()] as const
+  })
 }
 
 async function apply(projectId: string, step: AutoStep): Promise<void> {
@@ -273,11 +354,11 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       return pause(projectId, step.reason, step.detail)
 
     case 'complete':
-      // A research run's one phase ends here, and leaves its record as it goes.
-      return endRun(projectId, 'complete', (auto, at) => newAutoLoop(at, withResearchHistory(auto, at)))
+      // A queue run's one phase ends here, and leaves its record as it goes.
+      return endRun(projectId, 'complete', (auto, at) => newAutoLoop(at, withQueueHistory(auto, at)))
 
     case 'turnOff':
-      return endRun(projectId, 'stopped', (auto, at) => newAutoLoop(at, withResearchHistory(withPlanHistory(auto, at), at)))
+      return endRun(projectId, 'stopped', (auto, at) => newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)))
 
     case 'enterPlanStep':
       updateAuto(projectId, (auto) => {
@@ -436,6 +517,24 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       })
       return
 
+    case 'enterFinalReview':
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, enterFinalReview(auto, step, at))
+      })
+      return
+
+    case 'finishFinalReview': {
+      // The commit its regular reviewers read, kept on the record (finalReview.ts).
+      const head = await reviewHead(findProject(loadStore(), projectId)?.auto?.reviewKey ?? null)
+      // With a report to write the run goes on (it ends, and is pushed, once
+      // the report is in — 'complete'); without one it ends here, pushed.
+      if (step.then !== 'report') return endRun(projectId, step.then, (auto, at) => finishFinalReview(auto, step.tip, at, head))
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, finishFinalReview(auto, step.tip, at, head))
+      })
+      return
+    }
+
     case 'enterReport':
       updateAuto(projectId, (auto) => {
         auto.phase = 'reporting'
@@ -481,6 +580,13 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       return restartOrchestrator(projectId, step.index, step.reason)
 
     case 'forceClose': {
+      // A queue that holds its gone sessions' tickets (a Figure-out queue) never closes one the human didn't finish.
+      if (queuePolicy(findProject(loadStore(), projectId)?.auto)?.gone === 'hold') {
+        updateAuto(projectId, (auto, store, project) => {
+          holdFigureOut(store, project, auto, step.key, step.reason)
+        })
+        return
+      }
       // A research ticket closes only through the findings gate — read first
       // (the pool document is a file read), applied inside the write.
       const before = loadStore()
@@ -504,7 +610,9 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
  * turned off by hand while the push was out stays as the human left it.
  */
 async function endRun(projectId: string, reason: Exclude<RunEndReason, 'turned-off'>, next: (auto: AutoLoop, at: string) => AutoLoop): Promise<void> {
-  const shipped = await shipRun(projectId, reason)
+  // A queue run that doesn't ship (Run research, a Figure-out queue) has no branch to push.
+  const queue = queuePolicy(findProject(loadStore(), projectId)?.auto)
+  const shipped = queue && !queue.ships ? null : await shipRun(projectId, reason)
   const at = now()
   let panes: string[] = []
   updateAuto(projectId, (auto) => {
@@ -516,23 +624,44 @@ async function endRun(projectId: string, reason: Exclude<RunEndReason, 'turned-o
 }
 
 function loopSessionMeta(auto: AutoLoop): SessionMeta {
-  return { loop: auto.loop, stepKind: currentPlanStep(auto)?.kind ?? '' }
+  return { loop: auto.loop, stepKind: auto.final ? 'final-review' : (currentPlanStep(auto)?.kind ?? '') }
 }
 
 /**
- * The CLI model id and effort a run's ticket session is pinned to: a research
- * run's own pins (JTICKET_RESEARCH_MODEL / _EFFORT), else what the run or its
- * plan gave the ticket.
+ * A queue run's sessions, by kind: what the server says to them and who runs
+ * them — the text and env pins beside the app's QUEUE_POLICY, which holds how
+ * the engine treats the kind. A Record, so a new kind can't be left out.
+ *
+ *   rider    appended to the hand-off of every ticket the run dispatches
+ *   nudge    the check-in typed into a session stopped with its ticket open
+ *            (only read when the policy checks in)
+ *   runner   the model and effort its sessions are pinned to, read when a
+ *            session starts — null: what the run gives the ticket (runnerFor)
+ */
+export const QUEUE_SESSIONS: Readonly<Record<QueueKind, {
+  rider: (ticketKey: string, projectKey: string) => string
+  nudge: (ticketKey: string, projectKey: string) => string
+  runner: (() => { model: string; effort: string }) | null
+}>> = {
+  research: { rider: researchTicketInstruction, nudge: researchNudgePrompt, runner: () => ({ model: RESEARCH_MODEL, effort: RESEARCH_EFFORT }) },
+  'figure-out': { rider: figureOutTicketInstruction, nudge: autoNudgePrompt, runner: null },
+}
+
+/**
+ * The CLI model id and effort a run's ticket session is pinned to: a queue
+ * run's own pins (QUEUE_SESSIONS — Run research's JTICKET_RESEARCH_MODEL /
+ * _EFFORT), else what the run or its plan gave the ticket.
  */
 function sessionRunner(auto: AutoLoop, key: string): { model: string; effort: string } {
-  if (auto.research) return { model: RESEARCH_MODEL, effort: RESEARCH_EFFORT }
+  const pinned = auto.queue ? QUEUE_SESSIONS[auto.queue].runner : null
+  if (pinned) return pinned()
   const runner = runnerFor(auto, key)
   return { model: modelIdFor(runner.model), effort: runner.effort }
 }
 
-/** Whether the run on right now is a research run (Run research). */
-function isResearchRun(projectId: string): boolean {
-  return !!findProject(loadStore(), projectId)?.auto?.research
+/** Whether the run on right now works its tickets with no branch (QUEUE_POLICY's `branchless`). */
+function isBranchlessRun(projectId: string): boolean {
+  return !!queuePolicy(findProject(loadStore(), projectId)?.auto)?.branchless
 }
 
 /**
@@ -541,22 +670,23 @@ function isResearchRun(projectId: string): boolean {
  * before its session starts; a failure un-claims it and pauses the loop.
  */
 async function dispatchTickets(projectId: string, keys: string[]) {
-  // A research ticket is researched in the main checkout: no branch is cut for it.
-  const research = isResearchRun(projectId)
+  // A branchless queue's ticket is worked in the main checkout (researched, grilled): no branch is cut.
+  const branchless = isBranchlessRun(projectId)
   for (const key of keys) {
-    if (!research) await ensureTicketBranch(key)
+    if (!branchless) await ensureTicketBranch(key)
 
     let prompt = ''
     let claimed = false as boolean
     const state = updateAuto(projectId, (auto, store, project) => {
       if (!auto.enabled || auto.paused || auto.dispatched[key]) return false
-      // Stop pressed while this batch was going out: a research run starts no further ticket.
-      if (auto.research && auto.stopRequested) return false
+      // Stop pressed while this batch was going out: a queue run starts no further ticket.
+      if (auto.queue && auto.stopRequested) return false
       const ticket = store.tickets.find((t) => t.key === key)
       if (!ticket) return false
-      // localPrPrompt answers the /jresearch hand-off on a research project.
-      prompt = auto.research
-        ? `${localPrPrompt(store, project, ticket)} ${researchTicketInstruction(ticket.key, project.key)}`
+      // localPrPrompt answers the /jresearch hand-off on a research project and the plan's /jplan
+      // hand-off — the grilling — on a plan; a queue run adds its kind's rider.
+      prompt = auto.queue
+        ? `${localPrPrompt(store, project, ticket)} ${QUEUE_SESSIONS[auto.queue].rider(ticket.key, project.key)}`
         : `${withSlice(auto, localPrPrompt(store, project, ticket))} ${autoTicketInstruction(ticket.key, project.key)}`
       auto.dispatched[key] = now()
       claimed = true
@@ -617,7 +747,10 @@ export interface HumanLaunch {
  * effort the plan gave the ticket — minus the "nobody is watching" rider,
  * each in a tab of its own. Nothing is recorded on the run: the engine keeps
  * waiting on the tickets, and its watchdog leaves a session it didn't start
- * alone. One after another (tab creation races otherwise). 409 when the run
+ * alone — except a queue that holds its gone sessions' tickets (a Figure-out
+ * queue): the held ticket it relaunches becomes the run's session in flight
+ * again (adoptQueueSession), so a Stop waits for it and the watchdog watches
+ * it. One after another (tab creation races otherwise). 409 when the run
  * isn't waiting on a named ticket; a launch where nothing started rethrows
  * the first failure.
  */
@@ -630,7 +763,7 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
   if (!wait) throw createError({ statusCode: 409, statusMessage: `${p0.key}'s run is not waiting on a HITL ticket` })
   // A ticket paused by hand is waited on too, but it isn't the human's to run:
   // unpaused, the engine dispatches it itself.
-  const mine = wait.tickets.filter((k) => before.tickets.some((t) => t.key === k && isHitl(t)))
+  const mine = wait.tickets.filter((k) => before.tickets.some((t) => t.key === k && waitsOnHuman(p0.mode, t)))
   const stray = keys.filter((k) => !mine.includes(k))
   if (stray.length) {
     const paused = stray.filter((k) => wait.tickets.includes(k))
@@ -648,7 +781,7 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
   for (const key of keys.length ? keys : mine) {
     try {
       const grilling = before.tickets.some((t) => t.key === key && isDecisionGrilling(t))
-      if (!grilling && !p0.auto.research) await ensureTicketBranch(key)
+      if (!grilling && !queuePolicy(p0.auto)?.branchless) await ensureTicketBranch(key)
       const store = loadStore()
       const project = findProject(store, projectId)
       if (!project?.auto?.enabled) throw new Error('auto mode was turned off')
@@ -662,6 +795,13 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
         effort: runner.effort,
         session: loopSessionMeta(project.auto),
       })
+      // A queue that holds its gone sessions' tickets (a Figure-out queue) takes the relaunch on as
+      // its own session in flight: no longer held, watched again, and waited for by a Stop.
+      if (queuePolicy(project.auto)?.gone === 'hold') {
+        updateAuto(projectId, (auto) => {
+          if (!auto.enabled || !adoptQueueSession(auto, key, agent, now())) return false
+        })
+      }
       out.launched.push({ ticket: key, agent, tabId })
     } catch (err) {
       firstError ??= err
@@ -749,6 +889,55 @@ export function researchTicketInstruction(ticketKey: string, projectKey: string)
   )
 }
 
+/**
+ * Appended to every ticket a plan's Figure-out queue dispatches (Grill
+ * Figure-outs): the human IS at this pane — it is a grilling — but the queue
+ * waits on the ticket to start the next one, so it ends done, with its
+ * decision doc recorded. One line.
+ */
+export function figureOutTicketInstruction(ticketKey: string, projectKey: string): string {
+  return (
+    `This ticket was started by ${projectKey}'s Figure-out queue, which grills the plan's Figure-out tickets one at a time and starts the next once ${ticketKey} is done. ` +
+    `The human answers in this pane: grill them here, asking each question with the AskUserQuestion tool so herdr flags the pane. ` +
+    `Finish by publishing the decision doc, recording it on ${ticketKey} and marking ${ticketKey} done — the queue waits for that. ` +
+    `If the human wants to stop partway, record what was decided so far in a comment on ${ticketKey} and leave it open; the queue holds it for them and moves on only once this session ends.`
+  )
+}
+
+/**
+ * A Figure-out queue's watchdog step for a grilling whose session is gone
+ * with its ticket open, inside one synchronous store write: the ticket is
+ * never closed for the human — it is left open with a comment saying why and
+ * listed in `auto.gated`, so the watchdog stops looking at it, the run waits
+ * on the human for it (humanWait → its Launch button) and the queue moves on.
+ */
+export function holdFigureOut(store: Store, project: Project, auto: AutoLoop, key: string, reason: string): 'held' | 'none' {
+  // Its session is gone: the claim it made goes too, so the held ticket holds no queue slot
+  // until the human launches it again.
+  const ticket = store.tickets.find((t) => t.key === key && t.projectId === project.id)
+  if (ticket && ticket.status === 'in_progress' && !auto.gated.includes(key)) {
+    ticket.status = 'todo'
+    ticket.assignee = ''
+  }
+  return holdTicket(store, project, auto, key, 'jticket Figure-out queue', `Not closed by the Figure-out queue: ${reason}, and ${key} is still open. Left open for you — launch it again from the run, or finish it with its decision doc and mark it done. The queue moves on to the next Figure-out.`)
+}
+
+/**
+ * Leave a run's open ticket open for the human instead of closing it: a
+ * comment saying why, and the key in `auto.gated` so the watchdog stops
+ * looking at it. Once per ticket; a finished one is left alone.
+ */
+function holdTicket(store: Store, project: Project, auto: AutoLoop, key: string, author: string, body: string): 'held' | 'none' {
+  if (auto.gated.includes(key)) return 'none'
+  const ticket = store.tickets.find((t) => t.key === key && t.projectId === project.id)
+  if (!ticket || isTicketFinished(ticket)) return 'none'
+  const at = now()
+  ticket.comments.push({ id: newId('cmt'), author, body, createdAt: at, ...entityOwnership(project.share) })
+  ticket.updatedAt = at
+  auto.gated = [...auto.gated, key]
+  return 'held'
+}
+
 /** The research run's check-in with a session that stopped with its ticket open — the choice is the session's. One line. */
 export function researchNudgePrompt(ticketKey: string, projectKey: string): string {
   return (
@@ -780,7 +969,7 @@ async function nudgeTicket(projectId: string, key: string) {
   })
   if (!state?.enabled || !agent) return
   try {
-    await submitPrompt(agent, state.research ? researchNudgePrompt(key, projectKey) : autoNudgePrompt(key, projectKey))
+    await submitPrompt(agent, state.queue ? QUEUE_SESSIONS[state.queue].nudge(key, projectKey) : autoNudgePrompt(key, projectKey))
   } catch (err) {
     console.error(`[jticket] auto loop could not nudge ${key} (${agent}):`, errText(err))
   }
@@ -803,20 +992,7 @@ export function forceCloseOrHold(
   gate: FindingsGate | null,
 ): 'closed' | 'held' | 'none' {
   if (gate && !gate.ok) {
-    if (auto.gated.includes(key)) return 'none'
-    const ticket = store.tickets.find((t) => t.key === key && t.projectId === project.id)
-    if (!ticket || ticket.status === 'done' || ticket.status === 'merged') return 'none'
-    const at = now()
-    ticket.comments.push({
-      id: newId('cmt'),
-      author: 'jticket research run',
-      body: `Not closed by the research run: ${reason}, and ${gate.why}. Left open for you — fix the findings document (or record one) and mark ${key} done, or stop the run.`,
-      createdAt: at,
-      ...entityOwnership(project.share),
-    })
-    ticket.updatedAt = at
-    auto.gated = [...auto.gated, key]
-    return 'held'
+    return holdTicket(store, project, auto, key, 'jticket research run', `Not closed by the research run: ${reason}, and ${gate.why}. Left open for you — fix the findings document (or record one) and mark ${key} done, or stop the run.`)
   }
   if (!forceCloseTicket(store, project, key, reason)) return 'none'
   if (!auto.forced.includes(key)) auto.forced = [...auto.forced, key]
@@ -1130,15 +1306,18 @@ async function startReview(projectId: string) {
   const state = updateAuto(projectId, (auto, _store, project) => {
     if (!auto.enabled || auto.paused || auto.reviewRequestedAt) return false
     const step = currentPlanStep(auto)
-    const setting = step?.kind === 'review' ? step.review : null
+    // A finished build's final review is a plan's review step as it comes, architecture pass on.
+    const final = !!auto.final
+    const setting = final ? FINAL_REVIEW : step?.kind === 'review' ? step.review : null
     const arch = auto.phase === 'arch-reviewing'
     const runner: Runner = arch ? (setting?.arch ?? { model: 'opus', effort: 'high' }) : setting ? { model: setting.model, effort: setting.effort } : AUTO_REVIEW_RUNNER
+    const what = final ? `final review${arch ? ' (architecture)' : ''}` : auto.plan ? `run plan ${auto.loop}, step ${auto.cursor + 1}${arch ? ' (architecture)' : ''}` : `auto loop ${auto.loop}`
     body = {
       repoPath: resolveRepoDir(project.repo),
       branch: project.integrationBranch,
       base: auto.baseSha,
-      title: `${project.key} · ${auto.plan ? `run plan ${auto.loop}, step ${auto.cursor + 1}${arch ? ' (architecture)' : ''}` : `auto loop ${auto.loop}`} · ${basename(project.repo.trim()) || project.title}`,
-      reviewers: arch ? 1 : step?.kind === 'review' ? step.reviewers : AUTO_REVIEWERS,
+      title: `${project.key} · ${what} · ${basename(project.repo.trim()) || project.title}`,
+      reviewers: arch ? 1 : final ? FINAL_REVIEWERS : step?.kind === 'review' ? step.reviewers : AUTO_REVIEWERS,
       consensus: { projectKey: project.key, loop: auto.loop },
       // The pass: an architectural review's architectural findings are mandatory;
       // the regular pass keeps only what every reviewer raised.
@@ -1302,7 +1481,7 @@ async function dispatchOrchestrator(projectId: string, index: number) {
     // paused) — the orchestrator never sees those.
     const afk = slotTickets(auto, index, phaseTickets(auto)).filter((k) => {
       const t = store.tickets.find((x) => x.key === k && x.projectId === p.id)
-      return !t || !(isHitl(t) || isPaused(t) || t.status === 'done' || t.status === 'merged')
+      return !t || !(heldFromAgents(p.mode, t) || t.status === 'done' || t.status === 'merged')
     })
     // The slot's own runner (its group's, on a plan step), under the phase's budget.
     const { budget } = effectiveOrchestration(auto)
@@ -1502,7 +1681,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
             ? 'other'
             : auto.dispatched[k]
               ? 'in-flight'
-              : t && (isHitl(t) || isPaused(t))
+              : t && heldFromAgents(project.mode, t)
                 ? 'human'
                 : 'waiting',
     }
@@ -1615,9 +1794,10 @@ export function autoModeBlocker(store: Store, project: Project): string | null {
  */
 export function handDispatchRefusal(project: Project | null | undefined, kind: 'dispatch' | 'batch'): string | null {
   if (!project?.auto?.enabled) return null
-  return project.auto.research
-    ? `a research run is on for this project — its tickets are the run's to start, and one filed since waits for the next run (Stop the run to ${kind} by hand)`
-    : `auto mode is driving this project — turn the jButton off to ${kind} AFK tickets by hand`
+  // A queue run that doesn't own the AFK tickets (a Figure-out queue runs only its Figure-outs) leaves them the human's to dispatch.
+  const queue = queuePolicy(project.auto)
+  if (queue) return queue.ownsAfk ? `a ${queue.name} is on for this project — its tickets are the run's to start, and one filed since waits for the next run (Stop the run to ${kind} by hand)` : null
+  return `auto mode is driving this project — turn the jButton off to ${kind} AFK tickets by hand`
 }
 
 /**
@@ -1679,7 +1859,7 @@ export function setAutoMode(
     // PRs are still worth having); the loop's orchestrators are closed — with
     // no loop to answer to they'd keep a Fable session going for nothing.
     void closeOrchestratorPanes(orchestratorPanes(auto))
-    auto = { ...newAutoLoop(at, withResearchHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at } }
+    auto = { ...newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at } }
   }
   if (patch.continueGate && auto.enabled && auto.phase === 'gate') auto = { ...auto, gatePassed: true }
   if (typeof patch.stopRequested === 'boolean' && auto.enabled) auto = { ...auto, stopRequested: patch.stopRequested }

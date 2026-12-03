@@ -20,44 +20,9 @@
 //             waiting on them. 409 with no ended run.
 //
 // Returns the project's run state (project.auto). The run is auto mode with
-// `research` set, advanced by server/plugins/autoLoop.ts; starting nudges the
+// `queue: 'research'`, advanced by server/plugins/autoLoop.ts; starting nudges the
 // first tick straight away. GET reads the run counted.
-import { researchRunBodyProblem } from '../../../../app/utils/researchRun'
-
-export default defineEventHandler(async (event) => {
-  const id = getRouterParam(event, 'id')
-  const raw = await readBody<unknown>(event)
-  const body = (raw ?? {}) as { stop?: unknown; retry?: unknown; dismiss?: unknown }
-  // Only an empty body starts a run: a mistyped stop must never dispatch sessions.
-  const problem = researchRunBodyProblem(raw)
-  if (problem) throw createError({ statusCode: 400, statusMessage: problem })
-  const store = loadStore()
-  const project = findByRef(store.projects, id)
-  if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
-
-  if (body.dismiss === true) {
-    const auto = dismissResearch(store, project)
-    saveStore(store)
-    return auto
-  }
-  if (typeof body.stop === 'boolean') {
-    const auto = stopResearch(project, body.stop)
-    saveStore(store)
-    // Nothing in flight: the next tick ends the run — don't make the page wait for it.
-    void advanceAutoLoop(project.id)
-    return auto
-  }
-  if (body.retry === true) {
-    // The retry itself is the engine's (retryStep) — only a research run's is this endpoint's to ask for.
-    researchRunOn(project)
-    const auto = setAutoMode(store, project, { retry: true })
-    saveStore(store)
-    void advanceAutoLoop(project.id)
-    return auto
-  }
-
-  const auto = startResearch(store, project)
-  saveStore(store)
-  void advanceAutoLoop(project.id)
-  return auto
-})
+//
+// Body parsing, start, stop and retry are every queue run's (queueRunPost,
+// server/utils/queueRun.ts); this kind's own part is RESEARCH_RUN.
+export default defineEventHandler((event) => queueRunPost(event, RESEARCH_RUN))
