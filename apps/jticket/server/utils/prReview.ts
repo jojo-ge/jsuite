@@ -25,7 +25,7 @@ import {
 import type { Project, Store } from './store'
 import { findByRef } from './ids'
 import { expandHome, isSafeRef, probeRepo, resolveRepoDir, run } from './github'
-import { branchOid } from './localPrs'
+import { branchOid } from './gitBranch'
 import { commitOid, mergeIntoBranch } from './integrationSync'
 import { readReview, sanitizeReviewKey } from './reviewStore'
 import { createReview } from './reviewActions'

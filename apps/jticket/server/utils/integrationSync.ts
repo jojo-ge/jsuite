@@ -3,38 +3,18 @@
 // state answer is made of (ahead/behind, unpushed, the slice's size).
 //
 // The merge works like a local PR merge (localPrs.ts): merge-tree computes the
-// result in memory, commit-tree makes the commit, update-ref moves the branch
-// guarded by its old oid — nothing is checked out, so whatever the human has
-// open is untouched. A conflict is an answer, not a mess: the branch stays
-// where it was and the conflicted files are named. A branch checked out in a
-// worktree (the main checkout or a linked one) is moved only when that
-// worktree is clean, and then that worktree is reset onto the new tip so files
-// and ref agree; a dirty one refuses before anything moves.
+// result in memory, commit-tree makes the commit, and advanceBranch
+// (gitBranch.ts) moves the branch — nothing is checked out, so whatever the
+// human has open is untouched. A conflict is an answer, not a mess: the branch
+// stays where it was and the conflicted files are named. A branch checked out
+// in a dirty worktree refuses before anything moves; a clean one is moved
+// along.
 //
 // Decision logic (which case, what to merge, the merge kind) is in
 // app/utils/stacking.ts. No store and no h3 here, so tests drive it against
 // throwaway repos.
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import { assertCommandAllowed } from './sandbox'
-import { branchOid, worktreeOf } from './localPrs'
+import { advanceBranch, branchOid, runGit as git, tryRunGit as tryGit } from './gitBranch'
 import { mergeKind, parseMergeTreeConflict, parseShortstat, type MergeKind, type SliceSize, type SyncPlan } from '../../app/utils/stacking'
-
-const pExecFile = promisify(execFile)
-
-async function git(cwd: string, args: string[]): Promise<string> {
-  assertCommandAllowed('git', args, cwd)
-  const { stdout } = await pExecFile('git', args, { cwd, maxBuffer: 16 * 1024 * 1024 })
-  return stdout
-}
-
-async function tryGit(cwd: string, args: string[]): Promise<string | null> {
-  try {
-    return await git(cwd, args)
-  } catch {
-    return null
-  }
-}
 
 /** A ref (or oid) → its commit oid, or null. */
 export async function commitOid(path: string, ref: string): Promise<string | null> {
@@ -78,11 +58,6 @@ export async function fetchBranch(path: string, branch: string): Promise<boolean
   return (await tryGit(path, ['fetch', '--quiet', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`])) !== null
 }
 
-async function worktreeIsClean(dir: string): Promise<boolean> {
-  const out = await tryGit(dir, ['status', '--porcelain'])
-  return out !== null && !out.trim()
-}
-
 export type MergeOutcome =
   | {
       ok: true
@@ -119,13 +94,11 @@ export async function mergeIntoBranch(
   if (!from) return { ok: false, reason: 'missing', detail: `${plan.mergeFrom} is neither on origin nor in this clone` }
   const [fromRef, fromOid] = from
 
-  const worktree = await worktreeOf(path, branch)
   const kind = mergeKind({
     fromIsAncestorOfBranch: await isAncestor(path, fromOid, before),
     branchIsAncestorOfFrom: await isAncestor(path, before, fromOid),
   })
   if (kind === 'up-to-date') return { ok: true, kind, fromRef, before, after: before, mergeBase: null, worktree: null }
-  if (worktree && !(await worktreeIsClean(worktree))) return { ok: false, reason: 'dirty-worktree', worktree }
 
   let after = fromOid
   let mergeBase: string | null = null
@@ -143,12 +116,9 @@ export async function mergeIntoBranch(
     }
     after = (await git(path, ['commit-tree', tree, '-p', before, '-p', fromOid, '-m', opts.message])).trim()
   }
-  // Guarded by the old oid: if the branch moved since we looked, fail rather
-  // than drop whatever moved it.
-  await git(path, ['update-ref', '-m', opts.message, `refs/heads/${branch}`, after, before])
-  // Verified clean above, so reset --hard loses nothing: files follow the ref.
-  if (worktree) await git(worktree, ['reset', '--hard', '--quiet', after])
-  return { ok: true, kind, fromRef, before, after, mergeBase, worktree }
+  const moved = await advanceBranch(path, branch, { before, after, message: opts.message })
+  if (!moved.ok) return moved
+  return { ok: true, kind, fromRef, before, after, mergeBase, worktree: moved.worktree }
 }
 
 /**

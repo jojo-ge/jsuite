@@ -4,41 +4,25 @@
 // the project's integration branch by the app itself, no GitHub involved. A PR
 // that brings the integration branch up to date with upstream is the one
 // exception — it lands as a real merge so upstream stays an ancestor. The
-// merge is done with plumbing (merge-tree → commit-tree → update-ref) so it
-// never checks anything out and never touches the user's working tree — the
-// merge button works whatever is checked out, half-edited or not. A conflict is
-// an answer, not a mess: the repo is left exactly as it was and the conflicted
-// files are reported so the head branch can be rebased and the merge retried.
+// merge is done with plumbing (merge-tree → commit-tree → advanceBranch in
+// gitBranch.ts) so it never checks anything out and never touches the user's
+// working tree — the merge button works whatever is checked out, half-edited
+// or not. A conflict is an answer, not a mess: the repo is left exactly as it
+// was and the conflicted files are reported so the head branch can be rebased
+// and the merge retried.
 //
 // Needs git >= 2.38 (`merge-tree --write-tree`). Store-side shape: LocalPr in
 // store.ts; the HTTP surface: server/api/prs/*.
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import type { LocalPr, Store, Ticket } from './store'
 import { findByRef } from './ids'
 import { parseWorktreeList } from './worktrees'
 import type { WorktreeEntry } from './worktrees'
-import { assertCommandAllowed } from './sandbox'
+import { advanceBranch, branchOid, runGit as git, tryRunGit as tryGit, worktreeOf } from './gitBranch'
 import { diffTabUrl } from '../../app/utils/diffTarget'
 
 // run() (github.ts) wraps failures in an h3 error and drops the exit code and
 // stdout, but merge-tree's conflict answer *is* a non-zero exit with output —
-// so this file talks to git directly.
-const pExecFile = promisify(execFile)
-
-async function git(cwd: string, args: string[]): Promise<string> {
-  assertCommandAllowed('git', args, cwd)
-  const { stdout } = await pExecFile('git', args, { cwd, maxBuffer: 16 * 1024 * 1024 })
-  return stdout
-}
-
-async function tryGit(cwd: string, args: string[]): Promise<string | null> {
-  try {
-    return await git(cwd, args)
-  } catch {
-    return null
-  }
-}
+// so this file talks to git directly, through gitBranch.ts's runner.
 
 export interface PrCommit {
   oid: string
@@ -46,12 +30,6 @@ export interface PrCommit {
   subject: string
   author: string
   committedAt: string
-}
-
-/** The oid of a local branch tip, or null when the branch doesn't exist. */
-export async function branchOid(path: string, branch: string): Promise<string | null> {
-  const out = await tryGit(path, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])
-  return (out ?? '').trim() || null
 }
 
 /** The commits a PR carries: on head, not yet on base, newest first. */
@@ -72,27 +50,10 @@ export async function listPrCommits(path: string, base: string, head: string, li
     })
 }
 
-/** The directory of the worktree that has `branch` checked out, or null. */
-export async function worktreeOf(path: string, branch: string): Promise<string | null> {
-  const out = await tryGit(path, ['worktree', 'list', '--porcelain'])
-  if (!out) return null
-  let dir: string | null = null
-  for (const line of out.split('\n')) {
-    if (line.startsWith('worktree ')) dir = line.slice('worktree '.length).trim()
-    else if (line === `branch refs/heads/${branch}` && dir) return dir
-  }
-  return null
-}
-
 /** Every worktree of the repo, main checkout first — [] when git can't say. */
 export async function listWorktrees(path: string): Promise<WorktreeEntry[]> {
   const out = await tryGit(path, ['worktree', 'list', '--porcelain'])
   return out ? parseWorktreeList(out) : []
-}
-
-async function worktreeIsClean(dir: string): Promise<boolean> {
-  const out = await tryGit(dir, ['status', '--porcelain'])
-  return out !== null && !out.trim()
 }
 
 export type SquashResult =
@@ -160,17 +121,6 @@ export async function squashMergePr(
   const ahead = Number.parseInt((await git(path, ['rev-list', '--count', `${baseOid}..${headOid}`])).trim(), 10)
   if (!ahead) throw createError({ statusCode: 400, statusMessage: `${head} has no commits that ${base} lacks — nothing to merge` })
 
-  // If the base branch happens to be checked out somewhere, moving its ref
-  // would desync that checkout — allowed only when it's clean (we re-sync it
-  // after the merge). A dirty checkout refuses rather than risking anything.
-  const baseWorktree = await worktreeOf(path, base)
-  if (baseWorktree && !(await worktreeIsClean(baseWorktree))) {
-    throw createError({
-      statusCode: 409,
-      statusMessage: `${base} is checked out at ${baseWorktree} with uncommitted changes — commit or stash them, then merge again`,
-    })
-  }
-
   // merge-tree computes the merged tree in memory: exit 0 = clean (stdout is
   // the tree oid), exit 1 = conflict (tree oid, then the conflicted filenames
   // thanks to --name-only). Any other failure is a real error — including a git
@@ -195,13 +145,16 @@ export async function squashMergePr(
   const mergedAs = (await bringsUpstreamHistory(path, baseOid, headOid)) ? 'merge' : 'squash'
   const parents = mergedAs === 'merge' ? ['-p', baseOid, '-p', headOid] : ['-p', baseOid]
   const commit = (await git(path, ['commit-tree', tree, ...parents, '-m', message])).trim()
-  // Guarded by the old oid: if base moved since we looked, fail instead of
-  // silently dropping whatever moved it.
-  await git(path, ['update-ref', `refs/heads/${base}`, commit, baseOid])
-
-  // A clean checkout of base gets fast-forwarded to the new tip so the ref and
-  // the files agree again. (Verified clean above; reset --hard loses nothing.)
-  if (baseWorktree) await git(baseWorktree, ['reset', '--hard', commit])
+  // If the base branch happens to be checked out somewhere, moving its ref
+  // would desync that checkout — allowed only when it's clean, and that
+  // checkout follows the ref. A dirty one refuses rather than risking anything.
+  const moved = await advanceBranch(path, base, { before: baseOid, after: commit, message })
+  if (!moved.ok) {
+    throw createError({
+      statusCode: 409,
+      statusMessage: `${base} is checked out at ${moved.worktree} with uncommitted changes — commit or stash them, then merge again`,
+    })
+  }
 
   // The squash carries everything, so the ticket branch has served its purpose
   // — but one that's checked out (mid-review, say) is left alone. The answer

@@ -15,7 +15,7 @@ import type { Project, Store } from './store'
 import { ghCached, ghKey } from './ghCache'
 import { findByRef } from './ids'
 import { forgetRepoGithub, remoteBranchExists, remoteBranchKnown, repoContext, resolveRepoDir, run } from './github'
-import { branchOid } from './localPrs'
+import { branchOid } from './gitBranch'
 import { commitOid, countRange, firstCommit, isAncestor, mergeBaseOf, mergeIntoBranch, sliceSize, type MergeOutcome } from './integrationSync'
 import {
   effectiveBase,

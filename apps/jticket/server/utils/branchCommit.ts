@@ -1,32 +1,13 @@
 // Commit files onto a branch without checking it out: git plumbing in the
 // main clone (a throwaway index, hash-object, write-tree, commit-tree, then a
-// ref update guarded by the old oid). A plan's readying step commits its ADRs
-// onto the first build's integration branch this way — the branch is checked
-// out nowhere yet, or only in a clean worktree, which is moved along with it
-// (as Sync from upstream does, server/utils/integrationSync.ts).
-import { execFile } from 'node:child_process'
+// branch moved by advanceBranch, server/utils/gitBranch.ts). A plan's
+// readying step commits its ADRs onto the first build's integration branch
+// this way — the branch is checked out nowhere yet, or only in a clean
+// worktree, which is moved along with it (as Sync from upstream does).
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
-import { assertCommandAllowed } from './sandbox'
-import { branchOid, worktreeOf } from './localPrs'
-
-const pExecFile = promisify(execFile)
-
-async function git(cwd: string, args: string[], env?: Record<string, string>): Promise<string> {
-  assertCommandAllowed('git', args, cwd)
-  const { stdout } = await pExecFile('git', args, { cwd, maxBuffer: 16 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env })
-  return stdout
-}
-
-async function tryGit(cwd: string, args: string[]): Promise<string | null> {
-  try {
-    return await git(cwd, args)
-  } catch {
-    return null
-  }
-}
+import { advanceBranch, branchOid, runGit as git, tryRunGit as tryGit } from './gitBranch'
 
 const errText = (err: any) => String(err?.stderr || err?.statusMessage || err?.message || err).trim().slice(0, 300)
 
@@ -71,12 +52,6 @@ export async function commitFilesOnBranch(
   if (clashes.length) return { ok: false, reason: 'exists', detail: `already on ${branch} with other content: ${clashes.join(', ')}` }
   if (!written.length) return { ok: true, commit: '', written, unchanged, worktree: null }
 
-  const worktree = await worktreeOf(repo, branch)
-  if (worktree) {
-    const status = await tryGit(worktree, ['status', '--porcelain'])
-    if (status === null || status.trim()) return { ok: false, reason: 'dirty-worktree', detail: `${branch} is checked out in ${worktree} with uncommitted changes` }
-  }
-
   const scratch = mkdtempSync(join(tmpdir(), 'jticket-commit-'))
   try {
     const env = { GIT_INDEX_FILE: join(scratch, 'index') }
@@ -90,11 +65,9 @@ export async function commitFilesOnBranch(
     }
     const tree = (await git(repo, ['write-tree'], env)).trim()
     const commit = (await git(repo, ['commit-tree', tree, '-p', before, '-m', message])).trim()
-    // Guarded by the old oid: if the branch moved since we looked, fail rather
-    // than drop whatever moved it.
-    await git(repo, ['update-ref', '-m', message, `refs/heads/${branch}`, commit, before])
-    if (worktree) await git(worktree, ['reset', '--hard', '--quiet', commit])
-    return { ok: true, commit, written, unchanged, worktree }
+    const moved = await advanceBranch(repo, branch, { before, after: commit, message })
+    if (!moved.ok) return { ok: false, reason: moved.reason, detail: `${branch} is checked out in ${moved.worktree} with uncommitted changes` }
+    return { ok: true, commit, written, unchanged, worktree: moved.worktree }
   } catch (err) {
     return { ok: false, reason: 'failed', detail: errText(err) }
   } finally {

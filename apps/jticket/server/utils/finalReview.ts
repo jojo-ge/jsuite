@@ -5,7 +5,7 @@
 
 import { finalReviewFact, type FinalReviewFact } from '../../app/utils/finalReview'
 import { resolveRepoDir } from './github'
-import { branchOid } from './localPrs'
+import { branchOid } from './gitBranch'
 import { reviewHead } from './reviewStore'
 import type { Project, Store } from './store'
 
