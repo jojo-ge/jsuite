@@ -37,11 +37,17 @@ the wording differs: the stored modes, the API and the prompt kinds keep
 their names. A **Plan** project is mode `plan`, and a **Plan review** project
 mode `planreview`.
 
+**New work** gets its project type by what is known, not by its size —
+**Outcome unknown → research; outcome known but decisions open → plan; acceptance criteria writable now → build.**
+The `jintake` skill (model-invocable) states the rule and what to run for each
+answer; read it before any `POST /api/projects`, which must name its `mode`.
+
 | The user wants… | Use |
 | --- | --- |
+| new work — which project type it gets | `jintake`: outcome unknown → a **Research** project (`to-jresearch`); outcome known but decisions open → a **Plan** project (`jplan`); acceptance criteria writable now → a **Build** (`to-jticket`) |
 | break a plan/spec into tickets, query or update the board | `to-jticket` (drives :43000 through the `jt` CLI) |
 | write a spec, design doc or any page onto the board for review (block document); the format every ticket and project field takes | `to-jdoc` (it absorbed `to-jspec`) |
-| plan work too big for one session | `jplan` (a **Plan** project — mode `plan`; called wayfinder / `jwayfinder` before the rename) |
+| chart or work a plan — the outcome is known but decisions are open | `jplan` (a **Plan** project — mode `plan`; called wayfinder / `jwayfinder` before the rename) |
 | execute already-ticketed work | `jimplement` (claim, build, local PR, record the outcome) |
 | a rich explainer / walkthrough / post-mortem | `j-explain` → read at `https://jticket.local/e/<key>`; every document is listed at `/e` |
 | a project's own documents — read one beside the board, its notes, a new one | the project's **Docs** tab (every project but a monitor run): a sidebar of its docs grouped by kind, narrowed by a kind select and a text filter, beside the selected doc read inline with the reader's own article and notes rail — a note there is the reader's note; `/projects/KEY?tab=docs&doc=DOC-n`; **Open in reader**, **Edit**, **New doc** |

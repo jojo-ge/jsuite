@@ -30,6 +30,11 @@ builds run. A **Research** project is mode `research` — a brief, one research
 question per ticket, each worked read-only into a findings document with
 sources, ending in an outcome the operator chose (`/to-jresearch` makes one).
 
+**New work** gets its project type by what is known, not by its size —
+**Outcome unknown → research; outcome known but decisions open → plan; acceptance criteria writable now → build.**
+The model-invocable `jintake` skill states the rule and what to run for each
+answer; every `POST /api/projects` must name its `mode`.
+
 Everything is driven over jTicket's HTTP API on :43000, through the `jt` CLI
 (`bin/jt`, installed to `~/.local/bin/jt` by `./jsuite setup`;
 `jt get|post|… PATH [JSON|@file.json|-]` for raw calls; a ticket or project
