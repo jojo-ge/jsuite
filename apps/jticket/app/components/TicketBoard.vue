@@ -278,6 +278,16 @@ async function runInOneSession() {
   picked.value = new Set()
 }
 
+// ── Copy up — the ticked cards of a build into a plan or research project ──
+// Copying writes nothing on the build, so it is offered under auto mode too;
+// the copied cards stay ticked-off here (CopyUpModal, ~/utils/planningWork.ts).
+const copyUpOpen = ref(false)
+const canCopyUp = computed(() => mode.value === 'standard' && !!props.project && !props.project.share && !!props.project.repo)
+const copyUpRows = computed(() => pickedFrontier.value.filter((t) => !isCopiedUp(t)))
+function copiedUp() {
+  picked.value = new Set()
+}
+
 // ── Run as loop — one jButton loop over the same rows ──
 // Implement → merge → review → fix, once, then auto turns itself off. Only the
 // AFK rows go in: the loop never dispatches HITL work.
@@ -428,6 +438,12 @@ function dispatchFor(t: Ticket) {
             >
               {{ pickedFrontier.length ? 'Loop selected' : 'Loop frontier' }} ({{ loopRows.length }})
             </UButton>
+          </UTooltip>
+          <UTooltip
+            v-if="canCopyUp && copyUpRows.length"
+            text="Copy the ticked tickets into a new or existing plan (as Figure-outs) or research project (as questions). Nothing on this build changes; the plan's last step amends each one still open with its decision"
+          >
+            <UButton icon="i-lucide-copy" color="neutral" variant="soft" size="xs" @click="copyUpOpen = true">Copy up ({{ copyUpRows.length }})</UButton>
           </UTooltip>
         </template>
         <HerdrTabChips v-if="project && !lean" :project="project" />
@@ -634,5 +650,6 @@ function dispatchFor(t: Ticket) {
         <div class="jx-prose jx-prose-sm max-h-[70vh] overflow-y-auto" v-html="renderedBody" />
       </template>
     </UModal>
+    <CopyUpModal v-if="canCopyUp && project" v-model:open="copyUpOpen" :project="project" :tickets="copyUpRows" @copied="copiedUp" />
   </section>
 </template>

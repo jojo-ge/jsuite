@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   COPIED_FROM_LABEL,
-  COPIED_UP_LABEL,
+  coerceCopiedFrom,
+  copyTargetProblem,
   isPlanningTicket,
+  planCopySources,
   planningCopyDraft,
   planningWarning,
   planningWarningText,
+  ticketCopyIndex,
   type PlanningTicket,
 } from '../app/utils/planningWork'
 import { RESEARCH_OUTCOME_MAX } from '../app/utils/research'
@@ -53,7 +56,7 @@ describe('planningWarning — the threshold', () => {
   })
 
   it('still warns once copied up, but offers only what is left to copy', () => {
-    const copied = decide({ labels: ['afk', COPIED_UP_LABEL] })
+    const copied = decide({ copies: [{ ticketKey: 'TICK-900' }] })
     const w = planningWarning([copied, decide(), decide(), t()])
     expect(w.warn).toBe(true)
     expect(w.copyable).not.toContain(copied.key)
@@ -66,15 +69,74 @@ describe('planningWarning — the threshold', () => {
 })
 
 describe('planningCopyDraft', () => {
-  it('links back and marks the copy; research makes it a research ticket', () => {
-    const src = { ...decide({ labels: ['hitl'] }), description: 'Which cache?', acceptanceCriteria: ['picked'] }
+  it('links back and marks the copy; a plan makes it a Figure-out, research a research question', () => {
+    const src = { ...decide({ labels: ['afk', 'area:cache'] }), description: 'Which cache?', acceptanceCriteria: ['picked'] }
     const plan = planningCopyDraft(src, { to: 'plan', build: { key: 'PROJ-4' }, base: BASE })
-    expect(plan.type).toBe('decision')
-    expect(plan.labels).toEqual(['hitl', COPIED_FROM_LABEL])
+    // A Figure-out: a HITL decision titled "Figure out: …", grilled into a decision doc.
+    expect(plan).toMatchObject({ type: 'decision', title: 'Figure out: Decide the cache', labels: ['area:cache', 'hitl', COPIED_FROM_LABEL] })
     expect(plan.description).toContain(`${BASE}/tickets/${src.key}`)
     expect(plan.acceptanceCriteria).toEqual(['picked'])
+    // A title that is a Figure-out already keeps its own.
+    expect(planningCopyDraft(t({ title: 'Figure out: the cache', type: 'task' }), { to: 'plan', build: { key: 'PROJ-4' }, base: BASE }).title).toBe('Figure out: the cache')
     // A research copy is an AFK research question — Run research works it rather than waiting on it.
-    expect(planningCopyDraft(src, { to: 'research', build: { key: 'PROJ-4' }, base: BASE })).toMatchObject({ type: 'research', labels: ['afk', COPIED_FROM_LABEL] })
+    expect(planningCopyDraft(src, { to: 'research', build: { key: 'PROJ-4' }, base: BASE })).toMatchObject({ type: 'research', title: 'Decide the cache', labels: ['area:cache', 'afk', COPIED_FROM_LABEL] })
+  })
+})
+
+describe('copy links', () => {
+  const tk = (id: string, over: Record<string, unknown> = {}) => ({ id, key: id.toUpperCase(), title: id, projectId: 'b', status: 'todo', copiedFrom: null, ...over })
+  const from = (id: string) => ({ ticketId: id, ticketKey: id.toUpperCase(), projectId: 'b', projectKey: 'PROJ-B', at: 'T' })
+
+  it('derives each source\'s copies from the copies\' copiedFrom', () => {
+    const idx = ticketCopyIndex(
+      [tk('s1'), tk('c1', { projectId: 'p', copiedFrom: from('s1') }), tk('c2', { projectId: 'r', copiedFrom: from('s1'), status: 'done' }), tk('c3', { projectId: 'gone', copiedFrom: from('s2') })],
+      [{ id: 'p', key: 'PROJ-P', mode: 'plan' }, { id: 'r', key: 'PROJ-R', mode: 'research' }],
+    )
+    expect(idx.get('s1')).toEqual([
+      { ticketId: 'c1', ticketKey: 'C1', projectId: 'p', projectKey: 'PROJ-P', projectMode: 'plan', status: 'todo' },
+      { ticketId: 'c2', ticketKey: 'C2', projectId: 'r', projectKey: 'PROJ-R', projectMode: 'research', status: 'done' },
+    ])
+    expect(idx.get('s2')).toEqual([{ ticketId: 'c3', ticketKey: 'C3', projectId: 'gone', projectKey: '', projectMode: '', status: 'todo' }])
+    expect(idx.has('c1')).toBe(false)
+  })
+
+  it('reads a malformed copiedFrom as none', () => {
+    expect(coerceCopiedFrom(from('s1'))).toEqual(from('s1'))
+    expect(coerceCopiedFrom({ ticketKey: 'X' })).toBeNull()
+    expect(coerceCopiedFrom('s1')).toBeNull()
+  })
+
+  it('lists a plan\'s sources: open build tickets its tickets were copied from, each with the copy\'s decision doc', () => {
+    const doc = { docKey: 'DOC-5', url: `${BASE}/e/d5` }
+    const sources = planCopySources(
+      { id: 'p' },
+      [
+        tk('s2', { key: 'TICK-12' }),
+        tk('s1', { key: 'TICK-3' }),
+        tk('s3', { key: 'TICK-4', status: 'merged' }),
+        tk('c1', { key: 'TICK-20', projectId: 'p', copiedFrom: from('s1'), decisionDoc: doc }),
+        tk('c2', { key: 'TICK-21', projectId: 'p', copiedFrom: from('s2') }),
+        tk('c3', { key: 'TICK-22', projectId: 'p', copiedFrom: from('s3'), decisionDoc: doc }),
+        tk('c4', { key: 'TICK-23', projectId: 'p', copiedFrom: from('gone') }),
+        tk('c5', { key: 'TICK-24', projectId: 'other', copiedFrom: from('s1') }),
+      ],
+      [{ id: 'b', key: 'PROJ-B' }],
+    )
+    expect(sources.map((s) => [s.ticketKey, s.copy.ticketKey, s.doc?.docKey ?? null, s.buildKey])).toEqual([
+      ['TICK-3', 'TICK-20', 'DOC-5', 'PROJ-B'],
+      ['TICK-12', 'TICK-21', null, 'PROJ-B'],
+    ])
+  })
+
+  it('takes copies only into an unshared plan or research project, in the build\'s codebase, not marked done', () => {
+    const build = { key: 'PROJ-4', repo: '/r' }
+    const p = (over: Record<string, unknown> = {}) => ({ key: 'PROJ-9', mode: 'plan', repo: '/r', share: null, doneAt: null, ...over })
+    expect(copyTargetProblem(p(), build)).toBeNull()
+    expect(copyTargetProblem(p({ mode: 'research' }), build)).toBeNull()
+    expect(copyTargetProblem(p({ mode: 'standard' }), build)).toContain('not a plan or research')
+    expect(copyTargetProblem(p({ repo: '/other' }), build)).toContain('another codebase')
+    expect(copyTargetProblem(p({ share: {} }), build)).toContain('shared')
+    expect(copyTargetProblem(p({ doneAt: 'T' }), build)).toContain('marked done')
   })
 })
 
@@ -113,25 +175,46 @@ describe('copyPlanningUp', () => {
     const b = ticket(s, build, { title: 'Figure out: B', type: 'task' })
     const c = ticket(s, build, { title: 'Look into C', type: 'research' })
     const done = ticket(s, build, { title: 'Decide D', type: 'decision', status: 'done' })
-    const work = ticket(s, build, { title: 'Build E' })
+    const work = ticket(s, build, { title: 'Build E', blockedBy: [a.id] })
     return { s, build, a, b, c, done, work }
   }
+  const snapshot = (s: Store, build: Project) => JSON.stringify({ build, tickets: s.tickets.filter((x) => x.projectId === build.id) })
+  const copyOf = (s: Store, sourceId: string) => s.tickets.filter((x) => x.copiedFrom?.ticketId === sourceId)
 
-  it('copies every open planning ticket into a new plan, leaving the originals marked', () => {
-    const { s, build, a, b, c, done, work } = setup()
+  it('copies every open planning ticket into a new plan as Figure-outs, writing nothing on the build', () => {
+    const { s, build, a, b, c } = setup()
+    const before = snapshot(s, build)
     const res = copyPlanningUp(s, build, { to: 'plan' }, 'now', BASE)
     if (!res.ok) throw new Error(res.error)
     const made = s.projects.find((p) => p.key === res.result.project?.key)!
     expect(made).toMatchObject({ mode: 'plan', repo: '/r', title: 'Core UI usage fixes — plan' })
+    expect(res.result.project).toMatchObject({ created: true, mode: 'plan' })
     expect(res.result.sent.map((x) => x.key)).toEqual([a.key, b.key, c.key])
     const copies = s.tickets.filter((x) => x.projectId === made.id)
-    expect(copies.map((x) => x.type)).toEqual(['decision', 'task', 'research'])
-    expect(copies.every((x) => x.labels.includes(COPIED_FROM_LABEL) && x.status === 'todo')).toBe(true)
-    // The originals stay on the build, open, marked; the rest are untouched.
-    for (const x of [a, b, c]) expect(x).toMatchObject({ projectId: build.id, status: 'todo' })
-    for (const x of [a, b, c]) expect(x.labels).toContain(COPIED_UP_LABEL)
-    expect(done.labels).not.toContain(COPIED_UP_LABEL)
-    expect(work.labels).toEqual(['afk'])
+    expect(copies.map((x) => [x.title, x.type])).toEqual([
+      ['Figure out: Decide A', 'decision'],
+      ['Figure out: B', 'decision'],
+      ['Figure out: Look into C', 'decision'],
+    ])
+    expect(copies.every((x) => x.labels.includes(COPIED_FROM_LABEL) && x.labels.includes('hitl') && x.status === 'todo')).toBe(true)
+    // Each copy records its source; the source links back through the derived index.
+    for (const [src, copy] of [[a, copies[0]!], [b, copies[1]!], [c, copies[2]!]] as const) {
+      expect(copy.copiedFrom).toEqual({ ticketId: src.id, ticketKey: src.key, projectId: build.id, projectKey: build.key, at: 'now' })
+      expect(ticketCopyIndex(s.tickets, s.projects).get(src.id)?.map((l) => l.ticketKey)).toEqual([copy.key])
+    }
+    // The build is exactly as it was: no status, blocker, label or timestamp moved.
+    expect(snapshot(s, build)).toBe(before)
+  })
+
+  it('leaves a run in progress alone', () => {
+    const { s, build, a } = setup()
+    build.auto = { enabled: true, phase: 'implementing' } as unknown as Project['auto']
+    a.status = 'in_progress'
+    a.assignee = 'claude'
+    const before = snapshot(s, build)
+    const res = copyPlanningUp(s, build, { to: 'plan', ticketKeys: [a.key] }, 'now', BASE)
+    expect(res).toMatchObject({ ok: true, result: { sent: [{ key: a.key }] } })
+    expect(snapshot(s, build)).toBe(before)
   })
 
   it('makes a research project with research tickets and the outcome given', () => {
@@ -140,7 +223,7 @@ describe('copyPlanningUp', () => {
     if (!res.ok) throw new Error(res.error)
     const made = s.projects.find((p) => p.key === res.result.project?.key)!
     expect(made).toMatchObject({ mode: 'research', title: 'Why', research: { outcome: 'a plan' } })
-    expect(s.tickets.filter((x) => x.projectId === made.id).every((x) => x.type === 'research')).toBe(true)
+    expect(s.tickets.filter((x) => x.projectId === made.id).every((x) => x.type === 'research' && x.labels.includes('afk'))).toBe(true)
   })
 
   it('makes the project through the creators, so the codebase is remembered', () => {
@@ -153,13 +236,12 @@ describe('copyPlanningUp', () => {
   })
 
   it('refuses an over-long research outcome, making no project and copying nothing', () => {
-    const { s, build, a } = setup()
+    const { s, build } = setup()
     const before = { projects: s.projects.length, tickets: s.tickets.length }
     const res = copyPlanningUp(s, build, { to: 'research', outcome: 'x'.repeat(RESEARCH_OUTCOME_MAX + 1) }, 'now', BASE)
     expect(res).toMatchObject({ ok: false, status: 400 })
     if (!res.ok) expect(res.error).toContain(String(RESEARCH_OUTCOME_MAX))
     expect({ projects: s.projects.length, tickets: s.tickets.length }).toEqual(before)
-    expect(a.labels).not.toContain(COPIED_UP_LABEL)
   })
 
   it('never copies a ticket twice, and makes no project with nothing to copy', () => {
@@ -168,16 +250,52 @@ describe('copyPlanningUp', () => {
     const before = s.projects.length
     const again = copyPlanningUp(s, build, { to: 'plan', ticketKeys: [a.key] }, 'now', BASE)
     expect(again).toMatchObject({ ok: true, result: { project: null, already: [a.key] } })
+    expect(copyPlanningUp(s, build, { to: 'research' }, 'now', BASE)).toMatchObject({ ok: true, result: { project: null, sent: [] } })
     expect(s.projects.length).toBe(before)
+    expect(copyOf(s, a.id)).toHaveLength(1)
   })
 
-  it('copies only the named ones and refuses what is not open planning work', () => {
+  it('copies any open ticket picked by key or id, and refuses finished and unknown ones', () => {
     const { s, build, a, work, done } = setup()
-    const res = copyPlanningUp(s, build, { to: 'plan', ticketKeys: [a.id, work.key, done.key, 'TICK-999'] }, 'now', BASE)
+    const res = copyPlanningUp(s, build, { to: 'plan', ticketKeys: [a.id, work.key, done.key, 'TICK-999', a.key] }, 'now', BASE)
     if (!res.ok) throw new Error(res.error)
-    // Named by id or key.
-    expect(res.result.sent.map((x) => x.key)).toEqual([a.key])
-    expect(res.result.refused.map((x) => x.key)).toEqual([work.key, done.key, 'TICK-999'])
+    expect(res.result.sent.map((x) => x.key)).toEqual([a.key, work.key])
+    expect(res.result.refused.map((x) => x.key)).toEqual([done.key, 'TICK-999'])
+    // A building ticket becomes a Figure-out in a plan too; its blocker stays on the build.
+    expect(copyOf(s, work.id)[0]).toMatchObject({ title: 'Figure out: Build E', type: 'decision', blockedBy: [] })
+    expect(work.blockedBy).toEqual([a.id])
+  })
+
+  it('copies into an existing plan or research project of the codebase', () => {
+    const { s, build, a, b, work } = setup()
+    const plan = project(s, { id: 'id-plan', key: 'PROJ-20', title: 'Cache plan', mode: 'plan' })
+    const research = project(s, { id: 'id-res', key: 'PROJ-21', title: 'Cache research', mode: 'research', research: { outcome: '' } } as Partial<Project>)
+    const before = s.projects.length
+    const intoPlan = copyPlanningUp(s, build, { project: 'PROJ-20', ticketKeys: [a.key, work.key] }, 'now', BASE)
+    expect(intoPlan).toMatchObject({ ok: true, result: { project: { key: 'PROJ-20', mode: 'plan', created: false }, sent: [{ key: a.key }, { key: work.key }] } })
+    expect(copyOf(s, a.id)[0]).toMatchObject({ projectId: plan.id, type: 'decision' })
+    // `to` given beside it must agree; the project is named by id or key.
+    const intoResearch = copyPlanningUp(s, build, { project: research.id, to: 'research', ticketKeys: [b.key] }, 'now', BASE)
+    expect(intoResearch).toMatchObject({ ok: true, result: { project: { key: 'PROJ-21', mode: 'research', created: false } } })
+    expect(copyOf(s, b.id)[0]).toMatchObject({ projectId: research.id, type: 'research' })
+    expect(s.projects.length).toBe(before)
+    expect(plan.updatedAt).toBe('now')
+  })
+
+  it('refuses an existing project that cannot take copies, or a body that mixes the two', () => {
+    const { s, build, a } = setup()
+    project(s, { id: 'p1', key: 'PROJ-30', mode: 'plan' })
+    project(s, { id: 'p2', key: 'PROJ-31', mode: 'plan', repo: '/elsewhere' })
+    project(s, { id: 'p3', key: 'PROJ-32', mode: 'plan', doneAt: 'T' } as Partial<Project>)
+    project(s, { id: 'p4', key: 'PROJ-33', mode: 'standard' })
+    const body = (over: Record<string, unknown>) => ({ ticketKeys: [a.key], ...over })
+    expect(copyPlanningUp(s, build, body({ project: 'PROJ-404' }), 'now', BASE)).toMatchObject({ ok: false, status: 404 })
+    expect(copyPlanningUp(s, build, body({ project: 'PROJ-31' }), 'now', BASE)).toMatchObject({ ok: false, status: 409 })
+    expect(copyPlanningUp(s, build, body({ project: 'PROJ-32' }), 'now', BASE)).toMatchObject({ ok: false, status: 409 })
+    expect(copyPlanningUp(s, build, body({ project: 'PROJ-33' }), 'now', BASE)).toMatchObject({ ok: false, status: 409 })
+    expect(copyPlanningUp(s, build, body({ project: 'PROJ-30', to: 'research' }), 'now', BASE)).toMatchObject({ ok: false, status: 400 })
+    expect(copyPlanningUp(s, build, body({ project: 'PROJ-30', title: 'x' }), 'now', BASE)).toMatchObject({ ok: false, status: 400 })
+    expect(copyOf(s, a.id)).toHaveLength(0)
   })
 
   it('refuses a non-build, a shared build, a build with no codebase and a bad target', () => {

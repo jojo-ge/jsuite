@@ -20,12 +20,14 @@
 // Approving is the plan's last step: it readies the builds — branches cut,
 // an ADR per decision doc on the first build's branch, a slot asked for each
 // build that can start now and its worktree connected (app/utils/planReady.ts,
-// shown by PlanReadied). No build starts.
+// shown by PlanReadied) and amends each build ticket still open that the plan
+// was copied up from (PlanCopySources). No build starts.
 import type { TicketPlanBuild, TicketPlanProblem, TicketPlanReview, TicketPlanView, DraftView } from '~/utils/ticketPlan'
 import { noteMarkdown, type GraphView } from '~/utils/graphs'
 import type { Project, Ticket, TicketType } from '~/composables/useTracker'
 import type { PlanReviewView } from '~/utils/planReview'
 import type { PlanReady, ReadyIssue } from '~/utils/planReady'
+import type { PlanCopySource } from '~/utils/planningWork'
 import { REVIEW_REVIEWER_ITEMS, REVIEW_REVIEWERS_DEFAULT } from '~/utils/prReview'
 
 const props = defineProps<{ project: Project }>()
@@ -37,6 +39,7 @@ interface Plan extends TicketPlanView {
   review: PlanReviewView
   ready: PlanReady | null
   readyIssues: ReadyIssue[]
+  sources: PlanCopySource[]
 }
 
 const toast = useToast()
@@ -402,6 +405,7 @@ const blockerColor = (where: string) => (where === 'done' ? 'success' : where ==
 
       <!-- The plan's last step: what Approve readied, and what it couldn't -->
       <PlanReadied v-if="plan.ready" :project="project" :ready="plan.ready" :issues="plan.readyIssues" @changed="refresh()" />
+      <PlanCopySources v-if="plan.sources?.length" :project="project" :sources="plan.sources" :ready="plan.ready" @changed="refresh()" />
 
       <!-- Drafts whose build is no longer in the graph -->
       <section v-if="plan.unplaced.length" class="rounded-lg border border-warning px-4 py-3">

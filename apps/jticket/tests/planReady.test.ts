@@ -15,6 +15,7 @@ import {
   adrBuild,
   adrFilesProblems,
   adrPathProblem,
+  amendProblem,
   coercePlanReady,
   cuttingNow,
   READY_CUT_STALE_MS,
@@ -252,7 +253,8 @@ describe('the ADRs', () => {
 // ── What the plan shows ─────────────────────────────────────────────────────
 
 describe('readyIssues — which build, and why', () => {
-  const record = (over: Partial<PlanReady> = {}): PlanReady => ({ startedAt: 'T', finishedAt: null, session: null, cuttingSince: null, sessionWhy: '', builds: [], adrs: null, summary: '', ...over })
+  const record = (over: Partial<PlanReady> = {}): PlanReady => ({ startedAt: 'T', finishedAt: null, session: null, cuttingSince: null, sessionWhy: '', builds: [], adrs: null, sources: [], amended: [], summary: '', ...over })
+  const source = (key: string, docKey = 'DOC-5') => ({ ticketId: `id-${key}`, ticketKey: key, buildKey: 'PROJ-4', copyKey: `C-${key}`, docKey })
 
   it('names each build left without a branch, a slot or a connect, and the rest are not flagged', () => {
     const issues = readyIssues(
@@ -283,6 +285,20 @@ describe('readyIssues — which build, and why', () => {
     ])
   })
 
+  it('names each source the session finished without amending — and a plan with no builds wants no ADRs', () => {
+    const r = record({ finishedAt: 'T2', sources: [source('TICK-3'), source('TICK-7', '')], amended: [{ ticketId: 'id-TICK-3', ticketKey: 'TICK-3', docKey: 'DOC-5', described: false, at: 'T' }] })
+    expect(readyIssues(r)).toEqual([{ key: '', message: 'TICK-7 on PROJ-4 was not amended with what C-TICK-7 decided' }])
+    // While the session works, nothing is flagged yet.
+    expect(readyIssues({ ...r, finishedAt: null })).toEqual([])
+  })
+
+  it('lets the session amend only a source it listed, and only while it is open', () => {
+    const r = record({ sources: [source('TICK-3')] })
+    expect(amendProblem(r, { id: 'id-TICK-3', key: 'TICK-3', status: 'in_progress' }, false)).toBeNull()
+    expect(amendProblem(r, { id: 'id-TICK-3', key: 'TICK-3', status: 'merged' }, true)).toMatchObject({ status: 409, why: expect.stringContaining('only a source still open') })
+    expect(amendProblem(r, { id: 'id-TICK-9', key: 'TICK-9', status: 'todo' }, false)).toMatchObject({ status: 400, why: expect.stringContaining('its sources are TICK-3') })
+  })
+
   it('holds off a second readying while branches are being cut, until the mark is stale', () => {
     const at = Date.parse('2026-12-03T10:00:00Z')
     expect(cuttingNow(record({ cuttingSince: '2026-12-03T10:00:00Z' }), at + 60_000)).toBe(true)
@@ -291,8 +307,15 @@ describe('readyIssues — which build, and why', () => {
   })
 
   it('round-trips through the store, dropping what is not a record', () => {
-    const r = record({ builds: [row('B1', { slot: { value: '1', why: 'w', at: 'T' } })], session: { agent: 'a', paneId: 'p', startedAt: 'T' } })
+    const r = record({
+      builds: [row('B1', { slot: { value: '1', why: 'w', at: 'T' } })],
+      session: { agent: 'a', paneId: 'p', startedAt: 'T' },
+      sources: [source('TICK-3')],
+      amended: [{ ticketId: 'id-TICK-3', ticketKey: 'TICK-3', docKey: 'DOC-5', described: true, at: 'T' }],
+    })
     expect(coercePlanReady(JSON.parse(JSON.stringify(r)))).toEqual(r)
+    // A record from before the amendments reads with none.
+    expect(coercePlanReady({ startedAt: 'T', builds: [], sources: [{ ticketKey: 'x' }] })).toMatchObject({ sources: [], amended: [] })
     expect(coercePlanReady(null)).toBeNull()
     expect(coercePlanReady({ builds: [] })).toBeNull()
     expect(coercePlanReady({ startedAt: 'T', builds: [{ key: 'x' }, row('B1', { cut: 'bogus' as never })] })?.builds).toEqual([row('B1', { cut: 'skipped' })])
@@ -314,6 +337,9 @@ describe('the ticketplan:ready prompt', () => {
     expect(text).toContain('/ticket-plan/ready/report')
     expect(text).toContain('AskUserQuestion')
     expect(text.indexOf('/ready/adrs')).toBeLessThan(text.indexOf('AskUserQuestion'))
+    // The build tickets the plan was copied up from are amended before the slot questions, which stay last.
+    expect(text).toContain('/ticket-plan/ready/amend')
+    expect(text.indexOf('/ready/amend')).toBeLessThan(text.indexOf('AskUserQuestion'))
     expect(resolvePlanReadyPrompt({ key: 'PROJ-1', title: 'T', repo: '/r', integrationBranch: '', prompts: { 'ticketplan:ready': 'ready {projectKey}' } } as never, {})).toBe('ready PROJ-1')
   })
 })

@@ -14,6 +14,7 @@ import type { ProjectVars } from '~/utils/projectVars'
 import { isRecordOnly, type TicketFinding } from '../utils/reviewFindings'
 import type { TicketFindingsDoc, TicketFollowUpOf } from '../utils/researchTickets'
 import type { TicketDecisionDoc } from '../utils/decisionDocs'
+import type { TicketCopiedFrom, TicketCopyLink } from '../utils/planningWork'
 import type { TicketSentBack } from '../utils/reviewHandoff'
 import type { TicketPromoted } from '../utils/monitorPromote'
 import { diffTabUrl, ticketDiffTarget } from '../utils/diffTarget'
@@ -167,6 +168,9 @@ export interface Ticket {
   followUpOf?: TicketFollowUpOf | null
   // A plan's Figure-out ticket's decision doc — see ~/utils/decisionDocs.ts.
   decisionDoc?: TicketDecisionDoc | null
+  // A copy Copy up made of a build ticket: the build ticket it came from —
+  // see ~/utils/planningWork.ts.
+  copiedFrom?: TicketCopiedFrom | null
   createdAt: string
   updatedAt: string
   // Derived flags the GET endpoints attach (never persisted). Optional so a
@@ -174,6 +178,9 @@ export interface Ticket {
   blocked?: boolean
   claimed?: boolean
   frontier?: boolean
+  // A build ticket's copies in plan or research projects (Copy up), derived
+  // from the copies' copiedFrom — absent when it has none.
+  copies?: TicketCopyLink[]
 }
 
 // A local pull request (see server/utils/store.ts) as GET /api/prs returns it:

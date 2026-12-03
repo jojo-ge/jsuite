@@ -424,11 +424,12 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   },
   // A plan's last step, after Approve: jTicket has cut the builds' branches;
   // one session writes an ADR per decision doc (jTicket commits them onto the
-  // first build's branch) and, last, asks the human for each starting build's
-  // slot, which jTicket sets and connects (app/utils/planReady.ts).
+  // first build's branch), amends the build tickets the plan was copied up
+  // from (app/utils/planningWork.ts) and, last, asks the human for each
+  // starting build's slot, which jTicket sets and connects (app/utils/planReady.ts).
   'ticketplan:ready': {
     label: "Ready the plan's builds",
-    hint: "After Approve — one session writes an ADR per decision doc onto the first build's branch, then asks you for a slot for each build that can start now and connects its worktree. A codebase or project override is where to say where ADRs go or how they are numbered.",
+    hint: "After Approve — one session writes an ADR per decision doc onto the first build's branch, amends each build ticket still open that the plan was copied up from with the decision that covers it, then asks you for a slot for each build that can start now and connects its worktree. A codebase or project override is where to say where ADRs go or how they are numbered.",
     group: 'Plan',
     level: 'project',
     command: 'Ready builds',
@@ -436,11 +437,12 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     template: [
       "Ready the builds the plan {projectKey} ({projectTitle}) approved, so each can start the moment the plan is done.",
       'jTicket has cut their integration branches already: GET http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready shows each build — its branch, what it stacks on, what failed and why — the plan\'s decision docs and the build the ADRs go on.',
-      "1. ADRs. Read each decision doc (GET http://localhost:43000/api/documents/DOC-n) and how the codebase in {repo} keeps ADRs (an existing docs/adr or docs/decisions folder, its numbering and template; none → docs/adr/NNNN-<slug>.md). Write one ADR per decision doc — context, decision, the options rejected, consequences — each linking back to its doc's url. Write nothing in the repo yourself: POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/adrs {files: [{doc, path, content}]} and jTicket commits them onto the first build's branch and pushes it; fix what a 400 names and send again.",
-      "2. Slots, last. Read the codebase's worktree guide ({worktreeGuide}) for the project variable that names a build's environment and the values it takes. With no guide, or one that names no such variable, set none: POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/slot {project: <build key>, value: \"\", why} for each build that starts now, why saying what is missing.",
+      "1. ADRs. Read each decision doc (GET http://localhost:43000/api/documents/DOC-n) and how the codebase in {repo} keeps ADRs (an existing docs/adr or docs/decisions folder, its numbering and template; none → docs/adr/NNNN-<slug>.md). Write one ADR per decision doc — context, decision, the options rejected, consequences — each linking back to its doc's url. Write nothing in the repo yourself: POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/adrs {files: [{doc, path, content}]} and jTicket commits them onto the first build's branch and pushes it; fix what a 400 names and send again. With no decision docs, or no build to carry them (adrBuild is null), skip this step and say why in the report.",
+      "2. The build tickets this plan was copied up from: `sources` in the same answer — each build ticket still open that one of the plan's tickets was copied from, with that copy and the copy's decision doc (doc null: read the copy's resolution instead). For each, read the decision that covers it and POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/amend {ticket: <its key>, comment, description?, acceptanceCriteria?}: the comment says in a few lines what was decided for this ticket (jTicket adds the link to the decision doc); send description and acceptanceCriteria, each rewritten whole, only where the decision changes the work. Leave its status, labels and blockers alone. With no sources, skip this step.",
+      "3. Slots, last. With no build that starts now, skip this step. Read the codebase's worktree guide ({worktreeGuide}) for the project variable that names a build's environment and the values it takes. With no guide, or one that names no such variable, set none: POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/slot {project: <build key>, value: \"\", why} for each build that starts now, why saying what is missing.",
       "Otherwise GET http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready?slotVar=<name>&slots=<the values it takes, comma-separated>: each build with startsNow carries its slots, the proposed one first — when slots.why says there are none (no fleet record), set none as above with that why and ask nothing. As the very last thing, ask me with the AskUserQuestion tool, one question per such build: the proposed slot (with its why), the other free or idle ones, then \"No slot yet\", then the held ones with who holds them — with nothing free or idle, \"No slot yet\" first.",
       "For each answer POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/slot {project, slotVar, value} (value \"\" = no slot yet, with why) — jTicket sets the variable and connects the worktree through the cut-and-connect path.",
-      "3. POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/report {summary} — what was readied, and every build left without a branch, a slot or a connect, with why.",
+      "4. POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/report {summary} — what was readied and which build tickets were amended, and every build left without a branch, a slot or a connect, with why.",
       'Ask nothing but the slot questions, and start no build, run or ticket.',
     ].join(' '),
   },

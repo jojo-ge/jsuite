@@ -1,36 +1,66 @@
-// Planning work sitting in a build.
+// Planning work sitting in a build, and copying it up.
 //
 // A build is for building. Research mode refuses to build, but nothing in
 // build mode noticed research: a build can fill up with "Decide …",
 // "Figure out: …" and research tickets — work that belongs in a plan or a
 // research project — and its runs then wait on them or skip them. So when
 // MOST of a build's open tickets are planning work, its page warns, naming
-// how many, and offers to copy them up into a new plan or research project.
+// how many, and offers to copy them up.
 //
 // It only warns. Nothing here — or anywhere that reads it — holds a run,
 // refuses a dispatch or blocks a merge: the build runs exactly as before.
 //
-// Copying never moves: the originals stay on the build (labelled
-// `planning:copied-up`, so a second copy doesn't file them again) for the
-// human to close once the plan or research has them.
+// **Copy up** takes picked build tickets — the planning ones the warning
+// names, or any open ticket picked on the board — into a new or existing
+// plan (as Figure-out tickets) or research project (as research questions).
+// Copying never moves and never writes the build: the copy records where it
+// came from (`copiedFrom`), and the original's link to its copies is derived
+// on read (`copies`, ticketCopyIndex) — so the build keeps its status,
+// blockers and labels, and a run in progress carries on. A ticket with a
+// copy is not copied again.
+//
+// When the plan's last step runs (the readying session, app/utils/planReady.ts),
+// it lists the plan's sources (planCopySources) — each build ticket still open
+// that one of its tickets was copied from — and amends each from the decision
+// that covers it: a comment with the decision doc, the description rewritten
+// where the decision changes the work.
 //
 // Pure: no Nuxt, no store, no I/O — tests/planningWork.test.ts. The store
 // side is server/utils/planningCopy.ts.
 import type { TicketType } from '../composables/useTracker'
 import { isFigureOut } from './prompts'
+import { keyNumber } from './projectOrder'
 
 /** "Mostly": more than this share of the build's open tickets. */
 export const PLANNING_SHARE = 0.5
 /** Fewer planning tickets than this never warns — two decisions in a three-ticket build are normal. */
 export const PLANNING_MIN = 3
 
-/** On a build ticket already copied up into a plan or research project. */
-export const COPIED_UP_LABEL = 'planning:copied-up'
 /** On the copy, in the plan or research project. */
 export const COPIED_FROM_LABEL = 'planning:from-build'
 
-/** The project types planning work is copied up into. */
+/** The project types work is copied up into. */
 export type PlanningTarget = 'plan' | 'research'
+
+/** On a copy: the build ticket it was copied from. */
+export interface TicketCopiedFrom {
+  ticketId: string
+  ticketKey: string
+  projectId: string
+  projectKey: string
+  at: string
+}
+
+/** On a build ticket, derived on read: a copy of it in a plan or research project. */
+export interface TicketCopyLink {
+  ticketId: string
+  ticketKey: string
+  projectId: string
+  /** '' when the copy's project is gone. */
+  projectKey: string
+  projectMode: string
+  status: string
+}
 
 export interface PlanningTicket {
   key: string
@@ -38,6 +68,8 @@ export interface PlanningTicket {
   type?: TicketType
   status: string
   labels?: readonly string[]
+  /** Its copies (derived on read) — a ticket with one is not copied again. */
+  copies?: readonly unknown[]
 }
 
 const FINISHED = new Set(['done', 'merged'])
@@ -47,6 +79,9 @@ const isOpen = (t: { status: string }) => !FINISHED.has(t.status)
 export function isPlanningTicket(t: { type?: string; title?: string }): boolean {
   return t.type === 'research' || t.type === 'decision' || isFigureOut(t)
 }
+
+/** Whether a build ticket has a copy up already. */
+export const isCopiedUp = (t: { copies?: readonly unknown[] }) => !!t.copies?.length
 
 export interface PlanningWarning {
   /** Whether the build's page shows the warning. */
@@ -72,7 +107,7 @@ export function planningWarning(tickets: readonly PlanningTicket[]): PlanningWar
     warn,
     open: open.length,
     planning: planning.map((t) => t.key),
-    copyable: planning.filter((t) => !(t.labels ?? []).includes(COPIED_UP_LABEL)).map((t) => t.key),
+    copyable: planning.filter((t) => !isCopiedUp(t)).map((t) => t.key),
   }
 }
 
@@ -83,13 +118,13 @@ export function planningWarningText(w: Pick<PlanningWarning, 'open' | 'planning'
 
 /** What POST /api/projects/:id/planning/copy answers. */
 export interface PlanningCopyResult {
-  /** The new project; null when there was nothing to copy (none is made). */
-  project: { id: string; key: string; title: string; mode: PlanningTarget; url: string } | null
+  /** The project copied into — new or existing; null when there was nothing to copy (none is made). */
+  project: { id: string; key: string; title: string; mode: PlanningTarget; url: string; created: boolean } | null
   /** Each build ticket copied now, and its copy. */
   sent: Array<{ key: string; ticketKey: string }>
-  /** Named tickets already copied up — nothing new filed. */
+  /** Named tickets copied up already — nothing new filed. */
   already: string[]
-  /** Named tickets that aren't the build's open planning work. */
+  /** Named tickets that can't be copied: not the build's, or finished. */
   refused: Array<{ key: string; why: string }>
 }
 
@@ -105,10 +140,25 @@ export function planningCopyTitle(build: { title: string }, to: PlanningTarget):
 /** The new project's description: where its tickets came from. */
 export function planningCopyDescription(build: { key: string; title: string }, to: PlanningTarget, count: number, base: string): string {
   const what = `${count} ticket${count === 1 ? '' : 's'}`
-  const intro = `Copied up from the build [${build.key} ${build.title}](${base}/projects/${build.key}): ${what} that were planning work, not building.`
+  const intro = `Copied up from the build [${build.key} ${build.title}](${base}/projects/${build.key}): ${what} that needed planning before building.`
   return to === 'research'
-    ? `${intro}\n\nEach ticket is one research question. The originals stay on the build until they are closed there.`
-    : `${intro}\n\nWork them here into decisions and a ticket plan. The originals stay on the build until they are closed there.`
+    ? `${intro}\n\nEach ticket is one research question. The originals stay on the build, unchanged.`
+    : `${intro}\n\nEach ticket is a Figure-out: grill it into a decision doc. The originals stay on the build, unchanged — the plan's last step amends each one still open with the decision that covers it.`
+}
+
+/**
+ * Why `target` can't take copies from `build` — null when it can: a plan or
+ * research project in the build's codebase, not shared, not marked done.
+ */
+export function copyTargetProblem(
+  target: { key: string; mode: string; repo: string; share?: unknown; doneAt?: string | null },
+  build: { key: string; repo: string },
+): string | null {
+  if (!isPlanningTarget(target.mode)) return `${target.key} is not a plan or research project — tickets are copied up into one of those`
+  if (target.repo !== build.repo) return `${target.key} is in another codebase than ${build.key}`
+  if (target.share) return `${target.key} is shared — copy into a project of your own`
+  if (target.doneAt) return `${target.key} is marked done — reopen it, or copy into a new project`
+  return null
 }
 
 export interface PlanningCopyDraft {
@@ -119,11 +169,14 @@ export interface PlanningCopyDraft {
   labels: string[]
 }
 
+const FIGURE_OUT_PREFIX = 'Figure out: '
+
 /**
  * The copy of one build ticket: its title, description and criteria, a link
- * back, and its labels less the copy markers. In a research project every
- * ticket is a research question for Run research to work, so the copy is an
- * AFK `research` ticket; in a plan it keeps its own type and agency.
+ * back, and its labels less the agency. In a research project every ticket is
+ * a research question for Run research to work, so the copy is an AFK
+ * `research` ticket. In a plan it is a Figure-out — a HITL `decision` ticket
+ * titled "Figure out: …" — grilled into a decision doc.
  */
 export function planningCopyDraft(
   source: PlanningTicket & { description?: string; acceptanceCriteria?: readonly string[] },
@@ -131,13 +184,92 @@ export function planningCopyDraft(
 ): PlanningCopyDraft {
   const back = `Copied from [${source.key}](${opts.base}/tickets/${source.key}) on the build ${opts.build.key}.`
   const research = opts.to === 'research'
-  const dropped = new Set([COPIED_UP_LABEL, COPIED_FROM_LABEL, ...(research ? ['afk', 'hitl'] : [])])
-  const labels = [...(source.labels ?? []).filter((l) => !dropped.has(l)), ...(research ? ['afk'] : [])]
+  const dropped = new Set([COPIED_FROM_LABEL, 'afk', 'hitl'])
+  const labels = [...(source.labels ?? []).filter((l) => !dropped.has(l)), research ? 'afk' : 'hitl']
   return {
-    title: source.title,
+    title: research || isFigureOut(source) ? source.title : `${FIGURE_OUT_PREFIX}${source.title}`,
     description: source.description?.trim() ? `${source.description.trim()}\n\n${back}` : back,
     acceptanceCriteria: [...(source.acceptanceCriteria ?? [])],
-    type: research ? 'research' : (source.type ?? 'task'),
+    type: research ? 'research' : 'decision',
     labels: [...labels, COPIED_FROM_LABEL],
   }
+}
+
+/** A stored copiedFrom as read: anything malformed reads as none. */
+export function coerceCopiedFrom(v: unknown): TicketCopiedFrom | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Record<string, unknown>
+  const s = (x: unknown) => (typeof x === 'string' ? x : '')
+  if (!s(r.ticketId)) return null
+  return { ticketId: s(r.ticketId), ticketKey: s(r.ticketKey), projectId: s(r.projectId), projectKey: s(r.projectKey), at: s(r.at) }
+}
+
+type CopyTicketLike = { id: string; key: string; projectId: string | null; status: string; copiedFrom?: TicketCopiedFrom | null }
+
+/**
+ * Every source ticket's copies, by the source's id — the reverse of each
+ * copy's `copiedFrom`, read once per request (never stored on the source).
+ */
+export function ticketCopyIndex(
+  tickets: readonly CopyTicketLike[],
+  projects: readonly { id: string; key: string; mode: string }[],
+): Map<string, TicketCopyLink[]> {
+  const byId = new Map(projects.map((p) => [p.id, p]))
+  const out = new Map<string, TicketCopyLink[]>()
+  for (const t of tickets) {
+    const from = t.copiedFrom
+    if (!from) continue
+    const p = t.projectId ? byId.get(t.projectId) : undefined
+    const link: TicketCopyLink = { ticketId: t.id, ticketKey: t.key, projectId: t.projectId ?? '', projectKey: p?.key ?? '', projectMode: p?.mode ?? '', status: t.status }
+    const list = out.get(from.ticketId)
+    if (list) list.push(link)
+    else out.set(from.ticketId, [link])
+  }
+  return out
+}
+
+// ── The plan's sources: what its last step amends ───────────────────────────
+
+/** A build ticket still open that one of the plan's tickets was copied from. */
+export interface PlanCopySource {
+  ticketId: string
+  ticketKey: string
+  title: string
+  status: string
+  /** The build it sits on. */
+  buildKey: string
+  /** Its copy on the plan. */
+  copy: { ticketId: string; ticketKey: string; title: string; status: string }
+  /** The copy's decision doc — the decision that covers the source; null while it has none. */
+  doc: { docKey: string; url: string } | null
+}
+
+/**
+ * The plan's sources, in the source's key order: for each ticket of the plan
+ * copied from a build ticket that still exists and is still open, that
+ * ticket, its copy and the copy's decision doc.
+ */
+export function planCopySources(
+  plan: { id: string },
+  tickets: readonly (CopyTicketLike & { title: string; plannedFor?: string | null; decisionDoc?: { docKey: string; url: string } | null })[],
+  projects: readonly { id: string; key: string }[],
+): PlanCopySource[] {
+  const byId = new Map(tickets.map((t) => [t.id, t]))
+  const projectKey = new Map(projects.map((p) => [p.id, p.key]))
+  const out: PlanCopySource[] = []
+  for (const copy of tickets) {
+    if (copy.projectId !== plan.id || copy.plannedFor || !copy.copiedFrom) continue
+    const source = byId.get(copy.copiedFrom.ticketId)
+    if (!source || !isOpen(source) || source.projectId === plan.id) continue
+    out.push({
+      ticketId: source.id,
+      ticketKey: source.key,
+      title: source.title,
+      status: source.status,
+      buildKey: (source.projectId && projectKey.get(source.projectId)) || copy.copiedFrom.projectKey,
+      copy: { ticketId: copy.id, ticketKey: copy.key, title: copy.title, status: copy.status },
+      doc: copy.decisionDoc ? { docKey: copy.decisionDoc.docKey, url: copy.decisionDoc.url } : null,
+    })
+  }
+  return out.sort((a, b) => keyNumber(a.ticketKey) - keyNumber(b.ticketKey))
 }

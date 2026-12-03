@@ -24,6 +24,7 @@ import { coercePlanReady, type PlanReady } from '../../app/utils/planReady'
 import { isRecordOnly, type TicketFinding } from '../../app/utils/reviewFindings'
 import { coerceFindingsDoc, coerceFollowUpOf, type TicketFindingsDoc, type TicketFollowUpOf } from '../../app/utils/researchTickets'
 import { coerceDecisionDoc, type TicketDecisionDoc } from '../../app/utils/decisionDocs'
+import { coerceCopiedFrom, type TicketCopiedFrom, type TicketCopyLink } from '../../app/utils/planningWork'
 import type { TicketSentBack } from '../../app/utils/reviewHandoff'
 import { coerceGraph, seedGraphsFromBlockers, type Graph } from '../../app/utils/graphs'
 import { coerceDoneAt, coerceProjectRetro, type ProjectRetro } from '../../app/utils/projectDone'
@@ -315,6 +316,10 @@ export interface Ticket {
   // A plan's Figure-out ticket's decision doc — the doc its grilling ended in,
   // on the plan and tagged `decision` (app/utils/decisionDocs.ts). null until one is recorded.
   decisionDoc?: TicketDecisionDoc | null
+  // A copy Copy up made of a build ticket, in a plan or research project
+  // (app/utils/planningWork.ts): the build ticket it came from. The source is
+  // never written — its `copies` are derived on read. null on any other ticket.
+  copiedFrom?: TicketCopiedFrom | null
   createdAt: string
   updatedAt: string
 }
@@ -543,6 +548,8 @@ export function loadStore(): Store {
         followUpOf: coerceFollowUpOf(t.followUpOf),
         // Tickets predating decision docs have none.
         decisionDoc: coerceDecisionDoc(t.decisionDoc),
+        // Tickets predating Copy up were copied from nothing.
+        copiedFrom: coerceCopiedFrom(t.copiedFrom),
       }))
         // A monitor finding filed before runs triaged reads at the priority its severity implies.
         .map(withFindingPriority),
@@ -851,22 +858,27 @@ export interface TicketDerived {
   blocked: boolean
   claimed: boolean
   frontier: boolean
+  // Its copies in plan or research projects (Copy up) — present only when it has some.
+  copies?: TicketCopyLink[]
 }
 
 // GET responses augment each ticket with derived flags so callers (agents)
 // never have to recompute the frontier. Never persisted — computed per request.
-// `recordOnly` (ticketIsRecordOnly) keeps a finding record off the frontier.
+// `recordOnly` (ticketIsRecordOnly) keeps a finding record off the frontier;
+// `copies` is the ticket's entry in ticketCopyIndex (app/utils/planningWork.ts).
 export function withDerived(
   ticket: Ticket,
   all: Ticket[],
   share: ProjectShare | null | undefined,
   recordOnly = false,
+  copies?: TicketCopyLink[],
 ): Ticket & TicketDerived {
   return {
     ...ticket,
     blocked: ticketIsBlocked(ticket, all),
     claimed: !!ticket.assignee,
     frontier: !recordOnly && ticketIsFrontier(ticket, all, share),
+    ...(copies?.length ? { copies } : {}),
   }
 }
 

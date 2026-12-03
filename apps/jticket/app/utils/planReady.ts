@@ -14,6 +14,12 @@
 //    that can start now (TICK-1230: proposing a free slot, else an idle one,
 //    app/utils/fleetSlots.ts), sets it as the project variable the worktree
 //    guide names and connects the worktree through the cut-and-connect path.
+//    Before the slots it amends the plan's **sources** — each build ticket
+//    still open that one of the plan's tickets was copied up from
+//    (planCopySources, app/utils/planningWork.ts): a comment with the decision
+//    doc that covers it, the description rewritten where the decision changes
+//    the work. A plan copied up from a build may ready no builds of its own:
+//    then the session only amends.
 //
 // Nothing here pauses or blocks: a step that fails is written on the build it
 // failed for, with why, and the other builds are readied all the same.
@@ -56,6 +62,28 @@ export interface ReadyAdrs {
   at: string
 }
 
+/** A build ticket the plan was copied up from, as the readying listed it when it started. */
+export interface ReadySource {
+  ticketId: string
+  ticketKey: string
+  buildKey: string
+  /** Its copy on the plan. */
+  copyKey: string
+  /** The copy's decision doc ('' = none yet). */
+  docKey: string
+}
+
+/** A source the session amended. */
+export interface ReadyAmend {
+  ticketId: string
+  ticketKey: string
+  /** The decision doc the comment linked ('' = the copy had none). */
+  docKey: string
+  /** Whether the description (or criteria) was rewritten too. */
+  described: boolean
+  at: string
+}
+
 export interface PlanReady {
   startedAt: string
   /** The session reported back; null while it works (or none was started). */
@@ -68,11 +96,32 @@ export interface PlanReady {
   sessionWhy: string
   builds: ReadyBuild[]
   adrs: ReadyAdrs | null
+  /** The build tickets still open the plan was copied up from, when the readying started. */
+  sources: ReadySource[]
+  /** The sources the session amended (kept across a Ready again). */
+  amended: ReadyAmend[]
   /** The session's own summary, once it reported. */
   summary: string
 }
 
 export const READY_SUMMARY_MAX = 1_000
+/** An amendment's comment, and a rewritten description. */
+export const AMEND_COMMENT_MAX = 4_000
+export const AMEND_DESCRIPTION_MAX = 20_000
+
+/**
+ * Why a readying session may not amend `ticket` — null when it may: it must
+ * be a source the readying listed (400 otherwise), still open (409).
+ */
+export function amendProblem(
+  r: Pick<PlanReady, 'sources'>,
+  ticket: { id: string; key: string; status: string },
+  finished: boolean,
+): { status: 400 | 409; why: string } | null {
+  if (!r.sources.some((s) => s.ticketId === ticket.id)) return { status: 400, why: `${ticket.key} is not a build ticket this plan was copied up from — its sources are ${r.sources.map((s) => s.ticketKey).join(', ') || 'none'}` }
+  if (finished) return { status: 409, why: `${ticket.key} is ${ticket.status} — only a source still open is amended` }
+  return null
+}
 
 // ── Which builds, in which order ────────────────────────────────────────────
 
@@ -238,7 +287,11 @@ export function readyIssues(r: PlanReady): ReadyIssue[] {
     if (r.finishedAt && !b.slot && b.branch) out.push({ key: b.key, message: 'no slot was asked for' })
   }
   if (r.adrs?.why) out.push({ key: r.adrs.projectKey, message: `ADRs: ${r.adrs.why}` })
-  else if (r.finishedAt && !r.adrs && !r.sessionWhy) out.push({ key: '', message: 'no ADRs were committed' })
+  else if (r.finishedAt && !r.adrs && !r.sessionWhy && r.builds.length) out.push({ key: '', message: 'no ADRs were committed' })
+  if (r.finishedAt && !r.sessionWhy) {
+    const amended = new Set(r.amended.map((a) => a.ticketId))
+    for (const s of r.sources) if (!amended.has(s.ticketId)) out.push({ key: '', message: `${s.ticketKey} on ${s.buildKey} was not amended with ${s.docKey ? `the decision ${s.docKey}` : `what ${s.copyKey} decided`}` })
+  }
   return out
 }
 
@@ -274,6 +327,18 @@ function coerceReadyBuild(raw: any): ReadyBuild | null {
   }
 }
 
+function coerceReadySource(raw: any): ReadySource | null {
+  if (!raw || typeof raw !== 'object' || !str(raw.ticketId)) return null
+  return { ticketId: str(raw.ticketId), ticketKey: str(raw.ticketKey), buildKey: str(raw.buildKey), copyKey: str(raw.copyKey), docKey: str(raw.docKey) }
+}
+
+function coerceReadyAmend(raw: any): ReadyAmend | null {
+  if (!raw || typeof raw !== 'object' || !str(raw.ticketId)) return null
+  return { ticketId: str(raw.ticketId), ticketKey: str(raw.ticketKey), docKey: str(raw.docKey), described: raw.described === true, at: str(raw.at) }
+}
+
+const listOf = <T>(raw: unknown, fn: (x: any) => T | null): T[] => (Array.isArray(raw) ? raw.map(fn).filter((x): x is T => !!x) : [])
+
 export function coercePlanReady(raw: any): PlanReady | null {
   if (!raw || typeof raw !== 'object' || !str(raw.startedAt)) return null
   const a = raw.adrs
@@ -295,6 +360,9 @@ export function coercePlanReady(raw: any): PlanReady | null {
           at: str(a.at),
         }
       : null,
+    // Records predating Copy up's amendments listed no sources.
+    sources: listOf(raw.sources, coerceReadySource),
+    amended: listOf(raw.amended, coerceReadyAmend),
     summary: str(raw.summary).slice(0, READY_SUMMARY_MAX),
   }
 }

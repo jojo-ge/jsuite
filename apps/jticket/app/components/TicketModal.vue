@@ -353,6 +353,25 @@ const statusOptions = [
           </p>
         </section>
 
+        <!-- Copy up: the build ticket this copy came from, or where this build ticket was copied to -->
+        <section v-if="live.copiedFrom || live.copies?.length" class="space-y-1.5 text-sm">
+          <h3 class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">
+            <UIcon name="i-lucide-copy" class="mr-1 inline size-3.5 align-[-2px]" />Copied up
+          </h3>
+          <p v-if="live.copiedFrom" class="flex items-center gap-2">
+            <UIcon name="i-lucide-corner-left-down" class="size-4 shrink-0 text-muted" />
+            <span>Copied from</span>
+            <NuxtLink :to="`/tickets/${live.copiedFrom.ticketKey}`" class="font-mono text-primary hover:underline">{{ live.copiedFrom.ticketKey }}</NuxtLink>
+            <span class="truncate text-muted">on the build {{ live.copiedFrom.projectKey }}</span>
+          </p>
+          <p v-for="c in live.copies ?? []" :key="c.ticketId" class="flex items-center gap-2">
+            <UIcon name="i-lucide-corner-right-up" class="size-4 shrink-0 text-primary" />
+            <span>Copied up as</span>
+            <NuxtLink :to="`/tickets/${c.ticketKey}`" class="font-mono text-primary hover:underline">{{ c.ticketKey }}</NuxtLink>
+            <span class="truncate text-muted">in the {{ c.projectMode === 'research' ? 'research project' : c.projectMode }} {{ c.projectKey }} · {{ c.status }}</span>
+          </p>
+        </section>
+
         <section v-if="renderedResolution">
           <h3 class="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-success">
             <UIcon name="i-lucide-circle-check" class="size-3.5" />Resolution

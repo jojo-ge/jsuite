@@ -21,7 +21,8 @@ import { isFindingTicket } from '../../app/utils/reviewFindings'
 import type { PlanReviewView } from '../../app/utils/planReview'
 import { planReviewStateOf } from './planReview'
 import { readyIssues, type PlanReady, type ReadyIssue } from '../../app/utils/planReady'
-import { startPlanReadying } from './planReady'
+import { planSources, startPlanReadying } from './planReady'
+import type { PlanCopySource } from '../../app/utils/planningWork'
 
 export interface TicketPlan extends TicketPlanView {
   project: { id: string; key: string; title: string; mode: string; repo: string }
@@ -38,6 +39,8 @@ export interface TicketPlan extends TicketPlanView {
   /** The plan's last step: the builds it readied after Approve, and what did not get readied, with why. */
   ready: PlanReady | null
   readyIssues: ReadyIssue[]
+  /** The build tickets still open the plan was copied up from — what its last step amends. */
+  sources: PlanCopySource[]
 }
 
 /**
@@ -59,6 +62,7 @@ export function ticketPlanOf(store: Store, project: Project): TicketPlan {
     review: { ...planReviewStateOf(store, project), findings: { open: findings.filter((t) => !isFinishedStatus(t.status)).length, total: findings.length } },
     ready: project.ticketPlanReady ?? null,
     readyIssues: project.ticketPlanReady ? readyIssues(project.ticketPlanReady) : [],
+    sources: planSources(store, project),
     ...view,
   }
 }

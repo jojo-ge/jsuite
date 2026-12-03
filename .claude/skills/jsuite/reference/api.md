@@ -255,6 +255,16 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
     cut-and-connect path (`connectAfterCut`); `value: ""` = no slot yet, why
     recorded, nothing set or connected. 409 for a stacked build — it gets its
     slot when moved on into (TICK-1252).
+  - `POST …/ready/amend {ticket, comment, description?, acceptanceCriteria?}`
+    — one of the plan's **sources** (the GET's `sources`: each build ticket
+    still open that one of the plan's tickets was copied up from, with the
+    copy and its decision doc; listed on the record as `sources` when the
+    readying starts, `amended` as they land) amended from the decision that
+    covers it: jTicket posts the comment with a link to the decision doc and
+    the copy, and replaces description / criteria only when sent. Status,
+    labels and blockers are never touched. 400 for a ticket the readying
+    didn't list, 409 for a finished one. A plan with no approved builds but
+    sources is readied for those alone.
   - `POST …/ready/report {summary?}` — the session is done.
   `POST …/ready` reruns it (202; 409 while its session is out), `DELETE …/ready`
   cancels the session. The Ticket plan tab shows each build's branch, base,

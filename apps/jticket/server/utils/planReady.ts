@@ -16,7 +16,16 @@
 //                         now: set as the project variable the worktree guide
 //                         names, then connected through the cut-and-connect
 //                         path (connectAfterCut). '' = no slot yet, with why.
+// - POST …/ready/amend  — one build ticket still open that the plan was
+//                         copied up from (Copy up, app/utils/planningWork.ts),
+//                         amended from the decision that covers it: a comment
+//                         linking the decision doc, the description rewritten
+//                         where the decision changes the work. Never its
+//                         status, labels or blockers.
 // - POST …/ready/report — the session's summary; the mark comes off.
+//
+// A plan copied up from a build may approve no builds of its own: with
+// sources to amend, it is readied all the same, and the session only amends.
 //
 // Nothing refuses for a step that failed: it is written on its build, with
 // why, and the rest are readied all the same.
@@ -24,11 +33,15 @@ import type { Project, Store } from './store'
 import { isFinishedStatus } from './store'
 import { graphOfProject } from '../../app/utils/graphs'
 import { planDecisionRows } from '../../app/utils/decisionDocs'
+import { planCopySources, type PlanCopySource } from '../../app/utils/planningWork'
 import { projectTypeNoun } from '../../app/utils/projectType'
 import { mergeProjectVars, projectVarKeyProblem } from '../../app/utils/projectVars'
 import {
   adrBuild,
   adrFilesProblems,
+  amendProblem,
+  AMEND_COMMENT_MAX,
+  AMEND_DESCRIPTION_MAX,
   cuttingNow,
   readyingBuilds,
   readyIssues,
@@ -37,7 +50,9 @@ import {
   READY_SUMMARY_MAX,
   type AdrFile,
   type PlanReady,
+  type ReadyAmend,
   type ReadyBuild,
+  type ReadySource,
   type ReadyIssue,
 } from '../../app/utils/planReady'
 import { findSlot, slotCandidates, unknownSlotProblem, type SlotChoice } from '../../app/utils/fleetSlots'
@@ -72,6 +87,13 @@ function decisionDocs(store: Store, plan: Project) {
     .map((r) => ({ ticketKey: r.ticketKey, docKey: r.doc!.docKey, title: r.doc!.title, url: r.doc!.url }))
 }
 
+/** The build tickets still open that the plan's tickets were copied up from — what the session amends. */
+export function planSources(store: Store, plan: Project): PlanCopySource[] {
+  return planCopySources(plan, store.tickets, store.projects)
+}
+
+const sourceRow = (s: PlanCopySource): ReadySource => ({ ticketId: s.ticketId, ticketKey: s.ticketKey, buildKey: s.buildKey, copyKey: s.copy.ticketKey, docKey: s.doc?.docKey ?? '' })
+
 // ── Read ────────────────────────────────────────────────────────────────────
 
 export interface PlanReadyView {
@@ -81,6 +103,8 @@ export interface PlanReadyView {
   decisions: Array<{ ticketKey: string; docKey: string; title: string; url: string }>
   /** The build whose branch the ADRs go on; null = none that starts now has a branch. */
   adrBuild: { key: string; branch: string } | null
+  /** The build tickets still open the plan was copied up from, each with its copy and decision doc — to amend. */
+  sources: PlanCopySource[]
   /**
    * The slots for each build that starts now, by its key — only when asked
    * with `slotVar`. `why` says why there are none to offer ('' = read).
@@ -126,6 +150,7 @@ export async function planReadyOf(store: Store, plan: Project, opts: { slotVar?:
     ready,
     decisions: decisionDocs(store, plan),
     adrBuild: target ? { key: target.key, branch: target.branch } : null,
+    sources: planSources(store, plan),
     slots,
     issues: ready ? readyIssues(ready) : [],
   }
@@ -137,8 +162,10 @@ export async function planReadyOf(store: Store, plan: Project, opts: { slotVar?:
  * Cut the plan's approved builds' branches, upstream first, then dispatch the
  * readying session. A build with a branch already keeps it; a stacked build
  * whose upstream has none is skipped, with why. A slot or connect recorded by
- * an earlier readying is kept. 409: not a plan, shared, still drafting, no
- * approved build, or a readying session herdr still lists.
+ * an earlier readying is kept, and so are the amendments. A plan with no
+ * approved build but build tickets it was copied up from is readied for those
+ * alone. 409: not a plan, shared, still drafting, neither an approved build
+ * nor a source to amend, or a readying session herdr still lists.
  */
 export async function startPlanReadying(planRef: string): Promise<{ ready: PlanReady; issues: ReadyIssue[] }> {
   let store = loadStore()
@@ -152,13 +179,26 @@ export async function startPlanReadying(planRef: string): Promise<{ ready: PlanR
     if (agents?.has(previous.session.agent) ?? true) throw createError({ statusCode: 409, statusMessage: `a session is already readying ${plan.key}'s builds (since ${previous.session.startedAt}) — cancel it first to start over` })
   }
   const hit = graphOfProject(store.graphs, plan.id)
-  if (!hit) throw createError({ statusCode: 409, statusMessage: `${plan.key} is in no graph — it has no builds to ready` })
-  const builds = readyingBuilds(hit.graph, hit.node.id, store.projects)
-  if (!builds.length) throw createError({ statusCode: 409, statusMessage: `${plan.key} has no approved builds to ready — approve its ticket plan first` })
+  const builds = hit ? readyingBuilds(hit.graph, hit.node.id, store.projects) : []
+  const sources = planSources(store, plan).map(sourceRow)
+  if (!builds.length && !sources.length) {
+    throw createError({ statusCode: 409, statusMessage: hit ? `${plan.key} has no approved builds to ready — approve its ticket plan first` : `${plan.key} is in no graph — it has no builds to ready` })
+  }
 
   const kept = new Map((previous?.builds ?? []).map((b) => [b.projectId, b]))
   const rows: ReadyBuild[] = builds.map((b) => ({ ...readyRow(b), slot: kept.get(b.project.id)?.slot ?? null, connect: kept.get(b.project.id)?.connect ?? null }))
-  const record: PlanReady = { startedAt: now(), finishedAt: null, session: null, cuttingSince: now(), sessionWhy: '', builds: rows, adrs: previous?.adrs ?? null, summary: '' }
+  const record: PlanReady = {
+    startedAt: now(),
+    finishedAt: null,
+    session: null,
+    cuttingSince: now(),
+    sessionWhy: '',
+    builds: rows,
+    adrs: previous?.adrs ?? null,
+    sources,
+    amended: previous?.amended ?? [],
+    summary: '',
+  }
   const save = () => {
     store = loadStore()
     const p = store.projects.find((x) => x.id === plan.id)
@@ -197,7 +237,7 @@ export async function startPlanReadying(planRef: string): Promise<{ ready: PlanR
       const fresh = store.projects.find((p) => p.id === row.projectId)
       if (fresh) applyCut(fresh, answer.record, now())
       // The graph remembers what the build stacks on, so Move on keeps it.
-      const g = store.graphs.find((x) => x.id === hit.graph.id)
+      const g = store.graphs.find((x) => x.id === hit!.graph.id)
       const node = g?.nodes.find((n) => n.id === row.nodeId)
       if (node && b.upstream && !node.stackOn) node.stackOn = b.upstream.nodeId
       saveStore(store)
@@ -215,7 +255,7 @@ export async function startPlanReadying(planRef: string): Promise<{ ready: PlanR
   record.cuttingSince = null
   store = loadStore()
   plan = store.projects.find((p) => p.id === plan.id)!
-  if (!plan.repo.trim()) record.sessionWhy = `${plan.key} has no repo — the session reads the codebase to write the ADRs`
+  if (!plan.repo.trim()) record.sessionWhy = `${plan.key} has no repo — the session reads the codebase to write the ADRs and amend the build tickets`
   else {
     try {
       const { agent, paneId } = await dispatchProjectSession(plan, 'ready builds', planReadyPrompt(store, plan), { model: PLANREADY_MODEL, effort: PLANREADY_EFFORT, session: { role: 'plan-ready' } })
@@ -368,6 +408,70 @@ export async function setReadySlot(planRef: string, body: { project?: unknown; s
     if (b) (b.slot = slot), (b.connect = connect)
   })
   return { build: row.key, slot, connect }
+}
+
+// ── The sources ─────────────────────────────────────────────────────────────
+
+/**
+ * POST …/ticket-plan/ready/amend {ticket, comment, description?,
+ * acceptanceCriteria?} — one build ticket still open that the plan was copied
+ * up from, amended from the decision that covers it. jTicket posts the
+ * comment with a line linking the decision doc and the copy; `description`
+ * and `acceptanceCriteria`, sent only where the decision changes the work,
+ * replace the ticket's whole. Its status, labels, blockers and assignee are
+ * never touched. A second amend of the same ticket adds another comment and
+ * replaces its record. 400: not one of the sources the readying listed, or a
+ * bad body; 409: the ticket is finished, the other side's, or being handed over.
+ */
+export function amendReadySource(planRef: string, body: { ticket?: unknown; comment?: unknown; description?: unknown; acceptanceCriteria?: unknown }) {
+  const store = loadStore()
+  const plan = loadPlan(store, planRef)
+  assertOwnPlan(plan)
+  const record = recordOf(plan)
+  const ref = String(body.ticket ?? '').trim()
+  const ticket = ref ? findByRef(store.tickets, ref) : undefined
+  if (!ticket) throw createError({ statusCode: 400, statusMessage: `${ref || '(no ticket)'} is not a ticket — name the source by its key` })
+  const problem = amendProblem(record, ticket, isFinishedStatus(ticket.status))
+  if (problem) throw createError({ statusCode: problem.status, statusMessage: problem.why })
+  if (isPeerOwned(ticket, shareForTicket(store, ticket))) throw createError({ statusCode: 409, statusMessage: `${ticket.key} is the other side's — it is read-only here` })
+  if (ticket.transfer === 'pending') throw createError({ statusCode: 409, statusMessage: `${ticket.key} is being handed over — it is frozen until that settles` })
+
+  const comment = typeof body.comment === 'string' ? body.comment.trim() : ''
+  if (!comment) throw createError({ statusCode: 400, statusMessage: 'comment says what the decision decided for this ticket' })
+  if (comment.length > AMEND_COMMENT_MAX) throw createError({ statusCode: 400, statusMessage: `comment is over ${AMEND_COMMENT_MAX} characters — link the decision doc rather than repeat it` })
+  let description: string | null = null
+  if (body.description !== undefined && body.description !== null) {
+    if (typeof body.description !== 'string' || !body.description.trim()) throw createError({ statusCode: 400, statusMessage: 'description is the whole rewritten description — leave it out when the decision changes nothing' })
+    if (body.description.length > AMEND_DESCRIPTION_MAX) throw createError({ statusCode: 400, statusMessage: `description is over ${AMEND_DESCRIPTION_MAX} characters` })
+    description = body.description.trim()
+  }
+  let criteria: string[] | null = null
+  if (body.acceptanceCriteria !== undefined && body.acceptanceCriteria !== null) {
+    if (!Array.isArray(body.acceptanceCriteria) || body.acceptanceCriteria.some((c) => typeof c !== 'string')) throw createError({ statusCode: 400, statusMessage: 'acceptanceCriteria is the whole rewritten list of criteria' })
+    criteria = (body.acceptanceCriteria as string[]).map((c) => c.trim()).filter(Boolean)
+  }
+
+  // The decision that covers it: its copy's decision doc, read now (it may have been written since the readying started).
+  const source = record.sources.find((s) => s.ticketId === ticket.id)!
+  const live = planSources(store, plan).find((s) => s.ticketId === ticket.id)
+  const doc = live?.doc ?? (source.docKey ? { docKey: source.docKey, url: '' } : null)
+  const copyKey = live?.copy.ticketKey ?? source.copyKey
+  const base = JTICKET_PUBLIC
+  const docLink = doc ? `[${doc.docKey}](${doc.url || `${base}/docs/${doc.docKey}`})` : ''
+  const footer = `Amended by the plan [${plan.key}](${base}/projects/${plan.key})'s last step — ${doc ? `the decision ${docLink}` : 'no decision doc'}, from [${copyKey}](${base}/tickets/${copyKey}), the copy this ticket was copied up as.`
+  const at = now()
+  ticket.comments.push({ id: newId('cmt'), author: `${plan.key} readying`, body: `${comment}
+
+${footer}`, createdAt: at, ...entityOwnership(shareForTicket(store, ticket)) })
+  if (description !== null) ticket.description = description
+  if (criteria !== null) ticket.acceptanceCriteria = criteria
+  ticket.updatedAt = at
+
+  const amend: ReadyAmend = { ticketId: ticket.id, ticketKey: ticket.key, docKey: doc?.docKey ?? '', described: description !== null || criteria !== null, at }
+  plan.ticketPlanReady = { ...record, amended: [...record.amended.filter((a) => a.ticketId !== ticket.id), amend] }
+  plan.updatedAt = at
+  saveStore(store)
+  return { ticket: ticket.key, amend, issues: readyIssues(plan.ticketPlanReady) }
 }
 
 // ── Report back, cancel ─────────────────────────────────────────────────────
