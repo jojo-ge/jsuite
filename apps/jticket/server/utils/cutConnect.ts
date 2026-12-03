@@ -5,12 +5,12 @@
 // is the codebase's call, made by the 'worktree:connect' session following
 // its worktree guide and the project's variables (app/utils/projectVars.ts).
 // This dispatches that session (Sonnet 5.5 — CONNECT_MODEL) right after the
-// cut, so one press does both.
+// cut, unless the caller said connect: false — so one press does both.
 //
 // It never fails the cut: the branch is cut and recorded either way, and when
 // the session isn't started the answer's `why` says why (the Connect worktree
 // button on the card is the retry).
-import { cutConnectPlan, hasProjectVars } from '../../app/utils/projectVars'
+import { cutConnectPlan } from '../../app/utils/projectVars'
 import type { Project, Store } from './store'
 
 export interface CutConnectAnswer {
@@ -39,7 +39,6 @@ export async function connectAfterCut(store: Store, project: Project, asked: boo
 
   const plan = cutConnectPlan({
     asked,
-    hasVars: hasProjectVars(project.vars),
     hasGuide: !!repo?.worktreeGuide,
     linked,
   })

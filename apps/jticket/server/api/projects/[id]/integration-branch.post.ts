@@ -17,9 +17,9 @@
 //             project.integrationBase ('' = default) — see app/utils/stacking.ts
 //   connect — also dispatch the 'worktree:connect' session, which checks the
 //             branch out where the codebase's worktree guide and the project's
-//             variables say (server/utils/cutConnect.ts). Left out, a project
-//             with variables connects and one without doesn't. It never fails
-//             the cut: the answer's `connect` is { dispatched, why, agent }.
+//             variables say (server/utils/cutConnect.ts). Left out, it
+//             connects; only false skips it. It never fails the cut: the
+//             answer's `connect` is { dispatched, why, agent }.
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const body = await readBody<{ branch?: string; base?: string; connect?: boolean }>(event)

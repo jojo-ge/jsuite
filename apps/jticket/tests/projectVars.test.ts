@@ -241,20 +241,16 @@ describe('variables in a hand-off', () => {
 })
 
 describe('cutConnectPlan (does cutting the branch also connect it?)', () => {
-  const base = { asked: undefined, hasVars: false, hasGuide: true, linked: false }
+  const base = { asked: undefined, hasGuide: true, linked: false }
 
-  it('connects a project with variables unless told not to', () => {
-    expect(cutConnectPlan({ ...base, hasVars: true })).toEqual({ dispatch: true, why: '' })
-    expect(cutConnectPlan({ ...base, hasVars: true, asked: false })).toEqual({ dispatch: false, why: '' })
-  })
-
-  it('leaves a project without variables as it was, unless asked', () => {
-    expect(cutConnectPlan(base)).toEqual({ dispatch: false, why: '' })
+  it('connects every cut unless told not to', () => {
+    expect(cutConnectPlan(base)).toEqual({ dispatch: true, why: '' })
     expect(cutConnectPlan({ ...base, asked: true })).toEqual({ dispatch: true, why: '' })
+    expect(cutConnectPlan({ ...base, asked: false })).toEqual({ dispatch: false, why: '' })
   })
 
   it('says why when a connect was wanted but the codebase has no guide', () => {
-    const plan = cutConnectPlan({ ...base, hasVars: true, hasGuide: false })
+    const plan = cutConnectPlan({ ...base, hasGuide: false })
     expect(plan.dispatch).toBe(false)
     expect(plan.why).toMatch(/no worktree guide/)
   })

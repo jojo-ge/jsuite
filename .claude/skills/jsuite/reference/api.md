@@ -62,8 +62,8 @@ branch it was cut from; `''` = the default branch, also settable with
 `PATCH /api/projects/:id {integrationBase}`). The cut is git in the main clone
 and checks the branch out nowhere; `connect` also dispatches the
 `worktree:connect` session (Sonnet 5.5, `JTICKET_CONNECT_MODEL`) that puts it where the codebase's worktree guide and
-the project's variables say (left out, a project with variables connects and
-one without doesn't) — it never fails the cut, and the answer's `connect` is
+the project's variables say (left out, it connects — only `connect: false`
+skips it) — it never fails the cut, and the answer's `connect` is
 `{dispatched, why, agent}`;
 `GET /api/projects/:id/branches?q=&fetch=1` feeds the existing-branch
 picker; `POST /api/projects/:id/integration-pr` is the roll-up PR — pushes the

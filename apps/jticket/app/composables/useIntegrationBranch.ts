@@ -25,7 +25,7 @@ export function useIntegrationBranch() {
    * branch; omitted, it is cut from the default branch. `connect` also
    * dispatches the connect session that checks the branch out where the
    * codebase's worktree guide and the project's variables say; left
-   * undefined, the server decides (a project with variables connects).
+   * undefined, the server connects too — only false skips it.
    */
   async function createBranch(projectId: string, branch?: string, base?: string, connect?: boolean): Promise<boolean> {
     creating.value = projectId

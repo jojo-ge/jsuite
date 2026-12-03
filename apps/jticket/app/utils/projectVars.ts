@@ -173,18 +173,18 @@ export function knownProjectVars(
 export interface CutConnectPlan {
   /** Whether the cut should dispatch the connect session. */
   dispatch: boolean
-  /** Why not, when the caller wanted it (or the project's variables implied it); '' otherwise. */
+  /** Why not, when a connect was wanted; '' otherwise. */
   why: string
 }
 
 /**
  * Whether cutting the branch also dispatches the connect session. `asked` is
  * the caller's own word (the card's checkbox, `connect` in the API body);
- * left unsaid, a project with variables connects and one without doesn't —
- * a project that says where it lives wants putting there.
+ * left unsaid, it connects — a cut branch is checked out nowhere, so every
+ * cut wants putting somewhere. Only `false` skips it.
  */
-export function cutConnectPlan(input: { asked: boolean | undefined; hasVars: boolean; hasGuide: boolean; linked: boolean }): CutConnectPlan {
-  const wanted = input.asked ?? input.hasVars
+export function cutConnectPlan(input: { asked: boolean | undefined; hasGuide: boolean; linked: boolean }): CutConnectPlan {
+  const wanted = input.asked ?? true
   if (!wanted) return { dispatch: false, why: '' }
   // Adopting a branch that is connected already: nothing to do, and nothing to explain.
   if (input.linked) return { dispatch: false, why: '' }

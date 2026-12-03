@@ -95,16 +95,15 @@ const cutBaseName = computed(() => (cutBase.value === DEFAULT_BASE ? gh.value?.d
 // Cut, then connect. The cut puts the branch nowhere; the connect session
 // checks it out where the codebase's worktree guide and the project's
 // variables say (~/utils/projectVars.ts). Offered once the codebase has a
-// guide, and ticked from the start for a project that has variables — it has
-// said where it lives.
+// guide, and ticked from the start: a cut branch is checked out nowhere, so
+// connecting it is the default; unticking skips it.
 const varPairs = computed(() => Object.entries(props.project.vars ?? {}))
 const { data: worktree } = useFetch<{ guide: { state: 'missing' | 'ready' | 'stale' } }>(
   () => `/api/projects/${props.project.id}/worktree`,
   { lazy: true, server: false },
 )
 const canConnect = computed(() => !!worktree.value && worktree.value.guide.state !== 'missing')
-const connectOnCut = ref(varPairs.value.length > 0)
-watch(() => varPairs.value.length > 0, (has) => { connectOnCut.value = has })
+const connectOnCut = ref(true)
 function cut() {
   cutBranch(
     props.project.id,
@@ -314,7 +313,7 @@ async function useBranch(name: string) {
             or use an existing branch
           </UButton>
         </div>
-        <div v-if="canConnect || varPairs.length" class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <div v-if="worktree" class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <UTooltip
             v-if="canConnect"
             text="After the cut, an agent checks the branch out where the codebase's worktree guide and this project's variables say, and records the link here."
@@ -322,7 +321,7 @@ async function useBranch(name: string) {
             <UCheckbox v-model="connectOnCut" label="then connect it to a worktree" />
           </UTooltip>
           <span v-else class="text-xs text-warning">
-            This codebase has no worktree guide yet, so nothing will act on the variables — run its kickoff from Codebase settings.
+            This codebase has no worktree guide yet, so the branch won't be connected to a worktree — run its kickoff from Codebase settings.
           </span>
           <span v-for="[name, value] in varPairs" :key="name" class="rounded-full border border-default bg-elevated/40 px-2 py-0.5 font-mono text-xs">{{ name }}={{ value }}</span>
           <UButton v-if="!varPairs.length" size="xs" color="neutral" variant="ghost" icon="i-lucide-braces" @click="emit('configure')">Set variables</UButton>
