@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { isRecordOnly } from '../app/utils/reviewFindings'
+import { isRecordOnly, ticketFindingOf } from '../app/utils/reviewFindings'
 import type { Finding, Review } from '../app/utils/reviewTypes'
-import { fileAgreementFindings, fileTriageFindings, stampPosted } from '../server/utils/reviewTickets'
+import { fileAgreementFindings, fileConsensusFindings, fileTriageFindings, stampPosted, type ConsensusFinding } from '../server/utils/reviewTickets'
 import type { Project, Store } from '../server/utils/store'
 
 // Findings filed on the store: an agreement review's verified findings become
@@ -211,5 +211,140 @@ describe('stampPosted', () => {
       expect(t.updatedAt).toBe(T2)
     }
     expect(old.finding).toMatchObject({ review: 'run-1', id: 'f2', file: 'src/b.ts' })
+  })
+})
+
+// A build's consensus review — the auto loop's and a run plan's review steps —
+// files its agreed findings through the server too, so a later review (the
+// whole-branch review at the end of a build) that raises a finding a slice
+// review left open updates that ticket instead of filing a second (TICK-1224).
+describe('fileConsensusFindings', () => {
+  const build = () => store(project({ title: 'Build', mode: 'standard' }))
+  const consensus = (key: string, loop: number) => ({ key, title: `PROJ-7 · loop ${loop} review`, consensus: { loop } })
+  const agreed = (id: string, title: string, over: Partial<ConsensusFinding> = {}): ConsensusFinding => ({
+    id,
+    title,
+    severity: 'high',
+    category: 'correctness',
+    file: 'src/retry.ts',
+    line: 42,
+    description: `**Severity:** high · **Category:** correctness · **Where:** \`src/retry.ts:42\`\n\n${title}.`,
+    ...over,
+  })
+
+  it('files each agreed finding as an AFK bug ticket on the loop\'s project, with its finding record', () => {
+    const s = build()
+    const filing = fileConsensusFindings(s, s.projects[0]!, consensus('slice-1', 1), [agreed('f1', 'Retry loop never backs off')], T1, BASE)
+    expect(filing.created).toHaveLength(1)
+    expect(filing.matched).toEqual([])
+    const t = s.tickets[0]!
+    expect(filing.byFinding.get('f1')).toBe(t.key)
+    expect(t).toMatchObject({ projectId: 'p1', status: 'todo', type: 'bug', title: 'Retry loop never backs off' })
+    expect(t.labels).toEqual(['afk', 'jreview', 'review:finding', 'severity:high', 'category:correctness', 'auto-loop:1'])
+    expect(t.acceptanceCriteria).toEqual(['The failure scenario described above no longer occurs, and a test covers it'])
+    expect(t.finding).toEqual({ review: 'slice-1', id: 'f1', severity: 'high', category: 'correctness', file: 'src/retry.ts', line: 42 })
+    expect(t.description).toContain('Retry loop never backs off.')
+  })
+
+  it('a finding matching an open finding ticket updates it — noting the review — and files nothing new', () => {
+    const s = build()
+    const first = fileConsensusFindings(s, s.projects[0]!, consensus('slice-1', 1), [agreed('f1', 'Retry loop never backs off')], T1, BASE)
+    const key = first.created[0]!
+    // The human made it a decision: the update keeps that.
+    s.tickets[0]!.labels = ['hitl', ...s.tickets[0]!.labels.filter((l) => l !== 'afk')]
+
+    const again = fileConsensusFindings(s, s.projects[0]!, consensus('whole-1', 3), [agreed('f2', 'The retry loop never backs off', { severity: 'critical', line: 47 })], T2, BASE)
+    expect(again.created).toEqual([])
+    expect(again.matched).toEqual([key])
+    expect(again.byFinding.get('f2')).toBe(key)
+    expect(s.tickets).toHaveLength(1)
+    const t = s.tickets[0]!
+    expect(t.title).toBe('Retry loop never backs off')
+    expect(t.finding).toMatchObject({ review: 'whole-1', reviews: ['slice-1', 'whole-1'], severity: 'critical', line: 47 })
+    expect(t.labels[0]).toBe('hitl')
+    expect(t.labels).toContain('severity:critical')
+    expect(t.labels).not.toContain('severity:high')
+    expect(t.comments).toHaveLength(1)
+    expect(t.comments[0]!.body).toContain(`${BASE}/reviews/whole-1`)
+    expect(t.comments[0]!.body).toContain('(loop 3)')
+    expect(t.updatedAt).toBe(T2)
+
+    // A re-POST of the same review neither files nor comments again.
+    const repost = fileConsensusFindings(s, s.projects[0]!, consensus('whole-1', 3), [agreed('f1', 'The retry loop never backs off')], T2, BASE)
+    expect(repost.matched).toEqual([key])
+    expect(s.tickets).toHaveLength(1)
+    expect(s.tickets[0]!.comments).toHaveLength(1)
+    expect(s.tickets[0]!.finding!.reviews).toEqual(['slice-1', 'whole-1'])
+  })
+
+  it('a finding whose earlier ticket is finished is filed as a new ticket', () => {
+    const s = build()
+    fileConsensusFindings(s, s.projects[0]!, consensus('slice-1', 1), [agreed('f1', 'Retry loop never backs off')], T1, BASE)
+    s.tickets[0]!.status = 'done'
+
+    const again = fileConsensusFindings(s, s.projects[0]!, consensus('whole-1', 3), [agreed('f1', 'Retry loop never backs off')], T2, BASE)
+    expect(again.matched).toEqual([])
+    expect(again.created).toHaveLength(1)
+    expect(s.tickets).toHaveLength(2)
+    expect(s.tickets[0]!.status).toBe('done')
+    expect(s.tickets[0]!.comments).toEqual([])
+    expect(s.tickets[1]!.finding).toMatchObject({ review: 'whole-1' })
+  })
+
+  it('two different findings in one file are two tickets, each matched to its own', () => {
+    const s = build()
+    const first = fileConsensusFindings(
+      s,
+      s.projects[0]!,
+      consensus('slice-1', 1),
+      [agreed('f1', 'Retry loop never backs off'), agreed('f2', 'Timeout header is parsed as seconds', { line: 90, category: 'spec' })],
+      T1,
+      BASE,
+    )
+    expect(first.created).toHaveLength(2)
+
+    // The later review raises both again, in the other order, plus a third defect in the same file.
+    const again = fileConsensusFindings(
+      s,
+      s.projects[0]!,
+      consensus('whole-1', 3),
+      [
+        agreed('f1', 'Timeout header is parsed as seconds', { line: 91, category: 'spec' }),
+        agreed('f2', 'Retry loop never backs off'),
+        agreed('f3', 'Jitter is never applied to the delay', { line: 60 }),
+      ],
+      T2,
+      BASE,
+    )
+    expect(again.byFinding.get('f1')).toBe(first.byFinding.get('f2'))
+    expect(again.byFinding.get('f2')).toBe(first.byFinding.get('f1'))
+    expect(again.created).toHaveLength(1)
+    expect(s.tickets).toHaveLength(3)
+    expect(s.tickets.find((t) => t.key === again.byFinding.get('f3'))!.title).toBe('Jitter is never applied to the delay')
+  })
+
+  it('honours the ticket the session matched, and matches a ticket filed before tickets kept a finding record', () => {
+    const s = build()
+    fileConsensusFindings(s, s.projects[0]!, consensus('slice-1', 1), [agreed('f1', 'Retry loop never backs off')], T1, BASE)
+    const old = s.tickets[0]!
+    // As the session's /api/import filed it: labels and a description, no record.
+    delete old.finding
+    old.description += `\n\n---\nAgreed by every reviewer in review [loop 1](${BASE}/reviews/slice-1).`
+    expect(ticketFindingOf(old)).toMatchObject({ review: 'slice-1', severity: 'high', category: 'correctness', file: 'src/retry.ts', line: 42 })
+
+    const again = fileConsensusFindings(s, s.projects[0]!, consensus('whole-1', 3), [agreed('f1', 'Backoff missing after a 429', { ticketKey: old.key })], T2, BASE)
+    expect(again.matched).toEqual([old.key])
+    expect(old.finding).toMatchObject({ review: 'whole-1', reviews: ['slice-1', 'whole-1'] })
+  })
+
+  it('never matches another project\'s ticket, or an advisory one', () => {
+    const s = build()
+    s.projects.push(project({ id: 'p2', key: 'PROJ-8', mode: 'standard' }))
+    fileConsensusFindings(s, s.projects[1]!, consensus('other-1', 1), [agreed('f1', 'Retry loop never backs off')], T1, BASE)
+    s.tickets.push({ ...s.tickets[0]!, key: 'TICK-99', projectId: 'p1', labels: ['hitl', 'jreview', 'review:advisory', 'category:technical'], finding: undefined })
+
+    const filing = fileConsensusFindings(s, s.projects[0]!, consensus('whole-1', 3), [agreed('f1', 'Retry loop never backs off', { ticketKey: 'TICK-99' })], T2, BASE)
+    expect(filing.matched).toEqual([])
+    expect(filing.created).toHaveLength(1)
   })
 })

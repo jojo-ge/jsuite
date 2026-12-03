@@ -875,7 +875,13 @@ project**. `DELETE /api/reviews/:key` is the room's **Forget** (record and
 worktree go; tickets and reports stay).
 `GET/DELETE /api/reviews/:key`, `GET …/watch` (SSE), `POST …/findings`
 (the triager's or agreement session's hand-back), `POST …/consensus` (the
-consensus session's ticket keys). That is all `/api/reviews` serves: every
+consensus session's hand-back: `{findings: [{title, severity, category, file?,
+line?, description, acceptanceCriteria?, ticketKey?}], considered, kept}` —
+jTicket files each agreed in-scope finding on `consensus.projectKey`, or
+updates the open `review:finding` ticket it matches (`finding.reviews` gains
+the review, a comment notes it) instead of filing a duplicate; a finished
+ticket's finding is filed anew; answers `ticketKeys` and `tickets: {created,
+matched}` — or, from an architecture pass, `{ticketKeys}` it filed itself). That is all `/api/reviews` serves: every
 human action on a review (retry/skip a reviewer, retry triage, file findings
 as tickets, Post to PR) goes through the project's routes,
 `/api/projects/:id/reviews/:key/{action,tickets,pr-comments}` (above), which

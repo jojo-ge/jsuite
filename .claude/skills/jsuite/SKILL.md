@@ -130,7 +130,8 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   `…/auto/merge-report {unmerged, verify}`; an unlandable PR pauses the loop, a
   red tip's fix tickets are worked before the run builds on it), starts a 2-reviewer **consensus review** on Opus 5.5 high
   (Sonnet 5.5 high `/jreview-consensus` files only findings BOTH raised — in-scope, or
-  any critical break, as tickets in the project; out-of-scope into a
+  any critical break, as tickets in the project (handed back to jTicket, which
+  updates the open finding ticket a finding matches instead of filing a duplicate); out-of-scope into a
   `<PROJ-key> follow ups` project; reviewers mark `scope: in|out`), implements
   + merges those, loops again. HITL is never auto-dispatched. Watchdog: a
   session stopped with its ticket open 10m is checked in with — it chooses:

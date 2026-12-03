@@ -1,6 +1,6 @@
 ---
 name: jreview-consensus
-description: Close a consensus review run — file the findings every reviewer agreed on as jTicket tickets; or, for an agreement review (a PR review project's), verify them adversarially, judge approvability and hand them back as findings, which jTicket files on the PR review project as record-only tickets.
+description: Close a consensus review run — hand the findings every reviewer agreed on to jTicket, which files them as tickets (or updates the open finding ticket a finding matches); or, for an agreement review (a PR review project's), verify them adversarially, judge approvability and hand them back as findings, which jTicket files on the PR review project as record-only tickets.
 argument-hint: "[KEY]"
 disable-model-invocation: true
 ---
@@ -28,9 +28,9 @@ kinds differ in who files them and what the tickets are for:
 | Who asked | jTicket's auto loop or a run plan — the diff is this loop's own changes | a PR review project's Review tab — the diff is someone else's pull request |
 | You run on | Sonnet 5.5 high — match and file, don't re-review | Opus 5.5 — you also verify each finding and judge approvability |
 | Follow | §2 (or §2a) → §3 → §4 | §A, in place of §2a–§4 |
-| Tickets | **you** file one per agreed finding (§3) — work the loop implements next, or the human decides on | **jTicket** files one per finding you hand back (§A5) — the human posts them to the PR or has them fixed locally; a plan review's are record-only. You file none |
+| Tickets | **jTicket** files one per agreed in-scope finding you hand back (§3) — or updates the open finding ticket it matches — work the loop implements next; **you** file the follow-ups (§3a) and an architecture pass's (§2a) | **jTicket** files one per finding you hand back (§A5) — the human posts them to the PR or has them fixed locally; a plan review's are record-only. You file none |
 | You write | no document | the consensus document (§A4) |
-| You POST | the ticket keys to `/consensus` (§4) — never `/findings` | the findings + assessment to `/findings` (§A5) — never `/consensus` |
+| You POST | the findings (and any keys you filed) to `/consensus` (§4) — never `/findings` | the findings + assessment to `/findings` (§A5) — never `/consensus` |
 
 ## 1. Read the run
 
@@ -84,11 +84,13 @@ With `pass: architecture` there is one report and agreement means nothing.
 Instead:
 
 - Every finding with `**Category:** architecture` is **mandatory**: file it
-  as an AFK ticket exactly as §3 says (type `task`, label
-  `review:architecture` in place of `review:finding`). The loop implements
+  yourself as an AFK ticket with §3a's import into `consensus.projectKey`
+  (type `task`; labels `["afk", "jreview", "review:architecture",
+  "severity:…", "category:architecture", "auto-loop:<n>"]`; §3's description;
+  no `blockedBy`). The loop implements
   and merges these before the regular reviewers run.
 - Every finding with `**Category:** technical` is **advisory**: file it as
-  a ticket the loop leaves alone — same import as §3, `"project":
+  a ticket the loop leaves alone — the same import, `"project":
   "<consensus.projectKey>"` (the loop's project, never the follow-ups one),
   labels `["hitl", "jreview", "review:advisory", "severity:…",
   "category:technical", "auto-loop:<n>"]`, no `blockedBy`. The human decides
@@ -98,36 +100,49 @@ Instead:
 - In §4, `ticketKeys` are the **mandatory** keys only — the advisory ones
   exist in jTicket but are not the loop's to fix.
 
-## 3. File the tickets into jTicket
+## 3. The in-scope findings — jTicket files them
 
-One AFK bug ticket per agreed **in-scope** finding, into `consensus.projectKey`
-**by key**, with no `blockedBy` — they must land on the loop's frontier. First
-verify the project exists — `jt project <projectKey>` — an unknown `project`
-ref creates project-less tickets the loop never sees. Then write the JSON to a
-file and post it:
+You don't file the agreed **in-scope** findings yourself: you hand them back
+in §4's POST, and jTicket files each as an AFK bug ticket on
+`consensus.projectKey` (labels `afk`, `jreview`, `review:finding`,
+`severity:…`, `category:…`, `auto-loop:<consensus.loop>`; no `blockedBy`, so
+it lands on the loop's frontier) — **or**, when the project already holds an
+OPEN `review:finding` ticket for the same problem, updates that ticket
+instead and files nothing new: its record notes this review, and a comment
+carries how you put it this time. That is what keeps a later review (the
+whole-build review at the end of a run) from re-filing what a slice review
+left open. A finding whose earlier ticket is finished gets a new ticket.
+
+jTicket matches by title and file on its own. For the ones only a reader can
+tell are the same, read the project's open finding tickets:
+
+```sh
+jt ls projectId=<consensus.projectKey> --json \
+  | jq '[.[] | select((.labels | index("review:finding")) and (.status == "todo" or .status == "in_progress")) | {key, title, where: .finding.file, line: .finding.line, description}]'
+```
+
+When an agreed finding is the same defect as one of them — same root cause
+at the same place, however worded — send that ticket's key as the finding's
+`ticketKey`. No match → leave it out. Never close, edit or comment on those
+tickets yourself.
+
+Each finding you hand back:
 
 ```json
 {
-  "tickets": [
-    {
-      "title": "Retry loop never backs off after a 429",
-      "type": "bug",
-      "project": "PROJ-7",
-      "labels": ["afk", "jreview", "review:finding", "severity:high", "category:correctness", "auto-loop:3"],
-      "description": "…",
-      "acceptanceCriteria": ["The failure scenario described above no longer occurs, and a test covers it"]
-    }
-  ]
+  "title": "Retry loop never backs off after a 429",
+  "severity": "high",
+  "category": "correctness",
+  "file": "src/client/retry.ts",
+  "line": 42,
+  "description": "…",
+  "ticketKey": "TICK-41"
 }
 ```
 
-```sh
-jt post /api/import @tickets.json
-```
-
-The response's `tickets[].key` are the new keys. `auto-loop:<n>` uses
-`consensus.loop` (leave the label off when there is no loop). The
-`description` is markdown and must stand on its own — the implementer reads
+`acceptanceCriteria` is optional (default: "The failure scenario described
+above no longer occurs, and a test covers it"). The `description` is the
+ticket's text — markdown that must stand on its own, the implementer reads
 nothing else:
 
 ```
@@ -147,7 +162,7 @@ nothing else:
 Agreed by every reviewer in review [<title>](https://jticket.local/reviews/<key>) — reports: [reviewer 1](https://jticket.local/e/<docKey1>) · [reviewer 2](https://jticket.local/e/<docKey2>).
 ```
 
-No agreed findings → skip this step entirely.
+No agreed in-scope findings → nothing to hand back here.
 
 ### 3a. Out-of-scope findings → the follow-ups project
 
@@ -166,24 +181,55 @@ The title match can return several keys when duplicate follow-ups projects
 exist: pick the one whose `repo` is this review's `repoPath`, and among those
 the newest (highest key). Never create another when one matches.
 
-Then the same `jt post /api/import` call as §3 with `"project": "<follow-ups key>"`,
-labels `["afk", "jreview", "review:follow-up", "severity:…", "category:…"]`
-(no `auto-loop:<n>`), and a first description line saying which review and
-project it came from. These keys are **not** in §4's `ticketKeys`.
+Then file them yourself — write the JSON to a file and post it:
 
-## 4. Hand the keys back — last
-
-This POST flips the review to *ticketed*, which is what the auto loop waits
-on, so send it only after the tickets exist:
-
-```sh
-jt post /api/reviews/<key>/consensus '{"ticketKeys": ["TICK-41", "TICK-42"], "considered": 9, "kept": 2}'
+```json
+{
+  "tickets": [
+    {
+      "title": "…",
+      "type": "bug",
+      "project": "<follow-ups key>",
+      "labels": ["afk", "jreview", "review:follow-up", "severity:…", "category:…"],
+      "description": "…",
+      "acceptanceCriteria": ["The failure scenario described above no longer occurs, and a test covers it"]
+    }
+  ]
+}
 ```
 
-Zero agreed findings is a normal outcome — POST `{"ticketKeys": [],
+```sh
+jt post /api/import @tickets.json
+```
+
+The description is §3's, with a first line saying which review and project it
+came from (no `auto-loop:<n>` label). These keys are **not** in §4's POST.
+
+## 4. Hand back — last
+
+This POST flips the review to *ticketed*, which is what the auto loop waits
+on, so send it last — after the follow-ups (§3a) exist. A regular pass sends
+its in-scope findings (§3), most severe first; write the JSON to a file:
+
+```json
+{ "findings": [ { "title": "…", "severity": "high", "category": "correctness", "file": "…", "line": 42, "description": "…" } ], "considered": 9, "kept": 2 }
+```
+
+```sh
+jt post /api/reviews/<key>/consensus @consensus.json
+```
+
+The answer's `ticketKeys` are the loop's fix tickets, and `tickets: {created,
+matched}` says which were filed new and which open tickets were updated.
+
+An architecture pass (§2a) filed its own tickets: it sends their keys instead
+— `{"ticketKeys": ["TICK-41", "TICK-42"], "considered": 9, "kept": 2}` (the
+mandatory ones only); `findings` is refused there.
+
+Zero agreed findings is a normal outcome — POST `{"findings": [],
 "considered": <n>, "kept": 0}` so the loop moves on.
 
-Then reply with one line — "N considered → M agreed → tickets … (K to <follow-ups key>)"
+Then reply with one line — "N considered → M agreed → tickets … (U updated, K to <follow-ups key>)"
 plus the review's URL (`https://jticket.local/reviews/<key>`) — and stop. Don't implement
 anything; the auto loop dispatches the tickets. The review watcher closes this
 pane (and the reviewers') once you've gone idle.

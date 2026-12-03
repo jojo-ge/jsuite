@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   findingLabels,
   findingRecord,
+  findingReviews,
   findingsForTickets,
   isFindingTicket,
   isRecordOnly,
@@ -236,6 +237,16 @@ describe('what a finding ticket carries', () => {
     const next = findingRecord('run-2', { ...f, id: 'f1', line: 48 }, was)
     expect(next).toMatchObject({ review: 'run-2', id: 'f1', line: 48, postedAt: was.postedAt, postedUrl: was.postedUrl })
     expect(next.withdrawnAt).toBeUndefined()
+  })
+
+  it('records every review that raised it, once each, oldest first', () => {
+    const first = findingRecord('run-1', f)
+    expect(first.reviews).toBeUndefined()
+    expect(findingReviews(first)).toEqual(['run-1'])
+    const second = findingRecord('run-2', f, first)
+    expect(second.reviews).toEqual(['run-1', 'run-2'])
+    expect(findingRecord('run-2', f, second).reviews).toEqual(['run-1', 'run-2'])
+    expect(findingReviews(findingRecord('run-3', f, second))).toEqual(['run-1', 'run-2', 'run-3'])
   })
 
   it('labels a record-only ticket HITL with its scope and verdict, a triage ticket AFK without', () => {

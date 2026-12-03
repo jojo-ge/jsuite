@@ -27,6 +27,7 @@ import {
   type ReviewSubject,
 } from '../../app/utils/reviewTypes'
 import { findingsForTickets, reviewProjectProblem } from '../../app/utils/reviewFindings'
+import { findByRef } from './ids'
 import { readReview, uniqueReviewKey, updateReview, writeReview } from './reviewStore'
 import {
   addReviewWorktree,
@@ -42,7 +43,7 @@ import {
 } from './reviewGit'
 import { dispatchQueuedReviewers, dispatchReviewer, dispatchTriage } from './reviewHerdr'
 import { postPrReview } from './reviewGithub'
-import { fileAgreementFindings, fileTriageFindings, stampPosted, type AgreementFiling } from './reviewTickets'
+import { fileAgreementFindings, fileConsensusFindings, fileTriageFindings, stampPosted, type AgreementFiling, type ConsensusFiling, type ConsensusFinding } from './reviewTickets'
 import { JTICKET_PUBLIC } from './sandbox'
 import { findKnownRepo, loadStore, saveStore } from './store'
 // The guide's URL as every prompt names it; sessionPrompt points it at a sandbox.
@@ -482,6 +483,24 @@ export function fileAgreementTickets(review: Review): AgreementFiling | null {
     ticketKeys: [...new Set(filing.byFinding.values())],
     createdAt: review.tickets?.createdAt ?? at,
   }
+  return filing
+}
+
+/**
+ * A consensus review's hand-back, when it sends its agreed in-scope findings
+ * rather than tickets it filed itself: file them on `consensus.projectKey` —
+ * matching the project's open finding tickets (a slice review's finding a
+ * later review raises again) rather than filing duplicates. Called inside the
+ * hand-back's updateReview, before the review flips to `ticketed`. Throws 404
+ * when the project is gone: the loop's fix tickets have nowhere to go.
+ */
+export function fileConsensusTickets(review: Review, findings: ConsensusFinding[]): ConsensusFiling {
+  const projectKey = review.consensus?.projectKey ?? ''
+  const store = loadStore()
+  const project = findByRef(store.projects, projectKey)
+  if (!project) throw createError({ statusCode: 404, message: `project ${projectKey} not found — a consensus review files its findings there` })
+  const filing = fileConsensusFindings(store, project, review, findings, new Date().toISOString(), JTICKET_PUBLIC)
+  saveStore(store)
   return filing
 }
 

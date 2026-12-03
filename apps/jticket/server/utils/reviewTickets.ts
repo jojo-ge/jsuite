@@ -2,22 +2,28 @@
 // is, what it carries, what makes it record-only) are app/utils/reviewFindings.ts;
 // this file applies them to a Store the caller loaded and saves.
 //
-// Three writers, all in reviewActions.ts:
-//   - the human's "Add N to KEY" for a triage review  → fileTriageFindings
-//   - an agreement review's hand-back (POST /findings) → fileAgreementFindings
-//   - a Post to PR press                               → stampPosted
-// A consensus review's tickets are filed by its own session, through /api/import.
+// Four writers, all in reviewActions.ts:
+//   - the human's "Add N to KEY" for a triage review     → fileTriageFindings
+//   - an agreement review's hand-back (POST /findings)    → fileAgreementFindings
+//   - a consensus review's hand-back (POST /consensus
+//     with `findings`)                                    → fileConsensusFindings
+//   - a Post to PR press                                  → stampPosted
+// A consensus review's architecture pass and its out-of-scope follow-ups are
+// filed by its own session, through /api/import.
 //
 // Explicit imports, no Nitro globals: tests/reviewTickets.test.ts runs these
 // over a plain Store object.
 import {
+  FINDING_ACCEPTANCE,
   FINDING_LABEL,
   POSTED_LABEL,
   findingLabels,
   findingRecord,
+  findingReviews,
   findingWhere,
   isFindingTicket,
   planFindingTickets,
+  ticketFindingOf,
 } from '../../app/utils/reviewFindings'
 import { reviewPath, type Finding, type Review } from '../../app/utils/reviewTypes'
 import { entityOwnership, sharedTicketKey } from './ownership'
@@ -153,7 +159,7 @@ export function fileTriageFindings(store: Store, project: Project, review: Revie
       {
         title: f.title,
         description: triageTicketDescription(review, f, base),
-        acceptanceCriteria: ['The failure scenario described above no longer occurs, and a test covers it'],
+        acceptanceCriteria: [FINDING_ACCEPTANCE],
         labels: findingLabels(f, { recordOnly: false }),
         finding: findingRecord(review.key, f),
       },
@@ -229,6 +235,107 @@ export function fileAgreementFindings(store: Store, project: Project, review: Re
     ticket.updatedAt = ts
   }
   return { byFinding, created, matched, withdrawn: plan.withdraw }
+}
+
+// ── A consensus review's findings ───────────────────────────────────────────
+
+/**
+ * One agreed, in-scope finding of a consensus review, as its session hands it
+ * back: the facts the matcher reads, plus the ticket text the session wrote
+ * (it stands on its own — the implementer reads nothing else).
+ */
+export type ConsensusFinding = Pick<Finding, 'id' | 'title' | 'severity' | 'category' | 'file' | 'line' | 'scope' | 'verdict' | 'verification' | 'ticketKey'> & {
+  description: string
+  acceptanceCriteria?: string[]
+}
+
+/** A consensus finding ticket's labels: AFK work for the loop (a triage finding's), tagged with the loop that raised it. */
+export const consensusFindingLabels = (f: Pick<Finding, 'severity' | 'category'>, loop?: number): string[] => [
+  ...findingLabels(f, { recordOnly: false }),
+  ...(loop ? [`auto-loop:${loop}`] : []),
+]
+
+export interface ConsensusFiling {
+  /** findingId → its ticket (new or matched). */
+  byFinding: Map<string, string>
+  created: string[]
+  /** Open finding tickets the findings matched — updated in place, nothing new filed. */
+  matched: string[]
+}
+
+type ConsensusReview = Pick<Review, 'key' | 'title'> & { consensus?: { loop?: number } | null }
+
+/**
+ * File a consensus review's agreed, in-scope findings on the loop's project:
+ * each becomes an AFK bug ticket — or, when the project already holds an
+ * OPEN finding ticket for the same problem (a slice review's finding a later
+ * review raises again), updates that ticket instead: its finding record gains
+ * this review (`finding.reviews`), its severity and category follow this
+ * review's, its agency and title stay as they are, and a comment notes the
+ * review that raised it again. A finding whose earlier ticket is finished
+ * gets a new one. Matching is planFindingTickets' (the session's `ticketKey`
+ * first, then title and place); unlike an agreement review, a consensus
+ * re-POST withdraws nothing — its tickets are the loop's work.
+ */
+export function fileConsensusFindings(store: Store, project: Project, review: ConsensusReview, findings: ConsensusFinding[], ts: string, base: string): ConsensusFiling {
+  const mine = store.tickets.filter((t) => t.projectId === project.id && isFindingTicket(t))
+  const byKey = new Map(mine.map((t) => [t.key, t]))
+  const plan = planFindingTickets({
+    reviewKey: review.key,
+    findings,
+    tickets: mine.map((t) => ({ key: t.key, title: t.title, status: t.status, finding: ticketFindingOf(t) })),
+  })
+  const loop = review.consensus?.loop
+  const byFinding = new Map<string, string>()
+  const created: string[] = []
+  const matched: string[] = []
+  for (const f of findings) {
+    const ticket = byKey.get(plan.link.get(f.id) ?? '')
+    if (!ticket) {
+      const fresh = mintTicket(
+        store,
+        project,
+        {
+          title: f.title,
+          description: f.description,
+          acceptanceCriteria: f.acceptanceCriteria?.length ? f.acceptanceCriteria : [FINDING_ACCEPTANCE],
+          labels: consensusFindingLabels(f, loop),
+          finding: findingRecord(review.key, f),
+        },
+        ts,
+      )
+      byFinding.set(f.id, fresh.key)
+      created.push(fresh.key)
+      continue
+    }
+    const was = ticketFindingOf(ticket)
+    const again = !was || !findingReviews(was).includes(review.key)
+    ticket.finding = findingRecord(review.key, f, was)
+    ticket.labels = cleanLabels([
+      ...ticket.labels.filter((l) => !/^(severity|category):/.test(l) && l !== FINDING_LABEL),
+      FINDING_LABEL,
+      `severity:${f.severity}`,
+      `category:${f.category}`,
+    ])
+    if (again) {
+      ticket.comments.push({
+        id: newId('cmt'),
+        author: 'jreview consensus',
+        body: [
+          `Raised again by the review [${review.title}](${base}${reviewPath(review.key)})${loop ? ` (loop ${loop})` : ''} — **${f.severity}**, ${findingWhere(f)}. ` +
+            'This ticket was updated instead of filing a duplicate; how the review put it this time:',
+          '',
+          f.description,
+        ].join('\n'),
+        createdAt: ts,
+        ...entityOwnership(project.share),
+      })
+    }
+    ticket.updatedAt = ts
+    byFinding.set(f.id, ticket.key)
+    matched.push(ticket.key)
+  }
+  return { byFinding, created, matched }
 }
 
 /**
