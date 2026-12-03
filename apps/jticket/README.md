@@ -574,13 +574,14 @@ Set a project's `mode` to `plan` and it becomes a home for a plan's map — the 
 | Plan concept | jTicket |
 | --- | --- |
 | Map | the project's **description** (the map body: Destination / Notes / Decisions / Fog / Out-of-scope) |
-| Ticket | a **ticket** under that project; body = the question |
-| Ticket sub-type | the ticket **`type`**: research → `research`, prototype → `research` + the `prototype` tag, grilling → `decision`, task → `task` |
+| Figure-out bundle | a **ticket** titled `Figure out: <feature>`, `type: "decision"`, tag `hitl` — a feature's worth of decisions, grilled with `/jplan` in one sitting (or the plan's **Grill Figure-outs** queue); never built, never dispatched to `/jimplement` |
+| Decision doc | a **doc** on the plan tagged `decision`, recorded on its ticket with `PATCH /api/tickets/:id {decisionDoc: "DOC-n"}` |
+| Supporting ticket | rare: a `research` (AFK), prototype (`research` + the `prototype` tag) or `task` ticket that blocks the bundle it serves |
 | AFK / HITL | the **`afk` / `hitl` tag** in `labels` |
 | Blocking | **`blockedBy`** |
 | Claim | set **`assignee`** (an assigned ticket leaves the frontier) |
 | Frontier | `GET /api/tickets?projectId=<project>&frontier=true` — todo + all `blockedBy` done + unassigned + takeable on this machine, key-ordered |
-| Resolve | set `status: "done"`, fill **`resolution`**, add a gist to the map's *Decisions so far* |
+| Resolve | record the decision doc, fill **`resolution`** with a gist linking it, set `status: "done"` — a Figure-out ticket can't finish without its decision doc (409) |
 
 In the UI, **every** project — plan or standard — renders its tickets grouped into **Frontier · In progress · Not takeable here · Blocked · Resolved**, key-ordered within each group, with frontier tickets ring-highlighted. *Not takeable here* holds the peer's open work and anything frozen mid-ownership-transfer, so it is only ever non-empty on a shared project; empty groups aren't rendered, so a local-only board still reads as the four it always did. What a wayfinder project adds on top is the map body (behind the board's Brief button); every card carries its type badge.
 
@@ -589,15 +590,15 @@ In the UI, **every** project — plan or standard — renders its tickets groupe
 ```jsonc
 {
   "projects": [{ "title": "Rive Story Assets", "mode": "plan", "description": "## Destination\n…" }],
-  "tickets":  [{ "title": "Choose the runtime", "project": "Rive Story Assets", "type": "research", "labels": ["afk"] }]
+  "tickets":  [{ "title": "Figure out: the runtime", "project": "Rive Story Assets", "type": "decision", "labels": ["hitl"] }]
 }
 ```
 
 ## Graphs
 
 A project is a slice of work a person can review in one sitting; a **graph**
-is how a larger piece of work is cut into such slices and handed along — plan →
-builds → reviews, in any combination (`app/utils/graphs.ts`,
+is how a larger piece of work is cut into such slices and handed along —
+research → plan → builds, in any combination (`app/utils/graphs.ts`,
 `server/utils/graphs.ts`). It is stored (`store.graphs`, key `G-n`,
 machine-local — never synced): **nodes**, each a project or a **proposed** one
 (a mode, title and `note`, no project yet), joined by directed, acyclic
@@ -618,14 +619,18 @@ ticket facts and make no graph.
   whole-shape save (`PUT /api/graphs/:id`) answers `problems` like a run plan.
 - **No hard gates.** Clicking a node opens its **briefing**
   (`GraphBriefing.vue`, `GET /api/graphs/:id/nodes/:nodeId/briefing`): every
-  upstream's tickets and running work, roll-up PRs and CI, review verdicts and
-  open findings, whether an integration branch is behind its base or has
+  upstream's tickets and running work, roll-up PRs and CI, each upstream
+  build's final review (its verdict, open findings, and whether the branch
+  moved since), an older graph's review node's verdict, whether an integration branch is behind its base or has
   unpushed commits, the base a build would start from — and `flags`, which
   only warn. A slice over 30 files or 800 lines is flagged large: split it
   into stacked builds. **Move on** (`POST …/nodes/:nodeId/enter {note?,
-  stackOn?}`) always works and starts nothing: it creates a proposed node's
-  project (a Review node gets the upstream build's open roll-up PR attached),
-  records the stacking choice, and keeps the briefing on the node. A project
+  stackOn?}`) starts nothing and no upstream's state holds it back: it
+  creates a proposed node's project, records the stacking choice, and keeps
+  the briefing on the node. A graph takes no new review or plan-review node
+  (a save adding one is a 400, Move on into a proposed one a 409): a build is
+  reviewed whole by its own run's final review, and a plan reviews itself.
+  An older graph's review nodes still load, draw and save. A project
   whose node wasn't entered still runs; its page shows the graph strip
   (`ProjectGraphStrip.vue`, `GET /api/projects/:id/graph`) and the briefing as
   a banner with Move on.
@@ -644,8 +649,8 @@ ticket facts and make no graph.
   plan** (`POST /api/projects/:id/ticket-plan/build`) dispatches one Fable 5.2
   `/jplan-to-jtickets` session that writes the spec as a doc, drafts the build
   tickets on the plan (`plannedFor` = the proposed build node), and proposes
-  the graph's builds — each sized as a reviewable slice — with a Review after
-  each non-trivial one. Drafts are record-only and editable in the tab.
+  the graph's builds — each sized as a reviewable slice, builds only, no
+  review nodes. Drafts are record-only and editable in the tab.
   **Approve** (`POST …/ticket-plan/approve`) creates the build projects and
   moves the drafts in; it starts and enters no build. Then it readies them
   (`server/utils/planReady.ts`): every approved build's integration branch is

@@ -149,13 +149,19 @@ case), a member project's key, or an old `G-PROJ-n`.
 - `PUT /api/graphs/:id {nodes, edges}` — the whole shape, saved as sent (a node
   without a known id is new; entered records are kept) → `{graph, problems:
   [{nodeId, message}]}`: a cycle, a project in two nodes or graphs, a `stackOn`
-  that isn't a direct upstream build.
+  that isn't a direct upstream build. **No new review or plan-review node**:
+  a save that adds one — a new node of mode `prreview` or `planreview`, or a
+  proposed one given a project — is a 400 with nothing stored, whichever
+  route made it (PUT, create, add a node, the ticket-plan graph, a run-plan
+  split; `newReviewNodeRefusal` in `app/utils/graphs.ts`). A build is
+  reviewed whole by its own run's final review instead. An older graph's
+  review nodes (G-2's among them) load, draw and save unchanged.
 - `POST /api/graphs/:id/nodes` — `{projectId}` or `{mode, title, note?}`, plus
   `after?: [nodeId]` and `stackOn?` → 201 `{node, graph, problems}`.
 - `GET /api/graphs/:id/nodes/:nodeId/briefing` (`?stackOn=<nodeId>` or `''`
   previews a base) → `{graph, node, project, upstreams, base, flags, incomplete,
-  at}`: each upstream's tickets, running work, roll-up PR (state, CI), review
-  verdict and open findings, an upstream build's final review (`finalReview`:
+  at}`: each upstream's tickets, running work, roll-up PR (state, CI), an older
+  graph's review node's verdict and open findings, an upstream build's final review (`finalReview`:
   its verdict, open findings, and `stale` when reviewed at an older head — none
   yet warns), integration branch behind/unpushed, outcome doc,
   slice size; a build's base and stack options. `flags` (`warning`|`info`) only
@@ -169,10 +175,11 @@ case), a member project's key, or an old `G-PROJ-n`.
   on a run or outcome session still out, no outcome, and tickets open or never
   run — never a gate.
 - `POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?}` — **Move on**:
-  never refused, starts nothing. Creates a proposed node's project (a Review
-  node: a PR review project with the upstream build's open roll-up PR
-  attached, else with no PR yet, said in an `info` flag; a Research node: an
-  empty research project in the graph's codebase, the note as its brief), sets a build's
+  starts nothing, and no upstream's state holds it back. Its one refusal: a
+  proposed review or plan-review node an older graph still holds (409,
+  `moveOnRefusal`; one that already has its project can still be entered).
+  Creates a proposed node's project (a Research node: an empty research
+  project in the graph's codebase, the note as its brief), sets a build's
   `integrationBase` from `stackOn` when it has no integration branch yet,
   stamps `enteredAt` and keeps the briefing → `{graph, node, project, created,
   briefing, flags}`.
@@ -218,7 +225,7 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
 - `POST …/approve {nodes?}` → `{approved: [{nodeId, project, created, moved,
   notes}], plan, warning}` — each build node with drafts gets its project and its drafts
   move in (`projectId` ← the build, `plannedFor` ← null; blockers carry over).
-  Starts and enters nothing; review nodes stay proposed. `warning` is the
+  Starts and enters nothing. `warning` is the
   plan's review state before approving (never run, still out, or read an
   older draft; '' when current) — it warns, never refuses. 409 shared, drafting,
   in no graph, or nothing to approve. Then, unless `{ready: false}`, the plan's
@@ -610,8 +617,8 @@ nothing; the builder then plans only what stayed.
 
 Mode `prreview` — one GitHub PR, reviewed; the PR itself is never changed, but its findings can be fixed locally (`app/utils/prReview.ts`).
 They leave the type pages for the **Reviews** board
-(`/reviews`, `app/pages/reviews/index.vue`; one in a graph also appears there
-as a Review node, and Move on into a proposed Review node makes one), whose **Open PRs** section reads
+(`/reviews`, `app/pages/reviews/index.vue`; they join no new graph — one an
+older graph already holds still shows there as a Review node), whose **Open PRs** section reads
 `GET /api/repos/prs?repo=` → `{error, viewer, prs, total, nextCursor, fetchedAt,
 refreshing}` — one GitHub search, 25 a page (`&limit=`, 50 at most), most
 recently updated first: drafts are left out unless `&drafts=1`, `&mine=1` keeps
