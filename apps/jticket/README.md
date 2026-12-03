@@ -647,7 +647,16 @@ ticket facts and make no graph.
   the graph's builds — each sized as a reviewable slice — with a Review after
   each non-trivial one. Drafts are record-only and editable in the tab.
   **Approve** (`POST …/ticket-plan/approve`) creates the build projects and
-  moves the drafts in; it starts and enters nothing.
+  moves the drafts in; it starts and enters no build. Then it readies them
+  (`server/utils/planReady.ts`): every approved build's integration branch is
+  cut — later ones stacked on their upstream — and one `ticketplan:ready`
+  session writes an ADR per decision doc (jTicket commits them onto the first
+  build's branch and pushes it, so stacked builds take them in when they sync
+  from upstream), then, as its last question, asks for a slot for each build
+  that can start now (a free slot proposed, else an idle one —
+  `app/utils/fleetSlots.ts`), sets it as the project variable and connects the
+  worktree. The tab shows what was readied and, build by build, what wasn't
+  and why.
 - **Plan review.** A plan reviews its own spec and ticket plan before
   Approve: the Ticket plan tab's **Start review** (also on its Review tab;
   `POST /api/projects/:id/reviews {reviewers?}` on the plan, `startPlanReview`

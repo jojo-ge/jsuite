@@ -20,6 +20,8 @@ import { planDecisionRows } from '../../app/utils/decisionDocs'
 import { isFindingTicket } from '../../app/utils/reviewFindings'
 import type { PlanReviewView } from '../../app/utils/planReview'
 import { planReviewStateOf } from './planReview'
+import { readyIssues, type PlanReady, type ReadyIssue } from '../../app/utils/planReady'
+import { startPlanReadying } from './planReady'
 
 export interface TicketPlan extends TicketPlanView {
   project: { id: string; key: string; title: string; mode: string; repo: string }
@@ -33,6 +35,9 @@ export interface TicketPlan extends TicketPlanView {
    * the finding tickets it filed on the plan.
    */
   review: PlanReviewView
+  /** The plan's last step: the builds it readied after Approve, and what did not get readied, with why. */
+  ready: PlanReady | null
+  readyIssues: ReadyIssue[]
 }
 
 /**
@@ -52,6 +57,8 @@ export function ticketPlanOf(store: Store, project: Project): TicketPlan {
     graph: graph ? graphView(store, graph) : null,
     building: project.ticketPlanBuild ?? null,
     review: { ...planReviewStateOf(store, project), findings: { open: findings.filter((t) => !isFinishedStatus(t.status)).length, total: findings.length } },
+    ready: project.ticketPlanReady ?? null,
+    readyIssues: project.ticketPlanReady ? readyIssues(project.ticketPlanReady) : [],
     ...view,
   }
 }
@@ -170,8 +177,16 @@ export interface ApprovedBuild {
  * `warning` is what the plan's review said before approving — never run,
  * still running, or run on an older draft ('' = it read these drafts). It is
  * never a reason to refuse.
+ *
+ * Then the plan's last step, unless `ready: false`: every approved build's
+ * integration branch is cut and the readying session dispatched
+ * (startPlanReadying, server/utils/planReady.ts). It never fails the approve:
+ * `ready.why` says why it didn't run.
  */
-export async function approveTicketPlan(projectRef: string, body: { nodes?: unknown }): Promise<{ approved: ApprovedBuild[]; plan: TicketPlan; warning: string }> {
+export async function approveTicketPlan(
+  projectRef: string,
+  body: { nodes?: unknown; ready?: unknown },
+): Promise<{ approved: ApprovedBuild[]; plan: TicketPlan; warning: string; ready: { started: boolean; why: string; issues: ReadyIssue[] } }> {
   let store = loadStore()
   let project = findByRef(store.projects, projectRef)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
@@ -205,7 +220,16 @@ export async function approveTicketPlan(projectRef: string, body: { nodes?: unkn
     saveStore(store)
     approved.push({ nodeId: b.nodeId, project: { id: made.project.id, key: made.project.key, title: made.project.title }, created: made.created, moved: moved.map((t) => t.key), notes: made.notes })
   }
+  let ready: { started: boolean; why: string; issues: ReadyIssue[] } = { started: false, why: 'not asked for (ready: false)', issues: [] }
+  if (body.ready !== false) {
+    try {
+      const res = await startPlanReadying(project.id)
+      ready = { started: true, why: '', issues: res.issues }
+    } catch (err: any) {
+      ready = { started: false, why: String(err?.statusMessage || err?.message || err).slice(0, 300), issues: [] }
+    }
+  }
   store = loadStore()
   project = store.projects.find((p) => p.id === project!.id)!
-  return { approved, plan: ticketPlanOf(store, project), warning }
+  return { approved, plan: ticketPlanOf(store, project), warning, ready }
 }

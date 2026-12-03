@@ -20,6 +20,7 @@ import { coerceAutoLoop, type AutoLoop } from '../../app/utils/autoLoop'
 import { coerceRunPlan, coerceRunPlanBuild, type RunPlan, type RunPlanBuild } from '../../app/utils/runPlan'
 import { coercePrReview, type PrReview } from '../../app/utils/prReview'
 import { coercePlanReview, type PlanReview } from '../../app/utils/planReview'
+import { coercePlanReady, type PlanReady } from '../../app/utils/planReady'
 import { isRecordOnly, type TicketFinding } from '../../app/utils/reviewFindings'
 import { coerceFindingsDoc, coerceFollowUpOf, type TicketFindingsDoc, type TicketFollowUpOf } from '../../app/utils/researchTickets'
 import { coerceDecisionDoc, type TicketDecisionDoc } from '../../app/utils/decisionDocs'
@@ -181,6 +182,11 @@ export interface Project {
   // cleared when it reports back (…/ticket-plan/built) or is cancelled. Same
   // shape as runPlanBuild. Machine-local.
   ticketPlanBuild?: RunPlanBuild | null
+  // A plan's last step after Approve: the builds it readied — branches cut,
+  // slots set, worktrees connected, ADRs committed — and the session doing
+  // the rest while it is out (app/utils/planReady.ts). Absent/null until a
+  // plan first approves. Machine-local.
+  ticketPlanReady?: PlanReady | null
   // A PR review project's pull request and the reviews it has started
   // (app/utils/prReview.ts). Absent/null on every other mode. Machine-local.
   prReview?: PrReview | null
@@ -494,6 +500,7 @@ export function loadStore(): Store {
         runPlan: coerceRunPlan(p.runPlan),
         runPlanBuild: coerceRunPlanBuild(p.runPlanBuild),
         ticketPlanBuild: coerceRunPlanBuild(p.ticketPlanBuild),
+        ticketPlanReady: coercePlanReady(p.ticketPlanReady),
         prReview: coercePrReview(p.prReview),
         planReview: coercePlanReview(p.planReview),
         monitorRun: coerceMonitorRun(p.monitorRun),

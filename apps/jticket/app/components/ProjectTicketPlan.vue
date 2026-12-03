@@ -16,10 +16,16 @@
 // findings land on this plan as decision tickets. Approve says when that
 // review hasn't run, is still out, or read an older draft — and approves all
 // the same.
+//
+// Approving is the plan's last step: it readies the builds — branches cut,
+// an ADR per decision doc on the first build's branch, a slot asked for each
+// build that can start now and its worktree connected (app/utils/planReady.ts,
+// shown by PlanReadied). No build starts.
 import type { TicketPlanBuild, TicketPlanProblem, TicketPlanReview, TicketPlanView, DraftView } from '~/utils/ticketPlan'
 import { noteMarkdown, type GraphView } from '~/utils/graphs'
 import type { Project, Ticket, TicketType } from '~/composables/useTracker'
 import type { PlanReviewView } from '~/utils/planReview'
+import type { PlanReady, ReadyIssue } from '~/utils/planReady'
 import { REVIEW_REVIEWER_ITEMS, REVIEW_REVIEWERS_DEFAULT } from '~/utils/prReview'
 
 const props = defineProps<{ project: Project }>()
@@ -29,6 +35,8 @@ interface Plan extends TicketPlanView {
   graph: GraphView | null
   building: { agent: string; paneId: string; startedAt: string } | null
   review: PlanReviewView
+  ready: PlanReady | null
+  readyIssues: ReadyIssue[]
 }
 
 const toast = useToast()
@@ -166,17 +174,21 @@ async function approve(only?: TicketPlanBuild) {
   const moved = builds.reduce((n, b) => n + b.drafts.length, 0)
   const what = only ? `“${only.title}”` : `${builds.length} build${builds.length === 1 ? '' : 's'}`
   const warning = review.value?.warning ? `${review.value.warning} You can approve anyway.\n\n` : ''
-  if (!window.confirm(`${warning}Approve ${what}? ${made ? `${made} build project${made === 1 ? ' is' : 's are'} created and ` : ''}${moved} draft${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''} into ${builds.length === 1 ? 'it' : 'them'}. Nothing starts: you move on into each build from its graph when you're ready.`)) return
+  if (!window.confirm(`${warning}Approve ${what}? ${made ? `${made} build project${made === 1 ? ' is' : 's are'} created and ` : ''}${moved} draft${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''} into ${builds.length === 1 ? 'it' : 'them'}. Then the builds are readied: their integration branches are cut, and a session writes the ADRs and asks you for a slot for each build that can start now. No build starts.`)) return
   busy.value = 'approve'
   try {
-    const res = await $fetch<{ approved: Array<{ project: { key: string }; moved: string[] }>; warning: string }>(`/api/projects/${props.project.id}/ticket-plan/approve`, {
+    const res = await $fetch<{ approved: Array<{ project: { key: string }; moved: string[] }>; warning: string; ready: { started: boolean; why: string } }>(`/api/projects/${props.project.id}/ticket-plan/approve`, {
       method: 'POST',
       body: only ? { nodes: [only.nodeId] } : {},
     })
     toast.add({
       title: 'Ticket plan approved',
-      description: [res.approved.map((a) => `${a.project.key}: ${a.moved.length} ticket${a.moved.length === 1 ? '' : 's'}`).join(' · '), res.warning].filter(Boolean).join(' — '),
-      color: res.warning ? 'warning' : 'success',
+      description: [
+        res.approved.map((a) => `${a.project.key}: ${a.moved.length} ticket${a.moved.length === 1 ? '' : 's'}`).join(' · '),
+        res.warning,
+        res.ready.started ? 'Readying the builds: branches cut, a session writes the ADRs and asks you for the slots last.' : `The builds were not readied: ${res.ready.why}`,
+      ].filter(Boolean).join(' — '),
+      color: res.warning || !res.ready.started ? 'warning' : 'success',
       icon: 'i-lucide-check',
     })
   } catch (err) {
@@ -220,7 +232,7 @@ const blockerColor = (where: string) => (where === 'done' ? 'success' : where ==
               {{ plan?.drafts ? 'Draft again' : 'Draft ticket plan' }}
             </UButton>
           </UTooltip>
-          <UTooltip :text="review?.warning ? `${review.warning} Approve still works.` : 'Creates each build\'s project and moves its drafts in. Starts nothing.'">
+          <UTooltip :text="review?.warning ? `${review.warning} Approve still works.` : 'Creates each build\'s project, moves its drafts in and readies it: branch cut, ADRs, a slot. Starts no build.'">
             <UButton icon="i-lucide-check-check" color="success" size="sm" :loading="busy === 'approve'" :disabled="!approvable.length || !!busy" @click="approve()">Approve</UButton>
           </UTooltip>
         </template>
@@ -387,6 +399,9 @@ const blockerColor = (where: string) => (where === 'done' ? 'success' : where ==
           </li>
         </ul>
       </div>
+
+      <!-- The plan's last step: what Approve readied, and what it couldn't -->
+      <PlanReadied v-if="plan.ready" :project="project" :ready="plan.ready" :issues="plan.readyIssues" @changed="refresh()" />
 
       <!-- Drafts whose build is no longer in the graph -->
       <section v-if="plan.unplaced.length" class="rounded-lg border border-warning px-4 py-3">

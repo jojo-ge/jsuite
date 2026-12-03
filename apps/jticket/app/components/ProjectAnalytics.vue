@@ -42,6 +42,7 @@ const ROLE_LABEL: Record<string, string> = {
   'outcome-report': 'outcome report',
   'runplan-build': 'run plan build',
   'ticketplan-build': 'ticket plan',
+  'plan-ready': 'ready builds',
   retro: 'retro',
   'research-outcome': 'research outcome',
   'monitor-setup': 'monitor setup',

@@ -50,6 +50,8 @@
  *   writes the project's run plan (project-level; not a ticket)
  * - `ticketplan:build` — a plan project's Ticket plan button: one session
  *   drafts the build tickets and proposes the graph's shape (project-level)
+ * - `ticketplan:ready` — after a plan's Approve: one session writes the ADRs
+ *   onto the first build's branch and asks for each starting build's slot (project-level)
  * - `retro` — the project page's Mark done button: one session on the global
  *   /retro skill reads the project's sessions and reports findings (project-level)
  * - `monitor:discover` / `monitor:setup` — a codebase's monitors: one Fable 5.2
@@ -75,6 +77,7 @@ export const PROMPT_KINDS = [
   'fleet:setup',
   'runplan:build',
   'ticketplan:build',
+  'ticketplan:ready',
   'retro',
   'monitor:discover',
   'monitor:setup',

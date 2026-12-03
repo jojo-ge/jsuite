@@ -67,7 +67,11 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/ticket-plan/graph` | Get-or-create the plan's graph → `{graph, planNodeId, created}` |
 | POST / DELETE | `/api/projects/:id/ticket-plan/build` | Dispatch / cancel the Fable `/jplan-to-jtickets` session that drafts the ticket plan |
 | POST | `/api/projects/:id/ticket-plan/built` | That session reports back `{summary?}` |
-| POST | `/api/projects/:id/ticket-plan/approve` | `{nodes?}` — give each build node with drafts its project and move the drafts in; starts nothing. Answers `warning` when the plan's review hasn't run, is still out, or read an older draft — it never refuses for it |
+| POST | `/api/projects/:id/ticket-plan/approve` | `{nodes?, ready?}` — give each build node with drafts its project and move the drafts in; starts no build. Answers `warning` when the plan's review hasn't run, is still out, or read an older draft — it never refuses for it. Then readies the builds unless `ready: false` (answer's `ready: {started, why, issues}`) |
+| GET / POST / DELETE | `/api/projects/:id/ticket-plan/ready` | The plan's readied builds `?slotVar=&slots=` (each build's branch, base, slot, connect, the ADRs, `issues`; with `slotVar` the slots to offer each build that starts now) / ready again (cut every approved build's integration branch, upstream first, stacked on its upstream, then dispatch the `ticketplan:ready` session) / cancel that session |
+| POST | `/api/projects/:id/ticket-plan/ready/adrs` | `{files: [{doc, path, content}]}` — one ADR per decision doc, each linking back to it; committed onto the first build's branch and pushed |
+| POST | `/api/projects/:id/ticket-plan/ready/slot` | `{project, slotVar, value, why?}` — set a starting build's slot variable and connect its worktree (`value: ""` = no slot yet, why recorded) |
+| POST | `/api/projects/:id/ticket-plan/ready/report` | The readying session reports back `{summary?}` |
 | POST / DELETE | `/api/projects/:id/done` | Mark done `{retro?}` — stamps `project.doneAt` and launches the retro (one `/retro` session over the project's sessions) unless `retro: false` / reopen |
 | POST / DELETE | `/api/projects/:id/retro` | Run (or rerun) the retro / cancel it |
 | POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?}]}` |

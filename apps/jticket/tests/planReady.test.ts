@@ -1,0 +1,397 @@
+// A plan's last step: ready its approved builds (TICK-1235). The pure rules —
+// which builds, in which order, what each stacks on (app/utils/planReady.ts),
+// the slot reading TICK-1230 decided (app/utils/fleetSlots.ts), the ADR checks
+// — and the git half against real throwaway repos: ADRs committed onto the
+// first build's branch without a checkout, pushed, and taken in by a stacked
+// build when it syncs from upstream.
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { findSlot, slotCandidates, slotValueOf, unknownSlotProblem, type SlotProject } from '../app/utils/fleetSlots'
+import type { FleetEnvView } from '../app/utils/fleet'
+import {
+  adrBuild,
+  adrFilesProblems,
+  adrPathProblem,
+  coercePlanReady,
+  cuttingNow,
+  READY_CUT_STALE_MS,
+  readyIssues,
+  readyingBuilds,
+  readyRow,
+  stackProblem,
+  type PlanReady,
+  type ReadyBuild,
+  type ReadyProjectLike,
+} from '../app/utils/planReady'
+import type { Graph, GraphNode } from '../app/utils/graphs'
+import { PROMPT_KIND_META, TICKET_PROMPT_KINDS, resolvePlanReadyPrompt } from '../app/utils/prompts'
+import { PROMPT_KINDS as SERVER_PROMPT_KINDS } from '../server/utils/prompts'
+import { commitFilesOnBranch, pushBranch } from '../server/utils/branchCommit'
+import { mergeIntoBranch } from '../server/utils/integrationSync'
+import { planSync } from '../app/utils/stacking'
+
+// ── The slots ───────────────────────────────────────────────────────────────
+
+const env = (id: string, over: Partial<FleetEnvView> = {}): FleetEnvView => ({
+  id,
+  name: id.replace('-', ' '),
+  kind: id.startsWith('slot') ? 'slot' : 'main',
+  exists: true,
+  dir: `/r/${id}`,
+  branch: '',
+  dirty: 0,
+  status: 'up',
+  summary: '',
+  url: '',
+  facts: [],
+  services: [],
+  logs: [],
+  actions: [],
+  children: [],
+  project: null,
+  ticket: null,
+  flags: [],
+  ...over,
+})
+const proj = (key: string, slot: string | null, done = false): SlotProject => ({ key, done, vars: slot === null ? {} : { slot_environment: slot } })
+
+describe('slotCandidates — free, idle or held (TICK-1230)', () => {
+  it('reads a slot variable value off the environment id', () => {
+    expect(slotValueOf({ id: 'slot-1', kind: 'slot' })).toBe('1')
+    expect(slotValueOf({ id: 'main', kind: 'main' })).toBe('main')
+    expect(slotValueOf({ id: 'slot-', kind: 'slot' })).toBe('slot-')
+  })
+
+  it('proposes the first free slot, then idle ones, held last', () => {
+    const fleet = [
+      env('main', { branch: 'master' }),
+      env('slot-1', { branch: 'proj/PROJ-75-x', project: { key: 'PROJ-75', title: 'x', done: true } }),
+      env('slot-2', { exists: false, status: 'free' }),
+      env('slot-3', { branch: 'proj/PROJ-90-y', project: { key: 'PROJ-90', title: 'y', done: false } }),
+    ]
+    const choice = slotCandidates(fleet, [], 'slot_environment')
+    expect(choice.proposed?.env).toBe('slot-2')
+    expect(choice.slots.map((s) => [s.value, s.state])).toEqual([
+      ['2', 'free'],
+      ['main', 'idle'],
+      ['1', 'idle'],
+      ['3', 'held'],
+    ])
+    expect(choice.slots.find((s) => s.value === '1')?.why).toBe('idle: PROJ-75 is done')
+    expect(choice.slots.find((s) => s.value === '3')).toMatchObject({ heldBy: ['PROJ-90'] })
+  })
+
+  it('treats an open project\'s slot variable as a reservation, whatever the environment shows', () => {
+    const fleet = [env('slot-1', { branch: 'master' }), env('slot-2', { branch: 'master' })]
+    const choice = slotCandidates(fleet, [proj('PROJ-97', '1'), proj('PROJ-75', '2', true)], 'slot_environment')
+    expect(choice.slots.find((s) => s.value === '1')).toMatchObject({ state: 'held', heldBy: ['PROJ-97'] })
+    // A done project reserves nothing.
+    expect(choice.proposed?.value).toBe('2')
+    // The build being asked for doesn't reserve against itself.
+    expect(slotCandidates(fleet, [proj('PROJ-97', '1')], 'slot_environment', { exclude: 'PROJ-97' }).proposed?.value).toBe('1')
+  })
+
+  it('holds a slot whose branch is an open ticket\'s, and idles one whose ticket is finished', () => {
+    const t = (status: string, finished: boolean) => ({ key: 'TICK-5', title: 't', status, finished, projectKey: 'PROJ-1' })
+    expect(slotCandidates([env('slot-1', { branch: 'tick/TICK-5', ticket: t('in_progress', false) })], [], 'v').slots[0]!.state).toBe('held')
+    expect(slotCandidates([env('slot-1', { branch: 'tick/TICK-5', ticket: t('merged', true) })], [], 'v').slots[0]).toMatchObject({ state: 'idle', why: 'idle: TICK-5 is merged' })
+  })
+
+  it('offers only the values the worktree guide accepts, and proposes none when nothing is free or idle', () => {
+    const fleet = [env('main', { branch: 'master' }), env('slot-1', { project: { key: 'PROJ-1', title: '', done: false }, branch: 'b' })]
+    const choice = slotCandidates(fleet, [], 'slot_environment', { allowed: ['1', '2'] })
+    expect(choice.slots.map((s) => s.env)).toEqual(['slot-1'])
+    expect(choice.proposed).toBeNull()
+  })
+
+  it('never proposes two builds asked in the same round the same slot', () => {
+    const fleet = [env('slot-1', { exists: false }), env('slot-2', { exists: false })]
+    const first = slotCandidates(fleet, [], 'v', { exclude: 'B1' })
+    expect(first.proposed?.value).toBe('1')
+    const second = slotCandidates(fleet, [], 'v', { exclude: 'B2', pending: [{ key: 'B1', value: '1' }] })
+    expect(second.proposed?.value).toBe('2')
+    expect(second.slots.find((s) => s.value === '1')).toMatchObject({ state: 'held', heldBy: ['B1'], why: 'proposed to B1 in the same questions' })
+    // A build's own proposal doesn't hold against itself.
+    expect(slotCandidates(fleet, [], 'v', { exclude: 'B1', pending: [{ key: 'B1', value: '1' }] }).proposed?.value).toBe('1')
+  })
+
+  it('knows a slot by value, id or name — and says which slots there are when it doesn\'t', () => {
+    const choice = slotCandidates([env('slot-1'), env('slot-2')], [], 'v')
+    expect(unknownSlotProblem(choice, '1')).toBe('')
+    expect(unknownSlotProblem(choice, 'slot-2')).toBe('')
+    expect(unknownSlotProblem(choice, '')).toBe('')
+    expect(unknownSlotProblem(choice, '9')).toContain('its slots are 1, 2')
+    // Stored as the guide reads it, however it was named.
+    expect(findSlot(choice, 'slot-2')?.value).toBe('2')
+    expect(findSlot(choice, 'slot 1')?.value).toBe('1')
+    expect(findSlot(choice, '')).toBeNull()
+  })
+})
+
+// ── Which builds, in which order ────────────────────────────────────────────
+
+const node = (id: string, mode: string, projectId: string | null, stackOn: string | null = null): GraphNode => ({
+  id,
+  mode,
+  projectId,
+  title: id,
+  note: '',
+  enteredAt: null,
+  enteredNote: '',
+  enteredBriefing: null,
+  stackOn,
+})
+const graph = (nodes: GraphNode[], edges: Array<[string, string]>): Pick<Graph, 'nodes' | 'edges'> => ({ nodes, edges: edges.map(([from, to]) => ({ from, to })) })
+const project = (id: string, over: Partial<ReadyProjectLike> = {}): ReadyProjectLike => ({ id, key: id.toUpperCase(), title: id, mode: 'standard', integrationBranch: '', ...over })
+
+describe('readyingBuilds', () => {
+  const projects = [project('plan', { mode: 'plan' }), project('b1'), project('b2'), project('b3'), project('side')]
+
+  it('orders the plan\'s approved builds upstream first, each stacked on its upstream build', () => {
+    const g = graph(
+      [node('n3', 'standard', 'b3'), node('n2', 'standard', 'b2'), node('np', 'plan', 'plan'), node('n1', 'standard', 'b1'), node('nx', 'standard', null)],
+      [['np', 'n1'], ['n1', 'n2'], ['n2', 'n3'], ['np', 'nx']],
+    )
+    const builds = readyingBuilds(g, 'np', projects)
+    expect(builds.map((b) => [b.project.key, b.upstream?.project.key ?? null])).toEqual([
+      ['B1', null],
+      ['B2', 'B1'],
+      ['B3', 'B2'],
+    ])
+    expect(builds.map(readyRow).map((r) => r.startsNow)).toEqual([true, false, false])
+  })
+
+  it('treats parallel builds as each starting now, and keeps a stackOn the node already holds', () => {
+    const g = graph(
+      [node('np', 'plan', 'plan'), node('n1', 'standard', 'b1'), node('n2', 'standard', 'b2'), node('n3', 'standard', 'b3', 'n2')],
+      [['np', 'n1'], ['np', 'n2'], ['n1', 'n3'], ['n2', 'n3']],
+    )
+    const builds = readyingBuilds(g, 'np', projects)
+    expect(builds.map((b) => [b.project.key, b.upstream?.project.key ?? null])).toEqual([
+      ['B1', null],
+      ['B2', null],
+      ['B3', 'B2'],
+    ])
+  })
+
+  it('leaves out done builds, and builds the plan doesn\'t lead to', () => {
+    const done = [project('plan', { mode: 'plan' }), project('b1', { doneAt: '2026-12-01' }), project('b2')]
+    const g = graph([node('np', 'plan', 'plan'), node('n1', 'standard', 'b1'), node('n2', 'standard', 'b2')], [['np', 'n1'], ['n1', 'n2']])
+    expect(readyingBuilds(g, 'np', done).map((b) => [b.project.key, b.upstream])).toEqual([['B2', null]])
+    const loose = graph([node('np', 'plan', 'plan'), node('n2', 'standard', 'b2')], [])
+    expect(readyingBuilds(loose, 'np', done)).toEqual([])
+  })
+
+  it('skips a stacked build whose upstream has no branch, with why', () => {
+    expect(stackProblem({ upstream: '' }, null)).toBe('')
+    expect(stackProblem({ upstream: 'B1' }, 'proj/b1')).toBe('')
+    expect(stackProblem({ upstream: 'B1' }, '')).toBe('its upstream B1 has no integration branch to stack on')
+  })
+})
+
+// ── The ADRs ────────────────────────────────────────────────────────────────
+
+const row = (key: string, over: Partial<ReadyBuild> = {}): ReadyBuild => ({
+  nodeId: `n-${key}`,
+  projectId: key.toLowerCase(),
+  key,
+  title: key,
+  upstream: '',
+  startsNow: true,
+  branch: `proj/${key}`,
+  base: '',
+  cut: 'cut',
+  cutWhy: '',
+  slot: null,
+  connect: null,
+  ...over,
+})
+
+describe('the ADRs', () => {
+  const decisions = [
+    { docKey: 'DOC-7', url: 'https://jticket.local/docs/DOC-7' },
+    { docKey: 'DOC-9', url: 'https://jticket.local/docs/DOC-9' },
+  ]
+  const adr = (doc: string, path: string, content = `See ${doc}.`) => ({ doc, path, content })
+
+  it('go on the first build that starts now and has a branch', () => {
+    expect(adrBuild([row('B1', { cut: 'failed', branch: '' }), row('B2'), row('B3', { startsNow: false })])?.key).toBe('B2')
+    expect(adrBuild([row('B1', { startsNow: false })])).toBeNull()
+  })
+
+  it('accept one ADR per decision doc, each linking back to it', () => {
+    expect(adrFilesProblems([adr('DOC-7', 'docs/adr/0001-a.md'), adr('doc-9', 'docs/adr/0002-b.md', 'https://jticket.local/docs/DOC-9')], decisions)).toEqual([])
+  })
+
+  it('name every way a set of ADRs goes wrong', () => {
+    const problems = adrFilesProblems(
+      [adr('DOC-7', 'docs/adr/a.md', 'no link here'), adr('DOC-7', 'docs/adr/b.md'), adr('DOC-3', 'x.md'), adr('DOC-9', 'docs/adr/a.md')],
+      decisions,
+    )
+    expect(problems).toEqual([
+      "DOC-7's ADR doesn't link back to its doc (https://jticket.local/docs/DOC-7)",
+      'DOC-7 has more than one ADR',
+      "DOC-3 is not one of the plan's decision docs",
+      'docs/adr/a.md is used by two ADRs',
+    ])
+    expect(adrFilesProblems([adr('DOC-7', 'docs/adr/a.md')], decisions)).toEqual(['DOC-9 has no ADR'])
+  })
+
+  it('keep ADR paths inside the repo', () => {
+    expect(adrPathProblem('docs/adr/0001-x.md')).toBe('')
+    expect(adrPathProblem('/etc/x.md')).toContain('relative')
+    expect(adrPathProblem('docs/../../x.md')).toContain('..')
+    expect(adrPathProblem('.git/hooks/x.md')).toContain('.git')
+    expect(adrPathProblem('docs/adr/x.txt')).toContain('.md')
+  })
+})
+
+// ── What the plan shows ─────────────────────────────────────────────────────
+
+describe('readyIssues — which build, and why', () => {
+  const record = (over: Partial<PlanReady> = {}): PlanReady => ({ startedAt: 'T', finishedAt: null, session: null, cuttingSince: null, sessionWhy: '', builds: [], adrs: null, summary: '', ...over })
+
+  it('names each build left without a branch, a slot or a connect, and the rest are not flagged', () => {
+    const issues = readyIssues(
+      record({
+        finishedAt: 'T2',
+        builds: [
+          row('B1', { slot: { value: '', why: 'no slot free — slots 1 and 2 held by PROJ-a, PROJ-b', at: 'T' } }),
+          row('B2', { slot: { value: '2', why: '', at: 'T' }, connect: { dispatched: false, why: 'the codebase has no worktree guide yet' } }),
+          row('B3', { startsNow: false, upstream: 'B1', cut: 'skipped', cutWhy: 'its upstream B1 has no integration branch to stack on', branch: '' }),
+          row('B4', { slot: { value: '1', why: '', at: 'T' }, connect: { dispatched: true, why: '' } }),
+        ],
+        adrs: { projectKey: 'B1', branch: 'proj/B1', commit: 'abc', pushed: false, why: 'the push to origin failed: offline', files: [], at: 'T' },
+      }),
+    )
+    expect(issues).toEqual([
+      { key: 'B1', message: 'no slot: no slot free — slots 1 and 2 held by PROJ-a, PROJ-b' },
+      { key: 'B2', message: 'worktree not connected: the codebase has no worktree guide yet' },
+      { key: 'B3', message: 'branch not cut: its upstream B1 has no integration branch to stack on' },
+      { key: 'B1', message: 'ADRs: the push to origin failed: offline' },
+    ])
+  })
+
+  it('says when the session never started, or finished without asking for a slot or committing ADRs', () => {
+    expect(readyIssues(record({ sessionWhy: 'herdr is down', builds: [row('B1')] }))).toEqual([{ key: '', message: 'No readying session: herdr is down' }])
+    expect(readyIssues(record({ finishedAt: 'T2', builds: [row('B1')] }))).toEqual([
+      { key: 'B1', message: 'no slot was asked for' },
+      { key: '', message: 'no ADRs were committed' },
+    ])
+  })
+
+  it('holds off a second readying while branches are being cut, until the mark is stale', () => {
+    const at = Date.parse('2026-12-03T10:00:00Z')
+    expect(cuttingNow(record({ cuttingSince: '2026-12-03T10:00:00Z' }), at + 60_000)).toBe(true)
+    expect(cuttingNow(record({ cuttingSince: '2026-12-03T10:00:00Z' }), at + READY_CUT_STALE_MS)).toBe(false)
+    expect(cuttingNow(record(), at)).toBe(false)
+  })
+
+  it('round-trips through the store, dropping what is not a record', () => {
+    const r = record({ builds: [row('B1', { slot: { value: '1', why: 'w', at: 'T' } })], session: { agent: 'a', paneId: 'p', startedAt: 'T' } })
+    expect(coercePlanReady(JSON.parse(JSON.stringify(r)))).toEqual(r)
+    expect(coercePlanReady(null)).toBeNull()
+    expect(coercePlanReady({ builds: [] })).toBeNull()
+    expect(coercePlanReady({ startedAt: 'T', builds: [{ key: 'x' }, row('B1', { cut: 'bogus' as never })] })?.builds).toEqual([row('B1', { cut: 'skipped' })])
+  })
+})
+
+describe('the ticketplan:ready prompt', () => {
+  it('is a project-level Plan hand-off on both sides', () => {
+    expect(SERVER_PROMPT_KINDS).toContain('ticketplan:ready')
+    expect(TICKET_PROMPT_KINDS).not.toContain('ticketplan:ready')
+    expect(PROMPT_KIND_META['ticketplan:ready']).toMatchObject({ group: 'Plan', level: 'project' })
+  })
+
+  it('points the session at the readying endpoints and asks for the slot last', () => {
+    const text = resolvePlanReadyPrompt({ key: 'PROJ-1', title: 'Cart plan', repo: '~/code/cart', integrationBranch: '', prompts: {} } as never, {})
+    expect(text).toContain('/api/projects/PROJ-1/ticket-plan/ready')
+    expect(text).toContain('/ticket-plan/ready/adrs')
+    expect(text).toContain('/ticket-plan/ready/slot')
+    expect(text).toContain('/ticket-plan/ready/report')
+    expect(text).toContain('AskUserQuestion')
+    expect(text.indexOf('/ready/adrs')).toBeLessThan(text.indexOf('AskUserQuestion'))
+    expect(resolvePlanReadyPrompt({ key: 'PROJ-1', title: 'T', repo: '/r', integrationBranch: '', prompts: { 'ticketplan:ready': 'ready {projectKey}' } } as never, {})).toBe('ready PROJ-1')
+  })
+})
+
+// ── The git half: ADRs onto the first build, a stacked build syncs them in ──
+
+describe('ADRs committed onto the first build reach a stacked build through Sync', () => {
+  let repo: string
+  let origin: string
+  const gitIn = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const git = (...args: string[]) => gitIn(repo, ...args)
+
+  beforeEach(() => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'plan-ready-')))
+    origin = join(root, 'origin.git')
+    repo = join(root, 'clone')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin])
+    execFileSync('git', ['clone', '-q', origin, repo], { stdio: 'ignore' })
+    git('config', 'user.email', 'test@example.com')
+    git('config', 'user.name', 'test')
+    git('config', 'commit.gpgsign', 'false')
+    git('checkout', '-q', '-b', 'main')
+    writeFileSync(join(repo, 'app.txt'), 'app\n')
+    git('add', 'app.txt')
+    git('commit', '-q', '-m', 'init')
+    git('push', '-q', 'origin', 'main')
+    // The plan's builds, cut the way jTicket cuts them: empty, pushed, the second stacked on the first.
+    git('branch', 'proj/first', 'main')
+    git('push', '-q', '--set-upstream', 'origin', 'proj/first:proj/first')
+    git('branch', 'proj/second', 'proj/first')
+    git('push', '-q', '--set-upstream', 'origin', 'proj/second:proj/second')
+  })
+
+  const adrs = [
+    { path: 'docs/adr/0001-slots.md', content: '# Slots\n\nFrom https://jticket.local/docs/DOC-7\n' },
+    { path: 'docs/adr/0002-branches.md', content: '# Branches\n\nFrom DOC-9\n' },
+  ]
+
+  it('commits onto a branch checked out nowhere, pushes it, and a retry is a no-op', async () => {
+    const out = await commitFilesOnBranch(repo, 'proj/first', adrs, 'PROJ-1 docs(adr): the plan')
+    expect(out).toMatchObject({ ok: true, written: ['docs/adr/0001-slots.md', 'docs/adr/0002-branches.md'], unchanged: [], worktree: null })
+    expect(git('show', 'proj/first:docs/adr/0001-slots.md')).toContain('DOC-7')
+    expect(git('log', '-1', '--format=%s', 'proj/first')).toBe('PROJ-1 docs(adr): the plan')
+    // The main checkout is untouched.
+    expect(git('rev-parse', '--abbrev-ref', 'HEAD')).toBe('main')
+    expect(git('status', '--porcelain')).toBe('')
+    expect(await pushBranch(repo, 'proj/first')).toEqual({ ok: true, why: '' })
+    expect(gitIn(origin, 'rev-parse', 'proj/first')).toBe(git('rev-parse', 'proj/first'))
+
+    expect(await commitFilesOnBranch(repo, 'proj/first', adrs, 'again')).toMatchObject({ ok: true, commit: '', written: [], unchanged: adrs.map((a) => a.path) })
+    expect(await commitFilesOnBranch(repo, 'proj/first', [{ path: adrs[0]!.path, content: 'other' }], 'clash')).toMatchObject({ ok: false, reason: 'exists' })
+    expect(await commitFilesOnBranch(repo, 'proj/none', adrs, 'x')).toMatchObject({ ok: false, reason: 'missing' })
+    // A comma in a path is just a character.
+    expect(await commitFilesOnBranch(repo, 'proj/first', [{ path: 'docs/adr/0003-a,b.md', content: 'DOC-7\n' }], 'comma')).toMatchObject({ ok: true, written: ['docs/adr/0003-a,b.md'] })
+    expect(git('show', 'proj/first:docs/adr/0003-a,b.md')).toBe('DOC-7')
+  })
+
+  it('moves a clean worktree holding the branch along, and refuses a dirty one', async () => {
+    const wt = join(repo, '..', 'wt-first')
+    git('worktree', 'add', '-q', wt, 'proj/first')
+    mkdirSync(join(wt, 'scratch'), { recursive: true })
+    writeFileSync(join(wt, 'scratch', 'x.txt'), 'dirty\n')
+    expect(await commitFilesOnBranch(repo, 'proj/first', adrs, 'x')).toMatchObject({ ok: false, reason: 'dirty-worktree' })
+    execFileSync('rm', ['-r', join(wt, 'scratch')])
+    const out = await commitFilesOnBranch(repo, 'proj/first', adrs, 'x')
+    expect(out).toMatchObject({ ok: true, worktree: wt })
+    expect(gitIn(wt, 'status', '--porcelain')).toBe('')
+    expect(gitIn(wt, 'show', 'HEAD:docs/adr/0002-branches.md')).toContain('DOC-9')
+  })
+
+  it('a stacked build carries the ADRs after a sync from upstream', async () => {
+    await commitFilesOnBranch(repo, 'proj/first', adrs, 'PROJ-1 docs(adr): the plan')
+    await pushBranch(repo, 'proj/first')
+    const plan = planSync({ integrationBase: 'proj/first', defaultBranch: 'main', upstream: { merged: false, why: '' } as never })
+    expect(plan.case).toBe('upstream-open')
+    const out = await mergeIntoBranch(repo, { branch: 'proj/second', plan, message: 'sync' })
+    expect(out).toMatchObject({ ok: true, kind: 'fast-forward' })
+    expect(git('show', 'proj/second:docs/adr/0001-slots.md')).toContain('DOC-7')
+    expect(git('show', 'proj/second:docs/adr/0002-branches.md')).toContain('DOC-9')
+  })
+})

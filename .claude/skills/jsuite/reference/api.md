@@ -221,7 +221,45 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
   Starts and enters nothing; review nodes stay proposed. `warning` is the
   plan's review state before approving (never run, still out, or read an
   older draft; '' when current) — it warns, never refuses. 409 shared, drafting,
-  in no graph, or nothing to approve.
+  in no graph, or nothing to approve. Then, unless `{ready: false}`, the plan's
+  last step **readies the builds** (answer's `ready: {started, why, issues}`;
+  it never fails the approve) — below.
+- **Readying** (`app/utils/planReady.ts`, `server/utils/planReady.ts`,
+  `project.ticketPlanReady`; slots `app/utils/fleetSlots.ts`). jTicket cuts
+  every approved build's integration branch, upstream first — a build with no
+  build of the plan upstream of it on the default branch, a later one stacked
+  on its upstream build (the node's `stackOn` is set) — through the cut the
+  integration-branch route uses (`server/utils/integrationCut.ts`); a build
+  that has a branch keeps it, a stacked build whose upstream has none is
+  skipped with why. Then one Opus 5.5 medium session (prompt kind
+  `ticketplan:ready`, overridable; `JTICKET_PLANREADY_MODEL`/`_EFFORT`; ledger
+  role `plan-ready`) does the rest through:
+  - `GET …/ready[?slotVar=&slots=1,2]` → `{plan, ready, decisions, adrBuild,
+    slots, issues}` — the record, the decision docs, the build the ADRs go on;
+    with `slotVar`, `slots.builds[KEY]` = the slots for each build that starts
+    now (`{slots: [{env, value, state: free|idle|held, why, heldBy}],
+    proposed}` — free first, then idle, held last; an open project's slot
+    variable reserves a slot; only a codebase with a fleet record has slots,
+    else `slots.why`).
+  - `POST …/ready/adrs {files: [{doc, path, content}]}` — one ADR per decision
+    doc, each linking back to it (400 `data.problems` otherwise), committed in
+    one commit onto the first build's branch without a checkout (a clean
+    worktree holding it moves along; `server/utils/branchCommit.ts`) and
+    pushed, so a stacked build carries them after Sync from upstream. 409 for
+    a path already there with other content; a failed commit or push is
+    recorded with why.
+  - `POST …/ready/slot {project, slotVar, value, why?}` — the human's answer
+    to the session's last question (AskUserQuestion, one per build that starts
+    now; two builds are never proposed the same slot): stored as the value
+    the guide reads (`1`, however it was named), then connected through the
+    cut-and-connect path (`connectAfterCut`); `value: ""` = no slot yet, why
+    recorded, nothing set or connected. 409 for a stacked build — it gets its
+    slot when moved on into (TICK-1252).
+  - `POST …/ready/report {summary?}` — the session is done.
+  `POST …/ready` reruns it (202; 409 while its session is out), `DELETE …/ready`
+  cancels the session. The Ticket plan tab shows each build's branch, base,
+  slot, connect and the ADRs, and every step that failed with which build and
+  why (`readyIssues`); the session out is a run on **Running**.
 
 **Send back** is retired: no review sends findings to another project. What
 was sent while it was offered keeps its `review:sent-back` label and the

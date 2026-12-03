@@ -11,6 +11,7 @@ import type { Store, Ticket, Project } from './store'
 import {
   resolveBuildPlanPrompt,
   resolveTicketPlanPrompt,
+  resolvePlanReadyPrompt,
   resolveMergePrompt,
   resolveRetroPrompt,
   resolveResearchOutcomePrompt,
@@ -48,6 +49,7 @@ function roleForJob(job: string): SessionRole {
   if (job === 'slice report') return 'slice-report'
   if (job === 'run plan') return 'runplan-build'
   if (job === 'ticket plan') return 'ticketplan-build'
+  if (job === 'ready builds') return 'plan-ready'
   if (job === 'worktree') return 'worktree'
   if (job === 'retro') return 'retro'
   if (job.startsWith('tour')) return 'tour'
@@ -448,6 +450,11 @@ export function buildPlanPrompt(store: Store, project: Project): string {
 /** A plan project's Ticket plan hand-off (`ticketplan:build`), layers 2–5 applied. */
 export function ticketPlanPrompt(store: Store, project: Project): string {
   return resolveTicketPlanPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
+}
+
+/** A plan's readying hand-off after Approve (`ticketplan:ready`), layers 2–5 applied. */
+export function planReadyPrompt(store: Store, project: Project): string {
+  return resolvePlanReadyPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
 }
 
 /** The Mark done button's retro hand-off (`retro`), layers 2–5 applied. */
