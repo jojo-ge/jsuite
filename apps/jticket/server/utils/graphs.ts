@@ -23,6 +23,7 @@ import {
   nodeStates,
   outcomeDocOf,
   outcomeNodes,
+  OUTCOME_NODE_MODES,
   projectWorkFinished,
   resolveGraph,
   graphOfProject,
@@ -521,22 +522,39 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
 // ── A research outcome's projects ───────────────────────────────────────────
 
 /**
- * A research project's outcome made `made`: when the research is in a graph,
- * each plan or build project among them (in no graph yet) becomes a node
- * directly after the research node — not moved on into. Outside a graph
- * nothing is made. Mutates `store` (the caller saves); returns what it added.
+ * The graph `project` sits in — made around it (titled after it, in its
+ * codebase) when it's in none. A project a graph is made around is the
+ * graph's start and already being worked, so its node counts as moved on
+ * into: its page doesn't ask the human to move on into it. Mutates `store`;
+ * the caller saves.
+ */
+export function ensureGraphAround(store: Store, project: Project): { graph: Graph; nodeId: string; created: boolean } {
+  const hit = graphOfProject(store.graphs, project.id)
+  if (hit) return { graph: hit.graph, nodeId: hit.node.id, created: false }
+  const graph = createGraph(store, { title: project.title, repo: project.repo })
+  saveGraphShape(store, graph, { nodes: [{ projectId: project.id, mode: project.mode, title: project.title }], edges: [] })
+  graph.nodes[0]!.enteredAt = graph.createdAt
+  return { graph, nodeId: graph.nodes[0]!.id, created: true }
+}
+
+/**
+ * A research project's outcome made `made`: each plan or build project among
+ * them (in no graph yet) becomes a node directly after the research node —
+ * not moved on into. Research in no graph has one made around it first, but
+ * only when such a project is there to join it. Mutates `store` (the caller
+ * saves); returns what it added.
  */
 export function linkOutcomeProjects(store: Store, research: Project, made: Project[]): OutcomeLink[] {
-  const hit = graphOfProject(store.graphs, research.id)
-  if (!hit) return []
   const inAGraph = new Set(store.graphs.flatMap((g) => g.nodes.map((n) => n.projectId)).filter((id): id is string => !!id))
-  const { nodes, edges } = outcomeNodes(hit.graph, research, made, inAGraph, () => newId('gnode'))
+  if (!made.some((p) => OUTCOME_NODE_MODES.includes(p.mode) && !inAGraph.has(p.id))) return []
+  const { graph } = ensureGraphAround(store, research)
+  const { nodes, edges } = outcomeNodes(graph, research, made, inAGraph, () => newId('gnode'))
   if (!nodes.length) return []
-  hit.graph.nodes.push(...nodes)
-  hit.graph.edges.push(...edges)
-  hit.graph.updatedAt = now()
+  graph.nodes.push(...nodes)
+  graph.edges.push(...edges)
+  graph.updatedAt = now()
   const keyOf = new Map(made.map((p) => [p.id, p.key]))
-  return nodes.map((n) => ({ graph: hit.graph.key, nodeId: n.id, project: keyOf.get(n.projectId!)! }))
+  return nodes.map((n) => ({ graph: graph.key, nodeId: n.id, project: keyOf.get(n.projectId!)! }))
 }
 
 // ── A project's place in its graph (the project page's strip) ───────────────

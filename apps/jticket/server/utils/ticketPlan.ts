@@ -12,7 +12,7 @@ import type { Project, Store, Ticket } from './store'
 import { assembleTicketPlan, approvableBuilds, plannedForProblem, type TicketPlanView } from '../../app/utils/ticketPlan'
 import { graphOfProject, type Graph, type GraphView } from '../../app/utils/graphs'
 import { projectTypeNoun } from '../../app/utils/projectType'
-import { createGraph, createNodeProject, graphView, saveGraphShape } from './graphs'
+import { createNodeProject, ensureGraphAround, graphView } from './graphs'
 import { findByRef } from './ids'
 
 export interface TicketPlan extends TicketPlanView {
@@ -44,14 +44,8 @@ export function ticketPlanOf(store: Store, project: Project): TicketPlan {
 
 /** The graph the plan project sits in — made around it (titled after the plan, in its codebase) when it's in none. Mutates `store`; the caller saves. */
 export function ensurePlanGraph(store: Store, project: Project): { graph: Graph; planNodeId: string; created: boolean } {
-  const hit = graphOfProject(store.graphs, project.id)
-  if (hit) return { graph: hit.graph, planNodeId: hit.node.id, created: false }
-  const graph = createGraph(store, { title: project.title, repo: project.repo })
-  saveGraphShape(store, graph, { nodes: [{ projectId: project.id, mode: project.mode, title: project.title }], edges: [] })
-  // The plan is the graph's start and already being worked: it counts as moved
-  // on into, so its page doesn't ask the human to move on into it.
-  graph.nodes[0]!.enteredAt = graph.createdAt
-  return { graph, planNodeId: graph.nodes[0]!.id, created: true }
+  const { graph, nodeId, created } = ensureGraphAround(store, project)
+  return { graph, planNodeId: nodeId, created }
 }
 
 /**
