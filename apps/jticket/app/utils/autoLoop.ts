@@ -103,9 +103,11 @@
 // sweep defers the gate: the PRs it lands are kept in `ungated` and handed to
 // the next full sweep, which clears them. A review step that files no fix
 // tickets after the plan's last merge, with PRs still owed the gate, runs one
-// full sweep on the reviewed tip (`gateSweep`, owesGateSweep) — so every tip
-// a plan ships had one full sweep, and the push reads that (shipBlocker). A
-// red light check is fixed the same way as a red gate.
+// full sweep on the reviewed tip (`gateSweep`, owesGateSweep); so does a run
+// that ends between steps (a stop, or past its last step) on a tip still
+// owed the gate — once, from idle, without moving the cursor (`endSweep`) —
+// so every tip a plan ships had one full sweep, and the push reads that
+// (shipBlocker). A red light check is fixed the same way as a red gate.
 //
 // Orchestration: how implementing / fixing hand their tickets to herdr.
 // 'sessions' (the default) is the above — one session per ticket,
@@ -587,9 +589,18 @@ export interface AutoLoop {
    * Run plan: a review step that filed no fix tickets after the plan's last
    * merge, with PRs still owed the full gate (owesGateSweep): a sweep with
    * nothing to merge goes out to run it on the reviewed tip. Cleared by the
-   * next phase.
+   * next phase. Also the end-of-run gate sweep's (endSweep).
    */
   gateSweep: boolean
+  /**
+   * Run plan: the run is ending between steps — a stop, or past its last
+   * step — on a tip that owed the full gate, and its one gate sweep went out
+   * from there. Every "next step" after it (the sweep, or a red tip's fixes)
+   * goes back between steps without moving the cursor (`gateSwept`), where
+   * the run ends; owesGateSweep is false from then on, so it never goes out
+   * twice — even when its check could not run. Never cleared within a run.
+   */
+  endSweep: boolean
   /** The integration tip's last merge report — what the push at the run's end reads (shipBlocker). The branch's, not the run's: every later run carries it. */
   tipGate: TipGate | null
   /** Run plan: the PRs light merge steps landed since the last full gate — the next full sweep is told about them (ungatedAfter). */
@@ -893,6 +904,7 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     tipRounds: 0,
     resweep: false,
     gateSweep: false,
+    endSweep: false,
     // The branch's: every later run carries it, like finalReview.
     tipGate: prev?.tipGate ?? null,
     // Carried step to step like lastSliceDoc (not one of stepFields), never run to run.
@@ -1075,6 +1087,7 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     tipRounds: Number.isInteger(raw.tipRounds) && raw.tipRounds > 0 ? raw.tipRounds : 0,
     resweep: raw.resweep === true,
     gateSweep: raw.gateSweep === true,
+    endSweep: raw.endSweep === true,
     tipGate: coerceTipGate(raw.tipGate),
     ungated: strs(raw.ungated),
     reviewRequestedAt: str(raw.reviewRequestedAt),
@@ -1193,10 +1206,12 @@ export function fullSweepAhead(plan: RunPlan, cursor: number): boolean {
  * (`ungated`) and nothing later will run it before the run ships: no merge
  * step follows, or the run was asked to stop after this step. Read where a
  * review step ends with nothing to merge (no fix tickets, only HITL ones, or
- * fixes that closed with no PR) and where a stopping run's merge step ends.
+ * fixes that closed with no PR), where a stopping run's merge step ends, and
+ * between steps where the run ends — a stop, or past the last step (planIdleStep).
+ * Never once the run's end-of-run gate sweep has gone out (`endSweep`).
  */
-export function owesGateSweep(state: Pick<AutoLoop, 'plan' | 'cursor' | 'ungated' | 'stopRequested'>): boolean {
-  if (!state.plan || !state.ungated.length) return false
+export function owesGateSweep(state: Pick<AutoLoop, 'plan' | 'cursor' | 'ungated' | 'stopRequested' | 'endSweep'>): boolean {
+  if (!state.plan || !state.ungated.length || state.endSweep) return false
   return state.stopRequested || !state.plan.steps.slice(state.cursor + 1).some((s) => s.kind === 'merge')
 }
 
@@ -1289,8 +1304,17 @@ export type AutoStep =
   | { kind: 'dispatchMerge'; prs: string[] }
   | { kind: 'enterReview' }
   | { kind: 'startReview' }
-  /** A plan's review filed no fix tickets and its tip owes the full gate (owesGateSweep): one sweep with nothing to merge runs it. */
-  | { kind: 'gateSweep' }
+  /**
+   * A step ends with nothing to merge — a plan's review that filed no fix
+   * tickets, or a stopping run's merge step after a narrower sweep — and its
+   * tip owes the full gate (owesGateSweep): one sweep with nothing to merge
+   * runs it. `end`: the run
+   * is ending between steps (a stop, or past its last step) — the sweep is its
+   * end-of-run one (endSweep).
+   */
+  | { kind: 'gateSweep'; end?: true }
+  /** The end-of-run gate sweep is over (and any red tip it found fixed): back between steps, cursor unmoved, where the run ends. */
+  | { kind: 'gateSwept' }
   /** `tip`: these are (or include) a red tip's fix tickets — the round counts against TIP_FIX_ROUNDS_MAX. */
   | { kind: 'enterFix'; tickets: string[]; tip?: boolean }
   | { kind: 'finishLoop' }
@@ -1351,7 +1375,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
   // Where the loop would move on to its next phase, a run plan moves on to its next step.
   const plan = !!state.plan
-  const nextStep: AutoStep = { kind: 'nextPlanStep', tip: world.tip ?? '' }
+  // …except after the end-of-run gate sweep, which belongs to no step: back between steps, where the run ends.
+  const nextStep: AutoStep = state.endSweep ? { kind: 'gateSwept' } : { kind: 'nextPlanStep', tip: world.tip ?? '' }
   // Where a loop would end and the next begin, the final review ends — and the run with it.
   const endLoop: AutoStep = state.final ? { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) } : { kind: 'finishLoop' }
 
@@ -1925,10 +1950,14 @@ export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
 function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   const plan = state.plan!
   const step = plan.steps[state.cursor]
+  // The run ends here — past its last step, or a stop between steps. When PRs
+  // landed under a light check with no full sweep since, the tip it would
+  // push owes the full gate: one gate sweep first (once — endSweep).
+  const endRunSweep = (): AutoStep | null => (owesGateSweep(state) ? { kind: 'gateSweep', end: true } : null)
   // Past the last step. A build with no open AFK ticket left is reviewed whole before the plan's end.
-  if (!step) return finalReviewStep(state, world) ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
+  if (!step) return endRunSweep() ?? finalReviewStep(state, world) ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
   // Between steps nothing is in flight, so a stop takes effect now.
-  if (state.stopRequested) return { kind: 'turnOff' }
+  if (state.stopRequested) return endRunSweep() ?? { kind: 'turnOff' }
   if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
   const tip = world.tip
   const enter = (phase: Extract<AutoStep, { kind: 'enterPlanStep' }>['phase'], patch: { tickets?: string[]; prs?: string[]; baseSha?: string } = {}): AutoStep => ({
@@ -2061,6 +2090,31 @@ export function advancePlan(state: AutoLoop, at: string, tip: string, skipped = 
   }
 }
 
+/** Into a gate sweep (owesGateSweep): a sweep with nothing to merge, out for the full gate on the tip alone. */
+export function enterGateSweep(state: AutoLoop, step: Extract<AutoStep, { kind: 'gateSweep' }>, at: string): AutoLoop {
+  return {
+    ...state,
+    phase: 'merging-fixes',
+    phaseStartedAt: at,
+    ...mergeReset([], true),
+    endSweep: state.endSweep || step.end === true,
+  }
+}
+
+/**
+ * The end-of-run gate sweep is over — reported, and any red tip it found
+ * fixed and merged: back between steps with the cursor where it was, so
+ * planIdleStep ends the run (a stop: turned off; past the last step: the
+ * final review, or the plan's end). `endSweep` stays, so it never goes out
+ * again — unless the stop was taken back while it was out: then the run is
+ * not ending, the step at the cursor runs as usual, and the plan moves on
+ * from it step by step again.
+ */
+export function gateSwept(state: AutoLoop, at: string): AutoLoop {
+  const ending = state.stopRequested || !currentPlanStep(state)
+  return { ...state, ...stepFields(newAutoLoop(at, state)), phase: 'idle', phaseStartedAt: at, paused: null, endSweep: state.endSweep && ending }
+}
+
 /** The per-phase working fields — what a new step (or loop) starts from empty. */
 export function stepFields(s: AutoLoop): Partial<AutoLoop> {
   return {
@@ -2134,8 +2188,9 @@ export function withPlanHistory(state: AutoLoop, at: string): AutoLoop {
   if (!state.plan) return state
   const resume = planResumePoint(state, at)
   if (!state.planLog.length && state.phase === 'idle') return { ...state, resume }
-  // The step it stopped in counts as far as it got.
-  const partial = state.phase !== 'idle' ? planStepRecord(state, at) : null
+  // The step it stopped in counts as far as it got — but the end-of-run gate
+  // sweep belongs to no step: the step at the cursor never started.
+  const partial = state.phase !== 'idle' && !state.endSweep ? planStepRecord(state, at) : null
   const log = partial ? { ...state, planLog: [...state.planLog, partial] } : state
   return { ...state, resume, history: [...state.history, planHistoryRecord(log, at)].slice(-AUTO_HISTORY_CAP) }
 }
@@ -2543,6 +2598,7 @@ export const CLEANUP_STEPS: ReadonlySet<AutoStep['kind']> = new Set<AutoStep['ki
   'skipPlanStep',
   'finishPlan',
   'sliceDone',
+  'gateSwept',
 ])
 
 export interface HerdrPaneSeen {

@@ -34,6 +34,8 @@ import {
   advancePlan,
   enterPlanStep,
   finishPlan,
+  enterGateSweep,
+  gateSwept,
   withPlanHistory,
   withQueueHistory,
   queuePolicy,
@@ -396,6 +398,12 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       })
       return
 
+    case 'gateSwept':
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, gateSwept(auto, at))
+      })
+      return
+
     case 'nextPlanStep':
       updateAuto(projectId, (auto) => {
         Object.assign(auto, advancePlan(auto, at, step.tip))
@@ -496,12 +504,11 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       return startReview(projectId)
 
     case 'gateSweep':
-      // The review filed nothing to fix: one sweep, with nothing to merge, runs
-      // the full gate on the reviewed tip before the run ships.
+      // The review filed nothing to fix (or the run is ending between steps,
+      // `end`): one sweep, with nothing to merge, runs the full gate on the
+      // tip before the run ships.
       updateAuto(projectId, (auto) => {
-        auto.phase = 'merging-fixes'
-        auto.phaseStartedAt = at
-        Object.assign(auto, mergeReset([], true))
+        Object.assign(auto, enterGateSweep(auto, step, at))
       })
       return
 

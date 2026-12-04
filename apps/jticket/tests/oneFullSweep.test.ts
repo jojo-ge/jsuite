@@ -6,9 +6,12 @@
 // green full sweep. Retros: PROJ-63, 74, 76, 89, 90, 93.
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
+  advancePlan,
   coerceAutoLoop,
   coerceTipVerify,
+  enterGateSweep,
   fullSweepAhead,
+  gateSwept,
   newAutoLoop,
   owesGateSweep,
   planStep,
@@ -16,6 +19,7 @@ import {
   sweepVerify,
   tipGateAfter,
   ungatedAfter,
+  withPlanHistory,
   type AutoLoop,
   type AutoMergeReport,
   type AutoWorld,
@@ -235,5 +239,101 @@ describe('every shipped tip has one green full sweep in its merge reports', () =
     auto = recordMergeReport(project(out), report('green', 'light'), 'sha-tip')
     expect(auto.tipGate).toMatchObject({ scope: 'full', status: 'green' })
     expect(shipBlocker(auto.tipGate, 'sha-tip')).toBeNull()
+  })
+})
+
+describe('a plan run that ends between steps on a light-checked tip gets one gate sweep first (TICK-1333)', () => {
+  // implement, merge (light), implement, merge
+  const p = plan(['implement', 'merge', 'implement', 'merge'])
+  p.steps[1].verify = 'light'
+  const sweep = { kind: 'gateSweep', end: true } as const
+  // The sweep goes out from idle and reports — green, red or skipped — on the tip.
+  const swept = (from: AutoLoop, r: AutoMergeReport) => {
+    const out = { ...enterGateSweep(from, sweep, AT), mergeDispatchedAt: AT, mergeVerify: sweepVerify(enterGateSweep(from, sweep, AT)) }
+    expect(out.mergeVerify).toBe('full')
+    expect(planStep({ ...out, mergeDispatchedAt: '' }, world())).toEqual({ kind: 'dispatchMerge', prs: [] })
+    return recordMergeReport(project(out), r, 'sha-tip')
+  }
+
+  it('a stop that takes effect between steps: the gate sweep, then the run turns off — cursor unmoved', () => {
+    // I2 finished with the stop asked: between I2 and M2, M1's light PRs still owed the gate.
+    const between = running(p, { phase: 'idle', cursor: 3, stopRequested: true, ungated: ['PR-1'], checkpoints: { start: 'sha-0' } })
+    expect(planStep(between, world())).toEqual(sweep)
+    const auto = swept(between, report('green', 'full'))
+    expect(auto.ungated).toEqual([])
+    expect(shipBlocker(auto.tipGate, 'sha-tip')).toBeNull()
+    expect(planStep(auto, world())).toEqual({ kind: 'gateSwept' })
+    const idle = gateSwept(auto, AT)
+    expect(idle).toMatchObject({ phase: 'idle', cursor: 3, gateSweep: false, endSweep: true, planLog: between.planLog })
+    expect(planStep(idle, world())).toEqual({ kind: 'turnOff' })
+    // Nothing owed: the stop takes effect at once, as before.
+    expect(planStep({ ...between, ungated: [] }, world())).toEqual({ kind: 'turnOff' })
+  })
+
+  it('past the last step — its merge skipped with nothing to merge: the gate sweep, then the plan ends', () => {
+    // I1, M1 (light, read by R1), R1 (clean, M2 follows: no gate sweep), I2 (closed with no PR), M2.
+    const q = plan(['implement', 'merge', 'review', 'implement', 'merge'])
+    const atM2 = running(q, { phase: 'idle', cursor: 4, ungated: ['PR-1'], checkpoints: { start: 'sha-0' } })
+    const done = { key: 'T-4', status: 'done', frontier: false, hitl: false, claimed: false } as const
+    expect(planStep(atM2, world({ tickets: [done] }))).toMatchObject({ kind: 'skipPlanStep', reason: 'no open PR to merge' })
+    const past = advancePlan(atM2, AT, 'sha-tip', 'no open PR to merge')
+    expect(past.cursor).toBe(5)
+    expect(planStep(past, world({ tickets: [done] }))).toEqual(sweep)
+    const auto = swept(past, report('green', 'full'))
+    expect(planStep(auto, world())).toEqual({ kind: 'gateSwept' })
+    const idle = gateSwept(auto, AT)
+    expect(planStep(idle, world({ tickets: [done] }))).toEqual({ kind: 'finishPlan', report: true })
+    // Nothing owed: the plan ends at once, as before.
+    expect(planStep({ ...past, ungated: [] }, world({ tickets: [done] }))).toEqual({ kind: 'finishPlan', report: true })
+  })
+
+  it('once only: a gate sweep that could not run is not sent again — the run carries on to its end', () => {
+    const between = running(p, { phase: 'idle', cursor: 3, stopRequested: true, ungated: ['PR-1'] })
+    const auto = swept(between, report('skipped', 'full'))
+    expect(auto.ungated).toEqual(['PR-1'])
+    expect(owesGateSweep(auto)).toBe(false)
+    expect(planStep(auto, world())).toEqual({ kind: 'gateSwept' })
+    expect(planStep(gateSwept(auto, AT), world())).toEqual({ kind: 'turnOff' })
+    // …and it survives the disk.
+    expect(coerceAutoLoop(JSON.parse(JSON.stringify(auto)))!.endSweep).toBe(true)
+  })
+
+  it('a red end-of-run sweep is fixed with a full merge, then the run ends where it was', () => {
+    const past = running(p, { phase: 'idle', cursor: 4, ungated: ['PR-1'] })
+    const auto = swept(past, { unmerged: [], verify: { status: 'red', summary: 'e2e', tickets: ['T-9'], failed: ['e2e'] } })
+    const todo = { key: 'T-9', status: 'todo', frontier: true, hitl: false, claimed: false } as const
+    expect(planStep(auto, world({ tickets: [todo] }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    // The fix merge: full, and it goes back between steps rather than on to a step.
+    const fixMerge: AutoLoop = { ...auto, phase: 'merging-fixes', gateSweep: false, tipRounds: 1, prs: ['PR-9'], mergeDispatchedAt: AT, mergeReportedAt: '', mergeReport: null }
+    expect(sweepVerify(fixMerge)).toBe('full')
+    const merged = recordMergeReport(project({ ...fixMerge, mergeVerify: 'full' }), report('green', 'full'), 'sha-fixed')
+    expect(planStep(merged, world({ prs: [{ key: 'PR-9', ticketKey: 'T-9', status: 'merged' }] }))).toEqual({ kind: 'gateSwept' })
+    // A fix that closed with no PR goes back between steps too.
+    const fixing: AutoLoop = { ...auto, phase: 'fixing', fixTickets: ['T-9'], prChecks: 2, prCheckAt: AT }
+    expect(planStep(fixing, world({ tickets: [{ ...todo, status: 'done' }], now: T0 + 60_000 }))).toEqual({ kind: 'gateSwept' })
+  })
+
+  it('a stop taken back while the sweep is out: the run carries on from the step at the cursor, and steps advance again', () => {
+    const between = running(p, { phase: 'idle', cursor: 3, stopRequested: true, ungated: ['PR-1'], checkpoints: { start: 'sha-0' } })
+    const auto = { ...swept(between, report('green', 'full')), stopRequested: false }
+    const idle = gateSwept(auto, AT)
+    expect(idle).toMatchObject({ phase: 'idle', cursor: 3, endSweep: false })
+    // M2 runs as usual, and its sweep moves the cursor on.
+    const prs: AutoWorldPr[] = [{ key: 'PR-3', ticketKey: 'T-3', status: 'open' }]
+    expect(planStep(idle, world({ prs }))).toMatchObject({ kind: 'enterPlanStep', phase: 'merging', prs: ['PR-3'] })
+    const merged = running(p, { ...idle, phase: 'merging', prs: ['PR-3'], mergeDispatchedAt: AT, mergeReportedAt: AT, mergeReport: report('green', 'full') })
+    expect(planStep(merged, world({ prs: [{ ...prs[0]!, status: 'merged' }] }))).toMatchObject({ kind: 'nextPlanStep' })
+  })
+
+  it('turned off by hand while the stop\'s sweep is out: no record for the step that never started', () => {
+    const between = running(p, { phase: 'idle', cursor: 3, stopRequested: true, ungated: ['PR-1'], checkpoints: { start: 'sha-0' } })
+    const out = { ...enterGateSweep(between, sweep, AT), mergeDispatchedAt: AT }
+    const closed = withPlanHistory(out, AT)
+    expect(closed.history.at(-1)!.plan!.map((r) => r.stepId)).not.toContain('s4')
+    expect(closed.resume).toMatchObject({ cursor: 3 })
+  })
+
+  it('mid-plan, with no stop, nothing changes: the next step runs', () => {
+    expect(planStep(running(p, { phase: 'idle', cursor: 2, ungated: ['PR-1'] }), world({ tickets: [{ key: 'T-3', status: 'todo', frontier: true, hitl: false, claimed: false }] }))).toMatchObject({ kind: 'enterSlice' })
   })
 })

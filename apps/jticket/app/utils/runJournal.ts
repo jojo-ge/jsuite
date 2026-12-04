@@ -292,7 +292,7 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   if (!b?.stopRequested && after.stopRequested) ev('stop-requested')
 
   // ── Merges. ──
-  if (stamped(b?.mergeDispatchedAt, after.mergeDispatchedAt)) ev('merge-dispatched', { detail: after.gateSweep ? 'gate sweep — full gate on the reviewed tip' : after.mergeVerify && after.mergeVerify !== 'full' ? SWEEP_LEVEL_LABELS[after.mergeVerify] : '', data: { prs: after.prs, verify: after.mergeVerify || 'full', ...(after.gateSweep ? { gate: true } : {}) } })
+  if (stamped(b?.mergeDispatchedAt, after.mergeDispatchedAt)) ev('merge-dispatched', { detail: after.gateSweep ? (after.endSweep ? 'gate sweep — full gate on the tip the run ends on' : 'gate sweep — full gate on the reviewed tip') : after.mergeVerify && after.mergeVerify !== 'full' ? SWEEP_LEVEL_LABELS[after.mergeVerify] : '', data: { prs: after.prs, verify: after.mergeVerify || 'full', ...(after.gateSweep ? { gate: true } : {}) } })
   if (stamped(b?.mergeReportedAt, after.mergeReportedAt)) {
     const unmerged = after.mergeReport?.unmerged ?? []
     const verify = after.mergeReport?.verify ?? null
