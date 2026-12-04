@@ -47,7 +47,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/outcome/report` | The outcome session's report `{session?, summary?, documents?: [DOC-n], projects?: [PROJ-n]}` — appended to `project.researchOutcomes.records`. Only when `session` (the id the outcome prompt hands over) is the running mark's: mark off, and a plan or build project it made since it started joins the research's graph directly after it (research in no graph has one made around it)  → `linked`; any other report (a cancelled session, none out) is kept but leaves the mark alone and links nothing (`wasRunning: false`); 400 for an unknown ref, 409 when a project the live session made has auto mode on, its integration branch cut, or a ticket in progress or picked up |
 | POST | `/api/projects/:id/outcome/amend` | `{ticket, comment, description?, acceptanceCriteria?}` — amend one of the outcome's `sources` from the findings: a comment linking the copy's findings document, description / criteria replaced only when sent; status, labels and blockers untouched. 400 for a ticket none of its questions was copied from, 409 for a finished one or one on a build marked done |
 | DELETE | `/api/projects/:id/outcome` | Cancel the outcome session: mark off, pane closed; reports stay → `{cancelled}` |
-| POST | `/api/projects/:id/auto/slice-report` | `/jslice-report` reports its slice doc back to the engine |
+| POST | `/api/projects/:id/auto/slice-report` | `/jslice-report` reports its slice doc back to the engine (a doc with no project is linked to this one; another project's is a 400) |
 | POST | `/api/projects/:id/auto/merge-report` | The merge sweep reports what landed / couldn't, and its one run of the codebase's full gate on the merged tip: `{unmerged: [{pr, reason}], verify: {status: green\|red\|skipped, summary, tickets}}` |
 | POST | `/api/projects/:id/auto/outcome-report` | The outcome-report session reports its doc back; auto then turns off |
 | PUT | `/api/projects/:id/run-plan` | Save the Run setup tab's plan `{steps}` (409 while it runs) |
@@ -236,7 +236,7 @@ POST /api/tickets
   "type": "story",                      // story | task | bug | review | verification | research | decision | docs
                                         // omitted → implied by labels / project mode, else "task"
   "status": "todo",                     // todo | in_progress | done | merged (merged is set by the PR merge, not by hand)
-  "projectId": "PROJ-2",                // id or KEY only — 400 if unknown
+  "projectId": "PROJ-2",                // id or KEY only — 400 if unknown. "project" is an alias; both naming different projects is a 400
   "assignee": "",                       // free-form name; "" = unassigned
   "labels": ["afk"],                    // tags: exactly one of "afk" | "hitl" (+ optional "prototype"); rest free-form
   "resolution": "",                     // the answer, GFM markdown

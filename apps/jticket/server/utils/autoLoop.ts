@@ -1246,9 +1246,10 @@ function latestCheckpoint(auto: AutoLoop): string {
 
 /**
  * The slice report session's "I'm finished" (POST
- * /api/projects/:id/auto/slice-report, body {doc}). The doc must be one of
- * the project's; it gets the 'slice' label. 409 when no report is being
- * waited on; a repeat report is a no-op.
+ * /api/projects/:id/auto/slice-report, body {doc}). The doc is one of the
+ * project's, or one with no project (linked to it here); it gets the 'slice'
+ * and 'slice:step-<n>' labels. 400 for another project's doc, 409 when no
+ * report is being waited on; a repeat report is a no-op.
  */
 export function recordSliceReport(store: Store, project: Project, raw: any): AutoLoop {
   const auto = project.auto
@@ -1259,9 +1260,15 @@ export function recordSliceReport(store: Store, project: Project, raw: any): Aut
   const ref = typeof raw?.doc === 'string' ? raw.doc.trim() : ''
   const doc = findByRef(store.docs, ref)
   if (!doc) throw createError({ statusCode: 400, statusMessage: `unknown doc: ${ref || '(none given)'} — send {"doc": "DOC-n"}` })
-  if (doc.projectId !== project.id) throw createError({ statusCode: 400, statusMessage: `${doc.key} is not one of ${project.key}'s docs` })
+  if (doc.projectId && doc.projectId !== project.id) throw createError({ statusCode: 400, statusMessage: `${doc.key} is not one of ${project.key}'s docs` })
   const at = now()
-  if (!doc.labels.includes(SLICE_LABEL)) doc.labels = [...doc.labels, SLICE_LABEL]
+  // A report posted with no project is this one's: linked, stamped as minted here.
+  if (!doc.projectId) {
+    doc.projectId = project.id
+    Object.assign(doc, entityOwnership(project.share))
+  }
+  const labels = [SLICE_LABEL, `${SLICE_LABEL}:step-${auto.cursor + 1}`]
+  doc.labels = [...doc.labels, ...labels.filter((l) => !doc.labels.includes(l))]
   doc.updatedAt = at
   auto.slicedAt = at
   auto.sliceDoc = doc.key

@@ -618,7 +618,7 @@ Slice reports: before every implement step after the plan's first, when the
 tip moved since the last one, the engine enters `slice-reporting` — one
 Opus 5.5 medium `/jslice-report` session (`server/utils/sliceReport.ts`)
 writes a facts-only ≤300-word `slice`-labelled doc and reports back via
-`POST …/auto/slice-report {doc}` (409 when none is awaited); every hand-off,
+`POST …/auto/slice-report {doc}` (409 when none is awaited; a doc with no project is linked to this one, another project's is a 400; the doc gets `slice` and `slice:step-<n>`); every hand-off,
 claim prompt and review of that step opens with "read DOC-n first"
 (`auto.lastSliceDoc`, recorded on the step as `sliceDoc`); the outcome report
 synthesises the slice docs.
