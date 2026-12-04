@@ -794,7 +794,7 @@ export function implementBrief(
     )
   }
   parts.push(
-    `To see the change running, never start, stop or restart the live app: run it from the worktree as the worktree guide${vars.worktreeGuide ? ` (GET ${vars.worktreeGuide})` : ''} says — for jTicket itself, ./jsuite sandbox (--fresh for a new copy of the data, --repos /abs/path for a throwaway repo it may write to).`,
+    `To see the change running, never start, stop or restart the live app: run it from the worktree as the worktree guide${vars.worktreeGuide ? ` (GET ${vars.worktreeGuide})` : ''} says, or its CLAUDE.md where the guide is silent.`,
     `If this hand-off reached you as pasted text rather than a running /jimplement command, do it directly: read ~/.claude/skills/jimplement/SKILL.md and follow it — do not call the Skill tool for jimplement.`,
   )
   return parts.join(' ')

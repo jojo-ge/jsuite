@@ -228,7 +228,7 @@ describe('the built-in prompts', () => {
         "Skills: before your first edit, read ~/code/checkout's CLAUDE.md (or AGENTS.md) and the one nearest each path you will touch, and load every skill they name for those layers. " +
         'Proof: the resolution lists each criterion with the spec or check that proves it — for a test, you removed the line it serves and saw the case fail; a criterion with no proof goes under "Left" and becomes a follow-up ticket. ' +
         `The local PR: jt post /api/prs '{"ticket": "TICK-42", "description": "<the squash commit body>"}' (POST http://localhost:43000/api/prs); its answer carries the PR key, and TICK-42 is marked done only after that. ` +
-        'To see the change running, never start, stop or restart the live app: run it from the worktree as the worktree guide (GET http://localhost:43000/api/repos/worktree?repo=~%2Fcode%2Fcheckout) says — for jTicket itself, ./jsuite sandbox (--fresh for a new copy of the data, --repos /abs/path for a throwaway repo it may write to). ' +
+        'To see the change running, never start, stop or restart the live app: run it from the worktree as the worktree guide (GET http://localhost:43000/api/repos/worktree?repo=~%2Fcode%2Fcheckout) says, or its CLAUDE.md where the guide is silent. ' +
         'If this hand-off reached you as pasted text rather than a running /jimplement command, do it directly: read ~/.claude/skills/jimplement/SKILL.md and follow it — do not call the Skill tool for jimplement.',
     )
   })
@@ -324,16 +324,24 @@ describe('the implement brief', () => {
     expect(text).toContain('goes under "Left" and becomes a follow-up ticket')
   })
 
-  it('carries the sandbox, local PR and pasted-dispatch recipe', () => {
+  it('carries the run-it-from-the-worktree, local PR and pasted-dispatch recipe', () => {
     const { text } = resolve()
-    expect(text).toContain('./jsuite sandbox')
+    expect(text).toContain('never start, stop or restart the live app')
     expect(text).toContain(`jt post /api/prs '{"ticket": "TICK-42", "description": "<the squash commit body>"}'`)
     expect(text).toContain('do not call the Skill tool for jimplement')
     expect(text).toContain('GET http://localhost:43000/api/repos/worktree?repo=~%2Fcode%2Fcheckout')
     // A review fix opens a local PR too; a GitHub-PR hand-off gets no local PR call.
     expect(resolve({ mode: 'prreview' }).text).toContain('jt post /api/prs')
     expect(resolve({ target: 'master' }).text).not.toContain('jt post /api/prs')
-    expect(resolve({ target: 'master' }).text).toContain('./jsuite sandbox')
+    expect(resolve({ target: 'master' }).text).toContain('never start, stop or restart the live app')
+  })
+
+  // PROJ-114's review: jSuite's own tooling is jSuite's CLAUDE.md's to name, not every codebase's hand-off.
+  it('names no one codebase\'s tooling', () => {
+    for (const target of ['local', 'master', 'integration'] as const) {
+      expect(resolve({ target }).text).not.toContain('./jsuite')
+      expect(resolve({ target }).text).not.toContain('jTicket itself')
+    }
   })
 
   it('follows /jimplement through every layer, and only /jimplement', () => {
