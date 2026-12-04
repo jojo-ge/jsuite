@@ -273,6 +273,8 @@ const shipped = computed(() => (auto.value?.ended ? (auto.value.shipped ?? null)
 const shippedText = computed(() => {
   const s = shipped.value
   if (!s) return ''
+  // Refused, its why already says how to ship it anyway.
+  if (s.refused) return `The branch was not pushed: ${s.why}.`
   if (!s.ok) return `The branch was not pushed: ${s.why} — the Pull requests tab's roll-up PR button tries again.`
   if (!s.url) return `Pushed ${s.branch}; no pull request was opened (${s.why}).`
   return s.created ? `Pushed ${s.branch} and opened its roll-up PR.` : `Pushed ${s.branch} to its open roll-up PR.`

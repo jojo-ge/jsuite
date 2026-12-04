@@ -160,7 +160,9 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   AFK ticket) is reviewed whole first — the integration branch against its
   base (the slice base for a stacked build), architecture pass first, then 2
   reviewers; its AFK findings are fixed and merged, a HITL finding stays open
-  and holds nothing — and only then does the run end and push. A one-loop
+  and holds nothing — and only then does the run end and push (it pushes
+  nothing while the tip's last merge report is not green, or a sweep never
+  reported: `shipBlocker`, journal `ship-refused`). A one-loop
   run, a run asked to stop and a PR review project end without it. Kept on
   `project.auto.finalReview`; `project.auto.final` is set while it runs.
   With nothing open left, a last Opus 5.5 session writes the ≤500-word
@@ -208,7 +210,9 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   than that: its ticket list is a **queue** in the builder's order, and the
   engine starts the next own-agent ticket as a session frees. A review's fix
   tickets go out 3 at a time; a merge sweep, review or report that goes
-  silent (45 min; reviews 90) pauses the run — Retry step re-runs it.
+  silent (45 min; reviews and sweeps 90) pauses the run — Retry step re-runs
+  it; a sweep's report that landed during the pause is applied instead, and
+  with none the sweep runs again even when its PRs all landed.
 - **Graphs** (`/graphs`) — how a large piece of work is cut into slices a
   person can review in one sitting and handed along: a stored graph (`G-n`) of
   research, plan and build nodes joined by directed edges, any mix, a project in

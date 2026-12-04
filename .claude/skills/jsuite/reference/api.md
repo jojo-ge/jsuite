@@ -73,7 +73,12 @@ ahead of its base). Every auto-mode run that ends itself makes the same call
 as it ends (`shipRun`, `server/utils/rollupPr.ts`) — reasons `complete`,
 `stopped`, `plan-finished`; never `turned-off`, never a review project — and
 records it on `project.auto.shipped` = `{at, ok, branch, base, url, created,
-why}` (journal event `run-shipped`); a failed push never holds the run open;
+why, refused?}` (journal event `run-shipped`); a failed push never holds the run open;
+it pushes nothing when the tip's last merge report (`project.auto.tipGate`) is
+not green — red, skipped or no check — or a sweep went out and never reported
+(`shipBlocker`): `refused: true`, `why` names the check, the journal logs
+`ship-refused`, and `POST …/integration-pr` (the Pull requests tab's roll-up
+PR button) ships it anyway;
 `GET /api/projects/:id/github` is the Pull requests tab's GitHub side (the repo, the integration branch, `integrationBase`/`baseBranch`, the open PRs that belong to the project, each with a Diff tab link).
 
 **Stacking** (`app/utils/stacking.ts`, `server/utils/integrationBase.ts`): a
@@ -521,7 +526,9 @@ full|light` — only a run plan's merge step can ask for the light check, see
 run plans below; a PR it couldn't land pauses the loop;
 a red tip's fix tickets, labelled `auto-loop:tip-red`, are fixed before the
 run builds on the tip — at most `TIP_FIX_ROUNDS_MAX` = 2 rounds, then the
-pause `tip-red`) →
+pause `tip-red`; a sweep silent past `MERGE_STALL_MS` pauses `phase-stalled`,
+and Retry step applies a report that landed meanwhile, or sweeps again even
+over PRs that all landed — the step never finishes without a report) →
 2-reviewer consensus review on Opus 5.5 high (`reviewers: 2, consensus:
 {projectKey, loop}`; `AUTO_REVIEW_RUNNER`) → implement (3 at once) + merge the
 agreed findings → next loop.

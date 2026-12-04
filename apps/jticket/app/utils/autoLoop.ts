@@ -71,7 +71,10 @@
 // (a merge sweep, a review, a slice or outcome report) have phaseStall:
 // silent past JOB_STALL_MS / REVIEW_STALL_MS → the loop pauses
 // ('phase-stalled') and Retry step runs it again — a lost session costs
-// minutes, not a night.
+// minutes, not a night. A sweep is only ever late, never skipped: a report
+// that lands while the run stands paused is applied on Retry as if it came on
+// time, and with none Retry sweeps again — even when every PR has landed,
+// since the tip check is what it never reported (`resweep`).
 //
 // The tip check: tickets run only the checks their own change needs; the
 // codebase's full gate runs once per merge sweep, on the merged integration
@@ -83,6 +86,12 @@
 // its fix phase (fixing → merging-fixes, arch-fixing → arch-merging) and
 // sweeps again. TIP_FIX_ROUNDS_MAX rounds a step or loop, then the run
 // pauses ('tip-red') rather than chase a tip that won't go green.
+//
+// The tip's last merge report outlives its phase (`tipGate`), and the push
+// that ends a run reads it: a tip whose last report is not green — red,
+// skipped, or with no check — is not pushed (shipBlocker). The run still
+// ends; the strip and the journal ('ship-refused') say why, and the Pull
+// requests tab's roll-up PR button ships it anyway.
 //
 // How much the check runs is the sweep's level (sweepVerify): 'full' — the
 // whole gate — for the plain loop, a review's fix merges, and a plan's merge
@@ -273,7 +282,7 @@ export type AutoPauseReason =
   | 'no-branch'
   /** ORCHESTRATOR_MAX_RUNS orchestrators in a row went away with tickets open — Retry step starts a fresh one. */
   | 'orchestrator-failed'
-  /** A merge sweep, review, slice or outcome report went silent past its stall limit (phaseStall) — Retry step runs it again. */
+  /** A merge sweep, review, slice or outcome report went silent past its stall limit (phaseStall) — Retry step runs it again (a sweep that reported meanwhile is applied instead). */
   | 'phase-stalled'
   /** The merge sweep found the integration tip red and the run's fix rounds are spent (or it filed no fix ticket) — Retry step carries on from the tip as it is. */
   | 'tip-red'
@@ -561,6 +570,14 @@ export interface AutoLoop {
   tipTickets: string[]
   /** How many times this step (or loop) has gone back to fix a red tip — see TIP_FIX_ROUNDS_MAX. */
   tipRounds: number
+  /**
+   * Retry step after the sweep out went silent with no report: the sweep runs
+   * again even when every PR has landed, for the tip check it never reported.
+   * Cleared by the next report, or a new phase.
+   */
+  resweep: boolean
+  /** The integration tip's last merge report — what the push at the run's end reads (shipBlocker). The branch's, not the run's: every later run carries it. */
+  tipGate: TipGate | null
   /** Run plan: the PRs light merge steps landed since the last full gate — the next full sweep is told about them (ungatedAfter). */
   ungated: string[]
   /** When jReview was asked for this loop's review ('' = not yet). */
@@ -628,6 +645,8 @@ export interface RunShipped {
   created: boolean
   /** Why not, when `ok` is false — shown on the strip beside the way to retry. */
   why: string
+  /** The push was never tried: the tip's last merge report is not green (shipBlocker); `why` says so. Left out = it was tried. */
+  refused?: boolean
 }
 
 /**
@@ -641,7 +660,65 @@ export const shipsOnEnd = (reason: RunEndReason): boolean => reason !== 'turned-
 export function coerceShipped(raw: any): RunShipped | null {
   if (!raw || typeof raw !== 'object' || typeof raw.at !== 'string') return null
   const s = (v: unknown) => (typeof v === 'string' ? v : '')
-  return { at: raw.at, ok: raw.ok === true, branch: s(raw.branch), base: s(raw.base), url: s(raw.url), created: raw.created === true, why: s(raw.why) }
+  return { at: raw.at, ok: raw.ok === true, branch: s(raw.branch), base: s(raw.base), url: s(raw.url), created: raw.created === true, why: s(raw.why), ...(raw.refused === true ? { refused: true } : {}) }
+}
+
+/** The integration tip's last merge report, kept past its phase (`tipGate`) — and whether a sweep is out since. */
+export interface TipGate {
+  /** The integration tip when the report came in ('' = it could not be read, or no sweep has reported yet). */
+  tip: string
+  /** 'none' = the report carried no tip check (or there is no report yet). */
+  status: TipVerify['status'] | 'none'
+  scope: MergeVerify
+  summary: string
+  at: string
+  /**
+   * When a merge sweep went out that has not reported back ('' = none): it may
+   * have moved the tip under the report above, so the tip is unchecked until it
+   * reports — however the run got past it (Retry, Unlock & stop, turned off).
+   */
+  sweepOut: string
+}
+
+export function coerceTipGate(raw: any): TipGate | null {
+  if (!raw || typeof raw !== 'object' || typeof raw.at !== 'string') return null
+  const status = raw.status === 'green' || raw.status === 'red' || raw.status === 'skipped' ? raw.status : 'none'
+  return { tip: str(raw.tip), status, scope: coerceMergeVerify(raw.scope), summary: str(raw.summary), at: raw.at, sweepOut: str(raw.sweepOut) }
+}
+
+/** A merge sweep went out at `at`: the tip's gate stands as it was, marked unchecked until the sweep reports. */
+export function sweepOutGate(prev: TipGate | null, at: string): TipGate {
+  return { ...(prev ?? { tip: '', status: 'none', scope: 'full', summary: '', at }), sweepOut: at }
+}
+
+/**
+ * The tip's gate once a sweep has reported: what it said of the tip it was
+ * made on. A sweep that ran no check (skipped, or none) on a tip already seen
+ * green leaves it green — nothing landed since for it to check.
+ */
+export function tipGateAfter(prev: TipGate | null, report: AutoMergeReport, tip: string | null, at: string): TipGate {
+  const v = report.verify
+  const next: TipGate = { tip: tip ?? '', status: v?.status ?? 'none', scope: v?.scope ?? 'full', summary: v?.summary ?? '', at, sweepOut: '' }
+  const unchecked = next.status === 'skipped' || next.status === 'none'
+  return unchecked && prev?.status === 'green' && next.tip && prev.tip === next.tip ? { ...prev, sweepOut: '' } : next
+}
+
+/**
+ * Why the push that ends a run must not happen: a merge sweep went out and
+ * never reported, or the tip it would push has a last merge report that is
+ * not green — red, skipped, or with no tip check — so the roll-up PR would
+ * carry a tip nobody saw pass. null = push. No sweep ever, or a report made
+ * on another commit (the tip moved since by hand, or a sync), holds nothing:
+ * there is no report of this tip's to be red.
+ */
+export function shipBlocker(gate: TipGate | null, tip: string | null): string | null {
+  if (!gate) return null
+  if (gate.sweepOut) return `a merge sweep went out at ${gate.sweepOut} and never reported its tip check`
+  if (gate.status === 'green') return null
+  if (gate.tip && tip && gate.tip !== tip) return null
+  const said = gate.summary ? ` (${gate.summary})` : ''
+  const what = gate.status === 'red' ? 'red' : gate.status === 'skipped' ? 'skipped — no gate ran' : 'missing — the sweep reported no tip check'
+  return `the integration tip's last merge check is ${what}${said}`
 }
 
 export interface AutoWatch {
@@ -673,6 +750,8 @@ export interface AutoMergeReport {
 export const TIP_RED_LABEL = 'auto-loop:tip-red'
 /** How many times a step (or a plain loop) goes back to fix a red tip before the run pauses. */
 export const TIP_FIX_ROUNDS_MAX = 2
+/** A 'tip-red' pause's way on, as the strip shows it. */
+const TIP_RED_WAY_ON = "fix it, or Retry step carries on from the tip as it is (the run's end won't push a red tip)"
 
 export const AUTO_HISTORY_CAP = 20
 
@@ -736,6 +815,9 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     mergeReport: null,
     tipTickets: [],
     tipRounds: 0,
+    resweep: false,
+    // The branch's: every later run carries it, like finalReview.
+    tipGate: prev?.tipGate ?? null,
     // Carried step to step like lastSliceDoc (not one of stepFields), never run to run.
     ungated: [],
     reviewRequestedAt: '',
@@ -907,6 +989,8 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     mergeReport: coerceMergeReport(raw.mergeReport),
     tipTickets: strs(raw.tipTickets),
     tipRounds: Number.isInteger(raw.tipRounds) && raw.tipRounds > 0 ? raw.tipRounds : 0,
+    resweep: raw.resweep === true,
+    tipGate: coerceTipGate(raw.tipGate),
     ungated: strs(raw.ungated),
     reviewRequestedAt: str(raw.reviewRequestedAt),
     reviewKey: str(raw.reviewKey) || null,
@@ -1244,7 +1328,12 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       const next: AutoStep =
         state.phase === 'arch-merging' ? { kind: 'enterReview' } : plan ? nextStep : state.phase === 'merging' ? { kind: 'enterReview' } : endLoop
       const pending = state.prs.filter((k) => !landed(world.prs.find((p) => p.key === k)))
-      if (!state.mergeDispatchedAt) return pending.length ? { kind: 'dispatchMerge', prs: pending } : next
+      if (!state.mergeDispatchedAt) {
+        if (pending.length) return { kind: 'dispatchMerge', prs: pending }
+        // Retried after its sweep went silent: the PRs may all have landed, but
+        // the tip check never reported — the sweep runs again for it.
+        return state.resweep ? { kind: 'dispatchMerge', prs: state.prs } : next
+      }
       // The sweep says when it's finished; until then it may still be rebasing.
       if (!state.mergeReportedAt) return { kind: 'wait', pending, note: 'waiting for the merge sweep to report back' }
       if (pending.length) {
@@ -1264,11 +1353,11 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
         const red = verify.tickets.filter((k) => ticket(k) && !finished(ticket(k))).sort(byKey)
         const said = verify.summary ? `: ${verify.summary}` : ''
         if (!red.length && !verify.tickets.length) {
-          return { kind: 'pause', reason: 'tip-red', detail: `the merge sweep found the integration tip red and filed no fix ticket${said} — fix it, or Retry step carries on from the tip as it is` }
+          return { kind: 'pause', reason: 'tip-red', detail: `the merge sweep found the integration tip red and filed no fix ticket${said} — ${TIP_RED_WAY_ON}` }
         }
         if (red.length) {
           if (state.tipRounds >= TIP_FIX_ROUNDS_MAX) {
-            return { kind: 'pause', reason: 'tip-red', detail: `the integration tip is still red after ${state.tipRounds} fix round${state.tipRounds === 1 ? '' : 's'} (${red.join(', ')} open)${said} — fix it, or Retry step carries on from the tip as it is` }
+            return { kind: 'pause', reason: 'tip-red', detail: `the integration tip is still red after ${state.tipRounds} fix round${state.tipRounds === 1 ? '' : 's'} (${red.join(', ')} open)${said} — ${TIP_RED_WAY_ON}` }
           }
           // A plain loop's review is next and has a fix phase of its own: the
           // tickets ride along with its findings (enterReview keeps them).
@@ -1673,7 +1762,7 @@ export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
     case 'merging-fixes':
     case 'arch-merging':
       return state.mergeDispatchedAt && !state.mergeReportedAt && age > MERGE_STALL_MS
-        ? pause(`the merge sweep was dispatched ${mins} ago and has not reported back — Retry step sweeps again`)
+        ? pause(`the merge sweep was dispatched ${mins} ago and has not reported back — Retry step applies its report if one lands meanwhile, or sweeps again`)
         : null
     case 'reviewing':
     case 'arch-reviewing':
@@ -1856,6 +1945,7 @@ export function stepFields(s: AutoLoop): Partial<AutoLoop> {
     mergeReport: s.mergeReport,
     tipTickets: s.tipTickets,
     tipRounds: s.tipRounds,
+    resweep: s.resweep,
     reviewRequestedAt: s.reviewRequestedAt,
     reviewKey: s.reviewKey,
     archReviewKey: s.archReviewKey,
@@ -2141,7 +2231,12 @@ export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<Aut
 /**
  * Retry step: clear a pause and let the current step run again. Tickets the
  * loop dispatched that nobody ever claimed (still todo, unassigned) are handed
- * to herdr again; a sweep or review that never got going is re-asked.
+ * to herdr again; a sweep or review that never got going is re-asked. A sweep
+ * paused for going silent is the exception twice over: a report it sent while
+ * the run stood paused is kept and applied as if it came on time (red: its
+ * fix tickets are worked), and with none it is swept again even when every PR
+ * has landed (`resweep`) — the step never finishes on a sweep that didn't
+ * report.
  */
 export function retryStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, at = new Date().toISOString()): AutoLoop {
   // The phase's clock restarts with it, or the stall watchdog would pause it again at once.
@@ -2161,7 +2256,9 @@ export function retryStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, at
     delete next.watch[k]
   }
   if (keys.length) next.orchestrators = state.orchestrators.map((o) => ({ ...o, runs: 0 }))
-  if (isMergePhase(state.phase)) {
+  if (isMergePhase(state.phase) && !(state.paused?.reason === 'phase-stalled' && state.mergeReportedAt)) {
+    // A sweep that was out and never reported owes its tip check: it runs again even over PRs that all landed.
+    next.resweep = state.resweep || (!!state.mergeDispatchedAt && !state.mergeReportedAt)
     next.mergeDispatchedAt = ''
     next.mergeReportedAt = ''
     next.mergeReport = null

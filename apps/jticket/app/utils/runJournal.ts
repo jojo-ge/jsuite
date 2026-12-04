@@ -61,6 +61,8 @@ export type RunEventKind =
   | 'report-reported'
   /** The run's end pushed the integration branch and opened (or found) its roll-up PR; `data.ok` false = it couldn't, `data.why`. */
   | 'run-shipped'
+  /** The run's end pushed nothing: the tip's last merge report is not green (shipBlocker) — `detail` names the check; `data.tipGate` is the report. */
+  | 'ship-refused'
 
 export interface RunEvent {
   at: string
@@ -186,8 +188,10 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
       ev('loop-finished', { loop: last.loop, data: { tickets: last.tickets, fixTickets: last.fixTickets, forced: last.forced ?? [], reviewKey: last.reviewKey, startedAt: last.startedAt, endedAt: last.endedAt, ms: msBetween(last.startedAt, last.endedAt) } }, before!)
     }
     finalEnded(before)
-    // The push that ended it (rollupPr.ts) lands in the same save as the end.
-    if (after.shipped) {
+    // The push that ended it (rollupPr.ts) lands in the same save as the end — or its refusal, with why.
+    if (after.shipped?.refused) {
+      ev('ship-refused', { detail: after.shipped.why, data: { branch: after.shipped.branch, why: after.shipped.why, tipGate: after.tipGate } }, before!)
+    } else if (after.shipped) {
       const s = after.shipped
       ev('run-shipped', { detail: s.ok ? s.url || s.why : s.why, data: { ok: s.ok, branch: s.branch, base: s.base, url: s.url, created: s.created, why: s.why } }, before!)
     }

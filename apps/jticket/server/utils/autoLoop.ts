@@ -69,6 +69,9 @@ import {
   isTicketFinished,
   adoptQueueSession,
   queueByHand,
+  shipBlocker,
+  sweepOutGate,
+  tipGateAfter,
 } from '../../app/utils/autoLoop'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
@@ -123,7 +126,7 @@ function pause(projectId: string, reason: AutoPause['reason'], detail: string) {
 const errText = (err: any) => String(err?.statusMessage ?? err?.data?.message ?? err?.message ?? err).slice(0, 300)
 
 /** The integration branch tip, or null when there's no repo / branch to resolve. */
-async function integrationTip(project: Project): Promise<string | null> {
+export async function integrationTip(project: Project): Promise<string | null> {
   const branch = project.integrationBranch.trim()
   if (!branch || !project.repo.trim()) return null
   try {
@@ -413,6 +416,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
           mergeDispatchedAt: '',
           mergeReportedAt: '',
           mergeReport: null,
+          resweep: false,
           tipTickets: [],
           tipRounds: 0,
           reviewRequestedAt: '',
@@ -456,6 +460,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
         auto.mergeDispatchedAt = ''
         auto.mergeReportedAt = ''
         auto.mergeReport = null
+        auto.resweep = false
       })
       return
 
@@ -480,6 +485,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
         auto.mergeDispatchedAt = ''
         auto.mergeReportedAt = ''
         auto.mergeReport = null
+        auto.resweep = false
       })
       return
 
@@ -819,10 +825,12 @@ async function dispatchMerge(projectId: string, prs: string[]) {
     if (!auto.enabled || auto.paused || auto.mergeDispatchedAt) return false
     // The level is fixed here: a stop asked for while the sweep is out doesn't change what it was told to run.
     const level = sweepVerify(auto)
-    prompt = `${mergeSweepPrompt(store, p, prs)} ${mergeReportInstruction(p.key, { level, ungated: auto.ungated })}`
+    prompt = `${mergeSweepPrompt(store, p, prs)} ${mergeReportInstruction(p.key, { level, ungated: auto.ungated, resweep: auto.resweep })}`
     project = p
     auto.mergeVerify = level
     auto.mergeDispatchedAt = now()
+    // Until it reports, the tip is unchecked — whatever happens to the run meanwhile.
+    auto.tipGate = sweepOutGate(auto.tipGate, auto.mergeDispatchedAt)
   })
   if (!state?.enabled || !project) return
   try {
@@ -1073,7 +1081,11 @@ export function forceCloseTicket(store: Store, project: Project, key: string, re
  * is finished. One line — herdr submits the prompt as typed input.
  */
 export function mergeReportInstruction(projectKey: string, check: TipCheck = {}): string {
+  const again = check.resweep
+    ? `An earlier sweep of these PRs went silent before it reported back, so this one runs again: a PR that is already merged is done — do not merge it again — and the tip check still has to run, even if you merge nothing. `
+    : ''
   return (
+    again +
     `${tipVerifyInstruction(projectKey, check)} ` +
     `When you are finished — every PR merged or stopped on, and the tip checked — report back to jTicket's auto loop: ` +
     `POST http://localhost:43000/api/projects/${projectKey}/auto/merge-report with JSON {"unmerged": [{"pr": "<PR key>", "reason": "<why it did not land>"}], "verify": {"status": "green" | "red" | "skipped", "summary": "<what you ran and how it went>", "tickets": ["<the fix tickets you filed, when red>"]}} ` +
@@ -1085,6 +1097,8 @@ export function mergeReportInstruction(projectKey: string, check: TipCheck = {})
 export interface TipCheck {
   level?: MergeVerify
   ungated?: string[]
+  /** A sweep of the same PRs went silent and the run was retried (`resweep`): some may have landed already, and the check runs all the same. */
+  resweep?: boolean
 }
 
 /**
@@ -1106,7 +1120,7 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
       `No whole suite: no full unit, backend, frontend or end-to-end run, and not the codebase's verification sweep unless it can be narrowed to exactly that. Wait for what you run to finish. ` +
       `A failure that passes when its file is run again on its own is a load flake: say so in the summary, and do not count it. ` +
       red('the PRs you just merged') +
-      `If nothing merged, or the codebase has none of these checks, the status is "skipped" and the summary says why.`
+      `If ${check.resweep ? '' : 'nothing merged, or '}the codebase has none of these checks, the status is "skipped" and the summary says why.`
     )
   }
   const ungated = [...new Set(check.ungated ?? [])]
@@ -1118,15 +1132,19 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
     owed +
     `A failure that passes when its file is run again on its own is a load flake: say so in the summary, and do not count it. ` +
     red(ungated.length ? `the PRs (the ones you just merged, or ${ungated.join(', ')})` : 'the PRs you just merged') +
-    `If nothing merged, or you can find no gate to run, the status is "skipped" and the summary says why.`
+    `If ${check.resweep ? '' : 'nothing merged, or '}you can find no gate to run, the status is "skipped" and the summary says why.`
   )
 }
 
 /**
  * The sweep's "I'm finished" (POST /api/projects/:id/auto/merge-report).
  * Throws 409 when no sweep is waiting on a report; a repeat report is a no-op.
+ * A report that lands while the run stands paused for a stalled sweep is
+ * recorded all the same: Retry step applies it (retryStep). `tip` is the
+ * integration tip as the report came in — what its check was made on, kept
+ * as the tip's gate for the push at the run's end (shipBlocker).
  */
-export function recordMergeReport(project: Project, raw: unknown): AutoLoop {
+export function recordMergeReport(project: Project, raw: unknown, tip: string | null = null): AutoLoop {
   const auto = project.auto
   const sweeping = auto?.enabled && isMergePhase(auto.phase) && !!auto.mergeDispatchedAt
   if (!auto || !sweeping) {
@@ -1140,6 +1158,8 @@ export function recordMergeReport(project: Project, raw: unknown): AutoLoop {
   const level = auto.mergeVerify || 'full'
   if (auto.mergeReport.verify) auto.mergeReport.verify.scope = level
   auto.ungated = ungatedAfter(auto, level, auto.mergeReport)
+  auto.tipGate = tipGateAfter(auto.tipGate, auto.mergeReport, tip, auto.mergeReportedAt)
+  auto.resweep = false
   project.updatedAt = auto.mergeReportedAt
   return auto
 }
@@ -1147,11 +1167,16 @@ export function recordMergeReport(project: Project, raw: unknown): AutoLoop {
 async function dispatchReport(projectId: string) {
   let prompt = ''
   let project = undefined as Project | undefined
+  // The tip the run's end would push (git, so read before the write).
+  const p0 = findProject(loadStore(), projectId)
+  const tip = p0 ? await integrationTip(p0) : null
   const state = updateAuto(projectId, (auto, store, p) => {
     if (!auto.enabled || auto.paused || auto.reportDispatchedAt) return false
     const ticketOf = new Map(store.tickets.map((t) => [t.id, t]))
     prompt = outcomeReportPrompt({
       project: p,
+      // A tip that isn't green won't be pushed: the report says so, for whoever ships it anyway.
+      tipNotGreen: shipBlocker(auto.tipGate, tip),
       existingDoc: outcomeDocOf(store.docs, p.id)?.key ?? null,
       sliceDocs: store.docs.filter((d) => d.projectId === p.id && d.labels.includes(SLICE_LABEL)).map((d) => d.key),
       merged: store.prs

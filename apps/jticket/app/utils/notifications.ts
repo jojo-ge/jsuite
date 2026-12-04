@@ -71,7 +71,7 @@ export interface SnapProject {
   wait: string[]
   /** Why the last run ended ('' = none has). */
   ended: string
-  shipped: { ok: boolean; url: string; created: boolean; why: string } | null
+  shipped: { ok: boolean; url: string; created: boolean; why: string; refused?: boolean } | null
 }
 
 export interface SnapTicket {
@@ -126,7 +126,7 @@ export function noticeSnapshot(projects: readonly SnapshotProjectInput[], ticket
         pause: on && auto!.paused ? { reason: auto!.paused.reason, detail: auto!.paused.detail } : null,
         wait: on ? [...(humanWait(auto, worldOf(p))?.tickets ?? [])] : [],
         ended: auto?.ended?.reason ?? '',
-        shipped: auto?.shipped ? { ok: auto.shipped.ok, url: auto.shipped.url, created: auto.shipped.created, why: auto.shipped.why } : null,
+        shipped: auto?.shipped ? { ok: auto.shipped.ok, url: auto.shipped.url, created: auto.shipped.created, why: auto.shipped.why, refused: auto.shipped.refused } : null,
       }
     }),
     tickets: tickets.map((t) => ({
@@ -165,7 +165,7 @@ const RUN_END: Record<string, string> = {
 
 function runEndDetail(p: SnapProject): string {
   const s = p.shipped
-  const push = !s ? '' : s.ok ? (s.url ? `Roll-up PR ${s.created ? 'opened' : 'updated'}.` : 'Branch pushed.') : `The push failed: ${s.why}`
+  const push = !s ? '' : s.ok ? (s.url ? `Roll-up PR ${s.created ? 'opened' : 'updated'}.` : 'Branch pushed.') : s.refused ? `Not pushed: ${s.why}` : `The push failed: ${s.why}`
   return [RUN_END[p.ended] ?? 'The run ended.', push].filter(Boolean).join(' ')
 }
 
