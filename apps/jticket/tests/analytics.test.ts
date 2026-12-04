@@ -169,7 +169,7 @@ describe('rollup helpers', () => {
 
   it('measures overlap inflation across heavy runs', () => {
     const run = (at: number, sec: number, scope: 'whole' | 'filtered' = 'whole') =>
-      ({ toolUseId: 'x', at: T(at), endAt: T(at + sec), wallMs: sec * 1000, category: 'test', rule: 'vitest', runner: 'vitest', scope, command: 'pnpm test', passed: true, timedOut: false, background: false, reportedMs: null, files: null, tests: null, failed: null, hidden: false, sessionId: 's', ticketKey: 'T', projectKey: 'P', repo: REPO }) as any
+      ({ toolUseId: 'x', at: T(at), endAt: T(at + sec), wallMs: sec * 1000, category: 'test', rule: 'vitest', runner: 'vitest', scope, command: 'pnpm test', passed: true, timedOut: false, background: false, reportedMs: null, files: null, tests: null, failed: null, waitedMs: 0, sessionId: 's', ticketKey: 'T', projectKey: 'P', repo: REPO }) as any
     const v = concurrencyView([run(0, 100), run(50, 100), run(1000, 30)])
     expect(v.peak).toBe(2)
     expect(v.inflation).toEqual({ overlappedMs: 100_000, aloneMs: 30_000, overlapped: 2, alone: 1 })

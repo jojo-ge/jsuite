@@ -15,8 +15,10 @@
 // has to match there — at the program word, not somewhere in its arguments.
 // A runner's name in a commit message, a `jt set … resolution=` text, a log
 // file handed to cat/perl/wc, or a script made executable with chmod is not a
-// run; neither is a loop that waits on a gate's log (the wait shows up as a
-// slow call instead).
+// run, and neither is a `git commit`, whatever its hook printed. A loop that
+// waits on a run (`until grep -q … sweep.log; do sleep 10; done`, `while pgrep
+// -f bin/check`) is not a run of its own: its wait is added to the run it
+// waits on (`verificationRunsOf`).
 //
 // Rules are data (regex sources), so a codebase can add its own in Codebase
 // settings; the defaults cover the usual runners. Everything here is a
@@ -60,8 +62,8 @@ export interface VerificationRun {
   files: number | null
   tests: number | null
   failed: number | null
-  /** Verification that ran inside something else — a pre-commit hook on `git commit`. */
-  hidden: boolean
+  /** Time spent in wait loops on this run after it was launched (already in `wallMs`). */
+  waitedMs: number
 }
 
 /** First match wins, so the specific (e2e, guards) sit above the general (test). */
@@ -69,6 +71,7 @@ export const DEFAULT_VERIFICATION_RULES: VerificationRule[] = [
   { id: 'playwright', category: 'e2e', pattern: String.raw`\bplaywright\s+test\b|\btest:e2e\b|\be2e\b.*\btest\b|\bcypress\s+run\b` },
   { id: 'vitest-e2e-config', category: 'e2e', pattern: String.raw`\bvitest\b.*\s-c\s+\S*e2e` },
   { id: 'bin-e2e', category: 'e2e', pattern: String.raw`(^|[\s/])bin/(test[-_])?e2e\b` },
+  { id: 'tnt-sweep', category: 'guards', pattern: String.raw`(^|[\s/])tnt\s+verification-sweep\b` },
   { id: 'guards', category: 'guards', pattern: String.raw`(^|[\s/])bin/check(\.ts|\.js|\.mjs)?\b|\bpnpm\s+(run\s+)?check\b|\bnpm\s+run\s+check\b` },
   { id: 'typecheck', category: 'typecheck', pattern: String.raw`\b(vue-)?tsc\b|\bnuxi\s+typecheck\b|\btypecheck\b|\bmypy\b|\bpyright\b` },
   { id: 'lint', category: 'lint', pattern: String.raw`\beslint\b|\bbiome\s+(check|lint)\b|\bruff\s+(check|format)\b|\bprettier\b.*--check|\boxlint\b|\bgolangci-lint\b|\bclippy\b|\bpnpm\s+(run\s+)?lint\b|\bnpm\s+run\s+lint\b` },
@@ -86,10 +89,6 @@ export const DEFAULT_VERIFICATION_RULES: VerificationRule[] = [
 const FILTER_FLAGS = /(^|\s)(-t|-g|-k|--testNamePattern|--grep|--changed|--related|--only|--filter|--spec|--file)(\s|=|$)/
 const PATH_ARG = /(^|\s)(\.\/|\/)?[\w@./-]+\.(test|spec)\.[cm]?[jt]sx?(\s|$)|(^|\s)(\.\/)?[\w./-]*(tests?|__tests__|spec)\/[\w./-]+(\s|$)|(^|\s)(\.\/)?[\w./-]*test_[\w]+\.py(\s|$)/
 const TIMEOUT_TEXT = /Command timed out after|\btimed out\b.*\b(after|ms|s)\b|exit code 124\b/i
-// `git commit`, `git -C dir -c k=v commit` — the subcommand, not a path that ends in "commit" (.husky/pre-commit).
-const COMMIT = /\bgit\b(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?))*\s+commit\b/
-const HOOK_MARKERS = /husky|lint-staged|pre-commit|Test Files|Tests:|passed in [\d.]+s|✖ \d+ problems?/
-const HIDDEN_COMMIT_MS = 5000
 
 /** Strip `cd x && ` / `cd x; ` prefixes and env assignments so rules see the verb. */
 export function commandVerb(command: string): string {
@@ -321,69 +320,50 @@ function invokes(c: CompiledRule, inv: Invocation): boolean {
 }
 
 /**
- * Classify one tool call. Returns null for anything that isn't a Bash
- * verification run (or a commit that hid one).
+ * Classify one tool call. Returns null for anything that isn't a Bash call
+ * invoking a known runner.
  */
 export function classifyVerification(call: TranscriptToolCall, compiled = compileRules(DEFAULT_VERIFICATION_RULES)): VerificationRun | null {
   if (call.name !== 'Bash') return null
   const command = typeof call.input.command === 'string' ? call.input.command : ''
   if (!command) return null
-  const verb = commandVerb(command)
-  const output = call.resultText
-  const timedOut = TIMEOUT_TEXT.test(output)
+  if (isWaitLoop(command)) return null
 
   // Rule order decides (the specific sit above the general); within a rule, the first command that invokes it.
   const invocations = commandInvocations(command)
-  let match: { rule: VerificationRule; re: RegExp } | null = null
-  let ran: Invocation | null = null
   for (const c of compiled) {
     const inv = invocations.find((i) => invokes(c, i))
-    if (inv) {
-      match = c
-      ran = inv
-      break
-    }
+    if (inv) return runOf(call, command, c.rule, inv)
   }
-  let hidden = false
-  if (!match && COMMIT.test(verb)) {
-    // A slow commit, or one whose output reads like a runner: a hook ran verification.
-    const slow = (call.durationMs ?? 0) >= HIDDEN_COMMIT_MS
-    if (!(slow || HOOK_MARKERS.test(output))) return null
-    const cat = /Test Files|Tests:|passed in [\d.]+s/.test(output) ? 'test' : /eslint|✖ \d+ problems?|lint-staged|prettier/i.test(output) ? 'lint' : 'guards'
-    match = { rule: { id: 'pre-commit', category: cat as VerificationCategory, pattern: '' }, re: COMMIT }
-    hidden = true
-  }
-  if (!match) return null
+  return null
+}
 
-  // What ran: the invocation the rule fired on (a hidden hook has only the commit itself — its message says nothing about the run).
-  const commit = hidden ? shellSegments(command).find((seg) => COMMIT.test(seg)) : undefined
-  const ranText = ran?.text ?? blankQuotes(commit ?? verb)
+function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule, ran: Invocation | null): VerificationRun {
+  const output = call.resultText
+  const timedOut = TIMEOUT_TEXT.test(output)
+  const ranText = ran?.text ?? commandVerb(command)
   const summary = parseRunnerOutput(output)
   const runner = summary.runner || runnerFromCommand(ranText)
   const errored = call.isError || /\b(FAIL|failed)\b/.test(summary.statusLine ?? '')
   let passed: boolean | null = null
   if (summary.failed !== null) passed = summary.failed === 0 && !call.isError
-  else if (call.resultAt) passed = !call.isError && !timedOut
+  else if (call.resultAt && !call.background) passed = !call.isError && !timedOut
   if (timedOut) passed = false
 
-  let scope: VerificationScope = 'unknown'
-  const filteredByCommand = FILTER_FLAGS.test(ranText) || PATH_ARG.test(ranText)
-  if (filteredByCommand) scope = 'filtered'
-  else if (match.rule.category === 'test' || match.rule.category === 'e2e') scope = 'whole'
-  else scope = 'whole'
+  let scope: VerificationScope = FILTER_FLAGS.test(ranText) || PATH_ARG.test(ranText) ? 'filtered' : 'whole'
   // The output outranks the command: a "whole" run that touched one file was filtered.
-  if (scope === 'whole' && summary.files !== null && summary.files <= 1 && (match.rule.category === 'test' || match.rule.category === 'e2e')) scope = 'filtered'
+  if (scope === 'whole' && summary.files !== null && summary.files <= 1 && (rule.category === 'test' || rule.category === 'e2e')) scope = 'filtered'
 
   return {
     toolUseId: call.id,
     at: call.at,
     wallMs: call.durationMs,
-    category: match.rule.category,
-    rule: match.rule.id,
+    category: rule.category,
+    rule: rule.id,
     runner,
     scope,
-    // The segment that ran it — for a hidden hook, the commit — not the cd/env/heredoc chain around it.
-    command: focusCommand(ran?.segment ?? commit ?? command, runner) || command.slice(0, 300),
+    // The segment that ran it, not the cd/env/heredoc chain around it.
+    command: focusCommand(ran?.segment ?? command, runner) || command.slice(0, 300),
     passed: errored && passed === null ? false : passed,
     timedOut,
     background: call.background,
@@ -391,8 +371,135 @@ export function classifyVerification(call: TranscriptToolCall, compiled = compil
     files: summary.files,
     tests: summary.tests,
     failed: summary.failed,
-    hidden,
+    waitedMs: 0,
   }
+}
+
+// ── Wait loops ──────────────────────────────────────────────────────────────
+
+/** `until …; do sleep N; done`, `while pgrep …; do sleep N; done`: a line that polls for something else to finish. */
+export function isWaitLoop(command: string): boolean {
+  const segs = shellSegments(command)
+  return segs.some((seg) => /^(?:until|while)\s/.test(seg)) && segs.some((seg) => /^(?:do\s+)?sleep\s/.test(seg))
+}
+
+const LOG_WORD = /^[\w@./~$-]*[\w-]\.(?:log|out|txt|output)$/
+const baseName = (p: string) => p.replace(/^.*\//, '')
+
+/** The files a run writes its output to: its redirects and `tee`s, and the output file a background call was given. */
+function outputFiles(call: TranscriptToolCall): string[] {
+  const command = typeof call.input.command === 'string' ? call.input.command : ''
+  const out: string[] = []
+  for (const seg of shellSegments(command)) {
+    const words = shellWords(seg).map(unquote)
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i]!
+      const glued = /^(?:\d*|&)>>?(.+)$/.exec(w)
+      if (glued && !glued[1]!.startsWith('&')) out.push(glued[1]!)
+      else if (/^(?:\d*|&)>>?$/.test(w) && words[i + 1]) out.push(words[++i]!)
+      else if (w === 'tee') {
+        while (words[i + 1]?.startsWith('-')) i++
+        if (words[i + 1]) out.push(words[++i]!)
+      }
+    }
+  }
+  const bg = /Output is being written to:\s*(\S+)/.exec(call.resultText)
+  if (bg) out.push(bg[1]!)
+  return out.filter((f) => f && f !== '/dev/null').map(baseName)
+}
+
+/** What a wait loop polls: the log files it reads, and the commands its `pgrep -f` / `ps | grep` patterns name. */
+function waitTargets(command: string): { files: string[]; patterns: string[] } {
+  const files: string[] = []
+  const patterns: string[] = []
+  const segs = shellSegments(command)
+  for (let s = 0; s < segs.length; s++) {
+    const words = shellWords(segs[s]!).map(unquote)
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i]!
+      if (LOG_WORD.test(w)) files.push(baseName(w))
+      if (w === 'pgrep' || (w === 'grep' && /^(?:ps|pgrep)\b/.test(segs[s - 1] ?? ''))) {
+        const pat = words.slice(i + 1).find((x) => !x.startsWith('-') && !/^>/.test(x))
+        if (pat) patterns.push(pat)
+      }
+    }
+  }
+  return { files, patterns }
+}
+
+/**
+ * Every verification run in a session's calls, in order. A wait loop is never
+ * a run of its own: its wait counts toward the run it waits on — the latest
+ * earlier run writing the log it polls, else the latest earlier run of the
+ * runner its `pgrep` pattern names, else (nothing launched in sight) a run of
+ * that named runner made from the loop itself. The loop's output fills in what
+ * a backgrounded run never printed (counts, pass/fail). `folded` holds the
+ * wait loops' call ids.
+ */
+export function verificationRunsOf(calls: TranscriptToolCall[], compiled = compileRules(DEFAULT_VERIFICATION_RULES)): { runs: VerificationRun[]; byCall: Map<string, VerificationRun>; folded: Set<string> } {
+  const runs: VerificationRun[] = []
+  const byCall = new Map<string, VerificationRun>()
+  const folded = new Set<string>()
+  const written: { run: VerificationRun; files: string[] }[] = []
+  for (const call of calls) {
+    if (call.name !== 'Bash') continue
+    const command = typeof call.input.command === 'string' ? call.input.command : ''
+    if (!command) continue
+    if (!isWaitLoop(command)) {
+      const run = classifyVerification(call, compiled)
+      if (run) {
+        runs.push(run)
+        byCall.set(call.id, run)
+        written.push({ run, files: outputFiles(call) })
+      }
+      continue
+    }
+    const { files, patterns } = waitTargets(command)
+    let target = [...written].reverse().find((w) => w.files.some((f) => files.includes(f)))?.run
+    let named: { rule: VerificationRule; inv: Invocation } | null = null
+    if (!target) {
+      for (const pat of patterns) {
+        const invs = commandInvocations(pat)
+        const c = compiled.find((c) => invs.some((i) => invokes(c, i)))
+        if (c) {
+          named = { rule: c.rule, inv: invs.find((i) => invokes(c, i))! }
+          break
+        }
+      }
+      if (named) target = [...runs].reverse().find((r) => r.rule === named!.rule.id)
+    }
+    if (target) {
+      const w = call.durationMs ?? 0
+      target.waitedMs += w
+      target.wallMs = (target.wallMs ?? 0) + w
+      absorbOutput(target, call)
+      folded.add(call.id)
+      byCall.set(call.id, target)
+    } else if (named) {
+      const run = runOf(call, named.inv.text, named.rule, named.inv)
+      run.waitedMs = call.durationMs ?? 0
+      runs.push(run)
+      folded.add(call.id)
+      byCall.set(call.id, run)
+    }
+  }
+  return { runs, byCall, folded }
+}
+
+/** A wait loop that tails the log hands back the runner's summary the backgrounded launch never saw. */
+function absorbOutput(run: VerificationRun, loop: TranscriptToolCall) {
+  const summary = parseRunnerOutput(loop.resultText)
+  if (summary.runner && !run.runner) run.runner = summary.runner
+  if (run.files === null) run.files = summary.files
+  if (run.tests === null) run.tests = summary.tests
+  if (run.reportedMs === null) run.reportedMs = summary.durationMs
+  if (summary.failed !== null) {
+    run.failed = summary.failed
+    run.passed = summary.failed === 0
+  } else if (run.passed === null && /\[exit (\d+)\]/.test(loop.resultText)) {
+    run.passed = /\[exit 0\]/.test(loop.resultText)
+  }
+  if (TIMEOUT_TEXT.test(loop.resultText)) run.timedOut = true
 }
 
 interface RunnerSummary {
@@ -468,6 +575,7 @@ export function parseRunnerOutput(out: string): RunnerSummary {
 function runnerFromCommand(verb: string): string {
   const m = /\b(vitest|jest|pytest|playwright|cypress|eslint|biome|ruff|prettier|tsc|vue-tsc|mypy|pyright|cargo|go)\b/.exec(verb)
   if (m) return m[1]!
+  if (/(?:^|[\s/])tnt\s+verification-sweep\b/.test(verb)) return 'tnt verification-sweep'
   // A codebase's own script is its own runner: bin/check, bin/test-fe.
   const script = /(?:^|[\s/])(bin\/(?:check|(?:test[-_])?e2e|test(?:[-_][\w-]+)?))\b/.exec(verb)
   return script ? script[1]! : ''

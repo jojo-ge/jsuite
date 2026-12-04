@@ -72,7 +72,7 @@ const totalMs = computed(() => Object.values(props.profile.byCategory).reduce((a
         <dt class="text-muted">Failed runs</dt><dd class="tabular-nums">{{ fmtNum(profile.failed) }}</dd>
         <dt class="text-muted">Timed out</dt><dd class="tabular-nums">{{ fmtNum(profile.timedOut) }}</dd>
         <dt class="text-muted">Same command re-run</dt><dd class="tabular-nums">{{ fmtNum(profile.repeated) }}</dd>
-        <dt class="text-muted">Hidden in commits / hooks</dt><dd class="tabular-nums">{{ fmtNum(profile.hidden) }}</dd>
+        <dt class="text-muted">Waited on in loops</dt><dd class="tabular-nums">{{ fmtDuration(profile.waitedMs ?? 0) }}</dd>
       </dl>
     </div>
 
