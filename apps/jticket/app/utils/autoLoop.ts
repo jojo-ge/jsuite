@@ -838,6 +838,28 @@ export const REVIEW_STALL_MS = 90 * 60_000
 /** Marks the ticket the watchdog files for work a closed ticket left behind. */
 export const CARRYOVER_LABEL = 'auto-loop:carryover'
 
+/** The state one merge sweep keeps — what a new phase starts afresh (mergeReset). */
+export type MergeState = Pick<AutoLoop, 'prs' | 'prChecks' | 'prCheckAt' | 'mergeDispatchedAt' | 'mergeReportedAt' | 'mergeReport' | 'resweep' | 'gateSweep'>
+
+/**
+ * A merge sweep's state, reset for a new phase: `prs` the sweep will land,
+ * `gateSweep` whether it is a gate sweep (nothing to merge, the full gate on
+ * the tip). Every phase change that leaves a sweep's record behind spreads
+ * this, so a new merge field is reset in one place.
+ */
+export function mergeReset(prs: string[] = [], gateSweep = false): MergeState {
+  return {
+    prs,
+    prChecks: 0,
+    prCheckAt: '',
+    mergeDispatchedAt: '',
+    mergeReportedAt: '',
+    mergeReport: null,
+    resweep: false,
+    gateSweep,
+  }
+}
+
 export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
   return {
     enabled: false,

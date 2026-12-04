@@ -75,6 +75,7 @@ import {
   shipBlocker,
   sweepOutGate,
   tipGateAfter,
+  mergeReset,
 } from '../../app/utils/autoLoop'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
@@ -430,14 +431,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
           forced: [],
           gated: [],
           orchestrators: [],
-          prs: [],
-          prChecks: 0,
-          prCheckAt: '',
-          mergeDispatchedAt: '',
-          mergeReportedAt: '',
-          mergeReport: null,
-          resweep: false,
-          gateSweep: false,
+          ...mergeReset(),
           tipTickets: [],
           tipRounds: 0,
           reviewRequestedAt: '',
@@ -475,14 +469,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       updateAuto(projectId, (auto) => {
         auto.phase = auto.phase === 'fixing' ? 'merging-fixes' : auto.phase === 'arch-fixing' ? 'arch-merging' : 'merging'
         auto.phaseStartedAt = at
-        auto.prs = step.prs
-        auto.prChecks = 0
-        auto.prCheckAt = ''
-        auto.mergeDispatchedAt = ''
-        auto.mergeReportedAt = ''
-        auto.mergeReport = null
-        auto.resweep = false
-        auto.gateSweep = false
+        Object.assign(auto, mergeReset(step.prs))
       })
       return
 
@@ -501,14 +488,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
         auto.phaseStartedAt = at
         auto.reviewRequestedAt = ''
         auto.reviewKey = null
-        auto.prs = []
-        auto.prChecks = 0
-        auto.prCheckAt = ''
-        auto.mergeDispatchedAt = ''
-        auto.mergeReportedAt = ''
-        auto.mergeReport = null
-        auto.resweep = false
-        auto.gateSweep = false
+        Object.assign(auto, mergeReset())
       })
       return
 
@@ -521,14 +501,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       updateAuto(projectId, (auto) => {
         auto.phase = 'merging-fixes'
         auto.phaseStartedAt = at
-        auto.prs = []
-        auto.prChecks = 0
-        auto.prCheckAt = ''
-        auto.mergeDispatchedAt = ''
-        auto.mergeReportedAt = ''
-        auto.mergeReport = null
-        auto.resweep = false
-        auto.gateSweep = true
+        Object.assign(auto, mergeReset([], true))
       })
       return
 

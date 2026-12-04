@@ -12,6 +12,7 @@ import {
   hitlWaitAfter,
   isMergePhase,
   MERGE_PHASES,
+  mergeReset,
   newAutoLoop,
   panesToClean,
   NO_PR_RECHECK_MS,
@@ -48,6 +49,27 @@ function world(patch: Partial<AutoWorld> = {}): AutoWorld {
   // base: null — no final review in these suites (tests/finalReview.test.ts has it).
   return { tickets: [], prs: [], tip: 'sha-base', base: null, review: null, now: Date.parse(AT), ...patch }
 }
+
+describe('mergeReset — one sweep\'s state, started afresh', () => {
+  it('clears every merge field a sweep left behind, keeping the PRs and gate flag it is given', () => {
+    const dirty = loop({
+      prs: ['PR-1'],
+      prChecks: 2,
+      prCheckAt: AT,
+      mergeDispatchedAt: AT,
+      mergeReportedAt: AT,
+      mergeReport: { unmerged: [] },
+      resweep: true,
+      gateSweep: true,
+    })
+    expect({ ...dirty, ...mergeReset(['PR-2']) }).toEqual({ ...newAutoLoop(AT), enabled: true, prs: ['PR-2'] })
+    expect(mergeReset([], true)).toMatchObject({ prs: [], gateSweep: true, mergeReport: null, resweep: false })
+  })
+  it('resets exactly the fields a fresh run starts with', () => {
+    const fresh = newAutoLoop(AT)
+    for (const [k, v] of Object.entries(mergeReset())) expect(fresh[k as keyof AutoLoop]).toEqual(v)
+  })
+})
 
 describe('planStep — idle', () => {
   it('starts a loop over the AFK frontier, in key order, based at the tip', () => {
