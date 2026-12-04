@@ -11,9 +11,9 @@
 //
 // Pure: states in, notices out. Delivery is server/utils/notify.ts.
 // See tests/notifications.test.ts.
-import { humanWait, type AutoLoop } from './autoLoop'
-import { waitsOnHuman } from './prompts'
-import type { ProjectMode } from '../composables/useTracker'
+import { hitlStandstill, humanWait, type AutoLoop } from './autoLoop'
+import { heldFromAgents, waitsOnHuman } from './prompts'
+import type { ProjectMode, TicketStatus } from '../composables/useTracker'
 
 // ── Settings ────────────────────────────────────────────────────────────────
 
@@ -69,8 +69,13 @@ export interface SnapProject {
   pause: { reason: string; detail: string } | null
   /** The open HITL tickets the phase in progress waits on (humanWait). */
   wait: string[]
-  /** Nothing else of the phase is left to run (humanWait's `only`) — told as one standstill (hitl-waiting), not ticket by ticket. */
-  waitOnly: boolean
+  /**
+   * The waited tickets the engine will tell as one standstill (hitl-waiting) a
+   * tick later — not ticket by ticket. Only those hitlStandstill covers: never a
+   * queue run's, a fix phase's, or a ticket paused by hand, which are still told
+   * one by one (standstillWait).
+   */
+  waitAsStandstill: string[]
   /** The HITL tickets the run stands still on — nothing else of it can move (auto.hitlWait). */
   stuck: string[]
   /** Why the last run ended ('' = none has). */
@@ -112,16 +117,48 @@ export interface SnapshotTicketInput {
 
 const isDone = (status: string) => status === 'done' || status === 'merged'
 
+/** A project's tickets as the engine sees them: `hitl` by waitsOnHuman (humanWait), `held` by heldFromAgents (hitlStandstill). */
+interface WorldTicket {
+  key: string
+  status: TicketStatus
+  hitl: boolean
+  held: boolean
+  paused: boolean
+}
+
+/**
+ * Of a phase's waited tickets (humanWait, `only` true), the ones the engine
+ * will record as its standstill (hitlStandstill → auto.hitlWait) — told then,
+ * as one hitl-waiting notice. Asked of hitlStandstill itself, over the
+ * engine's own idea of who holds a ticket (heldFromAgents), so the two can't
+ * drift: a queue run, a fix phase, a paused run and a ticket paused by hand
+ * are never in it, and their waits are told ticket by ticket. The frontier
+ * isn't known here and isn't needed: `only` already says nothing else of the
+ * phase is open, or the engine has said it can't move (auto.hitlWait).
+ */
+function standstillWait(auto: AutoLoop, waited: readonly string[], world: readonly WorldTicket[]): string[] {
+  const engineWorld = world.map((t) => ({ key: t.key, status: t.status, hitl: t.held, frontier: false, paused: t.paused }))
+  const still = new Set([...hitlStandstill(auto, engineWorld), ...(auto.hitlWait?.tickets ?? [])])
+  return waited.filter((k) => still.has(k))
+}
+
 /** What the store holds right now, cut down to what a notification could be about. Holds no reference into the store. */
 export function noticeSnapshot(projects: readonly SnapshotProjectInput[], tickets: readonly SnapshotTicketInput[]): NoticeSnapshot {
   // Who a ticket waits on depends on its project's mode (waitsOnHuman), so each project reads its own world.
-  const worldOf = (p: SnapshotProjectInput) =>
-    tickets.map((t) => ({ key: t.key, status: t.status as 'todo' | 'in_progress' | 'done' | 'merged', hitl: waitsOnHuman(p.mode, t) }))
+  const worldOf = (p: SnapshotProjectInput): WorldTicket[] =>
+    tickets.map((t) => ({
+      key: t.key,
+      status: t.status as TicketStatus,
+      hitl: waitsOnHuman(p.mode, t),
+      held: heldFromAgents(p.mode, t),
+      paused: !!t.labels?.includes('paused'),
+    }))
   return {
     projects: projects.map((p) => {
       const auto = p.auto ?? null
       const on = !!auto?.enabled
-      const wait = on ? humanWait(auto, worldOf(p)) : null
+      const world = on ? worldOf(p) : []
+      const wait = on ? humanWait(auto, world) : null
       return {
         id: p.id,
         key: p.key,
@@ -130,7 +167,7 @@ export function noticeSnapshot(projects: readonly SnapshotProjectInput[], ticket
         phase: auto?.phase ?? 'idle',
         pause: on && auto!.paused ? { reason: auto!.paused.reason, detail: auto!.paused.detail } : null,
         wait: [...(wait?.tickets ?? [])],
-        waitOnly: !!wait?.only,
+        waitAsStandstill: on && wait?.only ? standstillWait(auto!, wait.tickets, world) : [],
         stuck: on ? [...(auto!.hitlWait?.tickets ?? [])] : [],
         ended: auto?.ended?.reason ?? '',
         shipped: auto?.shipped ? { ok: auto.shipped.ok, url: auto.shipped.url, created: auto.shipped.created, why: auto.shipped.why, refused: auto.shipped.refused } : null,
@@ -210,10 +247,11 @@ export function storeEvents(before: NoticeSnapshot, after: NoticeSnapshot): Noti
     if (!p.on) continue
 
     const waited = new Set(was?.on ? was.wait : [])
-    // A wait on HITL tickets alone is the run standing still: the engine records it a tick later
-    // (auto.hitlWait) and it is told once, as hitl-waiting — not first ticket by ticket, then again.
-    for (const key of p.waitOnly ? [] : p.wait) {
-      if (!waited.has(key)) out.push({ kind: 'ticket-waiting', ...of(p), ticketKey: key, ticketTitle: ticketByKey.get(key)?.title ?? '', reason: '', detail: '' })
+    // A wait the engine records as its standstill a tick later (auto.hitlWait) is told once, as
+    // hitl-waiting — not first ticket by ticket, then again. Every other wait is told ticket by ticket.
+    const asStandstill = new Set(p.waitAsStandstill)
+    for (const key of p.wait) {
+      if (!waited.has(key) && !asStandstill.has(key)) out.push({ kind: 'ticket-waiting', ...of(p), ticketKey: key, ticketTitle: ticketByKey.get(key)?.title ?? '', reason: '', detail: '' })
     }
     // Standing still on the human — told when it starts, and again when a ticket joins it.
     const stuckBefore = new Set(was?.on ? (was.stuck ?? []) : [])
