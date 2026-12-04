@@ -343,6 +343,26 @@ findings}`. `DELETE /api/projects/:id/done` reopens (findings stay);
 out), `DELETE /api/projects/:id/retro` cancels. Rules
 `app/utils/projectDone.ts`, server `server/utils/projectRetro.ts`.
 
+**The retro backlog.** Every finding a codebase's retros reported, kept once
+(`store.retroFindings`, key `RF-n`; rules `app/utils/retroBacklog.ts`, server
+`server/utils/retroBacklog.ts`). A report's finding may carry `fingerprint`
+(the file and rule it names — stored as `<category>:<subject>`; left out, its
+title, never a path it mentions) and `matches` (`RF-n`, the open
+entry it is another sighting of). When the report lands each finding is
+matched — the named entry, else the one with its fingerprint, never a fixed
+one — and a match adds the project as a sighting (one per project) instead
+of a new entry (a rerun takes the project's sighting off what it no longer
+reports); `finding.backlog` = `{id, key, seenBefore}`, and the answer
+carries `backlog: {created, seenAgain}`. `GET /api/retros?repo=|project=`
+lists the open ones (`&all=1` every one, `&status=open|filed|fixed|dismissed`),
+most-seen first, each with `status`, `projects` and `ticketNow`, plus
+`counts`. Status is derived: a filed entry whose ticket is finished is
+`fixed`. `POST /api/retros/:id/ticket {project, agency?: afk|hitl}` files it
+as a `task` labelled `retro:finding` on a project of its codebase (400 for
+another codebase, 409 for a record-only, research or done project, while it
+is filed, or once fixed); `PATCH /api/retros/:id {dismissed: bool}` dismisses or restores it
+(409 while filed). The Retro tab and the **Retros** page (`/retros`) show it.
+
 **Harness capture** (mechanical — no session reports anything; its only reader
 is a done project's retro; kept under `.data/jticket/harness/` so it outlives claude's 30-day
 transcript cleanup). `GET /api/harness/journal` (`?project=`, `?run=`,

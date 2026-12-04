@@ -31,6 +31,7 @@ import { coerceDoneAt, coerceProjectRetro, type ProjectRetro } from '../../app/u
 import { cleanProjectVars, type ProjectVars } from '../../app/utils/projectVars'
 import { coerceMonitor, coerceMonitorRun, withFindingPriority, type Monitor, type MonitorRun, type TicketMonitorFinding } from '../../app/utils/monitors'
 import type { TicketPromoted } from '../../app/utils/monitorPromote'
+import { coerceRetroBacklogFinding, type RetroBacklogFinding } from '../../app/utils/retroBacklog'
 import { coerceResearch, type ProjectResearch } from '../../app/utils/research'
 import { coerceResearchOutcomes, type ResearchOutcomes } from '../../app/utils/researchOutcome'
 
@@ -418,7 +419,11 @@ export interface Store {
   // Each codebase's monitors (app/utils/monitors.ts) — the recipes; their runs
   // are projects of mode 'monitor'. Machine-local, never synced.
   monitors: Monitor[]
-  counters: { project: number; ticket: number; doc: number; pr: number; graph: number; monitor: number }
+  // Each codebase's retro backlog (app/utils/retroBacklog.ts) — every finding
+  // its projects' retros reported, kept once however often it recurs.
+  // Machine-local, never synced. Optional: absent reads as none.
+  retroFindings?: RetroBacklogFinding[]
+  counters: { project: number; ticket: number; doc: number; pr: number; graph: number; monitor: number; retroFinding?: number }
 }
 
 // ── Persistence ─────────────────────────────────────────────────────────────
@@ -438,7 +443,8 @@ function emptyStore(): Store {
     promptDefaults: {},
     graphs: [],
     monitors: [],
-    counters: { project: 0, ticket: 0, doc: 0, pr: 0, graph: 0, monitor: 0 },
+    retroFindings: [],
+    counters: { project: 0, ticket: 0, doc: 0, pr: 0, graph: 0, monitor: 0, retroFinding: 0 },
   }
 }
 
@@ -599,6 +605,8 @@ export function loadStore(): Store {
       graphs: (Array.isArray(parsed.graphs) ? parsed.graphs : []).map(coerceGraph).filter((g): g is Graph => !!g),
       // Monitors postdate everything else; absent = none set up yet.
       monitors: (Array.isArray(parsed.monitors) ? parsed.monitors : []).map(coerceMonitor).filter((m): m is Monitor => !!m),
+      // The retro backlog postdates everything else; absent = none kept yet.
+      retroFindings: (Array.isArray(parsed.retroFindings) ? parsed.retroFindings : []).map(coerceRetroBacklogFinding).filter((f): f is RetroBacklogFinding => !!f),
       counters: {
         project: parsed.counters?.project ?? 0,
         ticket: parsed.counters?.ticket ?? 0,
@@ -606,6 +614,7 @@ export function loadStore(): Store {
         pr: parsed.counters?.pr ?? 0,
         graph: parsed.counters?.graph ?? 0,
         monitor: parsed.counters?.monitor ?? 0,
+        retroFinding: parsed.counters?.retroFinding ?? 0,
       },
     }
     if (!Array.isArray(parsed.graphs)) seedGraphs(store)
@@ -677,18 +686,22 @@ export function newId(_prefix: string): string {
   return uuidv7()
 }
 
-const KEY_PREFIX: Record<'project' | 'ticket' | 'doc' | 'pr' | 'graph' | 'monitor', string> = {
+type KeyKind = 'project' | 'ticket' | 'doc' | 'pr' | 'graph' | 'monitor' | 'retroFinding'
+
+const KEY_PREFIX: Record<KeyKind, string> = {
   project: 'PROJ',
   ticket: 'TICK',
   doc: 'DOC',
   pr: 'PR',
   graph: 'G',
   monitor: 'MON',
+  retroFinding: 'RF',
 }
 
-export function nextKey(store: Store, kind: 'project' | 'ticket' | 'doc' | 'pr' | 'graph' | 'monitor'): string {
-  store.counters[kind] += 1
-  return `${KEY_PREFIX[kind]}-${store.counters[kind]}`
+export function nextKey(store: Store, kind: KeyKind): string {
+  const n = (store.counters[kind] ?? 0) + 1
+  store.counters[kind] = n
+  return `${KEY_PREFIX[kind]}-${n}`
 }
 
 export function isStatus(v: unknown): v is TicketStatus {
