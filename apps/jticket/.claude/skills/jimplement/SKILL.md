@@ -136,9 +136,13 @@ worktree behind (a refused non-interactive teardown is not a reason to skip
 it). Keep the branch — the merge sweep deletes it after merging. If teardown
 fails anyway, name the path in your report. Build only in the worktree.
 
-Standard `/implement` discipline, plus the project's own conventions — read the repo's
-`CLAUDE.md`/`AGENTS.md` and invoke whatever skills it names for the layers you're
-touching.
+Standard `/implement` discipline, plus the project's own conventions — **before the
+first edit**, read the repo's `CLAUDE.md`/`AGENTS.md` (and the one nearest each path you
+will touch) and invoke whatever skills it names for the layers you're touching. The
+hand-off says so too, with the ticket's acceptance criteria verbatim and the recipe for
+the sandbox and the local PR. A hand-off that reached you as pasted text is this skill's
+invocation all the same: follow this file directly — don't call the Skill tool for
+`jimplement`.
 
 - Use `/tdd` where possible, at pre-agreed seams.
 - Typecheck regularly; run single test files as you go.
@@ -257,10 +261,28 @@ jt comment TICK-7 "AC 2 can't be met as written — the cart API has no totals e
 
 - `path/to/thing.ts` — <what it does now>
 
+## Proof
+
+1. <criterion 1, verbatim> — `tests/cart.test.ts` "survives a refresh": removed the
+   `localStorage.setItem` call it serves, saw it fail, put it back.
+2. <criterion 2, verbatim> — typecheck: `CartState` no longer accepts `null`.
+
+## Left
+
+- <criterion with no proof, verbatim> — why it has none → TICK-9 (the follow-up).
+
 ## Notes
 
 <decisions taken while building that a later ticket depends on; anything deferred>
 ```
+
+**Every acceptance criterion gets a proof in the resolution** — the hand-off lists them
+verbatim. Name the spec or check that proves each one. A spec proves a criterion only once
+you have seen it fail without the code: remove the line it serves (or revert the
+change), run it, watch the case fail, and restore the line. A spec that still passes
+with its code removed proves nothing — fix it before you claim the criterion. A
+criterion you can't prove that way goes under **Left**, with the reason, and becomes a
+follow-up ticket (§6) named beside it. Leave out **Left** when nothing is left.
 
 ```bash
 jt set TICK-7 status=done resolution=@resolution.md assignee=claude

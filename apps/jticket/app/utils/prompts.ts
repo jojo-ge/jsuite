@@ -13,7 +13,9 @@
 // Layers 2–5 are templates rendered with the ticket's/project's values (see
 // PROMPT_VARS); layer 1 either appends to or replaces the result. With nothing
 // overridden anywhere, every prompt is byte-identical to what jTicket fired
-// before overrides existed — the code defaults below ARE the old literals.
+// before overrides existed — the code defaults below ARE the old literals —
+// except that a /jimplement hand-off ends with the implement brief, whatever
+// layer wrote it (implementBrief).
 //
 // The client twin of server/utils/prompts.ts (which owns storage and the same
 // PROMPT_KINDS list); tests/prompts.test.ts holds the two lists together.
@@ -743,9 +745,70 @@ export interface ResolvedPrompt {
   custom: boolean
 }
 
+// ── The implement brief ─────────────────────────────────────────────────────
+// What every /jimplement hand-off carries after its template, whichever layer
+// supplied it: the ticket's acceptance criteria verbatim (a session that never
+// read them closed a fix with two unmet — PROJ-75), the step that maps the
+// codebase's skills before the first edit (PROJ-63: eight of nine sessions
+// loaded none), the proof each criterion needs in the resolution (PROJ-64:
+// specs passed with the code they test removed), and the short recipe sessions
+// used to dig out of memory files — the sandbox, the local PR call, and what
+// to do when the hand-off arrives as pasted text (PROJ-78). One line: herdr
+// submits the prompt as typed input.
+
+/** The hand-off kinds whose /jimplement sessions open a local PR in jTicket. */
+const LOCAL_PR_KINDS: ReadonlySet<PromptKind> = new Set<PromptKind>(['standard:local', 'review:fix'])
+
+/** Text on one line: herdr types the prompt, so a newline would submit it early. */
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/** The ticket's acceptance criteria, numbered and verbatim — or the word that it has none. */
+export function criteriaSentence(key: string, criteria: readonly string[] | null | undefined): string {
+  const listed = (criteria ?? []).map(oneLine).filter(Boolean)
+  if (!listed.length) return `${key} lists no acceptance criteria: hold it to its description, and say in the resolution what you held it to.`
+  return `${key}'s acceptance criteria, verbatim: ${listed.map((c, i) => `(${i + 1}) ${c}`).join(' ')}`
+}
+
+/**
+ * The brief a /jimplement hand-off ends with (before the project's variables
+ * note). `kind` decides the PR recipe: only a local-PR hand-off gets the
+ * POST /api/prs shape — the master and integration hand-offs open GitHub PRs.
+ */
+export function implementBrief(
+  ticket: { key: string; acceptanceCriteria?: readonly string[] | null },
+  kind: PromptKind,
+  vars: Pick<PromptVars, 'repo' | 'worktreeGuide'>,
+): string {
+  const { key } = ticket
+  const where = vars.repo ? `${vars.repo}'s` : "the codebase's"
+  const parts = [
+    criteriaSentence(key, ticket.acceptanceCriteria),
+    `Skills: before your first edit, read ${where} CLAUDE.md (or AGENTS.md) and the one nearest each path you will touch, and load every skill they name for those layers.`,
+    `Proof: the resolution lists each criterion with the spec or check that proves it — for a test, you removed the line it serves and saw the case fail; a criterion with no proof goes under "Left" and becomes a follow-up ticket.`,
+  ]
+  if (LOCAL_PR_KINDS.has(kind)) {
+    parts.push(
+      `The local PR: jt post /api/prs '{"ticket": "${key}", "description": "<the squash commit body>"}' (POST http://localhost:43000/api/prs); its answer carries the PR key, and ${key} is marked done only after that.`,
+    )
+  }
+  parts.push(
+    `To see the change running, never start, stop or restart the live app: run it from the worktree as the worktree guide${vars.worktreeGuide ? ` (GET ${vars.worktreeGuide})` : ''} says — for jTicket itself, ./jsuite sandbox (--fresh for a new copy of the data, --repos /abs/path for a throwaway repo it may write to).`,
+    `If this hand-off reached you as pasted text rather than a running /jimplement command, do it directly: read ~/.claude/skills/jimplement/SKILL.md and follow it — do not call the Skill tool for jimplement.`,
+  )
+  return parts.join(' ')
+}
+
 /** Every layer, for one ticket's hand-off. */
 export function resolveTicketPrompt(input: {
-  ticket: Pick<Ticket, 'key' | 'title' | 'labels'> & { type?: Ticket['type']; branch?: string; prompt?: string; promptMode?: TicketPromptMode }
+  ticket: Pick<Ticket, 'key' | 'title' | 'labels'> & {
+    type?: Ticket['type']
+    branch?: string
+    prompt?: string
+    promptMode?: TicketPromptMode
+    acceptanceCriteria?: readonly string[] | null
+  }
   project: ProjectForPrompt | null | undefined
   mode: ProjectMode
   target: 'local' | 'master' | 'integration'
@@ -766,7 +829,9 @@ export function resolveTicketPrompt(input: {
   const base = renderPrompt(template, vars)
   const extra = ticketMode ? renderPrompt(own, vars) : ''
   const body = ticketMode === 'replace' ? extra : ticketMode === 'append' ? `${base}\n\n${extra}` : base
-  const text = withVarsNote(body, project)
+  // Whichever layer wrote it, a hand-off that runs /jimplement carries the brief.
+  const briefed = body.trimStart().startsWith('/jimplement') ? `${body} ${implementBrief(ticket, kind, vars)}` : body
+  const text = withVarsNote(briefed, project)
 
   return { kind, text, layer, ticketMode, custom: layer !== 'built-in' || ticketMode !== '' }
 }
