@@ -47,7 +47,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/outcome/report` | The outcome session's report `{session?, summary?, documents?: [DOC-n], projects?: [PROJ-n]}` — appended to `project.researchOutcomes.records`. Only when `session` (the id the outcome prompt hands over) is the running mark's: mark off, and a plan or build project it made since it started joins the research's graph directly after it (research in no graph has one made around it)  → `linked`; any other report (a cancelled session, none out) is kept but leaves the mark alone and links nothing (`wasRunning: false`); 400 for an unknown ref, 409 when a project the live session made has auto mode on, its integration branch cut, or a ticket in progress or picked up |
 | POST | `/api/projects/:id/outcome/amend` | `{ticket, comment, description?, acceptanceCriteria?}` — amend one of the outcome's `sources` from the findings: a comment linking the copy's findings document, description / criteria replaced only when sent; status, labels and blockers untouched. 400 for a ticket none of its questions was copied from, 409 for a finished one or one on a build marked done |
 | DELETE | `/api/projects/:id/outcome` | Cancel the outcome session: mark off, pane closed; reports stay → `{cancelled}` |
-| POST | `/api/projects/:id/auto/slice-report` | `/jslice-report` reports its slice doc back to the engine |
+| POST | `/api/projects/:id/auto/slice-report` | `/jslice-report` reports its slice doc back to the engine (a doc with no project is linked to this one; another project's is a 400) |
 | POST | `/api/projects/:id/auto/merge-report` | The merge sweep reports what landed / couldn't, and its one run of the codebase's full gate on the merged tip: `{unmerged: [{pr, reason}], verify: {status: green\|red\|skipped, summary, tickets}}` |
 | POST | `/api/projects/:id/auto/outcome-report` | The outcome-report session reports its doc back; auto then turns off |
 | PUT | `/api/projects/:id/run-plan` | Save the Run setup tab's plan `{steps}` (409 while it runs) |
@@ -76,7 +76,10 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/ticket-plan/ready/report` | The readying session reports back `{summary?}` |
 | POST / DELETE | `/api/projects/:id/done` | Mark done `{retro?}` — stamps `project.doneAt` and launches the retro (one `/retro` session over the project's sessions) unless `retro: false` / reopen |
 | POST / DELETE | `/api/projects/:id/retro` | Run (or rerun) the retro / cancel it |
-| POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?}]}` |
+| POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?, fingerprint?, matches?}]}` — each finding matched into the codebase's retro backlog (a repeat adds a sighting) |
+| GET | `/api/retros?repo=\|project=` | The codebase's retro backlog — open findings (`&all=1`, `&status=`), most-seen first, each with `status`, `projects`, `ticketNow` |
+| POST | `/api/retros/:id/ticket` | File as ticket `{project, agency?}` — a `retro:finding` task; finishing it marks the finding fixed |
+| PATCH | `/api/retros/:id` | `{dismissed: bool}` — dismiss or restore |
 | POST | `/api/projects/:id/planning/copy` | **Copy up** a build's tickets `{to?: 'plan'\|'research', project?, ticketKeys?, title?, outcome?}` — `project` an existing plan or research project in the build's codebase, else `to` makes a new one (`title`, `outcome` for it only); `ticketKeys` left out = every open research, decision or Figure-out ticket not copied yet. The build is not written; nothing starts → `{project \| null, sent: [{key, ticketKey}], already, refused: [{key, why}]}` (201 when something was copied). 400 bad body; 404 unknown build or `project`; 409 a source that isn't a build, is shared or has no codebase, or a `project` of the wrong type or codebase, shared or marked done |
 | GET / POST | `/api/monitors` | The codebase's **monitors** (`?repo=`) — read-only checks of its services or its code, each with its state and runs / create one `{repo, purpose, name?}` (a draft) or whole, with `recipe` |
 | GET / PUT / DELETE | `/api/monitors/:key` | One monitor (`MON-n`) plus `previous`, the last reported run's findings / write its recipe `{name?, tool?, purpose?, recipe, access?, sources?, verified?, author?}` / delete it with its runs |
@@ -236,7 +239,7 @@ POST /api/tickets
   "type": "story",                      // story | task | bug | review | verification | research | decision | docs
                                         // omitted → implied by labels / project mode, else "task"
   "status": "todo",                     // todo | in_progress | done | merged (merged is set by the PR merge, not by hand)
-  "projectId": "PROJ-2",                // id or KEY only — 400 if unknown
+  "projectId": "PROJ-2",                // id or KEY only — 400 if unknown. "project" is an alias; both naming different projects is a 400
   "assignee": "",                       // free-form name; "" = unassigned
   "labels": ["afk"],                    // tags: exactly one of "afk" | "hitl" (+ optional "prototype"); rest free-form
   "resolution": "",                     // the answer, GFM markdown

@@ -13,7 +13,9 @@
 // Layers 2–5 are templates rendered with the ticket's/project's values (see
 // PROMPT_VARS); layer 1 either appends to or replaces the result. With nothing
 // overridden anywhere, every prompt is byte-identical to what jTicket fired
-// before overrides existed — the code defaults below ARE the old literals.
+// before overrides existed — the code defaults below ARE the old literals —
+// except that a /jimplement hand-off ends with the implement brief, whatever
+// layer wrote it (implementBrief).
 //
 // The client twin of server/utils/prompts.ts (which owns storage and the same
 // PROMPT_KINDS list); tests/prompts.test.ts holds the two lists together.
@@ -79,6 +81,8 @@ export interface PromptVars {
   monitorUrl: string
   /** The codebase's monitors on jTicket's API — GET to list, POST (without the query) to create one. */
   monitorsUrl: string
+  /** The connect hand-off's word on the project's variables: each one with its value, and what the session does with them (connectVarsText). */
+  connectVars: string
 }
 
 /** The variables a given kind's editor advertises, in the order they read best. */
@@ -86,7 +90,7 @@ const TICKET_VARS = ['key', 'title', 'branch', 'onBranch', 'projectKey', 'projec
 const MERGE_VARS = ['prs', 'projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const KICKOFF_VARS = ['repo', 'worktreeGuide'] as const
 const FLEET_SETUP_VARS = ['repo', 'fleetRecord', 'worktreeGuide'] as const
-const CONNECT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
+const CONNECT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide', 'connectVars'] as const
 const BUILD_PLAN_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const TICKET_PLAN_VARS = ['projectKey', 'projectTitle', 'repo'] as const
 const PLAN_READY_VARS = ['projectKey', 'projectTitle', 'repo', 'worktreeGuide'] as const
@@ -116,6 +120,7 @@ export const PROMPT_VAR_HINTS: Record<keyof PromptVars, string> = {
   monitorPurpose: 'what the monitor should watch, in one line',
   monitorUrl: "the monitor's URL on jTicket's API — GET for its recipe and previous run, PUT to write the recipe",
   monitorsUrl: "the codebase's monitors on jTicket's API — GET to list them",
+  connectVars: "the connect hand-off's sentence on the project's variables — each one and its value, and that the session connects the branch where they say",
 }
 
 /** Where one monitor lives on jTicket's API. */
@@ -317,10 +322,10 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     command: 'Merge sweep',
     vars: MERGE_VARS,
     template: [
-      "Merge these local jTicket PRs of {projectKey} into its integration branch {integrationBranch}, oldest first: {prs}.",
+      "Merge these local jTicket PRs of {projectKey} into its integration branch {integrationBranch}, one at a time in the order given: {prs}.",
       'Merge only the PRs listed here: if you see another open PR, leave it and say so when you finish — it may be open on purpose.',
       'For each one: POST http://localhost:43000/api/prs/<key>/merge. If a call is refused or denied (by jTicket or by your own permission checks), do not run it again: leave that PR unmerged and say why.',
-      "On a 409 conflict: rebase that PR's head branch onto {integrationBranch} in a scratch worktree of its own (git -C {repo} worktree add <scratch dir> <head branch>) — never in the main checkout at {repo}, which other sessions share — and resolve the conflicts hunk by hunk, preserving both sides' intent; never take a whole file with --ours or --theirs. Before you POST the merge again, run the tests that cover the files that conflicted (and typecheck or lint if the codebase has them) in that worktree, the way the codebase's docs say; then remove the scratch worktree.",
+      "On the first 409 conflict, stop there and merge no later PR until that one has landed: rebase that PR's head branch onto {integrationBranch} in a scratch worktree of its own (git -C {repo} worktree add <scratch dir> <head branch>) — never in the main checkout at {repo}, which other sessions share — and resolve the conflicts hunk by hunk, preserving both sides' intent; never take a whole file with --ours or --theirs. Before you POST the merge again, run the tests that cover the files that conflicted (and typecheck or lint if the codebase has them) in that worktree, the way the codebase's docs say; then remove the scratch worktree, and only then go on to the next PR.",
       "Once a PR has landed its head branch is done with: if the merge answer names a headWorktree (the branch was still checked out somewhere), tear that worktree down the way the codebase's worktree guide says (GET {worktreeGuide}; with no guide, git worktree remove --force from {repo}) and delete the branch — uncommitted leftovers in a merged worktree are disposable. Never touch the worktree {integrationBranch} itself is checked out in, or any worktree whose branch has not merged.",
       'Everything stays local — do not push or touch GitHub.',
     ].join(' '),
@@ -357,8 +362,9 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     template: [
       "Connect {projectKey} ({projectTitle})'s integration branch {integrationBranch} to this codebase's worktree setup.",
       "Read the guide first — GET {worktreeGuide} — and follow it; if there isn't one, stop and tell me.",
-      'In {repo}: if {integrationBranch} is already checked out in a worktree (git worktree list), adopt that one; otherwise create a worktree for it exactly as the guide says (not the main checkout, not a detached HEAD).',
-      "When the project has variables (named at the end of this prompt), they decide which worktree or environment that is — do what the guide says for them, and stop and tell me if the guide doesn't cover one. If the guide says a project with these variables gets no worktree of its own, make none, record nothing, and say so.",
+      'In {repo}: see where {integrationBranch} is checked out now (git worktree list).',
+      '{connectVars}',
+      'Create any worktree exactly as the guide says (not the main checkout, not a detached HEAD).',
       'Set it up per the guide and check it runs.',
       'Leave it clean — no untracked files outside .gitignore — because jTicket squash-merges local PRs into this branch and resets this checkout to each merge, refusing when it is dirty.',
       "Don't leave servers running unless I ask.",
@@ -462,7 +468,8 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       '/retro the sessions jTicket ran for project {projectKey} ({projectTitle}) in {repo}, which has just been marked done — every session of the project, not this one.',
       "GET http://localhost:43000/api/harness/sessions?project={projectKey}&full=1 lists them, each with its role, ticket, model, metrics, friction (failed tool calls with their error text, refused API calls, human turns, watchdog nudges, reads before the first edit, most-read files, repeated commands, compactions) and its transcript's path; GET http://localhost:43000/api/harness/journal?project={projectKey} is what its auto-mode runs did (nudges, forced closes, pauses), and GET http://localhost:43000/api/projects/{projectKey} is the project with its tickets.",
       'Start from those digests and open a transcript only where one shows friction worth explaining; skip sessions whose role is retro. A session with no digest yet still has its transcript under ~/.claude/projects/.',
-      "Nobody is watching this pane, so don't present the candidates to me and don't ask questions: report them to jTicket instead — POST http://localhost:43000/api/projects/{projectKey}/retro/findings with JSON {\"summary\": \"<two or three sentences: how the project's sessions went and the one change that would help most>\", \"findings\": [{\"category\": \"navigation|checks|standards|agents-md|tool-economy|no-ops|information-access|other\", \"severity\": \"high|medium|low\", \"title\": \"<one line: what to change>\", \"detail\": \"<what happened and what it cost>\", \"evidence\": \"<session ids, ticket keys, files, quoted errors>\", \"suggestion\": \"<the concrete change, and the file it goes in>\"}]}, most severe first.",
+      "Then GET http://localhost:43000/api/retros?project={projectKey} — the codebase's open retro findings (RF-n), each with its fingerprint and how many projects' retros reported it. Before you report a finding, check it against the code as it stands in {repo} now: drop any whose fix has already landed (the pointer, check, rule or file it asks for is there), and name what you dropped in the summary. A finding that is one of those open ones again goes in with that finding's key as `matches` and its fingerprint, so jTicket counts this project as another sighting instead of filing a duplicate.",
+      "Nobody is watching this pane, so don't present the candidates to me and don't ask questions: report them to jTicket instead — POST http://localhost:43000/api/projects/{projectKey}/retro/findings with JSON {\"summary\": \"<two or three sentences: how the project's sessions went and the one change that would help most>\", \"findings\": [{\"category\": \"navigation|checks|standards|agents-md|tool-economy|no-ops|information-access|other\", \"severity\": \"high|medium|low\", \"title\": \"<one line: what to change>\", \"detail\": \"<what happened and what it cost>\", \"evidence\": \"<session ids, ticket keys, files, quoted errors>\", \"suggestion\": \"<the concrete change, and the file it goes in>\", \"fingerprint\": \"<the file and the rule it names, specific enough that two different changes to one file differ, e.g. apps/web/server/routes.ts:fix-tickets-pile-up>\", \"matches\": \"<RF-n when it is an open finding seen again; else leave it out>\"}]}, most severe first.",
       'Report only what the sessions show; with no sessions on record, or nothing worth changing, post an empty findings list and say so in the summary.',
       'Change no files and open no PR — the findings are for me to act on.',
     ].join(' '),
@@ -626,6 +633,7 @@ export function ticketPromptVars(
     keys: '',
     handoffs: '',
     ...NO_MONITOR_VARS,
+    connectVars: '',
   }
 }
 
@@ -737,9 +745,70 @@ export interface ResolvedPrompt {
   custom: boolean
 }
 
+// ── The implement brief ─────────────────────────────────────────────────────
+// What every /jimplement hand-off carries after its template, whichever layer
+// supplied it: the ticket's acceptance criteria verbatim (a session that never
+// read them closed a fix with two unmet — PROJ-75), the step that maps the
+// codebase's skills before the first edit (PROJ-63: eight of nine sessions
+// loaded none), the proof each criterion needs in the resolution (PROJ-64:
+// specs passed with the code they test removed), and the short recipe sessions
+// used to dig out of memory files — the sandbox, the local PR call, and what
+// to do when the hand-off arrives as pasted text (PROJ-78). One line: herdr
+// submits the prompt as typed input.
+
+/** The hand-off kinds whose /jimplement sessions open a local PR in jTicket. */
+const LOCAL_PR_KINDS: ReadonlySet<PromptKind> = new Set<PromptKind>(['standard:local', 'review:fix'])
+
+/** Text on one line: herdr types the prompt, so a newline would submit it early. */
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/** The ticket's acceptance criteria, numbered and verbatim — or the word that it has none. */
+export function criteriaSentence(key: string, criteria: readonly string[] | null | undefined): string {
+  const listed = (criteria ?? []).map(oneLine).filter(Boolean)
+  if (!listed.length) return `${key} lists no acceptance criteria: hold it to its description, and say in the resolution what you held it to.`
+  return `${key}'s acceptance criteria, verbatim: ${listed.map((c, i) => `(${i + 1}) ${c}`).join(' ')}`
+}
+
+/**
+ * The brief a /jimplement hand-off ends with (before the project's variables
+ * note). `kind` decides the PR recipe: only a local-PR hand-off gets the
+ * POST /api/prs shape — the master and integration hand-offs open GitHub PRs.
+ */
+export function implementBrief(
+  ticket: { key: string; acceptanceCriteria?: readonly string[] | null },
+  kind: PromptKind,
+  vars: Pick<PromptVars, 'repo' | 'worktreeGuide'>,
+): string {
+  const { key } = ticket
+  const where = vars.repo ? `${vars.repo}'s` : "the codebase's"
+  const parts = [
+    criteriaSentence(key, ticket.acceptanceCriteria),
+    `Skills: before your first edit, read ${where} CLAUDE.md (or AGENTS.md) and the one nearest each path you will touch, and load every skill they name for those layers.`,
+    `Proof: the resolution lists each criterion with the spec or check that proves it — for a test, you removed the line it serves and saw the case fail; a criterion with no proof goes under "Left" and becomes a follow-up ticket.`,
+  ]
+  if (LOCAL_PR_KINDS.has(kind)) {
+    parts.push(
+      `The local PR: jt post /api/prs '{"ticket": "${key}", "description": "<the squash commit body>"}' (POST http://localhost:43000/api/prs); its answer carries the PR key, and ${key} is marked done only after that.`,
+    )
+  }
+  parts.push(
+    `To see the change running, never start, stop or restart the live app: run it from the worktree as the worktree guide${vars.worktreeGuide ? ` (GET ${vars.worktreeGuide})` : ''} says, or its CLAUDE.md where the guide is silent.`,
+    `If this hand-off reached you as pasted text rather than a running /jimplement command, do it directly: read ~/.claude/skills/jimplement/SKILL.md and follow it — do not call the Skill tool for jimplement.`,
+  )
+  return parts.join(' ')
+}
+
 /** Every layer, for one ticket's hand-off. */
 export function resolveTicketPrompt(input: {
-  ticket: Pick<Ticket, 'key' | 'title' | 'labels'> & { type?: Ticket['type']; branch?: string; prompt?: string; promptMode?: TicketPromptMode }
+  ticket: Pick<Ticket, 'key' | 'title' | 'labels'> & {
+    type?: Ticket['type']
+    branch?: string
+    prompt?: string
+    promptMode?: TicketPromptMode
+    acceptanceCriteria?: readonly string[] | null
+  }
   project: ProjectForPrompt | null | undefined
   mode: ProjectMode
   target: 'local' | 'master' | 'integration'
@@ -760,7 +829,9 @@ export function resolveTicketPrompt(input: {
   const base = renderPrompt(template, vars)
   const extra = ticketMode ? renderPrompt(own, vars) : ''
   const body = ticketMode === 'replace' ? extra : ticketMode === 'append' ? `${base}\n\n${extra}` : base
-  const text = withVarsNote(body, project)
+  // Whichever layer wrote it, a hand-off that runs /jimplement carries the brief.
+  const briefed = body.trimStart().startsWith('/jimplement') ? `${body} ${implementBrief(ticket, kind, vars)}` : body
+  const text = withVarsNote(briefed, project)
 
   return { kind, text, layer, ticketMode, custom: layer !== 'built-in' || ticketMode !== '' }
 }
@@ -785,6 +856,7 @@ function projectLevelVars(project: ProjectForPrompt | null, repo: string, prs = 
     keys: '',
     handoffs: '',
     ...NO_MONITOR_VARS,
+    connectVars: '',
   }
 }
 
@@ -926,7 +998,34 @@ export function resolveConnectPrompt(
   codebase?: CodebasePrompts,
 ): string {
   const { template } = promptTemplateFor('worktree:connect', project, defaults, codebase)
-  return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)
+  const connectVars = connectVarsText(project.vars)
+  const text = renderPrompt(template, { ...projectLevelVars(project, project.repo), connectVars })
+  // An override written before {connectVars} existed still names a project's
+  // variables in its body, not only in the closing note.
+  const body = template.includes('{connectVars}') || !Object.keys(projectVarEntries(project.vars)).length ? text : `${text} ${connectVars}`
+  return withVarsNote(body, project)
+}
+
+/**
+ * The connect hand-off's body on the project's variables (TICK-1307): each
+ * one named with its value, so the session reads them where it decides, not
+ * only in the note every hand-off ends on. With variables, a worktree already
+ * holding the branch is adopted only when it is the one they name — the
+ * session checks, jTicket doesn't short-circuit (cutConnectPlan).
+ */
+export function connectVarsText(vars: ProjectVars | null | undefined): string {
+  const entries = Object.entries(projectVarEntries(vars))
+  if (!entries.length) {
+    return "The project sets no variables: if the branch is already checked out in a worktree, adopt that one; otherwise create one as the guide says for a project that sets none."
+  }
+  const each = entries
+    .map(([key, value]) => `${key} = ${value}: connect the branch in the environment or checkout that value names, as the guide's section on ${key} says`)
+    .join('; ')
+  return [
+    `The project's variables decide where the branch goes — ${each}.`,
+    'If the branch is already checked out somewhere, adopt that worktree only when it is the one these variables name; if it is elsewhere, do what the guide says for moving it there.',
+    "Stop and ask me (with AskUserQuestion) if the guide doesn't cover a variable or a case you find, or says to stop. If the guide says a project with these variables gets no worktree of its own, make none, record nothing, and say so.",
+  ].join(' ')
 }
 
 /** A codebase's worktree kickoff — layers 3–5: there is no project, let alone a ticket. */

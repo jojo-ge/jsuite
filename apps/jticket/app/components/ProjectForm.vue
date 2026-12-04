@@ -186,11 +186,18 @@ async function save() {
     }
     // Variables PATCH per name ('' drops one), so only what changed is sent.
     if (props.project) {
-      await updateProject(props.project.id, {
+      const saved = await updateProject(props.project.id, {
         ...form,
         ...(showVars.value ? { vars: projectVarsPatch(props.project.vars, varState.value.vars) } : {}),
         ...(editingResearch.value ? { research: { outcome: outcome.value } } : {}),
       })
+      // A slot variable set or changed connects the integration branch there.
+      const connect = saved?.connect
+      if (connect?.dispatched) {
+        useToast().add({ title: 'Connecting the worktree', description: `A connect session is checking ${saved.integrationBranch} out where the variables say.`, color: 'info', icon: 'i-lucide-git-branch' })
+      } else if (connect) {
+        useToast().add({ title: "The worktree wasn't connected", description: connect.why, color: 'warning', icon: 'i-lucide-triangle-alert' })
+      }
     } else if (researchMode.value) {
       const created = await createProject({
         title: form.title,

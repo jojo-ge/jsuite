@@ -103,7 +103,8 @@ export interface VerificationProfile {
   failed: number
   timedOut: number
   repeated: number
-  hidden: number
+  /** Time spent in wait loops on runs (already in the runs' wall time). */
+  waitedMs: number
 }
 
 const normalizeCommand = (c: string, runner = '') => focusCommand(c, runner)
@@ -114,7 +115,7 @@ export function verificationProfile(rows: TicketRow[], jobs: JobRow[] = []): Ver
   let failed = 0
   let timedOut = 0
   let repeated = 0
-  let hidden = 0
+  let waitedMs = 0
   const summaries = [...rows.map((r) => r.verification), ...jobs.map((j) => j.verification)]
   for (const v of summaries) {
     repeated += v.repeated
@@ -126,7 +127,7 @@ export function verificationProfile(rows: TicketRow[], jobs: JobRow[] = []): Ver
       else if (r.scope === 'filtered') b.filtered++
       if (r.passed === false) failed++
       if (r.timedOut) timedOut++
-      if (r.hidden) hidden++
+      waitedMs += r.waitedMs ?? 0
       const key = normalizeCommand(r.command, r.runner)
       const c = cmds.get(key) ?? { command: key, count: 0, wallMs: 0, whole: 0 }
       c.count++
@@ -135,7 +136,7 @@ export function verificationProfile(rows: TicketRow[], jobs: JobRow[] = []): Ver
       cmds.set(key, c)
     }
   }
-  return { byCategory, topCommands: [...cmds.values()].sort((a, b) => b.wallMs - a.wallMs).slice(0, 12), failed, timedOut, repeated, hidden }
+  return { byCategory, topCommands: [...cmds.values()].sort((a, b) => b.wallMs - a.wallMs).slice(0, 12), failed, timedOut, repeated, waitedMs }
 }
 
 export interface ConcurrencyPoint {

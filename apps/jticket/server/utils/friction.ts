@@ -12,7 +12,7 @@
 // matter: transcripts are deleted after a month, and a count without the error
 // text behind it can't be acted on. See tests/friction.test.ts.
 import type { TranscriptSession, TranscriptToolCall } from './transcripts'
-import { classifyVerification, compileRules, DEFAULT_VERIFICATION_RULES, type VerificationRule } from './verification'
+import { compileRules, verificationRunsOf, DEFAULT_VERIFICATION_RULES, type VerificationRule } from './verification'
 
 /** Why a tool call failed — heuristic, from the result text. */
 export type ToolErrorClass =
@@ -215,9 +215,10 @@ export function frictionOf(t: TranscriptSession, rules: VerificationRule[] = DEF
   let unfinishedCalls = 0
   let edited = false
 
+  const { byCall } = verificationRunsOf(t.toolCalls, compiled)
   for (const call of t.toolCalls) {
     if (!call.resultAt && !call.background) unfinishedCalls++
-    const verification = call.name === 'Bash' ? classifyVerification(call, compiled) : null
+    const verification = byCall.get(call.id) ?? null
     if (EDIT_TOOLS.has(call.name)) edited = true
     if (call.name === 'Read') {
       readCalls++

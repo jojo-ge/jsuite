@@ -80,7 +80,7 @@ projects (mode `planreview`) are retired.
 | send review findings back to where they get fixed | retired — **Send back** no longer exists; old `review:sent-back` tickets and `ticket.sentBack` links still show on the Review tab. Every review files its findings where they get fixed: a build's Review tab and its run's final review on the build, a PR review on its PR review project, a plan's own review on the plan (as HITL `decision` tickets) |
 | how long tickets take / what they cost, per ticket, project or across projects; verification time, whole-suite vs filtered runs, orchestrator overhead | project **Analytics** tab (`GET /api/projects/:id/analytics`) and the **Analytics** page (`/analytics`; `GET /api/analytics?repo=&from=&to=&rows=1`) — passive, read off claude transcripts via the session ledger; `POST /api/analytics/backfill {project?}` adds older sessions |
 | how a run went and what got in the way — nudges, pauses, forced closes, tool errors, refused API calls, human interventions, which ticket a review finding came from | **harness capture** (no page yet; mechanical, kept in `.data/jticket/harness/`): the run journal `GET /api/harness/journal?project=&run=&kind=`, runs and their snapshots `GET /api/harness/runs` / `GET /api/harness/runs/:id`, session digests with friction `GET /api/harness/sessions?project=&repo=&role=&harness=&full=1`; `POST /api/harness/capture {force?}` freezes what is ready now |
-| mark a project done / reopen it; a retro over how its sessions went | the project header's **Mark done** (`POST /api/projects/:id/done {retro?}`, `DELETE` reopens): stamps `project.doneAt` — done whatever its tickets say; the mark is the only way a project is done: an unmarked one whose tickets are all finished waits under its type page's **Recently finished**, each row with its own Mark done — and launches the **retro**, one Opus session on the global `/retro` skill (prompt kind `retro`) that reads the project's sessions via the harness capture and reports findings (`POST /api/projects/:id/retro/findings`), shown on the project's **Retro** tab. Rerun `POST /api/projects/:id/retro`, cancel with `DELETE` |
+| mark a project done / reopen it; a retro over how its sessions went | the project header's **Mark done** (`POST /api/projects/:id/done {retro?}`, `DELETE` reopens): stamps `project.doneAt` — done whatever its tickets say; the mark is the only way a project is done: an unmarked one whose tickets are all finished waits under its type page's **Recently finished**, each row with its own Mark done — and launches the **retro**, one Opus session on the global `/retro` skill (prompt kind `retro`) that reads the project's sessions via the harness capture and reports findings (`POST /api/projects/:id/retro/findings`), shown on the project's **Retro** tab. Rerun `POST /api/projects/:id/retro`, cancel with `DELETE`. Each finding is kept once in the codebase's **retro backlog** (`RF-n`; matched by fingerprint or the `matches` key the session sends, a repeat adding a sighting instead of a duplicate), listed on the **Retros** page (`/retros`; `GET /api/retros?repo=|project=`), filed as a ticket (`POST /api/retros/:id/ticket {project, agency?}` — finishing it marks the finding fixed) or dismissed (`PATCH /api/retros/:id {dismissed}`) |
 | watch what a codebase runs on, or the code itself — "check Sentry / the droplets / the scanner", "run the monitors", a codebase hygiene check | the **Monitors** page (`/monitors`): a per-codebase **monitor** (`MON-n`) holds a recipe for one repeatable, read-only check. **New monitor** (`POST /api/monitors {repo, purpose, name?}`) + **Set up** (`POST /api/monitors/:key/setup`) dispatch a Fable 5.2 session on `jmonitor-setup` that explores the codebase, proves the check and PUTs the recipe (`PUT /api/monitors/:key`); **Discover** (`POST /api/monitors/discover {repo}`) proposes them. **Run** (`POST /api/monitors/:key/runs`) makes a **monitor project** (mode `monitor`) and dispatches an Opus 5.5 high session on `jmonitor-run`, which reports to `POST /api/projects/:id/monitor-run/report`; findings are record-only tickets there, marked new or recurring against the run before and tagged with the **priority** the run triaged them as (`priority:critical|high|medium|low`). **Move to build** (the run's banner; `POST /api/projects/:id/monitor-run/promote {level, title?}`) makes a new build project and files the findings at a level and up — critical only, high and up, medium and up, all — on it as tickets (never into a project that already exists); the findings stay on the run as its record. Manual runs only |
 | see or drive a codebase's local dev environments — what's running where, restart a dev server, tail logs, which project lives in which environment, leftover worktrees | the **Fleet** page (`/fleet`): a codebase answers a small contract, its **fleet record** (`GET /api/fleet/contract`; `PUT /api/fleet/record?repo= {state, run?, notes?, sources?, verified?, author?}`, written by the `fleet:setup` session — Codebase settings → Fleet, `POST /api/fleet/setup?repo= {prompt}`): `state` prints the environments as JSON (children one level, free places, the actions valid now), `run` performs one action. `GET /api/fleet?repo=` is the fleet now, each environment joined to its project or ticket by branch, with `flags` for leftovers; with no record it is introspected from git worktrees and compose containers, read-only. `POST /api/fleet/run?repo= {env, action, params?}` runs an action (JSON body; one at a time per root environment; `DELETE /api/fleet/run?repo=&env=` stops it); `GET /api/fleet/logs?repo=&env=&source=&tail=` streams a log source (`&follow=0` for the tail as text; `source=job` is the last action's output). Detail in `reference/api.md` |
 | herdr reflecting jTicket and back — what a pane or workspace works on, herdr's sidebar showing tickets, phases and what needs me, jump to what's waiting, make a hand-started claude session a project, the herdr plugin and theme | the **herdr bridge** (spec DOC-92, herdr ≥ 0.9.5): jTicket mirrors each watched herdr session live over its socket and writes its state back as pane/workspace metadata tokens and agent views; panes join the session ledger by claude session id, never by label. `GET /api/herdr` is the mirror (`sessions`, `untracked`, `bridge`); the `jticket` herdr plugin (`apps/jticket/herdr-plugin`) calls `POST /api/herdr/hello`, `GET /api/herdr/context`, `POST /api/herdr/open`, `POST /api/herdr/next-waiting`, `POST /api/herdr/view`, `GET /api/herdr/inbox` + `POST /api/herdr/inbox/act`, `GET`/`POST /api/herdr/track`. `./jsuite herdr` (also asked by `./jsuite setup`) links the plugin and applies the jTicket theme to herdr and Ghostty, each optional |
@@ -160,12 +160,18 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   AFK ticket) is reviewed whole first — the integration branch against its
   base (the slice base for a stacked build), architecture pass first, then 2
   reviewers; its AFK findings are fixed and merged, a HITL finding stays open
-  and holds nothing — and only then does the run end and push. A one-loop
+  and holds nothing — and only then does the run end and push (it pushes
+  nothing while the tip's last merge report is not green, or a sweep never
+  reported: `shipBlocker`, journal `ship-refused`). A one-loop
   run, a run asked to stop and a PR review project end without it. Kept on
   `project.auto.finalReview`; `project.auto.final` is set while it runs.
   With nothing open left, a last Opus 5.5 session writes the ≤500-word
   `outcome` doc (`…/auto/outcome-report`). "Stop at the end of next loop"
-  finishes the loop in progress. State `project.auto`.
+  finishes the loop in progress. **Strays** — AFK tickets filed into the
+  project during a run (a session's follow-up) that none of its lists holds —
+  are picked up as fixing work at the end of each fixing round, before a loop
+  or final review ends and before a run plan ends, so a run never ships with
+  them todo (`strayTickets`, journal `strays-picked-up`). State `project.auto`.
 - **Run setup / run plans** — `project.runPlan` (`PUT …/run-plan`; 409 while
   running — **Unlock & stop** / **Stop after this step**). Steps: **implement**
   (each ticket its own `/jimplement` agent, Opus 5.5 high by default, or a
@@ -173,9 +179,12 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   `GET …/auto/queue?orchestrator=n`, a solo ticket's claim is refused),
   **merge** (its tip check is `step.verify`: `full`, the codebase's whole
   gate, or `light` — lint, typecheck and the merged PRs' own tests, no whole
-  suite; the last merge before a review and the plan's last merge are full
-  whatever they say, and the PRs light merges landed are named to the next
-  full sweep; `/jrunplan` chooses per merge), **review** from a checkpoint (optional `/jarch-review` pass first:
+  suite; the merge a review reads is light and the plan's last merge is
+  full whatever they say, a review that files no fix tickets gets one full
+  gate sweep on its tip before the run ships, a tip-red fix merge runs only
+  the failed suites plus check while a full sweep is still to come, and the
+  PRs light merges landed are named to the next full sweep; `/jrunplan`
+  chooses per merge), **review** from a checkpoint (optional `/jarch-review` pass first:
   `arch-reviewing` → `arch-fixing` → `arch-merging`; then a 2–4 reviewer
   consensus review, Opus 5.5 medium by default — placed between slices only:
   the engine's final review closes a finished build, and the tab draws it
@@ -208,7 +217,9 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   than that: its ticket list is a **queue** in the builder's order, and the
   engine starts the next own-agent ticket as a session frees. A review's fix
   tickets go out 3 at a time; a merge sweep, review or report that goes
-  silent (45 min; reviews 90) pauses the run — Retry step re-runs it.
+  silent (45 min; reviews and sweeps 90) pauses the run — Retry step re-runs
+  it; a sweep's report that landed during the pause is applied instead, and
+  with none the sweep runs again even when its PRs all landed.
 - **Graphs** (`/graphs`) — how a large piece of work is cut into slices a
   person can review in one sitting and handed along: a stored graph (`G-n`) of
   research, plan and build nodes joined by directed edges, any mix, a project in

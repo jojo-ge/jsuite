@@ -188,23 +188,17 @@ describe('verification', () => {
     expect(call('ls tests/')).toBeNull()
   })
 
-  it('surfaces verification hidden in a slow or hook-printed commit', () => {
+  it('never counts a commit as a run, however slow or whatever its hook printed', () => {
     expect(call('git commit -m "x"', 'ok', { durationMs: 1000 })).toBeNull()
-    expect(call('git commit -m "x"', '[main abc] x', { durationMs: 20_000 })).toMatchObject({ hidden: true, category: 'guards' })
-    expect(call('git -C /wt -c user.name=t commit -m "x"', '[main abc] x', { durationMs: 20_000 })).toMatchObject({ hidden: true })
-    // Staging the hook file is not a commit.
-    expect(call('git add .husky/pre-commit && git status', 'husky', { durationMs: 20_000 })).toBeNull()
-    // The run shown is the commit, whatever else the line did around it.
-    expect(call("printf 'x\\n' > probe.ts; git add probe.ts; git commit -qm probe; ls -la", 'husky > pre-commit\n✖ 1 problem (1 error, 0 warnings)', { durationMs: 4000, isError: true })).toMatchObject({ hidden: true, category: 'lint', command: 'git commit -qm probe' })
-    expect(call("git add -A && git commit -q -F - <<'EOF'\nTICK-9 fix tests/a.test.ts --only fe\nEOF", '[main abc] x', { durationMs: 8000 })).toMatchObject({ hidden: true, scope: 'whole', command: "git commit -q -F - <<'EOF'" })
-    // What the hook ran is read off its output, never off the commit message.
-    expect(call('git commit -m "TICK-9 vitest --only fe e2e test"', '[main abc] x', { durationMs: 20_000 })).toMatchObject({ hidden: true, category: 'guards', runner: '', scope: 'whole' })
-    expect(call('git commit -m "x"', 'husky > pre-commit\n Test Files  3 passed (3)\n Duration 4.0s', { durationMs: 6000 })).toMatchObject({ hidden: true, category: 'test', runner: 'vitest' })
+    expect(call('git commit -m "x"', '[main abc] x', { durationMs: 20_000 })).toBeNull()
+    expect(call('git commit -m "x"', 'husky > pre-commit\n Test Files  3 passed (3)\n Duration 4.0s', { durationMs: 6000 })).toBeNull()
+    expect(call('git commit -m "TICK-9 vitest --only fe e2e test"', '[main abc] x', { durationMs: 20_000 })).toBeNull()
   })
 
   it('counts a command only when it invokes a runner, not when it names one', () => {
     // What the PROJ-13 / PROJ-14 digests called lint, typecheck, e2e and guards runs.
     for (const command of [
+      'jt set TICK-1 status=done',
       'jt set TICK-334 status=done resolution=@lint-and-typecheck.md',
       'jt set TICK-342 status=done resolution="eslint and vue-tsc green; bin/check passed"',
       'jt post /api/import @e2e-test-tickets.json',
@@ -224,10 +218,10 @@ describe('verification', () => {
       // A command substitution cut at its `||`: the path it lists is not the program.
       'f=$(ls node_modules/@antfu/eslint-config/dist/index.mjs 2>/dev/null || ls node_modules/@antfu/eslint-config/dist/*.mjs | head -1); grep -n trustPolicy "$f"',
     ]) {
-      // (A quick commit: a slow one may hide a hook's run — the next test.)
       expect(call(command, '', { durationMs: 1000 }), command).toBeNull()
+      expect(call(command, VITEST_OK, { durationMs: 60_000 }), command).toBeNull()
     }
-    // A loop, tail or filter over a gate's log waits on the gate; it is not a run of it.
+    // A loop, tail or filter over a gate's log waits on the gate; it is not a run of it (its wait joins the run: verificationRunsOf).
     expect(call("until grep -q '\\[exit' sweep.log; do sleep 10; done; tail -30 sweep.log", 'bin/check: all 28 guards green\n Test Files  3 passed (3)')).toBeNull()
     expect(call('until ! pgrep -f bin/check >/dev/null; do sleep 5; done')).toBeNull()
     expect(call('tail -f check-final.log')).toBeNull()
@@ -263,13 +257,64 @@ describe('verification', () => {
     expect(classifyVerification({ id: 'x', name: 'Bash', input: { command: 'git commit -m "ran tnt verification-sweep --only fe"' }, at: T(0), resultAt: T(1), durationMs: 1000, isError: false, resultText: '', background: false, agentId: '' }, own)).toBeNull()
     expect(run('cat verification-sweep.log')).toBeNull()
     expect(run('jt set TICK-1 status=done resolution="verification-sweep green"')).toBeNull()
-    // Without the codebase's rule the sweep is not a known runner.
-    expect(call('./tnt verification-sweep --only fe')).toBeNull()
+    // The sweep is a known runner without the codebase's rule too.
+    expect(call('./tnt verification-sweep --only fe')).toMatchObject({ category: 'guards', rule: 'tnt-sweep', runner: 'tnt verification-sweep', scope: 'filtered' })
+    expect(call('cd "$(tnt slot path 2)" && tnt verification-sweep > sweep.log 2>&1')).toMatchObject({ rule: 'tnt-sweep', scope: 'whole' })
+    expect(call('cd "$(tnt slot path 2)" && ls')).toBeNull()
   })
 
   it('parses runner summaries', () => {
     expect(parseRunnerOutput('Test Suites: 1 failed, 3 passed, 4 total\nTests: 2 failed, 40 passed, 42 total\nTime: 3.2 s')).toMatchObject({ runner: 'jest', files: 4, tests: 42, failed: 2, durationMs: 3200 })
     expect(parseRunnerOutput('nothing here').runner).toBe('')
+  })
+})
+
+describe('verificationRunsOf', () => {
+  const opts = { prices: DEFAULT_PRICES }
+  const SWEEP_DONE = 'bin/check: all 28 guards green\n Test Files  3 passed (3)\n      Tests  12 passed (12)\n   Duration  9m\n[exit 0]'
+
+  it('counts a wait loop on a sweep log toward the sweep it waits on', () => {
+    const b = new TranscriptBuilder('w1')
+      .prompt(T(0), 'Implement TICK-7')
+      .assistant(T(10), { tools: [{ id: 'launch', name: 'Bash', input: { command: 'cd /wt && nohup tnt verification-sweep > /tmp/wt/sweep.log 2>&1 &' } }] })
+      .result(T(11), 'launch', '')
+      .assistant(T(20), { tools: [{ id: 'wait', name: 'Bash', input: { command: "until grep -q '\\[exit' /tmp/wt/sweep.log; do sleep 10; done; tail -30 /tmp/wt/sweep.log" } }] })
+      .result(T(620), 'wait', SWEEP_DONE)
+      .assistant(T(630), { text: 'green' })
+    const t = parseTranscript(b.text(), { id: 'w1', path: '' })
+    const v = metricsOf(t, opts).verification
+    expect(v.count).toBe(1)
+    expect(v.runs[0]).toMatchObject({ rule: 'tnt-sweep', category: 'guards', wallMs: 601_000, waitedMs: 600_000, passed: true, files: 3, tests: 12, scope: 'whole' })
+    expect(v.byCategory.guards).toEqual({ count: 1, wallMs: 601_000 })
+  })
+
+  it('counts a pgrep wait toward the latest run of the runner it names, or as a run of it when none is in sight', () => {
+    const b = new TranscriptBuilder('w2')
+      .prompt(T(0), 'Implement TICK-7')
+      .assistant(T(10), { tools: [{ id: 'bg', name: 'Bash', input: { command: 'bin/check', run_in_background: true } }] })
+      .result(T(11), 'bg', 'Command running in background with ID: b1. Output is being written to: /tmp/tasks/b1.output')
+      .assistant(T(20), { tools: [{ id: 'w', name: 'Bash', input: { command: 'while pgrep -f bin/check >/dev/null; do sleep 5; done; echo done' } }] })
+      .result(T(320), 'w', 'done')
+      .assistant(T(330), { tools: [{ id: 'w2', name: 'Bash', input: { command: "until ! pgrep -f 'pnpm vitest' >/dev/null; do sleep 5; done" } }] })
+      .result(T(390), 'w2', '')
+    const t = parseTranscript(b.text(), { id: 'w2', path: '' })
+    const v = metricsOf(t, opts).verification
+    expect(v.runs.map((r) => [r.rule, r.waitedMs])).toEqual([['guards', 300_000], ['vitest', 60_000]])
+    // A wait on a log nothing launched in sight, naming no runner, is no run (the friction digest lists it as a slow call).
+    const c = new TranscriptBuilder('w3')
+      .prompt(T(0), 'x')
+      .assistant(T(1), { tools: [{ id: 'w', name: 'Bash', input: { command: "until grep -q done other.log; do sleep 10; done" } }] })
+      .result(T(301), 'w', '')
+    expect(metricsOf(parseTranscript(c.text(), { id: 'w3', path: '' }), opts).verification.count).toBe(0)
+  })
+
+  it('never counts jt set, git commit, jq or wc in a transcript', () => {
+    const b = new TranscriptBuilder('w4').prompt(T(0), 'Implement TICK-7')
+    const commands = ['jt set TICK-7 status=done resolution="eslint, vue-tsc and bin/check green"', 'git commit -q -m "TICK-7 e2e test for lint"', "jq '.scripts.test' package.json", 'wc -l tests/e2e/a.test.ts']
+    commands.forEach((command, i) => {
+      b.assistant(T(10 + i * 30), { tools: [{ id: `c${i}`, name: 'Bash', input: { command } }] }).result(T(30 + i * 30), `c${i}`, VITEST_OK)
+    })
+    expect(metricsOf(parseTranscript(b.text(), { id: 'w4', path: '' }), opts).verification.count).toBe(0)
   })
 })
 

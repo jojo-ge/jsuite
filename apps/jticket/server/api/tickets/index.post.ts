@@ -7,18 +7,28 @@ export default defineEventHandler(async (event) => {
   }
   const store = loadStore()
 
-  // Resolve project ref (id or key) if provided.
+  // Resolve the project ref (id or key) if provided: `projectId`, or its alias
+  // `project`. Both may be sent only when they name the same project.
   let projectId: string | null = null
   let share: ProjectShare | null = null
+  const resolveProject = (ref: unknown) => {
+    const found = findByRef(store.projects, ref)
+    if (!found) throw createError({ statusCode: 400, statusMessage: `unknown project: ${ref}` })
+    return found
+  }
+  const sentProjects = [body.projectId, (body as { project?: unknown }).project].filter(Boolean).map(resolveProject)
+  if (sentProjects.some((p) => p.id !== sentProjects[0]!.id)) {
+    throw createError({ statusCode: 400, statusMessage: `project and projectId name different projects: ${sentProjects.map((p) => p.key).join(', ')}` })
+  }
   // A follow-up research ticket (researchTickets.ts) is filed on its parent's
   // project: sent without a project, it takes the parent's.
   const followUpRef = (body as { followUpOf?: unknown }).followUpOf
-  if (!body.projectId && typeof followUpRef === 'string' && followUpRef.trim()) {
-    body.projectId = findByRef(store.tickets, followUpRef.trim())?.projectId ?? undefined
+  let project = sentProjects[0]
+  if (!project && typeof followUpRef === 'string' && followUpRef.trim()) {
+    const parentProject = findByRef(store.tickets, followUpRef.trim())?.projectId
+    if (parentProject) project = resolveProject(parentProject)
   }
-  if (body.projectId) {
-    const project = findByRef(store.projects, body.projectId)
-    if (!project) throw createError({ statusCode: 400, statusMessage: `unknown project: ${body.projectId}` })
+  if (project) {
     projectId = project.id
     share = project.share
   }

@@ -89,6 +89,7 @@ export default defineEventHandler(async (event) => {
   // The project's own variables, merged per name like the prompts: send a name
   // to set it, '' or null to drop it. A name jTicket can't render is refused
   // whole (400) rather than half-saved. Machine-local — no creator-owned guard.
+  const varsBefore = body.vars !== undefined ? { ...(project.vars ?? {}) } : null
   if (body.vars !== undefined) {
     const merged = mergeProjectVars(project.vars, body.vars)
     if (merged.problems.length) throw createError({ statusCode: 400, statusMessage: merged.problems.join('; ').slice(0, 500) })
@@ -97,5 +98,10 @@ export default defineEventHandler(async (event) => {
   project.updatedAt = now()
 
   saveStore(store)
-  return project
+  // A slot variable set or changed connects the integration branch there
+  // (TICK-1307): the worktree:connect session reads the variables and the
+  // guide. Saved first — the connect never fails the save; `connect` says
+  // what happened, absent when nothing was to connect.
+  const connect = varsBefore ? await connectOnSlotChange(store, project, varsBefore) : null
+  return connect ? { ...project, connect } : project
 })

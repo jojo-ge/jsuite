@@ -81,6 +81,48 @@ describe('storeEvents — runs', () => {
     expect(kinds({ auto: implementing, tickets }, { auto: { ...implementing, tickets: ['TICK-1', 'TICK-2', 'TICK-3'] }, tickets })).toEqual(['ticket-waiting:TICK-3'])
   })
 
+  it('tells once when the run comes to stand still on HITL tickets, and again when one joins', () => {
+    const tickets = [ticket(1), ticket(2, { labels: ['hitl'] }), ticket(3, { labels: ['hitl'] })]
+    const implementing = on({ phase: 'implementing', tickets: ['TICK-1', 'TICK-2', 'TICK-3'] })
+    const still = { ...implementing, hitlWait: { tickets: ['TICK-2'], since: AT } }
+    expect(events({ auto: implementing, tickets }, { auto: still, tickets }).filter((e) => e.kind === 'hitl-waiting')).toMatchObject([{ kind: 'hitl-waiting', projectKey: 'PROJ-1', tickets: ['TICK-2'] }])
+    expect(kinds({ auto: still, tickets }, { auto: { ...still, loop: 2 }, tickets })).toEqual([])
+    expect(kinds({ auto: still, tickets }, { auto: { ...still, hitlWait: { tickets: ['TICK-2', 'TICK-3'], since: AT } }, tickets })).toEqual(['hitl-waiting:'])
+  })
+
+  it('a step that opens on HITL tickets alone is told once, as the standstill — not ticket by ticket first', () => {
+    const tickets = [ticket(1, { status: 'done' }), ticket(2, { labels: ['hitl'] })]
+    const entered = on({ phase: 'implementing', tickets: ['TICK-1', 'TICK-2'] })
+    expect(kinds({ auto: on(), tickets }, { auto: entered, tickets })).toEqual([])
+    expect(kinds({ auto: entered, tickets }, { auto: { ...entered, hitlWait: { tickets: ['TICK-2'], since: AT } }, tickets })).toEqual(['hitl-waiting:'])
+  })
+
+  // A queue run never records a standstill (hitlStandstill is [] for it), so its waits are told ticket by ticket.
+  it('a Figure-out queue whose last open ticket is held after its session went says that ticket needs you', () => {
+    const tickets = [ticket(1, { title: 'Figure out: auth', labels: ['hitl'], status: 'done' }), ticket(2, { title: 'Figure out: billing', labels: ['hitl'] })]
+    const plan = (auto: AutoLoop) => noticeSnapshot([project({ mode: 'plan', auto })], tickets)
+    const queue = on({ phase: 'implementing', queue: 'figure-out', tickets: ['TICK-1', 'TICK-2'] })
+    const held = { ...queue, gated: ['TICK-2'] }
+    expect(storeEvents(plan(queue), plan(held)).map((e) => `${e.kind}:${e.ticketKey}`)).toEqual(['ticket-waiting:TICK-2'])
+  })
+
+  it('a research run left with HITL tickets only says each needs you', () => {
+    const tickets = [ticket(1, { status: 'done', labels: [] }), ticket(2, { labels: ['hitl'] }), ticket(3, { labels: ['hitl'] })]
+    const research = (auto: AutoLoop | null) => noticeSnapshot([project({ mode: 'research', auto })], tickets)
+    // The run's set is frozen at the press: started over HITL tickets only, it never moves without the human.
+    const run = on({ phase: 'implementing', queue: 'research', tickets: ['TICK-1', 'TICK-2', 'TICK-3'] })
+    expect(storeEvents(research(null), research(run)).map((e) => `${e.kind}:${e.ticketKey}`)).toEqual(['ticket-waiting:TICK-2', 'ticket-waiting:TICK-3'])
+  })
+
+  it('an implement step whose only open HITL tickets are paused by hand still says they need you', () => {
+    const tickets = [ticket(1, { status: 'done' }), ticket(2, { labels: ['hitl', 'paused'] }), ticket(3, { labels: ['hitl'] })]
+    const entered = on({ phase: 'implementing', tickets: ['TICK-1', 'TICK-2', 'TICK-3'] })
+    // TICK-3 is the standstill the engine records (told as hitl-waiting); TICK-2, paused by hand, is not in it.
+    expect(kinds({ auto: on(), tickets }, { auto: entered, tickets })).toEqual(['ticket-waiting:TICK-2'])
+    const pausedOnly = [ticket(1, { status: 'done' }), ticket(2, { labels: ['hitl', 'paused'] })]
+    expect(kinds({ auto: on(), tickets: pausedOnly }, { auto: { ...entered, tickets: ['TICK-1', 'TICK-2'] }, tickets: pausedOnly })).toEqual(['ticket-waiting:TICK-2'])
+  })
+
   it('a gate is told when the run reaches it', () => {
     const before = on({ phase: 'merging' })
     const gate = on({ phase: 'gate' })
@@ -134,6 +176,20 @@ describe('noticesFor', () => {
     expect(notices.map((n) => [n.title, n.body, n.click])).toEqual([
       ['3 tickets started', 'TICK-1, TICK-2, TICK-3', { path: '/projects/PROJ-1' }],
       ['TICK-9 started', 'Ticket 9', { path: '/tickets/TICK-9' }],
+    ])
+  })
+
+  it('a run standing still on the human is one notice, not also each of its tickets or its pause', () => {
+    const waiting = (n: number) => ({ kind: 'ticket-waiting' as const, projectKey: 'PROJ-1', projectTitle: 'Rebrand', ticketKey: `TICK-${n}`, ticketTitle: `Ticket ${n}`, reason: '', detail: '' })
+    const stuck = { kind: 'hitl-waiting' as const, projectKey: 'PROJ-1', projectTitle: 'Rebrand', ticketKey: '', ticketTitle: '', reason: '', detail: '', tickets: ['TICK-2', 'TICK-3'] }
+    const pause = { kind: 'paused' as const, projectKey: 'PROJ-1', projectTitle: 'Rebrand', ticketKey: '', ticketTitle: '', reason: 'waiting-human', detail: 'only HITL tickets' }
+    expect(noticesFor([waiting(2), stuck, pause])).toEqual([
+      { category: 'waiting', title: 'PROJ-1 is waiting only on you', subtitle: 'PROJ-1 · Rebrand', body: 'Nothing else in the run can start — it waits on you for TICK-2, TICK-3 (HITL).', group: 'PROJ-1', attention: true, click: { path: '/projects/PROJ-1' } },
+    ])
+    // A ticket it isn't standing still on is still told on its own.
+    expect(noticesFor([waiting(5), { ...stuck, tickets: ['TICK-2'] }]).map((n) => [n.title, n.click])).toEqual([
+      ['PROJ-1 is waiting only on you', { path: '/tickets/TICK-2' }],
+      ['TICK-5 needs you', { path: '/tickets/TICK-5' }],
     ])
   })
 

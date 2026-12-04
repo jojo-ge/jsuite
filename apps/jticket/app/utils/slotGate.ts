@@ -1,0 +1,159 @@
+// A run does not start until its slot is connected (TICK-1308).
+//
+// When auto mode or a run plan starts on a project whose slot variable (the
+// one its worktree guide names — guideSlotVar) is set, the engine checks the
+// fleet before its first dispatch: is the integration branch checked out in
+// the environment that variable names? When it is not, nothing is dispatched.
+// The run is paused with reason 'waiting-slot' — shown on the strip and on
+// Running, told as a notification — a connect session is made sure of (one
+// already out is waited on; with none, one is started, once), and the run
+// starts by itself as soon as the fleet shows the branch in place (the connect
+// session's POST /api/projects/:id/worktree nudges the tick).
+//
+// The gate is passed once per run (`auto.slotGate` back to null) and never
+// checked again mid-run. The slot counts as connected when the fleet shows the
+// branch in it or in a worktree inside it, or when the codebase's worktree link
+// for the branch (what the connect session posts) lies in its directory. A
+// connect is never sent into a slot whose holder's run is on: the gate waits
+// for that run instead. **Start anyway** (Retry step, setAutoMode) passes the
+// gate by hand. A project with no slot variable, a codebase with no
+// fleet record, or a slot the fleet doesn't list starts as before: jTicket
+// only holds a run back on what it can see.
+//
+// Pure — the server half is server/utils/slotGate.ts.
+import { slotNames } from './fleetSlots'
+import { samePath, type FleetEnvView } from './fleet'
+
+/** The herdr agent a project's connect session runs under — the cut's, the Connect worktree button's and the gate's. */
+export const connectAgentName = (projectKey: string): string => `worktree-${projectKey}`
+
+/** The connect session the gate is waiting on. */
+export interface SlotConnect {
+  /** The herdr agent it runs under ('' = never started). */
+  agent: string
+  /** When the gate started it, or first saw it out. */
+  at: string
+  /** Why it could not start ('' = it did). */
+  why: string
+}
+
+/** A run still to pass its slot check (`auto.slotGate`); null = passed, or a run that never had one. */
+export interface SlotGateState {
+  connect: SlotConnect | null
+}
+
+export function coerceSlotGate(raw: any): SlotGateState | null {
+  if (!raw || typeof raw !== 'object') return null
+  const c = raw.connect
+  const str = (v: unknown) => (typeof v === 'string' ? v : '')
+  return { connect: c && typeof c === 'object' ? { agent: str(c.agent), at: str(c.at), why: str(c.why) } : null }
+}
+
+export type SlotGateVerdict =
+  /** Go ahead: no slot variable, nothing to check against, or the branch is in place. */
+  | { kind: 'start'; why: string }
+  /** Hold the run: the named slot doesn't hold the integration branch. */
+  | { kind: 'wait'; reason: string; holder: string }
+
+/**
+ * Whether a run may start, read off the fleet. `fleet` null — or anything but
+ * a contract read — means jTicket can't see the slots, and the run starts as
+ * before.
+ */
+export function slotGateVerdict(input: {
+  /** The variable the worktree guide reads the slot from ('' = it names none). */
+  slotVar: string
+  /** The project's value for it ('' = unset). */
+  value: string
+  /** The project's integration branch. */
+  branch: string
+  fleet: { source: string; environments: readonly FleetEnvView[] } | null
+  /** The directory the codebase's worktree link records for the branch ('' = none). */
+  linkPath?: string
+}): SlotGateVerdict {
+  const slotVar = input.slotVar.trim()
+  const value = input.value.trim()
+  const branch = input.branch.trim()
+  if (!slotVar || !value) return { kind: 'start', why: 'no slot variable set' }
+  if (!branch) return { kind: 'start', why: 'no integration branch' }
+  if (!input.fleet || input.fleet.source !== 'contract') return { kind: 'start', why: 'no fleet record to check the slot against' }
+  const env = input.fleet.environments.find((e) => slotNames(e, value))
+  if (!env) return { kind: 'start', why: `the fleet lists no environment ${slotVar} = ${value} names` }
+  const name = env.name || env.id
+  if ((env.branch || '').trim() === branch) return { kind: 'start', why: `${name} holds ${branch}` }
+  if (env.children.some((c) => (c.branch || '').trim() === branch)) return { kind: 'start', why: `a worktree inside ${name} holds ${branch}` }
+  if (insideDir(input.linkPath ?? '', env.dir)) return { kind: 'start', why: `${branch} is linked inside ${name}` }
+  return { kind: 'wait', reason: `waiting for the slot: ${slotHolding(env)}`, holder: env.project?.key || '' }
+}
+
+/** Is `path` the directory `dir`, or inside it? An empty either is neither. */
+function insideDir(path: string, dir: string): boolean {
+  if (!path || !dir) return false
+  const d = dir.replace(/\/+$/, '')
+  return samePath(path, d) || path.startsWith(`${d}/`)
+}
+
+/** What a slot holds instead, in one clause: "slot 2 holds PROJ-76's branch". */
+export function slotHolding(env: Pick<FleetEnvView, 'id' | 'name' | 'exists' | 'branch' | 'project' | 'ticket'>): string {
+  const name = env.name || env.id
+  if (!env.exists) return `${name} isn't set up yet`
+  const holder = env.project?.key || env.ticket?.key
+  if (holder) return `${name} holds ${holder}'s branch`
+  if (env.branch) return `${name} holds ${env.branch}`
+  return `${name} has no branch checked out`
+}
+
+/**
+ * The connect sessions herdr lists for a project, by name: the cut's and the
+ * Connect worktree button's both run as `worktree-<key>`, which herdr
+ * lower-cases and suffixes (`worktree-proj-7`, `worktree-proj-7-2`).
+ */
+export function connectSessionsOut(projectKey: string, agentNames: Iterable<string>): string[] {
+  const base = connectAgentName(projectKey).toLowerCase()
+  return [...agentNames].filter((n) => n.toLowerCase() === base || new RegExp(`^${base}-\\d+$`).test(n.toLowerCase()))
+}
+
+export type SlotConnectAction =
+  /** A connect session is out: wait for it (this one). */
+  | { kind: 'out'; agent: string }
+  /** None is out and the gate never started one: start one. */
+  | { kind: 'dispatch' }
+  /** The gate's own session ended (or never started) without connecting: wait for the human — it is never started twice. */
+  | { kind: 'gone' }
+  /** herdr can't be asked: wait, start nothing. */
+  | { kind: 'unknown' }
+
+/** What the gate does about the connect session this tick. `out` null = herdr can't be asked. */
+export function slotConnectAction(prev: SlotConnect | null, out: readonly string[] | null): SlotConnectAction {
+  if (out === null) return { kind: 'unknown' }
+  if (out.length) {
+    const agent = prev?.agent && out.includes(prev.agent) ? prev.agent : out[0]!
+    return { kind: 'out', agent }
+  }
+  return prev ? { kind: 'gone' } : { kind: 'dispatch' }
+}
+
+/**
+ * The pause's detail — the reason, then where the connect stands and what
+ * starts the run. `gone`: the gate's connect session is no longer listed;
+ * `status`: herdr's word for the one out (`blocked` = asking the human).
+ */
+export function slotWaitDetail(
+  reason: string,
+  branch: string,
+  connect: SlotConnect | null,
+  opts: { gone?: boolean; status?: string; starting?: boolean; holderRunning?: string } = {},
+): string {
+  const head = capital(reason)
+  const starts = 'the run starts by itself once the link is recorded.'
+  const press = 'press Connect worktree on the Overview tab'
+  if (opts.holderRunning) return `${head}, and ${opts.holderRunning}'s run is on — no connect session is sent into it while that run lasts; ${starts}`
+  if (connect?.why) return `${head}. ${capital(connect.why)} — ${press}; ${starts}`
+  if (!connect) return `${head}. Nothing has been dispatched; ${starts}`
+  if (opts.starting) return `${head}. Starting a connect session to put ${branch} there; ${starts}`
+  if (opts.gone) return `${head}. The connect session ended without connecting it — ${press}; ${starts}`
+  const asking = opts.status === 'blocked' ? ' — it is asking you in its herdr pane' : ''
+  return `${head}. The connect session (${connect.agent}) is connecting ${branch} there${asking}; ${starts}`
+}
+
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)

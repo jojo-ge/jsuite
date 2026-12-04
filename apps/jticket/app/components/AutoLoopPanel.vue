@@ -7,7 +7,7 @@
 // server's loop keeps current; nothing here advances the loop.
 import type { LocalPr, Project, Ticket } from '~/composables/useTracker'
 import { localStamp } from '~/composables/useTracker'
-import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, type AutoLoop } from '~/utils/autoLoop'
+import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, pauseClearsItself, pauseTitle, reviewFixes, type AutoLoop } from '~/utils/autoLoop'
 import { outcomeDocOf } from '~/utils/graphs'
 import { PLAN_MODELS, PLAN_STEP_LABELS, runnerLabel, soloTickets, stepShape } from '~/utils/runPlan'
 
@@ -102,7 +102,15 @@ const phaseText = computed(() => {
   }
   if ((a.phase === 'merging' || a.phase === 'merging-fixes' || a.phase === 'arch-merging') && a.mergeDispatchedAt && !a.mergeReportedAt) {
     const n = a.prs.length
-    return `Merge sweep on Sonnet 5.5 high — landing ${n} ${a.phase === 'arch-merging' ? 'architectural fix ' : a.phase === 'merging-fixes' ? 'fix ' : ''}PR${n === 1 ? '' : 's'}, then ${a.mergeVerify === 'light' ? "a light check of the merged tip (lint, typecheck, the PRs' own tests — the full gate runs at a later merge)" : "the codebase's full gate on the merged tip"}; moves on when the sweep reports back.`
+    if (a.gateSweep && a.endSweep) return "Gate sweep on Sonnet 5.5 high — the run ends on a tip only a light check passed, so the codebase's full gate runs once on it before the run ships; the run ends when the sweep reports back."
+    if (a.gateSweep) return "Gate sweep on Sonnet 5.5 high — the review filed nothing to fix, so the codebase's full gate runs once on the reviewed tip before the run ships; moves on when the sweep reports back."
+    const check =
+      a.mergeVerify === 'light'
+        ? "a light check of the merged tip (lint, typecheck, the PRs' own tests — the full gate runs at a later merge)"
+        : a.mergeVerify === 'failed'
+          ? 'only the suites that failed on the red tip, plus lint and typecheck (the full gate runs at a later merge)'
+          : "the codebase's full gate on the merged tip"
+    return `Merge sweep on Sonnet 5.5 high — landing ${n} ${a.phase === 'arch-merging' ? 'architectural fix ' : a.phase === 'merging-fixes' ? 'fix ' : ''}PR${n === 1 ? '' : 's'}, then ${check}; moves on when the sweep reports back.`
   }
   const o = effectiveOrchestration(a)
   const model = PLAN_MODELS[o.model].label
@@ -122,9 +130,14 @@ const phaseText = computed(() => {
     const cap = count > 1 ? `${flying.value.length} of ${o.budget * count} in flight (${o.budget} each)` : `${flying.value.length} of ${o.budget} in flight`
     return `${at}${who} working ${what} through ${model} subagents at ${o.effort} effort — ${cap}, each spec-checked before it's done.${beside}`
   }
+  // Strays: AFK tickets filed into the project while the run went on, picked up as fixing work (strayTickets).
+  const findings = reviewFixes(a, a.fixTickets).length
+  const strays = a.fixTickets.filter((k) => a.strays.includes(k))
+  const strayText = strays.length ? ` — with ${strays.join(', ')}, filed while the run went on` : ''
+  if (a.phase === 'fixing' && a.strayRound) return `Before the run ends: fixing ${strays.join(', ')}, filed into the project while it ran; then a merge sweep with the full gate.`
   // The final review: the whole branch against its base, before the run ends and pushes.
   if (a.final) {
-    const n = a.fixTickets.length
+    const n = findings
     switch (a.phase) {
       case 'arch-reviewing':
         return a.reviewKey
@@ -139,7 +152,7 @@ const phaseText = computed(() => {
           ? `Final review: ${FINAL_REVIEWERS} reviewers (${runnerLabel({ model: FINAL_REVIEW.model, effort: FINAL_REVIEW.effort })}) are reading the whole branch against its base${a.archReviewKey ? ', architectural fixes included' : ''}; findings they all raise come back as tickets, then get fixed and merged before the push.`
           : 'Final review: starting the reviewers on the whole branch against its base.'
       case 'fixing':
-        return `Final review: fixing ${n} finding${n === 1 ? '' : 's'}; a finding left for you stays open and holds nothing. Then the run ends and the branch is pushed.`
+        return `Final review: fixing ${n} finding${n === 1 ? '' : 's'}${strayText}; a finding left for you stays open and holds nothing. Then the run ends and the branch is pushed.`
       case 'merging-fixes':
         return 'Final review: merge sweep landing the fixes; then the run ends and the branch is pushed.'
     }
@@ -185,7 +198,7 @@ const phaseText = computed(() => {
         ? 'Two Opus 5.5 reviewers are reading this loop\'s changes; agreed findings come back as tickets.'
         : 'Starting a review of this loop\'s changes.'
     case 'fixing':
-      return `Fixing ${a.fixTickets.length} finding${a.fixTickets.length === 1 ? '' : 's'} both reviewers agreed on.`
+      return `Fixing ${findings} finding${findings === 1 ? '' : 's'} both reviewers agreed on${strayText}.`
     case 'merging-fixes':
       return `Merge sweep on Sonnet 5.5 high — landing ${a.prs.length} fix PR${a.prs.length === 1 ? '' : 's'}.`
     case 'reporting':
@@ -273,6 +286,8 @@ const shipped = computed(() => (auto.value?.ended ? (auto.value.shipped ?? null)
 const shippedText = computed(() => {
   const s = shipped.value
   if (!s) return ''
+  // Refused, its why already says how to ship it anyway.
+  if (s.refused) return `The branch was not pushed: ${s.why}.`
   if (!s.ok) return `The branch was not pushed: ${s.why} — the Pull requests tab's roll-up PR button tries again.`
   if (!s.url) return `Pushed ${s.branch}; no pull request was opened (${s.why}).`
   return s.created ? `Pushed ${s.branch} and opened its roll-up PR.` : `Pushed ${s.branch} to its open roll-up PR.`
@@ -296,7 +311,7 @@ async function turnOffNow() {
           <template v-else>Loop {{ auto.loop }}</template>
         </h2>
         <UBadge v-if="auto.paused" color="warning" variant="subtle" size="sm">
-          {{ auto.paused.reason === 'waiting-human' ? 'waiting on you' : 'paused' }}
+          {{ auto.paused.reason === 'waiting-human' ? 'waiting on you' : auto.paused.reason === 'waiting-slot' ? 'waiting for the slot' : 'paused' }}
         </UBadge>
         <UBadge v-else-if="needsYou" color="warning" variant="solid" size="sm" icon="i-lucide-hand">waiting on you</UBadge>
       </div>
@@ -450,15 +465,15 @@ async function turnOffNow() {
     <UAlert
       v-if="auto.paused"
       class="mt-3"
-      :color="auto.paused.reason === 'waiting-human' ? 'info' : 'warning'"
+      :color="pauseClearsItself(auto.paused.reason) ? 'info' : 'warning'"
       variant="subtle"
-      :icon="auto.paused.reason === 'waiting-human' ? 'i-lucide-hand' : 'i-lucide-circle-pause'"
-      :title="auto.paused.reason === 'waiting-human' ? 'Waiting on you' : 'Paused'"
+      :icon="auto.paused.reason === 'waiting-human' ? 'i-lucide-hand' : auto.paused.reason === 'waiting-slot' ? 'i-lucide-plug' : 'i-lucide-circle-pause'"
+      :title="pauseTitle(auto.paused.reason)"
       :description="auto.paused.detail"
     >
-      <template v-if="auto.paused.reason !== 'waiting-human'" #actions>
+      <template v-if="!pauseClearsItself(auto.paused.reason) || auto.paused.reason === 'waiting-slot'" #actions>
         <UButton size="xs" icon="i-lucide-rotate-ccw" :loading="busy === 'retry'" @click="retry(project).catch(() => {})">
-          Retry step
+          {{ auto.paused.reason === 'waiting-slot' ? 'Start anyway' : 'Retry step' }}
         </UButton>
       </template>
     </UAlert>

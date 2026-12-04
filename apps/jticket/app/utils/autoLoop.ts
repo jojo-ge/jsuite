@@ -71,7 +71,10 @@
 // (a merge sweep, a review, a slice or outcome report) have phaseStall:
 // silent past JOB_STALL_MS / REVIEW_STALL_MS → the loop pauses
 // ('phase-stalled') and Retry step runs it again — a lost session costs
-// minutes, not a night.
+// minutes, not a night. A sweep is only ever late, never skipped: a report
+// that lands while the run stands paused is applied on Retry as if it came on
+// time, and with none Retry sweeps again — even when every PR has landed,
+// since the tip check is what it never reported (`resweep`).
 //
 // The tip check: tickets run only the checks their own change needs; the
 // codebase's full gate runs once per merge sweep, on the merged integration
@@ -84,13 +87,41 @@
 // sweeps again. TIP_FIX_ROUNDS_MAX rounds a step or loop, then the run
 // pauses ('tip-red') rather than chase a tip that won't go green.
 //
+// The tip's last merge report outlives its phase (`tipGate`), and the push
+// that ends a run reads it: a tip whose last report is not green — red,
+// skipped, or with no check — is not pushed (shipBlocker). The run still
+// ends; the strip and the journal ('ship-refused') say why, and the Pull
+// requests tab's roll-up PR button ships it anyway.
+//
 // How much the check runs is the sweep's level (sweepVerify): 'full' — the
 // whole gate — for the plain loop, a review's fix merges, and a plan's merge
 // steps unless one says 'light' (lint, typecheck, the merged PRs' own tests;
-// app/utils/runPlan.ts has the floor that keeps the last merge before a
-// review and the plan's last merge full). A light sweep defers the gate: the
-// PRs it lands are kept in `ungated` and handed to the next full sweep, which
-// clears them. A red light check is fixed the same way as a red gate.
+// app/utils/runPlan.ts has the floor: the merge a review reads is light, the
+// plan's last merge full). A run plan's merge of a red tip's fix tickets runs
+// 'failed' — only the suites that failed, plus the codebase's check — when a
+// full sweep is still to come in the plan (fullSweepAhead). A light or failed
+// sweep defers the gate: the PRs it lands are kept in `ungated` and handed to
+// the next full sweep, which clears them. A review step that files no fix
+// tickets after the plan's last merge, with PRs still owed the gate, runs one
+// full sweep on the reviewed tip (`gateSweep`, owesGateSweep); so does a run
+// that ends between steps (a stop, or past its last step) on a tip still
+// owed the gate — once, from idle, without moving the cursor (`endSweep`) —
+// so every tip a plan ships had one full sweep, and the push reads that
+// (shipBlocker). When the review is the plan's last step, its gate waits for
+// the run's end (gateWaitsForRunEnd): the final review starts first and
+// carries it, so its fix merge is the one full sweep — or, merging nothing, it
+// runs the gate sweep at its own end (finalOwesGate). A red light check is
+// fixed the same way as a red gate.
+//
+// Strays: a session may file work into the project as it goes — a follow-up
+// "found while fixing TICK-n" — which no review filed and no frontier
+// snapshot took. Such an AFK ticket, on the frontier, filed since the run
+// started (`runStartedAt`) and held by none of its lists, is a stray
+// (strayTickets). It is picked up as fixing work (pickUpStrays, `strays`) at
+// the end of every fixing round, before a loop or the final review ends, and
+// before a run plan ends — there in a strays round of its own (`strayRound`)
+// that, like the end-of-run gate sweep, returns between steps with the cursor
+// unmoved. So a run never ships with one still todo.
 //
 // Orchestration: how implementing / fixing hand their tickets to herdr.
 // 'sessions' (the default) is the above — one session per ticket,
@@ -171,6 +202,7 @@
 // The state lives on the project (project.auto in jticket.json), so the loop
 // survives a restart and every change reaches the page over /api/stream.
 
+import { coerceSlotGate, type SlotGateState } from './slotGate'
 import {
   ARCH_DEFAULT,
   DEFAULT_DISPATCH,
@@ -178,6 +210,7 @@ import {
   PLAN_BUDGET_MAX,
   PLAN_ORCHESTRATORS_MAX,
   PLAN_REVIEWERS_DEFAULT,
+  MERGE_VERIFY_LABELS,
   REVIEW_DEFAULT,
   STEP_SESSIONS_MAX,
   coerceDispatch,
@@ -273,10 +306,20 @@ export type AutoPauseReason =
   | 'no-branch'
   /** ORCHESTRATOR_MAX_RUNS orchestrators in a row went away with tickets open — Retry step starts a fresh one. */
   | 'orchestrator-failed'
-  /** A merge sweep, review, slice or outcome report went silent past its stall limit (phaseStall) — Retry step runs it again. */
+  /** A merge sweep, review, slice or outcome report went silent past its stall limit (phaseStall) — Retry step runs it again (a sweep that reported meanwhile is applied instead). */
   | 'phase-stalled'
   /** The merge sweep found the integration tip red and the run's fix rounds are spent (or it filed no fix ticket) — Retry step carries on from the tip as it is. */
   | 'tip-red'
+  /** The run hasn't started: the slot its slot variable names doesn't hold the integration branch yet (app/utils/slotGate.ts) — clears itself once the connect session records the link. */
+  | 'waiting-slot'
+
+/** A pause the engine clears by itself — no Retry step: the human's tickets, or the slot being connected. */
+export const pauseClearsItself = (reason: AutoPauseReason | string): boolean => reason === 'waiting-human' || reason === 'waiting-slot'
+
+/** A pause's title, on the strip and on Running. */
+export function pauseTitle(reason: AutoPauseReason | string): string {
+  return reason === 'waiting-human' ? 'Waiting on you' : reason === 'waiting-slot' ? 'Waiting for the slot' : 'Paused'
+}
 
 export interface AutoPause {
   reason: AutoPauseReason
@@ -410,7 +453,10 @@ export interface PlanStepRecord {
   stepId: string
   kind: PlanStepKind
   tickets: string[]
+  /** A review step's findings, and a red tip's fix tickets — never a stray. */
   fixTickets: string[]
+  /** The run's strays fixed within this step (strayTickets). Left out = none. */
+  strays?: string[]
   prs: string[]
   reviewKey: string | null
   forced?: string[]
@@ -421,7 +467,7 @@ export interface PlanStepRecord {
   /** A review step's architectural pass, when it had one. */
   archReviewKey?: string | null
   /** A merge step's tip check: what its last sweep ran and how it went. */
-  tip?: { scope: MergeVerify; status: TipVerify['status'] }
+  tip?: { scope: SweepLevel; status: TipVerify['status'] }
   /** Why it was skipped ('' = it ran). */
   skipped: string
   startedAt: string
@@ -448,7 +494,10 @@ export interface PlanResume {
 export interface AutoLoopRecord {
   loop: number
   tickets: string[]
+  /** What a review (or a red tip) filed and the loop fixed — never a stray. */
   fixTickets: string[]
+  /** The run's strays it fixed in this loop (strayTickets) — a session's follow-ups, not findings. Left out = none. */
+  strays?: string[]
   /** Tickets the watchdog had to close itself. */
   forced?: string[]
   /** Set when the loop ran orchestrated. */
@@ -549,10 +598,17 @@ export interface AutoLoop {
   prChecks: number
   /** When the last of those looks happened ('' = none yet). */
   prCheckAt: string
-  /** When the current sweep was handed to herdr ('' = not yet). */
+  /** When the current sweep was handed to herdr ('' = not yet). Also its id, which its report echoes (`sweep`). */
   mergeDispatchedAt: string
+  /**
+   * The herdr agent and pane of the sweep last sent out in this phase ('' =
+   * none, or not recorded). Kept through Retry step, so the re-sweep can see
+   * whether the silent one it replaces is still running (replacedSweepAction).
+   */
+  mergeAgent: string
+  mergePane: string
   /** What the sweep out was asked to check on the merged tip (sweepVerify, fixed when it was dispatched); '' = from before sweeps had a level. */
-  mergeVerify: MergeVerify | ''
+  mergeVerify: SweepLevel | ''
   /** When the sweep reported back that it's finished ('' = not yet) — the merge phase waits on it. */
   mergeReportedAt: string
   /** What the sweep said it couldn't land, and why — and how its tip check went. */
@@ -561,6 +617,55 @@ export interface AutoLoop {
   tipTickets: string[]
   /** How many times this step (or loop) has gone back to fix a red tip — see TIP_FIX_ROUNDS_MAX. */
   tipRounds: number
+  /**
+   * The fixing round in progress — and the merge that follows it — fixes a
+   * red tip and nothing else: what lets that merge run only the suites that
+   * failed (sweepVerify). Set by a tip round's enterFix; cleared by any other
+   * round (held same-file fixes, a review's findings) and by strays joining
+   * it, whose PRs are no tip fix. Unlike tipRounds, it says what this sweep
+   * merges, not what the step went through before.
+   */
+  tipRound: boolean
+  /**
+   * Retry step after the sweep out went silent with no report: the sweep runs
+   * again even when every PR has landed, for the tip check it never reported.
+   * Cleared by the next report, or a new phase.
+   */
+  resweep: boolean
+  /**
+   * Run plan: a review step that filed no fix tickets after the plan's last
+   * merge, with PRs still owed the full gate (owesGateSweep): a sweep with
+   * nothing to merge goes out to run it on the reviewed tip. Cleared by the
+   * next phase. Also the end-of-run gate sweep's (endSweep).
+   */
+  gateSweep: boolean
+  /**
+   * Run plan: the run is ending between steps — a stop, or past its last
+   * step — on a tip that owed the full gate, and its one gate sweep went out
+   * from there. Every "next step" after it (the sweep, or a red tip's fixes)
+   * goes back between steps without moving the cursor (`gateSwept`), where
+   * the run ends; owesGateSweep is false from then on, so it never goes out
+   * twice — even when its check could not run. Never cleared within a run.
+   */
+  endSweep: boolean
+  /** The integration tip's last merge report — what the push at the run's end reads (shipBlocker). The branch's, not the run's: every later run carries it. */
+  tipGate: TipGate | null
+  /** When this run started — what tells a ticket filed during it (strayTickets). Carried loop to loop and through the final review; a fresh start stamps its own. */
+  runStartedAt: string
+  /**
+   * The run's strays: AFK tickets filed into the project while it ran, outside
+   * every list it was working (strayTickets), that it picked up as fixing
+   * work before moving on. Run-long, like runStartedAt; the journal's
+   * `strays-picked-up` is read off it.
+   */
+  strays: string[]
+  /**
+   * Run plan: the strays round the run went into between steps, as it was
+   * about to end (a stop, or past its last step). Like the end-of-run gate
+   * sweep it belongs to no step: its merge goes back between steps without
+   * moving the cursor (gateSwept), where the run ends.
+   */
+  strayRound: boolean
   /** Run plan: the PRs light merge steps landed since the last full gate — the next full sweep is told about them (ungatedAfter). */
   ungated: string[]
   /** When jReview was asked for this loop's review ('' = not yet). */
@@ -610,6 +715,26 @@ export interface AutoLoop {
    * PR — a review project). Reset when the next run starts.
    */
   shipped: RunShipped | null
+  /**
+   * The run standing still on the human (hitlStandstill): the HITL tickets
+   * that are all it is waiting on — nothing else of the step can move — and
+   * since when. null = it isn't. Recomputed by the engine every tick; the run
+   * journal's `hitl-waiting` event and the "waiting only on you" notice are
+   * read off it.
+   */
+  hitlWait: HitlWait | null
+  /**
+   * A run still to pass its slot check before its first dispatch (TICK-1308,
+   * app/utils/slotGate.ts): set when a run starts, null once the slot holds
+   * the integration branch (or there is nothing to check) — never checked
+   * again within the run.
+   */
+  slotGate: SlotGateState | null
+}
+
+export interface HitlWait {
+  tickets: string[]
+  since: string
 }
 
 export type RunEndReason = 'stopped' | 'complete' | 'turned-off' | 'plan-finished'
@@ -628,6 +753,8 @@ export interface RunShipped {
   created: boolean
   /** Why not, when `ok` is false — shown on the strip beside the way to retry. */
   why: string
+  /** The push was never tried: the tip's last merge report is not green (shipBlocker); `why` says so. Left out = it was tried. */
+  refused?: boolean
 }
 
 /**
@@ -641,7 +768,104 @@ export const shipsOnEnd = (reason: RunEndReason): boolean => reason !== 'turned-
 export function coerceShipped(raw: any): RunShipped | null {
   if (!raw || typeof raw !== 'object' || typeof raw.at !== 'string') return null
   const s = (v: unknown) => (typeof v === 'string' ? v : '')
-  return { at: raw.at, ok: raw.ok === true, branch: s(raw.branch), base: s(raw.base), url: s(raw.url), created: raw.created === true, why: s(raw.why) }
+  return { at: raw.at, ok: raw.ok === true, branch: s(raw.branch), base: s(raw.base), url: s(raw.url), created: raw.created === true, why: s(raw.why), ...(raw.refused === true ? { refused: true } : {}) }
+}
+
+/** The integration tip's last merge report, kept past its phase (`tipGate`) — and whether a sweep is out since. */
+export interface TipGate {
+  /** The integration tip when the report came in ('' = it could not be read, or no sweep has reported yet). */
+  tip: string
+  /** 'none' = the report carried no tip check (or there is no report yet). */
+  status: TipVerify['status'] | 'none'
+  scope: SweepLevel
+  summary: string
+  /** Red: the suites or checks that failed — what a 'failed' sweep after the fix runs again. */
+  failed: string[]
+  at: string
+  /**
+   * When a merge sweep went out that has not reported back ('' = none): it may
+   * have moved the tip under the report above, so the tip is unchecked until it
+   * reports — however the run got past it (Retry, Unlock & stop, turned off).
+   * Also the sweep's id: its hand-off echoes it in the report (`sweep`), so a
+   * replaced sweep's report is never taken for the one out now.
+   */
+  sweepOut: string
+  /**
+   * The integration tip when that sweep went out ('' = unread, or none out).
+   * A tip still there when the run ends was not moved by it: the report above
+   * stands for it (shipBlocker), so a sweep left out by an earlier run that
+   * merged nothing doesn't hold every later run's push.
+   */
+  sweepOutTip: string
+  /** What that sweep was asked to check (sweepVerify) — what its report is stamped with if it lands after its run is off. */
+  sweepOutLevel: SweepLevel | ''
+}
+
+export function coerceTipGate(raw: any): TipGate | null {
+  if (!raw || typeof raw !== 'object' || typeof raw.at !== 'string') return null
+  const status = raw.status === 'green' || raw.status === 'red' || raw.status === 'skipped' ? raw.status : 'none'
+  const out = str(raw.sweepOut)
+  const level = out && (raw.sweepOutLevel === 'light' || raw.sweepOutLevel === 'full' || raw.sweepOutLevel === 'failed') ? raw.sweepOutLevel : ''
+  return { tip: str(raw.tip), status, scope: coerceSweepLevel(raw.scope), summary: str(raw.summary), failed: strs(raw.failed), at: raw.at, sweepOut: out, sweepOutTip: out ? str(raw.sweepOutTip) : '', sweepOutLevel: level }
+}
+
+/**
+ * A merge sweep went out at `at`, from the integration tip `tip` ('' = it
+ * could not be read), asked to check at `level`: the tip's gate stands as it
+ * was, marked unchecked until the sweep reports.
+ */
+export function sweepOutGate(prev: TipGate | null, at: string, tip = '', level: SweepLevel | '' = ''): TipGate {
+  return { ...(prev ?? { tip: '', status: 'none', scope: 'full', summary: '', failed: [], at }), sweepOut: at, sweepOutTip: tip, sweepOutLevel: level }
+}
+
+/** No sweep out: what a report leaves on the tip's gate. */
+const SWEEP_IN = { sweepOut: '', sweepOutTip: '', sweepOutLevel: '' } as const
+
+/**
+ * The tip's gate once a sweep has reported: what it said of the tip it was
+ * made on. A sweep that ran no check (skipped, or none) on a tip already seen
+ * green leaves it green — nothing landed since for it to check — and a green
+ * narrower check on a tip a full sweep already passed leaves that full pass.
+ */
+export function tipGateAfter(prev: TipGate | null, report: AutoMergeReport, tip: string | null, at: string): TipGate {
+  const v = report.verify
+  const next: TipGate = { tip: tip ?? '', status: v?.status ?? 'none', scope: v?.scope ?? 'full', summary: v?.summary ?? '', failed: v?.failed ?? [], at, ...SWEEP_IN }
+  const sameTip = !!next.tip && prev?.tip === next.tip && prev.status === 'green'
+  const unchecked = next.status === 'skipped' || next.status === 'none'
+  const narrower = next.status === 'green' && next.scope !== 'full' && prev?.scope === 'full'
+  return sameTip && (unchecked || narrower) ? { ...prev!, ...SWEEP_IN } : next
+}
+
+/**
+ * Why the push that ends a run must not happen: a merge sweep went out and
+ * never reported, or the tip it would push has a last merge report that is
+ * not a green full sweep — red, skipped, with no tip check, or green on a
+ * light or failed-suites check only — so the roll-up PR would carry a tip
+ * nobody saw pass the whole gate. null = push. A sweep that never reported
+ * holds only a tip it may have moved: on the tip it went out from, the report
+ * before it is read as usual (`sweepOutTip`). No sweep ever, or a report
+ * made on another commit (the tip moved since by hand, or a sync), holds
+ * nothing: there is no report of this tip's to be red.
+ */
+export function shipBlocker(gate: TipGate | null, tip: string | null): string | null {
+  if (!gate) return null
+  // A sweep still on the tip it went out from moved nothing: the report above stands for that tip.
+  const unmoved = !!gate.sweepOutTip && !!tip && gate.sweepOutTip === tip
+  if (gate.sweepOut && !unmoved) {
+    return `a merge sweep went out at ${gate.sweepOut} and never reported its tip check, and the tip has moved since — the next merge sweep's report clears this, or the Pull requests tab pushes it anyway`
+  }
+  if (gate.status === 'green' && gate.scope === 'full') return null
+  if (gate.tip && tip && gate.tip !== tip) return null
+  const said = gate.summary ? ` (${gate.summary})` : ''
+  const what =
+    gate.status === 'green'
+      ? `green on ${SWEEP_LEVEL_LABELS[gate.scope]} only — no full gate ran on it`
+      : gate.status === 'red'
+        ? 'red'
+        : gate.status === 'skipped'
+          ? 'skipped — no gate ran'
+          : 'missing — the sweep reported no tip check'
+  return `the integration tip's last merge check is ${what}${said}`
 }
 
 export interface AutoWatch {
@@ -656,11 +880,25 @@ export interface TipVerify {
   /** 'skipped' = it could not be run (no gate the sweep could find, nothing merged). */
   status: 'green' | 'red' | 'skipped'
   /** What the sweep was asked to run (sweepVerify) — stamped by the server, never the session's word. */
-  scope: MergeVerify
+  scope: SweepLevel
   /** What ran and how it went — a failing check's name and first error when red. */
   summary: string
   /** Red: the fix tickets the sweep filed, one per distinct failure. */
   tickets: string[]
+  /** Red: the suites or checks that failed, by the name the codebase's gate gives them — what the fix merge's 'failed' sweep runs again. */
+  failed: string[]
+}
+
+/**
+ * How much a merge sweep checks on the merged tip: a plan step's level
+ * (MergeVerify), or 'failed' — a merge of a red tip's fix tickets, which runs
+ * only the suites that failed plus the codebase's check (lint, typecheck),
+ * while a full sweep is still to come (sweepVerify).
+ */
+export type SweepLevel = MergeVerify | 'failed'
+export const SWEEP_LEVEL_LABELS: Record<SweepLevel, string> = { ...MERGE_VERIFY_LABELS, failed: 'failed suites + check' }
+export function coerceSweepLevel(raw: unknown): SweepLevel {
+  return raw === 'failed' ? 'failed' : coerceMergeVerify(raw)
 }
 
 export interface AutoMergeReport {
@@ -673,6 +911,8 @@ export interface AutoMergeReport {
 export const TIP_RED_LABEL = 'auto-loop:tip-red'
 /** How many times a step (or a plain loop) goes back to fix a red tip before the run pauses. */
 export const TIP_FIX_ROUNDS_MAX = 2
+/** A 'tip-red' pause's way on, as the strip shows it. */
+const TIP_RED_WAY_ON = "fix it, or Retry step carries on from the tip as it is (the run's end won't push a red tip)"
 
 export const AUTO_HISTORY_CAP = 20
 
@@ -705,6 +945,46 @@ export const REVIEW_STALL_MS = 90 * 60_000
 /** Marks the ticket the watchdog files for work a closed ticket left behind. */
 export const CARRYOVER_LABEL = 'auto-loop:carryover'
 
+/** The state one merge sweep keeps — what a new phase starts afresh (mergeReset). */
+export type MergeState = Pick<AutoLoop, 'prs' | 'prChecks' | 'prCheckAt' | 'mergeDispatchedAt' | 'mergeAgent' | 'mergePane' | 'mergeReportedAt' | 'mergeReport' | 'resweep' | 'gateSweep'>
+
+/**
+ * A merge sweep's state, reset for a new phase: `prs` the sweep will land,
+ * `gateSweep` whether it is a gate sweep (nothing to merge, the full gate on
+ * the tip). Every phase change that leaves a sweep's record behind spreads
+ * this, so a new merge field is reset in one place.
+ */
+export function mergeReset(prs: string[] = [], gateSweep = false): MergeState {
+  return {
+    prs,
+    prChecks: 0,
+    prCheckAt: '',
+    mergeDispatchedAt: '',
+    mergeAgent: '',
+    mergePane: '',
+    mergeReportedAt: '',
+    mergeReport: null,
+    resweep: false,
+    gateSweep,
+  }
+}
+
+/**
+ * Retry step re-sends a sweep that went silent (`resweep`), and the one it
+ * replaces may still be alive — usually its full gate is still queued. Two
+ * gates on one branch at once is what this keeps from happening unnoticed:
+ * the old sweep's session stopped (idle, done, blocked) → its pane is closed;
+ * still working → it is left alone and the new sweep is told it is there, so
+ * it doesn't start a second gate beside it; gone, or herdr can't be asked
+ * (null) → nothing to do. Its report can't be taken for the new sweep's
+ * either way: each report echoes its sweep's id (recordMergeReport).
+ */
+export function replacedSweepAction(status: string | undefined | null): 'close' | 'warn' | 'none' {
+  if (status === 'working') return 'warn'
+  if (status === 'idle' || status === 'done' || status === 'blocked') return 'close'
+  return 'none'
+}
+
 export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
   return {
     enabled: false,
@@ -731,11 +1011,23 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     prChecks: 0,
     prCheckAt: '',
     mergeDispatchedAt: '',
+    mergeAgent: '',
+    mergePane: '',
     mergeVerify: '',
     mergeReportedAt: '',
     mergeReport: null,
     tipTickets: [],
     tipRounds: 0,
+    tipRound: false,
+    resweep: false,
+    gateSweep: false,
+    endSweep: false,
+    // The branch's: every later run carries it, like finalReview.
+    tipGate: prev?.tipGate ?? null,
+    // The run's: carried while it is on (loop to loop, into its final review and its end), a fresh start stamps its own.
+    runStartedAt: prev?.enabled && prev.runStartedAt ? prev.runStartedAt : at,
+    strays: prev?.enabled ? prev.strays : [],
+    strayRound: false,
     // Carried step to step like lastSliceDoc (not one of stepFields), never run to run.
     ungated: [],
     reviewRequestedAt: '',
@@ -766,6 +1058,8 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     ended: prev?.ended ?? null,
     // Belongs to the run that ended: the callers that end a run carry it over, a fresh start doesn't.
     shipped: null,
+    hitlWait: null,
+    slotGate: null,
   }
 }
 
@@ -827,6 +1121,11 @@ export function isMergePhase(phase: AutoPhase): boolean {
 }
 const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
+
+export function coerceHitlWait(raw: any): HitlWait | null {
+  const tickets = strs(raw?.tickets)
+  return tickets.length ? { tickets, since: str(raw.since) } : null
+}
 
 function coercePlanLog(raw: unknown): PlanStepRecord[] {
   return Array.isArray(raw) ? raw.filter((r: any) => r && typeof r === 'object' && typeof r.stepId === 'string') : []
@@ -902,11 +1201,23 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     prChecks: Number.isInteger(raw.prChecks) && raw.prChecks > 0 ? raw.prChecks : 0,
     prCheckAt: str(raw.prCheckAt),
     mergeDispatchedAt: str(raw.mergeDispatchedAt),
-    mergeVerify: raw.mergeVerify === 'light' || raw.mergeVerify === 'full' ? raw.mergeVerify : '',
+    mergeAgent: str(raw.mergeAgent),
+    mergePane: str(raw.mergePane),
+    // '' = a sweep from before levels, or a word that isn't one — never guessed at.
+    mergeVerify: raw.mergeVerify === 'light' || raw.mergeVerify === 'full' || raw.mergeVerify === 'failed' ? raw.mergeVerify : '',
     mergeReportedAt: str(raw.mergeReportedAt),
     mergeReport: coerceMergeReport(raw.mergeReport),
     tipTickets: strs(raw.tipTickets),
     tipRounds: Number.isInteger(raw.tipRounds) && raw.tipRounds > 0 ? raw.tipRounds : 0,
+    tipRound: raw.tipRound === true,
+    resweep: raw.resweep === true,
+    gateSweep: raw.gateSweep === true,
+    endSweep: raw.endSweep === true,
+    tipGate: coerceTipGate(raw.tipGate),
+    // A run stored before runs were stamped: its loop's start (a plan's is the run's) is the nearest it has.
+    runStartedAt: str(raw.runStartedAt) || str(raw.loopStartedAt) || base.runStartedAt,
+    strays: strs(raw.strays),
+    strayRound: raw.strayRound === true,
     ungated: strs(raw.ungated),
     reviewRequestedAt: str(raw.reviewRequestedAt),
     reviewKey: str(raw.reviewKey) || null,
@@ -932,6 +1243,8 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     history: Array.isArray(raw.history) ? raw.history.filter((r: unknown) => !!r && typeof r === 'object').slice(-AUTO_HISTORY_CAP).map(coerceHistoryRecord) : [],
     ended: raw.ended && typeof raw.ended === 'object' ? raw.ended : null,
     shipped: coerceShipped(raw.shipped),
+    hitlWait: coerceHitlWait(raw.hitlWait),
+    slotGate: coerceSlotGate(raw.slotGate),
   }
 }
 
@@ -978,28 +1291,97 @@ export function coerceTipVerify(raw: any): TipVerify | null {
   const word = str(raw.status).trim().toLowerCase()
   const status = word === 'green' || word === 'ok' || word === 'pass' || word === 'passed' ? 'green' : word === 'red' || word === 'fail' || word === 'failed' ? 'red' : word === 'skipped' ? 'skipped' : null
   if (!status) return null
-  return { status, scope: coerceMergeVerify(raw.scope), summary: str(raw.summary).trim().slice(0, 600), tickets: status === 'red' ? [...new Set(strs(raw.tickets).map((k) => k.trim()).filter(Boolean))] : [] }
+  const names = (v: unknown) => [...new Set(strs(v).map((k) => k.trim()).filter(Boolean))]
+  return {
+    status,
+    scope: coerceSweepLevel(raw.scope),
+    summary: str(raw.summary).trim().slice(0, 600),
+    tickets: status === 'red' ? names(raw.tickets) : [],
+    failed: status === 'red' ? names(raw.failed).map((k) => k.slice(0, 80)).slice(0, 20) : [],
+  }
 }
 
 /**
  * How much the sweep now out (or about to go out) checks on the merged tip.
- * Only a run plan's merge step can be light, and only off the floor
- * (mergeVerifyOf); a review step's fix merges and the plain loop's sweeps are
- * always full. A run asked to stop after this step ends — and pushes — on
- * this tip, so its sweep is full too.
+ * Only a run plan's sweeps can be narrower than full: a merge step at its
+ * level (mergeVerifyOf — the floor pins the merge a review reads light), and
+ * a merge of a red tip's fix tickets runs only the failed suites plus check
+ * while a full sweep is still to come in the plan (fullSweepAhead) — a merge
+ * step's or a review step's alike. A review step's merge of its own findings,
+ * the gate sweep on a reviewed tip, and the plain loop's sweeps are always
+ * full. A run asked to stop after this step ends — and
+ * pushes — on this tip, so its sweep is full too.
  */
-export function sweepVerify(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested'>): MergeVerify {
-  if (!state.plan || state.stopRequested) return 'full'
+export function sweepVerify(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested' | 'phase' | 'tipRound' | 'tipGate' | 'gateSweep'>): SweepLevel {
+  if (!state.plan || state.stopRequested || state.gateSweep) return 'full'
+  // Only a round of a red tip's fixes, and only with the suites that failed
+  // named: a review's own fixes (held same-file ones included) and strays
+  // merge full, whatever tip rounds the step went through before them.
+  const redNamed = state.tipGate?.status === 'red' && state.tipGate.failed.length > 0
+  if (state.phase !== 'merging' && isMergePhase(state.phase) && state.tipRound && redNamed) {
+    return fullSweepAhead(state.plan, state.cursor) ? 'failed' : 'full'
+  }
   return mergeVerifyOf(state.plan, state.cursor)
 }
 
 /**
- * `ungated` once a sweep at `level` has reported: a light sweep adds the PRs
- * it landed, a full one that ran (green or red — a red one's fix tickets name
- * them) clears the list, and a full one that could not run leaves it.
+ * Whether a full sweep is still to come in the plan after the step at
+ * `cursor`: a later merge step (the plan's last merge is full, or is read by
+ * a review), or a later review (its fix merge is full, and when it files none
+ * the reviewed tip gets a gate sweep — owesGateSweep).
  */
-export function ungatedAfter(state: Pick<AutoLoop, 'ungated' | 'prs'>, level: MergeVerify, report: AutoMergeReport): string[] {
-  if (level === 'light') {
+export function fullSweepAhead(plan: RunPlan, cursor: number): boolean {
+  return plan.steps.slice(cursor + 1).some((s) => s.kind === 'merge' || s.kind === 'review')
+}
+
+/**
+ * Does the tip owe the full gate before the step at the cursor ends? Yes when
+ * PRs landed under a light or failed-suites check with no full sweep since
+ * (`ungated`) and nothing later will run it before the run ships: no merge
+ * step follows, or the run was asked to stop after this step. Read where a
+ * review step ends with nothing to merge (no fix tickets, only HITL ones, or
+ * fixes that closed with no PR), where a stopping run's merge step ends, and
+ * between steps where the run ends — a stop, or past the last step (planIdleStep).
+ * Never once the run's end-of-run gate sweep has gone out (`endSweep`).
+ */
+export function owesGateSweep(state: Pick<AutoLoop, 'plan' | 'cursor' | 'ungated' | 'stopRequested' | 'endSweep'>): boolean {
+  if (!state.plan || !state.ungated.length || state.endSweep) return false
+  return state.stopRequested || !state.plan.steps.slice(state.cursor + 1).some((s) => s.kind === 'merge')
+}
+
+/**
+ * The plan's last step owes the gate (owesGateSweep) and the run is not
+ * stopping: its gate sweep waits for the run's end rather than go out now.
+ * There the whole-build final review usually starts (finalReviewDue) and its
+ * fixes' merge runs the full gate anyway — a gate sweep before it would be a
+ * second full sweep for nothing (TICK-1331). So the gate is carried into the
+ * final review (enterFinalReview keeps `ungated`), which runs it once at its
+ * end when it merged nothing that ran it (finalOwesGate); with no final review,
+ * the end-of-run gate sweep runs it between steps as before (planIdleStep).
+ */
+export function gateWaitsForRunEnd(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested'>): boolean {
+  return !!state.plan && !state.stopRequested && state.cursor >= state.plan.steps.length - 1
+}
+
+/**
+ * A final review carrying a plan's owed gate is ending with PRs that never
+ * had a full sweep: none of its merges ran one (it filed nothing, its fixes
+ * left nothing to merge, or the sweep could not run). One gate sweep goes out
+ * before its outcome report and push — once (`endSweep`) — so shipBlocker
+ * reads a green full sweep, not the plan's light one.
+ */
+export function finalOwesGate(state: Pick<AutoLoop, 'final' | 'ungated' | 'endSweep'>): boolean {
+  return !!state.final && state.ungated.length > 0 && !state.endSweep
+}
+
+/**
+ * `ungated` once a sweep at `level` has reported: a light or failed-suites
+ * sweep adds the PRs it landed, a full one that ran (green or red — a red
+ * one's fix tickets name them) clears the list, and a full one that could not
+ * run leaves it.
+ */
+export function ungatedAfter(state: Pick<AutoLoop, 'ungated' | 'prs'>, level: SweepLevel, report: AutoMergeReport): string[] {
+  if (level !== 'full') {
     const stuck = new Set(report.unmerged.map((u) => u.pr))
     return [...new Set([...state.ungated, ...state.prs.filter((k) => !stuck.has(k))])]
   }
@@ -1018,6 +1400,10 @@ export interface AutoWorldTicket {
   claimed: boolean
   /** Paused by hand — a Figure-out queue starts it only once the label comes off (left out = not paused). */
   paused?: boolean
+  /** When it was filed — a ticket filed since the run started may be a stray (strayTickets). Left out = never one. */
+  createdAt?: string
+  /** A review finding's file (`finding.file`) — fix tickets on one file run one after another (fileHolds). Left out = none. */
+  file?: string
 }
 
 export interface AutoWorldPr {
@@ -1081,8 +1467,21 @@ export type AutoStep =
   | { kind: 'dispatchMerge'; prs: string[] }
   | { kind: 'enterReview' }
   | { kind: 'startReview' }
+  /**
+   * A step ends with nothing to merge — a plan's review that filed no fix
+   * tickets, or a stopping run's merge step after a narrower sweep — and its
+   * tip owes the full gate (owesGateSweep): one sweep with nothing to merge
+   * runs it. `end`: the run
+   * is ending between steps (a stop, or past its last step) — the sweep is its
+   * end-of-run one (endSweep).
+   */
+  | { kind: 'gateSweep'; end?: true }
+  /** The end-of-run gate sweep is over (and any red tip it found fixed): back between steps, cursor unmoved, where the run ends. */
+  | { kind: 'gateSwept' }
   /** `tip`: these are (or include) a red tip's fix tickets — the round counts against TIP_FIX_ROUNDS_MAX. */
   | { kind: 'enterFix'; tickets: string[]; tip?: boolean }
+  /** AFK tickets filed into the project during the run, outside its lists (strayTickets): one more fixing round over them (pickUpStrays). */
+  | { kind: 'pickUpStrays'; tickets: string[] }
   | { kind: 'finishLoop' }
   /** A finished build: review the whole branch (base…tip) before the run ends. `report`: the outcome report follows it. */
   | { kind: 'enterFinalReview'; base: string; report: boolean }
@@ -1141,9 +1540,22 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
   // Where the loop would move on to its next phase, a run plan moves on to its next step.
   const plan = !!state.plan
-  const nextStep: AutoStep = { kind: 'nextPlanStep', tip: world.tip ?? '' }
-  // Where a loop would end and the next begin, the final review ends — and the run with it.
-  const endLoop: AutoStep = state.final ? { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) } : { kind: 'finishLoop' }
+  // …except after the end-of-run gate sweep or strays round, which belong to no step: back between steps, where the run ends.
+  const nextStep: AutoStep = state.endSweep || state.strayRound ? { kind: 'gateSwept' } : { kind: 'nextPlanStep', tip: world.tip ?? '' }
+  // AFK work filed into the project while the run went on, held by none of its lists (a fix session's follow-up): fixed before the round, loop or run ends.
+  const strays = strayTickets(state, world)
+  // Where a loop would end and the next begin, the final review ends — and the run with it. Strays first.
+  // Strays picked up after the outcome report was in: their merge is the run's last word, and it ends (and ships) there.
+  // A final review that carries a plan's owed gate and merged nothing that ran it: its one gate sweep first (finalOwesGate).
+  const endLoop: AutoStep = strays.length
+    ? { kind: 'pickUpStrays', tickets: strays }
+    : state.final
+      ? finalOwesGate(state)
+        ? { kind: 'gateSweep', end: true }
+        : { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) }
+      : state.reportedAt
+        ? { kind: 'complete' }
+        : { kind: 'finishLoop' }
 
   switch (state.phase) {
     case 'idle': {
@@ -1186,8 +1598,12 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
     case 'arch-fixing': {
       const keys = phaseTickets(state)
       const pending = keys.filter((k) => !finished(ticket(k)))
+      // A fix ticket on the same file as an earlier one waits for that one to
+      // merge: this round neither runs nor waits on it, and the merge sweep
+      // sends it out in the next (fileHolds).
+      const holds = fileHolds(state, world)
       // A run plan's HITL tickets are the human's: waited on, never dispatched.
-      const afk = pending.filter((k) => !ticket(k)?.hitl)
+      const afk = pending.filter((k) => !ticket(k)?.hitl && !holds.has(k))
       // Who runs what: the orchestrators' tickets, and everyone else's own agent — side by side.
       const orch = orchestratedKeys(state, afk)
       const solo = afk.filter((k) => !orch.includes(k))
@@ -1216,9 +1632,12 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
           human.length ? `waiting on you for ${human.join(', ')} (HITL)` : '',
           queued.length ? `${queued.join(', ')} queued — ${queued.length === 1 ? 'starts' : 'start'} as a session frees` : '',
           held.length ? `${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} blocked or claimed — dispatched once free` : '',
+          holds.size ? fileHoldNote(holds) : '',
         ].filter(Boolean).join('; ')
         return { kind: 'wait', pending, ...(note ? { note } : {}) }
       }
+      // The end of a fixing round: strays filed meanwhile go out in it before its merge.
+      if (state.phase !== 'implementing' && strays.length) return { kind: 'pickUpStrays', tickets: strays }
       const prs = world.prs
         .filter((p) => keys.includes(p.ticketKey) && (p.status === 'open' || p.status === 'conflicted'))
         .map((p) => p.key)
@@ -1234,6 +1653,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       if (state.prChecks < NO_PR_RETRIES) return { kind: 'recheckPrs' }
       // The architectural fixes are in (or there were none to merge): on to the regular reviewers.
       if (state.phase === 'arch-fixing') return { kind: 'enterReview' }
+      // A review whose findings left nothing to merge (HITL only, or closed with no PR): its tip owes the gate as if it had filed none.
+      if (plan && state.phase === 'fixing' && !state.strayRound && currentPlanStep(state)?.kind === 'review' && owesGateSweep(state) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
       if (plan) return nextStep
       return state.phase === 'implementing' ? { kind: 'enterReview' } : endLoop
     }
@@ -1244,7 +1665,13 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       const next: AutoStep =
         state.phase === 'arch-merging' ? { kind: 'enterReview' } : plan ? nextStep : state.phase === 'merging' ? { kind: 'enterReview' } : endLoop
       const pending = state.prs.filter((k) => !landed(world.prs.find((p) => p.key === k)))
-      if (!state.mergeDispatchedAt) return pending.length ? { kind: 'dispatchMerge', prs: pending } : next
+      if (!state.mergeDispatchedAt) {
+        if (pending.length) return { kind: 'dispatchMerge', prs: pending }
+        // Retried after its sweep went silent: the PRs may all have landed, but
+        // the tip check never reported — the sweep runs again for it. A gate
+        // sweep has nothing to merge: it goes out for the tip check alone.
+        return state.resweep || state.gateSweep ? { kind: 'dispatchMerge', prs: state.prs } : next
+      }
       // The sweep says when it's finished; until then it may still be rebasing.
       if (!state.mergeReportedAt) return { kind: 'wait', pending, note: 'waiting for the merge sweep to report back' }
       if (pending.length) {
@@ -1264,11 +1691,11 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
         const red = verify.tickets.filter((k) => ticket(k) && !finished(ticket(k))).sort(byKey)
         const said = verify.summary ? `: ${verify.summary}` : ''
         if (!red.length && !verify.tickets.length) {
-          return { kind: 'pause', reason: 'tip-red', detail: `the merge sweep found the integration tip red and filed no fix ticket${said} — fix it, or Retry step carries on from the tip as it is` }
+          return { kind: 'pause', reason: 'tip-red', detail: `the merge sweep found the integration tip red and filed no fix ticket${said} — ${TIP_RED_WAY_ON}` }
         }
         if (red.length) {
           if (state.tipRounds >= TIP_FIX_ROUNDS_MAX) {
-            return { kind: 'pause', reason: 'tip-red', detail: `the integration tip is still red after ${state.tipRounds} fix round${state.tipRounds === 1 ? '' : 's'} (${red.join(', ')} open)${said} — fix it, or Retry step carries on from the tip as it is` }
+            return { kind: 'pause', reason: 'tip-red', detail: `the integration tip is still red after ${state.tipRounds} fix round${state.tipRounds === 1 ? '' : 's'} (${red.join(', ')} open)${said} — ${TIP_RED_WAY_ON}` }
           }
           // A plain loop's review is next and has a fix phase of its own: the
           // tickets ride along with its findings (enterReview keeps them).
@@ -1276,6 +1703,14 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
           return { kind: 'enterFix', tickets: red, tip: true }
         }
       }
+      // Fix tickets held for an earlier fix on the same file (fileHolds): that
+      // one has landed now, so they go out in a new round from this tip.
+      const later = state.phase === 'merging' ? [] : fixesLeft(state, world)
+      if (later.length) return { kind: 'enterFix', tickets: later }
+      // A stop was asked after this sweep went out narrower than full: the run
+      // ends on this tip, so it gets the full gate first (once — a gate sweep
+      // that could not run doesn't go round again).
+      if (plan && state.phase !== 'arch-merging' && !state.gateSweep && state.stopRequested && owesGateSweep(state)) return { kind: 'gateSweep' }
       return next
     }
 
@@ -1300,6 +1735,10 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       if (fixes.length) return { kind: 'enterFix', tickets: fixes, ...(tip.length ? { tip: true } : {}) }
       // The architectural pass found nothing to fix: straight on to the regular reviewers.
       if (arch) return { kind: 'enterReview' }
+      // Nothing to fix, so no fix merge runs the full gate: when no merge step
+      // follows either, the reviewed tip gets one full sweep before the run
+      // ships — at the run's end when this is its last step (gateWaitsForRunEnd).
+      if (plan && owesGateSweep(state) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
       return plan ? nextStep : endLoop
     }
 
@@ -1318,6 +1757,12 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
     case 'reporting': {
       if (!state.reportDispatchedAt) return { kind: 'dispatchReport' }
       if (!state.reportedAt) return { kind: 'wait', pending: [], note: 'waiting for the outcome report session to report back' }
+      // A ticket filed while the report was being written — the last window
+      // before the push — is a stray like any other: fixed and merged (a full
+      // sweep) before the run ships. The report is in and stays as written;
+      // with `reportedAt` kept, the strays round ends the run (endLoop), with
+      // no second final review or report.
+      if (strays.length) return { kind: 'pickUpStrays', tickets: strays }
       return { kind: 'complete' }
     }
   }
@@ -1619,6 +2064,8 @@ export function enterFinalReview(state: AutoLoop, step: Extract<AutoStep, { kind
     enabled: true,
     ended: null,
     phase: 'arch-reviewing',
+    // A gate the plan's tip still owes rides along: the review's full fix merge clears it, or it runs at the review's end (finalOwesGate).
+    ungated: [...state.ungated],
     baseSha: step.base,
     final: { base: step.base, after: state.plan ? 'plan' : 'loop', report: step.report, startedAt: at },
   }
@@ -1634,11 +2081,13 @@ export function enterFinalReview(state: AutoLoop, step: Extract<AutoStep, { kind
 export function finishFinalReview(state: AutoLoop, tip: string, at: string, head = ''): AutoLoop {
   const final = state.final
   if (!final) return state
-  const fixTickets = [...new Set([...state.archTickets, ...state.fixTickets])]
+  // Its findings — strays fixed alongside them were filed by sessions, not by the review.
+  const fixTickets = reviewFixes(state, [...new Set([...state.archTickets, ...state.fixTickets])])
   const record: AutoLoopRecord = {
     loop: state.loop,
     tickets: [],
     fixTickets,
+    ...straysOf(strayFixes(state, state.fixTickets)),
     ...(state.forced.length ? { forced: state.forced } : {}),
     final: true,
     archReviewKey: state.archReviewKey,
@@ -1673,7 +2122,7 @@ export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
     case 'merging-fixes':
     case 'arch-merging':
       return state.mergeDispatchedAt && !state.mergeReportedAt && age > MERGE_STALL_MS
-        ? pause(`the merge sweep was dispatched ${mins} ago and has not reported back — Retry step sweeps again`)
+        ? pause(`the merge sweep was dispatched ${mins} ago and has not reported back — Retry step applies its report if one lands meanwhile, or sweeps again`)
         : null
     case 'reviewing':
     case 'arch-reviewing':
@@ -1700,10 +2149,21 @@ export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
 function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   const plan = state.plan!
   const step = plan.steps[state.cursor]
-  // Past the last step. A build with no open AFK ticket left is reviewed whole before the plan's end.
-  if (!step) return finalReviewStep(state, world) ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
+  // The run ends here — past its last step, or a stop between steps. When PRs
+  // landed under a light check with no full sweep since, the tip it would
+  // push owes the full gate: one gate sweep first (once — endSweep).
+  const endRunSweep = (): AutoStep | null => (owesGateSweep(state) ? { kind: 'gateSweep', end: true } : null)
+  // …and AFK tickets filed into the project while it ran, in no step, are fixed first (a strays round; its merge runs the full gate).
+  const strays = strayTickets(state, world)
+  const strayRound = (): AutoStep | null => (strays.length ? { kind: 'pickUpStrays', tickets: strays } : null)
+  // Past the last step. A build with no open AFK ticket left is reviewed whole
+  // before the plan's end — and that review carries a gate the tip still owes
+  // (enterFinalReview), so its fix merge is the one full sweep, or, when it
+  // merges nothing, its own gate sweep at its end (finalOwesGate). With no
+  // final review, the gate sweep runs here.
+  if (!step) return strayRound() ?? finalReviewStep(state, world) ?? endRunSweep() ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
   // Between steps nothing is in flight, so a stop takes effect now.
-  if (state.stopRequested) return { kind: 'turnOff' }
+  if (state.stopRequested) return strayRound() ?? endRunSweep() ?? { kind: 'turnOff' }
   if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
   const tip = world.tip
   const enter = (phase: Extract<AutoStep, { kind: 'enterPlanStep' }>['phase'], patch: { tickets?: string[]; prs?: string[]; baseSha?: string } = {}): AutoStep => ({
@@ -1731,7 +2191,7 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // anything an earlier sweep left behind.
       const ours = new Set([
         ...plan.steps.slice(0, state.cursor).filter((s) => s.kind === 'implement').flatMap((s) => s.tickets),
-        ...state.planLog.flatMap((r) => [...r.tickets, ...r.fixTickets]),
+        ...state.planLog.flatMap(recordTickets),
       ])
       const prs = world.prs
         .filter((p) => ours.has(p.ticketKey) && (p.status === 'open' || p.status === 'conflicted'))
@@ -1802,8 +2262,9 @@ export function planStepRecord(state: AutoLoop, at: string, skipped = ''): PlanS
     stepId: step.id,
     kind: step.kind,
     tickets: ran && step.kind === 'implement' ? state.tickets : [],
-    // A review step's findings — and, for any step, the fix tickets of a red tip its merge sweep found.
-    fixTickets: ran ? [...new Set([...state.archTickets, ...state.fixTickets])] : [],
+    // A review step's findings — and, for any step, the fix tickets of a red tip its merge sweep found. Strays apart.
+    fixTickets: ran ? reviewFixes(state, [...new Set([...state.archTickets, ...state.fixTickets])]) : [],
+    ...(ran ? straysOf(strayFixes(state, state.fixTickets)) : {}),
     prs: ran ? state.prs : [],
     reviewKey: ran && step.kind === 'review' ? state.reviewKey : null,
     ...(ran && step.kind === 'review' && step.review.arch ? { archReviewKey: state.archReviewKey } : {}),
@@ -1836,6 +2297,105 @@ export function advancePlan(state: AutoLoop, at: string, tip: string, skipped = 
   }
 }
 
+/** Into a gate sweep (owesGateSweep): a sweep with nothing to merge, out for the full gate on the tip alone. */
+export function enterGateSweep(state: AutoLoop, step: Extract<AutoStep, { kind: 'gateSweep' }>, at: string): AutoLoop {
+  return {
+    ...state,
+    phase: 'merging-fixes',
+    phaseStartedAt: at,
+    ...mergeReset([], true),
+    endSweep: state.endSweep || step.end === true,
+  }
+}
+
+/**
+ * The end-of-run gate sweep is over — reported, and any red tip it found
+ * fixed and merged: back between steps with the cursor where it was, so
+ * planIdleStep ends the run (a stop: turned off; past the last step: the
+ * final review, or the plan's end). `endSweep` stays, so it never goes out
+ * again — unless the stop was taken back while it was out: then the run is
+ * not ending, the step at the cursor runs as usual, and the plan moves on
+ * from it step by step again.
+ */
+export function gateSwept(state: AutoLoop, at: string): AutoLoop {
+  const ending = state.stopRequested || !currentPlanStep(state)
+  return { ...state, ...stepFields(newAutoLoop(at, state)), phase: 'idle', phaseStartedAt: at, paused: null, endSweep: state.endSweep && ending, strayRound: false }
+}
+
+/**
+ * A run's strays: AFK tickets on the frontier (todo, unblocked, unclaimed —
+ * not HITL, not paused) filed into the project since the run started, that
+ * none of its lists holds — not this loop's or step's tickets, its fix or
+ * tip tickets, a plan step's or a finished step's, nor one it already picked
+ * up or dispatched. Typically a session's follow-up ("found while fixing
+ * TICK-n"), which no review files and no frontier snapshot took: left alone,
+ * the run would ship with it still todo. Read at the end of every fixing
+ * round, before a loop or a final review ends, and before a run plan ends
+ * (planStep, planIdleStep); picked up as fixing work (pickUpStrays), in key
+ * order. A queue run has none — its set is frozen by design — and a ticket
+ * with no filing time is never one.
+ */
+export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>): string[] {
+  if (state.queue) return []
+  const since = Date.parse(state.runStartedAt)
+  if (!Number.isFinite(since)) return []
+  const held = new Set([
+    ...state.tickets,
+    ...state.fixTickets,
+    ...state.archTickets,
+    ...state.tipTickets,
+    ...state.strays,
+    ...Object.keys(state.dispatched),
+    ...(state.plan?.steps.filter((s) => s.kind === 'implement').flatMap((s) => s.tickets) ?? []),
+    ...state.planLog.flatMap(recordTickets),
+  ])
+  return world.tickets
+    .filter((t) => t.frontier && !t.hitl && !t.paused && !held.has(t.key) && !!t.createdAt && Date.parse(t.createdAt) >= since)
+    .map((t) => t.key)
+    .sort(byKey)
+}
+
+/**
+ * Into one more fixing round over the run's strays (strayTickets). In a
+ * fixing phase they join its tickets and go out before its merge; from a
+ * review or a merge sweep (where a loop or final review would have ended)
+ * the run goes back into fixing with them, its merge then ending the loop as
+ * before; a run plan between steps, about to end, goes into a strays round
+ * (`strayRound`) whose merge — always full — returns it between steps with
+ * the cursor unmoved. Either way they are named in `strays`, which the
+ * journal reads.
+ */
+export function pickUpStrays(state: AutoLoop, tickets: string[], at: string): AutoLoop {
+  const strays = [...new Set([...state.strays, ...tickets])]
+  const joined = [...new Set([...state.fixTickets, ...tickets])]
+  // Strays' PRs are no tip fix: the round's merge runs full (sweepVerify).
+  const reset = { prChecks: 0, prCheckAt: '', orchestrators: [], gateSweep: false, tipRound: false }
+  if (state.phase === 'fixing' || state.phase === 'arch-fixing') return { ...state, ...reset, fixTickets: joined, strays }
+  if (state.phase === 'idle') {
+    return { ...state, ...stepFields(newAutoLoop(at, state)), ...reset, phase: 'fixing', phaseStartedAt: at, paused: null, fixTickets: [...tickets], strays, strayRound: !!state.plan }
+  }
+  // Off a review or a merge sweep: its merge state is spent — the round's own merge starts from nothing.
+  return { ...state, ...reset, ...mergeReset(), phase: 'fixing', phaseStartedAt: at, fixTickets: joined, strays }
+}
+
+/** Of a run's fix tickets, the ones a review (or a red tip) filed — strays are a session's, not findings. */
+export function reviewFixes(state: Pick<AutoLoop, 'strays'>, keys: readonly string[]): string[] {
+  return keys.filter((k) => !(state.strays ?? []).includes(k))
+}
+
+/** Of a run's fix tickets, its strays — the other side of reviewFixes, for a record's `strays`. */
+export function strayFixes(state: Pick<AutoLoop, 'strays'>, keys: readonly string[]): string[] {
+  return keys.filter((k) => (state.strays ?? []).includes(k))
+}
+
+/** A loop or step record's `strays`, spread in only when there are some. */
+const straysOf = (strays: string[]) => (strays.length ? { strays } : {})
+
+/** Every ticket a finished step worked: its own, its fixes and its strays. */
+export function recordTickets(r: Pick<PlanStepRecord, 'tickets' | 'fixTickets' | 'strays'>): string[] {
+  return [...r.tickets, ...r.fixTickets, ...(r.strays ?? [])]
+}
+
 /** The per-phase working fields — what a new step (or loop) starts from empty. */
 export function stepFields(s: AutoLoop): Partial<AutoLoop> {
   return {
@@ -1851,11 +2411,16 @@ export function stepFields(s: AutoLoop): Partial<AutoLoop> {
     prChecks: s.prChecks,
     prCheckAt: s.prCheckAt,
     mergeDispatchedAt: s.mergeDispatchedAt,
+    mergeAgent: s.mergeAgent,
+    mergePane: s.mergePane,
     mergeVerify: s.mergeVerify,
     mergeReportedAt: s.mergeReportedAt,
     mergeReport: s.mergeReport,
     tipTickets: s.tipTickets,
     tipRounds: s.tipRounds,
+    tipRound: s.tipRound,
+    resweep: s.resweep,
+    gateSweep: s.gateSweep,
     reviewRequestedAt: s.reviewRequestedAt,
     reviewKey: s.reviewKey,
     archReviewKey: s.archReviewKey,
@@ -1907,8 +2472,9 @@ export function withPlanHistory(state: AutoLoop, at: string): AutoLoop {
   if (!state.plan) return state
   const resume = planResumePoint(state, at)
   if (!state.planLog.length && state.phase === 'idle') return { ...state, resume }
-  // The step it stopped in counts as far as it got.
-  const partial = state.phase !== 'idle' ? planStepRecord(state, at) : null
+  // The step it stopped in counts as far as it got — but the end-of-run gate
+  // sweep belongs to no step: the step at the cursor never started.
+  const partial = state.phase !== 'idle' && !state.endSweep && !state.strayRound ? planStepRecord(state, at) : null
   const log = partial ? { ...state, planLog: [...state.planLog, partial] } : state
   return { ...state, resume, history: [...state.history, planHistoryRecord(log, at)].slice(-AUTO_HISTORY_CAP) }
 }
@@ -1972,6 +2538,8 @@ export function planHistoryRecord(state: AutoLoop, at: string): AutoLoopRecord {
     loop: state.loop,
     tickets: log.flatMap((r) => r.tickets),
     fixTickets: log.flatMap((r) => r.fixTickets),
+    // The run's, not only its steps': a strays round between steps belongs to no step.
+    ...straysOf([...new Set([...log.flatMap((r) => r.strays ?? []), ...state.strays])]),
     ...(log.some((r) => r.forced?.length) ? { forced: log.flatMap((r) => r.forced ?? []) } : {}),
     ...(state.orchestration.mode === 'orchestrated' ? { orchestrated: true } : {}),
     plan: log,
@@ -2087,6 +2655,72 @@ export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, so
   return { ready: eligible.slice(0, free), queued: eligible.slice(free) }
 }
 
+/** Why a fix ticket waits: an earlier fix on the same file that has not landed. */
+export interface FileHold {
+  holder: string
+  file: string
+}
+
+const normalizeFindingPath = (file: string | undefined) => (file ?? '').trim().replace(/^\.\//, '')
+
+/**
+ * Fix tickets that change the same file run one after another (TICK-1309).
+ * In a fixing phase, an AFK fix ticket whose finding names the same file as
+ * another that has not landed — still open, or finished with its PR still
+ * open — is held, so it branches from the tip that one's merge leaves
+ * instead of beside it: two fixes on one file side by side are a 409 at the
+ * merge, and the merge session then writes code no implementer or reviewer
+ * saw. Which one goes first: a ticket already dispatched or in progress
+ * holds its file (it is running and is never held), else the lowest key. A
+ * HITL ticket holds nothing (the human's decision never holds the AFK
+ * fixes), nor does one finished with no PR. A held ticket is neither
+ * dispatched nor claimable: the round merges what it has, and the sweep
+ * sends what is left out in a new round (fixesLeft). Any other phase holds
+ * nothing.
+ */
+export function fileHolds(state: Pick<AutoLoop, 'phase' | 'fixTickets' | 'dispatched'>, world: Pick<AutoWorld, 'tickets' | 'prs'>): Map<string, FileHold> {
+  const holds = new Map<string, FileHold>()
+  if (state.phase !== 'fixing' && state.phase !== 'arch-fixing') return holds
+  const prOpen = (k: string) => world.prs.some((p) => p.ticketKey === k && !landed(p))
+  const onFile = [...new Set(state.fixTickets)]
+    .sort(byKey)
+    .flatMap((key) => {
+      const t = world.tickets.find((x) => x.key === key)
+      const file = normalizeFindingPath(t?.file)
+      if (!t || !file || t.hitl || t.status === 'merged' || (finished(t) && !prOpen(key))) return []
+      return [{ key, file, running: t.status !== 'todo' || !!state.dispatched[key] }]
+    })
+  const holderOf = new Map<string, string>()
+  // Running tickets claim their file first; then the rest, in key order.
+  for (const { key, file, running } of [...onFile.filter((x) => x.running), ...onFile.filter((x) => !x.running)]) {
+    const holder = holderOf.get(file)
+    if (!holder) holderOf.set(file, key)
+    else if (!running) holds.set(key, { holder, file })
+  }
+  return holds
+}
+
+/** One line for the wait note: who waits for whom, and on which file. */
+export function fileHoldNote(holds: ReadonlyMap<string, FileHold>): string {
+  const lines = [...holds].map(([k, h]) => `${k} after ${h.holder} (${h.file})`)
+  return `${lines.join(', ')} — same file, ${holds.size === 1 ? 'goes' : 'go'} out once ${holds.size === 1 ? 'that one merges' : 'the earlier one merges'}`
+}
+
+/**
+ * After a fix round's merge sweep: its fix tickets still open that it never
+ * sent out — the ones fileHolds held for an earlier fix on the same file,
+ * which has landed now (and any HITL finding made AFK meanwhile) — for a new
+ * round from the merged tip. HITL tickets are the human's and stay out of it.
+ */
+export function fixesLeft(state: Pick<AutoLoop, 'fixTickets' | 'dispatched'>, world: Pick<AutoWorld, 'tickets'>): string[] {
+  return [...new Set(state.fixTickets)]
+    .filter((k) => {
+      const t = world.tickets.find((x) => x.key === k)
+      return !!t && t.status === 'todo' && !t.hitl && !state.dispatched[k]
+    })
+    .sort(byKey)
+}
+
 /** The phase's ticket keys (implementing / fixing), else []. */
 export function phaseTickets(state: AutoLoop): string[] {
   return state.phase === 'implementing' ? state.tickets : state.phase === 'fixing' || state.phase === 'arch-fixing' ? state.fixTickets : []
@@ -2113,7 +2747,7 @@ export type ClaimVerdict =
  * ticket already claimed is handed back again (`again`), so a repeated claim
  * is harmless.
  */
-export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<AutoWorld, 'tickets'>, key: string, orchestrator?: number): ClaimVerdict {
+export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<AutoWorld, 'tickets' | 'prs'>, key: string, orchestrator?: number): ClaimVerdict {
   const no = (status: 404 | 409, message: string, wait = false): ClaimVerdict => ({ ok: false, status, wait, message })
   if (!state?.enabled) return no(409, 'auto mode is off')
   if (state.phase !== 'implementing' && state.phase !== 'fixing' && state.phase !== 'arch-fixing') return no(409, `the loop is ${state.phase} — there is nothing to claim`)
@@ -2126,6 +2760,8 @@ export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<Aut
   if (finished(t)) return no(409, `${key} is already finished`)
   if (state.dispatched[key]) return { ok: true, again: true }
   if (t?.hitl) return no(409, `${key} is HITL — the human works it; the loop waits for them`)
+  const hold = fileHolds(state, world).get(key)
+  if (hold) return no(409, `${key} changes ${hold.file}, as ${hold.holder} does — it goes out in the next fix round, once ${hold.holder} has merged; not yours this round`)
   if (state.plan && t && !t.frontier) return no(409, `${key} is blocked or claimed by someone else — claim it once it's free`, true)
   const slot = slotOf(state, key)
   if (orchestrator !== undefined && orchestrator !== slot) {
@@ -2141,7 +2777,12 @@ export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<Aut
 /**
  * Retry step: clear a pause and let the current step run again. Tickets the
  * loop dispatched that nobody ever claimed (still todo, unassigned) are handed
- * to herdr again; a sweep or review that never got going is re-asked.
+ * to herdr again; a sweep or review that never got going is re-asked. A sweep
+ * paused for going silent is the exception twice over: a report it sent while
+ * the run stood paused is kept and applied as if it came on time (red: its
+ * fix tickets are worked), and with none it is swept again even when every PR
+ * has landed (`resweep`) — the step never finishes on a sweep that didn't
+ * report.
  */
 export function retryStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, at = new Date().toISOString()): AutoLoop {
   // The phase's clock restarts with it, or the stall watchdog would pause it again at once.
@@ -2161,7 +2802,9 @@ export function retryStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, at
     delete next.watch[k]
   }
   if (keys.length) next.orchestrators = state.orchestrators.map((o) => ({ ...o, runs: 0 }))
-  if (isMergePhase(state.phase)) {
+  if (isMergePhase(state.phase) && !(state.paused?.reason === 'phase-stalled' && state.mergeReportedAt)) {
+    // A sweep that was out and never reported owes its tip check: it runs again even over PRs that all landed.
+    next.resweep = state.resweep || (!!state.mergeDispatchedAt && !state.mergeReportedAt)
     next.mergeDispatchedAt = ''
     next.mergeReportedAt = ''
     next.mergeReport = null
@@ -2193,7 +2836,9 @@ export function finishLoop(state: AutoLoop, at: string): AutoLoop {
   const record: AutoLoopRecord = {
     loop: state.loop,
     tickets: state.tickets,
-    fixTickets: state.fixTickets,
+    // What the review (or a red tip) filed; strays — a session's follow-ups — apart.
+    fixTickets: reviewFixes(state, state.fixTickets),
+    ...straysOf(strayFixes(state, state.fixTickets)),
     ...(state.forced.length ? { forced: state.forced } : {}),
     ...(state.orchestration.mode === 'orchestrated' ? { orchestrated: true } : {}),
     reviewKey: state.reviewKey,
@@ -2215,7 +2860,8 @@ export function autoPending(state: AutoLoop): { tickets: string[]; prs: string[]
 /**
  * What the phase in progress is waiting on the human for: its open HITL
  * tickets, which the engine waits on and never dispatches. `only` = nothing
- * else is open in the phase, so the run stands still until they're done.
+ * else is open in the phase — or the engine found nothing else of it able to
+ * move (`hitlWait`, hitlStandstill) — so the run stands still until they're done.
  * A Figure-out queue dispatches its HITL tickets itself, so it waits on the
  * human only for one held after its session went (`gated`) — the human
  * launches that one again. Null when auto is off or the phase has none.
@@ -2232,7 +2878,57 @@ export function humanWait(state: AutoLoop | null | undefined, tickets: Array<Pic
   // A queue that starts its HITL tickets itself (a Figure-out queue) waits on the human only for one held
   // after its session went. (Launched again, it is in progress: no longer waiting on a launch.)
   const mine = queuePolicy(state)?.waitsOn === 'held' ? open.filter((k) => state.gated.includes(k) && byTicket.get(k)!.status !== 'in_progress') : open.filter((k) => byTicket.get(k)!.hitl)
-  return mine.length ? { tickets: mine, only: mine.length === open.length } : null
+  // The engine saw nothing else of the step able to move (hitlStandstill) — the rest open, but blocked behind these.
+  const still = state.hitlWait?.tickets ?? []
+  return mine.length ? { tickets: mine, only: mine.length === open.length || (!!still.length && mine.every((k) => still.includes(k))) } : null
+}
+
+/**
+ * The HITL tickets a run stands still on: every one it is waiting on the
+ * human for, when nothing else of the step can move — no other open ticket
+ * of it is in flight (its session or an orchestrator's claim out, or in
+ * progress by hand) or able to start (on the frontier). [] when it isn't
+ * standing still on the human. It is:
+ * - an implement step (or a plain loop's implementing phase) whose open
+ *   tickets are HITL ones, the rest unable to start (blocked or claimed —
+ *   the world doesn't say by what, so behind the HITL ones or not);
+ * - the plain loop between loops, paused because only HITL tickets are left
+ *   on the frontier.
+ * Never a fix phase (a review's HITL finding holds nothing), a queue run (a
+ * research run and a Figure-out queue tell their own standstill), or a
+ * phase paused for something else (the pause says it). A ticket merely
+ * paused by hand is not the human's work: it is never named here (Unpause
+ * is its way on, not an answer), and it moves nothing either.
+ */
+export function hitlStandstill(state: AutoLoop, tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl' | 'frontier' | 'paused'>>): string[] {
+  if (!state.enabled || state.queue) return []
+  const byTicket = new Map(tickets.map((t) => [t.key, t]))
+  if (state.phase === 'idle') {
+    if (state.plan || state.only.length || state.paused?.reason !== 'waiting-human') return []
+    return tickets.filter((t) => !finished(t) && t.frontier && t.hitl && !t.paused).map((t) => t.key).sort(byKey)
+  }
+  if (state.phase !== 'implementing' || state.paused) return []
+  const open = state.tickets.filter((k) => !finished(byTicket.get(k)))
+  const human = open.filter((k) => byTicket.get(k)!.hitl && !byTicket.get(k)!.paused)
+  if (!human.length) return []
+  const moving = open.some((k) => {
+    const t = byTicket.get(k)!
+    return !t.hitl && (!!state.dispatched[k] || t.status === 'in_progress' || t.frontier)
+  })
+  return moving ? [] : human.sort(byKey)
+}
+
+/**
+ * The run's `hitlWait` after a tick that found it standing still on `stuck`
+ * (hitlStandstill): undefined = unchanged. One of its tickets finishing while
+ * the rest still wait is the same standstill — `since` is kept; a ticket that
+ * joins it starts a new one.
+ */
+export function hitlWaitAfter(prev: HitlWait | null, stuck: readonly string[], at: string): HitlWait | null | undefined {
+  if (!stuck.length) return prev ? null : undefined
+  const within = !!prev && stuck.every((k) => prev.tickets.includes(k))
+  if (within && prev!.tickets.length === stuck.length) return undefined
+  return { tickets: [...stuck], since: within ? prev!.since : at }
 }
 
 // ── Herdr cleanup ───────────────────────────────────────────────────────────
@@ -2248,6 +2944,7 @@ export const CLEANUP_STEPS: ReadonlySet<AutoStep['kind']> = new Set<AutoStep['ki
   'enterMerge',
   'enterReview',
   'enterFix',
+  'pickUpStrays',
   'finishLoop',
   'enterFinalReview',
   'finishFinalReview',
@@ -2258,6 +2955,7 @@ export const CLEANUP_STEPS: ReadonlySet<AutoStep['kind']> = new Set<AutoStep['ki
   'skipPlanStep',
   'finishPlan',
   'sliceDone',
+  'gateSwept',
 ])
 
 export interface HerdrPaneSeen {

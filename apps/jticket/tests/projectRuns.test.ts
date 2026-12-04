@@ -247,6 +247,17 @@ describe('projectRun — the jButton loop', () => {
     expect(run.needsYou).toBe(true)
   })
 
+  it('stands still on HITL tickets the engine found nothing else can move past — the rest blocked behind them', () => {
+    const blocked = tickets.map((t) => (t.labels.includes('hitl') ? t : { ...t, status: 'todo' as const }))
+    const waits = (hitlWait: AutoLoop['hitlWait']) => projectRun(project({ auto: { ...implementing, dispatched: {}, hitlWait } }), blocked, [])!
+    const hitl = blocked.filter((t) => t.labels.includes('hitl')).map((t) => t.key)
+    expect(waits(null).attention).toMatchObject({ kind: 'hitl', title: 'Needs you', blocking: false })
+    const still = waits({ tickets: hitl, since: AT })
+    expect(still.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', blocking: true })
+    expect(still.attention!.detail).toContain('can move')
+    expect(still.needsYou).toBe(true)
+  })
+
   it('an AFK "Figure out: …" ticket waits on you like a HITL one — the loop never takes it (TICK-1223)', () => {
     const figureOut = [ticket('T-1', { status: 'done' }), ticket('T-2', { title: 'Figure out: account deletion', labels: ['afk'] })]
     const run = projectRun(project({ auto: auto({ phase: 'implementing', tickets: ['T-1', 'T-2'] }) }), figureOut, [])!

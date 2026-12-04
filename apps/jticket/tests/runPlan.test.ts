@@ -320,8 +320,8 @@ describe('plan transitions', () => {
 describe('claimVerdict — run plans', () => {
   it('refuses HITL tickets, and makes blocked ones wait', () => {
     const st = running(plan(), { orchestration: { mode: 'orchestrated', model: 'opus', effort: 'high', budget: 2, orchestrators: 1 }, phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3', 'T-4'] })
-    expect(claimVerdict(st, { tickets: [t('T-1', { hitl: true })] }, 'T-1')).toMatchObject({ ok: false, wait: false })
-    expect(claimVerdict(st, { tickets: [t('T-2', { frontier: false })] }, 'T-2')).toMatchObject({ ok: false, wait: true })
+    expect(claimVerdict(st, { tickets: [t('T-1', { hitl: true })], prs: [] }, 'T-1')).toMatchObject({ ok: false, wait: false })
+    expect(claimVerdict(st, { tickets: [t('T-2', { frontier: false })], prs: [] }, 'T-2')).toMatchObject({ ok: false, wait: true })
   })
 })
 
@@ -752,12 +752,13 @@ describe('merge steps — how much the sweep checks on the merged tip', () => {
     expect(p.steps[1]!.verifyWhy).toHaveLength(MERGE_VERIFY_WHY_MAX)
   })
 
-  it('the floor: the last merge before a review and the plan\'s last merge run the full gate whatever they say', () => {
-    const chain = plan(s('s1', 'implement'), light('s2'), s('s3', 'implement'), light('s4'), s('s5', 'implement'), light('s6'), s('s7', 'review'))
+  it('the floor: the merge a review reads is light, and the plan\'s last merge is full, whatever they say', () => {
+    const chain = plan(s('s1', 'implement'), light('s2'), s('s3', 'implement'), light('s4'), s('s5', 'implement'), s('s6', 'merge'), s('s7', 'review'))
     expect(chain.steps.map((_, i) => mergeVerifyFloor(chain, i))).toEqual(['', '', '', '', '', 'review', ''])
-    expect([1, 3, 5].map((i) => mergeVerifyOf(chain, i))).toEqual(['light', 'light', 'full'])
-    // The stored level is left as asked for: moving the step off the floor makes it light again.
-    expect(chain.steps[5]!.verify).toBe('light')
+    // s6 asked for the full gate; the review right after reads its tip, and the review's fix merge carries the gate.
+    expect([1, 3, 5].map((i) => mergeVerifyOf(chain, i))).toEqual(['light', 'light', 'light'])
+    // The stored level is left as asked for: moving the step off the floor makes it full again.
+    expect(chain.steps[5]!.verify).toBe('full')
 
     // No review at all: the last merge is the plan's last check.
     const bare = plan(s('s1', 'implement'), light('s2'), s('s3', 'implement'), light('s4'))
@@ -768,16 +769,33 @@ describe('merge steps — how much the sweep checks on the merged tip', () => {
     const gated = plan(s('s1', 'implement'), light('s2'), s('s3', 'gate'), s('s4', 'review'), s('s5', 'implement'), light('s6'))
     expect([1, 5].map((i) => mergeVerifyFloor(gated, i))).toEqual(['review', 'last'])
 
-    // Two merges in a row: only the second is the last one before the review.
-    const twice = plan(s('s1', 'implement'), light('s2'), light('s3'), s('s4', 'review'))
-    expect([1, 2].map((i) => mergeVerifyOf(twice, i))).toEqual(['light', 'full'])
+    // Two merges in a row: only the second is the one the review reads.
+    const twice = plan(s('s1', 'implement'), s('s2', 'merge'), s('s3', 'merge'), s('s4', 'review'))
+    expect([1, 2].map((i) => mergeVerifyFloor(twice, i))).toEqual(['', 'review'])
+    expect([1, 2].map((i) => mergeVerifyOf(twice, i))).toEqual(['full', 'light'])
+
+    // Work between the merge and the review: the review doesn't read this merge's tip alone — it is the plan's last merge.
+    const between = plan(s('s1', 'implement'), light('s2'), s('s3', 'implement'), s('s4', 'review'))
+    expect(mergeVerifyFloor(between, 1)).toBe('last')
+    expect(mergeVerifyOf(between, 1)).toBe('full')
   })
 
-  it('says what a merge step does, and why a floored one is full', () => {
-    const p = plan(s('s1', 'implement'), light('s2'), s('s3', 'implement'), light('s4'), s('s5', 'review'))
+  it('a merge step followed directly by a review validates as light in PUT …/run-plan\'s answer', () => {
+    const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge'), s('s3', 'review'), s('s4', 'implement', { tickets: ['T-2'] }), s('s5', 'merge'))
+    expect(planProblems(p, [pt('T-1'), pt('T-2')])).toEqual([])
+    const merges = p.steps.flatMap((st, i) => (st.kind === 'merge' ? [{ stepId: st.id, verify: mergeVerifyOf(p, i), asked: st.verify, floor: mergeVerifyFloor(p, i) }] : []))
+    expect(merges).toEqual([
+      { stepId: 's2', verify: 'light', asked: 'full', floor: 'review' },
+      { stepId: 's5', verify: 'full', asked: 'full', floor: 'last' },
+    ])
+  })
+
+  it('says what a merge step does, and why a floored one runs the level it does', () => {
+    const p = plan(s('s1', 'implement'), light('s2'), s('s3', 'implement'), s('s4', 'merge'), s('s5', 'review'))
     expect(mergeSummary(p, 1)).toContain('light check on the merged tip')
-    expect(mergeSummary(p, 3)).toContain("the codebase's full gate")
-    expect(mergeVerifyFloorNote(mergeVerifyFloor(p, 3))).toContain('a review reads the tip')
+    expect(mergeSummary(p, 3)).toContain('light check on the merged tip')
+    expect(mergeVerifyFloorNote(mergeVerifyFloor(p, 3))).toContain('a review reads the tip right after this merge')
+    expect(mergeVerifyFloorNote('last')).toContain("plan's last merge")
     expect(mergeVerifyFloorNote(mergeVerifyFloor(p, 1))).toBe('')
     // Not a merge step: full, no floor.
     expect(mergeVerifyOf(p, 0)).toBe('full')
@@ -787,7 +805,8 @@ describe('merge steps — how much the sweep checks on the merged tip', () => {
   it('the run reads the level at its cursor — and a stop asked for makes the sweep full', () => {
     const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), light('s2'), s('s3', 'implement', { tickets: ['T-2'] }), light('s4'), s('s5', 'review'))
     expect(sweepVerify(running(p, { cursor: 1 }))).toBe('light')
-    expect(sweepVerify(running(p, { cursor: 3 }))).toBe('full')
+    // The merge the review reads.
+    expect(sweepVerify(running(p, { cursor: 3 }))).toBe('light')
     // A review step's own fix merges.
     expect(sweepVerify(running(p, { cursor: 4 }))).toBe('full')
     // Stop after this step: the run ends — and pushes — on this tip.

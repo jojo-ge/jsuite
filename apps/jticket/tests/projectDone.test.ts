@@ -121,7 +121,13 @@ describe('cleanRetroFindings — what a session reports, made storable', () => {
       ids(),
     )
     expect(dropped).toBe(0)
-    expect(findings).toEqual([{ id: 'f1', category: 'checks', severity: 'high', title: 'Wire the lint script into CI', detail: 'd', evidence: 'e', suggestion: 's' }])
+    expect(findings).toEqual([{ id: 'f1', category: 'checks', severity: 'high', title: 'Wire the lint script into CI', detail: 'd', evidence: 'e', suggestion: 's', fingerprint: '', backlog: null }])
+  })
+
+  it('keeps the fingerprint and the backlog entry the session named, for the backlog to match on', () => {
+    const { findings } = cleanRetroFindings([{ title: 't', fingerprint: ' apps/x.ts ', matches: ' RF-3 ' }], ids())
+    expect(findings[0]).toMatchObject({ fingerprint: 'apps/x.ts', matches: 'RF-3', backlog: null })
+    expect('matches' in cleanRetroFindings([{ title: 't' }], ids()).findings[0]!).toBe(false)
   })
 
   it('drops a finding with no title, and counts it', () => {
@@ -195,7 +201,7 @@ describe('the stored shape', () => {
       findings: [{ id: 'abc', category: 'navigation', severity: 'low', title: 'Point at the route table', detail: '', evidence: '', suggestion: '' }],
     })
     expect(retro?.running).toBeNull()
-    expect(retro?.findings).toEqual([{ id: 'abc', category: 'navigation', severity: 'low', title: 'Point at the route table', detail: '', evidence: '', suggestion: '' }])
+    expect(retro?.findings).toEqual([{ id: 'abc', category: 'navigation', severity: 'low', title: 'Point at the route table', detail: '', evidence: '', suggestion: '', fingerprint: '', backlog: null }])
   })
 
   it('doneAt is a timestamp or nothing', () => {

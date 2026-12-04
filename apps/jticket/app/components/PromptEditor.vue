@@ -105,6 +105,7 @@ const sampleVars = computed<PromptVars>(() => ({
   monitorPurpose: 'new errors in production since the last run',
   monitorUrl: monitorApiUrl('MON-3'),
   monitorsUrl: monitorsApiUrl(props.project?.repoPath || props.project?.repo || props.codebase?.path || '~/code/checkout'),
+  connectVars: connectVarsText(props.project?.vars),
 }))
 
 // What this kind fires today, at this scope — the draft if you've typed one,

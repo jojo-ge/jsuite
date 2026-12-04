@@ -73,7 +73,12 @@ ahead of its base). Every auto-mode run that ends itself makes the same call
 as it ends (`shipRun`, `server/utils/rollupPr.ts`) — reasons `complete`,
 `stopped`, `plan-finished`; never `turned-off`, never a review project — and
 records it on `project.auto.shipped` = `{at, ok, branch, base, url, created,
-why}` (journal event `run-shipped`); a failed push never holds the run open;
+why, refused?}` (journal event `run-shipped`); a failed push never holds the run open;
+it pushes nothing when the tip's last merge report (`project.auto.tipGate`) is
+not green — red, skipped or no check — or a sweep went out and never reported
+(`shipBlocker`): `refused: true`, `why` names the check, the journal logs
+`ship-refused`, and `POST …/integration-pr` (the Pull requests tab's roll-up
+PR button) ships it anyway;
 `GET /api/projects/:id/github` is the Pull requests tab's GitHub side (the repo, the integration branch, `integrationBase`/`baseBranch`, the open PRs that belong to the project, each with a Diff tab link).
 
 **Stacking** (`app/utils/stacking.ts`, `server/utils/integrationBase.ts`): a
@@ -343,6 +348,26 @@ findings}`. `DELETE /api/projects/:id/done` reopens (findings stay);
 out), `DELETE /api/projects/:id/retro` cancels. Rules
 `app/utils/projectDone.ts`, server `server/utils/projectRetro.ts`.
 
+**The retro backlog.** Every finding a codebase's retros reported, kept once
+(`store.retroFindings`, key `RF-n`; rules `app/utils/retroBacklog.ts`, server
+`server/utils/retroBacklog.ts`). A report's finding may carry `fingerprint`
+(the file and rule it names — stored as `<category>:<subject>`; left out, its
+title, never a path it mentions) and `matches` (`RF-n`, the open
+entry it is another sighting of). When the report lands each finding is
+matched — the named entry, else the one with its fingerprint, never a fixed
+one — and a match adds the project as a sighting (one per project) instead
+of a new entry (a rerun takes the project's sighting off what it no longer
+reports); `finding.backlog` = `{id, key, seenBefore}`, and the answer
+carries `backlog: {created, seenAgain}`. `GET /api/retros?repo=|project=`
+lists the open ones (`&all=1` every one, `&status=open|filed|fixed|dismissed`),
+most-seen first, each with `status`, `projects` and `ticketNow`, plus
+`counts`. Status is derived: a filed entry whose ticket is finished is
+`fixed`. `POST /api/retros/:id/ticket {project, agency?: afk|hitl}` files it
+as a `task` labelled `retro:finding` on a project of its codebase (400 for
+another codebase, 409 for a record-only, research or done project, while it
+is filed, or once fixed); `PATCH /api/retros/:id {dismissed: bool}` dismisses or restores it
+(409 while filed). The Retro tab and the **Retros** page (`/retros`) show it.
+
 **Harness capture** (mechanical — no session reports anything; its only reader
 is a done project's retro; kept under `.data/jticket/harness/` so it outlives claude's 30-day
 transcript cleanup). `GET /api/harness/journal` (`?project=`, `?run=`,
@@ -496,12 +521,15 @@ checkout; a refused call never re-run; a PR with no commit its base lacks
 closed as a no-op (`POST /api/prs/:id/merge` → `noop: true`) — which then runs
 the codebase's full gate once on the merged tip and reports back via
 `POST …/auto/merge-report {unmerged: [{pr, reason}], verify: {status:
-green|red|skipped, summary, tickets}}` (jTicket stamps `verify.scope:
-full|light` — only a run plan's merge step can ask for the light check, see
+green|red|skipped, summary, tickets, failed}}` (`failed`: a red report's
+failing suites, by the gate's own names; jTicket stamps `verify.scope:
+full|light|failed` — only a run plan's sweeps can be narrower than full, see
 run plans below; a PR it couldn't land pauses the loop;
 a red tip's fix tickets, labelled `auto-loop:tip-red`, are fixed before the
 run builds on the tip — at most `TIP_FIX_ROUNDS_MAX` = 2 rounds, then the
-pause `tip-red`) →
+pause `tip-red`; a sweep silent past `MERGE_STALL_MS` pauses `phase-stalled`,
+and Retry step applies a report that landed meanwhile, or sweeps again even
+over PRs that all landed — the step never finishes without a report) →
 2-reviewer consensus review on Opus 5.5 high (`reviewers: 2, consensus:
 {projectKey, loop}`; `AUTO_REVIEW_RUNNER`) → implement (3 at once) + merge the
 agreed findings → next loop.
@@ -562,9 +590,17 @@ filed HITL. An orchestrator is checked in with the same way and replaced only
 when it has vanished (its in-flight tickets go back to todo, unclaimed). A
 loop-dispatched ticket runs only the checks its own change needs — the full
 gate is the merge sweep's, on the tip. A review's HITL finding never holds the
-AFK fixes beside it. After every phase-ending step `panesToClean` closes done
-tickets' panes and the loop's merge/report panes — never a working/blocked
-agent, an open ticket's pane, or an unlabelled pane. A review's tabs (`review
+AFK fixes beside it. An AFK ticket filed into the project while the run is on
+(a session's follow-up), held by none of its lists, is a **stray**
+(`strayTickets`: on the frontier, filed since `auto.runStartedAt`, not HITL or
+paused): it is picked up as fixing work (`pickUpStrays`, named in
+`auto.strays`, journal `strays-picked-up`) at the end of each fixing round,
+before a loop or final review ends, and before a run plan ends — there as a
+strays round between steps (`auto.strayRound`) whose full-gate merge returns
+the run between steps, cursor unmoved. Queue runs have none. After every
+phase-ending step `panesToClean` closes done tickets' panes and the loop's
+merge/report panes — never a working/blocked agent, an open ticket's pane, or
+an unlabelled pane. A review's tabs (`review
 K`, `triage K`) are the review watcher's to close.
 
 On a **PR review project** the same loop fixes the review's findings on
@@ -602,7 +638,7 @@ waited-on ones when left out) in a herdr tab of its own on the run's hand-off
 (slice doc first, local PR, the plan's model/effort) → `{launched, failed}`;
 409 when the run isn't waiting on a named ticket, and a ticket that is only
 paused is unpaused, never launched. **merge** sweeps the
-plan's open PRs and then checks the merged tip at the step's level (`step.verify`, with a one-line `verifyWhy`; `mergeVerifyOf` in `app/utils/runPlan.ts`): `full` — the codebase's whole gate, the default — or `light` — lint, typecheck and the merged PRs' own tests, filtered down to the files they touched, no whole suite. A light merge defers the gate, it never drops it: the last merge before a review and the plan's last merge run the full gate whatever they say (`mergeVerifyFloor`), and so do a review's fix merges, the jButton's plain loop and the sweep of a run asked to stop after this step (`sweepVerify`, `app/utils/autoLoop.ts`); the PRs light sweeps landed are kept in `auto.ungated` and named to the next full sweep, so a failure found late is still pinned on a PR. The merge step's modal sets the level, `/jrunplan` chooses it per merge, and `PUT …/run-plan` answers `merges: [{stepId, verify, asked, floor}]` — what each will run.
+plan's open PRs and then checks the merged tip at the step's level (`step.verify`, with a one-line `verifyWhy`; `mergeVerifyOf` in `app/utils/runPlan.ts`): `full` — the codebase's whole gate, the default — or `light` — lint, typecheck and the merged PRs' own tests, filtered down to the files they touched, no whole suite. A light merge defers the gate, it never drops it — one full sweep per loop: the merge a review reads (the next step but gates is a review) runs light and the plan's last merge with no review after it runs full, whatever they say (`mergeVerifyFloor`); a review's merge of its own findings, the jButton's plain loop and the sweep of a run asked to stop after this step run full (`sweepVerify`, `app/utils/autoLoop.ts`); a review step that leaves nothing to merge (no fix tickets, only HITL ones, or fixes closed with no PR) after the plan's last merge, with PRs still owed the gate, runs one full **gate sweep** on the reviewed tip — nothing to merge — before the run ships, and so does a run that ends on a tip still owed it — a step that ends a run asked to stop, a stop that takes effect between steps, a plan past its last step (ahead of the final review) — once, without moving the cursor (`owesGateSweep`, `auto.gateSweep`, `auto.endSweep`); a run plan's merge of `auto-loop:tip-red` fix tickets — after a merge step or a review's fix merge alike — runs only the suites that failed plus check (level `failed`; the red report names them in `verify.failed`) while a later merge or review still carries the full gate (`fullSweepAhead`), else full; the PRs light and failed-suites sweeps landed are kept in `auto.ungated` and named to the next full sweep, so a failure found late is still pinned on a PR, and the push at a run's end needs the tip's last report to be a green full sweep (`shipBlocker`). The merge step's modal sets the level, `/jrunplan` chooses it per merge, and `PUT …/run-plan` answers `merges: [{stepId, verify, asked, floor}]` — what each will run.
 **review** from a checkpoint (plan start, the previous review,
 or any earlier step): optionally an architectural & technical pass first
 (`step.review.arch`; review `pass: 'architecture'`, one reviewer on the global
@@ -618,7 +654,7 @@ Slice reports: before every implement step after the plan's first, when the
 tip moved since the last one, the engine enters `slice-reporting` — one
 Opus 5.5 medium `/jslice-report` session (`server/utils/sliceReport.ts`)
 writes a facts-only ≤300-word `slice`-labelled doc and reports back via
-`POST …/auto/slice-report {doc}` (409 when none is awaited); every hand-off,
+`POST …/auto/slice-report {doc}` (409 when none is awaited; a doc with no project is linked to this one, another project's is a 400; the doc gets `slice` and `slice:step-<n>`); every hand-off,
 claim prompt and review of that step opens with "read DOC-n first"
 (`auto.lastSliceDoc`, recorded on the step as `sliceDoc`); the outcome report
 synthesises the slice docs.

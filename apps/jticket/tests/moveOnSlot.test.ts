@@ -144,8 +144,8 @@ describe('moveOnSlot — the proposal the briefing shows', () => {
 
 // ── On the server ────────────────────────────────────────────────────────────
 
-const connectAfterCut = vi.fn()
-vi.mock('../server/utils/cutConnect', () => ({ connectAfterCut: (...a: unknown[]) => connectAfterCut(...a) }))
+const connectChosenSlot = vi.fn()
+vi.mock('../server/utils/cutConnect', () => ({ connectChosenSlot: (...a: unknown[]) => connectChosenSlot(...a) }))
 
 let fleetNow: { source: string; environments: FleetEnvView[]; error?: string }
 const getFleet = vi.fn(async () => fleetNow)
@@ -191,7 +191,7 @@ const projectByKey = (key: string) => storeMod.loadStore().projects.find((p) => 
 
 beforeEach(() => {
   getFleet.mockClear()
-  connectAfterCut.mockReset()
+  connectChosenSlot.mockReset()
   fleetNow = { source: 'contract', environments: [env('main'), env('slot-1', { exists: false }), env('slot-2')] }
 })
 
@@ -241,7 +241,7 @@ describe('the briefing before a build with no slot', () => {
 })
 
 describe('Move on sets the slot the human confirms', () => {
-  it("sets it as the codebase's slot variable on a proposed build's new project, and connects nothing", async () => {
+  it("sets it as the codebase's slot variable on a proposed build's new project, and connects nothing while it has no branch", async () => {
     seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', null, { title: 'Next build' })], projects: [UP] })
     const res = await graphs.enterGraphNode('G-1', 'b', { slot: '1' })
     expect(res.created).toBe(true)
@@ -249,16 +249,31 @@ describe('Move on sets the slot the human confirms', () => {
     expect(res.project.vars).toEqual({ slot_environment: '1' })
     expect(storeMod.loadStore().projects.find((p) => p.id === res.project.id)!.vars).toEqual({ slot_environment: '1' })
     expect(res.flags.map((f) => f.message)).toContain(`${res.project.key}'s slot_environment is now 1 — its integration branch is connected there when it is cut.`)
-    expect(connectAfterCut).not.toHaveBeenCalled()
+    expect(connectChosenSlot).not.toHaveBeenCalled()
     expect(storeMod.loadStore().graphs[0]!.nodes.find((n) => n.id === 'b')!.enteredAt).toBeTruthy()
   })
 
-  it('points a build whose branch is cut already at Connect worktree', async () => {
+  it('dispatches the connect session for a build whose branch is cut already, after the slot is saved (TICK-1307)', async () => {
     seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, { ...LATER, integrationBranch: 'proj/PROJ-2-later' }] })
+    connectChosenSlot.mockImplementation(async () => {
+      // The session reads the variable it is to connect by: saved before it starts.
+      expect(projectByKey('PROJ-2').vars).toEqual({ slot_environment: '1' })
+      return { dispatched: true, why: '', agent: 'worktree-PROJ-2' }
+    })
     const res = await graphs.enterGraphNode('G-1', 'b', { slot: 'slot-1' })
     expect(res.slot).toEqual({ slotVar: 'slot_environment', value: '1' })
-    expect(res.flags.map((f) => f.message)).toContain("PROJ-2's slot_environment is now 1 — press Connect worktree on its Overview tab to check proj/PROJ-2-later out there.")
-    expect(connectAfterCut).not.toHaveBeenCalled()
+    expect(connectChosenSlot).toHaveBeenCalledOnce()
+    expect(connectChosenSlot.mock.calls[0]![1]).toMatchObject({ key: 'PROJ-2', vars: { slot_environment: '1' } })
+    expect(res.connect).toEqual({ dispatched: true, why: '', agent: 'worktree-PROJ-2' })
+    expect(res.flags.map((f) => f.message)).toContain("PROJ-2's slot_environment is now 1 — a connect session is checking proj/PROJ-2-later out there.")
+  })
+
+  it('says why, as a warning, when the connect session could not start — and Move on still goes ahead', async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, { ...LATER, integrationBranch: 'proj/PROJ-2-later' }] })
+    connectChosenSlot.mockResolvedValue({ dispatched: false, why: 'herdr is down', agent: null })
+    const res = await graphs.enterGraphNode('G-1', 'b', { slot: '1' })
+    expect(res.flags.find((f) => f.level === 'warning')?.message).toBe("PROJ-2's slot_environment is now 1, but proj/PROJ-2-later wasn't connected: herdr is down — press Connect worktree on its Overview tab.")
+    expect(storeMod.loadStore().graphs[0]!.nodes.find((n) => n.id === 'b')!.enteredAt).toBeTruthy()
   })
 
   it('never overwrites a slot the build has already: nothing is offered, and a sent one is a warning', async () => {

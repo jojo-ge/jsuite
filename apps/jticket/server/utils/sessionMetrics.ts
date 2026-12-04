@@ -8,7 +8,7 @@
 // or a millisecond count; everything inferred from command text is a
 // heuristic and named as one in the field's comment.
 import type { TranscriptSession, TranscriptSubagent, TranscriptToolCall, TranscriptUsage } from './transcripts'
-import { classifyVerification, compileRules, DEFAULT_VERIFICATION_RULES, VERIFICATION_CATEGORIES, type VerificationCategory, type VerificationRule, type VerificationRun } from './verification'
+import { compileRules, verificationRunsOf, DEFAULT_VERIFICATION_RULES, VERIFICATION_CATEGORIES, type VerificationCategory, type VerificationRule, type VerificationRun } from './verification'
 import { priceUsage, type PriceTable } from './pricing'
 
 export interface CostLine {
@@ -193,7 +193,7 @@ function summarizeVerification(runs: VerificationRun[]): VerificationSummary {
 /** Metrics for one transcript (a session or a subagent), without its subagents. */
 export function metricsOf(t: TranscriptSession, opts: MetricsOptions): SessionMetrics {
   const compiled = compileRules(opts.rules ?? DEFAULT_VERIFICATION_RULES)
-  const runs: VerificationRun[] = []
+  const { runs } = verificationRunsOf(t.toolCalls, compiled)
   let firstToolAt = ''
   let firstEditAt = ''
   let lastEditAt = ''
@@ -213,8 +213,6 @@ export function metricsOf(t: TranscriptSession, opts: MetricsOptions): SessionMe
       if (!firstCommitAt) firstCommitAt = call.at
     }
     if (!prOpenedAt && bashMatches(call, PR_COMMAND) && !call.isError) prOpenedAt = call.resultAt || call.at
-    const run = classifyVerification(call, compiled)
-    if (run) runs.push(run)
   }
 
   // Waiting on a human: each human turn after the first, measured from the

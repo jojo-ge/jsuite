@@ -27,7 +27,7 @@
 // Pure: a project, its tickets and the PRs in — a reading out. Nothing here
 // advances a run. See tests/projectRuns.test.ts.
 import { bucketOf, isFinished, isFrontier, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
-import { AUTO_PHASES, FINAL_REVIEW_PHASES, autoPending, humanWait, type AutoLoop, type AutoPhase } from './autoLoop'
+import { AUTO_PHASES, FINAL_REVIEW_PHASES, autoPending, humanWait, pauseClearsItself, pauseTitle, type AutoLoop, type AutoPhase } from './autoLoop'
 import { heldFromAgents } from './prompts'
 import { PLAN_STEP_LABELS } from './runPlan'
 import { sortByOrder } from './projectOrder'
@@ -80,7 +80,7 @@ export interface RunAttention {
   since: string
   /** The run stands still until the human acts. */
   blocking: boolean
-  /** paused: Retry step is the way out (a 'waiting-human' pause clears itself). */
+  /** paused: Retry step is the way out (a 'waiting-human' pause clears itself; a 'waiting-slot' one does too, and its Retry is Start anyway — the slot check skipped). */
   retryable: boolean
 }
 
@@ -296,8 +296,8 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
   const wait = humanWait(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: heldFromAgents(project.mode, t) })))
   let attention: RunAttention | null = null
   if (auto.paused) {
-    const self = auto.paused.reason === 'waiting-human'
-    attention = { kind: 'paused', title: self ? 'Waiting on you' : 'Paused', detail: auto.paused.detail, since: auto.paused.at, blocking: true, retryable: !self }
+    const self = pauseClearsItself(auto.paused.reason)
+    attention = { kind: 'paused', title: pauseTitle(auto.paused.reason), detail: auto.paused.detail, since: auto.paused.at, blocking: true, retryable: !self || auto.paused.reason === 'waiting-slot' }
   } else if (auto.phase === 'gate' && !auto.gatePassed) {
     attention = { kind: 'gate', title: 'Gate — waiting for Continue', detail: step?.note ?? '', since: auto.phaseStartedAt, blocking: true, retryable: false }
   } else if (wait) {
@@ -305,7 +305,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
       kind: 'hitl',
       title: wait.only ? 'Waiting on you' : 'Needs you',
       detail: wait.only
-        ? `The run never starts a HITL ticket itself: nothing else is left in this ${plan ? 'step' : 'phase'}, so it stands still until ${wait.tickets.length === 1 ? 'it is' : 'they are'} done.`
+        ? `The run never starts a HITL ticket itself: nothing else in this ${plan ? 'step' : 'phase'} can move, so it stands still until ${wait.tickets.length === 1 ? 'it is' : 'they are'} done.`
         : 'The run never starts a HITL ticket itself. The others are still running; it moves on once these are done too.',
       since: auto.phaseStartedAt,
       blocking: wait.only,

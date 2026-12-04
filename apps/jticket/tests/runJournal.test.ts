@@ -74,6 +74,20 @@ describe('journalEvents', () => {
     expect(kinds(paused, { ...paused, paused: { ...paused.paused, detail: 'PR-4: conflict' } })).toEqual(['paused'])
   })
 
+  it('says when the run stands still on HITL tickets, again when one joins, and how long it stood', () => {
+    const a = on({ phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3'] })
+    const waiting = { ...a, hitlWait: { tickets: ['T-2', 'T-3'], since: later(5) } }
+    expect(journalEvents(a, waiting, later(5))).toMatchObject([{ kind: 'hitl-waiting', detail: 'T-2, T-3', ticket: '', phase: 'implementing', data: { tickets: ['T-2', 'T-3'], since: later(5) } }])
+    // Saved again unchanged — or one of them answered while the other still waits — is the same standstill.
+    expect(kinds(waiting, { ...waiting, prChecks: 0 })).toEqual([])
+    expect(kinds(waiting, { ...waiting, hitlWait: { tickets: ['T-3'], since: later(5) } })).toEqual([])
+    // A ticket joining the wait is news.
+    expect(journalEvents(waiting, { ...waiting, hitlWait: { tickets: ['T-2', 'T-3', 'T-4'], since: later(8) } }, later(8))).toMatchObject([{ kind: 'hitl-waiting', data: { tickets: ['T-2', 'T-3', 'T-4'] } }])
+    expect(journalEvents(waiting, a, later(65))).toMatchObject([{ kind: 'hitl-answered', detail: 'T-2, T-3', data: { tickets: ['T-2', 'T-3'], ms: 60 * 60_000 } }])
+    // The run ending while it waits says that, not an answer.
+    expect(kinds(waiting, newAutoLoop(later(70)))).toEqual(['run-ended'])
+  })
+
   it('records merges, the no-PR looks, reviews and the fix tickets they filed', () => {
     const a = on({ phase: 'merging' })
     const sweeping = { ...a, prs: ['PR-1', 'PR-2'], mergeDispatchedAt: later(1) }

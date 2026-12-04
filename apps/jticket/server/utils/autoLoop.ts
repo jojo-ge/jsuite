@@ -19,6 +19,7 @@ import {
   coerceMergeReport,
   claimVerdict,
   coerceOrchestration,
+  fileHolds,
   currentPlanStep,
   effectiveOrchestration,
   enterSlice,
@@ -34,12 +35,17 @@ import {
   advancePlan,
   enterPlanStep,
   finishPlan,
+  enterGateSweep,
+  gateSwept,
   withPlanHistory,
   withQueueHistory,
   queuePolicy,
   type QueueKind,
   finishLoop,
+  pickUpStrays,
   humanWait,
+  hitlStandstill,
+  hitlWaitAfter,
   isMergePhase,
   newAutoLoop,
   newOrchestrator,
@@ -59,6 +65,7 @@ import {
   type AutoAgentSeen,
   type AutoLoop,
   type AutoOrchestration,
+  type SweepLevel,
   type ClaimVerdict,
   type AutoPause,
   type PlanResumeStart,
@@ -69,10 +76,17 @@ import {
   isTicketFinished,
   adoptQueueSession,
   queueByHand,
+  shipBlocker,
+  sweepOutGate,
+  tipGateAfter,
+  mergeReset,
+  recordTickets,
+  replacedSweepAction,
 } from '../../app/utils/autoLoop'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
 import { findByRef } from './ids'
+import { projectRepoPath } from './codebases'
 import { findingsGateFor } from './research'
 import type { FindingsGate } from '../../app/utils/researchTickets'
 import { integrationDiffBase } from './integrationBase'
@@ -85,8 +99,8 @@ import { outcomeReportPrompt } from './outcomeReport'
 import { sliceReportPrompt } from './sliceReport'
 import { outcomeDocOf } from '../../app/utils/graphs'
 import { projectTypeNoun } from '../../app/utils/projectType'
-import { planProblems, type Effort, type MergeVerify, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan, type Runner } from '../../app/utils/runPlan'
-import { releasedFindingLabels } from '../../app/utils/reviewFindings'
+import { planProblems, type Effort, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan, type Runner } from '../../app/utils/runPlan'
+import { isFindingTicket, releasedFindingLabels, ticketFindingOf } from '../../app/utils/reviewFindings'
 import { prReviewRunState } from '../../app/utils/prReview'
 
 /** Consensus reviews are two reviewers: a finding both raise is worth a fix ticket. */
@@ -123,7 +137,7 @@ function pause(projectId: string, reason: AutoPause['reason'], detail: string) {
 const errText = (err: any) => String(err?.statusMessage ?? err?.data?.message ?? err?.message ?? err).slice(0, 300)
 
 /** The integration branch tip, or null when there's no repo / branch to resolve. */
-async function integrationTip(project: Project): Promise<string | null> {
+export async function integrationTip(project: Project): Promise<string | null> {
   const branch = project.integrationBranch.trim()
   if (!branch || !project.repo.trim()) return null
   try {
@@ -239,20 +253,30 @@ function resolveAgent(key: string, recorded: string | undefined, byName: Map<str
   return !mine.length && recorded ? 'gone' : null
 }
 
+/** A review finding ticket's file (its record, else its **Where:** line) — what fileHolds orders fix tickets by. */
+function findingFile(t: Ticket): string | undefined {
+  return isFindingTicket(t) ? ticketFindingOf(t).file : undefined
+}
+
 /** The synchronous half of the world: tickets and PRs, straight off the store. */
 export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tickets' | 'prs'> {
   const all = store.tickets
   const mine = all.filter((t) => t.projectId === project.id)
   const keyOf = new Map(mine.map((t) => [t.id, t.key]))
   return {
-    tickets: mine.map((t) => ({
-      key: t.key,
-      status: t.status,
-      frontier: ticketIsFrontier(t, all, project.share),
-      hitl: heldFromAgents(project.mode, t),
-      claimed: !!t.assignee,
-      paused: t.labels.includes('paused'),
-    })),
+    tickets: mine.map((t) => {
+      const file = findingFile(t)
+      return {
+        key: t.key,
+        status: t.status,
+        frontier: ticketIsFrontier(t, all, project.share),
+        hitl: heldFromAgents(project.mode, t),
+        claimed: !!t.assignee,
+        paused: t.labels.includes('paused'),
+        createdAt: t.createdAt,
+        ...(file ? { file } : {}),
+      }
+    }),
     prs: store.prs
       .filter((p) => keyOf.has(p.ticketId))
       .map((p) => ({ key: p.key, ticketKey: keyOf.get(p.ticketId)!, status: p.status })),
@@ -276,6 +300,8 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     const before = loadStore()
     const p0 = findProject(before, projectId)
     if (!p0?.auto?.enabled) return null
+    // A run that hasn't passed its slot check dispatches nothing (TICK-1308).
+    if (p0.auto.slotGate && (await holdForSlot(projectId))) return { kind: 'wait', pending: [], note: 'waiting for the slot' }
     await adoptHandSessions(before, p0)
     const tip = await integrationTip(p0)
     const review = p0.auto.phase === 'reviewing' || p0.auto.phase === 'arch-reviewing' ? await reviewState(p0.auto.reviewKey) : null
@@ -292,6 +318,8 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     if (!project?.auto?.enabled) return null
     const step = planStep(project.auto, { ...storeWorld(store, project), tip, base, review, now: Date.now(), agents, orchestrators, reviewProject })
     await apply(project.id, step)
+    // Only a tick that moved nothing can leave the run standing still on the human — or end a standstill already recorded.
+    if (step.kind === 'wait' || step.kind === 'pause' || project.auto.hitlWait) recordHitlWait(project.id)
     if (CLEANUP_STEPS.has(step.kind)) await cleanUpHerdr(project.id)
     return step
   } catch (err) {
@@ -344,6 +372,20 @@ export function handSessionsToAdopt(auto: AutoLoop, tickets: Array<Pick<Ticket, 
   })
 }
 
+/**
+ * Record whether the run now stands still on the human (hitlStandstill) as
+ * `auto.hitlWait`, read off the state the tick just wrote. The run journal
+ * turns it into `hitl-waiting`, the notifier into "waiting only on you", and
+ * Running flags the run as waiting on the operator (humanWait's `only`).
+ */
+function recordHitlWait(projectId: string): void {
+  updateAuto(projectId, (auto, store, project) => {
+    const next = hitlWaitAfter(auto.hitlWait, hitlStandstill(auto, storeWorld(store, project).tickets), now())
+    if (next === undefined) return false
+    auto.hitlWait = next
+  })
+}
+
 async function apply(projectId: string, step: AutoStep): Promise<void> {
   const at = now()
   switch (step.kind) {
@@ -369,6 +411,12 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
     case 'skipPlanStep':
       updateAuto(projectId, (auto) => {
         Object.assign(auto, advancePlan(auto, at, step.tip, step.reason))
+      })
+      return
+
+    case 'gateSwept':
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, gateSwept(auto, at))
       })
       return
 
@@ -407,14 +455,10 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
           forced: [],
           gated: [],
           orchestrators: [],
-          prs: [],
-          prChecks: 0,
-          prCheckAt: '',
-          mergeDispatchedAt: '',
-          mergeReportedAt: '',
-          mergeReport: null,
+          ...mergeReset(),
           tipTickets: [],
           tipRounds: 0,
+          tipRound: false,
           reviewRequestedAt: '',
           reviewKey: null,
         } satisfies Partial<AutoLoop>)
@@ -450,12 +494,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       updateAuto(projectId, (auto) => {
         auto.phase = auto.phase === 'fixing' ? 'merging-fixes' : auto.phase === 'arch-fixing' ? 'arch-merging' : 'merging'
         auto.phaseStartedAt = at
-        auto.prs = step.prs
-        auto.prChecks = 0
-        auto.prCheckAt = ''
-        auto.mergeDispatchedAt = ''
-        auto.mergeReportedAt = ''
-        auto.mergeReport = null
+        Object.assign(auto, mergeReset(step.prs))
       })
       return
 
@@ -474,17 +513,21 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
         auto.phaseStartedAt = at
         auto.reviewRequestedAt = ''
         auto.reviewKey = null
-        auto.prs = []
-        auto.prChecks = 0
-        auto.prCheckAt = ''
-        auto.mergeDispatchedAt = ''
-        auto.mergeReportedAt = ''
-        auto.mergeReport = null
+        Object.assign(auto, mergeReset())
       })
       return
 
     case 'startReview':
       return startReview(projectId)
+
+    case 'gateSweep':
+      // The review filed nothing to fix (or the run is ending between steps,
+      // `end`): one sweep, with nothing to merge, runs the full gate on the
+      // tip before the run ships.
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, enterGateSweep(auto, step, at))
+      })
+      return
 
     case 'enterFix':
       updateAuto(projectId, (auto) => {
@@ -505,9 +548,20 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
           auto.tipRounds += 1
           auto.tipTickets = []
         }
+        // What this round's merge lands decides its check (sweepVerify): a red tip's fixes alone, or anything else.
+        auto.tipRound = step.tip === true
+        auto.gateSweep = false
         auto.orchestrators = []
         auto.prChecks = 0
         auto.prCheckAt = ''
+      })
+      return
+
+    case 'pickUpStrays':
+      // AFK tickets filed into the project during the run, outside its lists:
+      // one more fixing round, so the run never ships with them still todo.
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, pickUpStrays(auto, step.tickets, at))
       })
       return
 
@@ -813,26 +867,69 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
 }
 
 async function dispatchMerge(projectId: string, prs: string[]) {
+  const before = findProject(loadStore(), projectId)
+  if (!before?.auto?.enabled || before.auto.paused || before.auto.mergeDispatchedAt) return
+  // Retry after a sweep went silent: the one this replaces may still be running its gate on the branch.
+  const earlier = before.auto.resweep ? await settleReplacedSweep(before.auto) : ''
+  // The tip it goes out from (git, so read before the write): a sweep that never reports holds only a tip it may have moved.
+  const from = (await integrationTip(before)) ?? ''
   let prompt = ''
   let project = undefined as Project | undefined
+  let id = ''
   const state = updateAuto(projectId, (auto, store, p) => {
     if (!auto.enabled || auto.paused || auto.mergeDispatchedAt) return false
     // The level is fixed here: a stop asked for while the sweep is out doesn't change what it was told to run.
     const level = sweepVerify(auto)
-    prompt = `${mergeSweepPrompt(store, p, prs)} ${mergeReportInstruction(p.key, { level, ungated: auto.ungated })}`
+    // A failed-suites sweep runs again what the red tip's last report said failed.
+    const failed = level === 'failed' && auto.tipGate?.status === 'red' ? { failed: auto.tipGate.failed, failedSummary: auto.tipGate.summary } : {}
+    // The dispatch time is the sweep's id: its report echoes it, so a replaced sweep's report is never taken for this one's.
+    id = now()
+    const check = { level, ungated: auto.ungated, resweep: auto.resweep && !auto.gateSweep, gateSweep: auto.gateSweep, sweep: id, ...(earlier ? { earlierSweep: earlier } : {}), ...failed }
+    const sweep = auto.gateSweep ? gateSweepPrompt(p.key, p.integrationBranch, projectRepoPath(p)) : mergeSweepPrompt(store, p, prs)
+    prompt = `${sweep} ${mergeReportInstruction(p.key, check)}`
     project = p
     auto.mergeVerify = level
-    auto.mergeDispatchedAt = now()
+    auto.mergeDispatchedAt = id
+    auto.mergeAgent = ''
+    auto.mergePane = ''
+    // Until it reports, the tip is unchecked — whatever happens to the run meanwhile.
+    auto.tipGate = sweepOutGate(auto.tipGate, id, from, level)
   })
   if (!state?.enabled || !project) return
   try {
-    await dispatchMergeSession(project, prompt, { model: MERGE_MODEL, effort: MERGE_EFFORT, session: loopSessionMeta(state) })
+    const res = await dispatchMergeSession(project, prompt, { model: MERGE_MODEL, effort: MERGE_EFFORT, session: loopSessionMeta(state) })
+    // Who it runs as, for a Retry that replaces it (settleReplacedSweep) — only while it is still the sweep out.
+    updateAuto(projectId, (auto) => {
+      if (auto.mergeDispatchedAt !== id) return false
+      auto.mergeAgent = res.agent ?? ''
+      auto.mergePane = res.paneId ?? ''
+    })
   } catch (err) {
     updateAuto(projectId, (auto) => {
       auto.mergeDispatchedAt = ''
       auto.paused = { reason: 'dispatch-failed', detail: `merge sweep: ${errText(err)}`, at: now() }
     })
   }
+}
+
+/**
+ * Before a re-sweep goes out, the silent sweep it replaces (replacedSweepAction):
+ * stopped → its pane is closed; still working → left alone, and its agent's
+ * name returned for the new sweep's hand-off. '' = nothing out there, or
+ * herdr can't be asked. Best-effort: never holds the dispatch.
+ */
+async function settleReplacedSweep(auto: AutoLoop): Promise<string> {
+  if (!auto.mergeAgent) return ''
+  const byName = await herdrAgents()
+  const action = replacedSweepAction(byName ? (byName.get(auto.mergeAgent) ?? 'gone') : null)
+  if (action === 'warn') return auto.mergeAgent
+  if (action === 'close' && auto.mergePane) {
+    try {
+      await herdrJson(['pane', 'close', auto.mergePane])
+      invalidateHerdrState()
+    } catch { /* already gone, or herdr refused */ }
+  }
+  return ''
 }
 
 const STALL_MINUTES = STALL_NUDGE_MS / 60_000
@@ -1073,18 +1170,51 @@ export function forceCloseTicket(store: Store, project: Project, key: string, re
  * is finished. One line — herdr submits the prompt as typed input.
  */
 export function mergeReportInstruction(projectKey: string, check: TipCheck = {}): string {
+  const again = check.resweep
+    ? `An earlier sweep of these PRs went silent before it reported back, so this one runs again: a PR that is already merged is done — do not merge it again — and the tip check still has to run, even if you merge nothing. `
+    : ''
+  // The silent sweep this replaces is still working: its gate may be running on this very branch.
+  const beside = check.earlierSweep
+    ? `That earlier sweep's session (herdr agent ${check.earlierSweep}) is still working, so its gate may be running on this branch now: before you run the tip check, see whether a gate run on the integration branch is still going (its processes, the codebase's verification lock), and if one is, wait for it to finish rather than start a second one beside it — then run your own check on the tip as it is. `
+    : ''
+  const id = check.sweep ? `"sweep": "${check.sweep}", ` : ''
   return (
+    again +
+    beside +
     `${tipVerifyInstruction(projectKey, check)} ` +
     `When you are finished — every PR merged or stopped on, and the tip checked — report back to jTicket's auto loop: ` +
-    `POST http://localhost:43000/api/projects/${projectKey}/auto/merge-report with JSON {"unmerged": [{"pr": "<PR key>", "reason": "<why it did not land>"}], "verify": {"status": "green" | "red" | "skipped", "summary": "<what you ran and how it went>", "tickets": ["<the fix tickets you filed, when red>"]}} ` +
-    `("unmerged" is an empty list when everything landed). The loop waits for this report before it moves on.`
+    `POST http://localhost:43000/api/projects/${projectKey}/auto/merge-report with JSON {${id}"unmerged": [{"pr": "<PR key>", "reason": "<why it did not land>"}], "verify": {"status": "green" | "red" | "skipped", "summary": "<what you ran and how it went>", "tickets": ["<the fix tickets you filed, when red>"], "failed": ["<when red: each suite or check that failed, by the name the codebase's gate gives it>"]}} ` +
+    `("unmerged" is an empty list when everything landed${check.sweep ? '; "sweep" is this sweep\'s id, exactly as given' : ''}). The loop waits for this report before it moves on.`
   )
 }
 
 /** What a sweep is asked to check on the merged tip: the level (sweepVerify), and the PRs earlier light sweeps landed with no full gate yet. */
 export interface TipCheck {
-  level?: MergeVerify
+  level?: SweepLevel
   ungated?: string[]
+  /** A sweep of the same PRs went silent and the run was retried (`resweep`): some may have landed already, and the check runs all the same. */
+  resweep?: boolean
+  /** A gate sweep (`auto.gateSweep`): nothing to merge — the check is the whole job. */
+  gateSweep?: boolean
+  /** A failed-suites sweep: the suites the red tip's last report named, and what it said. */
+  failed?: string[]
+  failedSummary?: string
+  /** The sweep's id (its dispatch time), echoed in its report so a replaced sweep's report is told apart. */
+  sweep?: string
+  /** A re-sweep: the herdr agent of the silent sweep it replaces, still working (settleReplacedSweep). */
+  earlierSweep?: string
+}
+
+/**
+ * A run plan's review filed no fix tickets after the plan's last merge, and
+ * PRs landed since the last full gate (owesGateSweep): the sweep that runs it
+ * on the reviewed tip has nothing to merge. Stands in for the merge template.
+ */
+export function gateSweepPrompt(projectKey: string, branch: string, repo: string): string {
+  return (
+    `Run the full gate on ${projectKey}'s integration branch ${branch} (repo ${repo}) — nothing to merge: its review filed no fix tickets, and the merges before it ran only light or failed-suites checks, so this tip has not passed the codebase's whole gate yet and the run won't ship until it has. ` +
+    `Do not merge, rebase or push anything, and leave any open PR alone. Everything stays local.`
+  )
 }
 
 /**
@@ -1098,39 +1228,76 @@ export interface TipCheck {
  */
 export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): string {
   const light = check.level === 'light'
+  // Nothing merged is no reason to skip a re-run, or a gate sweep (which merges nothing by design).
+  const skipNothingMerged = check.resweep || check.gateSweep ? '' : 'nothing merged, or '
   const red = (prs: string) =>
-    `Green → say so. Red → do not fix it yourself: file one AFK bug ticket per distinct failure in ${projectKey} (POST http://localhost:43000/api/tickets with "labels": ["afk", "${TIP_RED_LABEL}"]) naming the failing check, its error output, and ${prs} that touch it, and list those tickets in the report — the loop fixes them before it builds on the tip. `
+    `Green → say so. Red → do not fix it yourself: file one AFK bug ticket per distinct failure in ${projectKey} (POST http://localhost:43000/api/tickets with "labels": ["afk", "${TIP_RED_LABEL}"]) naming the failing check, its error output, and ${prs} that touch it, list those tickets in the report, and name each suite or check that failed in its "failed" list — the loop fixes them before it builds on the tip, and the fix merge runs only those again. `
+  if (check.level === 'failed') {
+    const named = [...new Set(check.failed ?? [])]
+    const which = named.length
+      ? `the ones the last check named — ${named.join(', ')}`
+      : `the ones the last check found failing${check.failedSummary ? ` (it said: ${check.failedSummary})` : ''}`
+    return (
+      `Then check the merged tip, narrowly: these PRs fix a red tip, and a later merge of this run carries the codebase's full gate, so after the last merge run only the suites that failed — ${which} — plus the codebase's check (lint and typecheck), on the integration branch, in a worktree of that branch, never in a checkout that is on another branch. ` +
+      `If the codebase's verification sweep can be narrowed to suites, narrow it to exactly those and its check (e.g. --only <failed>,check); no other suite. Wait for what you run to finish. ` +
+      `A failure that passes when its file is run again on its own is a load flake: say so in the summary, and do not count it. ` +
+      red('the PRs you just merged') +
+      `If ${skipNothingMerged}the codebase has none of these checks, the status is "skipped" and the summary says why.`
+    )
+  }
   if (light) {
     return (
       `Then check the merged tip, lightly: this merge's check is the light one — a later merge of this run carries the codebase's full gate — so after the last merge run only the cheap checks on the integration branch, in a worktree of that branch, never in a checkout that is on another branch: lint, typecheck, and the tests of the files the PRs you just merged added or changed, filtered down to those files (the test files they added or touched, and the tests of the source files they changed). ` +
       `No whole suite: no full unit, backend, frontend or end-to-end run, and not the codebase's verification sweep unless it can be narrowed to exactly that. Wait for what you run to finish. ` +
       `A failure that passes when its file is run again on its own is a load flake: say so in the summary, and do not count it. ` +
       red('the PRs you just merged') +
-      `If nothing merged, or the codebase has none of these checks, the status is "skipped" and the summary says why.`
+      `If ${skipNothingMerged}the codebase has none of these checks, the status is "skipped" and the summary says why.`
     )
   }
   const ungated = [...new Set(check.ungated ?? [])]
   const owed = ungated.length
-    ? `Earlier merges of this run landed ${ungated.join(', ')} with only a light check, so this is the first full run over ${ungated.length === 1 ? 'it' : 'them'} too: a failure may come from ${ungated.length === 1 ? 'that PR' : 'those PRs'} as well as the ones you just merged. `
+    ? `Earlier merges of this run landed ${ungated.join(', ')} with only a light check (or only the suites that had failed), so this is the first full run over ${ungated.length === 1 ? 'it' : 'them'} too: a failure may come from ${ungated.length === 1 ? 'that PR' : 'those PRs'}${check.gateSweep ? '' : ' as well as the ones you just merged'}. `
     : ''
+  const blame = check.gateSweep ? (ungated.length ? `the PRs (${ungated.join(', ')})` : 'the PRs this run merged') : ungated.length ? `the PRs (the ones you just merged, or ${ungated.join(', ')})` : 'the PRs you just merged'
   return (
-    `Then check the merged tip, once: after the last merge, run the codebase's full pre-PR gate on the integration branch — the way its docs and worktree guide say to (its verification sweep, or its check and test commands), in a worktree of that branch, never in a checkout that is on another branch. The tickets ran only the checks their own change needed, so this is the one full run: wait for it to finish, however long it queues. ` +
+    `${check.gateSweep ? 'Check the tip, once' : 'Then check the merged tip, once: after the last merge'}, run the codebase's full pre-PR gate on the integration branch — the way its docs and worktree guide say to (its verification sweep, or its check and test commands), in a worktree of that branch, never in a checkout that is on another branch. The tickets ran only the checks their own change needed, so this is the one full run: wait for it to finish, however long it queues. ` +
     owed +
     `A failure that passes when its file is run again on its own is a load flake: say so in the summary, and do not count it. ` +
-    red(ungated.length ? `the PRs (the ones you just merged, or ${ungated.join(', ')})` : 'the PRs you just merged') +
-    `If nothing merged, or you can find no gate to run, the status is "skipped" and the summary says why.`
+    red(blame) +
+    `If ${skipNothingMerged}you can find no gate to run, the status is "skipped" and the summary says why.`
   )
 }
 
 /**
  * The sweep's "I'm finished" (POST /api/projects/:id/auto/merge-report).
  * Throws 409 when no sweep is waiting on a report; a repeat report is a no-op.
+ * A report that lands while the run stands paused for a stalled sweep is
+ * recorded all the same: Retry step applies it (retryStep). `tip` is the
+ * integration tip as the report came in — what its check was made on, kept
+ * as the tip's gate for the push at the run's end (shipBlocker).
  */
-export function recordMergeReport(project: Project, raw: unknown): AutoLoop {
+export function recordMergeReport(project: Project, raw: unknown, tip: string | null = null): AutoLoop {
   const auto = project.auto
   const sweeping = auto?.enabled && isMergePhase(auto.phase) && !!auto.mergeDispatchedAt
+  const said = raw && typeof raw === 'object' && typeof (raw as { sweep?: unknown }).sweep === 'string' ? (raw as { sweep: string }).sweep.trim() : ''
+  // A sweep whose run is over (turned off, Unlock & stop) or past it: nothing
+  // waits on its report any more, but it is still the tip's last check — kept
+  // as the tip's gate, so the mark it left (`sweepOut`) doesn't hold every
+  // later run's push. By its id; a report with none only while the run is off.
+  const out = auto?.tipGate?.sweepOut ?? ''
+  if (auto && !sweeping && out && (said ? said === out : !auto.enabled)) {
+    const report = coerceMergeReport(raw) ?? { unmerged: [] }
+    if (report.verify) report.verify.scope = auto.tipGate!.sweepOutLevel || 'full'
+    auto.tipGate = tipGateAfter(auto.tipGate, report, tip, now())
+    project.updatedAt = auto.tipGate.at
+    return auto
+  }
   if (!auto || !sweeping) {
     throw createError({ statusCode: 409, statusMessage: `no auto-loop merge sweep is waiting on a report for ${project.key}` })
+  }
+  // Retry step sent a new sweep after this one went silent: the loop waits on that one's report, not this.
+  if (said && said !== auto.mergeDispatchedAt) {
+    throw createError({ statusCode: 409, statusMessage: `this report is from a merge sweep that was replaced (it went out at ${said}); the sweep out now went out at ${auto.mergeDispatchedAt}, and its report is the one ${project.key}'s loop waits for — stop here` })
   }
   if (auto.mergeReportedAt) return auto
   auto.mergeReportedAt = now()
@@ -1140,6 +1307,8 @@ export function recordMergeReport(project: Project, raw: unknown): AutoLoop {
   const level = auto.mergeVerify || 'full'
   if (auto.mergeReport.verify) auto.mergeReport.verify.scope = level
   auto.ungated = ungatedAfter(auto, level, auto.mergeReport)
+  auto.tipGate = tipGateAfter(auto.tipGate, auto.mergeReport, tip, auto.mergeReportedAt)
+  auto.resweep = false
   project.updatedAt = auto.mergeReportedAt
   return auto
 }
@@ -1147,11 +1316,16 @@ export function recordMergeReport(project: Project, raw: unknown): AutoLoop {
 async function dispatchReport(projectId: string) {
   let prompt = ''
   let project = undefined as Project | undefined
+  // The tip the run's end would push (git, so read before the write).
+  const p0 = findProject(loadStore(), projectId)
+  const tip = p0 ? await integrationTip(p0) : null
   const state = updateAuto(projectId, (auto, store, p) => {
     if (!auto.enabled || auto.paused || auto.reportDispatchedAt) return false
     const ticketOf = new Map(store.tickets.map((t) => [t.id, t]))
     prompt = outcomeReportPrompt({
       project: p,
+      // A tip that isn't green won't be pushed: the report says so, for whoever ships it anyway.
+      tipNotGreen: shipBlocker(auto.tipGate, tip),
       existingDoc: outcomeDocOf(store.docs, p.id)?.key ?? null,
       sliceDocs: store.docs.filter((d) => d.projectId === p.id && d.labels.includes(SLICE_LABEL)).map((d) => d.key),
       merged: store.prs
@@ -1208,7 +1382,7 @@ async function dispatchSlice(projectId: string) {
     if (!auto.enabled || auto.paused || auto.sliceDispatchedAt || auto.phase !== 'slice-reporting') return false
     // The slice: every step the plan has run since the last report.
     const since = auto.planLog.filter((r) => !auto.lastSliceDoc || r.endedAt > sliceReportedAt(auto, store))
-    const tickets = [...new Set(since.flatMap((r) => [...r.tickets, ...r.fixTickets]))]
+    const tickets = [...new Set(since.flatMap(recordTickets))]
     const reviews = [...new Set(since.flatMap((r) => [r.reviewKey, r.archReviewKey ?? null]).filter((k): k is string => !!k))]
     prompt = sliceReportPrompt({
       project: p,
@@ -1246,9 +1420,10 @@ function latestCheckpoint(auto: AutoLoop): string {
 
 /**
  * The slice report session's "I'm finished" (POST
- * /api/projects/:id/auto/slice-report, body {doc}). The doc must be one of
- * the project's; it gets the 'slice' label. 409 when no report is being
- * waited on; a repeat report is a no-op.
+ * /api/projects/:id/auto/slice-report, body {doc}). The doc is one of the
+ * project's, or one with no project (linked to it here); it gets the 'slice'
+ * and 'slice:step-<n>' labels. 400 for another project's doc, 409 when no
+ * report is being waited on; a repeat report is a no-op.
  */
 export function recordSliceReport(store: Store, project: Project, raw: any): AutoLoop {
   const auto = project.auto
@@ -1259,9 +1434,15 @@ export function recordSliceReport(store: Store, project: Project, raw: any): Aut
   const ref = typeof raw?.doc === 'string' ? raw.doc.trim() : ''
   const doc = findByRef(store.docs, ref)
   if (!doc) throw createError({ statusCode: 400, statusMessage: `unknown doc: ${ref || '(none given)'} — send {"doc": "DOC-n"}` })
-  if (doc.projectId !== project.id) throw createError({ statusCode: 400, statusMessage: `${doc.key} is not one of ${project.key}'s docs` })
+  if (doc.projectId && doc.projectId !== project.id) throw createError({ statusCode: 400, statusMessage: `${doc.key} is not one of ${project.key}'s docs` })
   const at = now()
-  if (!doc.labels.includes(SLICE_LABEL)) doc.labels = [...doc.labels, SLICE_LABEL]
+  // A report posted with no project is this one's: linked, stamped as minted here.
+  if (!doc.projectId) {
+    doc.projectId = project.id
+    Object.assign(doc, entityOwnership(project.share))
+  }
+  const labels = [SLICE_LABEL, `${SLICE_LABEL}:step-${auto.cursor + 1}`]
+  doc.labels = [...doc.labels, ...labels.filter((l) => !doc.labels.includes(l))]
   doc.updatedAt = at
   auto.slicedAt = at
   auto.sliceDoc = doc.key
@@ -1609,7 +1790,7 @@ export async function claimForOrchestrator(projectId: string, key: string, orche
     if (!v.ok || v.again) return false
     auto.dispatched = { ...auto.dispatched, [key]: now() }
   })
-  const v = out.verdict ?? claimVerdict(null, { tickets: [] }, key)
+  const v = out.verdict ?? claimVerdict(null, { tickets: [], prs: [] }, key)
   if (!v.ok) throw createError({ statusCode: v.status, statusMessage: v.message, data: { wait: v.wait } })
 
   await ensureTicketBranch(key)
@@ -1657,6 +1838,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
     throw createError({ statusCode: 400, statusMessage: `orchestrator must be 1…${count}` })
   }
   const orch = new Set(orchestratedKeys(auto, phaseTickets(auto)))
+  const holds = fileHolds(auto, storeWorld(store, project))
   const tickets = phaseTickets(auto).map((k) => {
     const t = store.tickets.find((x) => x.key === k && x.projectId === project.id)
     const status = t?.status ?? 'done'
@@ -1672,7 +1854,9 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
       orchestrator: slot === null ? null : slot + 1,
       // 'human' = HITL: not yours to claim; the loop waits for the human to
       // finish it. 'solo' = the loop runs it as its own agent beside you.
-      // 'other' = another orchestrator's — not yours either.
+      // 'other' = another orchestrator's — not yours either. 'held' = a fix
+      // on the same file as an earlier one that hasn't merged: it goes out
+      // in the next fix round, never this one — don't claim it or wait on it.
       state: done
         ? 'finished'
         : solo
@@ -1683,7 +1867,9 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
               ? 'in-flight'
               : t && heldFromAgents(project.mode, t)
                 ? 'human'
-                : 'waiting',
+                : holds.has(k)
+                  ? 'held'
+                  : 'waiting',
     }
   })
   const own = mine === undefined ? tickets : tickets.filter((t) => t.orchestrator === mine + 1)
@@ -1846,6 +2032,8 @@ export function setAutoMode(
     // A fresh start: whatever the last run left behind is history now. A
     // one-loop run carries `once` (and its picks) into the first loop.
     auto = { ...newAutoLoop(at, auto), enabled: true, ended: null, once: patch.once === true, only: patch.only ?? [] }
+    // Nothing is dispatched until the slot its variable names holds the branch (TICK-1308, holdForSlot).
+    auto.slotGate = { connect: null }
     // A plan run — from the top, or from where the stopped one got to. Either
     // way the resume point is spent: this run leaves its own when it stops.
     if (patch.plan) auto = { ...auto, once: false, only: [], plan: structuredClone(patch.plan), cursor: 0, resume: null }
@@ -1863,7 +2051,9 @@ export function setAutoMode(
   }
   if (patch.continueGate && auto.enabled && auto.phase === 'gate') auto = { ...auto, gatePassed: true }
   if (typeof patch.stopRequested === 'boolean' && auto.enabled) auto = { ...auto, stopRequested: patch.stopRequested }
-  if (patch.retry && auto.enabled) auto = retryStep(auto, storeWorld(store, project))
+  // Retry on a run held for its slot is Start anyway: the gate is passed by hand (TICK-1308).
+  if (patch.retry && auto.enabled && auto.paused?.reason === 'waiting-slot') auto = { ...auto, slotGate: null, paused: null }
+  else if (patch.retry && auto.enabled) auto = retryStep(auto, storeWorld(store, project))
   project.auto = auto
   project.updatedAt = at
   return auto

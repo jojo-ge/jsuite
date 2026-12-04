@@ -8,7 +8,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/runSetupView.test.ts. The tab owns the draft,
 // the modals and every button; nothing here changes anything.
-import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord } from './autoLoop'
+import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord, type SweepLevel } from './autoLoop'
 import {
   MERGE_VERIFY_LABELS,
   mergeVerifyFloor,
@@ -126,7 +126,7 @@ export interface RunSetupStep {
   took: number | null
   readsSlice: boolean
   sliceDoc: string
-  merge: { level: MergeVerify; asked: MergeVerify; floorNote: string; why: string; tip: { scope: MergeVerify; status: 'green' | 'red' | 'skipped' } | null; lands: string[] } | null
+  merge: { level: MergeVerify; asked: MergeVerify; floorNote: string; why: string; tip: { scope: SweepLevel; status: 'green' | 'red' | 'skipped' } | null; lands: string[] } | null
   review: { reviewers: number; runnerText: string; archText: string; range: string; fromStep: number; reviewKey: string | null; archReviewKey: string | null; fixTickets: string[] } | null
   note: string
   record: PlanStepRecord | null
@@ -276,6 +276,8 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
       if (i < cursor) state = record?.skipped ? 'skipped' : 'done'
       else if (i === cursor && canResume) state = 'resume'
       else if (active) state = auto!.paused ? 'paused' : you.length ? 'you' : 'running'
+      // Held before its first dispatch until the slot holds the branch (TICK-1308).
+      else if (here && auto!.paused?.reason === 'waiting-slot') state = 'paused'
       else if (here) state = 'next'
     }
     const stateLabel =
@@ -286,7 +288,7 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
           : state === 'resume'
             ? 'continues here'
             : state === 'paused'
-              ? 'paused'
+              ? auto!.paused?.reason === 'waiting-slot' ? 'waiting for the slot' : 'paused'
               : state === 'you'
                 ? wait?.only
                   ? 'waiting on you'

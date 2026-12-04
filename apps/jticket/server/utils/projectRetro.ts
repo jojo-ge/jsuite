@@ -10,6 +10,7 @@
 import type { Project } from './store'
 import { findByRef } from './ids'
 import { RETRO_SUMMARY_CAP, cleanRetroFindings, doneBlocker, openAtDone, retroBlocker, type OpenAtDone, type ProjectRetro, type RetroSession } from '../../app/utils/projectDone'
+import { recordSightings, type RecordedSightings } from './retroBacklog'
 
 export interface RetroStart {
   started: boolean
@@ -112,25 +113,34 @@ export function reopenProject(projectRef: string): { project: Project; wasDone: 
 /**
  * The retro session's report: `{summary?, findings: [...]}` replaces what the
  * project held and clears the running mark. Taken with no retro out too (a
- * cancelled session that finished anyway, a `/retro` run by hand). 400 when
- * `findings` isn't a list. Mutates `project`; the caller saves.
+ * cancelled session that finished anyway, a `/retro` run by hand). Each
+ * finding is matched into the codebase's retro backlog — another sighting of
+ * one an earlier retro reported, or a new entry (server/utils/retroBacklog.ts)
+ * — on `store`, which holds `project`. 400 when `findings` isn't a list. Mutates `project`
+ * and `store`; the caller saves.
  */
-export function recordRetroFindings(project: Project, body: { summary?: unknown; findings?: unknown }): { wasRunning: boolean; dropped: number; retro: ProjectRetro } {
+export function recordRetroFindings(
+  project: Project,
+  body: { summary?: unknown; findings?: unknown },
+  store: Parameters<typeof recordSightings>[0],
+): { wasRunning: boolean; dropped: number; retro: ProjectRetro; backlog: RecordedSightings } {
   if (!Array.isArray(body.findings)) {
     throw createError({ statusCode: 400, statusMessage: 'findings must be a list — [] when the retro found nothing worth changing' })
   }
   const was = project.retro?.running ?? null
   const { findings, dropped } = cleanRetroFindings(body.findings, () => newId('finding'))
+  const at = now()
+  const backlog = recordSightings(store, project, findings, at)
   const retro: ProjectRetro = {
     running: null,
-    reportedAt: now(),
+    reportedAt: at,
     sessionId: was?.sessionId ?? '',
     summary: typeof body.summary === 'string' ? body.summary.trim().slice(0, RETRO_SUMMARY_CAP) : '',
     findings,
   }
   project.retro = retro
-  project.updatedAt = now()
-  return { wasRunning: !!was, dropped, retro }
+  project.updatedAt = at
+  return { wasRunning: !!was, dropped, retro, backlog }
 }
 
 /** DELETE /api/projects/:id/retro — close the session's pane (best-effort) and clear the running mark. Earlier findings stay. */

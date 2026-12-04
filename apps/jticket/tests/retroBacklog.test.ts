@@ -1,0 +1,327 @@
+import { describe, expect, it } from 'vitest'
+import { cleanRetroFindings, coerceProjectRetro } from '../app/utils/projectDone'
+import {
+  addSighting,
+  coerceRetroBacklogFinding,
+  matchRetroFinding,
+  retroFindingStatus,
+  retroFingerprint,
+  retroTicketDraft,
+  sortRetroBacklog,
+  type RetroBacklogFinding,
+} from '../app/utils/retroBacklog'
+import { dismissRetroFinding, fileRetroTicket, listRetroFindings, recordSightings, retroBacklogCounts } from '../server/utils/retroBacklog'
+import type { Project, Store } from '../server/utils/store'
+
+// The retro backlog: a codebase's retro findings kept once however many
+// retros raise them, filed as tickets or dismissed. The rules are
+// app/utils/retroBacklog.ts; the store half server/utils/retroBacklog.ts.
+
+const REPO = '/repo/tnt'
+const BASE = 'https://jticket.local'
+const TS = '2026-12-04T00:00:00.000Z'
+
+const store = (): Store =>
+  ({
+    projects: [],
+    tickets: [],
+    docs: [],
+    prs: [],
+    repos: [],
+    shares: [],
+    promptDefaults: {},
+    graphs: [],
+    monitors: [],
+    counters: { project: 10, ticket: 50, doc: 0, pr: 0, graph: 0, monitor: 0 },
+  }) as Store
+
+const project = (s: Store, key: string, over: Partial<Project> = {}): Project => {
+  const p = { id: `id-${key}`, key, title: `Build ${key}`, description: '', mode: 'standard', repo: REPO, share: null, prompts: {}, hidden: false, createdAt: 't', updatedAt: 't', ...over } as Project
+  s.projects.push(p)
+  return p
+}
+
+let n = 0
+const report = (raw: unknown[]) => cleanRetroFindings(raw, () => `f-${++n}`).findings
+
+const FIX_TICKETS = { category: 'checks', severity: 'medium', title: 'Fix tickets pile onto one file', evidence: 'TICK-9 edited apps/web/server/routes.ts', fingerprint: 'apps/web/server/routes.ts' }
+const SLOT = { category: 'information-access', severity: 'low', title: 'Slot connect fails without the guide', fingerprint: 'slot-connect' }
+
+describe('the fingerprint', () => {
+  it('is the category and the subject the session named, slugged', () => {
+    expect(retroFingerprint({ category: 'checks', fingerprint: 'apps/web/server/routes.ts' })).toBe('checks:apps/web/server/routes.ts')
+    expect(retroFingerprint({ category: 'checks', fingerprint: '  Apps/Web/Server/Routes.ts ' })).toBe('checks:apps/web/server/routes.ts')
+    // A category the session put in front is dropped: the finding's own wins.
+    expect(retroFingerprint({ category: 'standards', fingerprint: 'checks:restated-default table' })).toBe('standards:restated-default-table')
+  })
+
+  it('falls back to the title, never a path it mentions — two changes to one file stay apart', () => {
+    expect(retroFingerprint({ category: 'agents-md', title: 'Drop the restated default table from CLAUDE.md' })).toBe('agents-md:drop-the-restated-default-table-from-claude.md')
+    expect(retroFingerprint({ category: 'agents-md', title: 'Point CLAUDE.md at the slot docs' })).toBe('agents-md:point-claude.md-at-the-slot-docs')
+    expect(retroFingerprint({ category: 'no-ops', title: "Don't destroy from inside a sandbox" })).toBe('no-ops:dont-destroy-from-inside-a-sandbox')
+    expect(retroFingerprint({ category: 'other', title: '' })).toBe('other:unnamed')
+  })
+})
+
+describe('an entry’s status', () => {
+  const entry = { ticket: { ticketId: 't', ticketKey: 'TICK-1', projectId: 'p', at: TS }, dismissedAt: null }
+  it('is read off its ticket: open, filed, fixed — or dismissed', () => {
+    expect(retroFindingStatus({ ticket: null, dismissedAt: null }, null)).toBe('open')
+    expect(retroFindingStatus(entry, 'open')).toBe('filed')
+    expect(retroFindingStatus(entry, 'finished')).toBe('fixed')
+    expect(retroFindingStatus({ ...entry, dismissedAt: TS }, 'finished')).toBe('fixed')
+    expect(retroFindingStatus({ ticket: null, dismissedAt: TS }, null)).toBe('dismissed')
+    // Its ticket deleted: back to open.
+    expect(retroFindingStatus(entry, null)).toBe('open')
+  })
+})
+
+describe('matching a reported finding', () => {
+  const e = (id: string, fingerprint: string) => ({ id, key: `RF-${id}`, fingerprint })
+  it('takes the entry the session named, then the one with its fingerprint — never a fixed one', () => {
+    const backlog = [
+      { entry: e('1', 'checks:a'), status: 'open' as const },
+      { entry: e('2', 'checks:b'), status: 'fixed' as const },
+      { entry: e('3', 'checks:c'), status: 'dismissed' as const },
+    ]
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:zzz', named: backlog[0]!.entry })?.id).toBe('1')
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:a' })?.id).toBe('1')
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:b' })).toBeNull()
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:zzz', named: backlog[1]!.entry })).toBeNull()
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:c' })?.id).toBe('3')
+  })
+
+  it('counts a project once, keeping its latest report, and keeps the most severe severity', () => {
+    const entry = { sightings: [], severity: 'low', updatedAt: '' } as unknown as RetroBacklogFinding
+    expect(addSighting(entry, { projectId: 'p1', projectKey: 'PROJ-1', findingId: 'a', at: 't1', evidence: 'x' }, 'low')).toBe('added')
+    expect(addSighting(entry, { projectId: 'p1', projectKey: 'PROJ-1', findingId: 'b', at: 't2', evidence: 'y' }, 'high')).toBe('updated')
+    expect(addSighting(entry, { projectId: 'p2', projectKey: 'PROJ-2', findingId: 'c', at: 't3', evidence: '' }, 'medium')).toBe('added')
+    expect(entry.sightings.map((s) => [s.projectKey, s.findingId])).toEqual([['PROJ-1', 'b'], ['PROJ-2', 'c']])
+    expect(entry.severity).toBe('high')
+    expect(entry.updatedAt).toBe('t3')
+  })
+})
+
+describe('recording a retro report into the backlog', () => {
+  it('keeps a new finding as an RF entry, and a finding seen before as a sighting — no duplicate', () => {
+    const s = store()
+    const a = project(s, 'PROJ-1')
+    const b = project(s, 'PROJ-2')
+    const first = report([FIX_TICKETS, SLOT])
+    const r1 = recordSightings(s, a, first, TS)
+    expect(r1.created.map((c) => c.key)).toEqual(['RF-1', 'RF-2'])
+    expect(first.map((f) => f.backlog)).toEqual([
+      { id: s.retroFindings![0]!.id, key: 'RF-1', seenBefore: false },
+      { id: s.retroFindings![1]!.id, key: 'RF-2', seenBefore: false },
+    ])
+
+    // PROJ-2's retro: the same file under other words, and the slot finding named by key.
+    const second = report([
+      { ...FIX_TICKETS, title: 'Stop filing every fix on routes.ts', severity: 'high' },
+      { category: 'information-access', title: 'Connecting a slot needs the guide', fingerprint: 'other words', matches: 'RF-2' },
+    ])
+    const r2 = recordSightings(s, b, second, TS)
+    expect(r2.created).toEqual([])
+    expect(r2.seenAgain).toEqual([
+      { title: 'Stop filing every fix on routes.ts', key: 'RF-1', projects: 2 },
+      { title: 'Connecting a slot needs the guide', key: 'RF-2', projects: 2 },
+    ])
+    expect(s.retroFindings).toHaveLength(2)
+    expect(second.every((f) => f.backlog?.seenBefore)).toBe(true)
+    expect(second.some((f) => 'matches' in f)).toBe(false)
+    expect(s.retroFindings![0]!.severity).toBe('high')
+    expect(s.retroFindings![0]!.title).toBe('Fix tickets pile onto one file')
+  })
+
+  it('does not count a rerun of the same project’s retro as seen again', () => {
+    const s = store()
+    const a = project(s, 'PROJ-1')
+    recordSightings(s, a, report([FIX_TICKETS]), TS)
+    const again = report([FIX_TICKETS])
+    const r = recordSightings(s, a, again, TS)
+    expect(r).toEqual({ created: [], seenAgain: [] })
+    expect(again[0]!.backlog?.seenBefore).toBe(false)
+    expect(s.retroFindings![0]!.sightings).toHaveLength(1)
+  })
+
+  it('lands two findings of one report with one fingerprint on one entry, one sighting with both evidences', () => {
+    const s = store()
+    recordSightings(s, project(s, 'PROJ-1'), report([FIX_TICKETS, { ...FIX_TICKETS, title: 'Same thing', evidence: 'TICK-30 as well' }]), TS)
+    expect(s.retroFindings).toHaveLength(1)
+    expect(s.retroFindings![0]!.sightings).toHaveLength(1)
+    expect(s.retroFindings![0]!.sightings[0]!.evidence).toBe('TICK-9 edited apps/web/server/routes.ts\nTICK-30 as well')
+  })
+
+  it('takes a project’s sighting off what its rerun no longer reports, and drops an entry nobody holds', () => {
+    const s = store()
+    const a = project(s, 'PROJ-1')
+    const b = project(s, 'PROJ-2')
+    recordSightings(s, a, report([FIX_TICKETS, SLOT]), TS)
+    recordSightings(s, b, report([FIX_TICKETS]), TS)
+    // PROJ-1's rerun reports neither: RF-1 keeps PROJ-2's sighting, RF-2 had only PROJ-1's and goes.
+    recordSightings(s, a, report([]), TS)
+    expect(s.retroFindings!.map((e) => [e.key, e.sightings.map((x) => x.projectKey)])).toEqual([['RF-1', ['PROJ-2']]])
+  })
+
+  it('keeps a filed or dismissed entry when its last sighting goes', () => {
+    const s = store()
+    const a = project(s, 'PROJ-1')
+    recordSightings(s, a, report([FIX_TICKETS, SLOT]), TS)
+    fileRetroTicket(s, 'RF-1', { project: 'PROJ-1' }, TS, BASE)
+    dismissRetroFinding(s, 'RF-2', true, TS)
+    recordSightings(s, a, report([]), TS)
+    expect(s.retroFindings!.map((e) => e.key)).toEqual(['RF-1', 'RF-2'])
+  })
+
+  it('resolves `matches` by key or id, and ignores a backlog link the report sent', () => {
+    const s = store()
+    recordSightings(s, project(s, 'PROJ-1'), report([FIX_TICKETS]), TS)
+    const id = s.retroFindings![0]!.id
+    const forged = report([{ category: 'checks', title: 'Other words', matches: id, backlog: { id: 'nope', key: 'RF-99', seenBefore: true } }])
+    recordSightings(s, project(s, 'PROJ-2'), forged, TS)
+    expect(forged[0]!.backlog).toEqual({ id, key: 'RF-1', seenBefore: true })
+    const noRepo = report([{ title: 'x', backlog: { id: 'nope', key: 'RF-99', seenBefore: true } }])
+    recordSightings(s, project(s, 'PROJ-3', { repo: '' }), noRepo, TS)
+    expect(noRepo[0]!.backlog).toBeNull()
+  })
+
+  it('keeps each codebase’s backlog apart', () => {
+    const s = store()
+    recordSightings(s, project(s, 'PROJ-1'), report([FIX_TICKETS]), TS)
+    recordSightings(s, project(s, 'PROJ-2', { repo: '/repo/other' }), report([FIX_TICKETS]), TS)
+    expect(s.retroFindings!.map((e) => [e.key, e.repo])).toEqual([['RF-1', REPO], ['RF-2', '/repo/other']])
+  })
+
+  it('files a new entry once the old one is fixed — a fix that did not hold', () => {
+    const s = store()
+    const a = project(s, 'PROJ-1')
+    recordSightings(s, a, report([FIX_TICKETS]), TS)
+    const filed = fileRetroTicket(s, 'RF-1', { project: 'PROJ-1' }, TS, BASE)
+    if (!filed.ok) throw new Error(filed.error)
+    s.tickets.find((t) => t.key === filed.value.ticket.key)!.status = 'done'
+    recordSightings(s, project(s, 'PROJ-2'), report([FIX_TICKETS]), TS)
+    expect(s.retroFindings!.map((e) => e.key)).toEqual(['RF-1', 'RF-2'])
+  })
+
+  it('stores the fingerprint and backlog link on the project’s report', () => {
+    const s = store()
+    const a = project(s, 'PROJ-1')
+    const findings = report([FIX_TICKETS])
+    recordSightings(s, a, findings, TS)
+    const kept = coerceProjectRetro({ running: null, reportedAt: TS, sessionId: '', summary: '', findings })
+    expect(kept!.findings[0]).toMatchObject({ fingerprint: 'checks:apps/web/server/routes.ts', backlog: { key: 'RF-1', seenBefore: false } })
+  })
+})
+
+describe('listing the backlog', () => {
+  it('lists the open findings, most-seen first, with their project counts', () => {
+    const s = store()
+    const a = project(s, 'PROJ-1')
+    const b = project(s, 'PROJ-2')
+    recordSightings(s, a, report([SLOT, FIX_TICKETS, { category: 'other', title: 'Lonely' }]), TS)
+    recordSightings(s, b, report([FIX_TICKETS]), TS)
+    dismissRetroFinding(s, 'RF-3', true, TS)
+    const open = listRetroFindings(s, REPO)
+    expect(open.map((f) => [f.key, f.projects, f.status])).toEqual([['RF-1', 2, 'open'], ['RF-2', 1, 'open']])
+    expect(listRetroFindings(s, REPO, { all: true }).map((f) => f.key)).toEqual(['RF-1', 'RF-2', 'RF-3'])
+    expect(listRetroFindings(s, REPO, { status: 'dismissed' }).map((f) => f.key)).toEqual(['RF-3'])
+    expect(retroBacklogCounts(s, REPO)).toEqual({ open: 2, filed: 0, fixed: 0, dismissed: 1 })
+    expect(listRetroFindings(s, '/repo/other')).toEqual([])
+  })
+
+  it('sorts open before the rest, then by projects, severity and recency', () => {
+    const row = (status: 'open' | 'fixed', projects: number, severity: 'high' | 'low', updatedAt: string) => ({ status, projects, severity, updatedAt })
+    const rows = [row('fixed', 9, 'high', 'z'), row('open', 1, 'low', 'b'), row('open', 1, 'high', 'a'), row('open', 3, 'low', 'a'), row('open', 1, 'low', 'c')]
+    expect(sortRetroBacklog(rows)).toEqual([rows[3], rows[2], rows[4], rows[1], rows[0]])
+  })
+})
+
+describe('File as ticket', () => {
+  it('files a task on the chosen project, links it, and reads fixed once the ticket is done', () => {
+    const s = store()
+    const a = project(s, 'PROJ-1')
+    const b = project(s, 'PROJ-2')
+    recordSightings(s, a, report([FIX_TICKETS]), TS)
+    recordSightings(s, b, report([{ ...FIX_TICKETS, evidence: 'TICK-20 too' }]), TS)
+    const res = fileRetroTicket(s, 'RF-1', { project: 'PROJ-2', agency: 'hitl' }, TS, BASE)
+    if (!res.ok) throw new Error(res.error)
+    expect(res.value.ticket).toMatchObject({ key: 'TICK-51', projectKey: 'PROJ-2' })
+    const ticket = s.tickets[0]!
+    expect(ticket).toMatchObject({ projectId: b.id, type: 'task', title: 'Fix tickets pile onto one file', status: 'todo' })
+    expect(ticket.labels).toEqual(['hitl', 'retro:finding'])
+    expect(ticket.description).toContain('RF-1')
+    expect(ticket.description).toContain('- PROJ-1: TICK-9 edited apps/web/server/routes.ts')
+    expect(ticket.description).toContain('- PROJ-2: TICK-20 too')
+    expect(res.value.finding).toMatchObject({ status: 'filed', ticketNow: { key: 'TICK-51', status: 'todo', projectKey: 'PROJ-2' } })
+
+    // Filed and still open: not again.
+    expect(fileRetroTicket(s, 'RF-1', { project: 'PROJ-1' }, TS, BASE)).toMatchObject({ ok: false, status: 409 })
+    // And a retro that reports it meanwhile adds a sighting to the filed entry.
+    recordSightings(s, project(s, 'PROJ-3'), report([FIX_TICKETS]), TS)
+    expect(s.retroFindings).toHaveLength(1)
+
+    ticket.status = 'done'
+    expect(listRetroFindings(s, REPO, { status: 'fixed' }).map((f) => f.key)).toEqual(['RF-1'])
+    expect(listRetroFindings(s, REPO)).toEqual([])
+    expect(fileRetroTicket(s, 'RF-1', { project: 'PROJ-1' }, TS, BASE)).toMatchObject({ ok: false, status: 409 })
+  })
+
+  it('refuses a missing or foreign or record-only project', () => {
+    const s = store()
+    recordSightings(s, project(s, 'PROJ-1'), report([FIX_TICKETS]), TS)
+    project(s, 'PROJ-2', { repo: '/repo/other' })
+    project(s, 'PROJ-3', { mode: 'monitor' } as Partial<Project>)
+    project(s, 'PROJ-4', { mode: 'research' } as Partial<Project>)
+    project(s, 'PROJ-5', { doneAt: TS } as Partial<Project>)
+    expect(fileRetroTicket(s, 'RF-1', {}, TS, BASE)).toMatchObject({ ok: false, status: 400 })
+    expect(fileRetroTicket(s, 'RF-1', { project: 'PROJ-9' }, TS, BASE)).toMatchObject({ ok: false, status: 404 })
+    expect(fileRetroTicket(s, 'RF-1', { project: 'PROJ-2' }, TS, BASE)).toMatchObject({ ok: false, status: 400 })
+    expect(fileRetroTicket(s, 'RF-1', { project: 'PROJ-3' }, TS, BASE)).toMatchObject({ ok: false, status: 409 })
+    expect(fileRetroTicket(s, 'RF-1', { project: 'PROJ-4' }, TS, BASE)).toMatchObject({ ok: false, status: 409 })
+    expect(fileRetroTicket(s, 'RF-1', { project: 'PROJ-5' }, TS, BASE)).toMatchObject({ ok: false, status: 409 })
+    expect(fileRetroTicket(s, 'RF-1', { project: 'PROJ-1', agency: 'maybe' }, TS, BASE)).toMatchObject({ ok: false, status: 400 })
+    expect(fileRetroTicket(s, 'RF-9', { project: 'PROJ-1' }, TS, BASE)).toMatchObject({ ok: false, status: 404 })
+    expect(s.tickets).toEqual([])
+  })
+
+  it('takes a dismissed finding off the dismissed pile', () => {
+    const s = store()
+    recordSightings(s, project(s, 'PROJ-1'), report([FIX_TICKETS]), TS)
+    dismissRetroFinding(s, 'RF-1', true, TS)
+    const res = fileRetroTicket(s, 'RF-1', { project: 'PROJ-1' }, TS, BASE)
+    expect(res.ok && res.value.finding.status).toBe('filed')
+  })
+
+  it('drafts a ticket that stands on its own', () => {
+    const d = retroTicketDraft(
+      { key: 'RF-4', title: 'T', detail: 'D', suggestion: 'Add a lint rule\nmore', category: 'checks', severity: 'high', sightings: [] },
+      { agency: 'afk', base: `${BASE}/` },
+    )
+    expect(d.labels).toEqual(['afk', 'retro:finding'])
+    expect(d.acceptanceCriteria).toEqual(['The change RF-4 proposes is made: Add a lint rule'])
+    expect(d.description).toContain(`${BASE}/retros`)
+  })
+})
+
+describe('Dismiss', () => {
+  it('dismisses and restores; refuses a filed one and a non-boolean', () => {
+    const s = store()
+    recordSightings(s, project(s, 'PROJ-1'), report([FIX_TICKETS, SLOT]), TS)
+    const d = dismissRetroFinding(s, 'RF-1', true, TS)
+    expect(d.ok && d.value.status).toBe('dismissed')
+    const r = dismissRetroFinding(s, 'RF-1', false, TS)
+    expect(r.ok && r.value.status).toBe('open')
+    expect(dismissRetroFinding(s, 'RF-1', 'yes', TS)).toMatchObject({ ok: false, status: 400 })
+    fileRetroTicket(s, 'RF-2', { project: 'PROJ-1' }, TS, BASE)
+    expect(dismissRetroFinding(s, 'RF-2', true, TS)).toMatchObject({ ok: false, status: 409 })
+  })
+})
+
+describe('the stored shape', () => {
+  it('fills defaults and drops records it cannot place', () => {
+    expect(coerceRetroBacklogFinding({ id: 'x' })).toBeNull()
+    const e = coerceRetroBacklogFinding({ id: 'x', key: 'RF-1', repo: REPO, title: 'T', category: 'bogus', severity: 'critical', sightings: [{ projectId: 'p', projectKey: 'PROJ-1' }, {}] })
+    expect(e).toMatchObject({ category: 'other', severity: 'medium', fingerprint: 'other:t', ticket: null, dismissedAt: null })
+    expect(e!.sightings).toHaveLength(1)
+  })
+})
