@@ -96,10 +96,16 @@
 // How much the check runs is the sweep's level (sweepVerify): 'full' — the
 // whole gate — for the plain loop, a review's fix merges, and a plan's merge
 // steps unless one says 'light' (lint, typecheck, the merged PRs' own tests;
-// app/utils/runPlan.ts has the floor that keeps the last merge before a
-// review and the plan's last merge full). A light sweep defers the gate: the
-// PRs it lands are kept in `ungated` and handed to the next full sweep, which
-// clears them. A red light check is fixed the same way as a red gate.
+// app/utils/runPlan.ts has the floor: the merge a review reads is light, the
+// plan's last merge full). A run plan's merge of a red tip's fix tickets runs
+// 'failed' — only the suites that failed, plus the codebase's check — when a
+// full sweep is still to come in the plan (fullSweepAhead). A light or failed
+// sweep defers the gate: the PRs it lands are kept in `ungated` and handed to
+// the next full sweep, which clears them. A review step that files no fix
+// tickets after the plan's last merge, with PRs still owed the gate, runs one
+// full sweep on the reviewed tip (`gateSweep`, owesGateSweep) — so every tip
+// a plan ships had one full sweep, and the push reads that (shipBlocker). A
+// red light check is fixed the same way as a red gate.
 //
 // Orchestration: how implementing / fixing hand their tickets to herdr.
 // 'sessions' (the default) is the above — one session per ticket,
@@ -187,6 +193,7 @@ import {
   PLAN_BUDGET_MAX,
   PLAN_ORCHESTRATORS_MAX,
   PLAN_REVIEWERS_DEFAULT,
+  MERGE_VERIFY_LABELS,
   REVIEW_DEFAULT,
   STEP_SESSIONS_MAX,
   coerceDispatch,
@@ -430,7 +437,7 @@ export interface PlanStepRecord {
   /** A review step's architectural pass, when it had one. */
   archReviewKey?: string | null
   /** A merge step's tip check: what its last sweep ran and how it went. */
-  tip?: { scope: MergeVerify; status: TipVerify['status'] }
+  tip?: { scope: SweepLevel; status: TipVerify['status'] }
   /** Why it was skipped ('' = it ran). */
   skipped: string
   startedAt: string
@@ -561,7 +568,7 @@ export interface AutoLoop {
   /** When the current sweep was handed to herdr ('' = not yet). */
   mergeDispatchedAt: string
   /** What the sweep out was asked to check on the merged tip (sweepVerify, fixed when it was dispatched); '' = from before sweeps had a level. */
-  mergeVerify: MergeVerify | ''
+  mergeVerify: SweepLevel | ''
   /** When the sweep reported back that it's finished ('' = not yet) — the merge phase waits on it. */
   mergeReportedAt: string
   /** What the sweep said it couldn't land, and why — and how its tip check went. */
@@ -576,6 +583,13 @@ export interface AutoLoop {
    * Cleared by the next report, or a new phase.
    */
   resweep: boolean
+  /**
+   * Run plan: a review step that filed no fix tickets after the plan's last
+   * merge, with PRs still owed the full gate (owesGateSweep): a sweep with
+   * nothing to merge goes out to run it on the reviewed tip. Cleared by the
+   * next phase.
+   */
+  gateSweep: boolean
   /** The integration tip's last merge report — what the push at the run's end reads (shipBlocker). The branch's, not the run's: every later run carries it. */
   tipGate: TipGate | null
   /** Run plan: the PRs light merge steps landed since the last full gate — the next full sweep is told about them (ungatedAfter). */
@@ -682,8 +696,10 @@ export interface TipGate {
   tip: string
   /** 'none' = the report carried no tip check (or there is no report yet). */
   status: TipVerify['status'] | 'none'
-  scope: MergeVerify
+  scope: SweepLevel
   summary: string
+  /** Red: the suites or checks that failed — what a 'failed' sweep after the fix runs again. */
+  failed: string[]
   at: string
   /**
    * When a merge sweep went out that has not reported back ('' = none): it may
@@ -696,41 +712,52 @@ export interface TipGate {
 export function coerceTipGate(raw: any): TipGate | null {
   if (!raw || typeof raw !== 'object' || typeof raw.at !== 'string') return null
   const status = raw.status === 'green' || raw.status === 'red' || raw.status === 'skipped' ? raw.status : 'none'
-  return { tip: str(raw.tip), status, scope: coerceMergeVerify(raw.scope), summary: str(raw.summary), at: raw.at, sweepOut: str(raw.sweepOut) }
+  return { tip: str(raw.tip), status, scope: coerceSweepLevel(raw.scope), summary: str(raw.summary), failed: strs(raw.failed), at: raw.at, sweepOut: str(raw.sweepOut) }
 }
 
 /** A merge sweep went out at `at`: the tip's gate stands as it was, marked unchecked until the sweep reports. */
 export function sweepOutGate(prev: TipGate | null, at: string): TipGate {
-  return { ...(prev ?? { tip: '', status: 'none', scope: 'full', summary: '', at }), sweepOut: at }
+  return { ...(prev ?? { tip: '', status: 'none', scope: 'full', summary: '', failed: [], at }), sweepOut: at }
 }
 
 /**
  * The tip's gate once a sweep has reported: what it said of the tip it was
  * made on. A sweep that ran no check (skipped, or none) on a tip already seen
- * green leaves it green — nothing landed since for it to check.
+ * green leaves it green — nothing landed since for it to check — and a green
+ * narrower check on a tip a full sweep already passed leaves that full pass.
  */
 export function tipGateAfter(prev: TipGate | null, report: AutoMergeReport, tip: string | null, at: string): TipGate {
   const v = report.verify
-  const next: TipGate = { tip: tip ?? '', status: v?.status ?? 'none', scope: v?.scope ?? 'full', summary: v?.summary ?? '', at, sweepOut: '' }
+  const next: TipGate = { tip: tip ?? '', status: v?.status ?? 'none', scope: v?.scope ?? 'full', summary: v?.summary ?? '', failed: v?.failed ?? [], at, sweepOut: '' }
+  const sameTip = !!next.tip && prev?.tip === next.tip && prev.status === 'green'
   const unchecked = next.status === 'skipped' || next.status === 'none'
-  return unchecked && prev?.status === 'green' && next.tip && prev.tip === next.tip ? { ...prev, sweepOut: '' } : next
+  const narrower = next.status === 'green' && next.scope !== 'full' && prev?.scope === 'full'
+  return sameTip && (unchecked || narrower) ? { ...prev!, sweepOut: '' } : next
 }
 
 /**
  * Why the push that ends a run must not happen: a merge sweep went out and
  * never reported, or the tip it would push has a last merge report that is
- * not green — red, skipped, or with no tip check — so the roll-up PR would
- * carry a tip nobody saw pass. null = push. No sweep ever, or a report made
- * on another commit (the tip moved since by hand, or a sync), holds nothing:
- * there is no report of this tip's to be red.
+ * not a green full sweep — red, skipped, with no tip check, or green on a
+ * light or failed-suites check only — so the roll-up PR would carry a tip
+ * nobody saw pass the whole gate. null = push. No sweep ever, or a report
+ * made on another commit (the tip moved since by hand, or a sync), holds
+ * nothing: there is no report of this tip's to be red.
  */
 export function shipBlocker(gate: TipGate | null, tip: string | null): string | null {
   if (!gate) return null
   if (gate.sweepOut) return `a merge sweep went out at ${gate.sweepOut} and never reported its tip check`
-  if (gate.status === 'green') return null
+  if (gate.status === 'green' && gate.scope === 'full') return null
   if (gate.tip && tip && gate.tip !== tip) return null
   const said = gate.summary ? ` (${gate.summary})` : ''
-  const what = gate.status === 'red' ? 'red' : gate.status === 'skipped' ? 'skipped — no gate ran' : 'missing — the sweep reported no tip check'
+  const what =
+    gate.status === 'green'
+      ? `green on ${SWEEP_LEVEL_LABELS[gate.scope]} only — no full gate ran on it`
+      : gate.status === 'red'
+        ? 'red'
+        : gate.status === 'skipped'
+          ? 'skipped — no gate ran'
+          : 'missing — the sweep reported no tip check'
   return `the integration tip's last merge check is ${what}${said}`
 }
 
@@ -746,11 +773,25 @@ export interface TipVerify {
   /** 'skipped' = it could not be run (no gate the sweep could find, nothing merged). */
   status: 'green' | 'red' | 'skipped'
   /** What the sweep was asked to run (sweepVerify) — stamped by the server, never the session's word. */
-  scope: MergeVerify
+  scope: SweepLevel
   /** What ran and how it went — a failing check's name and first error when red. */
   summary: string
   /** Red: the fix tickets the sweep filed, one per distinct failure. */
   tickets: string[]
+  /** Red: the suites or checks that failed, by the name the codebase's gate gives them — what the fix merge's 'failed' sweep runs again. */
+  failed: string[]
+}
+
+/**
+ * How much a merge sweep checks on the merged tip: a plan step's level
+ * (MergeVerify), or 'failed' — a merge of a red tip's fix tickets, which runs
+ * only the suites that failed plus the codebase's check (lint, typecheck),
+ * while a full sweep is still to come (sweepVerify).
+ */
+export type SweepLevel = MergeVerify | 'failed'
+export const SWEEP_LEVEL_LABELS: Record<SweepLevel, string> = { ...MERGE_VERIFY_LABELS, failed: 'failed suites + check' }
+export function coerceSweepLevel(raw: unknown): SweepLevel {
+  return raw === 'failed' ? 'failed' : coerceMergeVerify(raw)
 }
 
 export interface AutoMergeReport {
@@ -829,6 +870,7 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     tipTickets: [],
     tipRounds: 0,
     resweep: false,
+    gateSweep: false,
     // The branch's: every later run carries it, like finalReview.
     tipGate: prev?.tipGate ?? null,
     // Carried step to step like lastSliceDoc (not one of stepFields), never run to run.
@@ -1003,12 +1045,14 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     prChecks: Number.isInteger(raw.prChecks) && raw.prChecks > 0 ? raw.prChecks : 0,
     prCheckAt: str(raw.prCheckAt),
     mergeDispatchedAt: str(raw.mergeDispatchedAt),
-    mergeVerify: raw.mergeVerify === 'light' || raw.mergeVerify === 'full' ? raw.mergeVerify : '',
+    // '' = a sweep from before levels, or a word that isn't one — never guessed at.
+    mergeVerify: raw.mergeVerify === 'light' || raw.mergeVerify === 'full' || raw.mergeVerify === 'failed' ? raw.mergeVerify : '',
     mergeReportedAt: str(raw.mergeReportedAt),
     mergeReport: coerceMergeReport(raw.mergeReport),
     tipTickets: strs(raw.tipTickets),
     tipRounds: Number.isInteger(raw.tipRounds) && raw.tipRounds > 0 ? raw.tipRounds : 0,
     resweep: raw.resweep === true,
+    gateSweep: raw.gateSweep === true,
     tipGate: coerceTipGate(raw.tipGate),
     ungated: strs(raw.ungated),
     reviewRequestedAt: str(raw.reviewRequestedAt),
@@ -1082,28 +1126,66 @@ export function coerceTipVerify(raw: any): TipVerify | null {
   const word = str(raw.status).trim().toLowerCase()
   const status = word === 'green' || word === 'ok' || word === 'pass' || word === 'passed' ? 'green' : word === 'red' || word === 'fail' || word === 'failed' ? 'red' : word === 'skipped' ? 'skipped' : null
   if (!status) return null
-  return { status, scope: coerceMergeVerify(raw.scope), summary: str(raw.summary).trim().slice(0, 600), tickets: status === 'red' ? [...new Set(strs(raw.tickets).map((k) => k.trim()).filter(Boolean))] : [] }
+  const names = (v: unknown) => [...new Set(strs(v).map((k) => k.trim()).filter(Boolean))]
+  return {
+    status,
+    scope: coerceSweepLevel(raw.scope),
+    summary: str(raw.summary).trim().slice(0, 600),
+    tickets: status === 'red' ? names(raw.tickets) : [],
+    failed: status === 'red' ? names(raw.failed).map((k) => k.slice(0, 80)).slice(0, 20) : [],
+  }
 }
 
 /**
  * How much the sweep now out (or about to go out) checks on the merged tip.
- * Only a run plan's merge step can be light, and only off the floor
- * (mergeVerifyOf); a review step's fix merges and the plain loop's sweeps are
- * always full. A run asked to stop after this step ends — and pushes — on
- * this tip, so its sweep is full too.
+ * Only a run plan's sweeps can be narrower than full: a merge step at its
+ * level (mergeVerifyOf — the floor pins the merge a review reads light), and
+ * a merge of a red tip's fix tickets runs only the failed suites plus check
+ * while a full sweep is still to come in the plan (fullSweepAhead) — a merge
+ * step's or a review step's alike. A review step's merge of its own findings,
+ * the gate sweep on a reviewed tip, and the plain loop's sweeps are always
+ * full. A run asked to stop after this step ends — and
+ * pushes — on this tip, so its sweep is full too.
  */
-export function sweepVerify(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested'>): MergeVerify {
-  if (!state.plan || state.stopRequested) return 'full'
+export function sweepVerify(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested' | 'phase' | 'tipRounds' | 'gateSweep'>): SweepLevel {
+  if (!state.plan || state.stopRequested || state.gateSweep) return 'full'
+  if (state.phase !== 'merging' && isMergePhase(state.phase) && state.tipRounds > 0) {
+    return fullSweepAhead(state.plan, state.cursor) ? 'failed' : 'full'
+  }
   return mergeVerifyOf(state.plan, state.cursor)
 }
 
 /**
- * `ungated` once a sweep at `level` has reported: a light sweep adds the PRs
- * it landed, a full one that ran (green or red — a red one's fix tickets name
- * them) clears the list, and a full one that could not run leaves it.
+ * Whether a full sweep is still to come in the plan after the step at
+ * `cursor`: a later merge step (the plan's last merge is full, or is read by
+ * a review), or a later review (its fix merge is full, and when it files none
+ * the reviewed tip gets a gate sweep — owesGateSweep).
  */
-export function ungatedAfter(state: Pick<AutoLoop, 'ungated' | 'prs'>, level: MergeVerify, report: AutoMergeReport): string[] {
-  if (level === 'light') {
+export function fullSweepAhead(plan: RunPlan, cursor: number): boolean {
+  return plan.steps.slice(cursor + 1).some((s) => s.kind === 'merge' || s.kind === 'review')
+}
+
+/**
+ * Does the tip owe the full gate before the step at the cursor ends? Yes when
+ * PRs landed under a light or failed-suites check with no full sweep since
+ * (`ungated`) and nothing later will run it before the run ships: no merge
+ * step follows, or the run was asked to stop after this step. Read where a
+ * review step ends with nothing to merge (no fix tickets, only HITL ones, or
+ * fixes that closed with no PR) and where a stopping run's merge step ends.
+ */
+export function owesGateSweep(state: Pick<AutoLoop, 'plan' | 'cursor' | 'ungated' | 'stopRequested'>): boolean {
+  if (!state.plan || !state.ungated.length) return false
+  return state.stopRequested || !state.plan.steps.slice(state.cursor + 1).some((s) => s.kind === 'merge')
+}
+
+/**
+ * `ungated` once a sweep at `level` has reported: a light or failed-suites
+ * sweep adds the PRs it landed, a full one that ran (green or red — a red
+ * one's fix tickets name them) clears the list, and a full one that could not
+ * run leaves it.
+ */
+export function ungatedAfter(state: Pick<AutoLoop, 'ungated' | 'prs'>, level: SweepLevel, report: AutoMergeReport): string[] {
+  if (level !== 'full') {
     const stuck = new Set(report.unmerged.map((u) => u.pr))
     return [...new Set([...state.ungated, ...state.prs.filter((k) => !stuck.has(k))])]
   }
@@ -1185,6 +1267,8 @@ export type AutoStep =
   | { kind: 'dispatchMerge'; prs: string[] }
   | { kind: 'enterReview' }
   | { kind: 'startReview' }
+  /** A plan's review filed no fix tickets and its tip owes the full gate (owesGateSweep): one sweep with nothing to merge runs it. */
+  | { kind: 'gateSweep' }
   /** `tip`: these are (or include) a red tip's fix tickets — the round counts against TIP_FIX_ROUNDS_MAX. */
   | { kind: 'enterFix'; tickets: string[]; tip?: boolean }
   | { kind: 'finishLoop' }
@@ -1338,6 +1422,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       if (state.prChecks < NO_PR_RETRIES) return { kind: 'recheckPrs' }
       // The architectural fixes are in (or there were none to merge): on to the regular reviewers.
       if (state.phase === 'arch-fixing') return { kind: 'enterReview' }
+      // A review whose findings left nothing to merge (HITL only, or closed with no PR): its tip owes the gate as if it had filed none.
+      if (plan && state.phase === 'fixing' && currentPlanStep(state)?.kind === 'review' && owesGateSweep(state)) return { kind: 'gateSweep' }
       if (plan) return nextStep
       return state.phase === 'implementing' ? { kind: 'enterReview' } : endLoop
     }
@@ -1351,8 +1437,9 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       if (!state.mergeDispatchedAt) {
         if (pending.length) return { kind: 'dispatchMerge', prs: pending }
         // Retried after its sweep went silent: the PRs may all have landed, but
-        // the tip check never reported — the sweep runs again for it.
-        return state.resweep ? { kind: 'dispatchMerge', prs: state.prs } : next
+        // the tip check never reported — the sweep runs again for it. A gate
+        // sweep has nothing to merge: it goes out for the tip check alone.
+        return state.resweep || state.gateSweep ? { kind: 'dispatchMerge', prs: state.prs } : next
       }
       // The sweep says when it's finished; until then it may still be rebasing.
       if (!state.mergeReportedAt) return { kind: 'wait', pending, note: 'waiting for the merge sweep to report back' }
@@ -1385,6 +1472,10 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
           return { kind: 'enterFix', tickets: red, tip: true }
         }
       }
+      // A stop was asked after this sweep went out narrower than full: the run
+      // ends on this tip, so it gets the full gate first (once — a gate sweep
+      // that could not run doesn't go round again).
+      if (plan && state.phase !== 'arch-merging' && !state.gateSweep && state.stopRequested && owesGateSweep(state)) return { kind: 'gateSweep' }
       return next
     }
 
@@ -1409,6 +1500,9 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       if (fixes.length) return { kind: 'enterFix', tickets: fixes, ...(tip.length ? { tip: true } : {}) }
       // The architectural pass found nothing to fix: straight on to the regular reviewers.
       if (arch) return { kind: 'enterReview' }
+      // Nothing to fix, so no fix merge runs the full gate: when no merge step
+      // follows either, the reviewed tip gets one full sweep before the run ships.
+      if (plan && owesGateSweep(state)) return { kind: 'gateSweep' }
       return plan ? nextStep : endLoop
     }
 
@@ -1966,6 +2060,7 @@ export function stepFields(s: AutoLoop): Partial<AutoLoop> {
     tipTickets: s.tipTickets,
     tipRounds: s.tipRounds,
     resweep: s.resweep,
+    gateSweep: s.gateSweep,
     reviewRequestedAt: s.reviewRequestedAt,
     reviewKey: s.reviewKey,
     archReviewKey: s.archReviewKey,

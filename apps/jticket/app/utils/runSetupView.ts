@@ -8,7 +8,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/runSetupView.test.ts. The tab owns the draft,
 // the modals and every button; nothing here changes anything.
-import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord } from './autoLoop'
+import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord, type SweepLevel } from './autoLoop'
 import {
   MERGE_VERIFY_LABELS,
   mergeVerifyFloor,
@@ -126,7 +126,7 @@ export interface RunSetupStep {
   took: number | null
   readsSlice: boolean
   sliceDoc: string
-  merge: { level: MergeVerify; asked: MergeVerify; floorNote: string; why: string; tip: { scope: MergeVerify; status: 'green' | 'red' | 'skipped' } | null; lands: string[] } | null
+  merge: { level: MergeVerify; asked: MergeVerify; floorNote: string; why: string; tip: { scope: SweepLevel; status: 'green' | 'red' | 'skipped' } | null; lands: string[] } | null
   review: { reviewers: number; runnerText: string; archText: string; range: string; fromStep: number; reviewKey: string | null; archReviewKey: string | null; fixTickets: string[] } | null
   note: string
   record: PlanStepRecord | null

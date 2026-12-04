@@ -247,11 +247,16 @@ export interface PlanStep {
 //   light   lint, typecheck and the tests of the files the merged PRs added
 //           or changed, filtered down to them — no whole suite
 //
-// A light merge defers the gate, it never drops it: the last merge before a
-// review and the plan's last merge are full whatever they say (the floor,
-// mergeVerifyFloor), and a review's own fix merge always is. The engine keeps
-// the PRs that landed under light checks (`auto.ungated`) and hands them to
-// the next full sweep, so a failure found late is still pinned on a PR.
+// A light merge defers the gate, it never drops it. The floor
+// (mergeVerifyFloor) pins two merges whatever they say: the merge a review
+// reads — the review comes right after it, gates aside — is light, because
+// the review's own fix merge runs the full gate, and when the review files
+// no fix tickets the engine runs one full sweep on the reviewed tip before
+// the run ships (reviewers find what a gate would; a full sweep before them
+// found nothing the fix merge's did not). The plan's last merge, when no
+// review follows it, is full. The engine keeps the PRs that landed under
+// light checks (`auto.ungated`) and hands them to the next full sweep, so a
+// failure found late is still pinned on a PR.
 export type MergeVerify = 'full' | 'light'
 export const MERGE_VERIFY_DEFAULT: MergeVerify = 'full'
 export const MERGE_VERIFY_WHY_MAX = 300
@@ -261,29 +266,30 @@ export function coerceMergeVerify(raw: unknown): MergeVerify {
 }
 
 /**
- * Why the merge step at `i` runs the full gate whatever its `verify` says —
- * '' when it is free to be light. 'review': a review step comes before the
- * next merge, and reviewers read a tip that passed the gate. 'last': no merge
- * follows it, so it is the last check the plan makes.
+ * Why the merge step at `i` runs a level whatever its `verify` says — '' when
+ * it is free to be either. 'review': the next step but gates is a review,
+ * which reads this tip — light, as the review's fix merge (or the full sweep
+ * on the reviewed tip when it files none) carries the gate. 'last': no merge
+ * and no review follows it, so it is the last check the plan makes — full.
  */
 export function mergeVerifyFloor(plan: RunPlan, i: number): '' | 'review' | 'last' {
   if (plan.steps[i]?.kind !== 'merge') return ''
-  const next = plan.steps.findIndex((s, j) => j > i && s.kind === 'merge')
-  const until = next < 0 ? plan.steps.length : next
-  if (plan.steps.slice(i + 1, until).some((s) => s.kind === 'review')) return 'review'
-  return next < 0 ? 'last' : ''
+  const after = plan.steps.slice(i + 1).find((s) => s.kind !== 'gate')
+  if (after?.kind === 'review') return 'review'
+  return plan.steps.some((s, j) => j > i && s.kind === 'merge') ? '' : 'last'
 }
 
-/** What the merge step at `i` checks on the merged tip: its own level, lifted to full on the floor. */
+/** What the merge step at `i` checks on the merged tip: its own level, unless the floor pins it. */
 export function mergeVerifyOf(plan: RunPlan, i: number): MergeVerify {
   const step = plan.steps[i]
   if (!step || step.kind !== 'merge') return MERGE_VERIFY_DEFAULT
-  return mergeVerifyFloor(plan, i) ? 'full' : step.verify
+  const floor = mergeVerifyFloor(plan, i)
+  return floor === 'review' ? 'light' : floor === 'last' ? 'full' : step.verify
 }
 
 /** The floor in words — the step's card and its modal. */
 export function mergeVerifyFloorNote(floor: '' | 'review' | 'last'): string {
-  if (floor === 'review') return 'Full gate: a review reads the tip after this merge.'
+  if (floor === 'review') return 'Light check: a review reads the tip right after this merge — its fix merge, or one full sweep on the reviewed tip when it files none, runs the full gate.'
   if (floor === 'last') return "Full gate: this is the plan's last merge."
   return ''
 }

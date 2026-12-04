@@ -326,9 +326,9 @@ describe('recordMergeReport — a merge sweep reports back in every merge phase'
 
   it('keeps the sweep\'s tip check: status, summary, and a red tip\'s fix tickets', () => {
     const report = (verify: unknown) => recordMergeReport(project(loop({ phase: 'merging', mergeDispatchedAt: AT })), { unmerged: [], verify }).mergeReport!.verify
-    expect(report({ status: 'green', summary: 'check + unit', tickets: ['T-9'] })).toEqual({ status: 'green', scope: 'full', summary: 'check + unit', tickets: [] })
-    expect(report({ status: 'RED', summary: 'unit: 2 failed', tickets: ['T-9', 'T-9', ' T-10 '] })).toEqual({ status: 'red', scope: 'full', summary: 'unit: 2 failed', tickets: ['T-9', 'T-10'] })
-    expect(report({ status: 'skipped', summary: 'nothing merged' })).toEqual({ status: 'skipped', scope: 'full', summary: 'nothing merged', tickets: [] })
+    expect(report({ status: 'green', summary: 'check + unit', tickets: ['T-9'] })).toEqual({ status: 'green', scope: 'full', summary: 'check + unit', tickets: [], failed: [] })
+    expect(report({ status: 'RED', summary: 'unit: 2 failed', tickets: ['T-9', 'T-9', ' T-10 '] })).toEqual({ status: 'red', scope: 'full', summary: 'unit: 2 failed', tickets: ['T-9', 'T-10'], failed: [] })
+    expect(report({ status: 'skipped', summary: 'nothing merged' })).toEqual({ status: 'skipped', scope: 'full', summary: 'nothing merged', tickets: [], failed: [] })
     expect(report({ status: 'maybe' })).toBeNull()
     expect(report(undefined)).toBeNull()
   })

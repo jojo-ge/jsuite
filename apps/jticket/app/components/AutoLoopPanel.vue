@@ -102,7 +102,14 @@ const phaseText = computed(() => {
   }
   if ((a.phase === 'merging' || a.phase === 'merging-fixes' || a.phase === 'arch-merging') && a.mergeDispatchedAt && !a.mergeReportedAt) {
     const n = a.prs.length
-    return `Merge sweep on Sonnet 5.5 high — landing ${n} ${a.phase === 'arch-merging' ? 'architectural fix ' : a.phase === 'merging-fixes' ? 'fix ' : ''}PR${n === 1 ? '' : 's'}, then ${a.mergeVerify === 'light' ? "a light check of the merged tip (lint, typecheck, the PRs' own tests — the full gate runs at a later merge)" : "the codebase's full gate on the merged tip"}; moves on when the sweep reports back.`
+    if (a.gateSweep) return "Gate sweep on Sonnet 5.5 high — the review filed nothing to fix, so the codebase's full gate runs once on the reviewed tip before the run ships; moves on when the sweep reports back."
+    const check =
+      a.mergeVerify === 'light'
+        ? "a light check of the merged tip (lint, typecheck, the PRs' own tests — the full gate runs at a later merge)"
+        : a.mergeVerify === 'failed'
+          ? 'only the suites that failed on the red tip, plus lint and typecheck (the full gate runs at a later merge)'
+          : "the codebase's full gate on the merged tip"
+    return `Merge sweep on Sonnet 5.5 high — landing ${n} ${a.phase === 'arch-merging' ? 'architectural fix ' : a.phase === 'merging-fixes' ? 'fix ' : ''}PR${n === 1 ? '' : 's'}, then ${check}; moves on when the sweep reports back.`
   }
   const o = effectiveOrchestration(a)
   const model = PLAN_MODELS[o.model].label

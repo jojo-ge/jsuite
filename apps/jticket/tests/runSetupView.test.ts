@@ -74,13 +74,13 @@ describe('planRunState', () => {
 describe('runSetupView — a draft', () => {
   it('names each step and says what it is', () => {
     const v = view(five(), fiveTickets())
-    expect(v.steps.map((s) => s.title)).toEqual(['Implement · 2 tickets', 'Merge · light check', 'Implement · 1 ticket', 'Merge · full gate', 'Review · 2 reviewers'])
+    expect(v.steps.map((s) => s.title)).toEqual(['Implement · 2 tickets', 'Merge · light check', 'Implement · 1 ticket', 'Merge · light check', 'Review · 2 reviewers'])
     expect(v.steps.every((s) => s.state === 'todo' && s.stateLabel === '')).toBe(true)
     expect(v.cursor).toBe(-1)
     // A merge lands the tickets implemented since the merge before it.
     expect(v.steps[1]!.merge).toMatchObject({ level: 'light', asked: 'light', why: 'two small tickets', lands: ['T-1', 'T-2'] })
-    // The last merge before a review runs the full gate whatever it asked for.
-    expect(v.steps[3]!.merge).toMatchObject({ level: 'full', asked: 'light', lands: ['T-3'] })
+    // The merge a review reads runs light (the review's fix merge, or its gate sweep, carries the gate).
+    expect(v.steps[3]!.merge).toMatchObject({ level: 'light', asked: 'light', lands: ['T-3'] })
     expect(v.steps[3]!.merge!.floorNote).toMatch(/review/)
     expect(v.steps[4]!.review).toMatchObject({ reviewers: 2, fromStep: -1, reviewKey: null })
     expect(v.steps[0]!.readsSlice).toBe(false)

@@ -203,7 +203,7 @@ describe('the run does not ship while the tip\'s last merge report is not green'
   it('the merge report is kept as the tip\'s gate — past its phase, and into the next run', () => {
     clock = iso(10)
     const reported = recordMergeReport(project(sweeping()), { unmerged: [], verify: { status: 'red', summary: 'unit: 2 failed', tickets: ['T-9'] } }, 'sha-tip')
-    expect(reported.tipGate).toEqual({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', at: iso(10), sweepOut: '' })
+    expect(reported.tipGate).toEqual({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], at: iso(10), sweepOut: '' })
     // A report with no tip check is no check.
     expect(recordMergeReport(project(sweeping()), { unmerged: [] }, 'sha-tip').tipGate).toMatchObject({ status: 'none' })
     // The next run on the same branch starts from it, and it survives the disk.

@@ -175,9 +175,12 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   `GET …/auto/queue?orchestrator=n`, a solo ticket's claim is refused),
   **merge** (its tip check is `step.verify`: `full`, the codebase's whole
   gate, or `light` — lint, typecheck and the merged PRs' own tests, no whole
-  suite; the last merge before a review and the plan's last merge are full
-  whatever they say, and the PRs light merges landed are named to the next
-  full sweep; `/jrunplan` chooses per merge), **review** from a checkpoint (optional `/jarch-review` pass first:
+  suite; the merge a review reads is light and the plan's last merge is
+  full whatever they say, a review that files no fix tickets gets one full
+  gate sweep on its tip before the run ships, a tip-red fix merge runs only
+  the failed suites plus check while a full sweep is still to come, and the
+  PRs light merges landed are named to the next full sweep; `/jrunplan`
+  chooses per merge), **review** from a checkpoint (optional `/jarch-review` pass first:
   `arch-reviewing` → `arch-fixing` → `arch-merging`; then a 2–4 reviewer
   consensus review, Opus 5.5 medium by default — placed between slices only:
   the engine's final review closes a finished build, and the tab draws it

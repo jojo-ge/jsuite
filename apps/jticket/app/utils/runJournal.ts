@@ -10,7 +10,7 @@
 // rule, and an engine change can't forget to log.
 //
 // Pure: two states in, events out. See tests/runJournal.test.ts.
-import type { AutoLoop, AutoOrchestrator, PlanStepRecord } from './autoLoop'
+import { SWEEP_LEVEL_LABELS, type AutoLoop, type AutoOrchestrator, type PlanStepRecord } from './autoLoop'
 import { groupRunnerOf, runnerOf, type RunPlan, type Runner, type TicketPrediction } from './runPlan'
 
 export type RunEventKind =
@@ -292,7 +292,7 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   if (!b?.stopRequested && after.stopRequested) ev('stop-requested')
 
   // ── Merges. ──
-  if (stamped(b?.mergeDispatchedAt, after.mergeDispatchedAt)) ev('merge-dispatched', { detail: after.mergeVerify === 'light' ? 'light check' : '', data: { prs: after.prs, verify: after.mergeVerify || 'full' } })
+  if (stamped(b?.mergeDispatchedAt, after.mergeDispatchedAt)) ev('merge-dispatched', { detail: after.gateSweep ? 'gate sweep — full gate on the reviewed tip' : after.mergeVerify && after.mergeVerify !== 'full' ? SWEEP_LEVEL_LABELS[after.mergeVerify] : '', data: { prs: after.prs, verify: after.mergeVerify || 'full', ...(after.gateSweep ? { gate: true } : {}) } })
   if (stamped(b?.mergeReportedAt, after.mergeReportedAt)) {
     const unmerged = after.mergeReport?.unmerged ?? []
     const verify = after.mergeReport?.verify ?? null

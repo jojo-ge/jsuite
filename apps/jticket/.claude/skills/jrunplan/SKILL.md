@@ -273,12 +273,20 @@ Done when the project holds exactly the work its one roll-up PR should carry.
   | three or more PRs meet in it | the next full merge is one or two steps on |
   | four or more tickets have landed since the last full merge | |
 
-  Two are **full whatever you write** — the floor: the last merge before a
-  review (reviewers read a gated tip) and the plan's last merge. A review's
-  own fix merge always runs the full gate. `PUT …/run-plan` answers
-  `merges: [{stepId, verify, asked, floor}]` — what each will run. When in
-  doubt, `full`: light is for the chain of small tickets that merges after
-  every one of them, where a whole suite each time costs more than the work.
+  Two are **set whatever you write** — the floor. The merge a review reads
+  (the next step but gates is a review) is **light**: reviewers find what a
+  full gate would, and a full sweep before them found nothing the fix
+  merge's did not. The review's own fix merge runs the full gate, and when
+  the review files no fix tickets after the plan's last merge the engine
+  runs one full sweep on the reviewed tip before the run ships. The plan's
+  last merge with no review after it is **full**. So the plan pays for one
+  full sweep per review, not two. A merge of a red tip's fix tickets runs
+  only the suites that failed plus check while a later merge or review still
+  carries the full gate. `PUT …/run-plan` answers
+  `merges: [{stepId, verify, asked, floor}]` — what each will run (`floor`:
+  `review` → light, `last` → full). Off the floor, when in doubt, `full`:
+  light is for the chain of small tickets that merges after every one of
+  them, where a whole suite each time costs more than the work.
 - **Tickets that edit the same file don't run side by side.** Each added row
   in a register (an ADR index, a guard list, a route table, the same
   paragraph of `CLAUDE.md`) conflicts with the next at merge. Put such

@@ -11,8 +11,8 @@
 //
 // Returns { plan, problems: [{ stepId, message }], merges } — `merges` is
 // each merge step's tip check as it will run: { stepId, verify, asked, floor }
-// (`floor`: 'review' | 'last' when a merge asked to be light runs the full
-// gate all the same — mergeVerifyFloor).
+// (`floor`: 'review' — the merge a review reads, light whatever it asked —
+// or 'last' — the plan's last merge, full whatever it asked; mergeVerifyFloor).
 import { coerceRunPlan, mergeVerifyFloor, mergeVerifyOf } from '../../../../app/utils/runPlan'
 
 export default defineEventHandler(async (event) => {
