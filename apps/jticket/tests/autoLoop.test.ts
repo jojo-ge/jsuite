@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   FIX_SESSIONS_MAX,
+  fileHolds,
+  fixesLeft,
   soloQueue,
   claimVerdict,
   coerceAutoLoop,
@@ -8,8 +10,11 @@ import {
   effectiveOrchestration,
   finishLoop,
   humanWait,
+  hitlStandstill,
+  hitlWaitAfter,
   isMergePhase,
   MERGE_PHASES,
+  mergeReset,
   newAutoLoop,
   panesToClean,
   NO_PR_RECHECK_MS,
@@ -46,6 +51,27 @@ function world(patch: Partial<AutoWorld> = {}): AutoWorld {
   // base: null — no final review in these suites (tests/finalReview.test.ts has it).
   return { tickets: [], prs: [], tip: 'sha-base', base: null, review: null, now: Date.parse(AT), ...patch }
 }
+
+describe('mergeReset — one sweep\'s state, started afresh', () => {
+  it('clears every merge field a sweep left behind, keeping the PRs and gate flag it is given', () => {
+    const dirty = loop({
+      prs: ['PR-1'],
+      prChecks: 2,
+      prCheckAt: AT,
+      mergeDispatchedAt: AT,
+      mergeReportedAt: AT,
+      mergeReport: { unmerged: [] },
+      resweep: true,
+      gateSweep: true,
+    })
+    expect({ ...dirty, ...mergeReset(['PR-2']) }).toEqual({ ...newAutoLoop(AT), enabled: true, prs: ['PR-2'] })
+    expect(mergeReset([], true)).toMatchObject({ prs: [], gateSweep: true, mergeReport: null, resweep: false })
+  })
+  it('resets exactly the fields a fresh run starts with', () => {
+    const fresh = newAutoLoop(AT)
+    for (const [k, v] of Object.entries(mergeReset())) expect(fresh[k as keyof AutoLoop]).toEqual(v)
+  })
+})
 
 describe('planStep — idle', () => {
   it('starts a loop over the AFK frontier, in key order, based at the tip', () => {
@@ -324,9 +350,9 @@ describe('recordMergeReport — a merge sweep reports back in every merge phase'
 
   it('keeps the sweep\'s tip check: status, summary, and a red tip\'s fix tickets', () => {
     const report = (verify: unknown) => recordMergeReport(project(loop({ phase: 'merging', mergeDispatchedAt: AT })), { unmerged: [], verify }).mergeReport!.verify
-    expect(report({ status: 'green', summary: 'check + unit', tickets: ['T-9'] })).toEqual({ status: 'green', scope: 'full', summary: 'check + unit', tickets: [] })
-    expect(report({ status: 'RED', summary: 'unit: 2 failed', tickets: ['T-9', 'T-9', ' T-10 '] })).toEqual({ status: 'red', scope: 'full', summary: 'unit: 2 failed', tickets: ['T-9', 'T-10'] })
-    expect(report({ status: 'skipped', summary: 'nothing merged' })).toEqual({ status: 'skipped', scope: 'full', summary: 'nothing merged', tickets: [] })
+    expect(report({ status: 'green', summary: 'check + unit', tickets: ['T-9'] })).toEqual({ status: 'green', scope: 'full', summary: 'check + unit', tickets: [], failed: [] })
+    expect(report({ status: 'RED', summary: 'unit: 2 failed', tickets: ['T-9', 'T-9', ' T-10 '] })).toEqual({ status: 'red', scope: 'full', summary: 'unit: 2 failed', tickets: ['T-9', 'T-10'], failed: [] })
+    expect(report({ status: 'skipped', summary: 'nothing merged' })).toEqual({ status: 'skipped', scope: 'full', summary: 'nothing merged', tickets: [], failed: [] })
     expect(report({ status: 'maybe' })).toBeNull()
     expect(report(undefined)).toBeNull()
   })
@@ -415,6 +441,100 @@ describe('a fixing phase goes out in waves of FIX_SESSIONS_MAX', () => {
     expect(planStep(three, busy)).toMatchObject({ kind: 'wait', note: 'T-14, T-15 queued — start as a session frees' })
     const oneDone = world({ tickets: fixes.map((k) => t(k, k === 'T-12' ? { status: 'done' } : k <= 'T-13' ? { status: 'in_progress', claimed: true } : {})), agents: { 'T-11': 'working', 'T-13': 'working' } })
     expect(planStep(three, oneDone)).toEqual({ kind: 'dispatchTickets', keys: ['T-14'] })
+  })
+})
+
+describe('fix tickets on the same file run one after another (TICK-1309)', () => {
+  const fixing = (patch: Partial<AutoLoop> = {}) => loop({ phase: 'fixing', fixTickets: ['T-11', 'T-12', 'T-13'], ...patch })
+  const onFile = (key: string, file: string | undefined, patch: Partial<AutoWorldTicket> = {}) => t(key, { ...(file ? { file } : {}), ...patch })
+
+  it('sends out only the first fix on a file; another file and a fix with none go out beside it', () => {
+    const tickets = [onFile('T-11', 'app/a.ts'), onFile('T-12', './app/a.ts'), onFile('T-13', 'app/b.ts'), onFile('T-14', undefined)]
+    const st = fixing({ fixTickets: ['T-11', 'T-12', 'T-13', 'T-14'] })
+    expect(fileHolds(st, world({ tickets }))).toEqual(new Map([['T-12', { holder: 'T-11', file: 'app/a.ts' }]]))
+    expect(planStep(st, world({ tickets }))).toEqual({ kind: 'dispatchTickets', keys: ['T-11', 'T-13', 'T-14'] })
+  })
+
+  it('never holds two on one file at once, however many share it — and says why in the wait note', () => {
+    const tickets = [onFile('T-11', 'app/a.ts', { status: 'in_progress', claimed: true }), onFile('T-12', 'app/a.ts'), onFile('T-13', 'app/a.ts')]
+    const st = fixing({ dispatched: { 'T-11': AT } })
+    const step = planStep(st, world({ tickets, agents: { 'T-11': 'working' } }))
+    expect(step).toMatchObject({ kind: 'wait', pending: ['T-11', 'T-12', 'T-13'] })
+    expect((step as { note: string }).note).toContain('T-12 after T-11 (app/a.ts), T-13 after T-11 (app/a.ts)')
+  })
+
+  it('holds the second while the first is done but its PR is still open — then merges the round without it', () => {
+    const tickets = [onFile('T-11', 'app/a.ts', { status: 'done' }), onFile('T-12', 'app/a.ts')]
+    const prs = [{ key: 'PR-1', ticketKey: 'T-11', status: 'open' as const }]
+    const st = fixing({ fixTickets: ['T-11', 'T-12'], dispatched: { 'T-11': AT } })
+    expect(fileHolds(st, world({ tickets, prs })).get('T-12')).toEqual({ holder: 'T-11', file: 'app/a.ts' })
+    expect(planStep(st, world({ tickets, prs }))).toEqual({ kind: 'enterMerge', prs: ['PR-1'] })
+  })
+
+  it('after the merge sweep lands the first, the held fix goes out in a new round from the new tip', () => {
+    const tickets = [onFile('T-11', 'app/a.ts', { status: 'merged' }), onFile('T-12', 'app/a.ts')]
+    const prs = [{ key: 'PR-1', ticketKey: 'T-11', status: 'merged' as const }]
+    const swept = loop({ phase: 'merging-fixes', fixTickets: ['T-11', 'T-12'], dispatched: { 'T-11': AT }, prs: ['PR-1'], mergeDispatchedAt: AT, mergeReportedAt: AT, mergeReport: { unmerged: [] } })
+    expect(planStep(swept, world({ tickets, prs }))).toEqual({ kind: 'enterFix', tickets: ['T-12'] })
+    // Back in fixing, nothing holds it any more.
+    const again = { ...swept, phase: 'fixing' as const, ...mergeReset() }
+    expect(fileHolds(again, world({ tickets, prs })).size).toBe(0)
+    expect(planStep(again, world({ tickets, prs }))).toEqual({ kind: 'dispatchTickets', keys: ['T-12'] })
+    // An architectural round goes back into arch-fixing the same way.
+    expect(planStep({ ...swept, phase: 'arch-merging' }, world({ tickets, prs }))).toEqual({ kind: 'enterFix', tickets: ['T-12'] })
+  })
+
+  it('a HITL fix, one finished with no PR, and one already running hold nothing — and are never held', () => {
+    const hitl = [onFile('T-11', 'app/a.ts', { hitl: true }), onFile('T-12', 'app/a.ts')]
+    expect(fileHolds(fixing({ fixTickets: ['T-11', 'T-12'] }), world({ tickets: hitl })).size).toBe(0)
+    const noPr = [onFile('T-11', 'app/a.ts', { status: 'done' }), onFile('T-12', 'app/a.ts')]
+    expect(fileHolds(fixing({ fixTickets: ['T-11', 'T-12'] }), world({ tickets: noPr })).size).toBe(0)
+    const running = [onFile('T-11', 'app/a.ts', { status: 'in_progress' }), onFile('T-12', 'app/a.ts', { status: 'in_progress' })]
+    expect(fileHolds(fixing({ fixTickets: ['T-11', 'T-12'], dispatched: { 'T-11': AT, 'T-12': AT } }), world({ tickets: running })).size).toBe(0)
+  })
+
+  it('holds nothing outside a fixing phase, and a merge sweep with nothing held ends the loop as before', () => {
+    const tickets = [onFile('T-11', 'app/a.ts'), onFile('T-12', 'app/a.ts')]
+    expect(fileHolds(loop({ phase: 'implementing', tickets: ['T-11', 'T-12'], fixTickets: ['T-11', 'T-12'] }), world({ tickets })).size).toBe(0)
+    expect(planStep(loop({ phase: 'implementing', tickets: ['T-11', 'T-12'] }), world({ tickets }))).toEqual({ kind: 'dispatchTickets', keys: ['T-11', 'T-12'] })
+    const done = [onFile('T-11', 'app/a.ts', { status: 'merged' }), onFile('T-12', 'app/a.ts', { status: 'merged' })]
+    const swept = loop({ phase: 'merging-fixes', fixTickets: ['T-11', 'T-12'], dispatched: { 'T-11': AT, 'T-12': AT }, prs: [], mergeDispatchedAt: AT, mergeReportedAt: AT, mergeReport: { unmerged: [] } })
+    expect(fixesLeft(swept, world({ tickets: done }))).toEqual([])
+    expect(planStep(swept, world({ tickets: done }))).toEqual({ kind: 'finishLoop' })
+  })
+
+  it('a fix already running holds its file, even against a lower key made AFK mid-round', () => {
+    // T-11 was HITL when the round started; T-12 went out. Made AFK now, T-11 waits for T-12.
+    const tickets = [onFile('T-11', 'app/a.ts'), onFile('T-12', 'app/a.ts', { status: 'in_progress', claimed: true })]
+    const st = fixing({ fixTickets: ['T-11', 'T-12'], dispatched: { 'T-12': AT } })
+    expect(fileHolds(st, world({ tickets }))).toEqual(new Map([['T-11', { holder: 'T-12', file: 'app/a.ts' }]]))
+    expect(planStep(st, world({ tickets, agents: { 'T-12': 'working' } }))).toMatchObject({ kind: 'wait', pending: ['T-11', 'T-12'] })
+  })
+
+  it('a red tip in the same sweep goes first, and its round carries the held fix along', () => {
+    const tickets = [onFile('T-11', 'app/a.ts', { status: 'merged' }), onFile('T-12', 'app/a.ts'), t('T-9')]
+    const prs = [{ key: 'PR-1', ticketKey: 'T-11', status: 'merged' as const }]
+    const swept = loop({
+      phase: 'merging-fixes',
+      fixTickets: ['T-11', 'T-12'],
+      dispatched: { 'T-11': AT },
+      prs: ['PR-1'],
+      mergeDispatchedAt: AT,
+      mergeReportedAt: AT,
+      mergeReport: { unmerged: [], verify: { status: 'red', summary: 'unit', tickets: ['T-9'] } as any },
+    })
+    expect(planStep(swept, world({ tickets, prs }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    // enterFix from a merge phase keeps the round's fix tickets, so the held one is still there to send.
+    expect(fixesLeft({ ...swept, fixTickets: ['T-11', 'T-12', 'T-9'] }, world({ tickets }))).toEqual(['T-9', 'T-12'])
+  })
+
+  it('an orchestrator may not claim a held fix', () => {
+    const orch = { mode: 'orchestrated' as const, model: 'opus' as const, effort: 'high' as const, budget: 2, orchestrators: 1 }
+    const keys = ['T-11', 'T-12', 'T-13', 'T-14']
+    const st = loop({ orchestration: orch, phase: 'fixing', fixTickets: keys })
+    const tickets = [onFile('T-11', 'app/a.ts'), onFile('T-12', 'app/a.ts'), onFile('T-13', 'app/b.ts'), onFile('T-14', 'app/c.ts')]
+    expect(claimVerdict(st, { tickets, prs: [] }, 'T-11')).toEqual({ ok: true, again: false })
+    expect(claimVerdict(st, { tickets, prs: [] }, 'T-12')).toMatchObject({ ok: false, status: 409, wait: false })
   })
 })
 
@@ -724,11 +844,11 @@ describe('orchestrated mode', () => {
     it('each orchestrator has its own budget, and only its own tickets', () => {
       const st = both({ dispatched: { 'T-1': AT } })
       // Orchestrator 1 is full (budget 1); orchestrator 2 is free.
-      expect(claimVerdict(st, { tickets: all }, 'T-3')).toMatchObject({ ok: false, wait: true })
-      expect(claimVerdict(st, { tickets: all }, 'T-2')).toEqual({ ok: true, again: false })
+      expect(claimVerdict(st, { tickets: all, prs: [] }, 'T-3')).toMatchObject({ ok: false, wait: true })
+      expect(claimVerdict(st, { tickets: all, prs: [] }, 'T-2')).toEqual({ ok: true, again: false })
       // Claiming as the wrong orchestrator is refused outright.
-      expect(claimVerdict(st, { tickets: all }, 'T-2', 0)).toMatchObject({ ok: false, status: 409, wait: false })
-      expect(claimVerdict(st, { tickets: all }, 'T-2', 1)).toEqual({ ok: true, again: false })
+      expect(claimVerdict(st, { tickets: all, prs: [] }, 'T-2', 0)).toMatchObject({ ok: false, status: 409, wait: false })
+      expect(claimVerdict(st, { tickets: all, prs: [] }, 'T-2', 1)).toEqual({ ok: true, again: false })
       expect(inFlightOf(st, { tickets: all }, 0)).toEqual(['T-1'])
       expect(inFlightOf(st, { tickets: all }, 1)).toEqual([])
       expect(slotTickets(st, 1, keys)).toEqual(['T-2', 'T-4', 'T-6', 'T-8'])
@@ -760,17 +880,17 @@ describe('orchestrated mode', () => {
 
   it('claims hold the budget: phase tickets only, never past `budget` in flight, a repeat claim handed back', () => {
     const state = running({ dispatched: { 'T-1': AT } })
-    expect(claimVerdict(state, { tickets: open }, 'T-2')).toEqual({ ok: true, again: false })
-    expect(claimVerdict(state, { tickets: open }, 'T-1')).toEqual({ ok: true, again: true })
+    expect(claimVerdict(state, { tickets: open, prs: [] }, 'T-2')).toEqual({ ok: true, again: false })
+    expect(claimVerdict(state, { tickets: open, prs: [] }, 'T-1')).toEqual({ ok: true, again: true })
     const full = running({ dispatched: { 'T-1': AT, 'T-2': AT } })
-    expect(claimVerdict(full, { tickets: open }, 'T-3')).toMatchObject({ ok: false, status: 409, wait: true })
+    expect(claimVerdict(full, { tickets: open, prs: [] }, 'T-3')).toMatchObject({ ok: false, status: 409, wait: true })
     // A finished ticket frees its place.
     const oneDone = [t('T-1', { status: 'done' }), t('T-2'), t('T-3')]
-    expect(claimVerdict(full, { tickets: oneDone }, 'T-3')).toEqual({ ok: true, again: false })
-    expect(claimVerdict(full, { tickets: oneDone }, 'T-1')).toMatchObject({ ok: false, wait: false })
-    expect(claimVerdict(state, { tickets: open }, 'T-9')).toMatchObject({ ok: false, status: 404 })
-    expect(claimVerdict(loop({ phase: 'implementing', tickets: ['T-1'] }), { tickets: open }, 'T-1')).toMatchObject({ ok: false, status: 409 })
-    expect(claimVerdict(running({ phase: 'merging' }), { tickets: open }, 'T-2')).toMatchObject({ ok: false, status: 409 })
+    expect(claimVerdict(full, { tickets: oneDone, prs: [] }, 'T-3')).toEqual({ ok: true, again: false })
+    expect(claimVerdict(full, { tickets: oneDone, prs: [] }, 'T-1')).toMatchObject({ ok: false, wait: false })
+    expect(claimVerdict(state, { tickets: open, prs: [] }, 'T-9')).toMatchObject({ ok: false, status: 404 })
+    expect(claimVerdict(loop({ phase: 'implementing', tickets: ['T-1'] }), { tickets: open, prs: [] }, 'T-1')).toMatchObject({ ok: false, status: 409 })
+    expect(claimVerdict(running({ phase: 'merging' }), { tickets: open, prs: [] }, 'T-2')).toMatchObject({ ok: false, status: 409 })
   })
 
   it('the setting survives loops and restarts, and is coerced into range', () => {
@@ -907,7 +1027,71 @@ describe('run plan — continuing a stopped run', () => {
   })
 })
 
+describe('hitlStandstill — a run that can move nothing but HITL tickets', () => {
+  it('names the HITL tickets once nothing else of the step is in flight or able to start', () => {
+    const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3'] })
+    // T-3 is blocked behind T-1: nothing an agent can start, so the step stands still on the human.
+    const tickets = [t('T-1', { hitl: true }), t('T-2', { status: 'done' }), t('T-3', { frontier: false })]
+    expect(hitlStandstill(state, tickets)).toEqual(['T-1'])
+    // Only HITL tickets left at all.
+    expect(hitlStandstill(state, [t('T-3', { hitl: true }), t('T-1', { hitl: true }), t('T-2', { status: 'merged' })])).toEqual(['T-1', 'T-3'])
+  })
+
+  it('is empty while anything else can move', () => {
+    const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2'] })
+    // On the frontier (queued, about to go out), dispatched, in progress by hand.
+    expect(hitlStandstill(state, [t('T-1', { hitl: true }), t('T-2')])).toEqual([])
+    expect(hitlStandstill({ ...state, dispatched: { 'T-2': '2026-01-01' } }, [t('T-1', { hitl: true }), t('T-2', { frontier: false })])).toEqual([])
+    expect(hitlStandstill(state, [t('T-1', { hitl: true }), t('T-2', { frontier: false, status: 'in_progress' })])).toEqual([])
+    // No HITL ticket open.
+    expect(hitlStandstill(state, [t('T-1', { frontier: false }), t('T-2', { frontier: false })])).toEqual([])
+  })
+
+  it('never names a ticket that is only paused — Unpause is its way on — nor counts it as moving', () => {
+    const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2'] })
+    // The world reads a paused ticket as held from agents (hitl), with its paused flag.
+    expect(hitlStandstill(state, [t('T-1', { hitl: true, paused: true }), t('T-2', { frontier: false })])).toEqual([])
+    expect(hitlStandstill(state, [t('T-1', { hitl: true }), t('T-2', { hitl: true, paused: true })])).toEqual(['T-1'])
+  })
+
+  it('never reads a fix phase, a queue run, a paused phase or auto off', () => {
+    const hitl = [t('T-1', { hitl: true })]
+    expect(hitlStandstill(loop({ phase: 'fixing', tickets: ['T-1'], fixTickets: ['T-1'] }), hitl)).toEqual([])
+    expect(hitlStandstill(loop({ phase: 'implementing', tickets: ['T-1'], queue: 'research' }), hitl)).toEqual([])
+    expect(hitlStandstill(loop({ phase: 'implementing', tickets: ['T-1'], paused: { reason: 'dispatch-failed', detail: 'x', at: '' } }), hitl)).toEqual([])
+    expect(hitlStandstill(loop({ enabled: false, phase: 'implementing', tickets: ['T-1'] }), hitl)).toEqual([])
+  })
+
+  it('reads the plain loop between loops, paused because only HITL tickets are on the frontier', () => {
+    const paused = loop({ phase: 'idle', paused: { reason: 'waiting-human', detail: 'only HITL tickets are on the frontier (T-4)', at: '' } })
+    const tickets = [t('T-4', { hitl: true }), t('T-2', { frontier: false }), t('T-1', { status: 'done', hitl: true })]
+    expect(hitlStandstill(paused, tickets)).toEqual(['T-4'])
+    expect(hitlStandstill(loop({ phase: 'idle' }), tickets)).toEqual([])
+    // Picked tickets that left the frontier are not the HITL ones' fault.
+    expect(hitlStandstill({ ...paused, only: ['T-2'] }, tickets)).toEqual([])
+  })
+})
+
+describe('hitlWaitAfter — the standstill the run records', () => {
+  it('starts, keeps its since while it only shrinks, restarts when a ticket joins, and ends', () => {
+    expect(hitlWaitAfter(null, [], 'a')).toBeUndefined()
+    const w = hitlWaitAfter(null, ['T-1', 'T-2'], 'a')!
+    expect(w).toEqual({ tickets: ['T-1', 'T-2'], since: 'a' })
+    expect(hitlWaitAfter(w, ['T-2', 'T-1'], 'b')).toBeUndefined()
+    expect(hitlWaitAfter(w, ['T-2'], 'b')).toEqual({ tickets: ['T-2'], since: 'a' })
+    expect(hitlWaitAfter(w, ['T-2', 'T-3'], 'b')).toEqual({ tickets: ['T-2', 'T-3'], since: 'b' })
+    expect(hitlWaitAfter(w, [], 'b')).toBeNull()
+  })
+})
+
 describe('humanWait — what the phase in progress is waiting on the human for', () => {
+  it('counts a standstill the engine recorded as waiting only on the human', () => {
+    const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2'] })
+    const tickets = [t('T-1', { hitl: true }), t('T-2', { frontier: false })]
+    expect(humanWait(state, tickets)).toEqual({ tickets: ['T-1'], only: false })
+    expect(humanWait({ ...state, hitlWait: { tickets: ['T-1'], since: '' } }, tickets)).toEqual({ tickets: ['T-1'], only: true })
+  })
+
   it('names the open HITL tickets of an implementing step, and whether anything else is still open', () => {
     const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3'] })
     const tickets = [t('T-1', { hitl: true }), t('T-2', { status: 'in_progress' }), t('T-3', { hitl: true, status: 'done' })]

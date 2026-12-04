@@ -95,6 +95,8 @@ const sections = computed<{ title: string; links: NavLink[] }[]>(() => [
     links: [
       // The codebase's monitors — repeatable checks of its services and its code; each run is a monitor project.
       { label: 'Monitors', icon: 'i-lucide-radar', to: '/monitors' },
+      // The codebase's retro backlog — every retro finding once, with the projects that raised it.
+      { label: 'Retros', icon: 'i-lucide-history', to: '/retros' },
       // The codebase's local dev environments — what runs where, their logs, and the commands that drive them.
       { label: 'Fleet', icon: 'i-lucide-server', to: '/fleet' },
       // How projects perform: close times, spend, verification and concurrency across every project.

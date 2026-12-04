@@ -34,7 +34,7 @@ export interface VerificationRun {
   files: number | null
   tests: number | null
   failed: number | null
-  hidden: boolean
+  waitedMs: number
 }
 
 export interface VerificationSummary {
@@ -190,7 +190,7 @@ export interface VerificationProfile {
   failed: number
   timedOut: number
   repeated: number
-  hidden: number
+  waitedMs: number
 }
 
 export interface ConcurrencyPoint {

@@ -89,7 +89,9 @@ a previous orchestrator's; its branch may carry partial work), `human` (a HITL
 or `paused`-labelled ticket in a run plan's step — never claim it; the human
 works it and the loop waits for them), `solo` (the loop runs it as its own agent beside you — not
 yours; never claim it or wait on it), `other` (another orchestrator's — not
-yours either), or `finished`.
+yours either), `held` (a fix on the same file as an earlier fix that hasn't
+merged — the loop sends it out in its next fix round, after that merge; never
+claim it or wait on it), or `finished`.
 
 For each ticket not finished, read what you need to order them:
 
@@ -238,11 +240,11 @@ above. Still no pairing: each lane's next step depends on its own report only.
 
 You are finished when the queue shows every ticket you can claim `finished`
 (`human` ones are the human's, `solo` ones the loop's own agents', `other`
-ones another orchestrator's — not yours to wait on) and no lane has a subagent
+ones another orchestrator's, `held` ones the next fix round's — not yours to wait on) and no lane has a subagent
 running:
 
 ```bash
-jt queue $P orchestrator=$N | jq '[.tickets[] | select(.state != "finished" and .state != "human" and .state != "other" and .state != "solo")] | length'   # 0
+jt queue $P orchestrator=$N | jq '[.tickets[] | select(.state != "finished" and .state != "human" and .state != "other" and .state != "solo" and .state != "held")] | length'   # 0
 ```
 
 Then tear every slot down the way the guide says (`git worktree remove`

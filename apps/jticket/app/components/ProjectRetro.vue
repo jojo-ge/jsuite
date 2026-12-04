@@ -7,10 +7,30 @@
 // its report lands.
 import type { Project } from '~/composables/useTracker'
 import { RETRO_CATEGORY_META, RETRO_SEVERITIES, retroBlocker, type RetroFinding, type RetroSeverity } from '~/utils/projectDone'
+import type { RetroFindingView } from '~/utils/retroBacklog'
 
 const props = defineProps<{ project: Project }>()
 const { busy, runRetro, cancelRetro } = useProjectDone()
 const toast = useToast()
+
+// Each finding as the codebase's retro backlog keeps it (~/utils/retroBacklog.ts):
+// how many projects' retros raised it, its ticket, File as ticket / Dismiss.
+const { revision } = useLiveStatus()
+const backlog = useRetroBacklog(() => props.project.repoPath)
+onMounted(backlog.refresh)
+watch([revision, () => props.project.repoPath], backlog.refresh)
+const entryOf = (f: RetroFinding): RetroFindingView | null => (f.backlog ? backlog.byId(f.backlog.id) : null)
+const seenElsewhere = computed(() => findings.value.filter((f) => f.backlog?.seenBefore).length)
+const filing = ref<RetroFindingView | null>(null)
+const fileOpen = ref(false)
+function openFile(entry: RetroFindingView) {
+  filing.value = entry
+  fileOpen.value = true
+}
+async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
+  if (!filing.value) return
+  if (await backlog.fileTicket(filing.value, body)) fileOpen.value = false
+}
 
 const retro = computed(() => props.project.retro ?? null)
 const running = computed(() => retro.value?.running ?? null)
@@ -66,6 +86,7 @@ async function copy() {
         <p class="text-sm text-muted">
           What {{ project.key }}'s sessions say should change in the agents' environment — pointers, checks, standards, steering files, tooling.
           Launched when the project is marked done; nothing here is applied for you.
+          Every finding is kept once in the codebase's <NuxtLink to="/retros" class="underline hover:text-highlighted">retro backlog</NuxtLink>, with the projects whose retros raised it.
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -100,6 +121,7 @@ async function copy() {
           <UBadge v-for="c in counts" :key="c.severity" :color="SEVERITY[c.severity].color" variant="subtle" size="sm">
             {{ c.n }} {{ SEVERITY[c.severity].label.toLowerCase() }}
           </UBadge>
+          <span v-if="seenElsewhere">· {{ seenElsewhere }} seen in an earlier retro too</span>
           <span v-if="running">· a new retro is running; these are the last one's</span>
         </div>
         <p v-if="retro.summary" class="max-w-3xl whitespace-pre-wrap text-sm">{{ retro.summary }}</p>
@@ -122,8 +144,19 @@ async function copy() {
           <p v-if="f.evidence" class="mt-3 whitespace-pre-wrap break-words text-xs text-muted">
             <span class="font-medium">Evidence</span> — {{ f.evidence }}
           </p>
+          <div v-if="entryOf(f)" class="mt-3 border-t border-default pt-3">
+            <RetroBacklogStrip
+              :finding="entryOf(f)!"
+              :busy="backlog.busy.value"
+              :current-project="project.key"
+              @file="openFile(entryOf(f)!)"
+              @dismiss="(d) => backlog.setDismissed(entryOf(f)!, d)"
+            />
+          </div>
         </li>
       </ul>
     </template>
+
+    <RetroFileModal v-model:open="fileOpen" :finding="filing" :busy="!!filing && backlog.busy.value === `file:${filing.key}`" @file="submitFile" />
   </div>
 </template>

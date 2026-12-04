@@ -19,6 +19,8 @@ import {
   resolveBuildPlanPrompt,
   resolveMergePrompt,
   resolveTicketPrompt,
+  implementBrief,
+  criteriaSentence,
   TICKET_PROMPT_KINDS,
   waitsOnHuman,
   ticketPromptVars,
@@ -214,22 +216,41 @@ describe('promptKindFor, other modes', () => {
 
 describe('the built-in prompts', () => {
   // These are the strings jTicket fired before overrides existed. If one of
-  // them changes, an unconfigured install starts saying something new.
+  // them changes, an unconfigured install starts saying something new. Since
+  // TICK-1314 a /jimplement hand-off ends with the implement brief after them.
+  const brief = (kind: Parameters<typeof implementBrief>[1]) =>
+    implementBrief(ticket(), kind, { repo: '~/code/checkout', worktreeGuide: worktreeGuideUrl('~/code/checkout') })
+
+  // The brief's own words, pinned: the cases below build it with implementBrief.
+  it('is the implement brief, word for word', () => {
+    expect(brief('standard:local')).toBe(
+      'TICK-42 lists no acceptance criteria: hold it to its description, and say in the resolution what you held it to. ' +
+        "Skills: before your first edit, read ~/code/checkout's CLAUDE.md (or AGENTS.md) and the one nearest each path you will touch, and load every skill they name for those layers. " +
+        'Proof: the resolution lists each criterion with the spec or check that proves it — for a test, you removed the line it serves and saw the case fail; a criterion with no proof goes under "Left" and becomes a follow-up ticket. ' +
+        `The local PR: jt post /api/prs '{"ticket": "TICK-42", "description": "<the squash commit body>"}' (POST http://localhost:43000/api/prs); its answer carries the PR key, and TICK-42 is marked done only after that. ` +
+        'To see the change running, never start, stop or restart the live app: run it from the worktree as the worktree guide (GET http://localhost:43000/api/repos/worktree?repo=~%2Fcode%2Fcheckout) says, or its CLAUDE.md where the guide is silent. ' +
+        'If this hand-off reached you as pasted text rather than a running /jimplement command, do it directly: read ~/.claude/skills/jimplement/SKILL.md and follow it — do not call the Skill tool for jimplement.',
+    )
+  })
+
   it('is the local-PR hand-off, with and without a branch', () => {
     expect(resolve().text).toBe(
-      '/jimplement TICK-42 in a worktree. Commit, then open a LOCAL PR in jTicket (POST /api/prs) — no push, no GitHub — and only once the PR exists and the work is complete mark the ticket done; then tear down the worktree.',
+      '/jimplement TICK-42 in a worktree. Commit, then open a LOCAL PR in jTicket (POST /api/prs) — no push, no GitHub — and only once the PR exists and the work is complete mark the ticket done; then tear down the worktree. ' +
+        brief('standard:local'),
     )
     expect(resolve({ branch: 'tick-42-cart' }).text).toBe(
-      '/jimplement TICK-42 in a worktree on the existing branch tick-42-cart. Commit, then open a LOCAL PR in jTicket (POST /api/prs) — no push, no GitHub — and only once the PR exists and the work is complete mark the ticket done; then tear down the worktree.',
+      '/jimplement TICK-42 in a worktree on the existing branch tick-42-cart. Commit, then open a LOCAL PR in jTicket (POST /api/prs) — no push, no GitHub — and only once the PR exists and the work is complete mark the ticket done; then tear down the worktree. ' +
+        brief('standard:local'),
     )
   })
 
   it('is the master and integration hand-offs', () => {
     expect(resolve({ target: 'master' }).text).toBe(
-      '/jimplement TICK-42 in a worktree. When done open a PR to master and tear down the worktree.',
+      '/jimplement TICK-42 in a worktree. When done open a PR to master and tear down the worktree. ' + brief('standard:master'),
     )
     expect(resolve({ target: 'integration' }).text).toBe(
-      '/jimplement TICK-42 in a worktree and open a PR to the integration branch. When done tear down the worktree.',
+      '/jimplement TICK-42 in a worktree and open a PR to the integration branch. When done tear down the worktree. ' +
+        brief('standard:integration'),
     )
   })
 
@@ -249,12 +270,12 @@ describe('the built-in prompts', () => {
 
   it('is the merge sweep', () => {
     expect(resolveMergePrompt(project(), ['PR-3', 'PR-4'], {})).toBe(
-      'Merge these local jTicket PRs of PROJ-1 into its integration branch proj-1-integration, oldest first: PR-3, PR-4. ' +
+      'Merge these local jTicket PRs of PROJ-1 into its integration branch proj-1-integration, one at a time in the order given: PR-3, PR-4. ' +
         'Merge only the PRs listed here: if you see another open PR, leave it and say so when you finish — it may be open on purpose. ' +
         'For each one: POST http://localhost:43000/api/prs/<key>/merge. If a call is refused or denied (by jTicket or by your own permission checks), do not run it again: leave that PR unmerged and say why. ' +
-        "On a 409 conflict: rebase that PR's head branch onto proj-1-integration in a scratch worktree of its own (git -C ~/code/checkout worktree add <scratch dir> <head branch>) — " +
+        "On the first 409 conflict, stop there and merge no later PR until that one has landed: rebase that PR's head branch onto proj-1-integration in a scratch worktree of its own (git -C ~/code/checkout worktree add <scratch dir> <head branch>) — " +
         'never in the main checkout at ~/code/checkout, which other sessions share — and resolve the conflicts hunk by hunk, preserving both sides\' intent; never take a whole file with --ours or --theirs. ' +
-        'Before you POST the merge again, run the tests that cover the files that conflicted (and typecheck or lint if the codebase has them) in that worktree, the way the codebase\'s docs say; then remove the scratch worktree. ' +
+        'Before you POST the merge again, run the tests that cover the files that conflicted (and typecheck or lint if the codebase has them) in that worktree, the way the codebase\'s docs say; then remove the scratch worktree, and only then go on to the next PR. ' +
         'Once a PR has landed its head branch is done with: if the merge answer names a headWorktree (the branch was still checked out somewhere), ' +
         "tear that worktree down the way the codebase's worktree guide says (GET http://localhost:43000/api/repos/worktree?repo=~%2Fcode%2Fcheckout; " +
         'with no guide, git worktree remove --force from ~/code/checkout) and delete the branch — uncommitted leftovers in a merged worktree are disposable. ' +
@@ -276,6 +297,66 @@ describe('the built-in prompts', () => {
     expect(text).not.toContain('{')
     // A project override wins, like every other kind.
     expect(resolveBuildPlanPrompt({ ...project(), prompts: { 'runplan:build': 'plan {projectKey} with two orchestrators at most' } }, {})).toBe('plan PROJ-1 with two orchestrators at most')
+  })
+})
+
+// TICK-1314: every /jimplement hand-off carries the ticket's criteria, the
+// skills step, the proof rule and the sandbox / PR / pasted-dispatch recipe.
+describe('the implement brief', () => {
+  const criteria = ['The cart survives a refresh.', 'An empty cart\n  stores nothing.']
+
+  it('lists the acceptance criteria verbatim, numbered, on one line', () => {
+    const { text } = resolve({ ticket: { acceptanceCriteria: criteria } })
+    expect(text).toContain("TICK-42's acceptance criteria, verbatim: (1) The cart survives a refresh. (2) An empty cart stores nothing.")
+    expect(text).not.toContain('\n')
+    expect(criteriaSentence('TICK-42', [])).toMatch(/^TICK-42 lists no acceptance criteria/)
+    expect(criteriaSentence('TICK-42', ['  ', ''])).toMatch(/lists no acceptance criteria/)
+  })
+
+  it('names the step that maps the skills before the first edit', () => {
+    expect(resolve().text).toContain("Skills: before your first edit, read ~/code/checkout's CLAUDE.md (or AGENTS.md)")
+  })
+
+  it('asks for a proof per criterion, and a follow-up for one without', () => {
+    const { text } = resolve()
+    expect(text).toContain('the resolution lists each criterion with the spec or check that proves it')
+    expect(text).toContain('removed the line it serves and saw the case fail')
+    expect(text).toContain('goes under "Left" and becomes a follow-up ticket')
+  })
+
+  it('carries the run-it-from-the-worktree, local PR and pasted-dispatch recipe', () => {
+    const { text } = resolve()
+    expect(text).toContain('never start, stop or restart the live app')
+    expect(text).toContain(`jt post /api/prs '{"ticket": "TICK-42", "description": "<the squash commit body>"}'`)
+    expect(text).toContain('do not call the Skill tool for jimplement')
+    expect(text).toContain('GET http://localhost:43000/api/repos/worktree?repo=~%2Fcode%2Fcheckout')
+    // A review fix opens a local PR too; a GitHub-PR hand-off gets no local PR call.
+    expect(resolve({ mode: 'prreview' }).text).toContain('jt post /api/prs')
+    expect(resolve({ target: 'master' }).text).not.toContain('jt post /api/prs')
+    expect(resolve({ target: 'master' }).text).toContain('never start, stop or restart the live app')
+  })
+
+  // PROJ-114's review: jSuite's own tooling is jSuite's CLAUDE.md's to name, not every codebase's hand-off.
+  it('names no one codebase\'s tooling', () => {
+    for (const target of ['local', 'master', 'integration'] as const) {
+      expect(resolve({ target }).text).not.toContain('./jsuite')
+      expect(resolve({ target }).text).not.toContain('jTicket itself')
+    }
+  })
+
+  it('follows /jimplement through every layer, and only /jimplement', () => {
+    // An override that still runs /jimplement gets it; one that doesn't, or another kind, doesn't.
+    expect(resolve({ project: { prompts: { 'standard:local': '/jimplement {key} quickly' } } }).text).toContain('acceptance criteria')
+    expect(resolve({ ticket: { prompt: 'Skip the changelog.', promptMode: 'append' } }).text).toMatch(/Skip the changelog\. TICK-42 lists no acceptance criteria/)
+    expect(resolve({ defaults: { 'standard:local': 'go build {key}' } }).text).toBe('go build TICK-42')
+    expect(resolve({ mode: 'plan' }).text).toBe('/jplan TICK-42')
+    expect(resolve({ ticket: { title: 'Figure out: retention', labels: ['hitl'] } }).text).not.toContain('acceptance criteria')
+  })
+
+  it('sits before the project variables note, which still ends the hand-off', () => {
+    const p = { vars: { slot_environment: '2' } } as Partial<Project>
+    const { text } = resolve({ project: p })
+    expect(text).toMatch(/do not call the Skill tool for jimplement\. Project variables: slot_environment=2/)
   })
 })
 
@@ -333,12 +414,13 @@ describe('the layers', () => {
   })
 
   it('renders placeholders in the ticket\'s own text too', () => {
+    // The implement brief follows the ticket's own text on a /jimplement hand-off.
     expect(
       resolve({
         ticket: { prompt: 'Work in {repo} off {integrationBranch}.', promptMode: 'append' },
         branch: 'tick-42-cart',
-      }).text.endsWith('Work in ~/code/checkout off proj-1-integration.'),
-    ).toBe(true)
+      }).text,
+    ).toContain('\n\nWork in ~/code/checkout off proj-1-integration. TICK-42 lists no acceptance criteria')
   })
 
   it('lets a project override the merge sweep', () => {

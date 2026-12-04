@@ -47,6 +47,12 @@ export interface RetroFinding {
   evidence: string
   /** The concrete change proposed. */
   suggestion: string
+  /** `<category>:<the file or rule it names>` — how the codebase's retro backlog matches it (app/utils/retroBacklog.ts); '' on a finding stored before the backlog. */
+  fingerprint: string
+  /** The backlog entry it was kept as, and whether an earlier retro had reported it — null before the backlog. */
+  backlog: { id: string; key: string; seenBefore: boolean } | null
+  /** Report-only: the backlog entry (RF-n or id) the session says this is another sighting of. Consumed when recorded, never stored. */
+  matches?: string
 }
 
 /** The session collecting a retro, while one is out. */
@@ -75,6 +81,8 @@ export const RETRO_FINDINGS_MAX = 40
 const TITLE_CAP = 200
 const TEXT_CAP = 3000
 export const RETRO_SUMMARY_CAP = 2000
+/** A fingerprint's subject (app/utils/retroBacklog.ts); a report's raw one is kept to twice this until it is slugged. */
+export const RETRO_FINGERPRINT_CAP = 160
 
 const str = (v: unknown, cap: number) => (typeof v === 'string' ? v.trim().slice(0, cap) : '')
 
@@ -104,9 +112,11 @@ export function sortRetroFindings<T extends { severity: RetroSeverity }>(finding
  * A session's reported findings, cleaned: anything without a title is dropped
  * (and counted), text is trimmed and capped, unknown categories land in
  * 'other', and the list is capped and sorted most severe first. `newId` mints
- * an id for a finding that came without one.
+ * an id for a finding that came without one. A report's `backlog` link is
+ * never taken — the backlog sets it when the report is recorded; only a
+ * stored retro (`stored: true`) keeps its own.
  */
-export function cleanRetroFindings(raw: unknown, newId: () => string): { findings: RetroFinding[]; dropped: number } {
+export function cleanRetroFindings(raw: unknown, newId: () => string, opts: { stored?: boolean } = {}): { findings: RetroFinding[]; dropped: number } {
   if (!Array.isArray(raw)) return { findings: [], dropped: 0 }
   const kept: RetroFinding[] = []
   let dropped = 0
@@ -125,9 +135,18 @@ export function cleanRetroFindings(raw: unknown, newId: () => string): { finding
       detail: str(f.detail, TEXT_CAP),
       evidence: str(f.evidence, TEXT_CAP),
       suggestion: str(f.suggestion, TEXT_CAP),
+      fingerprint: str(f.fingerprint, RETRO_FINGERPRINT_CAP * 2),
+      backlog: opts.stored ? coerceBacklogLink(f.backlog) : null,
+      ...(str(f.matches, 64) ? { matches: str(f.matches, 64) } : {}),
     })
   }
   return { findings: sortRetroFindings(kept), dropped }
+}
+
+function coerceBacklogLink(raw: unknown): RetroFinding['backlog'] {
+  const r = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null
+  if (!r || typeof r.id !== 'string' || !r.id) return null
+  return { id: r.id, key: str(r.key, 64), seenBefore: r.seenBefore === true }
 }
 
 function coerceRetroSession(raw: unknown): RetroSession | null {
@@ -149,7 +168,7 @@ export function coerceProjectRetro(raw: unknown): ProjectRetro | null {
     reportedAt,
     sessionId: str(r.sessionId, 200),
     summary: str(r.summary, RETRO_SUMMARY_CAP),
-    findings: cleanRetroFindings(r.findings, () => `finding-${++n}`).findings,
+    findings: cleanRetroFindings(r.findings, () => `finding-${++n}`, { stored: true }).findings,
   }
 }
 

@@ -9,7 +9,7 @@
 // branch and opening the PR (shipRun). Nothing else in jTicket pushes.
 import type { Project, Store, Ticket } from './store'
 import { effectiveBase, rollupPrCreateArgs } from '../../app/utils/stacking'
-import { shipsOnEnd, type RunEndReason, type RunShipped } from '../../app/utils/autoLoop'
+import { shipBlocker, shipsOnEnd, type RunEndReason, type RunShipped } from '../../app/utils/autoLoop'
 import { projectTypeNoun } from '../../app/utils/projectType'
 import { countRange } from './integrationSync'
 
@@ -95,6 +95,10 @@ export async function openRollupPr(store: Store, project: Project): Promise<Roll
  * gh logged out, a stacked base gone from origin, the sandbox's refusal) is
  * the record's `why`, shown on the project's strip beside the Pull requests
  * tab's button, which is the retry.
+ *
+ * It refuses — pushes nothing — when the tip's last merge report is not green
+ * (shipBlocker): `refused`, with `why` naming the check. That button is then
+ * how the operator ships it anyway.
  */
 export async function shipRun(projectId: string, reason: RunEndReason): Promise<RunShipped | null> {
   if (!shipsOnEnd(reason)) return null
@@ -103,6 +107,11 @@ export async function shipRun(projectId: string, reason: RunEndReason): Promise<
   if (!project || hasNoRollupPr(project.mode)) return null
   const at = now()
   const branch = project.integrationBranch.trim()
+  const blocker = shipBlocker(project.auto?.tipGate ?? null, await integrationTip(project))
+  if (blocker) {
+    const why = `${blocker} — fix the tip and run again, or push it anyway with the Pull requests tab's roll-up PR button`
+    return { at, ok: false, branch, base: '', url: '', created: false, why: why.slice(0, 500), refused: true }
+  }
   try {
     const pr = await openRollupPr(store, project)
     return { at, ok: true, branch: pr.branch, base: pr.base ?? '', url: pr.url, created: pr.created, why: '' }

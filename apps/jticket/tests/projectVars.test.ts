@@ -12,6 +12,7 @@ import {
   projectVarValue,
   RESERVED_VAR_KEYS,
   rowsFromVars,
+  slotVarChanged,
   varsFromRows,
 } from '../app/utils/projectVars'
 import {
@@ -205,6 +206,24 @@ describe('variables in a hand-off', () => {
     expect(resolveConnectPrompt(p, {}).endsWith(note)).toBe(true)
   })
 
+  it('are named with their values in the body of the connect prompt, not only at its end (TICK-1307)', () => {
+    const p = project({ vars: { slot_environment: '2', region: 'eu west' } })
+    const body = resolveConnectPrompt(p, {}).slice(0, -projectVarsNote(p.vars, p.repo).length)
+    expect(body).toContain("slot_environment = 2: connect the branch in the environment or checkout that value names, as the guide's section on slot_environment says")
+    expect(body).toContain('region = eu west:')
+    expect(body).toContain('adopt that worktree only when it is the one these variables name')
+    expect(body).not.toMatch(/\{\w+\}/)
+    // With none, the session adopts what holds the branch already.
+    const bare = resolveConnectPrompt(project(), {})
+    expect(bare).toContain('The project sets no variables')
+    expect(bare).not.toContain('Project variables:')
+    // An override written before {connectVars} still gets them in its body.
+    const over = resolveConnectPrompt(p, { 'worktree:connect': 'Connect {integrationBranch}.' })
+    expect(over).toContain("slot_environment = 2: connect the branch")
+    expect(over.startsWith('Connect proj')).toBe(true)
+    expect(resolveConnectPrompt(project(), { 'worktree:connect': 'Connect {integrationBranch}.' })).not.toContain('sets no variables')
+  })
+
   it('follow a ticket’s own replacing prompt too', () => {
     const p = project({ vars: { slot_environment: '1' } })
     const text = resolveTicketPrompt({
@@ -241,7 +260,7 @@ describe('variables in a hand-off', () => {
 })
 
 describe('cutConnectPlan (does cutting the branch also connect it?)', () => {
-  const base = { asked: undefined, hasGuide: true, linked: false }
+  const base = { asked: undefined, hasVars: false, hasGuide: true, linked: false }
 
   it('connects every cut unless told not to', () => {
     expect(cutConnectPlan(base)).toEqual({ dispatch: true, why: '' })
@@ -255,7 +274,29 @@ describe('cutConnectPlan (does cutting the branch also connect it?)', () => {
     expect(plan.why).toMatch(/no worktree guide/)
   })
 
-  it('has nothing to do for a branch that is connected already', () => {
+  it('has nothing to do for a branch that is connected already, when the project has no variables', () => {
     expect(cutConnectPlan({ ...base, asked: true, linked: true })).toEqual({ dispatch: false, why: '' })
+  })
+
+  it('lets the session decide when the project has variables, even with the branch linked elsewhere (TICK-1307)', () => {
+    expect(cutConnectPlan({ ...base, hasVars: true, linked: true })).toEqual({ dispatch: true, why: '' })
+    expect(cutConnectPlan({ ...base, asked: true, hasVars: true, linked: true })).toEqual({ dispatch: true, why: '' })
+    // Told not to, it still doesn't.
+    expect(cutConnectPlan({ ...base, asked: false, hasVars: true, linked: true })).toEqual({ dispatch: false, why: '' })
+  })
+})
+
+describe('slotVarChanged (does a variables change connect?)', () => {
+  it('is true when the guide’s slot variable is set or changed to a value', () => {
+    expect(slotVarChanged({}, { slot_environment: '2' }, 'slot_environment')).toBe(true)
+    expect(slotVarChanged({ slot_environment: '1' }, { slot_environment: '2' }, 'slot_environment')).toBe(true)
+  })
+
+  it('is false for an unchanged, dropped or other variable — and for any variable when the guide names none', () => {
+    expect(slotVarChanged({ slot_environment: '2' }, { slot_environment: '2' }, 'slot_environment')).toBe(false)
+    expect(slotVarChanged({ slot_environment: '2' }, {}, 'slot_environment')).toBe(false)
+    expect(slotVarChanged({}, { region: 'eu' }, 'slot_environment')).toBe(false)
+    expect(slotVarChanged({}, { env_slot: '1' }, '')).toBe(false)
+    expect(slotVarChanged(undefined, null, 'slot_environment')).toBe(false)
   })
 })

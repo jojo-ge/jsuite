@@ -210,7 +210,7 @@ describe('the retro session', () => {
         { category: 'Automated checks', severity: 'high', title: 'Wire lint into CI', detail: 'Three sessions shipped unused imports.', evidence: 'sess-a, TICK-4', suggestion: 'Add `pnpm lint` to ci.yml' },
         { severity: 'high' },
       ],
-    })
+    }, store)
     storeMod.saveStore(store)
     expect(res).toMatchObject({ wasRunning: true, dropped: 1 })
     const saved = stored().retro!
@@ -235,16 +235,28 @@ describe('the retro session', () => {
   it('an empty report is a report: nothing worth changing', () => {
     seed()
     const store = storeMod.loadStore()
-    const res = retro.recordRetroFindings(store.projects[0]!, { summary: 'No sessions on record.', findings: [] })
+    const res = retro.recordRetroFindings(store.projects[0]!, { summary: 'No sessions on record.', findings: [] }, store)
     expect(res.wasRunning).toBe(false)
     expect(res.retro.findings).toEqual([])
     expect(res.retro.reportedAt).toBeTruthy()
   })
 
+  it('a report keeps each finding once in the codebase backlog, and survives a reload', () => {
+    seed()
+    const store = storeMod.loadStore()
+    store.retroFindings = []
+    const res = retro.recordRetroFindings(store.projects[0]!, { findings: [{ category: 'checks', title: 'Wire lint into CI', fingerprint: 'ci.yml' }] }, store)
+    storeMod.saveStore(store)
+    expect(res.backlog.created).toEqual([{ title: 'Wire lint into CI', key: expect.stringMatching(/^RF-\d+$/) }])
+    const reloaded = storeMod.loadStore()
+    expect(reloaded.retroFindings!.map((f) => [f.key, f.fingerprint, f.sightings.map((x) => x.projectKey)])).toEqual([[res.backlog.created[0]!.key, 'checks:ci.yml', ['PROJ-1']]])
+    expect(stored().retro!.findings[0]!.backlog).toMatchObject({ key: res.backlog.created[0]!.key, seenBefore: false })
+  })
+
   it('a report without a findings list is refused', () => {
     seed()
     const store = storeMod.loadStore()
-    expect(() => retro.recordRetroFindings(store.projects[0]!, { summary: 'x' })).toThrowError(expect.objectContaining({ statusCode: 400 }))
+    expect(() => retro.recordRetroFindings(store.projects[0]!, { summary: 'x' }, store)).toThrowError(expect.objectContaining({ statusCode: 400 }))
   })
 
   it('cancel closes the pane and clears the mark; with nothing reported there is nothing left', async () => {

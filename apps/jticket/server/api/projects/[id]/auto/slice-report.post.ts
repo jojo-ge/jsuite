@@ -2,11 +2,12 @@
 // loop waits on this between steps, then starts the implement step whose
 // sessions read the report first.
 //
-// Body: { doc: "DOC-n" }   // the report it wrote — must be one of this project's docs
+// Body: { doc: "DOC-n" }   // the report it wrote — one of this project's docs, or one with no project
 //
-// The doc gets the 'slice' label, and its document the 'slice-report' tag
+// A doc with no project is linked to this one. The doc gets the 'slice' and
+// 'slice:step-<n>' labels, and its document the 'slice-report' tag
 // (its kind — which files it out of the document library). 409 when no report is being waited on; 400
-// for a doc that isn't the project's. Returns the loop state.
+// for another project's doc. Returns the loop state.
 import { SLICE_REPORT_TAG } from '../../../../../app/utils/documentLibrary'
 
 export default defineEventHandler(async (event) => {

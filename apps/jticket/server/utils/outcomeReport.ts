@@ -16,10 +16,12 @@ export interface OutcomeReportInput {
   merged: Array<{ pr: string; sha: string; title: string }>
   /** The run plan's slice reports (DOC-n), oldest first — the report synthesises them before reading code. */
   sliceDocs?: string[]
+  /** Why the run's end won't push the branch (shipBlocker) — null when the tip's last merge check is green. */
+  tipNotGreen?: string | null
 }
 
 /** One line — herdr submits the prompt as typed input. */
-export function outcomeReportPrompt({ project, existingDoc, merged, sliceDocs = [] }: OutcomeReportInput): string {
+export function outcomeReportPrompt({ project, existingDoc, merged, sliceDocs = [], tipNotGreen = null }: OutcomeReportInput): string {
   const { key, title } = project
   const shown = merged.slice(-COMMIT_CAP)
   const commits = merged.length
@@ -39,6 +41,9 @@ export function outcomeReportPrompt({ project, existingDoc, merged, sliceDocs = 
       ? [`Start from the run's slice reports — ${sliceDocs.join(', ')} (GET ${API}/api/docs/<key> is the record; its content is at GET ${API}/api/documents/<its documentKey>) — each a facts-only record of one slice's decisions and outcomes; synthesise them, and read the code to fill what they don't cover.`]
       : []),
     commits,
+    ...(tipNotGreen
+      ? [`The branch is not ready to ship: ${tipNotGreen}, so the run will not push ${project.integrationBranch}. Say so plainly near the top of the report — what failed and what is still open — so whoever ships it anyway knows what they are shipping.`]
+      : []),
     `Publish it as a jTicket doc in the block-document format (the /to-jdoc skill has the block shapes). ${publish}`,
     `Then report back to the auto loop, which waits on this before it finishes: POST ${API}/api/projects/${key}/auto/outcome-report with JSON {"doc": "<the doc's DOC key>"}.`,
   ].join(' ')

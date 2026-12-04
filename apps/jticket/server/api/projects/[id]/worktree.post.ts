@@ -3,7 +3,8 @@
 //
 // Checked against git, not taken on trust: `path` must be a worktree of the
 // project's repo (not its main checkout) with the integration branch checked
-// out. One link per branch; re-posting replaces it.
+// out. One link per branch; re-posting replaces it. A run waiting for its slot
+// (server/utils/slotGate.ts) is nudged to check again straight away.
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const body = await readBody<{ path?: string; notes?: string; author?: string }>(event)
@@ -43,5 +44,7 @@ export default defineEventHandler(async (event) => {
   }
   repo.worktreeLinks = [...repo.worktreeLinks.filter((l) => l.branch !== branch), link]
   saveStore(store)
+  // A run held until its slot is connected (TICK-1308) checks again now, not on its next tick.
+  if (project.auto?.enabled && project.auto.slotGate) void advanceAutoLoop(project.id)
   return { link, state: 'linked' as const }
 })

@@ -10,7 +10,7 @@
 // rule, and an engine change can't forget to log.
 //
 // Pure: two states in, events out. See tests/runJournal.test.ts.
-import type { AutoLoop, AutoOrchestrator, PlanStepRecord } from './autoLoop'
+import { SWEEP_LEVEL_LABELS, reviewFixes, type AutoLoop, type AutoOrchestrator, type PlanStepRecord } from './autoLoop'
 import { groupRunnerOf, runnerOf, type RunPlan, type Runner, type TicketPrediction } from './runPlan'
 
 export type RunEventKind =
@@ -46,7 +46,21 @@ export type RunEventKind =
   /** A pause cleared (Retry step, or the HITL ticket it waited on closed); `data.ms` = how long it stood. */
   | 'resumed'
   | 'gate-passed'
+  /**
+   * The run stands still on the human: nothing of the step can move but its
+   * HITL tickets (auto.hitlWait, hitlStandstill) — `data.tickets`, also named
+   * in `detail`. Written again when a ticket joins the wait.
+   */
+  | 'hitl-waiting'
+  /** The standstill ended (the HITL tickets done, or something else could move); `data.ms` = how long it stood. */
+  | 'hitl-answered'
   | 'stop-requested'
+  /**
+   * The run picked up AFK tickets filed into the project while it ran, outside
+   * its lists (strayTickets) — `data.tickets`, also named in `detail` — as one
+   * more fixing round, rather than ship with them still todo.
+   */
+  | 'strays-picked-up'
   | 'merge-dispatched'
   /** The sweep reported back; `data.unmerged` lists what it couldn't land. */
   | 'merge-reported'
@@ -61,6 +75,8 @@ export type RunEventKind =
   | 'report-reported'
   /** The run's end pushed the integration branch and opened (or found) its roll-up PR; `data.ok` false = it couldn't, `data.why`. */
   | 'run-shipped'
+  /** The run's end pushed nothing: the tip's last merge report is not green (shipBlocker) — `detail` names the check; `data.tipGate` is the report. */
+  | 'ship-refused'
 
 export interface RunEvent {
   at: string
@@ -139,6 +155,7 @@ function stepRecordData(r: PlanStepRecord): Record<string, unknown> {
     skipped: r.skipped,
     tickets: r.tickets,
     fixTickets: r.fixTickets,
+    strays: r.strays ?? [],
     prs: r.prs,
     reviewKey: r.reviewKey,
     archReviewKey: r.archReviewKey ?? null,
@@ -183,11 +200,13 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
     // A plan run's steps are folded into its history record as it ends.
     // (A final review's record is not a loop: `final-review-finished` says it.)
     if (last && !last.final && (last.startedAt !== prev?.startedAt || last.endedAt !== prev?.endedAt)) {
-      ev('loop-finished', { loop: last.loop, data: { tickets: last.tickets, fixTickets: last.fixTickets, forced: last.forced ?? [], reviewKey: last.reviewKey, startedAt: last.startedAt, endedAt: last.endedAt, ms: msBetween(last.startedAt, last.endedAt) } }, before!)
+      ev('loop-finished', { loop: last.loop, data: { tickets: last.tickets, fixTickets: last.fixTickets, strays: last.strays ?? [], forced: last.forced ?? [], reviewKey: last.reviewKey, startedAt: last.startedAt, endedAt: last.endedAt, ms: msBetween(last.startedAt, last.endedAt) } }, before!)
     }
     finalEnded(before)
-    // The push that ended it (rollupPr.ts) lands in the same save as the end.
-    if (after.shipped) {
+    // The push that ended it (rollupPr.ts) lands in the same save as the end — or its refusal, with why.
+    if (after.shipped?.refused) {
+      ev('ship-refused', { detail: after.shipped.why, data: { branch: after.shipped.branch, why: after.shipped.why, tipGate: after.tipGate } }, before!)
+    } else if (after.shipped) {
       const s = after.shipped
       ev('run-shipped', { detail: s.ok ? s.url || s.why : s.why, data: { ok: s.ok, branch: s.branch, base: s.base, url: s.url, created: s.created, why: s.why } }, before!)
     }
@@ -232,7 +251,7 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   const prevRec = b?.history.at(-1)
   if (b && lastRec && !lastRec.final && (lastRec.startedAt !== prevRec?.startedAt || lastRec.endedAt !== prevRec?.endedAt)) {
     // A plan handing over to its final review: the record is the plan's, not the review's first phase's.
-    ev('loop-finished', { loop: lastRec.loop, data: { tickets: lastRec.tickets, fixTickets: lastRec.fixTickets, forced: lastRec.forced ?? [], reviewKey: lastRec.reviewKey, startedAt: lastRec.startedAt, endedAt: lastRec.endedAt, ms: msBetween(lastRec.startedAt, lastRec.endedAt) } }, finalStarted ? b : after)
+    ev('loop-finished', { loop: lastRec.loop, data: { tickets: lastRec.tickets, fixTickets: lastRec.fixTickets, strays: lastRec.strays ?? [], forced: lastRec.forced ?? [], reviewKey: lastRec.reviewKey, startedAt: lastRec.startedAt, endedAt: lastRec.endedAt, ms: msBetween(lastRec.startedAt, lastRec.endedAt) } }, finalStarted ? b : after)
   }
   if (finalStarted) ev('final-review-started', { detail: after.final!.base, data: { base: after.final!.base, after: after.final!.after, report: after.final!.report } })
   finalEnded(b)
@@ -271,10 +290,16 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   }
   if (wasPaused && !after.paused) ev('resumed', { detail: wasPaused.reason, data: { reason: wasPaused.reason, ms: msBetween(wasPaused.at, at) } })
   if (b && !b.gatePassed && after.gatePassed) ev('gate-passed', { data: { ms: msBetween(after.phaseStartedAt, at) } })
+  // ── Standing still on the human's tickets. ──
+  const wasWaiting = b?.hitlWait ?? null
+  if (after.hitlWait && added(wasWaiting?.tickets, after.hitlWait.tickets).length) {
+    ev('hitl-waiting', { detail: after.hitlWait.tickets.join(', '), data: { tickets: after.hitlWait.tickets, since: after.hitlWait.since } })
+  }
+  if (wasWaiting && !after.hitlWait) ev('hitl-answered', { detail: wasWaiting.tickets.join(', '), data: { tickets: wasWaiting.tickets, ms: msBetween(wasWaiting.since, at) } })
   if (!b?.stopRequested && after.stopRequested) ev('stop-requested')
 
   // ── Merges. ──
-  if (stamped(b?.mergeDispatchedAt, after.mergeDispatchedAt)) ev('merge-dispatched', { detail: after.mergeVerify === 'light' ? 'light check' : '', data: { prs: after.prs, verify: after.mergeVerify || 'full' } })
+  if (stamped(b?.mergeDispatchedAt, after.mergeDispatchedAt)) ev('merge-dispatched', { detail: after.gateSweep ? (after.endSweep ? 'gate sweep — full gate on the tip the run ends on' : 'gate sweep — full gate on the reviewed tip') : after.mergeVerify && after.mergeVerify !== 'full' ? SWEEP_LEVEL_LABELS[after.mergeVerify] : '', data: { prs: after.prs, verify: after.mergeVerify || 'full', ...(after.gateSweep ? { gate: true } : {}) } })
   if (stamped(b?.mergeReportedAt, after.mergeReportedAt)) {
     const unmerged = after.mergeReport?.unmerged ?? []
     const verify = after.mergeReport?.verify ?? null
@@ -287,9 +312,12 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   const finalTag = after.final ? { final: true } : {}
   if (stamped(b?.archReviewKey, after.archReviewKey)) ev('review-requested', { detail: after.archReviewKey, data: { reviewKey: after.archReviewKey, pass: 'architecture', ...finalTag } })
   if (stamped(b?.reviewKey, after.reviewKey)) ev('review-requested', { detail: after.reviewKey, data: { reviewKey: after.reviewKey, pass: 'consensus', ...finalTag } })
+  const strays = added(b?.strays, after.strays)
+  if (strays.length) ev('strays-picked-up', { detail: strays.join(', '), data: { tickets: strays, ...finalTag } })
   const archFixes = added(b?.archTickets, after.archTickets)
   if (archFixes.length) ev('fix-tickets-filed', { detail: archFixes.join(', '), data: { tickets: archFixes, reviewKey: after.archReviewKey, pass: 'architecture', ...finalTag } })
-  const fixes = added(b?.fixTickets, after.fixTickets)
+  // A stray joining the fix list was filed by a session, not by the review: strays-picked-up names it.
+  const fixes = reviewFixes(after, added(b?.fixTickets, after.fixTickets))
   // A round that went back for a red tip (tipRounds moved) names it: those tickets came from the merge sweep's tip check, not only a review.
   const tipRound = (after.tipRounds ?? 0) > (b?.tipRounds ?? 0)
   if (fixes.length) ev('fix-tickets-filed', { detail: fixes.join(', '), data: { tickets: fixes, reviewKey: after.reviewKey, pass: 'consensus', ...(tipRound ? { tip: true } : {}), ...finalTag } })

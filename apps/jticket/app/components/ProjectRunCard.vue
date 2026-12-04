@@ -171,7 +171,7 @@ async function act(what: 'continue' | 'retry') {
         :loading="acting === 'retry'"
         @click="act('retry')"
       >
-        Retry step
+        {{ run.attention.title === 'Waiting for the slot' ? 'Start anyway' : 'Retry step' }}
       </UButton>
       <!-- A Figure-out queue's grilling is asking: its pane is where you answer -->
       <UButton
