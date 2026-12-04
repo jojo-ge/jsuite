@@ -590,9 +590,17 @@ filed HITL. An orchestrator is checked in with the same way and replaced only
 when it has vanished (its in-flight tickets go back to todo, unclaimed). A
 loop-dispatched ticket runs only the checks its own change needs — the full
 gate is the merge sweep's, on the tip. A review's HITL finding never holds the
-AFK fixes beside it. After every phase-ending step `panesToClean` closes done
-tickets' panes and the loop's merge/report panes — never a working/blocked
-agent, an open ticket's pane, or an unlabelled pane. A review's tabs (`review
+AFK fixes beside it. An AFK ticket filed into the project while the run is on
+(a session's follow-up), held by none of its lists, is a **stray**
+(`strayTickets`: on the frontier, filed since `auto.runStartedAt`, not HITL or
+paused): it is picked up as fixing work (`pickUpStrays`, named in
+`auto.strays`, journal `strays-picked-up`) at the end of each fixing round,
+before a loop or final review ends, and before a run plan ends — there as a
+strays round between steps (`auto.strayRound`) whose full-gate merge returns
+the run between steps, cursor unmoved. Queue runs have none. After every
+phase-ending step `panesToClean` closes done tickets' panes and the loop's
+merge/report panes — never a working/blocked agent, an open ticket's pane, or
+an unlabelled pane. A review's tabs (`review
 K`, `triage K`) are the review watcher's to close.
 
 On a **PR review project** the same loop fixes the review's findings on

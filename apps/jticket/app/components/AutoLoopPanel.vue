@@ -7,7 +7,7 @@
 // server's loop keeps current; nothing here advances the loop.
 import type { LocalPr, Project, Ticket } from '~/composables/useTracker'
 import { localStamp } from '~/composables/useTracker'
-import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, pauseClearsItself, pauseTitle, type AutoLoop } from '~/utils/autoLoop'
+import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, pauseClearsItself, pauseTitle, reviewFixes, type AutoLoop } from '~/utils/autoLoop'
 import { outcomeDocOf } from '~/utils/graphs'
 import { PLAN_MODELS, PLAN_STEP_LABELS, runnerLabel, soloTickets, stepShape } from '~/utils/runPlan'
 
@@ -130,9 +130,14 @@ const phaseText = computed(() => {
     const cap = count > 1 ? `${flying.value.length} of ${o.budget * count} in flight (${o.budget} each)` : `${flying.value.length} of ${o.budget} in flight`
     return `${at}${who} working ${what} through ${model} subagents at ${o.effort} effort — ${cap}, each spec-checked before it's done.${beside}`
   }
+  // Strays: AFK tickets filed into the project while the run went on, picked up as fixing work (strayTickets).
+  const findings = reviewFixes(a, a.fixTickets).length
+  const strays = a.fixTickets.filter((k) => a.strays.includes(k))
+  const strayText = strays.length ? ` — with ${strays.join(', ')}, filed while the run went on` : ''
+  if (a.phase === 'fixing' && a.strayRound) return `Before the run ends: fixing ${strays.join(', ')}, filed into the project while it ran; then a merge sweep with the full gate.`
   // The final review: the whole branch against its base, before the run ends and pushes.
   if (a.final) {
-    const n = a.fixTickets.length
+    const n = findings
     switch (a.phase) {
       case 'arch-reviewing':
         return a.reviewKey
@@ -147,7 +152,7 @@ const phaseText = computed(() => {
           ? `Final review: ${FINAL_REVIEWERS} reviewers (${runnerLabel({ model: FINAL_REVIEW.model, effort: FINAL_REVIEW.effort })}) are reading the whole branch against its base${a.archReviewKey ? ', architectural fixes included' : ''}; findings they all raise come back as tickets, then get fixed and merged before the push.`
           : 'Final review: starting the reviewers on the whole branch against its base.'
       case 'fixing':
-        return `Final review: fixing ${n} finding${n === 1 ? '' : 's'}; a finding left for you stays open and holds nothing. Then the run ends and the branch is pushed.`
+        return `Final review: fixing ${n} finding${n === 1 ? '' : 's'}${strayText}; a finding left for you stays open and holds nothing. Then the run ends and the branch is pushed.`
       case 'merging-fixes':
         return 'Final review: merge sweep landing the fixes; then the run ends and the branch is pushed.'
     }
@@ -193,7 +198,7 @@ const phaseText = computed(() => {
         ? 'Two Opus 5.5 reviewers are reading this loop\'s changes; agreed findings come back as tickets.'
         : 'Starting a review of this loop\'s changes.'
     case 'fixing':
-      return `Fixing ${a.fixTickets.length} finding${a.fixTickets.length === 1 ? '' : 's'} both reviewers agreed on.`
+      return `Fixing ${findings} finding${findings === 1 ? '' : 's'} both reviewers agreed on${strayText}.`
     case 'merging-fixes':
       return `Merge sweep on Sonnet 5.5 high — landing ${a.prs.length} fix PR${a.prs.length === 1 ? '' : 's'}.`
     case 'reporting':

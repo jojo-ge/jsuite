@@ -167,7 +167,11 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   `project.auto.finalReview`; `project.auto.final` is set while it runs.
   With nothing open left, a last Opus 5.5 session writes the ≤500-word
   `outcome` doc (`…/auto/outcome-report`). "Stop at the end of next loop"
-  finishes the loop in progress. State `project.auto`.
+  finishes the loop in progress. **Strays** — AFK tickets filed into the
+  project during a run (a session's follow-up) that none of its lists holds —
+  are picked up as fixing work at the end of each fixing round, before a loop
+  or final review ends and before a run plan ends, so a run never ships with
+  them todo (`strayTickets`, journal `strays-picked-up`). State `project.auto`.
 - **Run setup / run plans** — `project.runPlan` (`PUT …/run-plan`; 409 while
   running — **Unlock & stop** / **Stop after this step**). Steps: **implement**
   (each ticket its own `/jimplement` agent, Opus 5.5 high by default, or a

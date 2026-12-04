@@ -10,7 +10,7 @@
 // rule, and an engine change can't forget to log.
 //
 // Pure: two states in, events out. See tests/runJournal.test.ts.
-import { SWEEP_LEVEL_LABELS, type AutoLoop, type AutoOrchestrator, type PlanStepRecord } from './autoLoop'
+import { SWEEP_LEVEL_LABELS, reviewFixes, type AutoLoop, type AutoOrchestrator, type PlanStepRecord } from './autoLoop'
 import { groupRunnerOf, runnerOf, type RunPlan, type Runner, type TicketPrediction } from './runPlan'
 
 export type RunEventKind =
@@ -55,6 +55,12 @@ export type RunEventKind =
   /** The standstill ended (the HITL tickets done, or something else could move); `data.ms` = how long it stood. */
   | 'hitl-answered'
   | 'stop-requested'
+  /**
+   * The run picked up AFK tickets filed into the project while it ran, outside
+   * its lists (strayTickets) — `data.tickets`, also named in `detail` — as one
+   * more fixing round, rather than ship with them still todo.
+   */
+  | 'strays-picked-up'
   | 'merge-dispatched'
   /** The sweep reported back; `data.unmerged` lists what it couldn't land. */
   | 'merge-reported'
@@ -305,9 +311,12 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   const finalTag = after.final ? { final: true } : {}
   if (stamped(b?.archReviewKey, after.archReviewKey)) ev('review-requested', { detail: after.archReviewKey, data: { reviewKey: after.archReviewKey, pass: 'architecture', ...finalTag } })
   if (stamped(b?.reviewKey, after.reviewKey)) ev('review-requested', { detail: after.reviewKey, data: { reviewKey: after.reviewKey, pass: 'consensus', ...finalTag } })
+  const strays = added(b?.strays, after.strays)
+  if (strays.length) ev('strays-picked-up', { detail: strays.join(', '), data: { tickets: strays, ...finalTag } })
   const archFixes = added(b?.archTickets, after.archTickets)
   if (archFixes.length) ev('fix-tickets-filed', { detail: archFixes.join(', '), data: { tickets: archFixes, reviewKey: after.archReviewKey, pass: 'architecture', ...finalTag } })
-  const fixes = added(b?.fixTickets, after.fixTickets)
+  // A stray joining the fix list was filed by a session, not by the review: strays-picked-up names it.
+  const fixes = reviewFixes(after, added(b?.fixTickets, after.fixTickets))
   // A round that went back for a red tip (tipRounds moved) names it: those tickets came from the merge sweep's tip check, not only a review.
   const tipRound = (after.tipRounds ?? 0) > (b?.tipRounds ?? 0)
   if (fixes.length) ev('fix-tickets-filed', { detail: fixes.join(', '), data: { tickets: fixes, reviewKey: after.reviewKey, pass: 'consensus', ...(tipRound ? { tip: true } : {}), ...finalTag } })

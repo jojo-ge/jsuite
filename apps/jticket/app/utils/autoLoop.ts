@@ -109,6 +109,16 @@
 // so every tip a plan ships had one full sweep, and the push reads that
 // (shipBlocker). A red light check is fixed the same way as a red gate.
 //
+// Strays: a session may file work into the project as it goes — a follow-up
+// "found while fixing TICK-n" — which no review filed and no frontier
+// snapshot took. Such an AFK ticket, on the frontier, filed since the run
+// started (`runStartedAt`) and held by none of its lists, is a stray
+// (strayTickets). It is picked up as fixing work (pickUpStrays, `strays`) at
+// the end of every fixing round, before a loop or the final review ends, and
+// before a run plan ends — there in a strays round of its own (`strayRound`)
+// that, like the end-of-run gate sweep, returns between steps with the cursor
+// unmoved. So a run never ships with one still todo.
+//
 // Orchestration: how implementing / fixing hand their tickets to herdr.
 // 'sessions' (the default) is the above — one session per ticket,
 // STEP_SESSIONS_MAX at once. 'orchestrated' trades wall clock for load: Fable orchestrator
@@ -614,6 +624,22 @@ export interface AutoLoop {
   endSweep: boolean
   /** The integration tip's last merge report — what the push at the run's end reads (shipBlocker). The branch's, not the run's: every later run carries it. */
   tipGate: TipGate | null
+  /** When this run started — what tells a ticket filed during it (strayTickets). Carried loop to loop and through the final review; a fresh start stamps its own. */
+  runStartedAt: string
+  /**
+   * The run's strays: AFK tickets filed into the project while it ran, outside
+   * every list it was working (strayTickets), that it picked up as fixing
+   * work before moving on. Run-long, like runStartedAt; the journal's
+   * `strays-picked-up` is read off it.
+   */
+  strays: string[]
+  /**
+   * Run plan: the strays round the run went into between steps, as it was
+   * about to end (a stop, or past its last step). Like the end-of-run gate
+   * sweep it belongs to no step: its merge goes back between steps without
+   * moving the cursor (gateSwept), where the run ends.
+   */
+  strayRound: boolean
   /** Run plan: the PRs light merge steps landed since the last full gate — the next full sweep is told about them (ungatedAfter). */
   ungated: string[]
   /** When jReview was asked for this loop's review ('' = not yet). */
@@ -925,6 +951,10 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     endSweep: false,
     // The branch's: every later run carries it, like finalReview.
     tipGate: prev?.tipGate ?? null,
+    // The run's: carried while it is on (loop to loop, into its final review and its end), a fresh start stamps its own.
+    runStartedAt: prev?.enabled && prev.runStartedAt ? prev.runStartedAt : at,
+    strays: prev?.enabled ? prev.strays : [],
+    strayRound: false,
     // Carried step to step like lastSliceDoc (not one of stepFields), never run to run.
     ungated: [],
     reviewRequestedAt: '',
@@ -1108,6 +1138,10 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     gateSweep: raw.gateSweep === true,
     endSweep: raw.endSweep === true,
     tipGate: coerceTipGate(raw.tipGate),
+    // A run stored before runs were stamped: its loop's start (a plan's is the run's) is the nearest it has.
+    runStartedAt: str(raw.runStartedAt) || str(raw.loopStartedAt) || base.runStartedAt,
+    strays: strs(raw.strays),
+    strayRound: raw.strayRound === true,
     ungated: strs(raw.ungated),
     reviewRequestedAt: str(raw.reviewRequestedAt),
     reviewKey: str(raw.reviewKey) || null,
@@ -1261,6 +1295,8 @@ export interface AutoWorldTicket {
   claimed: boolean
   /** Paused by hand — a Figure-out queue starts it only once the label comes off (left out = not paused). */
   paused?: boolean
+  /** When it was filed — a ticket filed since the run started may be a stray (strayTickets). Left out = never one. */
+  createdAt?: string
 }
 
 export interface AutoWorldPr {
@@ -1337,6 +1373,8 @@ export type AutoStep =
   | { kind: 'gateSwept' }
   /** `tip`: these are (or include) a red tip's fix tickets — the round counts against TIP_FIX_ROUNDS_MAX. */
   | { kind: 'enterFix'; tickets: string[]; tip?: boolean }
+  /** AFK tickets filed into the project during the run, outside its lists (strayTickets): one more fixing round over them (pickUpStrays). */
+  | { kind: 'pickUpStrays'; tickets: string[] }
   | { kind: 'finishLoop' }
   /** A finished build: review the whole branch (base…tip) before the run ends. `report`: the outcome report follows it. */
   | { kind: 'enterFinalReview'; base: string; report: boolean }
@@ -1395,10 +1433,16 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
   // Where the loop would move on to its next phase, a run plan moves on to its next step.
   const plan = !!state.plan
-  // …except after the end-of-run gate sweep, which belongs to no step: back between steps, where the run ends.
-  const nextStep: AutoStep = state.endSweep ? { kind: 'gateSwept' } : { kind: 'nextPlanStep', tip: world.tip ?? '' }
-  // Where a loop would end and the next begin, the final review ends — and the run with it.
-  const endLoop: AutoStep = state.final ? { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) } : { kind: 'finishLoop' }
+  // …except after the end-of-run gate sweep or strays round, which belong to no step: back between steps, where the run ends.
+  const nextStep: AutoStep = state.endSweep || state.strayRound ? { kind: 'gateSwept' } : { kind: 'nextPlanStep', tip: world.tip ?? '' }
+  // AFK work filed into the project while the run went on, held by none of its lists (a fix session's follow-up): fixed before the round, loop or run ends.
+  const strays = strayTickets(state, world)
+  // Where a loop would end and the next begin, the final review ends — and the run with it. Strays first.
+  const endLoop: AutoStep = strays.length
+    ? { kind: 'pickUpStrays', tickets: strays }
+    : state.final
+      ? { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) }
+      : { kind: 'finishLoop' }
 
   switch (state.phase) {
     case 'idle': {
@@ -1474,6 +1518,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
         ].filter(Boolean).join('; ')
         return { kind: 'wait', pending, ...(note ? { note } : {}) }
       }
+      // The end of a fixing round: strays filed meanwhile go out in it before its merge.
+      if (state.phase !== 'implementing' && strays.length) return { kind: 'pickUpStrays', tickets: strays }
       const prs = world.prs
         .filter((p) => keys.includes(p.ticketKey) && (p.status === 'open' || p.status === 'conflicted'))
         .map((p) => p.key)
@@ -1490,7 +1536,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // The architectural fixes are in (or there were none to merge): on to the regular reviewers.
       if (state.phase === 'arch-fixing') return { kind: 'enterReview' }
       // A review whose findings left nothing to merge (HITL only, or closed with no PR): its tip owes the gate as if it had filed none.
-      if (plan && state.phase === 'fixing' && currentPlanStep(state)?.kind === 'review' && owesGateSweep(state)) return { kind: 'gateSweep' }
+      if (plan && state.phase === 'fixing' && !state.strayRound && currentPlanStep(state)?.kind === 'review' && owesGateSweep(state)) return { kind: 'gateSweep' }
       if (plan) return nextStep
       return state.phase === 'implementing' ? { kind: 'enterReview' } : endLoop
     }
@@ -1904,7 +1950,8 @@ export function enterFinalReview(state: AutoLoop, step: Extract<AutoStep, { kind
 export function finishFinalReview(state: AutoLoop, tip: string, at: string, head = ''): AutoLoop {
   const final = state.final
   if (!final) return state
-  const fixTickets = [...new Set([...state.archTickets, ...state.fixTickets])]
+  // Its findings — strays fixed alongside them were filed by sessions, not by the review.
+  const fixTickets = reviewFixes(state, [...new Set([...state.archTickets, ...state.fixTickets])])
   const record: AutoLoopRecord = {
     loop: state.loop,
     tickets: [],
@@ -1974,10 +2021,13 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // landed under a light check with no full sweep since, the tip it would
   // push owes the full gate: one gate sweep first (once — endSweep).
   const endRunSweep = (): AutoStep | null => (owesGateSweep(state) ? { kind: 'gateSweep', end: true } : null)
+  // …and AFK tickets filed into the project while it ran, in no step, are fixed first (a strays round; its merge runs the full gate).
+  const strays = strayTickets(state, world)
+  const strayRound = (): AutoStep | null => (strays.length ? { kind: 'pickUpStrays', tickets: strays } : null)
   // Past the last step. A build with no open AFK ticket left is reviewed whole before the plan's end.
-  if (!step) return endRunSweep() ?? finalReviewStep(state, world) ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
+  if (!step) return strayRound() ?? endRunSweep() ?? finalReviewStep(state, world) ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
   // Between steps nothing is in flight, so a stop takes effect now.
-  if (state.stopRequested) return endRunSweep() ?? { kind: 'turnOff' }
+  if (state.stopRequested) return strayRound() ?? endRunSweep() ?? { kind: 'turnOff' }
   if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
   const tip = world.tip
   const enter = (phase: Extract<AutoStep, { kind: 'enterPlanStep' }>['phase'], patch: { tickets?: string[]; prs?: string[]; baseSha?: string } = {}): AutoStep => ({
@@ -2132,7 +2182,67 @@ export function enterGateSweep(state: AutoLoop, step: Extract<AutoStep, { kind: 
  */
 export function gateSwept(state: AutoLoop, at: string): AutoLoop {
   const ending = state.stopRequested || !currentPlanStep(state)
-  return { ...state, ...stepFields(newAutoLoop(at, state)), phase: 'idle', phaseStartedAt: at, paused: null, endSweep: state.endSweep && ending }
+  return { ...state, ...stepFields(newAutoLoop(at, state)), phase: 'idle', phaseStartedAt: at, paused: null, endSweep: state.endSweep && ending, strayRound: false }
+}
+
+/**
+ * A run's strays: AFK tickets on the frontier (todo, unblocked, unclaimed —
+ * not HITL, not paused) filed into the project since the run started, that
+ * none of its lists holds — not this loop's or step's tickets, its fix or
+ * tip tickets, a plan step's or a finished step's, nor one it already picked
+ * up or dispatched. Typically a session's follow-up ("found while fixing
+ * TICK-n"), which no review files and no frontier snapshot took: left alone,
+ * the run would ship with it still todo. Read at the end of every fixing
+ * round, before a loop or a final review ends, and before a run plan ends
+ * (planStep, planIdleStep); picked up as fixing work (pickUpStrays), in key
+ * order. A queue run has none — its set is frozen by design — and a ticket
+ * with no filing time is never one.
+ */
+export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>): string[] {
+  if (state.queue) return []
+  const since = Date.parse(state.runStartedAt)
+  if (!Number.isFinite(since)) return []
+  const held = new Set([
+    ...state.tickets,
+    ...state.fixTickets,
+    ...state.archTickets,
+    ...state.tipTickets,
+    ...state.strays,
+    ...Object.keys(state.dispatched),
+    ...(state.plan?.steps.filter((s) => s.kind === 'implement').flatMap((s) => s.tickets) ?? []),
+    ...state.planLog.flatMap((r) => [...r.tickets, ...r.fixTickets]),
+  ])
+  return world.tickets
+    .filter((t) => t.frontier && !t.hitl && !t.paused && !held.has(t.key) && !!t.createdAt && Date.parse(t.createdAt) >= since)
+    .map((t) => t.key)
+    .sort(byKey)
+}
+
+/**
+ * Into one more fixing round over the run's strays (strayTickets). In a
+ * fixing phase they join its tickets and go out before its merge; from a
+ * review or a merge sweep (where a loop or final review would have ended)
+ * the run goes back into fixing with them, its merge then ending the loop as
+ * before; a run plan between steps, about to end, goes into a strays round
+ * (`strayRound`) whose merge — always full — returns it between steps with
+ * the cursor unmoved. Either way they are named in `strays`, which the
+ * journal reads.
+ */
+export function pickUpStrays(state: AutoLoop, tickets: string[], at: string): AutoLoop {
+  const strays = [...new Set([...state.strays, ...tickets])]
+  const joined = [...new Set([...state.fixTickets, ...tickets])]
+  const reset = { prChecks: 0, prCheckAt: '', orchestrators: [], gateSweep: false }
+  if (state.phase === 'fixing' || state.phase === 'arch-fixing') return { ...state, ...reset, fixTickets: joined, strays }
+  if (state.phase === 'idle') {
+    return { ...state, ...stepFields(newAutoLoop(at, state)), ...reset, phase: 'fixing', phaseStartedAt: at, paused: null, fixTickets: [...tickets], strays, strayRound: !!state.plan }
+  }
+  // Off a review or a merge sweep: its merge state is spent — the round's own merge starts from nothing.
+  return { ...state, ...reset, ...mergeReset(), phase: 'fixing', phaseStartedAt: at, fixTickets: joined, strays }
+}
+
+/** Of a run's fix tickets, the ones a review (or a red tip) filed — strays are a session's, not findings. */
+export function reviewFixes(state: Pick<AutoLoop, 'strays'>, keys: readonly string[]): string[] {
+  return keys.filter((k) => !(state.strays ?? []).includes(k))
 }
 
 /** The per-phase working fields — what a new step (or loop) starts from empty. */
@@ -2210,7 +2320,7 @@ export function withPlanHistory(state: AutoLoop, at: string): AutoLoop {
   if (!state.planLog.length && state.phase === 'idle') return { ...state, resume }
   // The step it stopped in counts as far as it got — but the end-of-run gate
   // sweep belongs to no step: the step at the cursor never started.
-  const partial = state.phase !== 'idle' && !state.endSweep ? planStepRecord(state, at) : null
+  const partial = state.phase !== 'idle' && !state.endSweep && !state.strayRound ? planStepRecord(state, at) : null
   const log = partial ? { ...state, planLog: [...state.planLog, partial] } : state
   return { ...state, resume, history: [...state.history, planHistoryRecord(log, at)].slice(-AUTO_HISTORY_CAP) }
 }
@@ -2608,6 +2718,7 @@ export const CLEANUP_STEPS: ReadonlySet<AutoStep['kind']> = new Set<AutoStep['ki
   'enterMerge',
   'enterReview',
   'enterFix',
+  'pickUpStrays',
   'finishLoop',
   'enterFinalReview',
   'finishFinalReview',

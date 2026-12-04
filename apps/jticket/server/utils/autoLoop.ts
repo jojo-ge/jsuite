@@ -41,6 +41,7 @@ import {
   queuePolicy,
   type QueueKind,
   finishLoop,
+  pickUpStrays,
   humanWait,
   hitlStandstill,
   hitlWaitAfter,
@@ -262,6 +263,7 @@ export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tic
       hitl: heldFromAgents(project.mode, t),
       claimed: !!t.assignee,
       paused: t.labels.includes('paused'),
+      createdAt: t.createdAt,
     })),
     prs: store.prs
       .filter((p) => keyOf.has(p.ticketId))
@@ -537,6 +539,14 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
         auto.orchestrators = []
         auto.prChecks = 0
         auto.prCheckAt = ''
+      })
+      return
+
+    case 'pickUpStrays':
+      // AFK tickets filed into the project during the run, outside its lists:
+      // one more fixing round, so the run never ships with them still todo.
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, pickUpStrays(auto, step.tickets, at))
       })
       return
 
