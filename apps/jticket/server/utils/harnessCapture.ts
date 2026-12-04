@@ -159,7 +159,7 @@ export interface RunTicket {
   status: string
   labels: string[]
   /** How the run came by it. */
-  role: 'implement' | 'fix' | 'carryover'
+  role: 'implement' | 'fix' | 'stray' | 'carryover'
   dispatched: number
   stopped: number
   nudged: number
@@ -266,8 +266,12 @@ const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is
 /** Every ticket a run's events name, with how the run came by it. */
 function runTicketRoles(events: JournalLine[]): Map<string, RunTicket['role']> {
   const roles = new Map<string, RunTicket['role']>()
+  // A fix outranks implement; a stray — a session's follow-up the run picked
+  // up — outranks both, so a record from before strays were kept apart (its
+  // fixTickets held them) still reads them as strays by strays-picked-up.
+  const rank = { implement: 0, fix: 1, stray: 2, carryover: 0 } as const
   const note = (keys: string[], role: RunTicket['role']) => {
-    for (const k of keys) if (k && (role === 'fix' || !roles.has(k))) roles.set(k, role)
+    for (const k of keys) if (k && (!roles.has(k) || rank[role] > rank[roles.get(k)!])) roles.set(k, role)
   }
   for (const e of events) {
     if (e.ticket) note([e.ticket], 'implement')
@@ -275,9 +279,11 @@ function runTicketRoles(events: JournalLine[]): Map<string, RunTicket['role']> {
     if (e.kind === 'step-finished' || e.kind === 'loop-finished') {
       note(strings(e.data?.tickets), 'implement')
       note(strings(e.data?.fixTickets), 'fix')
+      note(strings(e.data?.strays), 'stray')
     }
     if (e.kind === 'fix-tickets-filed') note(strings(e.data?.tickets), 'fix')
     if (e.kind === 'final-review-finished') note(strings(e.data?.fixTickets), 'fix')
+    if (e.kind === 'strays-picked-up') note(strings(e.data?.tickets), 'stray')
   }
   return roles
 }

@@ -107,7 +107,11 @@
 // that ends between steps (a stop, or past its last step) on a tip still
 // owed the gate — once, from idle, without moving the cursor (`endSweep`) —
 // so every tip a plan ships had one full sweep, and the push reads that
-// (shipBlocker). A red light check is fixed the same way as a red gate.
+// (shipBlocker). When the review is the plan's last step, its gate waits for
+// the run's end (gateWaitsForRunEnd): the final review starts first and
+// carries it, so its fix merge is the one full sweep — or, merging nothing, it
+// runs the gate sweep at its own end (finalOwesGate). A red light check is
+// fixed the same way as a red gate.
 //
 // Strays: a session may file work into the project as it goes — a follow-up
 // "found while fixing TICK-n" — which no review filed and no frontier
@@ -449,7 +453,10 @@ export interface PlanStepRecord {
   stepId: string
   kind: PlanStepKind
   tickets: string[]
+  /** A review step's findings, and a red tip's fix tickets — never a stray. */
   fixTickets: string[]
+  /** The run's strays fixed within this step (strayTickets). Left out = none. */
+  strays?: string[]
   prs: string[]
   reviewKey: string | null
   forced?: string[]
@@ -487,7 +494,10 @@ export interface PlanResume {
 export interface AutoLoopRecord {
   loop: number
   tickets: string[]
+  /** What a review (or a red tip) filed and the loop fixed — never a stray. */
   fixTickets: string[]
+  /** The run's strays it fixed in this loop (strayTickets) — a session's follow-ups, not findings. Left out = none. */
+  strays?: string[]
   /** Tickets the watchdog had to close itself. */
   forced?: string[]
   /** Set when the loop ran orchestrated. */
@@ -588,8 +598,15 @@ export interface AutoLoop {
   prChecks: number
   /** When the last of those looks happened ('' = none yet). */
   prCheckAt: string
-  /** When the current sweep was handed to herdr ('' = not yet). */
+  /** When the current sweep was handed to herdr ('' = not yet). Also its id, which its report echoes (`sweep`). */
   mergeDispatchedAt: string
+  /**
+   * The herdr agent and pane of the sweep last sent out in this phase ('' =
+   * none, or not recorded). Kept through Retry step, so the re-sweep can see
+   * whether the silent one it replaces is still running (replacedSweepAction).
+   */
+  mergeAgent: string
+  mergePane: string
   /** What the sweep out was asked to check on the merged tip (sweepVerify, fixed when it was dispatched); '' = from before sweeps had a level. */
   mergeVerify: SweepLevel | ''
   /** When the sweep reported back that it's finished ('' = not yet) — the merge phase waits on it. */
@@ -600,6 +617,15 @@ export interface AutoLoop {
   tipTickets: string[]
   /** How many times this step (or loop) has gone back to fix a red tip — see TIP_FIX_ROUNDS_MAX. */
   tipRounds: number
+  /**
+   * The fixing round in progress — and the merge that follows it — fixes a
+   * red tip and nothing else: what lets that merge run only the suites that
+   * failed (sweepVerify). Set by a tip round's enterFix; cleared by any other
+   * round (held same-file fixes, a review's findings) and by strays joining
+   * it, whose PRs are no tip fix. Unlike tipRounds, it says what this sweep
+   * merges, not what the step went through before.
+   */
+  tipRound: boolean
   /**
    * Retry step after the sweep out went silent with no report: the sweep runs
    * again even when every PR has landed, for the tip check it never reported.
@@ -760,20 +786,40 @@ export interface TipGate {
    * When a merge sweep went out that has not reported back ('' = none): it may
    * have moved the tip under the report above, so the tip is unchecked until it
    * reports — however the run got past it (Retry, Unlock & stop, turned off).
+   * Also the sweep's id: its hand-off echoes it in the report (`sweep`), so a
+   * replaced sweep's report is never taken for the one out now.
    */
   sweepOut: string
+  /**
+   * The integration tip when that sweep went out ('' = unread, or none out).
+   * A tip still there when the run ends was not moved by it: the report above
+   * stands for it (shipBlocker), so a sweep left out by an earlier run that
+   * merged nothing doesn't hold every later run's push.
+   */
+  sweepOutTip: string
+  /** What that sweep was asked to check (sweepVerify) — what its report is stamped with if it lands after its run is off. */
+  sweepOutLevel: SweepLevel | ''
 }
 
 export function coerceTipGate(raw: any): TipGate | null {
   if (!raw || typeof raw !== 'object' || typeof raw.at !== 'string') return null
   const status = raw.status === 'green' || raw.status === 'red' || raw.status === 'skipped' ? raw.status : 'none'
-  return { tip: str(raw.tip), status, scope: coerceSweepLevel(raw.scope), summary: str(raw.summary), failed: strs(raw.failed), at: raw.at, sweepOut: str(raw.sweepOut) }
+  const out = str(raw.sweepOut)
+  const level = out && (raw.sweepOutLevel === 'light' || raw.sweepOutLevel === 'full' || raw.sweepOutLevel === 'failed') ? raw.sweepOutLevel : ''
+  return { tip: str(raw.tip), status, scope: coerceSweepLevel(raw.scope), summary: str(raw.summary), failed: strs(raw.failed), at: raw.at, sweepOut: out, sweepOutTip: out ? str(raw.sweepOutTip) : '', sweepOutLevel: level }
 }
 
-/** A merge sweep went out at `at`: the tip's gate stands as it was, marked unchecked until the sweep reports. */
-export function sweepOutGate(prev: TipGate | null, at: string): TipGate {
-  return { ...(prev ?? { tip: '', status: 'none', scope: 'full', summary: '', failed: [], at }), sweepOut: at }
+/**
+ * A merge sweep went out at `at`, from the integration tip `tip` ('' = it
+ * could not be read), asked to check at `level`: the tip's gate stands as it
+ * was, marked unchecked until the sweep reports.
+ */
+export function sweepOutGate(prev: TipGate | null, at: string, tip = '', level: SweepLevel | '' = ''): TipGate {
+  return { ...(prev ?? { tip: '', status: 'none', scope: 'full', summary: '', failed: [], at }), sweepOut: at, sweepOutTip: tip, sweepOutLevel: level }
 }
+
+/** No sweep out: what a report leaves on the tip's gate. */
+const SWEEP_IN = { sweepOut: '', sweepOutTip: '', sweepOutLevel: '' } as const
 
 /**
  * The tip's gate once a sweep has reported: what it said of the tip it was
@@ -783,11 +829,11 @@ export function sweepOutGate(prev: TipGate | null, at: string): TipGate {
  */
 export function tipGateAfter(prev: TipGate | null, report: AutoMergeReport, tip: string | null, at: string): TipGate {
   const v = report.verify
-  const next: TipGate = { tip: tip ?? '', status: v?.status ?? 'none', scope: v?.scope ?? 'full', summary: v?.summary ?? '', failed: v?.failed ?? [], at, sweepOut: '' }
+  const next: TipGate = { tip: tip ?? '', status: v?.status ?? 'none', scope: v?.scope ?? 'full', summary: v?.summary ?? '', failed: v?.failed ?? [], at, ...SWEEP_IN }
   const sameTip = !!next.tip && prev?.tip === next.tip && prev.status === 'green'
   const unchecked = next.status === 'skipped' || next.status === 'none'
   const narrower = next.status === 'green' && next.scope !== 'full' && prev?.scope === 'full'
-  return sameTip && (unchecked || narrower) ? { ...prev!, sweepOut: '' } : next
+  return sameTip && (unchecked || narrower) ? { ...prev!, ...SWEEP_IN } : next
 }
 
 /**
@@ -795,13 +841,19 @@ export function tipGateAfter(prev: TipGate | null, report: AutoMergeReport, tip:
  * never reported, or the tip it would push has a last merge report that is
  * not a green full sweep — red, skipped, with no tip check, or green on a
  * light or failed-suites check only — so the roll-up PR would carry a tip
- * nobody saw pass the whole gate. null = push. No sweep ever, or a report
+ * nobody saw pass the whole gate. null = push. A sweep that never reported
+ * holds only a tip it may have moved: on the tip it went out from, the report
+ * before it is read as usual (`sweepOutTip`). No sweep ever, or a report
  * made on another commit (the tip moved since by hand, or a sync), holds
  * nothing: there is no report of this tip's to be red.
  */
 export function shipBlocker(gate: TipGate | null, tip: string | null): string | null {
   if (!gate) return null
-  if (gate.sweepOut) return `a merge sweep went out at ${gate.sweepOut} and never reported its tip check`
+  // A sweep still on the tip it went out from moved nothing: the report above stands for that tip.
+  const unmoved = !!gate.sweepOutTip && !!tip && gate.sweepOutTip === tip
+  if (gate.sweepOut && !unmoved) {
+    return `a merge sweep went out at ${gate.sweepOut} and never reported its tip check, and the tip has moved since — the next merge sweep's report clears this, or the Pull requests tab pushes it anyway`
+  }
   if (gate.status === 'green' && gate.scope === 'full') return null
   if (gate.tip && tip && gate.tip !== tip) return null
   const said = gate.summary ? ` (${gate.summary})` : ''
@@ -894,7 +946,7 @@ export const REVIEW_STALL_MS = 90 * 60_000
 export const CARRYOVER_LABEL = 'auto-loop:carryover'
 
 /** The state one merge sweep keeps — what a new phase starts afresh (mergeReset). */
-export type MergeState = Pick<AutoLoop, 'prs' | 'prChecks' | 'prCheckAt' | 'mergeDispatchedAt' | 'mergeReportedAt' | 'mergeReport' | 'resweep' | 'gateSweep'>
+export type MergeState = Pick<AutoLoop, 'prs' | 'prChecks' | 'prCheckAt' | 'mergeDispatchedAt' | 'mergeAgent' | 'mergePane' | 'mergeReportedAt' | 'mergeReport' | 'resweep' | 'gateSweep'>
 
 /**
  * A merge sweep's state, reset for a new phase: `prs` the sweep will land,
@@ -908,11 +960,29 @@ export function mergeReset(prs: string[] = [], gateSweep = false): MergeState {
     prChecks: 0,
     prCheckAt: '',
     mergeDispatchedAt: '',
+    mergeAgent: '',
+    mergePane: '',
     mergeReportedAt: '',
     mergeReport: null,
     resweep: false,
     gateSweep,
   }
+}
+
+/**
+ * Retry step re-sends a sweep that went silent (`resweep`), and the one it
+ * replaces may still be alive — usually its full gate is still queued. Two
+ * gates on one branch at once is what this keeps from happening unnoticed:
+ * the old sweep's session stopped (idle, done, blocked) → its pane is closed;
+ * still working → it is left alone and the new sweep is told it is there, so
+ * it doesn't start a second gate beside it; gone, or herdr can't be asked
+ * (null) → nothing to do. Its report can't be taken for the new sweep's
+ * either way: each report echoes its sweep's id (recordMergeReport).
+ */
+export function replacedSweepAction(status: string | undefined | null): 'close' | 'warn' | 'none' {
+  if (status === 'working') return 'warn'
+  if (status === 'idle' || status === 'done' || status === 'blocked') return 'close'
+  return 'none'
 }
 
 export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
@@ -941,11 +1011,14 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     prChecks: 0,
     prCheckAt: '',
     mergeDispatchedAt: '',
+    mergeAgent: '',
+    mergePane: '',
     mergeVerify: '',
     mergeReportedAt: '',
     mergeReport: null,
     tipTickets: [],
     tipRounds: 0,
+    tipRound: false,
     resweep: false,
     gateSweep: false,
     endSweep: false,
@@ -1128,12 +1201,15 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     prChecks: Number.isInteger(raw.prChecks) && raw.prChecks > 0 ? raw.prChecks : 0,
     prCheckAt: str(raw.prCheckAt),
     mergeDispatchedAt: str(raw.mergeDispatchedAt),
+    mergeAgent: str(raw.mergeAgent),
+    mergePane: str(raw.mergePane),
     // '' = a sweep from before levels, or a word that isn't one — never guessed at.
     mergeVerify: raw.mergeVerify === 'light' || raw.mergeVerify === 'full' || raw.mergeVerify === 'failed' ? raw.mergeVerify : '',
     mergeReportedAt: str(raw.mergeReportedAt),
     mergeReport: coerceMergeReport(raw.mergeReport),
     tipTickets: strs(raw.tipTickets),
     tipRounds: Number.isInteger(raw.tipRounds) && raw.tipRounds > 0 ? raw.tipRounds : 0,
+    tipRound: raw.tipRound === true,
     resweep: raw.resweep === true,
     gateSweep: raw.gateSweep === true,
     endSweep: raw.endSweep === true,
@@ -1236,9 +1312,13 @@ export function coerceTipVerify(raw: any): TipVerify | null {
  * full. A run asked to stop after this step ends — and
  * pushes — on this tip, so its sweep is full too.
  */
-export function sweepVerify(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested' | 'phase' | 'tipRounds' | 'gateSweep'>): SweepLevel {
+export function sweepVerify(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested' | 'phase' | 'tipRound' | 'tipGate' | 'gateSweep'>): SweepLevel {
   if (!state.plan || state.stopRequested || state.gateSweep) return 'full'
-  if (state.phase !== 'merging' && isMergePhase(state.phase) && state.tipRounds > 0) {
+  // Only a round of a red tip's fixes, and only with the suites that failed
+  // named: a review's own fixes (held same-file ones included) and strays
+  // merge full, whatever tip rounds the step went through before them.
+  const redNamed = state.tipGate?.status === 'red' && state.tipGate.failed.length > 0
+  if (state.phase !== 'merging' && isMergePhase(state.phase) && state.tipRound && redNamed) {
     return fullSweepAhead(state.plan, state.cursor) ? 'failed' : 'full'
   }
   return mergeVerifyOf(state.plan, state.cursor)
@@ -1267,6 +1347,31 @@ export function fullSweepAhead(plan: RunPlan, cursor: number): boolean {
 export function owesGateSweep(state: Pick<AutoLoop, 'plan' | 'cursor' | 'ungated' | 'stopRequested' | 'endSweep'>): boolean {
   if (!state.plan || !state.ungated.length || state.endSweep) return false
   return state.stopRequested || !state.plan.steps.slice(state.cursor + 1).some((s) => s.kind === 'merge')
+}
+
+/**
+ * The plan's last step owes the gate (owesGateSweep) and the run is not
+ * stopping: its gate sweep waits for the run's end rather than go out now.
+ * There the whole-build final review usually starts (finalReviewDue) and its
+ * fixes' merge runs the full gate anyway — a gate sweep before it would be a
+ * second full sweep for nothing (TICK-1331). So the gate is carried into the
+ * final review (enterFinalReview keeps `ungated`), which runs it once at its
+ * end when it merged nothing that ran it (finalOwesGate); with no final review,
+ * the end-of-run gate sweep runs it between steps as before (planIdleStep).
+ */
+export function gateWaitsForRunEnd(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested'>): boolean {
+  return !!state.plan && !state.stopRequested && state.cursor >= state.plan.steps.length - 1
+}
+
+/**
+ * A final review carrying a plan's owed gate is ending with PRs that never
+ * had a full sweep: none of its merges ran one (it filed nothing, its fixes
+ * left nothing to merge, or the sweep could not run). One gate sweep goes out
+ * before its outcome report and push — once (`endSweep`) — so shipBlocker
+ * reads a green full sweep, not the plan's light one.
+ */
+export function finalOwesGate(state: Pick<AutoLoop, 'final' | 'ungated' | 'endSweep'>): boolean {
+  return !!state.final && state.ungated.length > 0 && !state.endSweep
 }
 
 /**
@@ -1440,11 +1545,17 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // AFK work filed into the project while the run went on, held by none of its lists (a fix session's follow-up): fixed before the round, loop or run ends.
   const strays = strayTickets(state, world)
   // Where a loop would end and the next begin, the final review ends — and the run with it. Strays first.
+  // Strays picked up after the outcome report was in: their merge is the run's last word, and it ends (and ships) there.
+  // A final review that carries a plan's owed gate and merged nothing that ran it: its one gate sweep first (finalOwesGate).
   const endLoop: AutoStep = strays.length
     ? { kind: 'pickUpStrays', tickets: strays }
     : state.final
-      ? { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) }
-      : { kind: 'finishLoop' }
+      ? finalOwesGate(state)
+        ? { kind: 'gateSweep', end: true }
+        : { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) }
+      : state.reportedAt
+        ? { kind: 'complete' }
+        : { kind: 'finishLoop' }
 
   switch (state.phase) {
     case 'idle': {
@@ -1543,7 +1654,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // The architectural fixes are in (or there were none to merge): on to the regular reviewers.
       if (state.phase === 'arch-fixing') return { kind: 'enterReview' }
       // A review whose findings left nothing to merge (HITL only, or closed with no PR): its tip owes the gate as if it had filed none.
-      if (plan && state.phase === 'fixing' && !state.strayRound && currentPlanStep(state)?.kind === 'review' && owesGateSweep(state)) return { kind: 'gateSweep' }
+      if (plan && state.phase === 'fixing' && !state.strayRound && currentPlanStep(state)?.kind === 'review' && owesGateSweep(state) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
       if (plan) return nextStep
       return state.phase === 'implementing' ? { kind: 'enterReview' } : endLoop
     }
@@ -1625,8 +1736,9 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // The architectural pass found nothing to fix: straight on to the regular reviewers.
       if (arch) return { kind: 'enterReview' }
       // Nothing to fix, so no fix merge runs the full gate: when no merge step
-      // follows either, the reviewed tip gets one full sweep before the run ships.
-      if (plan && owesGateSweep(state)) return { kind: 'gateSweep' }
+      // follows either, the reviewed tip gets one full sweep before the run
+      // ships — at the run's end when this is its last step (gateWaitsForRunEnd).
+      if (plan && owesGateSweep(state) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
       return plan ? nextStep : endLoop
     }
 
@@ -1645,6 +1757,12 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
     case 'reporting': {
       if (!state.reportDispatchedAt) return { kind: 'dispatchReport' }
       if (!state.reportedAt) return { kind: 'wait', pending: [], note: 'waiting for the outcome report session to report back' }
+      // A ticket filed while the report was being written — the last window
+      // before the push — is a stray like any other: fixed and merged (a full
+      // sweep) before the run ships. The report is in and stays as written;
+      // with `reportedAt` kept, the strays round ends the run (endLoop), with
+      // no second final review or report.
+      if (strays.length) return { kind: 'pickUpStrays', tickets: strays }
       return { kind: 'complete' }
     }
   }
@@ -1946,6 +2064,8 @@ export function enterFinalReview(state: AutoLoop, step: Extract<AutoStep, { kind
     enabled: true,
     ended: null,
     phase: 'arch-reviewing',
+    // A gate the plan's tip still owes rides along: the review's full fix merge clears it, or it runs at the review's end (finalOwesGate).
+    ungated: [...state.ungated],
     baseSha: step.base,
     final: { base: step.base, after: state.plan ? 'plan' : 'loop', report: step.report, startedAt: at },
   }
@@ -1967,6 +2087,7 @@ export function finishFinalReview(state: AutoLoop, tip: string, at: string, head
     loop: state.loop,
     tickets: [],
     fixTickets,
+    ...straysOf(strayFixes(state, state.fixTickets)),
     ...(state.forced.length ? { forced: state.forced } : {}),
     final: true,
     archReviewKey: state.archReviewKey,
@@ -2035,8 +2156,12 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // …and AFK tickets filed into the project while it ran, in no step, are fixed first (a strays round; its merge runs the full gate).
   const strays = strayTickets(state, world)
   const strayRound = (): AutoStep | null => (strays.length ? { kind: 'pickUpStrays', tickets: strays } : null)
-  // Past the last step. A build with no open AFK ticket left is reviewed whole before the plan's end.
-  if (!step) return strayRound() ?? endRunSweep() ?? finalReviewStep(state, world) ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
+  // Past the last step. A build with no open AFK ticket left is reviewed whole
+  // before the plan's end — and that review carries a gate the tip still owes
+  // (enterFinalReview), so its fix merge is the one full sweep, or, when it
+  // merges nothing, its own gate sweep at its end (finalOwesGate). With no
+  // final review, the gate sweep runs here.
+  if (!step) return strayRound() ?? finalReviewStep(state, world) ?? endRunSweep() ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
   // Between steps nothing is in flight, so a stop takes effect now.
   if (state.stopRequested) return strayRound() ?? endRunSweep() ?? { kind: 'turnOff' }
   if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
@@ -2066,7 +2191,7 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // anything an earlier sweep left behind.
       const ours = new Set([
         ...plan.steps.slice(0, state.cursor).filter((s) => s.kind === 'implement').flatMap((s) => s.tickets),
-        ...state.planLog.flatMap((r) => [...r.tickets, ...r.fixTickets]),
+        ...state.planLog.flatMap(recordTickets),
       ])
       const prs = world.prs
         .filter((p) => ours.has(p.ticketKey) && (p.status === 'open' || p.status === 'conflicted'))
@@ -2137,8 +2262,9 @@ export function planStepRecord(state: AutoLoop, at: string, skipped = ''): PlanS
     stepId: step.id,
     kind: step.kind,
     tickets: ran && step.kind === 'implement' ? state.tickets : [],
-    // A review step's findings — and, for any step, the fix tickets of a red tip its merge sweep found.
-    fixTickets: ran ? [...new Set([...state.archTickets, ...state.fixTickets])] : [],
+    // A review step's findings — and, for any step, the fix tickets of a red tip its merge sweep found. Strays apart.
+    fixTickets: ran ? reviewFixes(state, [...new Set([...state.archTickets, ...state.fixTickets])]) : [],
+    ...(ran ? straysOf(strayFixes(state, state.fixTickets)) : {}),
     prs: ran ? state.prs : [],
     reviewKey: ran && step.kind === 'review' ? state.reviewKey : null,
     ...(ran && step.kind === 'review' && step.review.arch ? { archReviewKey: state.archReviewKey } : {}),
@@ -2221,7 +2347,7 @@ export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>)
     ...state.strays,
     ...Object.keys(state.dispatched),
     ...(state.plan?.steps.filter((s) => s.kind === 'implement').flatMap((s) => s.tickets) ?? []),
-    ...state.planLog.flatMap((r) => [...r.tickets, ...r.fixTickets]),
+    ...state.planLog.flatMap(recordTickets),
   ])
   return world.tickets
     .filter((t) => t.frontier && !t.hitl && !t.paused && !held.has(t.key) && !!t.createdAt && Date.parse(t.createdAt) >= since)
@@ -2242,7 +2368,8 @@ export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>)
 export function pickUpStrays(state: AutoLoop, tickets: string[], at: string): AutoLoop {
   const strays = [...new Set([...state.strays, ...tickets])]
   const joined = [...new Set([...state.fixTickets, ...tickets])]
-  const reset = { prChecks: 0, prCheckAt: '', orchestrators: [], gateSweep: false }
+  // Strays' PRs are no tip fix: the round's merge runs full (sweepVerify).
+  const reset = { prChecks: 0, prCheckAt: '', orchestrators: [], gateSweep: false, tipRound: false }
   if (state.phase === 'fixing' || state.phase === 'arch-fixing') return { ...state, ...reset, fixTickets: joined, strays }
   if (state.phase === 'idle') {
     return { ...state, ...stepFields(newAutoLoop(at, state)), ...reset, phase: 'fixing', phaseStartedAt: at, paused: null, fixTickets: [...tickets], strays, strayRound: !!state.plan }
@@ -2254,6 +2381,19 @@ export function pickUpStrays(state: AutoLoop, tickets: string[], at: string): Au
 /** Of a run's fix tickets, the ones a review (or a red tip) filed — strays are a session's, not findings. */
 export function reviewFixes(state: Pick<AutoLoop, 'strays'>, keys: readonly string[]): string[] {
   return keys.filter((k) => !(state.strays ?? []).includes(k))
+}
+
+/** Of a run's fix tickets, its strays — the other side of reviewFixes, for a record's `strays`. */
+export function strayFixes(state: Pick<AutoLoop, 'strays'>, keys: readonly string[]): string[] {
+  return keys.filter((k) => (state.strays ?? []).includes(k))
+}
+
+/** A loop or step record's `strays`, spread in only when there are some. */
+const straysOf = (strays: string[]) => (strays.length ? { strays } : {})
+
+/** Every ticket a finished step worked: its own, its fixes and its strays. */
+export function recordTickets(r: Pick<PlanStepRecord, 'tickets' | 'fixTickets' | 'strays'>): string[] {
+  return [...r.tickets, ...r.fixTickets, ...(r.strays ?? [])]
 }
 
 /** The per-phase working fields — what a new step (or loop) starts from empty. */
@@ -2271,11 +2411,14 @@ export function stepFields(s: AutoLoop): Partial<AutoLoop> {
     prChecks: s.prChecks,
     prCheckAt: s.prCheckAt,
     mergeDispatchedAt: s.mergeDispatchedAt,
+    mergeAgent: s.mergeAgent,
+    mergePane: s.mergePane,
     mergeVerify: s.mergeVerify,
     mergeReportedAt: s.mergeReportedAt,
     mergeReport: s.mergeReport,
     tipTickets: s.tipTickets,
     tipRounds: s.tipRounds,
+    tipRound: s.tipRound,
     resweep: s.resweep,
     gateSweep: s.gateSweep,
     reviewRequestedAt: s.reviewRequestedAt,
@@ -2395,6 +2538,8 @@ export function planHistoryRecord(state: AutoLoop, at: string): AutoLoopRecord {
     loop: state.loop,
     tickets: log.flatMap((r) => r.tickets),
     fixTickets: log.flatMap((r) => r.fixTickets),
+    // The run's, not only its steps': a strays round between steps belongs to no step.
+    ...straysOf([...new Set([...log.flatMap((r) => r.strays ?? []), ...state.strays])]),
     ...(log.some((r) => r.forced?.length) ? { forced: log.flatMap((r) => r.forced ?? []) } : {}),
     ...(state.orchestration.mode === 'orchestrated' ? { orchestrated: true } : {}),
     plan: log,
@@ -2691,7 +2836,9 @@ export function finishLoop(state: AutoLoop, at: string): AutoLoop {
   const record: AutoLoopRecord = {
     loop: state.loop,
     tickets: state.tickets,
-    fixTickets: state.fixTickets,
+    // What the review (or a red tip) filed; strays — a session's follow-ups — apart.
+    fixTickets: reviewFixes(state, state.fixTickets),
+    ...straysOf(strayFixes(state, state.fixTickets)),
     ...(state.forced.length ? { forced: state.forced } : {}),
     ...(state.orchestration.mode === 'orchestrated' ? { orchestrated: true } : {}),
     reviewKey: state.reviewKey,

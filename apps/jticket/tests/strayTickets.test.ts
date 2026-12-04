@@ -7,8 +7,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   coerceAutoLoop,
+  advancePlan,
   finishFinalReview,
+  finishLoop,
   gateSwept,
+  planHistoryRecord,
   newAutoLoop,
   pickUpStrays,
   planStep,
@@ -173,5 +176,59 @@ describe('the run start that strays are read against', () => {
 
   it('falls back to the loop start for a run stored before it was stamped', () => {
     expect(coerceAutoLoop({ enabled: true, phase: 'fixing', loopStartedAt: AT, phaseStartedAt: iso(100) })).toMatchObject({ runStartedAt: AT, strays: [], strayRound: false })
+  })
+})
+
+// TICK-1336: the records a retro reads kept strays among the review's fixes,
+// and a ticket filed while the outcome report was written shipped todo.
+describe('records keep strays apart from review fixes', () => {
+  it('a loop\'s record, and its loop-finished event', () => {
+    const fixing = loop({ phase: 'merging-fixes', tickets: ['T-1'], fixTickets: ['T-5', 'T-8'], strays: ['T-8'], reviewKey: 'r-1' })
+    const next = finishLoop(fixing, iso(150))
+    expect(next.history.at(-1)).toMatchObject({ tickets: ['T-1'], fixTickets: ['T-5'], strays: ['T-8'] })
+    const ended = journalEvents(fixing, next, iso(150)).find((e) => e.kind === 'loop-finished')!
+    expect(ended.data).toMatchObject({ fixTickets: ['T-5'], strays: ['T-8'] })
+    // A loop with none leaves the field out.
+    expect(finishLoop(loop({ fixTickets: ['T-5'] }), iso(150)).history.at(-1)).not.toHaveProperty('strays')
+  })
+
+  it('a plan step\'s record, its step-finished event, and the plan\'s record', () => {
+    const p = plan(['implement', 'merge', 'review'])
+    const review = loop({ plan: p, cursor: 2, phase: 'merging-fixes', fixTickets: ['T-5', 'T-8'], archTickets: [], strays: ['T-8', 'T-9'], reviewKey: 'r-2', stepStartedAt: iso(100) })
+    const after = advancePlan(review, iso(150), 'sha-tip')
+    expect(after.planLog.at(-1)).toMatchObject({ stepId: 's3', fixTickets: ['T-5'], strays: ['T-8'] })
+    const ended = journalEvents(review, after, iso(150)).find((e) => e.kind === 'step-finished')!
+    expect(ended.data).toMatchObject({ fixTickets: ['T-5'], strays: ['T-8'] })
+    // The plan's record carries the run's strays — T-9 came from a strays round between steps, in no step.
+    expect(planHistoryRecord(after, iso(160))).toMatchObject({ fixTickets: ['T-5'], strays: ['T-8', 'T-9'] })
+    // A step's strays stay held by the run: they are never strays again.
+    expect(strayTickets({ ...after, strays: [] }, { tickets: [filed('T-8')] })).toEqual([])
+  })
+})
+
+describe('a stray filed while the outcome report is written', () => {
+  const reporting = loop({ phase: 'reporting', phaseStartedAt: iso(100), reportDispatchedAt: iso(100), reportedAt: '', runStartedAt: AT })
+  const w = world({ tickets: [done('T-1'), filed('T-8')] })
+
+  it('waits for the report, then is picked up before the run ships', () => {
+    expect(planStep(reporting, w)).toMatchObject({ kind: 'wait' })
+    const reported = { ...reporting, reportedAt: iso(115) }
+    expect(planStep(reported, w)).toEqual({ kind: 'pickUpStrays', tickets: ['T-8'] })
+    expect(planStep(reported, world({ tickets: [done('T-1')] }))).toEqual({ kind: 'complete' })
+  })
+
+  it('its round merges, and the run then ends — no second final review or report', () => {
+    const picked = pickUpStrays({ ...reporting, reportedAt: iso(115) }, ['T-8'], iso(120))
+    expect(picked).toMatchObject({ phase: 'fixing', fixTickets: ['T-8'], strays: ['T-8'], reportedAt: iso(115) })
+    const merged = {
+      ...picked,
+      phase: 'merging-fixes' as const,
+      prs: ['PR-8'],
+      mergeDispatchedAt: iso(130),
+      mergeReportedAt: iso(140),
+      mergeReport: { unmerged: [], verify: { status: 'green' as const, summary: '', tickets: [], scope: 'full' as const } },
+    }
+    const after = world({ tickets: [done('T-1'), filed('T-8', { status: 'done', frontier: false })], prs: [pr('PR-8', 'T-8', 'merged')] })
+    expect(planStep(merged, after)).toEqual({ kind: 'complete' })
   })
 })

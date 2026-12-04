@@ -231,6 +231,16 @@ describe('capture', () => {
     expect(snap.counts).toMatchObject({ 'run-started': 1, dispatched: 1, nudged: 1, forced: 1, paused: 1, 'run-ended': 1 })
   })
 
+  // TICK-1336: a stray the run picked up is a session's follow-up, not a review finding.
+  it('gives a run\'s strays a role of their own — from the records, and from older records by strays-picked-up', async () => {
+    const line = (kind: any, data: any) => ({ kind, at: later(5), data, detail: '', projectId: 'cp1' }) as any
+    const run = (events: any[]) => ({ runId: 'r', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/repo', kind: 'loop', startedAt: AT, endedAt: later(60), endReason: 'complete', events }) as any
+    const roles = async (events: any[]) => Object.fromEntries((await buildRunSnapshot(store(), run(events), [], Date.parse(later(200)))).tickets.map((t) => [t.key, t.role]))
+    expect(await roles([line('loop-finished', { tickets: ['TICK-1'], fixTickets: [], strays: ['TICK-3'] })])).toMatchObject({ 'TICK-1': 'implement', 'TICK-3': 'stray' })
+    // Recorded before strays were kept apart: in fixTickets, named by strays-picked-up.
+    expect(await roles([line('strays-picked-up', { tickets: ['TICK-3'] }), line('loop-finished', { tickets: ['TICK-1'], fixTickets: ['TICK-3', 'TICK-4'] })])).toMatchObject({ 'TICK-3': 'stray', 'TICK-4': 'fix' })
+  })
+
   it('captureHarness snapshots ended, settled runs and leaves a complete one alone', async () => {
     recordSession(sessionRow({ id: 'cap-1', role: 'implement', ticketKey: 'TICK-1', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/repo', cwd: '/repo', dispatchedAt: later(1), harness: 'h1' }))
     const now = Date.parse(later(200))

@@ -80,6 +80,8 @@ import {
   sweepOutGate,
   tipGateAfter,
   mergeReset,
+  recordTickets,
+  replacedSweepAction,
 } from '../../app/utils/autoLoop'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
@@ -456,6 +458,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
           ...mergeReset(),
           tipTickets: [],
           tipRounds: 0,
+          tipRound: false,
           reviewRequestedAt: '',
           reviewKey: null,
         } satisfies Partial<AutoLoop>)
@@ -545,6 +548,8 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
           auto.tipRounds += 1
           auto.tipTickets = []
         }
+        // What this round's merge lands decides its check (sweepVerify): a red tip's fixes alone, or anything else.
+        auto.tipRound = step.tip === true
         auto.gateSweep = false
         auto.orchestrators = []
         auto.prChecks = 0
@@ -862,32 +867,69 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
 }
 
 async function dispatchMerge(projectId: string, prs: string[]) {
+  const before = findProject(loadStore(), projectId)
+  if (!before?.auto?.enabled || before.auto.paused || before.auto.mergeDispatchedAt) return
+  // Retry after a sweep went silent: the one this replaces may still be running its gate on the branch.
+  const earlier = before.auto.resweep ? await settleReplacedSweep(before.auto) : ''
+  // The tip it goes out from (git, so read before the write): a sweep that never reports holds only a tip it may have moved.
+  const from = (await integrationTip(before)) ?? ''
   let prompt = ''
   let project = undefined as Project | undefined
+  let id = ''
   const state = updateAuto(projectId, (auto, store, p) => {
     if (!auto.enabled || auto.paused || auto.mergeDispatchedAt) return false
     // The level is fixed here: a stop asked for while the sweep is out doesn't change what it was told to run.
     const level = sweepVerify(auto)
     // A failed-suites sweep runs again what the red tip's last report said failed.
     const failed = level === 'failed' && auto.tipGate?.status === 'red' ? { failed: auto.tipGate.failed, failedSummary: auto.tipGate.summary } : {}
-    const check = { level, ungated: auto.ungated, resweep: auto.resweep && !auto.gateSweep, gateSweep: auto.gateSweep, ...failed }
+    // The dispatch time is the sweep's id: its report echoes it, so a replaced sweep's report is never taken for this one's.
+    id = now()
+    const check = { level, ungated: auto.ungated, resweep: auto.resweep && !auto.gateSweep, gateSweep: auto.gateSweep, sweep: id, ...(earlier ? { earlierSweep: earlier } : {}), ...failed }
     const sweep = auto.gateSweep ? gateSweepPrompt(p.key, p.integrationBranch, projectRepoPath(p)) : mergeSweepPrompt(store, p, prs)
     prompt = `${sweep} ${mergeReportInstruction(p.key, check)}`
     project = p
     auto.mergeVerify = level
-    auto.mergeDispatchedAt = now()
+    auto.mergeDispatchedAt = id
+    auto.mergeAgent = ''
+    auto.mergePane = ''
     // Until it reports, the tip is unchecked — whatever happens to the run meanwhile.
-    auto.tipGate = sweepOutGate(auto.tipGate, auto.mergeDispatchedAt)
+    auto.tipGate = sweepOutGate(auto.tipGate, id, from, level)
   })
   if (!state?.enabled || !project) return
   try {
-    await dispatchMergeSession(project, prompt, { model: MERGE_MODEL, effort: MERGE_EFFORT, session: loopSessionMeta(state) })
+    const res = await dispatchMergeSession(project, prompt, { model: MERGE_MODEL, effort: MERGE_EFFORT, session: loopSessionMeta(state) })
+    // Who it runs as, for a Retry that replaces it (settleReplacedSweep) — only while it is still the sweep out.
+    updateAuto(projectId, (auto) => {
+      if (auto.mergeDispatchedAt !== id) return false
+      auto.mergeAgent = res.agent ?? ''
+      auto.mergePane = res.paneId ?? ''
+    })
   } catch (err) {
     updateAuto(projectId, (auto) => {
       auto.mergeDispatchedAt = ''
       auto.paused = { reason: 'dispatch-failed', detail: `merge sweep: ${errText(err)}`, at: now() }
     })
   }
+}
+
+/**
+ * Before a re-sweep goes out, the silent sweep it replaces (replacedSweepAction):
+ * stopped → its pane is closed; still working → left alone, and its agent's
+ * name returned for the new sweep's hand-off. '' = nothing out there, or
+ * herdr can't be asked. Best-effort: never holds the dispatch.
+ */
+async function settleReplacedSweep(auto: AutoLoop): Promise<string> {
+  if (!auto.mergeAgent) return ''
+  const byName = await herdrAgents()
+  const action = replacedSweepAction(byName ? (byName.get(auto.mergeAgent) ?? 'gone') : null)
+  if (action === 'warn') return auto.mergeAgent
+  if (action === 'close' && auto.mergePane) {
+    try {
+      await herdrJson(['pane', 'close', auto.mergePane])
+      invalidateHerdrState()
+    } catch { /* already gone, or herdr refused */ }
+  }
+  return ''
 }
 
 const STALL_MINUTES = STALL_NUDGE_MS / 60_000
@@ -1131,12 +1173,18 @@ export function mergeReportInstruction(projectKey: string, check: TipCheck = {})
   const again = check.resweep
     ? `An earlier sweep of these PRs went silent before it reported back, so this one runs again: a PR that is already merged is done — do not merge it again — and the tip check still has to run, even if you merge nothing. `
     : ''
+  // The silent sweep this replaces is still working: its gate may be running on this very branch.
+  const beside = check.earlierSweep
+    ? `That earlier sweep's session (herdr agent ${check.earlierSweep}) is still working, so its gate may be running on this branch now: before you run the tip check, see whether a gate run on the integration branch is still going (its processes, the codebase's verification lock), and if one is, wait for it to finish rather than start a second one beside it — then run your own check on the tip as it is. `
+    : ''
+  const id = check.sweep ? `"sweep": "${check.sweep}", ` : ''
   return (
     again +
+    beside +
     `${tipVerifyInstruction(projectKey, check)} ` +
     `When you are finished — every PR merged or stopped on, and the tip checked — report back to jTicket's auto loop: ` +
-    `POST http://localhost:43000/api/projects/${projectKey}/auto/merge-report with JSON {"unmerged": [{"pr": "<PR key>", "reason": "<why it did not land>"}], "verify": {"status": "green" | "red" | "skipped", "summary": "<what you ran and how it went>", "tickets": ["<the fix tickets you filed, when red>"], "failed": ["<when red: each suite or check that failed, by the name the codebase's gate gives it>"]}} ` +
-    `("unmerged" is an empty list when everything landed). The loop waits for this report before it moves on.`
+    `POST http://localhost:43000/api/projects/${projectKey}/auto/merge-report with JSON {${id}"unmerged": [{"pr": "<PR key>", "reason": "<why it did not land>"}], "verify": {"status": "green" | "red" | "skipped", "summary": "<what you ran and how it went>", "tickets": ["<the fix tickets you filed, when red>"], "failed": ["<when red: each suite or check that failed, by the name the codebase's gate gives it>"]}} ` +
+    `("unmerged" is an empty list when everything landed${check.sweep ? '; "sweep" is this sweep\'s id, exactly as given' : ''}). The loop waits for this report before it moves on.`
   )
 }
 
@@ -1151,6 +1199,10 @@ export interface TipCheck {
   /** A failed-suites sweep: the suites the red tip's last report named, and what it said. */
   failed?: string[]
   failedSummary?: string
+  /** The sweep's id (its dispatch time), echoed in its report so a replaced sweep's report is told apart. */
+  sweep?: string
+  /** A re-sweep: the herdr agent of the silent sweep it replaces, still working (settleReplacedSweep). */
+  earlierSweep?: string
 }
 
 /**
@@ -1227,8 +1279,25 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
 export function recordMergeReport(project: Project, raw: unknown, tip: string | null = null): AutoLoop {
   const auto = project.auto
   const sweeping = auto?.enabled && isMergePhase(auto.phase) && !!auto.mergeDispatchedAt
+  const said = raw && typeof raw === 'object' && typeof (raw as { sweep?: unknown }).sweep === 'string' ? (raw as { sweep: string }).sweep.trim() : ''
+  // A sweep whose run is over (turned off, Unlock & stop) or past it: nothing
+  // waits on its report any more, but it is still the tip's last check — kept
+  // as the tip's gate, so the mark it left (`sweepOut`) doesn't hold every
+  // later run's push. By its id; a report with none only while the run is off.
+  const out = auto?.tipGate?.sweepOut ?? ''
+  if (auto && !sweeping && out && (said ? said === out : !auto.enabled)) {
+    const report = coerceMergeReport(raw) ?? { unmerged: [] }
+    if (report.verify) report.verify.scope = auto.tipGate!.sweepOutLevel || 'full'
+    auto.tipGate = tipGateAfter(auto.tipGate, report, tip, now())
+    project.updatedAt = auto.tipGate.at
+    return auto
+  }
   if (!auto || !sweeping) {
     throw createError({ statusCode: 409, statusMessage: `no auto-loop merge sweep is waiting on a report for ${project.key}` })
+  }
+  // Retry step sent a new sweep after this one went silent: the loop waits on that one's report, not this.
+  if (said && said !== auto.mergeDispatchedAt) {
+    throw createError({ statusCode: 409, statusMessage: `this report is from a merge sweep that was replaced (it went out at ${said}); the sweep out now went out at ${auto.mergeDispatchedAt}, and its report is the one ${project.key}'s loop waits for — stop here` })
   }
   if (auto.mergeReportedAt) return auto
   auto.mergeReportedAt = now()
@@ -1313,7 +1382,7 @@ async function dispatchSlice(projectId: string) {
     if (!auto.enabled || auto.paused || auto.sliceDispatchedAt || auto.phase !== 'slice-reporting') return false
     // The slice: every step the plan has run since the last report.
     const since = auto.planLog.filter((r) => !auto.lastSliceDoc || r.endedAt > sliceReportedAt(auto, store))
-    const tickets = [...new Set(since.flatMap((r) => [...r.tickets, ...r.fixTickets]))]
+    const tickets = [...new Set(since.flatMap(recordTickets))]
     const reviews = [...new Set(since.flatMap((r) => [r.reviewKey, r.archReviewKey ?? null]).filter((k): k is string => !!k))]
     prompt = sliceReportPrompt({
       project: p,

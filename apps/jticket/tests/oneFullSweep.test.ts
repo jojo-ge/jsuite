@@ -8,12 +8,16 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   advancePlan,
   coerceAutoLoop,
+  enterFinalReview,
+  finalOwesGate,
+  gateWaitsForRunEnd,
   coerceTipVerify,
   enterGateSweep,
   fullSweepAhead,
   gateSwept,
   newAutoLoop,
   owesGateSweep,
+  pickUpStrays,
   planStep,
   shipBlocker,
   sweepVerify,
@@ -58,7 +62,8 @@ const project = (auto: AutoLoop) => ({ id: 'p1', key: 'PROJ-112', auto }) as any
 describe('a tip-red fix merge asks for only the failed suites plus check', () => {
   // implement, merge, implement, merge, review
   const p = plan(['implement', 'merge', 'implement', 'merge', 'review'])
-  const fixMerge = (patch: Partial<AutoLoop>) => running(p, { phase: 'merging-fixes', tipRounds: 1, ...patch })
+  const redTip: TipGate = { tip: 'sha-red', status: 'red', scope: 'full', summary: 'e2e: 1 failed', failed: ['e2e'], at: AT, sweepOut: '' }
+  const fixMerge = (patch: Partial<AutoLoop>) => running(p, { phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: redTip, ...patch })
 
   it('while a full sweep is still to come in the plan — a later merge, or a review', () => {
     expect(fullSweepAhead(p, 1)).toBe(true)
@@ -72,15 +77,34 @@ describe('a tip-red fix merge asks for only the failed suites plus check', () =>
 
   it('the run\'s last merge runs the full gate', () => {
     // The plan's last merge, nothing after it.
-    expect(sweepVerify(running(plan(['implement', 'merge']), { phase: 'merging-fixes', tipRounds: 1, cursor: 1 }))).toBe('full')
+    expect(sweepVerify(running(plan(['implement', 'merge']), { phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: redTip, cursor: 1 }))).toBe('full')
     // A review step's own fix merge went red and nothing follows: its fix merge is the last one.
     expect(sweepVerify(fixMerge({ cursor: 4 }))).toBe('full')
     // The review's own fix merge (no red tip yet) stays full.
-    expect(sweepVerify(fixMerge({ cursor: 4, tipRounds: 0 }))).toBe('full')
+    expect(sweepVerify(fixMerge({ cursor: 4, tipRounds: 0, tipRound: false }))).toBe('full')
     // The plain loop never knows a later loop is coming: full.
-    expect(sweepVerify(running(null, { phase: 'merging-fixes', tipRounds: 1 }))).toBe('full')
+    expect(sweepVerify(running(null, { phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: redTip }))).toBe('full')
     // Stop after this step: the run ships this tip.
     expect(sweepVerify(fixMerge({ cursor: 1, stopRequested: true }))).toBe('full')
+  })
+
+  // PROJ-114's review: the level came from the step-wide tipRounds, so once a
+  // step had one tip-red round every later fix merge in it — the review's own
+  // held same-file fixes, a strays round — ran 'failed' with no suite named.
+  it('decides from what this sweep merges, not from the rounds the step went through', () => {
+    const review = plan(['implement', 'merge', 'review', 'merge'])
+    const after = (patch: Partial<AutoLoop>) => running(review, { phase: 'merging-fixes', cursor: 2, tipRounds: 1, ...patch })
+    // The tip-red round's own merge: failed, a later merge carries the gate.
+    expect(sweepVerify(after({ tipRound: true, tipGate: redTip }))).toBe('failed')
+    // The tip went green; then the held review fixes go out in a round of their own → full.
+    const green: TipGate = { ...redTip, status: 'green', failed: [] }
+    expect(sweepVerify(after({ tipRound: false, tipGate: green }))).toBe('full')
+    // A tip round whose red report named no suite has nothing to narrow to → full.
+    expect(sweepVerify(after({ tipRound: true, tipGate: { ...redTip, failed: [] } }))).toBe('full')
+    // Strays joining a tip round: their PRs are no tip fix → full.
+    expect(sweepVerify(after({ ...pickUpStrays(running(review, { phase: 'fixing', cursor: 2, tipRound: true, tipGate: redTip }), ['T-50'], AT), phase: 'merging-fixes' }))).toBe('full')
+    // …and it survives the disk.
+    expect(coerceAutoLoop(JSON.parse(JSON.stringify(after({ tipRound: true }))))!.tipRound).toBe(true)
   })
 
   it('the instruction names the failed suites and the check, and no other suite', () => {
@@ -120,8 +144,10 @@ describe('a tip-red fix merge asks for only the failed suites plus check', () =>
 })
 
 describe('a run whose review files no fix tickets gets one full sweep on the reviewed tip before it ships', () => {
-  // implement, merge (light: the review reads it), review
-  const p = plan(['implement', 'merge', 'review'])
+  // implement, merge (light: the review reads it), review, gate — the review is
+  // not the plan's last step, so its gate sweep goes out in the step (a last
+  // review's waits for the run's end: TICK-1331, below).
+  const p = plan(['implement', 'merge', 'review', 'gate'])
   const reviewed = (patch: Partial<AutoLoop> = {}) =>
     running(p, { phase: 'reviewing', cursor: 2, reviewRequestedAt: AT, reviewKey: 'R-1', baseSha: 'sha-base', ungated: ['PR-1'], ...patch })
   const clean = world({ review: { status: 'ticketed', ticketKeys: [] } })
@@ -225,7 +251,7 @@ describe('every shipped tip has one green full sweep in its merge reports', () =
   })
 
   it('a plan whose last merge a review reads: light, then the gate sweep — the tip ships on the full one', () => {
-    const p = plan(['implement', 'merge', 'review'])
+    const p = plan(['implement', 'merge', 'review', 'gate'])
     const prs: AutoWorldPr[] = [{ key: 'PR-1', ticketKey: 'T-1', status: 'merged' }]
     // The merge step: light.
     let auto = recordMergeReport(project(running(p, { phase: 'merging', cursor: 1, prs: ['PR-1'], mergeDispatchedAt: AT, mergeVerify: sweepVerify(running(p, { cursor: 1 })) })), report('green', 'full'), 'sha-tip')
@@ -335,5 +361,65 @@ describe('a plan run that ends between steps on a light-checked tip gets one gat
 
   it('mid-plan, with no stop, nothing changes: the next step runs', () => {
     expect(planStep(running(p, { phase: 'idle', cursor: 2, ungated: ['PR-1'] }), world({ tickets: [{ key: 'T-3', status: 'todo', frontier: true, hitl: false, claimed: false }] }))).toMatchObject({ kind: 'enterSlice' })
+  })
+})
+
+// TICK-1331: a plan ending on a review that leaves nothing to merge ran its
+// gate sweep on the reviewed tip, and then the whole-build final review began —
+// whose fix merge ran a second full sweep. The gate now waits for the run's end
+// and rides into the final review.
+describe('a plan\'s last review defers its gate sweep past the final review', () => {
+  const p = plan(['implement', 'merge', 'review'])
+  const done = { key: 'T-1', status: 'done', frontier: false, hitl: false, claimed: false } as const
+  const clean = world({ tickets: [done], review: { status: 'ticketed', ticketKeys: [] } })
+  const reviewed = running(p, { phase: 'reviewing', cursor: 2, reviewRequestedAt: AT, reviewKey: 'R-1', baseSha: 'sha-base', ungated: ['PR-1'], checkpoints: { start: 'sha-0' } })
+  const past = () => advancePlan(reviewed, AT, 'sha-tip')
+  const finalRun = () => enterFinalReview(past(), { kind: 'enterFinalReview', base: 'sha-base', report: true }, AT)
+  const green = report('green', 'full')
+
+  it('the last review files nothing: no gate sweep in the step — the run\'s end decides, the gate still owed', () => {
+    expect(gateWaitsForRunEnd(reviewed)).toBe(true)
+    expect(planStep(reviewed, clean)).toMatchObject({ kind: 'nextPlanStep' })
+    // …and HITL-only findings, the same.
+    const fixing = running(p, { phase: 'fixing', cursor: 2, fixTickets: ['T-7'], ungated: ['PR-1'], prChecks: 2, prCheckAt: AT })
+    expect(planStep(fixing, world({ tickets: [{ key: 'T-7', status: 'todo', frontier: true, hitl: true, claimed: false }], now: T0 + 60_000 }))).toMatchObject({ kind: 'nextPlanStep' })
+    expect(past()).toMatchObject({ cursor: 3, ungated: ['PR-1'] })
+  })
+
+  it('past the last step, the final review starts first and carries the owed gate', () => {
+    expect(planStep(past(), world({ tickets: [done], base: 'sha-base' }))).toEqual({ kind: 'enterFinalReview', base: 'sha-base', report: true })
+    expect(finalRun()).toMatchObject({ phase: 'arch-reviewing', plan: null, ungated: ['PR-1'], endSweep: false })
+  })
+
+  it('a final review that files fixes runs exactly one full sweep: its fix merge', () => {
+    const merging: AutoLoop = { ...finalRun(), phase: 'merging-fixes', fixTickets: ['T-7'], prs: ['PR-7'], mergeDispatchedAt: AT }
+    expect(sweepVerify(merging)).toBe('full')
+    const reported = recordMergeReport(project({ ...merging, mergeVerify: 'full' }), green, 'sha-fixed')
+    expect(reported.ungated).toEqual([])
+    const after = world({ tickets: [done, { ...done, key: 'T-7' }], prs: [{ key: 'PR-7', ticketKey: 'T-7', status: 'merged' }] })
+    expect(planStep(reported, after)).toMatchObject({ kind: 'finishFinalReview' })
+    expect(shipBlocker(reported.tipGate, 'sha-fixed')).toBeNull()
+  })
+
+  it('a final review that files nothing gets one gate sweep before the outcome report and push, and shipBlocker lets it through', () => {
+    const reviewing: AutoLoop = { ...finalRun(), phase: 'reviewing', reviewRequestedAt: AT, reviewKey: 'R-final', tipGate: { tip: 'sha-tip', status: 'green', scope: 'light', summary: '', failed: [], at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '' } }
+    expect(finalOwesGate(reviewing)).toBe(true)
+    expect(planStep(reviewing, clean)).toEqual({ kind: 'gateSweep', end: true })
+    expect(shipBlocker(reviewing.tipGate, 'sha-tip')).toContain('no full gate')
+    const out = { ...enterGateSweep(reviewing, { kind: 'gateSweep', end: true }, AT), mergeDispatchedAt: AT }
+    expect(sweepVerify(out)).toBe('full')
+    expect(planStep({ ...out, mergeDispatchedAt: '' }, clean)).toEqual({ kind: 'dispatchMerge', prs: [] })
+    const reported = recordMergeReport(project({ ...out, mergeVerify: 'full' }), green, 'sha-tip')
+    // Once: the report is in, and the review ends — on to the outcome report.
+    expect(planStep(reported, clean)).toMatchObject({ kind: 'finishFinalReview', then: 'report' })
+    expect(shipBlocker(reported.tipGate, 'sha-tip')).toBeNull()
+  })
+
+  it('with no final review to follow, the gate sweep runs between steps at the run\'s end, as before', () => {
+    // An open AFK ticket left: no final review is due.
+    const open = { key: 'T-9', status: 'todo', frontier: true, hitl: false, claimed: false } as const
+    expect(planStep(past(), world({ tickets: [done, open], base: 'sha-base' }))).toEqual({ kind: 'gateSweep', end: true })
+    // A stop after the review: its gate sweep goes out in the step, as before.
+    expect(planStep({ ...reviewed, stopRequested: true }, clean)).toEqual({ kind: 'gateSweep' })
   })
 })

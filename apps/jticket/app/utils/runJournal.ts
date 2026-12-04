@@ -155,6 +155,7 @@ function stepRecordData(r: PlanStepRecord): Record<string, unknown> {
     skipped: r.skipped,
     tickets: r.tickets,
     fixTickets: r.fixTickets,
+    strays: r.strays ?? [],
     prs: r.prs,
     reviewKey: r.reviewKey,
     archReviewKey: r.archReviewKey ?? null,
@@ -199,7 +200,7 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
     // A plan run's steps are folded into its history record as it ends.
     // (A final review's record is not a loop: `final-review-finished` says it.)
     if (last && !last.final && (last.startedAt !== prev?.startedAt || last.endedAt !== prev?.endedAt)) {
-      ev('loop-finished', { loop: last.loop, data: { tickets: last.tickets, fixTickets: last.fixTickets, forced: last.forced ?? [], reviewKey: last.reviewKey, startedAt: last.startedAt, endedAt: last.endedAt, ms: msBetween(last.startedAt, last.endedAt) } }, before!)
+      ev('loop-finished', { loop: last.loop, data: { tickets: last.tickets, fixTickets: last.fixTickets, strays: last.strays ?? [], forced: last.forced ?? [], reviewKey: last.reviewKey, startedAt: last.startedAt, endedAt: last.endedAt, ms: msBetween(last.startedAt, last.endedAt) } }, before!)
     }
     finalEnded(before)
     // The push that ended it (rollupPr.ts) lands in the same save as the end — or its refusal, with why.
@@ -250,7 +251,7 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   const prevRec = b?.history.at(-1)
   if (b && lastRec && !lastRec.final && (lastRec.startedAt !== prevRec?.startedAt || lastRec.endedAt !== prevRec?.endedAt)) {
     // A plan handing over to its final review: the record is the plan's, not the review's first phase's.
-    ev('loop-finished', { loop: lastRec.loop, data: { tickets: lastRec.tickets, fixTickets: lastRec.fixTickets, forced: lastRec.forced ?? [], reviewKey: lastRec.reviewKey, startedAt: lastRec.startedAt, endedAt: lastRec.endedAt, ms: msBetween(lastRec.startedAt, lastRec.endedAt) } }, finalStarted ? b : after)
+    ev('loop-finished', { loop: lastRec.loop, data: { tickets: lastRec.tickets, fixTickets: lastRec.fixTickets, strays: lastRec.strays ?? [], forced: lastRec.forced ?? [], reviewKey: lastRec.reviewKey, startedAt: lastRec.startedAt, endedAt: lastRec.endedAt, ms: msBetween(lastRec.startedAt, lastRec.endedAt) } }, finalStarted ? b : after)
   }
   if (finalStarted) ev('final-review-started', { detail: after.final!.base, data: { base: after.final!.base, after: after.final!.after, report: after.final!.report } })
   finalEnded(b)

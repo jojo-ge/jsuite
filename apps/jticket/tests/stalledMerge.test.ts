@@ -10,6 +10,7 @@ import {
   coerceShipped,
   newAutoLoop,
   planStep,
+  replacedSweepAction,
   retryStep,
   shipBlocker,
   sweepOutGate,
@@ -182,12 +183,51 @@ describe('the run does not ship while the tip\'s last merge report is not green'
     // PROJ-78 by another road: stalled, then Unlock & stop and Continue plan, whose merge step finds no open PR and is skipped.
     const out = sweepOutGate(gate({ status: 'green', tip: 'sha-before' }), iso(5))
     expect(out).toMatchObject({ status: 'green', tip: 'sha-before', sweepOut: iso(5) })
-    expect(shipBlocker(out, 'sha-after-the-sweep-merged')).toBe(`a merge sweep went out at ${iso(5)} and never reported its tip check`)
+    expect(shipBlocker(out, 'sha-after-the-sweep-merged')).toBe(`a merge sweep went out at ${iso(5)} and never reported its tip check, and the tip has moved since — the next merge sweep's report clears this, or the Pull requests tab pushes it anyway`)
     expect(shipBlocker(sweepOutGate(null, iso(5)), null)).toContain('never reported')
     // Its report settles it.
     const settled = tipGateAfter(out, { unmerged: [], verify: { status: 'green', scope: 'full', summary: 'gate', tickets: [] } }, 'sha-after-the-sweep-merged', iso(50))
     expect(settled.sweepOut).toBe('')
     expect(shipBlocker(settled, 'sha-after-the-sweep-merged')).toBeNull()
+  })
+
+  // PROJ-114's review: nothing cleared sweepOut once its run was off — its late
+  // report was a 409 — so every later run that sent no sweep of its own
+  // refused to push, whatever had happened to the tip since.
+  it('a sweep left out holds only a tip it may have moved: on the tip it went out from, the report before it stands', () => {
+    const out = sweepOutGate(gate({ status: 'green', tip: 'sha-before' }), iso(5), 'sha-before', 'full')
+    expect(out).toMatchObject({ sweepOut: iso(5), sweepOutTip: 'sha-before', sweepOutLevel: 'full' })
+    // It merged nothing: the green full report on that tip ships it.
+    expect(shipBlocker(out, 'sha-before')).toBeNull()
+    // A red report on that tip still holds it, as any red report does.
+    expect(shipBlocker(sweepOutGate(gate({ tip: 'sha-before' }), iso(5), 'sha-before'), 'sha-before')).toContain('red')
+    // It may have merged: held (PROJ-78), and an unread start tip holds whatever the tip.
+    expect(shipBlocker(out, 'sha-after')).toContain('never reported')
+    expect(shipBlocker(sweepOutGate(gate({ status: 'green', tip: 'sha-before' }), iso(5)), 'sha-before')).toContain('never reported')
+    // …and a new run carries it, through the disk.
+    const back = coerceAutoLoop(JSON.parse(JSON.stringify(newAutoLoop(iso(20), { ...newAutoLoop(AT), tipGate: out }))))!
+    expect(back.tipGate).toMatchObject(out)
+  })
+
+  it('a late report from a sweep whose run is over is kept as the tip\'s gate, which clears its mark', () => {
+    clock = iso(60)
+    const off = { ...newAutoLoop(AT), enabled: false, tipGate: sweepOutGate(gate({ status: 'green', tip: 'sha-before' }), iso(5), 'sha-before', 'light') }
+    // By its id — or with none, since the run is off.
+    for (const body of [{ sweep: iso(5) }, {}]) {
+      const auto = recordMergeReport(project(structuredClone(off)), { ...body, unmerged: [], verify: { status: 'green', scope: 'full', summary: 'lint, typecheck', tickets: [] } }, 'sha-after')
+      // Stamped with the level it was asked for, not the session's word.
+      expect(auto.tipGate).toMatchObject({ tip: 'sha-after', status: 'green', scope: 'light', sweepOut: '', sweepOutTip: '' })
+      expect(auto.enabled).toBe(false)
+    }
+    // Another sweep's id is not this one's.
+    expect(() => recordMergeReport(project(structuredClone(off)), { sweep: iso(4), unmerged: [] }, 'sha-after')).toThrow(/no auto-loop merge sweep/)
+    // A later run that is on and sweeping waits for its own sweep: the old id is refused.
+    const later = { ...sweeping(), tipGate: sweepOutGate(null, AT, 'sha-x') }
+    expect(() => recordMergeReport(project(later), { sweep: iso(5), unmerged: [] }, 'sha-after')).toThrow(/replaced/)
+    // A later run that is on but not sweeping takes the old sweep's report by its id.
+    const implementing = { ...loop({ phase: 'implementing' }), tipGate: off.tipGate }
+    expect(recordMergeReport(project(structuredClone(implementing)), { sweep: iso(5), unmerged: [], verify: { status: 'red', summary: 'x', tickets: [] } }, 'sha-after').tipGate).toMatchObject({ status: 'red', sweepOut: '' })
+    expect(() => recordMergeReport(project(structuredClone(implementing)), { unmerged: [] }, 'sha-after')).toThrow(/no auto-loop merge sweep/)
   })
 
   it('a sweep that ran no check on a tip already seen green leaves it green; on a new tip, or after red, it holds', () => {
@@ -203,7 +243,7 @@ describe('the run does not ship while the tip\'s last merge report is not green'
   it('the merge report is kept as the tip\'s gate — past its phase, and into the next run', () => {
     clock = iso(10)
     const reported = recordMergeReport(project(sweeping()), { unmerged: [], verify: { status: 'red', summary: 'unit: 2 failed', tickets: ['T-9'] } }, 'sha-tip')
-    expect(reported.tipGate).toEqual({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], at: iso(10), sweepOut: '' })
+    expect(reported.tipGate).toEqual({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], at: iso(10), sweepOut: '', sweepOutTip: '', sweepOutLevel: '' })
     // A report with no tip check is no check.
     expect(recordMergeReport(project(sweeping()), { unmerged: [] }, 'sha-tip').tipGate).toMatchObject({ status: 'none' })
     // The next run on the same branch starts from it, and it survives the disk.
@@ -257,5 +297,48 @@ describe('the run does not ship while the tip\'s last merge report is not green'
   it('a tip-red pause says the run\'s end won\'t push it', () => {
     const red = loop({ phase: 'merging-fixes', prs: ['PR-478'], mergeDispatchedAt: AT, mergeReportedAt: AT, tipRounds: 2, mergeReport: { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'x', tickets: ['T-9'] } } })
     expect((planStep(red, world({ prs: merged, tickets: [fixTicket] })) as any).detail).toContain("the run's end won't push a red tip")
+  })
+})
+
+// TICK-1327: Retry step on a stalled sweep sent a new one and never looked at
+// the old, so two full gates could run on one branch at once, and whichever
+// report landed first was taken as the new sweep's.
+describe('a re-dispatched sweep and the silent one it replaces', () => {
+  it('the old sweep: closed when stopped, flagged to the new one while working, left alone when gone or unknown', () => {
+    for (const status of ['idle', 'done', 'blocked']) expect(replacedSweepAction(status)).toBe('close')
+    expect(replacedSweepAction('working')).toBe('warn')
+    expect(replacedSweepAction('gone')).toBe('none')
+    expect(replacedSweepAction(undefined)).toBe('none')
+    expect(replacedSweepAction(null)).toBe('none')
+  })
+
+  it('Retry keeps who the old sweep ran as, for the re-sweep to look at; a new phase forgets it', () => {
+    const paused = stall({ ...sweeping(), mergeAgent: 'merge-proj-58', mergePane: 'p-7' })
+    const resumed = retryStep(paused, { tickets: [] }, iso(220))
+    expect(resumed).toMatchObject({ resweep: true, mergeDispatchedAt: '', mergeAgent: 'merge-proj-58', mergePane: 'p-7' })
+    expect(coerceAutoLoop(JSON.parse(JSON.stringify(resumed)))).toMatchObject({ mergeAgent: 'merge-proj-58', mergePane: 'p-7' })
+    expect(newAutoLoop(AT, resumed)).toMatchObject({ mergeAgent: '', mergePane: '' })
+  })
+
+  it('the hand-off carries the sweep\'s id for its report, and names an old sweep still working', () => {
+    const text = mergeReportInstruction('PROJ-58', { level: 'full', resweep: true, sweep: iso(220), earlierSweep: 'merge-proj-58' })
+    expect(text).toContain(`{"sweep": "${iso(220)}", "unmerged": [`)
+    expect(text).toContain('herdr agent merge-proj-58) is still working')
+    expect(text).toContain('wait for it to finish rather than start a second one beside it')
+    expect(text).not.toContain('\n')
+    // No old sweep working, no id: neither is said.
+    const plain = mergeReportInstruction('PROJ-58', { level: 'full' })
+    expect(plain).not.toContain('"sweep"')
+    expect(plain).not.toContain('still working')
+  })
+
+  it('a report from the replaced sweep is refused, the new sweep\'s is taken, and one with no id as before', () => {
+    clock = iso(300)
+    const resent = { ...sweeping(), mergeDispatchedAt: iso(220), resweep: true }
+    expect(() => recordMergeReport(project(structuredClone(resent)), { sweep: AT, unmerged: [], verify: { status: 'green', summary: 'gate', tickets: [] } }, 'sha-merged')).toThrow(/replaced/)
+    expect(resent.mergeReportedAt).toBe('')
+    const taken = recordMergeReport(project(structuredClone(resent)), { sweep: iso(220), unmerged: [], verify: { status: 'red', summary: 'e2e', tickets: ['T-9'] } }, 'sha-merged')
+    expect(taken).toMatchObject({ mergeReportedAt: iso(300), mergeReport: { verify: { status: 'red' } }, resweep: false })
+    expect(recordMergeReport(project(structuredClone(resent)), { unmerged: [] }, 'sha-merged').mergeReportedAt).toBe(iso(300))
   })
 })
