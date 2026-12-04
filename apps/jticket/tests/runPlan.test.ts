@@ -320,8 +320,8 @@ describe('plan transitions', () => {
 describe('claimVerdict — run plans', () => {
   it('refuses HITL tickets, and makes blocked ones wait', () => {
     const st = running(plan(), { orchestration: { mode: 'orchestrated', model: 'opus', effort: 'high', budget: 2, orchestrators: 1 }, phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3', 'T-4'] })
-    expect(claimVerdict(st, { tickets: [t('T-1', { hitl: true })] }, 'T-1')).toMatchObject({ ok: false, wait: false })
-    expect(claimVerdict(st, { tickets: [t('T-2', { frontier: false })] }, 'T-2')).toMatchObject({ ok: false, wait: true })
+    expect(claimVerdict(st, { tickets: [t('T-1', { hitl: true })], prs: [] }, 'T-1')).toMatchObject({ ok: false, wait: false })
+    expect(claimVerdict(st, { tickets: [t('T-2', { frontier: false })], prs: [] }, 'T-2')).toMatchObject({ ok: false, wait: true })
   })
 })
 

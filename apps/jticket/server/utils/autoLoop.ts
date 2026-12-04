@@ -19,6 +19,7 @@ import {
   coerceMergeReport,
   claimVerdict,
   coerceOrchestration,
+  fileHolds,
   currentPlanStep,
   effectiveOrchestration,
   enterSlice,
@@ -97,7 +98,7 @@ import { sliceReportPrompt } from './sliceReport'
 import { outcomeDocOf } from '../../app/utils/graphs'
 import { projectTypeNoun } from '../../app/utils/projectType'
 import { planProblems, type Effort, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan, type Runner } from '../../app/utils/runPlan'
-import { releasedFindingLabels } from '../../app/utils/reviewFindings'
+import { isFindingTicket, releasedFindingLabels, ticketFindingOf } from '../../app/utils/reviewFindings'
 import { prReviewRunState } from '../../app/utils/prReview'
 
 /** Consensus reviews are two reviewers: a finding both raise is worth a fix ticket. */
@@ -250,21 +251,30 @@ function resolveAgent(key: string, recorded: string | undefined, byName: Map<str
   return !mine.length && recorded ? 'gone' : null
 }
 
+/** A review finding ticket's file (its record, else its **Where:** line) — what fileHolds orders fix tickets by. */
+function findingFile(t: Ticket): string | undefined {
+  return isFindingTicket(t) ? ticketFindingOf(t).file : undefined
+}
+
 /** The synchronous half of the world: tickets and PRs, straight off the store. */
 export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tickets' | 'prs'> {
   const all = store.tickets
   const mine = all.filter((t) => t.projectId === project.id)
   const keyOf = new Map(mine.map((t) => [t.id, t.key]))
   return {
-    tickets: mine.map((t) => ({
-      key: t.key,
-      status: t.status,
-      frontier: ticketIsFrontier(t, all, project.share),
-      hitl: heldFromAgents(project.mode, t),
-      claimed: !!t.assignee,
-      paused: t.labels.includes('paused'),
-      createdAt: t.createdAt,
-    })),
+    tickets: mine.map((t) => {
+      const file = findingFile(t)
+      return {
+        key: t.key,
+        status: t.status,
+        frontier: ticketIsFrontier(t, all, project.share),
+        hitl: heldFromAgents(project.mode, t),
+        claimed: !!t.assignee,
+        paused: t.labels.includes('paused'),
+        createdAt: t.createdAt,
+        ...(file ? { file } : {}),
+      }
+    }),
     prs: store.prs
       .filter((p) => keyOf.has(p.ticketId))
       .map((p) => ({ key: p.key, ticketKey: keyOf.get(p.ticketId)!, status: p.status })),
@@ -1711,7 +1721,7 @@ export async function claimForOrchestrator(projectId: string, key: string, orche
     if (!v.ok || v.again) return false
     auto.dispatched = { ...auto.dispatched, [key]: now() }
   })
-  const v = out.verdict ?? claimVerdict(null, { tickets: [] }, key)
+  const v = out.verdict ?? claimVerdict(null, { tickets: [], prs: [] }, key)
   if (!v.ok) throw createError({ statusCode: v.status, statusMessage: v.message, data: { wait: v.wait } })
 
   await ensureTicketBranch(key)
@@ -1759,6 +1769,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
     throw createError({ statusCode: 400, statusMessage: `orchestrator must be 1…${count}` })
   }
   const orch = new Set(orchestratedKeys(auto, phaseTickets(auto)))
+  const holds = fileHolds(auto, storeWorld(store, project))
   const tickets = phaseTickets(auto).map((k) => {
     const t = store.tickets.find((x) => x.key === k && x.projectId === project.id)
     const status = t?.status ?? 'done'
@@ -1774,7 +1785,9 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
       orchestrator: slot === null ? null : slot + 1,
       // 'human' = HITL: not yours to claim; the loop waits for the human to
       // finish it. 'solo' = the loop runs it as its own agent beside you.
-      // 'other' = another orchestrator's — not yours either.
+      // 'other' = another orchestrator's — not yours either. 'held' = a fix
+      // on the same file as an earlier one that hasn't merged: it goes out
+      // in the next fix round, never this one — don't claim it or wait on it.
       state: done
         ? 'finished'
         : solo
@@ -1785,7 +1798,9 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
               ? 'in-flight'
               : t && heldFromAgents(project.mode, t)
                 ? 'human'
-                : 'waiting',
+                : holds.has(k)
+                  ? 'held'
+                  : 'waiting',
     }
   })
   const own = mine === undefined ? tickets : tickets.filter((t) => t.orchestrator === mine + 1)

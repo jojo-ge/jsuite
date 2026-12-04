@@ -180,6 +180,31 @@ nothing else:
 Agreed by every reviewer in review [<title>](https://jticket.local/reviews/<key>) — reports: [reviewer 1](https://jticket.local/e/<docKey1>) · [reviewer 2](https://jticket.local/e/<docKey2>).
 ```
 
+**Group them before you hand them back.** Each finding becomes one fix
+ticket, and fix tickets on one file collide: run side by side they 409 at
+the merge, and the merge session ends up writing code that no implementer or
+reviewer saw. So, with the agreed in-scope findings in hand:
+
+1. Sort them by the file in their **Where:** line.
+2. Findings on the **same function** (method, hook, composable, component)
+   become **one** finding:
+   the clearest title covering all of them, the highest severity among them,
+   the `file` and `line` of the first, and a description whose **Failure
+   scenario** section lists every one of them, each as its own bullet (with
+   its line), so the one implementer fixes them all. Keep each reviewer's
+   words under **How each reviewer put it**. When one of them matched an
+   open finding ticket, send that ticket's `ticketKey`; when several matched
+   different open tickets, keep those findings apart — one per ticket.
+3. **Doc-only and comment-only findings** — a stale doc, a wrong comment, a
+   misleading name in prose — become **one** finding together, whatever
+   files they sit in: category `docs`, the highest severity among them, the
+   `file` and `line` of the first, and a description listing each one with
+   its own **Where:**.
+4. Findings in different functions of the same file stay separate. The loop
+   orders them for you: a fix ticket whose `file` matches an earlier one's
+   goes out only after that one has merged, so it branches from the new tip.
+   Never set `blockedBy` for that — the loop does the ordering.
+
 No agreed in-scope findings → nothing to hand back here.
 
 ### 3a. Out-of-scope findings → the follow-ups project

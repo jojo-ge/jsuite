@@ -1297,6 +1297,8 @@ export interface AutoWorldTicket {
   paused?: boolean
   /** When it was filed — a ticket filed since the run started may be a stray (strayTickets). Left out = never one. */
   createdAt?: string
+  /** A review finding's file (`finding.file`) — fix tickets on one file run one after another (fileHolds). Left out = none. */
+  file?: string
 }
 
 export interface AutoWorldPr {
@@ -1485,8 +1487,12 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
     case 'arch-fixing': {
       const keys = phaseTickets(state)
       const pending = keys.filter((k) => !finished(ticket(k)))
+      // A fix ticket on the same file as an earlier one waits for that one to
+      // merge: this round neither runs nor waits on it, and the merge sweep
+      // sends it out in the next (fileHolds).
+      const holds = fileHolds(state, world)
       // A run plan's HITL tickets are the human's: waited on, never dispatched.
-      const afk = pending.filter((k) => !ticket(k)?.hitl)
+      const afk = pending.filter((k) => !ticket(k)?.hitl && !holds.has(k))
       // Who runs what: the orchestrators' tickets, and everyone else's own agent — side by side.
       const orch = orchestratedKeys(state, afk)
       const solo = afk.filter((k) => !orch.includes(k))
@@ -1515,6 +1521,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
           human.length ? `waiting on you for ${human.join(', ')} (HITL)` : '',
           queued.length ? `${queued.join(', ')} queued — ${queued.length === 1 ? 'starts' : 'start'} as a session frees` : '',
           held.length ? `${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} blocked or claimed — dispatched once free` : '',
+          holds.size ? fileHoldNote(holds) : '',
         ].filter(Boolean).join('; ')
         return { kind: 'wait', pending, ...(note ? { note } : {}) }
       }
@@ -1585,6 +1592,10 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
           return { kind: 'enterFix', tickets: red, tip: true }
         }
       }
+      // Fix tickets held for an earlier fix on the same file (fileHolds): that
+      // one has landed now, so they go out in a new round from this tip.
+      const later = state.phase === 'merging' ? [] : fixesLeft(state, world)
+      if (later.length) return { kind: 'enterFix', tickets: later }
       // A stop was asked after this sweep went out narrower than full: the run
       // ends on this tip, so it gets the full gate first (once — a gate sweep
       // that could not run doesn't go round again).
@@ -2499,6 +2510,72 @@ export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, so
   return { ready: eligible.slice(0, free), queued: eligible.slice(free) }
 }
 
+/** Why a fix ticket waits: an earlier fix on the same file that has not landed. */
+export interface FileHold {
+  holder: string
+  file: string
+}
+
+const normalizeFindingPath = (file: string | undefined) => (file ?? '').trim().replace(/^\.\//, '')
+
+/**
+ * Fix tickets that change the same file run one after another (TICK-1309).
+ * In a fixing phase, an AFK fix ticket whose finding names the same file as
+ * another that has not landed — still open, or finished with its PR still
+ * open — is held, so it branches from the tip that one's merge leaves
+ * instead of beside it: two fixes on one file side by side are a 409 at the
+ * merge, and the merge session then writes code no implementer or reviewer
+ * saw. Which one goes first: a ticket already dispatched or in progress
+ * holds its file (it is running and is never held), else the lowest key. A
+ * HITL ticket holds nothing (the human's decision never holds the AFK
+ * fixes), nor does one finished with no PR. A held ticket is neither
+ * dispatched nor claimable: the round merges what it has, and the sweep
+ * sends what is left out in a new round (fixesLeft). Any other phase holds
+ * nothing.
+ */
+export function fileHolds(state: Pick<AutoLoop, 'phase' | 'fixTickets' | 'dispatched'>, world: Pick<AutoWorld, 'tickets' | 'prs'>): Map<string, FileHold> {
+  const holds = new Map<string, FileHold>()
+  if (state.phase !== 'fixing' && state.phase !== 'arch-fixing') return holds
+  const prOpen = (k: string) => world.prs.some((p) => p.ticketKey === k && !landed(p))
+  const onFile = [...new Set(state.fixTickets)]
+    .sort(byKey)
+    .flatMap((key) => {
+      const t = world.tickets.find((x) => x.key === key)
+      const file = normalizeFindingPath(t?.file)
+      if (!t || !file || t.hitl || t.status === 'merged' || (finished(t) && !prOpen(key))) return []
+      return [{ key, file, running: t.status !== 'todo' || !!state.dispatched[key] }]
+    })
+  const holderOf = new Map<string, string>()
+  // Running tickets claim their file first; then the rest, in key order.
+  for (const { key, file, running } of [...onFile.filter((x) => x.running), ...onFile.filter((x) => !x.running)]) {
+    const holder = holderOf.get(file)
+    if (!holder) holderOf.set(file, key)
+    else if (!running) holds.set(key, { holder, file })
+  }
+  return holds
+}
+
+/** One line for the wait note: who waits for whom, and on which file. */
+export function fileHoldNote(holds: ReadonlyMap<string, FileHold>): string {
+  const lines = [...holds].map(([k, h]) => `${k} after ${h.holder} (${h.file})`)
+  return `${lines.join(', ')} — same file, ${holds.size === 1 ? 'goes' : 'go'} out once ${holds.size === 1 ? 'that one merges' : 'the earlier one merges'}`
+}
+
+/**
+ * After a fix round's merge sweep: its fix tickets still open that it never
+ * sent out — the ones fileHolds held for an earlier fix on the same file,
+ * which has landed now (and any HITL finding made AFK meanwhile) — for a new
+ * round from the merged tip. HITL tickets are the human's and stay out of it.
+ */
+export function fixesLeft(state: Pick<AutoLoop, 'fixTickets' | 'dispatched'>, world: Pick<AutoWorld, 'tickets'>): string[] {
+  return [...new Set(state.fixTickets)]
+    .filter((k) => {
+      const t = world.tickets.find((x) => x.key === k)
+      return !!t && t.status === 'todo' && !t.hitl && !state.dispatched[k]
+    })
+    .sort(byKey)
+}
+
 /** The phase's ticket keys (implementing / fixing), else []. */
 export function phaseTickets(state: AutoLoop): string[] {
   return state.phase === 'implementing' ? state.tickets : state.phase === 'fixing' || state.phase === 'arch-fixing' ? state.fixTickets : []
@@ -2525,7 +2602,7 @@ export type ClaimVerdict =
  * ticket already claimed is handed back again (`again`), so a repeated claim
  * is harmless.
  */
-export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<AutoWorld, 'tickets'>, key: string, orchestrator?: number): ClaimVerdict {
+export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<AutoWorld, 'tickets' | 'prs'>, key: string, orchestrator?: number): ClaimVerdict {
   const no = (status: 404 | 409, message: string, wait = false): ClaimVerdict => ({ ok: false, status, wait, message })
   if (!state?.enabled) return no(409, 'auto mode is off')
   if (state.phase !== 'implementing' && state.phase !== 'fixing' && state.phase !== 'arch-fixing') return no(409, `the loop is ${state.phase} — there is nothing to claim`)
@@ -2538,6 +2615,8 @@ export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<Aut
   if (finished(t)) return no(409, `${key} is already finished`)
   if (state.dispatched[key]) return { ok: true, again: true }
   if (t?.hitl) return no(409, `${key} is HITL — the human works it; the loop waits for them`)
+  const hold = fileHolds(state, world).get(key)
+  if (hold) return no(409, `${key} changes ${hold.file}, as ${hold.holder} does — it goes out in the next fix round, once ${hold.holder} has merged; not yours this round`)
   if (state.plan && t && !t.frontier) return no(409, `${key} is blocked or claimed by someone else — claim it once it's free`, true)
   const slot = slotOf(state, key)
   if (orchestrator !== undefined && orchestrator !== slot) {
