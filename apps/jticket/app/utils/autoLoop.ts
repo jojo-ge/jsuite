@@ -188,6 +188,7 @@
 // The state lives on the project (project.auto in jticket.json), so the loop
 // survives a restart and every change reaches the page over /api/stream.
 
+import { coerceSlotGate, type SlotGateState } from './slotGate'
 import {
   ARCH_DEFAULT,
   DEFAULT_DISPATCH,
@@ -295,6 +296,16 @@ export type AutoPauseReason =
   | 'phase-stalled'
   /** The merge sweep found the integration tip red and the run's fix rounds are spent (or it filed no fix ticket) — Retry step carries on from the tip as it is. */
   | 'tip-red'
+  /** The run hasn't started: the slot its slot variable names doesn't hold the integration branch yet (app/utils/slotGate.ts) — clears itself once the connect session records the link. */
+  | 'waiting-slot'
+
+/** A pause the engine clears by itself — no Retry step: the human's tickets, or the slot being connected. */
+export const pauseClearsItself = (reason: AutoPauseReason | string): boolean => reason === 'waiting-human' || reason === 'waiting-slot'
+
+/** A pause's title, on the strip and on Running. */
+export function pauseTitle(reason: AutoPauseReason | string): string {
+  return reason === 'waiting-human' ? 'Waiting on you' : reason === 'waiting-slot' ? 'Waiting for the slot' : 'Paused'
+}
 
 export interface AutoPause {
   reason: AutoPauseReason
@@ -660,6 +671,13 @@ export interface AutoLoop {
    * read off it.
    */
   hitlWait: HitlWait | null
+  /**
+   * A run still to pass its slot check before its first dispatch (TICK-1308,
+   * app/utils/slotGate.ts): set when a run starts, null once the slot holds
+   * the integration branch (or there is nothing to check) — never checked
+   * again within the run.
+   */
+  slotGate: SlotGateState | null
 }
 
 export interface HitlWait {
@@ -938,6 +956,7 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     // Belongs to the run that ended: the callers that end a run carry it over, a fresh start doesn't.
     shipped: null,
     hitlWait: null,
+    slotGate: null,
   }
 }
 
@@ -1115,6 +1134,7 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     ended: raw.ended && typeof raw.ended === 'object' ? raw.ended : null,
     shipped: coerceShipped(raw.shipped),
     hitlWait: coerceHitlWait(raw.hitlWait),
+    slotGate: coerceSlotGate(raw.slotGate),
   }
 }
 

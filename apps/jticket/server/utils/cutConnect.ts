@@ -17,6 +17,7 @@
 // the same session, which reads the variables and the guide and decides; a
 // branch checked out elsewhere doesn't skip it (cutConnectPlan).
 import { guideSlotVar } from '../../app/utils/fleetSlots'
+import { connectAgentName } from '../../app/utils/slotGate'
 import { cutConnectPlan, hasProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
 import { isRecordOnlyMode } from '../../app/utils/reviewFindings'
 import type { Project, Store } from './store'
@@ -55,7 +56,7 @@ export async function connectAfterCut(store: Store, project: Project, asked: boo
 
   try {
     const res = await dispatchProjectSession(project, 'worktree', connectWorktreePrompt(store, project), {
-      agent: `worktree-${project.key}`,
+      agent: connectAgentName(project.key),
       model: CONNECT_MODEL,
     })
     return { dispatched: true, why: '', agent: res.agent }
@@ -79,7 +80,8 @@ export async function connectOnSlotChange(store: Store, project: Project, before
   const path = projectRepoPath(project)
   const repo = path ? findKnownRepo(store, path) : undefined
   if (!slotVarChanged(before, project.vars, guideSlotVar(repo?.worktreeGuide?.body))) return null
-  if (project.auto?.enabled) {
+  // A run still held on its slot (TICK-1308) has dispatched nothing: connecting is what it waits for.
+  if (project.auto?.enabled && !project.auto.slotGate) {
     return { dispatched: false, why: `${project.key}'s run is on, and the connect session would move its integration branch under it — press Connect worktree once the run ends`, agent: null }
   }
   return connectAfterCut(store, project, true)

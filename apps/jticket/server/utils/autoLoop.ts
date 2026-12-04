@@ -286,6 +286,8 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     const before = loadStore()
     const p0 = findProject(before, projectId)
     if (!p0?.auto?.enabled) return null
+    // A run that hasn't passed its slot check dispatches nothing (TICK-1308).
+    if (p0.auto.slotGate && (await holdForSlot(projectId))) return { kind: 'wait', pending: [], note: 'waiting for the slot' }
     await adoptHandSessions(before, p0)
     const tip = await integrationTip(p0)
     const review = p0.auto.phase === 'reviewing' || p0.auto.phase === 'arch-reviewing' ? await reviewState(p0.auto.reviewKey) : null
@@ -1936,6 +1938,8 @@ export function setAutoMode(
     // A fresh start: whatever the last run left behind is history now. A
     // one-loop run carries `once` (and its picks) into the first loop.
     auto = { ...newAutoLoop(at, auto), enabled: true, ended: null, once: patch.once === true, only: patch.only ?? [] }
+    // Nothing is dispatched until the slot its variable names holds the branch (TICK-1308, holdForSlot).
+    auto.slotGate = { connect: null }
     // A plan run — from the top, or from where the stopped one got to. Either
     // way the resume point is spent: this run leaves its own when it stops.
     if (patch.plan) auto = { ...auto, once: false, only: [], plan: structuredClone(patch.plan), cursor: 0, resume: null }
@@ -1953,7 +1957,9 @@ export function setAutoMode(
   }
   if (patch.continueGate && auto.enabled && auto.phase === 'gate') auto = { ...auto, gatePassed: true }
   if (typeof patch.stopRequested === 'boolean' && auto.enabled) auto = { ...auto, stopRequested: patch.stopRequested }
-  if (patch.retry && auto.enabled) auto = retryStep(auto, storeWorld(store, project))
+  // Retry on a run held for its slot is Start anyway: the gate is passed by hand (TICK-1308).
+  if (patch.retry && auto.enabled && auto.paused?.reason === 'waiting-slot') auto = { ...auto, slotGate: null, paused: null }
+  else if (patch.retry && auto.enabled) auto = retryStep(auto, storeWorld(store, project))
   project.auto = auto
   project.updatedAt = at
   return auto

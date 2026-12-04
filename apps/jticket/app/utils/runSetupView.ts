@@ -276,6 +276,8 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
       if (i < cursor) state = record?.skipped ? 'skipped' : 'done'
       else if (i === cursor && canResume) state = 'resume'
       else if (active) state = auto!.paused ? 'paused' : you.length ? 'you' : 'running'
+      // Held before its first dispatch until the slot holds the branch (TICK-1308).
+      else if (here && auto!.paused?.reason === 'waiting-slot') state = 'paused'
       else if (here) state = 'next'
     }
     const stateLabel =
@@ -286,7 +288,7 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
           : state === 'resume'
             ? 'continues here'
             : state === 'paused'
-              ? 'paused'
+              ? auto!.paused?.reason === 'waiting-slot' ? 'waiting for the slot' : 'paused'
               : state === 'you'
                 ? wait?.only
                   ? 'waiting on you'

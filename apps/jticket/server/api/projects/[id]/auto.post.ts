@@ -32,7 +32,9 @@
 //   enabled: false  — off now; sessions already running in herdr carry on
 //   stopRequested   — true = finish the loop in progress, then turn off;
 //                     false = keep going after all
-//   retry           — clear a pause and re-run the step it stopped on
+//   retry           — clear a pause and re-run the step it stopped on; on a
+//                     run held for its slot ('waiting-slot') it is Start
+//                     anyway: the slot check is skipped (TICK-1308)
 //   continue        — run plan: pass the gate step in progress
 //
 // Returns the project's loop state. The loop itself is advanced by

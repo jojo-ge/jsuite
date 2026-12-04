@@ -11,7 +11,7 @@
 //
 // Pure: states in, notices out. Delivery is server/utils/notify.ts.
 // See tests/notifications.test.ts.
-import { hitlStandstill, humanWait, type AutoLoop } from './autoLoop'
+import { hitlStandstill, humanWait, pauseClearsItself, type AutoLoop } from './autoLoop'
 import { heldFromAgents, waitsOnHuman } from './prompts'
 import type { ProjectMode, TicketStatus } from '../composables/useTracker'
 
@@ -261,7 +261,8 @@ export function storeEvents(before: NoticeSnapshot, after: NoticeSnapshot): Noti
     if (p.phase === 'gate' && !(was?.on && was.phase === 'gate')) run('gate', '', 'The run plan is at a gate — press Continue when you are ready.')
     const wasPaused = was?.on ? was.pause : null
     // A waiting-human pause rewrites its detail as tickets close; it is one wait, told once.
-    if (p.pause && (wasPaused?.reason !== p.pause.reason || (p.pause.reason !== 'waiting-human' && wasPaused?.detail !== p.pause.detail))) {
+    // So does a wait for the slot (TICK-1308), whose detail follows its connect session.
+    if (p.pause && (wasPaused?.reason !== p.pause.reason || (!pauseClearsItself(p.pause.reason) && wasPaused?.detail !== p.pause.detail))) {
       run('paused', p.pause.reason, p.pause.detail)
     }
   }
@@ -361,7 +362,8 @@ export function noticesFor(events: readonly NoticeEvent[]): Notice[] {
         const human = e.reason === 'waiting-human'
         // The tickets it waits on were just named.
         if (human && waitingOnTickets) continue
-        out.push({ category: 'waiting', title: human ? `${projectKey} is waiting on you` : `${projectKey} paused`, subtitle: projectTitle, body: e.detail, group, attention: true, click: { path: projectPath } })
+        const title = human ? `${projectKey} is waiting on you` : e.reason === 'waiting-slot' ? `${projectKey} is waiting for its slot` : `${projectKey} paused`
+        out.push({ category: 'waiting', title, subtitle: projectTitle, body: e.detail, group, attention: true, click: { path: projectPath } })
       } else if (e.kind === 'run-ended') {
         out.push({ category: 'run', title: `${projectKey} run ended`, subtitle: projectTitle, body: e.detail, group, attention: false, click: { path: projectPath } })
       }

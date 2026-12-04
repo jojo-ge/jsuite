@@ -7,7 +7,7 @@
 // server's loop keeps current; nothing here advances the loop.
 import type { LocalPr, Project, Ticket } from '~/composables/useTracker'
 import { localStamp } from '~/composables/useTracker'
-import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, type AutoLoop } from '~/utils/autoLoop'
+import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, pauseClearsItself, pauseTitle, type AutoLoop } from '~/utils/autoLoop'
 import { outcomeDocOf } from '~/utils/graphs'
 import { PLAN_MODELS, PLAN_STEP_LABELS, runnerLabel, soloTickets, stepShape } from '~/utils/runPlan'
 
@@ -306,7 +306,7 @@ async function turnOffNow() {
           <template v-else>Loop {{ auto.loop }}</template>
         </h2>
         <UBadge v-if="auto.paused" color="warning" variant="subtle" size="sm">
-          {{ auto.paused.reason === 'waiting-human' ? 'waiting on you' : 'paused' }}
+          {{ auto.paused.reason === 'waiting-human' ? 'waiting on you' : auto.paused.reason === 'waiting-slot' ? 'waiting for the slot' : 'paused' }}
         </UBadge>
         <UBadge v-else-if="needsYou" color="warning" variant="solid" size="sm" icon="i-lucide-hand">waiting on you</UBadge>
       </div>
@@ -460,15 +460,15 @@ async function turnOffNow() {
     <UAlert
       v-if="auto.paused"
       class="mt-3"
-      :color="auto.paused.reason === 'waiting-human' ? 'info' : 'warning'"
+      :color="pauseClearsItself(auto.paused.reason) ? 'info' : 'warning'"
       variant="subtle"
-      :icon="auto.paused.reason === 'waiting-human' ? 'i-lucide-hand' : 'i-lucide-circle-pause'"
-      :title="auto.paused.reason === 'waiting-human' ? 'Waiting on you' : 'Paused'"
+      :icon="auto.paused.reason === 'waiting-human' ? 'i-lucide-hand' : auto.paused.reason === 'waiting-slot' ? 'i-lucide-plug' : 'i-lucide-circle-pause'"
+      :title="pauseTitle(auto.paused.reason)"
       :description="auto.paused.detail"
     >
-      <template v-if="auto.paused.reason !== 'waiting-human'" #actions>
+      <template v-if="!pauseClearsItself(auto.paused.reason) || auto.paused.reason === 'waiting-slot'" #actions>
         <UButton size="xs" icon="i-lucide-rotate-ccw" :loading="busy === 'retry'" @click="retry(project).catch(() => {})">
-          Retry step
+          {{ auto.paused.reason === 'waiting-slot' ? 'Start anyway' : 'Retry step' }}
         </UButton>
       </template>
     </UAlert>
