@@ -279,9 +279,12 @@ export function useTracker() {
     await refresh()
     return created
   }
+  // Answers the PATCH: the project, plus `connect` when a slot variable set or
+  // changed dispatched the connect session (TICK-1307).
   async function updateProject(id: string, input: Partial<Project>) {
-    await $fetch(`/api/projects/${id}`, { method: 'PATCH', body: input })
+    const res = await $fetch<Project & { connect?: { dispatched: boolean; why: string } }>(`/api/projects/${id}`, { method: 'PATCH', body: input })
     await refresh()
+    return res
   }
   // Drag-to-reorder: renumber a list, top first. Applied locally first so the
   // dropped row doesn't snap back while the write lands.

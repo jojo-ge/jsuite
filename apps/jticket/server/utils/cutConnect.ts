@@ -10,7 +10,15 @@
 // It never fails the cut: the branch is cut and recorded either way, and when
 // the session isn't started the answer's `why` says why (the Connect worktree
 // button on the card is the retry).
-import { cutConnectPlan, hasProjectVars } from '../../app/utils/projectVars'
+//
+// Choosing a slot connects too (TICK-1307): whoever sets or changes the slot
+// variable — the Variables editor (connectOnSlotChange), Move on
+// (server/utils/graphs.ts), the plan's readying step (assignSlot) — dispatches
+// the same session, which reads the variables and the guide and decides; a
+// branch checked out elsewhere doesn't skip it (cutConnectPlan).
+import { guideSlotVar } from '../../app/utils/fleetSlots'
+import { cutConnectPlan, hasProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
+import { isRecordOnlyMode } from '../../app/utils/reviewFindings'
 import type { Project, Store } from './store'
 
 export interface CutConnectAnswer {
@@ -55,4 +63,24 @@ export async function connectAfterCut(store: Store, project: Project, asked: boo
     const text = String(err?.statusMessage || err?.message || err).trim().slice(0, 300)
     return { dispatched: false, why: `the connect session could not start: ${text}`, agent: null }
   }
+}
+
+/**
+ * The Variables editor's connect (TICK-1307): when the PATCH set or changed
+ * the codebase's slot variable (the one its worktree guide names) and the
+ * project has an integration branch, dispatch the connect session. null when
+ * there was nothing to connect: no slot variable changed, no branch yet (a
+ * cut connects it), or a record-only project. A project whose run is on is
+ * not moved under it — the answer says so, and Connect worktree is the way
+ * once the run ends. Never throws — like the cut, the save stands either way.
+ */
+export async function connectOnSlotChange(store: Store, project: Project, before: ProjectVars | null | undefined): Promise<CutConnectAnswer | null> {
+  if (isRecordOnlyMode(project.mode) || !project.integrationBranch.trim()) return null
+  const path = projectRepoPath(project)
+  const repo = path ? findKnownRepo(store, path) : undefined
+  if (!slotVarChanged(before, project.vars, guideSlotVar(repo?.worktreeGuide?.body))) return null
+  if (project.auto?.enabled) {
+    return { dispatched: false, why: `${project.key}'s run is on, and the connect session would move its integration branch under it — press Connect worktree once the run ends`, agent: null }
+  }
+  return connectAfterCut(store, project, true)
 }

@@ -182,14 +182,34 @@ export interface CutConnectPlan {
  * the caller's own word (the card's checkbox, `connect` in the API body);
  * left unsaid, a project with variables connects and one without doesn't —
  * a project that says where it lives wants putting there.
+ *
+ * `linked` (git shows the branch in some worktree already) ends it only for
+ * a project with no variables. With variables, being checked out somewhere is
+ * not being checked out where they say: the session reads them and the guide
+ * and decides (TICK-1307 — five retros found a slot's connect skipped because
+ * the branch sat in another worktree).
  */
 export function cutConnectPlan(input: { asked: boolean | undefined; hasVars: boolean; hasGuide: boolean; linked: boolean }): CutConnectPlan {
   const wanted = input.asked ?? input.hasVars
   if (!wanted) return { dispatch: false, why: '' }
   // Adopting a branch that is connected already: nothing to do, and nothing to explain.
-  if (input.linked) return { dispatch: false, why: '' }
+  if (input.linked && !input.hasVars) return { dispatch: false, why: '' }
   if (!input.hasGuide) {
     return { dispatch: false, why: 'this codebase has no worktree guide yet — run its worktree kickoff from Codebase settings, then press Connect worktree' }
   }
   return { dispatch: true, why: '' }
+}
+
+/**
+ * Whether a change of `before` into `after` set or changed the slot variable
+ * to a value — the reason to dispatch the connect session (TICK-1307). The
+ * slot variable is the one the codebase's worktree guide names (`slotVar`,
+ * guideSlotVar in fleetSlots.ts): jTicket gives no variable that meaning
+ * itself, so with none named nothing is a slot. Dropped, or sent again
+ * unchanged, it connects nothing.
+ */
+export function slotVarChanged(before: ProjectVars | null | undefined, after: ProjectVars | null | undefined, slotVar: string): boolean {
+  const key = slotVar.trim()
+  const value = key ? (after?.[key] ?? '').trim() : ''
+  return value !== '' && (before?.[key] ?? '').trim() !== value
 }

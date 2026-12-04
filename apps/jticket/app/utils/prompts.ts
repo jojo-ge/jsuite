@@ -79,6 +79,8 @@ export interface PromptVars {
   monitorUrl: string
   /** The codebase's monitors on jTicket's API — GET to list, POST (without the query) to create one. */
   monitorsUrl: string
+  /** The connect hand-off's word on the project's variables: each one with its value, and what the session does with them (connectVarsText). */
+  connectVars: string
 }
 
 /** The variables a given kind's editor advertises, in the order they read best. */
@@ -86,7 +88,7 @@ const TICKET_VARS = ['key', 'title', 'branch', 'onBranch', 'projectKey', 'projec
 const MERGE_VARS = ['prs', 'projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const KICKOFF_VARS = ['repo', 'worktreeGuide'] as const
 const FLEET_SETUP_VARS = ['repo', 'fleetRecord', 'worktreeGuide'] as const
-const CONNECT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
+const CONNECT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide', 'connectVars'] as const
 const BUILD_PLAN_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const TICKET_PLAN_VARS = ['projectKey', 'projectTitle', 'repo'] as const
 const PLAN_READY_VARS = ['projectKey', 'projectTitle', 'repo', 'worktreeGuide'] as const
@@ -116,6 +118,7 @@ export const PROMPT_VAR_HINTS: Record<keyof PromptVars, string> = {
   monitorPurpose: 'what the monitor should watch, in one line',
   monitorUrl: "the monitor's URL on jTicket's API — GET for its recipe and previous run, PUT to write the recipe",
   monitorsUrl: "the codebase's monitors on jTicket's API — GET to list them",
+  connectVars: "the connect hand-off's sentence on the project's variables — each one and its value, and that the session connects the branch where they say",
 }
 
 /** Where one monitor lives on jTicket's API. */
@@ -357,8 +360,9 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     template: [
       "Connect {projectKey} ({projectTitle})'s integration branch {integrationBranch} to this codebase's worktree setup.",
       "Read the guide first — GET {worktreeGuide} — and follow it; if there isn't one, stop and tell me.",
-      'In {repo}: if {integrationBranch} is already checked out in a worktree (git worktree list), adopt that one; otherwise create a worktree for it exactly as the guide says (not the main checkout, not a detached HEAD).',
-      "When the project has variables (named at the end of this prompt), they decide which worktree or environment that is — do what the guide says for them, and stop and tell me if the guide doesn't cover one. If the guide says a project with these variables gets no worktree of its own, make none, record nothing, and say so.",
+      'In {repo}: see where {integrationBranch} is checked out now (git worktree list).',
+      '{connectVars}',
+      'Create any worktree exactly as the guide says (not the main checkout, not a detached HEAD).',
       'Set it up per the guide and check it runs.',
       'Leave it clean — no untracked files outside .gitignore — because jTicket squash-merges local PRs into this branch and resets this checkout to each merge, refusing when it is dirty.',
       "Don't leave servers running unless I ask.",
@@ -626,6 +630,7 @@ export function ticketPromptVars(
     keys: '',
     handoffs: '',
     ...NO_MONITOR_VARS,
+    connectVars: '',
   }
 }
 
@@ -785,6 +790,7 @@ function projectLevelVars(project: ProjectForPrompt | null, repo: string, prs = 
     keys: '',
     handoffs: '',
     ...NO_MONITOR_VARS,
+    connectVars: '',
   }
 }
 
@@ -926,7 +932,34 @@ export function resolveConnectPrompt(
   codebase?: CodebasePrompts,
 ): string {
   const { template } = promptTemplateFor('worktree:connect', project, defaults, codebase)
-  return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)
+  const connectVars = connectVarsText(project.vars)
+  const text = renderPrompt(template, { ...projectLevelVars(project, project.repo), connectVars })
+  // An override written before {connectVars} existed still names a project's
+  // variables in its body, not only in the closing note.
+  const body = template.includes('{connectVars}') || !Object.keys(projectVarEntries(project.vars)).length ? text : `${text} ${connectVars}`
+  return withVarsNote(body, project)
+}
+
+/**
+ * The connect hand-off's body on the project's variables (TICK-1307): each
+ * one named with its value, so the session reads them where it decides, not
+ * only in the note every hand-off ends on. With variables, a worktree already
+ * holding the branch is adopted only when it is the one they name — the
+ * session checks, jTicket doesn't short-circuit (cutConnectPlan).
+ */
+export function connectVarsText(vars: ProjectVars | null | undefined): string {
+  const entries = Object.entries(projectVarEntries(vars))
+  if (!entries.length) {
+    return "The project sets no variables: if the branch is already checked out in a worktree, adopt that one; otherwise create one as the guide says for a project that sets none."
+  }
+  const each = entries
+    .map(([key, value]) => `${key} = ${value}: connect the branch in the environment or checkout that value names, as the guide's section on ${key} says`)
+    .join('; ')
+  return [
+    `The project's variables decide where the branch goes — ${each}.`,
+    'If the branch is already checked out somewhere, adopt that worktree only when it is the one these variables name; if it is elsewhere, do what the guide says for moving it there.',
+    "Stop and ask me (with AskUserQuestion) if the guide doesn't cover a variable or a case you find, or says to stop. If the guide says a project with these variables gets no worktree of its own, make none, record nothing, and say so.",
+  ].join(' ')
 }
 
 /** A codebase's worktree kickoff — layers 3–5: there is no project, let alone a ticket. */
