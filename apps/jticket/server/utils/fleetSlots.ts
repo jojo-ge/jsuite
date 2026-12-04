@@ -9,11 +9,11 @@
 // doesn't: it sets the variable against the slots its briefing just read and
 // connects a branch already cut itself (TICK-1307). Both set it through
 // setSlotVar, the one rule for putting a named slot into a project's
-// variables, and connect through connectAfterCut.
+// variables, and connect through connectChosenSlot (refused while the run is on).
 import { findSlot, slotCandidates, unknownSlotProblem, type SlotChoice, type SlotProject } from '../../app/utils/fleetSlots'
 import { mergeProjectVars, projectVarKeyProblem } from '../../app/utils/projectVars'
 import type { Project, Store } from './store'
-import { connectAfterCut } from './cutConnect'
+import { connectChosenSlot } from './cutConnect'
 
 /** A codebase's projects as the slot rules read them: each one's key, whether it is done, and its variables — the reservations. */
 export function slotProjects(store: Pick<Store, 'projects'>, repo: string): SlotProject[] {
@@ -104,7 +104,7 @@ export async function assignSlot(
   if (opts.connect) {
     if (!project.integrationBranch.trim()) connect = { dispatched: false, why: `${project.key} has no integration branch to connect` }
     else {
-      const answer = await connectAfterCut(store, project, true)
+      const answer = await connectChosenSlot(store, project)
       connect = { dispatched: answer.dispatched, why: answer.why }
     }
   }

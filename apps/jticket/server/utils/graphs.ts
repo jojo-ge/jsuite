@@ -57,7 +57,7 @@ import { createResearchProject } from './research'
 import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
 import { guideSlotVar, moveOnSlot, type MainCheckout, type MoveOnSlot } from '../../app/utils/fleetSlots'
 import { setSlotVar, slotProjects, type AssignedSlot } from './fleetSlots'
-import { connectAfterCut, type CutConnectAnswer } from './cutConnect'
+import { connectChosenSlot, type CutConnectAnswer } from './cutConnect'
 import { expandHome } from './github'
 
 /** How long a page waits on any one GitHub or git fact before calling it unknown. */
@@ -583,7 +583,7 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
   let connect: CutConnectAnswer | null = null
   const branch = project.integrationBranch.trim()
   if (slot && branch) {
-    connect = await connectAfterCut(store, project, true)
+    connect = await connectChosenSlot(store, project)
     flags.push(connect.dispatched
       ? { level: 'info', nodeId: node.id, message: `${project.key}'s ${slot.slotVar} is now ${slot.value} — a connect session is checking ${branch} out there.` }
       : { level: 'warning', nodeId: node.id, message: `${project.key}'s ${slot.slotVar} is now ${slot.value}, but ${branch} wasn't connected: ${connect.why || 'the connect session did not start'} — press Connect worktree on its Overview tab.` })

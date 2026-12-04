@@ -118,6 +118,31 @@ describe('connectOnSlotChange — the Variables editor', () => {
   })
 })
 
+// PROJ-114's review: Move on (graphs.ts) and the readying step's assignSlot
+// connected through connectAfterCut directly, past the run-is-on rule. Every
+// path that chooses a slot now goes through connectChosenSlot; the Move on and
+// assignSlot specs pin that they call it.
+describe('connectChosenSlot — the one entry for a chosen slot', () => {
+  it('refuses while the project’s run is on, whichever path chose the slot', async () => {
+    const p = seed({ vars: { slot_environment: '2' }, auto: { enabled: true, slotGate: null } as never })
+    expect(await cut.connectChosenSlot(storeMod.loadStore(), p)).toEqual({ dispatched: false, why: expect.stringContaining('run is on'), agent: null })
+    expect(dispatchProjectSession).not.toHaveBeenCalled()
+  })
+
+  it('connects a run still held on its slot, and a project with no run on', async () => {
+    const held = seed({ vars: { slot_environment: '2' }, auto: { enabled: true, slotGate: { connect: null } } as never })
+    expect(await cut.connectChosenSlot(storeMod.loadStore(), held)).toMatchObject({ dispatched: true })
+    const off = seed({ vars: { slot_environment: '2' }, auto: { enabled: false } as never })
+    expect(await cut.connectChosenSlot(storeMod.loadStore(), off)).toMatchObject({ dispatched: true })
+    expect(dispatchProjectSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads one rule (slotConnectRefusal)', () => {
+    expect(cut.slotConnectRefusal({ key: 'PROJ-7', auto: null } as never)).toBeNull()
+    expect(cut.slotConnectRefusal({ key: 'PROJ-7', auto: { enabled: true, slotGate: null } } as never)).toContain("PROJ-7's run is on")
+  })
+})
+
 describe('PATCH /api/projects/:id {vars}', () => {
   const patch = async (id: string, body: unknown) => {
     const handler = (await import('../server/api/projects/[id].patch')).default as unknown as (event: unknown) => Promise<Project & { connect?: unknown }>

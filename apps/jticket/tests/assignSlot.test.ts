@@ -10,8 +10,8 @@ import type { Project, Store } from '../server/utils/store'
 // per-worker throwaway data root. The fleet and the connect session are
 // stubbed; the slot rules themselves are tests/planReady.test.ts.
 
-const connectAfterCut = vi.fn()
-vi.mock('../server/utils/cutConnect', () => ({ connectAfterCut: (...a: unknown[]) => connectAfterCut(...a) }))
+const connectChosenSlot = vi.fn()
+vi.mock('../server/utils/cutConnect', () => ({ connectChosenSlot: (...a: unknown[]) => connectChosenSlot(...a) }))
 
 let fleet: { source: string; environments: FleetEnvView[]; error?: string }
 let storeMod: typeof import('../server/utils/store')
@@ -60,7 +60,7 @@ const fresh = (id: string) => (storeMod.loadStore() as Store).projects.find((p) 
 
 beforeEach(() => {
   fleet = { source: 'contract', environments: [env('main'), env('slot-1', { exists: false }), env('slot-2')] }
-  connectAfterCut.mockReset().mockResolvedValue({ dispatched: true, why: '', agent: 'worktree-PROJ-7' })
+  connectChosenSlot.mockReset().mockResolvedValue({ dispatched: true, why: '', agent: 'worktree-PROJ-7' })
 })
 
 describe('assignSlot — a slot set on any project, no readying record', () => {
@@ -69,8 +69,8 @@ describe('assignSlot — a slot set on any project, no readying record', () => {
     const res = await slots.assignSlot(p, { slotVar: 'slot_environment', value: 'slot-1', connect: true })
     expect(res).toEqual({ slot: { slotVar: 'slot_environment', value: '1' }, connect: { dispatched: true, why: '' } })
     expect(fresh(p.id).vars).toEqual({ region: 'eu', slot_environment: '1' })
-    expect(connectAfterCut).toHaveBeenCalledOnce()
-    expect(connectAfterCut.mock.calls[0]![1]).toMatchObject({ id: p.id, vars: { slot_environment: '1' } })
+    expect(connectChosenSlot).toHaveBeenCalledOnce()
+    expect(connectChosenSlot.mock.calls[0]![1]).toMatchObject({ id: p.id, vars: { slot_environment: '1' } })
   })
 
   it('sets a held slot too, connects nothing when not asked, and says why with no integration branch', async () => {
@@ -79,7 +79,7 @@ describe('assignSlot — a slot set on any project, no readying record', () => {
     const q = seed({ integrationBranch: '' })
     const res = await slots.assignSlot(q, { slotVar: 'slot_environment', value: 'slot 2', connect: true })
     expect(res.connect).toEqual({ dispatched: false, why: 'PROJ-7 has no integration branch to connect' })
-    expect(connectAfterCut).not.toHaveBeenCalled()
+    expect(connectChosenSlot).not.toHaveBeenCalled()
   })
 
   it('refuses a missing or bad variable, an empty or unknown value, a codebase with no fleet record and a gone project — setting nothing', async () => {
@@ -94,7 +94,7 @@ describe('assignSlot — a slot set on any project, no readying record', () => {
     fleet = { source: 'contract', environments: [env('slot-1')] }
     await expect(slots.assignSlot({ id: 'gone', key: 'PROJ-8', repo: '/tmp/shop' }, { slotVar: 'slot_environment', value: '1', connect: true })).rejects.toMatchObject({ statusCode: 409, statusMessage: 'PROJ-8 is gone' })
     expect(fresh(p.id).vars).toEqual({ region: 'eu' })
-    expect(connectAfterCut).not.toHaveBeenCalled()
+    expect(connectChosenSlot).not.toHaveBeenCalled()
   })
 })
 
