@@ -46,6 +46,14 @@ export type RunEventKind =
   /** A pause cleared (Retry step, or the HITL ticket it waited on closed); `data.ms` = how long it stood. */
   | 'resumed'
   | 'gate-passed'
+  /**
+   * The run stands still on the human: nothing of the step can move but its
+   * HITL tickets (auto.hitlWait, hitlStandstill) — `data.tickets`, also named
+   * in `detail`. Written again when a ticket joins the wait.
+   */
+  | 'hitl-waiting'
+  /** The standstill ended (the HITL tickets done, or something else could move); `data.ms` = how long it stood. */
+  | 'hitl-answered'
   | 'stop-requested'
   | 'merge-dispatched'
   /** The sweep reported back; `data.unmerged` lists what it couldn't land. */
@@ -275,6 +283,12 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   }
   if (wasPaused && !after.paused) ev('resumed', { detail: wasPaused.reason, data: { reason: wasPaused.reason, ms: msBetween(wasPaused.at, at) } })
   if (b && !b.gatePassed && after.gatePassed) ev('gate-passed', { data: { ms: msBetween(after.phaseStartedAt, at) } })
+  // ── Standing still on the human's tickets. ──
+  const wasWaiting = b?.hitlWait ?? null
+  if (after.hitlWait && added(wasWaiting?.tickets, after.hitlWait.tickets).length) {
+    ev('hitl-waiting', { detail: after.hitlWait.tickets.join(', '), data: { tickets: after.hitlWait.tickets, since: after.hitlWait.since } })
+  }
+  if (wasWaiting && !after.hitlWait) ev('hitl-answered', { detail: wasWaiting.tickets.join(', '), data: { tickets: wasWaiting.tickets, ms: msBetween(wasWaiting.since, at) } })
   if (!b?.stopRequested && after.stopRequested) ev('stop-requested')
 
   // ── Merges. ──

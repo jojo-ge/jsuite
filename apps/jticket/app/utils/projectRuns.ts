@@ -305,7 +305,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
       kind: 'hitl',
       title: wait.only ? 'Waiting on you' : 'Needs you',
       detail: wait.only
-        ? `The run never starts a HITL ticket itself: nothing else is left in this ${plan ? 'step' : 'phase'}, so it stands still until ${wait.tickets.length === 1 ? 'it is' : 'they are'} done.`
+        ? `The run never starts a HITL ticket itself: nothing else in this ${plan ? 'step' : 'phase'} can move, so it stands still until ${wait.tickets.length === 1 ? 'it is' : 'they are'} done.`
         : 'The run never starts a HITL ticket itself. The others are still running; it moves on once these are done too.',
       since: auto.phaseStartedAt,
       blocking: wait.only,

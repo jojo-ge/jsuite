@@ -69,6 +69,10 @@ export interface SnapProject {
   pause: { reason: string; detail: string } | null
   /** The open HITL tickets the phase in progress waits on (humanWait). */
   wait: string[]
+  /** Nothing else of the phase is left to run (humanWait's `only`) — told as one standstill (hitl-waiting), not ticket by ticket. */
+  waitOnly: boolean
+  /** The HITL tickets the run stands still on — nothing else of it can move (auto.hitlWait). */
+  stuck: string[]
   /** Why the last run ended ('' = none has). */
   ended: string
   shipped: { ok: boolean; url: string; created: boolean; why: string; refused?: boolean } | null
@@ -117,6 +121,7 @@ export function noticeSnapshot(projects: readonly SnapshotProjectInput[], ticket
     projects: projects.map((p) => {
       const auto = p.auto ?? null
       const on = !!auto?.enabled
+      const wait = on ? humanWait(auto, worldOf(p)) : null
       return {
         id: p.id,
         key: p.key,
@@ -124,7 +129,9 @@ export function noticeSnapshot(projects: readonly SnapshotProjectInput[], ticket
         on,
         phase: auto?.phase ?? 'idle',
         pause: on && auto!.paused ? { reason: auto!.paused.reason, detail: auto!.paused.detail } : null,
-        wait: on ? [...(humanWait(auto, worldOf(p))?.tickets ?? [])] : [],
+        wait: [...(wait?.tickets ?? [])],
+        waitOnly: !!wait?.only,
+        stuck: on ? [...(auto!.hitlWait?.tickets ?? [])] : [],
         ended: auto?.ended?.reason ?? '',
         shipped: auto?.shipped ? { ok: auto.shipped.ok, url: auto.shipped.url, created: auto.shipped.created, why: auto.shipped.why, refused: auto.shipped.refused } : null,
       }
@@ -142,7 +149,7 @@ export function noticeSnapshot(projects: readonly SnapshotProjectInput[], ticket
 
 // ── Events: what changed between two snapshots ──────────────────────────────
 
-export type NoticeEventKind = 'ticket-started' | 'ticket-finished' | 'ticket-waiting' | 'gate' | 'paused' | 'run-ended'
+export type NoticeEventKind = 'ticket-started' | 'ticket-finished' | 'ticket-waiting' | 'hitl-waiting' | 'gate' | 'paused' | 'run-ended'
 
 export interface NoticeEvent {
   kind: NoticeEventKind
@@ -154,6 +161,8 @@ export interface NoticeEvent {
   ticketTitle: string
   /** The pause's reason, or why the run ended. */
   reason: string
+  /** hitl-waiting: the tickets the run stands still on. */
+  tickets?: string[]
   detail: string
 }
 
@@ -201,8 +210,15 @@ export function storeEvents(before: NoticeSnapshot, after: NoticeSnapshot): Noti
     if (!p.on) continue
 
     const waited = new Set(was?.on ? was.wait : [])
-    for (const key of p.wait) {
+    // A wait on HITL tickets alone is the run standing still: the engine records it a tick later
+    // (auto.hitlWait) and it is told once, as hitl-waiting — not first ticket by ticket, then again.
+    for (const key of p.waitOnly ? [] : p.wait) {
       if (!waited.has(key)) out.push({ kind: 'ticket-waiting', ...of(p), ticketKey: key, ticketTitle: ticketByKey.get(key)?.title ?? '', reason: '', detail: '' })
+    }
+    // Standing still on the human — told when it starts, and again when a ticket joins it.
+    const stuckBefore = new Set(was?.on ? (was.stuck ?? []) : [])
+    if (p.stuck.some((k) => !stuckBefore.has(k))) {
+      out.push({ kind: 'hitl-waiting', ...of(p), ticketKey: '', ticketTitle: '', reason: '', detail: '', tickets: [...p.stuck] })
     }
     if (p.phase === 'gate' && !(was?.on && was.phase === 'gate')) run('gate', '', 'The run plan is at a gate — press Continue when you are ready.')
     const wasPaused = was?.on ? was.pause : null
@@ -261,11 +277,27 @@ export function noticesFor(events: readonly NoticeEvent[]): Notice[] {
     const projectPath = projectKey ? `/projects/${projectKey}` : '/running'
     const group = projectKey || 'jticket'
     const finished = new Set(mine.filter((e) => e.kind === 'ticket-finished').map((e) => e.ticketKey))
+    // A run standing still on the human is one notice — its tickets aren't told again one by one.
+    const stuck = mine.find((e) => e.kind === 'hitl-waiting')
+    const stuckKeys = new Set(stuck?.tickets ?? [])
+    if (stuck) {
+      const keys = stuck.tickets ?? []
+      const one = keys.length === 1 ? keys[0]! : null
+      out.push({
+        category: 'waiting',
+        title: `${projectKey} is waiting only on you`,
+        subtitle,
+        body: `Nothing else in the run can start — it waits on you for ${one ?? keyList(keys)} (HITL).`,
+        group,
+        attention: true,
+        click: { path: one ? `/tickets/${one}` : projectPath },
+      })
+    }
 
     for (const kind of ['ticket-waiting', 'ticket-started', 'ticket-finished'] as const) {
       const seen = new Set<string>()
       const tickets = mine.filter((e) => {
-        if (e.kind !== kind || seen.has(e.ticketKey) || (kind !== 'ticket-finished' && finished.has(e.ticketKey))) return false
+        if (e.kind !== kind || seen.has(e.ticketKey) || (kind !== 'ticket-finished' && finished.has(e.ticketKey)) || (kind === 'ticket-waiting' && stuckKeys.has(e.ticketKey))) return false
         seen.add(e.ticketKey)
         return true
       })
@@ -283,7 +315,7 @@ export function noticesFor(events: readonly NoticeEvent[]): Notice[] {
       })
     }
 
-    const waitingOnTickets = mine.some((e) => e.kind === 'ticket-waiting')
+    const waitingOnTickets = mine.some((e) => e.kind === 'ticket-waiting' || e.kind === 'hitl-waiting')
     for (const e of mine) {
       if (e.kind === 'gate') {
         out.push({ category: 'waiting', title: `${projectKey} is at a gate`, subtitle: projectTitle, body: e.detail, group, attention: true, click: { path: projectPath } })

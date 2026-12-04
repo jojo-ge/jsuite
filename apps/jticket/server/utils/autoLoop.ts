@@ -40,6 +40,8 @@ import {
   type QueueKind,
   finishLoop,
   humanWait,
+  hitlStandstill,
+  hitlWaitAfter,
   isMergePhase,
   newAutoLoop,
   newOrchestrator,
@@ -295,6 +297,8 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     if (!project?.auto?.enabled) return null
     const step = planStep(project.auto, { ...storeWorld(store, project), tip, base, review, now: Date.now(), agents, orchestrators, reviewProject })
     await apply(project.id, step)
+    // Only a tick that moved nothing can leave the run standing still on the human — or end a standstill already recorded.
+    if (step.kind === 'wait' || step.kind === 'pause' || project.auto.hitlWait) recordHitlWait(project.id)
     if (CLEANUP_STEPS.has(step.kind)) await cleanUpHerdr(project.id)
     return step
   } catch (err) {
@@ -344,6 +348,20 @@ export function handSessionsToAdopt(auto: AutoLoop, tickets: Array<Pick<Ticket, 
   return queueByHand(auto, tickets, pending).map((k) => {
     const agent = resolveAgent(k, undefined, byName)
     return [k, agent && agent !== 'gone' ? agent.name : k.toLowerCase()] as const
+  })
+}
+
+/**
+ * Record whether the run now stands still on the human (hitlStandstill) as
+ * `auto.hitlWait`, read off the state the tick just wrote. The run journal
+ * turns it into `hitl-waiting`, the notifier into "waiting only on you", and
+ * Running flags the run as waiting on the operator (humanWait's `only`).
+ */
+function recordHitlWait(projectId: string): void {
+  updateAuto(projectId, (auto, store, project) => {
+    const next = hitlWaitAfter(auto.hitlWait, hitlStandstill(auto, storeWorld(store, project).tickets), now())
+    if (next === undefined) return false
+    auto.hitlWait = next
   })
 }
 

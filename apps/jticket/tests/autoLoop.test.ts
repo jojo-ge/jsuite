@@ -8,6 +8,8 @@ import {
   effectiveOrchestration,
   finishLoop,
   humanWait,
+  hitlStandstill,
+  hitlWaitAfter,
   isMergePhase,
   MERGE_PHASES,
   newAutoLoop,
@@ -907,7 +909,71 @@ describe('run plan — continuing a stopped run', () => {
   })
 })
 
+describe('hitlStandstill — a run that can move nothing but HITL tickets', () => {
+  it('names the HITL tickets once nothing else of the step is in flight or able to start', () => {
+    const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3'] })
+    // T-3 is blocked behind T-1: nothing an agent can start, so the step stands still on the human.
+    const tickets = [t('T-1', { hitl: true }), t('T-2', { status: 'done' }), t('T-3', { frontier: false })]
+    expect(hitlStandstill(state, tickets)).toEqual(['T-1'])
+    // Only HITL tickets left at all.
+    expect(hitlStandstill(state, [t('T-3', { hitl: true }), t('T-1', { hitl: true }), t('T-2', { status: 'merged' })])).toEqual(['T-1', 'T-3'])
+  })
+
+  it('is empty while anything else can move', () => {
+    const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2'] })
+    // On the frontier (queued, about to go out), dispatched, in progress by hand.
+    expect(hitlStandstill(state, [t('T-1', { hitl: true }), t('T-2')])).toEqual([])
+    expect(hitlStandstill({ ...state, dispatched: { 'T-2': '2026-01-01' } }, [t('T-1', { hitl: true }), t('T-2', { frontier: false })])).toEqual([])
+    expect(hitlStandstill(state, [t('T-1', { hitl: true }), t('T-2', { frontier: false, status: 'in_progress' })])).toEqual([])
+    // No HITL ticket open.
+    expect(hitlStandstill(state, [t('T-1', { frontier: false }), t('T-2', { frontier: false })])).toEqual([])
+  })
+
+  it('never names a ticket that is only paused — Unpause is its way on — nor counts it as moving', () => {
+    const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2'] })
+    // The world reads a paused ticket as held from agents (hitl), with its paused flag.
+    expect(hitlStandstill(state, [t('T-1', { hitl: true, paused: true }), t('T-2', { frontier: false })])).toEqual([])
+    expect(hitlStandstill(state, [t('T-1', { hitl: true }), t('T-2', { hitl: true, paused: true })])).toEqual(['T-1'])
+  })
+
+  it('never reads a fix phase, a queue run, a paused phase or auto off', () => {
+    const hitl = [t('T-1', { hitl: true })]
+    expect(hitlStandstill(loop({ phase: 'fixing', tickets: ['T-1'], fixTickets: ['T-1'] }), hitl)).toEqual([])
+    expect(hitlStandstill(loop({ phase: 'implementing', tickets: ['T-1'], queue: 'research' }), hitl)).toEqual([])
+    expect(hitlStandstill(loop({ phase: 'implementing', tickets: ['T-1'], paused: { reason: 'dispatch-failed', detail: 'x', at: '' } }), hitl)).toEqual([])
+    expect(hitlStandstill(loop({ enabled: false, phase: 'implementing', tickets: ['T-1'] }), hitl)).toEqual([])
+  })
+
+  it('reads the plain loop between loops, paused because only HITL tickets are on the frontier', () => {
+    const paused = loop({ phase: 'idle', paused: { reason: 'waiting-human', detail: 'only HITL tickets are on the frontier (T-4)', at: '' } })
+    const tickets = [t('T-4', { hitl: true }), t('T-2', { frontier: false }), t('T-1', { status: 'done', hitl: true })]
+    expect(hitlStandstill(paused, tickets)).toEqual(['T-4'])
+    expect(hitlStandstill(loop({ phase: 'idle' }), tickets)).toEqual([])
+    // Picked tickets that left the frontier are not the HITL ones' fault.
+    expect(hitlStandstill({ ...paused, only: ['T-2'] }, tickets)).toEqual([])
+  })
+})
+
+describe('hitlWaitAfter — the standstill the run records', () => {
+  it('starts, keeps its since while it only shrinks, restarts when a ticket joins, and ends', () => {
+    expect(hitlWaitAfter(null, [], 'a')).toBeUndefined()
+    const w = hitlWaitAfter(null, ['T-1', 'T-2'], 'a')!
+    expect(w).toEqual({ tickets: ['T-1', 'T-2'], since: 'a' })
+    expect(hitlWaitAfter(w, ['T-2', 'T-1'], 'b')).toBeUndefined()
+    expect(hitlWaitAfter(w, ['T-2'], 'b')).toEqual({ tickets: ['T-2'], since: 'a' })
+    expect(hitlWaitAfter(w, ['T-2', 'T-3'], 'b')).toEqual({ tickets: ['T-2', 'T-3'], since: 'b' })
+    expect(hitlWaitAfter(w, [], 'b')).toBeNull()
+  })
+})
+
 describe('humanWait — what the phase in progress is waiting on the human for', () => {
+  it('counts a standstill the engine recorded as waiting only on the human', () => {
+    const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2'] })
+    const tickets = [t('T-1', { hitl: true }), t('T-2', { frontier: false })]
+    expect(humanWait(state, tickets)).toEqual({ tickets: ['T-1'], only: false })
+    expect(humanWait({ ...state, hitlWait: { tickets: ['T-1'], since: '' } }, tickets)).toEqual({ tickets: ['T-1'], only: true })
+  })
+
   it('names the open HITL tickets of an implementing step, and whether anything else is still open', () => {
     const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3'] })
     const tickets = [t('T-1', { hitl: true }), t('T-2', { status: 'in_progress' }), t('T-3', { hitl: true, status: 'done' })]

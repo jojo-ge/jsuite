@@ -1,6 +1,6 @@
 ---
 name: jrunplan
-description: Build a jTicket project's run plan — read the project, its docs, every open ticket and the code, weigh each ticket, propose splitting the project into stacked builds when its roll-up PR would be too large to review (the human accepts or declines through the question tool), decide who runs what on which model and effort, and place merges, reviews and gates sparingly; save it through the run-plan API until it has no problems, then report back. Invoked as "/jrunplan [PROJ-n]" by the Run setup tab's Build button (one Fable 5.2 session at high effort). Not for general use.
+description: Build a jTicket project's run plan — read the project, its docs, every open ticket and the code, weigh each ticket, propose splitting the project into stacked builds when its roll-up PR would be too large to review (the human accepts or declines through the question tool), ask the human the word answers a HITL ticket waits on and relabel it AFK, decide who runs what on which model and effort, and place merges, reviews and gates sparingly; save it through the run-plan API until it has no problems, then report back. Invoked as "/jrunplan [PROJ-n]" by the Run setup tab's Build button (one Fable 5.2 session at high effort). Not for general use.
 disable-model-invocation: true
 argument-hint: "[PROJ-n]"
 ---
@@ -12,9 +12,12 @@ ordered steps auto mode walks — which tickets run together, who runs each
 (its own agent, or an orchestrator working a group through subagents), on
 which model at which effort, and where merges, reviews and gates go. The
 human reads the plan on the board and presses Start; you don't run anything.
-Nobody is watching your pane: decide rather than ask — with one exception.
+Nobody is watching your pane: decide rather than ask — with two exceptions,
+both put with the question tool, which flags your pane for the human.
 Splitting the project into several builds (§3) is the human's call: you
-propose it with the question tool and wait. The plan is done only when
+propose it and wait. And a HITL ticket that waits only on answers the human
+can give in words (§4) is asked now, while you build, so the run never
+stands still on it. The plan is done only when
 `PUT …/run-plan` answers `problems: []` and you have reported back (§6).
 
 ```bash
@@ -297,10 +300,39 @@ Done when the project holds exactly the work its one roll-up PR should carry.
   for routine work, `high` for a slice that changed contracts or concurrency.
   Turn on the architectural pass (`review.arch`) only after a slice that
   introduced or reshaped a module boundary.
-- **HITL tickets** are never dispatched: the step waits for the human. Put
-  them in their own implement step **followed by a gate**, so the human sees
-  the pause — or leave them out and say so in your closing line. Paused
-  tickets stay out.
+- **HITL tickets** are never dispatched: a step holding one stands still
+  until the human works it — runs have sat for hours that way, waiting on a
+  question nobody saw. So before you shape any step, settle each open HITL
+  ticket (next paragraph): most only need the human's words, and you collect
+  those now. Only a ticket that needs a **hands-on act** stays HITL — a
+  manual test on a device, a login or a secret, a purchase, a call to a
+  person, a deploy only they may run. Put each in its own implement step
+  **followed by a gate**, so the human sees the pause — or leave it out and
+  say so in your closing line. Paused tickets stay out.
+
+  **Ask a HITL ticket's word answers during the build.** For each open HITL
+  ticket, read what it waits on (its description, acceptance criteria and
+  comments). When the human can unblock it by *saying* something — a choice
+  between options, a name, a value, a yes or no, a priority — ask it with the
+  `AskUserQuestion` tool: one call per ticket (up to 4 questions in it), the
+  `header` the ticket key, each `question` standing on its own (name the
+  ticket and what the answer changes), 2–4 concrete options with your
+  recommendation first and marked `(Recommended)` — the tool adds **Other**
+  for an answer in their own words. Wait for the answer, then:
+
+  ```bash
+  jt comment TICK-n "**Answered while building the run plan:**
+  - <question> — <answer>"
+  # labels are replaced wholesale: swap hitl for afk, keep the rest
+  jt set TICK-n labels="$(jt show TICK-n | jq -r '[.labels[] | if . == "hitl" then "afk" else . end] | unique | join(",")')"
+  ```
+
+  A ticket titled `Figure out: …` is the human's whatever its label: retitle
+  it without the prefix too (`jt set TICK-n title="…"`), so its agent
+  records the decision from your comment. Now it is AFK: weigh it and
+  predict it (§2) and place it like any other. When the human can't answer
+  yet, or the answer turns out to need their hands, it stays HITL — say
+  which in your closing line.
 - **Gates** only where a human must look before the plan goes on (a
   migration landed, a HITL decision). Not between every step.
 
@@ -373,7 +405,8 @@ them to their steps' `predictions`, PUT, and report again.
 This unlocks the tab. Then reply with a few lines — the steps in order, each
 with its shape (own agents / mixed / two orchestrators), who runs what and
 why that weight, and why the queue is in that order; which merges run a
-light check and which the full gate, and why; after a split, the
+light check and which the full gate, and why; which HITL tickets you
+asked and relabelled AFK, and which stay HITL and why; after a split, the
 builds it made and what each waits on; a project kept whole past the
 reviewable line, why it has no safe cut — and stop. Don't start the plan;
 that's the human's button.

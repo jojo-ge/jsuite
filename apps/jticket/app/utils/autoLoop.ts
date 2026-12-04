@@ -627,6 +627,19 @@ export interface AutoLoop {
    * PR — a review project). Reset when the next run starts.
    */
   shipped: RunShipped | null
+  /**
+   * The run standing still on the human (hitlStandstill): the HITL tickets
+   * that are all it is waiting on — nothing else of the step can move — and
+   * since when. null = it isn't. Recomputed by the engine every tick; the run
+   * journal's `hitl-waiting` event and the "waiting only on you" notice are
+   * read off it.
+   */
+  hitlWait: HitlWait | null
+}
+
+export interface HitlWait {
+  tickets: string[]
+  since: string
 }
 
 export type RunEndReason = 'stopped' | 'complete' | 'turned-off' | 'plan-finished'
@@ -848,6 +861,7 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     ended: prev?.ended ?? null,
     // Belongs to the run that ended: the callers that end a run carry it over, a fresh start doesn't.
     shipped: null,
+    hitlWait: null,
   }
 }
 
@@ -909,6 +923,11 @@ export function isMergePhase(phase: AutoPhase): boolean {
 }
 const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
+
+export function coerceHitlWait(raw: any): HitlWait | null {
+  const tickets = strs(raw?.tickets)
+  return tickets.length ? { tickets, since: str(raw.since) } : null
+}
 
 function coercePlanLog(raw: unknown): PlanStepRecord[] {
   return Array.isArray(raw) ? raw.filter((r: any) => r && typeof r === 'object' && typeof r.stepId === 'string') : []
@@ -1016,6 +1035,7 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     history: Array.isArray(raw.history) ? raw.history.filter((r: unknown) => !!r && typeof r === 'object').slice(-AUTO_HISTORY_CAP).map(coerceHistoryRecord) : [],
     ended: raw.ended && typeof raw.ended === 'object' ? raw.ended : null,
     shipped: coerceShipped(raw.shipped),
+    hitlWait: coerceHitlWait(raw.hitlWait),
   }
 }
 
@@ -2312,7 +2332,8 @@ export function autoPending(state: AutoLoop): { tickets: string[]; prs: string[]
 /**
  * What the phase in progress is waiting on the human for: its open HITL
  * tickets, which the engine waits on and never dispatches. `only` = nothing
- * else is open in the phase, so the run stands still until they're done.
+ * else is open in the phase — or the engine found nothing else of it able to
+ * move (`hitlWait`, hitlStandstill) — so the run stands still until they're done.
  * A Figure-out queue dispatches its HITL tickets itself, so it waits on the
  * human only for one held after its session went (`gated`) — the human
  * launches that one again. Null when auto is off or the phase has none.
@@ -2329,7 +2350,57 @@ export function humanWait(state: AutoLoop | null | undefined, tickets: Array<Pic
   // A queue that starts its HITL tickets itself (a Figure-out queue) waits on the human only for one held
   // after its session went. (Launched again, it is in progress: no longer waiting on a launch.)
   const mine = queuePolicy(state)?.waitsOn === 'held' ? open.filter((k) => state.gated.includes(k) && byTicket.get(k)!.status !== 'in_progress') : open.filter((k) => byTicket.get(k)!.hitl)
-  return mine.length ? { tickets: mine, only: mine.length === open.length } : null
+  // The engine saw nothing else of the step able to move (hitlStandstill) — the rest open, but blocked behind these.
+  const still = state.hitlWait?.tickets ?? []
+  return mine.length ? { tickets: mine, only: mine.length === open.length || (!!still.length && mine.every((k) => still.includes(k))) } : null
+}
+
+/**
+ * The HITL tickets a run stands still on: every one it is waiting on the
+ * human for, when nothing else of the step can move — no other open ticket
+ * of it is in flight (its session or an orchestrator's claim out, or in
+ * progress by hand) or able to start (on the frontier). [] when it isn't
+ * standing still on the human. It is:
+ * - an implement step (or a plain loop's implementing phase) whose open
+ *   tickets are HITL ones, the rest unable to start (blocked or claimed —
+ *   the world doesn't say by what, so behind the HITL ones or not);
+ * - the plain loop between loops, paused because only HITL tickets are left
+ *   on the frontier.
+ * Never a fix phase (a review's HITL finding holds nothing), a queue run (a
+ * research run and a Figure-out queue tell their own standstill), or a
+ * phase paused for something else (the pause says it). A ticket merely
+ * paused by hand is not the human's work: it is never named here (Unpause
+ * is its way on, not an answer), and it moves nothing either.
+ */
+export function hitlStandstill(state: AutoLoop, tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl' | 'frontier' | 'paused'>>): string[] {
+  if (!state.enabled || state.queue) return []
+  const byTicket = new Map(tickets.map((t) => [t.key, t]))
+  if (state.phase === 'idle') {
+    if (state.plan || state.only.length || state.paused?.reason !== 'waiting-human') return []
+    return tickets.filter((t) => !finished(t) && t.frontier && t.hitl && !t.paused).map((t) => t.key).sort(byKey)
+  }
+  if (state.phase !== 'implementing' || state.paused) return []
+  const open = state.tickets.filter((k) => !finished(byTicket.get(k)))
+  const human = open.filter((k) => byTicket.get(k)!.hitl && !byTicket.get(k)!.paused)
+  if (!human.length) return []
+  const moving = open.some((k) => {
+    const t = byTicket.get(k)!
+    return !t.hitl && (!!state.dispatched[k] || t.status === 'in_progress' || t.frontier)
+  })
+  return moving ? [] : human.sort(byKey)
+}
+
+/**
+ * The run's `hitlWait` after a tick that found it standing still on `stuck`
+ * (hitlStandstill): undefined = unchanged. One of its tickets finishing while
+ * the rest still wait is the same standstill — `since` is kept; a ticket that
+ * joins it starts a new one.
+ */
+export function hitlWaitAfter(prev: HitlWait | null, stuck: readonly string[], at: string): HitlWait | null | undefined {
+  if (!stuck.length) return prev ? null : undefined
+  const within = !!prev && stuck.every((k) => prev.tickets.includes(k))
+  if (within && prev!.tickets.length === stuck.length) return undefined
+  return { tickets: [...stuck], since: within ? prev!.since : at }
 }
 
 // ── Herdr cleanup ───────────────────────────────────────────────────────────
