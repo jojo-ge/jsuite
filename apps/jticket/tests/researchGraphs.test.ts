@@ -53,7 +53,7 @@ function seed(opts: { inGraph: boolean; nodes?: GraphNode[] } = { inGraph: true 
   const g: Graph = {
     id: 'g1', key: 'G-1', title: 'Limits', description: '', repo: '/tmp/shop',
     nodes: opts.nodes ?? (opts.inGraph ? [node('r', 'research', 'p9', { enteredAt: ts })] : []),
-    edges: [], createdAt: ts, updatedAt: ts,
+    edges: [], run: null, createdAt: ts, updatedAt: ts,
   }
   store.graphs = [g]
   storeMod.saveStore(store)
@@ -85,7 +85,7 @@ describe('the briefing after research', () => {
   it('reads the research\'s findings, outcomes and missing tickets', async () => {
     seed({ inGraph: true, nodes: [node('r', 'research', 'p9', { enteredAt: 't' }), node('p', 'plan', 'p20')] })
     const store = storeMod.loadStore()
-    store.graphs[0]!.edges = [{ from: 'r', to: 'p' }]
+    store.graphs[0]!.edges = [{ from: 'r', to: 'p', reason: '', why: '' }]
     storeMod.saveStore(store)
     const b = await graphs.graphBriefing(storeMod.loadStore(), graph(), 'p')
     expect(b.upstreams[0]!.project!.research).toMatchObject({
@@ -119,7 +119,7 @@ describe('an outcome\'s projects join the graph', () => {
     const g = graph()
     const after = g.nodes.filter((n) => n.projectId === 'p20' || n.projectId === 'p21')
     expect(after.map((n) => [n.mode, n.enteredAt])).toEqual([['plan', null], ['standard', null]])
-    expect(g.edges).toEqual(after.map((n) => ({ from: 'r', to: n.id })))
+    expect(g.edges).toEqual(after.map((n) => ({ from: 'r', to: n.id, reason: '', why: '' })))
     // A second report naming the same projects adds nothing: a project sits in one node.
     markOut('2000-01-01T00:00:00.000Z')
     expect((await outcome.recordResearchOutcome('PROJ-9', { session: 's', projects: ['PROJ-20'] })).linked).toEqual([])
@@ -169,7 +169,7 @@ describe('an outcome\'s projects join the graph', () => {
     expect(r).toMatchObject({ mode: 'research', projectId: 'p9' })
     expect(r!.enteredAt).toBeTruthy()
     expect(p).toMatchObject({ mode: 'plan', projectId: 'p20', enteredAt: null })
-    expect(made.edges).toEqual([{ from: r!.id, to: p!.id }])
+    expect(made.edges).toEqual([{ from: r!.id, to: p!.id, reason: '', why: '' }])
     expect(res.linked).toEqual([{ graph: made.key, nodeId: p!.id, project: 'PROJ-20' }])
     // The graph the research wasn't in is left as it was.
     expect(store.graphs.find((g) => g.id === 'g1')!.nodes).toEqual([])

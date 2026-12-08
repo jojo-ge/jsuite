@@ -43,7 +43,7 @@ const node = (id: string, mode: string, projectId: string | null, extra: Partial
   id, mode, projectId, title: id, note: '', enteredAt: null, enteredNote: '', enteredBriefing: null, stackOn: null, ...extra,
 })
 const graph = (nodes: GraphNode[], edges: Array<[string, string]>): Graph => ({
-  id: 'g1', key: 'G-1', title: 'G', description: '', repo: '/r', nodes, edges: edges.map(([from, to]) => ({ from, to })), createdAt: TS, updatedAt: TS,
+  id: 'g1', key: 'G-1', title: 'G', description: '', repo: '/r', nodes, edges: edges.map(([from, to]) => ({ from, to, reason: '' as const, why: '' })), run: null, createdAt: TS, updatedAt: TS,
 })
 const specDoc = (updatedAt = TS) => ({ id: 'x', key: 'DOC-4', title: 'Spec', documentKey: 'k', projectId: 'pp', labels: ['spec'], status: 'draft', createdAt: TS, updatedAt })
 

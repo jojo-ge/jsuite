@@ -1,6 +1,6 @@
 ---
 name: jplan-to-jtickets
-description: Turn a resolved jTicket plan project into a ticket plan — write the spec as a doc on the plan, draft the build tickets on it (each planned for a proposed build), and propose the graph's shape (builds sized as reviewable slices — no review or plan-review nodes); then report back. Proposes only. Invoked as "/jplan-to-jtickets [PROJ-n]" by a plan project's Ticket plan button. Not for general use.
+description: Turn a resolved jTicket plan project into a ticket plan — write the spec as a doc on the plan, draft the build tickets on it (each planned for a proposed build), and propose the graph's shape (one build per capability, each cut named with its reason — no review or plan-review nodes); then report back. Proposes only. Invoked as "/jplan-to-jtickets [PROJ-n]" by a plan project's Ticket plan button. Not for general use.
 disable-model-invocation: true
 argument-hint: "[PROJ-n]"
 ---
@@ -12,17 +12,18 @@ walked: its decisions are in its Figure-out tickets' **decision docs** (each tic
 `decisionDoc`, tagged `decision`; older plans keep them in the resolutions). You turn it into a
 **ticket plan**: the spec, the build tickets, and the builds they go into.
 
-The goal that decides every choice: **reasonably reviewable slices.** Each
-build is one project whose work lands as one roll-up PR, and a person must be
-able to review that PR in **one sitting**. Cut the work into as many builds as
-that takes, never fewer to save steps.
+The goal that decides every choice: **one build per capability.** A build is
+one capability that can stand alone — you can say what it does in one sentence
+with no "and", and walk someone through it in one go. Its work lands as one
+roll-up PR. How many lines that PR has never decides a cut.
 
 You **propose**; the human disposes. Everything you write is a draft: draft
 tickets on the plan (off every board, never dispatched) and **proposed**
 nodes in the plan's graph (no projects yet). The human edits them in the
-Ticket plan tab and presses Approve. Nobody is watching your pane: decide
-rather than ask. You are done when the ticket plan's warnings are only the
-ones you chose (§6) and you have reported back (§7).
+Ticket plan tab and presses Approve. Decide rather than ask — with one
+exception: **which changes are high risk is the human's call, never yours**
+(§3). You are done when the ticket plan's warnings are only the ones you
+chose (§6) and you have reported back (§7).
 
 ```bash
 P=PROJ-3   # the plan project key you were invoked with
@@ -69,11 +70,11 @@ even a guess — and leave it out: the ticket plan lists it as an `info`
 problem, the spec says what waits on it, and §7 names it as work left out.
 Other open plan tickets (supporting research, a prototype): build around one
 only if it doesn't change the shape; otherwise leave the affected work out and
-say so in §7. You are cd'd into the repo: find the code each decision touches, what
-already exists, and how large each change really is.
+say so in §7. You are cd'd into the repo: find the code each decision touches and what
+already exists.
 
-Done when you can name every change the destination needs, the area of code
-each lands in, and its rough size in changed lines.
+Done when you can name every capability the destination needs, the changes
+each takes and the area of code each lands in.
 
 ## 2. Write the spec
 
@@ -88,33 +89,55 @@ Revise) instead of adding another.
 
 ## 3. Cut the builds
 
-A build is a **slice**: one coherent, self-contained change a reviewer can
-hold in their head, verifiable on its own. Size it by its diff:
+Name the **capabilities** first: the things the destination lets someone do,
+each one able to stand alone. One build per capability. Test each:
 
-| Diff | Verdict |
-| --- | --- |
-| up to ~400 changed lines, ~15 files | a good slice |
-| ~400–800 lines | acceptable when it is one idea; say why in the note |
-| over ~800 lines or ~30 files | too large — its graph node flags it; split it |
+- **It stands alone** — with it merged and nothing after it, something works that didn't.
+- **One sentence, no "and"** says what it does.
+- **One walkthrough** shows it.
 
-- **Split a large build** along seams the code already has (a prefactor
-  first, then the feature; the data layer, then the screens that use it;
-  one module at a time for a wide refactor, expand → migrate → contract).
-- **The border between two builds is production.** Every run of a build ends
-  with its branch pushed and its roll-up PR opened, and that PR may be merged
-  and deployed before the next build is written. So cut only where
-  everything before the cut would run on production with no issue: no
-  half-built feature a user can reach, no call into code a later build adds,
-  no migration whose reader or writer arrives later, a green build and test
-  suite. Two medium builds beat one big one; a big one is still right when
-  the work has no such cut — keep it whole and say why in its note.
-- **Stack** a build on another when it needs that build's code before it is
-  merged. The human chooses the base at Move on, so write the upstream it
-  expects to stack on in its note. Builds that don't need each other's code
-  come off the plan side by side.
-- **Size here, not later.** A build project's Build with Fable can still
-  split a build that grows past a reviewable slice once it runs — that is the
-  fallback, not a reason to cut loosely now.
+Small things fold into the capability they serve: a column it needs, a
+prefactor, a helper, its docs. They are tickets in that build, not builds.
+
+A second build exists only for one of four **reasons**, and every cut is
+recorded with its reason on the edge into the later build (§4):
+
+| Reason | The later build is its own because… | A graph's run |
+| --- | --- | --- |
+| `depends` | it is another capability that needs the earlier one's code | goes straight on |
+| `improvement` | it makes better something the earlier build already delivers whole | goes straight on |
+| `verify` | production must verify the earlier build before this one builds on it — migrating existing data, yes; adding a column, no | **stops** until the human continues |
+| `risk` | the earlier build is one step of a high-risk change, checked before the next | **stops** until the human continues |
+
+**Never cut** for line count or file count, for a feature flag, or because a
+cut would be "safe to ship". A large capability stays one build.
+
+**Risk is asked, never assumed.** Read the codebase's decision register first:
+
+```bash
+jt get /api/projects/$P/register | jq -r .markdown
+```
+
+It holds what the human has already decided about risk and scoping here. Then
+ask **one** `AskUserQuestion` (it raises the herdr notification): list the
+changes you think might be high risk — with what the register already says
+about each — and ask which ones are. Use the answer to place `risk` cuts, and
+record each thing the human newly decided, in their words:
+
+```bash
+jt post /api/projects/$P/register "$(jq -n --arg s "<the decision, one sentence>" --arg w "<why, if they said>" '{kind:"risk", statement:$s, why:$w}')"
+```
+
+`kind` is `risk`, `scoping` (how work is cut here), `gate` (where a run must
+or must not stop) or `other`. The register informs the question; it never
+answers it for you. If the question goes unanswered, place no `risk` cut and
+say so in §7.
+
+- **Stack** a build on the one it is cut from: it comes after that build in
+  the graph and its branch is cut from that build's. Builds that don't need
+  each other's code come off the plan side by side — a fork. **No joins**: a
+  build stacks on exactly one upstream build; work that needs two belongs
+  after both in one line.
 - **No Review or Plan review nodes.** A build reviews its own work inside
   its run, so a Review node after it would review it twice; the graph
   refuses one (400). Where a build deserves more review than its run gives,
@@ -123,11 +146,12 @@ hold in their head, verifiable on its own. Size it by its diff:
 Every node's `note` is what the human reads beside the drafts. For a build:
 
 ```markdown
-**Slice:** <what this build delivers, one or two lines>
-**Size:** ~<n> changed lines across ~<m> files (<the areas>)
-**Safe to ship:** <why production runs fine with this build merged and the later ones not yet>
+**Capability:** <what this build lets someone do — one sentence, no "and">
+**Walkthrough:** <how you would show it working>
+**Folds in:** <the small things carried along, or "nothing">
 **Stacks on:** <upstream build's title> | the default branch
-**Why its own build:** <the seam it cuts along>
+**Why its own build:** <depends | improvement | verify | risk> — <the reason in a few words>
+**Size:** ~<n> changed lines across ~<m> files (a fact for the reader, not a reason)
 ```
 
 ## 4. Propose the shape
@@ -145,9 +169,15 @@ after it with an edge to nothing, which is dropped silently:
 
 ```bash
 add() { local id; id=$(jt post /api/graphs/$G/nodes "$1" | jq -r '.node.id // empty'); [ -n "$id" ] || { echo "add failed: $1" >&2; return 1; }; echo "$id"; }
-B1=$(add "$(jq -n --arg note "$B1_NOTE" --arg plan "$PLAN" '{mode:"standard", title:"Cart schema and API", note:$note, after:[$plan]}')")
-B2=$(add "$(jq -n --arg note "$B2_NOTE" --arg b "$B1" '{mode:"standard", title:"Cart UI", note:$note, after:[$b]}')")
+B1=$(add "$(jq -n --arg note "$B1_NOTE" --arg plan "$PLAN" '{mode:"standard", title:"Save a cart", note:$note, after:[$plan]}')")
+B2=$(add "$(jq -n --arg note "$B2_NOTE" --arg b "$B1" '{mode:"standard", title:"Move existing baskets into carts", note:$note, after:[$b], cut:{reason:"verify", why:"the basket migration must be checked on production data first"}}')")
 ```
+
+`cut` is why this build is its own, recorded on its `after` edges: `reason`
+one of `depends`, `improvement`, `verify`, `risk` (anything else is a 400) and
+a `why` of a few words. A first build after the plan needs none. A `verify`
+or `risk` cut is where the graph's run will stop for the human — its `why` is
+what they read there, so say what to verify or what the risk is.
 
 Edges carry work from one node to the next and decide what each briefing
 shows:
@@ -212,11 +242,11 @@ left is one you intend.
 `jt set TICK-n plannedFor=<node>` moves a draft, `jt patch` edits it,
 `jt delete /api/tickets/TICK-n` drops one; a node's title or note, or an
 edge, is a whole-shape `PUT /api/graphs/$G` — GET the graph, change it, send
-every node and edge back (review nodes an older run proposed may stay — the
+every node and edge back — an edge sent without `reason`/`why` keeps the ones it has (review nodes an older run proposed may stay — the
 graph keeps them — but add none, and change no build into one):
 
 ```bash
-jt get /api/graphs/$G | jq '{nodes: [.nodes[] | {id, mode, projectId, title, note, stackOn}], edges}' > shape.json
+jt get /api/graphs/$G | jq '{nodes: [.nodes[] | {id, mode, projectId, title, note, stackOn}], edges: [.edges[] | {from, to, reason, why}]}' > shape.json
 # edit shape.json, then:
 jt put /api/graphs/$G @shape.json | jq .problems
 ```
@@ -224,11 +254,12 @@ jt put /api/graphs/$G @shape.json | jq .problems
 ## 7. Report back — last
 
 ```bash
-jt post /api/projects/$P/ticket-plan/built '{"summary": "<one line: N builds (sizes), what stacks on what; left out: TICK-n Figure out: … (still open), …>"}'
+jt post /api/projects/$P/ticket-plan/built '{"summary": "<one line: N builds (the capabilities), what stacks on what and why each is cut, where a run will stop; left out: TICK-n Figure out: … (still open), …>"}'
 ```
 
 The summary names **every Figure-out still open** by key and title as work
 left out (or says `left out: nothing`). This unlocks the tab. Then reply with
-a few lines — each build with its slice and size, what stacks on what, any
-build whose note asks for extra review, and the Figure-outs left out — and
-stop. The build projects, Approve and every Move on are the human's.
+a few lines — each build with its capability, what stacks on what and the
+reason for each cut, the cuts a run will stop on, what you recorded in the
+register, any build whose note asks for extra review, and the Figure-outs
+left out — and stop. The build projects, Approve and every Move on are the human's.

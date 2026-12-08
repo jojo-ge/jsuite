@@ -1,0 +1,604 @@
+// A graph's run — its builds started one after another without the operator
+// at every step (PROJ-126). One press on the graph's page; from there:
+//
+//  - Each build starts when the build before it has SHIPPED: its own run ended
+//    with its whole-branch final review, its push and its stacked roll-up PR.
+//    Starting a build is what the operator did by hand before: move on into
+//    it, take the upstream's work into its branch (Sync from upstream — a
+//    local merge), give it its slot, have its run plan written, start it.
+//  - Nothing merges to the default branch, and every build still has its own
+//    PR: the run only removes the waits between builds.
+//  - It stops only where a stop was planned or something is wrong: a cut
+//    whose reason is `verify` (production must verify the build before) or
+//    `risk` (the build before is a step in a high-risk change) — edgeStops in
+//    graphs.ts; an upstream whose run ended without a push (a tip that isn't
+//    green among them); an upstream left with open tickets that aren't
+//    advisory. Continue passes a stop; a build whose own run is paused or
+//    waiting on a HITL ticket is that build's to answer, on its own page.
+//  - One slot for the whole graph: a build takes over the slot of the build it
+//    stacks on. Where the graph forks, the first build after the fork keeps
+//    that slot and every other takes another free or idle one — and when none
+//    is free, that fork is NOT started and not waited on: the main line
+//    carries on (Retry starts it later).
+//  - No joins: a build stacks on exactly one upstream build. One with two
+//    builds leading into it is never started by the run.
+//  - A fix lands where it was reviewed. When a build ships again after the
+//    builds below it took its work in, the run merges it down: each build
+//    below, in order, takes the upstream in (the same local merge), has the
+//    codebase's full gate run on the merged tip, and is pushed once green.
+//
+// The run keeps no copy of what a build's own run knows: every tick it reads
+// each build's state off its project (graphRunNodes) and acts on what it
+// finds, so a jTicket restart, or a build started or fixed by hand, is just
+// the next reading. What it stores — on the graph, `graph.run` — is what only
+// it knows: the stops the operator passed, what it did for each build, and
+// what it is held on.
+//
+// Pure: no Nuxt, no I/O — tests/graphRun.test.ts. The server half (the facts,
+// the steps, the tick) is server/utils/graphRun.ts.
+import { CUT_REASON_LABEL, edgeStops, graphLayers, upstreamIds, downstreamIds, type Graph, type GraphNode } from './graphs'
+
+// ── The stored shape (graph.run) ────────────────────────────────────────────
+
+/** How each build's run is planned: a `/jrunplan` session writes its run plan, unattended — or the jButton's plain loop. */
+export type GraphRunPlanner = 'runplan' | 'loop'
+
+/** What a run can be held on — cleared by Retry. */
+export type GraphRunHoldReason =
+  /** The build has no tickets: nothing to run. */
+  | 'no-tickets'
+  /** No integration branch, and it couldn't be cut. */
+  | 'branch'
+  /** Taking the upstream in conflicted, or the branch's worktree is dirty. */
+  | 'sync'
+  /** The codebase has slots and none is free for the main line. */
+  | 'no-slot'
+  /** The run-plan session ended without a plan that runs. */
+  | 'plan'
+  /** The build's run was refused when started. */
+  | 'start'
+  /** Moving on into the node failed. */
+  | 'enter'
+  /** Merge-down: the merged tip's gate came back red, skipped or not at all. */
+  | 'checks'
+  /** Merge-down: the push failed. */
+  | 'push'
+
+export interface GraphRunHold {
+  reason: GraphRunHoldReason
+  detail: string
+  at: string
+}
+
+/** A build below a build that shipped again: taking that work in, checking the merged tip, pushing it. */
+export interface GraphRunMergeDown {
+  /** The upstream build it takes in, by key. */
+  from: string
+  at: string
+  /** owed = not merged yet; check = merged, the gate sweep still to send; checking = the sweep is out; push = green, the push still to make. */
+  step: 'owed' | 'check' | 'checking' | 'push'
+  /** The gate sweep's id (its dispatch time), '' until it is out. */
+  sweep: string
+}
+
+/** What the run did for one build node. */
+export interface GraphRunNode {
+  /** When the run started this build's own run ('' = it hasn't). */
+  startedAt: string
+  /** When its branch last took its upstream in through the run ('' = never), and from which branch. */
+  syncedAt: string
+  syncedFrom: string
+  /** The slot the run gave it — handed down from the build it stacks on, or taken from the fleet; null = none given (it had one, or the codebase has no slots). */
+  slot: { slotVar: string; value: string; from: 'upstream' | 'fleet' } | null
+  /** The slot question was settled for this start (given, already set, or the codebase has none). */
+  slotChecked: boolean
+  /** The `/jrunplan` session the run sent to plan it. */
+  planning: { agent: string; since: string } | null
+  hold: GraphRunHold | null
+  /** A fork left unstarted because no slot was free: not waited on. */
+  skipped: { why: string; at: string } | null
+  mergeDown: GraphRunMergeDown | null
+  /** When a merge-down last pushed this build ('' = never) — what the builds below it read to know it moved. */
+  mergedDownAt: string
+}
+
+export interface GraphRunEvent {
+  at: string
+  /** '' = the run as a whole. */
+  nodeId: string
+  kind: string
+  detail: string
+}
+
+export interface GraphRun {
+  enabled: boolean
+  startedAt: string
+  planner: GraphRunPlanner
+  /** The stops the operator continued past: nodeId → when. */
+  passed: Record<string, string>
+  nodes: Record<string, GraphRunNode>
+  ended: { reason: 'complete' | 'stopped'; at: string } | null
+  /** What the operator was last told each build stands still on (nodeId → its state and why), so a standstill is told once. */
+  told: Record<string, string>
+  /** What the run did, oldest first, capped (GRAPH_RUN_LOG_CAP). */
+  log: GraphRunEvent[]
+}
+
+export const GRAPH_RUN_LOG_CAP = 200
+
+const str = (v: unknown) => (typeof v === 'string' ? v : '')
+
+export const newGraphRunNode = (): GraphRunNode => ({
+  startedAt: '',
+  syncedAt: '',
+  syncedFrom: '',
+  slot: null,
+  slotChecked: false,
+  planning: null,
+  hold: null,
+  skipped: null,
+  mergeDown: null,
+  mergedDownAt: '',
+})
+
+export function coerceGraphRunNode(raw: any): GraphRunNode {
+  const n = newGraphRunNode()
+  if (!raw || typeof raw !== 'object') return n
+  return {
+    startedAt: str(raw.startedAt),
+    syncedAt: str(raw.syncedAt),
+    syncedFrom: str(raw.syncedFrom),
+    slot: raw.slot && typeof raw.slot === 'object' && str(raw.slot.value) ? { slotVar: str(raw.slot.slotVar), value: str(raw.slot.value), from: raw.slot.from === 'fleet' ? 'fleet' : 'upstream' } : null,
+    slotChecked: raw.slotChecked === true,
+    planning: raw.planning && typeof raw.planning === 'object' ? { agent: str(raw.planning.agent), since: str(raw.planning.since) } : null,
+    hold: raw.hold && typeof raw.hold === 'object' && str(raw.hold.reason) ? { reason: raw.hold.reason, detail: str(raw.hold.detail), at: str(raw.hold.at) } : null,
+    skipped: raw.skipped && typeof raw.skipped === 'object' ? { why: str(raw.skipped.why), at: str(raw.skipped.at) } : null,
+    mergeDown:
+      raw.mergeDown && typeof raw.mergeDown === 'object'
+        ? { from: str(raw.mergeDown.from), at: str(raw.mergeDown.at), step: (['check', 'checking', 'push'] as const).find((x) => x === raw.mergeDown.step) ?? 'owed', sweep: str(raw.mergeDown.sweep) }
+        : null,
+    mergedDownAt: str(raw.mergedDownAt),
+  }
+}
+
+/** A stored run with its load-time defaults; null when there is none. */
+export function coerceGraphRun(raw: any): GraphRun | null {
+  if (!raw || typeof raw !== 'object') return null
+  const nodes: Record<string, GraphRunNode> = {}
+  if (raw.nodes && typeof raw.nodes === 'object') for (const [id, n] of Object.entries(raw.nodes)) nodes[id] = coerceGraphRunNode(n)
+  const passed: Record<string, string> = {}
+  if (raw.passed && typeof raw.passed === 'object') for (const [id, at] of Object.entries(raw.passed)) if (str(at)) passed[id] = str(at)
+  return {
+    enabled: raw.enabled === true,
+    startedAt: str(raw.startedAt),
+    planner: raw.planner === 'loop' ? 'loop' : 'runplan',
+    passed,
+    nodes,
+    ended: raw.ended && typeof raw.ended === 'object' && str(raw.ended.at) ? { reason: raw.ended.reason === 'complete' ? 'complete' : 'stopped', at: str(raw.ended.at) } : null,
+    told: raw.told && typeof raw.told === 'object' ? Object.fromEntries(Object.entries(raw.told).filter(([, v]) => typeof v === 'string')) as Record<string, string> : {},
+    log: Array.isArray(raw.log)
+      ? raw.log.filter((e: unknown) => !!e && typeof e === 'object').slice(-GRAPH_RUN_LOG_CAP).map((e: any) => ({ at: str(e.at), nodeId: str(e.nodeId), kind: str(e.kind), detail: str(e.detail) }))
+      : [],
+  }
+}
+
+/** A fresh run, on. What an earlier run did for each build is kept only where it still means something: its merge-downs. */
+export function newGraphRun(at: string, planner: GraphRunPlanner, prev: GraphRun | null = null): GraphRun {
+  const nodes: Record<string, GraphRunNode> = {}
+  for (const [id, n] of Object.entries(prev?.nodes ?? {})) {
+    if (n.mergeDown || n.mergedDownAt) nodes[id] = { ...newGraphRunNode(), mergeDown: n.mergeDown, mergedDownAt: n.mergedDownAt }
+  }
+  return { enabled: true, startedAt: at, planner, passed: {}, nodes, ended: null, told: {}, log: (prev?.log ?? []).slice(-GRAPH_RUN_LOG_CAP) }
+}
+
+/** Append one event to the run's log (mutates). */
+export function logGraphRun(run: GraphRun, at: string, nodeId: string, kind: string, detail = ''): void {
+  run.log.push({ at, nodeId, kind, detail: detail.slice(0, 500) })
+  if (run.log.length > GRAPH_RUN_LOG_CAP) run.log.splice(0, run.log.length - GRAPH_RUN_LOG_CAP)
+}
+
+/** The run's record for a node, made if it has none (mutates). */
+export function runNodeOf(run: GraphRun, nodeId: string): GraphRunNode {
+  return (run.nodes[nodeId] ??= newGraphRunNode())
+}
+
+// ── What the run reads about each build ─────────────────────────────────────
+
+/** One build node's project as the run reads it, already fetched. */
+export interface RunBuildFact {
+  nodeId: string
+  /** '' while the node is proposed. */
+  key: string
+  title: string
+  /** The node was moved on into. */
+  entered: boolean
+  /** Marked done by the operator. */
+  done: boolean
+  tickets: {
+    total: number
+    /** Open tickets, advisory ones left out — what a stop names. */
+    open: string[]
+    /** Open tickets an agent would take (not HITL, not paused). */
+    afkOpen: number
+  }
+  auto: {
+    enabled: boolean
+    /** Its pause's reason ('' = not paused) and detail. */
+    paused: string
+    pausedDetail: string
+    /** Standing still on HITL tickets or at a gate. */
+    waitingOnYou: boolean
+  }
+  /** How its last run's push went; null = no run of it ended itself since it was last started or turned off. */
+  shipped: { at: string; ok: boolean; why: string; url: string } | null
+  /** Why its last run ended ('' = it never ran, or is on). */
+  ended: string
+  branch: string
+  /** Its slot variable's value ('' = unset, or the codebase names no slot variable). */
+  slot: string
+  /** It has a run plan that would run as built. */
+  planReady: boolean
+  /** A run-plan session is writing its plan. */
+  planBuilding: boolean
+}
+
+// ── Each build's state ──────────────────────────────────────────────────────
+
+export type GraphRunNodeState =
+  /** Its run ended with the branch pushed and its roll-up PR open. */
+  | 'shipped'
+  /** Its own run is on. */
+  | 'running'
+  /** The graph's run is getting it ready: moving on, syncing, its slot, its plan. */
+  | 'starting'
+  /** A build before it hasn't shipped yet. */
+  | 'waiting'
+  /** A stop stands before it — Continue. */
+  | 'stopped'
+  /** The run couldn't get past something — Retry. */
+  | 'held'
+  /** Its run ended without a push. */
+  | 'unshipped'
+  /** A fork with no free slot: not started, not waited on. */
+  | 'skipped'
+
+export const GRAPH_RUN_STATE_LABEL: Record<GraphRunNodeState, string> = {
+  shipped: 'Shipped',
+  running: 'Running',
+  starting: 'Starting',
+  waiting: 'Waiting',
+  stopped: 'Stopped — continue?',
+  held: 'Held',
+  unshipped: 'Ended, not pushed',
+  skipped: 'Not started',
+}
+
+/** A reason the run stands before a build until the operator continues. */
+export interface GraphRunStop {
+  kind: 'verify' | 'risk' | 'upstream-unshipped' | 'upstream-open'
+  detail: string
+}
+
+/** The next thing the run does for a build it is starting. */
+export type GraphRunStep =
+  | { kind: 'enter'; stackOn: string | null }
+  | { kind: 'cut'; base: string }
+  | { kind: 'sync' }
+  | { kind: 'slot'; inherit: string; mainLine: boolean }
+  | { kind: 'plan' }
+  | { kind: 'wait-plan' }
+  | { kind: 'start'; plan: boolean }
+  | { kind: 'hold'; reason: GraphRunHoldReason; detail: string }
+
+export interface GraphRunNodeView {
+  nodeId: string
+  projectKey: string | null
+  title: string
+  state: GraphRunNodeState
+  /** One line: why it is in this state. */
+  why: string
+  /** The run stands still here for the operator. */
+  needsYou: boolean
+  /** What the operator can press on it. */
+  action: 'continue' | 'retry' | null
+  stops: GraphRunStop[]
+  /** Starting: what the run does next. */
+  step: GraphRunStep | null
+  /** The upstream build it stacks on (node id), or null. */
+  upstream: string | null
+  /** Keeps its upstream's slot (the first build after it); false = a fork, which needs a slot of its own. */
+  mainLine: boolean
+  /** A merge-down in flight, in words ('' = none). */
+  mergeDown: string
+}
+
+/** Is this build's work pushed, as far as the run is concerned? Marked done counts: the operator closed it. */
+export const factShipped = (f: RunBuildFact): boolean => f.done || (!f.auto.enabled && !!f.shipped?.ok)
+
+const MERGE_DOWN_HOLDS: readonly GraphRunHoldReason[] = ['checks', 'push']
+
+/** The build nodes of a graph in the order work flows: by layer, then node order. */
+export function buildNodesInOrder(graph: Pick<Graph, 'nodes' | 'edges'>): GraphNode[] {
+  const layer = graphLayers(graph)
+  return graph.nodes
+    .map((n, i) => ({ n, i }))
+    .filter((x) => x.n.mode === 'standard')
+    .sort((a, b) => (layer[a.n.id] ?? 0) - (layer[b.n.id] ?? 0) || a.i - b.i)
+    .map((x) => x.n)
+}
+
+/** The builds directly before a build node, in node order. */
+export function upstreamBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): GraphNode[] {
+  const ids = new Set(upstreamIds(graph, nodeId))
+  return graph.nodes.filter((n) => ids.has(n.id) && n.mode === 'standard')
+}
+
+/** The builds directly after a build node, in node order. */
+export function downstreamBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): GraphNode[] {
+  const ids = new Set(downstreamIds(graph, nodeId))
+  return graph.nodes.filter((n) => ids.has(n.id) && n.mode === 'standard')
+}
+
+/**
+ * Does this build keep the slot of the build before it? The first build after
+ * an upstream does (the main line); every other build after that upstream is a
+ * fork and needs a slot of its own. With no build before it, the graph's first
+ * such build is the main line and any other is a fork.
+ */
+export function isMainLine(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): boolean {
+  const ups = upstreamBuilds(graph, nodeId)
+  if (!ups.length) return buildNodesInOrder(graph).find((n) => !upstreamBuilds(graph, n.id).length)?.id === nodeId
+  return downstreamBuilds(graph, ups[0]!.id)[0]?.id === nodeId
+}
+
+const nameOf = (f: RunBuildFact | undefined, node: GraphNode) => (f?.key ? f.key : node.title || 'a proposed build')
+
+/**
+ * Every build node's state in the run, in the order work flows — and, for the
+ * ones the run is starting, its next step. `run` null reads as a run about to
+ * start (what pressing Start would do). `slotVar` is the variable the
+ * codebase's worktree guide reads a slot from ('' = it has no slots).
+ */
+export function graphRunNodes(
+  graph: Pick<Graph, 'nodes' | 'edges'>,
+  run: GraphRun | null,
+  facts: ReadonlyMap<string, RunBuildFact>,
+  opts: { slotVar?: string } = {},
+): GraphRunNodeView[] {
+  const planner = run?.planner ?? 'runplan'
+  const slotVar = (opts.slotVar ?? '').trim()
+  const out = new Map<string, GraphRunNodeView>()
+  for (const node of buildNodesInOrder(graph)) {
+    const f = facts.get(node.id)
+    const rn = run?.nodes[node.id] ?? newGraphRunNode()
+    const ups = upstreamBuilds(graph, node.id)
+    const up = ups.find((u) => u.id === node.stackOn) ?? ups[0] ?? null
+    const upFact = up ? facts.get(up.id) : undefined
+    const mainLine = isMainLine(graph, node.id)
+    const view = (state: GraphRunNodeState, why: string, more: Partial<GraphRunNodeView> = {}): GraphRunNodeView => ({
+      nodeId: node.id,
+      projectKey: f?.key || null,
+      title: f?.title || node.title,
+      state,
+      why,
+      needsYou: false,
+      action: null,
+      stops: [],
+      step: null,
+      upstream: up?.id ?? null,
+      mainLine,
+      mergeDown: rn.mergeDown ? MERGE_DOWN_WORDS[rn.mergeDown.step](rn.mergeDown.from) : '',
+      ...more,
+    })
+    const set = (v: GraphRunNodeView) => out.set(node.id, v)
+
+    if (f && factShipped(f)) {
+      if (rn.hold && MERGE_DOWN_HOLDS.includes(rn.hold.reason)) set(view('held', rn.hold.detail, { needsYou: true, action: 'retry' }))
+      else if (rn.hold && rn.mergeDown) set(view('held', rn.hold.detail, { needsYou: true, action: 'retry' }))
+      else set(view('shipped', f.done && !f.shipped?.ok ? 'marked done' : f.shipped?.url ? `pushed — ${f.shipped.url}` : 'pushed'))
+      continue
+    }
+    if (f?.auto.enabled) {
+      const paused = f.auto.paused && f.auto.paused !== 'waiting-slot'
+      const why = f.auto.paused ? f.auto.pausedDetail || `paused: ${f.auto.paused}` : f.auto.waitingOnYou ? 'its run is waiting on you' : 'its run is on'
+      set(view('running', why, { needsYou: !!paused || f.auto.waitingOnYou }))
+      continue
+    }
+    if (f && rn.startedAt) {
+      // The run started it and its run is over without a push.
+      const why = f.shipped?.why || (f.ended ? `its run ended (${f.ended}) without a push` : 'its run ended without a push')
+      set(view('unshipped', why, { needsYou: true, action: 'retry' }))
+      continue
+    }
+    if (ups.length > 1) {
+      set(view('held', `${ups.length} builds lead into it — a build stacks on exactly one upstream build, so the run doesn't start it`, { needsYou: true }))
+      continue
+    }
+
+    // What stands between the build before it and this one.
+    const stops: GraphRunStop[] = []
+    if (up) {
+      const upView = out.get(up.id)
+      const upName = nameOf(upFact, up)
+      if (!upView || !['shipped', 'unshipped'].includes(upView.state)) {
+        set(view('waiting', `waiting for ${upName}${upView ? ` (${GRAPH_RUN_STATE_LABEL[upView.state].toLowerCase()})` : ''}`))
+        continue
+      }
+      if (upView.state === 'unshipped') stops.push({ kind: 'upstream-unshipped', detail: `${upName} isn't pushed: ${upView.why}` })
+      const edge = graph.edges.find((e) => e.from === up.id && e.to === node.id)
+      if (edge && edgeStops(edge)) {
+        stops.push({ kind: edge.reason as 'verify' | 'risk', detail: `${CUT_REASON_LABEL[edge.reason as 'verify' | 'risk']}: ${edge.why || (edge.reason === 'verify' ? `production must verify ${upName} before this goes on` : `${upName} is a step in a high-risk change — check it before this goes on`)}` })
+      }
+      if (upFact?.tickets.open.length) stops.push({ kind: 'upstream-open', detail: `${upName} still has ${upFact.tickets.open.length === 1 ? 'a ticket' : `${upFact.tickets.open.length} tickets`} open: ${upFact.tickets.open.join(', ')}` })
+    }
+    if (stops.length && !run?.passed[node.id]) {
+      set(view('stopped', stops.map((s) => s.detail).join(' · '), { needsYou: true, action: 'continue', stops }))
+      continue
+    }
+    if (rn.skipped) {
+      set(view('skipped', rn.skipped.why, { action: 'retry', stops }))
+      continue
+    }
+    if (rn.hold) {
+      set(view('held', rn.hold.detail, { needsYou: true, action: 'retry', stops }))
+      continue
+    }
+
+    // Starting: the next step, in the order the operator did them by hand.
+    let step: GraphRunStep
+    if (!f || !f.key || !f.entered) step = { kind: 'enter', stackOn: up?.id ?? null }
+    else if (!f.tickets.total) step = { kind: 'hold', reason: 'no-tickets', detail: `${f.key} has no tickets — nothing to run` }
+    else if (!f.branch) step = up && !upFact?.branch ? { kind: 'hold', reason: 'branch', detail: `${nameOf(upFact, up)} has no integration branch to cut ${f.key}'s from` } : { kind: 'cut', base: upFact?.branch ?? '' }
+    else if (up && !rn.syncedAt) step = { kind: 'sync' }
+    else if (slotVar && !f.slot && !rn.slotChecked) step = { kind: 'slot', inherit: mainLine ? (upFact?.slot ?? '') : '', mainLine }
+    else if (planner === 'runplan' && f.tickets.afkOpen > 0 && !f.planReady) {
+      if (f.planBuilding) step = { kind: 'wait-plan' }
+      else if (rn.planning) step = { kind: 'hold', reason: 'plan', detail: `the run-plan session for ${f.key} ended without a plan that runs — Retry sends another, or write the plan in its Run setup tab` }
+      else step = { kind: 'plan' }
+    } else step = { kind: 'start', plan: planner === 'runplan' && f.planReady && f.tickets.afkOpen > 0 }
+
+    if (step.kind === 'hold') set(view('held', step.detail, { needsYou: true, action: 'retry', stops, step }))
+    else set(view('starting', STEP_WORDS[step.kind], { stops, step }))
+  }
+  return [...out.values()]
+}
+
+const MERGE_DOWN_WORDS: Record<GraphRunMergeDown['step'], (from: string) => string> = {
+  owed: (from) => `${from} moved — taking it in`,
+  check: (from) => `merged ${from} in — the gate is about to run on the merged tip`,
+  checking: (from) => `merged ${from} in — the gate is running on the merged tip`,
+  push: (from) => `merged ${from} in and green — pushing`,
+}
+
+const STEP_WORDS: Record<Exclude<GraphRunStep['kind'], 'hold'>, string> = {
+  enter: 'moving on into it',
+  cut: 'cutting its integration branch',
+  sync: 'taking the build before it into its branch',
+  slot: 'giving it its slot',
+  plan: 'sending a session to write its run plan',
+  'wait-plan': 'its run plan is being written',
+  start: 'starting its run',
+}
+
+// ── The run as a whole ──────────────────────────────────────────────────────
+
+export interface GraphRunSummary {
+  total: number
+  shipped: number
+  running: number
+  /** Nodes the run stands still on for the operator. */
+  needsYou: number
+  /** Every build shipped and nothing being merged down. */
+  complete: boolean
+}
+
+export function graphRunSummary(nodes: readonly GraphRunNodeView[]): GraphRunSummary {
+  const shipped = nodes.filter((n) => n.state === 'shipped').length
+  return {
+    total: nodes.length,
+    shipped,
+    running: nodes.filter((n) => n.state === 'running' || n.state === 'starting').length,
+    needsYou: nodes.filter((n) => n.needsYou).length,
+    complete: nodes.length > 0 && shipped === nodes.length && nodes.every((n) => !n.mergeDown),
+  }
+}
+
+/** Why a graph's run can't start — '' when it can. */
+export function graphRunBlocker(graph: Pick<Graph, 'key' | 'repo' | 'run'>, nodes: readonly GraphRunNodeView[]): string {
+  if (graph.run?.enabled) return `${graph.key}'s run is already on`
+  if (!graph.repo.trim()) return `${graph.key} has no codebase — its builds have nowhere to run`
+  if (!nodes.length) return `${graph.key} has no builds — a graph's run starts its builds one after another`
+  if (nodes.every((n) => n.state === 'shipped')) return `every build of ${graph.key} has shipped — there is nothing left to start`
+  return ''
+}
+
+// ── Merge-down ──────────────────────────────────────────────────────────────
+
+/** When a build's branch last moved on origin, as the run knows it: its last push, or its last merge-down. */
+export function movedAt(f: RunBuildFact | undefined, rn: GraphRunNode | undefined): string {
+  const a = f?.shipped?.ok ? f.shipped.at : ''
+  const b = rn?.mergedDownAt ?? ''
+  return a > b ? a : b
+}
+
+/**
+ * The builds that owe a merge-down: one whose upstream moved (shipped again,
+ * or was itself merged down) after it last took the upstream in. Only a build
+ * with work of its own that the run can see — started by it, or shipped — and
+ * never one whose run, or whose upstream's run, is on. A build the run never
+ * synced is measured from the run's start, so a run started on a graph half
+ * built by hand doesn't merge down everything at once.
+ */
+export function mergeDownsOwed(graph: Pick<Graph, 'nodes' | 'edges'>, run: GraphRun, facts: ReadonlyMap<string, RunBuildFact>): Array<{ nodeId: string; from: string }> {
+  const owed: Array<{ nodeId: string; from: string }> = []
+  for (const node of buildNodesInOrder(graph)) {
+    const f = facts.get(node.id)
+    const rn = run.nodes[node.id]
+    if (!f?.key || !f.branch || f.auto.enabled || rn?.mergeDown) continue
+    if (!rn?.startedAt && !factShipped(f)) continue
+    const ups = upstreamBuilds(graph, node.id)
+    if (ups.length !== 1) continue
+    const up = ups[0]!
+    const upFact = facts.get(up.id)
+    if (!upFact?.key || upFact.auto.enabled || run.nodes[up.id]?.mergeDown) continue
+    const moved = movedAt(upFact, run.nodes[up.id])
+    const since = (rn?.syncedAt ?? '') > run.startedAt ? rn!.syncedAt : run.startedAt
+    if (moved && moved > since) owed.push({ nodeId: node.id, from: upFact.key })
+  }
+  return owed
+}
+
+/** Every build below a node, in the order a merge-down reaches them. */
+export function buildsBelow(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): GraphNode[] {
+  const below = new Set<string>()
+  let wave = [nodeId]
+  while (wave.length) {
+    const next: string[] = []
+    for (const id of wave) {
+      for (const d of downstreamBuilds(graph, id)) {
+        if (below.has(d.id)) continue
+        below.add(d.id)
+        next.push(d.id)
+      }
+    }
+    wave = next
+  }
+  return buildNodesInOrder(graph).filter((n) => below.has(n.id))
+}
+
+// ── Telling the operator ────────────────────────────────────────────────────
+
+/** A standstill worth a notification: the run needs the operator on this build, and it is the run's own to answer (a button here). */
+export interface GraphRunTelling {
+  nodeId: string
+  /** What it stands on — told again only when this changes. */
+  signature: string
+  title: string
+  body: string
+}
+
+/**
+ * What to tell the operator now, and the record to keep so each standstill is
+ * told once: a build the run stopped before, is held on, or that ended without
+ * a push. A build whose own run is paused or waiting on a HITL ticket is told
+ * by that run's own notifications, not here. A build no longer standing still
+ * drops out of the record, so the next standstill on it is told again.
+ */
+export function graphRunTellings(graphKey: string, nodes: readonly GraphRunNodeView[], told: Readonly<Record<string, string>>): { tell: GraphRunTelling[]; told: Record<string, string> } {
+  const next: Record<string, string> = {}
+  const tell: GraphRunTelling[] = []
+  for (const n of nodes) {
+    if (!n.needsYou || !['stopped', 'held', 'unshipped'].includes(n.state)) continue
+    const signature = `${n.state}: ${n.why}`
+    next[n.nodeId] = signature
+    if (told[n.nodeId] === signature) continue
+    const name = n.projectKey ?? n.title
+    tell.push({
+      nodeId: n.nodeId,
+      signature,
+      title: n.state === 'stopped' ? `${graphKey} stopped before ${name}` : n.state === 'held' ? `${graphKey} is held on ${name}` : `${name} ended without a push`,
+      body: n.why,
+    })
+  }
+  return { tell, told: next }
+}

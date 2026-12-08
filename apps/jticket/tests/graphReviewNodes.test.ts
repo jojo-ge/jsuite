@@ -51,7 +51,7 @@ function seed() {
       node('b', 'standard', null, { title: 'Build B' }),
       node('rb', 'prreview', null, { title: 'Review B' }),
     ],
-    edges: [{ from: 'plan', to: 'pr' }, { from: 'pr', to: 'a' }, { from: 'a', to: 'ra' }, { from: 'a', to: 'b' }, { from: 'b', to: 'rb' }],
+    edges: [{ from: 'plan', to: 'pr', reason: '', why: '' }, { from: 'pr', to: 'a', reason: '', why: '' }, { from: 'a', to: 'ra', reason: '', why: '' }, { from: 'a', to: 'b', reason: '', why: '' }, { from: 'b', to: 'rb', reason: '', why: '' }],
     createdAt: ts, updatedAt: ts,
   }
   store.graphs = [g]

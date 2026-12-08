@@ -38,7 +38,7 @@ const splitTickets = (store: Store, project: Project): SplitTicket[] =>
     }))
 
 /**
- * POST /api/projects/:id/run-plan/split {builds: [{title, note, tickets}]} —
+ * POST /api/projects/:id/run-plan/split {builds: [{title, note, reason, why?, tickets}]} —
  * the later builds, in order; every ticket left out stays. Makes the
  * project's graph when it is in none, chains a build node per entry after it
  * (the first after the project, each next after the one before), gives each
@@ -68,7 +68,7 @@ export async function splitRunPlan(projectRef: string | undefined, body: { build
   for (const b of builds) {
     store = loadStore()
     project = store.projects.find((p) => p.id === sourceId)!
-    const { node } = addGraphNode(store, findGraph(store, graphId), { mode: 'standard', title: b.title, note: splitNote(b.note, project), after: [after] })
+    const { node } = addGraphNode(store, findGraph(store, graphId), { mode: 'standard', title: b.title, note: splitNote(b.note, project), after: [after], cut: { reason: b.reason, why: b.why } })
     saveStore(store)
     const made = await createNodeProject(graphId, node.id)
 

@@ -33,7 +33,8 @@ const graph = (nodes: GraphNode[], edges: Array<[string, string]>): Graph => ({
   description: '',
   repo: '/r',
   nodes,
-  edges: edges.map(([from, to]) => ({ from, to })),
+  edges: edges.map(([from, to]) => ({ from, to, reason: '' as const, why: '' })),
+  run: null,
   createdAt: '',
   updatedAt: '',
 })

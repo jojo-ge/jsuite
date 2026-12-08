@@ -6,10 +6,15 @@
 // plan reviews (a review out). Monitor runs stay on the Monitors page and the
 // TODO list is never a run — projectRun/runSource in ~/utils/projectRuns.ts
 // hold the rule. The ones standing still for you lead, with the way on right
-// on their card.
+// on their card. A graph's run — the one that starts its builds one after
+// another — is a row above them (GraphRunsRunning), linking to the graph.
 const { runs, waitingOnYou, ticketsFor, tickets } = useRuns()
 
-useHead({ title: () => (waitingOnYou.value ? `✋ Running (${waitingOnYou.value})` : 'Running') })
+// A graph's run standing still for you (a stop, a hold) counts beside the builds' own runs.
+const graphsWaiting = ref(0)
+const waiting = computed(() => waitingOnYou.value + graphsWaiting.value)
+
+useHead({ title: () => (waiting.value ? `✋ Running (${waiting.value})` : 'Running') })
 
 // The cards' "12m in this phase" — one clock for the page, to the minute.
 // useState, so the client hydrates with the instant the server rendered at
@@ -39,10 +44,12 @@ const runGrid = computed(() =>
         <div>
           <h1 class="text-2xl font-bold">Running</h1>
           <p class="text-sm text-muted">
-            {{ runs.length }} running<span v-if="waitingOnYou" class="font-medium text-warning"> · {{ waitingOnYou }} waiting on you</span>
+            {{ runs.length }} running<span v-if="waiting" class="font-medium text-warning"> · {{ waiting }} waiting on you</span>
           </p>
         </div>
       </div>
+
+      <GraphRunsRunning @waiting="graphsWaiting = $event" />
 
       <div v-if="runs.length" class="grid gap-3" :class="runGrid">
         <ProjectRunCard

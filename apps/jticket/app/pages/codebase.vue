@@ -59,6 +59,8 @@ function projectsOn(branch: string) {
 function when(iso: string) {
   return iso ? new Date(iso).toLocaleString() : ''
 }
+// The decision register's badge: how many decisions the card below holds.
+const registerCount = ref(0)
 </script>
 
 <template>
@@ -311,6 +313,24 @@ function when(iso: string) {
             </div>
           </template>
           <PromptEditor scope="codebase" :codebase="current" />
+        </UCard>
+
+        <!-- ── Decision register ── -->
+        <UCard>
+          <template #header>
+            <div class="flex items-center gap-3">
+              <UIcon name="i-lucide-book-marked" class="size-4 text-muted" />
+              <div class="min-w-0 flex-1">
+                <h2 class="text-sm font-semibold">Decision register</h2>
+                <p class="text-xs text-muted">
+                  What you have decided about how work is cut into builds here, and what counts as high risk. The sessions that plan — a ticket plan, a plan's Figure-outs, a run plan —
+                  read it before they ask you, and write down what you newly decide. It informs them; a session still asks about anything it doesn't settle.
+                </p>
+              </div>
+              <UBadge v-if="registerCount" color="primary" variant="subtle" size="sm">{{ registerCount }}</UBadge>
+            </div>
+          </template>
+          <DecisionRegister :key="current.path" :repo="current.path" @count="registerCount = $event" />
         </UCard>
 
         <!-- ── Verification rules ── -->

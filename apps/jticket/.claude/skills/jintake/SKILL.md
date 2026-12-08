@@ -20,8 +20,9 @@ Ask the three questions in that order and stop at the first yes:
 3. **Can you write the acceptance criteria now?** For each ticket you can say,
    today, how anyone would check it is done. → **build**.
 
-A huge piece of work whose criteria you can already write is still a build. Split
-it into stacked builds, not a plan. A one-line question whose answer nobody knows
+A huge piece of work whose criteria you can already write is still a build, not a
+plan. When it holds more than one capability — each able to stand alone — it is one
+build per capability, stacked; its size alone never makes it two. A one-line question whose answer nobody knows
 is still research. When you can't write a ticket's acceptance criteria without
 inventing a decision, that ticket belongs in a plan.
 

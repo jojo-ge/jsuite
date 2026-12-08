@@ -367,11 +367,35 @@ without one, you pick the next decision, not the user.
    the human: never answer their side of it. (A supporting ticket is worked as its
    sub-type above says, and closes with its resolution — no decision doc.)
 
+   Before grilling a Figure-out, read what the human has already decided about risk
+   and scoping in this codebase, so you don't ask it again:
+
+   ```bash
+   jt get /api/projects/PROJ-3/register | jq -r .markdown
+   ```
+
+   The grilling also names the feature's **capabilities** — each thing it lets someone
+   do that can stand alone (one sentence with no "and", one walkthrough) — and asks
+   which of its changes the human classes as **high risk**. Risk is their call: ask,
+   never assume, and never read the register as the answer for a change it doesn't
+   name. Record each thing they newly decide that holds beyond this feature, in their
+   words:
+
+   ```bash
+   jt post /api/projects/PROJ-3/register "$(jq -n --arg s "<the decision, one sentence>" --arg w "<why, if they said>" '{kind:"risk", statement:$s, why:$w}')"
+   ```
+
+   `kind` is `risk`, `scoping` (how work is cut into builds here), `gate` (where a
+   graph's run must or must not stop) or `other`.
+
 4. **Write the decision doc** — a Figure-out ticket's answer. With the `to-jdoc` skill,
    publish a doc **on the plan**, tagged `decision`, titled for the feature
    (`Account deletion — decisions`). It holds, for each decision the sitting settled:
    **what was decided**, **why** (the reasons and constraints the human gave), and **what
-   it rules out** (the options rejected, and the doors it closes). Write it so a build
+   it rules out** (the options rejected, and the doors it closes). It also lists the
+   feature's **capabilities** and what the human said about **risk** and about anything
+   production must verify before more is built on it — the ticket plan cuts its builds
+   from these. Write it so a build
    session that reads only this doc gets the decisions right. Then record it on the
    ticket, write the resolution and close — one PATCH:
 

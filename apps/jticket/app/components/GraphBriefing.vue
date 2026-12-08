@@ -194,7 +194,7 @@ function rollupText(p: ProjectFacts): string {
                 <a v-if="u.project.rollup.url" :href="u.project.rollup.url" target="_blank" class="hover:underline">{{ rollupText(u.project) }}</a>
                 <span v-else>{{ rollupText(u.project) }}</span>
                 <span v-if="u.project.sharedWith?.length" class="text-warning" :title="sliceDisplay(u.project.slice, u.project.sharedWith).title">{{ sliceDisplay(u.project.slice, u.project.sharedWith).text }}</span>
-                <span v-else-if="u.project.slice.state !== 'unknown'" :class="sliceDisplay(u.project.slice).large ? 'text-warning' : ''">slice: {{ sliceDisplay(u.project.slice).text }}</span>
+                <span v-else-if="u.project.slice.state !== 'unknown'">slice: {{ sliceDisplay(u.project.slice).text }}</span>
                 <span v-if="u.project.branch.known">{{ u.project.branch.behind }} behind · {{ u.project.branch.unpushed ?? '?' }} unpushed</span>
                 <span v-for="chip in finalChips(u.project)" :key="chip.text" :class="CHIP_TONE[chip.tone]" :title="chip.title">{{ chip.text }}</span>
               </template>

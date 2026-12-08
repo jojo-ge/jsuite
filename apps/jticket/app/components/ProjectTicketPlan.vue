@@ -219,7 +219,7 @@ const blockerColor = (where: string) => (where === 'done' ? 'success' : where ==
       <div class="min-w-0 flex-1">
         <h2 class="text-lg font-semibold">Ticket plan</h2>
         <p class="text-sm text-muted">
-          The builds this plan becomes, each sized so its roll-up PR can be reviewed in one sitting, with the draft tickets planned for each.
+          The builds this plan becomes — one per capability — with the draft tickets planned for each.
           Drafts aren't work yet: they stay off the board until you approve.
         </p>
       </div>

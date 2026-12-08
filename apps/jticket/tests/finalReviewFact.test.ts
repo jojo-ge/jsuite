@@ -90,7 +90,7 @@ const node = (id: string, mode: string, projectId: string | null = null, extra: 
   id, mode, projectId, title: id.toUpperCase(), note: '', enteredAt: 't', enteredNote: '', enteredBriefing: null, stackOn: null, ...extra,
 })
 const graph = (nodes: GraphNode[], edges: Array<[string, string]>): Graph => ({
-  id: 'g1', key: 'G-1', title: 'Big thing', description: '', repo: '/r', nodes, edges: edges.map(([from, to]) => ({ from, to })), createdAt: '', updatedAt: '',
+  id: 'g1', key: 'G-1', title: 'Big thing', description: '', repo: '/r', nodes, edges: edges.map(([from, to]) => ({ from, to, reason: '' as const, why: '' })), run: null, createdAt: '', updatedAt: '',
 })
 const facts = (id: string, key: string, finalReview: FinalReviewFact | null): ProjectFacts => ({
   id,
