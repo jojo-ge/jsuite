@@ -9,6 +9,7 @@ import { cleanPromptOverrides, cleanPromptText, coercePromptMode } from './promp
 import { cleanWorktreeGuide, cleanWorktreeLinks } from './worktrees'
 import { cleanFleetRecord, type FleetRecord } from '../../app/utils/fleet'
 import { cleanVerificationRules } from './verificationRules'
+import { coerceRegister, type RegisterEntry } from '../../app/utils/register'
 import type { VerificationRule } from './verification'
 import type { ProjectShare, ShareSide } from './ownership'
 import type { PromptOverrides, TicketPromptMode } from './prompts'
@@ -402,6 +403,10 @@ export interface KnownRepo {
   // build runners analytics should recognise), matched before the defaults.
   // See verification.ts. [] = defaults only.
   verificationRules: VerificationRule[]
+  // The codebase's decision register (app/utils/register.ts): what its
+  // operator decided about how work is cut and what is risky here — read by
+  // the sessions that plan, which still ask. Optional: absent reads as none.
+  register?: RegisterEntry[]
 }
 
 export interface Store {
@@ -589,6 +594,7 @@ export function loadStore(): Store {
         worktreeLinks: cleanWorktreeLinks(r.worktreeLinks),
         fleet: cleanFleetRecord(r.fleet),
         verificationRules: cleanVerificationRules(r.verificationRules),
+        register: coerceRegister(r.register),
       })).filter((r) => r.path),
       // Shares postdate everything else; absent = nothing shared yet. Records
       // from before two-way sync have no reverse room — that direction

@@ -149,7 +149,7 @@ const node = (id: string, mode: string, projectId: string | null, stackOn: strin
   enteredBriefing: null,
   stackOn,
 })
-const graph = (nodes: GraphNode[], edges: Array<[string, string]>): Pick<Graph, 'nodes' | 'edges'> => ({ nodes, edges: edges.map(([from, to]) => ({ from, to })) })
+const graph = (nodes: GraphNode[], edges: Array<[string, string]>): Pick<Graph, 'nodes' | 'edges'> => ({ nodes, edges: edges.map(([from, to]) => ({ from, to, reason: '' as const, why: '' })) })
 const project = (id: string, over: Partial<ReadyProjectLike> = {}): ReadyProjectLike => ({ id, key: id.toUpperCase(), title: id, mode: 'standard', integrationBranch: '', ...over })
 
 describe('readyingBuilds', () => {

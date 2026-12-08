@@ -164,6 +164,17 @@ function send(notices: Notice[]): void {
   }
 }
 
+/**
+ * Send notices worked out elsewhere, now — for what no store diff can see: a
+ * graph's run standing still is read off its builds each tick, not stored
+ * (server/utils/graphRun.ts). The same switches and the same queue as the
+ * rest; nothing when this jTicket doesn't notify.
+ */
+export function notifyNow(notices: Notice[]): void {
+  if (notificationsOff()) return
+  send(notices)
+}
+
 // ── The store ───────────────────────────────────────────────────────────────
 
 let last: NoticeSnapshot | null = null

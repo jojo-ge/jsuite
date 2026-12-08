@@ -600,8 +600,9 @@ In the UI, **every** project — plan or standard — renders its tickets groupe
 
 ## Graphs
 
-A project is a slice of work a person can review in one sitting; a **graph**
-is how a larger piece of work is cut into such slices and handed along —
+A build is one capability that can stand alone — one sentence with no "and"
+says what it does, one walkthrough shows it; a **graph** is how a larger piece
+of work is cut into such builds and handed along —
 research → plan → builds, in any combination (`app/utils/graphs.ts`,
 `server/utils/graphs.ts`). It is stored (`store.graphs`, key `G-n`,
 machine-local — never synced): **nodes**, each a project or a **proposed** one
@@ -627,8 +628,10 @@ ticket facts and make no graph.
   build's final review (its verdict, open findings, and whether the branch
   moved since), an older graph's review node's verdict, whether an integration branch is behind its base or has
   unpushed commits, the base a build would start from — and `flags`, which
-  only warn. A slice over 30 files or 800 lines is flagged large: split it
-  into stacked builds. **Move on** (`POST …/nodes/:nodeId/enter {note?,
+  only warn. A build's slice size is shown as a fact; no size is flagged, and
+  line count never decides a cut. Every cut between two builds has a reason on
+  its edge (`depends`, `improvement`, `verify`, `risk`; `CUT_REASONS`), and
+  `verify` and `risk` are where a graph's run stops. **Move on** (`POST …/nodes/:nodeId/enter {note?,
   stackOn?, slot?}`) starts nothing and no upstream's state holds it back: it
   creates a proposed node's project, records the stacking choice, and keeps
   the briefing on the node. Before a build with no slot, in a codebase with
@@ -652,13 +655,35 @@ ticket facts and make no graph.
   retargets the open roll-up PR. A conflict moves nothing and lists the files.
   `GET /api/projects/:id/integration-branch` is the state behind the card
   (`app/utils/stacking.ts`, `server/utils/integrationBase.ts`).
+- **Graph run.** The graph page's **Run graph** (`GraphRunStrip.vue`;
+  `POST /api/graphs/:id/run`) starts the graph's builds one after another,
+  each when the build before it has shipped — its own run ended with its
+  whole-branch review, its push and its stacked PR. The tick
+  (`server/utils/graphRun.ts`, on the auto loop's plugin) does what was done
+  by hand between builds: Move on, cut or sync the branch from the upstream,
+  hand the upstream's slot down, have one `/jrunplan` session write the run
+  plan, start it. It stops before a build cut for `verify` or `risk`, after a
+  build that ended without a push, and after one that left non-advisory
+  tickets open (**Continue**); a step that fails holds that build
+  (**Retry**). A fork takes a free or idle slot or is left unstarted; a build
+  with two upstream builds is never started. A build that ships again is
+  **merged down** into every build below it, each gated in full and pushed
+  once green. The rules are pure (`app/utils/graphRun.ts`): every state is
+  read off the builds' projects, so a restart loses nothing.
+- **Decision register.** Per codebase (`repo.register`, `REG-n`;
+  `app/utils/register.ts`; Codebase settings): what the operator decided about
+  risk, scoping and stops. Planning sessions read it before they ask and
+  record what the operator newly decides; it never answers the question for
+  them.
 - **Ticket plan.** A Plan project's **Ticket plan** tab
   (`ProjectTicketPlan.vue`) turns the finished map into builds: **Draft ticket
   plan** (`POST /api/projects/:id/ticket-plan/build`) dispatches one Fable 5.2
   `/jplan-to-jtickets` session that writes the spec as a doc, drafts the build
   tickets on the plan (`plannedFor` = the proposed build node), and proposes
-  the graph's builds — each sized as a reviewable slice, builds only, no
-  review nodes. Drafts are record-only and editable in the tab.
+  the graph's builds — one per capability, each cut recorded with its reason
+  after asking the operator which changes are high risk (the codebase's
+  decision register, `app/utils/register.ts`, holds what they decided before),
+  builds only, no review nodes. Drafts are record-only and editable in the tab.
   **Approve** (`POST …/ticket-plan/approve`) creates the build projects and
   moves the drafts in; it starts and enters no build. Then it readies them
   (`server/utils/planReady.ts`): every approved build's integration branch is

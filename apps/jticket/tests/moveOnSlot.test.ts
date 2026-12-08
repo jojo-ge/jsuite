@@ -183,7 +183,7 @@ function seed(opts: { guide?: string | null; nodes: GraphNode[]; projects?: Arra
     path: REPO, slug: '', defaultBranch: 'master', lastUsedAt: ts, prompts: {}, worktreeLinks: [], fleet: null, verificationRules: [],
     worktreeGuide: opts.guide ? { body: opts.guide, root: '', sources: [], verified: true, author: '', updatedAt: ts } : null,
   } as never)
-  const g: Graph = { id: 'g-slots', key: 'G-1', title: 'Slots', description: '', repo: REPO, nodes: opts.nodes, edges: [{ from: 'a', to: 'b' }], createdAt: ts, updatedAt: ts }
+  const g: Graph = { id: 'g-slots', key: 'G-1', title: 'Slots', description: '', repo: REPO, nodes: opts.nodes, edges: [{ from: 'a', to: 'b', reason: '', why: '' }], run: null, createdAt: ts, updatedAt: ts }
   store.graphs = [g]
   storeMod.saveStore(store)
 }

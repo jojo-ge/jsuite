@@ -10,7 +10,7 @@ import { hasNoRollupPr } from '../server/utils/rollupPr'
 import type { Project } from '../server/utils/store'
 
 const t = (key: string, over: Partial<SplitTicket> = {}): SplitTicket => ({ id: key.toLowerCase(), key, status: 'todo', blockedBy: [], openPr: false, ...over })
-const build = (title: string, ...tickets: string[]) => ({ title, note: '', tickets })
+const build = (title: string, ...tickets: string[]) => ({ title, note: '', reason: 'depends' as const, why: '', tickets })
 const problems = (tickets: SplitTicket[], ...builds: ReturnType<typeof build>[]) => splitProblems({ projectKey: 'PROJ-1', tickets, builds })
 
 describe('splitProblems', () => {
@@ -58,12 +58,23 @@ describe('splitProblems', () => {
   })
 })
 
+describe('a split names why each later build is its own', () => {
+  const tickets = [t('T-1'), t('T-2')]
+  it('refuses a build with no reason, and one whose reason is not a cut reason', () => {
+    expect(splitProblems({ projectKey: 'PROJ-1', tickets, builds: [{ ...build('Later', 'T-2'), reason: '' }] })[0]).toMatch(/build 1 \(Later\) names no reason for the cut/)
+    expect(coerceSplitBuilds([{ title: 'Later', tickets: ['T-2'], reason: 'too big', why: 'x' }])[0]).toMatchObject({ reason: '', why: 'x' })
+  })
+  it('keeps the reason and its few words', () => {
+    expect(coerceSplitBuilds([{ title: 'Later', tickets: ['T-2'], reason: 'verify', why: ' the backfill ' }])[0]).toMatchObject({ reason: 'verify', why: 'the backfill' })
+  })
+})
+
 describe('coerceSplitBuilds', () => {
   it('reads what was sent and drops the rest', () => {
     expect(coerceSplitBuilds(null)).toEqual([])
     expect(coerceSplitBuilds([{ title: '  Screens ', note: 7, tickets: ['T-1', 'T-1', '', 3, ' T-2 '] }, 'x'])).toEqual([
-      { title: 'Screens', note: '', tickets: ['T-1', 'T-2'] },
-      { title: '', note: '', tickets: [] },
+      { title: 'Screens', note: '', reason: '', why: '', tickets: ['T-1', 'T-2'] },
+      { title: '', note: '', reason: '', why: '', tickets: [] },
     ])
   })
 
@@ -115,7 +126,11 @@ describe('the run plan builder may ask one thing', () => {
   it('proposes a split with the question tool and applies it only on a yes', () => {
     const text = resolveBuildPlanPrompt({ key: 'PROJ-1', title: 'Checkout', repo: '/r', integrationBranch: 'proj/x', prompts: {} } as any, {})
     expect(text).toMatch(/AskUserQuestion/)
-    expect(text).toMatch(/run on production/)
+    // A split is proposed for a second capability, with its reason — never for size.
+    expect(text).toMatch(/more than one capability/)
+    expect(text).toMatch(/never a line count/)
+    expect(text).not.toMatch(/800|one sitting/)
+    expect(text).toContain('/api/projects/PROJ-1/register')
     expect(text).toMatch(/only if I accept it/)
     expect(text).toContain('/api/projects/PROJ-1/run-plan/split')
     expect(PROMPT_KIND_META['runplan:build'].hint).toMatch(/split/)

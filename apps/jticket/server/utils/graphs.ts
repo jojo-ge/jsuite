@@ -12,6 +12,8 @@ import { realpathSync } from 'node:fs'
 import {
   assembleBriefing,
   branchSharers,
+  coerceCutReason,
+  CUT_REASONS,
   noteMarkdown,
   graphLayers,
   graphName,
@@ -93,7 +95,7 @@ export function findGraphNode(graph: Graph, nodeId: string | undefined): GraphNo
   return node
 }
 
-const projectOfNode = (store: Store, node: GraphNode) => (node.projectId ? store.projects.find((p) => p.id === node.projectId) : undefined)
+export const projectOfNode = (store: Store, node: GraphNode) => (node.projectId ? store.projects.find((p) => p.id === node.projectId) : undefined)
 /** Read defensively: "stacking" owns the field. '' = the default branch. */
 export const integrationBaseOf = (p: Project) => String((p as { integrationBase?: string }).integrationBase ?? '')
 
@@ -166,6 +168,7 @@ export function createGraph(store: Store, input: { title?: unknown; description?
     repo,
     nodes: [],
     edges: [],
+    run: null,
     createdAt: ts,
     updatedAt: ts,
   }
@@ -200,15 +203,26 @@ export function saveGraphShape(store: Store, graph: Graph, raw: any): GraphProbl
   return [...notes, ...problemsOf(store, graph)]
 }
 
-/** Add one node (POST /api/graphs/:id/nodes): an existing project ({projectId}) or a proposed one ({mode, title, note?}). */
+/**
+ * Add one node (POST /api/graphs/:id/nodes): an existing project ({projectId})
+ * or a proposed one ({mode, title, note?}). `after` names the nodes that lead
+ * into it, and `cut` ({reason, why?}) says why it is a build of its own — kept
+ * on each of those edges (CUT_REASONS, app/utils/graphs.ts); an unknown reason
+ * is a 400, so a planner's typo never reads as "not said".
+ */
 export function addGraphNode(store: Store, graph: Graph, raw: any): { node: GraphNode; problems: GraphProblem[] } {
+  const cut = raw?.cut && typeof raw.cut === 'object' ? raw.cut : null
+  if (cut && cut.reason !== undefined && cut.reason !== '' && !coerceCutReason(cut.reason)) {
+    throw bad(`cut.reason is one of ${CUT_REASONS.join(', ')} — not ${JSON.stringify(cut.reason)}`)
+  }
+  const edgeCut = cut ? { reason: coerceCutReason(cut.reason), why: String(cut.why ?? '') } : {}
   const p = raw?.projectId ? findByRef(store.projects, raw.projectId) : undefined
   if (raw?.projectId && !p) throw notFound(`project ${raw.projectId} not found`)
   if (!p && !String(raw?.title ?? '').trim()) throw bad('send {projectId} for an existing project, or {mode, title} for a proposed one')
   const id = newId('gnode')
   const problems = saveGraphShape(store, graph, {
     nodes: [...graph.nodes, { id, mode: p?.mode ?? raw.mode, projectId: p?.id ?? null, title: p ? p.title : String(raw.title), note: String(raw.note ?? ''), stackOn: raw.stackOn ?? null }],
-    edges: [...graph.edges, ...(Array.isArray(raw?.after) ? raw.after.map((from: string) => ({ from, to: id })) : [])],
+    edges: [...graph.edges, ...(Array.isArray(raw?.after) ? raw.after.map((from: string) => ({ from, to: id, ...edgeCut })) : [])],
   })
   return { node: graph.nodes.find((n) => n.id === id)!, problems }
 }
@@ -403,7 +417,7 @@ export async function graphBriefing(store: Store, graph: Graph, nodeId: string, 
 }
 
 /** The worktree guide's body of a graph's codebase ('' = no guide). */
-function guideOf(store: Store, graph: Graph): string {
+export function guideOf(store: Store, graph: Graph): string {
   const path = graph.repo ? expandHome(graph.repo) : ''
   return (path && findKnownRepo(store, path)?.worktreeGuide?.body) || ''
 }
@@ -414,7 +428,7 @@ function guideOf(store: Store, graph: Graph): string {
  * codebase with no slots never runs its fleet command here. A fleet that
  * can't be read, or hasn't answered in SLOT_WAIT_MS, proposes nothing.
  */
-async function buildSlot(store: Store, graph: Graph, node: GraphNode): Promise<MoveOnSlot | null> {
+export async function buildSlot(store: Store, graph: Graph, node: GraphNode): Promise<MoveOnSlot | null> {
   const guide = guideOf(store, graph)
   const project = projectOfNode(store, node) ?? null
   const slotVar = guideSlotVar(guide)

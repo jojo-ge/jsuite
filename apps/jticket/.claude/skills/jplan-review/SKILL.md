@@ -1,6 +1,6 @@
 ---
 name: jplan-review
-description: Review a jTicket plan project's spec and ticket plan before its builds run — does the spec hold against the code, are decisions missing, is each proposed build a reviewable slice, are the tickets and reviews right — as one reviewer of a plan review; publishes through `/jreview-report`. Dispatched by a plan's own Start review (its Ticket plan tab, before Approve). Not for general use.
+description: Review a jTicket plan project's spec and ticket plan before its builds run — does the spec hold against the code, are decisions missing, is each proposed build one capability, cut for a named reason, are the tickets and reviews right — as one reviewer of a plan review; publishes through `/jreview-report`. Dispatched by a plan's own Start review (its Ticket plan tab, before Approve). Not for general use.
 argument-hint: "[PROJ-n]"
 disable-model-invocation: true
 ---
@@ -16,9 +16,12 @@ spec and ticket plan before Approve, and the agreed findings land on it as
 decision tickets the human settles before any build starts, so the cheapest
 mistakes to catch are here.
 
-The goal that judges everything: **reasonably reviewable slices**. A build is
-right when a person can review its roll-up PR in one sitting and it stands on
-its own.
+The goal that judges everything: **one build per capability**. A build is
+right when it is one capability that stands alone — one sentence with no
+"and" says what it does, one walkthrough shows it — and every cut between two
+builds has a named reason: `depends`, `improvement`, `verify` (production
+must verify the earlier build first) or `risk` (a step of a high-risk
+change). Line count never makes a build wrong.
 
 You review; you change nothing. The plan, its tickets and docs are the
 human's: read them only. The checkout you are in is the codebase's main
@@ -76,15 +79,25 @@ holds.
 - The spec or a draft contradicts a decision's resolution: name both.
 - A plan ticket still open whose answer would change a build's shape.
 
-**Builds as slices**
-- Too large to review in one sitting: over ~800 changed lines or ~30 files
-  by your own sizing from the code, whatever its note says. Name the seam to
-  split it along.
-- Wrongly cut: two ideas in one build, or one idea split so neither build
-  stands on its own.
+**Builds as capabilities**
+- Two capabilities in one build: its sentence needs an "and", or it takes two
+  walkthroughs. Name the capability to cut out and the reason for the cut.
+- One capability split so neither build stands alone, or a small thing (a
+  column, a prefactor, a helper) given a build of its own: name the build it
+  folds into.
+- A cut with no reason, or the wrong one — read each edge's `reason` and
+  `why` (`jt get /api/graphs/<G-n> | jq .edges`): a cut made for size, a
+  feature flag or "safe to ship"; a `verify` cut where production has nothing
+  to verify (adding a column); a missing `verify` cut where existing data is
+  migrated and the next build builds on it.
+- Risk the plan decided without the human: a `risk` cut, or its absence, that
+  the codebase's decision register
+  (`jt get /api/projects/$P/register | jq -r .markdown`) does not bear out.
+  Raise it as a question for the human, never as your own ruling on what is
+  risky.
+- A join: a build with two upstream builds. A graph's run never starts one.
 - Needs code from a build it does not come after: a draft blocked by, or
   silently assuming, work of a build that is not upstream of it in the graph.
-- A note whose size estimate the code does not bear out.
 
 **Tickets**
 - Missing: work the spec needs that no draft covers (migrations, wiring,
@@ -112,9 +125,9 @@ in the plan: split, reorder, add a ticket, decide X.
 | severity | when |
 | --- | --- |
 | critical | the plan as cut builds the wrong thing, or a build cannot be done in its place (code it needs comes later or nowhere) |
-| high | a build too large to review, a missing decision that changes a build's shape, the spec contradicting the code |
+| high | two capabilities in one build, a cut production must verify that isn't marked, a missing decision that changes a build's shape, the spec contradicting the code |
 | medium | a missing or duplicated ticket, a wrong blocker, criteria an implementer can't check |
-| low | a size estimate off, wording, a review that could go |
+| low | a cut's reason unclear, wording, a review that could go |
 
 `category` is one of `spec`, `decision`, `slicing`, `ordering`, `tickets`,
 `criteria`, `reviews`. `where` is the build (`build "<title>"`), the ticket

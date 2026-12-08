@@ -1,25 +1,33 @@
 // Splitting a build project into several — what the run plan builder proposes
-// when a project is too large for one reviewable roll-up PR.
+// when a project holds more than one capability.
 //
-// The `/jrunplan` session weighs every open ticket anyway; when the work is
-// past the reviewable line (SLICE_LARGE_FILES / SLICE_LARGE_LINES, graphs.ts)
-// and can be cut where everything before the cut would run on production on
-// its own, it PROPOSES a split to the human with the question tool and waits.
+// A build is one capability that can stand alone; how many lines its roll-up
+// PR has never decides a cut. The `/jrunplan` session reads every open ticket
+// anyway; when the work is a second capability with a reason of its own to be
+// a build (CUT_REASONS, graphs.ts: it depends on the first, improves it, must
+// wait for production to verify it, or is the next step of a high-risk
+// change), it PROPOSES a split to the human with the question tool and waits.
 // Only an accepted proposal reaches POST /api/projects/:id/run-plan/split: the
-// project keeps its first slice, and each later slice becomes a build project
-// of its own, chained after it in a graph, with its tickets moved in.
+// project keeps its first capability, and each later one becomes a build
+// project of its own, chained after it in a graph, with its tickets moved in
+// and the reason for the cut on the edge into it.
 //
 // The split starts nothing and enters nothing: each later build waits for the
-// human's Move on and their Start — a graph never advances by itself.
+// human's Move on and their Start, or for the graph's run (graphRun.ts).
 //
 // Pure: no Nuxt, no I/O — tests/runPlanSplit.test.ts. The store side is
 // server/utils/runPlanSplit.ts.
+import { coerceCutReason, CUT_REASONS, type CutReason } from './graphs'
 
 /** One later build of a split, as proposed: what the slice is, and the open tickets that move into it. */
 export interface SplitBuild {
   title: string
-  /** What the slice delivers, roughly how large, and why the cut before it is safe to ship. */
+  /** What capability the build delivers and how you would show it. */
   note: string
+  /** Why it is a build of its own, cut from the one before it ('' = not said — a problem). */
+  reason: CutReason | ''
+  /** The reason in a few words: what must be verified, what the risk is. */
+  why: string
   /** Ticket keys, in the source project today. */
   tickets: string[]
 }
@@ -44,6 +52,8 @@ export function coerceSplitBuilds(raw: unknown): SplitBuild[] {
   return raw.map((b: any): SplitBuild => ({
     title: typeof b?.title === 'string' ? b.title.trim().slice(0, 200) : '',
     note: typeof b?.note === 'string' ? b.note.trim() : '',
+    reason: coerceCutReason(b?.reason),
+    why: typeof b?.why === 'string' ? b.why.trim().slice(0, 300) : '',
     tickets: keys(b?.tickets),
   }))
 }
@@ -52,7 +62,8 @@ export function coerceSplitBuilds(raw: unknown): SplitBuild[] {
  * Everything that stops the split — [] when it can go ahead. `tickets` are
  * the source project's own.
  *
- * - every build has a title and at least one ticket, and a ticket moves once
+ * - every build has a title, the reason it is cut from the one before it,
+ *   and at least one ticket, and a ticket moves once
  * - only untouched open work moves: a ticket that is in progress, finished,
  *   or has a local PR open belongs to the build it was started in
  * - the source keeps at least one open ticket (else nothing was split off —
@@ -64,7 +75,7 @@ export function coerceSplitBuilds(raw: unknown): SplitBuild[] {
 export function splitProblems(input: { projectKey: string; tickets: SplitTicket[]; builds: SplitBuild[] }): string[] {
   const { projectKey, tickets, builds } = input
   const problems: string[] = []
-  if (!builds.length) return ['send {"builds": [{"title", "note", "tickets": ["TICK-n", …]}, …]} — the later builds, in order; the tickets left out stay in this project']
+  if (!builds.length) return [`send {"builds": [{"title", "note", "reason": ${CUT_REASONS.join(' | ')}, "why", "tickets": ["TICK-n", …]}, …]} — the later builds, in order; the tickets left out stay in this project`]
   const byKey = new Map(tickets.map((t) => [t.key, t]))
   const byId = new Map(tickets.map((t) => [t.id, t]))
   /** Ticket key → the build it moves to (1-based; the source project is slice 0). */
@@ -73,6 +84,7 @@ export function splitProblems(input: { projectKey: string; tickets: SplitTicket[
 
   builds.forEach((b, i) => {
     if (!b.title) problems.push(`build ${i + 1} has no title`)
+    if (!b.reason) problems.push(`build ${i + 1}${b.title ? ` (${b.title})` : ''} names no reason for the cut — "reason" is one of ${CUT_REASONS.join(', ')}; size, a feature flag or "safe to ship" is never one`)
     if (!b.tickets.length) problems.push(`build ${i + 1}${b.title ? ` (${b.title})` : ''} has no tickets — a build with nothing in it is not a slice`)
     for (const key of b.tickets) {
       const t = byKey.get(key)

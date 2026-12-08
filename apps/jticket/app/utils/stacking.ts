@@ -3,7 +3,7 @@
 // branch (it "stacks" on that upstream build). `Project.integrationBase`
 // records it ('' = the default branch); the roll-up PR targets it, and every
 // "what did this project do" comparison measures from it, so a stacked build
-// shows only its own work — a slice a human can review in one sitting.
+// shows only its own work — the one capability it delivers.
 //
 // "Sync from upstream" (server/utils/integrationBase.ts) brings the base's new
 // work in by MERGE — ticket branches hang off the integration branch, so it is

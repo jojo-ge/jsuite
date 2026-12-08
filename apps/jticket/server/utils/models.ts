@@ -37,7 +37,7 @@ export function modelIdFor(model: PlanModel): string {
 export const RUNPLAN_MODEL = process.env.JTICKET_RUNPLAN_MODEL?.trim() || 'claude-fable-5-2'
 export const RUNPLAN_EFFORT = process.env.JTICKET_RUNPLAN_EFFORT?.trim() || 'high'
 
-/** A plan project's Ticket plan button — Fable 5.2 at high effort: it cuts a whole plan into reviewable builds, judgment all the way down. */
+/** A plan project's Ticket plan button — Fable 5.2 at high effort: it cuts a whole plan into builds, one per capability — judgment all the way down. */
 export const TICKETPLAN_MODEL = process.env.JTICKET_TICKETPLAN_MODEL?.trim() || 'claude-fable-5-2'
 export const TICKETPLAN_EFFORT = process.env.JTICKET_TICKETPLAN_EFFORT?.trim() || 'high'
 

@@ -1,6 +1,7 @@
 // Drive auto mode (the jButton): every few seconds, one planStep for each
 // project whose loop is on — implement → merge → review → fix → merge, then
-// the next loop. Server-side on purpose, like jReview's review watcher: the
+// the next loop — and then one tick for each graph whose run is on (a graph's
+// builds started one after another: server/utils/graphRun.ts). Server-side on purpose, like jReview's review watcher: the
 // loop runs whether or not a browser is open. All state is on the project in
 // jticket.json, so a restart just picks the loop back up.
 
@@ -21,6 +22,10 @@ export default defineNitroPlugin((nitroApp) => {
         .map((p) => p.id)
       // One project at a time — herdr dispatches must not overlap.
       for (const id of ids) await advanceAutoLoop(id)
+      // Then each graph's run (graphRun.ts): it reads what the builds' own
+      // runs just did, and starts the next build — on the same tick, so its
+      // herdr dispatches never overlap a loop's.
+      for (const id of graphsToAdvance(loadStore())) await advanceGraphRun(id)
     } catch (err) {
       console.error('[jticket] auto loop tick failed:', err)
     } finally {

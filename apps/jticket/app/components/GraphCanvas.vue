@@ -4,10 +4,12 @@
 // its own box, so the page keeps its height and the briefing under it stays
 // in reach. Each card says what the node is (type, project or proposed), how
 // far its project is, whether the human moved on into it, its outcome report
-// and — for a build — the size of its slice. Clicking a card selects it (the
+// and — for a build — the size of its slice (a fact, never a flag). An arrow
+// into a build says why it is a build of its own when the plan said so, and
+// marks the cuts a run stops on. Clicking a card selects it (the
 // page opens its briefing); in connect mode two clicks draw an edge, and an
 // edge's × removes it. Nothing here starts anything.
-import { NODE_STATE_LABEL, sliceDisplay, type GraphNodeState, type GraphNodeView, type GraphView } from '~/utils/graphs'
+import { CUT_REASON_LABEL, edgeStops, NODE_STATE_LABEL, sliceDisplay, type CutReason, type GraphNodeState, type GraphNodeView, type GraphView } from '~/utils/graphs'
 
 const props = defineProps<{
   graph: GraphView
@@ -48,7 +50,7 @@ const layout = computed(() => {
       const y2 = b.y + NODE_H / 2
       const dx = Math.max(40, Math.abs(x2 - x1) / 2)
       const stacked = props.graph.nodes.find((n) => n.id === e.to)?.stackOn === e.from
-      return { ...e, key: `${e.from}>${e.to}`, d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2 - 6} ${y2}`, lx: (x1 + x2) / 2, ly: (y1 + y2) / 2, stacked }
+      return { ...e, stops: edgeStops(e), key: `${e.from}>${e.to}`, d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2 - 6} ${y2}`, lx: (x1 + x2) / 2, ly: (y1 + y2) / 2, stacked }
     })
   return { width, height, pos, edges }
 })
@@ -144,11 +146,20 @@ function click(id: string) {
           <UIcon name="i-lucide-x" class="size-3.5" />
         </button>
         <span
-          v-else-if="e.stacked"
-          class="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-default bg-default px-2 py-0.5 text-[11px] text-muted"
+          v-else-if="e.stops"
+          class="absolute flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-warning/60 bg-default px-2 py-0.5 text-[11px] text-warning"
           :style="{ left: `${e.lx}px`, top: `${e.ly}px` }"
+          :title="`${CUT_REASON_LABEL[e.reason as CutReason]}${e.why ? ` — ${e.why}` : ''}. A run of this graph stops here until you continue.`"
         >
-          stacks on
+          <UIcon name="i-lucide-hand" class="size-3" /> {{ e.reason === 'verify' ? 'verify first' : 'check first' }}
+        </span>
+        <span
+          v-else-if="e.stacked || e.reason"
+          class="absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full border border-default bg-default px-2 py-0.5 text-[11px] text-muted"
+          :style="{ left: `${e.lx}px`, top: `${e.ly}px` }"
+          :title="e.reason ? `${CUT_REASON_LABEL[e.reason as CutReason]}${e.why ? ` — ${e.why}` : ''}` : 'Its integration branch is cut from the build before it'"
+        >
+          {{ e.reason === 'improvement' ? 'improves' : e.reason === 'depends' ? 'depends on' : 'stacks on' }}
         </span>
       </template>
 
@@ -185,11 +196,11 @@ function click(id: string) {
           <span
             v-if="n.mode === 'standard' && n.slice && (n.slice.state !== 'unknown' || n.sharedWith?.length)"
             class="flex min-w-0 items-start gap-1"
-            :class="sliceDisplay(n.slice, n.sharedWith).large ? 'text-warning' : sliceDisplay(n.slice, n.sharedWith).shared ? 'text-warning' : n.slice.state === 'ok' ? 'text-muted' : 'text-dimmed'"
+            :class="sliceDisplay(n.slice, n.sharedWith).shared ? 'text-warning' : n.slice.state === 'ok' ? 'text-muted' : 'text-dimmed'"
             :title="sliceDisplay(n.slice, n.sharedWith).title"
           >
             <UIcon :name="sliceDisplay(n.slice, n.sharedWith).shared ? 'i-lucide-git-branch' : 'i-lucide-diff'" class="mt-px size-3.5 shrink-0" />
-            <span class="line-clamp-2">{{ sliceDisplay(n.slice, n.sharedWith).text }}<template v-if="sliceDisplay(n.slice, n.sharedWith).large"> · large</template></span>
+            <span class="line-clamp-2">{{ sliceDisplay(n.slice, n.sharedWith).text }}</span>
           </span>
         </div>
       </button>

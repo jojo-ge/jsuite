@@ -1,5 +1,5 @@
 // The ticket plan of a plan project — the step from a resolved plan to the
-// builds that carry it out, cut into reviewable slices.
+// builds that carry it out, one per capability, each cut named with its reason.
 //
 // A plan project's Ticket plan button dispatches one `/jplan-to-jtickets`
 // session (prompt kind `ticketplan:build`). It writes the spec as a doc on the

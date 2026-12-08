@@ -6,13 +6,21 @@
 // them, remove a node, rename, delete (projects are untouched). No new review
 // or plan-review node is offered (the server refuses one); a graph that holds
 // them already shows them as before. Move on never refuses but into a proposed
-// review node: the briefing only says what isn't where it should be. Each
-// project's outcome report follows underneath, in the order work flows.
+// review node: the briefing only says what isn't where it should be. Above the
+// drawing is the graph's run (GraphRunStrip): one press starts its builds one
+// after another, and it stands still only where a cut says to or something is
+// wrong. A build's panel says why it is cut from the one before it — the
+// reason that run reads. Each project's outcome report follows underneath, in
+// the order work flows.
 //
 // The API resolves a graph by key, id, a member project's key or the old
 // derived id (G-PROJ-48); this page redirects any of those to the graph's key.
 import { agoLabel } from '~/composables/useTracker'
 import {
+  CUT_REASONS,
+  CUT_REASON_HINT,
+  CUT_REASON_LABEL,
+  edgeStops,
   graphRows,
   graphSummary,
   graphUrl,
@@ -21,6 +29,8 @@ import {
   outcomeDocOf,
   sliceDisplay,
   noteMarkdown,
+  type CutReason,
+  type GraphEdge,
   type GraphNodeState,
   type GraphNodeView,
   type GraphProblem,
@@ -93,7 +103,7 @@ async function copyKey() {
 // ── Shape edits: every one is a whole-shape PUT, answered with problems ──
 const problems = ref<GraphProblem[]>([])
 watch(graph, (g) => (problems.value = g?.problems ?? []), { immediate: true })
-async function saveShape(nodes: Array<Partial<GraphNodeView>>, edges: Array<{ from: string; to: string }>) {
+async function saveShape(nodes: Array<Partial<GraphNodeView>>, edges: Array<Pick<GraphEdge, 'from' | 'to'> & Partial<GraphEdge>>) {
   if (!graph.value) return
   try {
     const res = await $fetch<{ graph: GraphView; problems: GraphProblem[] }>(`/api/graphs/${graph.value.key}`, {
@@ -148,6 +158,32 @@ function saveNodeText() {
   saveShape(shapeNodes().map((n) => (n.id === id ? { ...n, title: editTitle.value, note: editNote.value } : n)), graph.value!.edges)
 }
 
+// ── Why a build is cut from the one before it (the edge's reason) ──
+// One row per edge into the selected node. The reason is what a run of the
+// graph reads: `verify` and `risk` are where it stops for you.
+const NO_REASON = 'none'
+const REASON_ITEMS = [{ label: 'Not said', value: NO_REASON }, ...CUT_REASONS.map((value) => ({ label: CUT_REASON_LABEL[value], value }))]
+const cutsInto = computed(() => (node.value && graph.value ? graph.value.edges.filter((e) => e.to === node.value!.id) : []))
+const cutDraft = ref<Record<string, { reason: string; why: string }>>({})
+watch(cutsInto, (edges) => {
+  cutDraft.value = Object.fromEntries(edges.map((e) => [e.from, { reason: e.reason || NO_REASON, why: e.why }]))
+}, { immediate: true })
+const cutDirty = (e: GraphEdge) => {
+  const d = cutDraft.value[e.from]
+  return !!d && ((d.reason === NO_REASON ? '' : d.reason) !== e.reason || d.why.trim() !== e.why)
+}
+function saveCut(e: GraphEdge) {
+  const d = cutDraft.value[e.from]!
+  const reason = (d.reason === NO_REASON ? '' : d.reason) as CutReason | ''
+  saveShape(shapeNodes(), graph.value!.edges.map((x) => (x.from === e.from && x.to === e.to ? { ...x, reason, why: d.why.trim() } : x)))
+}
+const cutHint = (reason: string) => (reason === NO_REASON ? 'no reason recorded — a run goes straight on' : CUT_REASON_HINT[reason as CutReason])
+
+// ── The graph's run: its strip reloads with the page, and a press there redraws the graph ──
+const runStrip = ref<{ reload: () => void; mergeDown: (nodeId: string, projectKey: string) => void }>()
+watch(revision, () => runStrip.value?.reload())
+const buildsAfter = (id: string) => (graph.value?.edges ?? []).some((e) => e.from === id && graph.value!.nodes.find((n) => n.id === e.to)?.mode === 'standard')
+
 // ── Each node in detail ──
 const nodesInFlow = computed(() => {
   const g = graph.value
@@ -168,7 +204,8 @@ const nameOf = (id: string) => {
   const n = graph.value?.nodes.find((x) => x.id === id)
   return n ? (n.project ? n.project.key : n.title) : ''
 }
-const upstreamOf = (n: GraphNodeView) => graph.value!.edges.filter((e) => e.to === n.id).map((e) => nameOf(e.from))
+const upstreamOf = (n: GraphNodeView) =>
+  graph.value!.edges.filter((e) => e.to === n.id).map((e) => `${nameOf(e.from)}${e.reason ? ` (${CUT_REASON_LABEL[e.reason].toLowerCase()}${edgeStops(e) ? ' — a run stops here' : ''})` : ''}`)
 const STATE_COLOR: Record<GraphNodeState, 'neutral' | 'info' | 'success' | 'warning' | 'primary'> = {
   proposed: 'neutral',
   waiting: 'warning',
@@ -306,6 +343,8 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
           </template>
         </UAlert>
 
+        <GraphRunStrip v-if="graph.nodes.some((n) => n.mode === 'standard')" ref="runStrip" :graph-key="graph.key" class="mb-3" @changed="reload" @select="(id) => select(id, true)" />
+
         <div v-if="!graph.nodes.length" class="rounded-lg border border-dashed border-default py-12 text-center text-sm text-muted">
           No projects yet — <button type="button" class="underline hover:text-default" @click="openAddNode">add the first project</button>.
         </div>
@@ -338,7 +377,7 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
             <span v-if="node.tickets.inProgress" class="text-info">{{ node.tickets.inProgress }} in progress</span>
             <span v-if="node.running" class="text-info">running</span>
             <span v-if="node.project.integrationBranch" class="font-mono">{{ node.project.integrationBranch }}</span>
-            <span v-if="node.slice" :class="sliceDisplay(node.slice, node.sharedWith).large || sliceDisplay(node.slice, node.sharedWith).shared ? 'text-warning' : ''" :title="sliceDisplay(node.slice, node.sharedWith).title">
+            <span v-if="node.slice" :class="sliceDisplay(node.slice, node.sharedWith).shared ? 'text-warning' : ''" :title="sliceDisplay(node.slice, node.sharedWith).title">
               <template v-if="sliceDisplay(node.slice, node.sharedWith).shared">{{ sliceDisplay(node.slice, node.sharedWith).title }}</template>
               <template v-else>slice: {{ sliceDisplay(node.slice).text }}<template v-if="node.slice.state === 'ok'"> against {{ node.slice.base }}</template></template>
             </span>
@@ -351,6 +390,23 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
             <UFormField label="Title"><UInput v-model="editTitle" class="w-full" /></UFormField>
             <UFormField label="Note" hint="what this slice is, and why"><UTextarea v-model="editNote" :rows="2" autoresize class="w-full" /></UFormField>
             <UButton size="xs" variant="soft" :disabled="editTitle === node.title && editNote === node.note" @click="saveNodeText">Save</UButton>
+          </div>
+          <!-- Why it is cut from what comes before it: the reason a run reads -->
+          <div v-if="node.mode === 'standard' && cutsInto.length" class="mb-4 space-y-2 rounded-md border border-default p-3">
+            <p class="text-xs font-medium text-muted">Why this is a build of its own</p>
+            <div v-for="e in cutsInto" :key="e.from" class="space-y-1">
+              <div v-if="cutDraft[e.from]" class="flex flex-wrap items-center gap-2">
+                <span class="shrink-0 text-xs text-muted">after {{ nameOf(e.from) }}</span>
+                <USelect v-model="cutDraft[e.from]!.reason" :items="REASON_ITEMS" value-key="value" size="xs" class="w-56" :aria-label="`Why it is cut from ${nameOf(e.from)}`" />
+                <UInput v-model="cutDraft[e.from]!.why" size="xs" class="min-w-48 flex-1" placeholder="In a few words: what must be verified, what the risk is" />
+                <UButton size="xs" variant="soft" :disabled="!cutDirty(e)" @click="saveCut(e)">Save</UButton>
+              </div>
+              <p v-if="cutDraft[e.from]" class="text-xs" :class="['verify', 'risk'].includes(cutDraft[e.from]!.reason) ? 'text-warning' : 'text-dimmed'">{{ cutHint(cutDraft[e.from]!.reason) }}</p>
+            </div>
+          </div>
+          <div v-if="node.mode === 'standard' && node.project && buildsAfter(node.id)" class="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted">
+            <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-git-merge" @click="runStrip?.mergeDown(node.id, node.project.key)">Merge down</UButton>
+            <span>{{ node.project.key }} changed after the builds below took it in? Each of them merges it in, is gated on the merged tip and pushed once green.</span>
           </div>
           <GraphBriefing :key="node.id" :graph-key="graph.key" :node-id="node.id" @entered="reload" />
         </section>
@@ -386,10 +442,10 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
               <span
                 v-if="n.slice && (n.slice.state !== 'unknown' || n.sharedWith?.length)"
                 class="shrink-0 text-xs"
-                :class="sliceDisplay(n.slice, n.sharedWith).large || sliceDisplay(n.slice, n.sharedWith).shared ? 'text-warning' : n.slice.state === 'ok' ? 'text-muted' : 'text-dimmed'"
+                :class="sliceDisplay(n.slice, n.sharedWith).shared ? 'text-warning' : n.slice.state === 'ok' ? 'text-muted' : 'text-dimmed'"
                 :title="sliceDisplay(n.slice, n.sharedWith).title"
               >
-                {{ sliceDisplay(n.slice, n.sharedWith).text }}<template v-if="sliceDisplay(n.slice, n.sharedWith).large"> · large</template>
+                {{ sliceDisplay(n.slice, n.sharedWith).text }}
               </span>
               <UBadge v-if="verdictOf(n)" :color="verdictOf(n)!.color" variant="outline" size="sm" class="shrink-0">{{ verdictOf(n)!.label }}</UBadge>
               <NuxtLink v-if="n.outcomeDoc" :to="`/docs/${n.outcomeDoc}`" class="flex shrink-0 items-center gap-1 text-xs text-success hover:underline" @click.stop>

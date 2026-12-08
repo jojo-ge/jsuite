@@ -1,6 +1,6 @@
 ---
 name: jrunplan
-description: Build a jTicket project's run plan — read the project, its docs, every open ticket and the code, weigh each ticket, propose splitting the project into stacked builds when its roll-up PR would be too large to review (the human accepts or declines through the question tool), ask the human the word answers a HITL ticket waits on and relabel it AFK, decide who runs what on which model and effort, and place merges, reviews and gates sparingly; save it through the run-plan API until it has no problems, then report back. Invoked as "/jrunplan [PROJ-n]" by the Run setup tab's Build button (one Fable 5.2 session at high effort). Not for general use.
+description: Build a jTicket project's run plan — read the project, its docs, every open ticket and the code, weigh each ticket, propose splitting the project into stacked builds when it holds a second capability with a named reason to be its own build — never for size (the human accepts or declines through the question tool), ask the human the word answers a HITL ticket waits on and relabel it AFK, decide who runs what on which model and effort, and place merges, reviews and gates sparingly; save it through the run-plan API until it has no problems, then report back. Invoked as "/jrunplan [PROJ-n]" by the Run setup tab's Build button (one Fable 5.2 session at high effort). Not for general use.
 disable-model-invocation: true
 argument-hint: "[PROJ-n]"
 ---
@@ -114,67 +114,70 @@ Done when every open ticket you will place has all four.
 ## 3. One build, or several?
 
 Every run of this project ends the same way: jTicket pushes the integration
-branch and opens **one roll-up PR**, and a person reviews it. So before you
-shape any steps, size that PR. For each open ticket, estimate the lines and
-files it will change (you read its code in §1) and add them up.
+branch and opens **one roll-up PR**. A build is **one capability that can
+stand alone** — one sentence with no "and" says what it does, and one
+walkthrough shows it. So before you shape any steps, ask whether this
+project is one capability.
 
-| The project's open work | Verdict |
-| --- | --- |
-| up to ~400 changed lines, ~15 files | one build — go to §4, say nothing about splitting |
-| ~400–800 lines | one build, unless it is plainly two unrelated changes |
-| over ~800 lines or ~30 files | too large to review in one sitting (jTicket flags it) — look for a cut |
+How large the PR will be never decides this. A large capability stays one
+build; never propose a split for line count, for a feature flag, or because
+a cut would be "safe to ship".
 
-Two medium PRs are better than one big one. One big PR is still right when
-the work has no safe cut — then keep it whole and say why in your closing
-line. Never cut to hit a number.
+Read what the human has already decided about scoping and risk here:
 
-**The border: production.** A cut is allowed only where everything before it
-could be merged, deployed, and run on production with no issue — while the
-later builds are still unwritten. Before the cut there is:
+```bash
+jt get /api/projects/$P/register | jq -r .markdown
+```
 
-- no half-built feature a user can reach, and no entry point to one;
-- no call into code a later build adds, and no dead end a later build must
-  land to make safe;
-- no migration whose reader or writer arrives later (expand first; the
-  contract step comes after every caller has moved);
-- a green build and a green test suite.
+Propose a split only when the open work holds a **second capability** and it
+has one of the four reasons to be a build of its own:
 
-Seams that usually hold: a prefactor with no behaviour change, then the
-feature; the data layer or API, then the screens that reach it; expand →
-migrate → contract; one module at a time for a wide refactor; the entry point
-(route, menu item, flag flip) landing last. Tickets move whole — a cut never
-runs through one — and blockers point backwards: a ticket's open blocker sits
-in its own build or an earlier one.
+| `reason` | The later build is its own because… | A graph's run |
+| --- | --- | --- |
+| `depends` | it is another capability that needs the first one's code | goes straight on |
+| `improvement` | it makes better something the first build already delivers whole | goes straight on |
+| `verify` | production must verify the first build before this one builds on it — migrating existing data, yes; adding a column, no | stops until the human continues |
+| `risk` | the first build is one step of a high-risk change, checked before the next | stops until the human continues |
+
+Small things fold in: a column, a prefactor, a helper and docs stay with the
+capability they serve. **Risk is the human's call, never yours** — a `risk`
+reason is proposed as a question ("is this high risk here?"), informed by
+the register, never assumed.
+
+Tickets move whole — a cut never runs through one — and blockers point
+backwards: a ticket's open blocker sits in its own build or an earlier one.
 
 **Propose it; never apply it on your own.** Call the `AskUserQuestion` tool —
 it is what flags your pane in herdr as needing the human, so it is the only
 way they find out. One question:
 
 - `header`: `Split build`
-- `question`: `<PROJ-n> is about <L> changed lines over <F> files — past what
-  one pull request can be reviewed at (800 lines / 30 files). Split it into
-  <N> builds, each able to run on production on its own?`
+- `question`: `<PROJ-n> holds <N> capabilities: <each in a few words>.
+  Split it into <N> builds — <the reason for each cut, in a few words>?`
+  For a `risk` cut the question asks it outright: `Is <the change> high risk
+  here — should it be checked before <the next build> starts?`
 - options, in this order:
   1. `Split as proposed (Recommended)` — `description`: one clause per
-     build (`<title> ~<lines>`). `preview`: the whole cut — for each build
-     its title, ~lines / ~files, its ticket keys, and one line on why
-     production runs fine once it lands.
-  2. `Keep one build` — `description`: `One run, one roll-up PR of about <L>
-     lines.`
+     build (`<title> — <reason>`). `preview`: the whole cut — for each build
+     its capability in one sentence, its ticket keys, the reason it is cut
+     from the one before it, and whether a graph's run stops there.
+  2. `Keep one build` — `description`: `One run, one roll-up PR.`
 
   The tool adds **Other** itself: the human types a different cut.
 
 Then wait for the answer; write no plan meanwhile.
 
 - **Split as proposed** → apply it. The body lists the *later* builds in
-  order; every open ticket you leave out stays in this project, which keeps
-  the first slice:
+  order, each with the `reason` it is cut from the one before it (required —
+  a 400 without one) and a `why` of a few words; every open ticket you leave
+  out stays in this project, which keeps the first capability:
 
   ```jsonc
   // split.json — write it with the Write tool
   { "builds": [
-    { "title": "Checkout — the screens",
-      "note": "**Slice:** the checkout pages on the API build 1 lands.\n**Size:** ~450 lines across ~12 files (app/pages/checkout).\n**Safe to ship before it:** build 1 adds endpoints nothing calls yet.",
+    { "title": "Move existing baskets into carts",
+      "note": "**Capability:** every basket saved before carts existed opens as a cart.\n**Walkthrough:** open an old account; its basket is there as a cart.\n**Stacks on:** Save a cart.",
+      "reason": "verify", "why": "the basket migration must be checked on production data first",
       "tickets": ["TICK-14", "TICK-15", "TICK-16"] }
   ] }
   ```
@@ -189,7 +192,7 @@ Then wait for the answer; write no plan meanwhile.
   open, a blocker pointing at a later build, nothing left behind) — fix the
   cut; if the fix moves tickets the human didn't see, ask again first. Then
   read the open tickets again (§1): this project now holds only the first
-  slice, and that is what you plan. The later builds are not yours: plan
+  capability, and that is what you plan. The later builds are not yours: plan
   nothing for them, cut no branch, move on into nothing — each waits for the
   human's Move on and its own Build button.
 - **Keep one build** → plan the whole project as it is.
@@ -198,11 +201,13 @@ Then wait for the answer; write no plan meanwhile.
   to change it (a blocker, a ticket that can't move), ask once more with the
   new cut.
 
-A project that already sits after another build in a graph is itself a slice
-of a split (`jt get /api/projects/$P/graph`): propose again only when it is
-still clearly over the line.
+A project that already sits after another build in a graph was cut when its
+plan was approved (`jt get /api/projects/$P/graph`): propose again only when
+it plainly holds two capabilities. When your hand-off says the graph's run is
+planning this build and nobody is at the keyboard, ask nothing and propose no
+split.
 
-Done when the project holds exactly the work its one roll-up PR should carry.
+Done when the project holds exactly one capability's work.
 
 ## 4. Shape the steps
 
@@ -415,6 +420,5 @@ with its shape (own agents / mixed / two orchestrators), who runs what and
 why that weight, and why the queue is in that order; which merges run a
 light check and which the full gate, and why; which HITL tickets you
 asked and relabelled AFK, and which stay HITL and why; after a split, the
-builds it made and what each waits on; a project kept whole past the
-reviewable line, why it has no safe cut — and stop. Don't start the plan;
+builds it made, the reason for each cut and what each waits on — and stop. Don't start the plan;
 that's the human's button.

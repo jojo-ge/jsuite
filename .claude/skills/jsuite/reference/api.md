@@ -162,16 +162,41 @@ case), a member project's key, or an old `G-PROJ-n`.
   reviewed whole by its own run's final review instead. An older graph's
   review nodes (G-2's among them) load, draw and save unchanged.
 - `POST /api/graphs/:id/nodes` — `{projectId}` or `{mode, title, note?}`, plus
-  `after?: [nodeId]` and `stackOn?` → 201 `{node, graph, problems}`.
+  `after?: [nodeId]`, `stackOn?` and `cut?: {reason, why?}` → 201 `{node,
+  graph, problems}`. `cut` is why the node is a build of its own, kept on its
+  `after` edges: `reason` one of `depends`, `improvement`, `verify`, `risk`
+  (anything else is a 400).
+- **Edges** are `{from, to, reason, why}`. `reason` (`''` = not said) is why
+  the later build is cut from the earlier one; `verify` and `risk` are where a
+  graph's run stops. A `PUT` edge sent without `reason`/`why` keeps the ones
+  it has. A build with two upstream builds (a join) is a `problems` entry.
+- **Graph runs** — `GET /api/graphs/:id/run` → `{graph, on, run, nodes,
+  summary: {total, shipped, running, needsYou, complete}, plannedStops,
+  blocked, slotVar}`; each node `{nodeId, projectKey, title, state, why, stops,
+  step, action: 'continue' | 'retry' | null, needsYou, mergeDown}` with `state`
+  one of `shipped`, `running`, `starting`, `waiting`, `stopped`, `held`,
+  `unshipped`, `skipped`. `POST /api/graphs/:id/run` takes one of: `{}` or
+  `{planner: 'runplan' | 'loop'}` (start; 409 with why), `{stop: true}`,
+  `{continue: nodeId}` (409 unless that build is `stopped`), `{retry: nodeId}`
+  (a hold, a fork left unstarted, a build that ended without a push),
+  `{mergeDown: nodeId}` (every build below takes it in, is gated in full and
+  pushed once green; works with the run off). Any other field is a 400.
+  `GET /api/graph-runs?repo=` lists the graphs whose run is on or merging down.
+- **Decision register** — per codebase, key `REG-n`: `GET
+  /api/repos/register?repo=` → `{repo, entries, markdown}`; `POST` `{kind?:
+  risk | scoping | gate | other, statement, why?, source?}` → 201 `{entry,
+  existing}` (a statement already there word for word → 200, `existing:
+  true`); `PATCH` / `DELETE …?repo=&key=REG-n`. Sessions use `GET` / `POST
+  /api/projects/:id/register` (source defaults to the project's key).
 - `GET /api/graphs/:id/nodes/:nodeId/briefing` (`?stackOn=<nodeId>` or `''`
   previews a base) → `{graph, node, project, upstreams, base, flags, incomplete,
   at}`: each upstream's tickets, running work, roll-up PR (state, CI), an older
   graph's review node's verdict and open findings, an upstream build's final review (`finalReview`:
   its verdict, open findings, and `stale` when reviewed at an older head — none
   yet warns), integration branch behind/unpushed, outcome doc,
-  slice size; a build's base and stack options. `flags` (`warning`|`info`) only
-  warn — a large slice (over `SLICE_LARGE_FILES` 30 files or
-  `SLICE_LARGE_LINES` 800 lines), stacking on one upstream while another is
+  slice size, and `cut` (`{reason, why, stops}` — why the node is cut from that
+  upstream); a build's base and stack options. `flags` (`warning`|`info`) only
+  warn — a cut a run stops on, stacking on one upstream while another is
   unmerged, tickets blocked from outside the graph. `incomplete: true` means a
   GitHub/git read timed out — ask again. A **research** upstream's facts carry
   `research: {instruction, findings: [{docKey, title, documentKey, url,
@@ -681,12 +706,14 @@ own-agent ticket as a session frees), records a prediction per open ticket
 low|medium|high, why}` — what the run is later scored against), PUTs the plan
 until `problems` is `[]`, and reports back via `POST …/run-plan/built` (400,
 naming the tickets, while an open implement-step ticket has no prediction).
-Before shaping steps it sizes the project's one roll-up PR: past ~800 changed
-lines or ~30 files, with a cut where everything before it would run on
-production on its own, it **proposes a split** with the `AskUserQuestion` tool
-(the only question it asks; it flags the pane in herdr) and waits. Only on a
-yes: `POST /api/projects/:id/run-plan/split {builds: [{title, note, tickets:
-["TICK-n"]}]}` — the later builds in order, every ticket left out stays —
+Before shaping steps it asks whether the project is one capability (never a
+line count): when it holds a second one with a named reason to be its own
+build — `depends`, `improvement`, `verify`, `risk` — it **proposes a split**
+with the `AskUserQuestion` tool (it flags the pane in herdr) and waits. Only on a
+yes: `POST /api/projects/:id/run-plan/split {builds: [{title, note, reason,
+why?, tickets: ["TICK-n"]}]}` — the later builds in order, each with the
+reason it is cut from the one before it (none is a 400 problem), every ticket
+left out stays —
 makes the project's graph when it is in none, adds a build node per entry
 chained after the project, gives each its project (the source's prompt
 overrides copied) and moves the tickets in with their blockers. Answers

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Graphs, the menu: every stored graph of the codebase as a card you click to
 // open (/graphs/<key> — the drawing, briefings and editing live there). A
-// graph is how a large piece of work is cut into reviewable slices — plan,
+// graph is how a large piece of work is cut into builds, one per capability — plan,
 // build and review projects, and how work passes from one to the next
 // (app/utils/graphs.ts). Creating one starts here; so does a Plan project's
 // Ticket plan tab, which proposes one.
@@ -86,7 +86,7 @@ async function createGraph() {
         <div>
           <h1 class="text-2xl font-bold">Graphs</h1>
           <p class="text-sm text-muted">
-            Large work cut into reviewable slices: research, plan, build and review projects, and how work passes from one to the next.
+            Large work cut into builds, one per capability: research, plan and build projects, and how work passes from one to the next.
             <template v-if="graphs.length"> {{ active.length }} under way<template v-if="done.length"> · {{ done.length }} done</template>.</template>
           </p>
         </div>
@@ -99,8 +99,8 @@ async function createGraph() {
         <div class="space-y-1">
           <p class="font-medium">No graphs in this codebase yet</p>
           <p class="mx-auto max-w-lg text-sm text-muted">
-            A graph cuts a large piece of work into slices a person can review in one sitting — a plan, the builds it becomes, a review after each —
-            and you move it on by hand from one project to the next.
+            A graph cuts a large piece of work into builds, each one capability that stands alone — a plan, then the builds it becomes —
+            and you move it on by hand from one project to the next, or press Run graph and each build starts when the one before it has shipped.
           </p>
           <p class="mx-auto max-w-lg text-sm text-muted">
             Make one here and add its projects (existing ones, or proposed ones that get a project when you move on into them),

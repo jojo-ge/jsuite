@@ -19,14 +19,14 @@ import {
   projectWorkFinished,
   resolveGraph,
   seedGraphsFromBlockers,
-  sliceIsLarge,
   sliceLabel,
   sliceDisplay,
   branchSharers,
   noteMarkdown,
   upstreamNodes,
   downstreamNodes,
-  SLICE_LARGE_LINES,
+  cleanEdges,
+  edgeStops,
   type Graph,
   type GraphNode,
   type GraphNodeState,
@@ -53,7 +53,8 @@ const graph = (nodes: GraphNode[], edges: Array<[string, string]>, extra: Partia
   description: '',
   repo: '/r',
   nodes,
-  edges: edges.map(([from, to]) => ({ from, to })),
+  edges: edges.map(([from, to]) => ({ from, to, reason: '' as const, why: '' })),
+  run: null,
   createdAt: '',
   updatedAt: '',
   ...extra,
@@ -154,7 +155,7 @@ describe('shape and layout', () => {
     )
     expect(nodes.map((x) => [x.id, x.projectId, x.enteredAt])).toEqual([['a', 'p1', 't'], ['b', 'p3', null], ['new1', null, null]])
     expect(nodes[0]!.enteredBriefing).toEqual({ x: 1 })
-    expect(edges).toEqual([{ from: 'a', to: 'b' }])
+    expect(edges).toEqual([{ from: 'a', to: 'b', reason: '', why: '' }])
     expect(notes).toHaveLength(1)
   })
 
@@ -244,12 +245,11 @@ describe('node state', () => {
 })
 
 describe('slice size', () => {
-  it('labels and flags a slice', () => {
+  it('labels a slice, and never judges its size', () => {
     expect(sliceLabel({ state: 'ok', files: 1, additions: 3, deletions: 0, base: 'main' })).toBe('1 file · +3 −0')
     expect(sliceLabel({ state: 'none', reason: 'x' })).toBe('no diff yet')
-    expect(sliceIsLarge({ state: 'ok', files: 3, additions: SLICE_LARGE_LINES, deletions: 1, base: 'main' })).toBe(true)
-    expect(sliceIsLarge({ state: 'ok', files: 3, additions: 100, deletions: 1, base: 'main' })).toBe(false)
-    expect(sliceIsLarge({ state: 'unknown' })).toBe(false)
+    // A build is one capability: 5,000 lines of it is shown like 50, with no flag.
+    expect(sliceDisplay({ state: 'ok', files: 90, additions: 5000, deletions: 400, base: 'main' })).toEqual({ text: '90 files · +5000 −400', title: 'against main', shared: false })
   })
 })
 
@@ -274,17 +274,16 @@ describe('a branch several builds share', () => {
   })
   it('shows a shared branch as shared, never as this build\'s slice', () => {
     const s = { state: 'ok' as const, files: 60, additions: 2000, deletions: 300, base: 'master' }
-    expect(sliceDisplay(s)).toMatchObject({ text: '60 files · +2000 −300', large: true, shared: false })
+    expect(sliceDisplay(s)).toMatchObject({ text: '60 files · +2000 −300', shared: false })
     const d = sliceDisplay(s, ['PROJ-47', 'PROJ-48'])
-    expect(d).toMatchObject({ text: 'branch shared with PROJ-47, PROJ-48', large: false, shared: true })
+    expect(d).toMatchObject({ text: 'branch shared with PROJ-47, PROJ-48', shared: true })
     expect(d.title).toContain('60 files · +2000 −300 against master')
   })
-  it('flags it before a review instead of calling it a large slice', () => {
+  it('flags it before a review as a shared branch', () => {
     const g = graph([node('a', 'standard', 'p1', { enteredAt: 't' }), node('r', 'prreview', 'p2')], [['a', 'r']])
     const f = facts('p1', 'PROJ-46', 'standard', { sharedWith: ['PROJ-47'], slice: { state: 'ok', files: 60, additions: 2000, deletions: 300, base: 'master' } })
     const msgs = messages(assembleBriefing({ graph: g, nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' }))
     expect(msgs).toContainEqual(expect.stringContaining('shares its integration branch proj-46-branch with PROJ-47 — it has no slice of its own'))
-    expect(msgs.some((m) => m.includes('slice is large'))).toBe(false)
   })
 })
 
@@ -317,7 +316,7 @@ describe('assembleBriefing', () => {
     expect(b.base).toBeNull()
   })
 
-  it('warns before a review about open work, a large slice, a lagging branch and a missing PR', () => {
+  it('warns before a review about open work, a lagging branch and a missing PR — and never about size', () => {
     const g = graph([node('a', 'standard', 'p1'), node('r', 'prreview')], [['a', 'r']])
     const f = facts('p1', 'PROJ-1', 'standard', {
       tickets: { total: 5, done: 3, open: 2, inProgress: ['TICK-9'], hitlOpen: [] },
@@ -327,9 +326,10 @@ describe('assembleBriefing', () => {
       outcomeDoc: null,
     })
     const msgs = messages(assembleBriefing({ graph: g, nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' }))
-    for (const want of ['never moved on', 'TICK-9 in progress', '2 open tickets of 5', 'no roll-up PR open', '3 commits behind', '2 unpushed commits', 'no outcome report', 'slice is large — 60 files · +2000 −300', 'Moving on creates the review project']) {
+    for (const want of ['never moved on', 'TICK-9 in progress', '2 open tickets of 5', 'no roll-up PR open', '3 commits behind', '2 unpushed commits', 'no outcome report', 'Moving on creates the review project']) {
       expect(msgs).toContainEqual(expect.stringContaining(want))
     }
+    expect(msgs.some((m) => /large|split/i.test(m))).toBe(false)
   })
 
   it('says GitHub could not be asked, and does not wait for it, when gh failed', () => {
@@ -401,7 +401,7 @@ describe('seedGraphsFromBlockers', () => {
     expect(g!.title).toBe('Hollywood A → Hollywood C')
     expect(g!.nodes.map((x) => [x.projectId, x.enteredAt])).toEqual([['a', projects[0]!.createdAt], ['b', projects[1]!.createdAt], ['c', projects[2]!.createdAt]])
     const id = (pid: string) => g!.nodes.find((x) => x.projectId === pid)!.id
-    expect(g!.edges).toEqual([{ from: id('a'), to: id('b') }, { from: id('b'), to: id('c') }])
+    expect(g!.edges.map(({ from, to }) => ({ from, to }))).toEqual([{ from: id('a'), to: id('b') }, { from: id('b'), to: id('c') }])
     expect(g!.repo).toBe('/r')
   })
 
@@ -592,7 +592,7 @@ describe('outcomeNodes', () => {
       expect.objectContaining({ id: 'new1', mode: 'plan', projectId: 'p30', title: 'Limiter plan', enteredAt: null, note: "Made by PROJ-9's outcome." }),
       expect.objectContaining({ id: 'new2', mode: 'standard', projectId: 'p31', enteredAt: null }),
     ])
-    expect(out.edges).toEqual([{ from: 'r', to: 'new1' }, { from: 'r', to: 'new2' }])
+    expect(out.edges.map(({ from, to }) => ({ from, to }))).toEqual([{ from: 'r', to: 'new1' }, { from: 'r', to: 'new2' }])
   })
 
   it('leaves out other types and projects already in a graph, and makes nothing outside one', () => {
@@ -605,5 +605,40 @@ describe('outcomeNodes', () => {
     const out = outcomeNodes(g(), { id: 'p0', key: 'PROJ-9' }, made, new Set(['p31']), mint)
     expect(out.nodes.map((x) => x.projectId)).toEqual(['p32'])
     expect(outcomeNodes(g(), { id: 'p-elsewhere', key: 'PROJ-8' }, made, new Set(), mint)).toEqual({ nodes: [], edges: [] })
+  })
+})
+
+describe('why a build is cut from the one before it', () => {
+  it('keeps an edge\'s reason and why, and drops a reason it does not know', () => {
+    const ids = new Set(['a', 'b', 'c'])
+    expect(cleanEdges([{ from: 'a', to: 'b', reason: 'verify', why: 'the username migration' }, { from: 'b', to: 'c', reason: 'lines' }], ids)).toEqual([
+      { from: 'a', to: 'b', reason: 'verify', why: 'the username migration' },
+      { from: 'b', to: 'c', reason: '', why: '' },
+    ])
+  })
+  it('keeps the stored reason when a save sends the edge bare, and replaces it when one is sent', () => {
+    const ids = new Set(['a', 'b'])
+    const stored = [{ from: 'a', to: 'b', reason: 'risk' as const, why: 'seasons architecture' }]
+    expect(cleanEdges([{ from: 'a', to: 'b' }], ids, stored)).toEqual(stored)
+    expect(cleanEdges([{ from: 'a', to: 'b', reason: '' }], ids, stored)).toEqual([{ from: 'a', to: 'b', reason: '', why: 'seasons architecture' }])
+    const g = graph([node('a', 'standard'), node('b', 'standard')], [['a', 'b']])
+    g.edges[0] = stored[0]!
+    expect(mergeGraphShape(g, { nodes: [{ id: 'b' }, { id: 'a' }], edges: [{ from: 'a', to: 'b' }] }, () => 'x').edges).toEqual(stored)
+  })
+  it('stops a run only on verify and risk', () => {
+    expect((['depends', 'improvement', 'verify', 'risk', ''] as const).map((reason) => edgeStops({ reason }))).toEqual([false, false, true, true, false])
+  })
+  it('says the cut in the briefing — a stop as a warning, the others as info', () => {
+    const g = graph([node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', 'p2')], [['a', 'b']])
+    g.edges[0] = { from: 'a', to: 'b', reason: 'verify', why: 'the username backfill must be seen on production' }
+    const b = assembleBriefing({ graph: g, nodeId: 'b', facts: new Map(), at: 'now' })
+    expect(b.upstreams[0]!.cut).toEqual({ reason: 'verify', why: 'the username backfill must be seen on production', stops: true })
+    expect(b.flags.find((f) => f.message.startsWith('Cut from'))).toMatchObject({ level: 'warning' })
+    g.edges[0] = { from: 'a', to: 'b', reason: 'improvement', why: '' }
+    expect(assembleBriefing({ graph: g, nodeId: 'b', facts: new Map(), at: 'now' }).flags.find((f) => f.message.startsWith('Cut from'))).toMatchObject({ level: 'info' })
+  })
+  it('calls a build two builds lead into a problem: no joins', () => {
+    const g = graph([node('a', 'standard'), node('b', 'standard'), node('c', 'standard')], [['a', 'c'], ['b', 'c']])
+    expect(graphProblems(g, { projects: [], otherGraphs: [] }).some((p) => p.nodeId === 'c' && p.message.includes('exactly one upstream build'))).toBe(true)
   })
 })

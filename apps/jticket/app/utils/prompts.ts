@@ -396,7 +396,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   },
   'runplan:build': {
     label: 'Build the run plan',
-    hint: "The Run setup tab's Build button — one Fable 5.2 session reads the project and writes its run plan, proposing a split into stacked builds first when the roll-up PR would be too large to review. A codebase or project override is where to say \"never Haiku here\", \"two orchestrators at most\" or \"never propose a split\".",
+    hint: "The Run setup tab's Build button — one Fable 5.2 session reads the project and writes its run plan, proposing a split into stacked builds first when the project holds more than one capability. A codebase or project override is where to say \"never Haiku here\", \"two orchestrators at most\" or \"never propose a split\".",
     group: 'Run setup',
     level: 'project',
     command: 'Build run plan',
@@ -406,7 +406,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       'Read the project, its docs and every open ticket (GET http://localhost:43000/api/projects/{projectKey}, /api/docs?projectId={projectKey}, /api/tickets?projectId={projectKey}), then the code in {repo} (integration branch {integrationBranch}; worktree guide {worktreeGuide}) to judge what each ticket touches and how heavy it is.',
       'Group related small tickets under orchestrators and give heavy ones their own agent; pick the model and effort per agent to match the work; put merges where later tickets build on earlier ones; place reviews sparingly — a few implement steps and a good number of landed tickets between them, scaled to the project, between slices only: the engine ends a finished build with its own whole-branch review, so never one as the last step — and a gate only where a human must look.',
       "Record a prediction for every ticket you place (weight, minutes, risk, why — its step's predictions): the run is scored against it.",
-      "First size the project's one roll-up PR: when its open work is past what a person can review in one sitting (about 800 changed lines or 30 files) and can be cut where everything before the cut would run on production on its own, propose splitting it into stacked builds with the AskUserQuestion tool and wait for my answer — apply the split (POST http://localhost:43000/api/projects/{projectKey}/run-plan/split) only if I accept it, then plan what stays in this project.",
+      "First ask whether the project is one capability: a build is one capability that could ship and stay shipped if nothing after it were built — never a line count. Read the codebase's decision register (GET http://localhost:43000/api/projects/{projectKey}/register) for what I have already decided about cuts and risk here. Only when its open work holds more than one capability — a second one that depends on the first, an improvement the essential part is whole without, a change to existing data production must verify before more goes on, a step in a change I class as high risk — propose splitting it into stacked builds with the AskUserQuestion tool, saying which of those reasons each cut has, and wait for my answer — apply the split (POST http://localhost:43000/api/projects/{projectKey}/run-plan/split) only if I accept it, then plan what stays in this project. Never propose a split for size, for a feature flag, or because a cut would be safe to ship.",
       'Save with PUT http://localhost:43000/api/projects/{projectKey}/run-plan until it reports no problems, then POST http://localhost:43000/api/projects/{projectKey}/run-plan/built.',
       "Ask nothing else — nobody is watching this pane; the split question is the one thing that flags it for me.",
     ].join(' '),
@@ -416,7 +416,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   // the human edits the drafts and approves; nothing is created or started.
   'ticketplan:build': {
     label: 'Draft the ticket plan',
-    hint: "A plan project's Ticket plan button — one session writes the spec, drafts the build tickets and proposes the builds they go into. A codebase or project override is where to say \"keep builds under 400 lines\".",
+    hint: "A plan project's Ticket plan button — one session writes the spec, drafts the build tickets and proposes the builds they go into, one capability each. It asks you one thing: which of the plan's changes you class as high risk. A codebase or project override is where to say \"payments work is always its own build\".",
     group: 'Plan',
     level: 'project',
     command: '/jplan-to-jtickets',
@@ -424,11 +424,12 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     template: [
       "/jplan-to-jtickets {projectKey} — turn the plan {projectKey} ({projectTitle}) into a ticket plan.",
       'Read the map, every resolved ticket, the plan\'s decision docs (GET http://localhost:43000/api/projects/{projectKey}/ticket-plan → decisions) and its other docs (GET http://localhost:43000/api/projects/{projectKey}, /api/docs?projectId={projectKey}), then the code in {repo}.',
-      'Write the spec as a doc on {projectKey} citing each decision doc it builds on, draft the build tickets on {projectKey}, each naming the decision docs it implements, with plannedFor set to the proposed build it belongs to, and propose the graph\'s shape: builds sized so a person can review each roll-up PR in one sitting (split a large one into stacked builds) — no Review or Plan review nodes: a build reviews its own work in its run.',
+      'Write the spec as a doc on {projectKey} citing each decision doc it builds on, draft the build tickets on {projectKey}, each naming the decision docs it implements, with plannedFor set to the proposed build it belongs to, and propose the graph\'s shape: one build per capability — a capability that could ship and stay shipped if nothing after it were built — never cut by line count, by feature flag, or because a cut would be safe to ship; each cut between two builds named with its reason (depends, improvement, verify, risk) — no Review or Plan review nodes: a build reviews its own work in its run.',
+      'Read the codebase\'s decision register first (GET http://localhost:43000/api/projects/{projectKey}/register): what I have already decided about cuts and risk here.',
       'Propose only — create no build projects and start nothing.',
       'Draft no work resting on a Figure-out still open — leave it out.',
       'Check GET http://localhost:43000/api/projects/{projectKey}/ticket-plan until its warnings are the ones you mean, then POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/built with a summary that names every Figure-out still open as work left out.',
-      "Don't ask questions — nobody is watching this pane.",
+      "Ask me one thing, with the AskUserQuestion tool (it flags this pane): which of the plan's changes I class as high risk — say what the register already settles and what you would propose for the rest, and never assume the answer. Record what I decide in the register (POST http://localhost:43000/api/projects/{projectKey}/register). Ask nothing else.",
     ].join(' '),
   },
   // A plan's last step, after Approve: jTicket has cut the builds' branches;

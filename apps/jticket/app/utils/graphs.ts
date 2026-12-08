@@ -1,6 +1,10 @@
-// Graphs — how a large piece of work is cut into reviewable slices and handed
-// along: a stored, hand-built set of plan and build projects (nodes) joined
-// by directed edges ("work passes from this project to that one"). Research
+// Graphs — how a large piece of work is cut into builds, one capability each,
+// and handed along: a stored, hand-built set of plan and build projects
+// (nodes) joined by directed edges ("work passes from this project to that
+// one"). An edge into a build may say why the build is its own (its `reason`:
+// it depends on the one before, it is an improvement on it, production must
+// verify the one before first, or the one before is a step in a high-risk
+// change) — the last two are where a graph's run stops (graphRun.ts). Research
 // projects may sit in front of the plan or build they inform. A project sits
 // in at most one node of one graph, and a node may be PROPOSED (no project
 // yet — it gets one when the human moves on into it). New review and plan
@@ -25,6 +29,7 @@ import { finalReviewSummary, staleLine, type FinalReviewFact } from './finalRevi
 import { projectTypeLabel } from './projectType'
 import type { OutcomeFinding, OutcomeMissing, OutcomeProduct } from './researchOutcome'
 import type { MoveOnSlot } from './fleetSlots'
+import { coerceGraphRun, type GraphRun } from './graphRun'
 
 // ── The stored shape (store.graphs) ─────────────────────────────────────────
 
@@ -48,9 +53,53 @@ export interface GraphNode {
   stackOn: string | null
 }
 
+/**
+ * Why the build an edge leads into is a build of its own — the reason for the
+ * cut between the two (the ticket plan names it; '' = not said):
+ *
+ *  - depends      the downstream capability depends on the upstream one, so it
+ *                 is stacked after it.
+ *  - improvement  the upstream is whole without the downstream: the essential
+ *                 part first, the improvement after.
+ *  - verify       production must verify the upstream before the downstream
+ *                 goes on (a migration of existing data, not a new column).
+ *  - risk         the upstream is a step in a high-risk change — the operator
+ *                 said so — and a human checks it before more goes on top.
+ *
+ * Line count, feature flags and "this cut is safe to ship" are never reasons.
+ * `verify` and `risk` are where a graph's run stops for the operator
+ * (edgeStops); the other two it runs straight through.
+ */
+export const CUT_REASONS = ['depends', 'improvement', 'verify', 'risk'] as const
+export type CutReason = (typeof CUT_REASONS)[number]
+
+export const CUT_REASON_LABEL: Record<CutReason, string> = {
+  depends: 'Depends on it',
+  improvement: 'Improvement on it',
+  verify: 'Production verifies it first',
+  risk: 'High-risk step, checked first',
+}
+
+/** What each reason means for the build after the cut, in one clause. */
+export const CUT_REASON_HINT: Record<CutReason, string> = {
+  depends: 'this capability depends on the one before, so it stacks after it — the run goes straight on',
+  improvement: 'the one before is whole without this — the run goes straight on',
+  verify: 'production must verify the one before first — the run stops here until you continue',
+  risk: 'the one before is a step in a high-risk change — the run stops here until you have checked it',
+}
+
+export const coerceCutReason = (v: unknown): CutReason | '' => ((CUT_REASONS as readonly string[]).includes(v as string) ? (v as CutReason) : '')
+
+/** Does a graph's run stop on this cut until the operator continues? */
+export const edgeStops = (edge: Pick<GraphEdge, 'reason'>): boolean => edge.reason === 'verify' || edge.reason === 'risk'
+
 export interface GraphEdge {
   from: string
   to: string
+  /** Why the downstream build is its own build ('' = not said). */
+  reason: CutReason | ''
+  /** The cut in the planner's words: what must be verified, what the risk is. */
+  why: string
 }
 
 export interface Graph {
@@ -63,6 +112,8 @@ export interface Graph {
   repo: string
   nodes: GraphNode[]
   edges: GraphEdge[]
+  /** The graph's run — its builds started one after another without the operator (graphRun.ts); null = never run. */
+  run: GraphRun | null
   createdAt: string
   updatedAt: string
 }
@@ -101,9 +152,15 @@ export function coerceGraphNode(raw: any): GraphNode | null {
   }
 }
 
-/** Edges deduped, with self-loops and edges to unknown nodes left out. */
-export function cleanEdges(raw: unknown, nodeIds: ReadonlySet<string>): GraphEdge[] {
+/**
+ * Edges deduped, with self-loops and edges to unknown nodes left out. An edge
+ * sent with no `reason` / `why` of its own keeps the one `stored` has for the
+ * same pair, so a save that only moves nodes about never loses why a cut was
+ * made; sent (even as ''), it replaces it.
+ */
+export function cleanEdges(raw: unknown, nodeIds: ReadonlySet<string>, stored: readonly GraphEdge[] = []): GraphEdge[] {
   if (!Array.isArray(raw)) return []
+  const was = new Map(stored.map((e) => [`${e.from}>${e.to}`, e]))
   const seen = new Set<string>()
   const out: GraphEdge[] = []
   for (const e of raw) {
@@ -113,7 +170,13 @@ export function cleanEdges(raw: unknown, nodeIds: ReadonlySet<string>): GraphEdg
     const k = `${from}>${to}`
     if (seen.has(k)) continue
     seen.add(k)
-    out.push({ from, to })
+    const prev = was.get(k)
+    out.push({
+      from,
+      to,
+      reason: e && typeof e === 'object' && 'reason' in e ? coerceCutReason(e.reason) : (prev?.reason ?? ''),
+      why: e && typeof e === 'object' && 'why' in e ? str(e.why).trim().slice(0, 500) : (prev?.why ?? ''),
+    })
   }
   return out
 }
@@ -130,6 +193,7 @@ export function coerceGraph(raw: any): Graph | null {
     repo: str(raw.repo),
     nodes,
     edges: cleanEdges(raw.edges, new Set(nodes.map((n: GraphNode) => n.id))),
+    run: coerceGraphRun(raw.run),
     createdAt: str(raw.createdAt),
     updatedAt: str(raw.updatedAt),
   }
@@ -180,7 +244,7 @@ export function mergeGraphShape(
     const to = str(e?.to)
     if (from && to && (!ids.has(from) || !ids.has(to))) notes.push({ nodeId: '', message: `An edge ${from} → ${to} names a node that isn't in the graph — it was left out.` })
   }
-  return { nodes, edges: cleanEdges(rawEdges, ids), notes }
+  return { nodes, edges: cleanEdges(rawEdges, ids, stored.edges), notes }
 }
 
 // ── Review nodes: read, never added ─────────────────────────────────────────
@@ -377,6 +441,14 @@ export function graphProblems(
     }
   }
 
+  // No joins: a build stacks on exactly one upstream build, so two builds
+  // leading into one can't both be in its base.
+  for (const n of graph.nodes) {
+    if (n.mode !== 'standard') continue
+    const ups = upstreamIds(graph, n.id).map((id) => byId.get(id)!).filter((u) => u.mode === 'standard')
+    if (ups.length > 1) problems.push({ nodeId: n.id, message: `${nameOf(n, projects)} has ${ups.length} builds leading into it (${ups.map((u) => nameOf(u, projects)).join(', ')}) — a build stacks on exactly one upstream build; a graph's run won't start it.` })
+  }
+
   const cycle = findCycle(graph)
   if (cycle) {
     const names = cycle.map((id) => nameOf(byId.get(id)!, projects))
@@ -514,22 +586,15 @@ export const noteMarkdown = (md: string) => md.replace(/([^\n])\n(?!\n)/g, '$1  
 
 // ── Slice size ──────────────────────────────────────────────────────────────
 
-/**
- * A build's slice is reviewable in one sitting below these: past either, the
- * briefing before its review says it's large. ~800 changed lines is about
- * what a person reads carefully in an hour; 30 files is where a review stops
- * holding the whole change in its head.
- */
-export const SLICE_LARGE_LINES = 800
-export const SLICE_LARGE_FILES = 30
+// A build's size is shown as a fact and never judged: a build is one
+// capability, and how many lines that takes decides nothing — not whether it
+// is cut, not whether it is flagged (PROJ-126). There is no "large".
 
 /** A build's integration branch against its base: unknown (git hasn't answered), none (no diff yet, and why), or its size. */
 export type SliceFact =
   | { state: 'unknown' }
   | { state: 'none'; reason: string }
   | { state: 'ok'; files: number; additions: number; deletions: number; base: string }
-
-export const sliceIsLarge = (s: SliceFact) => s.state === 'ok' && (s.files > SLICE_LARGE_FILES || s.additions + s.deletions > SLICE_LARGE_LINES)
 
 /** "12 files · +340 −80", or what stands in for it. */
 export function sliceLabel(s: SliceFact): string {
@@ -557,14 +622,13 @@ export function branchSharers(
 }
 
 /** How a build's size reads where it is shown: its own slice, or — on a shared branch — the branch's, said to be shared. */
-export function sliceDisplay(s: SliceFact, sharedWith: readonly string[] = []): { text: string; title: string; large: boolean; shared: boolean } {
+export function sliceDisplay(s: SliceFact, sharedWith: readonly string[] = []): { text: string; title: string; shared: boolean } {
   const shared = sharedWith.length > 0
-  if (!shared) return { text: sliceLabel(s), title: s.state === 'none' ? s.reason : s.state === 'ok' ? `against ${s.base}` : '', large: sliceIsLarge(s), shared }
+  if (!shared) return { text: sliceLabel(s), title: s.state === 'none' ? s.reason : s.state === 'ok' ? `against ${s.base}` : '', shared }
   const with_ = sharedWith.join(', ')
   return {
     text: `branch shared with ${with_}`,
     title: `Its integration branch is shared with ${with_}, so this build has no slice of its own${s.state === 'ok' ? ` — the branch as a whole: ${sliceLabel(s)} against ${s.base}` : ''}.`,
-    large: false,
     shared,
   }
 }
@@ -665,6 +729,8 @@ export interface BriefingUpstream {
   enteredAt: string | null
   /** Null while proposed. */
   project: ProjectFacts | null
+  /** Why the node is cut from this upstream (the edge's reason and why; '' = not said). */
+  cut: { reason: CutReason | ''; why: string; stops: boolean }
 }
 
 export interface Briefing {
@@ -778,6 +844,10 @@ export function assembleBriefing(input: {
   let incomplete = false
 
   const ups = upstreamNodes(graph, node.id)
+  const cutOf = (fromId: string): BriefingUpstream['cut'] => {
+    const e = graph.edges.find((x) => x.from === fromId && x.to === node.id)
+    return { reason: e?.reason ?? '', why: e?.why ?? '', stops: !!e && edgeStops(e) }
+  }
   const upstreams: BriefingUpstream[] = ups.map((u) => ({
     nodeId: u.id,
     title: titleOf(u),
@@ -786,6 +856,7 @@ export function assembleBriefing(input: {
     proposed: !u.projectId,
     enteredAt: u.enteredAt,
     project: factsOf(u),
+    cut: cutOf(u.id),
   }))
   const self = factsOf(node)
 
@@ -795,6 +866,11 @@ export function assembleBriefing(input: {
     if (u.proposed) {
       warn(u.nodeId, `${name} is still proposed — it has no project yet.`)
       continue
+    }
+    if (u.cut.reason) {
+      const said = `Cut from ${name}: ${CUT_REASON_LABEL[u.cut.reason].toLowerCase()}${u.cut.why ? ` — ${u.cut.why}` : ''}.`
+      if (u.cut.stops) warn(u.nodeId, `${said} ${u.cut.reason === 'verify' ? 'Check it on production before moving on.' : 'Check it before more goes on top.'}`)
+      else info(u.nodeId, said)
     }
     if (!u.project) continue
     const p = u.project
@@ -895,9 +971,6 @@ export function assembleBriefing(input: {
         incomplete = true
         info(u.nodeId, `${name}'s slice size isn't known yet.`)
       } else if (p.slice.state === 'none') info(u.nodeId, `${name} has no diff yet (${p.slice.reason}).`)
-      else if (sliceIsLarge(p.slice)) {
-        warn(u.nodeId, `${name}'s slice is large — ${sliceLabel(p.slice)} (reviewable is under ${SLICE_LARGE_FILES} files and ${SLICE_LARGE_LINES} lines). Consider splitting it into stacked builds.`)
-      }
     }
     if (!builds.length) info(node.id, 'No build leads into this review.')
   }
@@ -978,7 +1051,7 @@ export function outcomeNodes(
     placed.add(p.id)
     nodes.push({ id: mint(), mode: p.mode, projectId: p.id, title: p.title, note: `Made by ${research.key}'s outcome.`, enteredAt: null, enteredNote: '', enteredBriefing: null, stackOn: null })
   }
-  return { nodes, edges: nodes.map((n) => ({ from: from.id, to: n.id })) }
+  return { nodes, edges: nodes.map((n) => ({ from: from.id, to: n.id, reason: '' as const, why: '' })) }
 }
 
 // ── The one-time seed ───────────────────────────────────────────────────────
@@ -998,7 +1071,7 @@ export function seedGraphsFromBlockers(
 ): Array<Omit<Graph, 'key'>> {
   const byId = new Map(projects.filter((p) => p.mode !== 'prreview').map((p) => [p.id, p]))
   const projectOf = new Map(tickets.map((t) => [t.id, t.projectId]))
-  const links = new Map<string, GraphEdge>()
+  const links = new Map<string, Pick<GraphEdge, 'from' | 'to'>>()
   for (const t of tickets) {
     if (!t.projectId || !byId.has(t.projectId)) continue
     for (const b of t.blockedBy) {
@@ -1028,7 +1101,7 @@ export function seedGraphsFromBlockers(
       const p = byId.get(pid)!
       return { id: nodeOf.get(pid)!, mode: coerceNodeMode(p.mode), projectId: pid, title: p.title, note: '', enteredAt: p.createdAt, enteredNote: '', enteredBriefing: null, stackOn: null }
     })
-    const edges = [...links.values()].filter((l) => nodeOf.has(l.from)).map((l) => ({ from: nodeOf.get(l.from)!, to: nodeOf.get(l.to)! }))
+    const edges: GraphEdge[] = [...links.values()].filter((l) => nodeOf.has(l.from)).map((l) => ({ from: nodeOf.get(l.from)!, to: nodeOf.get(l.to)!, reason: '', why: '' }))
     const shape = { nodes, edges }
     out.push({
       id: mint(),
@@ -1036,6 +1109,7 @@ export function seedGraphsFromBlockers(
       description: 'Made from the cross-project ticket blockers that linked these projects before graphs were stored.',
       repo: byId.get(members[0]!)!.repo,
       ...shape,
+      run: null,
       createdAt: at,
       updatedAt: at,
     })
@@ -1160,6 +1234,6 @@ export function graphThumbnail(graph: Pick<Graph, 'nodes' | 'edges'>): {
     nodes: graph.nodes.map((n) => ({ id: n.id, ...pos.get(n.id)! })),
     edges: graph.edges
       .filter((e) => pos.has(e.from) && pos.has(e.to))
-      .map((e) => ({ ...e, x1: pos.get(e.from)!.x, y1: pos.get(e.from)!.y, x2: pos.get(e.to)!.x, y2: pos.get(e.to)!.y })),
+      .map((e) => ({ from: e.from, to: e.to, x1: pos.get(e.from)!.x, y1: pos.get(e.from)!.y, x2: pos.get(e.to)!.x, y2: pos.get(e.to)!.y })),
   }
 }
