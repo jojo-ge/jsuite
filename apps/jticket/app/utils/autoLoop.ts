@@ -196,8 +196,11 @@
 // a research ticket at the findings gate — and the queue moves on
 // (`figureOutStep`).
 //
-// Cleanup: after every step that ends a phase, the loop closes the herdr
-// panes it's finished with (panesToClean) so they don't stack up.
+// Cleanup: the loop closes no finished pane itself. The session sweeper
+// (app/utils/sessionSweep.ts) closes a done ticket's pane and the loop's job
+// panes once their work is over and they have sat quiet for its grace; the
+// loop only closes what it must stop — its orchestrators when the run ends,
+// a silent sweep it replaces.
 //
 // The state lives on the project (project.auto in jticket.json), so the loop
 // survives a restart and every change reaches the page over /api/stream.
@@ -2931,70 +2934,9 @@ export function hitlWaitAfter(prev: HitlWait | null, stuck: readonly string[], a
   return { tickets: [...stuck], since: within ? prev!.since : at }
 }
 
-// ── Herdr cleanup ───────────────────────────────────────────────────────────
-// Each loop dispatches a pane per ticket, a merge tab per sweep, and jReview
-// tabs per review — left alone they stack up in herdr loop after loop. So
-// after every step that ends a phase, the loop closes the panes it no longer
-// needs (closing a tab's last pane closes the tab; an emptied workspace goes
-// too and is recreated on the next dispatch).
+// ── Orchestrator panes ──────────────────────────────────────────────────────
 
-/** Steps after which the loop sweeps its finished herdr panes away. */
-export const CLEANUP_STEPS: ReadonlySet<AutoStep['kind']> = new Set<AutoStep['kind']>([
-  'startLoop',
-  'enterMerge',
-  'enterReview',
-  'enterFix',
-  'pickUpStrays',
-  'finishLoop',
-  'enterFinalReview',
-  'finishFinalReview',
-  'enterReport',
-  'complete',
-  'turnOff',
-  'nextPlanStep',
-  'skipPlanStep',
-  'finishPlan',
-  'sliceDone',
-  'gateSwept',
-])
-
-export interface HerdrPaneSeen {
-  paneId: string
-  tabLabel: string
-  /** The pane's herdr label — jTicket names every pane it dispatches into; a pane the human split has none. */
-  paneLabel: string
-  agentStatus: string
-}
-
-/** The jobs the loop runs as 'KEY · <job>' panes of their own. */
 /** A slot's job name — the pane label's tail and its herdr agent name's head: the first keeps the old name. */
 export function orchestratorJob(index: number): string {
   return index ? `orchestrate-${index + 1}` : 'orchestrate'
-}
-const LOOP_JOBS = ['merge', 'outcome report', 'slice report', ...Array.from({ length: PLAN_ORCHESTRATORS_MAX }, (_, i) => orchestratorJob(i))]
-
-/**
- * Which panes are finished loop work, safe to close. Never a pane whose agent
- * is working or blocked, and never one the loop can't vouch for (unlabelled,
- * a job it doesn't run, a ticket still open — HITL work waits in its pane).
- * Closed: in the project's tabs ('KEY', 'KEY · …'), a done ticket's pane and
- * the merge / outcome-report panes. A review's tabs ('review K', 'triage K')
- * are never this sweep's: the review watcher (server/plugins/reviewWatcher.ts)
- * is the one sweep that closes them, once the review's hand-back lands.
- */
-export function panesToClean(
-  panes: HerdrPaneSeen[],
-  ctx: { projectKey: string; doneTickets: ReadonlySet<string> },
-): string[] {
-  const jobLabels = new Set(LOOP_JOBS.map((j) => `${ctx.projectKey} · ${j}`))
-  const isProjectTab = (label: string) => label === ctx.projectKey || label.startsWith(`${ctx.projectKey} · `)
-  const ticketOf = (label: string) => label.split(' · ')[0]!
-
-  return panes
-    .filter((p) => p.agentStatus !== 'working' && p.agentStatus !== 'blocked')
-    .filter((p) => {
-      if (!isProjectTab(p.tabLabel) || !p.paneLabel) return false
-      return jobLabels.has(p.paneLabel) || ctx.doneTickets.has(ticketOf(p.paneLabel))
-    })
-    .map((p) => p.paneId)
 }

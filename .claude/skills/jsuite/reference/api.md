@@ -622,11 +622,26 @@ paused): it is picked up as fixing work (`pickUpStrays`, named in
 `auto.strays`, journal `strays-picked-up`) at the end of each fixing round,
 before a loop or final review ends, and before a run plan ends — there as a
 strays round between steps (`auto.strayRound`) whose full-gate merge returns
-the run between steps, cursor unmoved. Queue runs have none. After every
-phase-ending step `panesToClean` closes done tickets' panes and the loop's
-merge/report panes — never a working/blocked agent, an open ticket's pane, or
-an unlabelled pane. A review's tabs (`review
-K`, `triage K`) are the review watcher's to close.
+the run between steps, cursor unmoved. Queue runs have none. The loop closes
+no finished pane itself: the **session sweeper** does (below), after a grace.
+A review's tabs (`review K`, `triage K`) are the review watcher's to close.
+
+**Session sweeper and Reopen.** One sweeper closes a herdr pane once the
+session in it is finished with (`server/utils/sessionSweep.ts`, rules
+`app/utils/sessionSweep.ts`). A pane goes only when jTicket dispatched the
+session, herdr reports it running there, its task is finished by jTicket's
+records — the ticket done or merged, a job's report in — and the pane has been
+quiet (not working, not asking) for 10 minutes, or 30 for a pane the human
+works in (a HITL or Figure-out ticket, a plan's or the TODO list's tickets, a
+session that asks in its pane). A session merely stopped with its ticket open
+— waiting on tests or a background task — is never closed. `GET
+/api/herdr/sweep` shows every tracked pane with the verdict and why; `POST`
+runs a pass. `GET /api/sessions?ticket=TICK-n | project=PROJ-n |
+closed=1&repo=` lists sessions with their `live` pane, `closed` record and
+`canReopen`; `POST /api/sessions/:id/reopen` starts `claude --resume <id>` in a
+new tab of the project's workspace (`already: true` when it is still open;
+409 when its transcript or directory is gone). A reopened session is never
+auto-closed. `JTICKET_SESSION_SWEEP=off|dry|on`.
 
 On a **PR review project** the same loop fixes the review's findings on
 `jreview/pr-<n>`, the local mirror of the PR head (hand-off kind `review:fix`:

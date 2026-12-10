@@ -215,8 +215,13 @@ export function applyHerdrEvent(m: HerdrMirror, event: string, data: any): boole
     }
     case 'pane_closed': {
       const id = str(data?.pane_id)
-      if (!m.panes[id]) return false
+      const pane = m.panes[id]
+      if (!pane) return false
       delete m.panes[id]
+      // herdr closes a tab with its last pane, and sends no tab close for it:
+      // an emptied tab left here is a tab that no longer exists.
+      const tabId = pane.tabId
+      if (tabId && m.tabs[tabId] && !Object.values(m.panes).some((p) => p.tabId === tabId)) delete m.tabs[tabId]
       return true
     }
     case 'pane_exited': {

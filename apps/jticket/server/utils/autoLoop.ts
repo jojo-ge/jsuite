@@ -14,7 +14,6 @@
 import { basename } from 'node:path'
 import {
   CARRYOVER_LABEL,
-  CLEANUP_STEPS,
   OUTCOME_LABEL,
   coerceMergeReport,
   claimVerdict,
@@ -50,7 +49,6 @@ import {
   newAutoLoop,
   newOrchestrator,
   orchestratorJob,
-  panesToClean,
   phaseTickets,
   slotOf,
   slotRunner,
@@ -71,7 +69,6 @@ import {
   type PlanResumeStart,
   type AutoStep,
   type AutoWorld,
-  type HerdrPaneSeen,
   type RunEndReason,
   isTicketFinished,
   adoptQueueSession,
@@ -320,7 +317,6 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     await apply(project.id, step)
     // Only a tick that moved nothing can leave the run standing still on the human — or end a standstill already recorded.
     if (step.kind === 'wait' || step.kind === 'pause' || project.auto.hitlWait) recordHitlWait(project.id)
-    if (CLEANUP_STEPS.has(step.kind)) await cleanUpHerdr(project.id)
     return step
   } catch (err) {
     console.error(`[jticket] auto loop tick failed for ${projectId}:`, err)
@@ -1539,7 +1535,9 @@ function orchestratorPanes(auto: AutoLoop): string[] {
  * off, whatever they're doing: a /jorchestrate session with no loop behind
  * it has nothing to claim and no one to report to, yet keeps its Fable
  * session (and any subagent it started) running — PROJ-4's ran on for 46
- * minutes after its loop had ended. Best-effort, like cleanUpHerdr.
+ * minutes after its loop had ended. Best-effort: herdr down, or a pane that
+ * won't close, never pauses the loop. (Finished panes — done tickets', the
+ * merge and report sessions' — are the session sweeper's: sessionSweep.ts.)
  */
 async function closeOrchestratorPanes(paneIds: string[]): Promise<void> {
   if (!paneIds.length) return
@@ -1551,47 +1549,6 @@ async function closeOrchestratorPanes(paneIds: string[]): Promise<void> {
     } catch { /* already gone, or herdr down */ }
   }
   if (closed) invalidateHerdrState()
-}
-
-/**
- * Close the herdr panes the loop is finished with (see panesToClean) so they
- * don't stack up loop after loop. Best-effort: herdr down, or a pane that
- * won't close, leaves things as they were — never pauses the loop.
- */
-export async function cleanUpHerdr(projectId: string): Promise<number> {
-  try {
-    const store = loadStore()
-    const project = findProject(store, projectId)
-    if (!project?.auto) return 0
-    const doneTickets = new Set(
-      store.tickets
-        .filter((t) => t.projectId === project.id && (t.status === 'done' || t.status === 'merged'))
-        .map((t) => t.key),
-    )
-    const [tabList, paneList] = await Promise.all([herdrJson<any>(['tab', 'list']), herdrJson<any>(['pane', 'list'])])
-    const tabLabel = new Map<string, string>(
-      (tabList?.result?.tabs ?? []).map((t: any) => [t.tab_id, String(t.label ?? '')]),
-    )
-    const panes: HerdrPaneSeen[] = (paneList?.result?.panes ?? []).map((p: any) => ({
-      paneId: p.pane_id,
-      tabLabel: tabLabel.get(p.tab_id) ?? '',
-      paneLabel: String(p.label ?? ''),
-      agentStatus: String(p.agent_status ?? 'unknown'),
-    }))
-    const ids = panesToClean(panes, { projectKey: project.key, doneTickets })
-    let closed = 0
-    for (const id of ids) {
-      try {
-        await herdrJson(['pane', 'close', id])
-        closed++
-      } catch { /* already gone, or herdr refused — next time */ }
-    }
-    if (closed) invalidateHerdrState()
-    return closed
-  } catch (err) {
-    console.error(`[jticket] auto loop herdr cleanup failed for ${projectId}:`, errText(err))
-    return 0
-  }
 }
 
 // ── Orchestrated mode ───────────────────────────────────────────────────────

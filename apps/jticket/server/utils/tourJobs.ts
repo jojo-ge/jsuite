@@ -51,6 +51,12 @@ export function registerTourJob(job: TourJob): TourJob {
   return job
 }
 
+/** The herdr agent names of the tours still out — what the session sweeper keeps open. */
+export function tourAgentsOut(): string[] {
+  sweep()
+  return [...jobs.values()].map((j) => j.agent).filter(Boolean)
+}
+
 export function clearTourJob(repo: string, key: string): TourJob | null {
   const j = jobs.get(keyOf(repo, key)) ?? null
   jobs.delete(keyOf(repo, key))

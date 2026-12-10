@@ -57,6 +57,17 @@ describe('applyHerdrEvent', () => {
     expect(m.panes['w1:p3']).toBeUndefined()
   })
 
+  it('drops a tab with its last pane — herdr closes it and sends no tab close', () => {
+    const m = mirrorFromSnapshot('jticket', snapshot)
+    applyHerdrEvent(m, 'tab_created', { tab: { tab_id: 'w1:t2', workspace_id: 'w1', label: 'PROJ-1 · merge' } })
+    applyHerdrEvent(m, 'pane_created', { pane: { pane_id: 'w1:p3', workspace_id: 'w1', tab_id: 'w1:t2', cwd: '/tmp', agent_status: 'unknown' } })
+    applyHerdrEvent(m, 'pane_closed', { pane_id: 'w1:p3', workspace_id: 'w1' })
+    expect(m.tabs['w1:t2']).toBeUndefined()
+    // A tab that still holds a pane stays.
+    applyHerdrEvent(m, 'pane_closed', { pane_id: 'w1:p1', workspace_id: 'w1' })
+    expect(m.tabs['w1:t1']?.label).toBe('PROJ-1')
+  })
+
   it('an exited pane keeps its place but loses its agent', () => {
     const m = mirrorFromSnapshot('jticket', snapshot)
     applyHerdrEvent(m, 'pane_exited', { pane_id: 'w1:p2', workspace_id: 'w1' })

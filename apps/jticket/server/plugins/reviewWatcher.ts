@@ -21,8 +21,8 @@ import { pendingReportKeys, reviewSweepDue, settleReviewers } from '../utils/rev
 // pane is left for a later sweep; after REVIEW_CLOSE_WINDOW_MS the watcher
 // stops trying and leaves whatever is still busy to the human (a skipped
 // reviewer stuck on a prompt, say) — and the checkout with it, until the
-// review is deleted. This is the ONE sweep of review tabs: the auto loop's
-// cleanup (panesToClean) leaves them alone.
+// review is deleted. This is the ONE sweep of review tabs: the session
+// sweeper (server/utils/sessionSweep.ts) leaves a review's sessions alone.
 //
 // Server-side on purpose: triage fires whether or not a browser is open. It is
 // one of jTicket's background engines, so a sandbox runs it only with

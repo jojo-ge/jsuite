@@ -733,5 +733,28 @@ export function startClaudeIn(paneId, name, prompt, opts = {}) {
   })
 }
 
+/**
+ * Bring a past claude session back in a shell pane: `claude --resume <id>`
+ * under `name` (suffixed until free), its transcript loaded, no prompt sent —
+ * the human takes it from there. Resolves `{ agent, ready }`: `ready: false`
+ * when claude stopped at a startup screen jSuite can't answer (the pane is
+ * the human's to answer it in; `agent` is '' then). `opts.args` follow
+ * `--resume <id>` on claude's command line.
+ */
+export function resumeClaudeIn(paneId, name, sessionId, opts = {}) {
+  return withHerdrLock(async () => {
+    try {
+      const agent = await startAgent(paneId, name, { ...opts, args: ['--resume', sessionId, ...(opts.args ?? [])] })
+      invalidateHerdrState()
+      return { agent, ready: true }
+    } catch (err) {
+      invalidateHerdrState()
+      if (err?.code === 'agent_not_ready' || err?.code === 'agent_start_timeout') return { agent: '', ready: false }
+      console.error(`[herdr] could not resume ${sessionId} in pane ${paneId}: ${err?.message ?? err}`)
+      throw err
+    }
+  })
+}
+
 // ── The socket API (events, metadata, views) ────────────────────────────────
 export { herdrConfigDir, herdrSocketPath, herdrSessionForSocket, herdrRequest, subscribeHerdr } from './socket.mjs'
