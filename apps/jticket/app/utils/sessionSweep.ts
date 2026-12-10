@@ -280,7 +280,7 @@ export function sweepVerdict(input: SweepInput): SweepVerdict {
   const from = Math.max(quietSince, Date.parse(task.at) || 0, Date.parse(row.dispatchedAt) || 0)
   const dueAt = from + wait
   if (now < dueAt) return keep(`${task.what}; it closes once it has been quiet for ${minutes(wait)}`, dueAt)
-  return { action: 'close', reason: `${task.what} and its session was quiet for ${minutes(wait)}` }
+  return { action: 'close', reason: `${task.what} and its pane was quiet for ${minutes(wait)}` }
 }
 
 // ── What a closed session leaves behind ──────────────────────────────────────

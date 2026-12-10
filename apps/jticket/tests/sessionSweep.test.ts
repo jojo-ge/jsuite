@@ -227,7 +227,7 @@ describe('sweepVerdict', () => {
   })
 
   it('closes a finished, quiet pane once the grace has passed — and not a second before', () => {
-    expect(sweepVerdict(input())).toEqual({ action: 'close', reason: 'TICK-1 is finished and its session was quiet for 10 minutes' })
+    expect(sweepVerdict(input())).toEqual({ action: 'close', reason: 'TICK-1 is finished and its pane was quiet for 10 minutes' })
     const early = sweepVerdict(input({ now: T0 + 5 * MIN + SWEEP_GRACE_MS - 1 }))
     expect(early).toMatchObject({ action: 'keep', dueAt: T0 + 5 * MIN + SWEEP_GRACE_MS })
   })
@@ -262,7 +262,7 @@ describe('sweepVerdict', () => {
     const quietSince = T0 + 5 * MIN
     expect(sweepVerdict(input({ task, quietSince, now: quietSince + SWEEP_GRACE_MS })).action).toBe('keep')
     expect(sweepVerdict(input({ task, quietSince, now: quietSince + SWEEP_HUMAN_IDLE_MS - 1 })).action).toBe('keep')
-    expect(sweepVerdict(input({ task, quietSince, now: quietSince + SWEEP_HUMAN_IDLE_MS }))).toEqual({ action: 'close', reason: 'TICK-1 is finished and its session was quiet for 30 minutes' })
+    expect(sweepVerdict(input({ task, quietSince, now: quietSince + SWEEP_HUMAN_IDLE_MS }))).toEqual({ action: 'close', reason: 'TICK-1 is finished and its pane was quiet for 30 minutes' })
   })
 
   it('keeps a HITL pane whose ticket is still open, idle or not', () => {
