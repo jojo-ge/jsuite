@@ -111,6 +111,20 @@ export function startClaudeIn(
 ): Promise<string>
 
 /**
+ * Bring a past claude session back in a shell pane — `claude --resume
+ * <sessionId>` under `name` (suffixed until free), no prompt sent. `ready:
+ * false` (and `agent: ''`) when claude stopped at a startup screen jSuite
+ * can't answer: the pane is there for the human to answer it in. `opts.args`
+ * follow `--resume <id>` on claude's command line.
+ */
+export function resumeClaudeIn(
+  paneId: string,
+  name: string,
+  sessionId: string,
+  opts?: { args?: string[] },
+): Promise<{ agent: string; ready: boolean }>
+
+/**
  * Submit a prompt to a live agent and confirm claude started on it (working or
  * blocked): on a stall it presses Enter on text left in the input, resubmits
  * only when the input is empty and the prompt is nowhere on screen, and

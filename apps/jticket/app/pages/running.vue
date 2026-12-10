@@ -8,6 +8,8 @@
 // hold the rule. The ones standing still for you lead, with the way on right
 // on their card. A graph's run — the one that starts its builds one after
 // another — is a row above them (GraphRunsRunning), linking to the graph.
+// At the foot: the claude sessions in herdr jTicket doesn't track, and the
+// panes jTicket closed because their work was over, each with Reopen.
 const { runs, waitingOnYou, ticketsFor, tickets } = useRuns()
 
 // A graph's run standing still for you (a stop, a hold) counts beside the builds' own runs.
@@ -71,6 +73,7 @@ const runGrid = computed(() =>
       </div>
 
       <HerdrUntracked />
+      <ClosedSessions />
     </UContainer>
   </div>
 </template>

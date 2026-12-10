@@ -292,6 +292,7 @@ const statusOptions = [
         </div>
 
         <TicketPhaseStrip :ticket-id="live.id" :enabled="!!live.pickedUpAt || isFinished(live.status)" />
+        <TicketSessions :ticket-key="live.key" :enabled="!!live.pickedUpAt || isFinished(live.status)" />
 
         <section v-if="renderedDescription">
           <h3 class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Description</h3>
