@@ -432,7 +432,7 @@ export interface FleetEnvView extends Omit<FleetEnvironment, 'children'> {
 export interface FleetJoinInput {
   projects: Array<{ key: string; title: string; integrationBranch: string; done: boolean }>
   tickets: Array<{ key: string; title: string; status: string; branch: string; projectKey: string }>
-  /** The codebase's worktree links: which directory a connected branch lives in. */
+  /** The codebase's worktree links git still agrees with (`liveLinks`): which directory a connected branch lives in. */
   links: Array<{ branch: string; path: string }>
 }
 
@@ -441,9 +441,24 @@ const finished = (status: string) => status === 'done' || status === 'merged'
 export const samePath = (a: string, b: string) => !!a && a.replace(/\/+$/, '') === b.replace(/\/+$/, '')
 
 /**
+ * The worktree links git still agrees with. A link is written when a branch is
+ * connected to a directory and is never taken back, so a slot that has moved
+ * on still has every earlier project's link naming it. Only a link whose
+ * branch is checked out in its directory right now says who lives there.
+ */
+export function liveLinks<T extends { branch: string; path: string }>(
+  links: readonly T[],
+  worktrees: ReadonlyArray<{ path: string; branch: string }>,
+): T[] {
+  return links.filter((l) => !!l.branch && worktrees.some((w) => w.branch === l.branch && samePath(w.path, l.path)))
+}
+
+/**
  * Attach jTicket's records to the environments, by branch: a project's
  * integration branch (or the worktree link that names this directory), a
- * ticket's work branch (or its key written into the branch name).
+ * ticket's work branch (or its key written into the branch name). `links` are
+ * the live ones only (`liveLinks`) — a link git no longer agrees with would
+ * name a project that left the directory long ago.
  */
 export function joinFleet(environments: FleetEnvironment[], input: FleetJoinInput): FleetEnvView[] {
   const projectByBranch = new Map(input.projects.filter((p) => p.integrationBranch).map((p) => [p.integrationBranch, p]))

@@ -12,6 +12,7 @@
 // accepts, and nudges a tick straight away.
 //
 // Never throws: a fleet or herdr read that fails holds nothing it can't see.
+import { liveLinks } from '../../app/utils/fleet'
 import { guideSlotVar } from '../../app/utils/fleetSlots'
 import { connectAgentName, connectSessionsOut, slotConnectAction, slotGateVerdict, slotWaitDetail, type SlotConnect } from '../../app/utils/slotGate'
 import { findByRef } from './ids'
@@ -62,7 +63,9 @@ export async function holdForSlot(projectId: string): Promise<boolean> {
     // Only a project with a slot variable set pays for a fleet read.
     const held = auto.paused?.reason === 'waiting-slot'
     const fleet = slotVar && value && branch && path ? await within(getFleet(path, held ? HELD_FLEET_MS : 1_500), FLEET_READ_MS, null) : null
-    const linkPath = repo?.worktreeLinks.find((l) => l.branch === branch)?.path ?? ''
+    // The link counts only while git still has the branch in that directory: a slot switched since is not this project's.
+    const link = repo?.worktreeLinks.find((l) => l.branch === branch)
+    const linkPath = link && fleet && path ? (liveLinks([link], await listWorktrees(path))[0]?.path ?? '') : ''
     const verdict = slotGateVerdict({ slotVar, value, branch, fleet, linkPath })
     if (verdict.kind === 'start') {
       passGate(projectId)

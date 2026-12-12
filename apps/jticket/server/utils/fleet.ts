@@ -33,6 +33,7 @@ import {
   findFleetEnv,
   fleetRunArgv,
   joinFleet,
+  liveLinks,
   parseFleetOutput,
   statusFromServices,
   type FleetEnvironment,
@@ -205,6 +206,18 @@ export async function introspectFleet(repoPath: string): Promise<FleetEnvironmen
   return [...roots.values()]
 }
 
+/**
+ * The codebase's worktree links that still hold, asked of git: the store keeps
+ * every link ever recorded, and a slot switched to another branch since is not
+ * its old project's any more. None when git can't say — the join then goes by
+ * branch alone.
+ */
+async function currentLinks<T extends { branch: string; path: string }>(repoPath: string, links: readonly T[]): Promise<T[]> {
+  if (!links.length) return []
+  const list = await run('git', ['-C', repoPath, 'worktree', 'list', '--porcelain'], repoPath)
+  return list.ok ? liveLinks(links, parseWorktreeList(list.stdout)) : []
+}
+
 /** A codebase's fleet now: its record's state when that works, jTicket's own look otherwise — joined to its projects and tickets. */
 export async function readFleet(store: Store, repoPath: string): Promise<FleetSnapshot> {
   const repo = findKnownRepo(store, repoPath)
@@ -237,7 +250,7 @@ export async function readFleet(store: Store, repoPath: string): Promise<FleetSn
       done: !!p.doneAt,
     })),
     tickets: tickets.map((t) => ({ key: t.key, title: t.title, status: t.status, branch: t.branch, projectKey: keyById.get(t.projectId ?? '') ?? '' })),
-    links: repo?.worktreeLinks ?? [],
+    links: await currentLinks(repoPath, repo?.worktreeLinks ?? []),
   })
   return {
     repo: repoPath,

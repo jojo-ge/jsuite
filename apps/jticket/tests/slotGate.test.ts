@@ -110,6 +110,8 @@ let storeMod: typeof import('../server/utils/store')
 let gate: typeof import('../server/utils/slotGate')
 let fleetEnvs: FleetEnvView[] = []
 let agents: Map<string, string> | null = new Map()
+/** What `git worktree list` says — the link the connect posts counts only while git agrees with it. */
+let worktrees: Array<{ path: string; branch: string }> = []
 const connectAfterCut = vi.fn()
 
 beforeAll(async () => {
@@ -121,6 +123,7 @@ beforeAll(async () => {
   vi.stubGlobal('findKnownRepo', storeMod.findKnownRepo)
   vi.stubGlobal('getFleet', async () => ({ source: 'contract', environments: fleetEnvs }))
   vi.stubGlobal('herdrAgents', async () => agents)
+  vi.stubGlobal('listWorktrees', async () => worktrees)
   vi.stubGlobal('connectAfterCut', connectAfterCut)
   gate = await import('../server/utils/slotGate')
 })
@@ -149,6 +152,7 @@ const autoOf = (id: string) => storeMod.loadStore().projects.find((p) => p.id ==
 beforeEach(() => {
   fleetEnvs = [env({ project: { key: 'PROJ-76' } as FleetEnvView['project'] })]
   agents = new Map()
+  worktrees = []
   connectAfterCut.mockReset().mockResolvedValue({ dispatched: true, why: '', agent: 'worktree-proj-7' })
 })
 
@@ -218,8 +222,19 @@ describe('holdForSlot', () => {
     const store = storeMod.loadStore()
     store.repos.find((r) => r.path === REPO)!.worktreeLinks = [{ branch: BRANCH, path: '/r/.worktrees/slot-2', notes: '', author: '', linkedAt: storeMod.now() }]
     storeMod.saveStore(store)
+    worktrees = [{ path: '/r/.worktrees/slot-2', branch: BRANCH }]
     expect(await gate.holdForSlot(p.id)).toBe(false)
     expect(autoOf(p.id).paused).toBeNull()
+  })
+
+  it('keeps holding on a link git no longer agrees with: the slot was switched to another branch since', async () => {
+    const p = seed()
+    const store = storeMod.loadStore()
+    store.repos.find((r) => r.path === REPO)!.worktreeLinks = [{ branch: BRANCH, path: '/r/.worktrees/slot-2', notes: '', author: '', linkedAt: storeMod.now() }]
+    storeMod.saveStore(store)
+    worktrees = [{ path: '/r/.worktrees/slot-2', branch: 'proj/PROJ-76-other' }]
+    expect(await gate.holdForSlot(p.id)).toBe(true)
+    expect(autoOf(p.id).paused).toMatchObject({ reason: 'waiting-slot' })
   })
 
   it('starts a run when asked to start anyway (Retry on the slot wait), and is set on every fresh start', async () => {

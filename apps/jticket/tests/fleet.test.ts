@@ -14,6 +14,7 @@ import {
   fleetEnvOfProject,
   fleetRunArgv,
   joinFleet,
+  liveLinks,
   parseComposeLine,
   parseFleetOutput,
   sortComposeLines,
@@ -210,6 +211,35 @@ describe("the join to jTicket's records", () => {
 
   it('flags nothing on a free place', () => {
     expect(joined[2]).toMatchObject({ project: null, ticket: null, flags: [] })
+  })
+
+  it('keeps only the worktree links git still agrees with', () => {
+    const links = [
+      { branch: 'proj/PROJ-2-old', path: '/r/.worktrees/slot-2', linkedAt: '2026-11-20' },
+      { branch: 'proj/PROJ-5-next', path: '/r/.worktrees/slot-2/', linkedAt: '2026-12-01' },
+      { branch: 'proj/PROJ-6-gone', path: '/r/.worktrees/slot-3', linkedAt: '2026-12-02' },
+    ]
+    const worktrees = [
+      { path: '/r', branch: 'master' },
+      { path: '/r/.worktrees/slot-2', branch: 'proj/PROJ-5-next' },
+      { path: '/r/.worktrees/slot-4', branch: 'proj/PROJ-6-gone' },
+    ]
+    // PROJ-2 left slot 2 long ago, and PROJ-6's branch sits elsewhere now.
+    expect(liveLinks(links, worktrees)).toEqual([links[1]])
+    expect(liveLinks(links, [])).toEqual([])
+    // A detached worktree holds no branch, so no link stands for it.
+    expect(liveLinks([{ branch: '', path: '/r/.worktrees/slot-2' }], [{ path: '/r/.worktrees/slot-2', branch: '' }])).toEqual([])
+  })
+
+  it("names no project on a slot that moved on from the one its old link names", () => {
+    const moved = clean([env({ id: 'slot-2', kind: 'slot', dir: '/r/.worktrees/slot-2', branch: 'email-sender' })]) as FleetEnvironment[]
+    const input = {
+      projects: [{ key: 'PROJ-2', title: 'Old', integrationBranch: 'proj/PROJ-2-old', done: true }],
+      tickets: [],
+    }
+    const stale = [{ branch: 'proj/PROJ-2-old', path: '/r/.worktrees/slot-2' }]
+    const links = liveLinks(stale, [{ path: '/r/.worktrees/slot-2', branch: 'email-sender' }])
+    expect(joinFleet(moved, { ...input, links })[0]).toMatchObject({ project: null, flags: [] })
   })
 })
 
