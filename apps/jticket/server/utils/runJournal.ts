@@ -18,7 +18,7 @@ export interface JournalProject {
   id: string
   key: string
   repo: string
-  auto: AutoLoop | null
+  auto?: AutoLoop | null
 }
 
 /** projectId → the loop state last saved, as JSON (the store's objects are mutated in place, so a reference won't do). */
@@ -82,7 +82,7 @@ export function journalStoreSave(projects: JournalProject[], readPrevious: () =>
       if (was === json) continue
       lastSaved.set(p.id, json)
       const before = was ? (JSON.parse(was) as AutoLoop | null) : null
-      for (const e of journalEvents(before, p.auto, at)) {
+      for (const e of journalEvents(before, p.auto ?? null, at)) {
         if (e.kind === 'run-started') openRuns.set(p.id, newRunId(p.key, at))
         lines.push({ ...e, runId: runIdFor(p, at), projectId: p.id, projectKey: p.key, repo: p.repo })
         if (e.kind === 'run-ended') openRuns.delete(p.id)
