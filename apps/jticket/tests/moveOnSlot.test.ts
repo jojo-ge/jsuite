@@ -385,6 +385,20 @@ describe('a graph run with builds in more than one codebase', () => {
     expect(facts.get('c')).toMatchObject({ repo: SHOP, slotVar: 'env_slot' })
   })
 
+  it('offers a build node in another codebase that codebase\'s slots, under its slot variable, on the Move on briefing (TICK-855)', async () => {
+    seedTwo([node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', null, { repo: SHOP })])
+    // REPO's fleet would offer slot 1 under slot_environment; SHOP's offers slot 3 under env_slot.
+    getFleet.mockImplementation(async (dir?: string) => (dir === SHOP ? { source: 'contract', environments: [env('main'), env('slot-3', { exists: false, dir: `${SHOP}/slot-3` })] } : fleetNow))
+    try {
+      const b = await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')
+      expect(b.slot).toMatchObject({ slotVar: 'env_slot', proposed: { value: '3', state: 'free' } })
+      expect(getFleet).toHaveBeenCalledWith(SHOP)
+      expect(getFleet).not.toHaveBeenCalledWith(REPO)
+    } finally {
+      getFleet.mockImplementation(async () => fleetNow)
+    }
+  })
+
   it('gives a build in another codebase a free slot of its own codebase, not the upstream\'s', async () => {
     seedTwo([node('a', 'standard', 'p1', { enteredAt: 't0' }), node('b', 'standard', 'p2', { enteredAt: 't0' })])
     const store = storeMod.loadStore()
