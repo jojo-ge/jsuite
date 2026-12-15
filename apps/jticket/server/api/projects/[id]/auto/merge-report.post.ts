@@ -16,7 +16,7 @@ export default defineEventHandler(async (event) => {
   const project = findByRef(store.projects, id)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
 
-  const auto = recordMergeReport(project, body, tip)
+  const auto = recordMergeReport(project, body, tip, verifyCeilingFor(store, project))
   saveStore(store)
   void advanceAutoLoop(project.id)
   return auto

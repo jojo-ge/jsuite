@@ -155,6 +155,10 @@ invocation all the same: follow this file directly — don't call the Skill tool
   codebase's full pre-PR gate, **once**. Review almost always changes the tree, so a
   full run started before it is a run you repeat — and on a loaded machine each full run
   queues for minutes.
+- **A codebase that never runs a whole suite** (the hand-off says so — its
+  `verifyCeiling` is `light`): wherever this skill, the codebase's docs or the ticket's
+  criteria say the full gate or a full run, run lint, typecheck and the tests of the
+  files you touched, filtered to them, the way the worktree guide says. No exceptions.
 - **Dispatched by jTicket's auto loop** (the hand-off says so): skip the full gate
   altogether, unless the ticket's acceptance criteria ask for a full run. The loop's
   merge sweep runs it once on the integration branch, where the tickets' work meets, and

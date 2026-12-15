@@ -8,12 +8,14 @@
 // and links, the guide's derived `worktree` state, and its fleet record with
 // that record's `fleetStanding`.
 import { statSync } from 'node:fs'
+import { VERIFY_CEILING_DEFAULT } from '../../../app/utils/runPlan'
 
 export default defineEventHandler(() => {
   const store = loadStore()
   const repos = store.repos
     .map((r) => ({
       ...r,
+      verifyCeiling: r.verifyCeiling ?? VERIFY_CEILING_DEFAULT,
       exists: pathExists(r.path),
       // The worktree guide's standing, re-derived per read (a changed source
       // file makes it stale) — codebase settings and the switcher show it.

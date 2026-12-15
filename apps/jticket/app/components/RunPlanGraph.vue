@@ -11,7 +11,7 @@
 // is drawn dashed and opens nothing. Clicking a node opens the step's modal (when editable);
 // clicking a card opens the ticket.
 import type { PlanStepRecord } from '~/utils/autoLoop'
-import type { PlanDispatch, RunPlan } from '~/utils/runPlan'
+import type { PlanDispatch, RunPlan, VerifyCeiling } from '~/utils/runPlan'
 import { GRAPH, layoutRunPlan, type GraphTicketInfo } from '~/utils/runPlanGraph'
 
 export interface GraphStepState {
@@ -33,10 +33,12 @@ const props = defineProps<{
   /** The engine's final review, while it runs; null otherwise. */
   finalState?: GraphStepState | null
   editable: boolean
+  /** The codebase's verifyCeiling — 'light' draws every merge light. */
+  ceiling?: VerifyCeiling
 }>()
 const emit = defineEmits<{ edit: [index: number]; open: [key: string] }>()
 
-const layout = computed(() => layoutRunPlan(props.plan, props.info, props.runDefault))
+const layout = computed(() => layoutRunPlan(props.plan, props.info, props.runDefault, props.ceiling))
 
 // Blocker edges: a long plan has dozens, so by default only the wrong-order
 // ones draw; hovering a card shows what it waits on and what waits on it.

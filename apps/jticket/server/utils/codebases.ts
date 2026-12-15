@@ -7,10 +7,17 @@
 // the list endpoints accept — canonical.
 import type { Project, Store } from './store'
 import { expandHome } from './github'
+import { coerceVerifyCeiling, type VerifyCeiling } from '../../app/utils/runPlan'
 
 /** The membership rule: a project's repo, resolved — '' when unset. */
 export function projectRepoPath(p: Project): string {
   return p.repo.trim() ? expandHome(p.repo) : ''
+}
+
+/** The project's codebase's verifyCeiling — 'full' when it has no codebase or never set one. */
+export function verifyCeilingFor(store: Store, p: Project): VerifyCeiling {
+  const path = projectRepoPath(p)
+  return coerceVerifyCeiling(path ? store.repos.find((r) => r.path === path)?.verifyCeiling : undefined)
 }
 
 /**

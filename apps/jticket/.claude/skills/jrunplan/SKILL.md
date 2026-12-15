@@ -289,9 +289,18 @@ Done when the project holds exactly one capability's work.
   only the suites that failed plus check while a later merge or review still
   carries the full gate. `PUT …/run-plan` answers
   `merges: [{stepId, verify, asked, floor}]` — what each will run (`floor`:
-  `review` → light, `last` → full). Off the floor, when in doubt, `full`:
-  light is for the chain of small tickets that merges after every one of
-  them, where a whole suite each time costs more than the work.
+  `review` → light, `last` → full, `codebase` → light). Off the floor, when
+  in doubt, `full`: light is for the chain of small tickets that merges
+  after every one of them, where a whole suite each time costs more than
+  the work.
+
+  **Read the codebase's ceiling first:** `jt get /api/repos | jq --arg r
+  "$(jt project $P | jq -r .repo)" '.repos[] | select(.path == ($r |
+  sub("^~"; env.HOME))) | .verifyCeiling'`. `light` means the operator has
+  ruled out whole suites in this codebase: every merge runs light, the
+  last one included (`floor: codebase`), and no full sweep comes anywhere.
+  Then set every merge `light`, say so in `verifyWhy`, skip the table
+  above, and place merges by blockers alone.
 - **Tickets that edit the same file don't run side by side.** Each added row
   in a register (an ADR index, a guard list, a route table, the same
   paragraph of `CLAUDE.md`) conflicts with the next at merge. Put such

@@ -16,6 +16,7 @@ import { isReviewProject } from '~/utils/prReview'
 import { isMonitorProject } from '~/utils/monitors'
 import { isResearchProject } from '~/utils/research'
 import type { FleetRecord, FleetRecordState } from '~/utils/fleet'
+import type { VerifyCeiling } from '~/utils/runPlan'
 
 // A codebase's worktree guide and links — see server/utils/worktrees.ts.
 export interface WorktreeGuide {
@@ -64,6 +65,9 @@ export interface Codebase {
   // its fleet setup has run (~/utils/fleet.ts) — and that record's standing.
   fleet: FleetRecord | null
   fleetStanding: { state: FleetRecordState; changed: string[] }
+  // The most any check jTicket asks for here may run: 'light' = no whole
+  // suite, ever (~/utils/runPlan.ts). The server always sends it.
+  verifyCeiling: VerifyCeiling
 }
 
 export function useCodebase() {
@@ -107,6 +111,17 @@ export function useCodebase() {
     })
     const row = codebases.value.find((c) => c.path === res.path)
     if (row) row.verificationRules = res.verificationRules
+  }
+
+  /** Set the most any check here may run: 'light' holds every sweep, gate and hand-off to lint, typecheck and the changed tests. */
+  async function saveCodebaseVerifyCeiling(path: string, verifyCeiling: VerifyCeiling) {
+    const res = await $fetch<{ path: string; verifyCeiling: VerifyCeiling }>('/api/repos', {
+      method: 'PATCH',
+      query: { path },
+      body: { verifyCeiling },
+    })
+    const row = codebases.value.find((c) => c.path === res.path)
+    if (row) row.verifyCeiling = res.verifyCeiling
   }
 
   // 'owner/name' when known, else the folder name — same rule as the project
@@ -162,6 +177,7 @@ export function useCodebase() {
     codebaseOf,
     saveCodebasePrompts,
     saveCodebaseVerificationRules,
+    saveCodebaseVerifyCeiling,
     label,
     select,
     scopedProjects,

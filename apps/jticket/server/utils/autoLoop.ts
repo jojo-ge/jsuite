@@ -86,7 +86,7 @@ import {
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
 import { findByRef } from './ids'
-import { projectRepoPath } from './codebases'
+import { projectRepoPath, verifyCeilingFor } from './codebases'
 import { findingsGateFor } from './research'
 import type { FindingsGate } from '../../app/utils/researchTickets'
 import { integrationDiffBase } from './integrationBase'
@@ -99,7 +99,7 @@ import { outcomeReportPrompt } from './outcomeReport'
 import { sliceReportPrompt } from './sliceReport'
 import { outcomeDocOf } from '../../app/utils/graphs'
 import { projectTypeNoun } from '../../app/utils/projectType'
-import { planProblems, type Effort, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan, type Runner } from '../../app/utils/runPlan'
+import { planProblems, VERIFY_CEILING_DEFAULT, type Effort, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan, type Runner, type VerifyCeiling } from '../../app/utils/runPlan'
 import { isFindingTicket, releasedFindingLabels, ticketFindingOf } from '../../app/utils/reviewFindings'
 import { prReviewRunState } from '../../app/utils/prReview'
 
@@ -316,7 +316,7 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     const store = loadStore()
     const project = findProject(store, projectId)
     if (!project?.auto?.enabled) return null
-    const step = planStep(project.auto, { ...storeWorld(store, project), tip, base, review, now: Date.now(), agents, orchestrators, reviewProject })
+    const step = planStep(project.auto, { ...storeWorld(store, project), tip, base, review, now: Date.now(), agents, orchestrators, reviewProject, verifyCeiling: verifyCeilingFor(store, project) })
     await apply(project.id, step)
     // Only a tick that moved nothing can leave the run standing still on the human — or end a standstill already recorded.
     if (step.kind === 'wait' || step.kind === 'pause' || project.auto.hitlWait) recordHitlWait(project.id)
@@ -741,7 +741,7 @@ async function dispatchTickets(projectId: string, keys: string[]) {
       // hand-off — the grilling — on a plan; a queue run adds its kind's rider.
       prompt = auto.queue
         ? `${localPrPrompt(store, project, ticket)} ${QUEUE_SESSIONS[auto.queue].rider(ticket.key, project.key)}`
-        : `${withSlice(auto, localPrPrompt(store, project, ticket))} ${autoTicketInstruction(ticket.key, project.key)}`
+        : `${withSlice(auto, localPrPrompt(store, project, ticket))} ${autoTicketInstruction(ticket.key, project.key, verifyCeilingFor(store, project))}`
       auto.dispatched[key] = now()
       claimed = true
     })
@@ -879,7 +879,7 @@ async function dispatchMerge(projectId: string, prs: string[]) {
   const state = updateAuto(projectId, (auto, store, p) => {
     if (!auto.enabled || auto.paused || auto.mergeDispatchedAt) return false
     // The level is fixed here: a stop asked for while the sweep is out doesn't change what it was told to run.
-    const level = sweepVerify(auto)
+    const level = sweepVerify(auto, verifyCeilingFor(store, p))
     // A failed-suites sweep runs again what the red tip's last report said failed.
     const failed = level === 'failed' && auto.tipGate?.status === 'red' ? { failed: auto.tipGate.failed, failedSummary: auto.tipGate.summary } : {}
     // The dispatch time is the sweep's id: its report echoes it, so a replaced sweep's report is never taken for this one's.
@@ -935,6 +935,19 @@ async function settleReplacedSweep(auto: AutoLoop): Promise<string> {
 const STALL_MINUTES = STALL_NUDGE_MS / 60_000
 
 /**
+ * What a loop-dispatched ticket checks before its PR, as one clause. The
+ * codebase's full gate is the merge sweep's, so a ticket runs only what its
+ * change needs; a codebase capped at light checks (`verifyCeiling`) runs no
+ * whole suite anywhere, so a ticket's criteria asking for one don't stretch it.
+ */
+function ticketChecks(ticketKey: string, ceiling: VerifyCeiling, verb: string): string {
+  const only = 'only what your change needs — the specs for the files you touched, lint and typecheck — not the whole suite'
+  return ceiling === 'light'
+    ? `Checks: this codebase never runs a whole test suite (backend, frontend, package or e2e) — not here, not in the loop's merge sweeps — so ${verb} ${only}, even if ${ticketKey}'s acceptance criteria or a codebase rule ask for a full run (say so in its resolution)`
+    : `Checks: the loop runs the codebase's full gate once on the integration branch after its merge sweep, so ${verb} ${only}, unless ${ticketKey}'s acceptance criteria ask for a full run`
+}
+
+/**
  * Appended to every ticket the loop dispatches (whatever overrides shaped the
  * rest): in auto mode nobody watches the pane, and the loop waits on the
  * ticket — so it ends done, with anything unfinished filed as a new ticket —
@@ -944,12 +957,12 @@ const STALL_MINUTES = STALL_NUDGE_MS / 60_000
  * runs only the checks its own change needs. One line — herdr submits the
  * prompt as typed input.
  */
-export function autoTicketInstruction(ticketKey: string, projectKey: string): string {
+export function autoTicketInstruction(ticketKey: string, projectKey: string, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): string {
   return (
     `This ticket was dispatched by jTicket's auto loop, which is waiting on it and has nobody watching this pane: ` +
     `finish with ${ticketKey} marked done, and never end your turn with a question for the human. If you can't complete it, record what's done and what's left in its resolution, ` +
     `file the remainder as a new AFK ticket in ${projectKey}, and still mark ${ticketKey} done. ` +
-    `Checks: the loop runs the codebase's full gate once on the integration branch after its merge sweep, so before your PR run only what your change needs — the specs for the files you touched, lint and typecheck — not the whole suite, unless ${ticketKey}'s acceptance criteria ask for a full run; this takes precedence over a codebase rule that asks for the full gate before every PR. ` +
+    `${ticketChecks(ticketKey, ceiling, 'before your PR run')}; this takes precedence over a codebase rule that asks for the full gate before every PR. ` +
     `While a check or subagent you started is still running or queued, wait for it — ending your turn to wait for its notification is fine: the loop checks in every ${STALL_MINUTES} minutes and leaves a waiting session alone. Never stop a running check, skip it, or tear down its worktree to close ${ticketKey} sooner, and never file a ticket whose only job is to run a check.`
   )
 }
@@ -1276,7 +1289,7 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
  * integration tip as the report came in — what its check was made on, kept
  * as the tip's gate for the push at the run's end (shipBlocker).
  */
-export function recordMergeReport(project: Project, raw: unknown, tip: string | null = null): AutoLoop {
+export function recordMergeReport(project: Project, raw: unknown, tip: string | null = null, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): AutoLoop {
   const auto = project.auto
   const sweeping = auto?.enabled && isMergePhase(auto.phase) && !!auto.mergeDispatchedAt
   const said = raw && typeof raw === 'object' && typeof (raw as { sweep?: unknown }).sweep === 'string' ? (raw as { sweep: string }).sweep.trim() : ''
@@ -1306,7 +1319,7 @@ export function recordMergeReport(project: Project, raw: unknown, tip: string | 
   // sweep's PRs are owed a full gate until one runs (ungatedAfter).
   const level = auto.mergeVerify || 'full'
   if (auto.mergeReport.verify) auto.mergeReport.verify.scope = level
-  auto.ungated = ungatedAfter(auto, level, auto.mergeReport)
+  auto.ungated = ungatedAfter(auto, level, auto.mergeReport, ceiling)
   auto.tipGate = tipGateAfter(auto.tipGate, auto.mergeReport, tip, auto.mergeReportedAt)
   auto.resweep = false
   project.updatedAt = auto.mergeReportedAt
@@ -1325,7 +1338,7 @@ async function dispatchReport(projectId: string) {
     prompt = outcomeReportPrompt({
       project: p,
       // A tip that isn't green won't be pushed: the report says so, for whoever ships it anyway.
-      tipNotGreen: shipBlocker(auto.tipGate, tip),
+      tipNotGreen: shipBlocker(auto.tipGate, tip, verifyCeilingFor(store, p)),
       existingDoc: outcomeDocOf(store.docs, p.id)?.key ?? null,
       sliceDocs: store.docs.filter((d) => d.projectId === p.id && d.labels.includes(SLICE_LABEL)).map((d) => d.key),
       merged: store.prs
@@ -1626,12 +1639,12 @@ export function orchestratorNudgePrompt(projectKey: string, pending: string[], s
  * overrides shaped the rest) — where it and the local-PR hand-off disagree,
  * this wins: the orchestrator owns the worktree, the spec check and "done".
  */
-export function orchestratedTicketInstruction(ticketKey: string, projectKey: string): string {
+export function orchestratedTicketInstruction(ticketKey: string, projectKey: string, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): string {
   return (
     `You are an implementer subagent under jTicket's orchestrated auto loop; where this differs from the hand-off above, this wins. ` +
     `Work in the worktree your orchestrator gives you — don't create one or tear it down. ` +
     `Skip /jimplement's /code-review step: your orchestrator spec-checks the work against ${ticketKey}'s acceptance criteria, and the loop reviews the whole diff at the end. ` +
-    `Checks: the loop runs the codebase's full gate once on the integration branch after its merge sweep, so run only what your change needs — the specs for the files you touched, lint and typecheck — not the whole suite, unless ${ticketKey}'s acceptance criteria ask for a full run. Run them in the foreground and wait for them: your turn ending is your hand-back, so never report back while a check is still running or queued. ` +
+    `${ticketChecks(ticketKey, ceiling, 'run')}. Run them in the foreground and wait for them: your turn ending is your hand-back, so never report back while a check is still running or queued. ` +
     `Do NOT mark ${ticketKey} done — stop once its local PR is open, the acceptance criteria are met and those checks are green, and report back the PR key, what you built, and anything left undone. ` +
     `If you can't complete it, record what's done and what's left in its resolution, file the remainder as a new AFK ticket in ${projectKey}, and say so. Don't ask questions — record each one as a follow-up HITL ticket in ${projectKey} and carry on.`
   )
@@ -1805,7 +1818,7 @@ export async function claimForOrchestrator(projectId: string, key: string, orche
     title: ticket.title,
     branch: ticket.branch,
     integrationBranch: project.integrationBranch,
-    prompt: `${withSlice(auto, localPrPrompt(store, project, ticket))} ${orchestratedTicketInstruction(key, project.key)}`,
+    prompt: `${withSlice(auto, localPrPrompt(store, project, ticket))} ${orchestratedTicketInstruction(key, project.key, verifyCeilingFor(store, project))}`,
     again: v.again,
     // What this ticket's orchestrator has in flight — its own budget's worth.
     inFlight: slotTickets(auto, slotOf(auto, key), phaseTickets(auto)).filter((k) => {

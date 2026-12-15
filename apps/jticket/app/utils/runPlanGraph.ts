@@ -36,6 +36,7 @@ import {
   stepGroupEntries,
   stepShape,
   type MergeVerify,
+  type VerifyCeiling,
   type PlanDispatch,
   type PlanStep,
   type RunPlan,
@@ -214,7 +215,7 @@ const summaryOf = (s: PlanStep, fallback: PlanDispatch, verify: MergeVerify | nu
  * the run's dispatch, for steps without one. The drawing is as wide as the
  * pipeline needs — the component scrolls it.
  */
-export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInfo>, fallback: PlanDispatch): RunPlanGraphLayout {
+export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInfo>, fallback: PlanDispatch, ceiling: VerifyCeiling = 'full'): RunPlanGraphLayout {
   const { pad, nodeH } = GRAPH
   const arcs = reviewRanges(plan)
   const lanes = assignLanes(arcs)
@@ -241,7 +242,7 @@ export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInf
     flows.push({ from: i - 1, to: i, x1: x, x2: x + GRAPH.gap, y: spineY, slice: readsSlice })
     x += GRAPH.gap
     const colW = s.kind === 'implement' ? GRAPH.implW : s.kind === 'merge' ? GRAPH.mergeW : GRAPH.nodeW
-    const verify = s.kind === 'merge' ? mergeVerifyOf(plan, i) : null
+    const verify = s.kind === 'merge' ? mergeVerifyOf(plan, i, ceiling) : null
     nodes.push({ id: s.id, index: i, kind: s.kind, x, y: nodeTop, w: colW, h: nodeH, summary: summaryOf(s, fallback, verify), readsSlice, verify, colW })
     if (s.kind === 'implement') {
       seenImplement = true

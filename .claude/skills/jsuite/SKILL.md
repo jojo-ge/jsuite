@@ -87,6 +87,7 @@ projects (mode `planreview`) are retired.
 | see or drive a codebase's local dev environments — what's running where, restart a dev server, tail logs, which project lives in which environment, leftover worktrees; which test suite holds the machine lock, what waits, how long suites take | the **Fleet** page (`/fleet`): a codebase answers a small contract, its **fleet record** (`GET /api/fleet/contract`; `PUT /api/fleet/record?repo= {state, run?, locks?, notes?, sources?, verified?, author?}`, written by the `fleet:setup` session — Codebase settings → Fleet, `POST /api/fleet/setup?repo= {prompt}`): `state` prints the environments as JSON (children one level, free places, the actions valid now), `run` performs one action. `GET /api/fleet?repo=` is the fleet now, each environment joined to its project or ticket by branch, with `flags` for leftovers; with no record it is introspected from git worktrees and compose containers, read-only. `POST /api/fleet/run?repo= {env, action, params?}` runs an action (JSON body; one at a time per root environment; `DELETE /api/fleet/run?repo=&env=` stops it); `GET /api/fleet/logs?repo=&env=&source=&tail=` streams a log source (`&follow=0` for the tail as text; `source=job` is the last action's output). An optional `locks` command lists the codebase's verification locks — holder, its step, waiters — summed up on the page in one line that opens the **Test locks** modal (`/fleet?locks=1`), and sampled every 5s into a history of runs: `GET /api/fleet/locks?repo=&days=` (per lock and command: typical, slow, spread, wait, per step). Detail in `reference/api.md` |
 | herdr reflecting jTicket and back — what a pane or workspace works on, herdr's sidebar showing tickets, phases and what needs me, jump to what's waiting, make a hand-started claude session a project, the herdr plugin and theme | the **herdr bridge** (spec DOC-92, herdr ≥ 0.9.5): jTicket mirrors each watched herdr session live over its socket and writes its state back as pane/workspace metadata tokens and agent views; panes join the session ledger by claude session id, never by label. `GET /api/herdr` is the mirror (`sessions`, `untracked`, `bridge`); the `jticket` herdr plugin (`apps/jticket/herdr-plugin`) calls `POST /api/herdr/hello`, `GET /api/herdr/context`, `POST /api/herdr/open`, `POST /api/herdr/next-waiting`, `POST /api/herdr/view`, `GET /api/herdr/inbox` + `POST /api/herdr/inbox/act`, `GET`/`POST /api/herdr/track`. `./jsuite herdr` (also asked by `./jsuite setup`) links the plugin and applies the jTicket theme to herdr and Ghostty, each optional |
 | be told when something happens — macOS notifications for tickets starting and finishing, a run waiting on a HITL ticket or a gate, a pause, a run ending, claude asking a question | the **Notifications** page (`/notifications`): switches per kind (`GET`/`PUT /api/notifications {enabled?, sound?, kinds?}`) and a test button (`POST /api/notifications/test`). The server sends them, tab open or not, from the store's own saves (`server/utils/notify.ts`, rules `app/utils/notifications.ts`) and from herdr agents that sit `blocked`; delivered by a small notifier app the server builds (`apps/jticket/notifier`, jTicket's name and logo, a click opens the ticket or the asking herdr pane), with `osascript` as the fallback. Live jTicket only — a sandbox sends none |
+| never run a whole test suite in a codebase — how heavy the checks jTicket runs there may be | Codebase settings (`/codebase`) → Verification: `verifyCeiling` `light` (`PATCH /api/repos?path= {verifyCeiling: "light"}`) holds every merge sweep, gate sweep, merge-down and ticket hand-off to lint, typecheck and the changed tests; the worktree guide says what those commands are, and the worktree kickoff asks for both |
 | worktrees — how a codebase makes/sets up/tears down worktrees; connect an integration branch to one | Codebase settings (`/codebase`) → Worktrees: kickoff dispatches `worktree:kickoff`, the agent PUTs the guide to `/api/repos/worktree?repo=`; Connect worktree dispatches `worktree:connect` → `POST /api/projects/:id/worktree` (re-checked against `git worktree list`). Every worktree consumer GETs the guide first |
 | check whether a suspected bug is real before a deploy | a predeploy-mode jTicket project; its tickets dispatch `jreproduce` (failing test + verdict on the ticket, never a fix) |
 | share/sync a jTicket project with a coworker | the project page's Share panel; one-time setup `packages/relay/wizard.sh` |
@@ -186,7 +187,9 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
   gate sweep on its tip before the run ships, a tip-red fix merge runs only
   the failed suites plus check while a full sweep is still to come, and the
   PRs light merges landed are named to the next full sweep; `/jrunplan`
-  chooses per merge), **review** from a checkpoint (optional `/jarch-review` pass first:
+  chooses per merge; a codebase whose `verifyCeiling` is `light` — Codebase
+  settings → Verification — runs every merge light, the last included, owes
+  no gate sweep, and ships on a green light check), **review** from a checkpoint (optional `/jarch-review` pass first:
   `arch-reviewing` → `arch-fixing` → `arch-merging`; then a 2–4 reviewer
   consensus review, Opus 5.5 medium by default — placed between slices only:
   the engine's final review closes a finished build, and the tab draws it
@@ -282,8 +285,11 @@ stdin). Never hand-built `curl`, never edit `.data/jticket/jticket.json`.
 - **Predeploy-mode projects** (`/jreproduce`: failing test + verdict
   `reproduced`/`flaky`/`not-reproduced`/`already-fixed`/`invalid`, no fix).
 - **Codebase settings** (`/codebase`) — prompt overrides (ticket → project →
-  codebase → global → built-in) and the **worktree guide**; agents take its
-  cheapest fitting form (slim/test-only) and tear down once the PR is open.
+  codebase → global → built-in), the **worktree guide** (agents take its
+  cheapest fitting form, slim/test-only, and tear down once the PR is open),
+  and **Verification**: the most any check may run there (`verifyCeiling`,
+  `full` or `light` — `light` = lint, typecheck and the changed tests, never
+  a whole suite, in every sweep, gate and hand-off).
 - **Monitors** (`/monitors`) — per-codebase, read-only checks of a service
   the codebase depends on or of its own code. A setup session writes each
   one's recipe; every run is its own record-only monitor project whose

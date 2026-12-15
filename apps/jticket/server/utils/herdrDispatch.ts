@@ -20,7 +20,7 @@ import {
   resolveMonitorPrompt,
   resolveTicketPrompt,
   type MonitorPromptKind,
-  type PromptOverrides,
+  type CodebasePrompts,
 } from '../../app/utils/prompts'
 import { recordOnlyError } from '../../app/utils/reviewFindings'
 import { basename } from 'node:path'
@@ -420,7 +420,7 @@ export async function cutTicketBranch(store: Store, ticket: Ticket, requested = 
 // The auto loop has no browser, so it resolves the same layers here from the
 // store: ticket → project → codebase → global default → built-in.
 
-function codebasePromptsFor(store: Store, project: Project): { prompts?: PromptOverrides } | null {
+function codebasePromptsFor(store: Store, project: Project): NonNullable<CodebasePrompts> | null {
   const path = projectRepoPath(project)
   return path ? (findKnownRepo(store, path) ?? null) : null
 }
