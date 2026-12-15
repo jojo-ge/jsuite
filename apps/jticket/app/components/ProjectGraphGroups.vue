@@ -44,7 +44,7 @@ const summaries = computed(() => new Map(grouped.value.groups.map((g) => [g.grap
     </div>
 
     <p v-if="grouped.groups.length && grouped.loose.length" class="px-2 pt-3 pb-1 text-xs font-medium text-dimmed">Not in a graph</p>
-    <div :class="grouped.groups.length && grouped.loose.length && 'border-t border-default'">
+    <div :class="grouped.groups.length && grouped.loose.length ? 'border-t border-default' : ''">
       <div v-for="project in grouped.loose" :key="project.id" class="border-b border-default">
         <slot name="row" :project="project" />
       </div>
