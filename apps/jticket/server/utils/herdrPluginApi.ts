@@ -277,6 +277,7 @@ export async function track(session: string, body: TrackBody) {
   } else {
     throw createError({ statusCode: 400, statusMessage: 'as: project | ticket | link | ignore' })
   }
+  if (!project) throw createError({ statusCode: 500, statusMessage: 'the project could not be created' })
 
   const known = new Set(loadSessions().map((s) => s.id))
   writeLinks((l) => {
