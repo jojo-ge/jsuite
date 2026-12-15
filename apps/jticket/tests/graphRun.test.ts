@@ -201,7 +201,22 @@ describe('forks', () => {
     graph([node('a'), node('b'), node('c'), node('d'), node('e')], [['a', 'b'], ['a', 'c'], ['b', 'd'], ['c', 'e']], r)
   it('keeps the slot down the first build after a fork; every other needs one of its own', () => {
     const g = fork()
-    expect(['a', 'b', 'c', 'd', 'e'].map((id) => isMainLine(g, id))).toEqual([true, true, false, true, true])
+    expect(['a', 'b', 'c', 'd', 'e'].map((id) => isMainLine(g, id, facts(...['a', 'b', 'c', 'd', 'e'].map((n) => fact(n)))))).toEqual([true, true, false, true, true])
+  })
+  it('reads the main line within one codebase: a build in another neither takes the slot nor makes a fork of the next (TICK-866)', () => {
+    // a(/r) → b(/shop, earlier in node order) and a → c(/r): c is a's only build in /r, so it keeps a's slot.
+    const g1 = graph([node('a'), node('b'), node('c')], [['a', 'b'], ['a', 'c']], run())
+    for (const id of ['b', 'c']) runNodeOf(g1.run!, id).syncedAt = 't'
+    const f1 = facts(shipped('a', undefined, { slot: '1' }), fact('b', { repo: '/shop' }), fact('c'))
+    expect(['b', 'c'].map((id) => isMainLine(g1, id, f1))).toEqual([true, true])
+    expect(viewOf(g1, f1, 'c', 'slot_environment').step).toEqual({ kind: 'slot', inherit: '1', mainLine: true })
+    // [a1(/shop), a2, d, b], a1 → b, a2 → d, a2 → b: b is a2's second build in /r — a fork, so d alone keeps a2's slot.
+    const g2 = graph([node('a1'), node('a2'), node('d'), node('b')], [['a1', 'b'], ['a2', 'd'], ['a2', 'b']], run())
+    for (const id of ['d', 'b']) runNodeOf(g2.run!, id).syncedAt = 't'
+    const f2 = facts(shipped('a1', undefined, { repo: '/shop' }), shipped('a2', undefined, { slot: '2' }), fact('d'), fact('b'))
+    expect(['a1', 'a2', 'd', 'b'].map((id) => isMainLine(g2, id, f2))).toEqual([true, true, true, false])
+    expect(viewOf(g2, f2, 'd', 'slot_environment').step).toEqual({ kind: 'slot', inherit: '2', mainLine: true })
+    expect(viewOf(g2, f2, 'b', 'slot_environment').step).toEqual({ kind: 'slot', inherit: '', mainLine: false })
   })
   it('asks the fleet for a fork\'s slot instead of handing the upstream\'s down', () => {
     const g = fork()

@@ -364,12 +364,15 @@ export function downstreamBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: 
  * Does this build keep the slot of the build before it? The first build after
  * an upstream does (the main line); every other build after that upstream is a
  * fork and needs a slot of its own. With no build before it, the graph's first
- * such build is the main line and any other is a fork.
+ * such build is the main line and any other is a fork. All of it within the
+ * build's own codebase, where a slot is handed down: a build in another
+ * codebase is neither its upstream nor a sibling.
  */
-export function isMainLine(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): boolean {
-  const ups = upstreamBuilds(graph, nodeId)
-  if (!ups.length) return buildNodesInOrder(graph).find((n) => !upstreamBuilds(graph, n.id).length)?.id === nodeId
-  return downstreamBuilds(graph, ups[0]!.id)[0]?.id === nodeId
+export function isMainLine(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string, facts: ReadonlyMap<string, Pick<RunBuildFact, 'repo'>>): boolean {
+  const repo = facts.get(nodeId)?.repo
+  const ups = stackableUpstreams(graph, nodeId, facts)
+  if (!ups.length) return buildNodesInOrder(graph).find((n) => facts.get(n.id)?.repo === repo && !stackableUpstreams(graph, n.id, facts).length)?.id === nodeId
+  return downstreamBuilds(graph, ups[0]!.id).find((n) => facts.get(n.id)?.repo === repo)?.id === nodeId
 }
 
 const nameOf = (f: RunBuildFact | undefined, node: GraphNode) => (f?.key ? f.key : node.title || 'a proposed build')
@@ -395,7 +398,7 @@ export function graphRunNodes(
     const bases = stackableUpstreams(graph, node.id, facts)
     const up = bases.find((u) => u.id === node.stackOn) ?? bases[0] ?? null
     const upFact = up ? facts.get(up.id) : undefined
-    const mainLine = isMainLine(graph, node.id)
+    const mainLine = isMainLine(graph, node.id, facts)
     const view = (state: GraphRunNodeState, why: string, more: Partial<GraphRunNodeView> = {}): GraphRunNodeView => ({
       nodeId: node.id,
       projectKey: f?.key || null,
