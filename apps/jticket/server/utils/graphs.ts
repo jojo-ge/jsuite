@@ -193,9 +193,10 @@ export function saveGraphShape(store: Store, graph: Graph, raw: any): GraphProbl
       n.projectId = p.id
       n.mode = p.mode
     }
-    // Expanded like the graph's, no trailing slash; the graph's own codebase needs no copy on the node.
-    if (n.repo) n.repo = expandHome(n.repo).replace(/\/+$/, '')
-    if (n.repo === graph.repo) delete n.repo
+    // `repo` is a proposed node's field: a node with a project takes its
+    // codebase from the project, so a repo sent on it (the view's effective
+    // `repo`, echoed back) is dropped.
+    setNodeRepo(n, p ? '' : n.repo, graph.repo)
   }
   // A new review or plan-review node is refused whole, before anything is
   // stored; review nodes the graph already holds save as they are.
@@ -233,13 +234,21 @@ export function addGraphNode(store: Store, graph: Graph, raw: any): { node: Grap
   return { node: graph.nodes.find((n) => n.id === id)!, problems }
 }
 
-/** A deleted project leaves its node proposed again, under the project's last title. */
-export function detachProjectFromGraphs(store: Store, project: Pick<Project, 'id' | 'title'>): void {
+/** A node's own codebase, expanded like the graph's with no trailing slash; the graph's own needs no copy on the node. */
+function setNodeRepo(n: GraphNode, repo: string | undefined, graphRepo: string): void {
+  const r = repo ? expandHome(repo).replace(/\/+$/, '') : ''
+  if (r && r !== graphRepo) n.repo = r
+  else delete n.repo
+}
+
+/** A deleted project leaves its node proposed again, under the project's last title and in its codebase. */
+export function detachProjectFromGraphs(store: Store, project: Pick<Project, 'id' | 'title' | 'repo'>): void {
   for (const g of store.graphs) {
     for (const n of g.nodes) {
       if (n.projectId !== project.id) continue
       n.projectId = null
       n.title = project.title
+      setNodeRepo(n, project.repo, g.repo)
       n.enteredAt = null
       n.enteredNote = ''
       n.enteredBriefing = null

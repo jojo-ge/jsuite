@@ -168,8 +168,10 @@ case), a member project's key, or an old `G-PROJ-n`.
   `after` edges: `reason` one of `depends`, `improvement`, `verify`, `risk`
   (anything else is a 400). A node can live in another codebase than the
   graph's: a proposed node's `repo` (expanded like the graph's, kept by a
-  `PUT`) is where Move on creates its project; every node in the view carries
-  its `repo` — its project's, else its own, else the graph's (`nodeRepo`).
+  `PUT`, which drops it on a node with a project: that takes its project's) is where
+  Move on creates its project, and a deleted project leaves its node in its
+  codebase; every node in the view carries its `repo` — its project's, else
+  its own, else the graph's (`nodeRepo`).
 - **Edges** are `{from, to, reason, why}`. `reason` (`''` = not said) is why
   the later build is cut from the earlier one; `verify` and `risk` are where a
   graph's run stops. A `PUT` edge sent without `reason`/`why` keeps the ones

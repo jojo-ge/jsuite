@@ -218,7 +218,8 @@ export function coerceGraph(raw: any): Graph | null {
  * A whole-shape save (PUT /api/graphs/:id): the nodes and edges as sent,
  * merged onto the stored graph. A node without an id (or with one the graph
  * doesn't have) is new and gets `mint()`. What the shape owns is mode,
- * project, title, note, stackOn and repo; the entered record (enteredAt, its note and
+ * project, title, note, stackOn and repo (saveGraphShape drops it on a node
+ * whose project resolves); the entered record (enteredAt, its note and
  * briefing) is only ever written by Move on, so it is kept from the stored
  * node — and dropped when the node now names a different project. Edges to
  * nodes not in the shape are left out and reported.

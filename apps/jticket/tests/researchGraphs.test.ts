@@ -241,4 +241,29 @@ describe('a node in another codebase (TICK-853)', () => {
     expect(added.projectId).toBe('p21')
     expect(graphs.graphView(store, g).nodes[0]!.repo).toBe('/tmp/other')
   })
+
+  it('a GET → PUT round trip stores no repo on a node with a project; deleting the project leaves the node in its codebase', () => {
+    seed({ inGraph: false, nodes: [node('b', 'standard', 'p21'), node('q', 'standard', null, { repo: '/tmp/b' })] })
+    const store = storeMod.loadStore()
+    store.projects.find((p) => p.key === 'PROJ-21')!.repo = '/tmp/other'
+    const g = store.graphs[0]!
+    // The view's repo is each node's effective codebase; sent back whole, and the proposed node switched to a project.
+    const sent = graphs.graphView(store, g).nodes.map((n) => ({ id: n.id, mode: n.mode, title: n.title, repo: n.repo, projectId: n.id === 'q' ? 'p20' : n.projectId }))
+    graphs.saveGraphShape(store, g, { nodes: sent, edges: [] })
+    expect(g.nodes.map((n) => n.repo)).toEqual([undefined, undefined])
+    expect(graphs.graphView(store, g).nodes.map((n) => n.repo)).toEqual(['/tmp/other', '/tmp/shop'])
+    // The project's codebase is what the node falls back to once the project is gone.
+    graphs.detachProjectFromGraphs(store, store.projects.find((p) => p.key === 'PROJ-21')!)
+    expect(g.nodes[0]).toMatchObject({ projectId: null, repo: '/tmp/other' })
+    graphs.detachProjectFromGraphs(store, store.projects.find((p) => p.key === 'PROJ-20')!)
+    expect(g.nodes[1]!.repo).toBeUndefined()
+  })
+
+  it('a PUT naming a project that doesn\'t exist keeps the node\'s repo', () => {
+    seed({ inGraph: false, nodes: [] })
+    const store = storeMod.loadStore()
+    const g = store.graphs[0]!
+    graphs.saveGraphShape(store, g, { nodes: [{ id: 'q', mode: 'standard', title: 'Q', projectId: 'PROJ-404', repo: '/tmp/other' }], edges: [] })
+    expect(g.nodes[0]!.repo).toBe('/tmp/other')
+  })
 })
