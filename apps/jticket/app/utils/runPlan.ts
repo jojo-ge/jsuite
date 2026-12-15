@@ -257,6 +257,11 @@ export interface PlanStep {
 // review follows it, is full. The engine keeps the PRs that landed under
 // light checks (`auto.ungated`) and hands them to the next full sweep, so a
 // failure found late is still pinned on a PR.
+//
+// A codebase can cap all of it (its `verifyCeiling`, Codebase settings): at
+// 'light' no check jTicket asks for there ever runs a whole suite — every
+// merge is light whatever it or the floor says, and a light check is that
+// codebase's gate (sweepVerify, ungatedAfter, shipBlocker in autoLoop.ts).
 export type MergeVerify = 'full' | 'light'
 export const MERGE_VERIFY_DEFAULT: MergeVerify = 'full'
 export const MERGE_VERIFY_WHY_MAX = 300
@@ -265,38 +270,52 @@ export function coerceMergeVerify(raw: unknown): MergeVerify {
   return raw === 'light' ? 'light' : MERGE_VERIFY_DEFAULT
 }
 
+/** The most a codebase lets any check run: 'full' (the default) or 'light' — no whole suite, ever. */
+export type VerifyCeiling = MergeVerify
+export const VERIFY_CEILING_DEFAULT: VerifyCeiling = 'full'
+export const VERIFY_CEILING_LABELS: Record<VerifyCeiling, string> = { full: 'Full gate allowed', light: 'Light checks only' }
+export function coerceVerifyCeiling(raw: unknown): VerifyCeiling {
+  return raw === 'light' ? 'light' : VERIFY_CEILING_DEFAULT
+}
+
+/** Why a merge runs a level whatever its `verify` says — '' when it is free to be either (mergeVerifyFloor). */
+export type MergeVerifyFloor = '' | 'review' | 'last' | 'codebase'
+
 /**
  * Why the merge step at `i` runs a level whatever its `verify` says — '' when
- * it is free to be either. 'review': the next step but gates is a review,
- * which reads this tip — light, as the review's fix merge (or the full sweep
- * on the reviewed tip when it files none) carries the gate. 'last': no merge
- * and no review follows it, so it is the last check the plan makes — full.
+ * it is free to be either. 'codebase': the codebase's ceiling is light, so
+ * every merge is light. 'review': the next step but gates is a review, which
+ * reads this tip — light, as the review's fix merge (or the full sweep on the
+ * reviewed tip when it files none) carries the gate. 'last': no merge and no
+ * review follows it, so it is the last check the plan makes — full.
  */
-export function mergeVerifyFloor(plan: RunPlan, i: number): '' | 'review' | 'last' {
+export function mergeVerifyFloor(plan: RunPlan, i: number, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): MergeVerifyFloor {
   if (plan.steps[i]?.kind !== 'merge') return ''
+  if (ceiling === 'light') return 'codebase'
   const after = plan.steps.slice(i + 1).find((s) => s.kind !== 'gate')
   if (after?.kind === 'review') return 'review'
   return plan.steps.some((s, j) => j > i && s.kind === 'merge') ? '' : 'last'
 }
 
 /** What the merge step at `i` checks on the merged tip: its own level, unless the floor pins it. */
-export function mergeVerifyOf(plan: RunPlan, i: number): MergeVerify {
+export function mergeVerifyOf(plan: RunPlan, i: number, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): MergeVerify {
   const step = plan.steps[i]
-  if (!step || step.kind !== 'merge') return MERGE_VERIFY_DEFAULT
-  const floor = mergeVerifyFloor(plan, i)
-  return floor === 'review' ? 'light' : floor === 'last' ? 'full' : step.verify
+  if (!step || step.kind !== 'merge') return ceiling === 'light' ? 'light' : MERGE_VERIFY_DEFAULT
+  const floor = mergeVerifyFloor(plan, i, ceiling)
+  return floor === 'review' || floor === 'codebase' ? 'light' : floor === 'last' ? 'full' : step.verify
 }
 
 /** The floor in words — the step's card and its modal. */
-export function mergeVerifyFloorNote(floor: '' | 'review' | 'last'): string {
+export function mergeVerifyFloorNote(floor: MergeVerifyFloor): string {
+  if (floor === 'codebase') return "Light check: this codebase never runs a whole suite (Codebase settings → Verification), so every merge is light."
   if (floor === 'review') return 'Light check: a review reads the tip right after this merge — its fix merge, or one full sweep on the reviewed tip when it files none, runs the full gate.'
   if (floor === 'last') return "Full gate: this is the plan's last merge."
   return ''
 }
 
 /** One line for a merge step — what its sweep does once the PRs have landed. */
-export function mergeSummary(plan: RunPlan, i: number): string {
-  const check = mergeVerifyOf(plan, i) === 'light' ? "runs a light check on the merged tip (lint, typecheck, the merged PRs' own tests)" : "runs the codebase's full gate on the merged tip"
+export function mergeSummary(plan: RunPlan, i: number, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): string {
+  const check = mergeVerifyOf(plan, i, ceiling) === 'light' ? "runs a light check on the merged tip (lint, typecheck, the merged PRs' own tests)" : "runs the codebase's full gate on the merged tip"
   return `lands every open PR the plan has so far on the integration branch, then ${check}`
 }
 

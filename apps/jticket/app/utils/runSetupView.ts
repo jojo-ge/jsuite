@@ -21,6 +21,7 @@ import {
   stepShape,
   stepShapeLabel,
   type MergeVerify,
+  type VerifyCeiling,
   type PlanDispatch,
   type PlanProblem,
   type PlanStep,
@@ -181,6 +182,8 @@ export interface RunSetupInput {
   /** The run's dispatch, for a step without its own. */
   runDefault: PlanDispatch
   now: number
+  /** The project's codebase's verifyCeiling — 'light' makes every merge light. Left out = 'full'. */
+  ceiling?: VerifyCeiling
 }
 
 /** A running step's state, by the phase the run is in. */
@@ -338,7 +341,7 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
 
     const implement = step.kind === 'implement'
     const isReview = step.kind === 'review'
-    const level = mergeVerifyOf(plan, i)
+    const level = mergeVerifyOf(plan, i, input.ceiling)
     const range = ranges.find((r) => r.stepIndex === i)
     const prevMerge = plan.steps.slice(0, i).map((s) => s.kind).lastIndexOf('merge')
     const lands = step.kind === 'merge' ? plan.steps.slice(prevMerge + 1, i).flatMap((s) => (s.kind === 'implement' ? s.tickets : [])) : []
@@ -376,7 +379,7 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
       took: record?.startedAt ? minutesBetween(record.startedAt, record.endedAt || iso) : active ? minutesBetween(auto!.stepStartedAt, iso) : null,
       readsSlice: implement && plan.steps.slice(0, i).some((s) => s.kind === 'implement'),
       sliceDoc: record?.sliceDoc || (here ? auto!.lastSliceDoc : '') || '',
-      merge: step.kind === 'merge' ? { level, asked: step.verify, floorNote: mergeVerifyFloorNote(mergeVerifyFloor(plan, i)), why: step.verifyWhy, tip: record?.tip ?? null, lands } : null,
+      merge: step.kind === 'merge' ? { level, asked: step.verify, floorNote: mergeVerifyFloorNote(mergeVerifyFloor(plan, i, input.ceiling)), why: step.verifyWhy, tip: record?.tip ?? null, lands } : null,
       review: isReview
         ? {
             reviewers: step.reviewers,

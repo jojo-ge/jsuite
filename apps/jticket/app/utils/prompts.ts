@@ -23,6 +23,7 @@
 import type { Project, ProjectMode, Ticket } from '../composables/useTracker'
 import type { ProjectVars } from './projectVars'
 import type { CopySource } from './planningWork'
+import type { VerifyCeiling } from './runPlan'
 
 export const PROMPT_KINDS = [
   'standard:local',
@@ -345,6 +346,8 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       'Read CLAUDE.md/AGENTS.md, the README, package manifests and lockfiles, env examples, docker/compose files, and any worktree scripts or conventions the repo already has — prefer those over inventing new ones.',
       'The guide is markdown for agents and must cover, for a new worktree of a branch: where it goes and the exact create command; setup (dependencies, env files and secrets to copy from the main checkout, codegen, databases); how two worktrees running at once avoid colliding (ports, containers, data); how to run and test it; how to keep it current with its base; and teardown.',
       "Agents mostly only run tests, lint and typecheck, so make the CHEAPEST form that can do that the default (a slim/test-only mode, a shared store, no app or browser stack), say when a full form is needed instead, and how a pooled worktree is reused for ticket after ticket (detached HEAD, switch branches, re-sync deps). Teardown must say the one command that removes a worktree of any kind, that uncommitted leftovers in a worktree whose branch has merged are disposable (--force), and how to find and remove worktrees left behind whose branch has merged into a given branch — jTicket's merge sweep runs that after every merge.",
+      "The guide must also say how to verify a change here: the lint and typecheck commands, and how to run only the tests of the files a change touched (the filter syntax of each suite) — the light check — and what the codebase's full pre-PR gate is.",
+      'Ask me whether jTicket may ever run a whole test suite here: by default its merge sweeps run the full gate on the merged tip. If I say never, record it with PATCH http://localhost:43000/api/repos?path={repo} and JSON {"verifyCeiling": "light"}, and every sweep, gate and hand-off here is held to the light check; if I say it may and GET http://localhost:43000/api/repos shows this codebase at "light", send {"verifyCeiling": "full"}.',
       "Ask me in this pane for anything the repo can't tell you (secrets, services, port ranges) — don't guess.",
       "A jTicket project can carry variables — its own name=value settings, named at the end of every hand-off as 'Project variables: …' and readable as vars on GET http://localhost:43000/api/projects/<key>. If this codebase has a choice a project should make once (which of several long-lived environments or checkouts its integration branch lives in, say), give the guide a 'Project variables' section: each variable's name, the values it takes, what each value means for where the integration branch is checked out and where ticket worktrees are cut, the exact commands, and what a project that sets none gets.",
       'Then prove it: create a throwaway worktree the guide\'s way, set it up, run the tests (or the smallest meaningful check), and tear it down.',
@@ -718,7 +721,8 @@ export function promptKindFor(
 // ── The layers ──────────────────────────────────────────────────────────────
 export type PromptLayer = 'project' | 'codebase' | 'default' | 'built-in'
 /** The codebase layer's input — a codebase settings row, or anything carrying its overrides. */
-export type CodebasePrompts = { prompts?: PromptOverrides } | null | undefined
+/** A codebase's settings a hand-off reads: its prompt overrides, and the most any check there may run (`verifyCeiling`). */
+export type CodebasePrompts = { prompts?: PromptOverrides; verifyCeiling?: VerifyCeiling } | null | undefined
 
 /** Layers 2–5: the template this kind resolves to for this project and codebase. */
 export function promptTemplateFor(
@@ -783,6 +787,7 @@ export function implementBrief(
   ticket: { key: string; acceptanceCriteria?: readonly string[] | null },
   kind: PromptKind,
   vars: Pick<PromptVars, 'repo' | 'worktreeGuide'>,
+  ceiling: VerifyCeiling = 'full',
 ): string {
   const { key } = ticket
   const where = vars.repo ? `${vars.repo}'s` : "the codebase's"
@@ -791,6 +796,11 @@ export function implementBrief(
     `Skills: before your first edit, read ${where} CLAUDE.md (or AGENTS.md) and the one nearest each path you will touch, and load every skill they name for those layers.`,
     `Proof: the resolution lists each criterion with the spec or check that proves it — for a test, you removed the line it serves and saw the case fail; a criterion with no proof goes under "Left" and becomes a follow-up ticket.`,
   ]
+  if (ceiling === 'light') {
+    parts.push(
+      `Checks: this codebase never runs a whole test suite (backend, frontend, package or e2e). Wherever /jimplement, the codebase's docs or ${key}'s criteria say the full gate or a full run, run lint, typecheck and the tests of the files you touched, filtered to them${vars.worktreeGuide ? ` — the worktree guide (GET ${vars.worktreeGuide}) says how` : ''}.`,
+    )
+  }
   if (LOCAL_PR_KINDS.has(kind)) {
     parts.push(
       `The local PR: jt post /api/prs '{"ticket": "${key}", "description": "<the squash commit body>"}' (POST http://localhost:43000/api/prs); its answer carries the PR key, and ${key} is marked done only after that.`,
@@ -833,7 +843,7 @@ export function resolveTicketPrompt(input: {
   const extra = ticketMode ? renderPrompt(own, vars) : ''
   const body = ticketMode === 'replace' ? extra : ticketMode === 'append' ? `${base}\n\n${extra}` : base
   // Whichever layer wrote it, a hand-off that runs /jimplement carries the brief.
-  const briefed = body.trimStart().startsWith('/jimplement') ? `${body} ${implementBrief(ticket, kind, vars)}` : body
+  const briefed = body.trimStart().startsWith('/jimplement') ? `${body} ${implementBrief(ticket, kind, vars, input.codebase?.verifyCeiling)}` : body
   const text = withVarsNote(briefed, project)
 
   return { kind, text, layer, ticketMode, custom: layer !== 'built-in' || ticketMode !== '' }

@@ -9,16 +9,38 @@
 //               Fleet page (written by the fleet setup agent).
 //   Prompts   — the codebase's hand-off overrides, the layer between a
 //               project's own and the global defaults.
+//   Verification — the most any check jTicket asks for here may run
+//               (`verifyCeiling`): the whole gate, or light checks only.
 //   Verification rules — extra command patterns the analytics classify as
 //               verification runs here (see server/utils/verification.ts).
 //   Monitors  — the codebase's repeatable checks of its services and its
 //               code; set up here or on the Monitors page, run from there.
 //
 // Scoped to the selected codebase, like every other page.
+import { VERIFY_CEILING_LABELS, type VerifyCeiling } from '~/utils/runPlan'
+
 useHead({ title: 'Codebase settings' })
 
 const { refresh } = useTracker()
-const { current, refreshCodebases, label, scopedProjects } = useCodebase()
+const { current, refreshCodebases, label, scopedProjects, saveCodebaseVerifyCeiling } = useCodebase()
+const toast = useToast()
+// The most any check here may run. Saved on pick; a run reads it at every sweep, so a change applies from the next one.
+const ceilingItems: Array<{ value: VerifyCeiling; label: string; hint: string }> = [
+  { value: 'full', label: VERIFY_CEILING_LABELS.full, hint: "A merge step picks full or light; the plan's last merge, a review's fix merge and the jButton's loop run the codebase's whole gate." },
+  { value: 'light', label: VERIFY_CEILING_LABELS.light, hint: 'Lint, typecheck and the tests of what changed, filtered down — never a whole suite, at any merge, gate sweep or hand-off.' },
+]
+const savingCeiling = ref(false)
+async function pickCeiling(value: VerifyCeiling) {
+  if (!current.value || current.value.verifyCeiling === value) return
+  savingCeiling.value = true
+  try {
+    await saveCodebaseVerifyCeiling(current.value.path, value)
+  } catch (err: any) {
+    toast.add({ title: 'Could not save the verification level', description: String(err?.statusMessage ?? err?.message ?? err), color: 'error' })
+  } finally {
+    savingCeiling.value = false
+  }
+}
 const { available: herdrUp } = useHerdr()
 const { revision } = useLiveStatus()
 const { render } = useMarkdown()
@@ -331,6 +353,38 @@ const registerCount = ref(0)
             </div>
           </template>
           <DecisionRegister :key="current.path" :repo="current.path" @count="registerCount = $event" />
+        </UCard>
+
+        <!-- ── Verification ── -->
+        <UCard>
+          <template #header>
+            <div class="flex items-center gap-3">
+              <UIcon name="i-lucide-shield-check" class="size-4 text-muted" />
+              <div class="min-w-0 flex-1">
+                <h2 class="text-sm font-semibold">Verification</h2>
+                <p class="text-xs text-muted">
+                  The most any check jTicket asks for here may run — merge sweeps, gate sweeps, a graph's merge-down and every ticket's checks before its PR.
+                  Say what this codebase's light check is (its commands, how to filter tests) in the worktree guide.
+                </p>
+              </div>
+              <UBadge v-if="current.verifyCeiling === 'light'" color="primary" variant="subtle" size="sm">Light only</UBadge>
+            </div>
+          </template>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <button
+              v-for="v in ceilingItems"
+              :key="v.value"
+              type="button"
+              class="rounded-md border px-3 py-2 text-left transition disabled:opacity-60"
+              :class="current.verifyCeiling === v.value ? 'border-primary bg-primary/5 ring-1 ring-primary/40' : 'border-default hover:bg-elevated/50'"
+              :aria-pressed="current.verifyCeiling === v.value"
+              :disabled="savingCeiling"
+              @click="pickCeiling(v.value)"
+            >
+              <span class="flex items-center gap-1.5 text-sm font-medium"><UIcon :name="v.value === 'light' ? 'i-lucide-feather' : 'i-lucide-shield-check'" class="size-4" :class="current.verifyCeiling === v.value ? 'text-primary' : 'text-muted'" />{{ v.label }}</span>
+              <span class="mt-0.5 block text-xs text-muted">{{ v.hint }}</span>
+            </button>
+          </div>
         </UCard>
 
         <!-- ── Verification rules ── -->

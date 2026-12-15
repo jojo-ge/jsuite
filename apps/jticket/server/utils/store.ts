@@ -10,6 +10,7 @@ import { cleanWorktreeGuide, cleanWorktreeLinks } from './worktrees'
 import { cleanFleetRecord, type FleetRecord } from '../../app/utils/fleet'
 import { cleanVerificationRules } from './verificationRules'
 import { coerceRegister, type RegisterEntry } from '../../app/utils/register'
+import type { VerifyCeiling } from '../../app/utils/runPlan'
 import type { VerificationRule } from './verification'
 import type { ProjectShare, ShareSide } from './ownership'
 import type { PromptOverrides, TicketPromptMode } from './prompts'
@@ -407,6 +408,11 @@ export interface KnownRepo {
   // operator decided about how work is cut and what is risky here — read by
   // the sessions that plan, which still ask. Optional: absent reads as none.
   register?: RegisterEntry[]
+  // The most any check jTicket asks for here may run (Codebase settings →
+  // Verification; app/utils/runPlan.ts): 'light' = lint, typecheck and the
+  // changed tests, never a whole suite — every merge sweep, gate sweep and
+  // hand-off is held to it. Optional: absent reads as 'full'.
+  verifyCeiling?: VerifyCeiling
 }
 
 export interface Store {
@@ -595,6 +601,7 @@ export function loadStore(): Store {
         fleet: cleanFleetRecord(r.fleet),
         verificationRules: cleanVerificationRules(r.verificationRules),
         register: coerceRegister(r.register),
+        ...(r.verifyCeiling === 'light' ? { verifyCeiling: 'light' as const } : {}),
       })).filter((r) => r.path),
       // Shares postdate everything else; absent = nothing shared yet. Records
       // from before two-way sync have no reverse room — that direction

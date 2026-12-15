@@ -12,7 +12,8 @@
 // Returns { plan, problems: [{ stepId, message }], merges } — `merges` is
 // each merge step's tip check as it will run: { stepId, verify, asked, floor }
 // (`floor`: 'review' — the merge a review reads, light whatever it asked —
-// or 'last' — the plan's last merge, full whatever it asked; mergeVerifyFloor).
+// or 'last' — the plan's last merge, full whatever it asked — or 'codebase' —
+// the codebase's verifyCeiling is light, so every merge is; mergeVerifyFloor).
 import { coerceRunPlan, mergeVerifyFloor, mergeVerifyOf } from '../../../../app/utils/runPlan'
 
 export default defineEventHandler(async (event) => {
@@ -28,6 +29,7 @@ export default defineEventHandler(async (event) => {
   }
   const saved = saveRunPlan(store, project, plan)
   saveStore(store)
-  const merges = plan.steps.flatMap((s, i) => (s.kind === 'merge' ? [{ stepId: s.id, verify: mergeVerifyOf(plan, i), asked: s.verify, floor: mergeVerifyFloor(plan, i) }] : []))
+  const ceiling = verifyCeilingFor(store, project)
+  const merges = plan.steps.flatMap((s, i) => (s.kind === 'merge' ? [{ stepId: s.id, verify: mergeVerifyOf(plan, i, ceiling), asked: s.verify, floor: mergeVerifyFloor(plan, i, ceiling) }] : []))
   return { ...saved, merges }
 })

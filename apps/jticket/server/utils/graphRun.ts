@@ -50,7 +50,8 @@ import { heldFromAgents } from '../../app/utils/prompts'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { advanceAutoLoop, autoModeBlocker, herdrAgents, integrationTip, mergeReportInstruction, runPlanProblems, setAutoMode } from './autoLoop'
 import { buildSlot, enterGraphNode, findGraph, findGraphNode, guideOf, projectOfNode } from './graphs'
-import { projectRepoPath } from './codebases'
+import { projectRepoPath, verifyCeilingFor } from './codebases'
+import type { VerifyCeiling } from '../../app/utils/runPlan'
 import { dispatchMergeSession } from './herdrDispatch'
 import { applyCut, cutIntegrationBranch } from './integrationCut'
 import { syncIntegrationBranch } from './integrationBase'
@@ -507,8 +508,17 @@ function endIfComplete(graphId: string): void {
  * The gate sweep a merge-down sends: nothing to merge — the upstream's work
  * was just merged into this build's branch by jTicket — so the check is the
  * whole job. Stands in for the merge template, like a run's own gate sweep.
+ * A codebase capped at light checks gets a light check of what that merge
+ * brought in, never its whole gate.
  */
-export function mergeDownSweepPrompt(projectKey: string, branch: string, repo: string, from: string): string {
+export function mergeDownSweepPrompt(projectKey: string, branch: string, repo: string, from: string, ceiling: VerifyCeiling = 'full'): string {
+  if (ceiling === 'light') {
+    return (
+      `Run a light check on ${projectKey}'s integration branch ${branch} (repo ${repo}) — nothing to merge: ${from}, the build it is stacked on, changed after ${projectKey} was built, and jTicket has just merged ${from}'s branch into ${branch} locally, so this tip is not pushed until it has passed. ` +
+      `This codebase never runs a whole test suite: the files that merge brought in (git -C <worktree> diff --name-only HEAD^1 HEAD for a merge commit, or the commits ${from} added for a fast-forward) stand for "the PRs you just merged" below. ` +
+      `Do not merge, rebase or push anything, and leave any open PR alone. Everything stays local.`
+    )
+  }
   return (
     `Run the full gate on ${projectKey}'s integration branch ${branch} (repo ${repo}) — nothing to merge: ${from}, the build it is stacked on, changed after ${projectKey} was built, and jTicket has just merged ${from}'s branch into ${branch} locally, so this tip has not passed the codebase's whole gate yet and it is not pushed until it has. ` +
     `Do not merge, rebase or push anything, and leave any open PR alone. Everything stays local.`
@@ -578,13 +588,14 @@ async function mergeDownStep(graphId: string, nodeId: string, project: Project, 
       const fresh = store.projects.find((p) => p.id === project.id)
       if (!fresh || fresh.auto?.enabled) return
       fresh.auto = fresh.auto ?? { ...newAutoLoop(id), enabled: false }
-      fresh.auto.tipGate = sweepOutGate(fresh.auto.tipGate, id, tip, 'full')
+      const ceiling = verifyCeilingFor(store, fresh)
+      fresh.auto.tipGate = sweepOutGate(fresh.auto.tipGate, id, tip, ceiling)
       fresh.updatedAt = id
       saveStore(store)
       step('checking', id)
-      const prompt = `${mergeDownSweepPrompt(fresh.key, fresh.integrationBranch, projectRepoPath(fresh), md.from)} ${mergeReportInstruction(fresh.key, { level: 'full', gateSweep: true, sweep: id })}`
+      const prompt = `${mergeDownSweepPrompt(fresh.key, fresh.integrationBranch, projectRepoPath(fresh), md.from, ceiling)} ${mergeReportInstruction(fresh.key, { level: ceiling, gateSweep: true, sweep: id })}`
       await dispatchMergeSession(fresh, prompt, { model: MERGE_MODEL, effort: MERGE_EFFORT })
-      updateRun(graphId, (run) => logGraphRun(run, now(), nodeId, 'merge-down-gate', `the full gate is running on ${fresh.integrationBranch}`))
+      updateRun(graphId, (run) => logGraphRun(run, now(), nodeId, 'merge-down-gate', `${ceiling === 'light' ? 'a light check' : 'the full gate'} is running on ${fresh.integrationBranch}`))
       return
     }
     if (md.step === 'checking') {
@@ -594,7 +605,7 @@ async function mergeDownStep(graphId: string, nodeId: string, project: Project, 
         if (Date.now() - Date.parse(md.sweep) > MERGE_STALL_MS) holdNode(graphId, nodeId, 'checks', `the gate sweep on ${project.key}'s merged tip went out at ${md.sweep} and never reported — Retry runs it again`)
         return
       }
-      const blocker = shipBlocker(gate, await integrationTip(project))
+      const blocker = shipBlocker(gate, await integrationTip(project), verifyCeilingFor(loadStore(), project))
       if (blocker || gate?.status !== 'green') {
         return holdNode(graphId, nodeId, 'checks', `${project.key} took ${md.from} in, and ${blocker ?? `the merged tip's check is ${gate?.status ?? 'missing'}`} — not pushed. Fix the tip (its fix tickets are on ${project.key}; its jButton works them), then Retry runs the gate again`)
       }

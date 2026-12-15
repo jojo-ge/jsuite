@@ -12,6 +12,7 @@ import { effectiveBase, rollupPrCreateArgs } from '../../app/utils/stacking'
 import { shipBlocker, shipsOnEnd, type RunEndReason, type RunShipped } from '../../app/utils/autoLoop'
 import { projectTypeNoun } from '../../app/utils/projectType'
 import { countRange } from './integrationSync'
+import { verifyCeilingFor } from './codebases'
 
 export interface RollupPr {
   url: string
@@ -107,7 +108,7 @@ export async function shipRun(projectId: string, reason: RunEndReason): Promise<
   if (!project || hasNoRollupPr(project.mode)) return null
   const at = now()
   const branch = project.integrationBranch.trim()
-  const blocker = shipBlocker(project.auto?.tipGate ?? null, await integrationTip(project))
+  const blocker = shipBlocker(project.auto?.tipGate ?? null, await integrationTip(project), verifyCeilingFor(store, project))
   if (blocker) {
     const why = `${blocker} — fix the tip and run again, or push it anyway with the Pull requests tab's roll-up PR button`
     return { at, ok: false, branch, base: '', url: '', created: false, why: why.slice(0, 500), refused: true }

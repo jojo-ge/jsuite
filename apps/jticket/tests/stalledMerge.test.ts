@@ -253,7 +253,7 @@ describe('the run does not ship while the tip\'s last merge report is not green'
 
   it('shipRun refuses, naming why — and pushes as before when the tip is green', async () => {
     const red = { ...newAutoLoop(AT), tipGate: gate() }
-    const store = { projects: [{ id: 'p1', key: 'PROJ-78', mode: 'standard', repo: '~/code/tnt', integrationBranch: 'proj/x', auto: red }] }
+    const store = { projects: [{ id: 'p1', key: 'PROJ-78', mode: 'standard', repo: '~/code/tnt', integrationBranch: 'proj/x', auto: red }], repos: [] }
     vi.stubGlobal('loadStore', () => store)
     vi.stubGlobal('findByRef', (list: any[], ref: string) => list.find((x) => x.id === ref || x.key === ref))
     vi.stubGlobal('integrationTip', async () => 'sha-tip')

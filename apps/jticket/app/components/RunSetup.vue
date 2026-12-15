@@ -66,11 +66,15 @@ import {
   type PlanTicket,
   type RunPlan,
   type Runner,
+  coerceVerifyCeiling,
 } from '~/utils/runPlan'
 import { SWEEP_LEVEL_LABELS } from '~/utils/autoLoop'
 import { minutesText, planRunState, runSetupView, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; allTickets: Ticket[] }>()
+// The codebase's cap on every check (Codebase settings → Verification): 'light' makes every merge light.
+const { codebaseOf } = useCodebase()
+const ceiling = computed(() => coerceVerifyCeiling(codebaseOf(props.project)?.verifyCeiling))
 const { busy, startPlan, resumePlan, turnOff, continueGate } = useAutoLoop()
 const { refresh } = useTracker()
 const { openEditTicket } = useTrackerModals()
@@ -231,7 +235,7 @@ const viewTickets = computed<RunSetupTicketInput[]>(() =>
     return t ? [{ key: t.key, title: t.title, status: t.status, hitl: heldFromAgents(props.project.mode, t), pickedUpAt: t.pickedUpAt, completedAt: t.completedAt, blockers: openBlockers(t).map((b) => b.key) }] : []
   }),
 )
-const planView = computed(() => runSetupView({ plan: draft.value, auto: auto.value, tickets: viewTickets.value, problems: problems.value, wait: needsYou.value, runDefault: runDefault.value, now: clock.value }))
+const planView = computed(() => runSetupView({ plan: draft.value, auto: auto.value, tickets: viewTickets.value, problems: problems.value, wait: needsYou.value, runDefault: runDefault.value, now: clock.value, ceiling: ceiling.value }))
 
 // The step on the right: the one picked, else the one the run is in (or would
 // continue at), else the first. Picking nothing follows the run.
@@ -503,10 +507,10 @@ const previewPlan = computed<RunPlan>(() => {
   return { steps }
 })
 // Where the merge being edited would sit: on the floor it runs a level whatever is picked — light right before a review, full as the plan's last merge.
-const previewFloor = computed(() => mergeVerifyFloor(previewPlan.value, previewPlan.value.steps.findIndex((s) => s.id === built.value.id)))
+const previewFloor = computed(() => mergeVerifyFloor(previewPlan.value, previewPlan.value.steps.findIndex((s) => s.id === built.value.id), ceiling.value))
 const previewFloorNote = computed(() => mergeVerifyFloorNote(previewFloor.value))
 // The level picked here is overridden where the step sits: light right before a review, full as the plan's last merge.
-const previewFloorOverrides = computed(() => !!previewFloor.value && mergeVerifyOf({ steps: previewPlan.value.steps.map((s) => (s.id === built.value.id ? { ...s, verify: verify.value } : s)) }, previewPlan.value.steps.findIndex((s) => s.id === built.value.id)) !== verify.value)
+const previewFloorOverrides = computed(() => !!previewFloor.value && mergeVerifyOf({ steps: previewPlan.value.steps.map((s) => (s.id === built.value.id ? { ...s, verify: verify.value } : s)) }, previewPlan.value.steps.findIndex((s) => s.id === built.value.id), ceiling.value) !== verify.value)
 const verifyItems: Array<{ value: MergeVerify; label: string; hint: string }> = [
   { value: 'full', label: 'Full gate', hint: "The codebase's whole pre-PR gate on the merged tip — every suite." },
   { value: 'light', label: 'Light check', hint: "Lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs at a later merge." },
@@ -753,6 +757,7 @@ async function resumeRun() {
           :records="graphRecords"
           :slice-docs="graphSliceDocs"
           :final-state="graphFinalState"
+          :ceiling="ceiling"
           :editable="editable"
           @edit="editAt"
           @open="openKey"
@@ -862,7 +867,7 @@ async function resumeRun() {
           </div>
           <div>
             <h3 class="text-sm font-semibold">Then checks the merged tip</h3>
-            <p class="mt-2 text-sm text-muted">{{ selected.merge.level === 'light' ? "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs at a later merge." : "Full gate: the codebase's whole pre-PR gate on the merged tip — every suite." }}</p>
+            <p class="mt-2 text-sm text-muted">{{ selected.merge.level === 'light' ? (ceiling === 'light' ? "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite, at this merge or any other." : "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs at a later merge.") : "Full gate: the codebase's whole pre-PR gate on the merged tip — every suite." }}</p>
             <p v-if="selected.merge.asked !== selected.merge.level && selected.merge.floorNote" class="mt-1.5 text-sm text-warning">Set to {{ MERGE_VERIFY_LABELS[selected.merge.asked] }}, but — {{ selected.merge.floorNote }}</p>
             <p v-else-if="selected.merge.why" class="mt-1.5 border-l-2 border-default pl-2 text-sm">{{ selected.merge.why }}</p>
           </div>
@@ -1115,7 +1120,8 @@ async function resumeRun() {
         <!-- merge (edit only — adding one needs no modal) -->
         <div v-else class="flex flex-col gap-3">
           <p class="text-sm text-muted">Lands every open PR the plan's tickets have so far on the integration branch (Sonnet 5.5 high sweep), then checks the merged tip. Skipped when there is none.</p>
-          <UFormField label="Check on the merged tip">
+          <UAlert v-if="ceiling === 'light'" color="info" variant="subtle" icon="i-lucide-feather" :description="mergeVerifyFloorNote('codebase')" />
+          <UFormField v-else label="Check on the merged tip">
             <div class="grid gap-2 sm:grid-cols-2">
               <button
                 v-for="v in verifyItems"
@@ -1131,7 +1137,7 @@ async function resumeRun() {
               </button>
             </div>
           </UFormField>
-          <UAlert v-if="previewFloorOverrides" color="warning" variant="subtle" icon="i-lucide-shield-check" :description="`${previewFloorNote} What you pick here applies once the step moves off that spot.`" />
+          <UAlert v-if="previewFloorOverrides && ceiling !== 'light'" color="warning" variant="subtle" icon="i-lucide-shield-check" :description="`${previewFloorNote} What you pick here applies once the step moves off that spot.`" />
           <UFormField label="Why this level" hint="optional"><UInput v-model="verifyWhy" size="sm" :maxlength="MERGE_VERIFY_WHY_MAX" placeholder="e.g. one small ticket, nothing shared — the gate runs two steps on" class="w-full" /></UFormField>
           <UFormField label="Position in the plan"><USelect v-model="position" :items="positionItems" size="sm" class="w-48" /></UFormField>
         </div>
