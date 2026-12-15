@@ -30,7 +30,7 @@ import {
   mergeDownsOwed,
   newGraphRun,
   runNodeOf,
-  upstreamBuilds,
+  stackableUpstreams,
   type GraphRun,
   type GraphRunHoldReason,
   type GraphRunNode,
@@ -221,7 +221,8 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
     const node = nodeOf(body.mergeDown)
     const from = projectOfNode(store, node)
     if (!from) throw conflict(`${node.title || 'That build'} has no project yet — nothing to merge down`)
-    const below = buildsBelow(graph, node.id)
+    const facts = runBuildFacts(store, graph)
+    const below = buildsBelow(graph, node.id, facts)
     if (!below.length) throw conflict(`no build comes after ${from.key} — nothing to merge it down into`)
     const run = (graph.run ??= { ...newGraphRun(at, 'runplan'), enabled: false, ended: null })
     const marked: string[] = []
@@ -230,7 +231,7 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
       if (!p?.integrationBranch.trim()) continue
       const rn = runNodeOf(run, b.id)
       if (rn.mergeDown) continue
-      const up = upstreamBuilds(graph, b.id)[0]
+      const up = stackableUpstreams(graph, b.id, facts)[0]
       rn.mergeDown = { from: (up && projectOfNode(store, up)?.key) || from.key, at, step: 'owed', sweep: '' }
       rn.hold = null
       marked.push(p.key)
@@ -331,8 +332,8 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
         const fresh = store.projects.find((p) => p.id === project.id)
         if (fresh) applyCut(fresh, answer.record, at())
         const node = graph.nodes.find((n) => n.id === nodeId)
-        const up = upstreamBuilds(graph, nodeId)[0]
-        if (node && up && !node.stackOn) node.stackOn = up.id
+        // Only a build in its own codebase is a base: one cut from its default branch stacks on nothing.
+        if (node && step.stackOn && !node.stackOn) node.stackOn = step.stackOn
         // Cut from the upstream's tip: there is nothing more to take in.
         const rn = runNodeOf(run, nodeId)
         rn.syncedAt = at()
@@ -546,11 +547,12 @@ async function mergeDownTick(graphId: string): Promise<void> {
   const store = loadStore()
   const graph = store.graphs.find((g) => g.id === graphId)
   if (!graph?.run) return
+  const facts = runBuildFacts(store, graph)
   for (const node of buildNodesInOrder(graph)) {
     const rn = graph.run.nodes[node.id]
     if (!rn?.mergeDown || rn.hold) continue
     // Top down: a build takes its upstream in only once the upstream has taken its own.
-    const up = upstreamBuilds(graph, node.id)[0]
+    const up = stackableUpstreams(graph, node.id, facts)[0]
     if (up && graph.run.nodes[up.id]?.mergeDown) continue
     const project = projectOfNode(store, node)
     const upProject = up ? projectOfNode(store, up) : undefined

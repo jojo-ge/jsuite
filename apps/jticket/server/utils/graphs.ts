@@ -429,7 +429,7 @@ export async function graphBriefing(store: Store, graph: Graph, nodeId: string, 
     }),
   )
   const slot = node.mode === 'standard' ? await buildSlot(store, graph, node) : null
-  return assembleBriefing({ graph, nodeId: node.id, facts, stackOn: opts.stackOn, slot, at: now() })
+  return assembleBriefing({ graph, nodeId: node.id, facts, stackOn: opts.stackOn, slot, repoOf: (n) => nodeRepoPath(store, graph, n), at: now() })
 }
 
 /** nodeRepo with the project's repo resolved (projectRepoPath): a project stored as `~/…` is in the graph's expanded codebase, not another. */
@@ -591,11 +591,16 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
   let node = findGraphNode(graph, nodeId)
   const refusal = moveOnRefusal({ mode: node.mode, proposed: !projectOfNode(store, node) })
   if (refusal) throw createError({ statusCode: 409, statusMessage: refusal })
-  const stackOn = body.stackOn === undefined ? node.stackOn : typeof body.stackOn === 'string' && body.stackOn ? body.stackOn : null
+  let stackOn = body.stackOn === undefined ? node.stackOn : typeof body.stackOn === 'string' && body.stackOn ? body.stackOn : null
   if (stackOn) {
     const on = graph.nodes.find((n) => n.id === stackOn)
     if (node.mode !== 'standard') throw bad('only a build stacks on an upstream')
     if (!on || on.mode !== 'standard' || !upstreamNodes(graph, node.id).some((u) => u.id === on.id)) throw bad('stackOn must name a build directly upstream of this node')
+    // A build stacks only on one in its own codebase: a sent one across is refused, a stored one (a graph problem) is dropped.
+    if (nodeRepoPath(store, graph, on) !== nodeRepoPath(store, graph, node)) {
+      if (body.stackOn !== undefined) throw bad('stackOn names a build in another codebase — a build stacks only on one in its own codebase')
+      stackOn = null
+    }
   }
   const briefing = await graphBriefing(store, graph, node.id, { stackOn })
 

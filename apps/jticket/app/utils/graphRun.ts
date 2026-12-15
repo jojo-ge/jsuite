@@ -24,6 +24,10 @@
 //    slot of its own codebase.
 //  - No joins: a build stacks on exactly one upstream build. One with two
 //    builds leading into it is never started by the run.
+//  - Branches never cross a codebase: a build whose upstream build is in
+//    another codebase is cut from its own default branch and stacks on
+//    nothing, though it still waits for that build to ship; merge-down never
+//    reaches across either. Only builds in one codebase count toward a join.
 //  - A fix lands where it was reviewed. When a build ships again after the
 //    builds below it took its work in, the run merges it down: each build
 //    below, in order, takes the upstream in (the same local merge), has the
@@ -288,7 +292,8 @@ export interface GraphRunStop {
 /** The next thing the run does for a build it is starting. */
 export type GraphRunStep =
   | { kind: 'enter'; stackOn: string | null }
-  | { kind: 'cut'; base: string }
+  /** stackOn: the upstream build in its own codebase it is cut from, or null — its own default branch. */
+  | { kind: 'cut'; base: string; stackOn: string | null }
   | { kind: 'sync' }
   | { kind: 'slot'; inherit: string; mainLine: boolean }
   | { kind: 'plan' }
@@ -339,6 +344,16 @@ export function upstreamBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: st
   return graph.nodes.filter((n) => ids.has(n.id) && n.mode === 'standard')
 }
 
+/**
+ * The builds directly before a build node in its own codebase — the only ones
+ * it stacks on, takes in, or is merged down from. A build in another codebase
+ * still comes before it (the run waits for it to ship); no branch follows it.
+ */
+export function stackableUpstreams(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string, facts: ReadonlyMap<string, Pick<RunBuildFact, 'repo'>>): GraphNode[] {
+  const repo = facts.get(nodeId)?.repo
+  return upstreamBuilds(graph, nodeId).filter((u) => facts.get(u.id)?.repo === repo)
+}
+
 /** The builds directly after a build node, in node order. */
 export function downstreamBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): GraphNode[] {
   const ids = new Set(downstreamIds(graph, nodeId))
@@ -375,8 +390,10 @@ export function graphRunNodes(
   for (const node of buildNodesInOrder(graph)) {
     const f = facts.get(node.id)
     const rn = run?.nodes[node.id] ?? newGraphRunNode()
+    // Every build before it is waited on; only one in its own codebase is its base.
     const ups = upstreamBuilds(graph, node.id)
-    const up = ups.find((u) => u.id === node.stackOn) ?? ups[0] ?? null
+    const bases = stackableUpstreams(graph, node.id, facts)
+    const up = bases.find((u) => u.id === node.stackOn) ?? bases[0] ?? null
     const upFact = up ? facts.get(up.id) : undefined
     const mainLine = isMainLine(graph, node.id)
     const view = (state: GraphRunNodeState, why: string, more: Partial<GraphRunNodeView> = {}): GraphRunNodeView => ({
@@ -414,26 +431,29 @@ export function graphRunNodes(
       set(view('unshipped', why, { needsYou: true, action: 'retry' }))
       continue
     }
-    if (ups.length > 1) {
-      set(view('held', `${ups.length} builds lead into it — a build stacks on exactly one upstream build, so the run doesn't start it`, { needsYou: true }))
+    if (bases.length > 1) {
+      set(view('held', `${bases.length} builds lead into it — a build stacks on exactly one upstream build, so the run doesn't start it`, { needsYou: true }))
       continue
     }
 
-    // What stands between the build before it and this one.
+    // What stands between the builds before it and this one.
+    const waitingOn = ups.find((u) => !['shipped', 'unshipped'].includes(out.get(u.id)?.state ?? ''))
+    if (waitingOn) {
+      const upView = out.get(waitingOn.id)
+      set(view('waiting', `waiting for ${nameOf(facts.get(waitingOn.id), waitingOn)}${upView ? ` (${GRAPH_RUN_STATE_LABEL[upView.state].toLowerCase()})` : ''}`))
+      continue
+    }
     const stops: GraphRunStop[] = []
-    if (up) {
-      const upView = out.get(up.id)
-      const upName = nameOf(upFact, up)
-      if (!upView || !['shipped', 'unshipped'].includes(upView.state)) {
-        set(view('waiting', `waiting for ${upName}${upView ? ` (${GRAPH_RUN_STATE_LABEL[upView.state].toLowerCase()})` : ''}`))
-        continue
-      }
+    for (const u of ups) {
+      const uFact = facts.get(u.id)
+      const upView = out.get(u.id)! // every build before it has a view by now: waitingOn found none missing
+      const upName = nameOf(uFact, u)
       if (upView.state === 'unshipped') stops.push({ kind: 'upstream-unshipped', detail: `${upName} isn't pushed: ${upView.why}` })
-      const edge = graph.edges.find((e) => e.from === up.id && e.to === node.id)
+      const edge = graph.edges.find((e) => e.from === u.id && e.to === node.id)
       if (edge && edgeStops(edge)) {
         stops.push({ kind: edge.reason as 'verify' | 'risk', detail: `${CUT_REASON_LABEL[edge.reason as 'verify' | 'risk']}: ${edge.why || (edge.reason === 'verify' ? `production must verify ${upName} before this goes on` : `${upName} is a step in a high-risk change — check it before this goes on`)}` })
       }
-      if (upFact?.tickets.open.length) stops.push({ kind: 'upstream-open', detail: `${upName} still has ${upFact.tickets.open.length === 1 ? 'a ticket' : `${upFact.tickets.open.length} tickets`} open: ${upFact.tickets.open.join(', ')}` })
+      if (uFact?.tickets.open.length) stops.push({ kind: 'upstream-open', detail: `${upName} still has ${uFact.tickets.open.length === 1 ? 'a ticket' : `${uFact.tickets.open.length} tickets`} open: ${uFact.tickets.open.join(', ')}` })
     }
     if (stops.length && !run?.passed[node.id]) {
       set(view('stopped', stops.map((s) => s.detail).join(' · '), { needsYou: true, action: 'continue', stops }))
@@ -452,10 +472,10 @@ export function graphRunNodes(
     let step: GraphRunStep
     if (!f || !f.key || !f.entered) step = { kind: 'enter', stackOn: up?.id ?? null }
     else if (!f.tickets.total) step = { kind: 'hold', reason: 'no-tickets', detail: `${f.key} has no tickets — nothing to run` }
-    else if (!f.branch) step = up && !upFact?.branch ? { kind: 'hold', reason: 'branch', detail: `${nameOf(upFact, up)} has no integration branch to cut ${f.key}'s from` } : { kind: 'cut', base: upFact?.branch ?? '' }
+    else if (!f.branch) step = up && !upFact?.branch ? { kind: 'hold', reason: 'branch', detail: `${nameOf(upFact, up)} has no integration branch to cut ${f.key}'s from` } : { kind: 'cut', base: upFact?.branch ?? '', stackOn: up?.id ?? null }
     else if (up && !rn.syncedAt) step = { kind: 'sync' }
     // A slot is handed down only within one codebase: a build in another takes one of its own codebase's.
-    else if (f.slotVar && !f.slot && !rn.slotChecked) step = { kind: 'slot', inherit: mainLine && upFact?.repo === f.repo ? (upFact.slot ?? '') : '', mainLine }
+    else if (f.slotVar && !f.slot && !rn.slotChecked) step = { kind: 'slot', inherit: mainLine && upFact ? upFact.slot : '', mainLine }
     else if (planner === 'runplan' && f.tickets.afkOpen > 0 && !f.planReady) {
       if (f.planBuilding) step = { kind: 'wait-plan' }
       else if (rn.planning) step = { kind: 'hold', reason: 'plan', detail: `the run-plan session for ${f.key} ended without a plan that runs — Retry sends another, or write the plan in its Run setup tab` }
@@ -541,7 +561,7 @@ export function mergeDownsOwed(graph: Pick<Graph, 'nodes' | 'edges'>, run: Graph
     const rn = run.nodes[node.id]
     if (!f?.key || !f.branch || f.auto.enabled || rn?.mergeDown) continue
     if (!rn?.startedAt && !factShipped(f)) continue
-    const ups = upstreamBuilds(graph, node.id)
+    const ups = stackableUpstreams(graph, node.id, facts)
     if (ups.length !== 1) continue
     const up = ups[0]!
     const upFact = facts.get(up.id)
@@ -553,15 +573,15 @@ export function mergeDownsOwed(graph: Pick<Graph, 'nodes' | 'edges'>, run: Graph
   return owed
 }
 
-/** Every build below a node, in the order a merge-down reaches them. */
-export function buildsBelow(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): GraphNode[] {
+/** Every build below a node in its codebase, in the order a merge-down reaches them — never across a codebase. */
+export function buildsBelow(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string, facts: ReadonlyMap<string, Pick<RunBuildFact, 'repo'>>): GraphNode[] {
   const below = new Set<string>()
   let wave = [nodeId]
   while (wave.length) {
     const next: string[] = []
     for (const id of wave) {
       for (const d of downstreamBuilds(graph, id)) {
-        if (below.has(d.id)) continue
+        if (below.has(d.id) || facts.get(d.id)?.repo !== facts.get(id)?.repo) continue
         below.add(d.id)
         next.push(d.id)
       }

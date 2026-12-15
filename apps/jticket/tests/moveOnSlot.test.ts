@@ -148,6 +148,13 @@ describe('moveOnSlot — the proposal the briefing shows', () => {
 
 const connectChosenSlot = vi.fn()
 vi.mock('../server/utils/cutConnect', () => ({ connectChosenSlot: (...a: unknown[]) => connectChosenSlot(...a) }))
+// The graph run's cut and sync are git; the cross-codebase tests only read what the run asks of them.
+const { cutIntegrationBranch, syncIntegrationBranch } = vi.hoisted(() => ({
+  cutIntegrationBranch: vi.fn(async (_p: unknown, _o?: { base?: string }) => ({ branch: 'proj/2', base: 'master', created: true, pushed: false, adopted: false, diffUrl: '', githubUrl: null, record: { integrationBranch: 'proj/2', integrationBase: '' } })),
+  syncIntegrationBranch: vi.fn(async () => ({ ok: true, from: 'proj/1', outcome: { ok: true, before: 'x', after: 'x' } })),
+}))
+vi.mock('../server/utils/integrationCut', async (orig) => ({ ...(await orig<object>()), cutIntegrationBranch }))
+vi.mock('../server/utils/integrationBase', async (orig) => ({ ...(await orig<object>()), syncIntegrationBranch }))
 
 let fleetNow: { source: string; environments: FleetEnvView[]; error?: string }
 const getFleet = vi.fn(async (_dir?: string) => fleetNow)
@@ -426,7 +433,8 @@ describe('a graph run with builds in more than one codebase', () => {
   it('flags a build stacked on one in another codebase — and reads `~/x` as the graph\'s own /Users/…/x', () => {
     seedTwo([node('a', 'standard', 'p1'), node('b', 'standard', 'p2', { stackOn: 'a' })])
     const store = storeMod.loadStore()
-    expect(graphs.problemsOf(store, store.graphs[0]!).map((p) => p.message)).toEqual([expect.stringContaining('which is in another codebase')])
+    // Both codebases named (TICK-856).
+    expect(graphs.problemsOf(store, store.graphs[0]!).map((p) => p.message)).toEqual([expect.stringContaining(`, in ${basename(SHOP)}, stacks on PROJ-1 First, which is in another codebase (${basename(REPO)})`)])
     // The same codebase spelled with a tilde is no problem.
     const home = process.env.HOME
     process.env.HOME = dirname(REPO)
@@ -436,5 +444,63 @@ describe('a graph run with builds in more than one codebase', () => {
     } finally {
       process.env.HOME = home
     }
+  })
+
+  it('cuts a build whose upstream build is in another codebase from its own default branch, stacking it on nothing (TICK-856)', async () => {
+    seedTwo([node('a', 'standard', 'p1', { enteredAt: 't0' }), node('b', 'standard', 'p2', { enteredAt: 't0' })])
+    const store = storeMod.loadStore()
+    const ts = storeMod.now()
+    store.projects.find((p) => p.id === 'p1')!.auto = { ...newAutoLoop(ts), enabled: false, shipped: { at: ts, ok: true, branch: 'proj/1', base: 'master', url: 'u', created: true, why: '' } } as never
+    store.projects.find((p) => p.id === 'p2')!.integrationBranch = ''
+    store.tickets = [{ id: 't1', key: 'TICK-1', projectId: 'p2', title: 'x', status: 'todo', labels: ['afk'], blockedBy: [] } as never]
+    store.graphs[0]!.run = newGraphRun(ts, 'loop')
+    storeMod.saveStore(store)
+    cutIntegrationBranch.mockClear()
+    await graphRun.advanceGraphRun('g-slots')
+    expect(cutIntegrationBranch).toHaveBeenCalledTimes(1)
+    expect(cutIntegrationBranch.mock.calls[0]![1]).toEqual({ base: undefined })
+    const after = storeMod.loadStore()
+    expect(after.graphs[0]!.nodes.find((n) => n.id === 'b')!.stackOn).toBeNull()
+    expect(after.projects.find((p) => p.id === 'p2')!.integrationBranch).toBe('proj/2')
+  })
+
+  it('refuses Move on stacking a build on one in another codebase (TICK-856)', async () => {
+    seedTwo([node('a', 'standard', 'p1', { enteredAt: 't0' }), node('b', 'standard', 'p2')])
+    await expect(graphs.enterGraphNode('g-slots', 'b', { stackOn: 'a' })).rejects.toMatchObject({ statusCode: 400, statusMessage: expect.stringContaining('another codebase') })
+  })
+
+  it('moves on into a build stored stacked on one in another codebase, dropping that base — the run is never held on it (TICK-856)', async () => {
+    seedTwo([node('a', 'standard', 'p1', { enteredAt: 't0' }), node('b', 'standard', 'p2', { stackOn: 'a' })])
+    const store = storeMod.loadStore()
+    const ts = storeMod.now()
+    store.projects.find((p) => p.id === 'p1')!.auto = { ...newAutoLoop(ts), enabled: false, shipped: { at: ts, ok: true, branch: 'proj/1', base: 'master', url: 'u', created: true, why: '' } } as never
+    store.tickets = [{ id: 't1', key: 'TICK-1', projectId: 'p2', title: 'x', status: 'todo', labels: ['afk'], blockedBy: [] } as never]
+    store.graphs[0]!.run = newGraphRun(ts, 'loop')
+    storeMod.saveStore(store)
+    await graphRun.advanceGraphRun('g-slots')
+    const after = storeMod.loadStore().graphs[0]!
+    const b = after.nodes.find((n) => n.id === 'b')!
+    expect(b.enteredAt).toBeTruthy()
+    expect(b.stackOn).toBeNull()
+    expect(after.run!.nodes.b?.hold ?? null).toBeNull()
+  })
+
+  it('never merges down into a build in another codebase (TICK-856)', () => {
+    // a → b (SHOP) and a → c (REPO): only c takes a in.
+    seedTwo([node('a', 'standard', 'p1'), node('b', 'standard', 'p2'), node('c', 'standard', 'p3')])
+    const store = storeMod.loadStore()
+    store.projects.push({ ...store.projects.find((p) => p.id === 'p1')!, id: 'p3', key: 'PROJ-3', title: 'Third', vars: {}, integrationBranch: 'proj/3' })
+    store.projects.find((p) => p.id === 'p1')!.integrationBranch = 'proj/1'
+    store.graphs[0]!.edges.push({ from: 'a', to: 'c', reason: '', why: '' })
+    storeMod.saveStore(store)
+    const view = graphRun.postGraphRun('g-slots', { mergeDown: 'a' })
+    expect(view.run!.nodes.b?.mergeDown ?? null).toBeNull()
+    expect(view.run!.nodes.c!.mergeDown).toMatchObject({ from: 'PROJ-1' })
+    // A build whose only build below is in another codebase has nothing to merge down into.
+    const only = storeMod.loadStore()
+    only.graphs[0]!.edges = [{ from: 'a', to: 'b', reason: '', why: '' }]
+    only.graphs[0]!.run = null
+    storeMod.saveStore(only)
+    expect(() => graphRun.postGraphRun('g-slots', { mergeDown: 'a' })).toThrow(/no build comes after PROJ-1/)
   })
 })

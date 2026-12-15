@@ -138,9 +138,17 @@ describe('graphProblems', () => {
     )
     const msgs = graphProblems(g, { ...ctx, projects: [...ctx.projects, shop] }).map((p) => `${p.nodeId}: ${p.message}`)
     expect(msgs).toEqual([
-      expect.stringMatching(/^b: PROJ-3 .* stacks on PROJ-2 .*, which is in another codebase \(r\) — its branch can't be cut or synced from there\.$/),
-      expect.stringMatching(/^c: .*which is in another codebase \(r\)/),
+      // Both codebases named: the build's own, and the one it stacks on (TICK-856).
+      expect.stringMatching(/^b: PROJ-3 .*, in shop, stacks on PROJ-2 .*, which is in another codebase \(r\) — its branch can't be cut or synced from there\.$/),
+      expect.stringMatching(/^c: .*, in shop, stacks on .*which is in another codebase \(r\)/),
     ])
+  })
+
+  it('counts only builds in its own codebase toward a join (TICK-856)', () => {
+    const g = graph([node('a', 'standard', 'p1'), node('b', 'standard', null, { repo: '/x/shop' }), node('c', 'standard', null, { stackOn: 'a' })], [['a', 'c'], ['b', 'c']])
+    expect(graphProblems(g, ctx)).toEqual([])
+    const both = graph([node('a', 'standard', 'p1'), node('b', 'standard'), node('c', 'standard', null, { stackOn: 'a' })], [['a', 'c'], ['b', 'c']])
+    expect(graphProblems(both, ctx).map((p) => p.message)).toEqual([expect.stringContaining('2 builds leading into it')])
   })
 
   it('flags a missing project and an untitled proposed node', () => {
@@ -323,6 +331,20 @@ const facts = (id: string, key: string, mode: string, extra: Partial<ProjectFact
 const messages = (b: { flags: Array<{ message: string }> }) => b.flags.map((f) => f.message)
 
 describe('assembleBriefing', () => {
+  it('offers as a base only the upstream builds in the build\'s own codebase (TICK-856)', () => {
+    const g = graph([node('a', 'standard', 'p1'), node('s', 'standard', 'p2'), node('b', 'standard', 'p3', { stackOn: 's' })], [['a', 'b'], ['s', 'b']])
+    const f = new Map([['p1', facts('p1', 'PROJ-1', 'standard')], ['p2', facts('p2', 'PROJ-2', 'standard', { rollup: { state: 'open', number: 6, ci: 'passed' } })], ['p3', facts('p3', 'PROJ-3', 'standard')]])
+    const repoOf = (n: GraphNode) => (n.id === 's' ? '/x/shop' : '/r')
+    const b = assembleBriefing({ graph: g, nodeId: 'b', facts: f, repoOf, at: 'now' })
+    expect(b.base!.options.map((o) => o.nodeId)).toEqual(['a'])
+    // A stored stackOn across codebases is no base: the default branch, said so.
+    expect(b.base).toMatchObject({ stackOn: null, label: 'the default branch' })
+    expect(messages(b)).toContainEqual(expect.stringContaining('directly before it in its own codebase'))
+    // And no "its work won't be there" for the build in another codebase.
+    expect(messages(b).filter((m) => m.includes("PROJ-2 isn't merged"))).toEqual([])
+    // Same codebase, the same graph offers both.
+    expect(assembleBriefing({ graph: g, nodeId: 'b', facts: f, at: 'now' }).base!.options.map((o) => o.nodeId)).toEqual(['a', 's'])
+  })
   it('is quiet before a review when the build is in order, and states the slice', () => {
     const g = graph([node('a', 'standard', 'p1', { enteredAt: 't' }), node('r', 'prreview', 'p2')], [['a', 'r']])
     const b = assembleBriefing({ graph: g, nodeId: 'r', facts: new Map([['p1', facts('p1', 'PROJ-1', 'standard')]]), at: 'now' })

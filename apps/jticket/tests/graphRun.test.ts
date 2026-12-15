@@ -133,6 +133,11 @@ describe('where the run stops', () => {
     expect(v).toMatchObject({ state: 'held', needsYou: true, action: null })
     expect(v.why).toContain('exactly one upstream build')
   })
+  it('counts only builds in its own codebase toward a join, and still waits for the other (TICK-856)', () => {
+    const g = graph([node('a'), node('b'), node('c')], [['a', 'c'], ['b', 'c']], run())
+    expect(viewOf(g, facts(shipped('a'), fact('b', { repo: '/shop' }), fact('c')), 'c')).toMatchObject({ state: 'waiting', upstream: 'a' })
+    expect(viewOf(g, facts(shipped('a'), shipped('b', undefined, { repo: '/shop' }), fact('c')), 'c')).toMatchObject({ state: 'starting', upstream: 'a', step: { kind: 'sync' } })
+  })
 })
 
 describe('the steps that start a build, in the order the operator did them', () => {
@@ -150,7 +155,20 @@ describe('the steps that start a build, in the order the operator did them', () 
     expect(step({ tickets: { total: 0, open: [], afkOpen: 0 } })).toMatchObject({ kind: 'hold', reason: 'no-tickets' })
   })
   it('cuts a missing integration branch from the upstream\'s', () => {
-    expect(step({ branch: '' })).toEqual({ kind: 'cut', base: 'proj/a' })
+    expect(step({ branch: '' })).toEqual({ kind: 'cut', base: 'proj/a', stackOn: 'a' })
+  })
+  it('cuts a build whose upstream build is in another codebase from its own default branch, stacked on nothing — once that build shipped (TICK-856)', () => {
+    const gg = chain(run())
+    const other = (a: RunBuildFact) => facts(a, fact('b', { branch: '', repo: '/shop' }), fact('c'))
+    // Still waits for the build before it, whatever its codebase.
+    expect(viewOf(gg, other(fact('a')), 'b')).toMatchObject({ state: 'waiting', why: 'waiting for PROJ-A (starting)' })
+    const v = viewOf(gg, other(shipped('a')), 'b')
+    expect(v).toMatchObject({ state: 'starting', upstream: null })
+    expect(v.step).toEqual({ kind: 'cut', base: '', stackOn: null })
+    // Not entered yet: it is moved on into with no base either.
+    expect(viewOf(gg, facts(shipped('a'), fact('b', { entered: false, repo: '/shop' }), fact('c')), 'b').step).toEqual({ kind: 'enter', stackOn: null })
+    // Cut already: nothing to take in from another codebase.
+    expect(viewOf(gg, facts(shipped('a'), fact('b', { repo: '/shop' }), fact('c')), 'b').step).toEqual({ kind: 'plan' })
   })
   it('takes the upstream in before anything else, once', () => {
     expect(step({})).toEqual({ kind: 'sync' })
@@ -286,8 +304,18 @@ describe('merge-down: a fix lands where it was reviewed, then goes into every bu
   })
   it('lists every build below a node in the order a merge-down reaches them', () => {
     const g = graph([node('a'), node('b'), node('c'), node('d'), node('r', 'prreview')], [['a', 'b'], ['a', 'c'], ['b', 'd'], ['a', 'r']])
-    expect(buildsBelow(g, 'a').map((n) => n.id)).toEqual(['b', 'c', 'd'])
-    expect(buildsBelow(g, 'd')).toEqual([])
+    const f = facts(fact('a'), fact('b'), fact('c'), fact('d'))
+    expect(buildsBelow(g, 'a', f).map((n) => n.id)).toEqual(['b', 'c', 'd'])
+    expect(buildsBelow(g, 'd', f)).toEqual([])
+  })
+  it('never reaches a build in another codebase, nor the builds below it (TICK-856)', () => {
+    const g = graph([node('a'), node('b'), node('c'), node('d')], [['a', 'b'], ['a', 'c'], ['b', 'd']])
+    const f = facts(fact('a'), fact('b', { repo: '/shop' }), fact('c'), fact('d', { repo: '/shop' }))
+    expect(buildsBelow(g, 'a', f).map((n) => n.id)).toEqual(['c'])
+    // A build in another codebase that shipped again owes nothing below it.
+    const c = graph([node('a'), node('b', 'standard', { stackOn: null })], [['a', 'b']], run({ startedAt: started }))
+    expect(mergeDownsOwed(c, c.run!, facts(shipped('a', '2026-12-08T12:00:00Z'), shipped('b', '2026-12-08T11:00:00Z', { repo: '/shop' })))).toEqual([])
+    expect(mergeDownsOwed(c, c.run!, facts(shipped('a', '2026-12-08T12:00:00Z'), shipped('b', '2026-12-08T11:00:00Z')))).toEqual([{ nodeId: 'b', from: 'PROJ-A' }])
   })
 })
 
