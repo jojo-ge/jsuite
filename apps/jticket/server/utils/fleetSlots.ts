@@ -15,11 +15,11 @@ import { mergeProjectVars, projectVarKeyProblem } from '../../app/utils/projectV
 import type { Project, Store } from './store'
 import { connectChosenSlot } from './cutConnect'
 import { projectRepoPath } from './codebases'
-import { expandHome } from './github'
+import { codebasePath } from '../../app/utils/codebasePath'
 
 /** A codebase's projects as the slot rules read them: each one's key, whether it is done, and its variables — the reservations. */
 export function slotProjects(store: Pick<Store, 'projects'>, repo: string): SlotProject[] {
-  const path = expandHome(repo)
+  const path = codebasePath(repo)
   return store.projects.filter((p) => projectRepoPath(p) === path).map((p) => ({ key: p.key, done: !!p.doneAt, vars: p.vars ?? null }))
 }
 

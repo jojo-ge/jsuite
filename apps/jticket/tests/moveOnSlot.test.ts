@@ -504,3 +504,25 @@ describe('a graph run with builds in more than one codebase', () => {
     expect(() => graphRun.postGraphRun('g-slots', { mergeDown: 'a' })).toThrow(/no build comes after PROJ-1/)
   })
 })
+
+describe('a codebase stored with a trailing slash (TICK-868)', () => {
+  it('finds its worktree guide, slot proposal and slot reservations — the stored paths canonicalised on load', async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', 'p2')], projects: [UP, LATER] })
+    // As stored before codebasePath: the graph, the projects and the known repo all carry the slash.
+    const raw = storeMod.loadStore()
+    raw.graphs[0]!.repo = `${REPO}/`
+    for (const p of raw.projects) p.repo = `${REPO}/`
+    raw.repos.find((r) => r.path === REPO)!.path = `${REPO}/`
+    storeMod.saveStore(raw)
+
+    const store = storeMod.loadStore()
+    expect([store.graphs[0]!.repo, ...store.projects.map((p) => p.repo)]).toEqual([REPO, REPO, REPO])
+    const graph = store.graphs[0]!
+    const nodeB = graph.nodes.find((n) => n.id === 'b')!
+    expect(graphs.nodeRepoPath(store, graph, nodeB)).toBe(REPO)
+    expect(graphs.guideOf(store, `${REPO}/`)).toBe(GUIDE)
+    const b = await graphs.graphBriefing(store, graph, 'b')
+    expect(b.slot).toMatchObject({ slotVar: 'slot_environment', proposed: { value: '1', state: 'free' } })
+    expect(b.slot!.slots.find((s) => s.value === '2')).toMatchObject({ state: 'held', heldBy: ['PROJ-1'] })
+  })
+})

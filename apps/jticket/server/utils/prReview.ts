@@ -24,7 +24,8 @@ import {
 } from '../../app/utils/prReview'
 import type { Project, Store } from './store'
 import { findByRef } from './ids'
-import { expandHome, isSafeRef, probeRepo, resolveRepoDir, run } from './github'
+import { isSafeRef, probeRepo, resolveRepoDir, run } from './github'
+import { codebasePath } from '../../app/utils/codebasePath'
 import { branchOid } from './gitBranch'
 import { commitOid, mergeIntoBranch } from './integrationSync'
 import { readReview, sanitizeReviewKey } from './reviewStore'
@@ -110,7 +111,7 @@ export const prReviewBase = (pr: PrInfo) => `origin/${pr.baseRefName}`
 /** The PR review project for (repo, PR) — the newest, if several. */
 export function findPrReviewProject(store: Store, repoDir: string, n: number): Project | undefined {
   return store.projects
-    .filter((p) => p.mode === 'prreview' && p.prReview?.pr.number === n && expandHome(p.repo) === repoDir)
+    .filter((p) => p.mode === 'prreview' && p.prReview?.pr.number === n && codebasePath(p.repo) === repoDir)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
 }
 

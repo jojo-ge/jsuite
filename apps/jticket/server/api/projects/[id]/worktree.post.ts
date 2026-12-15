@@ -1,3 +1,4 @@
+import { codebasePath } from '../../../../app/utils/codebasePath'
 // Record that a project's integration branch is connected to a worktree — the
 // last step of the 'worktree:connect' prompt. Body: { path, notes?, author? }.
 //
@@ -15,7 +16,7 @@ export default defineEventHandler(async (event) => {
   const repoPath = resolveRepoDir(project.repo)
   const branch = project.integrationBranch.trim()
   if (!branch) throw createError({ statusCode: 400, statusMessage: `${project.key} has no integration branch` })
-  const wanted = expandHome(String(body?.path ?? ''))
+  const wanted = codebasePath(String(body?.path ?? ''))
   if (!wanted) throw createError({ statusCode: 400, statusMessage: 'path is required — the worktree directory' })
 
   const entries = await listWorktrees(repoPath)

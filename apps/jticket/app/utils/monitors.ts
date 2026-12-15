@@ -27,6 +27,8 @@
 // server/utils/monitors.ts, the herdr half server/utils/monitorSessions.ts.
 // Machine-local like worktree guides — never on the sync wire.
 
+import { codebasePath } from './codebasePath'
+
 // ── The monitor ─────────────────────────────────────────────────────────────
 
 /** A repo file the recipe rests on, hashed at save (the worktree guide's mechanism). */
@@ -97,7 +99,7 @@ function coerceSources(raw: unknown): MonitorSource[] {
 export function coerceMonitor(raw: unknown): Monitor | null {
   const m = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null
   if (!m || typeof m.id !== 'string' || !m.id || typeof m.key !== 'string' || !MONITOR_KEY.test(m.key)) return null
-  const repo = str(m.repo, 2000)
+  const repo = codebasePath(str(m.repo, 2000))
   if (!repo) return null
   return {
     id: m.id,

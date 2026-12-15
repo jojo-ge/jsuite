@@ -22,9 +22,8 @@ export default defineEventHandler(() => {
       worktree: guideState(r.path, r.worktreeGuide),
       // The fleet record's standing, the same way (see app/utils/fleet.ts).
       fleetStanding: fleetRecordState(r.path, r.fleet),
-      // Project keys pointing here. project.repo is stored as typed ('~/…'),
-      // so compare on the resolved form.
-      projects: store.projects.filter((p) => p.repo && expandHome(p.repo) === r.path).map((p) => p.key),
+      // Project keys pointing here (both paths canonical: codebasePath).
+      projects: store.projects.filter((p) => p.repo === r.path).map((p) => p.key),
     }))
     .sort((a, b) => (b.lastUsedAt ?? '').localeCompare(a.lastUsedAt ?? ''))
   return { repos }

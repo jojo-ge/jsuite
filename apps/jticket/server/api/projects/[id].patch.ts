@@ -1,3 +1,4 @@
+import { codebasePath } from '../../../app/utils/codebasePath'
 import { mergeProjectVars } from '../../../app/utils/projectVars'
 import { patchResearch, researchModeChangeError } from '../../utils/research'
 
@@ -57,9 +58,9 @@ export default defineEventHandler(async (event) => {
   // The GitHub link. '' on either clears it; the branch is validated here so a
   // hand-set name can't smuggle a git flag into the branch endpoints.
   if (body.repo !== undefined) {
-    project.repo = body.repo.trim()
+    project.repo = codebasePath(body.repo)
     // Same as create: pointing a project at a repo remembers it.
-    if (project.repo) rememberRepo(store, { path: expandHome(project.repo) })
+    if (project.repo) rememberRepo(store, { path: project.repo })
   }
   if (body.integrationBranch !== undefined) {
     const branch = body.integrationBranch.trim()

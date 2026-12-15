@@ -17,7 +17,7 @@ import {
 import { findByRef } from './ids'
 import { recordedDocument, resolveTicketDoc } from './ticketDocs'
 import { mergeProjectVars } from '../../app/utils/projectVars'
-import { expandHome } from './github'
+import { codebasePath } from '../../app/utils/codebasePath'
 import { isFinishedStatus, newId, nextKey, now, rememberRepo, type Project, type Store, type Ticket } from './store'
 
 export interface ResearchProjectInput {
@@ -36,7 +36,7 @@ const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
  * for an outcome instruction that isn't text.
  */
 export function createResearchProject(store: Store, input: ResearchProjectInput): Project {
-  const repo = text(input.repo)
+  const repo = codebasePath(text(input.repo))
   if (!repo) throw createError({ statusCode: 400, statusMessage: 'a research project belongs to a codebase — send its repo' })
   const title = text(input.title)
   if (!title) throw createError({ statusCode: 400, statusMessage: 'title is required' })
@@ -65,7 +65,7 @@ export function createResearchProject(store: Store, input: ResearchProjectInput)
     updatedAt: ts,
   }
   store.projects.push(project)
-  rememberRepo(store, { path: expandHome(repo) })
+  rememberRepo(store, { path: repo })
   return project
 }
 

@@ -4,6 +4,7 @@ import { appDataFile } from '@jsuite/data'
 import { journalStoreSave, type JournalProject } from './runJournal'
 import { notifyStoreSave, type NotifyStore } from './notify'
 import { currentId, findByRef, uuidv7 } from './ids'
+import { codebasePath } from '../../app/utils/codebasePath'
 import { isPeerOwned } from './ownership'
 import { cleanPromptOverrides, cleanPromptText, coercePromptMode } from './prompts'
 import { cleanWorktreeGuide, cleanWorktreeLinks } from './worktrees'
@@ -507,7 +508,7 @@ export function loadStore(): Store {
       projects: (parsed.projects ?? []).map((p) => ({
         ...p,
         mode: coerceProjectMode(p.mode),
-        repo: p.repo ?? '',
+        repo: codebasePath(p.repo),
         integrationBranch: p.integrationBranch ?? '',
         integrationBase: p.integrationBase ?? '',
         starred: p.starred ?? false,
@@ -590,7 +591,7 @@ export function loadStore(): Store {
       })),
       // The remembered-repo list postdates everything else; absent = none yet.
       repos: (parsed.repos ?? []).map((r) => ({
-        path: String(r.path ?? ''),
+        path: codebasePath(String(r.path ?? '')),
         slug: r.slug ?? '',
         defaultBranch: r.defaultBranch ?? '',
         lastUsedAt: r.lastUsedAt ?? '',
@@ -765,7 +766,7 @@ export function rememberRepo(
   rec: { path: string; slug?: string; defaultBranch?: string },
   opts: { touch?: boolean } = {},
 ): boolean {
-  const path = rec.path.trim()
+  const path = codebasePath(rec.path)
   if (!path) return false
   const touch = opts.touch ?? true
   const existing = store.repos.find((r) => r.path === path)
@@ -795,7 +796,8 @@ export function rememberRepo(
 
 /** The remembered repo at a resolved path, if any. */
 export function findKnownRepo(store: Store, path: string): KnownRepo | undefined {
-  return store.repos.find((r) => r.path === path.trim())
+  const want = codebasePath(path)
+  return store.repos.find((r) => r.path === want)
 }
 
 /**
@@ -805,7 +807,8 @@ export function findKnownRepo(store: Store, path: string): KnownRepo | undefined
  */
 export function forgetRepo(store: Store, path: string): boolean {
   const before = store.repos.length
-  store.repos = store.repos.filter((r) => r.path !== path.trim())
+  const gone = codebasePath(path)
+  store.repos = store.repos.filter((r) => r.path !== gone)
   return store.repos.length !== before
 }
 

@@ -194,7 +194,7 @@ const TRACK_MODES = ['standard', 'plan', 'research', 'predeploy'] as const
 /** The repo a cwd sits in, among the codebases jTicket knows (longest match). */
 function repoFor(cwd: string, repos: Array<{ path: string }>): string {
   return repos
-    .filter((r) => r.path && (cwd === r.path || cwd.startsWith(r.path.replace(/\/+$/, '') + '/')))
+    .filter((r) => r.path && (cwd === r.path || cwd.startsWith(r.path + '/')))
     .sort((a, b) => b.path.length - a.path.length)[0]?.path ?? ''
 }
 
@@ -216,7 +216,7 @@ export function trackSuggestion(session: string, paneId: string) {
     workspacePanes: others.length,
     modes: TRACK_MODES.map((id) => ({ id, label: projectTypeLabel(id) })),
     projects: store.projects
-      .filter((p) => !p.doneAt && (!repo || p.repo === repo || p.repo.replace(/^~/, process.env.HOME ?? '~') === repo))
+      .filter((p) => !p.doneAt && (!repo || p.repo === repo))
       .slice(-30)
       .reverse()
       .map((p) => ({ key: p.key, title: p.title })),

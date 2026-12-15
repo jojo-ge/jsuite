@@ -22,6 +22,7 @@ import { statSync } from 'node:fs'
 import { promisify } from 'node:util'
 import type { Project, Store } from './store'
 import { assertCommandAllowed } from './sandbox'
+import { codebasePath } from '../../app/utils/codebasePath'
 import { forgetGh, ghCached, ghKey, type Cached } from './ghCache'
 import { diffTabUrl } from '../../app/utils/diffTarget'
 import { PR_PAGE_MAX, PR_PAGE_SIZE, prSearchQuery, type PrQuery } from '../../app/utils/prList'
@@ -53,21 +54,11 @@ async function tryRun(cmd: string, args: string[], cwd: string): Promise<string 
   }
 }
 
-/** '~/code/x' → '/Users/you/code/x'. The one place tilde expansion happens. */
-export function expandHome(repo: string): string {
-  return (repo ?? '').trim().replace(/^~(?=\/|$)/, process.env.HOME ?? '~')
-}
-
-/** A codebase path as one spelling: `~` expanded, no trailing slash — so `/x/shop/` and `/x/shop` are one codebase. */
-export function repoPath(repo: string): string {
-  return expandHome(repo).replace(/\/+$/, '')
-}
-
 /** Expand '~' and verify the path is a directory; throws 400 otherwise. */
 export function resolveRepoDir(repo: string): string {
   const raw = (repo ?? '').trim()
   if (!raw) throw createError({ statusCode: 400, statusMessage: 'this project has no repo — set one on the project first' })
-  const path = expandHome(raw)
+  const path = codebasePath(raw)
   try {
     if (!statSync(path).isDirectory()) throw new Error()
   } catch {
@@ -200,7 +191,7 @@ export type RepoProbe =
 export async function probeRepo(repo: string): Promise<RepoProbe> {
   const raw = (repo ?? '').trim()
   if (!raw) return { ok: false, path: raw, error: 'no path given' }
-  const path = expandHome(raw)
+  const path = codebasePath(raw)
   try {
     if (!statSync(path).isDirectory()) throw new Error()
   } catch {

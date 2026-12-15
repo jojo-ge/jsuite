@@ -1,3 +1,4 @@
+import { codebasePath } from '../../../app/utils/codebasePath'
 // List local PRs (?projectId= &repo= &ticket= &status=), newest first. Rows carry the
 // ticket key/title and a Diff tab link (diffUrl); commit details are on GET /api/prs/:id
 // (and inline on the project's /github payload), not here — this list stays a
@@ -24,7 +25,7 @@ export default defineEventHandler((event) => {
   }
   if (q.status) prs = prs.filter((pr) => pr.status === q.status)
 
-  const repoOf = new Map(store.projects.map((p) => [p.id, p.repo.trim() ? expandHome(p.repo) : null]))
+  const repoOf = new Map(store.projects.map((p) => [p.id, codebasePath(p.repo) || null]))
   return [...prs]
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .map((pr) => withPrDerived(store, pr, repoOf.get(pr.projectId) ?? null))

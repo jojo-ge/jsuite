@@ -1,3 +1,4 @@
+import { codebasePath } from '../../../app/utils/codebasePath'
 // Edit a local PR: title, description, branches, or lifecycle. Status accepts
 // only 'closed' and 'open' (close without merging / reopen) — 'merged' and
 // 'conflicted' are outcomes of the merge endpoint, never set by hand.
@@ -33,5 +34,5 @@ export default defineEventHandler(async (event) => {
   pr.updatedAt = now()
   saveStore(store)
   const project = store.projects.find((p) => p.id === pr.projectId)
-  return withPrDerived(store, pr, project?.repo.trim() ? expandHome(project.repo) : null)
+  return withPrDerived(store, pr, codebasePath(project?.repo) || null)
 })

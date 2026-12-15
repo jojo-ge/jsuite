@@ -62,7 +62,7 @@ import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememb
 import { guideSlotVar, moveOnSlot, type MainCheckout, type MoveOnSlot } from '../../app/utils/fleetSlots'
 import { setSlotVar, slotProjects, type AssignedSlot } from './fleetSlots'
 import { connectChosenSlot, type CutConnectAnswer } from './cutConnect'
-import { expandHome, repoPath } from './github'
+import { codebasePath } from '../../app/utils/codebasePath'
 import { projectRepoPath } from './codebases'
 
 /** How long a page waits on any one GitHub or git fact before calling it unknown. */
@@ -125,7 +125,7 @@ export function graphView(store: Store, graph: Graph, opts: { slices?: Map<strin
       ...rest,
       title: p?.title || n.title,
       mode: p ? p.mode : n.mode,
-      repo: resolvedNodeRepo(graph, n, p),
+      repo: nodeRepoPath(store, graph, n),
       type: projectTypeLabel(p ? p.mode : n.mode),
       layer: layers[n.id] ?? 0,
       state: states[n.id]!,
@@ -163,7 +163,7 @@ export async function graphSlices(store: Store, graph: Graph): Promise<Map<strin
 /** A new, empty graph for a codebase (POST /api/graphs). Its shape, if sent, goes through saveGraphShape. */
 export function createGraph(store: Store, input: { title?: unknown; description?: unknown; repo?: unknown }): Graph {
   const ts = now()
-  const repo = typeof input.repo === 'string' ? repoPath(input.repo) : ''
+  const repo = typeof input.repo === 'string' ? codebasePath(input.repo) : ''
   const graph: Graph = {
     id: newId('graph'),
     key: nextKey(store, 'graph'),
@@ -237,8 +237,8 @@ export function addGraphNode(store: Store, graph: Graph, raw: any): { node: Grap
 
 /** A node's own codebase, expanded like the graph's with no trailing slash; the graph's own needs no copy on the node. */
 function setNodeRepo(n: GraphNode, repo: string | undefined, graphRepo: string): void {
-  const r = repo ? repoPath(repo) : ''
-  if (r && r !== repoPath(graphRepo)) n.repo = r
+  const r = repo ? codebasePath(repo) : ''
+  if (r && r !== codebasePath(graphRepo)) n.repo = r
   else delete n.repo
 }
 
@@ -432,25 +432,21 @@ export async function graphBriefing(store: Store, graph: Graph, nodeId: string, 
   return assembleBriefing({ graph, nodeId: node.id, facts, stackOn: opts.stackOn, slot, repoOf: (n) => nodeRepoPath(store, graph, n), at: now() })
 }
 
-/** nodeRepo with the project's repo resolved (projectRepoPath): a project stored as `~/…` is in the graph's expanded codebase, not another. */
-function resolvedNodeRepo(graph: Graph, node: Pick<GraphNode, 'repo'>, project?: Project | null): string {
-  return nodeRepo(graph, node, project ? { repo: projectRepoPath(project) } : null)
-}
-
-/** A node's codebase (resolvedNodeRepo) as one path: `~` expanded, no trailing slash — the one rule the Graphs list and the graph run both read. */
+/** A node's codebase (nodeRepo: its project's, else its own, else the graph's) as one path (codebasePath) — the server's only node resolver. */
 export function nodeRepoPath(store: Store, graph: Graph, node: GraphNode): string {
-  return repoPath(resolvedNodeRepo(graph, node, projectOfNode(store, node)))
+  const project = projectOfNode(store, node)
+  return codebasePath(nodeRepo(graph, node, project ? { repo: projectRepoPath(project) } : null))
 }
 
 /** Whether a graph spans the codebase at `repo`: its own codebase or any node's (nodeRepoPath). */
 export function graphSpansRepo(store: Store, graph: Graph, repo: string): boolean {
-  const want = repoPath(repo)
-  return repoPath(graph.repo) === want || graph.nodes.some((n) => nodeRepoPath(store, graph, n) === want)
+  const want = codebasePath(repo)
+  return codebasePath(graph.repo) === want || graph.nodes.some((n) => nodeRepoPath(store, graph, n) === want)
 }
 
 /** The worktree guide's body of a codebase — a graph's or a node's ('' = no guide). */
 export function guideOf(store: Store, repo: string): string {
-  const path = repo ? expandHome(repo) : ''
+  const path = repo ? codebasePath(repo) : ''
   return (path && findKnownRepo(store, path)?.worktreeGuide?.body) || ''
 }
 
@@ -462,7 +458,7 @@ export function guideOf(store: Store, repo: string): string {
  */
 export async function buildSlot(store: Store, graph: Graph, node: GraphNode): Promise<MoveOnSlot | null> {
   const project = projectOfNode(store, node) ?? null
-  const repo = resolvedNodeRepo(graph, node, project)
+  const repo = nodeRepoPath(store, graph, node)
   const guide = guideOf(store, repo)
   const slotVar = guideSlotVar(guide)
   if (!slotVar || !repo || (project?.vars?.[slotVar] ?? '').trim()) return null
@@ -484,7 +480,7 @@ function realOr(path: string): string {
 function mainCheckoutOf(store: Store, repo: string): MainCheckout {
   let dir = ''
   try { dir = resolveRepoDir(repo) } catch { return {} }
-  return { dirs: [...new Set([dir, realOr(dir)])], branch: findKnownRepo(store, expandHome(repo))?.defaultBranch ?? '' }
+  return { dirs: [...new Set([dir, realOr(dir)])], branch: findKnownRepo(store, repo)?.defaultBranch ?? '' }
 }
 
 /** How long a briefing waits on the fleet's state command for a slot proposal. */
@@ -500,7 +496,7 @@ export function newPlainProject(store: Store, input: { title: string; descriptio
     title: input.title.slice(0, 200),
     description: input.description,
     mode: input.mode,
-    repo: input.repo,
+    repo: codebasePath(input.repo),
     integrationBranch: '',
     integrationBase: '',
     starred: false,
@@ -512,7 +508,7 @@ export function newPlainProject(store: Store, input: { title: string; descriptio
     updatedAt: ts,
   } as Project
   store.projects.push(project)
-  if (project.repo) rememberRepo(store, { path: expandHome(project.repo) })
+  if (project.repo) rememberRepo(store, { path: project.repo })
   return project
 }
 
@@ -539,8 +535,7 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
   if (existing) return { project: existing, created: false, notes: [] }
   const title = node.title.trim() || `${graph.title || graph.key} · ${projectTypeLabel(node.mode)}`
   const notes: string[] = []
-  // repoPath: a graph stored before its repo was normalised may still carry a trailing slash.
-  const repo = repoPath(nodeRepo(graph, node))
+  const repo = codebasePath(nodeRepo(graph, node))
   let projectId: string
 
   if (isReviewNodeMode(node.mode)) {
@@ -661,7 +656,7 @@ function enterSlot(store: Store, graph: Graph, node: GraphNode, project: Project
   const offer = briefing.slot
   if (!offer) {
     if (!value) return null
-    const slotVar = guideSlotVar(guideOf(store, resolvedNodeRepo(graph, node, project)))
+    const slotVar = guideSlotVar(guideOf(store, nodeRepoPath(store, graph, node)))
     const has = slotVar ? (project.vars?.[slotVar] ?? '').trim() : ''
     flag('warning', has
       ? `No slot set: ${project.key} already has ${slotVar} = ${has} — left as it is.`

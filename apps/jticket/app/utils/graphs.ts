@@ -26,6 +26,7 @@
 // gathered by server/utils/graphs.ts and handed in already fetched.
 import { OUTCOME_LABEL } from './autoLoop'
 import { codebaseLabel } from './codebaseLabel'
+import { codebasePath } from './codebasePath'
 import { finalReviewSummary, staleLine, type FinalReviewFact } from './finalReview'
 import { projectTypeLabel } from './projectType'
 import type { OutcomeFinding, OutcomeMissing, OutcomeProduct } from './researchOutcome'
@@ -69,12 +70,9 @@ export function nodeRepo(graph: Pick<Graph, 'repo'>, node: Pick<GraphNode, 'repo
  */
 export type NodeRepoOf = (node: GraphNode) => string
 
-/** A codebase path as one spelling: trimmed, no trailing slash. */
-const norm = (r: string) => r.trim().replace(/\/+$/, '')
-
 /** Whether two codebase paths are one codebase — the rule a graph's problems, briefing, run and Move on all read. An unknown ('') path counts as the same. */
 export function sameCodebase(a: string | undefined, b: string | undefined): boolean {
-  return !a?.trim() || !b?.trim() || norm(a) === norm(b)
+  return !a?.trim() || !b?.trim() || codebasePath(a) === codebasePath(b)
 }
 
 /**
@@ -84,7 +82,7 @@ export function sameCodebase(a: string | undefined, b: string | undefined): bool
  */
 export function otherCodebase(graphRepo: string, repo: string | undefined, codebases: readonly { path: string; slug?: string }[] = []): string {
   if (sameCodebase(graphRepo, repo)) return ''
-  return codebaseLabel(codebases.find((c) => norm(c.path) === norm(repo!)) ?? { path: norm(repo!) })
+  return codebaseLabel(codebases.find((c) => codebasePath(c.path) === codebasePath(repo!)) ?? { path: codebasePath(repo!) })
 }
 
 /**
@@ -183,7 +181,7 @@ export function coerceGraphNode(raw: any): GraphNode | null {
     enteredNote: str(raw.enteredNote),
     enteredBriefing: raw.enteredBriefing ?? null,
     stackOn: strOrNull(raw.stackOn),
-    ...(str(raw.repo).trim() ? { repo: str(raw.repo).trim() } : {}),
+    ...(codebasePath(str(raw.repo)) ? { repo: codebasePath(str(raw.repo)) } : {}),
   }
 }
 
@@ -225,7 +223,7 @@ export function coerceGraph(raw: any): Graph | null {
     key: str(raw.key),
     title: str(raw.title),
     description: str(raw.description),
-    repo: str(raw.repo),
+    repo: codebasePath(str(raw.repo)),
     nodes,
     edges: cleanEdges(raw.edges, new Set(nodes.map((n: GraphNode) => n.id))),
     run: coerceGraphRun(raw.run),
@@ -260,7 +258,7 @@ export function mergeGraphShape(
     used.add(id)
     const projectId = 'projectId' in (r as any) ? strOrNull((r as any).projectId) : (prev?.projectId ?? null)
     const keepEntered = prev && prev.projectId === projectId
-    const repo = 'repo' in (r as any) ? str((r as any).repo).trim() : (prev?.repo ?? '')
+    const repo = 'repo' in (r as any) ? codebasePath(str((r as any).repo)) : (prev?.repo ?? '')
     nodes.push({
       id,
       mode: coerceNodeMode((r as any).mode ?? prev?.mode),
@@ -479,7 +477,7 @@ export function graphProblems(
       else if (on.mode !== 'standard') problems.push({ nodeId: n.id, message: `${name} stacks on ${nameOf(on, projects)}, which isn't a build — a build stacks on an upstream build's integration branch.` })
       else {
         const there = otherCodebase(repoOf(n), repoOf(on))
-        if (there) problems.push({ nodeId: n.id, message: `${name}, in ${codebaseLabel({ path: norm(repoOf(n)) })}, stacks on ${nameOf(on, projects)}, which is in another codebase (${there}) — its branch can't be cut or synced from there.` })
+        if (there) problems.push({ nodeId: n.id, message: `${name}, in ${codebaseLabel({ path: codebasePath(repoOf(n)) })}, stacks on ${nameOf(on, projects)}, which is in another codebase (${there}) — its branch can't be cut or synced from there.` })
       }
     }
   }
@@ -659,9 +657,9 @@ export function branchSharers(
 ): string[] {
   const branch = project.integrationBranch.trim()
   if (!branch) return []
-  const repo = project.repo.trim().replace(/\/+$/, '')
+  const repo = codebasePath(project.repo)
   return projects
-    .filter((p) => p.id !== project.id && p.mode === 'standard' && p.integrationBranch.trim() === branch && p.repo.trim().replace(/\/+$/, '') === repo)
+    .filter((p) => p.id !== project.id && p.mode === 'standard' && p.integrationBranch.trim() === branch && codebasePath(p.repo) === repo)
     .map((p) => p.key)
 }
 

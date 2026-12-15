@@ -16,6 +16,9 @@
 //     "blockedBy": ["<ticket title or key>"]   // optional
 //   }]
 // }
+
+import { codebasePath } from '../../app/utils/codebasePath'
+
 interface ImportProject {
   title: string
   description?: string
@@ -74,7 +77,7 @@ export default defineEventHandler(async (event) => {
       title: p.title.trim(),
       description: p.description?.trim() ?? '',
       mode: modes.get(p)!,
-      repo: p.repo?.trim() ?? '',
+      repo: codebasePath(p.repo),
       integrationBranch: p.integrationBranch?.trim() ?? '',
       integrationBase: '',
       starred: p.starred === true,

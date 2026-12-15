@@ -25,6 +25,7 @@ import {
 import { findingPriority, type MonitorPriority } from '../../app/utils/monitors'
 import { monitorRuns, runFindingTickets } from './monitors'
 import { mintTicket } from './reviewTickets'
+import { codebasePath } from '../../app/utils/codebasePath'
 import { cleanLabels, isFinishedStatus, newId, nextKey, type Project, type Store } from './store'
 
 /** The build project a move made. */
@@ -43,7 +44,7 @@ function createBuildProject(store: Store, input: { title: string; description: s
     title: input.title,
     description: input.description,
     mode: 'standard',
-    repo: input.repo,
+    repo: codebasePath(input.repo),
     integrationBranch: '',
     integrationBase: '',
     starred: false,

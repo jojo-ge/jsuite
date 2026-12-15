@@ -8,7 +8,7 @@
 // reviewHerdr.ts. The watcher that sees reports land and fires triage:
 // server/plugins/reviewWatcher.ts.
 import { existsSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { codebasePath } from '../../app/utils/codebasePath'
 import { basename, resolve } from 'node:path'
 import {
   DEFAULT_REVIEWERS,
@@ -139,7 +139,7 @@ export async function createReview(body: CreateReviewInput): Promise<{ key: stri
   const rawRepo = String(body.repoPath ?? '').trim()
   if (!rawRepo) throw createError({ statusCode: 400, message: 'missing `repoPath` — nothing to review' })
 
-  const repoPath = resolve(rawRepo.replace(/^~(?=$|\/)/, homedir()))
+  const repoPath = resolve(codebasePath(rawRepo))
   if (!existsSync(repoPath) || !statSync(repoPath).isDirectory()) {
     throw createError({ statusCode: 400, message: `repoPath is not a directory: ${repoPath}` })
   }
