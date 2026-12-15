@@ -333,14 +333,17 @@ export function moveOnRefusal(node: { mode: string; proposed: boolean }): string
 
 // ── Lookups ─────────────────────────────────────────────────────────────────
 
+/** What walking the shape reads: node ids and edges. A GraphView passes too. */
+export type GraphShape = { nodes: Array<Pick<GraphNode, 'id'>>; edges: Array<Pick<GraphEdge, 'from' | 'to'>> }
+
 /** The nodes with an edge into `nodeId`, in node order. */
-export function upstreamIds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): string[] {
+export function upstreamIds(graph: GraphShape, nodeId: string): string[] {
   const from = new Set(graph.edges.filter((e) => e.to === nodeId).map((e) => e.from))
   return graph.nodes.filter((n) => from.has(n.id)).map((n) => n.id)
 }
 
 /** The nodes `nodeId` has an edge into, in node order. */
-export function downstreamIds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): string[] {
+export function downstreamIds(graph: GraphShape, nodeId: string): string[] {
   const to = new Set(graph.edges.filter((e) => e.from === nodeId).map((e) => e.to))
   return graph.nodes.filter((n) => to.has(n.id)).map((n) => n.id)
 }
@@ -502,7 +505,7 @@ export function graphProblems(
 // ── Drawing ─────────────────────────────────────────────────────────────────
 
 /** nodeId → layer: 0 for a node nothing leads into, else one past its furthest upstream. Cycle-safe. */
-export function graphLayers(graph: Pick<Graph, 'nodes' | 'edges'>): Record<string, number> {
+export function graphLayers(graph: GraphShape): Record<string, number> {
   const layer: Record<string, number> = {}
   const visiting = new Set<string>()
   const layerOf = (id: string): number => {
@@ -519,7 +522,7 @@ export function graphLayers(graph: Pick<Graph, 'nodes' | 'edges'>): Record<strin
 }
 
 /** The node ids layer by layer (a row per layer — the drawing's columns), in node order within a layer. */
-export function graphRows(graph: Pick<Graph, 'nodes' | 'edges'>): string[][] {
+export function graphRows(graph: GraphShape): string[][] {
   const layer = graphLayers(graph)
   const rows: string[][] = []
   for (const n of graph.nodes) (rows[layer[n.id] ?? 0] ??= []).push(n.id)
@@ -1265,7 +1268,7 @@ export function graphSummary(
  * in grid units — `cols` wide (the layers), `rows` tall (the tallest layer);
  * a node's x/y is the centre of its cell.
  */
-export function graphThumbnail(graph: Pick<Graph, 'nodes' | 'edges'>): {
+export function graphThumbnail(graph: GraphShape): {
   cols: number
   rows: number
   nodes: Array<{ id: string; x: number; y: number }>
