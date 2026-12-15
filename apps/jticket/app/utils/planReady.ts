@@ -24,7 +24,7 @@
 //
 // Nothing here pauses or blocks: a step that fails is written on the build it
 // failed for, with why, and the other builds are readied all the same.
-import { graphLayers, upstreamNodes, type Graph } from './graphs'
+import { graphLayers, upstreamNodes, type Graph, type GraphNode } from './graphs'
 
 export type ReadyCut = 'cut' | 'adopted' | 'already' | 'failed' | 'skipped'
 
@@ -145,9 +145,17 @@ export interface ReadyingBuild {
 /**
  * The plan's approved builds, upstream first: every build node with a project
  * that the plan's node leads to, done projects left out. A build stacks on its node's `stackOn` when
- * that is one of them, else on its first direct upstream build among them.
+ * that is one of them, else on its first direct upstream build among them —
+ * only ever one in its own codebase (`repoOf`, the server's resolved node
+ * repos; stackableUpstreams' rule): a build whose upstream builds are all in
+ * another codebase is cut from its own default branch and starts now.
  */
-export function readyingBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, planNodeId: string, projects: readonly ReadyProjectLike[]): ReadyingBuild[] {
+export function readyingBuilds(
+  graph: Pick<Graph, 'nodes' | 'edges'>,
+  planNodeId: string,
+  projects: readonly ReadyProjectLike[],
+  repoOf?: (node: GraphNode) => string,
+): ReadyingBuild[] {
   const byId = new Map(projects.map((p) => [p.id, p]))
   const reachable = new Set<string>()
   const walk = (id: string) => {
@@ -164,7 +172,7 @@ export function readyingBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, planNodeId
   const order = new Map(graph.nodes.map((n, i) => [n.id, i]))
   nodes = [...nodes].sort((a, b) => (layer[a.id] ?? 0) - (layer[b.id] ?? 0) || order.get(a.id)! - order.get(b.id)!)
   return nodes.map((n) => {
-    const direct = upstreamNodes(graph, n.id, { mode: 'standard' }).filter((u) => ids.has(u.id))
+    const direct = upstreamNodes(graph, n.id, { mode: 'standard' }).filter((u) => ids.has(u.id) && (!repoOf || repoOf(u) === repoOf(n)))
     const up = (n.stackOn && direct.find((u) => u.id === n.stackOn)) || direct[0] || null
     return {
       nodeId: n.id,

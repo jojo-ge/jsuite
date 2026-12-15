@@ -190,6 +190,22 @@ describe('readyingBuilds', () => {
     expect(readyingBuilds(loose, 'np', done)).toEqual([])
   })
 
+  it('never stacks a build on an upstream build in another codebase: it starts now, from its own default branch', () => {
+    // A (repo X) → B (repo Y), B's node even holding a stored cross-codebase stackOn.
+    const g = graph(
+      [node('np', 'plan', 'plan'), node('n1', 'standard', 'b1'), node('n2', 'standard', 'b2', 'n1'), node('n3', 'standard', 'b3')],
+      [['np', 'n1'], ['n1', 'n2'], ['n2', 'n3']],
+    )
+    const repo: Record<string, string> = { np: '/x', n1: '/x', n2: '/y', n3: '/y' }
+    const builds = readyingBuilds(g, 'np', projects, (n) => repo[n.id]!)
+    expect(builds.map((b) => [b.project.key, b.upstream?.project.key ?? null])).toEqual([
+      ['B1', null],
+      ['B2', null],
+      ['B3', 'B2'],
+    ])
+    expect(builds.map(readyRow).map((r) => r.startsNow)).toEqual([true, true, false])
+  })
+
   it('skips a stacked build whose upstream has no branch, with why', () => {
     expect(stackProblem({ upstream: '' }, null)).toBe('')
     expect(stackProblem({ upstream: 'B1' }, 'proj/b1')).toBe('')

@@ -65,6 +65,7 @@ import { slotCandidates, type SlotChoice } from '../../app/utils/fleetSlots'
 import { applyCut, cutIntegrationBranch } from './integrationCut'
 import { assignSlot, slotProjects } from './fleetSlots'
 import { amendCopySource } from './planningCopy'
+import { nodeRepoPath } from './graphs'
 import { branchFile, branchFileClashes, commitFilesOnBranch, pushBranch } from './branchCommit'
 import { findByRef } from './ids'
 
@@ -183,7 +184,7 @@ export async function startPlanReadying(planRef: string): Promise<{ ready: PlanR
     if (agents?.has(previous.session.agent) ?? true) throw createError({ statusCode: 409, statusMessage: `a session is already readying ${plan.key}'s builds (since ${previous.session.startedAt}) — cancel it first to start over` })
   }
   const hit = graphOfProject(store.graphs, plan.id)
-  const builds = hit ? readyingBuilds(hit.graph, hit.node.id, store.projects) : []
+  const builds = hit ? readyingBuilds(hit.graph, hit.node.id, store.projects, (n) => nodeRepoPath(store, hit.graph, n)) : []
   const sources = planSources(store, plan).map(sourceRow)
   if (!builds.length && !sources.length) {
     throw createError({ statusCode: 409, statusMessage: hit ? `${plan.key} has no approved builds to ready — approve its ticket plan first` : `${plan.key} is in no graph — it has no builds to ready` })
