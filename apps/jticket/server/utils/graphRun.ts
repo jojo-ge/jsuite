@@ -39,8 +39,7 @@ import {
   type GraphRunSummary,
   type RunBuildFact,
 } from '../../app/utils/graphRun'
-import { edgeStops, graphUrl, nodeRepo, type Graph, type GraphNode } from '../../app/utils/graphs'
-import { repoPath } from './github'
+import { edgeStops, graphUrl, type Graph, type GraphNode } from '../../app/utils/graphs'
 import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'
 import { notifyNow } from './notify'
@@ -50,7 +49,7 @@ import { mergeProjectVars } from '../../app/utils/projectVars'
 import { heldFromAgents } from '../../app/utils/prompts'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { advanceAutoLoop, autoModeBlocker, herdrAgents, integrationTip, mergeReportInstruction, runPlanProblems, setAutoMode } from './autoLoop'
-import { buildSlot, enterGraphNode, findGraph, findGraphNode, guideOf, projectOfNode } from './graphs'
+import { buildSlot, enterGraphNode, findGraph, findGraphNode, guideOf, nodeRepoPath, projectOfNode } from './graphs'
 import { projectRepoPath, verifyCeilingFor } from './codebases'
 import type { VerifyCeiling } from '../../app/utils/runPlan'
 import { dispatchMergeSession } from './herdrDispatch'
@@ -75,11 +74,6 @@ export const GRAPH_RUN_PLAN_RIDER =
 
 // ── Facts ───────────────────────────────────────────────────────────────────
 
-/** A build node's codebase (nodeRepo), as one path: `~` expanded, no trailing slash — so two spellings of one codebase compare equal. */
-export function buildRepo(store: Store, graph: Graph, node: GraphNode): string {
-  return repoPath(nodeRepo(graph, node, projectOfNode(store, node)))
-}
-
 /** The variable a build's own codebase reads a slot from ('' = that codebase has no slots). */
 const slotVarOf = (store: Store, repo: string): string => guideSlotVar(guideOf(store, repo))
 
@@ -89,7 +83,7 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
   for (const node of buildNodesInOrder(graph)) {
     const p = projectOfNode(store, node)
     // Each build reads its slot variable from its own codebase's worktree guide.
-    const repo = buildRepo(store, graph, node)
+    const repo = nodeRepoPath(store, graph, node)
     const slotVar = slotVarOf(store, repo)
     if (!p) {
       facts.set(node.id, { nodeId: node.id, key: '', title: node.title, entered: false, done: false, tickets: { total: 0, open: [], afkOpen: 0 }, auto: { enabled: false, paused: '', pausedDetail: '', waitingOnYou: false }, shipped: null, ended: '', branch: '', repo, slotVar, slot: '', planReady: false, planBuilding: false })
@@ -439,7 +433,7 @@ function syncProblem(key: string, answer: Awaited<ReturnType<typeof syncIntegrat
 async function giveSlot(graphId: string, nodeId: string, step: Extract<GraphRunStep, { kind: 'slot' }>): Promise<void> {
   const got = load(graphId, nodeId)
   if (!got?.project) return
-  const slotVar = slotVarOf(got.store, buildRepo(got.store, got.graph, got.node))
+  const slotVar = slotVarOf(got.store, nodeRepoPath(got.store, got.graph, got.node))
   const offer = step.inherit ? null : await buildSlot(got.store, got.graph, got.node)
   updateRun(graphId, (run, graph, store) => {
     const project = projectOfNode(store, graph.nodes.find((n) => n.id === nodeId)!)

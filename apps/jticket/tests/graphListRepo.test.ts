@@ -81,3 +81,18 @@ describe('GET /api/graph-runs?repo=', () => {
     expect(listRuns(ask(B)).map((r) => keyOf(r.graphId)).sort()).toEqual([mixed, proposedMixed].sort())
   })
 })
+
+// TICK-864: the Graphs list and the graph run read a node's codebase by one
+// rule (nodeRepoPath), so they can't disagree about where a build lives.
+describe('a node\'s codebase', () => {
+  it('is the same to the graph run as to the list — a blank project repo falls back to the graph\'s', async () => {
+    const run = await import('../server/utils/graphRun')
+    const store = storeMod.loadStore()
+    const g = graphs.createGraph(store, { title: 'Blank repo', repo: A })
+    const p = graphs.newPlainProject(store, { title: 'Blank', description: '', mode: 'standard', repo: A })
+    const { node } = graphs.addGraphNode(store, g, { projectId: p.id })
+    p.repo = '  '
+    expect(graphs.graphSpansRepo(store, g, A)).toBe(true)
+    expect(run.runBuildFacts(store, g).get(node.id)?.repo).toBe(A)
+  })
+})

@@ -437,10 +437,15 @@ function resolvedNodeRepo(graph: Graph, node: Pick<GraphNode, 'repo'>, project?:
   return nodeRepo(graph, node, project ? { repo: projectRepoPath(project) } : null)
 }
 
-/** Whether a graph spans the codebase at `repo`: its own codebase or any node's (resolvedNodeRepo), spelled as repoPath spells them. */
+/** A node's codebase (resolvedNodeRepo) as one path: `~` expanded, no trailing slash — the one rule the Graphs list and the graph run both read. */
+export function nodeRepoPath(store: Store, graph: Graph, node: GraphNode): string {
+  return repoPath(resolvedNodeRepo(graph, node, projectOfNode(store, node)))
+}
+
+/** Whether a graph spans the codebase at `repo`: its own codebase or any node's (nodeRepoPath). */
 export function graphSpansRepo(store: Store, graph: Graph, repo: string): boolean {
   const want = repoPath(repo)
-  return repoPath(graph.repo) === want || graph.nodes.some((n) => repoPath(resolvedNodeRepo(graph, n, projectOfNode(store, n))) === want)
+  return repoPath(graph.repo) === want || graph.nodes.some((n) => nodeRepoPath(store, graph, n) === want)
 }
 
 /** The worktree guide's body of a codebase — a graph's or a node's ('' = no guide). */
