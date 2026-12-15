@@ -5,6 +5,8 @@ import { createError } from 'h3'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FleetEnvView } from '../app/utils/fleet'
 import { guideSlotVar, moveOnSlot, slotValuesFor, type SlotProject } from '../app/utils/fleetSlots'
+import { newAutoLoop } from '../app/utils/autoLoop'
+import { newGraphRun, runNodeOf } from '../app/utils/graphRun'
 import { otherCodebase, type Graph, type GraphNode } from '../app/utils/graphs'
 import type { Project } from '../server/utils/store'
 
@@ -148,7 +150,7 @@ const connectChosenSlot = vi.fn()
 vi.mock('../server/utils/cutConnect', () => ({ connectChosenSlot: (...a: unknown[]) => connectChosenSlot(...a) }))
 
 let fleetNow: { source: string; environments: FleetEnvView[]; error?: string }
-const getFleet = vi.fn(async () => fleetNow)
+const getFleet = vi.fn(async (_dir?: string) => fleetNow)
 let storeMod: typeof import('../server/utils/store')
 let graphs: typeof import('../server/utils/graphs')
 
@@ -352,5 +354,73 @@ describe('a project whose repo is stored as ~/… is in the codebase it expands 
     storeMod.saveStore(store)
     const res = await graphs.enterGraphNode('G-1', 'b', { slot: '1' })
     expect(res.flags.find((f) => f.level === 'warning')?.message).toBe('No slot set: PROJ-2 already has slot_environment = 2 — left as it is.')
+  })
+})
+
+// ── A graph run across codebases (TICK-857) ─────────────────────────────────
+
+describe('a graph run with builds in more than one codebase', () => {
+  // PROJ-2 lives in another codebase, whose guide names its own slot variable.
+  const SHOP = mkdtempSync(join(tmpdir(), 'other-slots-'))
+  const SHOP_GUIDE = 'Set `env_slot` on the project: `1` or `2`.'
+  let graphRun: typeof import('../server/utils/graphRun')
+  beforeAll(async () => {
+    graphRun = await import('../server/utils/graphRun')
+  })
+  function seedTwo(nodes: GraphNode[]) {
+    seed({ guide: GUIDE, nodes, projects: [UP, { ...LATER, repo: SHOP, integrationBranch: 'proj/2' }] })
+    const store = storeMod.loadStore()
+    const ts = storeMod.now()
+    store.repos = store.repos.filter((r) => r.path !== SHOP)
+    store.repos.push({ path: SHOP, slug: '', defaultBranch: 'master', lastUsedAt: ts, prompts: {}, worktreeLinks: [], fleet: null, verificationRules: [], worktreeGuide: { body: SHOP_GUIDE, root: '', sources: [], verified: true, author: '', updatedAt: ts } } as never)
+    storeMod.saveStore(store)
+  }
+
+  it('reads each build\'s slot variable from that build\'s own codebase — a proposed node\'s too', () => {
+    seedTwo([node('a', 'standard', 'p1'), node('b', 'standard', 'p2'), node('c', 'standard', null, { repo: SHOP })])
+    const store = storeMod.loadStore()
+    const facts = graphRun.runBuildFacts(store, store.graphs[0]!)
+    expect(facts.get('a')).toMatchObject({ repo: REPO, slotVar: 'slot_environment', slot: '2' })
+    expect(facts.get('b')).toMatchObject({ repo: SHOP, slotVar: 'env_slot', slot: '' })
+    expect(facts.get('c')).toMatchObject({ repo: SHOP, slotVar: 'env_slot' })
+  })
+
+  it('gives a build in another codebase a free slot of its own codebase, not the upstream\'s', async () => {
+    seedTwo([node('a', 'standard', 'p1', { enteredAt: 't0' }), node('b', 'standard', 'p2', { enteredAt: 't0' })])
+    const store = storeMod.loadStore()
+    const ts = storeMod.now()
+    const a = store.projects.find((p) => p.id === 'p1')!
+    a.auto = { ...newAutoLoop(ts), enabled: false, shipped: { at: ts, ok: true, branch: 'proj/1', base: 'master', url: 'u', created: true, why: '' } } as never
+    store.tickets = [{ id: 't1', key: 'TICK-1', projectId: 'p2', title: 'x', status: 'todo', labels: ['afk'], blockedBy: [] } as never]
+    const run = newGraphRun(ts, 'loop')
+    runNodeOf(run, 'b').syncedAt = ts
+    store.graphs[0]!.run = run
+    storeMod.saveStore(store)
+    // SHOP's fleet: slot 1 free. REPO's fleet would offer its own slot 1 too — it must not be the one read.
+    getFleet.mockImplementation(async (dir?: string) => (dir === SHOP ? { source: 'contract', environments: [env('main'), env('slot-1', { exists: false, dir: `${SHOP}/slot-1` })] } : fleetNow))
+    try {
+      await graphRun.advanceGraphRun('g-slots')
+    } finally {
+      getFleet.mockImplementation(async () => fleetNow)
+    }
+    const after = storeMod.loadStore()
+    expect(after.projects.find((p) => p.id === 'p2')!.vars).toEqual({ env_slot: '1' })
+    expect(after.graphs[0]!.run!.nodes.b!.slot).toEqual({ slotVar: 'env_slot', value: '1', from: 'fleet' })
+    expect(getFleet).toHaveBeenCalledWith(SHOP)
+  })
+
+  it('flags a build stacked on one in another codebase — and reads `~/x` as the graph\'s own /Users/…/x', () => {
+    seedTwo([node('a', 'standard', 'p1'), node('b', 'standard', 'p2', { stackOn: 'a' })])
+    const store = storeMod.loadStore()
+    expect(graphs.problemsOf(store, store.graphs[0]!).map((p) => p.message)).toEqual([expect.stringContaining('which is in another codebase')])
+    // The same codebase spelled with a tilde is no problem.
+    const home = process.env.HOME
+    process.env.HOME = dirname(REPO)
+    try {
+      store.projects.find((p) => p.id === 'p2')!.repo = `~/${basename(REPO)}`
+      expect(graphs.problemsOf(store, store.graphs[0]!)).toEqual([])
+    } finally {
+      process.env.HOME = home
+    }
   })
 })

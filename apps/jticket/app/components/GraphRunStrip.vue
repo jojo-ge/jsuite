@@ -168,7 +168,7 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
             </li>
             <li v-if="!plannedStops.length">No cut in this graph is marked as a stop: the run goes from the first build to the last.</li>
             <li>It also stops when a build ends without a push, or leaves tickets open that aren't advisory.</li>
-            <li v-if="view.slotVar">One slot for the whole graph (<span class="font-mono">{{ view.slotVar }}</span>): each build takes over the slot of the build before it. A fork takes another free one, and is left unstarted when none is.</li>
+            <li v-if="view.slotVar">One slot for the whole graph (<span class="font-mono">{{ view.slotVar }}</span>): each build takes over the slot of the build before it in the same codebase; a build in another codebase takes one of its own. A fork takes another free one, and is left unstarted when none is.</li>
           </ul>
           <UFormField label="How each build's run is planned">
             <URadioGroup v-model="confirm.planner" :items="PLANNERS.map((p) => ({ label: p.label, description: p.hint, value: p.value }))" />

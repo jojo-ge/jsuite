@@ -41,6 +41,8 @@ const fact = (nodeId: string, extra: Partial<RunBuildFact> = {}): RunBuildFact =
   shipped: null,
   ended: '',
   branch: `proj/${nodeId}`,
+  repo: '/r',
+  slotVar: '',
   slot: '',
   planReady: false,
   planBuilding: false,
@@ -50,8 +52,10 @@ const shipped = (nodeId: string, at = '2026-12-08T10:00:00Z', extra: Partial<Run
   fact(nodeId, { tickets: { total: 3, open: [], afkOpen: 0 }, shipped: { at, ok: true, why: '', url: 'https://gh/pr/1' }, ended: 'plan-finished', planReady: true, ...extra })
 const facts = (...fs: RunBuildFact[]) => new Map(fs.map((f) => [f.nodeId, f]))
 const run = (over: Partial<GraphRun> = {}): GraphRun => ({ ...newGraphRun('2026-12-08T09:00:00Z', 'runplan'), ...over })
-const stateOf = (g: Graph, f: Map<string, RunBuildFact>, slotVar = '') => Object.fromEntries(graphRunNodes(g, g.run, f, { slotVar }).map((n) => [n.nodeId, n.state]))
-const viewOf = (g: Graph, f: Map<string, RunBuildFact>, id: string, slotVar = '') => graphRunNodes(g, g.run, f, { slotVar }).find((n) => n.nodeId === id)!
+/** Every build's codebase reads its slot from `slotVar` (one codebase, the graph's). */
+const withVar = (f: Map<string, RunBuildFact>, slotVar: string) => (slotVar ? new Map([...f].map(([k, v]) => [k, { ...v, slotVar }])) : f)
+const stateOf = (g: Graph, f: Map<string, RunBuildFact>, slotVar = '') => Object.fromEntries(graphRunNodes(g, g.run, withVar(f, slotVar)).map((n) => [n.nodeId, n.state]))
+const viewOf = (g: Graph, f: Map<string, RunBuildFact>, id: string, slotVar = '') => graphRunNodes(g, g.run, withVar(f, slotVar)).find((n) => n.nodeId === id)!
 
 // plan → a → b → c, stacked
 const chain = (r: GraphRun | null = run(), edges: Edge[] = [['plan', 'a'], ['a', 'b'], ['b', 'c']]) =>
@@ -136,7 +140,7 @@ describe('the steps that start a build, in the order the operator did them', () 
   const step = (b: Partial<RunBuildFact>, slotVar = '', mutate?: (r: GraphRun) => void) => {
     const gg = chain(run())
     mutate?.(gg.run!)
-    return graphRunNodes(gg, gg.run, facts(shipped('a', undefined, { slot: '2' }), fact('b', b), fact('c')), { slotVar }).find((n) => n.nodeId === 'b')!.step
+    return graphRunNodes(gg, gg.run, withVar(facts(shipped('a', undefined, { slot: '2' }), fact('b', b), fact('c')), slotVar)).find((n) => n.nodeId === 'b')!.step
   }
   it('moves on into a node not entered yet, stacked on the build before it', () => {
     expect(step({ entered: false })).toEqual({ kind: 'enter', stackOn: 'a' })
@@ -196,6 +200,18 @@ describe('forks', () => {
     expect(Object.fromEntries(nodes.map((n) => [n.nodeId, n.state]))).toEqual({ a: 'shipped', b: 'running', c: 'skipped', d: 'waiting', e: 'waiting' })
     expect(nodes.find((n) => n.nodeId === 'c')).toMatchObject({ needsYou: false, action: 'retry' })
     expect(graphRunSummary(nodes).needsYou).toBe(0)
+  })
+  it('never hands a slot across codebases: a build in another codebase asks its own fleet, under its own slot variable (TICK-857)', () => {
+    const g = fork()
+    for (const id of ['b', 'c']) runNodeOf(g.run!, id).syncedAt = 't'
+    // a in /r (slot 1 of slot_environment); b in /shop, whose guide names env_slot.
+    const f = facts(shipped('a', undefined, { slot: '1', slotVar: 'slot_environment' }), fact('b', { repo: '/shop', slotVar: 'env_slot' }), fact('c', { slotVar: 'slot_environment' }), fact('d'), fact('e'))
+    expect(viewOf(g, f, 'b').step).toEqual({ kind: 'slot', inherit: '', mainLine: true })
+    // A build whose own codebase has no slots takes none, whatever the graph's codebase has.
+    const noSlots = facts(shipped('a', undefined, { slot: '1', slotVar: 'slot_environment' }), fact('b', { repo: '/shop' }), fact('c'), fact('d'), fact('e'))
+    expect(viewOf(g, noSlots, 'b').step).not.toMatchObject({ kind: 'slot' })
+    // Its slot is read under its own variable: set there, the slot step is done.
+    expect(viewOf(g, facts(shipped('a', undefined, { slot: '1', slotVar: 'slot_environment' }), fact('b', { repo: '/shop', slotVar: 'env_slot', slot: '4' }), fact('c'), fact('d'), fact('e')), 'b').step).not.toMatchObject({ kind: 'slot' })
   })
   it('starts both sides of a fork at once in a codebase with no slots', () => {
     const g = fork()
@@ -278,7 +294,7 @@ describe('merge-down: a fix lands where it was reviewed, then goes into every bu
 describe('telling the operator: each standstill once', () => {
   const stoppedChain = () => {
     const g = chain(run(), [['plan', 'a'], ['a', 'b', 'verify', 'the username backfill'], ['b', 'c']])
-    return { g, nodes: graphRunNodes(g, g.run, facts(shipped('a'), fact('b'), fact('c')), { slotVar: '' }) }
+    return { g, nodes: graphRunNodes(g, g.run, facts(shipped('a'), fact('b'), fact('c'))) }
   }
   it('tells a stop when the run reaches it, and not again while it stands', () => {
     const { nodes } = stoppedChain()
@@ -292,19 +308,19 @@ describe('telling the operator: each standstill once', () => {
     const { g, nodes } = stoppedChain()
     const told = graphRunTellings('G-1', nodes, {}).told
     g.run!.passed.b = 'now'
-    const after = graphRunNodes(g, g.run, facts(shipped('a'), fact('b'), fact('c')), { slotVar: '' })
+    const after = graphRunNodes(g, g.run, facts(shipped('a'), fact('b'), fact('c')))
     expect(graphRunTellings('G-1', after, told)).toEqual({ tell: [], told: {} })
   })
   it('leaves a build whose own run is paused to that run\'s notifications', () => {
     const g = chain()
-    const nodes = graphRunNodes(g, g.run, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: false } }), fact('b'), fact('c')), { slotVar: '' })
+    const nodes = graphRunNodes(g, g.run, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: false } }), fact('b'), fact('c')))
     expect(nodes.find((n) => n.nodeId === 'a')).toMatchObject({ state: 'running', needsYou: true })
     expect(graphRunTellings('G-1', nodes, {}).tell).toEqual([])
   })
   it('tells a build that ended without a push by its own name', () => {
     const g = chain(run())
     runNodeOf(g.run!, 'a').startedAt = '2026-12-08T09:01:00Z'
-    const nodes = graphRunNodes(g, g.run, facts(fact('a', { tickets: { total: 3, open: [], afkOpen: 0 }, shipped: { at: 't', ok: false, why: 'the tip is red', url: '' }, ended: 'plan-finished' }), fact('b'), fact('c')), { slotVar: '' })
+    const nodes = graphRunNodes(g, g.run, facts(fact('a', { tickets: { total: 3, open: [], afkOpen: 0 }, shipped: { at: 't', ok: false, why: 'the tip is red', url: '' }, ended: 'plan-finished' }), fact('b'), fact('c')))
     const titles = graphRunTellings('G-1', nodes, {}).tell.map((t) => t.title)
     expect(titles).toContain('PROJ-A ended without a push')
     expect(titles).toContain('G-1 stopped before PROJ-B')

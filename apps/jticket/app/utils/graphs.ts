@@ -56,13 +56,15 @@ export interface GraphNode {
 }
 
 /** A node's codebase: its project's repo, else the node's own, else the graph's ('' = none). */
-export function nodeRepo(graph: Pick<Graph, 'repo'>, node: Pick<GraphNode, 'repo'>, project?: { repo: string } | null): string {
+export function nodeRepo(graph: Pick<Graph, 'repo'>, node: Pick<GraphNode, 'repo'>, project?: { repo?: string } | null): string {
   return project?.repo || node.repo || graph.repo
 }
 
+/** A codebase path as one spelling: trimmed, no trailing slash. */
+const norm = (r: string) => r.trim().replace(/\/+$/, '')
+
 /** The codebase to name beside a node — its folder name — when it isn't the graph's; '' when it is (or either is unknown). */
 export function otherCodebase(graphRepo: string, repo: string | undefined): string {
-  const norm = (r: string) => r.trim().replace(/\/+$/, '')
   if (!repo?.trim() || !graphRepo.trim() || norm(repo) === norm(graphRepo)) return ''
   return norm(repo).split('/').pop() || repo
 }
@@ -430,8 +432,8 @@ function nameOf(node: GraphNode, projects: Map<string, { key: string; title: str
  * so a project already in one is caught.
  */
 export function graphProblems(
-  graph: Pick<Graph, 'id' | 'nodes' | 'edges'>,
-  ctx: { projects: Array<{ id: string; key: string; title: string; mode: string }>; otherGraphs: Array<Pick<Graph, 'id' | 'key' | 'nodes'>> },
+  graph: Pick<Graph, 'id' | 'repo' | 'nodes' | 'edges'>,
+  ctx: { projects: Array<{ id: string; key: string; title: string; mode: string; repo?: string }>; otherGraphs: Array<Pick<Graph, 'id' | 'key' | 'nodes'>> },
 ): GraphProblem[] {
   const problems: GraphProblem[] = []
   const projects = new Map(ctx.projects.map((p) => [p.id, p]))
@@ -456,6 +458,12 @@ export function graphProblems(
       if (n.mode !== 'standard') problems.push({ nodeId: n.id, message: `${name} stacks on another project, but only a build stacks.` })
       else if (!on || !upstreamIds(graph, n.id).includes(on.id)) problems.push({ nodeId: n.id, message: `${name} stacks on a project that isn't directly before it.` })
       else if (on.mode !== 'standard') problems.push({ nodeId: n.id, message: `${name} stacks on ${nameOf(on, projects)}, which isn't a build — a build stacks on an upstream build's integration branch.` })
+      else {
+        // Paths are compared as given — the server expands `~` before it asks.
+        const repoOf = (x: GraphNode) => nodeRepo(graph, x, x.projectId ? projects.get(x.projectId) : null)
+        const there = otherCodebase(repoOf(n), repoOf(on))
+        if (there) problems.push({ nodeId: n.id, message: `${name} stacks on ${nameOf(on, projects)}, which is in another codebase (${there}) — its branch can't be cut or synced from there.` })
+      }
     }
   }
 

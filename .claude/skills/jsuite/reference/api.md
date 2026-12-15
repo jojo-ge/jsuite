@@ -154,7 +154,7 @@ case), a member project's key, or an old `G-PROJ-n`.
 - `PUT /api/graphs/:id {nodes, edges}` — the whole shape, saved as sent (a node
   without a known id is new; entered records are kept) → `{graph, problems:
   [{nodeId, message}]}`: a cycle, a project in two nodes or graphs, a `stackOn`
-  that isn't a direct upstream build. **No new review or plan-review node**:
+  that isn't a direct upstream build or is in another codebase. **No new review or plan-review node**:
   a save that adds one — a new node of mode `prreview` or `planreview`, or a
   proposed one given a project — is a 400 with nothing stored, whichever
   route made it (PUT, create, add a node, the ticket-plan graph, a run-plan

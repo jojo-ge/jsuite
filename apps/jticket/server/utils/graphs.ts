@@ -147,7 +147,8 @@ export function graphView(store: Store, graph: Graph, opts: { slices?: Map<strin
 }
 
 export function problemsOf(store: Store, graph: Graph): GraphProblem[] {
-  return graphProblems(graph, { projects: store.projects, otherGraphs: store.graphs.filter((g) => g.id !== graph.id) })
+  // A project's repo is stored as typed (`~` and all); the graph's and its nodes' are expanded on save.
+  return graphProblems(graph, { projects: store.projects.map((p) => ({ ...p, repo: expandHome(p.repo) })), otherGraphs: store.graphs.filter((g) => g.id !== graph.id) })
 }
 
 /** Every build node's slice size, time-boxed — for the drawing. */

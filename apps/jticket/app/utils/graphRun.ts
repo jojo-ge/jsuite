@@ -19,7 +19,9 @@
 //    stacks on. Where the graph forks, the first build after the fork keeps
 //    that slot and every other takes another free or idle one — and when none
 //    is free, that fork is NOT started and not waited on: the main line
-//    carries on (Retry starts it later).
+//    carries on (Retry starts it later). A slot never crosses codebases: a
+//    build in another codebase than the one before it takes a free or idle
+//    slot of its own codebase.
 //  - No joins: a build stacks on exactly one upstream build. One with two
 //    builds leading into it is never started by the run.
 //  - A fix lands where it was reviewed. When a build ships again after the
@@ -234,6 +236,10 @@ export interface RunBuildFact {
   /** Why its last run ended ('' = it never ran, or is on). */
   ended: string
   branch: string
+  /** Its codebase (nodeRepo, normalized) — a slot is only handed down within one codebase. */
+  repo: string
+  /** The variable its codebase's worktree guide reads a slot from ('' = that codebase has no slots). */
+  slotVar: string
   /** Its slot variable's value ('' = unset, or the codebase names no slot variable). */
   slot: string
   /** It has a run plan that would run as built. */
@@ -356,17 +362,15 @@ const nameOf = (f: RunBuildFact | undefined, node: GraphNode) => (f?.key ? f.key
 /**
  * Every build node's state in the run, in the order work flows — and, for the
  * ones the run is starting, its next step. `run` null reads as a run about to
- * start (what pressing Start would do). `slotVar` is the variable the
- * codebase's worktree guide reads a slot from ('' = it has no slots).
+ * start (what pressing Start would do). Each build's slot variable is its own
+ * codebase's (`RunBuildFact.slotVar`).
  */
 export function graphRunNodes(
   graph: Pick<Graph, 'nodes' | 'edges'>,
   run: GraphRun | null,
   facts: ReadonlyMap<string, RunBuildFact>,
-  opts: { slotVar?: string } = {},
 ): GraphRunNodeView[] {
   const planner = run?.planner ?? 'runplan'
-  const slotVar = (opts.slotVar ?? '').trim()
   const out = new Map<string, GraphRunNodeView>()
   for (const node of buildNodesInOrder(graph)) {
     const f = facts.get(node.id)
@@ -450,7 +454,8 @@ export function graphRunNodes(
     else if (!f.tickets.total) step = { kind: 'hold', reason: 'no-tickets', detail: `${f.key} has no tickets — nothing to run` }
     else if (!f.branch) step = up && !upFact?.branch ? { kind: 'hold', reason: 'branch', detail: `${nameOf(upFact, up)} has no integration branch to cut ${f.key}'s from` } : { kind: 'cut', base: upFact?.branch ?? '' }
     else if (up && !rn.syncedAt) step = { kind: 'sync' }
-    else if (slotVar && !f.slot && !rn.slotChecked) step = { kind: 'slot', inherit: mainLine ? (upFact?.slot ?? '') : '', mainLine }
+    // A slot is handed down only within one codebase: a build in another takes one of its own codebase's.
+    else if (f.slotVar && !f.slot && !rn.slotChecked) step = { kind: 'slot', inherit: mainLine && upFact?.repo === f.repo ? (upFact.slot ?? '') : '', mainLine }
     else if (planner === 'runplan' && f.tickets.afkOpen > 0 && !f.planReady) {
       if (f.planBuilding) step = { kind: 'wait-plan' }
       else if (rn.planning) step = { kind: 'hold', reason: 'plan', detail: `the run-plan session for ${f.key} ended without a plan that runs — Retry sends another, or write the plan in its Run setup tab` }

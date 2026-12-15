@@ -129,6 +129,20 @@ describe('graphProblems', () => {
     ])
   })
 
+  it('flags a build stacked on a build in another codebase — by its project\'s repo or a proposed node\'s own (TICK-857)', () => {
+    const shop = { ...proj('p2', 'PROJ-3'), repo: '/x/shop/' }
+    // b is in /x/shop by its project; c by its own repo; d is in the graph's codebase, as a is.
+    const g = graph(
+      [node('a', 'standard', 'p1'), node('b', 'standard', 'p2', { stackOn: 'a' }), node('c', 'standard', null, { stackOn: 'a', repo: '/x/shop' }), node('d', 'standard', null, { stackOn: 'a', repo: '/r/' })],
+      [['a', 'b'], ['a', 'c'], ['a', 'd']],
+    )
+    const msgs = graphProblems(g, { ...ctx, projects: [...ctx.projects, shop] }).map((p) => `${p.nodeId}: ${p.message}`)
+    expect(msgs).toEqual([
+      expect.stringMatching(/^b: PROJ-3 .* stacks on PROJ-2 .*, which is in another codebase \(r\) — its branch can't be cut or synced from there\.$/),
+      expect.stringMatching(/^c: .*which is in another codebase \(r\)/),
+    ])
+  })
+
   it('flags a missing project and an untitled proposed node', () => {
     const g = graph([node('a', 'standard', 'gone'), node('b', 'standard', null, { title: ' ' })], [])
     expect(graphProblems(g, ctx).map((p) => p.message)).toEqual([expect.stringContaining('no longer exists'), expect.stringContaining('has no title')])
