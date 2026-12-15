@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import { coerceAutoLoop, TIP_RED_LABEL, type FinalReviewRecord } from '../app/utils/autoLoop'
 import { finalReviewChip, finalReviewFact, finalReviewSummary, finalVerdict, staleSentence, type FinalReviewFact } from '../app/utils/finalReview'
-import { assembleBriefing, type Graph, type GraphNode, type ProjectFacts } from '../app/utils/graphs'
+import { assembleBriefing, nodeRepo, type Graph, type GraphNode, type ProjectFacts } from '../app/utils/graphs'
 
 const record = (patch: Partial<FinalReviewRecord> = {}): FinalReviewRecord => ({
   base: 'sha-base',
@@ -111,7 +111,7 @@ const facts = (id: string, key: string, finalReview: FinalReviewFact | null): Pr
 })
 const brief = (f: FinalReviewFact | null) => {
   const g = graph([node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], [['a', 'b']])
-  return assembleBriefing({ graph: g, nodeId: 'b', facts: new Map([['p1', facts('p1', 'PROJ-1', f)]]), at: 'now' }).flags.filter((x) => x.nodeId === 'a')
+  return assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'b', facts: new Map([['p1', facts('p1', 'PROJ-1', f)]]), at: 'now' }).flags.filter((x) => x.nodeId === 'a')
 }
 const said = (flags: Array<{ level: string; message: string }>, level: string) => flags.filter((f) => f.level === level).map((f) => f.message)
 
@@ -141,7 +141,7 @@ describe('the briefing reads each upstream build\'s final review', () => {
   it('says nothing of a final review for a project that is no build', () => {
     const g = graph([node('a', 'plan', 'p1'), node('b', 'standard', 'p2')], [['a', 'b']])
     const f = { ...facts('p1', 'PROJ-1', null), mode: 'plan' }
-    const msgs = assembleBriefing({ graph: g, nodeId: 'b', facts: new Map([['p1', f]]), at: 'now' }).flags.map((x) => x.message)
+    const msgs = assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'b', facts: new Map([['p1', f]]), at: 'now' }).flags.map((x) => x.message)
     expect(msgs.some((m) => m.includes('final review'))).toBe(false)
   })
 })

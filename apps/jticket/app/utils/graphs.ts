@@ -64,14 +64,19 @@ export function nodeRepo(graph: Pick<Graph, 'repo'>, node: Pick<GraphNode, 'repo
 /** A codebase path as one spelling: trimmed, no trailing slash. */
 const norm = (r: string) => r.trim().replace(/\/+$/, '')
 
+/** Whether two codebase paths are one codebase — the rule a graph's problems, briefing, run and Move on all read. An unknown ('') path counts as the same. */
+export function sameCodebase(a: string | undefined, b: string | undefined): boolean {
+  return !a?.trim() || !b?.trim() || norm(a) === norm(b)
+}
+
 /**
  * The codebase to name beside a node when it isn't the graph's; '' when it is
  * (or either is unknown). Named as the codebase pickers name it (codebaseLabel:
  * 'owner/name' when `codebases` knows it, else the folder name).
  */
 export function otherCodebase(graphRepo: string, repo: string | undefined, codebases: readonly { path: string; slug?: string }[] = []): string {
-  if (!repo?.trim() || !graphRepo.trim() || norm(repo) === norm(graphRepo)) return ''
-  return codebaseLabel(codebases.find((c) => norm(c.path) === norm(repo)) ?? { path: norm(repo) })
+  if (sameCodebase(graphRepo, repo)) return ''
+  return codebaseLabel(codebases.find((c) => norm(c.path) === norm(repo!)) ?? { path: norm(repo!) })
 }
 
 /**
@@ -477,7 +482,7 @@ export function graphProblems(
   // is never a base, so it doesn't count.
   for (const n of graph.nodes) {
     if (n.mode !== 'standard') continue
-    const ups = upstreamIds(graph, n.id).map((id) => byId.get(id)!).filter((u) => u.mode === 'standard' && !otherCodebase(repoOf(n), repoOf(u)))
+    const ups = upstreamIds(graph, n.id).map((id) => byId.get(id)!).filter((u) => u.mode === 'standard' && sameCodebase(repoOf(n), repoOf(u)))
     if (ups.length > 1) problems.push({ nodeId: n.id, message: `${nameOf(n, projects)} has ${ups.length} builds leading into it (${ups.map((u) => nameOf(u, projects)).join(', ')}) — a build stacks on exactly one upstream build; a graph's run won't start it.` })
   }
 
@@ -863,8 +868,8 @@ export function assembleBriefing(input: {
   stackOn?: string | null
   /** The slot to propose, read on the server (moveOnSlot); kept for build nodes only. */
   slot?: MoveOnSlot | null
-  /** A node's codebase, as the server resolves it (nodeRepoPath). The default reads only a proposed node's own repo or the graph's — a project in another codebase needs this. */
-  repoOf?: (node: GraphNode) => string
+  /** A node's codebase, as the server resolves it (nodeRepoPath) — its project's repo included, so a project in another codebase is never offered as a base. */
+  repoOf: (node: GraphNode) => string
   at: string
 }): Briefing {
   const { graph, facts } = input
@@ -953,9 +958,8 @@ export function assembleBriefing(input: {
   if (node.mode === 'standard') {
     for (const u of builds) rollupFlags(u, false)
     // Only a build in this build's own codebase can be its base.
-    const repoOf = input.repoOf ?? ((n: GraphNode) => nodeRepo(graph, n))
-    const sameCodebase = new Set(ups.filter((u) => !otherCodebase(repoOf(node), repoOf(u))).map((u) => u.id))
-    const stackable = builds.filter((u) => sameCodebase.has(u.nodeId))
+    const ownCodebase = new Set(ups.filter((u) => sameCodebase(input.repoOf(node), input.repoOf(u))).map((u) => u.id))
+    const stackable = builds.filter((u) => ownCodebase.has(u.nodeId))
     const stackOn = input.stackOn !== undefined ? input.stackOn : node.stackOn
     const on = stackOn ? stackable.find((u) => u.nodeId === stackOn) : undefined
     if (stackOn && !on) warn(node.id, 'This build stacks on something that isn\'t a build with a project directly before it in its own codebase — it would start from the default branch.')

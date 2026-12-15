@@ -1,6 +1,6 @@
 import { createError } from 'h3'
 import { describe, expect, it, vi } from 'vitest'
-import { assembleBriefing, type Graph, type GraphNode, type ProjectFacts } from '../app/utils/graphs'
+import { assembleBriefing, nodeRepo, type Graph, type GraphNode, type ProjectFacts } from '../app/utils/graphs'
 import {
   coercePlanReview,
   PLAN_FINDING_ACCEPTANCE,
@@ -240,14 +240,14 @@ describe('the briefing around a plan review node an older graph kept', () => {
   const g = graph([node('p', 'plan', 'pp', { enteredAt: 't' }), node('pr', 'planreview', 'prv', { enteredAt: 't' }), node('b', 'standard', null)], [['p', 'pr'], ['pr', 'b']])
 
   it('before a plan review: the ticket plan, its builds and the spec', () => {
-    const ok = assembleBriefing({ graph: g, nodeId: 'pr', facts: new Map([['pp', facts('pp', 'PROJ-1', 'plan', { plan: { drafts: 5, builds: 2, proposedBuilds: 2, specDoc: 'DOC-4', drafting: false } })]]), at: 'now' })
+    const ok = assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'pr', facts: new Map([['pp', facts('pp', 'PROJ-1', 'plan', { plan: { drafts: 5, builds: 2, proposedBuilds: 2, specDoc: 'DOC-4', drafting: false } })]]), at: 'now' })
     expect(messages(ok)).toEqual(expect.arrayContaining(["PROJ-1 TPROJ-1's ticket plan: 5 drafts across 2 builds (2 still proposed).", "PROJ-1 TPROJ-1's spec is DOC-4."]))
     expect(ok.flags.filter((f) => f.level === 'warning')).toEqual([])
   })
 
   it("before a build after a plan review: that review's verdict and open findings", () => {
     const review = facts('prv', 'PROJ-2', 'planreview', { tickets: { total: 3, done: 1, open: 2, inProgress: [], hitlOpen: [] }, review: { runs: 1, running: false, verdict: 'request-changes', openFindings: 2 } })
-    const b = assembleBriefing({ graph: g, nodeId: 'b', facts: new Map([['prv', review]]), at: 'now' })
+    const b = assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'b', facts: new Map([['prv', review]]), at: 'now' })
     expect(messages(b)).toEqual(expect.arrayContaining(["PROJ-2 TPROJ-2's verdict: changes needed.", 'PROJ-2 TPROJ-2 has 2 findings still open.']))
   })
 })

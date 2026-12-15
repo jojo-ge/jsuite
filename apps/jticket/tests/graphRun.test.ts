@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { CutReason, Graph, GraphNode } from '../app/utils/graphs'
 import {
   buildsBelow,
+  stackableUpstreams,
   coerceGraphRun,
   graphRunBlocker,
   graphRunNodes,
@@ -327,6 +328,10 @@ describe('merge-down: a fix lands where it was reviewed, then goes into every bu
     const g = graph([node('a'), node('b'), node('c'), node('d')], [['a', 'b'], ['a', 'c'], ['b', 'd']])
     const f = facts(fact('a'), fact('b', { repo: '/shop' }), fact('c'), fact('d', { repo: '/shop' }))
     expect(buildsBelow(g, 'a', f).map((n) => n.id)).toEqual(['c'])
+    // One spelling of a codebase is one codebase: a trailing slash is not another (TICK-867).
+    const slash = facts(fact('a'), fact('b', { repo: '/shop' }), fact('c', { repo: `${fact('a').repo}/` }), fact('d', { repo: '/shop' }))
+    expect(buildsBelow(g, 'a', slash).map((n) => n.id)).toEqual(['c'])
+    expect(stackableUpstreams(g, 'c', slash).map((n) => n.id)).toEqual(['a'])
     // A build in another codebase that shipped again owes nothing below it.
     const c = graph([node('a'), node('b', 'standard', { stackOn: null })], [['a', 'b']], run({ startedAt: started }))
     expect(mergeDownsOwed(c, c.run!, facts(shipped('a', '2026-12-08T12:00:00Z'), shipped('b', '2026-12-08T11:00:00Z', { repo: '/shop' })))).toEqual([])

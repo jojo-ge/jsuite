@@ -19,6 +19,7 @@ import {
   graphName,
   graphUrl,
   nodeRepo,
+  sameCodebase,
   graphProblems,
   mergeGraphShape,
   isReviewNodeMode,
@@ -597,7 +598,7 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
     if (node.mode !== 'standard') throw bad('only a build stacks on an upstream')
     if (!on || on.mode !== 'standard' || !upstreamNodes(graph, node.id).some((u) => u.id === on.id)) throw bad('stackOn must name a build directly upstream of this node')
     // A build stacks only on one in its own codebase: a sent one across is refused, a stored one (a graph problem) is dropped.
-    if (nodeRepoPath(store, graph, on) !== nodeRepoPath(store, graph, node)) {
+    if (!sameCodebase(nodeRepoPath(store, graph, on), nodeRepoPath(store, graph, node))) {
       if (body.stackOn !== undefined) throw bad('stackOn names a build in another codebase — a build stacks only on one in its own codebase')
       stackOn = null
     }

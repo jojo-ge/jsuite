@@ -42,7 +42,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/graphRun.test.ts. The server half (the facts,
 // the steps, the tick) is server/utils/graphRun.ts.
-import { CUT_REASON_LABEL, edgeStops, graphLayers, upstreamIds, downstreamIds, type Graph, type GraphNode } from './graphs'
+import { CUT_REASON_LABEL, edgeStops, graphLayers, sameCodebase, upstreamIds, downstreamIds, type Graph, type GraphNode } from './graphs'
 
 // ── The stored shape (graph.run) ────────────────────────────────────────────
 
@@ -351,7 +351,7 @@ export function upstreamBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: st
  */
 export function stackableUpstreams(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string, facts: ReadonlyMap<string, Pick<RunBuildFact, 'repo'>>): GraphNode[] {
   const repo = facts.get(nodeId)?.repo
-  return upstreamBuilds(graph, nodeId).filter((u) => facts.get(u.id)?.repo === repo)
+  return upstreamBuilds(graph, nodeId).filter((u) => sameCodebase(facts.get(u.id)?.repo, repo))
 }
 
 /** The builds directly after a build node, in node order. */
@@ -584,7 +584,7 @@ export function buildsBelow(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: strin
     const next: string[] = []
     for (const id of wave) {
       for (const d of downstreamBuilds(graph, id)) {
-        if (below.has(d.id) || facts.get(d.id)?.repo !== facts.get(id)?.repo) continue
+        if (below.has(d.id) || !sameCodebase(facts.get(d.id)?.repo, facts.get(id)?.repo)) continue
         below.add(d.id)
         next.push(d.id)
       }

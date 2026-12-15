@@ -13,6 +13,7 @@ import {
   mergeGraphShape,
   nodeRepo,
   otherCodebase,
+  sameCodebase,
   moveOnRefusal,
   newReviewNodeRefusal,
   nodeStates,
@@ -306,7 +307,7 @@ describe('a branch several builds share', () => {
   it('flags it before a review as a shared branch', () => {
     const g = graph([node('a', 'standard', 'p1', { enteredAt: 't' }), node('r', 'prreview', 'p2')], [['a', 'r']])
     const f = facts('p1', 'PROJ-46', 'standard', { sharedWith: ['PROJ-47'], slice: { state: 'ok', files: 60, additions: 2000, deletions: 300, base: 'master' } })
-    const msgs = messages(assembleBriefing({ graph: g, nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' }))
+    const msgs = messages(assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' }))
     expect(msgs).toContainEqual(expect.stringContaining('shares its integration branch proj-46-branch with PROJ-47 — it has no slice of its own'))
   })
 })
@@ -342,12 +343,17 @@ describe('assembleBriefing', () => {
     expect(messages(b)).toContainEqual(expect.stringContaining('directly before it in its own codebase'))
     // And no "its work won't be there" for the build in another codebase.
     expect(messages(b).filter((m) => m.includes("PROJ-2 isn't merged"))).toEqual([])
+    // A project in another codebase with no node.repo: resolved through its project, it is never a base.
+    const shop = assembleBriefing({ graph: g, nodeId: 'b', facts: f, repoOf: (n) => nodeRepo(g, n, n.projectId === 'p2' ? { repo: '/x/shop' } : null), at: 'now' })
+    expect(shop.base!.options.map((o) => o.nodeId)).toEqual(['a'])
+    // repoOf is required: a build's briefing has no silent default that ignores the node's project (TICK-867).
+    expect(() => assembleBriefing({ graph: g, nodeId: 'b', facts: f, at: 'now' } as unknown as Parameters<typeof assembleBriefing>[0])).toThrow()
     // Same codebase, the same graph offers both.
-    expect(assembleBriefing({ graph: g, nodeId: 'b', facts: f, at: 'now' }).base!.options.map((o) => o.nodeId)).toEqual(['a', 's'])
+    expect(assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'b', facts: f, at: 'now' }).base!.options.map((o) => o.nodeId)).toEqual(['a', 's'])
   })
   it('is quiet before a review when the build is in order, and states the slice', () => {
     const g = graph([node('a', 'standard', 'p1', { enteredAt: 't' }), node('r', 'prreview', 'p2')], [['a', 'r']])
-    const b = assembleBriefing({ graph: g, nodeId: 'r', facts: new Map([['p1', facts('p1', 'PROJ-1', 'standard')]]), at: 'now' })
+    const b = assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'r', facts: new Map([['p1', facts('p1', 'PROJ-1', 'standard')]]), at: 'now' })
     expect(b.flags.filter((f) => f.level === 'warning')).toEqual([])
     expect(b.upstreams[0]!.project!.slice).toMatchObject({ files: 4 })
     expect(b.incomplete).toBe(false)
@@ -363,7 +369,7 @@ describe('assembleBriefing', () => {
       slice: { state: 'ok', files: 60, additions: 2000, deletions: 300, base: 'main' },
       outcomeDoc: null,
     })
-    const msgs = messages(assembleBriefing({ graph: g, nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' }))
+    const msgs = messages(assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' }))
     for (const want of ['never moved on', 'TICK-9 in progress', '2 open tickets of 5', 'no roll-up PR open', '3 commits behind', '2 unpushed commits', 'no outcome report', 'Moving on creates the review project']) {
       expect(msgs).toContainEqual(expect.stringContaining(want))
     }
@@ -373,7 +379,7 @@ describe('assembleBriefing', () => {
   it('says GitHub could not be asked, and does not wait for it, when gh failed', () => {
     const g = graph([node('a', 'standard', 'p1', { enteredAt: 't' }), node('r', 'prreview', 'p2')], [['a', 'r']])
     const f = facts('p1', 'PROJ-1', 'standard', { rollup: { state: 'unknown', ci: 'unknown', error: 'not a GitHub repo' } })
-    const b = assembleBriefing({ graph: g, nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' })
+    const b = assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' })
     expect(messages(b)).toContainEqual(expect.stringContaining("Couldn't ask GitHub about PROJ-1 TPROJ-1's roll-up PR: not a GitHub repo"))
     expect(b.incomplete).toBe(false)
   })
@@ -381,7 +387,7 @@ describe('assembleBriefing', () => {
   it('says unknown rather than guessing, and marks the briefing incomplete', () => {
     const g = graph([node('a', 'standard', 'p1', { enteredAt: 't' }), node('r', 'prreview', 'p2')], [['a', 'r']])
     const f = facts('p1', 'PROJ-1', 'standard', { rollup: { state: 'unknown', ci: 'unknown' }, slice: { state: 'unknown' } })
-    const b = assembleBriefing({ graph: g, nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' })
+    const b = assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' })
     expect(b.incomplete).toBe(true)
     expect(messages(b)).toContainEqual(expect.stringContaining("GitHub hasn't answered yet"))
     expect(messages(b)).toContainEqual(expect.stringContaining("slice size isn't known yet"))
@@ -391,7 +397,7 @@ describe('assembleBriefing', () => {
   it('says a build has no diff yet instead of showing zeros', () => {
     const g = graph([node('a', 'standard', 'p1', { enteredAt: 't' }), node('r', 'prreview', 'p2')], [['a', 'r']])
     const f = facts('p1', 'PROJ-1', 'standard', { slice: { state: 'none', reason: 'no integration branch yet' } })
-    expect(messages(assembleBriefing({ graph: g, nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' }))).toContainEqual(expect.stringContaining('has no diff yet (no integration branch yet)'))
+    expect(messages(assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'r', facts: new Map([['p1', f]]), at: 'now' }))).toContainEqual(expect.stringContaining('has no diff yet (no integration branch yet)'))
   })
 
   it('before a build: offers the upstream builds as bases and flags stacking past an unmerged sibling', () => {
@@ -405,14 +411,14 @@ describe('assembleBriefing', () => {
       ['p3', facts('p3', 'PROJ-3', 'prreview', { review: { runs: 1, running: false, verdict: 'request-changes', openFindings: 2 }, tickets: { total: 2, done: 0, open: 2, inProgress: [], hitlOpen: [] } })],
       ['p4', facts('p4', 'PROJ-4', 'standard', { integrationBranch: '', tickets: { total: 3, done: 0, open: 3, inProgress: [], hitlOpen: ['TICK-5'] }, blockedOutside: [{ ticket: 'TICK-6', blocker: 'TICK-99' }] })],
     ])
-    const b = assembleBriefing({ graph: g, nodeId: 'c', facts: all, stackOn: 'a', at: 'now' })
+    const b = assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'c', facts: all, stackOn: 'a', at: 'now' })
     expect(b.base).toMatchObject({ stackOn: 'a', branch: 'proj-1-branch', options: [{ nodeId: 'a' }, { nodeId: 'b' }] })
     const msgs = messages(b)
     for (const want of ['#7 has failing checks', "stacks on PROJ-1 while PROJ-2 isn't merged", 'verdict: changes needed', '2 findings still open', 'base to proj-1-branch', 'TICK-5', 'TICK-6 is blocked by TICK-99, outside this graph']) {
       expect(msgs).toContainEqual(expect.stringContaining(want))
     }
     // No stack: every unmerged upstream build is missing from the default branch.
-    const flat = messages(assembleBriefing({ graph: g, nodeId: 'c', facts: all, stackOn: null, at: 'now' }))
+    const flat = messages(assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'c', facts: all, stackOn: null, at: 'now' }))
     expect(flat.filter((m) => m.includes('starts from the default branch'))).toHaveLength(2)
   })
 
@@ -422,7 +428,7 @@ describe('assembleBriefing', () => {
       ['p1', facts('p1', 'PROJ-1', 'standard', { rollup: { state: 'open', number: 3, ci: 'passed' } })],
       ['p2', facts('p2', 'PROJ-2', 'standard', { integrationBranch: 'own', integrationBase: '' })],
     ])
-    expect(messages(assembleBriefing({ graph: g, nodeId: 'b', facts: all, stackOn: 'a', at: 'now' }))).toContainEqual(expect.stringContaining("already has its integration branch (from the default branch) — moving on won't change its base"))
+    expect(messages(assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'b', facts: all, stackOn: 'a', at: 'now' }))).toContainEqual(expect.stringContaining("already has its integration branch (from the default branch) — moving on won't change its base"))
   })
 })
 
@@ -560,7 +566,7 @@ describe('a research node', () => {
 
   it('the briefing after finished research names its findings and outcome, with no warning', () => {
     const g = graph([node('r', 'research', 'p0', { enteredAt: 't' }), node('p', 'plan', 'p1')], [['r', 'p']])
-    const b = assembleBriefing({ graph: g, nodeId: 'p', facts: new Map([['p0', researchFacts(research())]]), at: 'now' })
+    const b = assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'p', facts: new Map([['p0', researchFacts(research())]]), at: 'now' })
     expect(b.flags.filter((f) => f.level === 'warning')).toEqual([])
     expect(b.upstreams[0]).toMatchObject({ mode: 'research', type: 'Research', project: { research: { instruction: 'Write a plan project.' } } })
     expect(messages(b)).toContainEqual("PROJ-9 TPROJ-9's findings: DOC-7.")
@@ -580,7 +586,7 @@ describe('a research node', () => {
         { key: 'TICK-4', title: 'Q4', why: 'no-findings' },
       ],
     })
-    const b = assembleBriefing({ graph: g, nodeId: 'b', facts: new Map([['p0', researchFacts(r, { auto: true, tickets: { total: 4, done: 2, open: 1, inProgress: ['TICK-2'], hitlOpen: [] } })]]), at: 'now' })
+    const b = assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'b', facts: new Map([['p0', researchFacts(r, { auto: true, tickets: { total: 4, done: 2, open: 1, inProgress: ['TICK-2'], hitlOpen: [] } })]]), at: 'now' })
     const warnings = b.flags.filter((f) => f.level === 'warning').map((f) => f.message)
     expect(warnings).toEqual(expect.arrayContaining([
       expect.stringContaining('research run is still on'),
@@ -600,14 +606,14 @@ describe('a research node', () => {
 
   it('warns while the outcome session is out, instead of "no outcome yet"', () => {
     const g = graph([node('r', 'research', 'p0', { enteredAt: 't' }), node('p', 'plan', 'p1')], [['r', 'p']])
-    const msgs = messages(assembleBriefing({ graph: g, nodeId: 'p', facts: new Map([['p0', researchFacts(research({ outcomes: [], outcomeRunning: true }))]]), at: 'now' }))
+    const msgs = messages(assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'p', facts: new Map([['p0', researchFacts(research({ outcomes: [], outcomeRunning: true }))]]), at: 'now' }))
     expect(msgs).toContainEqual(expect.stringContaining('outcome session is still out'))
     expect(msgs.some((m) => m.includes('no outcome yet'))).toBe(false)
   })
 
   it('the briefing before a proposed research node says moving on creates it', () => {
     const g = graph([node('r', 'research', null, { title: 'Rate limits' })], [])
-    const b = assembleBriefing({ graph: g, nodeId: 'r', facts: new Map(), at: 'now' })
+    const b = assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'r', facts: new Map(), at: 'now' })
     expect(b.node).toMatchObject({ mode: 'research', type: 'Research', proposed: true })
     expect(messages(b)).toContainEqual('Moving on creates the research project.')
     expect(b.base).toBeNull()
@@ -669,11 +675,11 @@ describe('why a build is cut from the one before it', () => {
   it('says the cut in the briefing — a stop as a warning, the others as info', () => {
     const g = graph([node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', 'p2')], [['a', 'b']])
     g.edges[0] = { from: 'a', to: 'b', reason: 'verify', why: 'the username backfill must be seen on production' }
-    const b = assembleBriefing({ graph: g, nodeId: 'b', facts: new Map(), at: 'now' })
+    const b = assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'b', facts: new Map(), at: 'now' })
     expect(b.upstreams[0]!.cut).toEqual({ reason: 'verify', why: 'the username backfill must be seen on production', stops: true })
     expect(b.flags.find((f) => f.message.startsWith('Cut from'))).toMatchObject({ level: 'warning' })
     g.edges[0] = { from: 'a', to: 'b', reason: 'improvement', why: '' }
-    expect(assembleBriefing({ graph: g, nodeId: 'b', facts: new Map(), at: 'now' }).flags.find((f) => f.message.startsWith('Cut from'))).toMatchObject({ level: 'info' })
+    expect(assembleBriefing({ graph: g, repoOf: (n) => nodeRepo(g, n), nodeId: 'b', facts: new Map(), at: 'now' }).flags.find((f) => f.message.startsWith('Cut from'))).toMatchObject({ level: 'info' })
   })
   it('calls a build two builds lead into a problem: no joins', () => {
     const g = graph([node('a', 'standard'), node('b', 'standard'), node('c', 'standard')], [['a', 'c'], ['b', 'c']])
@@ -689,6 +695,13 @@ describe('a node\'s codebase (TICK-853)', () => {
     expect(nodeRepo({ repo: '/g' }, {}, { repo: '' })).toBe('/g')
   })
 
+  it('sameCodebase is the one same-codebase rule: one spelling, unknown counts as the same (TICK-867)', () => {
+    expect(sameCodebase('/r', '/r/')).toBe(true)
+    expect(sameCodebase(' /r', '/r')).toBe(true)
+    expect(sameCodebase('/r', '/shop')).toBe(false)
+    expect(sameCodebase('/r', '')).toBe(true)
+    expect(sameCodebase(undefined, '/r')).toBe(true)
+  })
   it('otherCodebase names the folder only when it isn\'t the graph\'s', () => {
     expect(otherCodebase('/r', '/r')).toBe('')
     expect(otherCodebase('/r', '/r/')).toBe('')
