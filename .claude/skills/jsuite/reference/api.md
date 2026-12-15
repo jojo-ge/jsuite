@@ -143,7 +143,8 @@ enteredNote, enteredBriefing, stackOn}`, an edge `{from, to}` (node ids,
 acyclic). A project sits in at most one node of one graph; deleting it turns
 its node back into a proposed one. `:id` takes the graph's id, its key (any
 case), a member project's key, or an old `G-PROJ-n`.
-- `GET /api/graphs?repo=` — newest first; each node with its project, ticket
+- `GET /api/graphs?repo=` — newest first, every graph the codebase holds (the
+  graph's own or any node's codebase); each node with its project, ticket
   counts, `running`, `outcomeDoc`, `state` (`proposed` · `waiting` · `ready` ·
   `entered` · `finished`) and `layer`. `GET /api/graphs/:id` adds each build
   node's `slice` (`ok` with files/additions/deletions, `none`, or `unknown`
@@ -187,7 +188,8 @@ case), a member project's key, or an old `G-PROJ-n`.
   (a hold, a fork left unstarted, a build that ended without a push),
   `{mergeDown: nodeId}` (every build below takes it in, is gated in full and
   pushed once green; works with the run off). Any other field is a 400.
-  `GET /api/graph-runs?repo=` lists the graphs whose run is on or merging down.
+  `GET /api/graph-runs?repo=` lists the graphs whose run is on or merging down
+  (`repo` matched as on `GET /api/graphs`).
 - **Decision register** — per codebase, key `REG-n`: `GET
   /api/repos/register?repo=` → `{repo, entries, markdown}`; `POST` `{kind?:
   risk | scoping | gate | other, statement, why?, source?}` → 201 `{entry,
