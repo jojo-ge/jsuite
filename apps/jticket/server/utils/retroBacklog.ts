@@ -21,7 +21,7 @@ import {
   type RetroFindingView,
 } from '../../app/utils/retroBacklog'
 import { mintTicket } from './reviewTickets'
-import { expandHome } from './github'
+import { codebasePath } from '../../app/utils/codebasePath'
 import { findByRef } from './ids'
 import { cleanLabels, isFinishedStatus, newId, nextKey, type Project, type Store, type Ticket } from './store'
 
@@ -56,7 +56,7 @@ export interface RecordedSightings {
  */
 export function recordSightings(store: Store, project: Pick<Project, 'id' | 'key' | 'repo'>, findings: RetroFinding[], ts: string): RecordedSightings {
   const out: RecordedSightings = { created: [], seenAgain: [] }
-  const repo = expandHome(project.repo ?? '')
+  const repo = codebasePath(project.repo ?? '')
   const backlog = backlogOf(store)
   const ofRepo = repo ? backlog.filter((e) => e.repo === repo).map((entry) => ({ entry, status: statusOf(store, entry) })) : []
   /** Entries this report landed on — once each. */
@@ -173,7 +173,7 @@ export function fileRetroTicket(
   if (body.agency !== undefined && body.agency !== 'afk' && body.agency !== 'hitl') return { ok: false, status: 400, error: 'agency is afk (agents pick the ticket up) or hitl (a human looks first)' }
   const project = findByRef(store.projects, body.project.trim())
   if (!project) return { ok: false, status: 404, error: `project ${body.project} not found` }
-  if (expandHome(project.repo ?? '') !== entry.repo) return { ok: false, status: 400, error: `${project.key} is in another codebase — ${entry.key} was reported in ${entry.repo}` }
+  if (codebasePath(project.repo ?? '') !== entry.repo) return { ok: false, status: 400, error: `${project.key} is in another codebase — ${entry.key} was reported in ${entry.repo}` }
   const blocked = retroTicketTargetBlocker(project)
   if (blocked) return { ok: false, status: 409, error: blocked }
   const status = statusOf(store, entry)

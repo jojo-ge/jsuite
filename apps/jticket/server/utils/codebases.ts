@@ -6,12 +6,12 @@
 // expands to. These helpers make that one rule — and the `?repo=` query param
 // the list endpoints accept — canonical.
 import type { Project, Store } from './store'
-import { expandHome } from './github'
+import { codebasePath } from '../../app/utils/codebasePath'
 import { coerceVerifyCeiling, type VerifyCeiling } from '../../app/utils/runPlan'
 
 /** The membership rule: a project's repo, resolved — '' when unset. */
 export function projectRepoPath(p: Project): string {
-  return p.repo.trim() ? expandHome(p.repo) : ''
+  return codebasePath(p.repo)
 }
 
 /** The project's codebase's verifyCeiling — 'full' when it has no codebase or never set one. */
@@ -28,7 +28,7 @@ export function verifyCeilingFor(store: Store, p: Project): VerifyCeiling {
 export function resolveRepoParam(store: Store, raw: unknown): string {
   const s = String(raw ?? '').trim()
   if (!s) return ''
-  if (s.startsWith('/') || s.startsWith('~')) return expandHome(s)
+  if (s.startsWith('/') || s.startsWith('~')) return codebasePath(s)
   return store.repos.find((r) => r.slug === s)?.path ?? s
 }
 

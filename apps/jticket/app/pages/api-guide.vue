@@ -94,7 +94,7 @@ const endpoints = [
   { m: 'POST', p: '/api/tickets/:id/comments', d: 'Add a comment { author, body }' },
   { m: 'DELETE', p: '/api/tickets/:id/comments/:cid', d: 'Delete one comment' },
   { m: 'POST', p: '/api/import', d: 'Bulk-create a whole breakdown at once' },
-  { m: 'GET', p: '/api/graphs?repo=', d: 'Stored graphs of research, plan, build and review projects: key G-n, name, nodes (mode, project, state, layer, tickets, outcomeDoc), edges, problems' },
+  { m: 'GET', p: '/api/graphs?repo=', d: 'Stored graphs of research, plan, build and review projects (?repo= lists every graph the codebase holds — its own or any node\'s): key G-n, name, nodes (mode, project, state, layer, tickets, outcomeDoc), edges, problems' },
   { m: 'POST', p: '/api/graphs', d: '{title, repo, description?, nodes?, edges?} → {graph, problems}' },
   { m: 'GET', p: '/api/graphs/:id', d: 'One graph — by id, key (G-n, any case) or the key of a project in it; adds each build node\'s slice size and the briefing each node was entered with' },
   { m: 'PATCH', p: '/api/graphs/:id', d: '{title?, description?, repo?} — rename' },

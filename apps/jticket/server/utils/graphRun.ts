@@ -30,7 +30,7 @@ import {
   mergeDownsOwed,
   newGraphRun,
   runNodeOf,
-  upstreamBuilds,
+  stackableUpstreams,
   type GraphRun,
   type GraphRunHoldReason,
   type GraphRunNode,
@@ -44,12 +44,11 @@ import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'
 import { notifyNow } from './notify'
 import { MERGE_STALL_MS, newAutoLoop, shipBlocker, sweepOutGate } from '../../app/utils/autoLoop'
-import { guideSlotVar } from '../../app/utils/fleetSlots'
 import { mergeProjectVars } from '../../app/utils/projectVars'
 import { heldFromAgents } from '../../app/utils/prompts'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { advanceAutoLoop, autoModeBlocker, herdrAgents, integrationTip, mergeReportInstruction, runPlanProblems, setAutoMode } from './autoLoop'
-import { buildSlot, enterGraphNode, findGraph, findGraphNode, guideOf, projectOfNode } from './graphs'
+import { buildSlot, enterGraphNode, findGraph, findGraphNode, nodeRepoPath, projectOfNode, slotVarOf } from './graphs'
 import { projectRepoPath, verifyCeilingFor } from './codebases'
 import type { VerifyCeiling } from '../../app/utils/runPlan'
 import { dispatchMergeSession } from './herdrDispatch'
@@ -74,17 +73,16 @@ export const GRAPH_RUN_PLAN_RIDER =
 
 // ── Facts ───────────────────────────────────────────────────────────────────
 
-/** The variable the graph's codebase reads a slot from ('' = it has no slots). */
-export const graphSlotVar = (store: Store, graph: Graph): string => guideSlotVar(guideOf(store, graph))
-
 /** Every build node's project as the run reads it — the store alone, no git, so a tick that acts on nothing costs nothing. */
 export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildFact> {
-  const slotVar = graphSlotVar(store, graph)
   const facts = new Map<string, RunBuildFact>()
   for (const node of buildNodesInOrder(graph)) {
     const p = projectOfNode(store, node)
+    // Each build reads its slot variable from its own codebase's worktree guide.
+    const repo = nodeRepoPath(store, graph, node)
+    const slotVar = slotVarOf(store, repo)
     if (!p) {
-      facts.set(node.id, { nodeId: node.id, key: '', title: node.title, entered: false, done: false, tickets: { total: 0, open: [], afkOpen: 0 }, auto: { enabled: false, paused: '', pausedDetail: '', waitingOnYou: false }, shipped: null, ended: '', branch: '', slot: '', planReady: false, planBuilding: false })
+      facts.set(node.id, { nodeId: node.id, key: '', title: node.title, entered: false, done: false, tickets: { total: 0, open: [], afkOpen: 0 }, auto: { enabled: false, paused: '', pausedDetail: '', waitingOnYou: false }, shipped: null, ended: '', branch: '', repo, slotVar, slot: '', planReady: false, planBuilding: false })
       continue
     }
     const mine = store.tickets.filter((t) => t.projectId === p.id && !isDraftTicket(t))
@@ -113,6 +111,8 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
       shipped: auto?.shipped ? { at: auto.shipped.at, ok: auto.shipped.ok, why: auto.shipped.why, url: auto.shipped.url } : null,
       ended: !auto?.enabled ? (auto?.ended?.reason ?? '') : '',
       branch: p.integrationBranch.trim(),
+      repo,
+      slotVar,
       slot: slotVar ? (p.vars?.[slotVar] ?? '').trim() : '',
       planReady,
       planBuilding: !!p.runPlanBuild,
@@ -133,13 +133,13 @@ export interface GraphRunView {
   plannedStops: Array<{ nodeId: string; name: string; reason: 'verify' | 'risk'; why: string }>
   /** Why Start is refused ('' = it would start). */
   blocked: string
-  /** The codebase's slot variable ('' = no slots: every fork starts). */
+  /** A slot variable its builds' codebases read ('' = none of them has slots: every fork starts). Each build reads its own codebase's. */
   slotVar: string
 }
 
 export function graphRunView(store: Store, graph: Graph): GraphRunView {
-  const slotVar = graphSlotVar(store, graph)
-  const nodes = graphRunNodes(graph, graph.run, runBuildFacts(store, graph), { slotVar })
+  const facts = runBuildFacts(store, graph)
+  const nodes = graphRunNodes(graph, graph.run, facts)
   return {
     graph: { id: graph.id, key: graph.key, title: graph.title },
     on: !!graph.run?.enabled,
@@ -152,7 +152,7 @@ export function graphRunView(store: Store, graph: Graph): GraphRunView {
       .filter((x): x is { e: (typeof graph.edges)[number]; n: GraphRunNodeView } => !!x.n && x.n.state !== 'shipped' && x.n.state !== 'running')
       .map(({ e, n }) => ({ nodeId: n.nodeId, name: n.projectKey ?? n.title, reason: e.reason as 'verify' | 'risk', why: e.why })),
     blocked: graphRunBlocker(graph, nodes),
-    slotVar,
+    slotVar: [...facts.values()].find((f) => f.slotVar)?.slotVar ?? '',
   }
 }
 
@@ -217,7 +217,8 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
     const node = nodeOf(body.mergeDown)
     const from = projectOfNode(store, node)
     if (!from) throw conflict(`${node.title || 'That build'} has no project yet — nothing to merge down`)
-    const below = buildsBelow(graph, node.id)
+    const facts = runBuildFacts(store, graph)
+    const below = buildsBelow(graph, node.id, facts)
     if (!below.length) throw conflict(`no build comes after ${from.key} — nothing to merge it down into`)
     const run = (graph.run ??= { ...newGraphRun(at, 'runplan'), enabled: false, ended: null })
     const marked: string[] = []
@@ -226,7 +227,7 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
       if (!p?.integrationBranch.trim()) continue
       const rn = runNodeOf(run, b.id)
       if (rn.mergeDown) continue
-      const up = upstreamBuilds(graph, b.id)[0]
+      const up = stackableUpstreams(graph, b.id, facts)[0]
       rn.mergeDown = { from: (up && projectOfNode(store, up)?.key) || from.key, at, step: 'owed', sweep: '' }
       rn.hold = null
       marked.push(p.key)
@@ -291,7 +292,7 @@ async function startTick(graphId: string): Promise<void> {
   const store = loadStore()
   const graph = store.graphs.find((g) => g.id === graphId)
   if (!graph?.run?.enabled) return
-  const views = graphRunNodes(graph, graph.run, runBuildFacts(store, graph), { slotVar: graphSlotVar(store, graph) })
+  const views = graphRunNodes(graph, graph.run, runBuildFacts(store, graph))
   for (const view of views) {
     // A hold the rules found (no tickets, no branch to cut from, a plan session that left no plan) is written down once.
     if (view.step?.kind === 'hold' && !graph.run.nodes[view.nodeId]?.hold) holdNode(graphId, view.nodeId, view.step.reason, view.step.detail)
@@ -327,8 +328,8 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
         const fresh = store.projects.find((p) => p.id === project.id)
         if (fresh) applyCut(fresh, answer.record, at())
         const node = graph.nodes.find((n) => n.id === nodeId)
-        const up = upstreamBuilds(graph, nodeId)[0]
-        if (node && up && !node.stackOn) node.stackOn = up.id
+        // Only a build in its own codebase is a base: one cut from its default branch stacks on nothing.
+        if (node && step.stackOn && !node.stackOn) node.stackOn = step.stackOn
         // Cut from the upstream's tip: there is nothing more to take in.
         const rn = runNodeOf(run, nodeId)
         rn.syncedAt = at()
@@ -420,7 +421,8 @@ function syncProblem(key: string, answer: Awaited<ReturnType<typeof syncIntegrat
 
 /**
  * A build's slot: the one its upstream holds (the main line keeps one slot
- * down the whole graph), else the first free or idle one. With none free, the
+ * down the whole graph, within one codebase), else the first free or idle one
+ * of its own codebase. With none free, the
  * main line is held for the operator; a fork is left unstarted and nobody
  * waits on it. A codebase whose slots jTicket can't read starts the build
  * with none, as Move on does.
@@ -428,7 +430,7 @@ function syncProblem(key: string, answer: Awaited<ReturnType<typeof syncIntegrat
 async function giveSlot(graphId: string, nodeId: string, step: Extract<GraphRunStep, { kind: 'slot' }>): Promise<void> {
   const got = load(graphId, nodeId)
   if (!got?.project) return
-  const slotVar = graphSlotVar(got.store, got.graph)
+  const slotVar = slotVarOf(got.store, nodeRepoPath(got.store, got.graph, got.node))
   const offer = step.inherit ? null : await buildSlot(got.store, got.graph, got.node)
   updateRun(graphId, (run, graph, store) => {
     const project = projectOfNode(store, graph.nodes.find((n) => n.id === nodeId)!)
@@ -477,7 +479,7 @@ function endIfComplete(graphId: string): void {
   const notices: Notice[] = []
   updateRun(graphId, (run, graph, store) => {
     if (!run.enabled) return false
-    const nodes = graphRunNodes(graph, run, runBuildFacts(store, graph), { slotVar: graphSlotVar(store, graph) })
+    const nodes = graphRunNodes(graph, run, runBuildFacts(store, graph))
     const path = graphUrl(graph.key)
     const notice = (title: string, body: string, attention: boolean, nodeId = ''): Notice => ({
       category: attention ? 'waiting' : 'run',
@@ -541,11 +543,12 @@ async function mergeDownTick(graphId: string): Promise<void> {
   const store = loadStore()
   const graph = store.graphs.find((g) => g.id === graphId)
   if (!graph?.run) return
+  const facts = runBuildFacts(store, graph)
   for (const node of buildNodesInOrder(graph)) {
     const rn = graph.run.nodes[node.id]
     if (!rn?.mergeDown || rn.hold) continue
     // Top down: a build takes its upstream in only once the upstream has taken its own.
-    const up = upstreamBuilds(graph, node.id)[0]
+    const up = stackableUpstreams(graph, node.id, facts)[0]
     if (up && graph.run.nodes[up.id]?.mergeDown) continue
     const project = projectOfNode(store, node)
     const upProject = up ? projectOfNode(store, up) : undefined

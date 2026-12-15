@@ -17,6 +17,7 @@ import { isMonitorProject } from '~/utils/monitors'
 import { isResearchProject } from '~/utils/research'
 import type { FleetRecord, FleetRecordState } from '~/utils/fleet'
 import type { VerifyCeiling } from '~/utils/runPlan'
+import { codebaseLabel } from '~/utils/codebaseLabel'
 
 // A codebase's worktree guide and links — see server/utils/worktrees.ts.
 export interface WorktreeGuide {
@@ -124,12 +125,7 @@ export function useCodebase() {
     if (row) row.verifyCeiling = res.verifyCeiling
   }
 
-  // 'owner/name' when known, else the folder name — same rule as the project
-  // form's repo chips.
-  function label(c?: { slug?: string; path?: string } | null): string {
-    if (!c?.path) return 'Codebase'
-    return c.slug || c.path.split('/').filter(Boolean).pop() || c.path
-  }
+  const label = codebaseLabel
 
   // Selecting a codebase is also what guarantees its TODO project exists —
   // get-or-create is idempotent, so re-selecting is harmless. Both calls are

@@ -4,6 +4,6 @@
 // idempotent, safe to re-run. Body: {} or { force: true } to rebuild every
 // ended run's snapshot.
 export default defineEventHandler(async (event) => {
-  const body = (await readBody<{ force?: boolean }>(event).catch(() => ({}))) ?? {}
+  const body: { force?: boolean } = (await readBody<{ force?: boolean }>(event).catch(() => null)) ?? {}
   return captureHarness(loadStore(), { force: body.force === true })
 })

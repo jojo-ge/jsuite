@@ -143,7 +143,8 @@ enteredNote, enteredBriefing, stackOn}`, an edge `{from, to}` (node ids,
 acyclic). A project sits in at most one node of one graph; deleting it turns
 its node back into a proposed one. `:id` takes the graph's id, its key (any
 case), a member project's key, or an old `G-PROJ-n`.
-- `GET /api/graphs?repo=` — newest first; each node with its project, ticket
+- `GET /api/graphs?repo=` — newest first, every graph the codebase holds (the
+  graph's own or any node's codebase); each node with its project, ticket
   counts, `running`, `outcomeDoc`, `state` (`proposed` · `waiting` · `ready` ·
   `entered` · `finished`) and `layer`. `GET /api/graphs/:id` adds each build
   node's `slice` (`ok` with files/additions/deletions, `none`, or `unknown`
@@ -154,22 +155,32 @@ case), a member project's key, or an old `G-PROJ-n`.
 - `PUT /api/graphs/:id {nodes, edges}` — the whole shape, saved as sent (a node
   without a known id is new; entered records are kept) → `{graph, problems:
   [{nodeId, message}]}`: a cycle, a project in two nodes or graphs, a `stackOn`
-  that isn't a direct upstream build. **No new review or plan-review node**:
+  that isn't a direct upstream build or is in another codebase (the message
+  names both codebases). **No new review or plan-review node**:
   a save that adds one — a new node of mode `prreview` or `planreview`, or a
   proposed one given a project — is a 400 with nothing stored, whichever
   route made it (PUT, create, add a node, the ticket-plan graph, a run-plan
   split; `newReviewNodeRefusal` in `app/utils/graphs.ts`). A build is
   reviewed whole by its own run's final review instead. An older graph's
   review nodes (G-2's among them) load, draw and save unchanged.
-- `POST /api/graphs/:id/nodes` — `{projectId}` or `{mode, title, note?}`, plus
+- `POST /api/graphs/:id/nodes` — `{projectId}` (a project of any codebase) or
+  `{mode, title, note?, repo?}`, plus
   `after?: [nodeId]`, `stackOn?` and `cut?: {reason, why?}` → 201 `{node,
   graph, problems}`. `cut` is why the node is a build of its own, kept on its
   `after` edges: `reason` one of `depends`, `improvement`, `verify`, `risk`
-  (anything else is a 400).
+  (anything else is a 400). A node can live in another codebase than the
+  graph's: a proposed node's `repo` (expanded like the graph's, kept by a
+  `PUT`, which drops it on a node with a project: that takes its project's) is where
+  Move on creates its project, and a deleted project leaves its node in its
+  codebase; every node in the view carries its `repo` — its project's, else
+  its own, else the graph's (`nodeRepo`).
 - **Edges** are `{from, to, reason, why}`. `reason` (`''` = not said) is why
   the later build is cut from the earlier one; `verify` and `risk` are where a
   graph's run stops. A `PUT` edge sent without `reason`/`why` keeps the ones
-  it has. A build with two upstream builds (a join) is a `problems` entry.
+  it has. A build with two upstream builds in its own codebase (a join) is a
+  `problems` entry. Across codebases an edge passes work and orders a graph's
+  run, nothing more: no `stackOn`, cut, sync or merge-down follows it
+  (`stackableUpstreams` in `app/utils/graphRun.ts`).
 - **Graph runs** — `GET /api/graphs/:id/run` → `{graph, on, run, nodes,
   summary: {total, shipped, running, needsYou, complete}, plannedStops,
   blocked, slotVar}`; each node `{nodeId, projectKey, title, state, why, stops,
@@ -180,8 +191,12 @@ case), a member project's key, or an old `G-PROJ-n`.
   `{continue: nodeId}` (409 unless that build is `stopped`), `{retry: nodeId}`
   (a hold, a fork left unstarted, a build that ended without a push),
   `{mergeDown: nodeId}` (every build below takes it in, is gated in full and
-  pushed once green; works with the run off). Any other field is a 400.
-  `GET /api/graph-runs?repo=` lists the graphs whose run is on or merging down.
+  pushed once green; works with the run off — never reaching a build in
+  another codebase). A build whose upstream build is in another codebase
+  waits for it to ship, then is cut from its own default branch, stacked on
+  nothing. Any other field is a 400.
+  `GET /api/graph-runs?repo=` lists the graphs whose run is on or merging down
+  (`repo` matched as on `GET /api/graphs`).
 - **Decision register** — per codebase, key `REG-n`: `GET
   /api/repos/register?repo=` → `{repo, entries, markdown}`; `POST` `{kind?:
   risk | scoping | gate | other, statement, why?, source?}` → 201 `{entry,
@@ -195,7 +210,8 @@ case), a member project's key, or an old `G-PROJ-n`.
   its verdict, open findings, and `stale` when reviewed at an older head — none
   yet warns), integration branch behind/unpushed, outcome doc,
   slice size, and `cut` (`{reason, why, stops}` — why the node is cut from that
-  upstream); a build's base and stack options. `flags` (`warning`|`info`) only
+  upstream); a build's base and stack options — upstream builds in its own
+  codebase only. `flags` (`warning`|`info`) only
   warn — a cut a run stops on, stacking on one upstream while another is
   unmerged, tickets blocked from outside the graph. `incomplete: true` means a
   GitHub/git read timed out — ask again. A **research** upstream's facts carry
@@ -217,8 +233,11 @@ case), a member project's key, or an old `G-PROJ-n`.
   proposed review or plan-review node an older graph still holds (409,
   `moveOnRefusal`; one that already has its project can still be entered).
   Creates a proposed node's project (a Research node: an empty research
-  project in the graph's codebase, the note as its brief), sets a build's
-  `integrationBase` from `stackOn` when it has no integration branch yet,
+  project in the node's codebase — its `repo`, else the graph's — the note as
+  its brief; a build likewise), sets a build's
+  `integrationBase` from `stackOn` when it has no integration branch yet (a
+  `stackOn` sent naming a build in another codebase is a 400; a stored one is
+  dropped),
   stamps `enteredAt` and keeps the briefing → `{graph, node, project, created,
   briefing, slot, flags}`. `slot` (a build): the slot the human confirmed from
   the briefing's `slot` proposal, checked against the slots it offered and set

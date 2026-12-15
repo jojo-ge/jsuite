@@ -25,6 +25,8 @@
 // Pure: no Nuxt, no I/O — tests/graphs.test.ts. The facts a briefing reads are
 // gathered by server/utils/graphs.ts and handed in already fetched.
 import { OUTCOME_LABEL } from './autoLoop'
+import { codebaseLabel } from './codebaseLabel'
+import { codebasePath } from './codebasePath'
 import { finalReviewSummary, staleLine, type FinalReviewFact } from './finalReview'
 import { projectTypeLabel } from './projectType'
 import type { OutcomeFinding, OutcomeMissing, OutcomeProduct } from './researchOutcome'
@@ -51,6 +53,36 @@ export interface GraphNode {
   enteredBriefing: unknown | null
   /** Build nodes: the upstream node this build stacks on; null = the default branch. */
   stackOn: string | null
+  /** A proposed node's own codebase, when it isn't the graph's (absent = the graph's). A real node's codebase is its project's: nodeRepo. */
+  repo?: string
+}
+
+/** A node's codebase: its project's repo, else the node's own, else the graph's ('' = none). */
+export function nodeRepo(graph: Pick<Graph, 'repo'>, node: Pick<GraphNode, 'repo'>, project?: { repo?: string } | null): string {
+  return project?.repo || node.repo || graph.repo
+}
+
+/**
+ * A node's codebase as the server resolves it (nodeRepoPath: its project's repo
+ * included, `~` expanded) — the one node-codebase input graphProblems,
+ * assembleBriefing and readyingBuilds take (graphRun reads RunBuildFact.repo,
+ * built from the same rule). Compare two only through sameCodebase.
+ */
+export type NodeRepoOf = (node: GraphNode) => string
+
+/** Whether two codebase paths are one codebase — the rule a graph's problems, briefing, run and Move on all read. An unknown ('') path counts as the same. */
+export function sameCodebase(a: string | undefined, b: string | undefined): boolean {
+  return !a?.trim() || !b?.trim() || codebasePath(a) === codebasePath(b)
+}
+
+/**
+ * The codebase to name beside a node when it isn't the graph's; '' when it is
+ * (or either is unknown). Named as the codebase pickers name it (codebaseLabel:
+ * 'owner/name' when `codebases` knows it, else the folder name).
+ */
+export function otherCodebase(graphRepo: string, repo: string | undefined, codebases: readonly { path: string; slug?: string }[] = []): string {
+  if (sameCodebase(graphRepo, repo)) return ''
+  return codebaseLabel(codebases.find((c) => codebasePath(c.path) === codebasePath(repo!)) ?? { path: codebasePath(repo!) })
 }
 
 /**
@@ -149,6 +181,7 @@ export function coerceGraphNode(raw: any): GraphNode | null {
     enteredNote: str(raw.enteredNote),
     enteredBriefing: raw.enteredBriefing ?? null,
     stackOn: strOrNull(raw.stackOn),
+    ...(codebasePath(str(raw.repo)) ? { repo: codebasePath(str(raw.repo)) } : {}),
   }
 }
 
@@ -190,7 +223,7 @@ export function coerceGraph(raw: any): Graph | null {
     key: str(raw.key),
     title: str(raw.title),
     description: str(raw.description),
-    repo: str(raw.repo),
+    repo: codebasePath(str(raw.repo)),
     nodes,
     edges: cleanEdges(raw.edges, new Set(nodes.map((n: GraphNode) => n.id))),
     run: coerceGraphRun(raw.run),
@@ -203,7 +236,8 @@ export function coerceGraph(raw: any): Graph | null {
  * A whole-shape save (PUT /api/graphs/:id): the nodes and edges as sent,
  * merged onto the stored graph. A node without an id (or with one the graph
  * doesn't have) is new and gets `mint()`. What the shape owns is mode,
- * project, title, note and stackOn; the entered record (enteredAt, its note and
+ * project, title, note, stackOn and repo (saveGraphShape drops it on a node
+ * whose project resolves); the entered record (enteredAt, its note and
  * briefing) is only ever written by Move on, so it is kept from the stored
  * node — and dropped when the node now names a different project. Edges to
  * nodes not in the shape are left out and reported.
@@ -224,6 +258,7 @@ export function mergeGraphShape(
     used.add(id)
     const projectId = 'projectId' in (r as any) ? strOrNull((r as any).projectId) : (prev?.projectId ?? null)
     const keepEntered = prev && prev.projectId === projectId
+    const repo = 'repo' in (r as any) ? codebasePath(str((r as any).repo)) : (prev?.repo ?? '')
     nodes.push({
       id,
       mode: coerceNodeMode((r as any).mode ?? prev?.mode),
@@ -234,6 +269,7 @@ export function mergeGraphShape(
       enteredAt: keepEntered ? prev.enteredAt : null,
       enteredNote: keepEntered ? prev.enteredNote : '',
       enteredBriefing: keepEntered ? prev.enteredBriefing : null,
+      ...(repo ? { repo } : {}),
     })
   }
   const ids = new Set(nodes.map((n) => n.id))
@@ -297,14 +333,17 @@ export function moveOnRefusal(node: { mode: string; proposed: boolean }): string
 
 // ── Lookups ─────────────────────────────────────────────────────────────────
 
+/** What walking the shape reads: node ids and edges. A GraphView passes too. */
+export type GraphShape = { nodes: Array<Pick<GraphNode, 'id'>>; edges: Array<Pick<GraphEdge, 'from' | 'to'>> }
+
 /** The nodes with an edge into `nodeId`, in node order. */
-export function upstreamIds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): string[] {
+export function upstreamIds(graph: GraphShape, nodeId: string): string[] {
   const from = new Set(graph.edges.filter((e) => e.to === nodeId).map((e) => e.from))
   return graph.nodes.filter((n) => from.has(n.id)).map((n) => n.id)
 }
 
 /** The nodes `nodeId` has an edge into, in node order. */
-export function downstreamIds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): string[] {
+export function downstreamIds(graph: GraphShape, nodeId: string): string[] {
   const to = new Set(graph.edges.filter((e) => e.from === nodeId).map((e) => e.to))
   return graph.nodes.filter((n) => to.has(n.id)).map((n) => n.id)
 }
@@ -413,11 +452,12 @@ function nameOf(node: GraphNode, projects: Map<string, { key: string; title: str
  */
 export function graphProblems(
   graph: Pick<Graph, 'id' | 'nodes' | 'edges'>,
-  ctx: { projects: Array<{ id: string; key: string; title: string; mode: string }>; otherGraphs: Array<Pick<Graph, 'id' | 'key' | 'nodes'>> },
+  ctx: { projects: Array<{ id: string; key: string; title: string; mode: string }>; otherGraphs: Array<Pick<Graph, 'id' | 'key' | 'nodes'>>; repoOf: NodeRepoOf },
 ): GraphProblem[] {
   const problems: GraphProblem[] = []
   const projects = new Map(ctx.projects.map((p) => [p.id, p]))
   const byId = new Map(graph.nodes.map((n) => [n.id, n]))
+  const { repoOf } = ctx
   if (!graph.nodes.length) problems.push({ nodeId: '', message: 'The graph has no projects yet.' })
 
   const placed = new Map<string, string>()
@@ -438,14 +478,19 @@ export function graphProblems(
       if (n.mode !== 'standard') problems.push({ nodeId: n.id, message: `${name} stacks on another project, but only a build stacks.` })
       else if (!on || !upstreamIds(graph, n.id).includes(on.id)) problems.push({ nodeId: n.id, message: `${name} stacks on a project that isn't directly before it.` })
       else if (on.mode !== 'standard') problems.push({ nodeId: n.id, message: `${name} stacks on ${nameOf(on, projects)}, which isn't a build — a build stacks on an upstream build's integration branch.` })
+      else {
+        const there = otherCodebase(repoOf(n), repoOf(on))
+        if (there) problems.push({ nodeId: n.id, message: `${name}, in ${codebaseLabel({ path: codebasePath(repoOf(n)) })}, stacks on ${nameOf(on, projects)}, which is in another codebase (${there}) — its branch can't be cut or synced from there.` })
+      }
     }
   }
 
   // No joins: a build stacks on exactly one upstream build, so two builds
-  // leading into one can't both be in its base.
+  // leading into one can't both be in its base. A build in another codebase
+  // is never a base, so it doesn't count.
   for (const n of graph.nodes) {
     if (n.mode !== 'standard') continue
-    const ups = upstreamIds(graph, n.id).map((id) => byId.get(id)!).filter((u) => u.mode === 'standard')
+    const ups = upstreamIds(graph, n.id).map((id) => byId.get(id)!).filter((u) => u.mode === 'standard' && sameCodebase(repoOf(n), repoOf(u)))
     if (ups.length > 1) problems.push({ nodeId: n.id, message: `${nameOf(n, projects)} has ${ups.length} builds leading into it (${ups.map((u) => nameOf(u, projects)).join(', ')}) — a build stacks on exactly one upstream build; a graph's run won't start it.` })
   }
 
@@ -460,7 +505,7 @@ export function graphProblems(
 // ── Drawing ─────────────────────────────────────────────────────────────────
 
 /** nodeId → layer: 0 for a node nothing leads into, else one past its furthest upstream. Cycle-safe. */
-export function graphLayers(graph: Pick<Graph, 'nodes' | 'edges'>): Record<string, number> {
+export function graphLayers(graph: GraphShape): Record<string, number> {
   const layer: Record<string, number> = {}
   const visiting = new Set<string>()
   const layerOf = (id: string): number => {
@@ -477,7 +522,7 @@ export function graphLayers(graph: Pick<Graph, 'nodes' | 'edges'>): Record<strin
 }
 
 /** The node ids layer by layer (a row per layer — the drawing's columns), in node order within a layer. */
-export function graphRows(graph: Pick<Graph, 'nodes' | 'edges'>): string[][] {
+export function graphRows(graph: GraphShape): string[][] {
   const layer = graphLayers(graph)
   const rows: string[][] = []
   for (const n of graph.nodes) (rows[layer[n.id] ?? 0] ??= []).push(n.id)
@@ -615,9 +660,9 @@ export function branchSharers(
 ): string[] {
   const branch = project.integrationBranch.trim()
   if (!branch) return []
-  const repo = project.repo.trim().replace(/\/+$/, '')
+  const repo = codebasePath(project.repo)
   return projects
-    .filter((p) => p.id !== project.id && p.mode === 'standard' && p.integrationBranch.trim() === branch && p.repo.trim().replace(/\/+$/, '') === repo)
+    .filter((p) => p.id !== project.id && p.mode === 'standard' && p.integrationBranch.trim() === branch && codebasePath(p.repo) === repo)
     .map((p) => p.key)
 }
 
@@ -831,6 +876,8 @@ export function assembleBriefing(input: {
   stackOn?: string | null
   /** The slot to propose, read on the server (moveOnSlot); kept for build nodes only. */
   slot?: MoveOnSlot | null
+  /** A node's codebase, as the server resolves it (nodeRepoPath) — its project's repo included, so a project in another codebase is never offered as a base. */
+  repoOf: NodeRepoOf
   at: string
 }): Briefing {
   const { graph, facts } = input
@@ -918,10 +965,13 @@ export function assembleBriefing(input: {
   let base: Briefing['base'] = null
   if (node.mode === 'standard') {
     for (const u of builds) rollupFlags(u, false)
+    // Only a build in this build's own codebase can be its base.
+    const ownCodebase = new Set(ups.filter((u) => sameCodebase(input.repoOf(node), input.repoOf(u))).map((u) => u.id))
+    const stackable = builds.filter((u) => ownCodebase.has(u.nodeId))
     const stackOn = input.stackOn !== undefined ? input.stackOn : node.stackOn
-    const on = stackOn ? builds.find((u) => u.nodeId === stackOn) : undefined
-    if (stackOn && !on) warn(node.id, 'This build stacks on something that isn\'t a build with a project directly before it — it would start from the default branch.')
-    const options = builds.map((u) => ({ nodeId: u.nodeId, title: u.title, projectKey: u.project!.key, branch: u.project!.integrationBranch }))
+    const on = stackOn ? stackable.find((u) => u.nodeId === stackOn) : undefined
+    if (stackOn && !on) warn(node.id, 'This build stacks on something that isn\'t a build with a project directly before it in its own codebase — it would start from the default branch.')
+    const options = stackable.map((u) => ({ nodeId: u.nodeId, title: u.title, projectKey: u.project!.key, branch: u.project!.integrationBranch }))
     base = {
       stackOn: on ? on.nodeId : null,
       branch: on ? on.project!.integrationBranch : '',
@@ -932,7 +982,7 @@ export function assembleBriefing(input: {
       warn(on.nodeId, `${on.project!.key} has no integration branch to stack on yet — moving on leaves ${self ? `${self.key}'s` : 'this build\'s'} base at the default branch. Cut ${on.project!.key}'s branch first, or pick the base when you cut this build's.`)
     }
     if (on?.project!.rollup.state === 'merged') info(on.nodeId, `${on.project!.key}'s roll-up PR is already merged — its work is on the default branch, so stacking on it isn't needed.`)
-    for (const u of builds) {
+    for (const u of stackable) {
       if (u.nodeId === on?.nodeId) continue
       const s = u.project!.rollup.state
       if (s === 'merged' || s === 'unknown') continue
@@ -1218,7 +1268,7 @@ export function graphSummary(
  * in grid units — `cols` wide (the layers), `rows` tall (the tallest layer);
  * a node's x/y is the centre of its cell.
  */
-export function graphThumbnail(graph: Pick<Graph, 'nodes' | 'edges'>): {
+export function graphThumbnail(graph: GraphShape): {
   cols: number
   rows: number
   nodes: Array<{ id: string; x: number; y: number }>

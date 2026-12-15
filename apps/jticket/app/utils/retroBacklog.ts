@@ -19,6 +19,7 @@
 // Pure (no Nuxt, no store): the server half is server/utils/retroBacklog.ts.
 // Machine-local like the retros themselves — never on the sync wire.
 import { isRecordOnlyMode } from './reviewFindings'
+import { codebasePath } from './codebasePath'
 import { RETRO_CATEGORIES, RETRO_FINGERPRINT_CAP, RETRO_SEVERITIES, type RetroCategory, type RetroSeverity } from './projectDone'
 
 /** A project whose retro reported the finding. */
@@ -256,7 +257,7 @@ export function coerceRetroBacklogFinding(raw: unknown): RetroBacklogFinding | n
   return {
     id: r.id,
     key: r.key,
-    repo: r.repo,
+    repo: codebasePath(r.repo),
     fingerprint: str(r.fingerprint, STORED_FINGERPRINT_CAP) || retroFingerprint({ category, title: str(r.title, 200) }),
     category,
     severity,

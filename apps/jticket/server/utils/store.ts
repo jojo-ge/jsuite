@@ -4,6 +4,7 @@ import { appDataFile } from '@jsuite/data'
 import { journalStoreSave, type JournalProject } from './runJournal'
 import { notifyStoreSave, type NotifyStore } from './notify'
 import { currentId, findByRef, uuidv7 } from './ids'
+import { codebasePath } from '../../app/utils/codebasePath'
 import { isPeerOwned } from './ownership'
 import { cleanPromptOverrides, cleanPromptText, coercePromptMode } from './prompts'
 import { cleanWorktreeGuide, cleanWorktreeLinks } from './worktrees'
@@ -494,6 +495,26 @@ function migrateEpics(parsed: LegacyStore): void {
   delete parsed.epics
 }
 
+// A store written before repo paths were canonicalised can remember one
+// codebase twice (`/x/shop/` and `/x/shop`), which now load as one path.
+// Fold them into the first entry, each field from whichever has it — a
+// prompt override from either, the latest lastUsedAt — so no guide, fleet
+// record or register stored on the second is lost (TICK-873).
+export function mergeReposByPath(repos: KnownRepo[]): KnownRepo[] {
+  const empty = (v: unknown) =>
+    v == null || v === '' || (Array.isArray(v) ? v.length === 0 : typeof v === 'object' && Object.keys(v).length === 0)
+  const byPath = new Map<string, KnownRepo>()
+  for (const r of repos) {
+    const kept = byPath.get(r.path)
+    if (!kept) { byPath.set(r.path, r); continue }
+    const into = kept as unknown as Record<string, unknown>
+    for (const [k, v] of Object.entries(r)) if (empty(into[k])) into[k] = v
+    kept.prompts = { ...r.prompts, ...kept.prompts }
+    if (r.lastUsedAt > kept.lastUsedAt) kept.lastUsedAt = r.lastUsedAt
+  }
+  return [...byPath.values()]
+}
+
 export function loadStore(): Store {
   if (!existsSync(DATA_FILE)) return emptyStore()
   try {
@@ -507,7 +528,7 @@ export function loadStore(): Store {
       projects: (parsed.projects ?? []).map((p) => ({
         ...p,
         mode: coerceProjectMode(p.mode),
-        repo: p.repo ?? '',
+        repo: codebasePath(p.repo),
         integrationBranch: p.integrationBranch ?? '',
         integrationBase: p.integrationBase ?? '',
         starred: p.starred ?? false,
@@ -589,8 +610,9 @@ export function loadStore(): Store {
         mergedAt: pr.mergedAt ?? null,
       })),
       // The remembered-repo list postdates everything else; absent = none yet.
-      repos: (parsed.repos ?? []).map((r) => ({
-        path: String(r.path ?? ''),
+      // Paths are canonical now, so two entries may name one codebase: fold them.
+      repos: mergeReposByPath((parsed.repos ?? []).map((r) => ({
+        path: codebasePath(String(r.path ?? '')),
         slug: r.slug ?? '',
         defaultBranch: r.defaultBranch ?? '',
         lastUsedAt: r.lastUsedAt ?? '',
@@ -602,7 +624,7 @@ export function loadStore(): Store {
         verificationRules: cleanVerificationRules(r.verificationRules),
         register: coerceRegister(r.register),
         ...(r.verifyCeiling === 'light' ? { verifyCeiling: 'light' as const } : {}),
-      })).filter((r) => r.path),
+      })).filter((r) => r.path)),
       // Shares postdate everything else; absent = nothing shared yet. Records
       // from before two-way sync have no reverse room — that direction
       // refuses until the share is re-armed (shares.ts serveRoom/pullRoom).
@@ -765,7 +787,7 @@ export function rememberRepo(
   rec: { path: string; slug?: string; defaultBranch?: string },
   opts: { touch?: boolean } = {},
 ): boolean {
-  const path = rec.path.trim()
+  const path = codebasePath(rec.path)
   if (!path) return false
   const touch = opts.touch ?? true
   const existing = store.repos.find((r) => r.path === path)
@@ -795,7 +817,8 @@ export function rememberRepo(
 
 /** The remembered repo at a resolved path, if any. */
 export function findKnownRepo(store: Store, path: string): KnownRepo | undefined {
-  return store.repos.find((r) => r.path === path.trim())
+  const want = codebasePath(path)
+  return store.repos.find((r) => r.path === want)
 }
 
 /**
@@ -805,7 +828,8 @@ export function findKnownRepo(store: Store, path: string): KnownRepo | undefined
  */
 export function forgetRepo(store: Store, path: string): boolean {
   const before = store.repos.length
-  store.repos = store.repos.filter((r) => r.path !== path.trim())
+  const gone = codebasePath(path)
+  store.repos = store.repos.filter((r) => r.path !== gone)
   return store.repos.length !== before
 }
 

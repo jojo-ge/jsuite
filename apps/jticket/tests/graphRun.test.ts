@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { CutReason, Graph, GraphNode } from '../app/utils/graphs'
 import {
   buildsBelow,
+  stackableUpstreams,
   coerceGraphRun,
   graphRunBlocker,
   graphRunNodes,
@@ -41,6 +42,8 @@ const fact = (nodeId: string, extra: Partial<RunBuildFact> = {}): RunBuildFact =
   shipped: null,
   ended: '',
   branch: `proj/${nodeId}`,
+  repo: '/r',
+  slotVar: '',
   slot: '',
   planReady: false,
   planBuilding: false,
@@ -50,8 +53,10 @@ const shipped = (nodeId: string, at = '2026-12-08T10:00:00Z', extra: Partial<Run
   fact(nodeId, { tickets: { total: 3, open: [], afkOpen: 0 }, shipped: { at, ok: true, why: '', url: 'https://gh/pr/1' }, ended: 'plan-finished', planReady: true, ...extra })
 const facts = (...fs: RunBuildFact[]) => new Map(fs.map((f) => [f.nodeId, f]))
 const run = (over: Partial<GraphRun> = {}): GraphRun => ({ ...newGraphRun('2026-12-08T09:00:00Z', 'runplan'), ...over })
-const stateOf = (g: Graph, f: Map<string, RunBuildFact>, slotVar = '') => Object.fromEntries(graphRunNodes(g, g.run, f, { slotVar }).map((n) => [n.nodeId, n.state]))
-const viewOf = (g: Graph, f: Map<string, RunBuildFact>, id: string, slotVar = '') => graphRunNodes(g, g.run, f, { slotVar }).find((n) => n.nodeId === id)!
+/** Every build's codebase reads its slot from `slotVar` (one codebase, the graph's). */
+const withVar = (f: Map<string, RunBuildFact>, slotVar: string) => (slotVar ? new Map([...f].map(([k, v]) => [k, { ...v, slotVar }])) : f)
+const stateOf = (g: Graph, f: Map<string, RunBuildFact>, slotVar = '') => Object.fromEntries(graphRunNodes(g, g.run, withVar(f, slotVar)).map((n) => [n.nodeId, n.state]))
+const viewOf = (g: Graph, f: Map<string, RunBuildFact>, id: string, slotVar = '') => graphRunNodes(g, g.run, withVar(f, slotVar)).find((n) => n.nodeId === id)!
 
 // plan → a → b → c, stacked
 const chain = (r: GraphRun | null = run(), edges: Edge[] = [['plan', 'a'], ['a', 'b'], ['b', 'c']]) =>
@@ -129,6 +134,11 @@ describe('where the run stops', () => {
     expect(v).toMatchObject({ state: 'held', needsYou: true, action: null })
     expect(v.why).toContain('exactly one upstream build')
   })
+  it('counts only builds in its own codebase toward a join, and still waits for the other (TICK-856)', () => {
+    const g = graph([node('a'), node('b'), node('c')], [['a', 'c'], ['b', 'c']], run())
+    expect(viewOf(g, facts(shipped('a'), fact('b', { repo: '/shop' }), fact('c')), 'c')).toMatchObject({ state: 'waiting', upstream: 'a' })
+    expect(viewOf(g, facts(shipped('a'), shipped('b', undefined, { repo: '/shop' }), fact('c')), 'c')).toMatchObject({ state: 'starting', upstream: 'a', step: { kind: 'sync' } })
+  })
 })
 
 describe('the steps that start a build, in the order the operator did them', () => {
@@ -136,7 +146,7 @@ describe('the steps that start a build, in the order the operator did them', () 
   const step = (b: Partial<RunBuildFact>, slotVar = '', mutate?: (r: GraphRun) => void) => {
     const gg = chain(run())
     mutate?.(gg.run!)
-    return graphRunNodes(gg, gg.run, facts(shipped('a', undefined, { slot: '2' }), fact('b', b), fact('c')), { slotVar }).find((n) => n.nodeId === 'b')!.step
+    return graphRunNodes(gg, gg.run, withVar(facts(shipped('a', undefined, { slot: '2' }), fact('b', b), fact('c')), slotVar)).find((n) => n.nodeId === 'b')!.step
   }
   it('moves on into a node not entered yet, stacked on the build before it', () => {
     expect(step({ entered: false })).toEqual({ kind: 'enter', stackOn: 'a' })
@@ -146,7 +156,20 @@ describe('the steps that start a build, in the order the operator did them', () 
     expect(step({ tickets: { total: 0, open: [], afkOpen: 0 } })).toMatchObject({ kind: 'hold', reason: 'no-tickets' })
   })
   it('cuts a missing integration branch from the upstream\'s', () => {
-    expect(step({ branch: '' })).toEqual({ kind: 'cut', base: 'proj/a' })
+    expect(step({ branch: '' })).toEqual({ kind: 'cut', base: 'proj/a', stackOn: 'a' })
+  })
+  it('cuts a build whose upstream build is in another codebase from its own default branch, stacked on nothing — once that build shipped (TICK-856)', () => {
+    const gg = chain(run())
+    const other = (a: RunBuildFact) => facts(a, fact('b', { branch: '', repo: '/shop' }), fact('c'))
+    // Still waits for the build before it, whatever its codebase.
+    expect(viewOf(gg, other(fact('a')), 'b')).toMatchObject({ state: 'waiting', why: 'waiting for PROJ-A (starting)' })
+    const v = viewOf(gg, other(shipped('a')), 'b')
+    expect(v).toMatchObject({ state: 'starting', upstream: null })
+    expect(v.step).toEqual({ kind: 'cut', base: '', stackOn: null })
+    // Not entered yet: it is moved on into with no base either.
+    expect(viewOf(gg, facts(shipped('a'), fact('b', { entered: false, repo: '/shop' }), fact('c')), 'b').step).toEqual({ kind: 'enter', stackOn: null })
+    // Cut already: nothing to take in from another codebase.
+    expect(viewOf(gg, facts(shipped('a'), fact('b', { repo: '/shop' }), fact('c')), 'b').step).toEqual({ kind: 'plan' })
   })
   it('takes the upstream in before anything else, once', () => {
     expect(step({})).toEqual({ kind: 'sync' })
@@ -179,7 +202,30 @@ describe('forks', () => {
     graph([node('a'), node('b'), node('c'), node('d'), node('e')], [['a', 'b'], ['a', 'c'], ['b', 'd'], ['c', 'e']], r)
   it('keeps the slot down the first build after a fork; every other needs one of its own', () => {
     const g = fork()
-    expect(['a', 'b', 'c', 'd', 'e'].map((id) => isMainLine(g, id))).toEqual([true, true, false, true, true])
+    expect(['a', 'b', 'c', 'd', 'e'].map((id) => isMainLine(g, id, facts(...['a', 'b', 'c', 'd', 'e'].map((n) => fact(n)))))).toEqual([true, true, false, true, true])
+  })
+  it('reads the main line within one codebase: a build in another neither takes the slot nor makes a fork of the next (TICK-866)', () => {
+    // a(/r) → b(/shop, earlier in node order) and a → c(/r): c is a's only build in /r, so it keeps a's slot.
+    const g1 = graph([node('a'), node('b'), node('c')], [['a', 'b'], ['a', 'c']], run())
+    for (const id of ['b', 'c']) runNodeOf(g1.run!, id).syncedAt = 't'
+    const f1 = facts(shipped('a', undefined, { slot: '1' }), fact('b', { repo: '/shop' }), fact('c'))
+    expect(['b', 'c'].map((id) => isMainLine(g1, id, f1))).toEqual([true, true])
+    expect(viewOf(g1, f1, 'c', 'slot_environment').step).toEqual({ kind: 'slot', inherit: '1', mainLine: true })
+    // [a1(/shop), a2, d, b], a1 → b, a2 → d, a2 → b: b is a2's second build in /r — a fork, so d alone keeps a2's slot.
+    const g2 = graph([node('a1'), node('a2'), node('d'), node('b')], [['a1', 'b'], ['a2', 'd'], ['a2', 'b']], run())
+    for (const id of ['d', 'b']) runNodeOf(g2.run!, id).syncedAt = 't'
+    const f2 = facts(shipped('a1', undefined, { repo: '/shop' }), shipped('a2', undefined, { slot: '2' }), fact('d'), fact('b'))
+    expect(['a1', 'a2', 'd', 'b'].map((id) => isMainLine(g2, id, f2))).toEqual([true, true, true, false])
+    expect(viewOf(g2, f2, 'd', 'slot_environment').step).toEqual({ kind: 'slot', inherit: '2', mainLine: true })
+    expect(viewOf(g2, f2, 'b', 'slot_environment').step).toEqual({ kind: 'slot', inherit: '', mainLine: false })
+  })
+  it('compares codebases only through sameCodebase: one spelling, an unknown codebase counts as the same (TICK-869)', () => {
+    // a(/r) → b(/r/, first in node order) and a → c(/r): b is the same codebase, spelled otherwise — so it keeps the slot and c forks.
+    const g1 = graph([node('a'), node('b'), node('c')], [['a', 'b'], ['a', 'c']], run())
+    expect(['b', 'c'].map((id) => isMainLine(g1, id, facts(fact('a'), fact('b', { repo: '/r/' }), fact('c'))))).toEqual([true, false])
+    // Two roots, x(/r) then y(unknown): y is in x's codebase, so x alone is the main line.
+    const g2 = graph([node('x'), node('y')], [], run())
+    expect(['x', 'y'].map((id) => isMainLine(g2, id, facts(fact('x'), fact('y', { repo: '' }))))).toEqual([true, false])
   })
   it('asks the fleet for a fork\'s slot instead of handing the upstream\'s down', () => {
     const g = fork()
@@ -196,6 +242,18 @@ describe('forks', () => {
     expect(Object.fromEntries(nodes.map((n) => [n.nodeId, n.state]))).toEqual({ a: 'shipped', b: 'running', c: 'skipped', d: 'waiting', e: 'waiting' })
     expect(nodes.find((n) => n.nodeId === 'c')).toMatchObject({ needsYou: false, action: 'retry' })
     expect(graphRunSummary(nodes).needsYou).toBe(0)
+  })
+  it('never hands a slot across codebases: a build in another codebase asks its own fleet, under its own slot variable (TICK-857)', () => {
+    const g = fork()
+    for (const id of ['b', 'c']) runNodeOf(g.run!, id).syncedAt = 't'
+    // a in /r (slot 1 of slot_environment); b in /shop, whose guide names env_slot.
+    const f = facts(shipped('a', undefined, { slot: '1', slotVar: 'slot_environment' }), fact('b', { repo: '/shop', slotVar: 'env_slot' }), fact('c', { slotVar: 'slot_environment' }), fact('d'), fact('e'))
+    expect(viewOf(g, f, 'b').step).toEqual({ kind: 'slot', inherit: '', mainLine: true })
+    // A build whose own codebase has no slots takes none, whatever the graph's codebase has.
+    const noSlots = facts(shipped('a', undefined, { slot: '1', slotVar: 'slot_environment' }), fact('b', { repo: '/shop' }), fact('c'), fact('d'), fact('e'))
+    expect(viewOf(g, noSlots, 'b').step).not.toMatchObject({ kind: 'slot' })
+    // Its slot is read under its own variable: set there, the slot step is done.
+    expect(viewOf(g, facts(shipped('a', undefined, { slot: '1', slotVar: 'slot_environment' }), fact('b', { repo: '/shop', slotVar: 'env_slot', slot: '4' }), fact('c'), fact('d'), fact('e')), 'b').step).not.toMatchObject({ kind: 'slot' })
   })
   it('starts both sides of a fork at once in a codebase with no slots', () => {
     const g = fork()
@@ -270,15 +328,29 @@ describe('merge-down: a fix lands where it was reviewed, then goes into every bu
   })
   it('lists every build below a node in the order a merge-down reaches them', () => {
     const g = graph([node('a'), node('b'), node('c'), node('d'), node('r', 'prreview')], [['a', 'b'], ['a', 'c'], ['b', 'd'], ['a', 'r']])
-    expect(buildsBelow(g, 'a').map((n) => n.id)).toEqual(['b', 'c', 'd'])
-    expect(buildsBelow(g, 'd')).toEqual([])
+    const f = facts(fact('a'), fact('b'), fact('c'), fact('d'))
+    expect(buildsBelow(g, 'a', f).map((n) => n.id)).toEqual(['b', 'c', 'd'])
+    expect(buildsBelow(g, 'd', f)).toEqual([])
+  })
+  it('never reaches a build in another codebase, nor the builds below it (TICK-856)', () => {
+    const g = graph([node('a'), node('b'), node('c'), node('d')], [['a', 'b'], ['a', 'c'], ['b', 'd']])
+    const f = facts(fact('a'), fact('b', { repo: '/shop' }), fact('c'), fact('d', { repo: '/shop' }))
+    expect(buildsBelow(g, 'a', f).map((n) => n.id)).toEqual(['c'])
+    // One spelling of a codebase is one codebase: a trailing slash is not another (TICK-867).
+    const slash = facts(fact('a'), fact('b', { repo: '/shop' }), fact('c', { repo: `${fact('a').repo}/` }), fact('d', { repo: '/shop' }))
+    expect(buildsBelow(g, 'a', slash).map((n) => n.id)).toEqual(['c'])
+    expect(stackableUpstreams(g, 'c', slash).map((n) => n.id)).toEqual(['a'])
+    // A build in another codebase that shipped again owes nothing below it.
+    const c = graph([node('a'), node('b', 'standard', { stackOn: null })], [['a', 'b']], run({ startedAt: started }))
+    expect(mergeDownsOwed(c, c.run!, facts(shipped('a', '2026-12-08T12:00:00Z'), shipped('b', '2026-12-08T11:00:00Z', { repo: '/shop' })))).toEqual([])
+    expect(mergeDownsOwed(c, c.run!, facts(shipped('a', '2026-12-08T12:00:00Z'), shipped('b', '2026-12-08T11:00:00Z')))).toEqual([{ nodeId: 'b', from: 'PROJ-A' }])
   })
 })
 
 describe('telling the operator: each standstill once', () => {
   const stoppedChain = () => {
     const g = chain(run(), [['plan', 'a'], ['a', 'b', 'verify', 'the username backfill'], ['b', 'c']])
-    return { g, nodes: graphRunNodes(g, g.run, facts(shipped('a'), fact('b'), fact('c')), { slotVar: '' }) }
+    return { g, nodes: graphRunNodes(g, g.run, facts(shipped('a'), fact('b'), fact('c'))) }
   }
   it('tells a stop when the run reaches it, and not again while it stands', () => {
     const { nodes } = stoppedChain()
@@ -292,19 +364,19 @@ describe('telling the operator: each standstill once', () => {
     const { g, nodes } = stoppedChain()
     const told = graphRunTellings('G-1', nodes, {}).told
     g.run!.passed.b = 'now'
-    const after = graphRunNodes(g, g.run, facts(shipped('a'), fact('b'), fact('c')), { slotVar: '' })
+    const after = graphRunNodes(g, g.run, facts(shipped('a'), fact('b'), fact('c')))
     expect(graphRunTellings('G-1', after, told)).toEqual({ tell: [], told: {} })
   })
   it('leaves a build whose own run is paused to that run\'s notifications', () => {
     const g = chain()
-    const nodes = graphRunNodes(g, g.run, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: false } }), fact('b'), fact('c')), { slotVar: '' })
+    const nodes = graphRunNodes(g, g.run, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: false } }), fact('b'), fact('c')))
     expect(nodes.find((n) => n.nodeId === 'a')).toMatchObject({ state: 'running', needsYou: true })
     expect(graphRunTellings('G-1', nodes, {}).tell).toEqual([])
   })
   it('tells a build that ended without a push by its own name', () => {
     const g = chain(run())
     runNodeOf(g.run!, 'a').startedAt = '2026-12-08T09:01:00Z'
-    const nodes = graphRunNodes(g, g.run, facts(fact('a', { tickets: { total: 3, open: [], afkOpen: 0 }, shipped: { at: 't', ok: false, why: 'the tip is red', url: '' }, ended: 'plan-finished' }), fact('b'), fact('c')), { slotVar: '' })
+    const nodes = graphRunNodes(g, g.run, facts(fact('a', { tickets: { total: 3, open: [], afkOpen: 0 }, shipped: { at: 't', ok: false, why: 'the tip is red', url: '' }, ended: 'plan-finished' }), fact('b'), fact('c')))
     const titles = graphRunTellings('G-1', nodes, {}).tell.map((t) => t.title)
     expect(titles).toContain('PROJ-A ended without a push')
     expect(titles).toContain('G-1 stopped before PROJ-B')

@@ -70,7 +70,8 @@ watch(
     note.value = ''
     slotPicked.value = false
     await load()
-    stackOn.value = briefing.value?.base?.stackOn ?? ''
+    // TS keeps briefing.value narrowed to the null set above across the await.
+    stackOn.value = (briefing.value as Briefing | null)?.base?.stackOn ?? ''
   },
   { immediate: true },
 )

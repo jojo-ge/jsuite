@@ -1,6 +1,6 @@
 // Save a graph's whole shape — what every edit on the Graphs page sends.
 //
-// Body: { nodes: [{ id?, mode, projectId, title, note, stackOn }],
+// Body: { nodes: [{ id?, mode, projectId, title, note, stackOn, repo? }],
 //         edges: [{ from, to }], title?, description? }
 //
 // A node without an id (or with one the graph doesn't know) is new. Saved as

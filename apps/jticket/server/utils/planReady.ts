@@ -35,7 +35,7 @@
 // why, and the rest are readied all the same.
 import type { Project, Store } from './store'
 import { isFinishedStatus } from './store'
-import { graphOfProject } from '../../app/utils/graphs'
+import { graphOfProject, sameCodebase } from '../../app/utils/graphs'
 import { planDecisionRows } from '../../app/utils/decisionDocs'
 import { planCopySources, type PlanCopySource } from '../../app/utils/planningWork'
 import { projectTypeNoun } from '../../app/utils/projectType'
@@ -62,9 +62,13 @@ import {
   type ReadyIssue,
 } from '../../app/utils/planReady'
 import { slotCandidates, type SlotChoice } from '../../app/utils/fleetSlots'
+import type { FleetEnvView } from '../../app/utils/fleet'
+import { codebasePath } from '../../app/utils/codebasePath'
 import { applyCut, cutIntegrationBranch } from './integrationCut'
 import { assignSlot, slotProjects } from './fleetSlots'
 import { amendCopySource } from './planningCopy'
+import { nodeRepoPath, slotVarOf } from './graphs'
+import { projectRepoPath } from './codebases'
 import { branchFile, branchFileClashes, commitFilesOnBranch, pushBranch } from './branchCommit'
 import { findByRef } from './ids'
 
@@ -114,39 +118,94 @@ export interface PlanReadyView {
   sources: PlanCopySource[]
   /**
    * The slots for each build that starts now, by its key — only when asked
-   * with `slotVar`. `why` says why there are none to offer ('' = read).
+   * with `slotVar`. Each build's slots are its own codebase's (TICK-872): a
+   * build in another codebase than the plan's is read from that codebase's
+   * fleet, under the variable its own worktree guide names (its choice's
+   * slotVar). `skipped` names each starting build offered none, with why;
+   * `why` is that why when it holds for every one of them ('' = read).
    */
-  slots: { slotVar: string; why: string; builds: Record<string, SlotChoice> } | null
+  slots: { slotVar: string; why: string; builds: Record<string, SlotChoice>; skipped: Record<string, string> } | null
   issues: ReadyIssue[]
+}
+
+interface BuildSlotTarget {
+  /** The build's own codebase — its node's (nodeRepoPath), as readyingBuilds reads it. */
+  repo: string
+  /** It is the plan's codebase: the slotVar the session read off the plan's guide applies. */
+  samePlan: boolean
+  /** The variable its slot is set in ('' = none, `why` says why). */
+  slotVar: string
+  why: string
+}
+
+/**
+ * Where a starting build's slot comes from (TICK-872): its own codebase — the
+ * one readyingBuilds decided it starts now in — and the variable that
+ * codebase's guide names: the plan's `slotVar` for the plan's codebase, the
+ * build's own codebase's guide otherwise.
+ */
+function buildSlotTarget(store: Store, plan: Project, row: ReadyBuild, planSlotVar: string): BuildSlotTarget {
+  const hit = graphOfProject(store.graphs, plan.id)
+  const node = hit?.graph.nodes.find((n) => n.id === row.nodeId)
+  const project = store.projects.find((p) => p.id === row.projectId)
+  const repo = hit && node ? nodeRepoPath(store, hit.graph, node) : project ? projectRepoPath(project) : ''
+  if (sameCodebase(repo, plan.repo)) {
+    return { repo: repo || plan.repo, samePlan: true, slotVar: planSlotVar, why: planSlotVar ? '' : "the plan's codebase's worktree guide names no slot variable" }
+  }
+  const slotVar = slotVarOf(store, repo)
+  return { repo, samePlan: false, slotVar, why: slotVar ? '' : `its codebase ${repo} has no worktree guide naming a slot variable` }
+}
+
+type FleetForSlots = { ok: true; environments: FleetEnvView[] } | { ok: false; why: string }
+
+/** A codebase's fleet for the slot question, or why it can't be read. */
+async function readSlotFleet(repo: string): Promise<FleetForSlots> {
+  try {
+    const fleet = await getFleet(resolveRepoDir(repo))
+    if (fleet.source === 'contract') return { ok: true, environments: fleet.environments }
+    return { ok: false, why: fleet.error ? `the codebase's fleet record can't be read: ${fleet.error}` : 'the codebase has no fleet record, so jTicket knows none of its slots' }
+  } catch (err) {
+    return { ok: false, why: `the fleet could not be read: ${errText(err)}` }
+  }
 }
 
 /** GET …/ticket-plan/ready[?slotVar=&slots=1,2] — the record, the ADRs to write, and (asked) the slots to offer. */
 export async function planReadyOf(store: Store, plan: Project, opts: { slotVar?: string; slots?: string[] } = {}): Promise<PlanReadyView> {
   const ready = plan.ticketPlanReady ?? null
   let slots: PlanReadyView['slots'] = null
+  // Asked with slotVar — '' when the plan's guide names none: builds in other codebases still get their own.
   const slotVar = (opts.slotVar ?? '').trim()
-  if (slotVar && ready) {
+  if (opts.slotVar !== undefined && ready) {
     const starting = ready.builds.filter((b) => b.startsNow)
-    slots = { slotVar, why: '', builds: {} }
-    const varProblem = projectVarKeyProblem(slotVar)
+    slots = { slotVar, why: '', builds: {}, skipped: {} }
+    const varProblem = slotVar ? projectVarKeyProblem(slotVar) : ''
     if (varProblem) slots.why = varProblem
     else {
-      try {
-        const fleet = await getFleet(resolveRepoDir(plan.repo))
-        if (fleet.source !== 'contract') slots.why = fleet.error ? `the codebase's fleet record can't be read: ${fleet.error}` : 'the codebase has no fleet record, so jTicket knows none of its slots'
-        else {
-          const projects = slotProjects(store, plan.repo)
-          // One round of questions: what one build is proposed is held for the next, so no two are proposed the same slot.
-          const pending: Array<{ key: string; value: string }> = []
-          for (const b of starting) {
-            const choice = slotCandidates(fleet.environments, projects, slotVar, { allowed: opts.slots, exclude: b.key, pending })
-            slots.builds[b.key] = choice
-            if (choice.proposed) pending.push({ key: b.key, value: choice.proposed.value })
-          }
+      // One fleet read and one round of questions per codebase: what one
+      // build is proposed is held for the next, so no two are proposed the same slot.
+      const fleets = new Map<string, FleetForSlots>()
+      const pending = new Map<string, Array<{ key: string; value: string }>>()
+      for (const b of starting) {
+        const target = buildSlotTarget(store, plan, b, slotVar)
+        if (!target.slotVar) {
+          slots.skipped[b.key] = target.why
+          continue
         }
-      } catch (err) {
-        slots.why = `the fleet could not be read: ${errText(err)}`
+        const path = codebasePath(target.repo)
+        if (!fleets.has(path)) fleets.set(path, await readSlotFleet(target.repo))
+        const fleet = fleets.get(path)!
+        if (!fleet.ok) {
+          slots.skipped[b.key] = fleet.why
+          continue
+        }
+        const round = pending.get(path) ?? []
+        pending.set(path, round)
+        const choice = slotCandidates(fleet.environments, slotProjects(store, target.repo), target.slotVar, { allowed: target.samePlan ? opts.slots : undefined, exclude: b.key, pending: round })
+        slots.builds[b.key] = choice
+        if (choice.proposed) round.push({ key: b.key, value: choice.proposed.value })
       }
+      const whys = new Set(Object.values(slots.skipped))
+      if (starting.length && Object.keys(slots.skipped).length === starting.length && whys.size === 1) slots.why = [...whys][0]!
     }
   }
   return {
@@ -183,7 +242,7 @@ export async function startPlanReadying(planRef: string): Promise<{ ready: PlanR
     if (agents?.has(previous.session.agent) ?? true) throw createError({ statusCode: 409, statusMessage: `a session is already readying ${plan.key}'s builds (since ${previous.session.startedAt}) — cancel it first to start over` })
   }
   const hit = graphOfProject(store.graphs, plan.id)
-  const builds = hit ? readyingBuilds(hit.graph, hit.node.id, store.projects) : []
+  const builds = hit ? readyingBuilds(hit.graph, hit.node.id, store.projects, (n) => nodeRepoPath(store, hit.graph, n)) : []
   const sources = planSources(store, plan).map(sourceRow)
   if (!builds.length && !sources.length) {
     throw createError({ statusCode: 409, statusMessage: hit ? `${plan.key} has no approved builds to ready — approve its ticket plan first` : `${plan.key} is in no graph — it has no builds to ready` })
@@ -500,10 +559,13 @@ export async function setReadySlot(planRef: string, body: { project?: unknown; s
     return { build: row.key, slot, connect: null }
   }
 
-  // The build keeps the plan's codebase: its fleet is the plan's.
+  // The build's own codebase: its fleet, and the slot variable its guide names (TICK-872).
+  // In the plan's codebase the session's slotVar stands (assignSlot 400s an empty one).
+  const target = buildSlotTarget(store, plan, row, String(body.slotVar ?? ''))
+  if (!target.samePlan && !target.slotVar) throw createError({ statusCode: 409, statusMessage: `${row.key} gets no slot here: ${target.why} — set value "" with why` })
   const assigned = await assignSlot(
-    { id: row.projectId, key: row.key, repo: plan.repo },
-    { slotVar: String(body.slotVar ?? ''), value, connect: true, noFleetHint: 'set value "" with why' },
+    { id: row.projectId, key: row.key, repo: target.repo },
+    { slotVar: target.slotVar, value, connect: true, noFleetHint: 'set value "" with why' },
   )
   const connect = assigned.connect!
   const slot = { value: assigned.slot.value, why: why || `${assigned.slot.slotVar} = ${assigned.slot.value}`, at }

@@ -1,3 +1,4 @@
+import { codebasePath } from '../../../app/utils/codebasePath'
 import { mergeProjectVars } from '../../../app/utils/projectVars'
 import { createResearchProject, type ResearchProjectInput } from '../../utils/research'
 
@@ -46,7 +47,7 @@ export default defineEventHandler(async (event) => {
     title: body.title.trim(),
     description: body.description?.trim() ?? '',
     mode,
-    repo: body.repo?.trim() ?? '',
+    repo: codebasePath(body.repo),
     integrationBranch: body.integrationBranch?.trim() ?? '',
     integrationBase: '',
     starred: body.starred === true,
@@ -64,7 +65,7 @@ export default defineEventHandler(async (event) => {
   store.projects.push(project)
   // Setting a repo is what puts it on the remembered list. No gh call here —
   // the slug gets filled in the first time the project's GitHub panel loads.
-  if (project.repo) rememberRepo(store, { path: expandHome(project.repo) })
+  if (project.repo) rememberRepo(store, { path: project.repo })
   saveStore(store)
   setResponseStatus(event, 201)
   return project

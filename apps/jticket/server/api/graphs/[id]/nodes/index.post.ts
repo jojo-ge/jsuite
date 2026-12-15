@@ -1,5 +1,6 @@
 // Add one node. Body: { projectId } (an existing project, by id or key) or
-// { mode, title, note? } (a proposed one — no project until Move on), plus
+// { mode, title, note?, repo? } (a proposed one — no project until Move on;
+// `repo` when it lives in another codebase than the graph's), plus
 // optionally { after: [nodeId…] } for the edges into it and { stackOn }.
 // Returns { node, graph, problems } (201).
 export default defineEventHandler(async (event) => {
