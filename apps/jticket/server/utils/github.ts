@@ -58,6 +58,11 @@ export function expandHome(repo: string): string {
   return (repo ?? '').trim().replace(/^~(?=\/|$)/, process.env.HOME ?? '~')
 }
 
+/** A codebase path as one spelling: `~` expanded, no trailing slash — so `/x/shop/` and `/x/shop` are one codebase. */
+export function repoPath(repo: string): string {
+  return expandHome(repo).replace(/\/+$/, '')
+}
+
 /** Expand '~' and verify the path is a directory; throws 400 otherwise. */
 export function resolveRepoDir(repo: string): string {
   const raw = (repo ?? '').trim()

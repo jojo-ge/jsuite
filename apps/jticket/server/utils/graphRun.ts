@@ -40,7 +40,7 @@ import {
   type RunBuildFact,
 } from '../../app/utils/graphRun'
 import { edgeStops, graphUrl, nodeRepo, type Graph, type GraphNode } from '../../app/utils/graphs'
-import { expandHome } from './github'
+import { repoPath } from './github'
 import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'
 import { notifyNow } from './notify'
@@ -77,7 +77,7 @@ export const GRAPH_RUN_PLAN_RIDER =
 
 /** A build node's codebase (nodeRepo), as one path: `~` expanded, no trailing slash — so two spellings of one codebase compare equal. */
 export function buildRepo(store: Store, graph: Graph, node: GraphNode): string {
-  return expandHome(nodeRepo(graph, node, projectOfNode(store, node))).replace(/\/+$/, '')
+  return repoPath(nodeRepo(graph, node, projectOfNode(store, node)))
 }
 
 /** The variable a build's own codebase reads a slot from ('' = that codebase has no slots). */

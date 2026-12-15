@@ -9,7 +9,7 @@ export default defineEventHandler(async (event) => {
     graph.title = body.title.trim().slice(0, 200)
   }
   if (typeof body.description === 'string') graph.description = body.description.trim()
-  if (typeof body.repo === 'string') graph.repo = expandHome(body.repo)
+  if (typeof body.repo === 'string') graph.repo = repoPath(body.repo)
   graph.updatedAt = now()
   saveStore(store)
   return graphView(store, graph)

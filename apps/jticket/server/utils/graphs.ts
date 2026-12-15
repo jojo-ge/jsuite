@@ -61,7 +61,7 @@ import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememb
 import { guideSlotVar, moveOnSlot, type MainCheckout, type MoveOnSlot } from '../../app/utils/fleetSlots'
 import { setSlotVar, slotProjects, type AssignedSlot } from './fleetSlots'
 import { connectChosenSlot, type CutConnectAnswer } from './cutConnect'
-import { expandHome } from './github'
+import { expandHome, repoPath } from './github'
 import { projectRepoPath } from './codebases'
 
 /** How long a page waits on any one GitHub or git fact before calling it unknown. */
@@ -163,7 +163,7 @@ export async function graphSlices(store: Store, graph: Graph): Promise<Map<strin
 /** A new, empty graph for a codebase (POST /api/graphs). Its shape, if sent, goes through saveGraphShape. */
 export function createGraph(store: Store, input: { title?: unknown; description?: unknown; repo?: unknown }): Graph {
   const ts = now()
-  const repo = typeof input.repo === 'string' ? expandHome(input.repo) : ''
+  const repo = typeof input.repo === 'string' ? repoPath(input.repo) : ''
   const graph: Graph = {
     id: newId('graph'),
     key: nextKey(store, 'graph'),
@@ -237,8 +237,8 @@ export function addGraphNode(store: Store, graph: Graph, raw: any): { node: Grap
 
 /** A node's own codebase, expanded like the graph's with no trailing slash; the graph's own needs no copy on the node. */
 function setNodeRepo(n: GraphNode, repo: string | undefined, graphRepo: string): void {
-  const r = repo ? expandHome(repo).replace(/\/+$/, '') : ''
-  if (r && r !== graphRepo) n.repo = r
+  const r = repo ? repoPath(repo) : ''
+  if (r && r !== repoPath(graphRepo)) n.repo = r
   else delete n.repo
 }
 
@@ -528,7 +528,8 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
   if (existing) return { project: existing, created: false, notes: [] }
   const title = node.title.trim() || `${graph.title || graph.key} · ${projectTypeLabel(node.mode)}`
   const notes: string[] = []
-  const repo = nodeRepo(graph, node)
+  // repoPath: a graph stored before its repo was normalised may still carry a trailing slash.
+  const repo = repoPath(nodeRepo(graph, node))
   let projectId: string
 
   if (isReviewNodeMode(node.mode)) {
