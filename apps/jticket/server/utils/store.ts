@@ -495,6 +495,26 @@ function migrateEpics(parsed: LegacyStore): void {
   delete parsed.epics
 }
 
+// A store written before repo paths were canonicalised can remember one
+// codebase twice (`/x/shop/` and `/x/shop`), which now load as one path.
+// Fold them into the first entry, each field from whichever has it — a
+// prompt override from either, the latest lastUsedAt — so no guide, fleet
+// record or register stored on the second is lost (TICK-873).
+export function mergeReposByPath(repos: KnownRepo[]): KnownRepo[] {
+  const empty = (v: unknown) =>
+    v == null || v === '' || (Array.isArray(v) ? v.length === 0 : typeof v === 'object' && Object.keys(v).length === 0)
+  const byPath = new Map<string, KnownRepo>()
+  for (const r of repos) {
+    const kept = byPath.get(r.path)
+    if (!kept) { byPath.set(r.path, r); continue }
+    const into = kept as unknown as Record<string, unknown>
+    for (const [k, v] of Object.entries(r)) if (empty(into[k])) into[k] = v
+    kept.prompts = { ...r.prompts, ...kept.prompts }
+    if (r.lastUsedAt > kept.lastUsedAt) kept.lastUsedAt = r.lastUsedAt
+  }
+  return [...byPath.values()]
+}
+
 export function loadStore(): Store {
   if (!existsSync(DATA_FILE)) return emptyStore()
   try {
@@ -590,7 +610,8 @@ export function loadStore(): Store {
         mergedAt: pr.mergedAt ?? null,
       })),
       // The remembered-repo list postdates everything else; absent = none yet.
-      repos: (parsed.repos ?? []).map((r) => ({
+      // Paths are canonical now, so two entries may name one codebase: fold them.
+      repos: mergeReposByPath((parsed.repos ?? []).map((r) => ({
         path: codebasePath(String(r.path ?? '')),
         slug: r.slug ?? '',
         defaultBranch: r.defaultBranch ?? '',
@@ -603,7 +624,7 @@ export function loadStore(): Store {
         verificationRules: cleanVerificationRules(r.verificationRules),
         register: coerceRegister(r.register),
         ...(r.verifyCeiling === 'light' ? { verifyCeiling: 'light' as const } : {}),
-      })).filter((r) => r.path),
+      })).filter((r) => r.path)),
       // Shares postdate everything else; absent = nothing shared yet. Records
       // from before two-way sync have no reverse room — that direction
       // refuses until the share is re-armed (shares.ts serveRoom/pullRoom).
