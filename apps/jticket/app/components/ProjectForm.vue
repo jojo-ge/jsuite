@@ -128,9 +128,7 @@ const knownVars = computed(() =>
   ),
 )
 
-function repoLabel(r: KnownRepo): string {
-  return r.slug || r.path.split('/').filter(Boolean).pop() || r.path
-}
+const repoLabel = (r: KnownRepo): string => codebaseLabel(r)
 
 function errorText(err: any): string {
   return String(err?.data?.statusMessage ?? err?.data?.message ?? err?.statusMessage ?? err?.message ?? err)

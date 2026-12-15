@@ -676,6 +676,14 @@ describe('a node\'s codebase (TICK-853)', () => {
     expect(otherCodebase('/r', '/x/shop')).toBe('shop')
   })
 
+  it('otherCodebase names a known codebase the way the add-node picker does (TICK-863)', () => {
+    const codebases = [{ path: '/x/shop', slug: 'acme/storefront' }, { path: '/x/plain', slug: '' }]
+    expect(otherCodebase('/r', '/x/shop', codebases)).toBe('acme/storefront')
+    expect(otherCodebase('/r', '/x/shop/', codebases)).toBe('acme/storefront')
+    expect(otherCodebase('/r', '/x/plain', codebases)).toBe('plain')
+    expect(otherCodebase('/x/shop', '/x/shop', codebases)).toBe('')
+  })
+
   it('a node stored without repo loads as before; one with repo keeps it', () => {
     const raw = { id: 'g', nodes: [{ id: 'a', mode: 'standard', projectId: null, title: 'A' }, { id: 'b', mode: 'standard', title: 'B', repo: '/x' }] }
     const [a, b] = coerceGraph(raw)!.nodes

@@ -19,6 +19,7 @@ const props = defineProps<{
   connecting?: boolean
 }>()
 const emit = defineEmits<{ select: [nodeId: string]; connect: [from: string, to: string]; removeEdge: [from: string, to: string] }>()
+const { codebases } = useCodebase()
 
 const NODE_W = 248
 const NODE_H = 148
@@ -180,8 +181,8 @@ function click(id: string) {
           <UIcon :name="TYPE_ICON[n.mode] ?? 'i-lucide-folder'" class="size-3.5 shrink-0 text-muted" />
           <span class="text-[11px] font-medium text-muted">{{ n.type }}</span>
           <span v-if="n.project" class="whitespace-nowrap font-mono text-[11px] text-dimmed">{{ n.project.key }}</span>
-          <span v-if="otherCodebase(graph.repo, n.repo)" class="flex min-w-0 items-center gap-0.5 text-[11px] text-warning" :title="`In another codebase: ${n.repo}`">
-            <UIcon name="i-lucide-folder-git-2" class="size-3 shrink-0" /><span class="truncate">{{ otherCodebase(graph.repo, n.repo) }}</span>
+          <span v-if="otherCodebase(graph.repo, n.repo, codebases)" class="flex min-w-0 items-center gap-0.5 text-[11px] text-warning" :title="`In another codebase: ${n.repo}`">
+            <UIcon name="i-lucide-folder-git-2" class="size-3 shrink-0" /><span class="truncate">{{ otherCodebase(graph.repo, n.repo, codebases) }}</span>
           </span>
           <UBadge :color="STATE_COLOR[n.state]" :icon="STATE_ICON[n.state]" variant="subtle" size="sm" class="ml-auto max-w-36 truncate">
             {{ NODE_STATE_LABEL[n.state] }}

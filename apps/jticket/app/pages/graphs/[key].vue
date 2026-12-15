@@ -367,8 +367,8 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
             <span class="text-xs text-muted">{{ node.type }}</span>
             <NuxtLink v-if="node.project" :to="node.project.url" class="font-mono text-xs text-muted hover:underline">{{ node.project.key }}</NuxtLink>
             <h2 class="font-semibold">{{ node.title }}</h2>
-            <span v-if="otherCodebase(graph.repo, node.repo)" class="flex items-center gap-1 text-xs text-warning" :title="node.repo">
-              <UIcon name="i-lucide-folder-git-2" class="size-3.5" /> in {{ otherCodebase(graph.repo, node.repo) }}
+            <span v-if="otherCodebase(graph.repo, node.repo, codebases)" class="flex items-center gap-1 text-xs text-warning" :title="node.repo">
+              <UIcon name="i-lucide-folder-git-2" class="size-3.5" /> in {{ otherCodebase(graph.repo, node.repo, codebases) }}
             </span>
             <UBadge :color="STATE_COLOR[node.state]" variant="subtle" size="sm">{{ NODE_STATE_LABEL[node.state] }}</UBadge>
             <div class="ml-auto flex items-center gap-1">

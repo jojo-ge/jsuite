@@ -25,6 +25,7 @@
 // Pure: no Nuxt, no I/O — tests/graphs.test.ts. The facts a briefing reads are
 // gathered by server/utils/graphs.ts and handed in already fetched.
 import { OUTCOME_LABEL } from './autoLoop'
+import { codebaseLabel } from './codebaseLabel'
 import { finalReviewSummary, staleLine, type FinalReviewFact } from './finalReview'
 import { projectTypeLabel } from './projectType'
 import type { OutcomeFinding, OutcomeMissing, OutcomeProduct } from './researchOutcome'
@@ -63,10 +64,14 @@ export function nodeRepo(graph: Pick<Graph, 'repo'>, node: Pick<GraphNode, 'repo
 /** A codebase path as one spelling: trimmed, no trailing slash. */
 const norm = (r: string) => r.trim().replace(/\/+$/, '')
 
-/** The codebase to name beside a node — its folder name — when it isn't the graph's; '' when it is (or either is unknown). */
-export function otherCodebase(graphRepo: string, repo: string | undefined): string {
+/**
+ * The codebase to name beside a node when it isn't the graph's; '' when it is
+ * (or either is unknown). Named as the codebase pickers name it (codebaseLabel:
+ * 'owner/name' when `codebases` knows it, else the folder name).
+ */
+export function otherCodebase(graphRepo: string, repo: string | undefined, codebases: readonly { path: string; slug?: string }[] = []): string {
   if (!repo?.trim() || !graphRepo.trim() || norm(repo) === norm(graphRepo)) return ''
-  return norm(repo).split('/').pop() || repo
+  return codebaseLabel(codebases.find((c) => norm(c.path) === norm(repo)) ?? { path: norm(repo) })
 }
 
 /**
