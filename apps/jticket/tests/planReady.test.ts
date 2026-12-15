@@ -152,6 +152,9 @@ const node = (id: string, mode: string, projectId: string | null, stackOn: strin
 const graph = (nodes: GraphNode[], edges: Array<[string, string]>): Pick<Graph, 'nodes' | 'edges'> => ({ nodes, edges: edges.map(([from, to]) => ({ from, to, reason: '' as const, why: '' })) })
 const project = (id: string, over: Partial<ReadyProjectLike> = {}): ReadyProjectLike => ({ id, key: id.toUpperCase(), title: id, mode: 'standard', integrationBranch: '', ...over })
 
+/** Every node in one codebase — the node-codebase input is required (TICK-869). */
+const oneRepo = () => '/r'
+
 describe('readyingBuilds', () => {
   const projects = [project('plan', { mode: 'plan' }), project('b1'), project('b2'), project('b3'), project('side')]
 
@@ -160,7 +163,7 @@ describe('readyingBuilds', () => {
       [node('n3', 'standard', 'b3'), node('n2', 'standard', 'b2'), node('np', 'plan', 'plan'), node('n1', 'standard', 'b1'), node('nx', 'standard', null)],
       [['np', 'n1'], ['n1', 'n2'], ['n2', 'n3'], ['np', 'nx']],
     )
-    const builds = readyingBuilds(g, 'np', projects)
+    const builds = readyingBuilds(g, 'np', projects, oneRepo)
     expect(builds.map((b) => [b.project.key, b.upstream?.project.key ?? null])).toEqual([
       ['B1', null],
       ['B2', 'B1'],
@@ -174,7 +177,7 @@ describe('readyingBuilds', () => {
       [node('np', 'plan', 'plan'), node('n1', 'standard', 'b1'), node('n2', 'standard', 'b2'), node('n3', 'standard', 'b3', 'n2')],
       [['np', 'n1'], ['np', 'n2'], ['n1', 'n3'], ['n2', 'n3']],
     )
-    const builds = readyingBuilds(g, 'np', projects)
+    const builds = readyingBuilds(g, 'np', projects, oneRepo)
     expect(builds.map((b) => [b.project.key, b.upstream?.project.key ?? null])).toEqual([
       ['B1', null],
       ['B2', null],
@@ -185,9 +188,9 @@ describe('readyingBuilds', () => {
   it('leaves out done builds, and builds the plan doesn\'t lead to', () => {
     const done = [project('plan', { mode: 'plan' }), project('b1', { doneAt: '2026-12-01' }), project('b2')]
     const g = graph([node('np', 'plan', 'plan'), node('n1', 'standard', 'b1'), node('n2', 'standard', 'b2')], [['np', 'n1'], ['n1', 'n2']])
-    expect(readyingBuilds(g, 'np', done).map((b) => [b.project.key, b.upstream])).toEqual([['B2', null]])
+    expect(readyingBuilds(g, 'np', done, oneRepo).map((b) => [b.project.key, b.upstream])).toEqual([['B2', null]])
     const loose = graph([node('np', 'plan', 'plan'), node('n2', 'standard', 'b2')], [])
-    expect(readyingBuilds(loose, 'np', done)).toEqual([])
+    expect(readyingBuilds(loose, 'np', done, oneRepo)).toEqual([])
   })
 
   it('never stacks a build on an upstream build in another codebase: it starts now, from its own default branch', () => {
@@ -204,6 +207,16 @@ describe('readyingBuilds', () => {
       ['B3', 'B2'],
     ])
     expect(builds.map(readyRow).map((r) => r.startsNow)).toEqual([true, true, false])
+  })
+
+  it('compares codebases only through sameCodebase: one spelling, an unknown codebase counts as the same (TICK-869)', () => {
+    const g = graph([node('np', 'plan', 'plan'), node('n1', 'standard', 'b1'), node('n2', 'standard', 'b2'), node('n3', 'standard', 'b3')], [['np', 'n1'], ['n1', 'n2'], ['n2', 'n3']])
+    const repo: Record<string, string> = { np: '/x', n1: '/x/', n2: '/x', n3: '' }
+    expect(readyingBuilds(g, 'np', projects, (n) => repo[n.id]!).map((b) => [b.project.key, b.upstream?.project.key ?? null])).toEqual([
+      ['B1', null],
+      ['B2', 'B1'],
+      ['B3', 'B2'],
+    ])
   })
 
   it('skips a stacked build whose upstream has no branch, with why', () => {

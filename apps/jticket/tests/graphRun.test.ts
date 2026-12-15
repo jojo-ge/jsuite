@@ -219,6 +219,14 @@ describe('forks', () => {
     expect(viewOf(g2, f2, 'd', 'slot_environment').step).toEqual({ kind: 'slot', inherit: '2', mainLine: true })
     expect(viewOf(g2, f2, 'b', 'slot_environment').step).toEqual({ kind: 'slot', inherit: '', mainLine: false })
   })
+  it('compares codebases only through sameCodebase: one spelling, an unknown codebase counts as the same (TICK-869)', () => {
+    // a(/r) → b(/r/, first in node order) and a → c(/r): b is the same codebase, spelled otherwise — so it keeps the slot and c forks.
+    const g1 = graph([node('a'), node('b'), node('c')], [['a', 'b'], ['a', 'c']], run())
+    expect(['b', 'c'].map((id) => isMainLine(g1, id, facts(fact('a'), fact('b', { repo: '/r/' }), fact('c'))))).toEqual([true, false])
+    // Two roots, x(/r) then y(unknown): y is in x's codebase, so x alone is the main line.
+    const g2 = graph([node('x'), node('y')], [], run())
+    expect(['x', 'y'].map((id) => isMainLine(g2, id, facts(fact('x'), fact('y', { repo: '' }))))).toEqual([true, false])
+  })
   it('asks the fleet for a fork\'s slot instead of handing the upstream\'s down', () => {
     const g = fork()
     for (const id of ['b', 'c']) runNodeOf(g.run!, id).syncedAt = 't'

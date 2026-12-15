@@ -371,8 +371,8 @@ export function downstreamBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: 
 export function isMainLine(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string, facts: ReadonlyMap<string, Pick<RunBuildFact, 'repo'>>): boolean {
   const repo = facts.get(nodeId)?.repo
   const ups = stackableUpstreams(graph, nodeId, facts)
-  if (!ups.length) return buildNodesInOrder(graph).find((n) => facts.get(n.id)?.repo === repo && !stackableUpstreams(graph, n.id, facts).length)?.id === nodeId
-  return downstreamBuilds(graph, ups[0]!.id).find((n) => facts.get(n.id)?.repo === repo)?.id === nodeId
+  if (!ups.length) return buildNodesInOrder(graph).find((n) => sameCodebase(facts.get(n.id)?.repo, repo) && !stackableUpstreams(graph, n.id, facts).length)?.id === nodeId
+  return downstreamBuilds(graph, ups[0]!.id).find((n) => sameCodebase(facts.get(n.id)?.repo, repo))?.id === nodeId
 }
 
 const nameOf = (f: RunBuildFact | undefined, node: GraphNode) => (f?.key ? f.key : node.title || 'a proposed build')

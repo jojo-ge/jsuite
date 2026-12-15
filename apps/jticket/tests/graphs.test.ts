@@ -94,25 +94,30 @@ describe('lookups', () => {
   })
 })
 
+// The node-codebase input the server builds from nodeRepoPath: the node's project's repo, else its own, else the graph's.
+const withRepos = (g: Pick<Graph, 'repo'>, c: { projects: Array<ReturnType<typeof proj> & { repo?: string }>; otherGraphs: Graph[] }) =>
+  ({ ...c, repoOf: (n: GraphNode) => nodeRepo(g, n, c.projects.find((p) => p.id === n.projectId)) })
+const problemsWithRepos = (g: Graph, c: Parameters<typeof withRepos>[1]) => graphProblems(g, withRepos(g, c))
+
 describe('graphProblems', () => {
   const ctx = { projects: [proj('p0', 'PROJ-1', 'plan'), proj('p1', 'PROJ-2')], otherGraphs: [] as Graph[] }
 
   it('passes a sound graph', () => {
-    expect(graphProblems(chain(), ctx)).toEqual([])
+    expect(problemsWithRepos(chain(), ctx)).toEqual([])
   })
 
   it('finds a cycle', () => {
     const g = chain()
     g.edges.push({ from: 'b', to: 'plan' })
     expect(findCycle(g)).toEqual(['plan', 'a', 'b', 'plan'])
-    expect(graphProblems(g, ctx).map((p) => p.message)).toEqual([expect.stringContaining('is a cycle')])
+    expect(problemsWithRepos(g, ctx).map((p) => p.message)).toEqual([expect.stringContaining('is a cycle')])
   })
 
   it('keeps a project to one node of one graph', () => {
     const g = chain()
     g.nodes.push(node('dup', 'standard', 'p1'))
     const other = graph([node('x', 'standard', 'p0')], [], { id: 'g2', key: 'G-2' })
-    const msgs = graphProblems(g, { ...ctx, otherGraphs: [other] }).map((p) => p.message)
+    const msgs = problemsWithRepos(g, { ...ctx, otherGraphs: [other] }).map((p) => p.message)
     expect(msgs).toContainEqual(expect.stringContaining('PROJ-2 Project PROJ-2 is in this graph twice'))
     expect(msgs).toContainEqual(expect.stringContaining('already in graph G-2'))
   })
@@ -122,7 +127,7 @@ describe('graphProblems', () => {
       [node('plan', 'plan', 'p0'), node('a', 'standard', 'p1'), node('b', 'standard', null, { stackOn: 'plan' }), node('c', 'standard', null, { stackOn: 'x' }), node('r', 'prreview', null, { stackOn: 'a' })],
       [['plan', 'a'], ['plan', 'b'], ['a', 'r']],
     )
-    const msgs = graphProblems(g, ctx).map((p) => `${p.nodeId}: ${p.message}`)
+    const msgs = problemsWithRepos(g, ctx).map((p) => `${p.nodeId}: ${p.message}`)
     expect(msgs).toEqual([
       expect.stringMatching(/^b: .*which isn't a build/),
       expect.stringMatching(/^c: .*isn't directly before it/),
@@ -137,7 +142,7 @@ describe('graphProblems', () => {
       [node('a', 'standard', 'p1'), node('b', 'standard', 'p2', { stackOn: 'a' }), node('c', 'standard', null, { stackOn: 'a', repo: '/x/shop' }), node('d', 'standard', null, { stackOn: 'a', repo: '/r/' })],
       [['a', 'b'], ['a', 'c'], ['a', 'd']],
     )
-    const msgs = graphProblems(g, { ...ctx, projects: [...ctx.projects, shop] }).map((p) => `${p.nodeId}: ${p.message}`)
+    const msgs = problemsWithRepos(g, { ...ctx, projects: [...ctx.projects, shop] }).map((p) => `${p.nodeId}: ${p.message}`)
     expect(msgs).toEqual([
       // Both codebases named: the build's own, and the one it stacks on (TICK-856).
       expect.stringMatching(/^b: PROJ-3 .*, in shop, stacks on PROJ-2 .*, which is in another codebase \(r\) — its branch can't be cut or synced from there\.$/),
@@ -147,14 +152,22 @@ describe('graphProblems', () => {
 
   it('counts only builds in its own codebase toward a join (TICK-856)', () => {
     const g = graph([node('a', 'standard', 'p1'), node('b', 'standard', null, { repo: '/x/shop' }), node('c', 'standard', null, { stackOn: 'a' })], [['a', 'c'], ['b', 'c']])
-    expect(graphProblems(g, ctx)).toEqual([])
+    expect(problemsWithRepos(g, ctx)).toEqual([])
     const both = graph([node('a', 'standard', 'p1'), node('b', 'standard'), node('c', 'standard', null, { stackOn: 'a' })], [['a', 'c'], ['b', 'c']])
-    expect(graphProblems(both, ctx).map((p) => p.message)).toEqual([expect.stringContaining('2 builds leading into it')])
+    expect(problemsWithRepos(both, ctx).map((p) => p.message)).toEqual([expect.stringContaining('2 builds leading into it')])
+  })
+
+  it('compares the codebases it is handed only through sameCodebase: one spelling, unknown counts as the same (TICK-869)', () => {
+    const g = graph([node('a', 'standard'), node('b', 'standard'), node('c', 'standard', null, { stackOn: 'a' })], [['a', 'c'], ['b', 'c']])
+    const repos: Record<string, string> = { a: '/r/', b: '', c: '/r' }
+    const msgs = graphProblems(g, { ...ctx, repoOf: (n) => repos[n.id]! }).map((p) => `${p.nodeId}: ${p.message}`)
+    // '/r/' is c's codebase (no cross-codebase stack), and b's unknown one is too — so two builds lead into c.
+    expect(msgs).toEqual([expect.stringMatching(/^c: .*2 builds leading into it/)])
   })
 
   it('flags a missing project and an untitled proposed node', () => {
     const g = graph([node('a', 'standard', 'gone'), node('b', 'standard', null, { title: ' ' })], [])
-    expect(graphProblems(g, ctx).map((p) => p.message)).toEqual([expect.stringContaining('no longer exists'), expect.stringContaining('has no title')])
+    expect(problemsWithRepos(g, ctx).map((p) => p.message)).toEqual([expect.stringContaining('no longer exists'), expect.stringContaining('has no title')])
   })
 })
 
@@ -553,7 +566,7 @@ describe('a research node', () => {
   it('is a node mode: kept on load, proposed or real, and the shape has no problem with it', () => {
     const g = coerceGraph({ id: 'g1', key: 'G-1', nodes: [{ id: 'r', mode: 'research', projectId: 'p0' }, { id: 'q', mode: 'research', title: 'Ask around' }, { id: 'b', mode: 'standard', projectId: 'p1' }], edges: [{ from: 'r', to: 'b' }, { from: 'q', to: 'b' }] })!
     expect(g.nodes.map((n) => n.mode)).toEqual(['research', 'research', 'standard'])
-    expect(graphProblems(g, { projects: [proj('p0', 'PROJ-9', 'research'), proj('p1', 'PROJ-1')], otherGraphs: [] })).toEqual([])
+    expect(problemsWithRepos(g, { projects: [proj('p0', 'PROJ-9', 'research'), proj('p1', 'PROJ-1')], otherGraphs: [] })).toEqual([])
     expect(mergeGraphShape(g, { nodes: [{ mode: 'research', title: 'More' }] }, () => 'n').nodes[0]!.mode).toBe('research')
   })
 
@@ -683,7 +696,7 @@ describe('why a build is cut from the one before it', () => {
   })
   it('calls a build two builds lead into a problem: no joins', () => {
     const g = graph([node('a', 'standard'), node('b', 'standard'), node('c', 'standard')], [['a', 'c'], ['b', 'c']])
-    expect(graphProblems(g, { projects: [], otherGraphs: [] }).some((p) => p.nodeId === 'c' && p.message.includes('exactly one upstream build'))).toBe(true)
+    expect(problemsWithRepos(g, { projects: [], otherGraphs: [] }).some((p) => p.nodeId === 'c' && p.message.includes('exactly one upstream build'))).toBe(true)
   })
 })
 

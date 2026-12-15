@@ -24,7 +24,7 @@
 //
 // Nothing here pauses or blocks: a step that fails is written on the build it
 // failed for, with why, and the other builds are readied all the same.
-import { graphLayers, upstreamNodes, type Graph, type GraphNode } from './graphs'
+import { graphLayers, sameCodebase, upstreamNodes, type Graph, type NodeRepoOf } from './graphs'
 
 export type ReadyCut = 'cut' | 'adopted' | 'already' | 'failed' | 'skipped'
 
@@ -154,7 +154,7 @@ export function readyingBuilds(
   graph: Pick<Graph, 'nodes' | 'edges'>,
   planNodeId: string,
   projects: readonly ReadyProjectLike[],
-  repoOf?: (node: GraphNode) => string,
+  repoOf: NodeRepoOf,
 ): ReadyingBuild[] {
   const byId = new Map(projects.map((p) => [p.id, p]))
   const reachable = new Set<string>()
@@ -172,7 +172,7 @@ export function readyingBuilds(
   const order = new Map(graph.nodes.map((n, i) => [n.id, i]))
   nodes = [...nodes].sort((a, b) => (layer[a.id] ?? 0) - (layer[b.id] ?? 0) || order.get(a.id)! - order.get(b.id)!)
   return nodes.map((n) => {
-    const direct = upstreamNodes(graph, n.id, { mode: 'standard' }).filter((u) => ids.has(u.id) && (!repoOf || repoOf(u) === repoOf(n)))
+    const direct = upstreamNodes(graph, n.id, { mode: 'standard' }).filter((u) => ids.has(u.id) && sameCodebase(repoOf(u), repoOf(n)))
     const up = (n.stackOn && direct.find((u) => u.id === n.stackOn)) || direct[0] || null
     return {
       nodeId: n.id,

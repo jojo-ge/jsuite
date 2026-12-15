@@ -61,6 +61,14 @@ export function nodeRepo(graph: Pick<Graph, 'repo'>, node: Pick<GraphNode, 'repo
   return project?.repo || node.repo || graph.repo
 }
 
+/**
+ * A node's codebase as the server resolves it (nodeRepoPath: its project's repo
+ * included, `~` expanded) — the one node-codebase input graphProblems,
+ * assembleBriefing and readyingBuilds take (graphRun reads RunBuildFact.repo,
+ * built from the same rule). Compare two only through sameCodebase.
+ */
+export type NodeRepoOf = (node: GraphNode) => string
+
 /** A codebase path as one spelling: trimmed, no trailing slash. */
 const norm = (r: string) => r.trim().replace(/\/+$/, '')
 
@@ -442,14 +450,13 @@ function nameOf(node: GraphNode, projects: Map<string, { key: string; title: str
  * so a project already in one is caught.
  */
 export function graphProblems(
-  graph: Pick<Graph, 'id' | 'repo' | 'nodes' | 'edges'>,
-  ctx: { projects: Array<{ id: string; key: string; title: string; mode: string; repo?: string }>; otherGraphs: Array<Pick<Graph, 'id' | 'key' | 'nodes'>> },
+  graph: Pick<Graph, 'id' | 'nodes' | 'edges'>,
+  ctx: { projects: Array<{ id: string; key: string; title: string; mode: string }>; otherGraphs: Array<Pick<Graph, 'id' | 'key' | 'nodes'>>; repoOf: NodeRepoOf },
 ): GraphProblem[] {
   const problems: GraphProblem[] = []
   const projects = new Map(ctx.projects.map((p) => [p.id, p]))
   const byId = new Map(graph.nodes.map((n) => [n.id, n]))
-  // Paths are compared as given — the server expands `~` before it asks.
-  const repoOf = (x: GraphNode) => nodeRepo(graph, x, x.projectId ? projects.get(x.projectId) : null)
+  const { repoOf } = ctx
   if (!graph.nodes.length) problems.push({ nodeId: '', message: 'The graph has no projects yet.' })
 
   const placed = new Map<string, string>()
@@ -869,7 +876,7 @@ export function assembleBriefing(input: {
   /** The slot to propose, read on the server (moveOnSlot); kept for build nodes only. */
   slot?: MoveOnSlot | null
   /** A node's codebase, as the server resolves it (nodeRepoPath) — its project's repo included, so a project in another codebase is never offered as a base. */
-  repoOf: (node: GraphNode) => string
+  repoOf: NodeRepoOf
   at: string
 }): Briefing {
   const { graph, facts } = input
