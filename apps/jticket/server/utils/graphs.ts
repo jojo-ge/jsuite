@@ -450,6 +450,9 @@ export function guideOf(store: Store, repo: string): string {
   return (path && findKnownRepo(store, path)?.worktreeGuide?.body) || ''
 }
 
+/** The variable a codebase reads a slot from, as its worktree guide names it ('' = that codebase has no slots). */
+export const slotVarOf = (store: Store, repo: string): string => guideSlotVar(guideOf(store, repo))
+
 /**
  * The slot Move on proposes for a build node (moveOnSlot): read only when the
  * codebase's worktree guide names a slot variable the build hasn't set, so a

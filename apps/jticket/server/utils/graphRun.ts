@@ -44,12 +44,11 @@ import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'
 import { notifyNow } from './notify'
 import { MERGE_STALL_MS, newAutoLoop, shipBlocker, sweepOutGate } from '../../app/utils/autoLoop'
-import { guideSlotVar } from '../../app/utils/fleetSlots'
 import { mergeProjectVars } from '../../app/utils/projectVars'
 import { heldFromAgents } from '../../app/utils/prompts'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { advanceAutoLoop, autoModeBlocker, herdrAgents, integrationTip, mergeReportInstruction, runPlanProblems, setAutoMode } from './autoLoop'
-import { buildSlot, enterGraphNode, findGraph, findGraphNode, guideOf, nodeRepoPath, projectOfNode } from './graphs'
+import { buildSlot, enterGraphNode, findGraph, findGraphNode, nodeRepoPath, projectOfNode, slotVarOf } from './graphs'
 import { projectRepoPath, verifyCeilingFor } from './codebases'
 import type { VerifyCeiling } from '../../app/utils/runPlan'
 import { dispatchMergeSession } from './herdrDispatch'
@@ -73,9 +72,6 @@ export const GRAPH_RUN_PLAN_RIDER =
   'Plan every open ticket as it stands. Put a HITL ticket in a step of its own (the run waits there for me); place a gate only where the tickets themselves call for a human to look.'
 
 // ── Facts ───────────────────────────────────────────────────────────────────
-
-/** The variable a build's own codebase reads a slot from ('' = that codebase has no slots). */
-const slotVarOf = (store: Store, repo: string): string => guideSlotVar(guideOf(store, repo))
 
 /** Every build node's project as the run reads it — the store alone, no git, so a tick that acts on nothing costs nothing. */
 export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildFact> {
