@@ -198,3 +198,47 @@ describe('an outcome\'s projects join the graph', () => {
     expect(storeMod.loadStore().graphs).toHaveLength(1)
   })
 })
+
+describe('a node in another codebase (TICK-853)', () => {
+  it.each(['research', 'standard'])('Move on into a proposed %s node with its own repo creates the project there', async (mode) => {
+    seed({ inGraph: false, nodes: [node('q', mode, null, { title: 'Elsewhere', repo: '/tmp/other' })] })
+    const res = await graphs.enterGraphNode('G-1', 'q', {})
+    expect(res.project).toMatchObject({ mode, repo: '/tmp/other' })
+    expect(res.node.repo).toBe('/tmp/other')
+  })
+
+  it.each(['research', 'standard'])('a proposed %s node with no repo still lands in the graph\'s codebase', async (mode) => {
+    seed({ inGraph: false, nodes: [node('q', mode, null, { title: 'Here' })] })
+    const res = await graphs.enterGraphNode('G-1', 'q', {})
+    expect(res.project).toMatchObject({ mode, repo: '/tmp/shop' })
+    expect(graph().nodes[0]!.repo).toBeUndefined()
+  })
+
+  it('POST nodes keeps the repo on a proposed node, expanded; the graph\'s own is not copied', () => {
+    seed({ inGraph: false, nodes: [] })
+    const store = storeMod.loadStore()
+    const g = store.graphs[0]!
+    const a = graphs.addGraphNode(store, g, { mode: 'standard', title: 'A', repo: '~/other' }).node
+    const b = graphs.addGraphNode(store, g, { mode: 'standard', title: 'B', repo: '/tmp/shop/' }).node
+    expect(a.repo).toBe(`${process.env.HOME}/other`)
+    expect(b.repo).toBeUndefined()
+  })
+
+  it('PUT keeps a node\'s repo, sent or left out', () => {
+    seed({ inGraph: false, nodes: [node('q', 'standard', null, { repo: '/tmp/other' }), node('s', 'standard', null)] })
+    const store = storeMod.loadStore()
+    const g = store.graphs[0]!
+    graphs.saveGraphShape(store, g, { nodes: [{ id: 'q', mode: 'standard', title: 'Q' }, { id: 's', mode: 'standard', title: 'S', repo: '/tmp/third' }], edges: [] })
+    expect(g.nodes.map((n) => n.repo)).toEqual(['/tmp/other', '/tmp/third'])
+  })
+
+  it('an existing project from another codebase joins by projectId and its node reports that project\'s repo', () => {
+    seed({ inGraph: false, nodes: [] })
+    const store = storeMod.loadStore()
+    store.projects.find((p) => p.key === 'PROJ-21')!.repo = '/tmp/other'
+    const g = store.graphs[0]!
+    const { node: added } = graphs.addGraphNode(store, g, { projectId: 'PROJ-21' })
+    expect(added.projectId).toBe('p21')
+    expect(graphs.graphView(store, g).nodes[0]!.repo).toBe('/tmp/other')
+  })
+})

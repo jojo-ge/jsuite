@@ -51,6 +51,20 @@ export interface GraphNode {
   enteredBriefing: unknown | null
   /** Build nodes: the upstream node this build stacks on; null = the default branch. */
   stackOn: string | null
+  /** A proposed node's own codebase, when it isn't the graph's (absent = the graph's). A real node's codebase is its project's: nodeRepo. */
+  repo?: string
+}
+
+/** A node's codebase: its project's repo, else the node's own, else the graph's ('' = none). */
+export function nodeRepo(graph: Pick<Graph, 'repo'>, node: Pick<GraphNode, 'repo'>, project?: { repo: string } | null): string {
+  return project?.repo || node.repo || graph.repo
+}
+
+/** The codebase to name beside a node — its folder name — when it isn't the graph's; '' when it is (or either is unknown). */
+export function otherCodebase(graphRepo: string, repo: string | undefined): string {
+  const norm = (r: string) => r.trim().replace(/\/+$/, '')
+  if (!repo?.trim() || !graphRepo.trim() || norm(repo) === norm(graphRepo)) return ''
+  return norm(repo).split('/').pop() || repo
 }
 
 /**
@@ -149,6 +163,7 @@ export function coerceGraphNode(raw: any): GraphNode | null {
     enteredNote: str(raw.enteredNote),
     enteredBriefing: raw.enteredBriefing ?? null,
     stackOn: strOrNull(raw.stackOn),
+    ...(str(raw.repo).trim() ? { repo: str(raw.repo).trim() } : {}),
   }
 }
 
@@ -203,7 +218,7 @@ export function coerceGraph(raw: any): Graph | null {
  * A whole-shape save (PUT /api/graphs/:id): the nodes and edges as sent,
  * merged onto the stored graph. A node without an id (or with one the graph
  * doesn't have) is new and gets `mint()`. What the shape owns is mode,
- * project, title, note and stackOn; the entered record (enteredAt, its note and
+ * project, title, note, stackOn and repo; the entered record (enteredAt, its note and
  * briefing) is only ever written by Move on, so it is kept from the stored
  * node — and dropped when the node now names a different project. Edges to
  * nodes not in the shape are left out and reported.
@@ -224,6 +239,7 @@ export function mergeGraphShape(
     used.add(id)
     const projectId = 'projectId' in (r as any) ? strOrNull((r as any).projectId) : (prev?.projectId ?? null)
     const keepEntered = prev && prev.projectId === projectId
+    const repo = 'repo' in (r as any) ? str((r as any).repo).trim() : (prev?.repo ?? '')
     nodes.push({
       id,
       mode: coerceNodeMode((r as any).mode ?? prev?.mode),
@@ -234,6 +250,7 @@ export function mergeGraphShape(
       enteredAt: keepEntered ? prev.enteredAt : null,
       enteredNote: keepEntered ? prev.enteredNote : '',
       enteredBriefing: keepEntered ? prev.enteredBriefing : null,
+      ...(repo ? { repo } : {}),
     })
   }
   const ids = new Set(nodes.map((n) => n.id))

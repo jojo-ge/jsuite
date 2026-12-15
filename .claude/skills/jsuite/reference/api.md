@@ -161,11 +161,15 @@ case), a member project's key, or an old `G-PROJ-n`.
   split; `newReviewNodeRefusal` in `app/utils/graphs.ts`). A build is
   reviewed whole by its own run's final review instead. An older graph's
   review nodes (G-2's among them) load, draw and save unchanged.
-- `POST /api/graphs/:id/nodes` — `{projectId}` or `{mode, title, note?}`, plus
+- `POST /api/graphs/:id/nodes` — `{projectId}` (a project of any codebase) or
+  `{mode, title, note?, repo?}`, plus
   `after?: [nodeId]`, `stackOn?` and `cut?: {reason, why?}` → 201 `{node,
   graph, problems}`. `cut` is why the node is a build of its own, kept on its
   `after` edges: `reason` one of `depends`, `improvement`, `verify`, `risk`
-  (anything else is a 400).
+  (anything else is a 400). A node can live in another codebase than the
+  graph's: a proposed node's `repo` (expanded like the graph's, kept by a
+  `PUT`) is where Move on creates its project; every node in the view carries
+  its `repo` — its project's, else its own, else the graph's (`nodeRepo`).
 - **Edges** are `{from, to, reason, why}`. `reason` (`''` = not said) is why
   the later build is cut from the earlier one; `verify` and `risk` are where a
   graph's run stops. A `PUT` edge sent without `reason`/`why` keeps the ones
@@ -217,7 +221,8 @@ case), a member project's key, or an old `G-PROJ-n`.
   proposed review or plan-review node an older graph still holds (409,
   `moveOnRefusal`; one that already has its project can still be entered).
   Creates a proposed node's project (a Research node: an empty research
-  project in the graph's codebase, the note as its brief), sets a build's
+  project in the node's codebase — its `repo`, else the graph's — the note as
+  its brief; a build likewise), sets a build's
   `integrationBase` from `stackOn` when it has no integration branch yet,
   stamps `enteredAt` and keeps the briefing → `{graph, node, project, created,
   briefing, slot, flags}`. `slot` (a build): the slot the human confirmed from

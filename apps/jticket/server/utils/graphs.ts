@@ -18,6 +18,7 @@ import {
   graphLayers,
   graphName,
   graphUrl,
+  nodeRepo,
   graphProblems,
   mergeGraphShape,
   isReviewNodeMode,
@@ -122,6 +123,7 @@ export function graphView(store: Store, graph: Graph, opts: { slices?: Map<strin
       ...rest,
       title: p?.title || n.title,
       mode: p ? p.mode : n.mode,
+      repo: nodeRepo(graph, n, p),
       type: projectTypeLabel(p ? p.mode : n.mode),
       layer: layers[n.id] ?? 0,
       state: states[n.id]!,
@@ -190,6 +192,9 @@ export function saveGraphShape(store: Store, graph: Graph, raw: any): GraphProbl
       n.projectId = p.id
       n.mode = p.mode
     }
+    // Expanded like the graph's, no trailing slash; the graph's own codebase needs no copy on the node.
+    if (n.repo) n.repo = expandHome(n.repo).replace(/\/+$/, '')
+    if (n.repo === graph.repo) delete n.repo
   }
   // A new review or plan-review node is refused whole, before anything is
   // stored; review nodes the graph already holds save as they are.
@@ -221,7 +226,7 @@ export function addGraphNode(store: Store, graph: Graph, raw: any): { node: Grap
   if (!p && !String(raw?.title ?? '').trim()) throw bad('send {projectId} for an existing project, or {mode, title} for a proposed one')
   const id = newId('gnode')
   const problems = saveGraphShape(store, graph, {
-    nodes: [...graph.nodes, { id, mode: p?.mode ?? raw.mode, projectId: p?.id ?? null, title: p ? p.title : String(raw.title), note: String(raw.note ?? ''), stackOn: raw.stackOn ?? null }],
+    nodes: [...graph.nodes, { id, mode: p?.mode ?? raw.mode, projectId: p?.id ?? null, title: p ? p.title : String(raw.title), note: String(raw.note ?? ''), stackOn: raw.stackOn ?? null, ...(!p && typeof raw.repo === 'string' ? { repo: raw.repo } : {}) }],
     edges: [...graph.edges, ...(Array.isArray(raw?.after) ? raw.after.map((from: string) => ({ from, to: id, ...edgeCut })) : [])],
   })
   return { node: graph.nodes.find((n) => n.id === id)!, problems }
@@ -416,9 +421,9 @@ export async function graphBriefing(store: Store, graph: Graph, nodeId: string, 
   return assembleBriefing({ graph, nodeId: node.id, facts, stackOn: opts.stackOn, slot, at: now() })
 }
 
-/** The worktree guide's body of a graph's codebase ('' = no guide). */
-export function guideOf(store: Store, graph: Graph): string {
-  const path = graph.repo ? expandHome(graph.repo) : ''
+/** The worktree guide's body of a codebase — a graph's or a node's ('' = no guide). */
+export function guideOf(store: Store, repo: string): string {
+  const path = repo ? expandHome(repo) : ''
   return (path && findKnownRepo(store, path)?.worktreeGuide?.body) || ''
 }
 
@@ -429,16 +434,17 @@ export function guideOf(store: Store, graph: Graph): string {
  * can't be read, or hasn't answered in SLOT_WAIT_MS, proposes nothing.
  */
 export async function buildSlot(store: Store, graph: Graph, node: GraphNode): Promise<MoveOnSlot | null> {
-  const guide = guideOf(store, graph)
   const project = projectOfNode(store, node) ?? null
+  const repo = nodeRepo(graph, node, project)
+  const guide = guideOf(store, repo)
   const slotVar = guideSlotVar(guide)
-  if (!slotVar || !graph.repo || (project?.vars?.[slotVar] ?? '').trim()) return null
+  if (!slotVar || !repo || (project?.vars?.[slotVar] ?? '').trim()) return null
   // resolveRepoDir throws for a codebase that's gone: inside the async, so it reads as no fleet.
-  const fleet = await within((async () => getFleet(resolveRepoDir(graph.repo)))().catch(() => null), SLOT_WAIT_MS, null)
+  const fleet = await within((async () => getFleet(resolveRepoDir(repo)))().catch(() => null), SLOT_WAIT_MS, null)
   if (!fleet) return null
   // Each environment by its real path too, so a symlinked dir still reads as the main checkout.
   const environments = fleet.environments.map((e) => ({ ...e, dir: realOr(e.dir) }))
-  return moveOnSlot({ guide, fleet: { ...fleet, environments }, projects: slotProjects(store, graph.repo), build: project, main: mainCheckoutOf(store, graph.repo) })
+  return moveOnSlot({ guide, fleet: { ...fleet, environments }, projects: slotProjects(store, repo), build: project, main: mainCheckoutOf(store, repo) })
 }
 
 /** A path's real path; the path as given when it can't be resolved (or is ''). */
@@ -488,9 +494,9 @@ export function newPlainProject(store: Store, input: { title: string; descriptio
  * proposed node, and what an approve step that creates the projects of
  * proposed nodes (without entering them) should call. Starts nothing.
  *
- *  - build / plan / predeploy: a plain project in the graph's codebase, titled
- *    and described from the node.
- *  - research: an empty research project in the graph's codebase, the node's
+ *  - build / plan / predeploy: a plain project in the node's codebase (its
+ *    own `repo`, else the graph's — nodeRepo), titled and described from the node.
+ *  - research: an empty research project in the node's codebase, the node's
  *    note as its brief, no outcome instruction yet.
  *  - review / plan review: refused (409, moveOnRefusal) — a proposed review
  *    node never gets a project; the build's run reviews its own work.
@@ -506,15 +512,16 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
   if (existing) return { project: existing, created: false, notes: [] }
   const title = node.title.trim() || `${graph.title || graph.key} · ${projectTypeLabel(node.mode)}`
   const notes: string[] = []
+  const repo = nodeRepo(graph, node)
   let projectId: string
 
   if (isReviewNodeMode(node.mode)) {
     throw createError({ statusCode: 409, statusMessage: moveOnRefusal({ mode: node.mode, proposed: true }) })
   } else if (node.mode === 'research') {
-    if (!graph.repo) throw bad(`${graph.key} has no codebase — a research project belongs to one`)
-    projectId = createResearchProject(store, { repo: graph.repo, title, description: noteMarkdown(node.note) }).id
+    if (!repo) throw bad(`neither this node nor ${graph.key} has a codebase — a research project belongs to one`)
+    projectId = createResearchProject(store, { repo, title, description: noteMarkdown(node.note) }).id
   } else if (node.mode === 'standard' || node.mode === 'plan' || node.mode === 'predeploy') {
-    projectId = newPlainProject(store, { title, description: noteMarkdown(node.note), mode: node.mode, repo: graph.repo }).id
+    projectId = newPlainProject(store, { title, description: noteMarkdown(node.note), mode: node.mode, repo }).id
   } else {
     throw bad(`a ${projectTypeLabel(node.mode)} node can't make its project here yet`)
   }
@@ -621,7 +628,7 @@ function enterSlot(store: Store, graph: Graph, project: Project, briefing: Brief
   const offer = briefing.slot
   if (!offer) {
     if (!value) return null
-    const slotVar = guideSlotVar(guideOf(store, graph))
+    const slotVar = guideSlotVar(guideOf(store, nodeRepo(graph, {}, project)))
     const has = slotVar ? (project.vars?.[slotVar] ?? '').trim() : ''
     flag('warning', has
       ? `No slot set: ${project.key} already has ${slotVar} = ${has} — left as it is.`

@@ -29,6 +29,7 @@ import {
   outcomeDocOf,
   sliceDisplay,
   noteMarkdown,
+  otherCodebase,
   type CutReason,
   type GraphEdge,
   type GraphNodeState,
@@ -45,7 +46,7 @@ const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const { projects, docs } = useTracker()
-const { selectedPath, scopedProjects } = useCodebase()
+const { selectedPath, scopedProjects, codebases, label: codebaseLabel } = useCodebase()
 const { revision } = useLiveStatus()
 const { render: renderMd } = useMarkdown()
 
@@ -249,7 +250,9 @@ const graphMenu = computed(() => [
 // ── Add a node ──
 // No review types: a build reviews its own work in its run (newReviewNodeRefusal).
 const PROPOSED_TYPES = ['research', 'plan', 'standard'].map((value) => ({ label: projectTypeLabel(value), value }))
-const nodeModal = ref({ open: false, kind: 'existing' as 'existing' | 'proposed', projectId: '', mode: 'standard', title: '', note: '', after: [] as string[] })
+const nodeModal = ref({ open: false, kind: 'existing' as 'existing' | 'proposed', projectId: '', mode: 'standard', title: '', note: '', repo: '', after: [] as string[] })
+// A proposed node may live in another known codebase; the graph's is the default.
+const codebaseItems = computed(() => codebases.value.map((c) => ({ label: c.path === graph.value?.repo ? `${codebaseLabel(c)} (the graph's)` : codebaseLabel(c), value: c.path })))
 const inAGraph = computed(() => new Set([...(listData.value ?? []), ...(graph.value ? [graph.value] : [])].flatMap((g) => g.nodes.map((n) => n.projectId)).filter(Boolean)))
 const projectItems = computed(() =>
   (selectedPath.value ? scopedProjects.value : projects.value)
@@ -260,12 +263,12 @@ const afterItems = computed(() => (graph.value?.nodes ?? []).map((n) => ({ label
 function openAddNode() {
   // A new node most often follows the last one drawn.
   const last = graph.value ? graphRows(graph.value).at(-1) ?? [] : []
-  nodeModal.value = { open: true, kind: projectItems.value.length ? 'existing' : 'proposed', projectId: '', mode: 'standard', title: '', note: '', after: last.length === 1 ? last : [] }
+  nodeModal.value = { open: true, kind: projectItems.value.length ? 'existing' : 'proposed', projectId: '', mode: 'standard', title: '', note: '', repo: graph.value?.repo ?? '', after: last.length === 1 ? last : [] }
 }
 async function addNode() {
   const m = nodeModal.value
   try {
-    const body = m.kind === 'existing' ? { projectId: m.projectId, after: m.after } : { mode: m.mode, title: m.title, note: m.note, after: m.after }
+    const body = m.kind === 'existing' ? { projectId: m.projectId, after: m.after } : { mode: m.mode, title: m.title, note: m.note, after: m.after, ...(m.repo ? { repo: m.repo } : {}) }
     const res = await $fetch<{ problems: GraphProblem[] }>(`/api/graphs/${graph.value!.key}/nodes`, { method: 'POST', body })
     nodeModal.value.open = false
     await reload()
@@ -364,6 +367,9 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
             <span class="text-xs text-muted">{{ node.type }}</span>
             <NuxtLink v-if="node.project" :to="node.project.url" class="font-mono text-xs text-muted hover:underline">{{ node.project.key }}</NuxtLink>
             <h2 class="font-semibold">{{ node.title }}</h2>
+            <span v-if="otherCodebase(graph.repo, node.repo)" class="flex items-center gap-1 text-xs text-warning" :title="node.repo">
+              <UIcon name="i-lucide-folder-git-2" class="size-3.5" /> in {{ otherCodebase(graph.repo, node.repo) }}
+            </span>
             <UBadge :color="STATE_COLOR[node.state]" variant="subtle" size="sm">{{ NODE_STATE_LABEL[node.state] }}</UBadge>
             <div class="ml-auto flex items-center gap-1">
               <UButton v-if="node.project" :to="node.project.url" icon="i-lucide-external-link" size="xs" color="neutral" variant="ghost">Open project</UButton>
@@ -509,6 +515,9 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
             <UFormField label="Type"><USelect v-model="nodeModal.mode" :items="PROPOSED_TYPES" value-key="value" class="w-full" /></UFormField>
             <UFormField label="Title" required><UInput v-model="nodeModal.title" class="w-full" /></UFormField>
             <UFormField label="Note" hint="what this slice is, and why"><UTextarea v-model="nodeModal.note" :rows="2" autoresize class="w-full" /></UFormField>
+            <UFormField v-if="codebaseItems.length > 1" label="Codebase" hint="where moving on creates its project">
+              <USelect v-model="nodeModal.repo" :items="codebaseItems" value-key="value" class="w-full" />
+            </UFormField>
           </template>
           <UFormField v-if="afterItems.length" label="After" hint="the projects its work comes from">
             <USelectMenu v-model="nodeModal.after" :items="afterItems" value-key="value" multiple class="w-full" placeholder="Nothing — a start" />

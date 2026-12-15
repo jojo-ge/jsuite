@@ -11,6 +11,8 @@ import {
   graphThumbnail,
   graphUrl,
   mergeGraphShape,
+  nodeRepo,
+  otherCodebase,
   moveOnRefusal,
   newReviewNodeRefusal,
   nodeStates,
@@ -640,5 +642,36 @@ describe('why a build is cut from the one before it', () => {
   it('calls a build two builds lead into a problem: no joins', () => {
     const g = graph([node('a', 'standard'), node('b', 'standard'), node('c', 'standard')], [['a', 'c'], ['b', 'c']])
     expect(graphProblems(g, { projects: [], otherGraphs: [] }).some((p) => p.nodeId === 'c' && p.message.includes('exactly one upstream build'))).toBe(true)
+  })
+})
+
+describe('a node\'s codebase (TICK-853)', () => {
+  it('nodeRepo: the project\'s repo, else the node\'s, else the graph\'s', () => {
+    expect(nodeRepo({ repo: '/g' }, {}, null)).toBe('/g')
+    expect(nodeRepo({ repo: '/g' }, { repo: '/n' })).toBe('/n')
+    expect(nodeRepo({ repo: '/g' }, { repo: '/n' }, { repo: '/p' })).toBe('/p')
+    expect(nodeRepo({ repo: '/g' }, {}, { repo: '' })).toBe('/g')
+  })
+
+  it('otherCodebase names the folder only when it isn\'t the graph\'s', () => {
+    expect(otherCodebase('/r', '/r')).toBe('')
+    expect(otherCodebase('/r', '/r/')).toBe('')
+    expect(otherCodebase('/r', '')).toBe('')
+    expect(otherCodebase('/r', undefined)).toBe('')
+    expect(otherCodebase('', '/x/shop')).toBe('')
+    expect(otherCodebase('/r', '/x/shop')).toBe('shop')
+  })
+
+  it('a node stored without repo loads as before; one with repo keeps it', () => {
+    const raw = { id: 'g', nodes: [{ id: 'a', mode: 'standard', projectId: null, title: 'A' }, { id: 'b', mode: 'standard', title: 'B', repo: '/x' }] }
+    const [a, b] = coerceGraph(raw)!.nodes
+    expect(a).toEqual(node('a', 'standard', null, { title: 'A' }))
+    expect(b!.repo).toBe('/x')
+  })
+
+  it('a whole-shape save keeps a node\'s repo when the node is sent without it', () => {
+    const stored = graph([node('a', 'standard', null, { repo: '/x' })], [])
+    expect(mergeGraphShape(stored, { nodes: [{ id: 'a', title: 'A' }] }, () => 'new').nodes[0]!.repo).toBe('/x')
+    expect(mergeGraphShape(stored, { nodes: [{ id: 'a', repo: '' }] }, () => 'new').nodes[0]!.repo).toBeUndefined()
   })
 })

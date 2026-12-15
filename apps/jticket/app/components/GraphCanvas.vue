@@ -3,13 +3,14 @@
 // an arrow per edge. A long graph grows sideways and the canvas scrolls inside
 // its own box, so the page keeps its height and the briefing under it stays
 // in reach. Each card says what the node is (type, project or proposed), how
-// far its project is, whether the human moved on into it, its outcome report
-// and — for a build — the size of its slice (a fact, never a flag). An arrow
+// far its project is, its codebase when it isn't the graph's, whether the
+// human moved on into it, its outcome report and — for a build — the size of
+// its slice (a fact, never a flag). An arrow
 // into a build says why it is a build of its own when the plan said so, and
 // marks the cuts a run stops on. Clicking a card selects it (the
 // page opens its briefing); in connect mode two clicks draw an edge, and an
 // edge's × removes it. Nothing here starts anything.
-import { CUT_REASON_LABEL, edgeStops, NODE_STATE_LABEL, sliceDisplay, type CutReason, type GraphNodeState, type GraphNodeView, type GraphView } from '~/utils/graphs'
+import { CUT_REASON_LABEL, edgeStops, NODE_STATE_LABEL, otherCodebase, sliceDisplay, type CutReason, type GraphNodeState, type GraphNodeView, type GraphView } from '~/utils/graphs'
 
 const props = defineProps<{
   graph: GraphView
@@ -179,6 +180,9 @@ function click(id: string) {
           <UIcon :name="TYPE_ICON[n.mode] ?? 'i-lucide-folder'" class="size-3.5 shrink-0 text-muted" />
           <span class="text-[11px] font-medium text-muted">{{ n.type }}</span>
           <span v-if="n.project" class="whitespace-nowrap font-mono text-[11px] text-dimmed">{{ n.project.key }}</span>
+          <span v-if="otherCodebase(graph.repo, n.repo)" class="flex min-w-0 items-center gap-0.5 text-[11px] text-warning" :title="`In another codebase: ${n.repo}`">
+            <UIcon name="i-lucide-folder-git-2" class="size-3 shrink-0" /><span class="truncate">{{ otherCodebase(graph.repo, n.repo) }}</span>
+          </span>
           <UBadge :color="STATE_COLOR[n.state]" :icon="STATE_ICON[n.state]" variant="subtle" size="sm" class="ml-auto max-w-36 truncate">
             {{ NODE_STATE_LABEL[n.state] }}
           </UBadge>

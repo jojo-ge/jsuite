@@ -75,7 +75,7 @@ export const GRAPH_RUN_PLAN_RIDER =
 // ── Facts ───────────────────────────────────────────────────────────────────
 
 /** The variable the graph's codebase reads a slot from ('' = it has no slots). */
-export const graphSlotVar = (store: Store, graph: Graph): string => guideSlotVar(guideOf(store, graph))
+export const graphSlotVar = (store: Store, graph: Graph): string => guideSlotVar(guideOf(store, graph.repo))
 
 /** Every build node's project as the run reads it — the store alone, no git, so a tick that acts on nothing costs nothing. */
 export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildFact> {
