@@ -1,11 +1,11 @@
 import { mkdtempSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { createError } from 'h3'
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FleetEnvView } from '../app/utils/fleet'
 import { guideSlotVar, moveOnSlot, slotValuesFor, type SlotProject } from '../app/utils/fleetSlots'
-import type { Graph, GraphNode } from '../app/utils/graphs'
+import { otherCodebase, type Graph, type GraphNode } from '../app/utils/graphs'
 import type { Project } from '../server/utils/store'
 
 // Moving on into a build with no slot proposes a free or idle one (TICK-1252):
@@ -323,5 +323,34 @@ describe('Move on sets the slot the human confirms', () => {
     expect(res.slot).toBeNull()
     expect(projectByKey('PROJ-2').vars).toEqual({})
     expect(res.flags.some((f) => /slot/.test(f.message))).toBe(false)
+  })
+})
+
+describe('a project whose repo is stored as ~/… is in the codebase it expands to (TICK-859)', () => {
+  // REPO spelled the way a person types it: HOME is its parent for these cases.
+  const TILDE = `~/${basename(REPO)}`
+  beforeEach(() => { vi.stubEnv('HOME', dirname(REPO)) })
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it("isn't badged as another codebase on its node", () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [{ ...UP, repo: TILDE }, LATER] })
+    const store = storeMod.loadStore()
+    const view = graphs.graphView(store, store.graphs[0]!)
+    for (const n of view.nodes) expect(otherCodebase(view.repo, n.repo)).toBe('')
+  })
+
+  it("counts it among the codebase's projects holding a slot", async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', 'p2')], projects: [{ ...UP, repo: TILDE }, LATER] })
+    const b = await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')
+    expect(b.slot!.slots.find((s) => s.value === '2')).toMatchObject({ state: 'held', heldBy: ['PROJ-1'] })
+  })
+
+  it("Move on reads the slot variable from the node's own codebase when the project has no repo", async () => {
+    seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2', { repo: REPO })], projects: [UP, { ...LATER, repo: '', vars: { slot_environment: '2' } }] })
+    const store = storeMod.loadStore()
+    store.graphs[0]!.repo = mkdtempSync(join(tmpdir(), 'other-codebase-')) // a codebase with no worktree guide
+    storeMod.saveStore(store)
+    const res = await graphs.enterGraphNode('G-1', 'b', { slot: '1' })
+    expect(res.flags.find((f) => f.level === 'warning')?.message).toBe('No slot set: PROJ-2 already has slot_environment = 2 — left as it is.')
   })
 })

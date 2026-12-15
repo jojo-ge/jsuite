@@ -14,10 +14,13 @@ import { findSlot, slotCandidates, unknownSlotProblem, type SlotChoice, type Slo
 import { mergeProjectVars, projectVarKeyProblem } from '../../app/utils/projectVars'
 import type { Project, Store } from './store'
 import { connectChosenSlot } from './cutConnect'
+import { projectRepoPath } from './codebases'
+import { expandHome } from './github'
 
 /** A codebase's projects as the slot rules read them: each one's key, whether it is done, and its variables — the reservations. */
 export function slotProjects(store: Pick<Store, 'projects'>, repo: string): SlotProject[] {
-  return store.projects.filter((p) => p.repo === repo).map((p) => ({ key: p.key, done: !!p.doneAt, vars: p.vars ?? null }))
+  const path = expandHome(repo)
+  return store.projects.filter((p) => projectRepoPath(p) === path).map((p) => ({ key: p.key, done: !!p.doneAt, vars: p.vars ?? null }))
 }
 
 export interface AssignedSlot {

@@ -62,6 +62,7 @@ import { guideSlotVar, moveOnSlot, type MainCheckout, type MoveOnSlot } from '..
 import { setSlotVar, slotProjects, type AssignedSlot } from './fleetSlots'
 import { connectChosenSlot, type CutConnectAnswer } from './cutConnect'
 import { expandHome } from './github'
+import { projectRepoPath } from './codebases'
 
 /** How long a page waits on any one GitHub or git fact before calling it unknown. */
 export const FACT_WAIT_MS = 1500
@@ -123,7 +124,7 @@ export function graphView(store: Store, graph: Graph, opts: { slices?: Map<strin
       ...rest,
       title: p?.title || n.title,
       mode: p ? p.mode : n.mode,
-      repo: nodeRepo(graph, n, p),
+      repo: resolvedNodeRepo(graph, n, p),
       type: projectTypeLabel(p ? p.mode : n.mode),
       layer: layers[n.id] ?? 0,
       state: states[n.id]!,
@@ -421,6 +422,11 @@ export async function graphBriefing(store: Store, graph: Graph, nodeId: string, 
   return assembleBriefing({ graph, nodeId: node.id, facts, stackOn: opts.stackOn, slot, at: now() })
 }
 
+/** nodeRepo with the project's repo resolved (projectRepoPath): a project stored as `~/…` is in the graph's expanded codebase, not another. */
+function resolvedNodeRepo(graph: Graph, node: Pick<GraphNode, 'repo'>, project?: Project | null): string {
+  return nodeRepo(graph, node, project ? { repo: projectRepoPath(project) } : null)
+}
+
 /** The worktree guide's body of a codebase — a graph's or a node's ('' = no guide). */
 export function guideOf(store: Store, repo: string): string {
   const path = repo ? expandHome(repo) : ''
@@ -435,7 +441,7 @@ export function guideOf(store: Store, repo: string): string {
  */
 export async function buildSlot(store: Store, graph: Graph, node: GraphNode): Promise<MoveOnSlot | null> {
   const project = projectOfNode(store, node) ?? null
-  const repo = nodeRepo(graph, node, project)
+  const repo = resolvedNodeRepo(graph, node, project)
   const guide = guideOf(store, repo)
   const slotVar = guideSlotVar(guide)
   if (!slotVar || !repo || (project?.vars?.[slotVar] ?? '').trim()) return null
@@ -594,7 +600,7 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
   node.enteredAt = now()
   node.enteredNote = String(body.note ?? '').trim()
   node.enteredBriefing = briefing
-  const slot = node.mode === 'standard' ? enterSlot(store, graph, project, briefing, body.slot, (level, message) => flags.push({ level, nodeId: node.id, message })) : null
+  const slot = node.mode === 'standard' ? enterSlot(store, graph, node, project, briefing, body.slot, (level, message) => flags.push({ level, nodeId: node.id, message })) : null
   graph.updatedAt = node.enteredAt
   saveStore(store)
   // A slot picked on a build whose branch is cut connects it there now
@@ -622,13 +628,13 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
  * nothing itself — enterGraphNode does, after the save, for a build whose
  * branch is cut. Never throws: what went wrong is a warning flag.
  */
-function enterSlot(store: Store, graph: Graph, project: Project, briefing: Briefing, asked: unknown, flag: (level: BriefingFlag['level'], message: string) => void): AssignedSlot | null {
+function enterSlot(store: Store, graph: Graph, node: GraphNode, project: Project, briefing: Briefing, asked: unknown, flag: (level: BriefingFlag['level'], message: string) => void): AssignedSlot | null {
   if (asked === undefined) return null
   const value = asked === null ? '' : String(asked).trim()
   const offer = briefing.slot
   if (!offer) {
     if (!value) return null
-    const slotVar = guideSlotVar(guideOf(store, nodeRepo(graph, {}, project)))
+    const slotVar = guideSlotVar(guideOf(store, resolvedNodeRepo(graph, node, project)))
     const has = slotVar ? (project.vars?.[slotVar] ?? '').trim() : ''
     flag('warning', has
       ? `No slot set: ${project.key} already has ${slotVar} = ${has} — left as it is.`
