@@ -54,12 +54,13 @@ then tickets from that spec. Ask if it is genuinely a coin flip.
   as a failing test and never fixes it), `research` (a brief + one research question per
   ticket, each worked read-only by `/jresearch` into a findings document with sources, ending
   in a free-form outcome instruction `research.outcome`; the repo is required — see
-  reference/api.md), or the one mode you must never create with a plain
+  reference/api.md), `backlog` (something to do that has no type yet: a title and an overview,
+  no tickets — `jpromote` turns one into a real project), or the one mode you must never create with a plain
   POST: `todo` (a codebase's auto-created TODO list — see **Codebases** below). `repo` (path to a local clone) +
   `integrationBranch` are the optional GitHub link — see **GitHub** below; both `""` when unset.
   `repo` is also what scopes a project to a **codebase**.
 - **Ticket** `TICK-n` — `{ key, title, description, acceptanceCriteria[], type, status, projectId, assignee, labels[], resolution, blockedBy[], comments[], branch, prompt, promptMode, completedAt, origin, owner, transfer, transferAt }`
-  - `projectId`: the parent project; `null` = backlog
+  - `projectId`: the parent project; `null` = no project
   - `type`: what kind of work it is — `story` (user-facing slice of value) · `task`
     (technical work) · `bug` (something broken) · `review` (review code/PR/doc) ·
     `verification` (confirm something works — QA, acceptance, post-deploy check) ·
@@ -156,7 +157,7 @@ a known repo's `owner/name` slug):
 ```bash
 # everything in the codebase you are working in
 jt projects repo=$PWD
-jt ls repo=$PWD status=todo    # backlog (no-project) tickets excluded
+jt ls repo=$PWD status=todo    # tickets with no project excluded
 jt get "/api/docs?repo=$PWD"
 
 # the codebase's TODO project — idempotent get-or-create, the ONLY way a

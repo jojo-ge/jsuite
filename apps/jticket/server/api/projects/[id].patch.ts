@@ -1,3 +1,4 @@
+import { backlogPatchRefusal } from '../../../app/utils/backlog'
 import { mergeProjectVars } from '../../../app/utils/projectVars'
 import { patchResearch, researchModeChangeError } from '../../utils/research'
 
@@ -15,6 +16,11 @@ export default defineEventHandler(async (event) => {
     const refused = projectMetadataError(project.share)
     if (refused) throw createError({ statusCode: 403, statusMessage: refused })
   }
+
+  // A backlog item never changes type — promoting it makes a new project — and
+  // a promoted one keeps its first wording.
+  const backlogRefused = backlogPatchRefusal(project, { ...body, mode: body.mode === undefined ? undefined : coerceProjectMode(body.mode) })
+  if (backlogRefused) throw createError({ statusCode: 409, statusMessage: backlogRefused })
 
   if (body.title !== undefined) project.title = body.title.trim()
   if (body.description !== undefined) project.description = body.description.trim()

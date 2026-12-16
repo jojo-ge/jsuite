@@ -5,7 +5,7 @@ export default defineEventHandler((event) => {
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
 
   // A monitor run's finding tickets are its record: they go with it rather
-  // than landing in the backlog (anything added beside them is orphaned as usual).
+  // than being left with no project (anything added beside them is orphaned as usual).
   if (project.mode === 'monitor') {
     deleteMonitorRun(store, project, now())
     saveStore(store)
@@ -16,7 +16,7 @@ export default defineEventHandler((event) => {
   for (const t of store.tickets) {
     if (t.projectId === project.id) {
       t.projectId = null
-      // A ticket-plan draft leaves its plan as a plain backlog ticket.
+      // A ticket-plan draft leaves its plan as a plain ticket.
       t.plannedFor = null
       t.updatedAt = now()
     }

@@ -170,7 +170,7 @@ export type RunSource =
  * — null when nothing is running in it. `tickets` are the project's own.
  */
 export function runSource(project: Project, tickets: Ticket[]): RunSource | null {
-  if (project.mode === 'todo' || project.mode === 'monitor') return null
+  if (project.mode === 'todo' || project.mode === 'monitor' || project.mode === 'backlog') return null
   // A review out and the jButton never overlap (each is 409 while the other
   // runs); the jButton reads first should a record ever say both.
   if (project.auto?.enabled) return { kind: 'auto', auto: project.auto }

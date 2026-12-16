@@ -23,6 +23,9 @@ const defaultProjectId = computed(() => {
   return projects.value.find((p) => p.id === ref || p.key === ref)?.id ?? null
 })
 
+// A backlog item holds no tickets or docs: from its page, Create has no project picked.
+const createInto = computed(() => (isBacklogItem(projects.value.find((p) => p.id === defaultProjectId.value)) ? null : defaultProjectId.value))
+
 // The codebase scope — the switcher under the logo, and the gate on the rest
 // of the menu: with nothing selected (first visit, forgotten repo) there is no
 // scope to navigate or create into, so only the logo and the foot show.
@@ -79,6 +82,8 @@ const sections = computed<{ title: string; links: NavLink[] }[]>(() => [
       { label: ALL_PROJECTS_PAGE.label, icon: ALL_PROJECTS_PAGE.icon, to: ALL_PROJECTS_PAGE.to },
       // Every run in the codebase, every project type — the badge counts the ones waiting on you.
       { label: 'Running', icon: 'i-lucide-activity', to: '/running', badge: waitingOnYou.value || undefined, badgeColor: 'warning' },
+      // What there is to do, before it has a type: written down here, promoted from a chat.
+      { label: 'Backlog', icon: 'i-lucide-inbox', to: BACKLOG_PAGE },
       // Linked projects (plan → builds → reviews) and what each delivered.
       { label: 'Graphs', icon: 'i-lucide-waypoints', to: '/graphs' },
       // A page per project type (TYPE_PAGES, ~/utils/projectPages.ts); Reviews —
@@ -183,7 +188,7 @@ const tip = { side: 'right' as const }
     <!-- One create button for all four things — see CreateModal. Hidden with
          no codebase: there is nothing to create into yet. -->
     <UTooltip v-if="selectedPath" text="Create" :content="tip" :disabled="!collapsed">
-      <UButton icon="i-lucide-plus" size="sm" :block="!collapsed" :square="collapsed" aria-label="Create" @click="openCreate(defaultProjectId)">
+      <UButton icon="i-lucide-plus" size="sm" :block="!collapsed" :square="collapsed" aria-label="Create" @click="openCreate(createInto)">
         <template v-if="!collapsed">Create</template>
       </UButton>
     </UTooltip>

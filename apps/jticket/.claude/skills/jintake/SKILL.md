@@ -45,6 +45,12 @@ the human which command to type next.
 When you make the project yourself, say which answer you reached and why in one
 line, so the human can correct it before any work starts.
 
+## When it isn't ready to be placed
+
+Something the human only wants written down for later goes in the **backlog**:
+`POST /api/projects {"mode": "backlog", "repo", "title", "description"}`, a title and an
+overview with no tickets. When they say to promote it, `jpromote` makes the project.
+
 ## When it was placed wrong
 
 A build whose open tickets turn out to be research questions or open decisions

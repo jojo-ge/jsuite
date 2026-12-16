@@ -100,7 +100,7 @@ describe('shareForTicket', () => {
     expect(shareForTicket(store, ticket({ projectId: 'p1' }))).toEqual(importerShare)
   })
 
-  it('is null for a local-only project, an unknown project and the backlog', () => {
+  it('is null for a local-only project, an unknown project and no project', () => {
     expect(shareForTicket(store, ticket({ projectId: 'p2' }))).toBe(null)
     expect(shareForTicket(store, ticket({ projectId: 'gone' }))).toBe(null)
     expect(shareForTicket(store, ticket({ projectId: null }))).toBe(null)

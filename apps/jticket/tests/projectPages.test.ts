@@ -16,7 +16,7 @@ describe('a page per project type', () => {
   it('finds the page of a listed mode — wayfinder reading as plan — and none for the rest', () => {
     expect(typePageFor('standard')?.to).toBe('/builds')
     expect(typePageFor('wayfinder')?.to).toBe('/plans')
-    for (const mode of ['prreview', 'planreview', 'monitor', 'todo', '', null, undefined]) {
+    for (const mode of ['prreview', 'planreview', 'monitor', 'todo', 'backlog', '', null, undefined]) {
       expect(typePageFor(mode)).toBeNull()
       expect(isListedMode(mode)).toBe(false)
     }
@@ -30,10 +30,11 @@ describe('a page per project type', () => {
     expect(projectHome('prreview').to).toBe('/reviews')
     expect(projectHome('planreview').to).toBe('/reviews')
     expect(projectHome('monitor').to).toBe('/monitors')
+    expect(projectHome('backlog')).toEqual({ to: '/backlog', label: 'Backlog' })
     expect(projectHome('todo')).toEqual({ to: '/', label: 'All projects' })
     expect(projectHome(undefined).to).toBe('/running')
     // Nothing leads to the retired Projects page.
-    for (const mode of ['standard', 'plan', 'predeploy', 'research', 'prreview', 'planreview', 'monitor', 'todo', undefined]) {
+    for (const mode of ['standard', 'plan', 'predeploy', 'research', 'prreview', 'planreview', 'monitor', 'todo', 'backlog', undefined]) {
       expect(projectHome(mode).to).not.toBe('/projects')
     }
   })

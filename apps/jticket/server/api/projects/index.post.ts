@@ -31,6 +31,11 @@ export default defineEventHandler(async (event) => {
   if (mode === 'monitor') {
     throw createError({ statusCode: 400, statusMessage: 'a monitor project is one run of a monitor — it is made by running the monitor: POST /api/monitors/MON-n/runs' })
   }
+  // A backlog item is something to do in a codebase, listed on that codebase's
+  // Backlog page: without a repo no page would show it.
+  if (mode === 'backlog' && !body.repo?.trim()) {
+    throw createError({ statusCode: 400, statusMessage: 'a backlog item belongs to a codebase — send its repo' })
+  }
   if (!body?.title?.trim()) {
     throw createError({ statusCode: 400, statusMessage: 'title is required' })
   }

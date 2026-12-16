@@ -287,7 +287,7 @@ const statusOptions = [
                 <span class="font-mono">{{ project.key }}</span> · {{ project.title }}
               </NuxtLink>
             </template>
-            <span v-else class="italic">Backlog — no project</span>
+            <span v-else class="italic">No project</span>
           </div>
         </div>
 

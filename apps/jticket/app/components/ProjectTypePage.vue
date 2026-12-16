@@ -5,7 +5,7 @@
 // The projects of the selected codebase, in four sections. Up next — every open project, in your order (drag the ⋮⋮
 // handle or Alt+↑/↓), each with what it would take to start it; Recently
 // finished — every ticket finished, waiting for you to mark it done, the
-// latest first; the backlog of hidden projects; and Done, the ones you marked,
+// latest first; the hidden projects; and Done, the ones you marked,
 // folded at the bottom. A project with a run on stays in its section, marked
 // Running, the mark leading to its card on the Running page.
 import type { Project } from '~/composables/useTracker'
@@ -14,7 +14,7 @@ import { isDraftTicket } from '~/utils/ticketPlan'
 import { projectDoneState, sortRecentlyFinished } from '~/utils/projectDone'
 import { projectReadiness } from '~/utils/projectRuns'
 import type { GraphView } from '~/utils/graphs'
-import { ALL_PROJECTS_PAGE, isListedMode, typePageFor, type ListedMode } from '~/utils/projectPages'
+import { ALL_PROJECTS_PAGE, BACKLOG_PAGE, isListedMode, typePageFor, type ListedMode } from '~/utils/projectPages'
 
 const props = defineProps<{ mode: ListedMode | 'all' }>()
 const all = computed(() => props.mode === 'all')
@@ -195,7 +195,7 @@ async function moveProject(project: Project, delta: -1 | 1) {
   document.querySelector<HTMLElement>(`[data-project-id="${project.id}"] .drag-handle`)?.focus()
 }
 
-// ── Hide / unhide — the backlog ──
+// ── Hide / unhide ──
 // Hiding only changes this list: the project's tickets, auto loop and links
 // carry on. Unhiding brings it back on top — placed explicitly here, since
 // the server can only put it above the placed projects, and before the first
@@ -205,7 +205,7 @@ async function setHidden(project: Project, hidden: boolean) {
     await updateProject(project.id, { hidden })
     if (!hidden) await reorderProjects([project.id, ...allActive.value.map((p) => p.id).filter((id) => id !== project.id)])
     toast.add({
-      title: hidden ? `${project.key} moved to the backlog` : `${project.key} is back on top`,
+      title: hidden ? `${project.key} hidden` : `${project.key} is back on top`,
       icon: hidden ? 'i-lucide-eye-off' : 'i-lucide-eye',
       actions: hidden ? [{ label: 'Undo', onClick: () => { setHidden(project, false) } }] : undefined,
     })
@@ -224,7 +224,7 @@ async function setHidden(project: Project, hidden: boolean) {
           <h1 class="text-2xl font-bold">{{ page.label }}</h1>
           <p class="max-w-2xl text-sm text-muted">{{ page.blurb }}</p>
           <p v-if="projects.length" class="mt-1 text-sm text-muted">
-            {{ upNext.length }} up next<NuxtLink v-if="runningHere" to="/running" class="font-medium text-success hover:underline"> · {{ runningHere }} running</NuxtLink><span v-if="finishedProjects.length" class="font-medium text-success"> · {{ finishedProjects.length }} finished, yours to mark done</span><span v-if="hiddenProjects.length"> · {{ hiddenProjects.length }} in the backlog</span><span v-if="doneProjects.length"> · {{ doneProjects.length }} done</span>
+            {{ upNext.length }} up next<NuxtLink v-if="runningHere" to="/running" class="font-medium text-success hover:underline"> · {{ runningHere }} running</NuxtLink><span v-if="finishedProjects.length" class="font-medium text-success"> · {{ finishedProjects.length }} finished, yours to mark done</span><span v-if="hiddenProjects.length"> · {{ hiddenProjects.length }} hidden</span><span v-if="doneProjects.length"> · {{ doneProjects.length }} done</span>
           </p>
         </div>
         <div v-if="selectedPath" class="flex gap-2">
@@ -292,7 +292,7 @@ async function setHidden(project: Project, hidden: boolean) {
           <UIcon :name="hiddenProjects.length ? 'i-lucide-eye-off' : 'i-lucide-party-popper'" class="size-8 text-muted" />
           <p class="font-medium">Nothing up next</p>
           <p class="text-sm text-muted">
-            {{ hiddenProjects.length ? 'Everything open is in the backlog — unhide one to bring it back.' : finishedProjects.length ? 'Every project is finished — the ones below wait for you to mark them done.' : 'Every project is done.' }}
+            {{ hiddenProjects.length ? 'Everything open is hidden — unhide one to bring it back.' : finishedProjects.length ? 'Every project is finished — the ones below wait for you to mark them done.' : 'Every project is done.' }}
           </p>
         </div>
 
@@ -325,7 +325,7 @@ async function setHidden(project: Project, hidden: boolean) {
           </ProjectGraphGroups>
         </section>
 
-        <!-- Backlog — hidden projects, parked but not finished -->
+        <!-- Hidden — parked but not finished -->
         <section v-if="hiddenProjects.length" class="mt-8">
           <UButton
             :icon="showHidden ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
@@ -334,9 +334,9 @@ async function setHidden(project: Project, hidden: boolean) {
             size="sm"
             @click="showHidden = !showHidden"
           >
-            Backlog · {{ hiddenProjects.length }}
+            Hidden · {{ hiddenProjects.length }}
           </UButton>
-          <span class="ml-2 text-xs text-dimmed">hidden from Up next — their tickets carry on, and a run in one still shows on Running</span>
+          <span class="ml-2 text-xs text-dimmed">off Up next — their tickets carry on, and a run in one still shows on Running</span>
           <ProjectGraphGroups v-if="showHidden" class="mt-2 opacity-80" :projects="hiddenProjects" :graph-of="graphOf">
             <template #row="{ project }">
               <ProjectRow
@@ -390,6 +390,9 @@ async function setHidden(project: Project, hidden: boolean) {
         </NuxtLink>
         <NuxtLink to="/monitors" class="inline-flex items-center gap-1 hover:text-primary">
           <UIcon name="i-lucide-radar" class="size-3.5" /> monitor runs on Monitors
+        </NuxtLink>
+        <NuxtLink :to="BACKLOG_PAGE" class="inline-flex items-center gap-1 hover:text-primary">
+          <UIcon name="i-lucide-inbox" class="size-3.5" /> what has no type yet on Backlog
         </NuxtLink>
         <NuxtLink v-if="todoProject" :to="`/projects/${todoProject.key}`" class="inline-flex items-center gap-1 hover:text-primary">
           <UIcon name="i-lucide-list-todo" class="size-3.5" /> the TODO list

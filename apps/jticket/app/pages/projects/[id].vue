@@ -131,6 +131,8 @@ const tabItems = computed(() =>
 // Plans, Predeploy, Research); a review's the Reviews board, a monitor run's the
 // Monitors page, the TODO list's the homepage — projectHome in ~/utils/projectPages.ts.
 const home = computed(() => projectHome(project.value?.mode))
+// The backlog item this project was promoted from — the first wording of what it is for.
+const backlogSource = computed(() => projects.value.find((p) => !!p.promotedTo && p.promotedTo.projectId === project.value?.id) ?? null)
 // A research project's outcome instruction, rendered on its Overview tab.
 const renderedOutcome = computed(() => {
   const text = researchOutcome(project.value)
@@ -175,13 +177,13 @@ const menuItems = computed(() => {
     [
       { label: 'New ticket', icon: 'i-lucide-plus', onSelect: () => openNewTicket(p.id) },
       { label: 'Edit project', icon: 'i-lucide-pencil', onSelect: () => openEditProject(p) },
-      // Its type page's Backlog — parks the project off Up next; nothing
+      // Its type page's Hidden section — parks the project off Up next; nothing
       // about the project itself changes. Only a type page lists one.
       ...(!isListedMode(p.mode)
         ? []
         : [p.hidden
             ? { label: `Unhide on ${typePageFor(p.mode)!.label}`, icon: 'i-lucide-eye', onSelect: () => updateProject(p.id, { hidden: false }) }
-            : { label: 'Hide to the backlog', icon: 'i-lucide-eye-off', onSelect: () => updateProject(p.id, { hidden: true }) }]),
+            : { label: `Hide on ${typePageFor(p.mode)!.label}`, icon: 'i-lucide-eye-off', onSelect: () => updateProject(p.id, { hidden: true }) }]),
       // The Done mark comes off here; putting it on is the header's Mark done button.
       ...(p.doneAt ? [{ label: 'Reopen project', icon: 'i-lucide-rotate-ccw', onSelect: () => reopenProject(p) }] : []),
       ...branch,
@@ -229,6 +231,14 @@ async function removeProject() {
         </div>
         <UButton icon="i-lucide-arrow-left" to="/running">Back to Running</UButton>
       </div>
+
+      <!-- A backlog item: its words, Copy, and what it became — no tabs, no board -->
+      <template v-else-if="isBacklogItem(project)">
+        <UButton icon="i-lucide-arrow-left" size="sm" color="neutral" variant="ghost" :to="home.to" class="mb-4">
+          {{ home.label }}
+        </UButton>
+        <BacklogItem :item="project" @deleted="navigateTo(home.to)" />
+      </template>
 
       <!-- A review project with no pull request yet: the PR picker and nothing
            else — no tabs, no board. Picking one attaches it and the full
@@ -454,6 +464,9 @@ async function removeProject() {
         <!-- Overview — the description (a plan project's map), then the
              integration branch: cut or set it, and connect its worktree -->
         <section v-else-if="tab === 'overview'" class="space-y-8">
+          <NuxtLink v-if="backlogSource" :to="`/projects/${backlogSource.key}`" class="-mb-4 inline-flex items-center gap-1.5 text-sm text-muted hover:text-primary">
+            <UIcon name="i-lucide-inbox" class="size-4" /> Promoted from the backlog: <span class="font-mono text-xs">{{ backlogSource.key }}</span> {{ backlogSource.title }}
+          </NuxtLink>
           <h2 v-if="project.mode === 'research'" class="-mb-6 text-xs font-semibold uppercase tracking-wide text-muted">Brief</h2>
           <div v-if="renderedDescription" class="jx-prose max-w-3xl" v-html="renderedDescription" />
           <div v-else class="flex flex-col items-center gap-3 rounded-lg border border-dashed border-default py-10 text-center">

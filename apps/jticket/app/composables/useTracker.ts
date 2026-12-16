@@ -5,6 +5,7 @@ import type { PrReview } from '~/utils/prReview'
 import type { PlanReview } from '~/utils/planReview'
 import type { PlanReady } from '~/utils/planReady'
 import type { ProjectRetro } from '~/utils/projectDone'
+import type { PromotedTo } from '~/utils/backlog'
 import type { MonitorRun, TicketMonitorFinding } from '~/utils/monitors'
 import type { ProjectResearch } from '~/utils/research'
 import type { ResearchOutcomes } from '~/utils/researchOutcome'
@@ -26,7 +27,7 @@ export type TicketTag = AgencyTag | 'prototype' | 'paused'
 export type TicketStatus = 'todo' | 'in_progress' | 'done' | 'merged'
 export type DocStatus = 'draft' | 'ready'
 export type LocalPrStatus = 'open' | 'conflicted' | 'merged' | 'closed'
-export type ProjectMode = 'standard' | 'plan' | 'todo' | 'predeploy' | 'prreview' | 'planreview' | 'monitor' | 'research'
+export type ProjectMode = 'standard' | 'plan' | 'todo' | 'predeploy' | 'prreview' | 'planreview' | 'monitor' | 'research' | 'backlog'
 export type ShareSide = 'creator' | 'importer'
 
 // Two-party sync (see server/utils/ownership.ts): which side this machine is
@@ -55,7 +56,7 @@ export interface Project {
   // because sync, import and export still carry it; nothing reads it.
   starred: boolean
   // The type pages' manual order (null = never placed: sorts first,
-  // newest first) and their Backlog. Machine-local view state.
+  // newest first) and their Hidden section. Machine-local view state.
   position: number | null
   hidden: boolean
   share: ProjectShare | null
@@ -92,6 +93,8 @@ export interface Project {
   // Set through POST / DELETE /api/projects/:id/done, never PATCH.
   doneAt?: string | null
   retro?: ProjectRetro | null
+  // A backlog item's project, once promoted — see ~/utils/backlog.ts.
+  promotedTo?: PromotedTo | null
   createdAt: string
   updatedAt: string
   // Derived by GET /api/projects (never persisted): `repo` with '~' resolved,

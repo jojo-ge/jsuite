@@ -1,3 +1,4 @@
+import { backlogHoldsNothing } from '../../../app/utils/backlog'
 import type { Explainer } from '@jsuite/documents/store'
 import { cleanTags } from '@jsuite/documents/tags'
 import { sendsSourceFields, sourceFieldsFrom } from '@jsuite/documents/sources'
@@ -26,6 +27,8 @@ export default defineEventHandler(async (event) => {
   if (ref) {
     const project = findProjectRef(store, ref)
     if (!project) throw createError({ statusCode: 400, statusMessage: `unknown project: ${ref}` })
+    const refused = backlogHoldsNothing(project)
+    if (refused) throw createError({ statusCode: 409, statusMessage: refused })
     projectId = project.id
     share = project.share
   }

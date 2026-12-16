@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { herdrJson, herdrSessionForSocket } from '@jsuite/herdr'
 import { inboxRows, nextWaitingPane, paneRef, untrackedPanes, type InboxRow } from '../../app/utils/herdrProjection'
+import { backlogHoldsNothing, isBacklogItem } from '../../app/utils/backlog'
 import { projectTypeLabel } from '../../app/utils/projectType'
 import { sortRuns } from '../../app/utils/projectRuns'
 import { isPaused } from '../../app/composables/useTracker'
@@ -216,7 +217,7 @@ export function trackSuggestion(session: string, paneId: string) {
     workspacePanes: others.length,
     modes: TRACK_MODES.map((id) => ({ id, label: projectTypeLabel(id) })),
     projects: store.projects
-      .filter((p) => !p.doneAt && (!repo || p.repo === repo || p.repo.replace(/^~/, process.env.HOME ?? '~') === repo))
+      .filter((p) => !p.doneAt && !isBacklogItem(p) && (!repo || p.repo === repo || p.repo.replace(/^~/, process.env.HOME ?? '~') === repo))
       .slice(-30)
       .reverse()
       .map((p) => ({ key: p.key, title: p.title })),
@@ -274,6 +275,8 @@ export async function track(session: string, body: TrackBody) {
   } else if (body.as === 'link') {
     project = store.projects.find((p) => p.key === String(body.project ?? '').trim().toUpperCase()) ?? null
     if (!project) throw createError({ statusCode: 404, statusMessage: `no project ${body.project}` })
+    const refused = backlogHoldsNothing(store.projects.find((p) => p.id === project!.id))
+    if (refused) throw createError({ statusCode: 409, statusMessage: refused })
   } else {
     throw createError({ statusCode: 400, statusMessage: 'as: project | ticket | link | ignore' })
   }

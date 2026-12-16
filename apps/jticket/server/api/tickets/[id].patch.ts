@@ -1,3 +1,4 @@
+import { backlogHoldsNothing } from '../../../app/utils/backlog'
 import { followUpPatchKind } from '../../../app/utils/researchTickets'
 
 export default defineEventHandler(async (event) => {
@@ -67,6 +68,8 @@ export default defineEventHandler(async (event) => {
     if (body.projectId !== null && body.projectId !== '') {
       target = findByRef(store.projects, body.projectId) ?? null
       if (!target) throw createError({ statusCode: 400, statusMessage: `unknown project: ${body.projectId}` })
+      const holdsNothing = backlogHoldsNothing(target)
+      if (holdsNothing) throw createError({ statusCode: 409, statusMessage: holdsNothing })
     }
     // An actual move across the share boundary would smuggle in an unstamped,
     // non-parity entity — see projectMoveError. Same-project no-ops pass.

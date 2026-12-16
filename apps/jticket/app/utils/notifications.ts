@@ -312,7 +312,7 @@ export function noticesFor(events: readonly NoticeEvent[]): Notice[] {
   for (const projectKey of projects) {
     const mine = events.filter((e) => e.projectKey === projectKey)
     const projectTitle = mine[0]!.projectTitle
-    const subtitle = projectKey ? `${projectKey} · ${projectTitle}` : 'Backlog'
+    const subtitle = projectKey ? `${projectKey} · ${projectTitle}` : 'No project'
     const projectPath = projectKey ? `/projects/${projectKey}` : '/running'
     const group = projectKey || 'jticket'
     const finished = new Set(mine.filter((e) => e.kind === 'ticket-finished').map((e) => e.ticketKey))

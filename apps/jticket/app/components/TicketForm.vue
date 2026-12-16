@@ -121,8 +121,8 @@ const statusOptions = [
   { label: 'Merged', value: 'merged' },
 ]
 const projectOptions = computed(() => [
-  { label: 'No project (backlog)', value: null as string | null },
-  ...props.projects.map((p) => ({ label: `${p.key} — ${p.title}`, value: p.id })),
+  { label: 'No project', value: null as string | null },
+  ...props.projects.filter((p) => !isBacklogItem(p)).map((p) => ({ label: `${p.key} — ${p.title}`, value: p.id })),
 ])
 const blockerOptions = computed(() =>
   props.tickets

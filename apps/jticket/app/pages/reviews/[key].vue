@@ -93,7 +93,7 @@ const adoptItems = computed(() => {
   const repo = review.value?.repoPath ?? ''
   const here = (p: { repo: string }) => (p.repo === repo ? 0 : 1)
   return projects.value
-    .filter((p) => !isReviewProject(p))
+    .filter((p) => !isReviewProject(p) && !isBacklogItem(p))
     .sort((a, b) => here(a) - here(b) || b.createdAt.localeCompare(a.createdAt))
     .map((p) => ({ label: `${p.key} — ${p.title}`, value: p.key }))
 })
