@@ -146,7 +146,7 @@ export function useCodebase() {
   // ── Scoped views — what every list page renders instead of the raw arrays ──
   const scopedProjects = computed(() => projects.value.filter((p) => p.repoPath && p.repoPath === selectedPath.value))
   const scopedProjectIds = computed(() => new Set(scopedProjects.value.map((p) => p.id)))
-  // Backlog tickets and project-less docs belong to no codebase; they stay
+  // Project-less tickets and docs belong to no codebase; they stay
   // visible under every scope so legacy loose work can't silently vanish.
   const scopedTickets = computed(() => tickets.value.filter((t) => !t.projectId || scopedProjectIds.value.has(t.projectId)))
   const scopedDocs = computed(() => docs.value.filter((d) => !d.projectId || scopedProjectIds.value.has(d.projectId)))

@@ -1,6 +1,6 @@
 // Delete a monitor and every run of it: the run projects and the finding
 // tickets that are their record go with it (anything a human added to a run
-// is left in the backlog), and its herdr tabs are closed. 409 while a run is
+// is left with no project), and its herdr tabs are closed. 409 while a run is
 // still out — cancel it first.
 export default defineEventHandler(async (event) => {
   const store = loadStore()

@@ -42,6 +42,18 @@ DELETE; `[id]/herdr` POST dispatches the ticket into herdr; `[id]/transfer`
 `/api/repos` (GET/POST/PATCH/DELETE, `pick`, `probe`), `/api/stream` (SSE),
 `/api/import`, `/api/projects/import`, `/api/projects/:id/export`.
 
+**Backlog** (page `/backlog`; `app/utils/backlog.ts`, `server/utils/backlog.ts`):
+an item is a project of mode `backlog` — `POST /api/projects {mode: "backlog",
+repo, title, description}`, repo required — with no tickets, docs or runs: those,
+and every write under `/api/projects/:id/` but `promote`, are 409
+(`server/middleware/backlog.ts`). `POST /api/projects/:id/promote {mode:
+research|plan|standard, title, description, research?: {outcome}}` makes a new
+project in its codebase and marks the item done with `promotedTo: {projectId,
+key, mode, at}` → 201 `{project, item}`; 400 without a mode, title or
+description, 409 when it isn't a backlog item or was promoted already (unless
+that project was deleted). The item's own title and description are fixed from
+then on. The `jpromote` skill makes the call.
+
 **Ids**: every entity's `id` is a bare UUIDv7 (`server/utils/ids.ts`); `:id`
 takes the id, the key (`TICK-n`, `PROJ-n`, `G-n`) or a pre-UUID id (`tick_…`),
 which resolves through `.data/jticket/id-migration.json` (`findByRef`). That

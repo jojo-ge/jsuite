@@ -9,6 +9,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | GET / POST | `/api/projects` | List / create projects |
 | POST | `/api/projects/todo` | Get-or-create a codebase's TODO project (idempotent; the only way to make a `todo`-mode project) |
 | GET / PATCH / DELETE | `/api/projects/:id` | One project (id **or** key) |
+| POST | `/api/projects/:id/promote` | Promote a **backlog item** `{mode: 'research'\|'plan'\|'standard', title, description, research?: {outcome}}` (the `jpromote` skill): makes a NEW project in its codebase and marks the item done with `promotedTo`, its own words kept → 201 `{project, item}`. Starts nothing. 400 without a mode, title or description; 409 for a project that isn't a backlog item, or one promoted already |
 | GET / POST / PATCH / DELETE | `/api/repos` | Known repos = **codebases** (POST remembers a path after probing it; PATCH `?path=` `{prompts}` sets the codebase's prompt overrides; DELETE `?path=` forgets it and its settings) |
 | GET / PUT / DELETE | `/api/repos/worktree?repo=` | The codebase's **worktree guide** — how it creates, sets up, runs and tears down worktrees. Read it before making any worktree |
 | GET / POST / DELETE | `/api/projects/:id/worktree` | The integration branch's **worktree link** (status re-checked against git; POST `{path, notes, author}` records it) |
@@ -126,8 +127,8 @@ GET /api/prs?projectId=PROJ-2&repo=<path|slug>&ticket=TICK-7&status=open|conflic
 ```
 
 `repo` accepts an absolute path, `~/…`, or a known repo's `owner/name` slug; a project
-belongs to the codebase its `repo` field resolves to. Backlog tickets and project-less
-docs belong to no codebase, so `?repo=` excludes them. Every project in a GET response
+belongs to the codebase its `repo` field resolves to. Tickets and docs with no
+project belong to no codebase, so `?repo=` excludes them. Every project in a GET response
 carries a derived read-only `repoPath` (its `repo` with `~` resolved).
 
 Filters combine with AND. `frontier=true` is applied last and sorts by key number
@@ -175,6 +176,13 @@ auto mode and a `/jimplement` dispatch are 409 there. Run them with
 `POST /api/projects/:id/research-run`, turn the findings into the outcome with
 `POST /api/projects/:id/outcome {confirm: true}` (both in the table above; see
 **Research tickets** below for the findings document, follow-ups and the done-gate).
+
+A **backlog item** (mode `backlog`) is something to do that has no type yet:
+`POST /api/projects {"mode": "backlog", "repo": "~/code/my-repo", "title": "…", "description": "…"}`
+(repo required). It holds a title and an overview and nothing else: a ticket, doc or graph
+node on one, and every write under `/api/projects/:id/` but `promote`, is a 409. It can't be
+PATCHed into or out of the mode, and once promoted its title and description are fixed.
+The open ones are `jt projects repo=$PWD --json | jq '.[] | select(.mode == "backlog" and .doneAt == null)'`.
 
 Mode `planreview` (a plan review project) is retired: `POST /api/projects {"mode": "planreview"}`
 is a 400. A plan reviews its own spec and ticket plan instead — `POST /api/projects/:id/reviews`
@@ -322,7 +330,7 @@ is still accepted and folded into this shape; don't send it.
 - Array fields (`acceptanceCriteria`, `labels`, `blockedBy`) are **replaced wholesale**.
   Read-modify-write to append.
 - `assignee: ""` unassigns. `resolution: ""` clears.
-- `projectId: null` detaches (→ backlog). A self-blocking edge is dropped.
+- `projectId: null` detaches (→ no project). A self-blocking edge is dropped.
 - Labels are trimmed, emptied-out, and de-duplicated on the way in. A PATCHed `labels`
   with no `afk`/`hitl` keeps the ticket's current agency tag.
 - `comments` is **not PATCHable** — use the comments endpoint below.

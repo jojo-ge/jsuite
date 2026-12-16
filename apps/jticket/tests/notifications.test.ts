@@ -208,7 +208,7 @@ describe('noticesFor', () => {
     const [waiting] = noticesFor([{ ...started(4), kind: 'ticket-waiting' }])
     expect(waiting).toMatchObject({ category: 'waiting', title: 'TICK-4 needs you', attention: true })
     const [loose] = noticesFor([{ ...started(5, ''), projectTitle: '' }, { ...started(6, ''), projectTitle: '' }])
-    expect(loose).toMatchObject({ subtitle: 'Backlog', group: 'jticket', click: { path: '/running' } })
+    expect(loose).toMatchObject({ subtitle: 'No project', group: 'jticket', click: { path: '/running' } })
   })
 
   it('gates, pauses and run ends are about the project', () => {

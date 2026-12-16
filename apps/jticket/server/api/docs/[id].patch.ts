@@ -1,3 +1,4 @@
+import { backlogHoldsNothing } from '../../../app/utils/backlog'
 import { sendsSourceFields, sourceFieldsFrom } from '@jsuite/documents/sources'
 
 // Update a tracker doc. Metadata fields (title, labels, status, project)
@@ -37,6 +38,8 @@ export default defineEventHandler(async (event) => {
     if (ref !== null && ref !== '') {
       target = findProjectRef(store, ref) ?? null
       if (!target) throw createError({ statusCode: 400, statusMessage: `unknown project: ${ref}` })
+      const refused = backlogHoldsNothing(target)
+      if (refused) throw createError({ statusCode: 409, statusMessage: refused })
     }
     // An actual move across the share boundary would smuggle in an unstamped
     // entity — see projectMoveError. Same-project no-ops pass.

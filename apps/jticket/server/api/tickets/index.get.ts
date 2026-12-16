@@ -12,7 +12,7 @@ export default defineEventHandler((event) => {
     tickets = tickets.filter((t) => t.projectId === projectId)
   }
   // ?repo= → tickets in that codebase's projects (path, '~/…', or known slug).
-  // Backlog tickets (projectId null) belong to no codebase, so they're excluded.
+  // Tickets with no project belong to no codebase, so they're excluded.
   if (q.repo) {
     const ids = projectIdsForRepo(store, resolveRepoParam(store, q.repo))
     tickets = tickets.filter((t) => t.projectId && ids.has(t.projectId))

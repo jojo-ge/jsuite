@@ -201,6 +201,7 @@ export function sortRetroBacklog<V extends Pick<RetroFindingView, 'status' | 'pr
  * findings document), not one marked done.
  */
 export function retroTicketTargetBlocker(project: { key: string; mode: string; doneAt?: string | null }): string | null {
+  if (project.mode === 'backlog') return `${project.key} is a backlog item — it holds no tickets`
   if (isRecordOnlyMode(project.mode)) return `${project.key} is record-only — pick a project whose tickets get worked`
   if (project.mode === 'research') return `${project.key} is a research project — its tickets finish with a findings document, so the finding would never read fixed`
   if (project.doneAt) return `${project.key} is marked done — pick an open project`

@@ -12,8 +12,8 @@ describe('newProjectMode — the rule for a new project', () => {
       expect(r.mode).toBeUndefined()
       expect(r.problem).toContain('must name its mode')
       for (const m of NEW_PROJECT_MODES) expect(r.problem).toContain(m)
-      // todo and monitor have their own ways in, so the message doesn't offer them
-      expect(r.problem).not.toMatch(/todo|monitor/)
+      // todo and monitor have their own ways in, and backlog isn't a type to settle on
+      expect(r.problem).not.toMatch(/todo|monitor|backlog/)
     }
   })
 
@@ -27,7 +27,7 @@ describe('newProjectMode — the rule for a new project', () => {
   })
 
   it('takes every known mode, and reads wayfinder as plan', () => {
-    for (const m of ['standard', 'plan', 'todo', 'predeploy', 'prreview', 'monitor', 'research']) {
+    for (const m of ['standard', 'plan', 'todo', 'predeploy', 'prreview', 'monitor', 'research', 'backlog']) {
       expect(newProjectMode(m)).toEqual({ mode: m })
     }
     expect(newProjectMode('wayfinder')).toEqual({ mode: 'plan' })

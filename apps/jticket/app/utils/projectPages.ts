@@ -1,10 +1,10 @@
 // The sidebar's page per project type. Plans, Builds, Predeploy and Research
 // each list one mode on one shared layout (ProjectTypePage.vue): Up next in
-// the manual order, Recently finished, the backlog of hidden projects, Done.
+// the manual order, Recently finished, the hidden projects, Done.
 // All projects (/, the homepage) is the same layout over all four at once.
 // What is running lives on Running (/running); PR reviews and plan reviews on
-// the Reviews board; monitor runs on Monitors. The old /projects redirects to
-// the homepage.
+// the Reviews board; monitor runs on Monitors; backlog items on Backlog. The
+// old /projects redirects to the homepage.
 //
 // Import-free on purpose (modes are plain strings), so a test reads it as is.
 
@@ -82,6 +82,9 @@ export const ALL_PROJECTS_PAGE: Omit<TypePage, 'mode'> = {
   blurb: 'Every research, plan, build and predeploy project of this codebase, in one order.',
 }
 
+/** Where what there is to do waits before it has a type (app/utils/backlog.ts) — a page of its own, not a type page. */
+export const BACKLOG_PAGE = '/backlog'
+
 const BY_MODE = new Map<string, TypePage>(TYPE_PAGES.map((p) => [p.mode, p]))
 
 /** The page that lists projects of this mode, or null for a mode no type page lists. */
@@ -95,14 +98,15 @@ export const isListedMode = (mode: string | null | undefined): boolean => typePa
 /**
  * Where a project's back link (and a delete) leads: its type's page; a PR
  * review or plan review's the Reviews board, a monitor run's the Monitors
- * page, the TODO list's the homepage (All projects links to it). Anything
- * else goes to Running.
+ * page, a backlog item's the Backlog, the TODO list's the homepage (All
+ * projects links to it). Anything else goes to Running.
  */
 export function projectHome(mode: string | null | undefined): { to: string; label: string } {
   const page = typePageFor(mode)
   if (page) return { to: page.to, label: page.home }
   if (mode === 'prreview' || mode === 'planreview') return { to: '/reviews', label: 'All reviews' }
   if (mode === 'monitor') return { to: '/monitors', label: 'All monitors' }
+  if (mode === 'backlog') return { to: BACKLOG_PAGE, label: 'Backlog' }
   if (mode === 'todo') return { to: ALL_PROJECTS_PAGE.to, label: ALL_PROJECTS_PAGE.home }
   return { to: '/running', label: 'Running' }
 }

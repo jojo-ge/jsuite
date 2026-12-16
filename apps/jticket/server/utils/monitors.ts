@@ -343,7 +343,7 @@ export function recordMonitorReport(
 /**
  * Remove a run's project from `store` (the caller saves) along with the
  * finding tickets that are its record; anything a human added beside them (a
- * note ticket, a doc) is orphaned to the backlog like any deleted project's.
+ * note ticket, a doc) is left with no project like any deleted project's.
  */
 export function deleteMonitorRun(store: Store, project: Project, at: string): void {
   store.projects = store.projects.filter((p) => p.id !== project.id)

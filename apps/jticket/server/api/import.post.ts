@@ -16,6 +16,8 @@
 //     "blockedBy": ["<ticket title or key>"]   // optional
 //   }]
 // }
+import { backlogHoldsNothing } from '../../app/utils/backlog'
+
 interface ImportProject {
   title: string
   description?: string
@@ -100,6 +102,8 @@ export default defineEventHandler(async (event) => {
     if (!t?.title?.trim()) continue
     const status = isStatus(t.status) ? t.status : 'todo'
     const project = findProject(t.project)
+    const refused = backlogHoldsNothing(project)
+    if (refused) throw createError({ statusCode: 409, statusMessage: refused })
     const projectId = project?.id ?? null
     const labels = cleanLabels([...(t.labels ?? []), ...(t.wayfinderType ? [`wayfinder:${t.wayfinderType}`] : [])])
     const kind = normalizeTicketKind({ type: t.type, labels }, defaultTicketType(labels, project?.mode))

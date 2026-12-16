@@ -22,7 +22,7 @@ const saving = ref(false)
 
 const projectItems = computed(() => [
   { label: 'No project', value: null as string | null },
-  ...projects.value.map((p) => ({ label: `${p.key} · ${p.title}`, value: p.id as string | null })),
+  ...projects.value.filter((p) => !isBacklogItem(p)).map((p) => ({ label: `${p.key} · ${p.title}`, value: p.id as string | null })),
 ])
 const statusItems = [
   { label: 'Draft', value: 'draft' },

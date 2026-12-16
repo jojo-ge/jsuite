@@ -1,7 +1,7 @@
 ---
 name: to-jresearch
-description: Turn the topic this conversation has talked through into a jTicket research project — a brief, the operator's outcome instruction, and one research ticket per independent question — approved by the operator before anything is created. Invoked as /to-jresearch [what to research].
-argument-hint: "[what to research]"
+description: Turn the topic this conversation has talked through into a jTicket research project — a brief, the operator's outcome instruction, and one research ticket per independent question — approved by the operator before anything is created. Invoked as /to-jresearch [what to research], or with a research project's key (PROJ-n) to fill one that already exists.
+argument-hint: "[what to research | PROJ-n]"
 disable-model-invocation: true
 ---
 
@@ -42,6 +42,12 @@ jt get /api/repos | jq -r --arg r "$REPO" '.repos[] | select(.path == $r) | .pat
   `/to-jresearch` again.
 
 Done when `$REPO` is a path `/api/repos` lists.
+
+**Given a `PROJ-n`**, the project already exists (promoted from the backlog, or made by
+Move on in a graph). Read it with `jt project PROJ-n`: its description is the brief so
+far, `research.outcome` the instruction when there is one. In step 5 skip the project
+call, save what changed with `jt patch /api/projects/PROJ-n` (`description`,
+`research: {outcome}`), and import the tickets onto that key.
 
 ## 2. Settle the outcome instruction
 

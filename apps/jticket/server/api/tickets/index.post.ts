@@ -1,3 +1,4 @@
+import { backlogHoldsNothing } from '../../../app/utils/backlog'
 import { withFollowUpLabel } from '../../../app/utils/researchTickets'
 
 export default defineEventHandler(async (event) => {
@@ -29,6 +30,8 @@ export default defineEventHandler(async (event) => {
     if (parentProject) project = resolveProject(parentProject)
   }
   if (project) {
+    const refused = backlogHoldsNothing(project)
+    if (refused) throw createError({ statusCode: 409, statusMessage: refused })
     projectId = project.id
     share = project.share
   }

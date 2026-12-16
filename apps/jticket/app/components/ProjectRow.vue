@@ -7,7 +7,7 @@
 // on the project's Overview tab, not here.
 // The ⋮⋮ handle is where a drag starts (the page arms the drag on pointerdown
 // there, so a click anywhere else still opens the project); Alt+↑/↓ on it
-// moves the project one place. Hide parks it in the Backlog. An
+// moves the project one place. Hide parks it under Hidden. An
 // `awaitsMark` row — every ticket finished, nobody marked it done — carries the
 // Mark done button instead: that mark is the only thing left to do about it.
 import type { Project, Ticket } from '~/composables/useTracker'

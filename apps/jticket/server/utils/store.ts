@@ -31,6 +31,7 @@ import type { TicketSentBack } from '../../app/utils/reviewHandoff'
 import { coerceGraph, seedGraphsFromBlockers, type Graph } from '../../app/utils/graphs'
 import { coerceDoneAt, coerceProjectRetro, type ProjectRetro } from '../../app/utils/projectDone'
 import { cleanProjectVars, type ProjectVars } from '../../app/utils/projectVars'
+import { coercePromotedTo, type PromotedTo } from '../../app/utils/backlog'
 import { coerceMonitor, coerceMonitorRun, withFindingPriority, type Monitor, type MonitorRun, type TicketMonitorFinding } from '../../app/utils/monitors'
 import type { TicketPromoted } from '../../app/utils/monitorPromote'
 import { coerceRetroBacklogFinding, type RetroBacklogFinding } from '../../app/utils/retroBacklog'
@@ -89,9 +90,12 @@ export type LocalPrStatus = 'open' | 'conflicted' | 'merged' | 'closed'
 // inside a codebase; beside its brief (the description) it keeps a free-form
 // outcome instruction (`research.outcome`) and lives on the Research page
 // (app/utils/research.ts).
-export type ProjectMode = 'standard' | 'plan' | 'todo' | 'predeploy' | 'prreview' | 'planreview' | 'monitor' | 'research'
+// In 'backlog' mode the project is something to do that nobody has placed yet:
+// a title and an overview, no tickets. Promoting it makes a new project of the
+// right type and marks this one done (app/utils/backlog.ts).
+export type ProjectMode = 'standard' | 'plan' | 'todo' | 'predeploy' | 'prreview' | 'planreview' | 'monitor' | 'research' | 'backlog'
 
-const PROJECT_MODES: ProjectMode[] = ['plan', 'todo', 'predeploy', 'prreview', 'planreview', 'monitor', 'research']
+const PROJECT_MODES: ProjectMode[] = ['plan', 'todo', 'predeploy', 'prreview', 'planreview', 'monitor', 'research', 'backlog']
 
 // How a stored project, bundle or peer's mode reads: an unknown or missing one
 // loads as 'standard', as it always has. A NEW project gets no such fallback
@@ -105,6 +109,8 @@ export function coerceProjectMode(mode: unknown): ProjectMode {
 // one. 'todo' and 'monitor' are known (newProjectMode accepts them, and the
 // create route answers a monitor with its own 400) but each has its own way
 // in — POST /api/projects/todo, running the monitor — so they aren't offered.
+// Nor is 'backlog', which a plain POST makes: it is where work waits before
+// anyone has chosen a type, not an answer to which type it is.
 // 'planreview' is retired and refused (newProjectMode says where a plan's
 // review is now).
 export const NEW_PROJECT_MODES: ProjectMode[] = ['standard', 'plan', 'research', 'predeploy', 'prreview']
@@ -146,11 +152,11 @@ export interface Project {
   // Legacy: starred once put a project on the (removed) Up next page. Kept
   // because sync, import and export still carry it; nothing reads it.
   starred: boolean
-  // The type pages' manual order and their Backlog — both
+  // The type pages' manual order and their Hidden section — both
   // machine-local view state, like starred: never on the sync wire. position
   // null means "never placed": those sort first, newest first, so a project
   // jReview/the scan just made lands on top. PUT /api/projects/order
-  // numbers a whole list; hidden parks a project in its type page's Backlog
+  // numbers a whole list; hidden parks a project in its type page's Hidden
   // section (its tickets, loop and links are untouched).
   position: number | null
   hidden: boolean
@@ -219,6 +225,10 @@ export interface Project {
   // The retro Mark done launches — the session out collecting it and the
   // findings the last one reported (server/utils/projectRetro.ts). Machine-local.
   retro?: ProjectRetro | null
+  // A backlog item's project, once promoted (app/utils/backlog.ts): the item is
+  // done and this is what it became. Absent/null on every other mode.
+  // Machine-local.
+  promotedTo?: PromotedTo | null
   createdAt: string
   updatedAt: string
 }
@@ -246,7 +256,7 @@ export interface Ticket {
   acceptanceCriteria: string[]
   type: TicketType // the main type — see ticketTypes.ts
   status: TicketStatus
-  projectId: string | null // parent project; null = backlog
+  projectId: string | null // parent project; null = none
   assignee: string // who is working on it — free-form name (e.g. an agent id); '' = unassigned
   // Free-form, plus the well-known tags (ticketTypes.ts): exactly one of
   // 'afk' | 'hitl', and optionally 'prototype'. Mode labels (arch:*)
@@ -530,6 +540,7 @@ export function loadStore(): Store {
         researchOutcomes: p.mode === 'research' ? coerceResearchOutcomes(p.researchOutcomes) : null,
         doneAt: coerceDoneAt(p.doneAt),
         retro: coerceProjectRetro(p.retro),
+        promotedTo: coercePromotedTo(p.promotedTo),
       })),
       // Tickets predating the assignee / label / resolution / comment fields get defaults.
       // Tickets already done before completedAt existed fall back to updatedAt —
@@ -840,7 +851,7 @@ export function ticketIsBlocked(ticket: Ticket, all: Ticket[]): boolean {
 // here, so a settled peer-owned ticket is not takeable either — without its
 // project's share to judge ownership against, an agent would pick one up and
 // bounce straight off the API's 403. The share is required, like everywhere
-// else ownership is judged — null (a backlog ticket, a local-only project)
+// else ownership is judged — null (a ticket with no project, a local-only project)
 // means there is no peer and the answer is exactly what it was before.
 /** Whether auto mode (the jButton) is driving this project right now. */
 export function projectAutoEnabled(store: Store, projectId: string | null | undefined): boolean {
@@ -858,7 +869,7 @@ export function ticketIsFrontier(
 }
 
 // The share a ticket's ownership is judged against — its project's, or null
-// for the backlog and for local-only projects. Takes only what it reads, like
+// for no project and for local-only projects. Takes only what it reads, like
 // the ownership helpers it feeds, so callers and tests can pass a slice.
 export function shareForTicket(
   store: { projects: Array<Pick<Project, 'id' | 'share'>> },

@@ -243,6 +243,7 @@ export function openAtDoneWarning(open: readonly OpenAtDone[]): string {
 export function doneBlocker(project: { key: string; mode: string; auto?: { enabled?: boolean } | null }): string | null {
   if (project.mode === 'todo') return `${project.key} is its codebase's running TODO list — it is never finished`
   if (project.mode === 'monitor') return `${project.key} is one run of a monitor — a report, with nothing to finish`
+  if (project.mode === 'backlog') return `${project.key} is a backlog item — promoting it is what marks it done`
   if (project.auto?.enabled && project.mode === 'research') return `${project.key}'s research run is on — Stop it (or let it finish) before marking it done`
   if (project.auto?.enabled) return `${project.key} is in auto mode — turn it off (or let the run finish) before marking it done`
   return null
@@ -252,6 +253,7 @@ export function doneBlocker(project: { key: string; mode: string; auto?: { enabl
 export function retroBlocker(project: { key: string; mode: string; repo: string }): string | null {
   if (project.mode === 'todo') return `${project.key} is a TODO list — it has no sessions to look back on`
   if (project.mode === 'monitor') return `${project.key} is one run of a monitor — a single session, with nothing to look back on`
+  if (project.mode === 'backlog') return `${project.key} is a backlog item — it has no sessions to look back on`
   if (!project.repo.trim()) return `${project.key} has no repo — set one first; the retro session runs in it and reads its sessions`
   return null
 }

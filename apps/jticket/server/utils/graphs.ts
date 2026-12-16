@@ -8,6 +8,7 @@
 // view never waits on gh past FACT_WAIT_MS. A fact with no answer by then
 // reads 'unknown' (and the fetch carries on into the cache, so asking again
 // shortly gets it) — never a guess.
+import { backlogHoldsNothing } from '../../app/utils/backlog'
 import { realpathSync } from 'node:fs'
 import {
   assembleBriefing,
@@ -186,6 +187,8 @@ export function saveGraphShape(store: Store, graph: Graph, raw: any): GraphProbl
   const { nodes, edges, notes } = mergeGraphShape(graph, raw ?? {}, () => newId('gnode'))
   for (const n of nodes) {
     const p = n.projectId ? findByRef(store.projects, n.projectId) : undefined
+    const refused = backlogHoldsNothing(p)
+    if (refused) throw bad(refused)
     if (p) {
       n.projectId = p.id
       n.mode = p.mode
