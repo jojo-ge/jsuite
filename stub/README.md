@@ -26,6 +26,18 @@ targets that stack.
 Every host port the app uses is worked out from that base; no other file
 writes a host port as a number.
 
+`bin/lib/app.ts` does the working out. Environment n (0 is the main stack, 1
+to 4 the slots) takes the ten ports from base + 10n, one per row of its service
+table: `app` 0, `db` 1, `dbTest` 2. An app adds a service of its own with one
+row there, and every environment gets a `PORT_<NAME>` for it. The compose
+projects, the database names and the `.local` hosts are worked out from the
+name in the same file.
+
+```bash
+cp .env.example .env
+./stubapp env             # fills in the main stack's URLs, names and ports
+```
+
 ## Dependencies
 
 `pnpm-workspace.yaml` holds pnpm's settings. pnpm refuses a version published
