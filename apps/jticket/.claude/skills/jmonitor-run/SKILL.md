@@ -104,6 +104,45 @@ in one line: "dev-only dependency, not in the production graph".
 
 Order the findings most urgent first.
 
+## 4b. Gate health — only when the recipe says it reports there
+
+A recipe that watches the codebase's own gates (flaky tests, timeouts,
+infrastructure failures) reports what it saw to **Gate health** as well, before
+the report in §5. It still changes nothing: it runs the suite and reads, and
+the operator decides what becomes a ticket.
+
+**The runs.** Run the suite as the recipe says, **three to five times**. After
+the third, run again only while you are still waiting for a green run after a
+failing one: three greens in a row stop it, and so does the fifth run. A test
+that failed and passed in a later run is a `flake` (or a `timeout`, or `infra`
+with its suite); one still failing at the fifth run is `failing` — not flaky,
+and only a monitor may report it.
+
+**The transcripts.** When the recipe says to, read the recent session
+transcripts it names for tests that failed and then passed on a rerun. Each is a
+sighting dated when it happened (`at`), naming the session (`session`) and its
+ticket when you can tell. Posting the same session and test again adds nothing.
+
+Post every sighting, one call each — `source` is `monitor` and `monitorRun` is
+this run's project:
+
+```bash
+jt post /api/gate-health/issues '{"monitorRun": "'$P'", "source": "monitor", "kind": "flake", "gate": "test",
+  "file": "apps/web/tests/cart.test.ts", "test": "cart > adds an item", "reruns": 1,
+  "error": "<first lines of the failure>"}'
+# a transcript sighting adds  "at": "<when it happened>", "session": "<session id>", "ticket": "TICK-n"
+```
+
+Then the pass — every run of the suite, in order (3 to 5, else 400):
+
+```bash
+jt post /api/gate-health/passes '{"project": "'$P'", "summary": "5 runs: 2 red, then 3 green",
+  "runs": [{"outcome": "failed", "failed": 2, "ms": 412000}, {"outcome": "passed", "ms": 398000}, …]}'
+```
+
+A clean pass closes nothing: Gate health marks what it did not see "not seen
+in the last pass". Put the pass's one-line outcome in §5's summary as well.
+
 ## 5. Report — last
 
 ```bash

@@ -24,6 +24,7 @@ import type { Project, ProjectMode, Ticket } from '../composables/useTracker'
 import type { ProjectVars } from './projectVars'
 import type { CopySource } from './planningWork'
 import type { VerifyCeiling } from './runPlan'
+import { gateHealthUrl, gateRetryRule, knownFlakesText, type KnownFlake } from './gateIssues'
 
 export const PROMPT_KINDS = [
   'standard:local',
@@ -721,8 +722,13 @@ export function promptKindFor(
 // ── The layers ──────────────────────────────────────────────────────────────
 export type PromptLayer = 'project' | 'codebase' | 'default' | 'built-in'
 /** The codebase layer's input — a codebase settings row, or anything carrying its overrides. */
-/** A codebase's settings a hand-off reads: its prompt overrides, and the most any check there may run (`verifyCeiling`). */
-export type CodebasePrompts = { prompts?: PromptOverrides; verifyCeiling?: VerifyCeiling } | null | undefined
+/**
+ * A codebase's settings a hand-off reads: its prompt overrides, the most any
+ * check there may run (`verifyCeiling`), and its known flakes — the unsolved
+ * test issues Gate health lists (server/utils/gateIssues.ts knownFlakesFor),
+ * which every hand-off that ends in the checks names (gateHealthNote).
+ */
+export type CodebasePrompts = { prompts?: PromptOverrides; verifyCeiling?: VerifyCeiling; knownFlakes?: readonly KnownFlake[] } | null | undefined
 
 /** Layers 2–5: the template this kind resolves to for this project and codebase. */
 export function promptTemplateFor(
@@ -813,6 +819,26 @@ export function implementBrief(
   return parts.join(' ')
 }
 
+// ── Gate health ─────────────────────────────────────────────────────────────
+// Every session that runs a codebase's checks for a ticket is told the same
+// retry rule, in one sentence written once (gateRetryRule), and the codebase's
+// known flakes — after the template and the brief, before the variables note,
+// so a project's or codebase's own override still gets it, and a hand-off
+// whose slash command must be typed first still starts with it.
+
+/** The hand-off kinds that end in the codebase's checks: the /jimplement ones. */
+const CHECKED_KINDS: ReadonlySet<PromptKind> = new Set<PromptKind>(['standard:local', 'standard:master', 'standard:integration', 'review:fix'])
+
+/** Where sessions report to Gate health. */
+export const GATE_HEALTH_API = 'http://localhost:43000/api/gate-health'
+
+/** The retry rule and the codebase's known flakes, for a hand-off of `kind` — '' for a kind that runs no checks. */
+export function gateHealthNote(kind: PromptKind, codebase: CodebasePrompts, repo: string): string {
+  if (!CHECKED_KINDS.has(kind)) return ''
+  const flakes = knownFlakesText(codebase?.knownFlakes ?? [], gateHealthUrl(repo))
+  return flakes ? `${gateRetryRule(GATE_HEALTH_API)} ${flakes}` : gateRetryRule(GATE_HEALTH_API)
+}
+
 /** Every layer, for one ticket's hand-off. */
 export function resolveTicketPrompt(input: {
   ticket: Pick<Ticket, 'key' | 'title' | 'labels'> & {
@@ -844,7 +870,12 @@ export function resolveTicketPrompt(input: {
   const body = ticketMode === 'replace' ? extra : ticketMode === 'append' ? `${base}\n\n${extra}` : base
   // Whichever layer wrote it, a hand-off that runs /jimplement carries the brief.
   const briefed = body.trimStart().startsWith('/jimplement') ? `${body} ${implementBrief(ticket, kind, vars, input.codebase?.verifyCeiling)}` : body
-  const text = withVarsNote(briefed, project)
+  // Every hand-off that ends in the codebase's checks carries the retry rule —
+  // whichever layer wrote it, but for a ticket's own replacing text that runs
+  // no /jimplement: that is exactly what the human chose to fire.
+  const replaced = ticketMode === 'replace' && !body.trimStart().startsWith('/jimplement')
+  const gate = replaced ? '' : gateHealthNote(kind, input.codebase, projectRepo(project))
+  const text = withVarsNote(gate ? `${briefed} ${gate}` : briefed, project)
 
   return { kind, text, layer, ticketMode, custom: layer !== 'built-in' || ticketMode !== '' }
 }
@@ -995,13 +1026,20 @@ export function resolveBatchPrompt(
 ): string {
   const { template } = promptTemplateFor('batch', project, defaults, codebase)
   const vars = projectLevelVars(project, project.repo)
-  // Each hand-off arrives carrying the project's variables note; said once, at
-  // the end of the batch, it reads better than once per ticket.
+  // Each hand-off arrives carrying the project's variables note and — one that
+  // runs the checks — Gate health's retry rule; said once, at the end of the
+  // batch, they read better than once per ticket.
   const note = projectVarsNote(project.vars, projectRepo(project))
-  const bare = note
-    ? handoffs.map((h) => (h.text.endsWith(note) ? { ...h, text: h.text.slice(0, -note.length).trimEnd() } : h))
-    : handoffs
-  return withVarsNote(renderPrompt(template, { ...vars, keys: bare.map((h) => h.key).join(', '), handoffs: batchHandoffsText(bare) }), project)
+  const gate = gateHealthNote('standard:local', codebase, projectRepo(project))
+  const strip = (text: string, tail: string) => (tail && text.endsWith(tail) ? text.slice(0, -tail.length).trimEnd() : text)
+  let gated = false
+  const bare = handoffs.map((h) => {
+    const text = strip(strip(h.text, note), gate)
+    if (text !== strip(h.text, note)) gated = true
+    return text === h.text ? h : { ...h, text }
+  })
+  const body = renderPrompt(template, { ...vars, keys: bare.map((h) => h.key).join(', '), handoffs: batchHandoffsText(bare) })
+  return withVarsNote(gated ? `${body} ${gate}` : body, project)
 }
 
 /** The integration branch's connect prompt — layers 2–5, like the sweep. */

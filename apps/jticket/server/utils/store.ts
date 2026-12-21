@@ -35,6 +35,7 @@ import { coercePromotedTo, type PromotedTo } from '../../app/utils/backlog'
 import { coerceMonitor, coerceMonitorRun, withFindingPriority, type Monitor, type MonitorRun, type TicketMonitorFinding } from '../../app/utils/monitors'
 import type { TicketPromoted } from '../../app/utils/monitorPromote'
 import { coerceRetroBacklogFinding, type RetroBacklogFinding } from '../../app/utils/retroBacklog'
+import { coerceGateIssue, coerceGatePass, type GateIssue, type GatePass } from '../../app/utils/gateIssues'
 import { coerceResearch, type ProjectResearch } from '../../app/utils/research'
 import { coerceResearchOutcomes, type ResearchOutcomes } from '../../app/utils/researchOutcome'
 
@@ -444,7 +445,14 @@ export interface Store {
   // its projects' retros reported, kept once however often it recurs.
   // Machine-local, never synced. Optional: absent reads as none.
   retroFindings?: RetroBacklogFinding[]
-  counters: { project: number; ticket: number; doc: number; pr: number; graph: number; monitor: number; retroFinding?: number }
+  // Each codebase's gate issues (app/utils/gateIssues.ts) — flaky tests,
+  // timeouts, infrastructure failures and the derived figures over their
+  // line, each once with a sighting per time it was hit — and the monitor
+  // passes that ran its suite. Machine-local, never synced, not carried by an
+  // import. Optional: absent reads as none.
+  gateIssues?: GateIssue[]
+  gatePasses?: GatePass[]
+  counters: { project: number; ticket: number; doc: number; pr: number; graph: number; monitor: number; retroFinding?: number; gateIssue?: number }
 }
 
 // ── Persistence ─────────────────────────────────────────────────────────────
@@ -465,7 +473,9 @@ function emptyStore(): Store {
     graphs: [],
     monitors: [],
     retroFindings: [],
-    counters: { project: 0, ticket: 0, doc: 0, pr: 0, graph: 0, monitor: 0, retroFinding: 0 },
+    gateIssues: [],
+    gatePasses: [],
+    counters: { project: 0, ticket: 0, doc: 0, pr: 0, graph: 0, monitor: 0, retroFinding: 0, gateIssue: 0 },
   }
 }
 
@@ -631,6 +641,9 @@ export function loadStore(): Store {
       monitors: (Array.isArray(parsed.monitors) ? parsed.monitors : []).map(coerceMonitor).filter((m): m is Monitor => !!m),
       // The retro backlog postdates everything else; absent = none kept yet.
       retroFindings: (Array.isArray(parsed.retroFindings) ? parsed.retroFindings : []).map(coerceRetroBacklogFinding).filter((f): f is RetroBacklogFinding => !!f),
+      // Gate health postdates everything else; absent = nothing reported yet.
+      gateIssues: (Array.isArray(parsed.gateIssues) ? parsed.gateIssues : []).map(coerceGateIssue).filter((f): f is GateIssue => !!f),
+      gatePasses: (Array.isArray(parsed.gatePasses) ? parsed.gatePasses : []).map(coerceGatePass).filter((f): f is GatePass => !!f),
       counters: {
         project: parsed.counters?.project ?? 0,
         ticket: parsed.counters?.ticket ?? 0,
@@ -639,6 +652,7 @@ export function loadStore(): Store {
         graph: parsed.counters?.graph ?? 0,
         monitor: parsed.counters?.monitor ?? 0,
         retroFinding: parsed.counters?.retroFinding ?? 0,
+        gateIssue: parsed.counters?.gateIssue ?? 0,
       },
     }
     if (!Array.isArray(parsed.graphs)) seedGraphs(store)
@@ -710,7 +724,7 @@ export function newId(_prefix: string): string {
   return uuidv7()
 }
 
-type KeyKind = 'project' | 'ticket' | 'doc' | 'pr' | 'graph' | 'monitor' | 'retroFinding'
+type KeyKind = 'project' | 'ticket' | 'doc' | 'pr' | 'graph' | 'monitor' | 'retroFinding' | 'gateIssue'
 
 const KEY_PREFIX: Record<KeyKind, string> = {
   project: 'PROJ',
@@ -720,6 +734,7 @@ const KEY_PREFIX: Record<KeyKind, string> = {
   graph: 'G',
   monitor: 'MON',
   retroFinding: 'RF',
+  gateIssue: 'GI',
 }
 
 export function nextKey(store: Store, kind: KeyKind): string {
