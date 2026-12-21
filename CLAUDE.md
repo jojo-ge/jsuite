@@ -166,7 +166,7 @@ another.
 ## Layout
 
 ```
-jsuite            # launcher: start/stop/restart/status/logs/open/setup/sandbox/root
+jsuite            # launcher: start/stop/restart/status/logs/open/setup/sandbox/stub/root
                   # (setup also installs every jskill globally — SKILLS_MANIFEST)
 Caddyfile         # edge config — jticket.local, jsuite.local, and the redirect-only hosts
 www/              # static page at https://jsuite.local
@@ -175,4 +175,6 @@ apps/jticket/     # the app — and every skill but jsuite (apps/jticket/.claude
 packages/         # @jsuite/charting + @jsuite/documents (Nuxt layers), @jsuite/data (.data resolver), @jsuite/herdr (herdr dispatch adapter), @jsuite/relay (sync setup wizard + local broadcast relay)
 .data/<area>/     # ALL state, gitignored
 bin/jt            # the jTicket CLI
+bin/stub.mjs      # `jsuite stub`: make an app from stub/ (plain node, no jTicket import; bin/lib/stub.mjs)
+stub/             # jStub: only what is copied into a made app, placeholder `stubapp`
 ```

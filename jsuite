@@ -6,6 +6,7 @@
 #   ./jsuite herdr [same flags]                      (just setup's herdr plugin + theme steps)
 #   ./jsuite skills [--dry-run] [--only <app dir>]   (just setup's skill links)
 #   ./jsuite sandbox [--port N] [--fresh] [--repos A:B] [--engines]
+#   ./jsuite stub [new <name> --dir <folder> [--base <n>]]   (bin/stub.mjs: make an app from stub/)
 #
 # jTicket runs natively on a fixed port (it needs host git/gh/claude and the
 # macOS GUI, so it is deliberately NOT containerised). A single Caddy container
@@ -572,7 +573,9 @@ case "${1:-start}" in
   herdr) shift; cmd_herdr "$@" ;;
   sandbox) shift; cmd_sandbox "$@" ;;
   skills) shift; cmd_skills "$@" ;;
+  # jStub's commands are plain node beside bin/jt; `./jsuite stub` alone lists them.
+  stub) shift; exec node "$HERE/bin/stub.mjs" "$@" ;;
   # Where this checkout lives, for skills and scripts: `$(jsuite root)/.data/jchart`.
   root) echo "$HERE" ;;
-  *) die "usage: $0 {start|stop|restart|status|logs [app|edge]|open [app]|setup|herdr|skills|sandbox|root}" ;;
+  *) die "usage: $0 {start|stop|restart|status|logs [app|edge]|open [app]|setup|herdr|skills|sandbox|stub|root}" ;;
 esac
