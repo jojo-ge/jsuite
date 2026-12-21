@@ -38,6 +38,27 @@ cp .env.example .env
 ./stubapp env             # fills in the main stack's URLs, names and ports
 ```
 
+## The main stack
+
+```bash
+./stubapp up              # the app, its database, its test database and Caddy
+./stubapp slot down 0     # stop them; the data is kept
+./stubapp nuke            # remove them with their volumes (asks; --yes skips)
+```
+
+`up` refuses, in one line and with nothing started, when Docker is not
+OrbStack. It ends when the page answers: at `https://stubapp.local` in a
+browser, and at `localhost:<base>` from a shell, where the databases answer on
+the next two ports (`DATABASE_URL` and `DATABASE_URL_TEST` in `.env`). `up` is
+`./stubapp slot up 0`: environment 0 is the main stack.
+
+`docker-compose.yml` names its compose project `stubapp`, and the runner
+passes the same name with `-p`, so the folder's name never matters and `nuke`
+removes this project alone. Caddy publishes no host port: its one OrbStack
+label, `stubapp.local,*.stubapp.local`, claims the app's host and every name
+under it. An address the app adds, such as `staff.stubapp.local`, gets a site
+block in the Caddyfile's marked place and needs no new claim.
+
 ## Dependencies
 
 `pnpm-workspace.yaml` holds pnpm's settings. pnpm refuses a version published
