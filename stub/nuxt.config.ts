@@ -1,0 +1,56 @@
+import tailwindcss from '@tailwindcss/vite'
+
+// https://nuxt.com/docs/api/configuration/nuxt-config
+export default defineNuxtConfig({
+  compatibilityDate: '2025-07-15',
+  // SPA mode (no server-side rendering). The Nitro server still serves the
+  // app shell and the /api routes; only HTML rendering moves to the client.
+  ssr: false,
+  devtools: { enabled: false },
+  app: {
+    head: {
+      // The SPA shell's own title. With `ssr: false` nothing in `<head>` is
+      // server-rendered from a page, so without a default here every route
+      // opens with a blank tab until the client mounts and a page's `useHead`
+      // lands. Pages that want a fuller title override it.
+      title: 'stubapp',
+      meta: [
+        { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+      ],
+    },
+  },
+  vite: {
+    plugins: [tailwindcss()],
+    // The production client build drops every `debugger` and every console
+    // call the minifier can see: a call on the global `console`, written as
+    // code. A call through another name, or one inside a string, is out of
+    // its sight. Vite 8's minifier is Oxc, inside Rolldown, so the drop is
+    // stated here, for the client build only: the server keeps its logs.
+    // Naming `minify` as an object replaces the default, so `mangle` is
+    // restated.
+    $client: {
+      build: {
+        rolldownOptions: {
+          output: {
+            minify: { compress: { dropConsole: true, dropDebugger: true }, mangle: true },
+          },
+        },
+      },
+    },
+    server: {
+      // The dev server is reached through Caddy on the checkout's own host,
+      // which `.env` names as APP_URL.
+      allowedHosts: process.env.APP_URL ? [process.env.APP_URL] : [],
+    },
+  },
+  modules: [
+    '@nuxt/test-utils',
+  ],
+  typescript: {
+    tsConfig: {
+      compilerOptions: {
+        useUnknownInCatchVariables: true,
+      },
+    },
+  },
+})

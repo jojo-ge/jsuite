@@ -1,0 +1,72 @@
+# This repo is one package. This file holds pnpm's settings and no `packages`
+# field: pnpm 11 reads only auth and registry settings from `.npmrc`, and it
+# ignores every other line there without an error.
+#
+# pnpm walks up to the nearest pnpm-workspace.yaml. A slot and an E2E host
+# mirror are checkouts nested below this one, and each installs on the host:
+# that install takes its arguments from bin/lib/host-install.ts.
+
+# pnpm refuses a version published less than three days ago (4320 minutes).
+# Most malicious releases are found and removed inside that time, and npm lets
+# an author unpublish for 72 hours. The window applies each time pnpm resolves:
+# an add, an update, a lockfile rewrite. It does not apply to an install from
+# the lockfile, so `--frozen-lockfile` takes what is already there.
+#
+# A security fix younger than the window: add a `minimumReleaseAgeExclude:`
+# list with one `- <package>` entry for each package pnpm refuses, and the
+# reason in a comment directly above the entry. A young version in the lockfile
+# fails every later resolution too, so keep the entries until the version is
+# three days old, then remove them.
+minimumReleaseAge: 4320
+
+publicHoistPattern:
+  - h3
+
+# pnpm refuses a version that holds weaker trust evidence than a version of the
+# same package published before it: for example, a publish by hand after a
+# release through a trusted publisher. An attacker who takes over an account
+# publishes that way. pnpm compares by publish date, not by semver, so a
+# backport published by hand is refused too.
+#
+# pnpm 10 checks the policy only when it resolves: an add, an update, a
+# lockfile rewrite. It does not check an install from the lockfile. A later
+# pnpm also applies the policy, and the window above, to each entry of the
+# lockfile it loads: after that bump, an install can fail on a version the
+# lockfile already holds.
+#
+# A refused version: first take a version that passes. Wait for the successor,
+# or pin the earlier one. If neither works, add a `trustPolicyExclude:` list
+# with one `- <name>@<version>` entry for each version, and its reason in a
+# comment directly above the entry. Remove the entry when the lockfile holds a
+# version that passes. The version is exact, and pnpm rejects a range. Never
+# write a bare package name: pnpm accepts it, and it waives every version of
+# the package for good. Do not set `trustPolicyIgnoreAfter`: at 4320 minutes
+# or below it waives every version the window admits.
+trustPolicy: no-downgrade
+
+# Floors for four transitive packages with an advisory, where a parent still
+# asks for a version below the fix. They live here, not in the `pnpm` field of
+# package.json, which the lint rule `pnpm/json-prefer-workspace-settings`
+# refuses once this file exists. The lockfile records every entry of this
+# block, and a `--frozen-lockfile` install fails when the two disagree.
+#
+# The `rollup` entry is a hold, not a floor. `rollup@4.68.6` fails the Nitro
+# build on Alpine arm64: its `parseAst` stops on `iron-webcrypto` with "Code is
+# nested too deeply". 4.68.3 builds. pnpm matches the selector against the
+# range a parent asks for, not against the version it would take. So each
+# parent whose range admits 4.68.6 gets 4.68.3 exactly, and takes no later
+# version either, a security fix included. The lockfile shows it: each `rollup`
+# peer range there reads `4.68.3`. Remove the entry when a version above 4.68.6
+# passes `nuxt build` in the app container.
+#
+# The `ioredis` floor crosses a major: nitropack asks for ^5.11.1 and unstorage
+# names ^5.4.2 as an optional peer, but both advisories on 5.11.1 are fixed only
+# in 6.0.0. Nothing here runs it: the app configures no Redis storage, so the
+# 6.x API and its Node >= 20 floor reach no code path. Remove the entry when
+# nitropack asks for ^6.
+overrides:
+  ioredis@<6.0.0: ^6.0.0
+  powershell-utils@<0.2.1: ^0.2.1
+  rollup@4.68.6: 4.68.3
+  serialize-javascript@<7.0.6: ^7.0.6
+  seroval@<1.7.2: ^1.7.2

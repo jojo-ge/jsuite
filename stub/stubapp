@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# stubapp — one entry point for the scripts in bin/.
+#
+#   ./stubapp <command> [args...]    runs bin/<command>.ts with those args
+#   ./stubapp                        lists the commands
+#
+# `./stubapp slot destroy 1` is `bin/slot.ts destroy 1`. The script runs from the
+# directory you are in, so inside a slot or a sandbox it targets that stack,
+# exactly as calling the bin/ script there does.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cmd="${1:-}"
+
+if [[ -z "$cmd" || "$cmd" == "help" || "$cmd" == "-h" || "$cmd" == "--help" ]]; then
+  echo "Usage: stubapp <command> [args...]"
+  echo
+  echo "Commands:"
+  for f in "$here"/bin/*.ts "$here"/bin/*.sh; do
+    [[ -f "$f" ]] || continue
+    name="$(basename "$f")"
+    echo "  ${name%.*}"
+  done
+  exit 0
+fi
+
+if [[ "$cmd" == */* ]]; then
+  echo "stubapp: \"$cmd\" is not a command name." >&2
+  exit 2
+fi
+
+for ext in ts sh; do
+  if [[ -f "$here/bin/$cmd.$ext" ]]; then
+    exec "$here/bin/$cmd.$ext" "${@:2}"
+  fi
+done
+
+echo "stubapp: no command \"$cmd\". Run \`stubapp\` to list them." >&2
+exit 2
