@@ -59,6 +59,7 @@ import { MERGE_EFFORT, MERGE_MODEL } from './models'
 import { openRollupPr } from './rollupPr'
 import { clearRunPlanBuild, startRunPlanBuild } from './runPlanBuild'
 import { setSlotVar } from './fleetSlots'
+import { knownFlakesFor } from './gateIssues'
 import { isFinishedStatus, loadStore, now, saveStore, type Project, type Store } from './store'
 
 const errText = (err: any): string => String(err?.statusMessage ?? err?.message ?? err).replace(/\s+/g, ' ').trim().slice(0, 400)
@@ -593,7 +594,7 @@ async function mergeDownStep(graphId: string, nodeId: string, project: Project, 
       fresh.updatedAt = id
       saveStore(store)
       step('checking', id)
-      const prompt = `${mergeDownSweepPrompt(fresh.key, fresh.integrationBranch, projectRepoPath(fresh), md.from, ceiling)} ${mergeReportInstruction(fresh.key, { level: ceiling, gateSweep: true, sweep: id })}`
+      const prompt = `${mergeDownSweepPrompt(fresh.key, fresh.integrationBranch, projectRepoPath(fresh), md.from, ceiling)} ${mergeReportInstruction(fresh.key, { level: ceiling, gateSweep: true, sweep: id, repo: projectRepoPath(fresh), knownFlakes: knownFlakesFor(store, projectRepoPath(fresh)) })}`
       await dispatchMergeSession(fresh, prompt, { model: MERGE_MODEL, effort: MERGE_EFFORT })
       updateRun(graphId, (run) => logGraphRun(run, now(), nodeId, 'merge-down-gate', `${ceiling === 'light' ? 'a light check' : 'the full gate'} is running on ${fresh.integrationBranch}`))
       return

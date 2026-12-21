@@ -60,6 +60,8 @@ const live = computed(() => LIVE_META[liveStatus.value])
 
 // The runs standing still for the human — the Running entry's badge.
 const { waitingOnYou } = useRuns()
+// The codebase's unsolved gate issues — Gate health's badge, none at zero.
+const { unsolved: gateUnsolved } = useGateHealthCount()
 
 const colorMode = useColorMode()
 function toggleTheme() {
@@ -102,6 +104,8 @@ const sections = computed<{ title: string; links: NavLink[] }[]>(() => [
       { label: 'Monitors', icon: 'i-lucide-radar', to: '/monitors' },
       // The codebase's retro backlog — every retro finding once, with the projects that raised it.
       { label: 'Retros', icon: 'i-lucide-history', to: '/retros' },
+      // The codebase's gates — flaky tests, timeouts, broken environments, each gate's figures and the machine lock; the badge is the unsolved issues.
+      { label: 'Gate health', icon: 'i-lucide-heart-pulse', to: '/gate-health', badge: gateUnsolved.value || undefined, badgeColor: 'warning' },
       // The codebase's local dev environments — what runs where, their logs, and the commands that drive them.
       { label: 'Fleet', icon: 'i-lucide-server', to: '/fleet' },
       // How projects perform: close times, spend, verification and concurrency across every project.

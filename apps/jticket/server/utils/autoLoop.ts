@@ -102,6 +102,10 @@ import { projectTypeNoun } from '../../app/utils/projectType'
 import { planProblems, VERIFY_CEILING_DEFAULT, type Effort, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan, type Runner, type VerifyCeiling } from '../../app/utils/runPlan'
 import { isFindingTicket, releasedFindingLabels, ticketFindingOf } from '../../app/utils/reviewFindings'
 import { prReviewRunState } from '../../app/utils/prReview'
+import { gateHealthUrl, knownFlakesText, sweepFlakeRule, type KnownFlake } from '../../app/utils/gateIssues'
+import { GATE_HEALTH_API } from '../../app/utils/prompts'
+import { knownFlakesFor, recordSweepFlakes, type SweepFlakes } from './gateIssues'
+import type { SightingLoad } from '../../app/utils/gateIssues'
 
 /** Consensus reviews are two reviewers: a finding both raise is worth a fix ticket. */
 export const AUTO_REVIEWERS = 2
@@ -884,7 +888,8 @@ async function dispatchMerge(projectId: string, prs: string[]) {
     const failed = level === 'failed' && auto.tipGate?.status === 'red' ? { failed: auto.tipGate.failed, failedSummary: auto.tipGate.summary } : {}
     // The dispatch time is the sweep's id: its report echoes it, so a replaced sweep's report is never taken for this one's.
     id = now()
-    const check = { level, ungated: auto.ungated, resweep: auto.resweep && !auto.gateSweep, gateSweep: auto.gateSweep, sweep: id, ...(earlier ? { earlierSweep: earlier } : {}), ...failed }
+    const repo = projectRepoPath(p)
+    const check = { level, ungated: auto.ungated, resweep: auto.resweep && !auto.gateSweep, gateSweep: auto.gateSweep, sweep: id, ...(earlier ? { earlierSweep: earlier } : {}), ...failed, repo, knownFlakes: knownFlakesFor(store, repo) }
     const sweep = auto.gateSweep ? gateSweepPrompt(p.key, p.integrationBranch, projectRepoPath(p)) : mergeSweepPrompt(store, p, prs)
     prompt = `${sweep} ${mergeReportInstruction(p.key, check)}`
     project = p
@@ -1196,8 +1201,8 @@ export function mergeReportInstruction(projectKey: string, check: TipCheck = {})
     beside +
     `${tipVerifyInstruction(projectKey, check)} ` +
     `When you are finished — every PR merged or stopped on, and the tip checked — report back to jTicket's auto loop: ` +
-    `POST http://localhost:43000/api/projects/${projectKey}/auto/merge-report with JSON {${id}"unmerged": [{"pr": "<PR key>", "reason": "<why it did not land>"}], "verify": {"status": "green" | "red" | "skipped", "summary": "<what you ran and how it went>", "tickets": ["<the fix tickets you filed, when red>"], "failed": ["<when red: each suite or check that failed, by the name the codebase's gate gives it>"]}} ` +
-    `("unmerged" is an empty list when everything landed${check.sweep ? '; "sweep" is this sweep\'s id, exactly as given' : ''}). The loop waits for this report before it moves on.`
+    `POST http://localhost:43000/api/projects/${projectKey}/auto/merge-report with JSON {${id}"unmerged": [{"pr": "<PR key>", "reason": "<why it did not land>"}], "verify": {"status": "green" | "red" | "skipped", "summary": "<what you ran and how it went>", "tickets": ["<the fix tickets you filed, when red>"], "failed": ["<when red: each suite or check that failed, by the name the codebase's gate gives it>"], "flakes": [{"file": "<test file>", "test": "<test name>", "kind": "flake" | "timeout" | "infra", "suite": "<infra: the suite>", "reruns": <n>, "error": "<its first lines>"}]}} ` +
+    `("unmerged" is an empty list when everything landed, "flakes" an empty list when nothing passed only on a rerun — a green tip with flakes is still green${check.sweep ? '; "sweep" is this sweep\'s id, exactly as given' : ''}). The loop waits for this report before it moves on.`
   )
 }
 
@@ -1216,6 +1221,9 @@ export interface TipCheck {
   sweep?: string
   /** A re-sweep: the herdr agent of the silent sweep it replaces, still working (settleReplacedSweep). */
   earlierSweep?: string
+  /** Gate health's unsolved test issues in the codebase (knownFlakesFor), named so the sweep knows them — and the codebase they are listed for. */
+  knownFlakes?: readonly KnownFlake[]
+  repo?: string
 }
 
 /**
@@ -1241,6 +1249,9 @@ export function gateSweepPrompt(projectKey: string, branch: string, repo: string
  */
 export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): string {
   const light = check.level === 'light'
+  // Every hand-off names the codebase's known flakes; the sweep reruns them like any other failure.
+  const flakes = knownFlakesText(check.knownFlakes ?? [], check.repo ? gateHealthUrl(check.repo) : `${GATE_HEALTH_API}?project=${projectKey}`)
+  const known = flakes ? `${flakes} ` : ''
   // Nothing merged is no reason to skip a re-run, or a gate sweep (which merges nothing by design).
   const skipNothingMerged = check.resweep || check.gateSweep ? '' : 'nothing merged, or '
   const red = (prs: string) =>
@@ -1253,7 +1264,7 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
     return (
       `Then check the merged tip, narrowly: these PRs fix a red tip, and a later merge of this run carries the codebase's full gate, so after the last merge run only the suites that failed — ${which} — plus the codebase's check (lint and typecheck), on the integration branch, in a worktree of that branch, never in a checkout that is on another branch. ` +
       `If the codebase's verification sweep can be narrowed to suites, narrow it to exactly those and its check (e.g. --only <failed>,check); no other suite. Wait for what you run to finish. ` +
-      `A failure that passes when its file is run again on its own is a load flake: say so in the summary, and do not count it. ` +
+      `${sweepFlakeRule()} ${known}` +
       red('the PRs you just merged') +
       `If ${skipNothingMerged}the codebase has none of these checks, the status is "skipped" and the summary says why.`
     )
@@ -1262,7 +1273,7 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
     return (
       `Then check the merged tip, lightly: this merge's check is the light one — a later merge of this run carries the codebase's full gate — so after the last merge run only the cheap checks on the integration branch, in a worktree of that branch, never in a checkout that is on another branch: lint, typecheck, and the tests of the files the PRs you just merged added or changed, filtered down to those files (the test files they added or touched, and the tests of the source files they changed). ` +
       `No whole suite: no full unit, backend, frontend or end-to-end run, and not the codebase's verification sweep unless it can be narrowed to exactly that. Wait for what you run to finish. ` +
-      `A failure that passes when its file is run again on its own is a load flake: say so in the summary, and do not count it. ` +
+      `${sweepFlakeRule()} ${known}` +
       red('the PRs you just merged') +
       `If ${skipNothingMerged}the codebase has none of these checks, the status is "skipped" and the summary says why.`
     )
@@ -1275,7 +1286,7 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
   return (
     `${check.gateSweep ? 'Check the tip, once' : 'Then check the merged tip, once: after the last merge'}, run the codebase's full pre-PR gate on the integration branch — the way its docs and worktree guide say to (its verification sweep, or its check and test commands), in a worktree of that branch, never in a checkout that is on another branch. The tickets ran only the checks their own change needed, so this is the one full run: wait for it to finish, however long it queues. ` +
     owed +
-    `A failure that passes when its file is run again on its own is a load flake: say so in the summary, and do not count it. ` +
+    `${sweepFlakeRule()} ${known}` +
     red(blame) +
     `If ${skipNothingMerged}you can find no gate to run, the status is "skipped" and the summary says why.`
   )
@@ -1324,6 +1335,42 @@ export function recordMergeReport(project: Project, raw: unknown, tip: string | 
   auto.resweep = false
   project.updatedAt = auto.mergeReportedAt
   return auto
+}
+
+/**
+ * The merge-report route's whole write (the caller saves): the sweep's listed
+ * flakes become Gate health sightings first — keyed by the sweep's id, so the
+ * same report applied twice adds them once, and recorded even when the
+ * report itself is refused (409: no sweep waiting) — then the report, with
+ * the count stamped on its tip check for the journal. A malformed flake is
+ * dropped and named; it never refuses the report, and flakes never turn a
+ * green tip red. `error` is the report's refusal, for the caller to throw
+ * once it has saved what was recorded.
+ */
+export function applyMergeReport(
+  store: Store,
+  project: Project,
+  body: unknown,
+  ctx: { tip: string | null; ceiling: VerifyCeiling; now: string; load?: Omit<SightingLoad, 'scope'> },
+): { auto: AutoLoop | null; error: unknown; flakes: SweepFlakes } {
+  const b = (body && typeof body === 'object' ? body : {}) as { sweep?: unknown; verify?: { flakes?: unknown } }
+  // The sweep's id — the one it echoes, else the one out now — keys its sightings.
+  const said = typeof b.sweep === 'string' ? b.sweep.trim() : ''
+  const sweepId = said || project.auto?.mergeDispatchedAt || project.auto?.tipGate?.sweepOut || ''
+  const raw = b.verify && typeof b.verify === 'object' ? b.verify.flakes : undefined
+  const flakes: SweepFlakes = sweepId
+    ? recordSweepFlakes(store, project, raw, sweepId, { now: ctx.now, load: ctx.load })
+    : { recorded: [], dropped: raw === undefined ? [] : [{ index: -1, why: 'no merge sweep to record them for' }] }
+  let auto: AutoLoop
+  try {
+    auto = recordMergeReport(project, body, ctx.tip, ctx.ceiling)
+  } catch (error) {
+    return { auto: null, error, flakes }
+  }
+  // The count rides on the tip check, so the journal's merge-reported event carries it.
+  const verify = auto.mergeReport?.verify
+  if (verify && flakes.recorded.length) verify.flakes = flakes.recorded.length
+  return { auto, error: null, flakes }
 }
 
 async function dispatchReport(projectId: string) {

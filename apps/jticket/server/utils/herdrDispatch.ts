@@ -23,6 +23,7 @@ import {
   type CodebasePrompts,
 } from '../../app/utils/prompts'
 import { recordOnlyError } from '../../app/utils/reviewFindings'
+import { knownFlakesFor } from './gateIssues'
 import { basename } from 'node:path'
 import { newSessionId, recordSession, sessionRow, type SessionRecord, type SessionRole } from './sessions'
 
@@ -422,7 +423,11 @@ export async function cutTicketBranch(store: Store, ticket: Ticket, requested = 
 
 function codebasePromptsFor(store: Store, project: Project): NonNullable<CodebasePrompts> | null {
   const path = projectRepoPath(project)
-  return path ? (findKnownRepo(store, path) ?? null) : null
+  if (!path) return null
+  // The codebase's known flakes ride along: every hand-off that runs the checks names them (gateHealthNote).
+  const knownFlakes = knownFlakesFor(store, path)
+  const repo = findKnownRepo(store, path)
+  return repo ? { ...repo, knownFlakes } : knownFlakes.length ? { knownFlakes } : null
 }
 
 /**
