@@ -7,10 +7,11 @@
  * The slot's lock (`acquireHostLock`) is for `check`: lint and typecheck keep
  * about one core busy, so each slot may run one. Whose lock it is follows the
  * caller's StackContext's `environment` (docker.ts), the one place that says
- * which environment a checkout is: the main stack's is environment 0's, and a
- * sandbox takes the lock of the slot it was cut in, so one project's
- * sandboxes queue among themselves. `verification-sweep --light` takes it too,
- * and it alone: `check` and filtered specs, never a whole suite.
+ * which environment a checkout is. Only environment 0, the main stack, exists
+ * today (`MAIN_ENVIRONMENT`), so every checkout takes slot 0's lock; once the
+ * app has slots, a slot's checkout will take its own slot's lock.
+ * `verification-sweep --light` takes it too, and it alone: `check` and
+ * filtered specs, never a whole suite.
  *
  * A whole test suite (a full `test-be` or `test-fe`, `verification-sweep`)
  * takes the machine's lock first, then the slot's (`acquireSuiteLock`). The
