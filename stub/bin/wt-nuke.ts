@@ -10,13 +10,14 @@
  */
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { nukeSandboxes, Refusal, sandboxHomeFor } from './lib/sandbox.js'
+import { nukeSandboxes, sandboxHomeFor } from './lib/sandbox.js'
+import { Refusal } from './lib/stack-commands.js'
 
 try {
   const args = process.argv.slice(2)
   if (args.some(a => a !== '--yes'))
     throw new Refusal('takes no arguments but --yes.', 2)
-  const home = sandboxHomeFor(fileURLToPath(new URL('..', import.meta.url)), 'wt-nuke')
+  const home = sandboxHomeFor(fileURLToPath(new URL('..', import.meta.url)), { refuseAs: 'wt-nuke' })
   process.exit(await nukeSandboxes(home, { yes: args.includes('--yes') }))
 }
 catch (error) {

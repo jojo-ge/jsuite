@@ -12,7 +12,8 @@
  */
 import process from 'node:process'
 import { activeStack } from './lib/docker.js'
-import { Refusal, syncSandbox } from './lib/sandbox.js'
+import { syncSandbox } from './lib/sandbox.js'
+import { Refusal } from './lib/stack-commands.js'
 import { success } from './lib/ui.js'
 
 try {

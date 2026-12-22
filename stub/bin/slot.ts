@@ -15,7 +15,6 @@
  */
 import type { StackContext } from './lib/docker.js'
 import { spawn, spawnSync } from 'node:child_process'
-import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -25,11 +24,10 @@ import { checkoutStackContext } from './lib/docker.js'
 import { parseEnv } from './lib/env-text.js'
 import { hostInstallArgs } from './lib/host-install.js'
 import { downMainStack, removeLeftovers, statusAt, upMainStack } from './lib/main-stack.js'
-import { closePrompt, confirm } from './lib/prompt.js'
-import { destroySandbox, readSandboxes, Refusal, uncommitted } from './lib/sandbox.js'
+import { destroySandbox, readSandboxes, uncommitted } from './lib/sandbox.js'
 import { checkoutEnvironment, devLogFile, devPidFile, devServerEnv, isSandboxDirName, parseSlotDirName, SLOT_NUMBERS, slotDir, slotProblem, slotStateDir } from './lib/slot.js'
 import { portOpen, readDevPid, readEnvironments } from './lib/slot-status.js'
-import { orbstackProblem, runDocker } from './lib/stack.js'
+import { compose, confirmRemoval, inApp, lockHash, Refusal, refuseUnlessOrbStack, run } from './lib/stack-commands.js'
 import { banner, gray, info, step, success, warn } from './lib/ui.js'
 
 const USAGE = `Usage: slot <command>
@@ -75,13 +73,6 @@ const DEV_READY_MS = 120_000
 
 const DIGITS = /^\d+$/
 
-/** A refusal or a failed step: one line, and the exit code. */
-class Stop extends Error {
-  constructor(message: string, readonly code = 1) {
-    super(message)
-  }
-}
-
 const here = fileURLToPath(new URL('..', import.meta.url))
 const mainRoot = checkoutEnvironment(here).mainRoot
 const [command, ...rest] = process.argv.slice(2)
@@ -95,7 +86,7 @@ function parseArgs(args: string[]): void {
     if (arg === '--from') {
       const value = args[++i]
       if (value === undefined || value.startsWith('-'))
-        throw new Stop('--from takes a ref.', 2)
+        throw new Refusal('--from takes a ref.', 2)
       flags.set(arg, value)
     }
     else if (arg.startsWith('-')) {
@@ -119,22 +110,22 @@ function appName(): string {
 function takesFlags(...allowed: string[]): void {
   const unknown = [...flags.keys()].filter(f => !allowed.includes(f))
   if (unknown.length)
-    throw new Stop(`takes no ${unknown.join(' ')}. Run \`./${appName()} slot\` for the commands.`, 2)
+    throw new Refusal(`takes no ${unknown.join(' ')}. Run \`./${appName()} slot\` for the commands.`, 2)
 }
 
 /** The slot number in `positional[0]`; with `allowMain`, 0 too. */
 function slotArg(allowMain = false): number {
   const raw = positional[0]
   if (raw === undefined)
-    throw new Stop(`expected a slot number (${allowMain ? '0, ' : ''}${SLOT_NUMBERS.join(', ')}).`, 2)
+    throw new Refusal(`expected a slot number (${allowMain ? '0, ' : ''}${SLOT_NUMBERS.join(', ')}).`, 2)
   const n = DIGITS.test(raw) ? Number(raw) : Number.NaN
   if (allowMain && n === 0)
     return 0
   if (Number.isNaN(n))
-    throw new Stop(`"${raw}" is not a slot number: the slots are ${SLOT_NUMBERS.join(', ')}.`, 2)
+    throw new Refusal(`"${raw}" is not a slot number: the slots are ${SLOT_NUMBERS.join(', ')}.`, 2)
   const problem = slotProblem(n)
   if (problem)
-    throw new Stop(problem, 2)
+    throw new Refusal(problem, 2)
   return n
 }
 
@@ -143,29 +134,15 @@ function onlySlotArg(allowMain = false): number {
   takesFlags()
   const n = slotArg(allowMain)
   if (positional.length > 1)
-    throw new Stop(`takes one ${allowMain ? 'environment' : 'slot'} number; got ${positional.join(' ')}.`, 2)
+    throw new Refusal(`takes one ${allowMain ? 'environment' : 'slot'} number; got ${positional.join(' ')}.`, 2)
   return n
 }
 
 function existingSlot(n: number): string {
   const dir = slotDir(mainRoot, n)
   if (!fs.existsSync(dir))
-    throw new Stop(`slot ${n} does not exist. Make it with \`./${appName()} slot create ${n}\`.`, 2)
+    throw new Refusal(`slot ${n} does not exist. Make it with \`./${appName()} slot create ${n}\`.`, 2)
   return dir
-}
-
-function refuseUnlessOrbStack(): void {
-  const problem = orbstackProblem(runDocker, mainRoot)
-  if (problem)
-    throw new Stop(problem)
-}
-
-/** Runs a command with its output on this terminal; a non-zero exit stops the command unless `allowFail`. */
-function run(cmd: string, args: string[], opts: { cwd: string, env?: NodeJS.ProcessEnv, allowFail?: boolean }): number {
-  const status = spawnSync(cmd, args, { stdio: 'inherit', cwd: opts.cwd, env: opts.env ?? process.env }).status ?? 1
-  if (status !== 0 && !opts.allowFail)
-    throw new Stop(`\`${cmd} ${args.join(' ')}\` exited ${status}.`, status)
-  return status
 }
 
 /**
@@ -179,25 +156,12 @@ function slotStack(n: number): StackContext {
   return checkoutStackContext(dir, readAppFile(mainRoot), fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '')
 }
 
-function compose(s: StackContext, args: string[], allowFail = false): number {
-  return run('docker', [...s.compose, ...args], { cwd: s.projectDir, env: s.env, allowFail })
-}
-
-function inApp(s: StackContext, args: string[], allowFail = false): number {
-  return compose(s, ['exec', 'app', ...args], allowFail)
-}
-
 function hostInstall(dir: string): void {
   step('Installing dependencies on the host...')
   // HUSKY=0: the hooks are set up once, in the main checkout's git config.
   // A slot is below the main checkout: `hostInstallArgs` keeps pnpm from taking
   // the main checkout for its workspace when the slot's branch has no file of its own.
   run('pnpm', hostInstallArgs(dir), { cwd: dir, env: { ...process.env, HUSKY: '0' } })
-}
-
-function lockHash(dir: string): string {
-  const file = path.join(dir, 'pnpm-lock.yaml')
-  return fs.existsSync(file) ? crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex') : ''
 }
 
 function sleep(ms: number): Promise<void> {
@@ -241,7 +205,7 @@ async function devStart(n: number): Promise<void> {
   }
   const port = portsFor(s.app.portBase, s.environment).app!
   if (await portOpen(port))
-    throw new Stop(`port ${port}, slot ${n}'s app port, is taken by another process.`)
+    throw new Refusal(`port ${port}, slot ${n}'s app port, is taken by another process.`)
 
   fs.mkdirSync(slotStateDir(mainRoot, n), { recursive: true })
   const log = devLogFile(mainRoot, n)
@@ -267,7 +231,7 @@ async function devStart(n: number): Promise<void> {
       return
     }
     if (readDevPid(mainRoot, n) === null)
-      throw new Stop(`the dev server exited while it started. Its log: ${log}`)
+      throw new Refusal(`the dev server exited while it started. Its log: ${log}`)
     await sleep(250)
   }
   warn(`The dev server has not answered at ${local} yet (${answered === null ? 'nothing listens' : `last answer ${answered}`}). Its log: ${log}`)
@@ -317,14 +281,14 @@ function fromRef(): string {
 /** `create [n] [branch]`: with no number, the first slot nothing occupies. */
 function createArgs(): { n: number, branch: string | undefined } {
   if (positional.length > 2)
-    throw new Stop('takes a slot number and a branch, no more.', 2)
+    throw new Refusal('takes a slot number and a branch, no more.', 2)
   if (positional[0] !== undefined && DIGITS.test(positional[0]))
     return { n: slotArg(), branch: positional[1] }
   if (positional.length > 1)
-    throw new Stop(`"${positional[0]}" is not a slot number: the slots are ${SLOT_NUMBERS.join(', ')}.`, 2)
+    throw new Refusal(`"${positional[0]}" is not a slot number: the slots are ${SLOT_NUMBERS.join(', ')}.`, 2)
   const free = SLOT_NUMBERS.find(k => !fs.existsSync(slotDir(mainRoot, k)))
   if (free === undefined)
-    throw new Stop(`every slot is taken (${SLOT_NUMBERS.join(', ')}). \`./${appName()} slot list\` shows them; \`slot switch <n> <branch>\` reuses one.`, 2)
+    throw new Refusal(`every slot is taken (${SLOT_NUMBERS.join(', ')}). \`./${appName()} slot list\` shows them; \`slot switch <n> <branch>\` reuses one.`, 2)
   return { n: free, branch: positional[0] }
 }
 
@@ -333,14 +297,14 @@ async function create(): Promise<void> {
   const { n, branch } = createArgs()
   const dir = slotDir(mainRoot, n)
   if (fs.existsSync(dir))
-    throw new Stop(`slot ${n} already exists, at ${dir}. To start it again, \`./${appName()} slot destroy ${n}\` first.`, 2)
+    throw new Refusal(`slot ${n} already exists, at ${dir}. To start it again, \`./${appName()} slot destroy ${n}\` first.`, 2)
   if (branch && branchExists(branch) && flags.has('--from'))
-    throw new Stop(`branch ${branch} exists already, so --from has nothing to start it from.`, 2)
+    throw new Refusal(`branch ${branch} exists already, so --from has nothing to start it from.`, 2)
   const app = readAppFile(mainRoot)
-  refuseUnlessOrbStack()
+  refuseUnlessOrbStack(mainRoot)
   for (const [service, port] of Object.entries(portsFor(app.portBase, n))) {
     if (await portOpen(port))
-      throw new Stop(`port ${port}, slot ${n}'s ${service} port, is taken by another process.`, 2)
+      throw new Refusal(`port ${port}, slot ${n}'s ${service} port, is taken by another process.`, 2)
   }
 
   banner(`Create slot ${n}`)
@@ -365,7 +329,7 @@ async function create(): Promise<void> {
   migrate(s)
   if (!flags.has('--no-seed')) {
     step('Inserting seed data...')
-    if (inApp(s, ['pnpm', 'exec', 'tsx', 'server/database/seed.ts'], true) !== 0)
+    if (inApp(s, ['pnpm', 'exec', 'tsx', 'server/database/seed.ts'], { allowFail: true }) !== 0)
       warn(`Seeding failed; the slot is up with an empty database. Try again with \`./${app.name} slot seed ${n}\`.`)
   }
   await devStart(n)
@@ -379,7 +343,7 @@ async function destroy(n: number): Promise<void> {
   const force = flags.has('--force')
   // With --force, a slot whose checkout is gone still has its leftovers removed.
   if (!fs.existsSync(dir) && !force)
-    throw new Stop(`slot ${n} does not exist. To remove what its stack left behind anyway, pass --force.`, 2)
+    throw new Refusal(`slot ${n} does not exist. To remove what its stack left behind anyway, pass --force.`, 2)
   const s = slotStack(n)
   const sandboxes = fs.existsSync(dir) ? readSandboxes(dir) : []
   // Checked before anything goes, so a refusal leaves the slot and its sandboxes whole.
@@ -387,36 +351,33 @@ async function destroy(n: number): Promise<void> {
     .map(([name, d]) => [name, uncommitted(d)] as const)
     .filter(([, count]) => count > 0)
   if (dirty.length && !force)
-    throw new Stop(`${dirty.map(([name, count]) => `${name} has ${count} uncommitted change(s)`).join(', ')}; nothing was removed. Commit them, or pass --force to lose them.`)
-  if (!flags.has('--yes')) {
-    if (!process.stdin.isTTY)
-      throw new Stop(`removing slot ${n} needs a "yes": pass --yes when there is no terminal to ask in.`, 2)
-    banner(`Destroy slot ${n}`)
-    warn(`This removes compose project ${s.projectName} with its volumes, and the worktree at ${dir}. The branch is kept.`)
-    if (sandboxes.length)
-      warn(`It also removes the ${sandboxes.length} sandbox(es) cut in it, with their stacks: ${sandboxes.map(sb => sb.slug).join(', ')}.`)
-    const ok = await confirm(`Destroy slot ${n}?`)
-    closePrompt()
-    if (!ok)
-      throw new Stop('aborted. Nothing was removed.')
-  }
+    throw new Refusal(`${dirty.map(([name, count]) => `${name} has ${count} uncommitted change(s)`).join(', ')}; nothing was removed. Commit them, or pass --force to lose them.`)
+  await confirmRemoval(flags.has('--yes'), {
+    what: `removing slot ${n}`,
+    title: `Destroy slot ${n}`,
+    warnings: [
+      `This removes compose project ${s.projectName} with its volumes, and the worktree at ${dir}. The branch is kept.`,
+      ...(sandboxes.length ? [`It also removes the ${sandboxes.length} sandbox(es) cut in it, with their stacks: ${sandboxes.map(sb => sb.slug).join(', ')}.`] : []),
+    ],
+    question: `Destroy slot ${n}?`,
+  })
 
   await devStop(n)
   for (const sb of sandboxes)
     await destroySandbox(dir, sb.slug, { force, yes: true })
   step(`Removing compose project ${s.projectName} with its volumes...`)
-  const down = fs.existsSync(dir) ? compose(s, ['down', '-v', '--remove-orphans'], true) : 0
+  const down = fs.existsSync(dir) ? compose(s, ['down', '-v', '--remove-orphans'], { allowFail: true }) : 0
   // Whatever compose could not reach: a half-made slot, or one whose checkout is gone.
   const leftovers = removeLeftovers(s.projectName, mainRoot, s.env)
   if (fs.existsSync(dir)) {
     step(`Removing the worktree ${path.relative(mainRoot, dir)}...`)
     // .env and node_modules are ignored files, which git removes with the worktree.
     if (run('git', ['worktree', 'remove', ...(force ? ['--force'] : []), dir], { cwd: mainRoot, allowFail: true }) !== 0)
-      throw new Stop(`git worktree remove failed for slot ${n}. Its stack and volumes are gone; pass --force to remove the directory.`)
+      throw new Refusal(`git worktree remove failed for slot ${n}. Its stack and volumes are gone; pass --force to remove the directory.`)
   }
   fs.rmSync(slotStateDir(mainRoot, n), { recursive: true, force: true })
   if (down !== 0 || leftovers !== 0)
-    throw new Stop(`slot ${n}'s worktree is gone, but some of ${s.projectName} could not be removed; see above.`)
+    throw new Refusal(`slot ${n}'s worktree is gone, but some of ${s.projectName} could not be removed; see above.`)
   success(`Slot ${n} destroyed${sandboxes.length ? `, with ${sandboxes.length} sandbox(es)` : ''}. Branches are kept.`)
 }
 
@@ -430,9 +391,9 @@ async function destroyOneSandbox(): Promise<void> {
   const n = slotArg(true)
   const slug = positional[1]
   if (!slug || positional.length > 2)
-    throw new Stop(`usage: ./${appName()} slot destroy-sandbox <n> <slug> [--yes] [--force]; n is 0 for the main checkout.`, 2)
+    throw new Refusal(`usage: ./${appName()} slot destroy-sandbox <n> <slug> [--yes] [--force]; n is 0 for the main checkout.`, 2)
   if (!isSandboxDirName(slug))
-    throw new Stop(`"${slug}" is no sandbox's name.${parseSlotDirName(slug) !== null ? ` A slot goes with \`slot destroy ${parseSlotDirName(slug)}\`.` : ''}`, 2)
+    throw new Refusal(`"${slug}" is no sandbox's name.${parseSlotDirName(slug) !== null ? ` A slot goes with \`slot destroy ${parseSlotDirName(slug)}\`.` : ''}`, 2)
   await destroySandbox(n === 0 ? mainRoot : slotDir(mainRoot, n), slug, { force: flags.has('--force'), yes: flags.has('--yes') })
 }
 
@@ -441,11 +402,11 @@ async function switchBranch(): Promise<void> {
   const n = slotArg()
   const branch = positional[1]
   if (!branch || positional.length > 2)
-    throw new Stop(`usage: ./${appName()} slot switch <n> <branch> [--from <ref>]`, 2)
+    throw new Refusal(`usage: ./${appName()} slot switch <n> <branch> [--from <ref>]`, 2)
   if (branchExists(branch) && flags.has('--from'))
-    throw new Stop(`branch ${branch} exists already, so --from has nothing to start it from.`, 2)
+    throw new Refusal(`branch ${branch} exists already, so --from has nothing to start it from.`, 2)
   const dir = existingSlot(n)
-  refuseUnlessOrbStack()
+  refuseUnlessOrbStack(mainRoot)
   const before = lockHash(dir)
   run('git', branchExists(branch) ? ['switch', branch] : ['switch', '-c', branch, fromRef()], { cwd: dir })
   if (lockHash(dir) !== before) {
@@ -459,7 +420,7 @@ async function switchBranch(): Promise<void> {
 async function list(): Promise<void> {
   takesFlags('--json')
   if (positional.length)
-    throw new Stop('takes no arguments but --json.', 2)
+    throw new Refusal('takes no arguments but --json.', 2)
   const environments = await readEnvironments(mainRoot)
   if (flags.has('--json')) {
     console.log(JSON.stringify(environments, null, 2))
@@ -501,7 +462,7 @@ async function main(): Promise<number> {
       if (n === 0)
         return upMainStack(mainRoot, 'slot up')
       existingSlot(n)
-      refuseUnlessOrbStack()
+      refuseUnlessOrbStack(mainRoot)
       stackUp(slotStack(n))
       await devStart(n)
       return 0
@@ -521,7 +482,7 @@ async function main(): Promise<number> {
     case 'dev-restart': {
       const n = onlySlotArg()
       existingSlot(n)
-      refuseUnlessOrbStack()
+      refuseUnlessOrbStack(mainRoot)
       if (command === 'dev-restart')
         await devStop(n)
       await devStart(n)
@@ -542,7 +503,7 @@ async function main(): Promise<number> {
     case 'seed': {
       const n = onlySlotArg()
       existingSlot(n)
-      refuseUnlessOrbStack()
+      refuseUnlessOrbStack(mainRoot)
       if (command === 'sync')
         await sync(n)
       else if (command === 'migrate')
@@ -558,12 +519,12 @@ async function main(): Promise<number> {
       takesFlags('--yes', '--force')
       const n = slotArg()
       if (positional.length > 1)
-        throw new Stop(`takes one slot number; got ${positional.join(' ')}.`, 2)
+        throw new Refusal(`takes one slot number; got ${positional.join(' ')}.`, 2)
       await destroy(n)
       return 0
     }
     default:
-      throw new Stop(`no command "${command}". Run \`./${appName()} slot\` to list them.`, 2)
+      throw new Refusal(`no command "${command}". Run \`./${appName()} slot\` to list them.`, 2)
   }
 }
 
@@ -574,5 +535,5 @@ catch (error) {
   // A refusal, a failed step, or a bad app.json, which throws its own one line.
   const name = command && COMMANDS.includes(command) ? `slot ${command}` : 'slot'
   console.error(`${name}: ${(error as Error).message.split('\n')[0]}`)
-  process.exit(error instanceof Stop || error instanceof Refusal ? error.code : 1)
+  process.exit(error instanceof Refusal ? error.code : 1)
 }

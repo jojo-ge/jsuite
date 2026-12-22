@@ -10,16 +10,15 @@
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { readSandboxes, Refusal } from './lib/sandbox.js'
-import { checkoutEnvironment } from './lib/slot.js'
+import { readSandboxes, sandboxHomeFor } from './lib/sandbox.js'
+import { Refusal } from './lib/stack-commands.js'
 import { banner, gray, info } from './lib/ui.js'
 
 try {
   const args = process.argv.slice(2)
   if (args.some(a => a !== '--json'))
     throw new Refusal('takes no arguments but --json.', 2)
-  const checkout = fileURLToPath(new URL('..', import.meta.url))
-  const home = checkoutEnvironment(checkout).sandbox?.home ?? checkout
+  const home = sandboxHomeFor(fileURLToPath(new URL('..', import.meta.url)))
   const sandboxes = readSandboxes(home)
   if (args.includes('--json')) {
     console.log(JSON.stringify(sandboxes, null, 2))

@@ -18,7 +18,8 @@
  */
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { findMergedWorktrees, Refusal, removeMergedWorktrees, repoMainRoot } from './lib/sandbox.js'
+import { findMergedWorktrees, removeMergedWorktrees, repoMainRoot } from './lib/sandbox.js'
+import { Refusal } from './lib/stack-commands.js'
 import { info, success } from './lib/ui.js'
 
 try {

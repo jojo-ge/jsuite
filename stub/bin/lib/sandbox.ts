@@ -1,24 +1,25 @@
 import type { StackContext } from './docker.js'
 import { spawnSync } from 'node:child_process'
-import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { readAppFile } from './app.js'
 import { checkoutStackContext, MAIN_ENVIRONMENT } from './docker.js'
 import { removeLeftovers } from './main-stack.js'
-import { closePrompt, confirm } from './prompt.js'
 import { checkoutEnvironment, isSandboxDirName, SLOT_NUMBERS, slotDir, WORKTREES_DIR } from './slot.js'
 import { PS_ARGS, servicesByProject } from './slot-status.js'
-import { labelListArgs, orbstackProblem, runDocker } from './stack.js'
+import { compose, confirmRemoval, inApp, lockHash, Refusal, refuseUnlessOrbStack, run } from './stack-commands.js'
+import { labelListArgs, runDocker } from './stack.js'
 import { banner, info, step, success, warn } from './ui.js'
 import { mergedCandidates, ownSandboxProjects, parseWorktreeList, sandboxDir, sandboxEnvText, sandboxProject, sandboxSlugOf, slugify, WT_COMPOSE_FILE } from './wt.js'
 
 /**
  * Making, switching, syncing, listing and removing sandboxes: what the `wt-*`
  * commands and `slot destroy-sandbox` run. The names and paths are wt.ts's.
- * A refusal or a failed step throws a `Refusal`, one line and an exit code,
- * which the command prints as `<command>: <why>`.
+ * A refusal or a failed step throws stack-commands.ts's `Refusal`, one line
+ * and an exit code, which the command prints as `<command>: <why>`. Every
+ * command runs unattended (stack-commands.ts, `unattended`): an agent runs
+ * these with no terminal.
  */
 
 /** The sandbox directories under `home`'s `.worktrees/`, by slug, sorted; none when there is no such directory. */
@@ -37,43 +38,24 @@ export function sandboxHomes(mainRoot: string): string[] {
   return [path.resolve(mainRoot), ...SLOT_NUMBERS.map(n => slotDir(mainRoot, n)).filter(d => fs.existsSync(d))]
 }
 
-export class Refusal extends Error {
-  constructor(message: string, readonly code = 1) {
-    super(message)
-  }
-}
-
-interface RunOptions { cwd: string, env?: NodeJS.ProcessEnv, allowFail?: boolean }
-
-/** Runs a command with its output on this terminal; a non-zero exit refuses unless `allowFail`. */
-function run(cmd: string, args: string[], opts: RunOptions): number {
-  const status = spawnSync(cmd, args, { stdio: ['ignore', 'inherit', 'inherit'], cwd: opts.cwd, env: opts.env ?? process.env }).status ?? 1
-  if (status !== 0 && !opts.allowFail)
-    throw new Refusal(`\`${cmd} ${args.join(' ')}\` exited ${status}.`, status)
-  return status
-}
-
 /** One git call's output, trimmed, or null when it fails. `--no-optional-locks`: a read never takes `index.lock`. */
 function gitOut(cwd: string, args: string[]): string | null {
   const result = spawnSync('git', ['--no-optional-locks', ...args], { cwd, encoding: 'utf8' })
   return result.status === 0 ? (result.stdout ?? '').trim() : null
 }
 
-function refuseUnlessOrbStack(cwd: string): void {
-  const problem = orbstackProblem(runDocker, cwd)
-  if (problem)
-    throw new Refusal(problem)
-}
-
 /**
- * The checkout a `wt-*` command at `checkout` works for: the main checkout or
- * a slot. Inside a sandbox it is refused: a sandbox cuts no sandboxes.
+ * The checkout whose sandboxes a `wt-*` command at `checkout` works on: the
+ * main checkout or a slot. Inside a sandbox, the checkout that cut it, for a
+ * command that only reads (`wt-list`); a command that makes or removes them
+ * names itself as `refuseAs`, and is refused there: a sandbox cuts no
+ * sandboxes.
  */
-export function sandboxHomeFor(checkout: string, command: string): string {
+export function sandboxHomeFor(checkout: string, opts: { refuseAs?: string } = {}): string {
   const { sandbox } = checkoutEnvironment(checkout)
-  if (sandbox)
-    throw new Refusal(`run ${command} from the checkout that cut this sandbox, ${sandbox.home}, not from inside it.`, 2)
-  return path.resolve(checkout)
+  if (sandbox && opts.refuseAs)
+    throw new Refusal(`run ${opts.refuseAs} from the checkout that cut this sandbox, ${sandbox.home}, not from inside it.`, 2)
+  return path.resolve(sandbox?.home ?? checkout)
 }
 
 /** A sandbox's stack, through docker.ts's one constructor, from its home's app.json, so a half-made one can still be removed. */
@@ -83,18 +65,8 @@ export function sandboxStack(home: string, slug: string): StackContext {
   return checkoutStackContext(dir, readAppFile(checkoutEnvironment(home).mainRoot), fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '')
 }
 
-/** `docker compose exec` with no TTY asked for when there is no terminal, so a run under an agent or a pipe never stops. */
-function execArgs(s: StackContext, args: string[]): string[] {
-  return [...s.compose, 'exec', ...(process.stdin.isTTY ? [] : ['-T']), 'app', ...args]
-}
-
-function compose(s: StackContext, args: string[], allowFail = false): number {
-  return run('docker', [...s.compose, ...args], { cwd: s.projectDir, env: s.env, allowFail })
-}
-
-function inApp(s: StackContext, args: string[], allowFail = false): number {
-  return run('docker', execArgs(s, args), { cwd: s.projectDir, env: s.env, allowFail })
-}
+/** Every command a sandbox runs: no terminal handed on, no TTY asked of compose without one. */
+const UNATTENDED = { unattended: true } as const
 
 function branchExists(cwd: string, branch: string): boolean {
   return gitOut(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) !== null
@@ -131,7 +103,7 @@ export function defaultBase(home: string): { ref: string, said: string } {
   if (remotes.includes('origin')) {
     const name = branch ?? 'main'
     step(`Fetching origin ${name}...`)
-    if (run('git', ['fetch', 'origin', name], { cwd: home, allowFail: true }) !== 0)
+    if (run('git', ['fetch', 'origin', name], { cwd: home, allowFail: true, ...UNATTENDED }) !== 0)
       throw new Refusal(`\`git fetch origin ${name}\` failed. Pass --from <ref> to start from something local.`)
     return { ref: `origin/${name}`, said: `origin/${name}` }
   }
@@ -202,7 +174,7 @@ export async function createSandbox(home: string, opts: CreateOptions): Promise<
     step(`Making the git worktree ${path.relative(home, dir)} on a new branch ${opts.name}, from ${base.said}...`)
     gitArgs = ['worktree', 'add', '-b', opts.name, dir, base.ref]
   }
-  run('git', gitArgs, { cwd: home })
+  run('git', gitArgs, { cwd: home, ...UNATTENDED })
 
   step('Writing the sandbox\'s .env...')
   const homeEnv = ['.env', '.env.example'].map(f => path.join(home, f)).find(f => fs.existsSync(f))
@@ -210,21 +182,16 @@ export async function createSandbox(home: string, opts: CreateOptions): Promise<
 
   const s = sandboxStack(home, slug)
   step(`Starting compose project ${project}: its test database and the runners' container...`)
-  if (compose(s, ['up', '-d', '--wait'], true) !== 0)
+  if (compose(s, ['up', '-d', '--wait'], { allowFail: true, ...UNATTENDED }) !== 0)
     throw new Refusal(`\`docker compose up\` failed for ${project}; the worktree is left. To remove it: ${destroyCommand}`)
   step('Preparing Nuxt in the runners\' container...')
-  if (inApp(s, ['pnpm', 'nuxt', 'prepare'], true) !== 0)
+  if (inApp(s, ['pnpm', 'nuxt', 'prepare'], { allowFail: true, ...UNATTENDED }) !== 0)
     throw new Refusal(`\`nuxt prepare\` failed in ${project}; the sandbox is left. To remove it: ${destroyCommand}`)
   console.log()
   success(`Sandbox ${slug} ready, on ${opts.detach ? 'no branch (detached)' : opts.name}, in ${project}.`)
   info(`cd ${path.relative(process.cwd(), dir) || '.'}`)
   info(`Remove it with: ${destroyCommand}`)
   return dir
-}
-
-function lockHash(dir: string): string {
-  const file = path.join(dir, 'pnpm-lock.yaml')
-  return fs.existsSync(file) ? crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex') : ''
 }
 
 /**
@@ -238,9 +205,9 @@ function lockHash(dir: string): string {
  */
 export function syncSandbox(s: StackContext): void {
   step(`Installing from pnpm-lock.yaml in ${s.projectName}'s app container...`)
-  inApp(s, ['pnpm', 'install', '--frozen-lockfile', '--config.confirm-modules-purge=false'])
+  inApp(s, ['pnpm', 'install', '--frozen-lockfile', '--config.confirm-modules-purge=false'], UNATTENDED)
   step('Preparing Nuxt in the runners\' container...')
-  inApp(s, ['pnpm', 'nuxt', 'prepare'])
+  inApp(s, ['pnpm', 'nuxt', 'prepare'], UNATTENDED)
 }
 
 /** Uncommitted paths in a worktree; none for a directory git does not know as a worktree of its own. */
@@ -282,16 +249,16 @@ export function switchSandbox(dir: string, target: { branch?: string, detach?: s
   refuseUnlessOrbStack(dir)
   const before = lockHash(dir)
   if (target.detach !== undefined) {
-    run('git', ['switch', '--detach', target.detach], { cwd: dir })
+    run('git', ['switch', '--detach', target.detach], { cwd: dir, ...UNATTENDED })
   }
   else if (branchExists(dir, target.branch!)) {
     if (target.from !== undefined)
       info(`Branch ${target.branch} exists, so it is checked out as it is; --from ${target.from} is not used.`)
-    run('git', ['switch', target.branch!], { cwd: dir })
+    run('git', ['switch', target.branch!], { cwd: dir, ...UNATTENDED })
   }
   else {
     const base = target.from ?? defaultBase(sandbox.home).ref
-    run('git', ['switch', '-c', target.branch!, base], { cwd: dir })
+    run('git', ['switch', '-c', target.branch!, base], { cwd: dir, ...UNATTENDED })
   }
   if (lockHash(dir) !== before) {
     info('pnpm-lock.yaml moved with the branch.')
@@ -299,7 +266,7 @@ export function switchSandbox(dir: string, target: { branch?: string, detach?: s
   }
   else {
     step('Preparing Nuxt in the runners\' container...')
-    inApp(s, ['pnpm', 'nuxt', 'prepare'])
+    inApp(s, ['pnpm', 'nuxt', 'prepare'], UNATTENDED)
   }
   success(`Sandbox ${sandbox.slug} is on ${target.detach !== undefined ? `${target.detach} (detached)` : target.branch}.`)
 }
@@ -351,29 +318,25 @@ export async function destroySandbox(home: string, slug: string, opts: DestroyOp
   const dirty = uncommitted(dir)
   if (dirty && !opts.force)
     throw new Refusal(`sandbox ${slug} has ${dirty} uncommitted change(s); nothing was removed. Commit them, or pass --force to lose them.`)
-  if (!opts.yes) {
-    if (!process.stdin.isTTY)
-      throw new Refusal(`removing sandbox ${slug} needs a "yes": pass --yes when there is no terminal to ask in.`, 2)
-    banner(`Destroy sandbox ${slug}`)
-    warn(`This removes compose project ${s.projectName} with its volumes, and the worktree at ${dir}. The branch is kept.`)
-    const ok = await confirm(`Destroy sandbox ${slug}?`)
-    closePrompt()
-    if (!ok)
-      throw new Refusal('aborted. Nothing was removed.')
-  }
+  await confirmRemoval(!!opts.yes, {
+    what: `removing sandbox ${slug}`,
+    title: `Destroy sandbox ${slug}`,
+    warnings: [`This removes compose project ${s.projectName} with its volumes, and the worktree at ${dir}. The branch is kept.`],
+    question: `Destroy sandbox ${slug}?`,
+  })
 
   const inside = standsIn(dir, [process.cwd(), process.env.PWD])
   if (inside)
     process.chdir(home)
   step(`Removing compose project ${s.projectName} with its volumes...`)
   const down = fs.existsSync(path.join(dir, WT_COMPOSE_FILE))
-    ? compose(s, ['down', '-v', '--remove-orphans', '--rmi', 'local'], true)
+    ? compose(s, ['down', '-v', '--remove-orphans', '--rmi', 'local'], { allowFail: true, ...UNATTENDED })
     : 0
   const left = [removeLeftovers(s.projectName, mainRoot, s.env), removeImages(s.projectName, mainRoot)].find(code => code !== 0) ?? 0
   if (isWorktree(dir) || gitKnowsWorktree(home, dir)) {
     step(`Removing the worktree ${path.relative(home, dir)}...`)
     // Twice --force: a locked worktree too. .env and node_modules are ignored files, which go with it.
-    const removed = run('git', ['worktree', 'remove', ...(opts.force ? ['--force', '--force'] : []), dir], { cwd: home, allowFail: true })
+    const removed = run('git', ['worktree', 'remove', ...(opts.force ? ['--force', '--force'] : []), dir], { cwd: home, allowFail: true, ...UNATTENDED })
     if (removed !== 0 && !opts.force)
       throw new Refusal(`git worktree remove failed for sandbox ${slug}. Its stack and volumes are gone; pass --force to remove the directory.`)
   }
@@ -433,18 +396,15 @@ export async function nukeSandboxes(home: string, opts: { yes?: boolean } = {}):
     success('No sandboxes here: nothing to remove.')
     return 0
   }
-  if (!opts.yes) {
-    if (!process.stdin.isTTY)
-      throw new Refusal(`removing ${sandboxes.length} sandbox(es) needs a "yes": pass --yes when there is no terminal to ask in.`, 2)
-    banner('Nuke every sandbox here')
-    for (const sb of sandboxes)
-      warn(`  ${sb.slug}  ${sb.project}  ${sb.dir ?? '(directory gone)'}`)
-    warn('This removes each one\'s stack with its volumes and its worktree, uncommitted work lost. Branches are kept.')
-    const ok = await confirm(`Remove all ${sandboxes.length}?`)
-    closePrompt()
-    if (!ok)
-      throw new Refusal('aborted. Nothing was removed.')
-  }
+  await confirmRemoval(!!opts.yes, {
+    what: `removing ${sandboxes.length} sandbox(es)`,
+    title: 'Nuke every sandbox here',
+    warnings: [
+      ...sandboxes.map(sb => `  ${sb.slug}  ${sb.project}  ${sb.dir ?? '(directory gone)'}`),
+      'This removes each one\'s stack with its volumes and its worktree, uncommitted work lost. Branches are kept.',
+    ],
+    question: `Remove all ${sandboxes.length}?`,
+  })
   let failed = 0
   for (const sb of sandboxes) {
     try {
@@ -518,9 +478,9 @@ export async function removeMergedWorktrees(mainRoot: string, found: MergedWorkt
         // prune: it would drop the records of the sandboxes still to come,
         // which destroySandbox reads.)
         step(`Removing the worktree ${wt.dir}...`)
-        run('git', ['worktree', 'remove', '--force', '--force', wt.dir], { cwd: main })
+        run('git', ['worktree', 'remove', '--force', '--force', wt.dir], { cwd: main, ...UNATTENDED })
       }
-      run('git', ['branch', '-D', wt.branch], { cwd: main })
+      run('git', ['branch', '-D', wt.branch], { cwd: main, ...UNATTENDED })
     }
     catch (error) {
       warn(`${wt.dir}: ${(error as Error).message}`)

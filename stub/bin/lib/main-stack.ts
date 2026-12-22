@@ -1,11 +1,10 @@
 import type { StackContext } from './docker.js'
 import { spawnSync } from 'node:child_process'
-import process from 'node:process'
 import { environmentUrl, portsFor } from './app.js'
 import { stackContext } from './docker.js'
-import { closePrompt, confirm } from './prompt.js'
+import { confirmRemoval, Refusal } from './stack-commands.js'
 import { labelListArgs, orbstackProblem, runDocker } from './stack.js'
-import { banner, fail, info, step, success, warn } from './ui.js'
+import { banner, fail, info, step, success } from './ui.js'
 
 /**
  * Starting, stopping and removing the main stack, for `up`, `slot up 0`,
@@ -135,15 +134,19 @@ export async function nukeMainStack(root: string, args: string[]): Promise<numbe
   if (unknown.length)
     return refuse('nuke', `Usage: ./${s.app.name} nuke [--yes]; got ${unknown.join(' ')}.`, 2)
   const project = s.projectName
-  if (!args.includes('--yes')) {
-    if (!process.stdin.isTTY)
-      return refuse('nuke', `Removing ${project}'s containers and volumes needs a "yes": pass --yes when there is no terminal to ask in.`, 2)
-    banner(`Nuke ${project}`)
-    warn(`This removes compose project ${project}: its containers, its network and its volumes, the databases' data with them.`)
-    const ok = await confirm(`Nuke ${project}?`)
-    closePrompt()
-    if (!ok)
-      return refuse('nuke', 'Aborted. Nothing was removed.')
+  try {
+    await confirmRemoval(args.includes('--yes'), {
+      what: `removing ${project}'s containers and volumes`,
+      title: `Nuke ${project}`,
+      warnings: [`This removes compose project ${project}: its containers, its network and its volumes, the databases' data with them.`],
+      question: `Nuke ${project}?`,
+    })
+  }
+  catch (error) {
+    if (!(error instanceof Refusal))
+      throw error
+    // This module's refusals start with a capital.
+    return refuse('nuke', error.message[0]!.toUpperCase() + error.message.slice(1), error.code)
   }
 
   step(`Removing compose project ${project} with its volumes...`)

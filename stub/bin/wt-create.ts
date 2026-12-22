@@ -17,7 +17,8 @@
  */
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { createSandbox, Refusal, sandboxHomeFor } from './lib/sandbox.js'
+import { createSandbox, sandboxHomeFor } from './lib/sandbox.js'
+import { Refusal } from './lib/stack-commands.js'
 
 const USAGE = 'usage: wt-create <branch> [--from <ref>] | wt-create <name> --detach [--from <ref>]'
 
@@ -49,7 +50,7 @@ function parse(args: string[]): { name: string, from?: string, detach: boolean }
 
 try {
   const opts = parse(process.argv.slice(2))
-  const home = sandboxHomeFor(fileURLToPath(new URL('..', import.meta.url)), 'wt-create')
+  const home = sandboxHomeFor(fileURLToPath(new URL('..', import.meta.url)), { refuseAs: 'wt-create' })
   await createSandbox(home, opts)
   process.exit(0)
 }

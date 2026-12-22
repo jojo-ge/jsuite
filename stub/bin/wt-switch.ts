@@ -12,7 +12,8 @@
  */
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { Refusal, switchSandbox } from './lib/sandbox.js'
+import { switchSandbox } from './lib/sandbox.js'
+import { Refusal } from './lib/stack-commands.js'
 
 const USAGE = 'usage: wt-switch <branch> [--from <ref>] | wt-switch --detach <ref>'
 

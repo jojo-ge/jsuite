@@ -151,7 +151,9 @@ run in the main checkout or in a slot (its home), makes it at
 
 The slug is the branch made safe for a directory: `feat/Note-7_an-Export` is
 `feat-note-7-an-export`. [bin/lib/wt.ts](bin/lib/wt.ts) holds the names and
-paths, [bin/lib/sandbox.ts](bin/lib/sandbox.ts) the commands' work.
+paths, [bin/lib/sandbox.ts](bin/lib/sandbox.ts) the commands' work, and
+[bin/lib/stack-commands.ts](bin/lib/stack-commands.ts) what they share with
+`slot` and `nuke`.
 
 **Inside a sandbox, run its suites from it:** `./stubapp test-unit`,
 `test-be`, `test-fe` and `check` exec into its `app` container, on its own
