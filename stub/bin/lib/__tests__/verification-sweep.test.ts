@@ -21,7 +21,7 @@ describe('parseSweepArgs', () => {
 
   it('reads --all and --since, spaced or inline', () => {
     expect(parseSweepArgs(['--all'])).toMatchObject({ all: true })
-    expect(parseSweepArgs(['--since', 'proj/PROJ-1-x']).since).toBe('proj/PROJ-1-x')
+    expect(parseSweepArgs(['--since', 'proj/app-1-x']).since).toBe('proj/app-1-x')
     expect(parseSweepArgs(['--since=HEAD~3']).since).toBe('HEAD~3')
   })
 
@@ -411,7 +411,7 @@ describe('planSweep', () => {
   const none = { only: null, skip: [], all: false }
   const scan = (over: Partial<Extract<ChangeScan, { ok: true }>> = {}): ChangeScan => ({
     ok: true,
-    branch: 'tick/TICK-1-x',
+    branch: 'tick/note-1-x',
     tipOf: [],
     defaultBranch: 'master',
     baseRef: 'master',
@@ -446,7 +446,7 @@ describe('planSweep', () => {
     ['--all is set', { ...none, all: true }, scan(), 'all', '--all is set'],
     ['the change list is empty', none, scan({ files: [] }), 'empty', 'nothing changed since the merge base with master (012345678)'],
     ['the branch is the default branch', none, scan({ branch: 'master' }), 'default-branch', 'the branch is the default branch, master'],
-    ['the branch is an integration branch', none, scan({ branch: 'proj/PROJ-18-x' }), 'integration', 'proj/PROJ-18-x is an integration branch, whose tip gets the full run'],
+    ['the branch is an integration branch', none, scan({ branch: 'proj/app-18-x' }), 'integration', 'proj/app-18-x is an integration branch, whose tip gets the full run'],
     ['git failed', none, { ok: false, error: 'git merge-base master HEAD: fatal: bad' } as ChangeScan, 'git', 'git failed (git merge-base master HEAD: fatal: bad)'],
     ['git was not read', none, null, 'unread', 'the changed files were not read'],
   ] as const)('runs every suite and says why when %s', (_, opts, changes, kind, reason) => {
@@ -457,8 +457,8 @@ describe('planSweep', () => {
   })
 
   it.each([
-    ['the default branch', ['tick/TICK-9-y', 'master'], 'default-branch', 'the detached HEAD is the tip of the default branch, master'],
-    ['an integration branch', ['tick/TICK-9-y', 'proj/PROJ-18-x'], 'integration', 'the detached HEAD is the tip of proj/PROJ-18-x, an integration branch, whose tip gets the full run'],
+    ['the default branch', ['tick/note-9-y', 'master'], 'default-branch', 'the detached HEAD is the tip of the default branch, master'],
+    ['an integration branch', ['tick/note-9-y', 'proj/app-18-x'], 'integration', 'the detached HEAD is the tip of proj/app-18-x, an integration branch, whose tip gets the full run'],
   ])('runs every suite on a detached HEAD at the tip of %s, even for a docs-only diff', (_, tipOf, kind, reason) => {
     const plan = planSweep(none, scan({ branch: null, tipOf, files: ['docs/adr/README.md'] }))
     expect(plan.fullRun).toEqual({ kind, reason })
@@ -467,7 +467,7 @@ describe('planSweep', () => {
 
   it('selects on a detached HEAD at no default or integration tip', () => {
     expect(planSweep(none, scan({ branch: null })).fullRun).toBeNull()
-    expect(planSweep(none, scan({ branch: null, tipOf: ['tick/TICK-9-y'] })).fullRun).toBeNull()
+    expect(planSweep(none, scan({ branch: null, tipOf: ['tick/note-9-y'] })).fullRun).toBeNull()
   })
 
   it('runs exactly the --only suites, in sweep order, with no selection', () => {
