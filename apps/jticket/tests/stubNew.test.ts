@@ -7,6 +7,8 @@ import { join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  APP_PORT_OFFSET,
+  appAddresses,
   BASE_MAX,
   BASE_MIN,
   BLOCK_SIZE,
@@ -15,9 +17,11 @@ import {
   copyStub,
   envWithSecrets,
   nameProblem,
+  orbstackProblem,
   portListening,
   registeredBases,
   renameText,
+  startSteps,
   stubFiles,
   targetProblem,
 } from '../../../bin/lib/stub.mjs'
@@ -99,6 +103,24 @@ describe('the wizard and the stub agree', () => {
     expect(blockBases().at(-1)).toBe(BASE_MAX)
     for (const name of ['brain', 'app2', 'brain-app', 'Brain'])
       expect(nameProblem(name) === null, name).toBe(new RegExp(constant('APP_NAME')!.slice(1, -1)).test(name))
+  })
+
+  // TICK-1652: the address the start step prints is the app service's port.
+  it('on the app service\'s port', () => {
+    expect(Number(source.match(/\{ name: 'app', offset: (\d+) \}/)?.[1])).toBe(APP_PORT_OFFSET)
+    expect(source).toContain('host: `${name}.local`,')
+    expect(appAddresses('brain', 21300)).toEqual({ local: 'https://brain.local', localhost: 'http://localhost:21300' })
+  })
+
+  // TICK-1652: the wizard asks stack.ts's OrbStack question before the copy.
+  it('on what OrbStack answers', () => {
+    const stack = readFileSync(join(ROOT, 'stub/bin/lib/stack.ts'), 'utf8')
+    expect(stack).toContain(`run(['info', '--format', '{{.OperatingSystem}}'], cwd)`)
+    expect(stack).toContain(`if (os !== 'OrbStack')`)
+    const answer = (stdout: string, status = 0) => () => ({ status, stdout, stderr: '' })
+    expect(orbstackProblem(answer('OrbStack\n'))).toBeNull()
+    expect(orbstackProblem(answer('Docker Desktop\n'))).toMatch(/"Docker Desktop", not OrbStack/)
+    expect(orbstackProblem(answer('', 1))).toMatch(/Docker is not answering/)
   })
 })
 
@@ -270,7 +292,7 @@ describe('`jsuite stub new`, run', () => {
     const url = await fakeJticket([held])
     const target = join(tempDir('stub-run-'), 'brain-app')
 
-    const res = await wizard(['new', 'brain', '--dir', target], { JTICKET_URL: url })
+    const res = await wizard(['new', 'brain', '--dir', target, '--no-start'], { JTICKET_URL: url })
     expect(res.code, res.stderr).toBe(0)
 
     // Every file git knows under stub/, renamed, and nothing else (but .env and .git).
@@ -302,7 +324,7 @@ describe('`jsuite stub new`, run', () => {
 
   it('writes the base it is given', async () => {
     const target = join(tempDir('stub-run-'), 'app')
-    const res = await wizard(['new', 'given', '--dir', target, '--base', '42900'], { JTICKET_URL: 'http://127.0.0.1:9' })
+    const res = await wizard(['new', 'given', '--dir', target, '--base', '42900', '--no-start'], { JTICKET_URL: 'http://127.0.0.1:9' })
     expect(res.code, res.stderr).toBe(0)
     expect(JSON.parse(readFileSync(join(target, 'app.json'), 'utf8')).portBase).toBe(42900)
     expect(res.stdout).toMatch(/jTicket does not answer/)
@@ -332,5 +354,115 @@ describe('`jsuite stub new`, run', () => {
     expect(readdirSync(full)).toEqual(['keep.txt'])
     expect(readFileSync(join(full, 'keep.txt'), 'utf8')).toBe('mine')
     expect(existsSync(join(full, '.git'))).toBe(false)
+  })
+})
+
+describe('`jsuite stub new` starts the app it made', () => {
+  // TICK-1652. `pnpm` and `docker` are fakes put first on PATH: each logs how
+  // it was called, from where, and whether .env was there yet. The app's own
+  // runner is real — `./brain env` execs bin/env.ts, whose `pnpm exec tsx`
+  // shebang reaches the fake pnpm — so the log shows each step going through it.
+  const FAKE_PNPM = `#!/bin/sh
+echo "$(pwd -P)|$(test -f .env && echo env)|$*" >> "$FAKE_LOG"
+if [ -n "$FAKE_FAIL" ]; then case "$*" in *"$FAKE_FAIL"*) exit 3 ;; esac; fi
+exit 0
+`
+  const FAKE_DOCKER = `#!/bin/sh
+echo "docker|$*" >> "$FAKE_LOG"
+echo "$FAKE_DOCKER_OS"
+exit \${FAKE_DOCKER_STATUS:-0}
+`
+  function fakes() {
+    const bin = tempDir('stub-fakes-')
+    for (const [name, text] of [['pnpm', FAKE_PNPM], ['docker', FAKE_DOCKER]] as const) {
+      writeFileSync(join(bin, name), text)
+      chmodSync(join(bin, name), 0o755)
+    }
+    const log = join(bin, 'calls.log')
+    writeFileSync(log, '')
+    const calls = () => readFileSync(log, 'utf8').split('\n').filter(Boolean)
+    return { bin, log, calls }
+  }
+  const wizard = (args: string[], f: ReturnType<typeof fakes>, env: Record<string, string> = {}) =>
+    run('node', [WIZARD, ...args], {
+      env: { ...process.env, PATH: `${f.bin}:${process.env.PATH}`, FAKE_LOG: f.log, FAKE_DOCKER_OS: 'OrbStack', JTICKET_URL: 'http://127.0.0.1:9', ...env },
+    }).then(
+      (r) => ({ code: 0, ...r }),
+      (e) => ({ code: e.code as number, stdout: e.stdout as string, stderr: e.stderr as string }),
+    )
+  const pnpmCalls = (f: ReturnType<typeof fakes>) => f.calls().filter((c) => !c.startsWith('docker|'))
+
+  it('names its steps in order: the frozen install, then env, up and db-seed through the runner', () => {
+    expect(startSteps('brain')).toEqual([
+      { step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] },
+      { step: 'env', cmd: './brain', args: ['env'] },
+      { step: 'up', cmd: './brain', args: ['up'] },
+      { step: 'migrate and seed', cmd: './brain', args: ['db-seed'] },
+    ])
+  })
+
+  it('after the copy and .env, installs frozen, runs env, up and db-seed through the app’s runner, and ends with its addresses', async () => {
+    const f = fakes()
+    const target = join(tempDir('stub-start-'), 'app')
+    const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800'], f)
+    expect(res.code, res.stderr).toBe(0)
+
+    const real = execFileSync('realpath', [target], { encoding: 'utf8' }).trim()
+    expect(pnpmCalls(f)).toEqual([
+      `${real}|env|install --frozen-lockfile`,
+      `${real}|env|exec tsx ${real}/bin/env.ts`,
+      `${real}|env|exec tsx ${real}/bin/up.ts`,
+      `${real}|env|exec tsx ${real}/bin/db-seed.ts`,
+    ])
+    expect(f.calls()[0]).toBe('docker|info --format {{.OperatingSystem}}')
+    expect(res.stdout.trimEnd().split('\n').slice(-3)).toEqual(['brain is running:', '  https://brain.local', '  http://localhost:42800'])
+  })
+
+  it('stops at a failed step with one line that names it, and deletes nothing', async () => {
+    for (const [fail, step, after] of [
+      ['install', 'install', 'env.ts'],
+      ['env.ts', 'env', 'up.ts'],
+      ['up.ts', 'up', 'db-seed.ts'],
+      ['db-seed.ts', 'migrate and seed', null],
+    ] as const) {
+      const f = fakes()
+      const target = join(tempDir('stub-fail-'), 'app')
+      const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800'], f, { FAKE_FAIL: fail })
+      expect(res.code, fail).toBe(1)
+      const lines = res.stderr.trim().split('\n')
+      expect(lines, fail).toHaveLength(1)
+      expect(lines[0]).toMatch(new RegExp(`^jsuite stub: the ${step} step failed: .* exited 3\\. Nothing was deleted`))
+      if (after) expect(pnpmCalls(f).some((c) => c.includes(after)), fail).toBe(false)
+      expect(res.stdout).not.toMatch(/is running/)
+      // Everything the copy made is still there.
+      const expected = stubFiles(join(ROOT, 'stub')).map((p) => renameText(p, 'brain'))
+      for (const file of [...expected, '.env', '.git']) expect(existsSync(join(target, file)), `${fail}: ${file}`).toBe(true)
+    }
+  })
+
+  it('refuses with one line when Docker is not OrbStack, before the copy', async () => {
+    for (const env of [{ FAKE_DOCKER_OS: 'Docker Desktop' }, { FAKE_DOCKER_OS: '', FAKE_DOCKER_STATUS: '1' }] as Record<string, string>[]) {
+      const f = fakes()
+      const parent = tempDir('stub-docker-')
+      const res = await wizard(['new', 'brain', '--dir', join(parent, 'app'), '--base', '42800'], f, env)
+      expect(res.code).toBe(1)
+      const lines = res.stderr.trim().split('\n')
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toMatch(/OrbStack/)
+      expect(readdirSync(parent)).toEqual([])
+      expect(pnpmCalls(f)).toEqual([])
+    }
+  })
+
+  it('with --no-start, stops after the copy: nothing installed or started, and Docker never asked', async () => {
+    const f = fakes()
+    const target = join(tempDir('stub-nostart-'), 'app')
+    const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800', '--no-start'], f, { FAKE_DOCKER_OS: 'Docker Desktop' })
+    expect(res.code, res.stderr).toBe(0)
+    expect(existsSync(join(target, 'app.json'))).toBe(true)
+    expect(existsSync(join(target, '.env'))).toBe(true)
+    expect(f.calls()).toEqual([])
+    expect(res.stdout).toMatch(/Next: pnpm install --frozen-lockfile/)
+    expect(res.stdout).not.toMatch(/is running/)
   })
 })

@@ -3,13 +3,18 @@
 // hands its arguments here.
 //
 //   jsuite stub                                   lists the commands
-//   jsuite stub new <name> --dir <folder> [--base <n>]
+//   jsuite stub new <name> --dir <folder> [--base <n>] [--no-start]
 //
 // `new` copies the files git knows under stub/ into the folder, renames the
 // placeholder `stubapp` (and `STUBAPP`, `Stubapp`) to the name in file contents
 // and file names, writes the port base into the app's app.json, creates `.env`
 // with generated secrets, and makes a fresh git repo on `main`. Every check runs
-// before the first write; nothing is ever deleted. With no --base it takes the
+// before the first write; nothing is ever deleted. Then it starts the app it
+// made through the app's own runner — the frozen install, `env`, `up`, and
+// `db-seed` (migrate and seed) — and ends with the app's `.local` address and
+// its `localhost` port. A failed step stops it with one line naming the step.
+// It refuses before the copy when Docker is not OrbStack; --no-start stops
+// after the copy, and skips that check. With no --base it takes the
 // first free block: one no codebase registered in jTicket holds, with nothing
 // listening on its ports.
 //
@@ -20,13 +25,18 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import {
   BLOCK_SIZE,
+  appAddresses,
   baseProblem,
   blockListening,
   chooseBase,
   copyStub,
   gitInit,
   nameProblem,
+  orbstackProblem,
   registeredBases,
+  runSteps,
+  startSteps,
+  stepFailure,
   stubFiles,
   targetProblem,
   writeAppFile,
@@ -38,7 +48,7 @@ const STUB = path.join(ROOT, 'stub')
 const JTICKET_URL = process.env.JTICKET_URL || 'http://localhost:43000'
 
 const COMMANDS = [
-  ['new <name> --dir <folder> [--base <n>]', 'make an app from stub/ in a new or empty folder'],
+  ['new <name> --dir <folder> [--base <n>] [--no-start]', 'make an app from stub/ in a new or empty folder, and start it'],
 ]
 
 class Refusal extends Error {}
@@ -46,21 +56,26 @@ class Refusal extends Error {}
 /** @param {NodeJS.WritableStream} out */
 function usage(out = process.stdout) {
   out.write('Usage: jsuite stub <command>\n\nCommands:\n')
-  for (const [cmd, what] of COMMANDS) out.write(`  ${cmd.padEnd(42)} ${what}\n`)
+  const width = Math.max(...COMMANDS.map(([cmd]) => cmd.length)) + 1
+  for (const [cmd, what] of COMMANDS) out.write(`  ${cmd.padEnd(width)} ${what}\n`)
 }
 
 /** `new`'s arguments: the name, and the flags. Anything else is refused. */
 function parseNew(args) {
-  const opts = { name: undefined, dir: undefined, base: undefined }
+  const opts = { name: undefined, dir: undefined, base: undefined, start: true }
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
+    if (arg === '--no-start') {
+      opts.start = false
+      continue
+    }
     const flag = arg.match(/^--(dir|base)(?:=(.*))?$/)
     if (flag) {
       const value = flag[2] ?? args[++i]
       if (value === undefined || value === '') throw new Refusal(`--${flag[1]} needs a value.`)
       opts[flag[1]] = value
     } else if (arg.startsWith('-')) {
-      throw new Refusal(`unknown flag ${arg}. Usage: jsuite stub new <name> --dir <folder> [--base <n>]`)
+      throw new Refusal(`unknown flag ${arg}. Usage: jsuite stub new <name> --dir <folder> [--base <n>] [--no-start]`)
     } else if (opts.name === undefined) {
       opts.name = arg
     } else {
@@ -106,6 +121,13 @@ async function cmdNew(args) {
     if (base === null) throw new Refusal('No port block is free.')
   }
 
+  // Last before the copy: an app that cannot start here is not made, unless
+  // the caller asked for no start.
+  if (opts.start) {
+    const dockerIssue = orbstackProblem()
+    if (dockerIssue) throw new Refusal(dockerIssue)
+  }
+
   // The writes. A failure here stops with what was done; nothing is removed.
   const copied = copyStub(STUB, files, target, name)
   writeAppFile(target, name, base)
@@ -118,10 +140,17 @@ async function cmdNew(args) {
     `  port block ${base}–${base + BLOCK_SIZE - 1} (app.json)`,
     `  .env with generated ${secrets.length ? secrets.join(', ') : 'secrets: none asked for'}`,
     '  a git repo on main, nothing committed',
-    '',
-    `Next: pnpm install --frozen-lockfile, then ./${name} env to fill in the rest of .env.`,
   ]
+  if (!opts.start) out.push('', `Next: pnpm install --frozen-lockfile, then ./${name} env to fill in the rest of .env, ./${name} up and ./${name} db-seed.`)
   process.stdout.write(`${out.join('\n')}\n`)
+  if (!opts.start) return
+
+  // The start step, through the app's own runner. A failed step stops here,
+  // with one line naming it; nothing made above is removed.
+  const failed = runSteps(startSteps(name), target)
+  if (failed) throw new Refusal(stepFailure(failed, target))
+  const { local, localhost } = appAddresses(name, base)
+  process.stdout.write(`\n${name} is running:\n  ${local}\n  ${localhost}\n`)
 }
 
 async function main(argv) {

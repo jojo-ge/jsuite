@@ -1,16 +1,20 @@
 // The parts of `jsuite stub new` that decide something: the name rule, the
-// rename, which files are copied, the target rule, the port block and the
-// generated secrets. Plain node, no dependencies and no import from jTicket or
-// from stub/ (DOC-305): stub/ holds only what is copied into an app.
+// rename, which files are copied, the target rule, the port block, the
+// generated secrets, and the start step that follows the copy (its steps, the
+// OrbStack check before the copy, the addresses it ends with). Plain node, no
+// dependencies and no import from jTicket or from stub/ (DOC-305): stub/ holds
+// only what is copied into an app.
 //
-// bin/stub.mjs is the command; everything it writes goes through copyStub,
-// writeAppFile, writeEnv and gitInit, and every check runs before the first of
-// them.
-import { execFileSync } from 'node:child_process'
+// bin/stub.mjs is the command; everything it writes itself goes through
+// copyStub, writeAppFile, writeEnv and gitInit, and every check runs before the
+// first of them. The start step's writes after those — node_modules, `.env`'s
+// derived values, the stack — are the app's own runner's.
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
+import process from 'node:process'
 
 /** The stub's own name, in its one lowercase form. The rename replaces it and its two other forms. */
 export const PLACEHOLDER = 'stubapp'
@@ -265,4 +269,72 @@ export async function registeredBases(jticketUrl, timeoutMs = 3000) {
     if (base !== null && !taken.has(base)) taken.set(base, repo.path)
   }
   return taken
+}
+
+// ── The start step (TICK-1652) ──────────────────────────────────────────────
+// After the copy, `new` starts the app it made, through the app's own runner:
+// the frozen install, `env` (the values app.json decides, over the secrets
+// already in .env), `up`, and `db-seed`, which migrates and seeds.
+
+/** The app service's place in its environment's ten ports (stub/bin/lib/app.ts's SERVICES). */
+export const APP_PORT_OFFSET = 0
+
+/** The start step's commands, in order, each with the name a failure reports. Run from the app's folder. */
+export function startSteps(name) {
+  const runner = `./${name}`
+  return [
+    { step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] },
+    { step: 'env', cmd: runner, args: ['env'] },
+    { step: 'up', cmd: runner, args: ['up'] },
+    { step: 'migrate and seed', cmd: runner, args: ['db-seed'] },
+  ]
+}
+
+/**
+ * Runs the steps one after another in `cwd`, their output on this terminal,
+ * and stops at the first that fails: `{ step, status, command }` for it, or
+ * null when every one passed. Nothing is undone.
+ */
+export function runSteps(steps, cwd, spawn = spawnSync, log = (line) => process.stdout.write(`${line}\n`)) {
+  for (const { step, cmd, args } of steps) {
+    const command = [cmd, ...args].join(' ')
+    log(`\n→ ${step}: ${command}`)
+    const res = spawn(cmd, args, { cwd, stdio: 'inherit' })
+    if (res.error || res.status !== 0) return { step, status: res.status ?? null, command, error: res.error?.message }
+  }
+  return null
+}
+
+/** The one line a failed step ends the run with. */
+export function stepFailure(failed, target) {
+  const how = failed.error ? `could not run (${failed.error})` : failed.status === null ? 'was killed' : `exited ${failed.status}`
+  return `the ${failed.step} step failed: \`${failed.command}\` ${how}. Nothing was deleted; the app is in ${target}.`
+}
+
+/** Where a started app answers: its `.local` address and its `localhost` port (environment 0). */
+export function appAddresses(name, base) {
+  return { local: `https://${name}.local`, localhost: `http://localhost:${base + APP_PORT_OFFSET}` }
+}
+
+/**
+ * Why the app cannot start here, in one line, or null when Docker is
+ * OrbStack — the rule of stub/bin/lib/stack.ts's `orbstackProblem`, which
+ * `up` applies, asked before the copy so nothing is made that cannot start.
+ */
+export function orbstackProblem(run = runDocker) {
+  const result = run(['info', '--format', '{{.OperatingSystem}}'])
+  if (result.status !== 0) {
+    const why = (result.stderr || result.stdout || result.error || '').toString().trim().split('\n').find(Boolean)
+    return `Docker is not answering${why ? ` (${why})` : ''}. The app needs OrbStack: start it, then run this again, or pass --no-start to make it without starting.`
+  }
+  const os = result.stdout.trim()
+  if (os !== 'OrbStack')
+    return `Docker here is ${os ? `"${os}"` : 'not named'}, not OrbStack. The app needs OrbStack, its .local names come from OrbStack's labels; pass --no-start to make it without starting.`
+  return null
+}
+
+/** One captured `docker <args>` call. */
+export function runDocker(args) {
+  const res = spawnSync('docker', args, { encoding: 'utf8' })
+  return { status: res.error ? null : res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', error: res.error?.message }
 }

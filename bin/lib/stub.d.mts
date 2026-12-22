@@ -24,3 +24,19 @@ export function chooseBase(opts: { taken?: Set<number>, listening: (base: number
 export function portListening(port: number, host?: string, timeoutMs?: number): Promise<boolean>
 export function blockListening(base: number): Promise<boolean>
 export function registeredBases(jticketUrl: string, timeoutMs?: number): Promise<Map<number, string> | null>
+
+export interface StartStep { step: string, cmd: string, args: string[] }
+export interface FailedStep { step: string, status: number | null, command: string, error?: string }
+export interface DockerResult { status: number | null, stdout: string, stderr: string, error?: string }
+export const APP_PORT_OFFSET: number
+export function startSteps(name: string): StartStep[]
+export function runSteps(
+  steps: StartStep[],
+  cwd: string,
+  spawn?: (cmd: string, args: string[], opts: { cwd: string, stdio: 'inherit' }) => { status: number | null, error?: Error },
+  log?: (line: string) => void,
+): FailedStep | null
+export function stepFailure(failed: FailedStep, target: string): string
+export function appAddresses(name: string, base: number): { local: string, localhost: string }
+export function orbstackProblem(run?: (args: string[]) => DockerResult): string | null
+export function runDocker(args: string[]): DockerResult
