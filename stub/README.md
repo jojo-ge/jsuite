@@ -177,7 +177,8 @@ against the main stack's test database, which it empties and gives the schema
 first. Each test starts from an empty database (`cleanDb`,
 `test/server/setup.ts`) and makes its rows through the factories in
 `test/server/factories/`. A route spec serves the route files through
-`defineApiHandler` and h3 and sends real requests (`test/server/serve-routes.ts`).
+`defineApiHandler` and h3 and sends real requests (`test/server/serve-routes.ts`),
+each route handed over as a literal `import()` so the spec is related to it.
 The project runs one file at a time, because every file shares the one
 database. The full run takes the machine's suite lock and then the slot's, so
 one full suite of the app runs at a time; a run narrowed to a spec or a `-t`
@@ -304,11 +305,11 @@ with no related test is skipped, and a skip is not a failure.
   the merge base with the default branch.
 - **Related** is vitest's answer: a spec that is one of the changed files, or
   imports one, directly or through other modules, auto-imports included
-  (`bin/lib/related-tests.ts`; the probe runs in the app container). A file no
-  spec imports relates to none: a migration, a doc, `package.json`, a setup
-  file vitest loads for a spec, and a route file, which its spec serves by a
-  path it imports at run time. The full gate carries those, and a route's own
-  spec runs when it changed with it. A file every spec imports relates every
+  (`bin/lib/related-tests.ts`; the probe runs in the app container). A route
+  file relates to the spec that serves it, which loads it by a literal
+  `import()` (`test/server/serve-routes.ts`). A file no spec imports relates to
+  none: a migration, a doc, `package.json` and a setup file vitest loads for a
+  spec. The full gate carries those. A file every spec imports relates every
   spec, and they still run as a filtered run under the slot's lock.
 - **Each suite runs as a filtered run** of its own script on those spec files,
   so a failure is not judged by a rerun: rerun the file yourself.

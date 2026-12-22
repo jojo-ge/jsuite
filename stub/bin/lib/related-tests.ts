@@ -4,12 +4,12 @@
  *
  * "Related" is vitest's own word and its own answer. A spec is related when
  * it is one of the files, or imports one, directly or through other modules,
- * as vitest's transform sees the imports: Nuxt's auto-imports count. A file no
- * spec imports relates to none: a migration, a doc, `package.json`, and a route
- * file, which its spec serves by a path it imports at run time
- * (test/server/serve-routes.ts), and a setup file vitest loads for a spec. The
- * full gate carries those. A file every spec imports relates every spec: the
- * run is still a filtered one.
+ * as vitest's transform sees the imports: Nuxt's auto-imports count, and so
+ * does an `import()` of a plain string, which is how a route spec loads the
+ * routes it serves (test/server/serve-routes.ts). A file no spec imports
+ * relates to none: a migration, a doc, `package.json`, and a setup file vitest
+ * loads for a spec. The full gate carries those. A file every spec imports
+ * relates every spec: the run is still a filtered one.
  *
  * The answer comes from `related-tests-probe.ts`, run in the `app` container,
  * where vitest and the Nuxt config load. The changed files come from git on

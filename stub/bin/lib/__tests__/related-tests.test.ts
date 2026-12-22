@@ -130,8 +130,9 @@ describe('listRelatedTests', () => {
 
 /**
  * The probe itself, on this app's own tree: vitest's answer for the note
- * example. It boots vitest once per case, in a process of its own, so the two
- * cases are the whole of it; the rules around the answer are specified above.
+ * example. It boots vitest once per case, in a process of its own, so these
+ * three cases are the whole of it; the rules around the answer are specified
+ * above.
  */
 describe('the probe, on the real tree', () => {
   const TSX = path.join(repoRoot, 'node_modules', '.bin', 'tsx')
@@ -149,6 +150,14 @@ describe('the probe, on the real tree', () => {
     expect(related?.fe).toEqual([])
     // The answer holds spec files only, each one the suite's own.
     expect(related?.be.every(file => file.startsWith('test/server/'))).toBe(true)
+  }, PROBE_TIMEOUT_MS)
+
+  it('relates a route file changed alone to the route spec that serves it', () => {
+    const related = probe('server/routes/api/notes/index.get.ts')
+    // The spec loads each route by a literal import(); a path built at run time would relate it to none.
+    expect(related?.be).toContain('test/server/routes/notes.test.ts')
+    expect(related?.unit).toEqual([])
+    expect(related?.fe).toEqual([])
   }, PROBE_TIMEOUT_MS)
 
   it('relates a changed spec to itself, a client util to the frontend specs that reach it, and package.json to nothing', () => {

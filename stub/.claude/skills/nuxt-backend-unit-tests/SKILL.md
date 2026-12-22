@@ -11,7 +11,7 @@ description: Writes comprehensive backend tests for this Nuxt app's server layer
 - **Runner:** `./stubapp test-be` -- pushes the schema to the test database inside the container + **`vitest run --project server`** ([test/server/](test/server/), `fileParallelism: false`, [global-setup.ts](test/server/global-setup.ts) calls `cleanDb()` in `beforeEach` to empty all tables before every test). A spec path or `-t` narrows the run and takes no lock: `./stubapp test-be test/server/services/note.service.test.ts`.
 - **Fixtures:** [getTestDb()](test/server/setup.ts), [factories](test/server/factories/).
 
-Route specs are worth adding when the wiring decides something a service spec cannot see: a 404 for a malformed segment, a 422 for a body the schema refuses. [test/server/serve-routes.ts](test/server/serve-routes.ts) serves the route files through the real `defineApiHandler` and h3.
+Route specs are worth adding when the wiring decides something a service spec cannot see: a 404 for a malformed segment, a 422 for a body the schema refuses. [test/server/serve-routes.ts](test/server/serve-routes.ts) serves the route files through the real `defineApiHandler` and h3; each is handed over as a literal `import()`, so the spec is related to the routes it serves.
 
 ### Canonical example
 

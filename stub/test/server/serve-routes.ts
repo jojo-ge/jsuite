@@ -1,7 +1,5 @@
 import type { EventHandler } from 'h3'
 import type { ErrorCode, ValidationIssue } from '../../shared/api-error'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { createApp, createRouter, toWebHandler } from 'h3'
 import { defineApiHandler } from '../../server/utils/defineApiHandler'
 
@@ -14,7 +12,6 @@ import { defineApiHandler } from '../../server/utils/defineApiHandler'
  * Nothing here signs anyone in: the routes serve whoever asks.
  */
 
-const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const ROUTES_DIR = 'server/routes/'
 type Method = 'get' | 'post' | 'put' | 'patch' | 'delete'
 const ROUTE_FILE = /^(.*)\.(get|post|put|patch|delete)\.ts$/
@@ -36,20 +33,22 @@ export function routeOf(file: string): { method: Method, path: string } {
   return { method: match[2] as Method, path: routePath }
 }
 
+/** Imports one route file: `() => import('<the file>')`. */
+export type RouteLoader = () => Promise<{ default: EventHandler }>
+
 /**
- * Import a route file. `defineApiHandler` is a Nitro auto-import the route calls
- * at module scope, so the real one goes on `globalThis` before the route is
- * imported, and comes off again as soon as it is: the route keeps the handler it
- * was handed, and the server project runs one file at a time, so nothing later
- * sees the swap.
+ * Import a route file through its loader. `defineApiHandler` is a Nitro
+ * auto-import the route calls at module scope, so the real one goes on
+ * `globalThis` before the route is imported, and comes off again as soon as it
+ * is: the route keeps the handler it was handed, and the server project runs
+ * one file at a time, so nothing later sees the swap.
  */
-async function importRoute(file: string): Promise<EventHandler> {
+async function importRoute(load: RouteLoader): Promise<EventHandler> {
   const g = globalThis as unknown as { defineApiHandler?: unknown }
   const original = g.defineApiHandler
   g.defineApiHandler = defineApiHandler
   try {
-    const mod = await import(path.join(ROOT, file)) as { default: EventHandler }
-    return mod.default
+    return (await load()).default
   }
   finally {
     g.defineApiHandler = original
@@ -73,14 +72,22 @@ export interface RefusalBody {
 export type RouteRequest = <T>(method: string, url: string, body?: unknown) => Promise<RouteAnswer<T>>
 
 /**
- * Serve `files` (paths from the app's root) and hand back a function that sends
- * one request to them. A body is sent as JSON.
+ * Serve the route files `routes` names and hand back a function that sends one
+ * request to them. A body is sent as JSON.
+ *
+ * Each key is a route file's path from the app's root, which gives its method
+ * and path; its loader imports that same file, by a plain string:
+ * `'server/routes/api/notes/index.get.ts': () => import('../../../server/routes/api/notes/index.get')`.
+ * vitest's import graph follows a literal `import()`, so the spec is related to
+ * each route it serves and a light sweep runs it when the route changes alone.
+ * A path built at run time would relate it to none. Nothing checks that a key
+ * and its loader name one file: the spec's own cases are what catch a slip.
  */
-export async function serveRoutes(files: readonly string[]): Promise<RouteRequest> {
+export async function serveRoutes(routes: Readonly<Record<string, RouteLoader>>): Promise<RouteRequest> {
   const router = createRouter()
-  for (const file of files) {
+  for (const [file, load] of Object.entries(routes)) {
     const { method, path: routePath } = routeOf(file)
-    router[method](routePath, await importRoute(file))
+    router[method](routePath, await importRoute(load))
   }
   const app = createApp()
   app.use(router)

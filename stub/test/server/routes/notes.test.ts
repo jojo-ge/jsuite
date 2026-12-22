@@ -26,13 +26,13 @@ vi.mock('../../../server/utils/logger', () => ({
 
 let request: RouteRequest
 beforeAll(async () => {
-  request = await serveRoutes([
-    'server/routes/api/notes/index.get.ts',
-    'server/routes/api/notes/index.post.ts',
-    'server/routes/api/notes/[id].get.ts',
-    'server/routes/api/notes/[id].patch.ts',
-    'server/routes/api/notes/[id].delete.ts',
-  ])
+  request = await serveRoutes({
+    'server/routes/api/notes/index.get.ts': () => import('../../../server/routes/api/notes/index.get'),
+    'server/routes/api/notes/index.post.ts': () => import('../../../server/routes/api/notes/index.post'),
+    'server/routes/api/notes/[id].get.ts': () => import('../../../server/routes/api/notes/[id].get'),
+    'server/routes/api/notes/[id].patch.ts': () => import('../../../server/routes/api/notes/[id].patch'),
+    'server/routes/api/notes/[id].delete.ts': () => import('../../../server/routes/api/notes/[id].delete'),
+  })
 })
 
 // The routes' `db` is the app's own pool (`useDrizzle`), pointed at the test database.

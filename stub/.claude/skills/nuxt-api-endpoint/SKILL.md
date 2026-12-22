@@ -145,7 +145,7 @@ export const ThingService = {
 - **Test files:** `test/server/**/*.test.ts` (Vitest project **`server`**, `fileParallelism: false`, global setup in [test/server/global-setup.ts](test/server/global-setup.ts)).
 - **DB in tests:** [test/server/setup.ts](test/server/setup.ts) -- `getTestDb()`, `cleanDb()` (empties the tables before every test).
 - **Factories:** [test/server/factories/](test/server/factories/) -- e.g. `createNote` ([note.factory.ts](test/server/factories/note.factory.ts), overrides supported).
-- **Route specs:** [test/server/serve-routes.ts](test/server/serve-routes.ts) serves route files under Nitro's method and path through the real `defineApiHandler` and h3, so a spec sends a real request and reads what a caller gets back. [test/server/routes/notes.test.ts](test/server/routes/notes.test.ts) is the example: the 404 for a malformed id, the 422 with its `issues`, and the happy paths.
+- **Route specs:** [test/server/serve-routes.ts](test/server/serve-routes.ts) serves route files under Nitro's method and path through the real `defineApiHandler` and h3, so a spec sends a real request and reads what a caller gets back. Hand it each route file's path with a loader that imports it by a plain string, `'server/routes/api/notes/index.get.ts': () => import('../../../server/routes/api/notes/index.get')`: vitest relates the spec to a route only through an import it can read, and a light sweep runs only related specs. [test/server/routes/notes.test.ts](test/server/routes/notes.test.ts) is the example: the 404 for a malformed id, the 422 with its `issues`, and the happy paths.
 
 **TDD flow (new endpoint):**
 
