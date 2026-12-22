@@ -156,6 +156,33 @@ describe('up when Docker is not OrbStack', () => {
   })
 })
 
+describe('a bad app.json', () => {
+  // `up` is `slot up 0`, so its refusal names that command.
+  const commands = [
+    ['up', 'up', [], 'slot up'],
+    ['slot up 0', 'slot', ['up', '0'], 'slot up'],
+    ['slot down 0', 'slot', ['down', '0'], 'slot down'],
+    ['nuke', 'nuke', ['--yes'], 'nuke'],
+  ] as const
+  for (const [what, appJson, why] of [
+    ['not JSON', '{ "name": ', /Cannot read app\.json/],
+    ['a bad name', JSON.stringify({ name: 'Not A Name', portBase: 25600 }), /name/i],
+  ] as const) {
+    for (const [label, command, args, refusedAs] of commands) {
+      it(`${label} refuses in one line when app.json is ${what}, and runs nothing`, async () => {
+        const repo = repoWith({ os: 'OrbStack' }, { files: { 'app.json': appJson } })
+        const result = await run(repo, command, [...args])
+        expect(result.status).toBe(1)
+        expect(result.stdout).toBe('')
+        const lines = result.stderr.trim().split('\n')
+        expect(lines).toEqual([expect.stringMatching(new RegExp(`^${refusedAs}: `))])
+        expect(lines[0]).toMatch(why)
+        expect(calls(repo)).toEqual([])
+      })
+    }
+  }
+})
+
 describe('slot', () => {
   it('has only the main stack, environment 0, so far', async () => {
     const repo = repoWith({ os: 'OrbStack' })

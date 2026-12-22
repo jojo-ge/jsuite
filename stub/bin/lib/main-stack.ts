@@ -1,11 +1,10 @@
-import type { AppFile } from './app.js'
+import type { StackContext } from './docker.js'
 import { spawnSync } from 'node:child_process'
-import fs from 'node:fs'
-import path from 'node:path'
 import process from 'node:process'
-import { appNames, environmentUrl, portsFor, readAppFile } from './app.js'
+import { environmentUrl, portsFor } from './app.js'
+import { stackContext } from './docker.js'
 import { closePrompt, confirm } from './prompt.js'
-import { composeArgs, labelListArgs, mainStackEnv, orbstackProblem, runDocker } from './stack.js'
+import { labelListArgs, orbstackProblem, runDocker } from './stack.js'
 import { banner, fail, info, step, success, warn } from './ui.js'
 
 /**
@@ -22,29 +21,18 @@ function refuse(command: string, why: string, code = 1): number {
   return code
 }
 
-interface Stack {
-  root: string
-  app: AppFile
-  /** compose's environment: the shell's, with the values app.json decides laid over it. */
-  env: NodeJS.ProcessEnv
-  compose: string[]
-}
-
-/** The main stack as app.json and `.env` describe it, or the one-line refusal when app.json is bad. */
-function stack(root: string, command: string): Stack | { refused: number } {
+/** The main stack, through docker.ts's one constructor, or the one-line refusal when app.json is bad. */
+function contextOrRefusal(root: string, command: string): StackContext | { refused: number } {
   try {
-    const app = readAppFile(root)
-    const envFile = path.join(root, '.env')
-    const envText = fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : ''
-    return { root, app, env: { ...process.env, ...mainStackEnv(app, envText) }, compose: composeArgs(root, app) }
+    return stackContext(root)
   }
   catch (error) {
     return { refused: refuse(command, (error as Error).message) }
   }
 }
 
-function docker(s: Stack, args: string[]): number {
-  return spawnSync('docker', args, { stdio: 'inherit', cwd: s.root, env: s.env }).status ?? 1
+function docker(s: StackContext, args: string[]): number {
+  return spawnSync('docker', args, { stdio: 'inherit', cwd: s.projectDir, env: s.env }).status ?? 1
 }
 
 function sleep(ms: number): Promise<void> {
@@ -70,14 +58,14 @@ async function statusAt(url: string): Promise<number | null> {
  * answer on its `localhost` port with less than a 500.
  */
 export async function upMainStack(root: string, command: string): Promise<number> {
-  const s = stack(root, command)
+  const s = contextOrRefusal(root, command)
   if ('refused' in s)
     return s.refused
   const problem = orbstackProblem(runDocker, root)
   if (problem)
     return refuse(command, problem)
 
-  const { project } = appNames(s.app.name)
+  const project = s.projectName
   const port = portsFor(s.app.portBase, 0).app
   banner(`Start ${project}`)
   step(`Starting compose project ${project}: the app, its database, its test database and Caddy...`)
@@ -104,10 +92,10 @@ export async function upMainStack(root: string, command: string): Promise<number
 
 /** `slot down 0`: stops the main stack's containers. Their data is kept. */
 export function downMainStack(root: string, command: string): number {
-  const s = stack(root, command)
+  const s = contextOrRefusal(root, command)
   if ('refused' in s)
     return s.refused
-  step(`Stopping compose project ${appNames(s.app.name).project}...`)
+  step(`Stopping compose project ${s.projectName}...`)
   return docker(s, [...s.compose, 'stop'])
 }
 
@@ -119,13 +107,13 @@ export function downMainStack(root: string, command: string): number {
  * is never touched. The image is kept, so the next `up` starts quickly.
  */
 export async function nukeMainStack(root: string, args: string[]): Promise<number> {
-  const s = stack(root, 'nuke')
+  const s = contextOrRefusal(root, 'nuke')
   if ('refused' in s)
     return s.refused
   const unknown = args.filter(a => a !== '--yes')
   if (unknown.length)
     return refuse('nuke', `Usage: ./${s.app.name} nuke [--yes]; got ${unknown.join(' ')}.`, 2)
-  const { project } = appNames(s.app.name)
+  const project = s.projectName
   if (!args.includes('--yes')) {
     if (!process.stdin.isTTY)
       return refuse('nuke', `Removing ${project}'s containers and volumes needs a "yes": pass --yes when there is no terminal to ask in.`, 2)

@@ -1,3 +1,4 @@
+import type { AppFile } from './app.js'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -13,12 +14,15 @@ const SERVICE = 'app'
 const CHECKOUT = fileURLToPath(new URL('../..', import.meta.url))
 
 /**
- * The stack a command runs against: its compose project, the folder compose
- * runs from, the `docker` arguments that start every compose call on it, and
- * compose's environment. Environment 0, the main stack, is the only one this
- * app has so far.
+ * The stack a command runs against: the app it belongs to, its compose
+ * project, the folder compose runs from, the `docker` arguments that start
+ * every compose call on it, and compose's environment. Environment 0, the main
+ * stack, is the only one this app has so far. This module is its one
+ * constructor: `stackContext` for a command that refuses in its own words,
+ * `activeStack` for one that exits on a bad app.json.
  */
 export interface StackContext {
+  app: AppFile
   projectName: string
   projectDir: string
   compose: string[]
@@ -36,8 +40,9 @@ export interface RunOptions {
  * of its `.env`: the values app.json decides are laid over `hostEnv`, as `up`
  * lays them, so a call here reaches the stack `up` started.
  */
-export function mainStackContext(root: string, app: ReturnType<typeof readAppFile>, envText: string, hostEnv: NodeJS.ProcessEnv = process.env): StackContext {
+export function mainStackContext(root: string, app: AppFile, envText: string, hostEnv: NodeJS.ProcessEnv = process.env): StackContext {
   return {
+    app,
     projectName: appNames(app.name).project,
     projectDir: path.resolve(root),
     compose: composeArgs(root, app),
@@ -45,11 +50,17 @@ export function mainStackContext(root: string, app: ReturnType<typeof readAppFil
   }
 }
 
+/** The main stack of the checkout at `root`, as app.json and `.env` describe it; throws, with why, when app.json is bad. */
+export function stackContext(root: string = CHECKOUT): StackContext {
+  const app = readAppFile(root)
+  const envFile = path.join(root, '.env')
+  return mainStackContext(root, app, fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '')
+}
+
+/** `stackContext`, or, when app.json is bad, why on stderr and exit 2. */
 export function activeStack(root: string = CHECKOUT): StackContext {
   try {
-    const app = readAppFile(root)
-    const envFile = path.join(root, '.env')
-    return mainStackContext(root, app, fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '')
+    return stackContext(root)
   }
   catch (err) {
     fail(err instanceof Error ? err.message : String(err))
