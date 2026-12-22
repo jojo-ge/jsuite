@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { environmentEnv } from '../app.js'
+import { mainStackContext } from '../docker.js'
 import { e2eDatabaseUrl, givenDatabase, hostE2eDatabase } from '../e2e.js'
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
@@ -20,11 +22,13 @@ describe('e2eDatabaseUrl', () => {
 })
 
 describe('hostE2eDatabase', () => {
+  const main = (app: { name: string, portBase: number }, envText: string) => mainStackContext('/code/app', app, envText, {})
+
   // The test database server of the main stack, as a process on the host
   // reaches it: localhost on the block's dbTest port (base + 2), as the
   // `<app>_test` user, and the database named after the app.
   it('is the app\'s test database server on its block\'s port, under the app\'s database name', () => {
-    expect(hostE2eDatabase({ name: 'brain', portBase: 23400 }, '')).toEqual({
+    expect(hostE2eDatabase(main({ name: 'brain', portBase: 23400 }, ''))).toEqual({
       server: 'postgresql://brain_test:brain_test@localhost:23402/brain_test',
       url: 'postgresql://brain_test:brain_test@localhost:23402/brain_test_e2e',
       name: 'brain_test_e2e',
@@ -33,11 +37,24 @@ describe('hostE2eDatabase', () => {
 
   it('follows app.json, never a port or a name `.env` still holds', () => {
     const env = 'DATABASE_URL_TEST=postgresql://old:old@localhost:5433/old_test\nPOSTGRES_TEST_DB=old_test\n'
-    expect(hostE2eDatabase({ name: 'ledger', portBase: 30100 }, env).url).toBe('postgresql://ledger_test:ledger_test@localhost:30102/ledger_test_e2e')
+    expect(hostE2eDatabase(main({ name: 'ledger', portBase: 30100 }, env)).url).toBe('postgresql://ledger_test:ledger_test@localhost:30102/ledger_test_e2e')
   })
 
   it('takes the test password `.env` holds', () => {
-    expect(hostE2eDatabase({ name: 'brain', portBase: 23400 }, 'POSTGRES_TEST_PASSWORD=s3cret\n').url).toBe('postgresql://brain_test:s3cret@localhost:23402/brain_test_e2e')
+    expect(hostE2eDatabase(main({ name: 'brain', portBase: 23400 }, 'POSTGRES_TEST_PASSWORD=s3cret\n')).url).toBe('postgresql://brain_test:s3cret@localhost:23402/brain_test_e2e')
+  })
+
+  // The environment is the context's, never 0 decided here: a slot's run must
+  // reset and seed its own `<app>_test_e2e`, on its own dbTest port, not the
+  // main stack's.
+  it('is in the test database server of the stack\'s environment', () => {
+    const app = { name: 'brain', portBase: 23400 }
+    const slot2 = { testDatabaseUrl: environmentEnv(app, 2).DATABASE_URL_TEST! }
+    expect(hostE2eDatabase(slot2)).toEqual({
+      server: 'postgresql://brain_test:brain_test@localhost:23422/brain_test',
+      url: 'postgresql://brain_test:brain_test@localhost:23422/brain_test_e2e',
+      name: 'brain_test_e2e',
+    })
   })
 })
 
@@ -55,7 +72,7 @@ describe('bin/test-e2e', () => {
   // One browser on one worker against a database of its own: it queues behind
   // no full suite, and none queues behind it.
   it('takes no lock, the machine\'s or the slot\'s', () => {
-    expect(code).not.toMatch(/host-lock|acquireSuiteLock|acquireHostLock|MACHINE_LOCK_FILE|machineLockFor|slotLockFor/)
+    expect(code).not.toMatch(/host-lock|acquireSuiteLock|acquireHostLock|machineLockFor|slotLockFor/)
   })
 
   // Nor through a module it imports: the locks live in bin/lib/host-lock.ts
@@ -86,8 +103,20 @@ describe('bin/test-e2e', () => {
   })
 
   it('points the run at the app\'s E2E database and goes through the judged run', () => {
-    expect(code).toMatch(/checkoutE2eDatabase\(runDir\)/)
+    expect(code).toMatch(/hostE2eDatabase\(ctx\)/)
     expect(code).toMatch(/runPlaywrightSuite\(\{/)
     expect(code).toMatch(/PW_DATABASE_URL: own\.url/)
+  })
+})
+
+// The Playwright config, read as text: it takes its database from the
+// checkout's StackContext, never from an app.json or `.env` read of its own.
+describe('playwright.config.ts', () => {
+  const config = fs.readFileSync(path.join(repoRoot, 'playwright.config.ts'), 'utf8')
+  const code = config.split('\n').filter(line => !line.trimStart().startsWith('//')).join('\n')
+
+  it('names its E2E database through stackContext', () => {
+    expect(code).toMatch(/hostE2eDatabase\(stackContext\(/)
+    expect(code).not.toMatch(/readAppFile|environmentEnv|\.env['"]|bin\/lib\/app\.js/)
   })
 })

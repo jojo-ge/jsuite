@@ -52,19 +52,20 @@ export function orbstackProblem(run: DockerRun, cwd: string): string | null {
  * name, so a `COMPOSE_PROJECT_NAME` left in a shell or in `.env` cannot point
  * a call at another project.
  */
-export function composeArgs(root: string, app: AppFile): string[] {
+export function composeArgs(root: string, project: string): string[] {
   const dir = path.resolve(root)
-  return ['compose', '-p', appNames(app.name).project, '-f', path.join(dir, COMPOSE_FILE), '--project-directory', dir]
+  return ['compose', '-p', project, '-f', path.join(dir, COMPOSE_FILE), '--project-directory', dir]
 }
 
 /**
- * The variables compose interpolates for the main stack: environment 0's
+ * The variables compose interpolates for a stack: environment `environment`'s
  * values worked out from app.json, over the passwords `.env` holds. They are
  * handed to compose in its environment, which wins over `.env`, so the ports
- * always follow app.json even when `.env` was written for an older base.
+ * always follow app.json even when `.env` was written for an older base. The
+ * environment is the caller's StackContext's (docker.ts), never decided here.
  */
-export function mainStackEnv(app: AppFile, envText: string): Record<string, string> {
-  return environmentEnv(app, 0, parseEnv(envText))
+export function stackEnv(app: AppFile, environment: number, envText: string): Record<string, string> {
+  return environmentEnv(app, environment, parseEnv(envText))
 }
 
 /**

@@ -66,7 +66,7 @@ describe('bin/check runs its guards before any container step', () => {
 
 describe('bin/check takes the slot\'s lock, never the machine\'s', () => {
   it('takes the slot\'s lock with acquireHostLock and names no other lock', () => {
-    expect(firstCodeLine(checkSource, /^await acquireHostLock\('bin\/check'\)$/)).toBeGreaterThanOrEqual(0)
-    expect(firstCodeLine(checkSource, /\bacquireSuiteLock\b|\bMACHINE_LOCK_FILE\b|\bmachineLockFor\b|\bfile:/)).toBe(-1)
+    expect(firstCodeLine(checkSource, /^await acquireHostLock\(activeStack\(\), 'bin\/check'\)$/)).toBeGreaterThanOrEqual(0)
+    expect(firstCodeLine(checkSource, /\bacquireSuiteLock\b|\bmachineLockFor\b|\bfile:/)).toBe(-1)
   })
 })

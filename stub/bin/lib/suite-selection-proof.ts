@@ -131,7 +131,7 @@ export interface DiskRead {
  */
 export const DISK_READS: readonly DiskRead[] = [
   { file: 'bin/lib/app.ts', roots: ['app.json'], why: 'The app\'s name and port base, and `.env`, which git ignores, so no diff names it.' },
-  { file: 'playwright.config.ts', roots: [], why: 'Hands its own folder to `checkoutE2eDatabase`, which reads app.json and `.env` there through `bin/lib/app.ts`.' },
+  { file: 'playwright.config.ts', roots: [], why: 'Hands its own folder to `stackContext` (`bin/lib/docker.ts`), which reads app.json and `.env` there through `bin/lib/app.ts`.' },
   { file: 'server/database/migrate.ts', roots: [MIGRATIONS], why: 'The migration journal and the SQL file of each entry.' },
   { file: 'server/utils/devErrorSink.ts', roots: [], why: 'Appends to a log under `tmp/`, which git ignores. It reads nothing.' },
   { file: 'test/playwright/global-setup.ts', roots: ['drizzle.config.ts', 'server/database/schema.ts'], why: 'Runs `drizzle-kit push`, which reads its config and the schema.' },

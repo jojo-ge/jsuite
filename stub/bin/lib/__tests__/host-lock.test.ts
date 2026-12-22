@@ -4,30 +4,32 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readAppFile } from '../app.js'
-import { acquireHostLock, acquireSuiteLock, hasFlock, lockFileFor, MACHINE_LOCK_FILE, machineLockFor, SKIP_LOCKS_VAR, skipLocksVarFor, slotLockFor } from '../host-lock.js'
+import { acquireHostLock, acquireSuiteLock, hasFlock, machineLockFor, skipLocksVarFor, slotLockFor } from '../host-lock.js'
 import { isFilteredRun } from '../vitest-args.js'
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
 const helper = fileURLToPath(new URL('../host-lock.ts', import.meta.url))
 const app = readAppFile(repoRoot).name
+/** The main stack of this app, as the locks read it: the specs that pass a `file` of their own never touch its locks. */
+const MAIN = { app: { name: app, portBase: 21000 }, environment: 0 }
 
-describe('lockFileFor', () => {
+describe('slotLockFor', () => {
   it('gives the main checkout slot 0 and each slot its own file, named after the app', () => {
-    expect(lockFileFor(null)).toBe(`/tmp/${app}-verify-slot-0.lock`)
-    expect(lockFileFor(2)).toBe(`/tmp/${app}-verify-slot-2.lock`)
-    expect(lockFileFor(1)).not.toBe(lockFileFor(2))
+    expect(slotLockFor(app, 0)).toBe(`/tmp/${app}-verify-slot-0.lock`)
+    expect(slotLockFor(app, 2)).toBe(`/tmp/${app}-verify-slot-2.lock`)
+    expect(slotLockFor(app, 1)).not.toBe(slotLockFor(app, 2))
   })
 
   it('keeps the machine\'s lock apart from every slot\'s', () => {
-    expect(MACHINE_LOCK_FILE).toBe(`/tmp/${app}-verify-machine.lock`)
-    for (const slot of [null, 1, 2])
-      expect(lockFileFor(slot)).not.toBe(MACHINE_LOCK_FILE)
+    expect(machineLockFor(app)).toBe(`/tmp/${app}-verify-machine.lock`)
+    for (const slot of [0, 1, 2])
+      expect(slotLockFor(app, slot)).not.toBe(machineLockFor(app))
   })
 
   it('never gives two apps the same lock file', () => {
-    const files = (name: string) => [machineLockFor(name), ...[null, 1, 2, 3, 4].map(slot => slotLockFor(name, slot))]
+    const files = (name: string) => [machineLockFor(name), ...[0, 1, 2, 3, 4].map(slot => slotLockFor(name, slot))]
     const pairs = [['brain', 'brain2'], ['a', 'ab'], [app, 'other'], ['x1', 'x']]
     for (const [one, two] of pairs) {
       const theirs = new Set(files(two!))
@@ -46,7 +48,7 @@ describe('lockFileFor', () => {
 
 describe('the variable that skips the locks', () => {
   it('carries the app\'s name in capitals', () => {
-    expect(SKIP_LOCKS_VAR).toBe(`${app.toUpperCase()}_NO_HOST_LOCK`)
+    expect(skipLocksVarFor(app)).toBe(`${app.toUpperCase()}_NO_HOST_LOCK`)
     expect(skipLocksVarFor('brain')).toBe('BRAIN_NO_HOST_LOCK')
     expect(skipLocksVarFor('brain')).not.toBe(skipLocksVarFor('brain2'))
   })
@@ -97,7 +99,7 @@ function spawnHolder(file: string, strategy: string, holdMs: number | 'forever',
   const script = path.join(dir, `holder-${strategy}-${holdMs}.mjs`)
   fs.writeFileSync(script, [
     `import { acquireHostLock } from ${JSON.stringify(helper)}`,
-    `const release = await acquireHostLock('holder', { file: ${JSON.stringify(file)}, strategy: ${JSON.stringify(strategy)}, log: () => {} })`,
+    `const release = await acquireHostLock(${JSON.stringify(MAIN)}, 'holder', { file: ${JSON.stringify(file)}, strategy: ${JSON.stringify(strategy)}, log: () => {} })`,
     `console.log('LOCKED')`,
     `setInterval(() => {}, 1000)`,
     holdMs === 'forever' ? '' : `setTimeout(() => { release(); process.exit(0) }, ${holdMs})`,
@@ -129,10 +131,10 @@ describe.each(strategies)('acquireHostLock (%s)', (strategy) => {
 
   it('takes a free lock at once and a second take waits for the release', async () => {
     const lines: string[] = []
-    const first = await acquireHostLock('first', { file, strategy, log: l => lines.push(l) })
+    const first = await acquireHostLock(MAIN, 'first', { file, strategy, log: l => lines.push(l) })
     expect(lines).toEqual([])
     let second: (() => void) | null = null
-    const pending = acquireHostLock('second', { file, strategy, log: l => lines.push(l) }).then((r) => { second = r })
+    const pending = acquireHostLock(MAIN, 'second', { file, strategy, log: l => lines.push(l) }).then((r) => { second = r })
     await new Promise(r => setTimeout(r, 700))
     expect(second).toBeNull()
     expect(lines[0]).toMatch(new RegExp(`held by pid ${process.pid} \\(first in `))
@@ -152,7 +154,7 @@ describe.each(strategies)('acquireHostLock (%s)', (strategy) => {
     const exited = new Promise(r => holder.once('exit', r))
     const lines: string[] = []
     const start = Date.now()
-    const release = await acquireHostLock('waiter', { file, strategy, log: l => lines.push(l) })
+    const release = await acquireHostLock(MAIN, 'waiter', { file, strategy, log: l => lines.push(l) })
     const waited = Date.now() - start
     release()
     expect(waited).toBeGreaterThan(800)
@@ -166,14 +168,14 @@ describe.each(strategies)('acquireHostLock (%s)', (strategy) => {
     children.push(holder)
     holder.kill('SIGKILL')
     const start = Date.now()
-    const release = await acquireHostLock('waiter', { file, strategy, log: () => {} })
+    const release = await acquireHostLock(MAIN, 'waiter', { file, strategy, log: () => {} })
     release()
     expect(Date.now() - start).toBeLessThan(5000)
   }, 20_000)
 
   it('skips the lock under <APP>_NO_HOST_LOCK=1', async () => {
-    const first = await acquireHostLock('first', { file, strategy, log: () => {} })
-    const release = await acquireHostLock('second', { file, strategy, env: { [SKIP_LOCKS_VAR]: '1' }, log: () => {} })
+    const first = await acquireHostLock(MAIN, 'first', { file, strategy, log: () => {} })
+    const release = await acquireHostLock(MAIN, 'second', { file, strategy, env: { [skipLocksVarFor(app)]: '1' }, log: () => {} })
     release()
     first()
   })
@@ -192,26 +194,26 @@ describe.each(strategies)('acquireSuiteLock (%s)', (strategy) => {
   })
 
   it('holds the machine\'s lock and the slot\'s, and gives both back', async () => {
-    const release = await acquireSuiteLock('suite', { file: slotFile(1), machineFile, strategy, log: () => {} })
+    const release = await acquireSuiteLock(MAIN, 'suite', { file: slotFile(1), machineFile, strategy, log: () => {} })
     expect(fs.existsSync(`${machineFile}.owner`)).toBe(true)
     expect(fs.existsSync(`${slotFile(1)}.owner`)).toBe(true)
     release()
     expect(fs.existsSync(`${machineFile}.owner`)).toBe(false)
     expect(fs.existsSync(`${slotFile(1)}.owner`)).toBe(false)
-    const again = await acquireSuiteLock('suite', { file: slotFile(1), machineFile, strategy, log: () => {} })
+    const again = await acquireSuiteLock(MAIN, 'suite', { file: slotFile(1), machineFile, strategy, log: () => {} })
     again()
   }, 20_000)
 
   it('makes a suite in another slot wait, and leaves that slot\'s check alone', async () => {
-    const first = await acquireSuiteLock('first', { file: slotFile(1), machineFile, strategy, log: () => {} })
+    const first = await acquireSuiteLock(MAIN, 'first', { file: slotFile(1), machineFile, strategy, log: () => {} })
     const lines: string[] = []
     let second: (() => void) | null = null
-    const pending = acquireSuiteLock('second', { file: slotFile(2), machineFile, strategy, log: l => lines.push(l) }).then((r) => { second = r })
+    const pending = acquireSuiteLock(MAIN, 'second', { file: slotFile(2), machineFile, strategy, log: l => lines.push(l) }).then((r) => { second = r })
     await new Promise(r => setTimeout(r, 700))
     expect(second).toBeNull()
     expect(lines[0]).toMatch(new RegExp(`Queued: the machine's suite lock is held by pid ${process.pid} \\(first in `))
     // The queued suite holds no slot lock yet, so a `check` in its slot runs at once.
-    const check = await acquireHostLock('check', { file: slotFile(2), strategy, log: l => lines.push(l) })
+    const check = await acquireHostLock(MAIN, 'check', { file: slotFile(2), strategy, log: l => lines.push(l) })
     expect(lines).toHaveLength(1)
     check()
     first()
@@ -222,10 +224,10 @@ describe.each(strategies)('acquireSuiteLock (%s)', (strategy) => {
   }, 20_000)
 
   it('waits for a check that holds its own slot', async () => {
-    const check = await acquireHostLock('check', { file: slotFile(1), strategy, log: () => {} })
+    const check = await acquireHostLock(MAIN, 'check', { file: slotFile(1), strategy, log: () => {} })
     const lines: string[] = []
     let suite: (() => void) | null = null
-    const pending = acquireSuiteLock('suite', { file: slotFile(1), machineFile, strategy, log: l => lines.push(l) }).then((r) => { suite = r })
+    const pending = acquireSuiteLock(MAIN, 'suite', { file: slotFile(1), machineFile, strategy, log: l => lines.push(l) }).then((r) => { suite = r })
     await new Promise(r => setTimeout(r, 700))
     expect(suite).toBeNull()
     expect(lines[0]).toMatch(/Queued: the verify lock is held by pid/)
@@ -235,9 +237,60 @@ describe.each(strategies)('acquireSuiteLock (%s)', (strategy) => {
   }, 20_000)
 
   it('skips both locks under <APP>_NO_HOST_LOCK=1', async () => {
-    const first = await acquireSuiteLock('first', { file: slotFile(1), machineFile, strategy, log: () => {} })
-    const release = await acquireSuiteLock('second', { file: slotFile(1), machineFile, strategy, env: { [SKIP_LOCKS_VAR]: '1' }, log: () => {} })
+    const first = await acquireSuiteLock(MAIN, 'first', { file: slotFile(1), machineFile, strategy, log: () => {} })
+    const release = await acquireSuiteLock(MAIN, 'second', { file: slotFile(1), machineFile, strategy, env: { [skipLocksVarFor(app)]: '1' }, log: () => {} })
     release()
     first()
+  })
+})
+
+/**
+ * The locks are the stack's: its app's name and its environment come with the
+ * context the caller holds (docker.ts `StackContext`), never from app.json at
+ * import, so a slot's run never queues on slot 0's lock. The app here is one
+ * of the spec's own, so no real run's lock is touched.
+ */
+describe('the stack a lock is for', () => {
+  const name = `lockspec${process.pid}${Math.floor(Math.random() * 1e6)}`
+  const slot = (environment: number) => ({ app: { name, portBase: 21000 }, environment })
+  const files = () => [machineLockFor(name), ...[0, 1, 2, 3].map(n => slotLockFor(name, n))].flatMap(f => [f, `${f}.owner`])
+  afterEach(() => {
+    for (const file of files())
+      fs.rmSync(file, { force: true })
+    vi.doUnmock('../app.js')
+    vi.resetModules()
+  })
+
+  it('takes the lock of the stack\'s environment, not slot 0\'s', async () => {
+    const release = await acquireHostLock(slot(3), 'check', { log: () => {} })
+    expect(fs.existsSync(`${slotLockFor(name, 3)}.owner`)).toBe(true)
+    expect(fs.existsSync(`${slotLockFor(name, 0)}.owner`)).toBe(false)
+    release()
+    expect(fs.existsSync(`${slotLockFor(name, 3)}.owner`)).toBe(false)
+  }, 20_000)
+
+  it('gives a suite the machine lock of the stack\'s app, then its environment\'s slot lock', async () => {
+    const release = await acquireSuiteLock(slot(2), 'suite', { log: () => {} })
+    expect(fs.existsSync(`${machineLockFor(name)}.owner`)).toBe(true)
+    expect(fs.existsSync(`${slotLockFor(name, 2)}.owner`)).toBe(true)
+    expect(fs.existsSync(`${slotLockFor(name, 0)}.owner`)).toBe(false)
+    release()
+  }, 20_000)
+
+  it('is skipped by the stack\'s app\'s variable', async () => {
+    const release = await acquireSuiteLock(slot(1), 'suite', { env: { [skipLocksVarFor(name)]: '1' }, log: () => {} })
+    expect(files().filter(f => fs.existsSync(f))).toEqual([])
+    release()
+  })
+
+  // A bad app.json is `activeStack`'s to refuse, in one line and exit 2. A read
+  // at import would throw a stack trace before it could.
+  it('reads no app.json when it is imported', async () => {
+    vi.resetModules()
+    vi.doMock('../app.js', async importOriginal => ({
+      ...await importOriginal<typeof import('../app.js')>(),
+      readAppFile: () => { throw new Error('app.json: bad') },
+    }))
+    await expect(import('../host-lock.js')).resolves.toHaveProperty('acquireHostLock')
   })
 })

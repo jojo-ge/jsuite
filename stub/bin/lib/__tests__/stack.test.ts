@@ -1,7 +1,7 @@
 import type { DockerRun } from '../stack.js'
 import { describe, expect, it } from 'vitest'
 import { environmentEnv } from '../app.js'
-import { composeArgs, containerTestDatabaseUrl, labelListArgs, mainStackEnv, orbstackProblem } from '../stack.js'
+import { composeArgs, containerTestDatabaseUrl, labelListArgs, orbstackProblem, stackEnv } from '../stack.js'
 
 const app = { name: 'brain', portBase: 21000 }
 
@@ -38,7 +38,7 @@ describe('orbstackProblem', () => {
 
 describe('composeArgs', () => {
   it('names the app\'s project and its compose file, whatever folder it is in', () => {
-    expect(composeArgs('/x/brain-app/', app)).toEqual(['compose', '-p', 'brain', '-f', '/x/brain-app/docker-compose.yml', '--project-directory', '/x/brain-app'])
+    expect(composeArgs('/x/brain-app/', 'brain')).toEqual(['compose', '-p', 'brain', '-f', '/x/brain-app/docker-compose.yml', '--project-directory', '/x/brain-app'])
   })
 })
 
@@ -50,23 +50,29 @@ describe('labelListArgs', () => {
   })
 })
 
-describe('mainStackEnv', () => {
-  it('is environment 0\'s values, with the passwords .env holds', () => {
-    const env = mainStackEnv(app, 'POSTGRES_PASSWORD=p1\nPORT_APP=99999\n')
+describe('stackEnv', () => {
+  it('is the given environment\'s values, with the passwords .env holds', () => {
+    const env = stackEnv(app, 0, 'POSTGRES_PASSWORD=p1\nPORT_APP=99999\n')
     expect(env).toEqual(environmentEnv(app, 0, { POSTGRES_PASSWORD: 'p1' }))
     expect(env.PORT_APP).toBe('21000')
     expect(env.POSTGRES_PASSWORD).toBe('p1')
+  })
+
+  // The environment is the caller's StackContext's: nothing here pins 0.
+  it('follows the environment it is given', () => {
+    expect(stackEnv(app, 2, '')).toEqual(environmentEnv(app, 2))
+    expect(stackEnv(app, 2, '').PORT_APP).toBe('21020')
   })
 })
 
 describe('containerTestDatabaseUrl', () => {
   it('reaches the test database inside the compose network, as the stack names it', () => {
-    expect(containerTestDatabaseUrl(mainStackEnv(app, 'POSTGRES_TEST_PASSWORD=p2\n')))
+    expect(containerTestDatabaseUrl(stackEnv(app, 0, 'POSTGRES_TEST_PASSWORD=p2\n')))
       .toBe('postgresql://brain_test:p2@db-test:5432/brain_test')
   })
 
   it('never hands the container .env\'s localhost URL', () => {
-    const env = mainStackEnv(app, '')
+    const env = stackEnv(app, 0, '')
     expect(env.DATABASE_URL_TEST).toContain('@localhost:')
     expect(containerTestDatabaseUrl(env)).not.toContain('localhost')
   })

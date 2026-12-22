@@ -39,7 +39,7 @@ const filtered = isFilteredRun(extra)
 if (filtered)
   info('Filtered run: no lock taken.')
 else
-  await acquireSuiteLock('bin/test-be')
+  await acquireSuiteLock(ctx, 'bin/test-be')
 
 // Every container step runs under the idle watchdog: one that prints nothing for
 // the idle limit is stopped and named, and the run exits 124 (bin/lib/hung-suite.ts).

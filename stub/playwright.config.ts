@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { defineConfig, devices } from '@playwright/test'
-import { checkoutE2eDatabase } from './bin/lib/e2e.js'
+import { stackContext } from './bin/lib/docker.js'
+import { hostE2eDatabase } from './bin/lib/e2e.js'
 import { E2E_BUILD_DIR, E2E_BUILD_DIR_ENV } from './shared/e2e-build-dir'
 
 // The dev server's port, which `bin/test-e2e` picks free for every run. There
@@ -12,12 +13,13 @@ if (!process.env.PW_PORT)
 const PORT = Number(process.env.PW_PORT)
 const BASE_URL = `http://localhost:${PORT}`
 
-// E2E runs on the host; its database is the E2E one in the main stack's test
-// database server, on the block's dbTest port, worked out from app.json and
-// `.env` (bin/lib/e2e.ts). `bin/test-e2e` makes that database and hands its URL
-// over as PW_DATABASE_URL.
+// E2E runs on the host; its database is the E2E one in the checkout's stack's
+// test database server, on the block's dbTest port: the stack is this
+// checkout's StackContext (bin/lib/docker.ts), which alone says which
+// environment it is, and bin/lib/e2e.ts names the database in it.
+// `bin/test-e2e` makes that database and hands its URL over as PW_DATABASE_URL.
 const TEST_DB_URL = process.env.PW_DATABASE_URL
-  ?? checkoutE2eDatabase(fileURLToPath(new URL('.', import.meta.url))).url
+  ?? hostE2eDatabase(stackContext(fileURLToPath(new URL('.', import.meta.url)))).url
 
 // On the host, let Playwright use its own bundled browser. Only pin an
 // executable when one is provided (a system Chromium in CI, say).

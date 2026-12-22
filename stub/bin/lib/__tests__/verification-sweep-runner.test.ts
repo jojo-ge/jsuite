@@ -42,7 +42,7 @@ function fakeSuite(name: string): string {
     `echo ${name} >> "$SPEC_DIR/ran"`,
     `echo "$*" > "$SPEC_DIR/args-${name}"`,
     `[ -f "${machineLockFor(app)}.owner" ] && echo machine >> "$SPEC_DIR/held-${name}"`,
-    `[ -f "${slotLockFor(app, null)}.owner" ] && echo slot >> "$SPEC_DIR/held-${name}"`,
+    `[ -f "${slotLockFor(app, 0)}.owner" ] && echo slot >> "$SPEC_DIR/held-${name}"`,
     `echo "skip=$${skipLocksVarFor(app)}" >> "$SPEC_DIR/held-${name}"`,
     `case "\${FAKE_${upper}:-pass}" in`,
     `  pass) echo "${name} ok" ;;`,
@@ -145,7 +145,7 @@ describe('bin/verification-sweep', () => {
       expect(held(suite.name), suite.name).toEqual(['machine', 'slot', 'skip=1'])
     // Both are released when the sweep ends.
     expect(fs.existsSync(`${machineLockFor(app)}.owner`)).toBe(false)
-    expect(fs.existsSync(`${slotLockFor(app, null)}.owner`)).toBe(false)
+    expect(fs.existsSync(`${slotLockFor(app, 0)}.owner`)).toBe(false)
   }, RUN_TIMEOUT_MS)
 
   it('refuses a stale install before any lock or suite, with the line that says how to fix it', () => {
@@ -193,7 +193,7 @@ describe('bin/verification-sweep --light', () => {
     expect(sweep(['--light', '--since', 'abc1234'], { FAKE_SCAN: changed(SOURCES), FAKE_RELATED: RELATED }).status).toBe(0)
     for (const suite of ['check', 'unit', 'be', 'fe'])
       expect(held(suite), suite).toEqual(['slot', 'skip=1'])
-    expect(fs.existsSync(`${slotLockFor(app, null)}.owner`)).toBe(false)
+    expect(fs.existsSync(`${slotLockFor(app, 0)}.owner`)).toBe(false)
   }, RUN_TIMEOUT_MS)
 
   it('reports a suite with no related test as skipped, in a green verdict, and reads the default base with no --since', () => {
@@ -247,6 +247,6 @@ describe('bin/verification-sweep --light', () => {
     expect(run.stdout).toContain('The related spec files could not be listed.')
     expect(run.stdout).toContain('Error: vitest did not load')
     expect(run.lastLine?.trim()).toBe('No suite ran.')
-    expect(fs.existsSync(`${slotLockFor(app, null)}.owner`)).toBe(false)
+    expect(fs.existsSync(`${slotLockFor(app, 0)}.owner`)).toBe(false)
   }, RUN_TIMEOUT_MS)
 })

@@ -135,7 +135,7 @@ describe('bin/test-be', () => {
 
   // A full run queues on the machine's lock, then the slot's; a narrowed one takes none.
   it('takes the suite lock for a full run only', () => {
-    expect(runner).toMatch(/const filtered = isFilteredRun\(extra\)\s+if \(filtered\)\s+info\([^)]*\)\s+else\s+await acquireSuiteLock\('bin\/test-be'\)/)
+    expect(runner).toMatch(/const filtered = isFilteredRun\(extra\)\s+if \(filtered\)\s+info\([^)]*\)\s+else\s+await acquireSuiteLock\(ctx, 'bin\/test-be'\)/)
     expect(runner).not.toMatch(/acquireHostLock/)
   })
 })
@@ -155,7 +155,7 @@ describe('bin/test-fe', () => {
   // A full run queues on the machine's lock, then the slot's, on the project's own
   // worker count; a narrowed one takes neither lock and runs on the filtered cap.
   it('takes the suite lock for a full run only', () => {
-    expect(runner).toMatch(/const filtered = isFilteredRun\(extra\)\s+if \(filtered\)\s+info\(.*\)\s+else\s+await acquireSuiteLock\('bin\/test-fe'\)/)
+    expect(runner).toMatch(/const filtered = isFilteredRun\(extra\)\s+if \(filtered\)\s+info\(.*\)\s+else\s+await acquireSuiteLock\(ctx, 'bin\/test-fe'\)/)
     expect(runner).not.toMatch(/acquireHostLock/)
     expect(runner).toMatch(/env: workerEnv\(filtered \? FILTERED_FE_WORKERS : null\)/)
   })
@@ -199,10 +199,12 @@ describe('runWatchedInApp', () => {
 
   const ctx = (): StackContext => ({
     app: { name: 'brain', portBase: 21000 },
+    environment: 0,
     projectName: 'brain',
     projectDir: dir,
     compose: ['compose', '-p', 'brain'],
     env: { ...process.env, PATH: `${dir}:${savedPath}` },
+    testDatabaseUrl: 'postgresql://brain_test:brain_test@localhost:21002/brain_test',
   })
   const calls = () => fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n').map(line => line.trim())
   const text = () => printed.join('\n').replace(/\x1B\[[0-9;]*m/g, '')

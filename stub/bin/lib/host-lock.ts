@@ -5,8 +5,10 @@
  * by side.
  *
  * The slot's lock (`acquireHostLock`) is for `check`: lint and typecheck keep
- * about one core busy, so each slot may run one. The main checkout is slot 0,
- * and a sandbox takes the lock of the slot it was cut in, so one project's
+ * about one core busy, so each slot may run one. Whose lock it is follows the
+ * caller's StackContext's `environment` (docker.ts), the one place that says
+ * which environment a checkout is: the main stack's is environment 0's, and a
+ * sandbox takes the lock of the slot it was cut in, so one project's
  * sandboxes queue among themselves. `verification-sweep --light` takes it too,
  * and it alone: `check` and filtered specs, never a whole suite.
  *
@@ -28,19 +30,20 @@
  *
  * There is one machine lock per app and no setting for others: to share a
  * lock with another app later, change the path below.
+ *
+ * The module reads nothing at import: the app and the environment come with
+ * the caller's context, so a bad app.json is refused by `activeStack` in one
+ * line, not thrown as a stack trace when this module loads.
  */
 import type { Socket } from 'node:net'
+import type { StackContext } from './docker.js'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
-import { nameProblem, readAppFile } from './app.js'
+import { nameProblem } from './app.js'
 
-/** The checkout this module belongs to: `bin/lib/` is two levels below it. */
-const CHECKOUT = fileURLToPath(new URL('../..', import.meta.url))
-
-/** This app's name, from app.json. */
-const APP = readAppFile(CHECKOUT).name
+/** What the locks need of the stack a run is for: the app's name, and which environment it is. */
+export type LockStack = Pick<StackContext, 'app' | 'environment'>
 
 function checkedName(app: string): string {
   const problem = nameProblem(app)
@@ -49,25 +52,18 @@ function checkedName(app: string): string {
   return app
 }
 
-/** The machine lock of the app named `app`. */
+/** The machine lock of the app named `app`: the one lock every slot's whole-suite runs of it share. */
 export const machineLockFor = (app: string): string => `/tmp/${checkedName(app)}-verify-machine.lock`
-/** The lock file of one of `app`'s slots; null is the main checkout, slot 0. */
-export const slotLockFor = (app: string, slot: number | null): string => `/tmp/${checkedName(app)}-verify-slot-${slot ?? 0}.lock`
+/** The slot's lock file of `app`'s environment `environment`: 0 is the main stack, 1 to 4 the slots. */
+export const slotLockFor = (app: string, environment: number): string => `/tmp/${checkedName(app)}-verify-slot-${environment}.lock`
 /** The variable that, set to 1, skips `app`'s locks: its name in capitals, then `_NO_HOST_LOCK`. */
 export const skipLocksVarFor = (app: string): string => `${checkedName(app).toUpperCase()}_NO_HOST_LOCK`
-
-/** The one lock every slot's whole-suite runs of this app share. */
-export const MACHINE_LOCK_FILE = machineLockFor(APP)
-/** The lock file of one of this app's slots; null is the main checkout, slot 0. */
-export const lockFileFor = (slot: number | null): string => slotLockFor(APP, slot)
-/** The variable that skips this app's locks. */
-export const SKIP_LOCKS_VAR = skipLocksVarFor(APP)
 
 export type LockStrategy = 'flock' | 'excl'
 export interface HostLockOptions {
   /**
-   * Defaults to the lock of the main checkout, slot 0: the only environment
-   * this app has so far. A spec names a file of its own here.
+   * Defaults to the lock of the stack's environment (`slotLockFor`). A spec
+   * names a file of its own here.
    */
   file?: string
   /** What the queue lines call the lock. Defaults to "verify lock". */
@@ -123,11 +119,15 @@ async function viaExcl(file: string, onWait: () => void): Promise<() => void> {
   }
 }
 
-/** Take one lock, the slot's unless `file` names another, waiting behind any holder. Released by the returned function, on exit, and on a signal. */
-export async function acquireHostLock(cmd: string, opts: HostLockOptions = {}): Promise<() => void> {
-  if ((opts.env ?? process.env)[SKIP_LOCKS_VAR] === '1')
+/**
+ * Take one lock, the slot's of the stack's environment unless `file` names
+ * another, waiting behind any holder. Released by the returned function, on
+ * exit, and on a signal.
+ */
+export async function acquireHostLock(stack: LockStack, cmd: string, opts: HostLockOptions = {}): Promise<() => void> {
+  if ((opts.env ?? process.env)[skipLocksVarFor(stack.app.name)] === '1')
     return () => {}
-  const file = opts.file ?? lockFileFor(null)
+  const file = opts.file ?? slotLockFor(stack.app.name, stack.environment)
   const name = opts.name ?? 'verify lock'
   const log = opts.log ?? ((line: string) => console.log(`  ${line}`))
   const start = Date.now()
@@ -148,7 +148,7 @@ export async function acquireHostLock(cmd: string, opts: HostLockOptions = {}): 
 }
 
 export interface SuiteLockOptions extends Omit<HostLockOptions, 'name'> {
-  /** For the lock module's own spec only, so it never queues behind a real run: defaults to `MACHINE_LOCK_FILE`. */
+  /** For the lock module's own spec only, so it never queues behind a real run: defaults to the app's `machineLockFor`. */
   machineFile?: string
 }
 
@@ -156,9 +156,9 @@ export interface SuiteLockOptions extends Omit<HostLockOptions, 'name'> {
  * The locks of a whole test suite: the machine's, then the slot's. A suite queued behind
  * another slot's suite holds no slot lock meanwhile, so its own slot's `check` runs go on.
  */
-export async function acquireSuiteLock(cmd: string, opts: SuiteLockOptions = {}): Promise<() => void> {
+export async function acquireSuiteLock(stack: LockStack, cmd: string, opts: SuiteLockOptions = {}): Promise<() => void> {
   const { machineFile, ...slotOpts } = opts
-  const machine = await acquireHostLock(cmd, { ...slotOpts, file: machineFile ?? MACHINE_LOCK_FILE, name: 'machine\'s suite lock' })
-  const slot = await acquireHostLock(cmd, slotOpts)
+  const machine = await acquireHostLock(stack, cmd, { ...slotOpts, file: machineFile ?? machineLockFor(stack.app.name), name: 'machine\'s suite lock' })
+  const slot = await acquireHostLock(stack, cmd, slotOpts)
   return () => { slot(); machine() }
 }

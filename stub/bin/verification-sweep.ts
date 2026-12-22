@@ -10,7 +10,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { hostChanges } from './lib/changed-files.js'
 import { activeStack, suiteTagVarFor } from './lib/docker.js'
-import { acquireHostLock, acquireSuiteLock, SKIP_LOCKS_VAR } from './lib/host-lock.js'
+import { acquireHostLock, acquireSuiteLock, skipLocksVarFor } from './lib/host-lock.js'
 import { formatElapsed, HUNG_EXIT, hungAfter, hungLine, suiteIdleMs } from './lib/hung-suite.js'
 import { spawnWatched } from './lib/idle-watchdog.js'
 import { listRelatedTests, RELATED_PROJECTS, relatedSources } from './lib/related-tests.js'
@@ -193,7 +193,7 @@ console.log()
 // waits on a lock. The tag names the suite's processes in the container, for
 // the kill after a hang.
 function envFor(pass: Pass, suite: Suite, tag: string): NodeJS.ProcessEnv {
-  return { ...process.env, [SKIP_LOCKS_VAR]: '1', [suiteTagVarFor(app)]: tag, ...besideEnv(suite, pass.beside.has(suite.name)) }
+  return { ...process.env, [skipLocksVarFor(app)]: '1', [suiteTagVarFor(app)]: tag, ...besideEnv(suite, pass.beside.has(suite.name)) }
 }
 
 // A suite runs in a process group of its own (idle-watchdog.ts), so the terminal's
@@ -351,7 +351,7 @@ async function runEverySuite(pass: Pass): Promise<SuiteResult[]> {
 // whole suite, so it takes the slot's lock alone, as `check` does: it never
 // queues behind another checkout's full suite.
 const { pass, results } = await runPreflightedSweep(ctx, planned.candidates, {
-  acquireLock: () => opts.light ? acquireHostLock('bin/verification-sweep --light') : acquireSuiteLock('bin/verification-sweep'),
+  acquireLock: () => opts.light ? acquireHostLock(ctx, 'bin/verification-sweep --light') : acquireSuiteLock(ctx, 'bin/verification-sweep'),
   runSuites: async () => {
     const pass = planned.plan()
     return { pass, results: await runEverySuite(pass) }

@@ -35,7 +35,7 @@ const filtered = isFilteredRun(extra)
 if (filtered)
   info(`Filtered run: no lock taken, on ${workerEnv(FILTERED_FE_WORKERS).VITEST_MAX_WORKERS} workers.`)
 else
-  await acquireSuiteLock('bin/test-fe')
+  await acquireSuiteLock(ctx, 'bin/test-fe')
 
 // The run goes through the idle watchdog: one that prints nothing for the idle limit is
 // stopped and named, and the run exits 124 (bin/lib/hung-suite.ts). A full run judges its

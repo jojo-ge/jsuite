@@ -18,10 +18,12 @@ import { SUITES } from '../verification-sweep.js'
 
 const main: StackContext = {
   app: { name: 'brain', portBase: 21000 },
+  environment: 0,
   projectName: 'brain',
   projectDir: '/code/brain',
   compose: ['compose', '-p', 'brain', '-f', '/code/brain/docker-compose.yml', '--project-directory', '/code/brain'],
   env: {},
+  testDatabaseUrl: 'postgresql://brain_test:brain_test@localhost:21002/brain_test',
 }
 
 const MATCH = '{"lockfile":"a","installed":"a"}'

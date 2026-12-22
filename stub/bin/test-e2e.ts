@@ -8,7 +8,7 @@ import process from 'node:process'
 import { activeStack } from './lib/docker.js'
 import { missingBrowsers, missingBrowsersMessage, parseDryRunLocations, parseProbeOutput, parseRunSelection, preflightVerdict, requiredBrowsers, selectProjects } from './lib/e2e-browsers.js'
 import { runPlaywrightSuite } from './lib/e2e-rerun.js'
-import { checkoutE2eDatabase, givenDatabase, prepareE2eDatabase } from './lib/e2e.js'
+import { givenDatabase, hostE2eDatabase, prepareE2eDatabase } from './lib/e2e.js'
 import { banner, fail, info, step, success, warn } from './lib/ui.js'
 
 banner('E2E Tests')
@@ -111,10 +111,10 @@ catch (error) {
   warn(`The browser check could not run, so it is skipped: ${error instanceof Error ? error.message : String(error)}`)
 }
 
-// The run's own database in the test database server: `<app>_test_e2e`, on the
-// block's dbTest port (bin/lib/e2e.ts). A caller's own PW_DATABASE_URL is used
-// as given, and its database must exist.
-const own = process.env.PW_DATABASE_URL ? givenDatabase(process.env.PW_DATABASE_URL) : checkoutE2eDatabase(runDir)
+// The run's own database in the stack's test database server: `<app>_test_e2e`,
+// on the dbTest port of the environment `ctx` is (bin/lib/e2e.ts). A caller's
+// own PW_DATABASE_URL is used as given, and its database must exist.
+const own = process.env.PW_DATABASE_URL ? givenDatabase(process.env.PW_DATABASE_URL) : hostE2eDatabase(ctx)
 // Named by its database and port alone: the URL carries the test password.
 info(`Test DB: ${own.name} on ${new URL(own.url).host}`)
 

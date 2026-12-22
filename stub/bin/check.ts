@@ -5,7 +5,7 @@ import { loadCheckGuards, runCheckGuards } from './lib/guard-registry.js'
 import { encodeIgnoredPaths, IGNORED_PATHS_ENV, listIgnoredPaths } from './lib/ignored-diagnostics.js'
 import { hostGit, lintRewriteMessage, runLintStep, snapshotDirtyFiles } from './lib/lint-rewrites.js'
 import { listTrackedFiles } from './lib/tracked-files.js'
-import { runInApp } from './lib/docker.js'
+import { activeStack, runInApp } from './lib/docker.js'
 import { acquireHostLock } from './lib/host-lock.js'
 import { assertInstallMatchesLockfile } from './lib/install-freshness.js'
 import { typecheckEnv } from './lib/typecheck.js'
@@ -52,8 +52,8 @@ assertInstallMatchesLockfile()
 // The container steps below hold the slot's verify lock, and a slot runs one of those at a time:
 // bin/lib/host-lock.ts queues this behind any other check of the slot. The slot's lock only,
 // never the machine's: lint and typecheck keep about one core busy, while the machine's lock
-// is for whole test suites.
-await acquireHostLock('bin/check')
+// is for whole test suites. Which slot is the stack's environment (bin/lib/docker.ts).
+await acquireHostLock(activeStack(), 'bin/check')
 
 banner('Lint & Typecheck')
 // eslint --fix with a content cache in the container's node_modules, keyed by the

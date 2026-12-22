@@ -1,13 +1,12 @@
-import fs from 'node:fs'
-import path from 'node:path'
+import type { StackContext } from './docker.js'
 import pg from 'pg'
-import { environmentEnv, readAppFile } from './app.js'
-import { parseEnv } from './env-text.js'
 
 /**
  * Where `bin/test-e2e` points the browser suite: a database of its own in the
- * main stack's test database server, the one `db-test` publishes on the
- * block's `dbTest` port. Everything but the database work is pure.
+ * stack's test database server, the one `db-test` publishes on the block's
+ * `dbTest` port. Which stack that is — which environment — is the caller's
+ * StackContext's (docker.ts), never decided here. Everything but the database
+ * work is pure.
  */
 
 /**
@@ -38,16 +37,15 @@ export function e2eDatabaseUrl(testDbUrl: string): { url: string, name: string }
 }
 
 /**
- * Pure. The test database as a process on the host reaches it — the main
- * stack's `DATABASE_URL_TEST`, worked out from app.json as `./<app> env`
- * writes it (`environmentEnv`): `localhost` on the block's `dbTest` port, the
+ * Pure. The stack's test database as a process on the host reaches it — the
+ * context's `testDatabaseUrl`, which `mainStackContext` works out from app.json
+ * for its environment: `localhost` on the block's `dbTest` port, the
  * `<app>_test` user and database, the password `.env` holds — and the E2E
  * database beside it. The browser and the dev server both run on the host, so
  * neither takes the container's `db-test:5432`.
  */
-export function hostE2eDatabase(appFile: { name: string, portBase: number }, envText: string): E2eDatabase {
-  const server = environmentEnv(appFile, 0, parseEnv(envText)).DATABASE_URL_TEST!
-  return { server, ...e2eDatabaseUrl(server) }
+export function hostE2eDatabase(ctx: Pick<StackContext, 'testDatabaseUrl'>): E2eDatabase {
+  return { server: ctx.testDatabaseUrl, ...e2eDatabaseUrl(ctx.testDatabaseUrl) }
 }
 
 /**
@@ -56,12 +54,6 @@ export function hostE2eDatabase(appFile: { name: string, portBase: number }, env
  */
 export function givenDatabase(url: string): E2eDatabase {
   return { server: url, url, name: decodeURIComponent(new URL(url).pathname.replace(/^\//, '')) }
-}
-
-/** `hostE2eDatabase` for the checkout at `root`: its app.json and `.env`. */
-export function checkoutE2eDatabase(root: string): E2eDatabase {
-  const envFile = path.join(root, '.env')
-  return hostE2eDatabase(readAppFile(root), fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '')
 }
 
 /**
