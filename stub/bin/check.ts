@@ -70,7 +70,9 @@ if (lint.rewritten.length > 0)
 if (lint.status !== 0)
   process.exit(lint.status)
 // The Nuxt pass covers app/, server/, layers/ and test/nuxt/ only. The second
-// pass reaches the rest of test/ and bin/ — see tsconfig.test.json.
+// pass reaches the rest of test/ and bin/ — see tsconfig.test.json — and the
+// third the Playwright specs and their config, with the `dom` lib
+// (tsconfig.e2e.json).
 // The Nuxt pass is `nuxi typecheck` rebuilt in bin/lib/nuxt-typecheck.ts:
 // nuxi itself exits 0 when vue-tsc dies of a heap OOM, which passes the gate
 // unchecked. Every pass runs with the raised heap of typecheckEnv().
@@ -80,5 +82,6 @@ const typecheck = { env: typecheckEnv() }
 const ignored = encodeIgnoredPaths(listIgnoredPaths(git))
 runInApp('pnpm', ['exec', 'tsx', 'bin/lib/nuxt-typecheck.ts'], { env: { ...typecheck.env, [IGNORED_PATHS_ENV]: ignored } })
 runInApp('pnpm', ['exec', 'vue-tsc', '--noEmit', '-p', 'tsconfig.test.json'], typecheck)
+runInApp('pnpm', ['exec', 'vue-tsc', '--noEmit', '-p', 'tsconfig.e2e.json'], typecheck)
 console.log()
 success('Lint and typecheck passed!')

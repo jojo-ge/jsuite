@@ -1,0 +1,18 @@
+// Playwright specs get their own pass: `page.evaluate` callbacks run in the
+// browser, so they need the `dom` lib — which cannot simply be added to
+// tsconfig.test.json, since `dom` and the `webworker` lib the server config
+// carries declare the same globals and collide. Everything else (aliases,
+// strictness, the Nitro ambient globals) is inherited. `bin/check` runs it as
+// its third typecheck pass.
+{
+  "extends": "./tsconfig.test.json",
+  "compilerOptions": {
+    "lib": ["esnext", "dom", "dom.iterable"]
+  },
+  "include": [
+    "./.nuxt/types/nitro-nuxt.d.ts",
+    "./.nuxt/types/nitro.d.ts",
+    "./test/playwright/**/*",
+    "./playwright.config.ts"
+  ]
+}

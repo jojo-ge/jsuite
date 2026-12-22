@@ -142,6 +142,8 @@ adds it.
 ./stubapp test-be test/server/routes/notes.test.ts   # one spec, or `-t "creates a note"`
 ./stubapp test-fe                            # the frontend suite, in a Nuxt environment
 ./stubapp test-fe test/nuxt/note-page.test.ts   # one spec, or `-t "starts from the note as read"`
+./stubapp test-e2e                           # the Playwright suite, in Chromium on the host
+./stubapp test-e2e test/playwright/notes.spec.ts   # one spec; any other Playwright argument (`--grep`, `--headed`) goes through too
 ```
 
 `test-unit` runs vitest's `unit` project (`vitest.config.ts`): plain-node
@@ -186,6 +188,28 @@ stopped, what it left in the container is killed, and the run ends with
 `be hung after <where it got to>: it printed nothing for … and was killed`
 and exit 124 (`bin/lib/hung-suite.ts`).
 
+`test-e2e` runs Playwright on the host, in Chromium alone: there is no WebKit
+project, and `pnpm test:e2e:install` installs Chromium, once per host. Before
+anything else it asks Playwright which browser the run launches and whether it
+is on disk, and stops with the install command when it is not
+(`bin/lib/e2e-browsers.ts`). The app under test is a host `pnpm dev` on a free
+port, which Playwright starts and builds into `.cache/nuxt-e2e`, so it never
+rewrites the `.nuxt/` the container's suites read (`shared/e2e-build-dir.ts`).
+Its database is `stubapp_test_e2e` in the main stack's test database server,
+on `localhost` at the block's test database port (`bin/lib/e2e.ts`): its own,
+so it runs beside `test-be`; `up` comes first. The runner makes it when it is
+missing and empties its schema, and the global setup pushes the schema again.
+Each spec starts from an empty database (`truncateDb`, `test/server/setup.ts`)
+and makes its rows through the backend suite's factories (`seed` in
+`test/playwright/fixtures.ts`); nobody signs in. `test-e2e` takes no lock in
+any form.
+
+A full run judges its own failures: when it fails, the spec files that failed
+rerun once, one at a time, and only a file that failed alone fails the run; a
+file that passed alone is a load flake, listed and forgiven
+(`bin/lib/e2e-rerun.ts`, `bin/lib/judged-run.ts`, `bin/lib/rerun-verdicts.ts`).
+A narrowed run (a spec, `--grep`, `--project`) runs once, as given.
+
 ## Check
 
 ```bash
@@ -208,7 +232,8 @@ and exit 124 (`bin/lib/hung-suite.ts`).
    read the rewrite, keep it, and run `check` again.
 5. **The typecheck**, in the app container: the Nuxt pass over `app/`,
    `server/`, `layers/` and `test/nuxt/`, then `tsconfig.test.json` over the
-   rest of `test/` and `bin/`.
+   rest of `test/` and `bin/`, then `tsconfig.e2e.json` over the Playwright
+   specs and their config, with the browser's `dom` types.
 
 The guards so far, each a file in `bin/lib/` whose header says what it
 refuses, and, for a guard with a register, what the register keeps:

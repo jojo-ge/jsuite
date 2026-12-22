@@ -74,6 +74,57 @@ export async function cleanDb() {
   })
 }
 
+/** How long {@link truncateDb} tries for its locks, by default, before it gives up. */
+const TRUNCATE_LOCK_DEADLINE_MS = 15_000
+/** The pause between two of {@link truncateDb}'s tries for its locks. */
+const TRUNCATE_LOCK_RETRY_MS = 20
+
+/**
+ * The clean for a database other sessions are writing to: one
+ * `TRUNCATE … CASCADE` over the same root tables as {@link cleanDb}. It takes
+ * an exclusive lock on every table it empties, so it waits for a request in
+ * flight and no row written beside it survives. The Playwright fixture runs it
+ * before every spec, while the E2E dev server holds connections.
+ *
+ * It takes all its locks, or none. A bare `TRUNCATE` locks its tables one at a
+ * time and waits at each one held, keeping the ones it has; a request still in
+ * flight from the previous spec that locks the same tables in another order
+ * then holds what the clean waits for while waiting for what the clean holds,
+ * and Postgres kills one side with `deadlock detected`. Here one
+ * `LOCK TABLE … NOWAIT` asks for every table in one transaction. When a reader
+ * holds one, the lock fails at once, the transaction rolls back and lets go of
+ * the rest, and the clean tries again a moment later. It never waits while it
+ * holds a lock, so it cannot be one side of a deadlock. A reader that keeps a
+ * lock past `lockDeadlineMs` fails the clean with the lock error.
+ */
+export async function truncateDb({ lockDeadlineMs = TRUNCATE_LOCK_DEADLINE_MS } = {}) {
+  const d = getTestDb()
+  const deadline = Date.now() + lockDeadlineMs
+  for (;;) {
+    try {
+      await d.transaction(async (tx) => {
+        const tables = await reachFromRoots(tx)
+        if (!tables.length)
+          return
+        await tx.execute(sql.raw(`LOCK TABLE ${tables.join(', ')} IN ACCESS EXCLUSIVE MODE NOWAIT`))
+        await tx.execute(sql.raw(`TRUNCATE TABLE ${tables.join(', ')} CASCADE`))
+      })
+      return
+    }
+    catch (error) {
+      if (!isLockNotAvailable(error) || Date.now() >= deadline)
+        throw error
+      await new Promise(resolve => setTimeout(resolve, TRUNCATE_LOCK_RETRY_MS))
+    }
+  }
+}
+
+/** Postgres' `lock_not_available` (55P03), which `NOWAIT` raises; drizzle wraps it in `cause`. */
+export function isLockNotAvailable(error: unknown) {
+  const code = (e: unknown) => (e as { code?: unknown } | null)?.code
+  return code(error) === '55P03' || code((error as { cause?: unknown } | null)?.cause) === '55P03'
+}
+
 /**
  * The root tables and every table with a foreign-key path to one of them,
  * read from the catalogue. `regclass::text` quotes a name that needs it.
