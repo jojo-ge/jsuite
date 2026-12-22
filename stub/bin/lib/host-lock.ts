@@ -7,7 +7,8 @@
  * The slot's lock (`acquireHostLock`) is for `check`: lint and typecheck keep
  * about one core busy, so each slot may run one. The main checkout is slot 0,
  * and a sandbox takes the lock of the slot it was cut in, so one project's
- * sandboxes queue among themselves.
+ * sandboxes queue among themselves. `verification-sweep --light` takes it too,
+ * and it alone: `check` and filtered specs, never a whole suite.
  *
  * A whole test suite (a full `test-be` or `test-fe`, `verification-sweep`)
  * takes the machine's lock first, then the slot's (`acquireSuiteLock`). The

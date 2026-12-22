@@ -1,5 +1,5 @@
 import type { ChangeScan } from '../changed-files.js'
-import type { SweepPlan } from '../verification-sweep.js'
+import type { LightTests, SweepPlan } from '../verification-sweep.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,11 +7,11 @@ import { describe, expect, it } from 'vitest'
 import { formatVerdicts, RERUN_MARKER } from '../rerun-verdicts.js'
 import { HUNG_EXIT, hungLine } from '../hung-suite.js'
 import { SUITE_NAMES } from '../suite-selection.js'
-import { besideEnv, describeStages, extractFailures, failedNames, FALLBACK_TAIL_LINES, needsChangeScan, ownHang, parseSweepArgs, planStages, planSweep, rerunCommand, rerunVerdicts, selectionNotice, STAGES, SUITES, SWEEP_IDLE_MARGIN_MS, sweepExitCode, USAGE } from '../verification-sweep.js'
+import { besideEnv, changedE2eSpecs, describeStages, E2E_SPEC_FOLDER, e2eSpecFilter, extractFailures, failedNames, FALLBACK_TAIL_LINES, LIGHT_STAGES, lightCandidates, needsChangeScan, ownHang, parseSweepArgs, planLight, planStages, planSweep, rerunCommand, rerunVerdicts, selectionNotice, STAGES, SUITES, SWEEP_IDLE_MARGIN_MS, sweepExitCode, USAGE } from '../verification-sweep.js'
 
 describe('parseSweepArgs', () => {
   it('defaults to every suite, failure lines only, quiet', () => {
-    expect(parseSweepArgs([])).toEqual({ only: null, skip: [], all: false, since: null, details: false, verbose: false, serial: false, help: false })
+    expect(parseSweepArgs([])).toEqual({ only: null, skip: [], all: false, light: false, since: null, details: false, verbose: false, serial: false, help: false })
   })
 
   it('reads --serial, and names it in --help', () => {
@@ -23,6 +23,22 @@ describe('parseSweepArgs', () => {
     expect(parseSweepArgs(['--all'])).toMatchObject({ all: true })
     expect(parseSweepArgs(['--since', 'proj/app-1-x']).since).toBe('proj/app-1-x')
     expect(parseSweepArgs(['--since=HEAD~3']).since).toBe('HEAD~3')
+  })
+
+  it('reads --light, with --since and without it, and beside --only and --skip', () => {
+    expect(parseSweepArgs(['--light', '--since', 'abc1234'])).toMatchObject({ light: true, since: 'abc1234' })
+    expect(parseSweepArgs(['--light'])).toMatchObject({ light: true, since: null })
+    expect(parseSweepArgs(['--light', '--only', 'be', '--skip=check'])).toMatchObject({ light: true, only: ['be'], skip: ['check'] })
+  })
+
+  it('says in --help what --light with no --since does: one thing, the default branch\'s merge base', () => {
+    expect(USAGE).toContain('--light with no --since reads the changes since the merge base')
+    expect(USAGE).toContain('with the default branch, as the selection does')
+  })
+
+  it('rejects --light beside --all, in either order', () => {
+    expect(() => parseSweepArgs(['--light', '--all'])).toThrow('--all and --light cannot be combined')
+    expect(() => parseSweepArgs(['--all', '--light', '--since', 'x'])).toThrow('--all and --light cannot be combined')
   })
 
   it('rejects --since with no ref, or with a flag where the ref goes', () => {
@@ -127,6 +143,18 @@ describe('planStages', () => {
   it('gives one lane in sweep order under --serial', () => {
     expect(names(planStages(SUITES, true))).toEqual([[['unit', 'check', 'be', 'fe', 'e2e']]])
     expect(planStages([], true)).toEqual([])
+  })
+
+  it('runs a light sweep\'s check first, then unit, alone, then the same three lanes', () => {
+    expect(names(planStages(SUITES, false, LIGHT_STAGES))).toEqual([[['check', 'unit']], [['fe'], ['be'], ['e2e']]])
+    expect(LIGHT_STAGES.flat(2).toSorted()).toEqual(SUITES.map(s => s.name).toSorted())
+    expect(names(planStages(pick('check', 'be'), false, LIGHT_STAGES))).toEqual([[['check']], [['be']]])
+    expect(USAGE).toContain('check then unit, then fe | be | e2e')
+  })
+
+  it('keeps a light sweep\'s check first under --serial, then the rest in sweep order', () => {
+    expect(names(planStages(SUITES, true, LIGHT_STAGES))).toEqual([[['check', 'unit', 'be', 'fe', 'e2e']]])
+    expect(names(planStages(pick('unit', 'fe', 'e2e'), true, LIGHT_STAGES))).toEqual([[['unit', 'fe', 'e2e']]])
   })
 
   it('says the stages in words', () => {
@@ -401,9 +429,161 @@ describe('extractFailures: fallback', () => {
 
 describe('needsChangeScan', () => {
   it('reads git only when the selector may decide', () => {
-    expect(needsChangeScan({ only: null, all: false })).toBe(true)
-    expect(needsChangeScan({ only: null, all: true })).toBe(false)
-    expect(needsChangeScan({ only: ['be'], all: false })).toBe(false)
+    expect(needsChangeScan({ only: null, all: false, light: false })).toBe(true)
+    expect(needsChangeScan({ only: null, all: true, light: false })).toBe(false)
+    expect(needsChangeScan({ only: ['be'], all: false, light: false })).toBe(false)
+  })
+
+  it('always reads git for a light sweep, --only or not', () => {
+    expect(needsChangeScan({ only: null, all: false, light: true })).toBe(true)
+    expect(needsChangeScan({ only: ['be'], all: false, light: true })).toBe(true)
+  })
+})
+
+describe('changedE2eSpecs', () => {
+  const all = () => true
+
+  it('keeps the Playwright spec files among the changed files, sorted, once each', () => {
+    expect(changedE2eSpecs([
+      'test/playwright/notes.spec.ts',
+      'test/playwright/a/login.test.ts',
+      'test/playwright/notes.spec.ts',
+      'app/pages/index.vue',
+      'server/services/note.service.ts',
+    ], all)).toEqual(['test/playwright/a/login.test.ts', 'test/playwright/notes.spec.ts'])
+  })
+
+  it('takes no spec for a source change alone, whatever the source', () => {
+    expect(changedE2eSpecs(['app/pages/index.vue', 'server/routes/api/notes/index.get.ts', 'playwright.config.ts'], all)).toEqual([])
+  })
+
+  it('leaves out what is under the folder and is no spec: a fixture, the global setup', () => {
+    expect(changedE2eSpecs(['test/playwright/fixtures.ts', 'test/playwright/global-setup.ts'], all)).toEqual([])
+    // A spec of another runner is no Playwright spec.
+    expect(changedE2eSpecs(['test/nuxt/notes-page.test.ts', 'test/server/routes/notes.test.ts'], all)).toEqual([])
+  })
+
+  it('leaves out a deleted spec, and takes a renamed one under its new path', () => {
+    const exists = (file: string) => file !== 'test/playwright/gone.spec.ts' && file !== 'test/playwright/old.spec.ts'
+    expect(changedE2eSpecs([
+      'test/playwright/gone.spec.ts',
+      { from: 'test/playwright/old.spec.ts', to: 'test/playwright/new.spec.ts' },
+    ], exists)).toEqual(['test/playwright/new.spec.ts'])
+  })
+
+  it('reads the folder playwright.config.ts names as its testDir', () => {
+    const config = fs.readFileSync(fileURLToPath(new URL('../../../playwright.config.ts', import.meta.url)), 'utf8')
+    expect(config).toContain(`testDir: '${E2E_SPEC_FOLDER}'`)
+    expect(config).not.toContain('testMatch')
+  })
+})
+
+describe('planLight', () => {
+  const none = { only: null, skip: [] }
+  const scan = (over: Partial<Extract<ChangeScan, { ok: true }>> = {}): Extract<ChangeScan, { ok: true }> => ({
+    ok: true,
+    branch: 'proj/app-18-x',
+    tipOf: [],
+    defaultBranch: 'master',
+    baseRef: 'abc1234',
+    base: '0123456789abcdef',
+    files: ['server/services/note.service.ts', 'app/utils/api-fetch.ts'],
+    ...over,
+  })
+  const tests = (over: Partial<LightTests> = {}): LightTests => ({ unit: [], be: [], fe: [], e2e: [], ...over })
+  const ran = (plan: SweepPlan) => Object.fromEntries(plan.fates.flatMap(f => f.run ? [[f.suite.name, f.args ?? 'whole']] : []))
+  const skips = (plan: SweepPlan) => plan.fates.flatMap(f => f.run ? [] : [`${f.suite.name}:${f.by}`])
+  const fate = (plan: SweepPlan, name: string) => plan.fates.find(f => f.suite.name === name)!
+
+  it('runs check whole, and in unit, be and fe only the spec files related to the changed files', () => {
+    const plan = planLight(none, scan(), tests({
+      unit: ['test/unit/failure.test.ts'],
+      be: ['test/server/services/note.service.test.ts'],
+      fe: ['test/nuxt/note-page.test.ts', 'test/nuxt/notes-page.test.ts'],
+    }))
+    expect(ran(plan)).toEqual({
+      check: 'whole',
+      unit: ['test/unit/failure.test.ts'],
+      be: ['test/server/services/note.service.test.ts'],
+      fe: ['test/nuxt/note-page.test.ts', 'test/nuxt/notes-page.test.ts'],
+    })
+    expect(plan.mode).toBe('the light check, from 2 changed file(s) since the merge base with abc1234 (012345678)')
+    expect(fate(plan, 'be').reason).toBe('1 spec file related to the changed files')
+    expect(fate(plan, 'fe').reason).toBe('2 spec files related to the changed files')
+    expect(fate(plan, 'check').reason).toBe('always runs, whole')
+  })
+
+  it('never runs a test suite whole: a suite the plan runs names its spec files', () => {
+    const plan = planLight(none, scan(), tests({ unit: ['a.test.ts'], be: ['b.test.ts'], fe: ['c.test.ts'], e2e: ['test/playwright/d.spec.ts'] }))
+    for (const f of plan.fates) {
+      if (f.run && f.suite.name !== 'check')
+        expect(f.args?.length, f.suite.name).toBeGreaterThan(0)
+    }
+  })
+
+  it('skips a suite with no related test, as a skip and with its reason', () => {
+    const plan = planLight(none, scan(), tests({ be: ['test/server/services/note.service.test.ts'] }))
+    expect(ran(plan)).toEqual({ check: 'whole', be: ['test/server/services/note.service.test.ts'] })
+    expect(skips(plan)).toEqual(['unit:related', 'fe:related', 'e2e:related'])
+    expect(fate(plan, 'unit').reason).toBe('no test is related to the changed files')
+    expect(fate(plan, 'e2e').reason).toBe('no E2E spec file was added or changed')
+  })
+
+  it('runs E2E only on the spec files that were themselves changed', () => {
+    const plan = planLight(none, scan({ files: ['test/playwright/notes.spec.ts', 'app/pages/index.vue'] }), tests({
+      fe: ['test/nuxt/notes-page.test.ts'],
+      e2e: changedE2eSpecs(['test/playwright/notes.spec.ts', 'app/pages/index.vue'], () => true),
+    }))
+    // Playwright reads a filter as a regular expression: each path is escaped to match itself alone.
+    expect(ran(plan).e2e).toEqual(['test/playwright/notes\\.spec\\.ts'])
+    expect(fate(plan, 'e2e').reason).toBe('1 spec file added or changed')
+  })
+
+  it('hands Playwright a filter that matches the spec file and no other, whatever its name holds', () => {
+    for (const file of ['test/playwright/notes.spec.ts', 'test/playwright/notes/[id].spec.ts', 'test/playwright/a+b (copy).spec.ts']) {
+      const filter = new RegExp(e2eSpecFilter(file))
+      expect(filter.test(`/code/brain/${file}`), file).toBe(true)
+    }
+    expect(new RegExp(e2eSpecFilter('test/playwright/notes.spec.ts')).test('test/playwright/notesXspec.ts')).toBe(false)
+    // The vitest suites take a path as it is: vitest matches a filter as text.
+    expect(planLight(none, scan(), tests({ fe: ['app/pages/[id].test.ts'] })).fates.find(f => f.suite.name === 'fe')).toMatchObject({ args: ['app/pages/[id].test.ts'] })
+  })
+
+  it('runs no E2E for a source change alone', () => {
+    const files = ['app/pages/index.vue', 'server/services/note.service.ts']
+    const plan = planLight(none, scan({ files }), tests({ fe: ['test/nuxt/notes-page.test.ts'], e2e: changedE2eSpecs(files, () => true) }))
+    expect(skips(plan)).toContain('e2e:related')
+  })
+
+  it('runs check alone when nothing changed, and says so: no whole suite stands in', () => {
+    const plan = planLight(none, scan({ files: [] }), tests())
+    expect(ran(plan)).toEqual({ check: 'whole' })
+    expect(skips(plan)).toEqual(['unit:related', 'be:related', 'fe:related', 'e2e:related'])
+    expect(fate(plan, 'be').reason).toBe('nothing changed since the merge base with abc1234 (012345678)')
+  })
+
+  it.each([
+    ['an integration branch', scan({ branch: 'proj/app-18-x' })],
+    ['the default branch', scan({ branch: 'master' })],
+    ['a detached HEAD at an integration tip', scan({ branch: null, tipOf: ['proj/app-18-x'] })],
+  ])('stays light on %s, where the selection would run every suite', (_, changes) => {
+    const plan = planLight(none, changes, tests({ be: ['b.test.ts'] }))
+    expect(plan.fullRun).toBeNull()
+    expect(ran(plan)).toEqual({ check: 'whole', be: ['b.test.ts'] })
+    expect(selectionNotice(plan)).toEqual({ level: 'info', text: `Selection: ${plan.mode}.` })
+  })
+
+  it('narrows to the suites --only names, and leaves out the ones --skip names', () => {
+    const related = tests({ unit: ['a.test.ts'], be: ['b.test.ts'], fe: ['c.test.ts'] })
+    const only = planLight({ only: ['be', 'fe', 'e2e'], skip: ['fe'] }, scan(), related)
+    expect(ran(only)).toEqual({ be: ['b.test.ts'] })
+    expect(skips(only)).toEqual(['unit:only', 'check:only', 'fe:skip', 'e2e:related'])
+    expect(ran(planLight({ only: null, skip: ['check'] }, scan(), related))).toEqual({ unit: ['a.test.ts'], be: ['b.test.ts'], fe: ['c.test.ts'] })
+  })
+
+  it('names the suites the flags leave, for the preflight, before any test is listed', () => {
+    expect(lightCandidates(none).map(s => s.name)).toEqual(['unit', 'check', 'be', 'fe', 'e2e'])
+    expect(lightCandidates({ only: ['e2e', 'be'], skip: ['be'] }).map(s => s.name)).toEqual(['e2e'])
   })
 })
 
@@ -567,5 +747,12 @@ describe('rerunCommand', () => {
     const line = rerunCommand('brain', [suite('unit'), suite('unit'), suite('e2e')])
     expect(line).toBe('./brain verification-sweep --only unit,e2e')
     expect(parseSweepArgs(line.split(' ').slice(2)).only).toEqual(['unit', 'e2e'])
+  })
+
+  it('keeps a light sweep\'s rerun light, with its --since, so it never reruns a whole suite', () => {
+    const line = rerunCommand('brain', [suite('fe'), suite('check')], { since: 'abc1234' })
+    expect(line).toBe('./brain verification-sweep --light --since abc1234 --only check,fe')
+    expect(parseSweepArgs(line.split(' ').slice(2))).toMatchObject({ light: true, since: 'abc1234', only: ['check', 'fe'] })
+    expect(rerunCommand('brain', [suite('be')], { since: null })).toBe('./brain verification-sweep --light --only be')
   })
 })

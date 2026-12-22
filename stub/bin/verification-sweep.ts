@@ -1,6 +1,7 @@
 #!/usr/bin/env -S pnpm exec tsx
+import type { ChangeScan } from './lib/changed-files.js'
 import type { WatchedChild } from './lib/idle-watchdog.js'
-import type { Suite, SuiteResult, SweepOptions } from './lib/verification-sweep.js'
+import type { Suite, SuiteResult, SweepOptions, SweepPlan } from './lib/verification-sweep.js'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -9,14 +10,15 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { hostChanges } from './lib/changed-files.js'
 import { activeStack, suiteTagVarFor } from './lib/docker.js'
-import { acquireSuiteLock, SKIP_LOCKS_VAR } from './lib/host-lock.js'
+import { acquireHostLock, acquireSuiteLock, SKIP_LOCKS_VAR } from './lib/host-lock.js'
 import { formatElapsed, HUNG_EXIT, hungAfter, hungLine, suiteIdleMs } from './lib/hung-suite.js'
 import { spawnWatched } from './lib/idle-watchdog.js'
+import { listRelatedTests, RELATED_PROJECTS, relatedSources } from './lib/related-tests.js'
 import { formatVerdicts } from './lib/rerun-verdicts.js'
 import { killTaggedInApp } from './lib/suite-tag.js'
 import { runPreflightedSweep } from './lib/sweep-preflight.js'
 import { banner, bold, cyan, dim, fail, gray, info, step, success, warn } from './lib/ui.js'
-import { besideEnv, describeStages, extractFailures, failedNames, needsChangeScan, ownHang, parseSweepArgs, planStages, planSweep, rerunCommand, rerunVerdicts, selectionNotice, SUITES, SWEEP_IDLE_MARGIN_MS, sweepExitCode, USAGE } from './lib/verification-sweep.js'
+import { besideEnv, changedE2eSpecs, describeStages, extractFailures, failedNames, LIGHT_STAGES, lightCandidates, needsChangeScan, ownHang, parseSweepArgs, planLight, planStages, planSweep, rerunCommand, rerunVerdicts, selectionNotice, STAGES, SUITES, SWEEP_IDLE_MARGIN_MS, sweepExitCode, USAGE } from './lib/verification-sweep.js'
 
 // Every suite is one of the sibling scripts, run as its own process with its
 // output captured to a log. The suites run in stages, and the lanes of a stage
@@ -33,6 +35,12 @@ import { besideEnv, describeStages, extractFailures, failedNames, needsChangeSca
 // skipped with its reason printed. `--all`, `--only`, the default branch, a
 // `proj/…` integration branch (checked out, or detached at its tip), an empty
 // diff and any git failure turn selection off.
+//
+// `--light` is the light check of a merge: `check`, then in each test suite only
+// the spec files the changed files relate to, which vitest lists in the app
+// container (lib/related-tests.ts), and in `e2e` only the spec files that were
+// themselves changed. It never runs a whole suite, so it takes the slot's lock
+// and never the machine's, and a suite with no related test is skipped.
 //
 // A suite that prints nothing for the idle limit is hung: it is killed, on the
 // host and in the container, reported as hung, and the sweep goes on to the
@@ -65,38 +73,114 @@ catch (err) {
 const ctx = activeStack()
 const app = ctx.app.name
 const binDir = fileURLToPath(new URL('.', import.meta.url))
-const plan = planSweep(opts, needsChangeScan(opts) ? hostChanges(ctx.projectDir, { since: opts.since ?? undefined }) : null)
-const suites = plan.fates.flatMap(f => f.run ? [f.suite] : [])
-const selectorSkips = plan.fates.filter(f => !f.run && f.by === 'selector')
-const flagSkips = plan.fates.filter(f => !f.run && f.by === 'skip')
+// The changed files come from git here, on the host, for the selection and for a light sweep alike.
+const scan = needsChangeScan(opts) ? hostChanges(ctx.projectDir, { since: opts.since ?? undefined }) : null
 
 banner('Verification Sweep')
 info(`Stack: ${ctx.projectName} at ${ctx.projectDir}`)
-const notice = selectionNotice(plan)
-if (notice.level === 'warn')
-  warn(notice.text)
-else
-  info(notice.text)
-for (const fate of plan.fates) {
-  if (fate.run && plan.fullRun === null)
-    info(`run  ${bold(fate.suite.name)} ${gray(fate.reason)}`)
-  else if (!fate.run && fate.by === 'selector')
-    info(`skip ${bold(fate.suite.name)} ${gray(fate.reason)}`)
+
+/** What one sweep runs: the plan, and the plan as stages of lanes. */
+interface Pass {
+  plan: SweepPlan
+  suites: Suite[]
+  stages: Suite[][][]
+  /** Whether any stage has more than one lane. */
+  sideBySide: boolean
+  /** The suites of a stage with more than one lane: each runs beside another suite. */
+  beside: Set<string>
+  /** What each suite's script is handed: nothing, or a light sweep's spec files. */
+  args: Map<string, readonly string[]>
 }
-for (const fate of flagSkips)
-  info(`skip ${bold(fate.suite.name)} ${gray(fate.reason)}`)
-if (!suites.length) {
-  fail('No suites selected.')
-  process.exit(2)
+
+/** How many of a light suite's spec files the plan lists; the rest are in the suite's log. */
+const LISTED_SPEC_FILES = 10
+
+// Prints the plan, and ends the sweep when it holds nothing to run.
+function announce(plan: SweepPlan): Pass {
+  const suites = plan.fates.flatMap(f => f.run ? [f.suite] : [])
+  const notice = selectionNotice(plan)
+  if (notice.level === 'warn')
+    warn(notice.text)
+  else
+    info(notice.text)
+  for (const fate of plan.fates) {
+    if (fate.run && plan.fullRun === null) {
+      info(`run  ${bold(fate.suite.name)} ${gray(fate.reason)}`)
+      for (const file of fate.args?.slice(0, LISTED_SPEC_FILES) ?? [])
+        info(`       ${gray(file)}`)
+      if (fate.args && fate.args.length > LISTED_SPEC_FILES)
+        info(`       ${gray(`and ${fate.args.length - LISTED_SPEC_FILES} more`)}`)
+    }
+    else if (!fate.run && (fate.by === 'selector' || fate.by === 'related')) {
+      info(`skip ${bold(fate.suite.name)} ${gray(fate.reason)}`)
+    }
+  }
+  for (const fate of plan.fates) {
+    if (!fate.run && fate.by === 'skip')
+      info(`skip ${bold(fate.suite.name)} ${gray(fate.reason)}`)
+  }
+  if (!suites.length) {
+    // A light sweep whose suites have no related test has nothing to fail: skipped is not red.
+    const unrelated = plan.fates.flatMap(f => !f.run && f.by === 'related' ? [f.suite.name] : [])
+    if (unrelated.length) {
+      console.log()
+      success(`Nothing to run. Skipped, no related test: ${unrelated.join(', ')}.`)
+      process.exit(0)
+    }
+    fail('No suites selected.')
+    process.exit(2)
+  }
+  const stages = planStages(suites, opts.serial, opts.light ? LIGHT_STAGES : STAGES)
+  const sideBySide = stages.some(stage => stage.length > 1)
+  const beside = new Set(stages.filter(stage => stage.length > 1).flat(2).map(s => s.name))
+  const feWorkers = besideEnv({ name: 'fe' }, beside.has('fe')).VITEST_MAX_WORKERS
+  info(sideBySide
+    ? `Suites, \`|\` for side by side: ${describeStages(stages)}${feWorkers ? `; fe on ${feWorkers} workers` : ''}`
+    : `Suites: ${stages.flat(2).map(s => s.name).join(', ')}`)
+  const args = new Map(plan.fates.flatMap(f => f.run && f.args ? [[f.suite.name, f.args] as const] : []))
+  return { plan, suites, stages, sideBySide, beside, args }
 }
-const stages = planStages(suites, opts.serial)
-const sideBySide = stages.some(stage => stage.length > 1)
-// The suites of a stage with more than one lane: each runs beside another suite.
-const beside = new Set(stages.filter(stage => stage.length > 1).flat(2).map(s => s.name))
-const feWorkers = besideEnv({ name: 'fe' }, beside.has('fe')).VITEST_MAX_WORKERS
-info(sideBySide
-  ? `Suites, \`|\` for side by side: ${describeStages(stages)}${feWorkers ? `; fe on ${feWorkers} workers` : ''}`
-  : `Suites: ${suites.map(s => s.name).join(', ')}`)
+
+// A light sweep plans under its lock: the related spec files come from vitest in
+// the app container, which the preflight has just found up. A listing that fails
+// ends it with nothing run: it never falls back to a whole suite.
+function lightPass(changes: Extract<ChangeScan, { ok: true }>): Pass {
+  const wanted = lightCandidates(opts).some(suite => suite.name in RELATED_PROJECTS)
+  const sources = wanted ? relatedSources(changes.files) : []
+  if (sources.length)
+    step(`Listing the spec files related to ${sources.length} changed file(s)...`)
+  const listing = listRelatedTests(ctx, sources)
+  if (!listing.ok) {
+    fail(`The related spec files could not be listed.\n${listing.error}`)
+    info('No suite ran.')
+    process.exit(2)
+  }
+  const e2e = changedE2eSpecs(changes.files, file => fs.existsSync(path.join(ctx.projectDir, file)))
+  return announce(planLight(opts, changes, { ...listing.tests, e2e }))
+}
+
+/** A sweep before its lock: the suites it may run, which the preflight checks for, and the step that plans the pass under the lock. */
+interface Planning {
+  candidates: readonly Suite[]
+  plan: () => Pass
+}
+
+function planning(): Planning {
+  if (!opts.light) {
+    // The selection is planned here, before the preflight, so a sweep with nothing selected never waits on a lock.
+    const pass = announce(planSweep(opts, scan))
+    return { candidates: pass.suites, plan: () => pass }
+  }
+  // Before the preflight and the lock too: with no changed files to read, a light sweep runs nothing.
+  if (scan === null || !scan.ok) {
+    fail(`--light reads the changed files from git, and git failed (${scan?.error ?? 'no scan'}).`)
+    info('No suite ran.')
+    process.exit(2)
+  }
+  const changes = scan
+  return { candidates: lightCandidates(opts), plan: () => lightPass(changes) }
+}
+const planned = planning()
 
 const logDir = fs.mkdtempSync(path.join(os.tmpdir(), `${app}-verification-sweep-`))
 info(`Logs: ${logDir}`)
@@ -108,8 +192,8 @@ console.log()
 // parent. That also keeps a suite's idle timer off any queue: a suite never
 // waits on a lock. The tag names the suite's processes in the container, for
 // the kill after a hang.
-function envFor(suite: Suite, tag: string): NodeJS.ProcessEnv {
-  return { ...process.env, [SKIP_LOCKS_VAR]: '1', [suiteTagVarFor(app)]: tag, ...besideEnv(suite, beside.has(suite.name)) }
+function envFor(pass: Pass, suite: Suite, tag: string): NodeJS.ProcessEnv {
+  return { ...process.env, [SKIP_LOCKS_VAR]: '1', [suiteTagVarFor(app)]: tag, ...besideEnv(suite, pass.beside.has(suite.name)) }
 }
 
 // A suite runs in a process group of its own (idle-watchdog.ts), so the terminal's
@@ -129,8 +213,8 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]
 }
 
 // `--verbose` beside lanes: each line names its suite, since the lanes print at once.
-function liveWriter(suite: Suite): (chunk: Buffer) => void {
-  if (!sideBySide)
+function liveWriter(pass: Pass, suite: Suite): (chunk: Buffer) => void {
+  if (!pass.sideBySide)
     return chunk => process.stdout.write(chunk)
   let partial = ''
   return (chunk) => {
@@ -145,30 +229,31 @@ function liveWriter(suite: Suite): (chunk: Buffer) => void {
 // reached only after the locks are taken, so the timer never runs in the queue.
 // The sweep's own limit is a margin past the suites' (SWEEP_IDLE_MARGIN_MS):
 // `test-be` and `test-fe` stop a silent container step themselves, and say where.
-async function runSuite(suite: Suite): Promise<SuiteResult> {
+async function runSuite(pass: Pass, suite: Suite): Promise<SuiteResult> {
   const logPath = path.join(logDir, `${suite.name}.log`)
   const log = fs.openSync(logPath, 'w')
   try {
-    return await watchSuite(suite, logPath, log)
+    return await watchSuite(pass, suite, logPath, log)
   }
   finally {
     fs.closeSync(log)
   }
 }
 
-async function watchSuite(suite: Suite, logPath: string, log: number): Promise<SuiteResult> {
+async function watchSuite(pass: Pass, suite: Suite, logPath: string, log: number): Promise<SuiteResult> {
   const chunks: Buffer[] = []
   const start = Date.now()
   const tag = randomUUID()
-  const live = opts.verbose ? liveWriter(suite) : null
+  const live = opts.verbose ? liveWriter(pass, suite) : null
   const onOutput = (chunk: Buffer) => {
     chunks.push(chunk)
     fs.writeSync(log, chunk)
     live?.(chunk)
   }
-  const child = spawnWatched(path.join(binDir, suite.script), [], {
+  // A light sweep hands the suite its spec files: a filtered run of the same script.
+  const child = spawnWatched(path.join(binDir, suite.script), [...pass.args.get(suite.name) ?? []], {
     cwd: process.cwd(),
-    env: envFor(suite, tag),
+    env: envFor(pass, suite, tag),
     idleMs: idleMs + SWEEP_IDLE_MARGIN_MS,
     onOutput,
   })
@@ -210,13 +295,13 @@ async function watchSuite(suite: Suite, logPath: string, log: number): Promise<S
 }
 
 // One lane: its suites in turn. A failed or hung suite does not stop the lane.
-async function runLane(lane: readonly Suite[]): Promise<SuiteResult[]> {
+async function runLane(pass: Pass, lane: readonly Suite[]): Promise<SuiteResult[]> {
   const results: SuiteResult[] = []
   for (const suite of lane) {
     if (interrupted)
       break
     step(`${bold(suite.name)} ${gray(`bin/${suite.script}`)}`)
-    const result = await runSuite(suite)
+    const result = await runSuite(pass, suite)
     results.push(result)
     if (interrupted)
       break
@@ -240,13 +325,13 @@ async function runLane(lane: readonly Suite[]): Promise<SuiteResult[]> {
 
 // The stages in turn, the lanes of each at once. The results come back in sweep
 // order, whatever the lanes.
-async function runEverySuite(): Promise<SuiteResult[]> {
+async function runEverySuite(pass: Pass): Promise<SuiteResult[]> {
   const start = Date.now()
   const results: SuiteResult[] = []
-  for (const stage of stages) {
+  for (const stage of pass.stages) {
     if (interrupted)
       break
-    results.push(...(await Promise.all(stage.map(runLane))).flat())
+    results.push(...(await Promise.all(stage.map(lane => runLane(pass, lane)))).flat())
   }
   if (interrupted) {
     console.log()
@@ -262,17 +347,24 @@ async function runEverySuite(): Promise<SuiteResult[]> {
 }
 
 // The preflight, then the machine's suite lock and the slot's (one whole pass of
-// the app on the machine at a time), then the suites.
-const results = await runPreflightedSweep(ctx, suites, {
-  acquireLock: () => acquireSuiteLock('bin/verification-sweep'),
-  runSuites: runEverySuite,
+// the app on the machine at a time), then the suites. A light sweep runs no
+// whole suite, so it takes the slot's lock alone, as `check` does: it never
+// queues behind another checkout's full suite.
+const { pass, results } = await runPreflightedSweep(ctx, planned.candidates, {
+  acquireLock: () => opts.light ? acquireHostLock('bin/verification-sweep --light') : acquireSuiteLock('bin/verification-sweep'),
+  runSuites: async () => {
+    const pass = planned.plan()
+    return { pass, results: await runEverySuite(pass) }
+  },
 })
 
 const failed = results.filter(r => r.code !== 0)
-const skippedNote = [
-  selectorSkips.length ? `skipped by selection: ${selectorSkips.map(f => f.suite.name).join(', ')}` : '',
-  flagSkips.length ? `skipped by --skip: ${flagSkips.map(f => f.suite.name).join(', ')}` : '',
-].filter(Boolean).join('; ')
+const skippedNote = ([['selector', 'skipped by selection'], ['related', 'skipped, no related test'], ['skip', 'skipped by --skip']] as const)
+  .flatMap(([by, words]) => {
+    const names = pass.plan.fates.flatMap(f => !f.run && f.by === by ? [f.suite.name] : [])
+    return names.length ? [`${words}: ${names.join(', ')}`] : []
+  })
+  .join('; ')
 console.log()
 if (!failed.length) {
   success(`All ${results.length} suite(s) passed: ${results.map(r => r.suite.name).join(', ')}.${skippedNote ? ` ${skippedNote[0]!.toUpperCase()}${skippedNote.slice(1)}.` : ''}`)
@@ -293,4 +385,4 @@ fail(`${failed.length} of ${results.length} suite(s) failed${hungSuites.length ?
 // The last line: the exact command that reruns what failed, plain, for a sweep session to copy.
 // The exit waits for it to be written: on a pipe, an exit straight after a write can cut it off.
 // 1 for failures; `HUNG_EXIT` when a suite hung, so a caller can tell "red" from "not known".
-process.stdout.write(`${rerunCommand(app, failed)}\n`, () => process.exit(sweepExitCode(results)))
+process.stdout.write(`${rerunCommand(app, failed, opts.light ? opts : null)}\n`, () => process.exit(sweepExitCode(results)))

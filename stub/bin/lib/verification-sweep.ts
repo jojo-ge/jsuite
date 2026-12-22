@@ -5,8 +5,9 @@
  * runner in `bin/verification-sweep.ts` does the spawning.
  */
 
-import type { ChangeScan } from './changed-files.js'
+import type { ChangedFile, ChangeScan } from './changed-files.js'
 import type { HungSuite, SuiteKind } from './hung-suite.js'
+import type { RelatedSuite } from './related-tests.js'
 import type { Verdict } from './rerun-verdicts.js'
 import type { SuiteName } from './suite-selection.js'
 import process from 'node:process'
@@ -60,14 +61,27 @@ export const STAGES: readonly (readonly (readonly SuiteName[])[])[] = [
 ]
 
 /**
+ * The stages of a light sweep (`--light`): `check` first, then `unit`, alone
+ * for the reason `STAGES` gives, then the same three lanes. Each test suite
+ * runs only the spec files its fate names.
+ */
+export const LIGHT_STAGES: typeof STAGES = [
+  [['check', 'unit']],
+  [['fe'], ['be'], ['e2e']],
+]
+
+/**
  * Pure. The selected suites as the stages that run in turn, each a list of lanes
  * that run side by side; a lane or a stage with no selected suite is left out.
- * `serial` gives one stage of one lane, the suites in sweep order.
+ * `serial` gives one stage of one lane: the first stage's suites in its own
+ * order, then the rest in sweep order.
  */
-export function planStages(suites: readonly Suite[], serial: boolean): Suite[][][] {
-  if (serial)
-    return suites.length ? [[[...suites]]] : []
-  return STAGES
+export function planStages(suites: readonly Suite[], serial: boolean, stages: typeof STAGES = STAGES): Suite[][][] {
+  if (serial) {
+    const first = (stages[0] ?? []).flat().flatMap(name => suites.filter(s => s.name === name))
+    return suites.length ? [[[...first, ...suites.filter(s => !first.includes(s))]]] : []
+  }
+  return stages
     .map(stage => stage
       .map(lane => lane.flatMap(name => suites.filter(s => s.name === name)))
       .filter(lane => lane.length > 0))
@@ -112,6 +126,8 @@ export interface SweepOptions {
   skip: string[]
   /** Run every suite: no selection. */
   all: boolean
+  /** The light check: `check`, and in each test suite only the spec files the changes relate to. */
+  light: boolean
   /** Take the merge base with this ref instead of the default branch. */
   since: string | null
   /** Print each failed suite's whole captured output, not just the failure lines. */
@@ -123,11 +139,16 @@ export interface SweepOptions {
   help: boolean
 }
 
+/** The stages of a sweep in words, from their suite names. */
+function stagesInWords(stages: typeof STAGES): string {
+  return describeStages(stages.map(stage => stage.map(lane => lane.map(name => ({ name })))))
+}
+
 export const USAGE = [
-  'Usage: ./stubapp verification-sweep [--all | --only <suites>] [--skip <suites>] [--since <ref>] [--serial] [--details] [--verbose]',
+  'Usage: ./stubapp verification-sweep [--all | --only <suites>] [--light] [--skip <suites>] [--since <ref>] [--serial] [--details] [--verbose]',
   '',
   'Runs the verification suites the branch\'s changes need and reports only the failures, by suite.',
-  `The suites run in stages; the lanes of a stage run side by side: ${describeStages(STAGES.map(stage => stage.map(lane => lane.map(name => ({ name })))))}.`,
+  `The suites run in stages; the lanes of a stage run side by side: ${stagesInWords(STAGES)}.`,
   'The changes are the diff from the merge base with the default branch to the working tree, plus',
   'untracked files. Every suite runs on the default branch, on a proj/… integration branch, when',
   'nothing changed, and when git fails.',
@@ -136,12 +157,20 @@ export const USAGE = [
   '  --all       run every suite, with no selection (the gate at an integration tip)',
   '  --only      run these suites and no others, with no selection',
   '  --skip      never run these suites; applies on top of the selection',
+  '  --light     the light check: `check`, then in unit, be and fe only the spec files related to the',
+  '              changed files, and in e2e only the spec files that were themselves added or changed',
   '  --since     take the merge base with <ref> instead of the default branch',
   '  --serial    run the suites one at a time, with no lanes',
   '  --details   print a failed suite\'s whole output, not just its failure lines',
   '  --verbose   stream suite output live while it is also captured',
   '',
-  'It takes the machine\'s suite lock, then the slot\'s, and holds both for the whole pass.',
+  `--light never runs a whole suite and never turns selection off: a suite with no related test is`,
+  `skipped, on any branch. Its stages are ${stagesInWords(LIGHT_STAGES)}. --only and --skip narrow it;`,
+  '--all cannot be combined with it. --light with no --since reads the changes since the merge base',
+  'with the default branch, as the selection does: on the default branch itself, the uncommitted work.',
+  '',
+  'It takes the machine\'s suite lock, then the slot\'s, and holds both for the whole pass. --light takes',
+  'the slot\'s lock only, so it never queues behind another checkout\'s whole suite.',
   `A suite that prints nothing for ${DEFAULT_SUITE_IDLE_MIN} minutes is hung: it is killed, reported, and the sweep goes on to`,
   `the next suite of its lane. ${SUITE_IDLE_ENV}=<minutes> sets another limit. The sweep exits ${HUNG_EXIT} when a suite hung, and 1`,
   'when suites failed and none hung. When suites fail, the last line is the command that reruns them.',
@@ -160,7 +189,7 @@ function suiteList(flag: string, value: string | undefined): string[] {
 
 /** Parse the sweep's own flags. Throws with a one-line message on a bad flag. */
 export function parseSweepArgs(argv: readonly string[]): SweepOptions {
-  const opts: SweepOptions = { only: null, skip: [], all: false, since: null, details: false, verbose: false, serial: false, help: false }
+  const opts: SweepOptions = { only: null, skip: [], all: false, light: false, since: null, details: false, verbose: false, serial: false, help: false }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
     const [flag, inline] = arg.includes('=') ? [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)] : [arg, undefined]
@@ -174,6 +203,9 @@ export function parseSweepArgs(argv: readonly string[]): SweepOptions {
         break
       case '--all':
         opts.all = true
+        break
+      case '--light':
+        opts.light = true
         break
       case '--since': {
         const ref = takeValue()
@@ -202,21 +234,27 @@ export function parseSweepArgs(argv: readonly string[]): SweepOptions {
   // `planSweep` reads `--only` first, so `--all` beside it would be dropped unseen.
   if (opts.all && opts.only !== null)
     throw new Error('--all and --only cannot be combined: --all runs every suite, --only names the suites')
+  if (opts.all && opts.light)
+    throw new Error('--all and --light cannot be combined: --all runs every suite whole, --light never runs a whole suite')
   return opts
 }
 
-/** Whether the sweep asks git for the changed files: only when it may select. */
-export function needsChangeScan(opts: Pick<SweepOptions, 'only' | 'all'>): boolean {
-  return opts.only === null && !opts.all
+/** Whether the sweep asks git for the changed files: when it may select, and always for a light sweep. */
+export function needsChangeScan(opts: Pick<SweepOptions, 'only' | 'all' | 'light'>): boolean {
+  return opts.light || (opts.only === null && !opts.all)
 }
 
 /** jTicket's integration branches: their tip gets the full run. */
 export const INTEGRATION_BRANCH_PREFIX = 'proj/'
 
 export type SuiteFate =
-  | { suite: Suite, run: true, reason: string }
-  /** `selector`: the changed files cannot reach it. `skip`, `only`: that flag left it out. */
-  | { suite: Suite, run: false, by: 'selector' | 'skip' | 'only', reason: string }
+  /** `args`: what the suite's script is handed. None is the whole suite; a light sweep names the spec files. */
+  | { suite: Suite, run: true, reason: string, args?: readonly string[] }
+  /**
+   * `selector`: the changed files cannot reach it. `related`: a light sweep
+   * found no test of it related to them. `skip`, `only`: that flag left it out.
+   */
+  | { suite: Suite, run: false, by: 'selector' | 'related' | 'skip' | 'only', reason: string }
 
 /**
  * Why selection is off. `all` is the operator's own `--all`; every other kind
@@ -269,23 +307,26 @@ function fullRunOf(opts: Pick<SweepOptions, 'all'>, scan: ChangeScan | null): Fu
   return null
 }
 
+/** The fate `--only` or `--skip` gives a suite, or null when neither names it out. */
+function flagFate(opts: Pick<SweepOptions, 'only' | 'skip'>, suite: Suite): SuiteFate | null {
+  if (opts.only !== null && !opts.only.includes(suite.name))
+    return { suite, run: false, by: 'only', reason: 'not named by --only' }
+  return opts.skip.includes(suite.name) ? { suite, run: false, by: 'skip', reason: 'named by --skip' } : null
+}
+
 /**
  * Pure. Which suites run and why. `--only` names them exactly; otherwise
  * the selector decides from the changed files, unless a full-run reason holds.
  * `--skip` applies last, on top of either.
  */
 export function planSweep(opts: Pick<SweepOptions, 'only' | 'skip' | 'all'>, scan: ChangeScan | null): SweepPlan {
-  const skipFlag = (fate: SuiteFate): SuiteFate => fate.run && opts.skip.includes(fate.suite.name)
-    ? { suite: fate.suite, run: false, by: 'skip', reason: 'named by --skip' }
-    : fate
+  // A suite the selector already skipped keeps that reason.
+  const skipFlag = (fate: SuiteFate): SuiteFate => fate.run ? flagFate(opts, fate.suite) ?? fate : fate
   if (opts.only !== null) {
-    const only = opts.only
     return {
       mode: '--only names the suites, so nothing is selected',
       fullRun: null,
-      fates: SUITES.map(suite => skipFlag(only.includes(suite.name)
-        ? { suite, run: true, reason: 'named by --only' }
-        : { suite, run: false, by: 'only', reason: 'not named by --only' })),
+      fates: SUITES.map(suite => flagFate(opts, suite) ?? { suite, run: true, reason: 'named by --only' }),
     }
   }
   const fullRun = fullRunOf(opts, scan)
@@ -309,6 +350,78 @@ export function planSweep(opts: Pick<SweepOptions, 'only' | 'skip' | 'all'>, sca
         ? { suite, run: true, reason: decision.reason }
         : { suite, run: false, by: 'selector', reason: decision.reason })
     }),
+  }
+}
+
+/** Where the Playwright specs live: `testDir` in playwright.config.ts. */
+export const E2E_SPEC_FOLDER = 'test/playwright'
+// Playwright's default `testMatch`, which the config keeps.
+const E2E_SPEC_FILE = /\.(?:spec|test)\.[cm]?[jt]sx?$/
+
+/**
+ * Pure. The E2E spec files a light sweep runs: the changed ones that are
+ * files now, so an added or edited spec and a rename's new path, never a
+ * deleted one. A changed source file brings in no spec: the full gate carries
+ * E2E for those.
+ */
+export function changedE2eSpecs(changed: readonly ChangedFile[], exists: (file: string) => boolean): string[] {
+  const paths = changed.map(change => typeof change === 'string' ? change : change.to)
+  return [...new Set(paths)]
+    .filter(file => file.startsWith(`${E2E_SPEC_FOLDER}/`) && E2E_SPEC_FILE.test(file) && exists(file))
+    .sort()
+}
+
+/**
+ * Pure. A spec file's path as the filter Playwright reads it as: a regular
+ * expression, so the path is escaped to match itself and nothing else. Unescaped,
+ * `notes/[id].spec.ts` is a character class that matches no such file.
+ */
+export function e2eSpecFilter(file: string): string {
+  return file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** The spec files each test suite of a light sweep runs: `check` has none, it always runs whole. */
+export type LightTests = Record<RelatedSuite | 'e2e', readonly string[]>
+
+/** Pure. The suites `--only` and `--skip` leave a light sweep: what its preflight checks for, before the related tests are known. */
+export function lightCandidates(opts: Pick<SweepOptions, 'only' | 'skip'>): Suite[] {
+  return SUITES.filter(suite => flagFate(opts, suite) === null)
+}
+
+function specFiles(n: number): string {
+  return `${n} spec file${n === 1 ? '' : 's'}`
+}
+
+/**
+ * Pure. The plan of a light sweep. `check` always runs, whole: the guards,
+ * lint and typecheck have no narrower form. `unit`, `be` and `fe` run the spec
+ * files related to the changed files (`tests`, from related-tests.ts), and
+ * `e2e` the spec files that were themselves changed (`changedE2eSpecs`), each
+ * as an exact filter. A suite with none is skipped, and that is no failure. No branch and no empty
+ * diff turns this into a full run: a light sweep never runs a whole suite.
+ * `--only` and `--skip` narrow it.
+ */
+export function planLight(opts: Pick<SweepOptions, 'only' | 'skip'>, scan: Extract<ChangeScan, { ok: true }>, tests: LightTests): SweepPlan {
+  const since = `since the merge base with ${scan.baseRef} (${shortSha(scan.base)})`
+  const fateOf = (suite: Suite): SuiteFate => {
+    if (suite.name === 'check')
+      return { suite, run: true, reason: 'always runs, whole' }
+    const e2e = suite.name === 'e2e'
+    const files = tests[suite.name]
+    if (files.length) {
+      return e2e
+        ? { suite, run: true, reason: `${specFiles(files.length)} added or changed`, args: files.map(e2eSpecFilter) }
+        : { suite, run: true, reason: `${specFiles(files.length)} related to the changed files`, args: files }
+    }
+    const reason = !scan.files.length
+      ? `nothing changed ${since}`
+      : e2e ? 'no E2E spec file was added or changed' : 'no test is related to the changed files'
+    return { suite, run: false, by: 'related', reason }
+  }
+  return {
+    mode: `the light check, from ${scan.files.length} changed file(s) ${since}`,
+    fullRun: null,
+    fates: SUITES.map(suite => flagFate(opts, suite) ?? fateOf(suite)),
   }
 }
 
@@ -527,8 +640,11 @@ export function failedNames(failed: readonly Pick<SuiteResult, 'suite' | 'hung'>
  * that failed, hung ones among them, in sweep order. A sweep session copies the
  * names from it into its merge report's `failed` list, so it is one line, with
  * nothing before or after the command. `app` is the runner's name, app.json's.
+ * A light sweep's line stays light, with its `--since`: rerunning what failed
+ * must not turn into a whole suite.
  */
-export function rerunCommand(app: string, failed: readonly Pick<SuiteResult, 'suite'>[]): string {
+export function rerunCommand(app: string, failed: readonly Pick<SuiteResult, 'suite'>[], light: Pick<SweepOptions, 'since'> | null = null): string {
   const names = SUITES.filter(s => failed.some(r => r.suite.name === s.name)).map(s => s.name)
-  return `./${app} verification-sweep --only ${names.join(',')}`
+  const mode = light === null ? '' : `--light ${light.since === null ? '' : `--since ${light.since} `}`
+  return `./${app} verification-sweep ${mode}--only ${names.join(',')}`
 }

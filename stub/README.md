@@ -257,6 +257,7 @@ with its reason.
 ./stubapp verification-sweep --all          # every suite, one verdict: the gate at an integration tip
 ./stubapp verification-sweep --only be,fe   # these suites and no others
 ./stubapp verification-sweep                # the suites the branch's changes need
+./stubapp verification-sweep --light --since <ref>   # check, and only the tests the changes since <ref> relate to
 ```
 
 `verification-sweep` runs the five suites, `unit`, `check`, `be`, `fe` and
@@ -290,10 +291,39 @@ beside the two server folders they read as a whole, `server/schemas/` and
 over the real tree and fails, naming the list to extend, when a suite reaches
 a file its rule would skip it for.
 
+`--light` is the light check of a merge: `check`, whole, then in `unit`, `be`
+and `fe` only the spec files related to the files changed since `<ref>`, and
+in `e2e` only the spec files that were themselves added or changed. A source
+change alone runs no E2E. It never runs a whole suite and never turns
+selection off, whatever the branch, so it takes the slot's lock and never the
+machine's: it does not queue behind another checkout's full suite. A suite
+with no related test is skipped, and a skip is not a failure.
+
+- **The changed files** are read from git on the host, as the selection reads
+  them. `<ref>` is the tip before the merges. With no `--since`, the base is
+  the merge base with the default branch.
+- **Related** is vitest's answer: a spec that is one of the changed files, or
+  imports one, directly or through other modules, auto-imports included
+  (`bin/lib/related-tests.ts`; the probe runs in the app container). A file no
+  spec imports relates to none: a migration, a doc, `package.json`, a setup
+  file vitest loads for a spec, and a route file, which its spec serves by a
+  path it imports at run time. The full gate carries those, and a route's own
+  spec runs when it changed with it. A file every spec imports relates every
+  spec, and they still run as a filtered run under the slot's lock.
+- **Each suite runs as a filtered run** of its own script on those spec files,
+  so a failure is not judged by a rerun: rerun the file yourself.
+- **The stages** are `check` then `unit`, then `fe`, `be` and `e2e` side by
+  side. `--only` and `--skip` narrow it, and `--all` cannot be combined with it.
+- **A red light sweep's last line stays light**:
+  `./stubapp verification-sweep --light --since <ref> --only be`.
+- **When git or the listing fails** it exits 2 with nothing run. It never falls
+  back to a whole suite.
+
 Before anything runs, the sweep checks that the app container is up and that
 its install is the lockfile's, and stops with the command to run when it is
-not. Then it takes the machine's suite lock, then the slot's, and holds both
-for the whole pass; the suites it starts take neither (`bin/lib/host-lock.ts`).
+not. Then it takes the machine's suite lock, then the slot's (a light sweep,
+the slot's alone), and holds them for the whole pass; the suites it starts
+take neither (`bin/lib/host-lock.ts`).
 A suite that prints nothing for the idle limit is killed, what it left in the
 container with it, and reported as hung; `test-be` and `test-fe` stop their own
 silent steps and name where they got to, and the sweep's own watchdog, a
