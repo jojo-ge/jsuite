@@ -238,6 +238,45 @@ describe('the stub leaves three marked places for the app, and nothing else', ()
   })
 })
 
+describe('the stub carries the twelve project skills DOC-300 keeps', () => {
+  // TICK-1665: five as the source has them, seven repointed at the note
+  // example. Out: sign-in (`nuxt-auth`), the two written for a `Core/` the stub
+  // does not have, and every one DOC-277 strips. jTicket reviews a codebase with
+  // its own `code-review` skill when it carries one, so the stub carries none and
+  // an app's reviews run the global skill until it writes its own.
+  const SKILLS_DIR = join(ROOT, 'stub', '.claude', 'skills')
+  const KEPT = [
+    'get-real-diff',
+    'nuxt',
+    'nuxt-api-endpoint',
+    'nuxt-backend-unit-tests',
+    'nuxt-data-composables',
+    'nuxt-db-requests',
+    'nuxt-drizzle-model',
+    'nuxt-frontend-composition',
+    'nuxt-pagination',
+    'playwright-e2e',
+    'vitest',
+    'vue',
+  ]
+
+  it('holds those twelve and no other: no code-review skill, nor any left out', () => {
+    const skills = readdirSync(SKILLS_DIR).sort()
+    expect(skills).toEqual(KEPT)
+    for (const gone of ['code-review', 'nuxt-auth', 'new-ui-headless-component', 'new-ui-headless-component-review', 'predeploy-audit', 'predeploy-status', 'bug-batch', 'request-wire-audit', 'ui-usage-audit', 'impeccable', 'impeccable-scratchpad'])
+      expect(skills, gone).not.toContain(gone)
+  })
+
+  it('names each skill by its folder, and the wizard copies every one', () => {
+    const copied = new Set(stubFiles(join(ROOT, 'stub')))
+    for (const skill of KEPT) {
+      const file = `.claude/skills/${skill}/SKILL.md`
+      expect(copied.has(file), file).toBe(true)
+      expect(readFileSync(join(ROOT, 'stub', file), 'utf8'), file).toMatch(new RegExp(`^---\\nname: ${skill}\\n`))
+    }
+  })
+})
+
 // The source app's own domain, as code and paths spell it. ADR 0001 keeps none
 // of it. Plain words are left alone: a capture group, a process group
 // (`signalGroup`), `groupOrder` and a context member are no feature.

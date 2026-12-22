@@ -168,22 +168,38 @@ when vue-tsc dies of a heap OOM. There is no `pnpm typecheck` script:
 ## Skills
 
 Project skills live in `.claude/skills/`. Invoke the relevant one with the
-`Skill` tool **before** writing code for that task.
+`Skill` tool **before** writing code for that task. Each one's examples are the
+note's files.
+
+- [nuxt-api-endpoint](.claude/skills/nuxt-api-endpoint/SKILL.md) — a new or changed `/api` route: `defineApiHandler`, its schemas and types, the service, TDD.
+- [nuxt-backend-unit-tests](.claude/skills/nuxt-backend-unit-tests/SKILL.md) — service and route specs on the real test database.
+- [nuxt-db-requests](.claude/skills/nuxt-db-requests/SKILL.md) — `db: Db` injection and `useTransaction` for more than one statement.
+- [nuxt-drizzle-model](.claude/skills/nuxt-drizzle-model/SKILL.md) — a new table or column, its row types, its migration and its factory.
+- [nuxt-pagination](.claude/skills/nuxt-pagination/SKILL.md) — a paginated list, from `paginate()` to `usePaginatedQuery`.
+- [nuxt-data-composables](.claude/skills/nuxt-data-composables/SKILL.md) — a domain's reads and writes on the factories, with their keys and mapper.
+- [nuxt-frontend-composition](.claude/skills/nuxt-frontend-composition/SKILL.md) — what goes in a page, a flow composable and a component, and page specs.
+- [playwright-e2e](.claude/skills/playwright-e2e/SKILL.md) — a browser spec over a whole flow.
+- [get-real-diff](.claude/skills/get-real-diff/SKILL.md) — the branch's diff without tests, docs and generated files.
+- [nuxt](.claude/skills/nuxt/SKILL.md), [vue](.claude/skills/vue/SKILL.md), [vitest](.claude/skills/vitest/SKILL.md) — framework references, for an API question the project skills do not answer.
+
+[test/unit/skill-paths.test.ts](test/unit/skill-paths.test.ts) fails when a
+skill, or this file, names a path that does not exist. A renamed file takes
+its pointers with it.
 
 ## Non-Negotiable Patterns
 
 **Backend**
 - `defineApiHandler` for every app JSON route, never a bare `defineEventHandler`. A route takes `db` and `clock` from its context and its input from its schemas ([ADR-0005](docs/adr/0005-the-handler-context-supplies-the-database-and-the-time.md), [ADR-0013](docs/adr/0013-zod-schemas-are-the-input-rules.md)).
-- TDD: write failing service tests first, then implement until green.
-- Thin route, fat service: logic and Drizzle queries live in `server/services/`, reads in a `<domain>.reads.ts` beside the service ([ADR-0008](docs/adr/0008-reads-modules-sit-beside-services.md)).
+- TDD: write failing service tests first, then implement until green (`test/server/services/note.service.test.ts` before `server/services/note.service.ts`).
+- Thin route, fat service: logic and Drizzle queries live in `server/services/`, reads in a `<domain>.reads.ts` beside the service (`server/services/note.reads.ts`; [ADR-0008](docs/adr/0008-reads-modules-sit-beside-services.md)).
 - `db: Db` as the first argument of every service method that touches Postgres; the instant as data where it stamps a row or judges a rule ([ADR-0011](docs/adr/0011-the-server-owns-now.md)).
-- Zod schemas in `server/schemas/<domain>/<action>.ts`; response types in `server/types/<domain>/<action>.ts`, with no `Date` ([ADR-0012](docs/adr/0012-response-types-describe-json.md)).
+- Zod schemas in `server/schemas/<domain>/<action>.ts`; response types in `server/types/<domain>/<action>.ts`, with no `Date` (the note's: `server/schemas/notes/`, `server/types/notes/`) ([ADR-0012](docs/adr/0012-response-types-describe-json.md)).
 - Error helpers from `server/utils/errors.ts` (`notFound`, `badRequest`, `validationFailed`), never a hand-rolled `createError`.
 
 **Frontend**
-- Pages are thin shells: metadata, data wiring and mutation handlers. View-model computeds, state machines and markup beyond one layout wrapper go to a composable or a component.
-- Components are prop-driven: data, loading and error come in as typed props, events go out, and a component never calls `apiFetch`.
-- Data composables per domain in `app/composables/<domain>/`, named `use{Verb}{Domain}`, on the shared factories ([ADR-0001](docs/adr/0001-mutation-composables-share-one-factory.md), [ADR-0003](docs/adr/0003-read-composables-share-query-factories.md)); a write names the keys it dirties ([ADR-0002](docs/adr/0002-mutations-own-their-cache-invalidation.md)).
+- Pages are thin shells: metadata, data wiring and mutation handlers. View-model computeds, state machines and markup beyond one layout wrapper go to a composable or a component. `app/pages/notes/[id].vue` keeps its state in `app/composables/notes/useNoteEditor.ts`; both note pages still render their own markup, so copy their wiring, not their templates.
+- Components are prop-driven: data, loading and error come in as typed props, events go out, and a component never calls `apiFetch` (`layers/ui/app/components/App/Notes/Card/UIAppNotesCard.vue`).
+- Data composables per domain in `app/composables/<domain>/` (`app/composables/notes/`), named `use{Verb}{Domain}`, on the shared factories ([ADR-0001](docs/adr/0001-mutation-composables-share-one-factory.md), [ADR-0003](docs/adr/0003-read-composables-share-query-factories.md)); a write names the keys it dirties ([ADR-0002](docs/adr/0002-mutations-own-their-cache-invalidation.md)).
 - App code calls the API through `apiFetch` ([ADR-0015](docs/adr/0015-app-code-calls-the-api-through-apifetch.md)), and branches on an error's code, never its status.
 - UI components live in `layers/ui/app/components/App/`, and the UI layer imports nothing from `server/` or the app's composables ([ADR-0004](docs/adr/0004-the-ui-layer-has-its-own-types-and-imports-nothing-from-the-server.md)).
 
@@ -191,7 +207,7 @@ Project skills live in `.claude/skills/`. Invoke the relevant one with the
 - A doc earns its place only by carrying what the code cannot: a decision, a recipe for unshipped work, or a fact about the outside world ([ADR-0010](docs/adr/0010-what-earns-a-doc-its-place.md)).
 
 **Testing**
-- Real Postgres, no database mocks. Factories for every model. An empty database before each test.
+- Real Postgres, no database mocks. Factories for every model (`test/server/factories/note.factory.ts`). An empty database before each test.
 - Test every branch: the happy path, every error path, every conditional arm, the edge cases.
 
 ## Canonical Reference Files
@@ -201,12 +217,13 @@ Project skills live in `.claude/skills/`. Invoke the relevant one with the
 - Service: `server/services/note.service.ts`; reads: `server/services/note.reads.ts`
 - Routes: `server/routes/api/notes/`
 - Schemas: `server/schemas/notes/`; response types: `server/types/notes/`
+- Pagination: `server/utils/pagination.ts`, `server/schemas/pagination.ts`, `server/types/pagination.ts`
 - Tests: `test/server/services/note.service.test.ts`, `test/server/routes/notes.test.ts`
 - Factory: `test/server/factories/note.factory.ts`
-- Composables: `app/composables/notes/`
-- Pages: `app/pages/index.vue`, `app/pages/notes/[id].vue`
-- Component: `layers/ui/app/components/App/Notes/Card/UIAppNotesCard.vue`
-- E2E: `test/playwright/notes.spec.ts`
+- Composables: `app/composables/notes/`, on the factories `app/composables/useQuery.ts`, `app/composables/usePaginatedQuery.ts` and `app/composables/useMutation.ts`; the page's flow: `app/composables/notes/useNoteEditor.ts`
+- Pages: `app/pages/index.vue`, `app/pages/notes/[id].vue` (their wiring: see Non-Negotiable Patterns); their specs: `test/nuxt/notes-page.test.ts`, `test/nuxt/note-page.test.ts`
+- Component: `layers/ui/app/components/App/Notes/Card/UIAppNotesCard.vue`, its type in `layers/ui/app/utils/types.ts`
+- E2E: `test/playwright/notes.spec.ts`, its fixtures in `test/playwright/fixtures.ts`
 
 **Architecture decisions**
 - The register, one row per decision, and its rules: [docs/adr/README.md](docs/adr/README.md)
