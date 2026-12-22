@@ -107,3 +107,69 @@ export function sandboxEnvText(homeEnvText: string, app: AppFile, environment: n
   const header = '# A sandbox\'s .env, written by `wt-create` from its home\'s. A sandbox publishes\n# no port: both database URLs name its own test database in its compose network.\n'
   return `${header}${text.trimEnd()}${rest.length ? `\n\n${rest.join('\n')}` : ''}\n`
 }
+
+/** One entry of `git worktree list --porcelain`. */
+export interface WorktreeEntry {
+  dir: string
+  /** The commit checked out; '' for a bare entry. */
+  head: string
+  /** The branch checked out, without `refs/heads/`; null when detached or bare. */
+  branch: string | null
+}
+
+/** Pure. The entries of `git worktree list --porcelain`, in its order. */
+export function parseWorktreeList(porcelain: string): WorktreeEntry[] {
+  return porcelain.split(/\n\s*\n/).flatMap((block) => {
+    const fields = new Map(block.split('\n').map((line) => {
+      const space = line.indexOf(' ')
+      return space < 0 ? [line, ''] : [line.slice(0, space), line.slice(space + 1)]
+    }))
+    const dir = fields.get('worktree')
+    if (!dir)
+      return []
+    const ref = fields.get('branch')
+    return [{ dir, head: fields.get('HEAD') ?? '', branch: ref ? ref.replace(/^refs\/heads\//, '') : null }]
+  })
+}
+
+/** Pure. The local branch a base names: `origin/x`, `refs/remotes/<remote>/x` and `refs/heads/x` are `x`. */
+export function baseBranchName(base: string): string {
+  return base.replace(/^refs\/heads\//, '').replace(/^refs\/remotes\/[^/]+\//, '').replace(/^origin\//, '')
+}
+
+/**
+ * Pure. Whether the checkout at `<x>/.worktrees/<name>` is a ticket's sandbox
+ * on `branch`: its directory is the branch's slug, as `wt-create <branch>`
+ * names it. A slot's is not (no branch's slug reads as a slot's directory),
+ * nor a pooled sandbox's, named for itself and switched onto a branch.
+ */
+function isTicketSandbox(name: string, branch: string): boolean {
+  try {
+    return slugify(branch) === name
+  }
+  catch {
+    return false
+  }
+}
+
+/**
+ * Pure. The worktrees `wt-merged <base> [<branch>]` asks git about: every one
+ * with a branch, but never the main checkout (`mainRoot`), a slot (a
+ * `.worktrees/slot-<n>` directory), the worktree that holds the base's
+ * branch, a detached one (a review checkout, a pool between tickets) or a
+ * pooled sandbox on a branch, which its orchestrator still holds: under a
+ * `.worktrees/` directory only a ticket's sandbox is taken. With `only`, just
+ * the worktree on that branch. Whether the base contains each is git's
+ * question, asked in sandbox.ts.
+ */
+export function mergedCandidates(entries: WorktreeEntry[], mainRoot: string, base: string, only?: string): (WorktreeEntry & { branch: string })[] {
+  const main = path.resolve(mainRoot)
+  const baseBranch = baseBranchName(base)
+  return entries.filter((e): e is WorktreeEntry & { branch: string } => {
+    if (path.resolve(e.dir) === main || e.branch === null || !e.head)
+      return false
+    if (path.basename(path.dirname(e.dir)) === WORKTREES_DIR && !isTicketSandbox(path.basename(e.dir), e.branch))
+      return false
+    return e.branch !== baseBranch && (only === undefined || e.branch === only)
+  })
+}

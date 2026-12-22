@@ -98,6 +98,7 @@ serves no app.
 ./stubapp wt-sync                            # inside one: the container install, from its lockfile
 ./stubapp slot destroy-sandbox 0 my-branch --yes --force   # one teardown, in any state
 ./stubapp wt-nuke                            # every sandbox this checkout cut
+./stubapp wt-merged main --remove             # every worktree whose branch main contains
 ```
 
 Run its suites from inside it: they exec into its container. See `CLAUDE.md`'s

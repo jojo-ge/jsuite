@@ -49,6 +49,7 @@ the directory you are in. `./stubapp` alone lists the commands. Scripts in
 | This checkout's sandboxes | `./stubapp wt-list [--json]` |
 | Remove one sandbox, in any state, from anywhere | `./stubapp slot destroy-sandbox <n> <slug> --yes --force` |
 | Remove every sandbox this checkout cut | `./stubapp wt-nuke [--yes]` |
+| The worktrees whose branch is merged into a base, and removing them | `./stubapp wt-merged <base> [<branch>] [--remove]` |
 | Unit tests (`test/unit/`, `bin/**/__tests__/`) | `./stubapp test-unit [spec] [vitest args]` |
 | Backend tests, on the test database | `./stubapp test-be [spec] [vitest args]` |
 | Frontend tests, in a Nuxt environment | `./stubapp test-fe [spec] [vitest args]` |
@@ -188,6 +189,17 @@ under its `.worktrees/`, and the compose projects starting `stubapp-wt-` that
 no other checkout's directory claims. An app's name has no hyphen, so another
 app's projects never match. `wt-nuke` removes each with its uncommitted work;
 another checkout's sandboxes and the slots are never touched.
+
+**`wt-merged <base> [<branch>]` finds the leftovers a merge leaves:** every
+worktree of the repo whose branch `<base>` already contains, by a merge commit
+or a squash (merging it would change nothing), one directory a line, from
+anywhere in the repo. It never lists the main checkout, a slot, the worktree
+holding `<base>`'s branch, a detached worktree or a pooled sandbox, whatever
+it is on; a branch with no commits of its own (a fast-forward merge reads so
+too) only when `<branch>` names it. `--remove` removes each with its branch,
+asking nothing, uncommitted leftovers lost: a sandbox with its compose
+project, as `slot destroy-sandbox` does, any other worktree with
+`git worktree remove`.
 
 ## Verification
 

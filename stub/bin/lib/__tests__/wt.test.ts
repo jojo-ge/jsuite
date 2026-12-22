@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseEnv } from '../env-text.js'
-import { isSandboxProject, ownSandboxProjects, sandboxEnvText, sandboxSlugOf, slugify } from '../wt.js'
+import { baseBranchName, isSandboxProject, mergedCandidates, ownSandboxProjects, parseWorktreeList, sandboxEnvText, sandboxSlugOf, slugify } from '../wt.js'
 
 const app = { name: 'brain', portBase: 21000 }
 
@@ -56,5 +56,37 @@ describe('sandboxEnvText', () => {
     expect(env.APP_URL).toBe('')
     expect(Object.entries(env).filter(([k, v]) => k.startsWith('PORT_') && v !== '')).toEqual([])
     expect(text).not.toMatch(/localhost|:210\d\d/)
+  })
+})
+
+describe('wt-merged\'s reading of git', () => {
+  it('reads each worktree of the porcelain list: its branch, or none when detached or bare', () => {
+    const porcelain = [
+      'worktree /r\nbare',
+      'worktree /r/main\nHEAD aaa\nbranch refs/heads/main',
+      'worktree /r/.worktrees/pool-1\nHEAD bbb\ndetached',
+      'worktree /r/.worktrees/gone\nHEAD ccc\nbranch refs/heads/feat/x\nprunable gitdir file points to non-existent location',
+    ].join('\n\n')
+    expect(parseWorktreeList(`${porcelain}\n`)).toEqual([
+      { dir: '/r', head: '', branch: null },
+      { dir: '/r/main', head: 'aaa', branch: 'main' },
+      { dir: '/r/.worktrees/pool-1', head: 'bbb', branch: null },
+      { dir: '/r/.worktrees/gone', head: 'ccc', branch: 'feat/x' },
+    ])
+  })
+
+  it('takes the base\'s own branch from a remote or a full ref', () => {
+    for (const base of ['integ', 'origin/integ', 'refs/heads/integ', 'refs/remotes/origin/integ', 'refs/remotes/upstream/integ'])
+      expect(baseBranchName(base), base).toBe('integ')
+    expect(baseBranchName('proj/PROJ-1-x')).toBe('proj/PROJ-1-x')
+  })
+
+  it('takes, under .worktrees, only a ticket\'s sandbox: never one on a branch whose name reads as a slot\'s', () => {
+    const entries = [
+      { dir: '/r/.worktrees/tick-1', head: 'a', branch: 'tick-1' },
+      { dir: '/r/.worktrees/slot-2', head: 'b', branch: 'slot-2' },
+      { dir: '/r/.worktrees/odd', head: 'c', branch: 'Slot/9' },
+    ]
+    expect(mergedCandidates(entries, '/r', 'main').map(e => e.dir)).toEqual(['/r/.worktrees/tick-1'])
   })
 })

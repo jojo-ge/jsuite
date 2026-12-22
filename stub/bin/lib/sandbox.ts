@@ -12,7 +12,7 @@ import { checkoutEnvironment, isSandboxDirName, SLOT_NUMBERS, slotDir, WORKTREES
 import { PS_ARGS, servicesByProject } from './slot-status.js'
 import { labelListArgs, orbstackProblem, runDocker } from './stack.js'
 import { banner, info, step, success, warn } from './ui.js'
-import { ownSandboxProjects, sandboxDir, sandboxEnvText, sandboxProject, sandboxSlugOf, slugify, WT_COMPOSE_FILE } from './wt.js'
+import { mergedCandidates, ownSandboxProjects, parseWorktreeList, sandboxDir, sandboxEnvText, sandboxProject, sandboxSlugOf, slugify, WT_COMPOSE_FILE } from './wt.js'
 
 /**
  * Making, switching, syncing, listing and removing sandboxes: what the `wt-*`
@@ -261,9 +261,8 @@ function isWorktree(dir: string): boolean {
 
 /** Whether git, from `home`, lists a worktree at `dir`, there or not. */
 function gitKnowsWorktree(home: string, dir: string): boolean {
-  const list = gitOut(home, ['worktree', 'list', '--porcelain']) ?? ''
   const want = [path.resolve(dir), fs.existsSync(dir) ? fs.realpathSync(dir) : null]
-  return list.split('\n').some(l => l.startsWith('worktree ') && want.includes(l.slice('worktree '.length)))
+  return parseWorktreeList(gitOut(home, ['worktree', 'list', '--porcelain']) ?? '').some(e => want.includes(e.dir))
 }
 
 /**
@@ -457,4 +456,76 @@ export async function nukeSandboxes(home: string, opts: { yes?: boolean } = {}):
     }
   }
   return failed ? 1 : 0
+}
+
+/**
+ * The main checkout of the repo `dir` is in, asked of git (its common
+ * directory's parent), so it is found from any worktree of the repo, one
+ * outside `.worktrees/` too.
+ */
+export function repoMainRoot(dir: string): string {
+  const common = gitOut(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  if (!common)
+    throw new Refusal(`${dir} is in no git repo.`, 2)
+  return path.dirname(common)
+}
+
+/** A worktree `wt-merged` found: its checkout and its branch. */
+export interface MergedWorktree { dir: string, branch: string }
+
+/**
+ * The worktrees of the app's repo, from anywhere in it, whose branch `base`
+ * already contains, by a merge commit or a squash: merging the branch into
+ * `base` would change nothing (`git merge-tree`'s tree is `base`'s). Never
+ * the main checkout, a slot, the base's own worktree, a detached one or a
+ * pooled sandbox (wt.ts, `mergedCandidates`). A branch with no commits of its own, one
+ * whose head is on `base`'s first-parent line, would look merged too, so it
+ * is found only when `only` names it. Refuses a base git cannot resolve.
+ */
+export function findMergedWorktrees(mainRoot: string, base: string, only?: string): MergedWorktree[] {
+  const main = fs.realpathSync(mainRoot)
+  const baseTree = gitOut(main, ['rev-parse', '--verify', '--quiet', `${base}^{tree}`])
+  if (!baseTree)
+    throw new Refusal(`git knows no ${base} to compare with: name a branch or a ref.`, 2)
+  const entries = parseWorktreeList(gitOut(main, ['worktree', 'list', '--porcelain']) ?? '')
+  const firstParents = only === undefined ? new Set((gitOut(main, ['rev-list', '--first-parent', base]) ?? '').split('\n')) : new Set<string>()
+  return mergedCandidates(entries, main, base, only)
+    .filter(e => !firstParents.has(e.head))
+    .filter(e => gitOut(main, ['merge-tree', '--write-tree', base, e.head]) === baseTree)
+    .map(e => ({ dir: e.dir, branch: e.branch }))
+}
+
+/**
+ * Removes each worktree `findMergedWorktrees` finds, with its branch. A
+ * sandbox (`<home>/.worktrees/<slug>`, its home the main checkout or a slot)
+ * goes with `destroySandbox`, its compose project with its volumes and image
+ * too; any other worktree with `git worktree remove`. Its uncommitted work is
+ * lost: the branch is merged, so what is left in the tree is a leftover.
+ * One whose directory is gone loses git's record of it and its branch too.
+ * Returns the worktrees it could not remove, after trying every one.
+ */
+export async function removeMergedWorktrees(mainRoot: string, found: MergedWorktree[]): Promise<MergedWorktree[]> {
+  const main = fs.realpathSync(mainRoot)
+  const failed: MergedWorktree[] = []
+  for (const wt of found) {
+    try {
+      const { sandbox } = checkoutEnvironment(wt.dir)
+      if (sandbox && checkoutEnvironment(sandbox.home).mainRoot === main) {
+        await destroySandbox(sandbox.home, sandbox.slug, { force: true, yes: true })
+      }
+      else {
+        // A directory already gone is taken too: git drops its record. (No
+        // prune: it would drop the records of the sandboxes still to come,
+        // which destroySandbox reads.)
+        step(`Removing the worktree ${wt.dir}...`)
+        run('git', ['worktree', 'remove', '--force', '--force', wt.dir], { cwd: main })
+      }
+      run('git', ['branch', '-D', wt.branch], { cwd: main })
+    }
+    catch (error) {
+      warn(`${wt.dir}: ${(error as Error).message}`)
+      failed.push(wt)
+    }
+  }
+  return failed
 }
