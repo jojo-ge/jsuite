@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type { CheckGuard, GuardModule } from '../guard-registry.js'
@@ -139,5 +140,64 @@ describe('the guards in bin/lib', () => {
     const names = (await loadCheckGuards(libDir)).map(guard => guard.name)
     expect(names).toEqual(expect.arrayContaining(['Conflict markers', 'One migration snapshot']))
     expect(Object.keys(NOT_RUN_BY_CHECK)).toEqual(['line-scan-guard.ts'])
+  })
+
+  it('include the eight route and wire guards, each by its file name', async () => {
+    const files = (await importGuardModules(libDir)).map(module => module.file)
+    const routeAndWire = [
+      'api-url-param-guard.ts',
+      'error-status-branch-guard.ts',
+      'global-fetch-guard.ts',
+      'route-infra-guard.ts',
+      'route-params-guard.ts',
+      'service-clock-guard.ts',
+      'wire-date-guard.ts',
+      'wire-type-boundary-guard.ts',
+    ]
+    expect(files).toEqual(expect.arrayContaining(routeAndWire))
+    const names = (await loadCheckGuards(libDir)).map(guard => guard.name)
+    expect(names).toEqual(expect.arrayContaining([
+      'API URL params',
+      'Error-status branches',
+      'Global fetch',
+      'Route infra',
+      'Route params',
+      'Service clock',
+      'Wire dates',
+      'Wire-type boundary',
+    ]))
+  })
+
+  // The stub has no component library and no token set, so the frontend
+  // guards, which named either, stay behind; so do the guards of the parts
+  // the stub leaves out. An app brings back the ones it needs.
+  it('hold none of the frontend guards and none of a part that is out', () => {
+    const frontend = [
+      'raw-control-guard.ts',
+      'button-in-link-guard.ts',
+      'unused-component-guard.ts',
+      'restated-default-guard.ts',
+      'core-domain-util-guard.ts',
+      'theme-token-use-guard.ts',
+      'ds-var-guard.ts',
+      'stock-hue-guard.ts',
+      'colour-literal-guard.ts',
+      'white-black-class-guard.ts',
+      'motion-literal-guard.ts',
+    ]
+    const outParts = [
+      'sentry-sibling-guard.ts',
+      'ios-deployment-target-guard.ts',
+      'capacitor-config-guard.ts',
+      'play-signing-guard.ts',
+      'anonymisation-register-guard.ts',
+      'deletion-ledger-guard.ts',
+      'group-admission-guard.ts',
+      'scheduled-tasks-guard.ts',
+      'bundle-in-route-guard.ts',
+      'acknowledgement-register-guard.ts',
+    ]
+    const present = fs.readdirSync(libDir)
+    expect(present.filter(file => [...frontend, ...outParts].includes(file))).toEqual([])
   })
 })

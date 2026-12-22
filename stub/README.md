@@ -210,10 +210,30 @@ and exit 124 (`bin/lib/hung-suite.ts`).
    `server/`, `layers/` and `test/nuxt/`, then `tsconfig.test.json` over the
    rest of `test/` and `bin/`.
 
-The guards so far: no merge-conflict markers in a tracked file
-(`conflict-marker-guard`), and one tracked drizzle snapshot
-(`migration-snapshot-guard`). `line-scan-guard` is the skeleton line-by-line
-guards are built on; it forbids nothing itself.
+The guards so far, each a file in `bin/lib/` whose header says what it
+refuses, and, for a guard with a register, what the register keeps:
+
+- `conflict-marker-guard`: no merge-conflict markers in a tracked file.
+- `migration-snapshot-guard`: one tracked drizzle snapshot.
+- `api-url-param-guard`: a value in a client `/api/` URL goes through
+  `apiParam`.
+- `error-status-branch-guard`: the client branches on an `ErrorCode`, never
+  on an HTTP status.
+- `global-fetch-guard`: app code calls the API through `apiFetch`, never the
+  global `$fetch`.
+- `route-params-guard`: a route takes its path segments from the handler's
+  `params` option, never `getRouterParam`.
+- `route-infra-guard`: a route takes the database (`db`) and the time
+  (`clock`) from the handler context, never builds them.
+- `service-clock-guard`: services and server utilities take the time as data,
+  never mint "now".
+- `wire-date-guard`: a response type under `server/types/` names no `Date`.
+- `wire-type-boundary-guard`: a response type comes from the route, not a
+  generic at the call site, and a server type is imported only in a domain's
+  `types.ts`.
+
+`line-scan-guard` is the skeleton line-by-line guards are built on; it forbids
+nothing itself.
 
 `lint-fix` is the quick pass before `check`: no lock, no guard, no typecheck.
 It reports every file ESLint rewrote, and exits non-zero when errors are left.
