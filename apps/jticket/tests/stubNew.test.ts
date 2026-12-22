@@ -145,6 +145,99 @@ describe('the stub names nothing of jSuite\'s neighbours', () => {
   })
 })
 
+describe('the stub\'s records are its own', () => {
+  // TICK-1658: jTicket numbers tickets across every codebase, so a key copied
+  // from the source app would point a new app's reader at another app's
+  // ticket. The reasoning beside such a key stays; the key goes.
+  it('no file the wizard copies names a jTicket ticket, project or doc key', () => {
+    const stub = join(ROOT, 'stub')
+    const files = stubFiles(stub).filter((file) => file !== 'pnpm-lock.yaml')
+    expect(lineHits(stub, files, (_, line) => /\b(?:TICK|PROJ|DOC)-\d+\b/.test(line))).toEqual([])
+  })
+
+  // DOC-300 keeps fifteen of the source's ADRs, renumbered 0001 to 0015 in
+  // this order, each describing only the stub's code.
+  const ADRS: [string, string][] = [
+    ['0001-mutation-composables-share-one-factory.md', 'Mutation composables share one `useMutation` factory'],
+    ['0002-mutations-own-their-cache-invalidation.md', 'Mutations own their cache invalidation'],
+    ['0003-read-composables-share-query-factories.md', 'Read composables share query factories'],
+    ['0004-the-ui-layer-has-its-own-types-and-imports-nothing-from-the-server.md', 'The UI layer has its own types and imports nothing from the server'],
+    ['0005-the-handler-context-supplies-the-database-and-the-time.md', 'The handler context supplies the database and the time'],
+    ['0006-e2e-specs-seed-through-factories.md', 'E2E specs seed through factories'],
+    ['0007-cross-boundary-types-are-twinned-policy-is-shared.md', 'Cross-boundary types are twinned, policy is shared'],
+    ['0008-reads-modules-sit-beside-services.md', 'Reads modules sit beside services'],
+    ['0009-responses-carry-answers-not-ingredients.md', 'Responses carry answers, not ingredients'],
+    ['0010-what-earns-a-doc-its-place.md', 'What earns a doc its place'],
+    ['0011-the-server-owns-now.md', 'The server owns "now"'],
+    ['0012-response-types-describe-json.md', 'Response types describe JSON'],
+    ['0013-zod-schemas-are-the-input-rules.md', 'Zod schemas are the input rules'],
+    ['0014-how-fast-a-vulnerable-dependency-is-fixed.md', 'How fast a vulnerable dependency is fixed'],
+    ['0015-app-code-calls-the-api-through-apifetch.md', 'App code calls the API through `apiFetch`'],
+  ]
+  const ADR_DIR = join(ROOT, 'stub', 'docs', 'adr')
+  const adr = (file: string) => readFileSync(join(ADR_DIR, file), 'utf8')
+
+  it('docs/adr holds the fifteen DOC-300 maps, 0001 to 0015, and the register lists each', () => {
+    expect(readdirSync(ADR_DIR).filter((f) => f !== 'README.md').sort()).toEqual(ADRS.map(([file]) => file))
+    const register = adr('README.md')
+    for (const [file, title] of ADRS) {
+      expect(adr(file).split('\n')[0], file).toBe(`# ${title}`)
+      expect(register, file).toContain(`| [${file.slice(0, 4)}](${file}) | ${title} |`)
+    }
+  })
+
+  it('carries none of the source\'s amendment history', () => {
+    const history = /\b(?:amended|audited|addendum|superseded|renumbered|landed)\b|^status:|^date:|\b20\d\d-\d\d-\d\d\b/im
+    const dated = ['README.md', ...ADRS.map(([file]) => file)].filter((file) => history.test(adr(file)))
+    expect(dated).toEqual([])
+  })
+
+  it('0005 mentions no images, and 0006 no signing in', () => {
+    expect(adr(ADRS[4]![0])).not.toMatch(/image/i)
+    expect(adr(ADRS[5]![0])).not.toMatch(/sign(?:s|ed|ing)?[ -]in|log(?:s|ged|ging)?[ -]?in|auth/i)
+  })
+
+  // What jStub chose not to ship is jSuite's record (DOC-300), never the
+  // app's: an app's register holds decisions about its own code.
+  it('records nothing about the stub itself or what it left out', () => {
+    const aboutTheStub = /\bjstub\b|\bthe stub\b|\bnot shipp?ed\b|\bleft out of\b|\bstays? behind\b/i
+    const hits = ['README.md', ...ADRS.map(([file]) => file)].flatMap((file) =>
+      adr(file).split('\n').flatMap((line, i) => (aboutTheStub.test(line) ? [`${file}:${i + 1}: ${line}`] : [])))
+    expect(hits).toEqual([])
+  })
+})
+
+describe('the stub leaves three marked places for the app, and nothing else', () => {
+  // DOC-300: an agent in a new app finds the setup's rules complete and the
+  // product's visibly empty, not half-filled with another product.
+  const read = (file: string) => readFileSync(join(ROOT, 'stub', file), 'utf8')
+
+  it('CLAUDE.md opens with a "Product rules" section that holds no text', () => {
+    const headings = read('CLAUDE.md').split('\n').filter((line) => line.startsWith('#'))
+    expect(headings[1]).toBe('## Product rules')
+    const section = read('CLAUDE.md').split('## Product rules\n')[1]!.split('\n## ')[0]!
+    expect(section.replace(/<!--[\s\S]*?-->/g, '').trim()).toBe('')
+  })
+
+  it('CONTEXT.md has headings only', () => {
+    const lines = read('CONTEXT.md').split('\n').filter((line) => line.trim() !== '')
+    expect(lines.length).toBeGreaterThan(1)
+    expect(lines.filter((line) => !line.startsWith('#'))).toEqual([])
+  })
+
+  it('GLOSSARY.md defines the setup\'s words and none of a product\'s', () => {
+    const glossary = read('GLOSSARY.md')
+    const terms = [...glossary.matchAll(/^\*\*(.+)\*\*:$/gm)].map((m) => m[1])
+    expect(terms).toEqual(expect.arrayContaining(['Slot', 'Sandbox', 'Sweep', 'Guard', 'Judged rerun']))
+    expect(terms).not.toContain('Note')
+    expect(glossary.split('\n').filter((line) => SOURCE_DOMAIN.test(line) || /\bgroups?\b|\bnotes?\b/i.test(line))).toEqual([])
+  })
+
+  it('ships no brand, design or product guide', () => {
+    for (const file of ['BRAND.md', 'DESIGN.md', 'PRODUCT.md']) expect(existsSync(join(ROOT, 'stub', file)), file).toBe(false)
+  })
+})
+
 // The source app's own domain, as code and paths spell it. ADR 0001 keeps none
 // of it. Plain words are left alone: a capture group, a process group
 // (`signalGroup`), `groupOrder` and a context member are no feature.

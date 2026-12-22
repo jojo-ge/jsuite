@@ -222,7 +222,7 @@ A narrowed run (a spec, `--grep`, `--project`) runs once, as given.
 1. **The guards**, on the host: every module in `bin/lib/` whose name ends
    `-guard.ts` or `-register.ts` exports a `checkGuard`, and the registry
    (`bin/lib/guard-registry.ts`) finds and runs each by its file name. A new
-   guard is its own file, plus its line in the list below. Each runs even when another failed,
+   guard is its own file, plus its line in `CLAUDE.md`'s list. Each runs even when another failed,
    so one run names every broken rule. The guards judge what git tracks, need
    no container and no lock, and print their verdict with the stack down.
 2. **The install probe**: the container's install must be the lockfile's.
@@ -235,30 +235,9 @@ A narrowed run (a spec, `--grep`, `--project`) runs once, as given.
    rest of `test/` and `bin/`, then `tsconfig.e2e.json` over the Playwright
    specs and their config, with the browser's `dom` types.
 
-The guards so far, each a file in `bin/lib/` whose header says what it
-refuses, and, for a guard with a register, what the register keeps:
-
-- `conflict-marker-guard`: no merge-conflict markers in a tracked file.
-- `migration-snapshot-guard`: one tracked drizzle snapshot.
-- `api-url-param-guard`: a value in a client `/api/` URL goes through
-  `apiParam`.
-- `error-status-branch-guard`: the client branches on an `ErrorCode`, never
-  on an HTTP status.
-- `global-fetch-guard`: app code calls the API through `apiFetch`, never the
-  global `$fetch`.
-- `route-params-guard`: a route takes its path segments from the handler's
-  `params` option, never `getRouterParam`.
-- `route-infra-guard`: a route takes the database (`db`) and the time
-  (`clock`) from the handler context, never builds them.
-- `service-clock-guard`: services and server utilities take the time as data,
-  never mint "now".
-- `wire-date-guard`: a response type under `server/types/` names no `Date`.
-- `wire-type-boundary-guard`: a response type comes from the route, not a
-  generic at the call site, and a server type is imported only in a domain's
-  `types.ts`.
-
-`line-scan-guard` is the skeleton line-by-line guards are built on; it forbids
-nothing itself.
+`CLAUDE.md` lists the guards, one line each, in its Verification section; each
+guard's file header says what it refuses and, for a guard with a register,
+what the register keeps. `docs/adr/` holds the decisions they lean on.
 
 `lint-fix` is the quick pass before `check`: no lock, no guard, no typecheck.
 It reports every file ESLint rewrote, and exits non-zero when errors are left.

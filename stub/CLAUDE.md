@@ -1,0 +1,213 @@
+# Stubapp — Claude Code Guide
+
+## Product rules
+
+<!--
+The app's own rules: what it is for, who uses it, and the product decisions an
+agent must hold to. Empty until the app writes them. Everything below this
+section is the setup the app was made with.
+-->
+
+## Overview
+
+A Nuxt 4 full-stack app on Postgres and Drizzle, in Docker, with its test
+suites, its guards and its agent guidance around it. One example resource, a
+`note`, runs through every layer: schema, service, routes, composables and
+pages. Replace it with the app's own first resource; until then it is the
+code to copy a pattern from. `README.md` says how to run everything.
+
+## Stack
+
+- **Runtime:** Nuxt 4 (Nitro server + Vue 3 frontend), Node 22
+- **Database:** Postgres via Drizzle ORM
+- **Styling:** Tailwind 4; no component library
+- **Package manager:** pnpm (NOT npm or yarn), the version `packageManager` in `package.json` names
+- **Testing:** Vitest (unit, backend on a real Postgres test database, frontend in a Nuxt environment) and Playwright (Chromium)
+- **Infrastructure:** Docker on OrbStack, with Caddy in front
+
+## Commands
+
+`./stubapp <command> [args]` runs `bin/<command>.ts` with those arguments, from
+the directory you are in. `./stubapp` alone lists the commands. Scripts in
+`bin/` are the way to run project tasks: do not add equivalent scripts to
+`package.json`.
+
+| Task | Command |
+|---|---|
+| Fill in `.env` for the main stack | `./stubapp env` |
+| Start the main stack (the app, its two databases, Caddy) | `./stubapp up` |
+| Stop it, data kept | `./stubapp slot down 0` |
+| Remove it with its volumes | `./stubapp nuke` |
+| Unit tests (`test/unit/`, `bin/**/__tests__/`) | `./stubapp test-unit [spec] [vitest args]` |
+| Backend tests, on the test database | `./stubapp test-be [spec] [vitest args]` |
+| Frontend tests, in a Nuxt environment | `./stubapp test-fe [spec] [vitest args]` |
+| E2E tests, Chromium on the host | `./stubapp test-e2e [spec] [playwright args]` |
+| E2E browser, once per host | `pnpm test:e2e:install` |
+| Guards, lint and typecheck | `./stubapp check` |
+| Lint fix only, on the changed files or the paths given | `./stubapp lint-fix [path…]` |
+| The next migration from `schema.ts` | `./stubapp db-generate` |
+| Drop every table and migrate again | `./stubapp db-reset` |
+| Drop, migrate and seed | `./stubapp db-seed` |
+| psql in the main stack's database | `./stubapp db-shell` |
+| The dev error log | `./stubapp dev-errors` |
+
+## Host shell
+
+The Bash tool's shell is zsh on macOS, not bash on Linux.
+
+- Write a variable before a colon with braces: `git show "${B}:app/x.vue"`. zsh reads a bare `$B:a…` as a history modifier and mangles the path.
+- Quote globs and brackets: `--include="*.ts"`, `"a[1]"`. An unquoted glob that matches nothing stops the command with "no matches found".
+- Hold a command in a function, not in a variable. zsh does not word-split `$CMD`, so `CMD="pnpm exec vitest"; $CMD` looks for one program with that whole name.
+- There is no `timeout` and no `gtimeout`. Use the Bash tool's own `timeout` to bound a command.
+
+## Slots
+
+`app.json` holds the app's name and the base of its block of 100 host ports.
+[bin/lib/app.ts](bin/lib/app.ts) works out every port, compose project,
+database name and `.local` host from those two. Environment n takes the ten
+ports from base + 10n: environment 0 is the main stack, and 1 to 4 are the
+slots. The app has the main stack only so far: `./stubapp slot up 0` and
+`./stubapp slot down 0`.
+
+**Never `pnpm install` on the host inside a checkout another stack runs from.**
+The `app` container's `node_modules` rides on the same directory, and a host
+install replaces its Linux tree with a macOS one. `test-unit`, `test-be`,
+`test-fe` and `check` stop before their first container step when the
+container's install is not the one `pnpm-lock.yaml` describes, and say what to
+run ([bin/lib/install-freshness.ts](bin/lib/install-freshness.ts)).
+
+**pnpm's settings are in [pnpm-workspace.yaml](pnpm-workspace.yaml), never in `.npmrc`.** pnpm 11 ignores them there without an error.
+
+## Verification
+
+After every backend change: `./stubapp test-be`, then `./stubapp check`.
+After every change to `bin/` or anything else the `unit` project covers:
+`./stubapp test-unit`. It is the only runner that reaches `test/unit/` and
+`bin/**/__tests__/`; `test-be` runs the `server` project and `test-fe` the
+`nuxt` project, so neither touches them.
+
+**One whole suite of the app at a time, and one `check` per slot.** A full
+`./stubapp test-be` or `./stubapp test-fe` takes the app's machine lock, then
+its slot's ([bin/lib/host-lock.ts](bin/lib/host-lock.ts)); `./stubapp check`
+takes only the slot's. Each queues behind the holder and prints who holds it.
+The locks are named after the app, so two apps' suites run side by side. While
+a ticket is in progress, run filtered specs: a spec path, `-t` or `--changed`
+forwards to vitest and takes no lock
+([bin/lib/vitest-args.ts](bin/lib/vitest-args.ts)). `STUBAPP_NO_HOST_LOCK=1`
+skips both locks, for CI.
+
+**A run that takes no lock runs under a worker cap**
+([bin/lib/vitest-workers.ts](bin/lib/vitest-workers.ts)): a filtered
+`test-fe` on 2 workers, `test-unit` on 3. `VITEST_MAX_WORKERS=<n>` in the
+shell sets another count.
+
+**A container step that prints nothing for 10 minutes is stopped**
+([bin/lib/hung-suite.ts](bin/lib/hung-suite.ts)): what it left in the
+container is killed, the run says where it got to, and it exits 124.
+`SUITE_IDLE_MIN=<minutes>` sets another limit. A hung suite proved nothing,
+red or green.
+
+**A full `./stubapp test-e2e` judges its own failures**
+([bin/lib/e2e-rerun.ts](bin/lib/e2e-rerun.ts),
+[bin/lib/judged-run.ts](bin/lib/judged-run.ts)). After a failed full run it
+reruns only the failed spec files, once, one at a time. A file that fails
+alone fails the run; a file that passes alone is a load flake, listed and
+forgiven. A narrowed run runs once, as given. So do not rerun the failed files
+by hand: read the verdicts.
+
+Never file a ticket whose only job is to run a check: wait for the lock.
+
+`./stubapp check` starts with its plain-node guards, on the host, before any
+container work. Every guard registers itself:
+[bin/lib/guard-registry.ts](bin/lib/guard-registry.ts) imports each
+`bin/lib/*-guard.ts` and `*-register.ts` module, runs its `checkGuard` export in
+file-name order, and names every guard that fails, not only the first. A guard
+module that `check` does not run names why in `NOT_RUN_BY_CHECK`. **Each
+guard's file header says what it refuses, why, and what its register keeps**:
+read it before you add an entry or fix a site. A new guard is its own file
+with its `checkGuard`, plus one line below, in file-name order. A new
+line-scan guard starts at `defineLineGuard` in
+[bin/lib/line-scan-guard.ts](bin/lib/line-scan-guard.ts), not from a copy of
+one. `bin/lib/__tests__/check-guard-docs.test.ts` fails when this list and the
+guard modules differ.
+
+- [bin/lib/adr-register-guard.ts](bin/lib/adr-register-guard.ts) — no ADR number claimed twice; every `ADR-NNNN` and every link into `docs/adr/` has a file git tracks ([register](docs/adr/README.md)).
+- [bin/lib/api-url-param-guard.ts](bin/lib/api-url-param-guard.ts) — every interpolation in a client `/api/` URL is one whole `apiParam(…)` call ([app/utils/api-param.ts](app/utils/api-param.ts)).
+- [bin/lib/conflict-marker-guard.ts](bin/lib/conflict-marker-guard.ts) — no merge-conflict marker in a tracked file.
+- [bin/lib/doc-corpus-guard.ts](bin/lib/doc-corpus-guard.ts) — every link in a tracked `.md` lands on a tracked file, and every doc is reachable; an unlinked doc needs an `ENTRY_POINT_DOCS` entry or deleting (ADR-0010).
+- [bin/lib/error-status-branch-guard.ts](bin/lib/error-status-branch-guard.ts) — the client tells refusals apart by `ErrorCode`, never by a status compared to a literal.
+- [bin/lib/global-fetch-guard.ts](bin/lib/global-fetch-guard.ts) — app code calls the API through `apiFetch`, never a bare `$fetch` or `useFetch` (ADR-0015).
+- [bin/lib/line-scan-guard.ts](bin/lib/line-scan-guard.ts) — the skeleton the line-by-line guards are built on; it refuses nothing itself, so `check` does not run it.
+- [bin/lib/migration-snapshot-guard.ts](bin/lib/migration-snapshot-guard.ts) — the migrations folder keeps one drizzle snapshot, the newest, tracked.
+- [bin/lib/route-infra-guard.ts](bin/lib/route-infra-guard.ts) — a route takes the database (`db`) and the time (`clock`) from the handler context, never builds them (ADR-0005).
+- [bin/lib/route-params-guard.ts](bin/lib/route-params-guard.ts) — a route's path segments come through `defineApiHandler`'s `params`, never `getRouterParam`.
+- [bin/lib/service-clock-guard.ts](bin/lib/service-clock-guard.ts) — a service or server utility takes "now" from its caller (ADR-0011).
+- [bin/lib/wire-date-guard.ts](bin/lib/wire-date-guard.ts) — no `Date` in a response type under `server/types/` (ADR-0012).
+- [bin/lib/wire-type-boundary-guard.ts](bin/lib/wire-type-boundary-guard.ts) — no generic on a fetch call or data factory, and `server/types` imported only by a domain's `types.ts`.
+
+**`./stubapp check` fails when its `eslint --fix` rewrites a file.** The lint
+step keeps the fix, but it fingerprints every file `git status` lists before
+and after the step and fails with the files whose content moved
+([bin/lib/lint-rewrites.ts](bin/lib/lint-rewrites.ts)). Read each one's diff,
+keep or revert the rewrite, and run `check` again. A rewrite of a config file
+is a change to review, not a format fix.
+
+**Run `./stubapp lint-fix` before the first `check`.** It runs `eslint --fix` on
+the files the branch changed, or the paths given, prints what it rewrote, and
+takes no lock ([bin/lib/lint-fix.ts](bin/lib/lint-fix.ts)).
+
+`check` runs three typecheck passes: the Nuxt pass (`app/`, `server/`,
+`layers/`, `test/nuxt/`), then [tsconfig.test.json](tsconfig.test.json) (the
+rest of `test/`, and `bin/`), then [tsconfig.e2e.json](tsconfig.e2e.json)
+(`test/playwright/`, with the `dom` lib). A new test folder outside them is
+unchecked until it is added to one. The Nuxt pass is `nuxi typecheck` rebuilt
+in [bin/lib/nuxt-typecheck.ts](bin/lib/nuxt-typecheck.ts), because nuxi exits 0
+when vue-tsc dies of a heap OOM. There is no `pnpm typecheck` script:
+`check` is the way to typecheck.
+
+## Skills
+
+Project skills live in `.claude/skills/`. Invoke the relevant one with the
+`Skill` tool **before** writing code for that task.
+
+## Non-Negotiable Patterns
+
+**Backend**
+- `defineApiHandler` for every app JSON route, never a bare `defineEventHandler`. A route takes `db` and `clock` from its context and its input from its schemas ([ADR-0005](docs/adr/0005-the-handler-context-supplies-the-database-and-the-time.md), [ADR-0013](docs/adr/0013-zod-schemas-are-the-input-rules.md)).
+- TDD: write failing service tests first, then implement until green.
+- Thin route, fat service: logic and Drizzle queries live in `server/services/`, reads in a `<domain>.reads.ts` beside the service ([ADR-0008](docs/adr/0008-reads-modules-sit-beside-services.md)).
+- `db: Db` as the first argument of every service method that touches Postgres; the instant as data where it stamps a row or judges a rule ([ADR-0011](docs/adr/0011-the-server-owns-now.md)).
+- Zod schemas in `server/schemas/<domain>/<action>.ts`; response types in `server/types/<domain>/<action>.ts`, with no `Date` ([ADR-0012](docs/adr/0012-response-types-describe-json.md)).
+- Error helpers from `server/utils/errors.ts` (`notFound`, `badRequest`, `validationFailed`), never a hand-rolled `createError`.
+
+**Frontend**
+- Pages are thin shells: metadata, data wiring and mutation handlers. View-model computeds, state machines and markup beyond one layout wrapper go to a composable or a component.
+- Components are prop-driven: data, loading and error come in as typed props, events go out, and a component never calls `apiFetch`.
+- Data composables per domain in `app/composables/<domain>/`, named `use{Verb}{Domain}`, on the shared factories ([ADR-0001](docs/adr/0001-mutation-composables-share-one-factory.md), [ADR-0003](docs/adr/0003-read-composables-share-query-factories.md)); a write names the keys it dirties ([ADR-0002](docs/adr/0002-mutations-own-their-cache-invalidation.md)).
+- App code calls the API through `apiFetch` ([ADR-0015](docs/adr/0015-app-code-calls-the-api-through-apifetch.md)), and branches on an error's code, never its status.
+- UI components live in `layers/ui/app/components/App/`, and the UI layer imports nothing from `server/` or the app's composables ([ADR-0004](docs/adr/0004-the-ui-layer-has-its-own-types-and-imports-nothing-from-the-server.md)).
+
+**Docs**
+- A doc earns its place only by carrying what the code cannot: a decision, a recipe for unshipped work, or a fact about the outside world ([ADR-0010](docs/adr/0010-what-earns-a-doc-its-place.md)).
+
+**Testing**
+- Real Postgres, no database mocks. Factories for every model. An empty database before each test.
+- Test every branch: the happy path, every error path, every conditional arm, the edge cases.
+
+## Canonical Reference Files
+
+**The note (full create/read/update/delete, with a paginated list)**
+- Table: `server/database/schema.ts`; migration: `server/database/migrations/`
+- Service: `server/services/note.service.ts`; reads: `server/services/note.reads.ts`
+- Routes: `server/routes/api/notes/`
+- Schemas: `server/schemas/notes/`; response types: `server/types/notes/`
+- Tests: `test/server/services/note.service.test.ts`, `test/server/routes/notes.test.ts`
+- Factory: `test/server/factories/note.factory.ts`
+- Composables: `app/composables/notes/`
+- Pages: `app/pages/index.vue`, `app/pages/notes/[id].vue`
+- Component: `layers/ui/app/components/App/Notes/Card/UIAppNotesCard.vue`
+- E2E: `test/playwright/notes.spec.ts`
+
+**Architecture decisions**
+- The register, one row per decision, and its rules: [docs/adr/README.md](docs/adr/README.md)
+- The setup's words, one line each: [GLOSSARY.md](GLOSSARY.md); the app's own domain language: [CONTEXT.md](CONTEXT.md)
