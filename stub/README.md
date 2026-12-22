@@ -151,6 +151,43 @@ to run (`bin/lib/install-freshness.ts`).
 `test/setup/` is the setup the `nuxt` project runs before every file:
 same-origin fetch, the api-fetch restore, unmounting and a heap ceiling.
 
+## Check
+
+```bash
+./stubapp check           # the guards, ESLint and the typecheck
+./stubapp lint-fix        # eslint --fix on the files the branch changed (or the paths given)
+```
+
+`check` runs, in this order, and stops at the first step that fails:
+
+1. **The guards**, on the host: every module in `bin/lib/` whose name ends
+   `-guard.ts` or `-register.ts` exports a `checkGuard`, and the registry
+   (`bin/lib/guard-registry.ts`) finds and runs each by its file name. A new
+   guard is its own file, plus its line in the list below. Each runs even when another failed,
+   so one run names every broken rule. The guards judge what git tracks, need
+   no container and no lock, and print their verdict with the stack down.
+2. **The install probe**: the container's install must be the lockfile's.
+3. **The slot's lock**, never the machine's: a slot runs one check at a time.
+4. **ESLint** (`eslint.config.mjs`), `--fix` with a content cache, in the app
+   container. A fix that rewrites a file fails the check and names the file:
+   read the rewrite, keep it, and run `check` again.
+5. **The typecheck**, in the app container: the Nuxt pass over `app/`,
+   `server/`, `layers/` and `test/nuxt/`, then `tsconfig.test.json` over the
+   rest of `test/` and `bin/`.
+
+The guards so far: no merge-conflict markers in a tracked file
+(`conflict-marker-guard`), and one tracked drizzle snapshot
+(`migration-snapshot-guard`). `line-scan-guard` is the skeleton line-by-line
+guards are built on; it forbids nothing itself.
+
+`lint-fix` is the quick pass before `check`: no lock, no guard, no typecheck.
+It reports every file ESLint rewrote, and exits non-zero when errors are left.
+
+A commit runs `.husky/pre-commit`: gitleaks scans the staged changes for
+secrets (8.25.0 or later; `brew install gitleaks`), then lint-staged runs
+`eslint --fix` on the staged files. A false positive goes in `.gitleaks.toml`
+with its reason.
+
 ## Dependencies
 
 `pnpm-workspace.yaml` holds pnpm's settings. pnpm refuses a version published

@@ -1,0 +1,27 @@
+# gitleaks config for the pre-commit scan (.husky/pre-commit).
+# It extends gitleaks' default rules. A full scan of the tracked tree passes
+# with this file:
+#   tmp=$(mktemp -d) && git archive HEAD | tar -x -C "$tmp" &&
+#     (cd "$tmp" && gitleaks dir . -c "$OLDPWD/.gitleaks.toml" --redact)
+# Scan from inside the tree (`dir .`): an allowlist's `paths` are repo-relative,
+# and `gitleaks dir "$tmp"` would put the temp dir in front of every path.
+#
+# A false positive goes here as a top-level [[allowlists]] entry, which
+# gitleaks reads from 8.25.0 on, and each entry says why it is safe. Scope every
+# entry: in an allowlist, `paths` and `regexes` are alternatives unless
+# `condition = "AND"`, so each entry sets it, and a hit passes only in the named
+# file AND only in the named shape. The same shape in any other file is still
+# reported. For example:
+#
+#   [[allowlists]]
+#   description = "Env var names on a Terraform `key = \"…\"` line under infra/"
+#   targetRules = [ "generic-api-key" ]
+#   condition = "AND"
+#   paths = [ '''^infra/(?:[^/]+/)*[^/]+\.tf$''' ]
+#   regexTarget = "line"
+#   regexes = [ '''^\s*key\s*=\s*"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"\s*$''' ]
+
+title = "stubapp gitleaks config"
+
+[extend]
+useDefault = true
