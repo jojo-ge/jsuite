@@ -958,6 +958,33 @@ until dismissed), the project's Overview (brief, instruction, outcomes) and
 **Docs** tab (the findings), and in a graph a `research` node whose briefing
 carries `project.research` (see Graphs).
 
+## Deploys
+
+A codebase's two standing projects and the record of each audited deploy
+(`app/utils/deploys.ts`, `server/utils/deploys.ts`; page `/deploys`).
+
+| Call | What it does |
+| --- | --- |
+| `POST /api/projects/standing {repo}` | Get-or-create the codebase's **Pre-deploy** and **Post-deploy** projects → `{predeploy, postdeploy, created}` (201 when it made one). Builds (`mode: standard`) marked `standing`; never done, never retyped |
+| `GET /api/deploys?repo=` | The page's snapshot: `projects` (each counted: `open`, `reproduce`, `hitl`, `due`, `waiting`), `deploys` newest first, `pending`, `live`, `gate: {open, blocker}`, `fold` |
+| `POST /api/deploys {repo, head, base?, …}` | **The audit's door** — open the record before sweeping. `base` defaults to the last deploy that went out. 409 with `data.failed`: `unanswered` (the last one has no answer) or `due` (`data.tickets` still open from a deploy that went out). 400 for no head, no base on a first deploy, an empty window |
+| `GET /api/deploys/:key` | One record with `counts`, `filed` (the audit's pre-deploy tickets) and `dueTickets` |
+| `PATCH /api/deploys/:key {verdict?, summary?, reportDoc?, gateUrl?, tickets?, addTickets?, head?, base?}` | What the audit writes back. The window moves only while unanswered |
+| `POST /api/deploys/:key/mark {deployed, head?, note?, inspect?, notes?}` | **The answer.** `true`: Post-deploy's open tickets become `due`, and the inspection and release-notes sessions start (unless `inspect: false` / `notes: false`) → `{deploy, due, openPredeploy, inspection: {started, why}, releaseNotes: {started, why}}`. `false`: nothing due. Only the newest record is answered again (409) |
+| `GET /api/deploys/:key/changes` | The release notes' raw material: `commits`, `prs` (each with its `project` and `tickets`), `direct`, `commitCount`, `stat`, `problem`, `ghError` |
+| `POST` / `DELETE /api/deploys/:key/inspection` | Re-run or cancel the inspection (`deploy:inspect`, skill `jdeploy-inspect`) |
+| `POST /api/deploys/:key/inspection/report {status?, live?, summary?, checks}` | The inspection's report; `checks: [{ticket, result: held\|failed\|skipped, note}]` |
+| `POST` / `DELETE /api/deploys/:key/release-notes` | Re-run or cancel the release notes (`deploy:notes`, skill `jrelease-notes`) |
+| `POST /api/deploys/:key/release-notes/report {doc, summary?}` | The notes are written: `doc` is the DOC-n, tagged `release-notes` |
+| `DELETE /api/deploys/:key` | Drop a record; tickets and docs stay |
+| `GET` / `POST /api/deploys/fold-in` (`?repo=` / `{repo, projects?}`) | Dry run / fold open audit boards (mode `predeploy`) into Pre-deploy and `… follow ups` builds into Post-deploy; each emptied project is marked done |
+
+A **due** ticket is one that was open in Post-deploy when a deploy was marked
+as gone out. It holds the next audit until it is closed or moved out of
+Post-deploy; a ticket filed after the mark waits for the next deploy. A ticket
+labelled `reproduce` hands off with `/jreproduce` and is never taken by a run.
+`POST /api/projects {mode: "predeploy"}` is a 400.
+
 ## Monitors
 
 A **monitor** is a per-codebase record (`store.monitors`, key `MON-n`): a
