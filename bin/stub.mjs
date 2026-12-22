@@ -4,6 +4,7 @@
 //
 //   jsuite stub                                   lists the commands
 //   jsuite stub new <name> --dir <folder> [--base <n>] [--no-start]
+//   jsuite stub test [--keep] [--only <suites>]
 //
 // `new` copies the files git knows under stub/ into the folder, renames the
 // placeholder `stubapp` (and `STUBAPP`, `Stubapp`) to the name in file contents
@@ -18,10 +19,17 @@
 // first free block: one no codebase registered in jTicket holds, with nothing
 // listening on its ports.
 //
+// `test` runs jStub's own test, a vitest suite in apps/jticket under a config
+// of its own (vitest.stub.config.ts, `pnpm test:stub`): it makes a throwaway
+// app in ~/code/jstub-test through `new`'s flags, checks it, and removes it.
+// --keep leaves the app, marked kept; --only <suites> (comma-separated) narrows
+// the checks. Both reach the suite through the environment.
+//
 // Plain node, no dependencies, no import from jTicket (DOC-305). The decisions
 // are in bin/lib/stub.mjs.
 import path from 'node:path'
 import process from 'node:process'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   BLOCK_SIZE,
@@ -49,6 +57,7 @@ const JTICKET_URL = process.env.JTICKET_URL || 'http://localhost:43000'
 
 const COMMANDS = [
   ['new <name> --dir <folder> [--base <n>] [--no-start]', 'make an app from stub/ in a new or empty folder, and start it'],
+  ['test [--keep] [--only <suites>]', 'make a throwaway app in ~/code/jstub-test, check that it works, and remove it'],
 ]
 
 class Refusal extends Error {}
@@ -153,6 +162,38 @@ async function cmdNew(args) {
   process.stdout.write(`\n${name} is running:\n  ${local}\n  ${localhost}\n`)
 }
 
+/** `test`'s flags: --keep, and --only <suites>. Anything else is refused. */
+function parseTest(args) {
+  const opts = { keep: false, only: '' }
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--keep') {
+      opts.keep = true
+      continue
+    }
+    const only = arg.match(/^--only(?:=(.*))?$/)
+    if (only) {
+      const value = only[1] ?? args[++i]
+      if (value === undefined || value === '' || value.startsWith('-')) throw new Refusal('--only needs the suites to run, comma-separated.')
+      opts.only = value
+      continue
+    }
+    throw new Refusal(`${arg.startsWith('-') ? 'unknown flag' : 'unexpected argument'} ${arg}. Usage: jsuite stub test [--keep] [--only <suites>]`)
+  }
+  return opts
+}
+
+/** Runs the stub test's vitest suite in apps/jticket; its exit code is the command's. */
+function cmdTest(args) {
+  const opts = parseTest(args)
+  const res = spawnSync('pnpm', ['--dir', path.join(ROOT, 'apps', 'jticket'), 'run', 'test:stub'], {
+    stdio: 'inherit',
+    env: { ...process.env, JSTUB_TEST_KEEP: opts.keep ? '1' : '', JSTUB_TEST_ONLY: opts.only },
+  })
+  if (res.error) throw new Refusal(`could not run the stub test: ${res.error.message}`)
+  return res.status ?? 1
+}
+
 async function main(argv) {
   const [cmd, ...rest] = argv
   if (cmd === undefined || cmd === 'help' || cmd === '-h' || cmd === '--help') {
@@ -163,6 +204,7 @@ async function main(argv) {
     await cmdNew(rest)
     return 0
   }
+  if (cmd === 'test') return cmdTest(rest)
   process.stderr.write(`jsuite stub: no command "${cmd}".\n`)
   usage(process.stderr)
   return 2

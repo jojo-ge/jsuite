@@ -1,0 +1,397 @@
+import { execFile } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  acquireLock,
+  appDir,
+  appProjects,
+  candidateName,
+  type Docker,
+  holderAlive,
+  type LockHolder,
+  lockPath,
+  markKept,
+  nameProblem,
+  parseOnly,
+  pickName,
+  placeholderHits,
+  processStart,
+  readRecords,
+  registeredAppNames,
+  releaseLock,
+  remainsOf,
+  removeApp,
+  SUITES,
+  sweepLeftovers,
+  TEST_ROOT,
+  writeRecord,
+} from './stubTest'
+
+// The parts of `jsuite stub test` (TICK-1653) that decide something, held here
+// with a fake Docker and a throwaway root, so `pnpm test` proves them without
+// a stack. The suite itself (jstub.stub.test.ts) runs under its own config.
+
+const JTICKET = join(__dirname, '..', '..')
+const CHECKOUT = join(JTICKET, '..', '..')
+const run = promisify(execFile)
+
+const tmp: string[] = []
+afterEach(() => {
+  for (const dir of tmp.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+function tempDir(prefix = 'jstub-test-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tmp.push(dir)
+  return dir
+}
+
+/** A Docker that holds containers, images, volumes and networks, each labelled with its compose project, and logs every call. */
+function fakeDocker(projects: string[], { down = false } = {}) {
+  const kinds = ['container', 'image', 'volume', 'network'] as const
+  type Kind = (typeof kinds)[number]
+  const objects = new Map<string, { kind: Kind, project: string }>()
+  for (const project of projects) for (const kind of kinds) objects.set(`${kind}-${project}`, { kind, project })
+  const calls: string[][] = []
+  const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' })
+  const of = (kind: Kind, args: string[]) => {
+    const filter = args[args.indexOf('--filter') + 1]?.match(/^label=com\.docker\.compose\.project=(.*)$/)
+    return [...objects].filter(([, o]) => o.kind === kind && (!filter || o.project === filter[1]))
+  }
+  const remove = (ids: string[]) => {
+    for (const id of ids) objects.delete(id)
+    return ok()
+  }
+  const docker: Docker = (args) => {
+    calls.push(args)
+    if (down) return { status: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon' }
+    const list = (kind: Kind, rest: string[]) =>
+      ok(of(kind, rest).map(([id, o]) => (rest.includes('-q') || rest.includes('-aq') ? id : o.project)).join('\n'))
+    const [cmd, sub, ...rest] = args
+    if (cmd === 'version') return ok('27.0')
+    if (cmd === 'ps') return list('container', [sub!, ...rest])
+    if (cmd === 'rm') return remove(args.filter((a) => !a.startsWith('-')).slice(1))
+    if ((cmd === 'image' || cmd === 'volume' || cmd === 'network') && sub === 'ls') return list(cmd, rest)
+    if ((cmd === 'image' || cmd === 'volume' || cmd === 'network') && sub === 'rm') return remove(rest.filter((a) => !a.startsWith('-')))
+    return { status: 1, stdout: '', stderr: `fake docker: ${args.join(' ')}` }
+  }
+  const left = () => [...new Set([...objects.values()].map((o) => o.project))].sort()
+  return { docker, calls, left }
+}
+
+describe('where the apps are made', () => {
+  it('is ~/code/jstub-test, whichever checkout the test runs from', () => {
+    expect(TEST_ROOT).toBe(join(homedir(), 'code', 'jstub-test'))
+  })
+})
+
+describe('the name', () => {
+  it('passes the name rule (DOC-303) and never holds the placeholder', () => {
+    for (let i = 0; i < 200; i++) {
+      const name = candidateName()
+      expect(name).toMatch(/^[a-z][a-z0-9]*$/)
+      expect(nameProblem(name)).toBeNull()
+    }
+    expect(nameProblem('brain-app')).not.toBeNull()
+    expect(nameProblem('Brain')).not.toBeNull()
+    expect(nameProblem('tnt')).not.toBeNull()
+    expect(nameProblem('mystubapp')).not.toBeNull()
+  })
+
+  it('is unique on the machine: no folder or record under the root, no Docker project, no codebase jTicket knows', () => {
+    const root = tempDir()
+    mkdirSync(join(root, 'jstfolder'))
+    writeRecord(root, { name: 'jstrecord', madeAt: '' })
+    const names = ['jstfolder', 'jstrecord', 'jstdocker', 'jstslot', 'jstknown', 'jstfree']
+    const name = pickName(
+      { root, projects: ['jstdocker', 'jstslot-slot-1', 'jstfre', 'other'], registered: ['jstknown'] },
+      () => names.shift()!,
+    )
+    expect(name).toBe('jstfree')
+  })
+})
+
+describe('--only', () => {
+  it('runs every suite when it is not given', () => {
+    expect(parseOnly(undefined)).toEqual({ suites: [...SUITES] })
+    expect(parseOnly('')).toEqual({ suites: [...SUITES] })
+  })
+
+  it('narrows to the suites it names', () => {
+    expect(parseOnly('start')).toEqual({ suites: ['start'] })
+    expect(parseOnly(' placeholder , start ')).toEqual({ suites: ['placeholder', 'start'] })
+  })
+
+  it('refuses a suite that does not exist, naming the ones that do', () => {
+    const res = parseOnly('placeholder,sweep')
+    expect(res).toHaveProperty('problem')
+    expect((res as { problem: string }).problem).toMatch(/"sweep".*placeholder, start/)
+  })
+})
+
+describe('the lock', () => {
+  const alive = (...pids: number[]) => (h: LockHolder) => pids.includes(h.pid)
+
+  it('lets one run hold it at a time', () => {
+    const root = tempDir()
+    expect(acquireLock(root, 111, alive())).toEqual({ ok: true, tookOver: null })
+    const second = acquireLock(root, 222, alive(111))
+    expect(second.ok).toBe(false)
+    expect(second.ok === false && second.holder.pid).toBe(111)
+  })
+
+  it('takes over a lock whose run is gone', () => {
+    const root = tempDir()
+    acquireLock(root, 111, alive())
+    const res = acquireLock(root, 222, alive())
+    expect(res.ok && res.tookOver?.pid).toBe(111)
+    expect(acquireLock(root, 333, alive(222)).ok).toBe(false)
+  })
+
+  it('reads a pid now held by a process that started later as gone', () => {
+    expect(holderAlive({ pid: process.pid, startedAt: '', processStart: processStart(process.pid) })).toBe(true)
+    expect(holderAlive({ pid: process.pid, startedAt: '', processStart: 'Mon Jan  1 00:00:00 2001' })).toBe(false)
+    expect(holderAlive({ pid: 0, startedAt: '' })).toBe(false)
+  })
+
+  it('leaves a lock another run took between its read and its move', () => {
+    const root = tempDir()
+    acquireLock(root, 111, alive())
+    // While run 222 judges 111's lock stale, run 333 takes the lock over first.
+    const res = acquireLock(root, 222, (h) => {
+      if (h.pid === 111) {
+        rmSync(lockPath(root))
+        expect(acquireLock(root, 333, alive()).ok).toBe(true)
+      }
+      return false
+    })
+    expect(res.ok).toBe(false)
+    expect(res.ok === false && res.holder.pid).toBe(333)
+    expect(JSON.parse(readFileSync(lockPath(root), 'utf8')).pid).toBe(333)
+  })
+
+  it('is let go only by the run that holds it', () => {
+    const root = tempDir()
+    acquireLock(root, 111, alive())
+    releaseLock(root, 222)
+    expect(acquireLock(root, 333, alive(111)).ok).toBe(false)
+    releaseLock(root, 111)
+    expect(acquireLock(root, 333, alive(111)).ok).toBe(true)
+  })
+})
+
+describe('removing an app', () => {
+  it('removes its folder, its record and every Docker project named after it, volumes and all', () => {
+    const root = tempDir()
+    mkdirSync(join(root, 'jstabc', 'server'), { recursive: true })
+    writeRecord(root, { name: 'jstabc', madeAt: '' })
+    const fake = fakeDocker(['jstabc', 'jstabc-slot-1', 'jstabc-wt-x'])
+    const res = removeApp(root, 'jstabc', fake.docker)
+    expect(res.projects.map((p) => p.project)).toEqual(['jstabc', 'jstabc-slot-1', 'jstabc-wt-x'])
+    expect(res.projects.every((p) => p.volumes === 1 && p.containers === 1 && p.images === 1 && p.networks === 1)).toBe(true)
+    expect(fake.left()).toEqual([])
+    expect(existsSync(join(root, 'jstabc'))).toBe(false)
+    expect(readRecords(root)).toEqual([])
+    expect(remainsOf(root, 'jstabc', fake.docker)).toEqual({ folder: false, projects: [] })
+  })
+
+  it('touches no other project, nor any folder but its own', () => {
+    const root = tempDir()
+    for (const dir of ['jstabc', 'jstabcd', 'other']) mkdirSync(join(root, dir))
+    writeRecord(root, { name: 'jstabc', madeAt: '' })
+    const fake = fakeDocker(['jstabc', 'jstabcd', 'jstabcd-slot-1', 'tnt', 'tnt-wt-jstabc', 'jsuite'])
+    removeApp(root, 'jstabc', fake.docker)
+    expect(fake.left()).toEqual(['jstabcd', 'jstabcd-slot-1', 'jsuite', 'tnt', 'tnt-wt-jstabc'])
+    expect(existsSync(join(root, 'jstabcd'))).toBe(true)
+    expect(existsSync(join(root, 'other'))).toBe(true)
+    // Every removal named one of jstabc's own objects.
+    const removals = fake.calls.filter((c) => c.includes('rm'))
+    expect(removals.flatMap((c) => c.filter((a) => /^(container|image|volume|network)-/.test(a)))).toEqual([
+      'container-jstabc', 'image-jstabc', 'volume-jstabc', 'network-jstabc',
+    ])
+  })
+
+  it('refuses a name that could reach outside the root', () => {
+    const root = tempDir()
+    const fake = fakeDocker([])
+    for (const name of ['..', '../x', 'a/b', 'brain-app', '', 'Upper', '.jstub-test'])
+      expect(() => removeApp(root, name, fake.docker), name).toThrow(/refusing/)
+    expect(() => appDir(root, '/etc')).toThrow(/refusing/)
+    expect(fake.calls).toEqual([])
+  })
+
+  it('keeps the record while Docker does not answer, so the next run finishes the job', () => {
+    const root = tempDir()
+    mkdirSync(join(root, 'jstabc'))
+    writeRecord(root, { name: 'jstabc', madeAt: '' })
+    const res = removeApp(root, 'jstabc', fakeDocker([], { down: true }).docker)
+    expect(res.dockerDown).toBe(true)
+    expect(readRecords(root).map((r) => r.name)).toEqual(['jstabc'])
+  })
+})
+
+describe('a crashed run’s leftover', () => {
+  it('is removed at the start of the next run; kept apps and folders the test did not make are left alone', () => {
+    const root = tempDir()
+    for (const dir of ['jstcrash', 'jstkept', 'mine']) mkdirSync(join(root, dir))
+    writeRecord(root, { name: 'jstcrash', madeAt: '' })
+    writeRecord(root, { name: 'jstkept', madeAt: '' })
+    markKept(root, 'jstkept', new Date('2026-12-22T00:00:00Z'))
+    // A crash after the folder went but before the projects did is still found by its record.
+    writeRecord(root, { name: 'jstgone', madeAt: '' })
+    const fake = fakeDocker(['jstcrash', 'jstkept', 'jstgone-slot-1'])
+
+    const sweep = sweepLeftovers(root, fake.docker)
+
+    expect(sweep.removed.map((r) => r.name)).toEqual(['jstcrash', 'jstgone'])
+    expect(sweep.kept).toEqual([{ name: 'jstkept', madeAt: '', keptAt: '2026-12-22T00:00:00.000Z' }])
+    expect(sweep.unknown).toEqual(['mine'])
+    expect(fake.left()).toEqual(['jstkept'])
+    expect(existsSync(join(root, 'jstcrash'))).toBe(false)
+    expect(existsSync(join(root, 'jstkept'))).toBe(true)
+    expect(existsSync(join(root, 'mine'))).toBe(true)
+    expect(readRecords(root).map((r) => r.name)).toEqual(['jstkept'])
+  })
+
+  it('a kept app keeps its record while anything of it is left, and loses it once it was removed by hand', () => {
+    const root = tempDir()
+    writeRecord(root, { name: 'jstkept', madeAt: '' })
+    markKept(root, 'jstkept')
+    // Its folder went by hand, its project did not: still kept, still listed, still untouched.
+    const fake = fakeDocker(['jstkept'])
+    expect(sweepLeftovers(root, fake.docker).kept.map((r) => r.name)).toEqual(['jstkept'])
+    expect(fake.left()).toEqual(['jstkept'])
+    // Both gone: the record goes too.
+    expect(sweepLeftovers(root, fakeDocker([]).docker)).toMatchObject({ removed: [], kept: [] })
+    expect(readRecords(root)).toEqual([])
+  })
+})
+
+describe('the placeholder', () => {
+  it('is found in any form, in file contents and in file and folder names', () => {
+    const dir = tempDir()
+    mkdirSync(join(dir, 'bin', 'stubapp-things'), { recursive: true })
+    writeFileSync(join(dir, 'README.md'), '# Brain\n\nrun ./brain\n')
+    writeFileSync(join(dir, 'a.ts'), 'ok\nconst x = "stubapp"\n')
+    writeFileSync(join(dir, 'b.env'), 'STUBAPP_NO_HOST_LOCK=1\n')
+    writeFileSync(join(dir, 'c.md'), '# Stubapp\n')
+    writeFileSync(join(dir, 'd.md'), 'StubApp is still a miss\n')
+    writeFileSync(join(dir, 'bin', 'stubapp-things', 'x'), '')
+    writeFileSync(join(dir, 'Stubapp.txt'), '')
+    expect(placeholderHits(dir)).toEqual([
+      'Stubapp.txt (its name)',
+      'a.ts:2: const x = "stubapp"',
+      'b.env:1: STUBAPP_NO_HOST_LOCK=1',
+      'bin/stubapp-things (its name)',
+      'c.md:1: # Stubapp',
+      'd.md:1: StubApp is still a miss',
+    ])
+  })
+
+  it('is found in a symlink’s target, and in a nested folder that only shares a build output’s name', () => {
+    const dir = tempDir()
+    symlinkSync('stubapp.json', join(dir, 'link'))
+    mkdirSync(join(dir, 'server', '.data'), { recursive: true })
+    writeFileSync(join(dir, 'server', '.data', 'x.md'), 'Stubapp\n')
+    expect(placeholderHits(dir)).toEqual(['link -> stubapp.json (its link)', 'server/.data/x.md:1: Stubapp'])
+  })
+
+  it('finds nothing in a clean app, and does not read its dependencies or its repo', () => {
+    const dir = tempDir()
+    for (const skip of ['node_modules/stubapp', '.git', '.nuxt']) mkdirSync(join(dir, skip), { recursive: true })
+    writeFileSync(join(dir, '.git', 'config'), 'stubapp')
+    writeFileSync(join(dir, '.nuxt', 'x.d.ts'), 'stubapp')
+    writeFileSync(join(dir, '.env'), 'POSTGRES_DB=brain\n')
+    expect(placeholderHits(dir)).toEqual([])
+    writeFileSync(join(dir, '.env'), 'POSTGRES_DB=stubapp\n')
+    expect(placeholderHits(dir)).toEqual(['.env:1: POSTGRES_DB=stubapp'])
+  })
+})
+
+describe('jTicket', () => {
+  it('is only read: one GET of its codebases, whose app names it takes from their app.json', async () => {
+    const repo = tempDir()
+    writeFileSync(join(repo, 'app.json'), '{"name":"brain","portBase":21000}')
+    const calls: { url: string, method?: string }[] = []
+    const get = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, method: init?.method })
+      return new Response(JSON.stringify({ repos: [{ path: repo }, { path: '/nowhere' }] }))
+    }) as typeof fetch
+    expect(await registeredAppNames('http://localhost:43000/', get)).toEqual(new Set(['brain']))
+    expect(calls).toEqual([{ url: 'http://localhost:43000/api/repos', method: 'GET' }])
+  })
+
+  it('down reads as null', async () => {
+    const get = (async () => { throw new Error('ECONNREFUSED') }) as typeof fetch
+    expect(await registeredAppNames('http://localhost:1', get)).toBeNull()
+  })
+})
+
+describe('the suite', () => {
+  const suite = readFileSync(join(__dirname, 'jstub.stub.test.ts'), 'utf8')
+  const helpers = readFileSync(join(__dirname, 'stubTest.ts'), 'utf8')
+
+  it('imports nothing from the wizard', () => {
+    for (const source of [suite, helpers]) {
+      const imports = [...source.matchAll(/^import[^'"]*['"]([^'"]+)['"]/gm)].map((m) => m[1])
+      expect(imports.length).toBeGreaterThan(0)
+      for (const from of imports) expect(from, from).not.toMatch(/bin\/|stub\.mjs/)
+    }
+  })
+
+  it('drives `jsuite stub new` through its flags', () => {
+    expect(suite).toMatch(/join\(CHECKOUT, 'jsuite'\), \['stub', 'new', \.\.\.args\]/)
+    expect(suite).toMatch(/\[name, '--dir', dir, \.\.\.\(start \? \[\] : \['--no-start'\]\)\]/)
+  })
+
+  it('runs under a config of its own, which `pnpm test` leaves out', async () => {
+    const list = async (config: string) =>
+      (await run('pnpm', ['exec', 'vitest', 'list', '--filesOnly', '-c', config, 'tests/stub/'], { cwd: JTICKET })).stdout
+    const byDefault = await list('vitest.config.ts')
+    expect(byDefault).toMatch(/stubTest\.test\.ts/)
+    expect(byDefault).not.toMatch(/jstub\.stub\.test\.ts/)
+    const own = await list('vitest.stub.config.ts')
+    expect(own).toMatch(/jstub\.stub\.test\.ts/)
+    expect(own).not.toMatch(/stubTest\.test\.ts/)
+    const pkg = JSON.parse(readFileSync(join(JTICKET, 'package.json'), 'utf8'))
+    expect(pkg.scripts.test).toBe('vitest run')
+    expect(pkg.scripts['test:stub']).toBe('vitest run -c vitest.stub.config.ts')
+  }, 60_000)
+})
+
+describe('`jsuite stub test`', () => {
+  /** Runs `jsuite stub test` with a fake pnpm first on PATH that reports what it was handed. */
+  async function stubTest(args: string[]) {
+    const bin = tempDir('jstub-fake-pnpm-')
+    writeFileSync(
+      join(bin, 'pnpm'),
+      '#!/bin/sh\necho "args: $*"\necho "keep: [$JSTUB_TEST_KEEP] only: [$JSTUB_TEST_ONLY]"\nexit 3\n',
+    )
+    chmodSync(join(bin, 'pnpm'), 0o755)
+    return run(join(CHECKOUT, 'jsuite'), ['stub', 'test', ...args], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } })
+      .then((r) => ({ code: 0, out: r.stdout + r.stderr }))
+      .catch((e: { code: number, stdout: string, stderr: string }) => ({ code: e.code, out: e.stdout + e.stderr }))
+  }
+
+  it('runs the suite’s script in apps/jticket, and its exit code is the command’s', async () => {
+    const res = await stubTest([])
+    expect(res.code).toBe(3)
+    expect(res.out).toContain(`args: --dir ${join(CHECKOUT, 'apps', 'jticket')} run test:stub`)
+    expect(res.out).toContain('keep: [] only: []')
+  })
+
+  it('hands --keep and --only to the suite', async () => {
+    expect((await stubTest(['--keep', '--only', 'placeholder,start'])).out).toContain('keep: [1] only: [placeholder,start]')
+    expect((await stubTest(['--only=start'])).out).toContain('keep: [] only: [start]')
+  })
+
+  it('refuses anything else', async () => {
+    for (const args of [['--bogus'], ['extra'], ['--only']]) {
+      const res = await stubTest(args)
+      expect(res.code, args.join(' ')).toBe(1)
+      expect(res.out).not.toContain('args:')
+    }
+  })
+})
