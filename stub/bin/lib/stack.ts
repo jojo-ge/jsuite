@@ -69,18 +69,51 @@ export function stackEnv(app: AppFile, environment: number, envText: string): Re
 }
 
 /**
- * Pure. The test database's URL as the `app` container reaches it: `db-test:5432`
- * inside the compose network, with the user, password and name the stack's
- * environment gives `db-test` (`POSTGRES_TEST_*`). `.env`'s `DATABASE_URL_TEST`
- * names the published port on `localhost` instead, which is right for a
- * session's shell and reaches nothing from inside the container, so a runner
- * that execs specs there hands them this one.
+ * Host names that are this machine: a URL on one reaches nothing from inside a
+ * container. An empty host is one too, as libpq reads it. `postgresql:` is not
+ * a scheme `URL` lowercases, so the match ignores case.
  */
-export function containerTestDatabaseUrl(env: Record<string, string | undefined>): string {
-  const { POSTGRES_TEST_USER: user, POSTGRES_TEST_PASSWORD: password, POSTGRES_TEST_DB: db } = env
-  if (!user || !password || !db)
-    throw new Error('The stack names no test database: POSTGRES_TEST_USER, POSTGRES_TEST_PASSWORD and POSTGRES_TEST_DB are all needed.')
-  return `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@db-test:5432/${encodeURIComponent(db)}`
+function isLoopback(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  return host === '' || host === 'localhost' || host === '0.0.0.0' || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host)
+}
+
+/**
+ * Pure. The test database URL as the `app` container reaches it, which `test-be`
+ * hands its specs. It is read from
+ * `DATABASE_URL_TEST`: the shell's when it is set, else the checkout's `.env`
+ * (`envText`), so the command runs from any shell. With neither it throws one
+ * line that names the key.
+ *
+ * The value names the database as a session's shell reaches it, which from
+ * inside the container is wrong: a URL on `localhost` at the port the stack
+ * publishes its test database on is the same database as `db-test:5432` inside
+ * the compose network, and is handed over as that, its user, password and name
+ * kept. A `localhost` URL on any other port reaches nothing from the container
+ * and is refused, naming the port to use. Any other host is handed over as
+ * given. The published port is environment `environment`'s, from app.json.
+ */
+export function containerTestDatabaseUrl(app: AppFile, environment: number, shellEnv: Record<string, string | undefined>, envText: string): string {
+  const fromShell = shellEnv.DATABASE_URL_TEST
+  const given = fromShell || parseEnv(envText).DATABASE_URL_TEST
+  const where = fromShell ? 'the shell' : '.env'
+  if (!given)
+    throw new Error(`DATABASE_URL_TEST is set in neither the shell nor .env: run \`./${app.name} env\`, which writes it into .env.`)
+  let url: URL
+  try {
+    url = new URL(given)
+  }
+  catch {
+    throw new Error(`DATABASE_URL_TEST in ${where} is not a URL.`)
+  }
+  if (!isLoopback(url.hostname))
+    return given
+  const published = stackEnv(app, environment, envText)[portVar('dbTest')]
+  if (url.port !== published)
+    throw new Error(`DATABASE_URL_TEST in ${where} names ${url.host || 'no host'}, which the app container cannot reach: this stack publishes its test database on localhost:${published}. Run \`./${app.name} env\` to write it.`)
+  url.hostname = 'db-test'
+  url.port = '5432'
+  return url.toString()
 }
 
 /** The `docker` arguments that list one project's objects of a kind by its label: that project's alone, matched whole. */
