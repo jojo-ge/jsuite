@@ -96,7 +96,27 @@ another.
 - **jTicket is the only app.** New product surface goes into `apps/jticket`, not
   a new app. `apps/jticket/tests/suiteWiring.test.ts` guards it: `apps/` and the
   `APPS` table in `./jsuite` hold only jTicket, and the lockfile has no other
-  app importer.
+  app importer. `stub/` is not an app and sits outside `apps/` (next rule).
+- **`stub/` holds only what is copied into a made app** (jStub; placeholder
+  `stubapp`). The wizard (`bin/stub.mjs`, `bin/lib/stub.mjs`) and the test
+  (`apps/jticket/tests/stub/`) live elsewhere, so no file under `stub/` has to
+  be left out of a copy.
+- **The stub test is not part of `pnpm test`; the gate runs it only when a
+  change touches** `stub/`, the wizard, the test itself, or `fleet.ts`,
+  `fleetLocks.ts` or `fleetSlots.ts` under jTicket's `app/utils/`. jSuite has no
+  worktree guide, so this is where the rule lives. Any other change skips it.
+  Its command at each check level (DOC-305):
+
+  | Level | Who runs it | Command |
+  | --- | --- | --- |
+  | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` |
+  | light | a merge sweep whose merge is light | `jsuite stub test --only check,unit` |
+  | full gate | the merge sweep on the integration tip | `jsuite stub test` — the full sweep on the default shape, then `check`, `fe` and `e2e` on the Nuxt UI shape |
+
+  The light level needs the generated app installed and its `app` container up
+  (`check` and `unit` run inside it); it runs no database suite and no
+  Playwright spec. The test makes its apps in `~/code/jstub-test/` and removes
+  them when it ends; one runs at a time.
 - **State lives in `.data/<area>/` at this root, never inside an app.** Use
   `@jsuite/data` (`appDataDir`/`appDataFile`) to resolve paths. The directories
   keep the retired apps' names: `.data/jticket/` (the store — API-only: go
