@@ -133,6 +133,24 @@ adds it.
 `db-reset` and `db-seed` run inside the `app` container of the main stack, so
 `up` comes first. `db-generate` runs where it is called.
 
+## Tests
+
+```bash
+./stubapp test-unit                          # the unit suite, in the main stack's app container
+./stubapp test-unit test/unit/failure.test.ts   # one spec; any other vitest argument (`-t`) goes through too
+```
+
+`test-unit` runs vitest's `unit` project (`vitest.config.ts`): plain-node
+specs under `test/unit/` and `bin/**/__tests__/`, the tooling's own and the
+note's, with no database and no Nuxt environment. It needs `up` first, takes
+no lock in any form, and runs on three workers (`bin/lib/vitest-workers.ts`;
+`VITEST_MAX_WORKERS` in your shell wins). It stops before the run when the
+container's install is not the one `pnpm-lock.yaml` describes, and says what
+to run (`bin/lib/install-freshness.ts`).
+
+`test/setup/` is the setup the `nuxt` project runs before every file:
+same-origin fetch, the api-fetch restore, unmounting and a heap ceiling.
+
 ## Dependencies
 
 `pnpm-workspace.yaml` holds pnpm's settings. pnpm refuses a version published
