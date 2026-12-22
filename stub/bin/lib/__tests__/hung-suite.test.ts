@@ -137,6 +137,25 @@ describe('bin/test-be', () => {
   })
 })
 
+describe('bin/test-fe', () => {
+  const runner = fs.readFileSync(path.join(repoRoot, 'bin/test-fe.ts'), 'utf8')
+
+  // The frontend suite is one container step, and it goes through the watchdog too.
+  it('runs the nuxt project under the watchdog', () => {
+    expect(runner).not.toMatch(/\brunInApp\b/)
+    expect(runner).toMatch(/runWatchedInApp\(ctx, 'pnpm', \['exec', 'vitest', 'run', '--project', 'nuxt', \.\.\.extra\], \{\s+suite: 'fe',\s+kind: 'vitest',/)
+    expect(runner).toMatch(/process\.exit\(HUNG_EXIT\)/)
+  })
+
+  // A full run queues on the machine's lock, then the slot's, on the project's own
+  // worker count; a narrowed one takes neither lock and runs on the filtered cap.
+  it('takes the suite lock for a full run only', () => {
+    expect(runner).toMatch(/const filtered = isFilteredRun\(extra\)\s+if \(filtered\)\s+info\(.*\)\s+else\s+await acquireSuiteLock\('bin\/test-fe'\)/)
+    expect(runner).not.toMatch(/acquireHostLock/)
+    expect(runner).toMatch(/env: workerEnv\(filtered \? FILTERED_FE_WORKERS : null\)/)
+  })
+})
+
 describe('runWatchedInApp', () => {
   // A stand-in `docker` first on PATH: a step named `quiet` prints one finished
   // file and goes silent, `fails` exits 3, and the container scan (`sh -c …`)

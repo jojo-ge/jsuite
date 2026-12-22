@@ -140,6 +140,8 @@ adds it.
 ./stubapp test-unit test/unit/failure.test.ts   # one spec; any other vitest argument (`-t`) goes through too
 ./stubapp test-be                            # the backend suite, on the main stack's test database
 ./stubapp test-be test/server/routes/notes.test.ts   # one spec, or `-t "creates a note"`
+./stubapp test-fe                            # the frontend suite, in a Nuxt environment
+./stubapp test-fe test/nuxt/note-page.test.ts   # one spec, or `-t "starts from the note as read"`
 ```
 
 `test-unit` runs vitest's `unit` project (`vitest.config.ts`): plain-node
@@ -150,8 +152,23 @@ no lock in any form, and runs on three workers (`bin/lib/vitest-workers.ts`;
 container's install is not the one `pnpm-lock.yaml` describes, and says what
 to run (`bin/lib/install-freshness.ts`).
 
+`test-fe` runs vitest's `nuxt` project: specs that mount the app's pages and
+components in a Nuxt environment on happy-dom, and the composables and utils
+specs beside their files (`app/`, `layers/ui/app/`). So far: the note list
+page and the note page's edit form (`test/nuxt/`), the note writes
+(`app/composables/notes/note-writes.test.ts`) and the `layers/ui` card. A spec
+answers the API in-process with `registerEndpoint`, or swaps the app's api
+instance with `stubApiFetch` (`test/nuxt/stub-api-fetch.ts`), which is undone
+after each test. The full run takes the machine's suite lock and then the
+slot's, and runs on half the cores (`vitest.config.ts`); a run narrowed to a
+spec or a `-t` takes neither lock and runs on two workers
+(`bin/lib/vitest-workers.ts`). The run goes through the same idle watchdog as
+`test-be`, and a hung one ends `fe hung after …` with exit 124.
+
 `test/setup/` is the setup the `nuxt` project runs before every file:
 same-origin fetch, the api-fetch restore, unmounting and a heap ceiling.
+Nothing in it serves a sign-in session or a native shell: an app that adds
+one adds its setup with it (`test/unit/vitest-setup.test.ts`).
 
 `test-be` runs vitest's `server` project: the specs under `test/server/`,
 against the main stack's test database, which it empties and gives the schema
