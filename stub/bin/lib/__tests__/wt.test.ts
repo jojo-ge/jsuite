@@ -78,7 +78,7 @@ describe('wt-merged\'s reading of git', () => {
   it('takes the base\'s own branch from a remote or a full ref', () => {
     for (const base of ['integ', 'origin/integ', 'refs/heads/integ', 'refs/remotes/origin/integ', 'refs/remotes/upstream/integ'])
       expect(baseBranchName(base), base).toBe('integ')
-    expect(baseBranchName('proj/PROJ-1-x')).toBe('proj/PROJ-1-x')
+    expect(baseBranchName('proj/feature-x')).toBe('proj/feature-x')
   })
 
   it('takes, under .worktrees, only a ticket\'s sandbox: never one on a branch whose name reads as a slot\'s', () => {
