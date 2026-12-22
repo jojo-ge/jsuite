@@ -8,6 +8,11 @@ export default defineNuxtConfig({
   // app shell and the /api routes; only HTML rendering moves to the client.
   ssr: false,
   devtools: { enabled: false },
+  // The UI layer: the app's components and the vocabulary they take, and its
+  // stylesheet, which brings in Tailwind 4. No component library: an app that
+  // wants one adds it.
+  extends: ['./layers/ui'],
+  css: ['~~/layers/ui/app/assets/main.css'],
   app: {
     head: {
       // The SPA shell's own title. With `ssr: false` nothing in `<head>` is

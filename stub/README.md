@@ -94,6 +94,32 @@ plain HTTP to HTTPS outside dev; two plugins check the required config at
 startup (`NUXT_DATABASE_URL` always, `NUXT_APP_URL` in production) and send
 server errors to the dev error log.
 
+## The example on screen
+
+The app's address lists the notes three to a page, with a form that makes one;
+`/notes/:id` opens one in a form that edits it, and deletes it. The pages are
+plain Vue on Tailwind 4. There is no component library: an app that wants one
+adds it.
+
+- `app/pages/index.vue` and `app/pages/notes/[id].vue` — the two pages.
+- `app/composables/notes/` — `keys.ts` (the cache keys), `types.ts` (`toNote`,
+  the one mapper from the wire), the two reads and the three writes. Nested
+  composables are not auto-imported: import them by path.
+- `app/composables/useQuery.ts`, `usePaginatedQuery.ts`, `useMutation.ts` — the
+  factories every read and write is built on. A write names the keys it
+  dirties in `invalidate`, which is required; nobody refreshes by hand.
+- `app/utils/api-fetch.ts` — `apiFetch`, the one way app code calls the API;
+  `app/plugins/00.api-fetch.ts` installs it. `app/utils/api-param.ts` —
+  `apiParam`, through which every value placed in an `/api/` URL goes.
+- `app/utils/failure.ts` — `RequestFailure`, what every factory's `error` is:
+  the server's words in `message`, its `code` and a 422's `issues`. A page
+  branches on the code, never the status: opening a note that is gone reads
+  `NOT_FOUND` (`useFetchNoteDetail`'s `isGone`).
+- `layers/ui/` — the UI layer: its stylesheet, its own types
+  (`app/utils/types.ts`) and its components under `app/components/App/`, one
+  so far (`UIAppNotesCard`). It imports nothing from `server/` or the app's
+  composables (`test/unit/ui-layer.test.ts`).
+
 ## The database
 
 ```bash
