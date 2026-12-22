@@ -144,6 +144,30 @@ export function environmentHost(name: string, n: number): string {
   return n === 0 ? host : `wt${n}.${host}`
 }
 
+/** Environment n's address, scheme and all: `https://` and its `.local` host. `.env` names it as APP_URL. */
+export function environmentUrl(name: string, n: number): string {
+  return `https://${environmentHost(name, n)}`
+}
+
+/**
+ * The hosts the dev server accepts besides localhost, from `.env`'s APP_URL:
+ * the URL's hostname. A bare host, as `.env` held it before APP_URL carried
+ * its scheme, is taken as it is; nothing, or something that names no host,
+ * adds none.
+ */
+export function allowedHostsFor(appUrl: string | undefined): string[] {
+  const value = appUrl?.trim()
+  if (!value)
+    return []
+  try {
+    const { hostname } = new URL(value.includes('://') ? value : `https://${value}`)
+    return hostname ? [hostname] : []
+  }
+  catch {
+    return []
+  }
+}
+
 export interface AppFile {
   name: string
   portBase: number
@@ -169,7 +193,7 @@ export function readAppFile(root: string): AppFile {
 
 /**
  * The values environment n's `.env` gets from the app's name and block: the
- * app's host, the database URLs on the environment's published ports, the
+ * app's address, the database URLs on the environment's published ports, the
  * databases' names and users, and every `PORT_<NAME>`. A process on the host,
  * or a session's shell, reaches each database at `localhost:<port>`.
  *
@@ -184,7 +208,7 @@ export function environmentEnv(app: AppFile, n: number, current: Record<string, 
   const password = current.POSTGRES_PASSWORD || names.databaseUser
   const testPassword = current.POSTGRES_TEST_PASSWORD || names.testDatabaseUser
   return {
-    APP_URL: environmentHost(app.name, n),
+    APP_URL: environmentUrl(app.name, n),
     DATABASE_URL: `postgresql://${names.databaseUser}:${password}@localhost:${ports.db}/${names.database}`,
     DATABASE_URL_TEST: `postgresql://${names.testDatabaseUser}:${testPassword}@localhost:${ports.dbTest}/${names.testDatabase}`,
     POSTGRES_USER: names.databaseUser,

@@ -72,7 +72,8 @@ services:
       # these win over it, since Nuxt fills only the keys the environment lacks.
       NUXT_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
-      # The host the dev server accepts besides localhost (nuxt.config.ts).
+      # The app's address; the dev server accepts its host besides localhost
+      # (nuxt.config.ts).
       APP_URL: ${APP_URL}
       WATCHPACK_POLLING: 'true'
 

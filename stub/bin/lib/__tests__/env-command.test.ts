@@ -39,7 +39,7 @@ describe('env', () => {
     const result = run(dir)
     expect(result.status, result.stderr).toBe(0)
     const env = parseEnv(fs.readFileSync(path.join(dir, '.env'), 'utf8'))
-    expect(env.APP_URL).toBe('brain.local')
+    expect(env.APP_URL).toBe('https://brain.local')
     expect(env.DATABASE_URL).toBe('postgresql://brain:brain@localhost:25601/brain')
     expect(env.PORT_APP).toBe('25600')
   })

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
-import { appNames, environmentHost, portsFor, readAppFile } from './app.js'
+import { appNames, environmentUrl, portsFor, readAppFile } from './app.js'
 import { closePrompt, confirm } from './prompt.js'
 import { composeArgs, labelListArgs, mainStackEnv, orbstackProblem, runDocker } from './stack.js'
 import { banner, fail, info, step, success, warn } from './ui.js'
@@ -97,7 +97,7 @@ export async function upMainStack(root: string, command: string): Promise<number
     }
     await sleep(1000)
   }
-  success(`Ready: https://${environmentHost(s.app.name, 0)}`)
+  success(`Ready: ${environmentUrl(s.app.name, 0)}`)
   info(`From a shell: ${local}`)
   return 0
 }

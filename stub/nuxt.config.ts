@@ -1,4 +1,5 @@
 import tailwindcss from '@tailwindcss/vite'
+import { allowedHostsFor } from './bin/lib/app.js'
 
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
@@ -38,9 +39,9 @@ export default defineNuxtConfig({
       },
     },
     server: {
-      // The dev server is reached through Caddy on the checkout's own host,
-      // which `.env` names as APP_URL.
-      allowedHosts: process.env.APP_URL ? [process.env.APP_URL] : [],
+      // The dev server is reached through Caddy on the checkout's own host:
+      // the host of the URL `.env` names as APP_URL.
+      allowedHosts: allowedHostsFor(process.env.APP_URL),
     },
   },
   modules: [

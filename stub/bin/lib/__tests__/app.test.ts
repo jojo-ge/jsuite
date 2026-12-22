@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { appNames, baseProblem, environmentEnv, environmentHost, environmentProject, ENVIRONMENTS, nameProblem, portsFor, portVar, portVars, readAppFile, renderEnv, SERVICES, servicesProblem } from '../app.js'
+import { allowedHostsFor, appNames, baseProblem, environmentEnv, environmentHost, environmentProject, environmentUrl, ENVIRONMENTS, nameProblem, portsFor, portVar, portVars, readAppFile, renderEnv, SERVICES, servicesProblem } from '../app.js'
 import { parseEnv } from '../env-text.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
@@ -155,6 +155,7 @@ describe('names derived from the app\'s name', () => {
   it('names each environment\'s project and host', () => {
     expect(ENVIRONMENTS.map(n => environmentProject('brain', n))).toEqual(['brain', 'brain-slot-1', 'brain-slot-2', 'brain-slot-3', 'brain-slot-4'])
     expect(ENVIRONMENTS.map(n => environmentHost('brain', n))).toEqual(['brain.local', 'wt1.brain.local', 'wt2.brain.local', 'wt3.brain.local', 'wt4.brain.local'])
+    expect(ENVIRONMENTS.map(n => environmentUrl('brain', n))).toEqual(['https://brain.local', 'https://wt1.brain.local', 'https://wt2.brain.local', 'https://wt3.brain.local', 'https://wt4.brain.local'])
   })
 
   it('keeps one app\'s sandbox prefix from matching another app\'s projects', () => {
@@ -166,16 +167,34 @@ describe('names derived from the app\'s name', () => {
   })
 })
 
+describe('allowedHostsFor', () => {
+  it('lets the dev server accept the host of the URL .env names as APP_URL', () => {
+    expect(allowedHostsFor('https://brain.local')).toEqual(['brain.local'])
+    expect(allowedHostsFor('https://wt3.brain.local/')).toEqual(['wt3.brain.local'])
+    expect(allowedHostsFor(environmentEnv({ name: 'brain', portBase: 21000 }, 2).APP_URL)).toEqual(['wt2.brain.local'])
+  })
+
+  it('takes a bare host, as an older .env holds it, as it is', () => {
+    expect(allowedHostsFor('brain.local')).toEqual(['brain.local'])
+  })
+
+  it('adds no host when APP_URL is unset, empty or names none', () => {
+    expect(allowedHostsFor(undefined)).toEqual([])
+    expect(allowedHostsFor('')).toEqual([])
+    expect(allowedHostsFor('https://')).toEqual([])
+  })
+})
+
 describe('the .env values', () => {
   it('writes the URLs from the environment\'s derived ports', () => {
     expect(environmentEnv(app, 0)).toMatchObject({
-      APP_URL: 'brain.local',
+      APP_URL: 'https://brain.local',
       DATABASE_URL: 'postgresql://brain:brain@localhost:21001/brain',
       DATABASE_URL_TEST: 'postgresql://brain_test:brain_test@localhost:21002/brain_test',
       PORT_APP: '21000',
     })
     const slot = environmentEnv({ name: 'brain', portBase: 30500 }, 3)
-    expect(slot.APP_URL).toBe('wt3.brain.local')
+    expect(slot.APP_URL).toBe('https://wt3.brain.local')
     expect(slot.DATABASE_URL).toBe('postgresql://brain:brain@localhost:30531/brain')
     expect(slot.DATABASE_URL_TEST).toBe('postgresql://brain_test:brain_test@localhost:30532/brain_test')
   })
