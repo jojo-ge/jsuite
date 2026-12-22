@@ -105,18 +105,28 @@ another.
   change touches** `stub/`, the wizard, the test itself, or `fleet.ts`,
   `fleetLocks.ts` or `fleetSlots.ts` under jTicket's `app/utils/`. jSuite has no
   worktree guide, so this is where the rule lives. Any other change skips it.
-  Its command at each check level (DOC-305):
+  Its command at each check level (DOC-305). Every level makes an app, checks
+  the rename, commits the app (its guards read `git ls-files`, the sweep's
+  selection reads the branch), then runs the app's own `verification-sweep`
+  and fails when that is red. `--only` takes the sweep's suites: `unit`,
+  `check`, `be`, `fe`, `e2e`.
 
-  | Level | Who runs it | Command |
-  | --- | --- | --- |
-  | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` |
-  | light | a merge sweep whose merge is light | `jsuite stub test --only check,unit` |
-  | full gate | the merge sweep on the integration tip | `jsuite stub test` — the full sweep on the default shape, then `check`, `fe` and `e2e` on the Nuxt UI shape |
+  | Level | Who runs it | Command | What it runs |
+  | --- | --- | --- | --- |
+  | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` | the app's `verification-sweep --only <those suites>` |
+  | light | a merge sweep whose merge is light | `jsuite stub test --only check,unit` | `verification-sweep --only unit,check` over the `app` container alone: no database suite, no Playwright spec |
+  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, its pages checked, then `verification-sweep --all` on the default shape. The Nuxt UI shape's `check`, `fe` and `e2e` join it with that option, which isn't built yet |
 
-  The light level needs the generated app installed and its `app` container up
-  (`check` and `unit` run inside it); it runs no database suite and no
-  Playwright spec. The test makes its apps in `~/code/jstub-test/` and removes
-  them when it ends; one runs at a time.
+  **The light level starts the `app` container alone** (settled in TICK-1666).
+  `check`, `unit` and `fe` only exec into it and need no database, so for
+  those suites the test runs `jsuite stub new --no-start`, then the app's
+  `pnpm install --frozen-lockfile`, `./<app> env` and `docker compose up -d
+  --wait --no-deps app`: no database, no test database, no Caddy, no seed.
+  `be` and `e2e` reach the test database (`db-test`; `e2e` from a host dev
+  server Playwright boots), so asking for either starts the whole stack
+  through the wizard, as the full level does.
+  The test makes its apps in `~/code/jstub-test/` and removes them when it
+  ends; one runs at a time.
 - **State lives in `.data/<area>/` at this root, never inside an app.** Use
   `@jsuite/data` (`appDataDir`/`appDataFile`) to resolve paths. The directories
   keep the retired apps' names: `.data/jticket/` (the store — API-only: go

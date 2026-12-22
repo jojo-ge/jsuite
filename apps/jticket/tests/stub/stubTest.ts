@@ -23,9 +23,22 @@ export const TEST_ROOT = join(homedir(), 'code', 'jstub-test')
 /** The test's own files under the root: the lock and a record per app. Its name can never be an app's. */
 export const STATE_DIR = '.jstub-test'
 
-/** The checks `--only` picks from. Each later build adds its own. */
-export const SUITES = ['placeholder', 'start'] as const
+/**
+ * The generated app's sweep suites, in its own order, which `--only` picks
+ * from (TICK-1666). Restated from the stub's `SUITES` in
+ * bin/lib/verification-sweep.ts, not imported; stubTest.test.ts reads that
+ * file and holds the two lists in step.
+ */
+export const SUITES = ['unit', 'check', 'be', 'fe', 'e2e'] as const
 export type Suite = (typeof SUITES)[number]
+
+/**
+ * The suites that only exec into the app's `app` container and need no
+ * database: for them the test starts that container alone (`appAloneSteps`).
+ * `be` and `e2e` reach the test database (`db-test`; `e2e` from a host dev
+ * server Playwright boots), so either one starts the whole stack.
+ */
+export const APP_ALONE_SUITES: readonly Suite[] = ['unit', 'check', 'fe']
 
 /** The name rule of DOC-303: lowercase letters and digits, starting with a letter. */
 const APP_NAME = /^[a-z][a-z0-9]*$/
@@ -42,13 +55,65 @@ export function nameProblem(name: string): string | null {
   return null
 }
 
-/** `--only`'s value: the suites it names, or every suite when it is empty. */
-export function parseOnly(value: string | undefined): { suites: Suite[] } | { problem: string } {
+/**
+ * What a run checks: the full level — `--only` not given — runs the app's
+ * whole sweep; `--only` runs the suites it names of it.
+ */
+export interface Level {
+  full: boolean
+  suites: Suite[]
+}
+
+/** `--only`'s value: the suites it names, or the full level when it is empty. */
+export function parseOnly(value: string | undefined): Level | { problem: string } {
   const asked = (value ?? '').split(',').map((s) => s.trim()).filter(Boolean)
-  if (!asked.length) return { suites: [...SUITES] }
+  if (!asked.length) return { full: true, suites: [...SUITES] }
   const unknown = asked.filter((s) => !(SUITES as readonly string[]).includes(s))
-  if (unknown.length) return { problem: `--only: no suite ${unknown.map((s) => `"${s}"`).join(', ')}; the suites are ${SUITES.join(', ')}` }
-  return { suites: SUITES.filter((s) => asked.includes(s)) }
+  if (unknown.length) return { problem: `--only: no suite ${unknown.map((s) => `"${s}"`).join(', ')} in the app's sweep; its suites are ${SUITES.join(', ')}` }
+  return { full: false, suites: SUITES.filter((s) => asked.includes(s)) }
+}
+
+/** Whether the level needs the whole stack, migrated and seeded, or only the `app` container. The full level's suites always do. */
+export function wholeStack(level: Level): boolean {
+  return level.suites.some((s) => !APP_ALONE_SUITES.includes(s))
+}
+
+/** The app's sweep at this level: the whole of it with `--all`, else `--only` those suites. */
+export function sweepArgs(level: Level): string[] {
+  return ['verification-sweep', ...(level.full ? ['--all'] : ['--only', level.suites.join(',')])]
+}
+
+export interface Step { step: string, cmd: string, args: string[] }
+
+/**
+ * After `jsuite stub new --no-start`, what starts the `app` container alone,
+ * as a person would at the app's prompt: the frozen install, `./<name> env`
+ * (which writes every `PORT_*` compose reads into `.env`), then compose's
+ * `--no-deps`, so neither database nor Caddy starts. The service has no
+ * health check, so `--wait` returns once the container is running, or fails
+ * after five minutes; the sweep's preflight asks again that `app` is running.
+ */
+export function appAloneSteps(name: string): Step[] {
+  if (nameProblem(name)) throw new Error(`refusing ${name}: ${nameProblem(name)}`)
+  return [
+    { step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] },
+    { step: 'env', cmd: `./${name}`, args: ['env'] },
+    { step: 'the app container alone', cmd: 'docker', args: ['compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--no-deps', 'app'] },
+  ]
+}
+
+/**
+ * The commit the test makes in its app, which the wizard leaves uncommitted:
+ * `check`'s guards read `git ls-files`, and the sweep's changed-file selection
+ * reads the branch. With an identity of its own, and no hooks — the app's
+ * pre-commit (gitleaks, lint-staged) is not what this commit is for.
+ */
+export function commitSteps(): Step[] {
+  const git = ['-c', 'user.name=jstub-test', '-c', 'user.email=jstub-test@localhost', '-c', 'commit.gpgsign=false']
+  return [
+    { step: 'git add', cmd: 'git', args: ['add', '-A'] },
+    { step: 'git commit', cmd: 'git', args: [...git, 'commit', '--no-verify', '-q', '-m', 'jstub-test: the app as made'] },
+  ]
 }
 
 /** A fresh candidate name: `jst` and six random letters or digits. */
@@ -351,13 +416,16 @@ export interface Wizard {
   done: Promise<WizardResult>
 }
 
-/** Starts the wizard, its output into `log` and to `echo` as it comes. */
+/**
+ * Starts the wizard — or any later step of the run, the sweep included — its
+ * output into `log` (added to it with `append`) and to `echo` as it comes.
+ */
 export function startWizard(
   command: string,
   args: string[],
-  { cwd, log, echo = () => {} }: { cwd: string, log: string, echo?: (text: string) => void },
+  { cwd, log, echo = () => {}, append = false }: { cwd: string, log: string, echo?: (text: string) => void, append?: boolean },
 ): Wizard {
-  const file = createWriteStream(log)
+  const file = createWriteStream(log, { flags: append ? 'a' : 'w' })
   let output = ''
   let exited = false
   const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -492,6 +560,7 @@ export async function stopWizard(wizard: Wizard, { graceMs = 10_000 }: { graceMs
  */
 export interface StubRun {
   name: string | null
+  /** The process the run has going: the wizard, then each step after it, the sweep last. */
   wizard: Wizard | null
 }
 

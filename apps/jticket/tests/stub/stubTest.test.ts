@@ -6,13 +6,17 @@ import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   acquireLock,
+  APP_ALONE_SUITES,
+  appAloneSteps,
   appDir,
   appProjects,
   candidateName,
+  commitSteps,
   descendants,
   type Docker,
   endRun,
   holderAlive,
+  type Level,
   type LockHolder,
   lockPath,
   markKept,
@@ -30,8 +34,10 @@ import {
   startWizard,
   stopWizard,
   SUITES,
+  sweepArgs,
   sweepLeftovers,
   TEST_ROOT,
+  wholeStack,
   type Wizard,
   writeRecord,
 } from './stubTest'
@@ -119,21 +125,102 @@ describe('the name', () => {
   })
 })
 
+/** `--only`'s value as a level, for a value the spec knows is good. */
+function levelOf(value: string | undefined): Level {
+  const level = parseOnly(value)
+  if ('problem' in level) throw new Error(level.problem)
+  return level
+}
+
 describe('--only', () => {
-  it('runs every suite when it is not given', () => {
-    expect(parseOnly(undefined)).toEqual({ suites: [...SUITES] })
-    expect(parseOnly('')).toEqual({ suites: [...SUITES] })
+  it('is the full level when it is not given: every suite of the app\'s sweep, by --all', () => {
+    for (const value of [undefined, '', ' , ']) {
+      const level = parseOnly(value)
+      expect(level).toEqual({ full: true, suites: [...SUITES] })
+      expect(sweepArgs(levelOf(value))).toEqual(['verification-sweep', '--all'])
+    }
   })
 
-  it('narrows to the suites it names', () => {
-    expect(parseOnly('start')).toEqual({ suites: ['start'] })
-    expect(parseOnly(' placeholder , start ')).toEqual({ suites: ['placeholder', 'start'] })
+  it('narrows the app\'s sweep to the suites it names, in the sweep\'s order', () => {
+    expect(parseOnly('be')).toEqual({ full: false, suites: ['be'] })
+    expect(parseOnly(' e2e , check,unit,check ')).toEqual({ full: false, suites: ['unit', 'check', 'e2e'] })
+    expect(sweepArgs(levelOf('fe,be'))).toEqual(['verification-sweep', '--only', 'be,fe'])
   })
 
-  it('refuses a suite that does not exist, naming the ones that do', () => {
-    const res = parseOnly('placeholder,sweep')
-    expect(res).toHaveProperty('problem')
-    expect((res as { problem: string }).problem).toMatch(/"sweep".*placeholder, start/)
+  it('refuses a suite the app\'s sweep does not have, naming the ones it does', () => {
+    for (const value of ['check,sweep', 'start', 'placeholder']) {
+      const res = parseOnly(value)
+      expect(res).toHaveProperty('problem')
+      expect((res as { problem: string }).problem).toMatch(/"(sweep|start|placeholder)".*unit, check, be, fe, e2e/)
+    }
+  })
+
+  it('names the suites the app\'s own sweep has, in its order', () => {
+    // The app's list, read off the stub's source: `{ name: 'unit', script: … }`.
+    const sweep = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'verification-sweep.ts'), 'utf8')
+    const from = sweep.indexOf('export const SUITES')
+    const list = sweep.slice(from, sweep.indexOf('\n]', from))
+    const names = [...list.matchAll(/\{ name: '([a-z0-9]+)', script:/g)].map((m) => m[1])
+    expect(names).toEqual([...SUITES])
+  })
+})
+
+describe('the level', () => {
+  const level = levelOf
+
+  it('is light at check,unit: the app container alone, no database suite, no Playwright spec', () => {
+    const light = level('check,unit')
+    expect(wholeStack(light)).toBe(false)
+    expect(sweepArgs(light)).toEqual(['verification-sweep', '--only', 'unit,check'])
+    expect(light.suites).not.toContain('be')
+    expect(light.suites).not.toContain('e2e')
+  })
+
+  it('starts the app container alone for check, unit and fe, and the whole stack once be or e2e is asked, or at the full level', () => {
+    expect(APP_ALONE_SUITES).toEqual(['unit', 'check', 'fe'])
+    for (const value of ['check', 'unit', 'fe', 'unit,check,fe']) expect(wholeStack(level(value)), value).toBe(false)
+    for (const value of ['be', 'e2e', 'check,be', 'unit,e2e']) expect(wholeStack(level(value)), value).toBe(true)
+    expect(wholeStack(levelOf(''))).toBe(true)
+  })
+
+  it('starts the app container alone as a person would: install, env, then compose with --no-deps', () => {
+    expect(appAloneSteps('jstabc123').map((s) => [s.cmd, ...s.args].join(' '))).toEqual([
+      'pnpm install --frozen-lockfile',
+      './jstabc123 env',
+      'docker compose up -d --wait --wait-timeout 300 --no-deps app',
+    ])
+    expect(() => appAloneSteps('../x')).toThrow(/refusing/)
+  })
+})
+
+describe('the commit', () => {
+  const git = (cwd: string, args: string[], env: NodeJS.ProcessEnv = process.env) => run('git', args, { cwd, env })
+  /** Runs the steps in `dir`, each as the suite does: one command, no shell. */
+  async function commit(dir: string, env: NodeJS.ProcessEnv) {
+    for (const { cmd, args } of commitSteps()) await run(cmd, args, { cwd: dir, env })
+  }
+
+  it('commits every file the app holds, ignored ones left out, with no identity of the machine\'s and no hook', async () => {
+    const dir = tempDir('jstub-commit-')
+    const home = tempDir('jstub-home-')
+    // No global git config, so the commit's identity is the test's own.
+    const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'none') }
+    await git(dir, ['init', '-q', '-b', 'main'], env)
+    mkdirSync(join(dir, 'bin'))
+    writeFileSync(join(dir, 'bin', 'check.ts'), 'x\n')
+    writeFileSync(join(dir, 'README.md'), 'y\n')
+    writeFileSync(join(dir, '.gitignore'), '.env\n')
+    writeFileSync(join(dir, '.env'), 'SECRET=1\n')
+    // A pre-commit hook that fails, as the app's gitleaks would without gitleaks.
+    mkdirSync(join(dir, '.git', 'hooks'), { recursive: true })
+    writeFileSync(join(dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n')
+    chmodSync(join(dir, '.git', 'hooks', 'pre-commit'), 0o755)
+
+    await commit(dir, env)
+    expect((await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'], env)).stdout.trim()).toBe('main')
+    expect((await git(dir, ['ls-files'], env)).stdout.trim().split('\n')).toEqual(['.gitignore', 'README.md', 'bin/check.ts'])
+    expect((await git(dir, ['status', '--porcelain'], env)).stdout).toBe('')
+    expect((await git(dir, ['log', '-1', '--format=%an <%ae>'], env)).stdout.trim()).toBe('jstub-test <jstub-test@localhost>')
   })
 })
 
@@ -515,6 +602,16 @@ describe('the suite', () => {
   it('drives `jsuite stub new` through its flags', () => {
     expect(suite).toMatch(/join\(CHECKOUT, 'jsuite'\), \['stub', 'new', \.\.\.args\]/)
     expect(suite).toMatch(/\[name, '--dir', dir, \.\.\.\(start \? \[\] : \['--no-start'\]\)\]/)
+    expect(suite).toMatch(/^const start = !!level && wholeStack\(level\)$/m)
+  })
+
+  it('starts the app container alone when no whole stack is needed, then commits the app, before any check', () => {
+    expect(suite).toMatch(/for \(const step of \[\.\.\.\(start \? \[\] : appAloneSteps\(name\)\), \.\.\.commitSteps\(\)\]\)\n\s*if \(\(await runStep\(step, dir, log\)\)\.exit !== 0\) return/)
+  })
+
+  it('runs the app\'s own sweep at the level asked, and fails on its exit code', () => {
+    expect(suite).toMatch(/runStep\(\{ step: 'sweep', cmd: `\.\/\$\{made!\.name\}`, args: sweepArgs\(level!\) \}/)
+    expect(suite).toMatch(/expect\(ran\.exit, failure\(ran, made!\.log\)\)\.toBe\(0\)/)
   })
 
   it('keeps the app’s name and the wizard where afterAll reaches them, and ends the run with endRun', () => {
@@ -563,8 +660,8 @@ describe('`jsuite stub test`', () => {
   })
 
   it('hands --keep and --only to the suite', async () => {
-    expect((await stubTest(['--keep', '--only', 'placeholder,start'])).out).toContain('keep: [1] only: [placeholder,start]')
-    expect((await stubTest(['--only=start'])).out).toContain('keep: [] only: [start]')
+    expect((await stubTest(['--keep', '--only', 'check,unit'])).out).toContain('keep: [1] only: [check,unit]')
+    expect((await stubTest(['--only=be'])).out).toContain('keep: [] only: [be]')
   })
 
   it('refuses anything else', async () => {

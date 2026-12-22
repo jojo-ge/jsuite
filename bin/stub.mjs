@@ -21,9 +21,11 @@
 //
 // `test` runs jStub's own test, a vitest suite in apps/jticket under a config
 // of its own (vitest.stub.config.ts, `pnpm test:stub`): it makes a throwaway
-// app in ~/code/jstub-test through `new`'s flags, checks it, and removes it.
-// --keep leaves the app, marked kept; --only <suites> (comma-separated) narrows
-// the checks. Both reach the suite through the environment.
+// app in ~/code/jstub-test through `new`'s flags, checks it, commits it, runs
+// the app's own `verification-sweep --all`, and removes it. --keep leaves the
+// app, marked kept; --only <suites> (comma-separated: unit, check, be, fe, e2e)
+// runs those suites of the app's sweep instead, `--only check,unit` being the
+// light level. Both reach the suite through the environment.
 //
 // Plain node, no dependencies, no import from jTicket (DOC-305). The decisions
 // are in bin/lib/stub.mjs.
@@ -57,7 +59,7 @@ const JTICKET_URL = process.env.JTICKET_URL || 'http://localhost:43000'
 
 const COMMANDS = [
   ['new <name> --dir <folder> [--base <n>] [--no-start]', 'make an app from stub/ in a new or empty folder, and start it'],
-  ['test [--keep] [--only <suites>]', 'make a throwaway app in ~/code/jstub-test, check that it works, and remove it'],
+  ['test [--keep] [--only <suites>]', 'make a throwaway app in ~/code/jstub-test, run its verification sweep (--only: those suites of it), and remove it'],
 ]
 
 class Refusal extends Error {}
@@ -174,7 +176,7 @@ function parseTest(args) {
     const only = arg.match(/^--only(?:=(.*))?$/)
     if (only) {
       const value = only[1] ?? args[++i]
-      if (value === undefined || value === '' || value.startsWith('-')) throw new Refusal('--only needs the suites to run, comma-separated.')
+      if (value === undefined || value === '' || value.startsWith('-')) throw new Refusal('--only needs the app sweep\'s suites to run, comma-separated: unit, check, be, fe, e2e.')
       opts.only = value
       continue
     }
