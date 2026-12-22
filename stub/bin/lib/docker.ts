@@ -5,7 +5,8 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { environmentProject, readAppFile } from './app.js'
-import { composeArgs, stackEnv } from './stack.js'
+import { checkoutEnvironment, SLOT_COMPOSE_FILE } from './slot.js'
+import { COMPOSE_FILE, composeArgs, stackEnv } from './stack.js'
 import { bold, cyan, dim, elapsed, fail, gray, info, step, success } from './ui.js'
 
 const SERVICE = 'app'
@@ -23,10 +24,9 @@ export const suiteTagVarFor = (app: string): string => `${app.toUpperCase()}_SUI
 const CHECKOUT = fileURLToPath(new URL('../..', import.meta.url))
 
 /**
- * The environment the main stack is: 0. Environments 1 to 4 are the slots,
- * which this app does not have yet. `mainStackContext` is the one place that
- * says which environment a checkout is; everything else reads `environment`
- * off its StackContext.
+ * The environment the main stack is: 0. Environments 1 to 4 are the slots.
+ * `checkoutStackContext` is the one place that says which environment a
+ * checkout is; everything else reads `environment` off its StackContext.
  */
 export const MAIN_ENVIRONMENT = 0
 
@@ -35,12 +35,11 @@ export const MAIN_ENVIRONMENT = 0
  * of the app's port block it is (`environment`), its compose project, the
  * folder compose runs from, the `docker` arguments that start every compose
  * call on it, compose's environment, and the test database as a process on
- * the host reaches it (`testDatabaseUrl`). Environment 0, the main stack, is
- * the only one this app has so far. This module is its one constructor:
- * `stackContext` for a command that refuses in its own words, `activeStack`
- * for one that exits on a bad app.json. The E2E database (e2e.ts) and the
- * verify locks (host-lock.ts) take the environment from here, so a slot
- * changes this constructor alone.
+ * the host reaches it (`testDatabaseUrl`). This module is its one
+ * constructor: `stackContext` for a command that refuses in its own words,
+ * `activeStack` for one that exits on a bad app.json. The E2E database
+ * (e2e.ts) and the verify locks (host-lock.ts) take the environment from
+ * here, so a run inside a slot takes that slot's lock and its databases.
  */
 export interface StackContext {
   app: AppFile
@@ -59,12 +58,15 @@ export interface RunOptions {
 }
 
 /**
- * Pure. The main stack of the checkout at `root`, given app.json and the text
- * of its `.env`: the values app.json decides are laid over `hostEnv`, as `up`
- * lays them, so a call here reaches the stack `up` started.
+ * Pure. The stack of the checkout at `root`, given app.json and the text of
+ * its `.env`. A checkout at `<main>/.worktrees/slot-<n>` is slot n, on
+ * `docker-compose.slot.yml` under `<app>-slot-<n>`; any other is the main
+ * stack (slot.ts, `checkoutEnvironment`). The values app.json decides are laid
+ * over `hostEnv`, as `up` and `slot` lay them, so a call here reaches the
+ * stack they started.
  */
-export function mainStackContext(root: string, app: AppFile, envText: string, hostEnv: NodeJS.ProcessEnv = process.env): StackContext {
-  const environment = MAIN_ENVIRONMENT
+export function checkoutStackContext(root: string, app: AppFile, envText: string, hostEnv: NodeJS.ProcessEnv = process.env): StackContext {
+  const { environment } = checkoutEnvironment(root)
   const env = stackEnv(app, environment, envText)
   const projectName = environmentProject(app.name, environment)
   return {
@@ -72,17 +74,17 @@ export function mainStackContext(root: string, app: AppFile, envText: string, ho
     environment,
     projectName,
     projectDir: path.resolve(root),
-    compose: composeArgs(root, projectName),
+    compose: composeArgs(root, projectName, environment === MAIN_ENVIRONMENT ? COMPOSE_FILE : SLOT_COMPOSE_FILE),
     env: { ...hostEnv, ...env },
     testDatabaseUrl: env.DATABASE_URL_TEST!,
   }
 }
 
-/** The main stack of the checkout at `root`, as app.json and `.env` describe it; throws, with why, when app.json is bad. */
+/** The stack of the checkout at `root`, as app.json and `.env` describe it; throws, with why, when app.json is bad. */
 export function stackContext(root: string = CHECKOUT): StackContext {
   const app = readAppFile(root)
   const envFile = path.join(root, '.env')
-  return mainStackContext(root, app, fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '')
+  return checkoutStackContext(root, app, fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '')
 }
 
 /** `stackContext`, or, when app.json is bad, why on stderr and exit 2. */

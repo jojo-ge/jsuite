@@ -94,6 +94,8 @@ export const SELECTION_RULES: SelectionRules = {
     'bin/lib/env-text.ts',
     'bin/lib/judged-run.ts',
     'bin/lib/rerun-verdicts.ts',
+    // `docker.ts` and `stack.ts` import it: a checkout's environment is its path.
+    'bin/lib/slot.ts',
     'bin/lib/stack.ts',
     'bin/lib/ui.ts',
   ],

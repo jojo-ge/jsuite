@@ -1,7 +1,8 @@
 import type { DockerRun } from '../stack.js'
 import { describe, expect, it } from 'vitest'
 import { environmentEnv } from '../app.js'
-import { composeArgs, labelListArgs, orbstackProblem, stackEnv, containerTestDatabaseUrl } from '../stack.js'
+import { slotUpstreams } from '../slot.js'
+import { composeArgs, containerTestDatabaseUrl, labelListArgs, orbstackProblem, stackEnv } from '../stack.js'
 
 const app = { name: 'brain', portBase: 21000 }
 
@@ -51,16 +52,25 @@ describe('labelListArgs', () => {
 })
 
 describe('stackEnv', () => {
+  it('hands the main stack\'s Caddy every slot\'s upstream: its host dev server on the slot\'s app port', () => {
+    expect(Object.entries(stackEnv(app, 0, '')).filter(([k]) => k.startsWith('SLOT_'))).toEqual([
+      ['SLOT_1_UPSTREAM', 'host.docker.internal:21010'],
+      ['SLOT_2_UPSTREAM', 'host.docker.internal:21020'],
+      ['SLOT_3_UPSTREAM', 'host.docker.internal:21030'],
+      ['SLOT_4_UPSTREAM', 'host.docker.internal:21040'],
+    ])
+  })
+
   it('is the given environment\'s values, with the passwords .env holds', () => {
     const env = stackEnv(app, 0, 'POSTGRES_PASSWORD=p1\nPORT_APP=99999\n')
-    expect(env).toEqual(environmentEnv(app, 0, { POSTGRES_PASSWORD: 'p1' }))
+    expect(env).toEqual({ ...environmentEnv(app, 0, { POSTGRES_PASSWORD: 'p1' }), ...slotUpstreams(app.portBase) })
     expect(env.PORT_APP).toBe('21000')
     expect(env.POSTGRES_PASSWORD).toBe('p1')
   })
 
   // The environment is the caller's StackContext's: nothing here pins 0.
   it('follows the environment it is given', () => {
-    expect(stackEnv(app, 2, '')).toEqual(environmentEnv(app, 2))
+    expect(stackEnv(app, 2, '')).toEqual({ ...environmentEnv(app, 2), ...slotUpstreams(app.portBase) })
     expect(stackEnv(app, 2, '').PORT_APP).toBe('21020')
   })
 })

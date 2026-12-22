@@ -3,7 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { environmentEnv } from '../app.js'
-import { mainStackContext } from '../docker.js'
+import { checkoutStackContext } from '../docker.js'
 import { e2eDatabaseUrl, givenDatabase, hostE2eDatabase } from '../e2e.js'
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
@@ -22,7 +22,7 @@ describe('e2eDatabaseUrl', () => {
 })
 
 describe('hostE2eDatabase', () => {
-  const main = (app: { name: string, portBase: number }, envText: string) => mainStackContext('/code/app', app, envText, {})
+  const main = (app: { name: string, portBase: number }, envText: string) => checkoutStackContext('/code/app', app, envText, {})
 
   // The test database server of the main stack, as a process on the host
   // reaches it: localhost on the block's dbTest port (base + 2), as the

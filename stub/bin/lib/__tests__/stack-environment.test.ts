@@ -1,40 +1,82 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { environmentEnv, environmentProject } from '../app.js'
-import { MAIN_ENVIRONMENT, mainStackContext } from '../docker.js'
+import { checkoutStackContext, MAIN_ENVIRONMENT } from '../docker.js'
+import { acquireHostLock, slotLockFor } from '../host-lock.js'
 
 /**
- * Which environment of the port block a checkout is — 0, the main stack, for
- * now — is said in one place: `mainStackContext` (docker.ts), on the
- * StackContext's `environment`. The E2E database, the Playwright config and
- * the verify locks read it from there. A second place that decides it on its
- * own still runs and fails nothing once slots come: a slot's run would reset
- * the main stack's E2E database or queue on slot 0's lock. This spec holds the
- * rule.
+ * Which environment of the port block a checkout is is said in one place:
+ * `checkoutStackContext` (docker.ts), on the StackContext's `environment`,
+ * from the checkout's path: `<main>/.worktrees/slot-<n>` is slot n, any other
+ * checkout the main stack. The E2E database, the Playwright config and the
+ * verify locks read it from there. A second place that decided it on its own
+ * would still run and fail nothing: a slot's run would reset the main stack's
+ * E2E database or queue on slot 0's lock. This spec holds the rule.
  */
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
 const app = { name: 'brain', portBase: 21000 }
 
-describe('mainStackContext', () => {
-  it('is the main environment, set once', () => {
+describe('checkoutStackContext', () => {
+  it('is the main environment in the main checkout, set once', () => {
     expect(MAIN_ENVIRONMENT).toBe(0)
-    expect(mainStackContext('/code/brain', app, '', {}).environment).toBe(MAIN_ENVIRONMENT)
+    expect(checkoutStackContext('/code/brain', app, '', {}).environment).toBe(MAIN_ENVIRONMENT)
   })
 
   it('names the compose project of its environment', () => {
-    const ctx = mainStackContext('/code/brain', app, '', {})
+    const ctx = checkoutStackContext('/code/brain', app, '', {})
     expect(ctx.projectName).toBe(environmentProject(app.name, ctx.environment))
-    expect(ctx.compose.slice(0, 3)).toEqual(['compose', '-p', ctx.projectName])
+    expect(ctx.compose).toEqual(['compose', '-p', 'brain', '-f', '/code/brain/docker-compose.yml', '--project-directory', '/code/brain'])
   })
 
   it('carries the host test database URL of its environment, as compose\'s environment holds it', () => {
-    const ctx = mainStackContext('/code/brain', app, 'POSTGRES_TEST_PASSWORD=s3cret\n', { DATABASE_URL_TEST: 'postgresql://stale@localhost:1/x' })
+    const ctx = checkoutStackContext('/code/brain', app, 'POSTGRES_TEST_PASSWORD=s3cret\n', { DATABASE_URL_TEST: 'postgresql://stale@localhost:1/x' })
     expect(ctx.testDatabaseUrl).toBe(environmentEnv(app, ctx.environment, { POSTGRES_TEST_PASSWORD: 's3cret' }).DATABASE_URL_TEST)
     expect(ctx.testDatabaseUrl).toBe('postgresql://brain_test:s3cret@localhost:21002/brain_test')
     expect(ctx.env.DATABASE_URL_TEST).toBe(ctx.testDatabaseUrl)
+  })
+
+  it('is slot n inside the slot\'s checkout, on the slot\'s compose file, project and ports', () => {
+    const ctx = checkoutStackContext('/code/brain/.worktrees/slot-2', app, '', {})
+    expect(ctx.environment).toBe(2)
+    expect(ctx.projectName).toBe('brain-slot-2')
+    expect(ctx.compose).toEqual(['compose', '-p', 'brain-slot-2', '-f', '/code/brain/.worktrees/slot-2/docker-compose.slot.yml', '--project-directory', '/code/brain/.worktrees/slot-2'])
+    expect(ctx.testDatabaseUrl).toBe('postgresql://brain_test:brain_test@localhost:21022/brain_test')
+    expect(ctx.env.PORT_DB).toBe('21021')
+  })
+
+  it('is the main stack in a directory that only looks like a slot', () => {
+    for (const root of ['/code/brain/.worktrees/slot-5', '/code/brain/.worktrees/slot-1-fix', '/code/brain/worktrees/slot-1', '/code/brain/.worktrees/tick-12'])
+      expect(checkoutStackContext(root, app, '', {}).environment, root).toBe(MAIN_ENVIRONMENT)
+  })
+
+  it('hands compose every slot\'s upstream for the main stack\'s Caddy', () => {
+    const { env } = checkoutStackContext('/code/brain', app, '', {})
+    expect([env.SLOT_1_UPSTREAM, env.SLOT_4_UPSTREAM]).toEqual(['host.docker.internal:21010', 'host.docker.internal:21040'])
+  })
+})
+
+describe('a run inside a slot', () => {
+  it('takes that slot\'s lock', async () => {
+    // An app name of its own, so the spec never queues behind a real run.
+    const name = `lockspec${process.pid}x${Date.now()}`.replace(/\d/g, d => 'abcdefghij'[Number(d)]!)
+    const main = path.join(fs.realpathSync(os.tmpdir()), name)
+    const ctx = checkoutStackContext(path.join(main, '.worktrees', 'slot-3'), { name, portBase: 21000 }, '', {})
+    const file = slotLockFor(name, 3)
+    expect(file).toBe(`/tmp/${name}-verify-slot-3.lock`)
+    const release = await acquireHostLock(ctx, 'spec', { log: () => {}, env: {} })
+    try {
+      expect(JSON.parse(fs.readFileSync(`${file}.owner`, 'utf8')).cmd).toBe('spec')
+      expect(fs.existsSync(`${slotLockFor(name, 0)}.owner`)).toBe(false)
+    }
+    finally {
+      release()
+      for (const f of [file, `${file}.owner`])
+        fs.rmSync(f, { force: true })
+    }
   })
 })
 

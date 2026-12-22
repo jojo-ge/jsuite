@@ -9,7 +9,8 @@ import { banner, fail, info, step, success, warn } from './ui.js'
 
 /**
  * Starting, stopping and removing the main stack, for `up`, `slot up 0`,
- * `slot down 0` and `nuke`. Each returns the exit code for its command. A
+ * `slot down 0` and `nuke`, each given the main checkout; and removing a
+ * project's leftovers, which `slot destroy` uses too. Each returns the exit code for its command. A
  * refusal is one line on stderr, `<command>: <why>`, and runs nothing.
  */
 
@@ -43,7 +44,7 @@ function sleep(ms: number): Promise<void> {
  * The status the app answers `url` with, or null when nothing answers. The dev
  * server answers 503 while it builds, so `up` waits for less than 500.
  */
-async function statusAt(url: string): Promise<number | null> {
+export async function statusAt(url: string): Promise<number | null> {
   try {
     return (await fetch(url, { signal: AbortSignal.timeout(2000) })).status
   }
@@ -100,6 +101,26 @@ export function downMainStack(root: string, command: string): number {
 }
 
 /**
+ * Removes the containers, networks and volumes of one compose project that
+ * compose could not reach, found by the project's label matched whole, so
+ * another project is never touched. Returns the last failed removal's exit
+ * code, or 0.
+ */
+export function removeLeftovers(project: string, cwd: string, env: NodeJS.ProcessEnv): number {
+  let failed = 0
+  for (const kind of ['container', 'network', 'volume'] as const) {
+    const found = runDocker(labelListArgs(kind, project), cwd)
+    const ids = found.status === 0 ? found.stdout.trim().split('\n').filter(Boolean) : []
+    if (!ids.length)
+      continue
+    step(`Removing ${ids.length} leftover ${kind}(s) of ${project}`)
+    const rm = kind === 'container' ? ['rm', '-f'] : [kind, 'rm']
+    failed = (spawnSync('docker', [...rm, ...ids], { stdio: 'inherit', cwd, env }).status ?? 1) || failed
+  }
+  return failed
+}
+
+/**
  * `nuke`: removes the main stack's containers, networks and volumes, the
  * databases' data with them. Only the app's own project goes: compose is
  * called with its name, and anything compose could not reach is found by the
@@ -127,16 +148,7 @@ export async function nukeMainStack(root: string, args: string[]): Promise<numbe
 
   step(`Removing compose project ${project} with its volumes...`)
   const status = docker(s, [...s.compose, 'down', '-v', '--remove-orphans'])
-  let leftovers = 0
-  for (const kind of ['container', 'network', 'volume'] as const) {
-    const found = runDocker(labelListArgs(kind, project), root)
-    const ids = found.status === 0 ? found.stdout.trim().split('\n').filter(Boolean) : []
-    if (!ids.length)
-      continue
-    step(`Removing ${ids.length} leftover ${kind}(s) of ${project}`)
-    const rm = kind === 'container' ? ['rm', '-f'] : [kind, 'rm']
-    leftovers = docker(s, [...rm, ...ids]) || leftovers
-  }
+  const leftovers = removeLeftovers(project, root, s.env)
   if (status !== 0 || leftovers !== 0) {
     fail(status !== 0 ? `docker compose down exited ${status}.` : `Some of ${project}'s leftovers could not be removed; see above.`)
     return status || leftovers

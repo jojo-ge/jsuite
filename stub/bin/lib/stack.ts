@@ -3,12 +3,15 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { appNames, environmentEnv, portVar, SERVICES } from './app.js'
 import { parseEnv } from './env-text.js'
+import { slotUpstreams } from './slot.js'
 
 /**
- * The main stack, environment 0: the app, its database, its test database and
- * Caddy, in `docker-compose.yml` under a compose project named after the app.
- * Everything here is pure but `runDocker`; `bin/lib/main-stack.ts` does the
- * running.
+ * The app's stacks. The main stack, environment 0: the app, its database, its
+ * test database and Caddy, in `docker-compose.yml` under a compose project
+ * named after the app. A slot, environment 1 to 4: its databases and a
+ * sleeping `app` container for the runners, in `docker-compose.slot.yml`
+ * under `<app>-slot-<n>` (slot.ts). Everything here is pure but `runDocker`;
+ * `bin/lib/main-stack.ts` and `bin/slot.ts` do the running.
  */
 
 export const COMPOSE_FILE = 'docker-compose.yml'
@@ -47,25 +50,28 @@ export function orbstackProblem(run: DockerRun, cwd: string): string | null {
 }
 
 /**
- * The `docker` arguments that start every compose call on the main stack. The
- * project is named with `-p` as well as in the compose file, from the same
- * name, so a `COMPOSE_PROJECT_NAME` left in a shell or in `.env` cannot point
- * a call at another project.
+ * The `docker` arguments that start every compose call on a stack: the
+ * checkout at `root`, its compose file (the main stack's unless `file` names
+ * a slot's) and its project. The project is named with `-p`, and the main
+ * stack's in its compose file too, so a `COMPOSE_PROJECT_NAME` left in a
+ * shell or in `.env` cannot point a call at another project.
  */
-export function composeArgs(root: string, project: string): string[] {
+export function composeArgs(root: string, project: string, file: string = COMPOSE_FILE): string[] {
   const dir = path.resolve(root)
-  return ['compose', '-p', project, '-f', path.join(dir, COMPOSE_FILE), '--project-directory', dir]
+  return ['compose', '-p', project, '-f', path.join(dir, file), '--project-directory', dir]
 }
 
 /**
  * The variables compose interpolates for a stack: environment `environment`'s
- * values worked out from app.json, over the passwords `.env` holds. They are
- * handed to compose in its environment, which wins over `.env`, so the ports
- * always follow app.json even when `.env` was written for an older base. The
- * environment is the caller's StackContext's (docker.ts), never decided here.
+ * values worked out from app.json, over the passwords `.env` holds, and the
+ * slots' upstreams the main stack's Caddy routes `wt<n>.<app>.local` to. They
+ * are handed to compose in its environment, which wins over `.env`, so the
+ * ports always follow app.json even when `.env` was written for an older
+ * base. The environment is the caller's StackContext's (docker.ts), never
+ * decided here.
  */
 export function stackEnv(app: AppFile, environment: number, envText: string): Record<string, string> {
-  return environmentEnv(app, environment, parseEnv(envText))
+  return { ...environmentEnv(app, environment, parseEnv(envText)), ...slotUpstreams(app.portBase) }
 }
 
 /**

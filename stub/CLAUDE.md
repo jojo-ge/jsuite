@@ -38,6 +38,11 @@ the directory you are in. `./stubapp` alone lists the commands. Scripts in
 | Start the main stack (the app, its two databases, Caddy) | `./stubapp up` |
 | Stop it, data kept | `./stubapp slot down 0` |
 | Remove it with its volumes | `./stubapp nuke` |
+| Every environment: branch, containers, dev server, address | `./stubapp slot list [--json]` |
+| Make slot n (1 to 4) on a branch, then install, start, migrate, seed and serve it | `./stubapp slot create [n] [branch]` |
+| Start or stop a slot's stack and dev server | `./stubapp slot up <n>`, `./stubapp slot down <n>` |
+| A slot's host dev server alone | `./stubapp slot dev-start\|dev-stop\|dev-restart <n>` |
+| Sync, migrate, seed, switch the branch, destroy | `./stubapp slot sync\|migrate\|seed <n>`, `slot switch <n> <branch>`, `slot destroy <n>` |
 | Unit tests (`test/unit/`, `bin/**/__tests__/`) | `./stubapp test-unit [spec] [vitest args]` |
 | Backend tests, on the test database | `./stubapp test-be [spec] [vitest args]` |
 | Frontend tests, in a Nuxt environment | `./stubapp test-fe [spec] [vitest args]` |
@@ -66,12 +71,48 @@ The Bash tool's shell is zsh on macOS, not bash on Linux.
 [bin/lib/app.ts](bin/lib/app.ts) works out every port, compose project,
 database name and `.local` host from those two. Environment n takes the ten
 ports from base + 10n: environment 0 is the main stack, and 1 to 4 are the
-slots. The app has the main stack only so far: `./stubapp slot up 0` and
-`./stubapp slot down 0`.
+slots. There is no slot dashboard: jTicket's Fleet page is where slots are
+watched.
+
+A slot is a second full checkout, for running another branch beside the main
+one. `./stubapp slot create [n] [branch]` makes slot n a git worktree at
+`.worktrees/slot-<n>/` and gives it:
+
+- a `.env` worked out for slot n from the main checkout's `.env`, secrets kept
+  (`https://wt<n>.stubapp.local`, its databases on `localhost` at base + 10n + 1
+  and + 2);
+- its own stack, [docker-compose.slot.yml](docker-compose.slot.yml), under the
+  compose project `stubapp-slot-<n>`: its database, its test database (named
+  after the app, as in the main stack) and a sleeping `app` container for the
+  runners and the database scripts;
+- `nuxt dev` on the host, on the slot's app port. Its pid file and log are in
+  `.worktrees/.slots/slot-<n>/`.
+
+The main stack's Caddy routes `https://wt<n>.stubapp.local` to that dev server
+([Caddyfile](Caddyfile)): the label's wildcard already claims the name, and
+there is no Caddy per slot. So a slot's name answers only while the main stack
+is up; from a shell, use `localhost:<base + 10n>`. Every `slot` command works
+on the main checkout's slots, from the main checkout or from inside a slot
+([bin/slot.ts](bin/slot.ts); paths and names in
+[bin/lib/slot.ts](bin/lib/slot.ts)). A command that starts or runs a stack
+refuses in one line when Docker is not OrbStack.
+
+**A checkout's environment is its path.** A runner in `.worktrees/slot-<n>/`
+works on slot n: its compose project, its databases and its locks
+([bin/lib/docker.ts](bin/lib/docker.ts), `checkoutStackContext`, the one place
+that decides it). Run the suites of a slot's branch from inside the slot.
+After a change to app.json, `./stubapp env <n>` inside slot n rewrites its
+`.env`. `nuke` refuses inside a slot: a slot goes with `slot destroy <n>`.
+
+**`slot list` is the one reader of the environments' state**
+([bin/lib/slot-status.ts](bin/lib/slot-status.ts), `readEnvironments`):
+`./stubapp slot list --json` prints it for other tooling.
 
 **Never `pnpm install` on the host inside a checkout another stack runs from.**
 The `app` container's `node_modules` rides on the same directory, and a host
-install replaces its Linux tree with a macOS one. `test-unit`, `test-be`,
+install replaces its Linux tree with a macOS one. A slot's host install, for its
+dev server, is `slot create`'s and `slot sync <n>`'s: `sync` installs on the
+host and rebuilds the slot's container with a fresh `node_modules` volume. `test-unit`, `test-be`,
 `test-fe` and `check` stop before their first container step when the
 container's install is not the one `pnpm-lock.yaml` describes, and say what to
 run ([bin/lib/install-freshness.ts](bin/lib/install-freshness.ts)).
@@ -89,7 +130,8 @@ After every change to `bin/` or anything else the `unit` project covers:
 **One whole suite of the app at a time, and one `check` per slot.** A full
 `./stubapp test-be` or `./stubapp test-fe` takes the app's machine lock, then
 its slot's ([bin/lib/host-lock.ts](bin/lib/host-lock.ts)); `./stubapp check`
-takes only the slot's. Each queues behind the holder and prints who holds it.
+takes only the slot's. The slot is the checkout's: slot 0's in the main
+checkout, slot n's inside `.worktrees/slot-<n>/`. Each queues behind the holder and prints who holds it.
 The locks are named after the app, so two apps' suites run side by side. While
 a ticket is in progress, run filtered specs: a spec path, `-t` or `--changed`
 forwards to vitest and takes no lock

@@ -7,9 +7,8 @@
  * The slot's lock (`acquireHostLock`) is for `check`: lint and typecheck keep
  * about one core busy, so each slot may run one. Whose lock it is follows the
  * caller's StackContext's `environment` (docker.ts), the one place that says
- * which environment a checkout is. Only environment 0, the main stack, exists
- * today (`MAIN_ENVIRONMENT`), so every checkout takes slot 0's lock; once the
- * app has slots, a slot's checkout will take its own slot's lock.
+ * which environment a checkout is: the main checkout takes slot 0's lock, and
+ * a run inside slot n's checkout (`.worktrees/slot-<n>`) takes slot n's.
  * `verification-sweep --light` takes it too, and it alone: `check` and
  * filtered specs, never a whole suite.
  *

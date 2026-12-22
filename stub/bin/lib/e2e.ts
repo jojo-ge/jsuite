@@ -38,7 +38,7 @@ export function e2eDatabaseUrl(testDbUrl: string): { url: string, name: string }
 
 /**
  * Pure. The stack's test database as a process on the host reaches it — the
- * context's `testDatabaseUrl`, which `mainStackContext` works out from app.json
+ * context's `testDatabaseUrl`, which `checkoutStackContext` works out from app.json
  * for its environment: `localhost` on the block's `dbTest` port, the
  * `<app>_test` user and database, the password `.env` holds — and the E2E
  * database beside it. The browser and the dev server both run on the host, so

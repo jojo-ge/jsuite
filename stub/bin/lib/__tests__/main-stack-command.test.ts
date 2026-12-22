@@ -184,9 +184,9 @@ describe('a bad app.json', () => {
 })
 
 describe('slot', () => {
-  it('has only the main stack, environment 0, so far', async () => {
+  it('refuses in one line, and runs nothing, for a slot not made yet or a number that is no environment', async () => {
     const repo = repoWith({ os: 'OrbStack' })
-    for (const args of [['up', '1'], ['up', '5'], ['up', 'x'], ['up'], ['down', '0', '1'], ['nope']]) {
+    for (const args of [['up', '1'], ['down', '4'], ['up', '5'], ['up', 'x'], ['up'], ['down', '0', '1'], ['nope']]) {
       const result = await run(repo, 'slot', args)
       expect(result.status, args.join(' ')).toBe(2)
       expect(result.stderr.trim().split('\n'), args.join(' ')).toHaveLength(1)
