@@ -10,6 +10,15 @@ import { bold, cyan, dim, elapsed, fail, gray, info, step, success } from './ui.
 
 const SERVICE = 'app'
 
+/**
+ * The variable that names the suite a process belongs to: the app's name in
+ * capitals, then `_SUITE_TAG`, so two apps' tags never meet. A runner that
+ * watches a suite for silence (hung-suite.ts) sets it for the container
+ * steps it starts, and `appExecArgs` hands it on to the container, where
+ * `killTaggedInApp` finds a hung suite's processes by it (suite-tag.ts).
+ */
+export const suiteTagVarFor = (app: string): string => `${app.toUpperCase()}_SUITE_TAG`
+
 /** The checkout this runner belongs to: `bin/lib/` is two levels below it. */
 const CHECKOUT = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -68,19 +77,28 @@ export function activeStack(root: string = CHECKOUT): StackContext {
   }
 }
 
-export function composePrefix(ctx: StackContext): string[] {
+export function composePrefix(ctx: Pick<StackContext, 'compose'>): string[] {
   return [...ctx.compose]
 }
 
-/** Pure. The `docker` arguments that run a command in the stack's `app` container. */
+/**
+ * Pure. The `docker` arguments that run a command in the stack's `app` container.
+ * A suite tag in the host environment goes to the container with it
+ * (`suiteTagVarFor`).
+ */
 export function appExecArgs(
-  ctx: StackContext,
+  ctx: Pick<StackContext, 'app' | 'compose'>,
   cmd: string,
   args: readonly string[] = [],
-  opts: Pick<RunOptions, 'env' | 'workdir'> = {},
+  opts: Pick<RunOptions, 'env' | 'workdir'> & { noTty?: boolean } = {},
+  hostEnv: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const dockerArgs = composePrefix(ctx)
   dockerArgs.push('exec')
+
+  // A caller that reads the output through a pipe has no TTY to give compose.
+  if (opts.noTty)
+    dockerArgs.push('-T')
 
   if (opts.workdir)
     dockerArgs.push('-w', opts.workdir)
@@ -89,6 +107,11 @@ export function appExecArgs(
     for (const [k, v] of Object.entries(opts.env))
       dockerArgs.push('-e', `${k}=${v}`)
   }
+
+  const tagVar = suiteTagVarFor(ctx.app.name)
+  const suiteTag = hostEnv[tagVar]
+  if (suiteTag)
+    dockerArgs.push('-e', `${tagVar}=${suiteTag}`)
 
   dockerArgs.push(SERVICE, cmd, ...args)
   return dockerArgs

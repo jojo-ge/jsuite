@@ -10,6 +10,10 @@ import process from 'node:process'
  * side by side then ask for two to four times the cores there are, and every run slows:
  * a unit run measured at 14 s took 45 to 108 s that way.
  *
+ * The backend suite needs no cap here: `bin/test-be`, whole or filtered, runs one
+ * file at a time, because its specs share one test database (the `server`
+ * project's `fileParallelism: false`, vitest.config.ts).
+ *
  * The cap reaches vitest as `VITEST_MAX_WORKERS` in the container, which overrides each
  * project's own `maxWorkers` (vitest.config.ts). The same variable set in the host
  * shell wins over the cap: `VITEST_MAX_WORKERS=6 bin/test-unit`.

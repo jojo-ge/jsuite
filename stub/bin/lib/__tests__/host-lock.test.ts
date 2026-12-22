@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { readAppFile } from '../app.js'
 import { acquireHostLock, acquireSuiteLock, hasFlock, lockFileFor, MACHINE_LOCK_FILE, machineLockFor, SKIP_LOCKS_VAR, skipLocksVarFor, slotLockFor } from '../host-lock.js'
+import { isFilteredRun } from '../vitest-args.js'
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
 const helper = fileURLToPath(new URL('../host-lock.ts', import.meta.url))
@@ -48,6 +49,42 @@ describe('the variable that skips the locks', () => {
     expect(SKIP_LOCKS_VAR).toBe(`${app.toUpperCase()}_NO_HOST_LOCK`)
     expect(skipLocksVarFor('brain')).toBe('BRAIN_NO_HOST_LOCK')
     expect(skipLocksVarFor('brain')).not.toBe(skipLocksVarFor('brain2'))
+  })
+})
+
+describe('isFilteredRun', () => {
+  it.each([
+    [[], false],
+    [['--reporter', 'verbose'], false],
+    [['--reporter=dot', '--project', 'server'], false],
+    [['test/server/services/note.service.test.ts'], true],
+    [['note.service'], true],
+    [['-t', 'creates a note'], true],
+    [['--testNamePattern=creates'], true],
+    [['--changed'], true],
+    [['--changed=HEAD~1'], true],
+    // A value-taking flag's value is not a test filter, so these full runs
+    // take the lock.
+    [['--hookTimeout', '60000'], false],
+    [['--hook-timeout', '60000'], false],
+    [['--testTimeout', '30000'], false],
+    [['--teardownTimeout', '10000'], false],
+    [['--bail', '1'], false],
+    [['--environment', 'node'], false],
+    [['--sequence.seed', '42'], false],
+    [['--sequence.shuffle', 'true'], false],
+    [['--maxConcurrency', '2'], false],
+    [['--silent', 'passed-only'], false],
+    [['--exclude', 'test/server/slow/**'], false],
+    [['-r', 'test'], false],
+    [['--hookTimeout=60000', '--bail', '1'], false],
+    [['--someFutureFlag', '5'], false],
+    // …and a path after a value flag still narrows the run.
+    [['--hookTimeout', '60000', 'test/server/services/note.service.test.ts'], true],
+    [['--bail', '1', 'note.service'], true],
+    [['--hookTimeout=60000', 'note.service'], true],
+  ])('%j → %s', (argv, filtered) => {
+    expect(isFilteredRun(argv)).toBe(filtered)
   })
 })
 

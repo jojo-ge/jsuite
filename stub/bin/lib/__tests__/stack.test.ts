@@ -1,7 +1,7 @@
 import type { DockerRun } from '../stack.js'
 import { describe, expect, it } from 'vitest'
 import { environmentEnv } from '../app.js'
-import { composeArgs, labelListArgs, mainStackEnv, orbstackProblem } from '../stack.js'
+import { composeArgs, containerTestDatabaseUrl, labelListArgs, mainStackEnv, orbstackProblem } from '../stack.js'
 
 const app = { name: 'brain', portBase: 21000 }
 
@@ -56,5 +56,22 @@ describe('mainStackEnv', () => {
     expect(env).toEqual(environmentEnv(app, 0, { POSTGRES_PASSWORD: 'p1' }))
     expect(env.PORT_APP).toBe('21000')
     expect(env.POSTGRES_PASSWORD).toBe('p1')
+  })
+})
+
+describe('containerTestDatabaseUrl', () => {
+  it('reaches the test database inside the compose network, as the stack names it', () => {
+    expect(containerTestDatabaseUrl(mainStackEnv(app, 'POSTGRES_TEST_PASSWORD=p2\n')))
+      .toBe('postgresql://brain_test:p2@db-test:5432/brain_test')
+  })
+
+  it('never hands the container .env\'s localhost URL', () => {
+    const env = mainStackEnv(app, '')
+    expect(env.DATABASE_URL_TEST).toContain('@localhost:')
+    expect(containerTestDatabaseUrl(env)).not.toContain('localhost')
+  })
+
+  it('refuses a stack that names no test database', () => {
+    expect(() => containerTestDatabaseUrl({ POSTGRES_TEST_USER: 'u', POSTGRES_TEST_DB: 'd' })).toThrow(/POSTGRES_TEST_PASSWORD/)
   })
 })

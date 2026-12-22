@@ -41,8 +41,19 @@ describe('vitest.config.ts worker groups', () => {
     const projects = (config.test?.projects ?? []) as Array<{ test?: ProjectTest }>
     const tests = projects.map(project => project.test ?? {})
 
-    expect(tests.map(test => test.name)).toEqual(['unit', 'nuxt'])
+    expect(tests.map(test => test.name)).toEqual(['unit', 'nuxt', 'server'])
     expect(workerGroupClashes(tests)).toEqual([])
+  })
+
+  // The backend suite's worker cap: every spec file shares the one test
+  // database, and the clean before each test deletes with foreign-key checks
+  // off, so two files side by side would leave each other orphans.
+  it('runs the server project one file at a time', () => {
+    const projects = (config.test?.projects ?? []) as Array<{ test?: ProjectTest }>
+    const server = projects.map(project => project.test ?? {}).find(test => test.name === 'server')
+
+    expect(server?.fileParallelism).toBe(false)
+    expect(server?.maxWorkers).toBeUndefined()
   })
 
   describe('workerGroupClashes', () => {

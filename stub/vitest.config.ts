@@ -11,8 +11,8 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url))
 // Beside the runs of other sessions, tests that take 0.5 s took more than 5 s.
 const TEST_TIMEOUT_MS = 20_000
 
-// The projects of the app's suites. `bin/test-unit` runs `unit`; the backend
-// suite's `server` project joins them with `bin/test-be`.
+// The projects of the app's suites: `bin/test-unit` runs `unit`, `bin/test-be`
+// runs `server`.
 export default defineConfig({
   test: {
     projects: [
@@ -99,6 +99,21 @@ export default defineConfig({
           ],
         },
       }),
+      {
+        test: {
+          name: 'server',
+          include: ['test/server/**/*.{test,spec}.ts'],
+          environment: 'node',
+          testTimeout: TEST_TIMEOUT_MS,
+          setupFiles: ['test/server/global-setup.ts'],
+          // The worker cap of the backend suite: one file at a time. Every spec
+          // file shares the one test database, and the clean before each test
+          // (test/server/setup.ts) turns foreign-key checks off while it
+          // deletes, so nothing may write beside it. A sequential project runs
+          // in a group of its own (test/unit/vitest-worker-groups.test.ts).
+          fileParallelism: false,
+        },
+      },
     ],
     coverage: {
       enabled: false,

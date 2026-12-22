@@ -138,6 +138,8 @@ adds it.
 ```bash
 ./stubapp test-unit                          # the unit suite, in the main stack's app container
 ./stubapp test-unit test/unit/failure.test.ts   # one spec; any other vitest argument (`-t`) goes through too
+./stubapp test-be                            # the backend suite, on the main stack's test database
+./stubapp test-be test/server/routes/notes.test.ts   # one spec, or `-t "creates a note"`
 ```
 
 `test-unit` runs vitest's `unit` project (`vitest.config.ts`): plain-node
@@ -150,6 +152,22 @@ to run (`bin/lib/install-freshness.ts`).
 
 `test/setup/` is the setup the `nuxt` project runs before every file:
 same-origin fetch, the api-fetch restore, unmounting and a heap ceiling.
+
+`test-be` runs vitest's `server` project: the specs under `test/server/`,
+against the main stack's test database, which it empties and gives the schema
+first. Each test starts from an empty database (`cleanDb`,
+`test/server/setup.ts`) and makes its rows through the factories in
+`test/server/factories/`. A route spec serves the route files through
+`defineApiHandler` and h3 and sends real requests (`test/server/serve-routes.ts`).
+The project runs one file at a time, because every file shares the one
+database. The full run takes the machine's suite lock and then the slot's, so
+one full suite of the app runs at a time; a run narrowed to a spec or a `-t`
+takes neither (`bin/lib/host-lock.ts`, `bin/lib/vitest-args.ts`). Every
+container step runs under the idle watchdog: one that prints nothing for 10
+minutes (`SUITE_IDLE_MIN=<minutes>` in your shell sets another limit) is
+stopped, what it left in the container is killed, and the run ends with
+`be hung after <where it got to>: it printed nothing for … and was killed`
+and exit 124 (`bin/lib/hung-suite.ts`).
 
 ## Check
 

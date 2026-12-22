@@ -67,6 +67,21 @@ export function mainStackEnv(app: AppFile, envText: string): Record<string, stri
   return environmentEnv(app, 0, parseEnv(envText))
 }
 
+/**
+ * Pure. The test database's URL as the `app` container reaches it: `db-test:5432`
+ * inside the compose network, with the user, password and name the stack's
+ * environment gives `db-test` (`POSTGRES_TEST_*`). `.env`'s `DATABASE_URL_TEST`
+ * names the published port on `localhost` instead, which is right for a
+ * session's shell and reaches nothing from inside the container, so a runner
+ * that execs specs there hands them this one.
+ */
+export function containerTestDatabaseUrl(env: Record<string, string | undefined>): string {
+  const { POSTGRES_TEST_USER: user, POSTGRES_TEST_PASSWORD: password, POSTGRES_TEST_DB: db } = env
+  if (!user || !password || !db)
+    throw new Error('The stack names no test database: POSTGRES_TEST_USER, POSTGRES_TEST_PASSWORD and POSTGRES_TEST_DB are all needed.')
+  return `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@db-test:5432/${encodeURIComponent(db)}`
+}
+
 /** The `docker` arguments that list one project's objects of a kind by its label: that project's alone, matched whole. */
 export function labelListArgs(kind: 'container' | 'network' | 'volume', project: string): string[] {
   const filter = ['--filter', `label=${PROJECT_LABEL}=${project}`]
