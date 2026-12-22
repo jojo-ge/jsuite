@@ -187,7 +187,7 @@ function playwright(opts: PlaywrightSuiteOptions, args: readonly string[], repor
  * through `judgeRun`: its failed files rerun once on one worker, and the code
  * is 0 when each passed alone.
  */
-export function runPlaywrightSuite(opts: PlaywrightSuiteOptions): JudgedRun {
+export async function runPlaywrightSuite(opts: PlaywrightSuiteOptions): Promise<JudgedRun> {
   if (isFilteredE2eRun(opts.args))
     return { code: playwright(opts, opts.args, null), verdicts: [] }
 

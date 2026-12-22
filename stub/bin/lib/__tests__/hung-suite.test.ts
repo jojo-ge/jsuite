@@ -123,16 +123,19 @@ describe('bin/test-be', () => {
   const runner = fs.readFileSync(path.join(repoRoot, 'bin/test-be.ts'), 'utf8')
 
   // Every container step of the backend suite goes through the watchdog; a bare
-  // `runInApp` would wait on a hung step for ever.
+  // `runInApp` would wait on a hung step for ever. The vitest run, full and rerun,
+  // goes through it inside the judged run (vitest-rerun.ts).
   it('runs every container step under the watchdog', () => {
     expect(runner).not.toMatch(/\brunInApp\b/)
     expect(runner).toMatch(/runWatchedInApp\(ctx, cmd, args, \{ suite: 'be', kind: 'vitest', idleMs, env \}\)/)
+    expect(runner).toMatch(/runVitestSuite\(\{\s+label: 'be',\s+vitestArgs: \['--project', 'server', \.\.\.extra\],\s+filtered,/)
+    expect(runner).toMatch(/run: watchedVitest\(ctx, \{ suite: 'be', idleMs,/)
     expect(runner).toMatch(/process\.exit\(HUNG_EXIT\)/)
   })
 
   // A full run queues on the machine's lock, then the slot's; a narrowed one takes none.
   it('takes the suite lock for a full run only', () => {
-    expect(runner).toMatch(/if \(isFilteredRun\(extra\)\)\s+info\([^)]*\)\s+else\s+await acquireSuiteLock\('bin\/test-be'\)/)
+    expect(runner).toMatch(/const filtered = isFilteredRun\(extra\)\s+if \(filtered\)\s+info\([^)]*\)\s+else\s+await acquireSuiteLock\('bin\/test-be'\)/)
     expect(runner).not.toMatch(/acquireHostLock/)
   })
 })
@@ -140,10 +143,12 @@ describe('bin/test-be', () => {
 describe('bin/test-fe', () => {
   const runner = fs.readFileSync(path.join(repoRoot, 'bin/test-fe.ts'), 'utf8')
 
-  // The frontend suite is one container step, and it goes through the watchdog too.
+  // The frontend suite is one judged vitest run (vitest-rerun.ts), and every run
+  // of it, full and rerun, goes through the watchdog too.
   it('runs the nuxt project under the watchdog', () => {
     expect(runner).not.toMatch(/\brunInApp\b/)
-    expect(runner).toMatch(/runWatchedInApp\(ctx, 'pnpm', \['exec', 'vitest', 'run', '--project', 'nuxt', \.\.\.extra\], \{\s+suite: 'fe',\s+kind: 'vitest',/)
+    expect(runner).toMatch(/runVitestSuite\(\{\s+label: 'fe',\s+vitestArgs: \['--project', 'nuxt', \.\.\.extra\],\s+filtered,/)
+    expect(runner).toMatch(/run: watchedVitest\(ctx, \{ suite: 'fe', idleMs,/)
     expect(runner).toMatch(/process\.exit\(HUNG_EXIT\)/)
   })
 

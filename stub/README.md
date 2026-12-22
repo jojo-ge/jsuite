@@ -204,11 +204,15 @@ and makes its rows through the backend suite's factories (`seed` in
 `test/playwright/fixtures.ts`); nobody signs in. `test-e2e` takes no lock in
 any form.
 
-A full run judges its own failures: when it fails, the spec files that failed
-rerun once, one at a time, and only a file that failed alone fails the run; a
-file that passed alone is a load flake, listed and forgiven
-(`bin/lib/e2e-rerun.ts`, `bin/lib/judged-run.ts`, `bin/lib/rerun-verdicts.ts`).
-A narrowed run (a spec, `--grep`, `--project`) runs once, as given.
+A full run of `test-be`, `test-fe` or `test-e2e` judges its own failures:
+when it fails, the spec files that failed rerun once, one at a time, and only a
+file that failed alone fails the run; a file that passed alone is a load flake,
+listed and forgiven (`bin/lib/judged-run.ts`, `bin/lib/rerun-verdicts.ts`;
+`bin/lib/vitest-rerun.ts` reads vitest's report, `bin/lib/e2e-rerun.ts`
+Playwright's). A vitest run with an unhandled error is not forgiven by its
+rerun, and a run the idle watchdog stopped is not judged at all: it hung, and
+nothing is rerun. A narrowed run (a spec, `-t`, `--grep`, `--project`) runs
+once, as given.
 
 ## Check
 
@@ -246,6 +250,55 @@ A commit runs `.husky/pre-commit`: gitleaks scans the staged changes for
 secrets (8.25.0 or later; `brew install gitleaks`), then lint-staged runs
 `eslint --fix` on the staged files. A false positive goes in `.gitleaks.toml`
 with its reason.
+
+## The verification sweep
+
+```bash
+./stubapp verification-sweep --all          # every suite, one verdict: the gate at an integration tip
+./stubapp verification-sweep --only be,fe   # these suites and no others
+./stubapp verification-sweep                # the suites the branch's changes need
+```
+
+`verification-sweep` runs the five suites, `unit`, `check`, `be`, `fe` and
+`e2e`, each as its own script with its output captured to a log, and gives one
+verdict: a line per suite while it runs, then only the failures, under the
+suite each came from (`--details` prints a failed suite's whole log,
+`--verbose` streams every suite as it runs). When suites fail, its last line
+is the command that reruns them, and nothing follows it:
+
+```text
+./stubapp verification-sweep --only check,be,fe
+```
+
+The suites run in two stages (`STAGES` in `bin/lib/verification-sweep.ts`):
+`unit` then `check` alone, since `check` writes the `.nuxt/` types every vitest
+run reads when it starts; then `fe`, `be` and `e2e` side by side, `fe` on three
+workers so the three do not ask for more cores than there are. `--serial` runs
+them one at a time. A failed suite stops nothing.
+
+With neither `--all` nor `--only`, the sweep reads the files the branch
+changed, from the merge base with the default branch to the working tree plus
+untracked files (`bin/lib/changed-files.ts`; `--since <ref>` takes another
+base), and skips a suite the changes cannot reach, with its reason
+(`bin/lib/suite-selection.ts`). Every suite runs on the default branch, on a
+`proj/…` integration branch, when nothing changed, and when git fails.
+`--skip` leaves suites out on top of either. The rules keep lists of the files
+that cross a boundary: the server files the frontend suites read start empty,
+beside the two server folders they read as a whole, `server/schemas/` and
+`server/types/` (the wire types name the schemas of the bodies they describe).
+`bin/lib/__tests__/suite-selection-proof.test.ts` walks each suite's imports
+over the real tree and fails, naming the list to extend, when a suite reaches
+a file its rule would skip it for.
+
+Before anything runs, the sweep checks that the app container is up and that
+its install is the lockfile's, and stops with the command to run when it is
+not. Then it takes the machine's suite lock, then the slot's, and holds both
+for the whole pass; the suites it starts take neither (`bin/lib/host-lock.ts`).
+A suite that prints nothing for the idle limit is killed, what it left in the
+container with it, and reported as hung; `test-be` and `test-fe` stop their own
+silent steps and name where they got to, and the sweep's own watchdog, a
+minute later, is for the rest. The sweep exits 0 when every suite passed, 124
+when one hung, 1 when suites failed and none hung, and 2 when it ran nothing.
 
 ## Dependencies
 

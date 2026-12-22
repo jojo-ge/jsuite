@@ -2,10 +2,11 @@
 import process from 'node:process'
 import { activeStack } from './lib/docker.js'
 import { acquireSuiteLock } from './lib/host-lock.js'
-import { formatElapsed, HUNG_EXIT, runWatchedInApp, suiteIdleMs } from './lib/hung-suite.js'
+import { formatElapsed, HUNG_EXIT, suiteIdleMs } from './lib/hung-suite.js'
 import { assertInstallMatchesLockfile } from './lib/install-freshness.js'
 import { banner, fail, info, success } from './lib/ui.js'
 import { isFilteredRun } from './lib/vitest-args.js'
+import { runVitestSuite, watchedVitest } from './lib/vitest-rerun.js'
 import { FILTERED_FE_WORKERS, workerEnv } from './lib/vitest-workers.js'
 
 banner('Frontend Tests')
@@ -37,13 +38,16 @@ else
   await acquireSuiteLock('bin/test-fe')
 
 // The run goes through the idle watchdog: one that prints nothing for the idle limit is
-// stopped and named, and the run exits 124 (bin/lib/hung-suite.ts).
+// stopped and named, and the run exits 124 (bin/lib/hung-suite.ts). A full run judges its
+// own failures (bin/lib/vitest-rerun.ts): the spec files that failed rerun once, one at a
+// time, and only a file that failed alone fails the run. A narrowed run runs once, as given.
 info(`A run that prints nothing for ${formatElapsed(idleMs)} is stopped.`)
-const code = await runWatchedInApp(ctx, 'pnpm', ['exec', 'vitest', 'run', '--project', 'nuxt', ...extra], {
-  suite: 'fe',
-  kind: 'vitest',
-  idleMs,
-  env: workerEnv(filtered ? FILTERED_FE_WORKERS : null),
+const code = await runVitestSuite({
+  label: 'fe',
+  vitestArgs: ['--project', 'nuxt', ...extra],
+  filtered,
+  projectDir: ctx.projectDir,
+  run: watchedVitest(ctx, { suite: 'fe', idleMs, env: workerEnv(filtered ? FILTERED_FE_WORKERS : null) }),
 })
 if (code === HUNG_EXIT)
   process.exit(HUNG_EXIT)

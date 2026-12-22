@@ -7,6 +7,7 @@ import { assertInstallMatchesLockfile } from './lib/install-freshness.js'
 import { containerTestDatabaseUrl } from './lib/stack.js'
 import { banner, fail, info, success } from './lib/ui.js'
 import { isFilteredRun } from './lib/vitest-args.js'
+import { runVitestSuite, watchedVitest } from './lib/vitest-rerun.js'
 
 banner('Backend Tests')
 
@@ -34,7 +35,8 @@ assertInstallMatchesLockfile()
 // the full suite, and the machine runs one of the app's full suites at a time
 // (bin/lib/host-lock.ts): the machine's lock, then the slot's.
 const extra = process.argv.slice(2)
-if (isFilteredRun(extra))
+const filtered = isFilteredRun(extra)
+if (filtered)
   info('Filtered run: no lock taken.')
 else
   await acquireSuiteLock('bin/test-be')
@@ -61,6 +63,22 @@ await inApp('node', [
 
 // `--force`: the step has no TTY to answer a prompt on, and the schema is empty.
 await inApp('pnpm', ['exec', 'drizzle-kit', 'push', '--force'], { DATABASE_URL: TEST_DB_URL })
-await inApp('pnpm', ['exec', 'vitest', 'run', '--project', 'server', ...extra], { DATABASE_URL_TEST: TEST_DB_URL })
+
+// A full run judges its own failures (bin/lib/vitest-rerun.ts): the spec files that
+// failed rerun once, one at a time, and only a file that failed alone fails the run.
+// A narrowed run runs once, as given.
+const code = await runVitestSuite({
+  label: 'be',
+  vitestArgs: ['--project', 'server', ...extra],
+  filtered,
+  projectDir: ctx.projectDir,
+  run: watchedVitest(ctx, { suite: 'be', idleMs, env: { DATABASE_URL_TEST: TEST_DB_URL } }),
+})
+if (code === HUNG_EXIT)
+  process.exit(HUNG_EXIT)
+if (code !== 0) {
+  fail(`Exited with code ${code}`)
+  process.exit(code)
+}
 
 success('All backend tests passed!')

@@ -18,13 +18,17 @@ export interface JudgedRun {
  * is none.
  */
 export interface JudgedSteps {
-  full: () => { code: number, results: FileResults, outside: () => string | null }
-  rerun: (files: string[]) => { code: number, results: FileResults }
+  full: () => Awaitable<{ code: number, results: FileResults, outside: () => string | null }>
+  rerun: (files: string[]) => Awaitable<{ code: number, results: FileResults }>
 }
+
+/** A step may run its runner with `spawnSync` (Playwright) or under the idle watchdog, which is async (vitest). */
+type Awaitable<T> = T | Promise<T>
 
 /**
  * A full run, then, if it failed, one serial rerun of the files it failed
- * (`bin/test-e2e`'s, through `e2e-rerun.ts`). The run fails only for a file
+ * (`bin/test-e2e`'s through `e2e-rerun.ts`, `bin/test-be`'s and `bin/test-fe`'s
+ * through the vitest adapter beside this module). The run fails only for a file
  * that failed alone; a file that passed alone is a load flake, listed and
  * forgiven. A failure with no failed file to name (an unhandled error, a crash
  * before the reporter) or with more than `RERUN_LIMIT` failed files keeps the
@@ -33,8 +37,8 @@ export interface JudgedSteps {
  * Every decision is pure, in `rerun-verdicts.ts`, and tested there; this
  * function calls the steps and prints.
  */
-export function judgeRun(steps: JudgedSteps): JudgedRun {
-  const full = steps.full()
+export async function judgeRun(steps: JudgedSteps): Promise<JudgedRun> {
+  const full = await steps.full()
   const decided = afterFullRun(full.code, full.results)
   if (decided.next === 'pass')
     return { code: full.code, verdicts: [] }
@@ -52,7 +56,7 @@ export function judgeRun(steps: JudgedSteps): JudgedRun {
   const failed = decided.files
   console.log()
   step(`${bold(RERUN_MARKER)}: ${failed.length} file(s), once, one at a time.`)
-  const rerun = steps.rerun(failed)
+  const rerun = await steps.rerun(failed)
 
   const verdicts = judgeRerun(failed, rerun.results)
   console.log()

@@ -192,9 +192,9 @@ describe('runPlaywrightSuite', () => {
   const playwrightArgs = (i: number) => child.spawnSync.mock.calls[i]![1]
   const printed = () => vi.mocked(console.log).mock.calls.map(c => String(c[0])).join('\n')
 
-  it('runs a filtered run once, as given, with no report, and returns its code', () => {
+  it('runs a filtered run once, as given, with no report, and returns its code', async () => {
     runs = [{ status: 1 }]
-    const result = runPlaywrightSuite(opts(['notes/a.spec.ts']))
+    const result = await runPlaywrightSuite(opts(['notes/a.spec.ts']))
 
     expect(result).toEqual({ code: 1, verdicts: [] })
     expect(child.spawnSync).toHaveBeenCalledTimes(1)
@@ -202,21 +202,21 @@ describe('runPlaywrightSuite', () => {
     expect(child.spawnSync.mock.calls[0]![2].env[JSON_OUTPUT_ENV]).toBeUndefined()
   })
 
-  it('passes a full run that passed, after one run with a JSON report', () => {
+  it('passes a full run that passed, after one run with a JSON report', async () => {
     runs = [{ status: 0, report: pwReport({ 'a.spec.ts': [true] }) }]
-    expect(runPlaywrightSuite(opts())).toEqual({ code: 0, verdicts: [] })
+    expect(await runPlaywrightSuite(opts())).toEqual({ code: 0, verdicts: [] })
     expect(child.spawnSync).toHaveBeenCalledTimes(1)
     expect(playwrightArgs(0)).toEqual(['exec', 'playwright', 'test', '--retries=0', '--reporter=list,json'])
     expect(child.spawnSync.mock.calls[0]![2].env[JSON_OUTPUT_ENV]).toBe(path.join(dir, '.cache/e2e-rerun/e2e-full.json'))
     expect(child.spawnSync.mock.calls[0]![2].cwd).toBe(ROOT)
   })
 
-  it('forgives a file that failed in the full run and passed alone', () => {
+  it('forgives a file that failed in the full run and passed alone', async () => {
     runs = [
       { status: 1, report: pwReport({ 'notes/a.spec.ts': [false], 'home/b.spec.ts': [true] }) },
       { status: 0, report: pwReport({ 'notes/a.spec.ts': [true] }) },
     ]
-    const result = runPlaywrightSuite(opts())
+    const result = await runPlaywrightSuite(opts())
 
     expect(result).toEqual({ code: 0, verdicts: [{ file: 'test/playwright/notes/a.spec.ts', verdict: 'passed alone' }] })
     expect(playwrightArgs(1)).toEqual(['exec', 'playwright', 'test', '--workers=1', '--output=.cache/e2e-rerun/rerun-results', '--retries=0', '--reporter=list,json', '/test/playwright/notes/a\\.spec\\.ts$'])
@@ -225,12 +225,12 @@ describe('runPlaywrightSuite', () => {
     expect(printed()).toContain('  passed alone  test/playwright/notes/a.spec.ts  (load flake)')
   })
 
-  it('fails the run for a file that failed alone', () => {
+  it('fails the run for a file that failed alone', async () => {
     runs = [
       { status: 1, report: pwReport({ 'notes/a.spec.ts': [false], 'notes/c.spec.ts': [false] }) },
       { status: 1, report: pwReport({ 'notes/a.spec.ts': [false], 'notes/c.spec.ts': [true] }) },
     ]
-    const result = runPlaywrightSuite(opts())
+    const result = await runPlaywrightSuite(opts())
 
     expect(result.code).toBe(1)
     expect(result.verdicts).toEqual([
@@ -240,47 +240,47 @@ describe('runPlaywrightSuite', () => {
     expect(printed()).toContain('  failed alone  test/playwright/notes/a.spec.ts')
   })
 
-  it('reads a file the rerun report does not name as failed alone', () => {
+  it('reads a file the rerun report does not name as failed alone', async () => {
     runs = [
       { status: 1, report: pwReport({ 'a.spec.ts': [false] }) },
       { status: 1 },
     ]
-    expect(runPlaywrightSuite(opts()).verdicts).toEqual([{ file: 'test/playwright/a.spec.ts', verdict: 'failed alone' }])
+    expect((await runPlaywrightSuite(opts())).verdicts).toEqual([{ file: 'test/playwright/a.spec.ts', verdict: 'failed alone' }])
   })
 
-  it('fails a rerun that exits non-zero although every file passed alone', () => {
+  it('fails a rerun that exits non-zero although every file passed alone', async () => {
     runs = [
       { status: 1, report: pwReport({ 'a.spec.ts': [false] }) },
       { status: 1, report: pwReport({ 'a.spec.ts': [true] }) },
     ]
-    expect(runPlaywrightSuite(opts()).code).toBe(1)
+    expect((await runPlaywrightSuite(opts())).code).toBe(1)
   })
 
-  it('keeps the full run\'s code with no rerun when it wrote no report', () => {
+  it('keeps the full run\'s code with no rerun when it wrote no report', async () => {
     runs = [{ status: 2 }]
-    expect(runPlaywrightSuite(opts())).toEqual({ code: 2, verdicts: [] })
+    expect(await runPlaywrightSuite(opts())).toEqual({ code: 2, verdicts: [] })
     expect(child.spawnSync).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the full run\'s code with no rerun for an error outside any test', () => {
+  it('keeps the full run\'s code with no rerun for an error outside any test', async () => {
     runs = [{ status: 1, report: pwReport({ 'a.spec.ts': [false] }, [{ message: 'worker crashed' }]) }]
-    expect(runPlaywrightSuite(opts())).toEqual({ code: 1, verdicts: [] })
+    expect(await runPlaywrightSuite(opts())).toEqual({ code: 1, verdicts: [] })
     expect(child.spawnSync).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the full run\'s code with no rerun above RERUN_LIMIT failed files', () => {
+  it('keeps the full run\'s code with no rerun above RERUN_LIMIT failed files', async () => {
     const files = Object.fromEntries(Array.from({ length: RERUN_LIMIT + 1 }, (_, i) => [`f${i}.spec.ts`, [false]]))
     runs = [{ status: 1, report: pwReport(files) }]
-    expect(runPlaywrightSuite(opts())).toEqual({ code: 1, verdicts: [] })
+    expect(await runPlaywrightSuite(opts())).toEqual({ code: 1, verdicts: [] })
     expect(child.spawnSync).toHaveBeenCalledTimes(1)
   })
 
-  it('clears an old report first, so a run that writes none is not judged by it', () => {
+  it('clears an old report first, so a run that writes none is not judged by it', async () => {
     const stale = path.join(dir, '.cache/e2e-rerun/e2e-full.json')
     fs.mkdirSync(path.dirname(stale), { recursive: true })
     fs.writeFileSync(stale, JSON.stringify(pwReport({ 'a.spec.ts': [false] })))
     runs = [{ status: 1 }]
-    expect(runPlaywrightSuite(opts())).toEqual({ code: 1, verdicts: [] })
+    expect(await runPlaywrightSuite(opts())).toEqual({ code: 1, verdicts: [] })
     expect(child.spawnSync).toHaveBeenCalledTimes(1)
   })
 })

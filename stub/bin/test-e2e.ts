@@ -140,7 +140,7 @@ if (args.length)
 // time, and only a file that failed alone fails the run. A narrowed run (a spec
 // filter, --grep, --project, …) runs once, as given.
 step(`Running Playwright on the host (port ${PW_PORT})...`)
-const run = runPlaywrightSuite({
+const run = await runPlaywrightSuite({
   runDir,
   reportRoot: runDir,
   args,
