@@ -47,6 +47,15 @@ export default defineNuxtConfig({
   modules: [
     '@nuxt/test-utils',
   ],
+  runtimeConfig: {
+    // Every query's connection string. Required in every environment
+    // (server/utils/required-config.ts): NUXT_DATABASE_URL, which compose sets.
+    databaseUrl: '',
+    // The app's address, scheme and all: where the HTTPS redirect sends plain
+    // HTTP (server/middleware/httpsRedirect.ts). Required in production:
+    // NUXT_APP_URL, which compose sets from `.env`'s APP_URL.
+    appUrl: '',
+  },
   typescript: {
     tsConfig: {
       compilerOptions: {

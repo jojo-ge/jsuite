@@ -75,6 +75,9 @@ services:
       # The app's address; the dev server accepts its host besides localhost
       # (nuxt.config.ts).
       APP_URL: ${APP_URL}
+      # The same address as runtimeConfig.appUrl, the origin the HTTPS redirect
+      # names (server/middleware/httpsRedirect.ts).
+      NUXT_APP_URL: ${APP_URL}
       WATCHPACK_POLLING: 'true'
 
   caddy:
