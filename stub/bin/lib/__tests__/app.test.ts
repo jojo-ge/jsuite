@@ -96,8 +96,8 @@ describe('nameProblem', () => {
     expect(nameProblem('app2')).toBeNull()
   })
 
-  it('refuses a hyphen, a capital, a leading digit, an empty name and tnt', () => {
-    for (const name of ['brain-app', 'Brain', '2app', '', 'tnt', 42])
+  it('refuses a hyphen, a capital, a leading digit and an empty name', () => {
+    for (const name of ['brain-app', 'Brain', '2app', '', 42])
       expect(nameProblem(name), String(name)).not.toBeNull()
   })
 })

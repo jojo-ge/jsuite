@@ -58,8 +58,6 @@ export function baseProblem(base: unknown): string | null {
 export function nameProblem(name: unknown): string | null {
   if (typeof name !== 'string' || !APP_NAME.test(name))
     return `The app's name must be lowercase letters and digits, starting with a letter; got ${JSON.stringify(name) ?? String(name)}.`
-  if (name === 'tnt')
-    return 'The app\'s name cannot be "tnt": trythings has it.'
   return null
 }
 

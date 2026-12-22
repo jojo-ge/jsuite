@@ -89,16 +89,33 @@ describe('the wizard and the stub agree', () => {
   const source = readFileSync(join(ROOT, 'stub/bin/lib/app.ts'), 'utf8')
   const constant = (name: string) => source.match(new RegExp(`^(?:export )?const ${name} = (.+)$`, 'm'))?.[1]
 
+  // The wizard refuses tnt on its own (above); the stub knows nothing of it.
   it('on the name rule and the block range', () => {
     expect(constant('APP_NAME')).toBe(String(/^[a-z][a-z0-9]*$/))
-    expect(source).toContain("if (name === 'tnt')")
     expect(Number(constant('BLOCK_SIZE'))).toBe(BLOCK_SIZE)
     expect(Number(constant('BASE_MIN'))).toBe(BASE_MIN)
     expect(Number(constant('BASE_MAX'))).toBe(BASE_MAX)
     expect(blockBases()[0]).toBe(BASE_MIN)
     expect(blockBases().at(-1)).toBe(BASE_MAX)
-    for (const name of ['brain', 'app2', 'brain-app', 'Brain', 'tnt'])
-      expect(nameProblem(name) === null, name).toBe(new RegExp(constant('APP_NAME')!.slice(1, -1)).test(name) && name !== 'tnt')
+    for (const name of ['brain', 'app2', 'brain-app', 'Brain'])
+      expect(nameProblem(name) === null, name).toBe(new RegExp(constant('APP_NAME')!.slice(1, -1)).test(name))
+  })
+})
+
+describe('the stub names nothing of jSuite\'s neighbours', () => {
+  // TICK-1646: every app `jsuite stub new` makes is a copy of stub/, so nothing
+  // in it may name tnt or trythings — refusing those names is the wizard's job.
+  it('no file the wizard copies contains tnt or trythings', () => {
+    const stub = join(ROOT, 'stub')
+    const hits = stubFiles(stub)
+      // The lockfile's base64 integrity hashes spell TNT by chance.
+      .filter((file) => file !== 'pnpm-lock.yaml')
+      .flatMap((file) =>
+        readFileSync(join(stub, file), 'utf8')
+          .split('\n')
+          .flatMap((line, i) => (/tnt|trythings/i.test(line) ? [`${file}:${i + 1}: ${line.trim()}`] : [])),
+      )
+    expect(hits).toEqual([])
   })
 })
 
