@@ -38,7 +38,7 @@ describe('isFilteredE2eRun', () => {
   })
 
   it('runs a spec filter, a grep, a shard or --last-failed once', () => {
-    expect(isFilteredE2eRun(['authed/groups.spec.ts'])).toBe(true)
+    expect(isFilteredE2eRun(['notes/edit.spec.ts'])).toBe(true)
     expect(isFilteredE2eRun(['--grep', 'welcome'])).toBe(true)
     expect(isFilteredE2eRun(['-g', 'welcome'])).toBe(true)
     expect(isFilteredE2eRun(['--shard=1/3'])).toBe(true)
@@ -46,8 +46,8 @@ describe('isFilteredE2eRun', () => {
   })
 
   it('runs a --project filter once', () => {
-    expect(isFilteredE2eRun(['--project=chromium-authed'])).toBe(true)
-    expect(isFilteredE2eRun(['--project', 'webkit-authed'])).toBe(true)
+    expect(isFilteredE2eRun(['--project=chromium-notes'])).toBe(true)
+    expect(isFilteredE2eRun(['--project', 'webkit-notes'])).toBe(true)
   })
 
   it('runs a list, and an interactive run, once', () => {
@@ -60,19 +60,19 @@ describe('isFilteredE2eRun', () => {
 
 describe('specFileFilter', () => {
   it('pins both ends and escapes every regex character', () => {
-    expect(specFileFilter('test/playwright/authed/a.spec.ts')).toBe('/test/playwright/authed/a\\.spec\\.ts$')
+    expect(specFileFilter('test/playwright/notes/a.spec.ts')).toBe('/test/playwright/notes/a\\.spec\\.ts$')
   })
 
   it('matches its own file and no file that only contains or resembles it', () => {
-    const re = new RegExp(specFileFilter('test/playwright/authed/a.spec.ts'), 'gi')
+    const re = new RegExp(specFileFilter('test/playwright/notes/a.spec.ts'), 'gi')
     const test = (p: string) => {
       re.lastIndex = 0
       return re.test(p)
     }
-    expect(test('/repo/test/playwright/authed/a.spec.ts')).toBe(true)
-    expect(test('/repo/test/playwright/unauthed/a.spec.ts')).toBe(false)
-    expect(test('/repo/test/playwright/authed/a-spec-ts')).toBe(false)
-    expect(test('/repo/test/playwright/authed/a.spec.tsx')).toBe(false)
+    expect(test('/repo/test/playwright/notes/a.spec.ts')).toBe(true)
+    expect(test('/repo/test/playwright/mynotes/a.spec.ts')).toBe(false)
+    expect(test('/repo/test/playwright/notes/a-spec-ts')).toBe(false)
+    expect(test('/repo/test/playwright/notes/a.spec.tsx')).toBe(false)
   })
 
   it('never reads as a /regex/ literal or a file:line location', () => {
@@ -110,9 +110,9 @@ describe('e2eReportArgs, e2eJudgedArgs and e2eRerunArgs', () => {
 
 describe('playwrightFileResults', () => {
   it('names each file relative to the run\'s checkout, failed when any nested spec is not ok', () => {
-    expect(playwrightFileResults(pwReport({ 'authed/a.spec.ts': [true, false], 'anon/b.spec.ts': [true, true] }), ROOT)).toEqual([
-      { file: 'test/playwright/authed/a.spec.ts', failed: true },
-      { file: 'test/playwright/anon/b.spec.ts', failed: false },
+    expect(playwrightFileResults(pwReport({ 'notes/a.spec.ts': [true, false], 'home/b.spec.ts': [true, true] }), ROOT)).toEqual([
+      { file: 'test/playwright/notes/a.spec.ts', failed: true },
+      { file: 'test/playwright/home/b.spec.ts', failed: false },
     ])
   })
 
@@ -194,11 +194,11 @@ describe('runPlaywrightSuite', () => {
 
   it('runs a filtered run once, as given, with no report, and returns its code', () => {
     runs = [{ status: 1 }]
-    const result = runPlaywrightSuite(opts(['authed/a.spec.ts']))
+    const result = runPlaywrightSuite(opts(['notes/a.spec.ts']))
 
     expect(result).toEqual({ code: 1, verdicts: [] })
     expect(child.spawnSync).toHaveBeenCalledTimes(1)
-    expect(playwrightArgs(0)).toEqual(['exec', 'playwright', 'test', 'authed/a.spec.ts'])
+    expect(playwrightArgs(0)).toEqual(['exec', 'playwright', 'test', 'notes/a.spec.ts'])
     expect(child.spawnSync.mock.calls[0]![2].env[JSON_OUTPUT_ENV]).toBeUndefined()
   })
 
@@ -213,31 +213,31 @@ describe('runPlaywrightSuite', () => {
 
   it('forgives a file that failed in the full run and passed alone', () => {
     runs = [
-      { status: 1, report: pwReport({ 'authed/a.spec.ts': [false], 'anon/b.spec.ts': [true] }) },
-      { status: 0, report: pwReport({ 'authed/a.spec.ts': [true] }) },
+      { status: 1, report: pwReport({ 'notes/a.spec.ts': [false], 'home/b.spec.ts': [true] }) },
+      { status: 0, report: pwReport({ 'notes/a.spec.ts': [true] }) },
     ]
     const result = runPlaywrightSuite(opts())
 
-    expect(result).toEqual({ code: 0, verdicts: [{ file: 'test/playwright/authed/a.spec.ts', verdict: 'passed alone' }] })
-    expect(playwrightArgs(1)).toEqual(['exec', 'playwright', 'test', '--workers=1', '--output=.cache/e2e-rerun/rerun-results', '--retries=0', '--reporter=list,json', '/test/playwright/authed/a\\.spec\\.ts$'])
+    expect(result).toEqual({ code: 0, verdicts: [{ file: 'test/playwright/notes/a.spec.ts', verdict: 'passed alone' }] })
+    expect(playwrightArgs(1)).toEqual(['exec', 'playwright', 'test', '--workers=1', '--output=.cache/e2e-rerun/rerun-results', '--retries=0', '--reporter=list,json', '/test/playwright/notes/a\\.spec\\.ts$'])
     expect(child.spawnSync.mock.calls[1]![2].env[JSON_OUTPUT_ENV]).toBe(path.join(dir, '.cache/e2e-rerun/e2e-rerun.json'))
     expect(printed()).toContain(RERUN_MARKER)
-    expect(printed()).toContain('  passed alone  test/playwright/authed/a.spec.ts  (load flake)')
+    expect(printed()).toContain('  passed alone  test/playwright/notes/a.spec.ts  (load flake)')
   })
 
   it('fails the run for a file that failed alone', () => {
     runs = [
-      { status: 1, report: pwReport({ 'authed/a.spec.ts': [false], 'authed/c.spec.ts': [false] }) },
-      { status: 1, report: pwReport({ 'authed/a.spec.ts': [false], 'authed/c.spec.ts': [true] }) },
+      { status: 1, report: pwReport({ 'notes/a.spec.ts': [false], 'notes/c.spec.ts': [false] }) },
+      { status: 1, report: pwReport({ 'notes/a.spec.ts': [false], 'notes/c.spec.ts': [true] }) },
     ]
     const result = runPlaywrightSuite(opts())
 
     expect(result.code).toBe(1)
     expect(result.verdicts).toEqual([
-      { file: 'test/playwright/authed/a.spec.ts', verdict: 'failed alone' },
-      { file: 'test/playwright/authed/c.spec.ts', verdict: 'passed alone' },
+      { file: 'test/playwright/notes/a.spec.ts', verdict: 'failed alone' },
+      { file: 'test/playwright/notes/c.spec.ts', verdict: 'passed alone' },
     ])
-    expect(printed()).toContain('  failed alone  test/playwright/authed/a.spec.ts')
+    expect(printed()).toContain('  failed alone  test/playwright/notes/a.spec.ts')
   })
 
   it('reads a file the rerun report does not name as failed alone', () => {

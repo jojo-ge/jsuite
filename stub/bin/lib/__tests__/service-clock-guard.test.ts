@@ -55,19 +55,19 @@ describe('findServiceClock', () => {
 
 describe('isServiceClockScanned', () => {
   it('reads every .ts module under server/services/ and server/utils/', () => {
-    expect(isServiceClockScanned('server/services/group-invite.service.ts')).toBe(true)
+    expect(isServiceClockScanned('server/services/note.reads.ts')).toBe(true)
     expect(isServiceClockScanned('server/utils/devErrorSink.ts')).toBe(true)
     expect(isServiceClockScanned('server/utils/clock.ts')).toBe(true)
   })
 
-  it('leaves specs, routes, tasks, plugins, the transcoder and scripts alone', () => {
-    expect(isServiceClockScanned('server/services/group.service.test.ts')).toBe(false)
-    expect(isServiceClockScanned('server/routes/api/groups/[id].patch.ts')).toBe(false)
-    expect(isServiceClockScanned('server/tasks/transcode-sweep.ts')).toBe(false)
+  it('leaves specs, routes, tasks, plugins, workers and scripts alone', () => {
+    expect(isServiceClockScanned('server/services/note.service.test.ts')).toBe(false)
+    expect(isServiceClockScanned('server/routes/api/notes/[id].patch.ts')).toBe(false)
+    expect(isServiceClockScanned('server/tasks/note-sweep.ts')).toBe(false)
     expect(isServiceClockScanned('server/plugins/error-logger.ts')).toBe(false)
-    expect(isServiceClockScanned('server/transcoder/index.ts')).toBe(false)
+    expect(isServiceClockScanned('server/workers/index.ts')).toBe(false)
     expect(isServiceClockScanned('server/scripts/deploy.ts')).toBe(false)
-    expect(isServiceClockScanned('test/server/services/group.service.test.ts')).toBe(false)
+    expect(isServiceClockScanned('test/server/services/note.service.test.ts')).toBe(false)
     expect(isServiceClockScanned('server/services/README.md')).toBe(false)
   })
 })

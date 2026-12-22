@@ -23,11 +23,11 @@ const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
 describe('findWireCalls', () => {
   it('finds each generic the rule names, by line', () => {
     const source = [
-      `$fetch<ProofComment>(\`/api/proofs/\${id}/comments\`)`,
-      `return useQuery<GetProfileStatsResponse>({ url: '/api/me/stats' })`,
+      `$fetch<NoteResponse>(\`/api/notes/\${id}\`)`,
+      `return useQuery<ListNotesResponse>({ url: '/api/notes' })`,
       `useLazyFetch<A, B>({ url })`,
       `useMutation<[string], X>(fn, opts)`,
-      `useLazyAsyncData<ServerRecapPhoto, RecapPhoto>({`,
+      `useLazyAsyncData<ServerNote, Note>({`,
     ].join('\n')
 
     expect(findWireCalls(source)).toEqual([
@@ -58,14 +58,14 @@ describe('findWireCalls', () => {
   })
 
   it('finds an annotated transform, whatever its parameter is called', () => {
-    expect(findWireCalls(`    transform: (raw: ListGroupInvitesResponse) => raw.map(toGroupInvite),`))
+    expect(findWireCalls(`    transform: (raw: ListNotesResponse) => raw.map(toNote),`))
       .toEqual([{ line: 1, token: 'transform: (raw:' }])
     expect(findWireCalls(`transform:(item : X) => item`)).toEqual([{ line: 1, token: 'transform: (item:' }])
   })
 
   it('finds a raw fetch', () => {
     const source = [
-      `response = await fetch(presign.uploadUrl, { method: 'PUT' })`,
+      `response = await fetch(exportUrl, { method: 'PUT' })`,
       `const originalFetch = window.fetch.bind(window)`,
       `globalThis.fetch = wrapped`,
     ].join('\n')
@@ -79,9 +79,9 @@ describe('findWireCalls', () => {
 
   it('leaves a bare call, a named mapper and names that only contain a fetcher alone', () => {
     const source = [
-      `$fetch(\`/api/groups/\${groupId}\`, { method: 'PATCH', body }).then(toUpdatedGroup)`,
-      `useQuery({ url: '/api/me', key: meKey, transform: toMe, label: 'useFetchMe' })`,
-      `transform: toGroupInvites,`,
+      `$fetch(\`/api/notes/\${noteId}\`, { method: 'PATCH', body }).then(toUpdatedNote)`,
+      `useQuery({ url: '/api/notes', key: noteKeys.list, transform: toNotes, label: 'useFetchNoteList' })`,
+      `transform: toNoteList,`,
       `const { refetch } = thing; refetch()`,
       `api.fetch(url)`,
       `const originalFetch = x; originalFetch(url)`,
@@ -96,7 +96,7 @@ describe('findWireCalls', () => {
 describe('findServerTypeImports', () => {
   it('finds each spelling of the path into server/types', () => {
     const source = [
-      `import type { DeleteProofResponse } from '~~/server/types/proofs/delete'`,
+      `import type { DeleteNoteResponse } from '~~/server/types/notes/delete'`,
       `import type { X } from "@@/server/types/x"`,
       `import type { PaginatedResponse } from '../../server/types/pagination'`,
     ].join('\n')
@@ -110,10 +110,10 @@ describe('findServerTypeImports', () => {
 
   it('leaves the rest of the server, shared and the UI layer alone', () => {
     const source = [
-      `import { GroupMemberRole } from '~~/shared/group-member-role'`,
-      `import type { GroupMember } from '~~/layers/ui/app/utils/types'`,
-      `import { toGroupMember } from '~/composables/groups/types'`,
-      `import type { authClient } from '~/composables/auth.client'`,
+      `import { NOTE_TITLE_MAX } from '~~/shared/note'`,
+      `import type { UINote } from '~~/layers/ui/app/utils/types'`,
+      `import { toUINote } from '~/composables/notes/types'`,
+      `import type { ApiFetch } from '~/utils/api-fetch'`,
     ].join('\n')
 
     expect(findServerTypeImports(source)).toEqual([])
@@ -122,29 +122,29 @@ describe('findServerTypeImports', () => {
 
 describe('scope', () => {
   it('reads the client\'s source under app/ and layers/', () => {
-    expect(isWireTypeBoundaryScanned('app/composables/groups/useCreateGroupInvite.ts')).toBe(true)
-    expect(isWireTypeBoundaryScanned('app/pages/unsubscribe.vue')).toBe(true)
-    expect(isWireTypeBoundaryScanned('layers/ui/app/composables/useImageUploader.ts')).toBe(true)
+    expect(isWireTypeBoundaryScanned('app/composables/notes/useCreateNote.ts')).toBe(true)
+    expect(isWireTypeBoundaryScanned('app/pages/index.vue')).toBe(true)
+    expect(isWireTypeBoundaryScanned('layers/ui/app/composables/useNoteDraft.ts')).toBe(true)
   })
 
   it('leaves specs, stories, the server and other files alone', () => {
-    expect(isWireTypeBoundaryScanned('app/composables/groups/useCreateGroupInvite.test.ts')).toBe(false)
+    expect(isWireTypeBoundaryScanned('app/composables/notes/useCreateNote.test.ts')).toBe(false)
     expect(isWireTypeBoundaryScanned('app/x.spec.ts')).toBe(false)
     expect(isWireTypeBoundaryScanned('layers/ui/app/components/App/X/UIAppX.stories.ts')).toBe(false)
-    expect(isWireTypeBoundaryScanned('server/routes/api/groups/[id].get.ts')).toBe(false)
+    expect(isWireTypeBoundaryScanned('server/routes/api/notes/[id].get.ts')).toBe(false)
     expect(isWireTypeBoundaryScanned('test/nuxt/x.test.ts')).toBe(false)
     expect(isWireTypeBoundaryScanned('app/spa-loading-template.html')).toBe(false)
   })
 
   it('lets a domain\'s types.ts, and only that file, import a server type', () => {
-    expect(isDomainTypesFile('app/composables/groups/types.ts')).toBe(true)
-    expect(isServerTypeImportScanned('app/composables/groups/types.ts')).toBe(false)
+    expect(isDomainTypesFile('app/composables/notes/types.ts')).toBe(true)
+    expect(isServerTypeImportScanned('app/composables/notes/types.ts')).toBe(false)
 
-    expect(isDomainTypesFile('app/composables/groups/types.test.ts')).toBe(false)
+    expect(isDomainTypesFile('app/composables/notes/types.test.ts')).toBe(false)
     expect(isDomainTypesFile('app/composables/types.ts')).toBe(false)
     expect(isDomainTypesFile('layers/ui/app/utils/types.ts')).toBe(false)
     expect(isServerTypeImportScanned('layers/ui/app/utils/types.ts')).toBe(true)
-    expect(isServerTypeImportScanned('app/composables/groups/useFetchGroupInvites.ts')).toBe(true)
+    expect(isServerTypeImportScanned('app/composables/notes/useFetchNoteList.ts')).toBe(true)
   })
 })
 

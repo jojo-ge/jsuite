@@ -20,16 +20,16 @@ const lit = (body: string) => `\`${body}\``
 describe('isOneApiParamCall', () => {
   it.each([
     'apiParam(id)',
-    ' apiParam(toValue(seasonId)) ',
+    ' apiParam(toValue(noteId)) ',
     'apiParam(toValue(token) ?? \'\')',
-    'apiParam(input.proofId)',
+    'apiParam(input.noteId)',
   ])('accepts %s', (expression) => {
     expect(isOneApiParamCall(expression)).toBe(true)
   })
 
   it.each([
     'id',
-    'toValue(seasonId)',
+    'toValue(noteId)',
     'encodeURIComponent(id)',
     'apiParam(a) + b',
     'apiParam(a)(b)',
@@ -44,20 +44,20 @@ describe('isOneApiParamCall', () => {
 describe('findRawApiParams', () => {
   it('finds each raw interpolation in an /api/ literal, by line, as its expression', () => {
     const source = [
-      `url: () => ${lit('/api/seasons/${toValue(seasonId)}/checklist?date=${toValue(date)}')},`,
-      `$fetch(${lit('/api/groups/${groupId}/members/${apiParam(userId)}')}, { method: 'DELETE' })`,
+      `url: () => ${lit('/api/notes/${toValue(noteId)}?since=${toValue(since)}')},`,
+      `$fetch(${lit('/api/notes/${id}/${apiParam(field)}')}, { method: 'DELETE' })`,
     ].join('\n')
     expect(findRawApiParams(source)).toEqual([
-      { line: 1, token: '${toValue(seasonId)}' },
-      { line: 1, token: '${toValue(date)}' },
-      { line: 2, token: '${groupId}' },
+      { line: 1, token: '${toValue(noteId)}' },
+      { line: 1, token: '${toValue(since)}' },
+      { line: 2, token: '${id}' },
     ])
   })
 
   it('refuses encodeURIComponent and a call with something after it', () => {
-    const source = `${lit('/api/group-invites/${encodeURIComponent(token)}')} ${lit('/api/x/${apiParam(a) + b}')}`
+    const source = `${lit('/api/notes/${encodeURIComponent(id)}')} ${lit('/api/x/${apiParam(a) + b}')}`
     expect(findRawApiParams(source)).toEqual([
-      { line: 1, token: '${encodeURIComponent(token)}' },
+      { line: 1, token: '${encodeURIComponent(id)}' },
       { line: 1, token: '${apiParam(a) + b}' },
     ])
   })
@@ -68,11 +68,11 @@ describe('findRawApiParams', () => {
 
   it('passes encoded interpolations, plain literals and non-API literals', () => {
     const source = [
-      `url: () => ${lit('/api/seasons/${apiParam(toValue(seasonId))}/recap?scope=${apiParam(toValue(scope))}')},`,
-      `const SESSION_URL = '/api/auth/get-session'`,
-      `$fetch(${lit('/api/me')})`,
-      `navigateTo(${lit('/groups/${id}')})`,
-      `const label = ${lit('${count} proofs')}`,
+      `url: () => ${lit('/api/notes/${apiParam(toValue(noteId))}?since=${apiParam(toValue(since))}')},`,
+      `const NOTES_URL = '/api/notes'`,
+      `$fetch(${lit('/api/notes')})`,
+      `navigateTo(${lit('/notes/${id}')})`,
+      `const label = ${lit('${count} notes')}`,
     ].join('\n')
     expect(findRawApiParams(source)).toEqual([])
   })
@@ -85,15 +85,15 @@ describe('findRawApiParams', () => {
 
 describe('isApiUrlParamScanned', () => {
   it('reads .ts and .vue under app/ and layers/', () => {
-    expect(isApiUrlParamScanned('app/composables/groups/useFetchGroupDetail.ts')).toBe(true)
-    expect(isApiUrlParamScanned('app/pages/groups/[id].vue')).toBe(true)
+    expect(isApiUrlParamScanned('app/composables/notes/useFetchNoteDetail.ts')).toBe(true)
+    expect(isApiUrlParamScanned('app/pages/notes/[id].vue')).toBe(true)
     expect(isApiUrlParamScanned('layers/ui/app/components/App/X/UIAppX.vue')).toBe(true)
   })
 
   it('leaves specs, stories, other roots and other file types alone', () => {
-    expect(isApiUrlParamScanned('app/composables/groups/useFetchGroupDetail.test.ts')).toBe(false)
+    expect(isApiUrlParamScanned('app/composables/notes/useFetchNoteDetail.test.ts')).toBe(false)
     expect(isApiUrlParamScanned('layers/ui/app/components/App/X/UIAppX.stories.ts')).toBe(false)
-    expect(isApiUrlParamScanned('server/routes/api/groups/[id].get.ts')).toBe(false)
+    expect(isApiUrlParamScanned('server/routes/api/notes/[id].get.ts')).toBe(false)
     expect(isApiUrlParamScanned('test/nuxt/x.test.ts')).toBe(false)
     expect(isApiUrlParamScanned('app/x.md')).toBe(false)
   })

@@ -21,7 +21,7 @@ const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
 describe('findGlobalFetchSites', () => {
   it('finds a bare call, a generic and a bare read, by line', () => {
     const source = [
-      `return $fetch('/api/groups', { method: 'POST', body })`,
+      `return $fetch('/api/notes', { method: 'POST', body })`,
       `return $fetch<Thing>('/api/thing')`,
       `const get = $fetch`,
     ].join('\n')
@@ -50,7 +50,7 @@ describe('findGlobalFetchSites', () => {
 
   it('finds a generic useFetch and useLazyFetch, reported as the plain call token', () => {
     const source = [
-      `const a = useFetch<Me>('/api/me')`,
+      `const a = useFetch<Note>('/api/notes/1')`,
       `const b = useLazyFetch<Thing[]>('/api/things', {})`,
     ].join('\n')
 
@@ -62,9 +62,9 @@ describe('findGlobalFetchSites', () => {
 
   it('finds a useFetch and a useLazyFetch with a space before the paren or the generic', () => {
     const source = [
-      `const a = useFetch ('/api/me')`,
+      `const a = useFetch ('/api/notes')`,
       `const b = useLazyFetch ('/x')`,
-      `const c = useFetch <Me>('/api/me')`,
+      `const c = useFetch <Note>('/api/notes/1')`,
     ].join('\n')
 
     expect(findGlobalFetchSites(source).map(hit => hit.token)).toEqual(['useFetch(', 'useLazyFetch(', 'useFetch('])
@@ -83,12 +83,12 @@ describe('findGlobalFetchSites', () => {
 
   it('passes apiFetch, an object key, a member and a longer name', () => {
     const source = [
-      `return apiFetch('/api/groups', { method: 'POST' })`,
+      `return apiFetch('/api/notes', { method: 'POST' })`,
       `  $fetch: apiFetch as GlobalFetch,`,
       `const { $fetch } = nuxtApp`,
       `api.$fetch('/x')`,
       `my$fetch('/x')`,
-      `useFetchMe()`,
+      `useFetchNoteList()`,
       `const r = refetch()`,
     ].join('\n')
 
@@ -99,10 +99,10 @@ describe('findGlobalFetchSites', () => {
 
 describe('isGlobalFetchScanned', () => {
   it('reads .ts and .vue under app/ and layers/, specs and stories included', () => {
-    expect(isGlobalFetchScanned('app/composables/groups/useCreateGroup.ts')).toBe(true)
-    expect(isGlobalFetchScanned('app/composables/groups/useCreateGroup.test.ts')).toBe(true)
-    expect(isGlobalFetchScanned('layers/ui/app/components/App/Proof/Page/UIAppProofPage.stories.ts')).toBe(true)
-    expect(isGlobalFetchScanned('app/pages/dashboard.vue')).toBe(true)
+    expect(isGlobalFetchScanned('app/composables/notes/useCreateNote.ts')).toBe(true)
+    expect(isGlobalFetchScanned('app/composables/notes/useCreateNote.test.ts')).toBe(true)
+    expect(isGlobalFetchScanned('layers/ui/app/components/App/Notes/Card/UIAppNotesCard.stories.ts')).toBe(true)
+    expect(isGlobalFetchScanned('app/pages/notes/[id].vue')).toBe(true)
   })
 
   it('skips the wrapper module, server code, tests outside the roots and other file types', () => {
@@ -134,13 +134,13 @@ describe('findGlobalFetchStubs', () => {
 
 describe('isGlobalFetchStubScanned', () => {
   it('reads .ts under test/nuxt/', () => {
-    expect(isGlobalFetchStubScanned('test/nuxt/useDeleteProofFlow.test.ts')).toBe(true)
+    expect(isGlobalFetchStubScanned('test/nuxt/note-page.test.ts')).toBe(true)
   })
 
   it('skips the stub helper, test/setup/, other test folders and other roots', () => {
     expect(isGlobalFetchStubScanned(STUB_HELPER)).toBe(false)
     expect(isGlobalFetchStubScanned('test/setup/same-origin-fetch.ts')).toBe(false)
-    expect(isGlobalFetchStubScanned('test/server/services/group.service.test.ts')).toBe(false)
+    expect(isGlobalFetchStubScanned('test/server/services/note.service.test.ts')).toBe(false)
     expect(isGlobalFetchStubScanned('app/composables/useX.test.ts')).toBe(false)
   })
 })

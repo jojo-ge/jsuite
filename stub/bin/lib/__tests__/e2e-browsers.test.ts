@@ -30,9 +30,9 @@ function project(name: string, overrides: Partial<ProjectBrowser> = {}): Project
 // below); the pure decisions are pinned on more than one browser, so a project
 // an app adds in another engine is already covered.
 const suite = [
-  project('chromium-anon'),
-  project('chromium-authed'),
-  project('webkit-authed', { browserName: 'webkit' }),
+  project('chromium-home'),
+  project('chromium-notes'),
+  project('webkit-notes', { browserName: 'webkit' }),
 ]
 
 describe('describeProjects', () => {
@@ -76,33 +76,33 @@ describe('parseRunSelection', () => {
     expect(parseRunSelection([])).toEqual({ projectFilters: null, headed: false, noDeps: false, launchesNothing: false, config: null, narrowed: false })
   })
   it('does not read positional file filters as a project selection', () => {
-    expect(parseRunSelection(['authed/foo.spec.ts', '--grep', 'x']).projectFilters).toBeNull()
+    expect(parseRunSelection(['notes/foo.spec.ts', '--grep', 'x']).projectFilters).toBeNull()
   })
   it('marks a positional spec filter as narrowing the run', () => {
-    expect(parseRunSelection(['test/playwright/authed/x.spec.ts']).narrowed).toBe(true)
-    expect(parseRunSelection(['--project=chromium-authed', 'authed/x.spec.ts:12']).narrowed).toBe(true)
+    expect(parseRunSelection(['test/playwright/notes/x.spec.ts']).narrowed).toBe(true)
+    expect(parseRunSelection(['--project=chromium-notes', 'notes/x.spec.ts:12']).narrowed).toBe(true)
   })
   it('marks --grep, --grep-invert, --last-failed, --only-changed, --shard and --test-list as narrowing', () => {
     for (const args of [['-g', 'x'], ['--grep', 'x'], ['--grep=x'], ['--grep-invert', 'x'], ['--last-failed'], ['--only-changed'], ['--shard', '1/2'], ['--test-list', 'l.txt']])
       expect(parseRunSelection(args).narrowed, args.join(' ')).toBe(true)
   })
   it('does not read a flag\'s value as a spec filter', () => {
-    const args = ['--project', 'webkit-authed', '--workers', '2', '--reporter', 'line', '--retries=1', '-c', 'pw.ts', '--trace', 'on', '--timeout', '5000', '--repeat-each', '3']
-    expect(parseRunSelection(args)).toMatchObject({ projectFilters: ['webkit-authed'], config: 'pw.ts', narrowed: false })
+    const args = ['--project', 'webkit-notes', '--workers', '2', '--reporter', 'line', '--retries=1', '-c', 'pw.ts', '--trace', 'on', '--timeout', '5000', '--repeat-each', '3']
+    expect(parseRunSelection(args)).toMatchObject({ projectFilters: ['webkit-notes'], config: 'pw.ts', narrowed: false })
   })
   it('takes an optional flag value only when it is one Playwright accepts', () => {
     expect(parseRunSelection(['-x', '1']).narrowed).toBe(false)
     expect(parseRunSelection(['--debug', 'cli']).narrowed).toBe(false)
     expect(parseRunSelection(['-u', 'changed']).narrowed).toBe(false)
     // `-u` with no value is followed by a spec filter, which stays a filter.
-    expect(parseRunSelection(['-u', 'authed/x.spec.ts']).narrowed).toBe(true)
+    expect(parseRunSelection(['-u', 'notes/x.spec.ts']).narrowed).toBe(true)
   })
   it('leaves an unfiltered run and a --project-only run un-narrowed', () => {
     expect(parseRunSelection([]).narrowed).toBe(false)
     expect(parseRunSelection(['--project', 'a', 'b', '--headed']).narrowed).toBe(false)
   })
   it('reads --project=name', () => {
-    expect(parseRunSelection(['--project=chromium-authed']).projectFilters).toEqual(['chromium-authed'])
+    expect(parseRunSelection(['--project=chromium-notes']).projectFilters).toEqual(['chromium-notes'])
   })
   it('reads the variadic --project a b, stopping at the next flag', () => {
     expect(parseRunSelection(['--project', 'a', 'b', '--headed', 'c']).projectFilters).toEqual(['a', 'b'])
@@ -134,15 +134,15 @@ describe('selectProjects', () => {
   const names = (ps: ProjectBrowser[]) => ps.map(p => p.name)
 
   it('selects every project without a filter', () => {
-    expect(names(selectProjects(suite, { projectFilters: null, noDeps: false }))).toEqual(['chromium-anon', 'chromium-authed', 'webkit-authed'])
+    expect(names(selectProjects(suite, { projectFilters: null, noDeps: false }))).toEqual(['chromium-home', 'chromium-notes', 'webkit-notes'])
   })
   it('matches names case-insensitively', () => {
-    expect(names(selectProjects(suite, { projectFilters: ['Chromium-Authed'], noDeps: false }))).toEqual(['chromium-authed'])
+    expect(names(selectProjects(suite, { projectFilters: ['Chromium-Notes'], noDeps: false }))).toEqual(['chromium-notes'])
   })
   it('matches * as a wildcard, anchored at both ends', () => {
-    expect(names(selectProjects(suite, { projectFilters: ['chromium-*'], noDeps: false }))).toEqual(['chromium-anon', 'chromium-authed'])
-    expect(names(selectProjects(suite, { projectFilters: ['*-authed'], noDeps: false }))).toEqual(['chromium-authed', 'webkit-authed'])
-    expect(names(selectProjects(suite, { projectFilters: ['authed'], noDeps: false }))).toEqual([])
+    expect(names(selectProjects(suite, { projectFilters: ['chromium-*'], noDeps: false }))).toEqual(['chromium-home', 'chromium-notes'])
+    expect(names(selectProjects(suite, { projectFilters: ['*-notes'], noDeps: false }))).toEqual(['chromium-notes', 'webkit-notes'])
+    expect(names(selectProjects(suite, { projectFilters: ['notes'], noDeps: false }))).toEqual([])
   })
   it('treats regex metacharacters in a filter literally', () => {
     expect(names(selectProjects([project('a.b'), project('axb')], { projectFilters: ['a.b'], noDeps: false }))).toEqual(['a.b'])
@@ -167,8 +167,8 @@ describe('selectProjects', () => {
 describe('requiredBrowsers', () => {
   it('needs chromium\'s headless shell and webkit for the default suite run', () => {
     expect(requiredBrowsers(suite, false)).toEqual([
-      { kind: 'registry', target: 'chromium-headless-shell', projects: ['chromium-anon', 'chromium-authed'] },
-      { kind: 'registry', target: 'webkit', projects: ['webkit-authed'] },
+      { kind: 'registry', target: 'chromium-headless-shell', projects: ['chromium-home', 'chromium-notes'] },
+      { kind: 'registry', target: 'webkit', projects: ['webkit-notes'] },
     ])
   })
   it('needs full chromium for a headed run', () => {
@@ -278,9 +278,9 @@ describe('installTargets', () => {
 
 describe('missingBrowsersMessage', () => {
   it('names the project, where the browser belongs, and the install command', () => {
-    const missing: MissingBrowser[] = [{ requirement: { kind: 'registry', target: 'webkit', projects: ['webkit-authed'] }, location: '/cache/webkit-2272' }]
+    const missing: MissingBrowser[] = [{ requirement: { kind: 'registry', target: 'webkit', projects: ['webkit-notes'] }, location: '/cache/webkit-2272' }]
     expect(missingBrowsersMessage(missing, '/repo')).toEqual([
-      'webkit-authed: Playwright\'s webkit is not installed (expected at /cache/webkit-2272).',
+      'webkit-notes: Playwright\'s webkit is not installed (expected at /cache/webkit-2272).',
       'Install the suite\'s browsers once per host: cd /repo && pnpm test:e2e:install',
       '(or just these: pnpm exec playwright install webkit), or scope the run with --project=<name>.',
     ])
@@ -373,17 +373,17 @@ describe('preflightVerdict', () => {
     expect(verdict([])).toBe('fail')
   })
   it('fails a --project run that names the project missing its browser', () => {
-    expect(verdict(['--project=webkit-authed'])).toBe('fail')
-    expect(verdict(['--project', '*-authed'])).toBe('fail')
+    expect(verdict(['--project=webkit-notes'])).toBe('fail')
+    expect(verdict(['--project', '*-notes'])).toBe('fail')
   })
   it('passes a --project run that names a present-browser project while another browser is missing', () => {
-    expect(verdict(['--project=chromium-authed'])).toBe('pass')
+    expect(verdict(['--project=chromium-notes'])).toBe('pass')
   })
   it('warns and continues when a positional spec filter narrows the run', () => {
-    expect(verdict(['test/playwright/authed/x.spec.ts'])).toBe('warn')
+    expect(verdict(['test/playwright/notes/x.spec.ts'])).toBe('warn')
   })
   it('warns and continues when --grep narrows a run', () => {
-    expect(verdict(['--project=webkit-authed', '--grep', 'clip'])).toBe('warn')
+    expect(verdict(['--project=webkit-notes', '--grep', 'clip'])).toBe('warn')
   })
   it('passes whenever nothing is missing, narrowed or not', () => {
     expect(preflightVerdict({ narrowed: false }, [])).toBe('pass')

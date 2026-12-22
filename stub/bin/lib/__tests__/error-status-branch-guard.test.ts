@@ -83,17 +83,17 @@ describe('findErrorStatusBranches', () => {
 
 describe('isErrorStatusBranchScanned', () => {
   it('reads the app and the UI layer\'s source', () => {
-    expect(isErrorStatusBranchScanned('app/composables/proofs/useRemoveProofSticker.ts')).toBe(true)
-    expect(isErrorStatusBranchScanned('app/pages/seasons/[id]/recap.vue')).toBe(true)
-    expect(isErrorStatusBranchScanned('layers/ui/app/components/App/Proof/Page/UIAppProofPage.vue')).toBe(true)
-    expect(isErrorStatusBranchScanned('layers/ui/app/composables/useImageUploader.ts')).toBe(true)
+    expect(isErrorStatusBranchScanned('app/composables/notes/useDeleteNote.ts')).toBe(true)
+    expect(isErrorStatusBranchScanned('app/pages/notes/[id].vue')).toBe(true)
+    expect(isErrorStatusBranchScanned('layers/ui/app/components/App/Notes/Card/UIAppNotesCard.vue')).toBe(true)
+    expect(isErrorStatusBranchScanned('layers/ui/app/composables/useNoteDraft.ts')).toBe(true)
   })
 
   it('leaves specs, stories, the server and other files alone', () => {
     expect(isErrorStatusBranchScanned('app/utils/failure.test.ts')).toBe(false)
     expect(isErrorStatusBranchScanned('app/x.spec.ts')).toBe(false)
     expect(isErrorStatusBranchScanned('layers/ui/app/components/App/X/UIAppX.stories.ts')).toBe(false)
-    expect(isErrorStatusBranchScanned('server/routes/api/groups/[id].delete.ts')).toBe(false)
+    expect(isErrorStatusBranchScanned('server/routes/api/notes/[id].delete.ts')).toBe(false)
     expect(isErrorStatusBranchScanned('test/nuxt/x.test.ts')).toBe(false)
     expect(isErrorStatusBranchScanned('app/spa-loading-template.html')).toBe(false)
   })

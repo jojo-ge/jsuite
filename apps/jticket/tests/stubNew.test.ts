@@ -124,20 +124,125 @@ describe('the wizard and the stub agree', () => {
   })
 })
 
+/** `file:line: text` for each line of the files under `dir` that `isHit` holds. */
+function lineHits(dir: string, files: string[], isHit: (file: string, line: string) => boolean): string[] {
+  return files.flatMap((file) =>
+    readFileSync(join(dir, file), 'utf8')
+      .split('\n')
+      .flatMap((line, i) => (isHit(file, line) ? [`${file}:${i + 1}: ${line.trim()}`] : [])),
+  )
+}
+
 describe('the stub names nothing of jSuite\'s neighbours', () => {
   // TICK-1646: every app `jsuite stub new` makes is a copy of stub/, so nothing
   // in it may name tnt or trythings — refusing those names is the wizard's job.
   it('no file the wizard copies contains tnt or trythings', () => {
     const stub = join(ROOT, 'stub')
-    const hits = stubFiles(stub)
+    const files = stubFiles(stub)
       // The lockfile's base64 integrity hashes spell TNT by chance.
       .filter((file) => file !== 'pnpm-lock.yaml')
-      .flatMap((file) =>
-        readFileSync(join(stub, file), 'utf8')
-          .split('\n')
-          .flatMap((line, i) => (/tnt|trythings/i.test(line) ? [`${file}:${i + 1}: ${line.trim()}`] : [])),
-      )
-    expect(hits).toEqual([])
+    expect(lineHits(stub, files, (_, line) => /tnt|trythings/i.test(line))).toEqual([])
+  })
+})
+
+// The source app's own domain, as code and paths spell it. ADR 0001 keeps none
+// of it. Plain words are left alone: a capture group, a process group
+// (`signalGroup`), `groupOrder` and a context member are no feature.
+const SOURCE_DOMAIN = new RegExp([
+  // its routes and folders
+  String.raw`\/api\/(?:groups|group-invites|proofs|seasons|me|auth)\b`,
+  String.raw`\b(?:groups|proofs|seasons)\/`,
+  // its services and ids
+  String.raw`\b(?:group|group-invite|proof|season)\.service\b`,
+  String.raw`\b(?:group|proof|season)Id\b`,
+  // its types, composables and components: GroupMemberRole, ListGroupInvitesResponse,
+  // toGroupInvite, useCreateGroup, UIAppProofPage, useFetchMe
+  String.raw`\b(?:Group|Proof|Season|Recap)[A-Z]\w*`,
+  String.raw`\w*(?:Group|Proof|Season)\w*Response\b`,
+  String.raw`(?:\bto|\buse(?:Create|Fetch|Update|Delete|Remove)?|App)(?:Group|Proof|Season|Recap)`,
+  String.raw`\buseFetchMe\b`,
+  // its things, named in a fixture's text
+  String.raw`\b(?:proofs|seasons)\b`,
+  // its sign-in: auth.client, the authed and anon Playwright projects and folders
+  String.raw`\bauth\.client\b|\bauthClient\b|\b(?:un)?authed\b|-anon\b|\banon\/|\bunsubscribe\b`,
+  // its storage: the transcoder, presigned uploads, the image uploader
+  String.raw`[Tt]ranscod|[Pp]resign|ImageUploader`,
+].join('|'))
+
+// Lines that name a source-app concept on purpose, to assert it is gone.
+const SOURCE_DOMAIN_ALLOWED = [
+  // "has no MinIO, transcoder, …": the compose file carries none of them.
+  { file: 'bin/lib/__tests__/stack-files.test.ts', line: /transcoder/ },
+]
+
+/** Every stub file an app author reads as a spec's pattern: the specs and their fixtures. */
+function stubSpecFiles(stub: string): string[] {
+  return stubFiles(stub).filter((file) => /(^|\/)(__tests__|test)\//.test(file) || /\.(test|spec)\.ts$/.test(file))
+}
+
+/** Each line of a spec that speaks the source app's domain, but for the ones allowed. */
+function sourceDomainHits(dir: string, files: string[]): string[] {
+  return lineHits(dir, files, (file, line) =>
+    SOURCE_DOMAIN.test(line) && !SOURCE_DOMAIN_ALLOWED.some((a) => a.file === file && a.line.test(line)))
+}
+
+describe('the stub\'s specs speak the note example\'s domain', () => {
+  // TICK-1725: the guard specs were copied from the source app, and their
+  // synthetic fixtures kept its groups, proofs, seasons, sign-in and
+  // transcoder. They passed — they are only strings — but an app author who
+  // copies a spec as the pattern gets concepts the stub never had.
+  it('no spec or fixture under stub/ names the source app\'s domain', () => {
+    const stub = join(ROOT, 'stub')
+    const files = stubSpecFiles(stub)
+    expect(files).toContain('bin/lib/__tests__/api-url-param-guard.test.ts')
+    expect(files).toContain('test/server/services/note.service.test.ts')
+    expect(sourceDomainHits(stub, files)).toEqual([])
+  })
+
+  it('catches each way a copied fixture spells it, and leaves plain words alone', () => {
+    const dir = tempDir('jstub-domain-')
+    const dirty = [
+      "`/api/groups/${groupId}/members`",
+      "'app/composables/groups/useFetchGroupDetail.ts'",
+      "'server/types/proofs/delete'",
+      "import type { authClient } from '~/composables/auth.client'",
+      "import { GroupMemberRole } from '~~/shared/group-member-role'",
+      "'server/transcoder/index.ts'",
+      "'layers/ui/app/components/App/Proof/Page/UIAppProofPage.vue'",
+      "isFilteredE2eRun(['--project=chromium-authed'])",
+      "pwReport({ 'anon/b.spec.ts': [true] })",
+      "useQuery({ url: '/api/me' })",
+      "'server/services/group.service.ts'",
+      "fetch(presign.uploadUrl)",
+      "`useFetchMe()`",
+      "transform: (raw: ListGroupInvitesResponse) => raw",
+      "const label = `${count} proofs`",
+      "'layers/ui/app/composables/useImageUploader.ts'",
+      "'app/pages/unsubscribe.vue'",
+      "'bin/lib/__tests__/stack-files.test.ts' would allow a transcoder only in that file",
+    ]
+    const clean = [
+      '/** A guard with a capture group: the token is the part after `x-`. */',
+      "child.signalGroup('SIGKILL')",
+      "useProcessGroup()",
+      "it('names the context member to take')",
+      "'app/composables/notes/useFetchNoteDetail.ts'",
+      "sequence: { groupOrder: 1 }",
+      "`/api/notes/${apiParam(id)}`",
+    ]
+    writeFileSync(join(dir, 'dirty.test.ts'), dirty.join('\n'))
+    writeFileSync(join(dir, 'clean.test.ts'), clean.join('\n'))
+    expect(sourceDomainHits(dir, ['dirty.test.ts'])).toHaveLength(dirty.length)
+    expect(sourceDomainHits(dir, ['clean.test.ts'])).toEqual([])
+  })
+
+  it('lets an allowed line through only in its own file', () => {
+    const dir = tempDir('jstub-domain-')
+    const line = "it('has no MinIO, transcoder, backup, worker or dashboard', () => {"
+    mkdirSync(join(dir, 'bin', 'lib', '__tests__'), { recursive: true })
+    writeFileSync(join(dir, 'bin/lib/__tests__/stack-files.test.ts'), line)
+    writeFileSync(join(dir, 'other.test.ts'), line)
+    expect(sourceDomainHits(dir, ['bin/lib/__tests__/stack-files.test.ts', 'other.test.ts'])).toEqual([`other.test.ts:1: ${line}`])
   })
 })
 

@@ -67,7 +67,7 @@ describe('blankCommentsAndStrings', () => {
 
 describe('isWireTypeFile', () => {
   it('reads a .ts file under server/types/', () => {
-    expect(isWireTypeFile('server/types/groups/get.ts')).toBe(true)
+    expect(isWireTypeFile('server/types/notes/get.ts')).toBe(true)
   })
 
   it('exempts no file: the handler context and the row types are read too', () => {
@@ -77,7 +77,7 @@ describe('isWireTypeFile', () => {
   })
 
   it('skips files outside server/types/ and files that are not .ts', () => {
-    expect(isWireTypeFile('server/services/group.service.ts')).toBe(false)
+    expect(isWireTypeFile('server/services/note.service.ts')).toBe(false)
     expect(isWireTypeFile('server/types/README.md')).toBe(false)
   })
 })
