@@ -12,8 +12,8 @@
 // such an app (`<name>`, and `<name>-…` — a name has no hyphen, so that prefix
 // matches no other app's projects). It writes nothing to jTicket: the one
 // call it makes there is a GET.
-import { spawnSync } from 'node:child_process'
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { createWriteStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -337,6 +337,210 @@ export function sweepLeftovers(root: string, run: Docker = docker) {
     ? readdirSync(root).filter((f) => f !== STATE_DIR && !recorded.has(f) && statSync(join(root, f)).isDirectory())
     : []
   return { removed, kept, unknown }
+}
+
+// ── The wizard ──────────────────────────────────────────────────────────────
+
+export interface WizardResult { exit: number | null, output: string }
+
+/** A `jsuite stub new` the test started: its pid, and its result once it has exited and its output has closed. */
+export interface Wizard {
+  pid: number
+  /** Whether the wizard process itself is still running. What it started is `stopWizard`'s to find. */
+  running: () => boolean
+  done: Promise<WizardResult>
+}
+
+/** Starts the wizard, its output into `log` and to `echo` as it comes. */
+export function startWizard(
+  command: string,
+  args: string[],
+  { cwd, log, echo = () => {} }: { cwd: string, log: string, echo?: (text: string) => void },
+): Wizard {
+  const file = createWriteStream(log)
+  let output = ''
+  let exited = false
+  const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+  child.on('exit', () => { exited = true })
+  const done = new Promise<WizardResult>((resolve) => {
+    let settled = false
+    const settle = (exit: number | null) => {
+      exited = true
+      if (settled) return
+      settled = true
+      file.end(() => resolve({ exit, output }))
+    }
+    const take = (chunk: Buffer) => {
+      const text = chunk.toString()
+      output += text
+      file.write(text)
+      echo(text)
+    }
+    child.stdout.on('data', take)
+    child.stderr.on('data', take)
+    child.on('error', (error) => {
+      output += `\n${error.message}`
+      settle(null)
+    })
+    child.on('close', (exit) => settle(exit))
+  })
+  return { pid: child.pid ?? 0, running: () => !exited && !!child.pid, done }
+}
+
+/** The pids under `root` in a `ps -A -o pid=,ppid=` table: its children, theirs, and so on. */
+export function descendants(root: number, table: string): number[] {
+  const children = new Map<number, number[]>()
+  for (const line of table.split('\n')) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number)
+    if (!pid || ppid === undefined || Number.isNaN(ppid)) continue
+    children.set(ppid, [...(children.get(ppid) ?? []), pid])
+  }
+  const found: number[] = []
+  const queue = [root]
+  while (queue.length) {
+    for (const pid of children.get(queue.shift()!) ?? []) {
+      if (pid === root || found.includes(pid)) continue
+      found.push(pid)
+      queue.push(pid)
+    }
+  }
+  return found
+}
+
+function psTable(): string {
+  return spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).stdout ?? ''
+}
+
+function signal(pids: number[], name: NodeJS.Signals) {
+  for (const pid of pids) {
+    // Never 0 or a negative: those name a whole process group, this one's included.
+    if (pid <= 0) continue
+    try {
+      process.kill(pid, name)
+    } catch {}
+  }
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+/** Waits for `promise`, at most `ms`: whether it settled in time. */
+async function within(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<false>((r) => { timer = setTimeout(() => r(false), ms) })
+  try {
+    return await Promise.race([promise.then(() => true), late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Which of `pids` are still running: a zombie — exited, not yet reaped — is not. */
+function running(pids: number[]): number[] {
+  const out = spawnSync('ps', ['-o', 'pid=,stat=', '-p', pids.join(',')], { encoding: 'utf8' }).stdout ?? ''
+  const live = new Set(out.split('\n').map((l) => l.trim().split(/\s+/)).filter(([, stat]) => stat && !stat.startsWith('Z')).map(([pid]) => Number(pid)))
+  return pids.filter((pid) => live.has(pid))
+}
+
+async function goneWithin(pids: number[], ms: number): Promise<number[]> {
+  const deadline = Date.now() + ms
+  for (;;) {
+    const left = running(pids)
+    if (!left.length || Date.now() >= deadline) return left
+    await sleep(50)
+  }
+}
+
+/**
+ * Stops a wizard that is still running, and the processes under it — the
+ * install, `docker compose up` — which a signal to the wizard alone would leave
+ * running. The tree is frozen first (SIGSTOP), so nothing in it can start
+ * another process while it is read; then each process is sent SIGTERM and let
+ * go, and whatever is left after `graceMs` is sent SIGKILL (`killed`), and
+ * anything still running after that is named (`survived`). The tree is read by
+ * parent pid, so a process that left it before the freeze — reparented to
+ * launchd, a daemon — is not in it. Waits for the wizard's output to close,
+ * at most `graceMs`; a wizard that has exited is only waited for, as long.
+ */
+export async function stopWizard(wizard: Wizard, { graceMs = 10_000 }: { graceMs?: number } = {}) {
+  if (!wizard.running()) {
+    await within(wizard.done, graceMs)
+    return { stopped: false, tree: [] as number[], killed: [] as number[], survived: [] as number[] }
+  }
+  const tree = [wizard.pid]
+  signal(tree, 'SIGSTOP')
+  for (;;) {
+    const more = descendants(wizard.pid, psTable()).filter((pid) => !tree.includes(pid))
+    if (!more.length) break
+    signal(more, 'SIGSTOP')
+    tree.push(...more)
+  }
+  signal(tree, 'SIGTERM')
+  signal(tree, 'SIGCONT')
+  const killed = await goneWithin(tree, graceMs)
+  signal(killed, 'SIGKILL')
+  const survived = killed.length ? await goneWithin(killed, graceMs) : []
+  await within(wizard.done, graceMs)
+  return { stopped: true, tree, killed, survived }
+}
+
+// ── The end of a run ────────────────────────────────────────────────────────
+
+/**
+ * What a run has made, kept where `afterAll` can read it however `beforeAll`
+ * ended: the name is set before the wizard starts and the wizard as it starts,
+ * so a `beforeAll` cut short by its hook timeout still leaves both.
+ */
+export interface StubRun {
+  name: string | null
+  wizard: Wizard | null
+}
+
+/** How many times a cut-short run's app is removed and looked for again before it counts as left behind. */
+const REMOVAL_ROUNDS = 3
+
+/**
+ * Ends a run, in this order: the wizard is stopped if it is still running
+ * (with the processes under it), then the app is removed by its name — its
+ * Docker projects, their volumes, its folder, its record — and only then is
+ * the lock let go, so no other run can take it while anything of this one is
+ * still being made. A wizard cut short may have left Docker creating what its
+ * compose asked for: the app is looked for again `settleMs` after each
+ * removal, and removed again, up to three rounds. With `keep`, an app whose
+ * wizard finished by itself is marked kept instead; one cut short is removed
+ * all the same. Throws when the app was not removed whole, or a process of
+ * the wizard's outlived SIGKILL — the lock let go regardless.
+ */
+export async function endRun(
+  root: string,
+  stub: StubRun,
+  { keep = false, docker: run = docker, graceMs, settleMs = 3_000 }: { keep?: boolean, docker?: Docker, graceMs?: number, settleMs?: number } = {},
+) {
+  try {
+    const wizard = stub.wizard ? await stopWizard(stub.wizard, { graceMs }) : null
+    const cutShort = !!wizard?.stopped
+    const name = stub.name
+    const end = { name, cutShort, wizard, kept: false, removed: null as ReturnType<typeof removeApp> | null }
+    if (!name) return end
+    if (keep && wizard && !cutShort && readRecords(root).some((r) => r.name === name)) {
+      markKept(root, name)
+      return { ...end, kept: true }
+    }
+    let removed = removeApp(root, name, run)
+    let left = remainsOf(root, name, run)
+    for (let round = 1; cutShort && !removed.dockerDown && round < REMOVAL_ROUNDS; round++) {
+      await sleep(settleMs)
+      left = remainsOf(root, name, run)
+      if (!left.folder && !left.projects.length) break
+      const again = removeApp(root, name, run)
+      removed = { ...again, projects: [...removed.projects, ...again.projects] }
+      left = remainsOf(root, name, run)
+    }
+    if (left.folder || left.projects.length || removed.dockerDown || wizard?.survived.length)
+      throw new Error(`${name} was not removed whole: ${JSON.stringify({ ...left, dockerDown: removed.dockerDown, survived: wizard?.survived ?? [] })}`)
+    return { ...end, removed }
+  } finally {
+    releaseLock(root)
+  }
 }
 
 // ── The name ────────────────────────────────────────────────────────────────

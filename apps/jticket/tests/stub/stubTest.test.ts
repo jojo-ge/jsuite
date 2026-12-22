@@ -9,13 +9,16 @@ import {
   appDir,
   appProjects,
   candidateName,
+  descendants,
   type Docker,
+  endRun,
   holderAlive,
   type LockHolder,
   lockPath,
   markKept,
   nameProblem,
   parseOnly,
+  pidAlive,
   pickName,
   placeholderHits,
   processStart,
@@ -24,9 +27,12 @@ import {
   releaseLock,
   remainsOf,
   removeApp,
+  startWizard,
+  stopWizard,
   SUITES,
   sweepLeftovers,
   TEST_ROOT,
+  type Wizard,
   writeRecord,
 } from './stubTest'
 
@@ -269,6 +275,171 @@ describe('a crashed run’s leftover', () => {
   })
 })
 
+describe('the wizard, cut short', () => {
+  const FAKE_WIZARD = join(__dirname, 'fixtures', 'fake-wizard.mjs')
+
+  /** Starts the stand-in wizard and waits until its "install" child is running; returns both. */
+  async function wizardInInstall(dir: string, { ignoreTerm = false } = {}) {
+    const pidFile = join(dir, 'install.pid')
+    const wizard = startWizard(process.execPath, [FAKE_WIZARD, pidFile, join(dir, 'up.ran'), ignoreTerm ? '1' : '0'], {
+      cwd: dir,
+      log: join(dir, 'wizard.log'),
+    })
+    const deadline = Date.now() + 10_000
+    while (!existsSync(pidFile) || !readFileSync(pidFile, 'utf8')) {
+      if (Date.now() > deadline) throw new Error('the stand-in wizard never started its install')
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    return { wizard, install: Number(readFileSync(pidFile, 'utf8')) }
+  }
+  const stopped: Wizard[] = []
+  afterEach(async () => {
+    for (const w of stopped.splice(0)) await stopWizard(w, { graceMs: 200 })
+  })
+
+  it('reads every process under the wizard from ps’s table, and no other', () => {
+    const table = ['  1     0', ' 10     1', ' 11    10', ' 12    11', ' 13    10', ' 20     1', ' 21    20', 'garbage'].join('\n')
+    expect(descendants(10, table)).toEqual([11, 13, 12])
+    expect(descendants(20, table)).toEqual([21])
+    expect(descendants(99, table)).toEqual([])
+  })
+
+  it('is stopped with everything it started, before it moves on to its next step', async () => {
+    const dir = tempDir()
+    const { wizard, install } = await wizardInInstall(dir)
+    stopped.push(wizard)
+    const res = await stopWizard(wizard, { graceMs: 5_000 })
+    expect(res.stopped).toBe(true)
+    expect(res.tree).toEqual(expect.arrayContaining([wizard.pid, install]))
+    expect(res.killed).toEqual([])
+    expect(res.survived).toEqual([])
+    expect(pidAlive(wizard.pid)).toBe(false)
+    expect(pidAlive(install)).toBe(false)
+    // Its output closed once the install was gone, and the "up" never ran.
+    expect((await wizard.done).output).toContain('→ install')
+    expect(existsSync(join(dir, 'up.ran'))).toBe(false)
+  })
+
+  it('sends SIGKILL to what outlives SIGTERM', async () => {
+    const dir = tempDir()
+    const { wizard, install } = await wizardInInstall(dir, { ignoreTerm: true })
+    stopped.push(wizard)
+    const res = await stopWizard(wizard, { graceMs: 500 })
+    expect(res.killed).toEqual([install])
+    expect(pidAlive(install)).toBe(false)
+    expect(existsSync(join(dir, 'up.ran'))).toBe(false)
+  })
+
+  it('is only waited for once it has exited', async () => {
+    const dir = tempDir()
+    const wizard = startWizard(process.execPath, ['-e', 'process.stdout.write("Made it\\n")'], { cwd: dir, log: join(dir, 'log') })
+    expect(await wizard.done).toEqual({ exit: 0, output: 'Made it\n' })
+    expect(await stopWizard(wizard)).toEqual({ stopped: false, tree: [], killed: [], survived: [] })
+  })
+
+  it('ends the run: stops the wizard, then removes the app, its projects and volumes, then lets the lock go', async () => {
+    const root = tempDir()
+    expect(acquireLock(root).ok).toBe(true)
+    writeRecord(root, { name: 'jstabc', madeAt: '' })
+    mkdirSync(join(root, 'jstabc'))
+    const { wizard, install } = await wizardInInstall(root)
+    stopped.push(wizard)
+    const fake = fakeDocker(['jstabc', 'jstabc-slot-1'])
+    // What was true when the removal first reached Docker.
+    let atRemoval: { wizard: boolean, install: boolean, locked: boolean } | null = null
+    const docker: Docker = (args) => {
+      atRemoval ??= { wizard: pidAlive(wizard.pid), install: pidAlive(install), locked: existsSync(lockPath(root)) }
+      return fake.docker(args)
+    }
+    const end = await endRun(root, { name: 'jstabc', wizard }, { docker, graceMs: 5_000, settleMs: 0 })
+    expect(end).toMatchObject({ name: 'jstabc', cutShort: true, kept: false })
+    expect(atRemoval).toEqual({ wizard: false, install: false, locked: true })
+    expect(fake.left()).toEqual([])
+    expect(existsSync(join(root, 'jstabc'))).toBe(false)
+    expect(readRecords(root)).toEqual([])
+    expect(existsSync(lockPath(root))).toBe(false)
+    expect(existsSync(join(root, 'up.ran'))).toBe(false)
+  })
+
+  it('removes an app cut short even under --keep, and keeps one its wizard finished', async () => {
+    const root = tempDir()
+    acquireLock(root)
+    writeRecord(root, { name: 'jstcut', madeAt: '' })
+    const { wizard } = await wizardInInstall(root)
+    stopped.push(wizard)
+    expect(await endRun(root, { name: 'jstcut', wizard }, { keep: true, docker: fakeDocker([]).docker, graceMs: 5_000, settleMs: 0 }))
+      .toMatchObject({ cutShort: true, kept: false })
+    expect(readRecords(root)).toEqual([])
+
+    acquireLock(root)
+    writeRecord(root, { name: 'jstdone', madeAt: '' })
+    const finished = startWizard(process.execPath, ['-e', ''], { cwd: root, log: join(root, 'log') })
+    await finished.done
+    expect(await endRun(root, { name: 'jstdone', wizard: finished }, { keep: true, docker: fakeDocker([]).docker }))
+      .toMatchObject({ cutShort: false, kept: true })
+    expect(readRecords(root)[0]).toMatchObject({ name: 'jstdone', keptAt: expect.any(String) })
+    expect(existsSync(lockPath(root))).toBe(false)
+  })
+
+  it('looks again after a cut-short run’s removal, and removes what Docker made late', async () => {
+    const root = tempDir()
+    acquireLock(root)
+    writeRecord(root, { name: 'jstlate', madeAt: '' })
+    const { wizard } = await wizardInInstall(root)
+    stopped.push(wizard)
+    // A create the killed compose had already asked for lands after the first removal.
+    const fake = fakeDocker(['jstlate', 'jstlate-slot-1'])
+    let removed = false
+    const docker: Docker = (args) => {
+      if (args[0] === 'rm') removed = true
+      const res = fake.docker(args)
+      return removed ? res : { ...res, stdout: res.stdout.split('\n').filter((l) => !l.includes('jstlate-slot-1')).join('\n') }
+    }
+    const end = await endRun(root, { name: 'jstlate', wizard }, { docker, graceMs: 5_000, settleMs: 0 })
+    expect(end.removed?.projects.map((p) => p.project)).toEqual(['jstlate', 'jstlate-slot-1'])
+    expect(fake.left()).toEqual([])
+    expect(existsSync(lockPath(root))).toBe(false)
+  })
+
+  it('marks nothing kept when the wizard never started', async () => {
+    const root = tempDir()
+    acquireLock(root)
+    writeRecord(root, { name: 'jstnone', madeAt: '' })
+    expect(await endRun(root, { name: 'jstnone', wizard: null }, { keep: true, docker: fakeDocker([]).docker }))
+      .toMatchObject({ kept: false, removed: { name: 'jstnone' } })
+    expect(readRecords(root)).toEqual([])
+  })
+
+  it('lets the lock go when no app was named yet', async () => {
+    const root = tempDir()
+    acquireLock(root)
+    const fake = fakeDocker([])
+    expect(await endRun(root, { name: null, wizard: null }, { docker: fake.docker })).toMatchObject({ name: null, removed: null })
+    expect(fake.calls).toEqual([])
+    expect(existsSync(lockPath(root))).toBe(false)
+  })
+
+  it('when beforeAll’s hook timeout fires, afterAll stops the wizard and removes the app before the lock goes', async () => {
+    const root = tempDir()
+    const res = await run('pnpm', ['exec', 'vitest', 'run', '-c', join(__dirname, 'fixtures', 'hook-timeout', 'vitest.config.ts')], {
+      cwd: JTICKET,
+      env: { ...process.env, JSTUB_FIXTURE_ROOT: root },
+    }).then(
+      (r) => ({ code: 0, out: r.stdout + r.stderr }),
+      (e: { code: number, stdout: string, stderr: string }) => ({ code: e.code, out: e.stdout + e.stderr }),
+    )
+    expect(res.code, res.out).not.toBe(0)
+    expect(res.out).toMatch(/Hook timed out/)
+    const report = JSON.parse(readFileSync(join(root, 'report.json'), 'utf8'))
+    expect(report).toMatchObject({ cutShort: true, atRemoval: { wizard: false, install: false, locked: true }, left: [] })
+    for (const pid of report.tree) expect(pidAlive(pid), `pid ${pid}`).toBe(false)
+    expect(existsSync(join(root, 'jstfixture'))).toBe(false)
+    expect(readRecords(root)).toEqual([])
+    expect(existsSync(lockPath(root))).toBe(false)
+    expect(existsSync(join(root, 'up.ran'))).toBe(false)
+  }, 60_000)
+})
+
 describe('the placeholder', () => {
   it('is found in any form, in file contents and in file and folder names', () => {
     const dir = tempDir()
@@ -344,6 +515,15 @@ describe('the suite', () => {
   it('drives `jsuite stub new` through its flags', () => {
     expect(suite).toMatch(/join\(CHECKOUT, 'jsuite'\), \['stub', 'new', \.\.\.args\]/)
     expect(suite).toMatch(/\[name, '--dir', dir, \.\.\.\(start \? \[\] : \['--no-start'\]\)\]/)
+  })
+
+  it('keeps the app’s name and the wizard where afterAll reaches them, and ends the run with endRun', () => {
+    // As hookTimeout.fixture.ts does: set before the wizard is awaited, so a timed-out beforeAll leaves both.
+    expect(suite).toMatch(/^const run: StubRun = \{ name: null, wizard: null \}$/m)
+    expect(suite).toMatch(/run\.name = name\n\s*writeRecord\(/)
+    expect(suite).toMatch(/run\.wizard = runWizard\([^\n]*\)\n\s*made = \{ name, dir, log, \.\.\.\(await run\.wizard\.done\) \}/)
+    expect(suite).toMatch(/afterAll\(async \(\) => \{\n\s*if \(!locked\) return\n[^\n]*\n\s*const end = await endRun\(TEST_ROOT, run, \{ keep: KEEP \}\)/)
+    expect(suite).not.toMatch(/releaseLock|removeApp\(/)
   })
 
   it('runs under a config of its own, which `pnpm test` leaves out', async () => {

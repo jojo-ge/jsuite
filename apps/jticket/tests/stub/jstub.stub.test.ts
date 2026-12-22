@@ -8,8 +8,7 @@
 // Not part of `pnpm test`: it runs under vitest.stub.config.ts, which
 // `jsuite stub test` (bin/stub.mjs) runs with its flags in the environment —
 // JSTUB_TEST_KEEP=1 for `--keep`, JSTUB_TEST_ONLY=<suites> for `--only`.
-import { spawn } from 'node:child_process'
-import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
@@ -17,21 +16,21 @@ import {
   appDir,
   composeProjects,
   dockerAnswers,
+  endRun,
   lockPath,
-  markKept,
   parseOnly,
   pickName,
   placeholderHits,
   readRecords,
   registeredAppNames,
-  releaseLock,
-  remainsOf,
-  removeApp,
   STATE_DIR,
+  startWizard,
+  type StubRun,
   sweepLeftovers,
   TEST_ROOT,
   writeRecord,
   type Suite,
+  type Wizard,
 } from './stubTest'
 
 /** The checkout this test runs from — the main one or a worktree; its `jsuite` is the one driven. */
@@ -46,26 +45,18 @@ const say = (line: string) => process.stdout.write(`jstub-test: ${line}\n`)
 interface Made { name: string, dir: string, log: string, exit: number | null, output: string }
 let locked = false
 let made: Made | null = null
+// Set before the wizard starts, so afterAll can stop it and remove the app
+// when beforeAll's hook timeout fires while the wizard still runs.
+const run: StubRun = { name: null, wizard: null }
 
-/** Runs `jsuite stub new` with these flags, its output into `log`, the step lines echoed as they come. */
-function runWizard(args: string[], log: string): Promise<{ exit: number | null, output: string }> {
-  return new Promise((resolve) => {
-    const file = createWriteStream(log)
-    let output = ''
-    const child = spawn(join(CHECKOUT, 'jsuite'), ['stub', 'new', ...args], { cwd: CHECKOUT, stdio: ['ignore', 'pipe', 'pipe'] })
-    const take = (chunk: Buffer) => {
-      const text = chunk.toString()
-      output += text
-      file.write(text)
+/** Starts `jsuite stub new` with these flags, its output into `log`, the step lines echoed as they come. */
+function runWizard(args: string[], log: string): Wizard {
+  return startWizard(join(CHECKOUT, 'jsuite'), ['stub', 'new', ...args], {
+    cwd: CHECKOUT,
+    log,
+    echo: (text) => {
       for (const line of text.split('\n')) if (/^(→|Made |jsuite stub:)/.test(line)) say(line)
-    }
-    child.stdout.on('data', take)
-    child.stderr.on('data', take)
-    child.on('error', (error) => {
-      output += `\n${error.message}`
-      file.end(() => resolve({ exit: null, output }))
-    })
-    child.on('close', (exit) => file.end(() => resolve({ exit, output })))
+    },
   })
 }
 
@@ -107,33 +98,27 @@ beforeAll(async () => {
     registered: registered ?? [],
   })
   const dir = appDir(TEST_ROOT, name)
+  run.name = name
   writeRecord(TEST_ROOT, { name, madeAt: new Date().toISOString() })
   // The last run's output only: it outlives a failed run's cleanup, and is overwritten by the next.
   const log = join(TEST_ROOT, STATE_DIR, 'last.log')
   say(`making ${name} in ${dir}${start ? '' : ' (--no-start: no suite picked needs the stack)'}; the wizard's output is in ${log}`)
 
   // No --base: the wizard takes the first free block.
-  const res = await runWizard([name, '--dir', dir, ...(start ? [] : ['--no-start'])], log)
-  made = { name, dir, log, ...res }
+  run.wizard = runWizard([name, '--dir', dir, ...(start ? [] : ['--no-start'])], log)
+  made = { name, dir, log, ...(await run.wizard.done) }
 })
 
-afterAll(() => {
+afterAll(async () => {
   if (!locked) return
-  try {
-    if (made && KEEP) {
-      markKept(TEST_ROOT, made.name)
-      say(`--keep: ${made.name} is left in ${made.dir} and marked kept`)
-    } else if (made) {
-      const removed = removeApp(TEST_ROOT, made.name)
-      const left = remainsOf(TEST_ROOT, made.name)
-      if (left.folder || left.projects.length || removed.dockerDown)
-        throw new Error(`${made.name} was not removed whole: ${JSON.stringify({ ...left, dockerDown: removed.dockerDown })}`)
-      say(`removed ${made.name}: its folder${removed.projects.length ? ` and ${removed.projects.map((p) => `${p.project} (${p.volumes} volumes)`).join(', ')}` : ''}`)
-    }
-    listKept()
-  } finally {
-    releaseLock(TEST_ROOT)
-  }
+  // The wizard is stopped and the app removed before the lock is let go.
+  const end = await endRun(TEST_ROOT, run, { keep: KEEP })
+  if (end.cutShort)
+    say(`the wizard was still running when beforeAll ended: stopped it and ${end.wizard!.tree.length - 1} processes it started${end.wizard!.killed.length ? ` (${end.wizard!.killed.length} needed SIGKILL)` : ''}${KEEP ? '; --keep keeps only an app the wizard finished' : ''}`)
+  if (end.kept) say(`--keep: ${end.name} is left in ${appDir(TEST_ROOT, end.name!)} and marked kept`)
+  if (end.removed)
+    say(`removed ${end.name}: its folder${end.removed.projects.length ? ` and ${end.removed.projects.map((p) => `${p.project} (${p.volumes} volumes)`).join(', ')}` : ''}`)
+  listKept()
 })
 
 // Runs whatever --only says, so a misspelt suite fails the run rather than skip every check.
