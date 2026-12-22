@@ -1,33 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import { constants } from 'node:os'
 import { describe, expect, it } from 'vitest'
-import { exitCodeOf, generateTypes, runChecker, runCheckerCaptured, TYPECHECK_HEAP_MB, typecheckEnv } from '../typecheck.js'
+import { generateTypes, runChecker, runCheckerCaptured, TYPECHECK_HEAP_MB, typecheckEnv } from '../typecheck.js'
 
 // A child that fills the heap until V8 aborts: the same death a type checker
 // dies when its program outgrows the heap.
 const OOM_CHILD = ['--max-old-space-size=16', '-e', 'const a = []; for (;;) a.push(new Array(1e5).fill(1))']
-
-describe('exitCodeOf', () => {
-  it('passes a clean exit through', () => {
-    expect(exitCodeOf({ status: 0, signal: null })).toBe(0)
-  })
-
-  it('passes a non-zero exit code through', () => {
-    expect(exitCodeOf({ status: 2, signal: null })).toBe(2)
-  })
-
-  it('turns a SIGABRT death (a V8 heap OOM) into 128 + the signal number', () => {
-    expect(exitCodeOf({ status: null, signal: 'SIGABRT' })).toBe(128 + constants.signals.SIGABRT)
-  })
-
-  it('turns a SIGKILL death (the kernel OOM killer) into 128 + the signal number', () => {
-    expect(exitCodeOf({ status: null, signal: 'SIGKILL' })).toBe(128 + constants.signals.SIGKILL)
-  })
-
-  it('fails a child that never started: neither a status nor a signal', () => {
-    expect(exitCodeOf({ status: null, signal: null })).toBe(1)
-  })
-})
 
 describe('runChecker', () => {
   it('returns 0 for a checker that passes', () => {

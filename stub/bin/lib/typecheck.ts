@@ -1,6 +1,6 @@
 import type { StdioOptions } from 'node:child_process'
 import { spawnSync } from 'node:child_process'
-import { constants } from 'node:os'
+import { exitCodeOf } from './idle-watchdog.js'
 
 /**
  * Old-space heap, in MiB, for every type-checker process `bin/check` starts.
@@ -14,28 +14,6 @@ export const TYPECHECK_HEAP_MB = 6144
 /** Environment for a type-checker step; every node process under it inherits the heap. */
 export function typecheckEnv(): Record<string, string> {
   return { NODE_OPTIONS: `--max-old-space-size=${TYPECHECK_HEAP_MB}` }
-}
-
-export interface ChildOutcome {
-  status: number | null
-  signal: NodeJS.Signals | null
-}
-
-/**
- * The exit code a gate must report for a finished child. A child killed by a
- * signal has no status — a V8 heap OOM is SIGABRT, the kernel OOM killer is
- * SIGKILL — and reads as `128 + signal`, the shell's convention, never as 0.
- * `nuxi typecheck` got this wrong: tinyexec reports a signal death as
- * `exitCode: undefined` and skips `throwOnError`, so the OOM exited 0.
- * A child that never started (a spawn error such as ENOENT) has neither a
- * status nor a signal, and fails with 1.
- */
-export function exitCodeOf(outcome: ChildOutcome): number {
-  if (outcome.status !== null)
-    return outcome.status
-  if (outcome.signal !== null)
-    return 128 + (constants.signals[outcome.signal] ?? 0)
-  return 1
 }
 
 /** Run a type checker to completion and return the exit code `exitCodeOf` gives it. */

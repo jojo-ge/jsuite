@@ -143,4 +143,9 @@ describe('exitCodeOf', () => {
     expect(exitCodeOf({ status: null, signal: 'SIGKILL' })).toBe(137)
     expect(exitCodeOf({ status: null, signal: null })).toBe(1)
   })
+
+  it('never reads an OOM as a pass: SIGABRT (a V8 heap OOM) and a clean exit', () => {
+    expect(exitCodeOf({ status: null, signal: 'SIGABRT' })).toBe(134)
+    expect(exitCodeOf({ status: 0, signal: null })).toBe(0)
+  })
 })

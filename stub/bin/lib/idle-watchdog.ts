@@ -49,7 +49,11 @@ export interface WatchedChild {
 /**
  * Pure. A child's exit code, as a shell would report it: its status when it
  * exited, 128 plus the signal's number when a signal ended it, and 1 when it
- * never started (a spawn error such as ENOENT has neither).
+ * never started (a spawn error such as ENOENT has neither). A signal death is
+ * never 0: a V8 heap OOM is SIGABRT and the kernel OOM killer is SIGKILL, and
+ * `nuxi typecheck` once reported that as a pass (typecheck.ts). bin/lib has
+ * this one copy: typecheck.ts imports it, since a `spawnSync` result fits its
+ * argument as it is.
  */
 export function exitCodeOf(outcome: { status: number | null, signal: NodeJS.Signals | null }): number {
   if (outcome.status !== null)
