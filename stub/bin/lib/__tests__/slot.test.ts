@@ -26,13 +26,19 @@ describe('slot names and paths', () => {
 
 describe('checkoutEnvironment', () => {
   it('is slot n, of the checkout two levels up, inside .worktrees/slot-<n>', () => {
-    expect(checkoutEnvironment('/code/brain/.worktrees/slot-2')).toEqual({ environment: 2, mainRoot: '/code/brain' })
-    expect(checkoutEnvironment('/code/brain/.worktrees/slot-2/')).toEqual({ environment: 2, mainRoot: '/code/brain' })
+    expect(checkoutEnvironment('/code/brain/.worktrees/slot-2')).toEqual({ environment: 2, mainRoot: '/code/brain', sandbox: null })
+    expect(checkoutEnvironment('/code/brain/.worktrees/slot-2/')).toEqual({ environment: 2, mainRoot: '/code/brain', sandbox: null })
+  })
+
+  it('is a sandbox of its home, and its home\'s environment, inside .worktrees/<slug>', () => {
+    expect(checkoutEnvironment('/code/brain/.worktrees/tick-1')).toEqual({ environment: 0, mainRoot: '/code/brain', sandbox: { slug: 'tick-1', home: '/code/brain' } })
+    expect(checkoutEnvironment('/code/brain/.worktrees/slot-3/.worktrees/tick-1')).toEqual({ environment: 3, mainRoot: '/code/brain', sandbox: { slug: 'tick-1', home: '/code/brain/.worktrees/slot-3' } })
+    expect(checkoutEnvironment('/code/brain/.worktrees/slot-1-fix').sandbox).toEqual({ slug: 'slot-1-fix', home: '/code/brain' })
   })
 
   it('is the main stack, of the checkout itself, anywhere else', () => {
-    for (const root of ['/code/brain', '/code/brain/.worktrees/slot-9', '/code/brain/.worktrees/tick-1', '/code/brain/worktrees/slot-1'])
-      expect(checkoutEnvironment(root), root).toEqual({ environment: 0, mainRoot: root })
+    for (const root of ['/code/brain', '/code/brain/.worktrees/slot-9', '/code/brain/.worktrees/.slots', '/code/brain/worktrees/slot-1'])
+      expect(checkoutEnvironment(root), root).toEqual({ environment: 0, mainRoot: root, sandbox: null })
   })
 })
 

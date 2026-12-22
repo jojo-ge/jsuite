@@ -49,8 +49,20 @@ describe('checkoutStackContext', () => {
   })
 
   it('is the main stack in a directory that only looks like a slot', () => {
-    for (const root of ['/code/brain/.worktrees/slot-5', '/code/brain/.worktrees/slot-1-fix', '/code/brain/worktrees/slot-1', '/code/brain/.worktrees/tick-12'])
-      expect(checkoutStackContext(root, app, '', {}).environment, root).toBe(MAIN_ENVIRONMENT)
+    for (const root of ['/code/brain/.worktrees/slot-5', '/code/brain/worktrees/slot-1'])
+      expect(checkoutStackContext(root, app, '', {}), root).toMatchObject({ environment: MAIN_ENVIRONMENT, sandbox: null, projectName: 'brain' })
+  })
+
+  it('is a sandbox inside <home>/.worktrees/<slug>: its own project and compose file, its home\'s environment', () => {
+    const ctx = checkoutStackContext('/code/brain/.worktrees/slot-2/.worktrees/tick-12', app, 'POSTGRES_TEST_PASSWORD=s3cret\n', { DATABASE_URL_TEST: 'postgresql://x@localhost:21002/x' })
+    expect(ctx.environment).toBe(2)
+    expect(ctx.sandbox).toEqual({ slug: 'tick-12', home: '/code/brain/.worktrees/slot-2' })
+    expect(ctx.projectName).toBe('brain-wt-tick-12')
+    expect(ctx.compose).toEqual(['compose', '-p', 'brain-wt-tick-12', '-f', '/code/brain/.worktrees/slot-2/.worktrees/tick-12/docker-compose.wt.yml', '--project-directory', '/code/brain/.worktrees/slot-2/.worktrees/tick-12'])
+    // Its own test database, in its compose network: never its home's, on a published port.
+    expect(ctx.testDatabaseUrl).toBe('postgresql://brain_test:s3cret@db-test:5432/brain_test')
+    expect([ctx.env.DATABASE_URL_TEST, ctx.env.DATABASE_URL]).toEqual([ctx.testDatabaseUrl, ctx.testDatabaseUrl])
+    expect(checkoutStackContext('/code/brain/.worktrees/tick-12', app, '', {})).toMatchObject({ environment: MAIN_ENVIRONMENT, projectName: 'brain-wt-tick-12' })
   })
 
   it('hands compose every slot\'s upstream for the main stack\'s Caddy', () => {
@@ -60,11 +72,11 @@ describe('checkoutStackContext', () => {
 })
 
 describe('a run inside a slot', () => {
-  it('takes that slot\'s lock', async () => {
+  it.each([['slot 3', ['slot-3']], ['a sandbox cut in slot 3', ['slot-3', '.worktrees', 'tick-9']]])('in %s takes that slot\'s lock', async (_, below) => {
     // An app name of its own, so the spec never queues behind a real run.
     const name = `lockspec${process.pid}x${Date.now()}`.replace(/\d/g, d => 'abcdefghij'[Number(d)]!)
     const main = path.join(fs.realpathSync(os.tmpdir()), name)
-    const ctx = checkoutStackContext(path.join(main, '.worktrees', 'slot-3'), { name, portBase: 21000 }, '', {})
+    const ctx = checkoutStackContext(path.join(main, '.worktrees', ...below), { name, portBase: 21000 }, '', {})
     const file = slotLockFor(name, 3)
     expect(file).toBe(`/tmp/${name}-verify-slot-3.lock`)
     const release = await acquireHostLock(ctx, 'spec', { log: () => {}, env: {} })

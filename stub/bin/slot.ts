@@ -7,8 +7,9 @@
  * `<app>-slot-<n>`) and its `nuxt dev` on the host, at
  * `https://wt<n>.<app>.local` through the main stack's Caddy.
  *
- * Every command works on the main checkout's slots, from the main checkout
- * or from inside a slot. A refusal is one line on stderr,
+ * Every command works on the main checkout's slots, from the main checkout,
+ * from inside a slot or from inside a sandbox. `destroy-sandbox` removes a
+ * sandbox (bin/lib/sandbox.ts), the one teardown the `wt-*` commands name. A refusal is one line on stderr,
  * `slot <command>: <why>`. A command that starts or runs a stack refuses, and
  * starts nothing, when Docker is not OrbStack.
  */
@@ -22,9 +23,11 @@ import { fileURLToPath } from 'node:url'
 import { environmentUrl, portsFor, readAppFile, renderEnv } from './lib/app.js'
 import { checkoutStackContext } from './lib/docker.js'
 import { parseEnv } from './lib/env-text.js'
+import { hostInstallArgs } from './lib/host-install.js'
 import { downMainStack, removeLeftovers, statusAt, upMainStack } from './lib/main-stack.js'
 import { closePrompt, confirm } from './lib/prompt.js'
-import { checkoutEnvironment, devLogFile, devPidFile, devServerEnv, SLOT_NUMBERS, slotDir, slotProblem, slotStateDir } from './lib/slot.js'
+import { destroySandbox, readSandboxes, Refusal, uncommitted } from './lib/sandbox.js'
+import { checkoutEnvironment, devLogFile, devPidFile, devServerEnv, isSandboxDirName, parseSlotDirName, SLOT_NUMBERS, slotDir, slotProblem, slotStateDir } from './lib/slot.js'
 import { portOpen, readDevPid, readEnvironments } from './lib/slot-status.js'
 import { orbstackProblem, runDocker } from './lib/stack.js'
 import { banner, gray, info, step, success, warn } from './lib/ui.js'
@@ -52,14 +55,20 @@ const USAGE = `Usage: slot <command>
   migrate <n>                       run pending migrations on the slot's database
   seed <n>                          drop, migrate and seed the slot's database
   destroy <n> [--yes] [--force]     remove the slot: its dev server, its stack
-                                    with its volumes, and its worktree (the
-                                    branch is kept); --force loses uncommitted
-                                    work, and cleans up a slot whose checkout
-                                    is gone
+                                    with its volumes, its worktree, and every
+                                    sandbox cut in it (branches are kept);
+                                    --force loses uncommitted work, and cleans
+                                    up a slot whose checkout is gone
+  destroy-sandbox <n> <slug> [--yes] [--force]
+                                    remove one sandbox cut in slot n (0: the
+                                    main checkout), in any state and from
+                                    anywhere, inside it too: its stack with its
+                                    volumes and its worktree (the branch is
+                                    kept); --force loses uncommitted work
 
-  <n> is ${SLOT_NUMBERS.join(', ')}. \`up\` and \`down\` also take 0, the main stack.`
+  <n> is ${SLOT_NUMBERS.join(', ')}. \`up\`, \`down\` and \`destroy-sandbox\` also take 0, the main stack.`
 
-const COMMANDS = ['help', 'list', 'path', 'create', 'up', 'down', 'dev-start', 'dev-stop', 'dev-restart', 'switch', 'sync', 'migrate', 'seed', 'destroy']
+const COMMANDS = ['help', 'list', 'path', 'create', 'up', 'down', 'dev-start', 'dev-stop', 'dev-restart', 'switch', 'sync', 'migrate', 'seed', 'destroy', 'destroy-sandbox']
 
 /** How long `create`, `up` and `dev-start` wait for the dev server to open its port. */
 const DEV_READY_MS = 120_000
@@ -181,7 +190,9 @@ function inApp(s: StackContext, args: string[], allowFail = false): number {
 function hostInstall(dir: string): void {
   step('Installing dependencies on the host...')
   // HUSKY=0: the hooks are set up once, in the main checkout's git config.
-  run('pnpm', ['install', '--frozen-lockfile'], { cwd: dir, env: { ...process.env, HUSKY: '0' } })
+  // A slot is below the main checkout: `hostInstallArgs` keeps pnpm from taking
+  // the main checkout for its workspace when the slot's branch has no file of its own.
+  run('pnpm', hostInstallArgs(dir), { cwd: dir, env: { ...process.env, HUSKY: '0' } })
 }
 
 function lockHash(dir: string): string {
@@ -363,17 +374,6 @@ async function create(): Promise<void> {
   info(`cd ${path.relative(process.cwd(), dir) || '.'}`)
 }
 
-/** Uncommitted paths in a worktree; none for a directory git does not know as one. */
-function uncommitted(dir: string): number {
-  if (!fs.existsSync(dir))
-    return 0
-  const top = spawnSync('git', ['--no-optional-locks', '-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout?.trim()
-  if (top !== fs.realpathSync(dir))
-    return 0
-  const out = spawnSync('git', ['--no-optional-locks', '-C', dir, 'status', '--porcelain'], { encoding: 'utf8' }).stdout?.trim()
-  return out ? out.split('\n').length : 0
-}
-
 async function destroy(n: number): Promise<void> {
   const dir = slotDir(mainRoot, n)
   const force = flags.has('--force')
@@ -381,15 +381,20 @@ async function destroy(n: number): Promise<void> {
   if (!fs.existsSync(dir) && !force)
     throw new Stop(`slot ${n} does not exist. To remove what its stack left behind anyway, pass --force.`, 2)
   const s = slotStack(n)
-  const dirty = uncommitted(dir)
-  // Checked before anything goes, so a refusal leaves the slot whole.
-  if (dirty && !force)
-    throw new Stop(`slot ${n} has ${dirty} uncommitted change(s); nothing was removed. Commit them, or pass --force to lose them.`)
+  const sandboxes = fs.existsSync(dir) ? readSandboxes(dir) : []
+  // Checked before anything goes, so a refusal leaves the slot and its sandboxes whole.
+  const dirty = [[`slot ${n}`, dir] as const, ...sandboxes.filter(sb => sb.dir).map(sb => [`sandbox ${sb.slug}`, sb.dir!] as const)]
+    .map(([name, d]) => [name, uncommitted(d)] as const)
+    .filter(([, count]) => count > 0)
+  if (dirty.length && !force)
+    throw new Stop(`${dirty.map(([name, count]) => `${name} has ${count} uncommitted change(s)`).join(', ')}; nothing was removed. Commit them, or pass --force to lose them.`)
   if (!flags.has('--yes')) {
     if (!process.stdin.isTTY)
       throw new Stop(`removing slot ${n} needs a "yes": pass --yes when there is no terminal to ask in.`, 2)
     banner(`Destroy slot ${n}`)
     warn(`This removes compose project ${s.projectName} with its volumes, and the worktree at ${dir}. The branch is kept.`)
+    if (sandboxes.length)
+      warn(`It also removes the ${sandboxes.length} sandbox(es) cut in it, with their stacks: ${sandboxes.map(sb => sb.slug).join(', ')}.`)
     const ok = await confirm(`Destroy slot ${n}?`)
     closePrompt()
     if (!ok)
@@ -397,6 +402,8 @@ async function destroy(n: number): Promise<void> {
   }
 
   await devStop(n)
+  for (const sb of sandboxes)
+    await destroySandbox(dir, sb.slug, { force, yes: true })
   step(`Removing compose project ${s.projectName} with its volumes...`)
   const down = fs.existsSync(dir) ? compose(s, ['down', '-v', '--remove-orphans'], true) : 0
   // Whatever compose could not reach: a half-made slot, or one whose checkout is gone.
@@ -410,7 +417,23 @@ async function destroy(n: number): Promise<void> {
   fs.rmSync(slotStateDir(mainRoot, n), { recursive: true, force: true })
   if (down !== 0 || leftovers !== 0)
     throw new Stop(`slot ${n}'s worktree is gone, but some of ${s.projectName} could not be removed; see above.`)
-  success(`Slot ${n} destroyed. Its branch is kept.`)
+  success(`Slot ${n} destroyed${sandboxes.length ? `, with ${sandboxes.length} sandbox(es)` : ''}. Branches are kept.`)
+}
+
+/**
+ * `destroy-sandbox <n> <slug>`: the one teardown of a sandbox, in any state
+ * and from anywhere in the app, inside the sandbox too (bin/lib/sandbox.ts,
+ * `destroySandbox`).
+ */
+async function destroyOneSandbox(): Promise<void> {
+  takesFlags('--yes', '--force')
+  const n = slotArg(true)
+  const slug = positional[1]
+  if (!slug || positional.length > 2)
+    throw new Stop(`usage: ./${appName()} slot destroy-sandbox <n> <slug> [--yes] [--force]; n is 0 for the main checkout.`, 2)
+  if (!isSandboxDirName(slug))
+    throw new Stop(`"${slug}" is no sandbox's name.${parseSlotDirName(slug) !== null ? ` A slot goes with \`slot destroy ${parseSlotDirName(slug)}\`.` : ''}`, 2)
+  await destroySandbox(n === 0 ? mainRoot : slotDir(mainRoot, n), slug, { force: flags.has('--force'), yes: flags.has('--yes') })
 }
 
 async function switchBranch(): Promise<void> {
@@ -528,6 +551,9 @@ async function main(): Promise<number> {
         seed(slotStack(n))
       return 0
     }
+    case 'destroy-sandbox':
+      await destroyOneSandbox()
+      return 0
     case 'destroy': {
       takesFlags('--yes', '--force')
       const n = slotArg()
@@ -548,5 +574,5 @@ catch (error) {
   // A refusal, a failed step, or a bad app.json, which throws its own one line.
   const name = command && COMMANDS.includes(command) ? `slot ${command}` : 'slot'
   console.error(`${name}: ${(error as Error).message.split('\n')[0]}`)
-  process.exit(error instanceof Stop ? error.code : 1)
+  process.exit(error instanceof Stop || error instanceof Refusal ? error.code : 1)
 }

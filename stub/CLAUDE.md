@@ -43,6 +43,12 @@ the directory you are in. `./stubapp` alone lists the commands. Scripts in
 | Start or stop a slot's stack and dev server | `./stubapp slot up <n>`, `./stubapp slot down <n>` |
 | A slot's host dev server alone | `./stubapp slot dev-start\|dev-stop\|dev-restart <n>` |
 | Sync, migrate, seed, switch the branch, destroy | `./stubapp slot sync\|migrate\|seed <n>`, `slot switch <n> <branch>`, `slot destroy <n>` |
+| Make a ticket's sandbox here (the main checkout or a slot) | `./stubapp wt-create <branch> [--from <ref>]` |
+| Make a pooled sandbox, detached, and switch it from inside | `./stubapp wt-create <name> --detach [--from <ref>]`, then `./stubapp wt-switch <branch> [--from <ref>]` |
+| Bring a sandbox's container install up to its lockfile | `./stubapp wt-sync`, inside the sandbox |
+| This checkout's sandboxes | `./stubapp wt-list [--json]` |
+| Remove one sandbox, in any state, from anywhere | `./stubapp slot destroy-sandbox <n> <slug> --yes --force` |
+| Remove every sandbox this checkout cut | `./stubapp wt-nuke [--yes]` |
 | Unit tests (`test/unit/`, `bin/**/__tests__/`) | `./stubapp test-unit [spec] [vitest args]` |
 | Backend tests, on the test database | `./stubapp test-be [spec] [vitest args]` |
 | Frontend tests, in a Nuxt environment | `./stubapp test-fe [spec] [vitest args]` |
@@ -93,6 +99,7 @@ The main stack's Caddy routes `https://wt<n>.stubapp.local` to that dev server
 there is no Caddy per slot. So a slot's name answers only while the main stack
 is up; from a shell, use `localhost:<base + 10n>`. Every `slot` command works
 on the main checkout's slots, from the main checkout or from inside a slot
+or a sandbox
 ([bin/slot.ts](bin/slot.ts); paths and names in
 [bin/lib/slot.ts](bin/lib/slot.ts)). A command that starts or runs a stack
 refuses in one line when Docker is not OrbStack.
@@ -111,13 +118,76 @@ After a change to app.json, `./stubapp env <n>` inside slot n rewrites its
 **Never `pnpm install` on the host inside a checkout another stack runs from.**
 The `app` container's `node_modules` rides on the same directory, and a host
 install replaces its Linux tree with a macOS one. A slot's host install, for its
-dev server, is `slot create`'s and `slot sync <n>`'s: `sync` installs on the
+dev server, is `slot create`'s and `slot sync <n>`'s, with the arguments
+[bin/lib/host-install.ts](bin/lib/host-install.ts) gives a checkout nested below
+the main one: `sync` installs on the
 host and rebuilds the slot's container with a fresh `node_modules` volume. `test-unit`, `test-be`,
 `test-fe` and `check` stop before their first container step when the
 container's install is not the one `pnpm-lock.yaml` describes, and say what to
 run ([bin/lib/install-freshness.ts](bin/lib/install-freshness.ts)).
 
 **pnpm's settings are in [pnpm-workspace.yaml](pnpm-workspace.yaml), never in `.npmrc`.** pnpm 11 ignores them there without an error.
+
+## Sandboxes
+
+A sandbox is a ticket's checkout: a git worktree where its session runs its
+checks, with a sleeping `app` container and its own test database, and no
+host port and no app server. `./stubapp wt-create <branch> [--from <ref>]`,
+run in the main checkout or in a slot (its home), makes it at
+`.worktrees/<slug>/` of that checkout and gives it:
+
+- the branch: checked out when it exists, else made from `--from`, else from
+  the home's default: in a slot, the slot's HEAD; in the main checkout, the
+  default branch, origin's (fetched) when the repo has an `origin` remote and
+  the local one (`init.defaultBranch`, else `main`, else `master`) when it has
+  none;
+- a `.env` from its home's, secrets kept, whose database URLs name its own test
+  database inside its compose network (`db-test:5432`) and which names no host
+  port and no address;
+- its own stack, [docker-compose.wt.yml](docker-compose.wt.yml), under the
+  compose project `stubapp-wt-<slug>`: its test database and the runners'
+  container. It publishes nothing, so any number run side by side.
+
+The slug is the branch made safe for a directory: `feat/Note-7_an-Export` is
+`feat-note-7-an-export`. [bin/lib/wt.ts](bin/lib/wt.ts) holds the names and
+paths, [bin/lib/sandbox.ts](bin/lib/sandbox.ts) the commands' work.
+
+**Inside a sandbox, run its suites from it:** `./stubapp test-unit`,
+`test-be`, `test-fe` and `check` exec into its `app` container, on its own
+test database. A sandbox is its home's environment, so its whole suites and
+`check` take its home's locks and queue with it; a filtered run takes none.
+`test-e2e` refuses in a sandbox: E2E runs on the host against a published test
+database, so run it in the home. `env` and `nuke` refuse there too.
+
+**A pooled sandbox**, for an orchestrator, is made once, detached, under a
+name: `./stubapp wt-create pool-1 --detach`. Inside it,
+`./stubapp wt-switch <branch> [--from <ref>]` (or `--detach <ref>`) moves it to
+the next ticket's branch; it refuses on uncommitted work. When the lockfile
+moved with the branch, the container's install follows it, and Nuxt's types
+are prepared either way.
+
+**A sandbox has no host install.** Its `node_modules` is the `app`
+container's, so never `pnpm install` on the host inside one. After the
+lockfile moves, `./stubapp wt-sync` inside the sandbox reinstalls the
+container; it asks nothing and needs no terminal. The runners stop on a stale
+install and name it.
+
+**One teardown, for a sandbox in any state:**
+`./stubapp slot destroy-sandbox <n> <slug> --yes --force`, where `<n>` is the
+slot it was cut in, 0 for the main checkout. It removes the stack with its
+volumes and image, and the worktree. That works when the directory is
+half-made, deleted by hand, unknown to git or locked, and when only Docker
+objects are left. It runs from anywhere in the app, inside the sandbox too,
+and then names the directory to `cd` to. The branch is kept. Without `--force`
+it refuses on uncommitted work; without `--yes` and with no terminal it
+refuses. A ticket's sandbox goes as soon as its PR is open. `slot destroy <n>`
+removes the sandboxes cut in the slot with it.
+
+**`wt-list` and `wt-nuke` work on this checkout's sandboxes:** the directories
+under its `.worktrees/`, and the compose projects starting `stubapp-wt-` that
+no other checkout's directory claims. An app's name has no hyphen, so another
+app's projects never match. `wt-nuke` removes each with its uncommitted work;
+another checkout's sandboxes and the slots are never touched.
 
 ## Verification
 

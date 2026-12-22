@@ -68,7 +68,8 @@ export function judgeInstall(probe: InstallProbe): InstallVerdict {
 
 /**
  * The command that brings this checkout's container install up to its
- * lockfile. In a slot, `slot sync <n>`, which installs on the host and
+ * lockfile. In a sandbox, `wt-sync`, run inside it: it reinstalls the `app`
+ * container, unattended, and the sandbox has no host install. In a slot, `slot sync <n>`, which installs on the host and
  * rebuilds the slot's `app` container. In the main stack the reinstall runs
  * in its `app` container, then the container restarts so `nuxt dev` loads the
  * new install. The image installs from the store under /root, and in the
@@ -76,7 +77,9 @@ export function judgeInstall(probe: InstallProbe): InstallVerdict {
  * store change makes pnpm purge node_modules first, and without a TTY it asks
  * and aborts, so the purge is confirmed in the command.
  */
-export function syncCommand(ctx: Pick<StackContext, 'projectName' | 'environment' | 'app'>): string {
+export function syncCommand(ctx: Pick<StackContext, 'projectName' | 'environment' | 'app' | 'sandbox'>): string {
+  if (ctx.sandbox)
+    return `\`./${ctx.app.name} wt-sync\`, from inside the sandbox`
   if (ctx.environment !== MAIN_ENVIRONMENT)
     return `\`./${ctx.app.name} slot sync ${ctx.environment}\``
   const compose = `docker compose -p ${ctx.projectName}`
@@ -84,7 +87,7 @@ export function syncCommand(ctx: Pick<StackContext, 'projectName' | 'environment
 }
 
 /** Null on a match; otherwise why the runner stops, and what to run. */
-export function installVerdictMessage(verdict: InstallVerdict, ctx: Pick<StackContext, 'projectName' | 'environment' | 'app'>): string | null {
+export function installVerdictMessage(verdict: InstallVerdict, ctx: Pick<StackContext, 'projectName' | 'environment' | 'app' | 'sandbox'>): string | null {
   switch (verdict) {
     case 'match':
       return null

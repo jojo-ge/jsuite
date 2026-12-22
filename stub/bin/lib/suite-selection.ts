@@ -98,6 +98,8 @@ export const SELECTION_RULES: SelectionRules = {
     'bin/lib/slot.ts',
     'bin/lib/stack.ts',
     'bin/lib/ui.ts',
+    // `docker.ts` imports it: a sandbox's project and compose file.
+    'bin/lib/wt.ts',
   ],
 }
 

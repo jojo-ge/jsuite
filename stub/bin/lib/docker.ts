@@ -1,4 +1,5 @@
 import type { AppFile } from './app.js'
+import type { SandboxOf } from './slot.js'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -8,6 +9,7 @@ import { environmentProject, readAppFile } from './app.js'
 import { checkoutEnvironment, SLOT_COMPOSE_FILE } from './slot.js'
 import { COMPOSE_FILE, composeArgs, stackEnv } from './stack.js'
 import { bold, cyan, dim, elapsed, fail, gray, info, step, success } from './ui.js'
+import { sandboxProject, sandboxTestDatabaseUrl, WT_COMPOSE_FILE } from './wt.js'
 
 const SERVICE = 'app'
 
@@ -43,7 +45,10 @@ export const MAIN_ENVIRONMENT = 0
  */
 export interface StackContext {
   app: AppFile
+  /** The environment of the port block: a sandbox's is its home's. */
   environment: number
+  /** A sandbox's slug and home, or null for the main stack or a slot. */
+  sandbox: SandboxOf | null
   projectName: string
   projectDir: string
   compose: string[]
@@ -60,18 +65,37 @@ export interface RunOptions {
 /**
  * Pure. The stack of the checkout at `root`, given app.json and the text of
  * its `.env`. A checkout at `<main>/.worktrees/slot-<n>` is slot n, on
- * `docker-compose.slot.yml` under `<app>-slot-<n>`; any other is the main
- * stack (slot.ts, `checkoutEnvironment`). The values app.json decides are laid
- * over `hostEnv`, as `up` and `slot` lay them, so a call here reaches the
- * stack they started.
+ * `docker-compose.slot.yml` under `<app>-slot-<n>`; a sandbox,
+ * `<home>/.worktrees/<slug>`, is on `docker-compose.wt.yml` under
+ * `<app>-wt-<slug>` and is its home's environment, so it takes its home's
+ * locks; any other is the main stack (slot.ts, `checkoutEnvironment`). The
+ * values app.json decides are laid over `hostEnv`, as `up` and `slot` lay
+ * them, so a call here reaches the stack they started. A sandbox's test
+ * database is reached inside its compose network only, so its
+ * `testDatabaseUrl` names `db-test:5432`, which no host process reaches.
  */
 export function checkoutStackContext(root: string, app: AppFile, envText: string, hostEnv: NodeJS.ProcessEnv = process.env): StackContext {
-  const { environment } = checkoutEnvironment(root)
+  const { environment, sandbox } = checkoutEnvironment(root)
   const env = stackEnv(app, environment, envText)
+  if (sandbox) {
+    const projectName = sandboxProject(app.name, sandbox.slug)
+    const url = sandboxTestDatabaseUrl(env)
+    return {
+      app,
+      environment,
+      sandbox,
+      projectName,
+      projectDir: path.resolve(root),
+      compose: composeArgs(root, projectName, WT_COMPOSE_FILE),
+      env: { ...hostEnv, ...env, DATABASE_URL: url, DATABASE_URL_TEST: url },
+      testDatabaseUrl: url,
+    }
+  }
   const projectName = environmentProject(app.name, environment)
   return {
     app,
     environment,
+    sandbox: null,
     projectName,
     projectDir: path.resolve(root),
     compose: composeArgs(root, projectName, environment === MAIN_ENVIRONMENT ? COMPOSE_FILE : SLOT_COMPOSE_FILE),

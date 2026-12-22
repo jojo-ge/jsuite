@@ -84,6 +84,25 @@ host at base + 10n, and the main stack's Caddy serves it at
 is up. The runners work on the checkout they are run in: inside a slot, on
 that slot's stack and that slot's locks. There is no slot dashboard.
 
+## Sandboxes
+
+A sandbox is a ticket's checkout: a git worktree at `.worktrees/<slug>/` of the
+main checkout or a slot, with a sleeping `app` container and its own test
+database under the project `stubapp-wt-<slug>`. It publishes no host port and
+serves no app.
+
+```bash
+./stubapp wt-create my-branch --from main    # a ticket's sandbox
+./stubapp wt-create pool-1 --detach          # a pooled one, switched with wt-switch inside it
+./stubapp wt-list                            # this checkout's sandboxes
+./stubapp wt-sync                            # inside one: the container install, from its lockfile
+./stubapp slot destroy-sandbox 0 my-branch --yes --force   # one teardown, in any state
+./stubapp wt-nuke                            # every sandbox this checkout cut
+```
+
+Run its suites from inside it: they exec into its container. See `CLAUDE.md`'s
+Sandboxes section.
+
 ## The example: notes over the API
 
 The app starts with one resource, a `note`: a title, a body, a created time

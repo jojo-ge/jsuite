@@ -200,6 +200,7 @@ describe('runWatchedInApp', () => {
   const ctx = (): StackContext => ({
     app: { name: 'brain', portBase: 21000 },
     environment: 0,
+    sandbox: null,
     projectName: 'brain',
     projectDir: dir,
     compose: ['compose', '-p', 'brain'],

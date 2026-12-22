@@ -53,7 +53,7 @@ async function repoWith({ os: dockerOs = 'OrbStack', psLines = [] as string[] } 
   scratch.push(dir)
   const base = await freeBase()
   fs.cpSync(path.join(root, 'bin'), path.join(dir, 'bin'), { recursive: true, filter: src => !src.includes('__tests__') })
-  for (const f of ['package.json', COMPOSE_FILE, SLOT_COMPOSE_FILE, CADDYFILE, '.env.example', 'pnpm-lock.yaml'])
+  for (const f of ['package.json', COMPOSE_FILE, SLOT_COMPOSE_FILE, CADDYFILE, '.env.example', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'])
     fs.copyFileSync(path.join(root, f), path.join(dir, f))
   fs.writeFileSync(path.join(dir, 'app.json'), JSON.stringify({ name: 'brain', portBase: base }))
   fs.writeFileSync(path.join(dir, '.gitignore'), '.worktrees/\n.env\nnode_modules\n.fakes/\n')
@@ -331,7 +331,10 @@ describe('slot destroy', () => {
     expect(fs.existsSync(dir)).toBe(false)
     expect(fs.existsSync(path.join(repo.dir, '.worktrees', '.slots', 'slot-1'))).toBe(false)
     expect(git(repo.dir, 'branch', '--list', 'feature')).toContain('feature')
+    // The first reads are the slot's sandboxes (none here), which go with it.
     expect(lines(repo.docker).filter(l => !l.startsWith('  '))).toEqual([
+      expect.stringMatching(/^ps -a --filter label=com\.docker\.compose\.project --format /),
+      expect.stringMatching(/^volume ls --filter label=com\.docker\.compose\.project --format /),
       `compose -p brain-slot-1 -f ${dir}/docker-compose.slot.yml --project-directory ${dir} down -v --remove-orphans`,
       'ps -aq --filter label=com.docker.compose.project=brain-slot-1',
       'network ls -q --filter label=com.docker.compose.project=brain-slot-1',

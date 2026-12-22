@@ -1,8 +1,9 @@
 // The stacks' files as they are committed: docker-compose.yml, the slot's
-// docker-compose.slot.yml and the Caddyfile. No host port is a literal in any
-// of them, the project and the OrbStack claim are named after the app, only
-// the four services are in the main stack, and each slot's name is routed by
-// the main stack's Caddy.
+// docker-compose.slot.yml, the sandbox's docker-compose.wt.yml and the
+// Caddyfile. No host port is a literal in any of them, and a sandbox publishes
+// none at all; the project and the OrbStack claim are named after the app,
+// only the four services are in the main stack, and each slot's name is routed
+// by the main stack's Caddy.
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { appNames, environmentHost, readAppFile, SERVICES } from '../app.js'
 import { SLOT_COMPOSE_FILE, SLOT_NUMBERS, slotUpstreams, slotUpstreamVar } from '../slot.js'
 import { CADDYFILE, caddyfilePortProblems, COMPOSE_FILE, composePortProblems, composeProjectName } from '../stack.js'
+import { WT_COMPOSE_FILE } from '../wt.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
 const app = readAppFile(root)
@@ -40,6 +42,8 @@ function serviceBlocks(text: string): Record<string, string> {
 
 const services = serviceBlocks(compose)
 const slotServices = serviceBlocks(slotCompose)
+const wtCompose = fs.readFileSync(path.join(root, WT_COMPOSE_FILE), 'utf8')
+const wtServices = serviceBlocks(wtCompose)
 
 describe('docker-compose.yml', () => {
   it('names its project after the app, in the file', () => {
@@ -110,9 +114,31 @@ describe('docker-compose.slot.yml', () => {
   })
 })
 
+describe('docker-compose.wt.yml', () => {
+  it('holds a sandbox\'s test database and the runners\' sleeping container, and nothing else', () => {
+    expect(Object.keys(wtServices).sort()).toEqual(['app', 'db-test'])
+    expect(wtServices.app).toMatch(/^\s*command: sleep infinity$/m)
+  })
+
+  it('publishes no host port at all', () => {
+    expect(wtCompose).not.toMatch(/^\s*(?:ports|expose):/m)
+  })
+
+  it('names no project of its own, and carries no OrbStack label: the runner names it <app>-wt-<slug>', () => {
+    expect(composeProjectName(wtCompose)).toBeNull()
+    expect(wtCompose).not.toMatch(/dev\.orbstack\./)
+  })
+
+  it('names its test database after the app, as the main stack does, and hands the runners it inside the network', () => {
+    for (const key of ['USER', 'PASSWORD', 'DB'])
+      expect(wtServices['db-test']!.split('\n')).toContain(`      POSTGRES_${key}: \${POSTGRES_TEST_${key}}`)
+    expect(wtServices.app).toContain('DATABASE_URL_TEST: postgresql://${POSTGRES_TEST_USER}:${POSTGRES_TEST_PASSWORD}@db-test:5432/${POSTGRES_TEST_DB}')
+  })
+})
+
 describe('every compose file\'s ports', () => {
   it('are each a variable the service table names, the slot\'s file among them', () => {
-    expect(composeFiles).toEqual(expect.arrayContaining([COMPOSE_FILE, SLOT_COMPOSE_FILE]))
+    expect(composeFiles).toEqual(expect.arrayContaining([COMPOSE_FILE, SLOT_COMPOSE_FILE, WT_COMPOSE_FILE]))
     for (const file of composeFiles)
       expect(composePortProblems(fs.readFileSync(path.join(root, file), 'utf8')), file).toEqual([])
   })

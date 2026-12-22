@@ -68,17 +68,54 @@ export function devLogFile(mainRoot: string, n: number): string {
   return path.join(slotStateDir(mainRoot, n), 'dev.log')
 }
 
+const SLOT_LIKE = /^slot-\d+$/
+
 /**
- * Which environment the checkout at `root` is, and the main checkout it
- * belongs to: a slot's checkout is `<main>/.worktrees/slot-<n>`, and any
- * other checkout is the main stack's. Decided from the path alone, so
- * docker.ts can say it without asking git.
+ * Whether an entry of `.worktrees/` is a sandbox's directory: anything but a
+ * dot-name (`.slots/`, `.DS_Store`) and a name of the form `slot-<n>`, a
+ * slot's or one that would read as a slot's.
  */
-export function checkoutEnvironment(root: string): { environment: number, mainRoot: string } {
-  const dir = path.resolve(root)
+export function isSandboxDirName(name: string): boolean {
+  return !!name && !name.startsWith('.') && !SLOT_LIKE.test(name)
+}
+
+/** A sandbox: its directory's name under `.worktrees/`, and the checkout that cut it (the main checkout or a slot). */
+export interface SandboxOf {
+  slug: string
+  home: string
+}
+
+/** Which environment a checkout is, the main checkout it belongs to, and, for a sandbox, which one it is. */
+export interface CheckoutEnvironment {
+  environment: number
+  mainRoot: string
+  sandbox: SandboxOf | null
+}
+
+/** The main stack or a slot: `<main>/.worktrees/slot-<n>` is slot n, any other checkout the main stack. */
+function slotOrMain(dir: string): { environment: number, mainRoot: string } {
   const parent = path.dirname(dir)
   const n = path.basename(parent) === WORKTREES_DIR ? parseSlotDirName(path.basename(dir)) : null
   return n === null ? { environment: 0, mainRoot: dir } : { environment: n, mainRoot: path.dirname(parent) }
+}
+
+/**
+ * Which environment the checkout at `root` is, and the main checkout it
+ * belongs to: a slot's checkout is `<main>/.worktrees/slot-<n>`; a sandbox is
+ * `<home>/.worktrees/<slug>`, cut in the main checkout or in a slot, and is
+ * its home's environment, so its runs take its home's lock; any other
+ * checkout is the main stack's. Decided from the path alone, so docker.ts can
+ * say it without asking git, and a half-made sandbox reads as one too.
+ */
+export function checkoutEnvironment(root: string): CheckoutEnvironment {
+  const dir = path.resolve(root)
+  const parent = path.dirname(dir)
+  const name = path.basename(dir)
+  if (path.basename(parent) === WORKTREES_DIR && isSandboxDirName(name)) {
+    const home = path.dirname(parent)
+    return { ...slotOrMain(home), sandbox: { slug: name, home } }
+  }
+  return { ...slotOrMain(dir), sandbox: null }
 }
 
 /** The Caddy variable that names slot n's upstream: `SLOT_1_UPSTREAM`. */

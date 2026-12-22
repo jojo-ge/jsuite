@@ -138,6 +138,14 @@ describe('installVerdictMessage', () => {
     expect(installVerdictMessage('mismatch', slot)).toContain('`./brain slot sync 3`')
     expect(syncCommand(MAIN)).toContain('docker compose -p brain exec app pnpm install')
   })
+
+  it('names wt-sync, run inside the sandbox, in a sandbox: a slot\'s too, whose own sync is the slot\'s', () => {
+    for (const dir of ['/code/brain/.worktrees/tick-4', '/code/brain/.worktrees/slot-3/.worktrees/tick-4']) {
+      const sandbox = checkoutStackContext(dir, { name: 'brain', portBase: 21000 }, '', {})
+      expect(syncCommand(sandbox), dir).toBe('`./brain wt-sync`, from inside the sandbox')
+      expect(installVerdictMessage('mismatch', sandbox), dir).toContain('Stopped before the run; nothing was synced. Run `./brain wt-sync`')
+    }
+  })
 })
 
 describe('installRefusal, over a stubbed docker', () => {
