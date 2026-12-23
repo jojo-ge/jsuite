@@ -29,6 +29,8 @@ interface FakeDocker {
   leftover?: string
   /** `docker rm`'s exit status. */
   rmStatus?: number
+  /** The exit status of `docker compose … <subcommand>`, by subcommand: `up`, `down`. */
+  composeStatus?: Record<string, number>
 }
 
 function repoWith(docker: FakeDocker, { portBase = 25600, files = {} }: { portBase?: number, files?: Record<string, string> } = {}): Repo {
@@ -56,6 +58,7 @@ function repoWith(docker: FakeDocker, { portBase = 25600, files = {} }: { portBa
     'fi',
     `[ "$1" = ps ] && echo '${docker.leftover ?? ''}'`,
     `[ "$1" = rm ] && exit ${docker.rmStatus ?? 0}`,
+    ...Object.entries(docker.composeStatus ?? {}).map(([sub, status]) => `[ "$1" = compose ] && case " $* " in *" ${sub} "*) exit ${status};; esac`),
     'exit 0',
   ].join('\n'))
   fs.chmodSync(path.join(fakes, 'docker'), 0o755)
@@ -218,9 +221,10 @@ describe('nuke', () => {
     const removed = repoWith({ os: 'OrbStack', leftover: 'c1' })
     expect((await run(removed, 'nuke', ['--yes'])).status).toBe(0)
     expect(calls(removed)).toContain('rm -f c1')
-    const stuck = repoWith({ os: 'OrbStack', leftover: 'c1', rmStatus: 1 })
+    const stuck = repoWith({ os: 'OrbStack', leftover: 'c1', rmStatus: 5 })
     const result = await run(stuck, 'nuke', ['--yes'])
-    expect(result.status).not.toBe(0)
+    expect(result.status).toBe(5)
+    expect(result.stderr.trim().split('\n')).toEqual(['nuke: some of brain\'s leftovers could not be removed; see above.'])
     expect(result.stdout).not.toContain('is gone')
   })
 
@@ -231,11 +235,55 @@ describe('nuke', () => {
       expect(call).toMatch(/(-p brain |project=brain$)/)
   })
 
-  it('removes nothing without a "yes" when there is no terminal to ask in', async () => {
+  it('removes nothing without a "yes" when there is no terminal to ask in, refused in confirmRemoval\'s own words', async () => {
     const repo = repoWith({ os: 'OrbStack' })
     const result = await run(repo, 'nuke')
     expect(result.status).toBe(2)
-    expect(result.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^nuke: .*pass --yes/)])
+    expect(result.stderr.trim().split('\n')).toEqual(['nuke: removing brain\'s containers and volumes needs a "yes": pass --yes when there is no terminal to ask in.'])
     expect(calls(repo)).toEqual([])
+  })
+
+  it('refuses an argument it does not take with exit 2, and runs nothing', async () => {
+    const repo = repoWith({ os: 'OrbStack' })
+    const result = await run(repo, 'nuke', ['--yes', '--all'])
+    expect(result.status).toBe(2)
+    expect(result.stderr.trim().split('\n')).toEqual(['nuke: takes no arguments but --yes; got --all.'])
+    expect(calls(repo)).toEqual([])
+  })
+
+  it('still looks for leftovers when compose down fails, then exits with compose\'s status in one line', async () => {
+    const repo = repoWith({ os: 'OrbStack', composeStatus: { down: 4 } })
+    const result = await run(repo, 'nuke', ['--yes'])
+    expect(result.status).toBe(4)
+    expect(result.stderr.trim().split('\n')).toEqual([`nuke: \`docker compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} down -v --remove-orphans\` exited 4.`])
+    expect(calls(repo)).toContain('volume ls -q --filter label=com.docker.compose.project=brain')
+    expect(result.stdout).not.toContain('is gone')
+  })
+})
+
+// The main stack's commands are the stack commands' too: one way to refuse
+// and one way to spawn (stack-commands.ts), so an edit to either reaches every
+// command at once.
+describe('the main stack\'s commands refuse and spawn as the other stack commands do', () => {
+  it('a failed compose step in up is refused by stack-commands\' run, as in slot up <n>, with compose\'s status', async () => {
+    const repo = repoWith({ os: 'OrbStack', composeStatus: { up: 3 } })
+    const result = await run(repo, 'up')
+    expect(result.status).toBe(3)
+    expect(result.stderr.trim().split('\n')).toEqual([`slot up: \`docker compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} up -d --wait\` exited 3.`])
+    expect(result.stdout).not.toContain('Waiting for the app')
+  })
+
+  it('a failed compose stop in slot down 0 is refused the same way, with compose\'s status', async () => {
+    const repo = repoWith({ os: 'OrbStack', composeStatus: { stop: 6 } })
+    const result = await run(repo, 'slot', ['down', '0'])
+    expect(result.status).toBe(6)
+    expect(result.stderr.trim().split('\n')).toEqual([`slot down: \`docker compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} stop\` exited 6.`])
+  })
+
+  it('main-stack.ts keeps no spawn helper or refusal printer of its own', () => {
+    const source = fs.readFileSync(path.join(root, 'bin', 'lib', 'main-stack.ts'), 'utf8')
+    expect(source).not.toMatch(/node:child_process/)
+    expect(source).not.toMatch(/console\.error|function refuse\b|orbstackProblem/)
+    expect(source).toMatch(/from '\.\/stack-commands\.js'/)
   })
 })

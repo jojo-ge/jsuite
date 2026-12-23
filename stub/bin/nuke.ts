@@ -11,16 +11,16 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { nukeMainStack } from './lib/main-stack.js'
 import { checkoutEnvironment } from './lib/slot.js'
+import { Refusal, runCommand } from './lib/stack-commands.js'
 
-const root = fileURLToPath(new URL('..', import.meta.url))
-const { environment, sandbox } = checkoutEnvironment(root)
-if (sandbox) {
-  console.error(`nuke: this checkout is the sandbox ${sandbox.slug}, and nuke removes the main stack. To remove the sandbox, run \`slot destroy-sandbox ${environment} ${sandbox.slug}\`.`)
-  process.exit(2)
-}
-if (environment !== 0) {
-  console.error(`nuke: this checkout is slot ${environment}, and nuke removes the main stack. To remove the slot, run \`slot destroy ${environment}\`.`)
-  process.exit(2)
-}
-
-process.exit(await nukeMainStack(root, process.argv.slice(2)))
+// A refusal, a failed step, or a bad app.json (which throws its own one line)
+// is printed and exited with by runCommand.
+await runCommand('nuke', async () => {
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const { environment, sandbox } = checkoutEnvironment(root)
+  if (sandbox)
+    throw new Refusal(`this checkout is the sandbox ${sandbox.slug}, and nuke removes the main stack. To remove the sandbox, run \`slot destroy-sandbox ${environment} ${sandbox.slug}\`.`, 2)
+  if (environment !== 0)
+    throw new Refusal(`this checkout is slot ${environment}, and nuke removes the main stack. To remove the slot, run \`slot destroy ${environment}\`.`, 2)
+  await nukeMainStack(root, process.argv.slice(2))
+})

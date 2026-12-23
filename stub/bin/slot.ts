@@ -456,8 +456,10 @@ async function main(): Promise<number> {
       return 0
     case 'up': {
       const n = onlySlotArg(true)
-      if (n === 0)
-        return upMainStack(mainRoot, 'slot up')
+      if (n === 0) {
+        await upMainStack(mainRoot)
+        return 0
+      }
       existingSlot(n)
       refuseUnlessOrbStack(mainRoot)
       stackUp(slotStack(n))
@@ -466,8 +468,10 @@ async function main(): Promise<number> {
     }
     case 'down': {
       const n = onlySlotArg(true)
-      if (n === 0)
-        return downMainStack(mainRoot, 'slot down')
+      if (n === 0) {
+        downMainStack(mainRoot)
+        return 0
+      }
       existingSlot(n)
       await devStop(n)
       const s = slotStack(n)
