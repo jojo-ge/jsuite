@@ -39,6 +39,7 @@ the directory you are in. `./stubapp` alone lists the commands. Scripts in
 | Stop it, data kept | `./stubapp slot down 0` |
 | Remove it with its volumes | `./stubapp nuke` |
 | Every environment: branch, containers, dev server, address | `./stubapp slot list [--json]` |
+| The environments as jTicket's Fleet page reads them, with the actions valid now | `./stubapp fleet state` (jTicket calls `node_modules/.bin/tsx bin/fleet.ts state`) |
 | Make slot n (1 to 4) on a branch, then install, start, migrate, seed and serve it | `./stubapp slot create [n] [branch]` |
 | Start or stop a slot's stack and dev server | `./stubapp slot up <n>`, `./stubapp slot down <n>` |
 | A slot's host dev server alone | `./stubapp slot dev-start\|dev-stop\|dev-restart <n>` |
@@ -118,6 +119,14 @@ After a change to app.json, `./stubapp env <n>` inside slot n rewrites its
 each environment with the sandboxes cut in it, from one `docker ps` and one
 `docker volume ls`. `./stubapp slot list --json` prints it for other tooling,
 and `wt-list` prints its home's slice of the same read (`readSandboxes`).
+
+**jTicket's Fleet page reads the same state** through
+[bin/fleet.ts](bin/fleet.ts) `state`, which maps `readEnvironments` into
+jTicket's Fleet contract ([bin/lib/fleet.ts](bin/lib/fleet.ts)): the main
+checkout, the slots (a free one as a place to create), the sandboxes as their
+children, and only the actions valid now, each id named after the `slot`
+command it stands for. jTicket polls it every few seconds, so its record calls tsx directly,
+not `./stubapp`.
 
 **Never `pnpm install` on the host inside a checkout another stack runs from.**
 The `app` container's `node_modules` rides on the same directory, and a host

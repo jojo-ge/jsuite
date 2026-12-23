@@ -1,0 +1,253 @@
+import type { AppFile } from './app.js'
+import type { EnvironmentStatus, SandboxStatus, StatusProbes } from './slot-status.js'
+import { environmentProject, environmentUrl, portsFor, readAppFile } from './app.js'
+import { devLogFile } from './slot.js'
+import { readEnvironments, REAL_PROBES } from './slot-status.js'
+
+/**
+ * The app's environments in jTicket's Fleet contract
+ * (`GET http://localhost:43000/api/fleet/contract`), for `bin/fleet.ts
+ * state`: the main checkout, slots 1 to 4 (a free one as a place with
+ * nothing in it yet) and each one's sandboxes as its children, each with its
+ * branch, status, services, log sources and the actions valid right now.
+ *
+ * It is read with `readEnvironments`, the reader `slot list` prints, so Fleet
+ * and the terminal never disagree. Everything here is pure but
+ * `readFleetState`, which reads.
+ *
+ * An action's id names the `slot` command it stands for (`slot up <n>`,
+ * `slot destroy-sandbox <n> <slug>`).
+ */
+
+export type FleetStatus = 'up' | 'partial' | 'down' | 'free' | 'unknown'
+
+export interface FleetParam {
+  name: string
+  label: string
+  type: 'text' | 'branch' | 'boolean'
+  required?: boolean
+  default?: boolean
+  help?: string
+}
+
+export interface FleetAction {
+  id: string
+  label: string
+  danger?: boolean
+  confirm?: string
+  params?: FleetParam[]
+}
+
+export type FleetLog
+  = | { id: string, label: string, kind: 'file', path: string }
+    | { id: string, label: string, kind: 'compose', project: string, service?: string }
+
+export interface FleetEnvironment {
+  id: string
+  name: string
+  kind: 'main' | 'slot' | 'sandbox' | 'leftover'
+  exists: boolean
+  dir: string
+  branch: string
+  dirty?: number
+  status: FleetStatus
+  summary: string
+  url: string
+  facts: { label: string, value: string }[]
+  services: { name: string, state: string, detail: string }[]
+  logs: FleetLog[]
+  actions: FleetAction[]
+  children?: FleetEnvironment[]
+}
+
+/** Environment n's id: `main`, or `slot-<n>`. A sandbox's is its home's id, `/` and its slug. */
+function fleetEnvId(n: number): string {
+  return n === 0 ? 'main' : `slot-${n}`
+}
+
+type Services = EnvironmentStatus['services']
+
+const running = (services: Services, name: string): boolean => services.some(s => s.service === name && s.state === 'running')
+
+const upCount = (states: string[]): number => states.filter(s => s === 'running').length
+
+/** Up when every state is running, partial when some are, down when none is or there is nothing to run. */
+function fleetStatusOf(states: string[]): FleetStatus {
+  const up = upCount(states)
+  return up && up === states.length ? 'up' : up ? 'partial' : 'down'
+}
+
+/** "2 of 3 containers up", or "no containers". */
+function containersSummary(services: Services, none = 'no containers'): string {
+  if (!services.length)
+    return none
+  return `${upCount(services.map(s => s.state))} of ${services.length} container${services.length === 1 ? '' : 's'} up`
+}
+
+/** The services as the contract names their fields. */
+function fleetServices(services: Services): FleetEnvironment['services'] {
+  return services.map(s => ({ name: s.service, state: s.state, detail: s.status }))
+}
+
+/** A compose project's log, every service on one timeline. */
+function allContainersLog(project: string): FleetLog {
+  return { id: 'containers', label: 'all containers', kind: 'compose', project }
+}
+
+const FORCE: FleetParam = { name: 'force', label: 'Even with uncommitted work in it', type: 'boolean' }
+
+/**
+ * What can be done to an environment now. A stack that is all up offers no
+ * start and a stopped one no stop; migrate, seed and switch run in the `app`
+ * container against the database, so they wait for both to be running.
+ */
+export function environmentActions(e: EnvironmentStatus): FleetAction[] {
+  if (!e.exists) {
+    return [{
+      id: 'create',
+      label: 'Create',
+      params: [
+        { name: 'branch', label: 'Branch', type: 'branch', help: 'Left empty, the slot is detached: at the ref below when one is given, else at the main checkout\'s HEAD.' },
+        { name: 'from', label: 'Start a new branch from', type: 'branch', help: 'Only for a branch that does not exist yet.' },
+        { name: 'seed', label: 'Seed the dev database', type: 'boolean', default: true },
+      ],
+    }]
+  }
+  const up = upCount(e.services.map(s => s.state))
+  const anyUp = up > 0
+  const allUp = anyUp && up === e.services.length
+  const dbReady = running(e.services, 'app') && running(e.services, 'db')
+  const stack: FleetAction[] = [
+    ...(allUp ? [] : [{ id: 'up', label: 'Start stack' }]),
+    ...(anyUp || (e.n !== 0 && e.dev.running)
+      ? [{ id: 'down', label: 'Stop stack', confirm: e.n === 0 ? 'Stop the main stack? Its data is kept.' : `Stop ${e.name}'s containers and dev server? Its data is kept.` }]
+      : []),
+  ]
+  const database: FleetAction[] = dbReady
+    ? [
+        { id: 'migrate', label: 'Run migrations' },
+        { id: 'seed', label: 'Seed dev database', confirm: `Drop every table of ${e.name}'s dev database, migrate and seed it?` },
+      ]
+    : []
+  if (e.n === 0)
+    return [...stack, ...database]
+  return [
+    ...stack,
+    ...(e.dev.running
+      ? [{ id: 'dev-restart', label: 'Restart dev server' }, { id: 'dev-stop', label: 'Stop dev server' }]
+      : [{ id: 'dev-start', label: 'Start dev server' }]),
+    { id: 'sync', label: 'Sync dependencies' },
+    ...database,
+    ...(dbReady
+      ? [{
+          id: 'switch',
+          label: 'Switch branch',
+          confirm: `Switch ${e.name} to another branch? A project may live here: its integration branch is what the slot is on now.`,
+          params: [{ name: 'branch', label: 'Branch', type: 'branch', required: true } satisfies FleetParam],
+        }]
+      : []),
+    {
+      id: 'destroy',
+      label: 'Destroy slot',
+      danger: true,
+      confirm: `Destroy ${e.name}: its dev server, its databases, its worktree and every sandbox cut in it. Branches are kept. This cannot be undone.`,
+      params: [FORCE],
+    },
+  ]
+}
+
+function sandboxEnvironment(home: EnvironmentStatus, sb: SandboxStatus): FleetEnvironment {
+  return {
+    id: `${fleetEnvId(home.n)}/${sb.slug}`,
+    name: sb.slug,
+    kind: sb.dir ? 'sandbox' : 'leftover',
+    exists: true,
+    dir: sb.dir ?? '',
+    // A detached sandbox is on no branch, and jTicket joins environments by branch.
+    branch: sb.branch === null || sb.branch === 'detached' ? '' : sb.branch,
+    status: fleetStatusOf(sb.services.map(s => s.state)),
+    summary: [
+      sb.dir ? (sb.branch === null ? 'no git worktree' : '') : 'no directory, only Docker objects',
+      sb.branch === 'detached' ? 'detached' : '',
+      containersSummary(sb.services),
+    ].filter(Boolean).join(' · '),
+    url: '',
+    facts: [{ label: 'compose project', value: sb.project }],
+    services: fleetServices(sb.services),
+    logs: sb.services.length ? [allContainersLog(sb.project)] : [],
+    actions: [{
+      id: 'destroy-sandbox',
+      label: 'Destroy sandbox',
+      danger: true,
+      confirm: `Destroy the sandbox ${sb.slug}: its containers, its test database and its worktree. The branch is kept.`,
+      params: [FORCE],
+    }],
+  }
+}
+
+/** One environment of `readEnvironments` in the contract's shape; `mainRoot` places a slot's dev log. */
+function fleetEnvironment(app: AppFile, mainRoot: string, e: EnvironmentStatus): FleetEnvironment {
+  const id = fleetEnvId(e.n)
+  const ports = portsFor(app.portBase, e.n)
+  const url = environmentUrl(app.name, e.n)
+  const portFacts = Object.entries(ports).map(([service, port]) => ({ label: `${service} port`, value: String(port) }))
+  if (!e.exists) {
+    return {
+      id,
+      name: e.name,
+      kind: 'slot',
+      exists: false,
+      dir: e.dir,
+      branch: '',
+      status: 'free',
+      summary: `free: a second full checkout with its own databases and dev server, at ${url}`,
+      url: '',
+      facts: portFacts,
+      services: [],
+      logs: [],
+      actions: environmentActions(e),
+      children: [],
+    }
+  }
+  const project = environmentProject(app.name, e.n)
+  const devWord = e.n === 0 ? 'app' : 'dev'
+  const dev = e.dev.ready ? `${devWord} ready` : e.dev.running ? `${devWord} starting` : `${devWord} stopped`
+  const states = [...e.services.map(s => s.state), ...(e.n === 0 ? [] : [e.dev.running ? 'running' : 'stopped'])]
+  return {
+    id,
+    name: e.name,
+    kind: e.n === 0 ? 'main' : 'slot',
+    exists: true,
+    dir: e.dir,
+    // Detached, it is on no branch: jTicket joins environments by branch, so it gets none, and the commit's branches go in a fact.
+    branch: e.git && !e.git.detached ? e.git.branch : '',
+    ...(e.git ? { dirty: e.git.dirty } : {}),
+    status: fleetStatusOf(states),
+    summary: `${containersSummary(e.services, '0 containers up')} · ${dev}`,
+    url,
+    facts: [
+      ...portFacts,
+      ...(e.dev.pid ? [{ label: 'dev pid', value: String(e.dev.pid) }] : []),
+      ...(e.git?.detached ? [{ label: 'branch', value: e.git.branch }] : []),
+      ...(e.git ? [{ label: 'at', value: `${e.git.sha} ${e.git.subject}`.trim().slice(0, 80) }] : []),
+    ],
+    services: fleetServices(e.services),
+    logs: [
+      ...(e.n === 0 ? [] : [{ id: 'dev', label: 'dev server', kind: 'file' as const, path: devLogFile(mainRoot, e.n) }]),
+      ...(e.services.length ? [allContainersLog(project)] : []),
+      ...e.services.map(s => ({ id: `svc:${s.service}`, label: s.service, kind: 'compose' as const, project, service: s.service })),
+    ],
+    actions: environmentActions(e),
+    children: e.sandboxes.map(sb => sandboxEnvironment(e, sb)),
+  }
+}
+
+/** Pure. A whole `readEnvironments` read as the JSON `state` prints. */
+export function fleetState(app: AppFile, mainRoot: string, environments: EnvironmentStatus[]): { environments: FleetEnvironment[] } {
+  return { environments: environments.map(e => fleetEnvironment(app, mainRoot, e)) }
+}
+
+/** The fleet now: `readEnvironments` of the app at `mainRoot`, in the contract's shape. */
+export async function readFleetState(mainRoot: string, probes: StatusProbes = REAL_PROBES): Promise<{ environments: FleetEnvironment[] }> {
+  return fleetState(readAppFile(mainRoot), mainRoot, await readEnvironments(mainRoot, probes))
+}

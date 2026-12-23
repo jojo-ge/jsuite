@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { checkoutEnvironment, devLogFile, devPidFile, devServerEnv, parseSlotDirName, slotDir, slotProblem, slotStateDir, slotUpstreams, slotUpstreamVar } from '../slot.js'
-import { orphanHome, servicesByProject } from '../slot-status.js'
+import { orphanHome, parseGitStatus, servicesByProject } from '../slot-status.js'
 
 describe('slot names and paths', () => {
   it('reads a slot from its directory name, and nothing else as one', () => {
@@ -77,6 +77,24 @@ describe('servicesByProject', () => {
       { service: 'app', state: 'exited', status: 'Exited (0)' },
       { service: 'db', state: 'running', status: 'Up' },
     ])
+  })
+})
+
+describe('parseGitStatus', () => {
+  const oid = '2ef53c3a9d1b0c4e5f60718293a4b5c6d7e8f901'
+
+  it('reads the commit, the branch and one uncommitted file a line, untracked ones too', () => {
+    const out = `# branch.oid ${oid}\n# branch.head proj/PROJ-2\n# branch.upstream origin/proj/PROJ-2\n1 .M N... 100644 100644 100644 a b app.ts\n2 R. N... 100644 100644 100644 a b R100 new.ts\told.ts\n? notes.md\n`
+    expect(parseGitStatus(out)).toEqual({ oid, branch: 'proj/PROJ-2', dirty: 3 })
+  })
+
+  it('reads a detached checkout as no branch, and a clean one as nothing uncommitted', () => {
+    expect(parseGitStatus(`# branch.oid ${oid}\n# branch.head (detached)\n`)).toEqual({ oid, branch: '', dirty: 0 })
+  })
+
+  it('reads no commit before the first one, and nothing from a failed status', () => {
+    expect(parseGitStatus('# branch.oid (initial)\n# branch.head main\n? a.ts\n')).toBeNull()
+    expect(parseGitStatus('')).toBeNull()
   })
 })
 

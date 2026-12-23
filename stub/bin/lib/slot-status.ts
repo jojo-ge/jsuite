@@ -44,7 +44,8 @@ export interface EnvironmentStatus {
   url: string
   /** Each service of the table's host port. */
   ports: Record<string, number>
-  git: { branch: string, sha: string, subject: string, dirty: number } | null
+  /** `branch` is what to show; detached, it names the branches on the commit, and `detached` is true. */
+  git: { branch: string, detached: boolean, sha: string, subject: string, dirty: number } | null
   /** The project's containers, by compose service, sorted. */
   services: { service: string, state: string, status: string }[]
   /**
@@ -187,21 +188,39 @@ function sandboxesIn(app: string, home: { dir: string, dirs: string[], orphans: 
   })
 }
 
-/** What a checkout is on: its branch, or, detached, the branches on the same commit. */
-function currentBranch(git: StatusProbes['git'], dir: string): string {
-  const branch = git(dir, ['branch', '--show-current'])
-  if (branch)
-    return branch
+/** What a detached checkout is on: the branches on the same commit. */
+function detachedAt(git: StatusProbes['git'], dir: string): string {
   const at = git(dir, ['branch', '--points-at', 'HEAD', '--format=%(refname:short)']).split('\n').filter(b => b && !b.startsWith('('))
   return at.length ? `detached at ${at.slice(0, 3).join(', ')}${at.length > 3 ? `, +${at.length - 3}` : ''}` : 'detached'
 }
 
-function readGit(git: StatusProbes['git'], dir: string): EnvironmentStatus['git'] {
-  const sha = git(dir, ['rev-parse', '--short', 'HEAD'])
-  if (!sha)
+/** The `git status` arguments whose output carries the commit, the branch and one line per uncommitted file. */
+export const GIT_STATUS_ARGS = ['status', '--porcelain=v2', '--branch', '--no-ahead-behind']
+
+/**
+ * Pure. `GIT_STATUS_ARGS`'s output: the commit (null before the first one),
+ * the branch ('' when detached) and the count of uncommitted files.
+ */
+export function parseGitStatus(stdout: string): { oid: string, branch: string, dirty: number } | null {
+  const lines = stdout.split('\n').filter(Boolean)
+  const header = (key: string) => lines.find(l => l.startsWith(`# branch.${key} `))?.slice(`# branch.${key} `.length) ?? ''
+  const oid = header('oid')
+  if (!/^[0-9a-f]{7,}$/.test(oid))
     return null
-  const status = git(dir, ['status', '--porcelain'])
-  return { branch: currentBranch(git, dir), sha, subject: git(dir, ['log', '-1', '--format=%s']), dirty: status ? status.split('\n').length : 0 }
+  const head = header('head')
+  return { oid, branch: head === '(detached)' ? '' : head, dirty: lines.filter(l => !l.startsWith('#')).length }
+}
+
+/**
+ * A checkout's commit, branch (or, detached, the branches on its commit) and
+ * uncommitted files: one `git status` and one `git log`, as few spawns as
+ * the read can make, since jTicket's Fleet page polls it.
+ */
+function readGit(git: StatusProbes['git'], dir: string): EnvironmentStatus['git'] {
+  const status = parseGitStatus(git(dir, GIT_STATUS_ARGS))
+  if (!status)
+    return null
+  return { branch: status.branch || detachedAt(git, dir), detached: !status.branch, sha: status.oid.slice(0, 7), subject: git(dir, ['log', '-1', '--format=%s']), dirty: status.dirty }
 }
 
 /**

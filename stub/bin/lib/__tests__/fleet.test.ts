@@ -1,0 +1,236 @@
+import type { EnvironmentStatus, SandboxStatus, StatusProbes } from '../slot-status.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { environmentActions, fleetState, readFleetState } from '../fleet.js'
+import { devLogFile, slotDir } from '../slot.js'
+import { GIT_STATUS_ARGS, PS_ARGS, VOLUME_ARGS } from '../slot-status.js'
+
+const app = { name: 'brain', portBase: 21000 }
+const mainRoot = '/repo/brain'
+
+const UP = [
+  { service: 'app', state: 'running', status: 'Up 2 hours' },
+  { service: 'db', state: 'running', status: 'Up 2 hours (healthy)' },
+  { service: 'db-test', state: 'running', status: 'Up 2 hours (healthy)' },
+]
+const STOPPED = UP.map(s => ({ ...s, state: 'exited', status: 'Exited (0) 3 minutes ago' }))
+
+/** One environment as `readEnvironments` gives it: slot n, made, its stack up and its dev server ready. */
+function env(n: number, over: Partial<EnvironmentStatus> = {}): EnvironmentStatus {
+  return {
+    n,
+    name: n === 0 ? 'main' : `slot ${n}`,
+    dir: n === 0 ? mainRoot : slotDir(mainRoot, n),
+    exists: true,
+    project: n === 0 ? 'brain' : `brain-slot-${n}`,
+    url: n === 0 ? 'https://brain.local' : `https://wt${n}.brain.local`,
+    ports: {},
+    git: { branch: n === 0 ? 'main' : `proj/PROJ-${n}`, detached: false, sha: 'abc1234', subject: 'A commit', dirty: 0 },
+    services: n === 0 ? [...UP, { service: 'caddy', state: 'running', status: 'Up 2 hours' }] : UP,
+    dev: n === 0 ? { running: true, ready: true, pid: null } : { running: true, ready: true, pid: 4242 },
+    sandboxes: [],
+    ...over,
+  }
+}
+
+function free(n: number): EnvironmentStatus {
+  return env(n, { exists: false, git: null, services: [], dev: { running: false, ready: false, pid: null } })
+}
+
+function sandbox(slug: string, over: Partial<SandboxStatus> = {}): SandboxStatus {
+  return {
+    slug,
+    dir: path.join(mainRoot, '.worktrees', 'slot-1', '.worktrees', slug),
+    project: `brain-wt-${slug}`,
+    branch: `tick/${slug}`,
+    services: [{ service: 'app', state: 'running', status: 'Up' }, { service: 'db-test', state: 'running', status: 'Up' }],
+    ...over,
+  }
+}
+
+const ids = (actions: { id: string }[]): string[] => actions.map(a => a.id)
+
+describe('fleetState', () => {
+  const state = fleetState(app, mainRoot, [
+    env(0),
+    env(1, { sandboxes: [sandbox('tick-7'), sandbox('tick-8', { dir: null, branch: null, services: [] })] }),
+    env(2),
+    free(3),
+    free(4),
+  ])
+  const [main, slot1, , slot3] = state.environments
+
+  it('lists the main checkout and slots 1 to 4, each slot\'s sandboxes as its children', () => {
+    expect(state.environments.map(e => [e.id, e.kind, e.exists, e.status])).toEqual([
+      ['main', 'main', true, 'up'],
+      ['slot-1', 'slot', true, 'up'],
+      ['slot-2', 'slot', true, 'up'],
+      ['slot-3', 'slot', false, 'free'],
+      ['slot-4', 'slot', false, 'free'],
+    ])
+    expect(slot1!.children!.map(c => [c.id, c.kind, c.branch, c.status])).toEqual([
+      ['slot-1/tick-7', 'sandbox', 'tick/tick-7', 'up'],
+      ['slot-1/tick-8', 'leftover', '', 'down'],
+    ])
+    expect(slot1!.children!.every(c => c.children === undefined)).toBe(true)
+  })
+
+  it('gives each environment its branch, status and services', () => {
+    expect(slot1).toMatchObject({ branch: 'proj/PROJ-1', dirty: 0, dir: slotDir(mainRoot, 1), summary: '3 of 3 containers up · dev ready' })
+    expect(slot1!.services).toEqual(UP.map(s => ({ name: s.service, state: s.state, detail: s.status })))
+    expect(main!.summary).toBe('4 of 4 containers up · app ready')
+  })
+
+  it('gives a detached checkout no branch, and names the branches on its commit in a fact', () => {
+    const detached = fleetState(app, mainRoot, [env(1, { git: { branch: 'detached at main, tick/TICK-7', detached: true, sha: 'abc1234', subject: 'A commit', dirty: 2 } })]).environments[0]!
+    expect(detached).toMatchObject({ branch: '', dirty: 2 })
+    expect(detached.facts.slice(3)).toEqual([
+      { label: 'dev pid', value: '4242' },
+      { label: 'branch', value: 'detached at main, tick/TICK-7' },
+      { label: 'at', value: 'abc1234 A commit' },
+    ])
+    const sb = fleetState(app, mainRoot, [env(1, { sandboxes: [sandbox('pool-1', { branch: 'detached' })] })]).environments[0]!.children![0]!
+    expect(sb).toMatchObject({ branch: '', summary: 'detached · 2 of 2 containers up' })
+  })
+
+  it('says how the dev server and the containers stand', () => {
+    const summary = (over: Partial<EnvironmentStatus>, n = 1) => fleetState(app, mainRoot, [env(n, over)]).environments[0]!.summary
+    expect(summary({ dev: { running: true, ready: false, pid: 4242 } })).toBe('3 of 3 containers up · dev starting')
+    expect(summary({ services: STOPPED, dev: { running: false, ready: false, pid: null } })).toBe('0 of 3 containers up · dev stopped')
+    expect(summary({ services: [UP[1]!] })).toBe('1 of 1 container up · dev ready')
+    expect(summary({ services: [], dev: { running: false, ready: false, pid: null } }, 0)).toBe('0 containers up · app stopped')
+    const sandboxes = fleetState(app, mainRoot, [env(1, { sandboxes: [sandbox('a', { branch: null }), sandbox('b', { dir: null, branch: null, services: [] })] })]).environments[0]!.children!
+    expect(sandboxes.map(s => s.summary)).toEqual(['no git worktree · 2 of 2 containers up', 'no directory, only Docker objects · no containers'])
+    expect(fleetState(app, mainRoot, [env(0)]).environments[0]!.facts.map(f => f.label)).toEqual(['app port', 'db port', 'dbTest port', 'at'])
+  })
+
+  it('takes ports and .local names from the app file', () => {
+    expect(main!.url).toBe('https://brain.local')
+    expect(slot1!.url).toBe('https://wt1.brain.local')
+    expect(slot1!.facts.slice(0, 3)).toEqual([
+      { label: 'app port', value: '21010' },
+      { label: 'db port', value: '21011' },
+      { label: 'dbTest port', value: '21012' },
+    ])
+    const other = fleetState({ name: 'notes', portBase: 23400 }, mainRoot, [env(2)]).environments[0]!
+    expect(other.url).toBe('https://wt2.notes.local')
+    expect(other.facts[0]).toEqual({ label: 'app port', value: '23420' })
+    expect(other.logs.find(l => l.id === 'containers')).toMatchObject({ project: 'notes-slot-2' })
+  })
+
+  it('lists the log sources: the main stack\'s containers and each service, a slot\'s dev log too, a sandbox\'s containers, none for a free slot', () => {
+    expect(main!.logs).toEqual([
+      { id: 'containers', label: 'all containers', kind: 'compose', project: 'brain' },
+      ...['app', 'db', 'db-test', 'caddy'].map(s => ({ id: `svc:${s}`, label: s, kind: 'compose', project: 'brain', service: s })),
+    ])
+    expect(slot1!.logs.map(l => l.id)).toEqual(['dev', 'containers', 'svc:app', 'svc:db', 'svc:db-test'])
+    expect(slot1!.logs[0]).toEqual({ id: 'dev', label: 'dev server', kind: 'file', path: devLogFile(mainRoot, 1) })
+    expect(slot1!.children![0]!.logs).toEqual([{ id: 'containers', label: 'all containers', kind: 'compose', project: 'brain-wt-tick-7' }])
+    expect(slot1!.children![1]!.logs).toEqual([])
+    expect(slot3!.logs).toEqual([])
+  })
+
+  it('offers a free slot only create, with a branch, a ref to start from and whether to seed', () => {
+    expect(slot3!.actions).toEqual([{
+      id: 'create',
+      label: 'Create',
+      params: [
+        expect.objectContaining({ name: 'branch', type: 'branch' }),
+        expect.objectContaining({ name: 'from', type: 'branch' }),
+        expect.objectContaining({ name: 'seed', type: 'boolean', default: true }),
+      ],
+    }])
+  })
+})
+
+describe('environmentActions', () => {
+  it('offers a running slot stop, not start, and the dev server\'s restart and stop', () => {
+    expect(ids(environmentActions(env(1)))).toEqual(['down', 'dev-restart', 'dev-stop', 'sync', 'migrate', 'seed', 'switch', 'destroy'])
+  })
+
+  it('offers a stopped stack start and not stop, and nothing that needs its database', () => {
+    const stopped = env(1, { services: STOPPED, dev: { running: false, ready: false, pid: null } })
+    expect(ids(environmentActions(stopped))).toEqual(['up', 'dev-start', 'sync', 'destroy'])
+    const never = env(2, { services: [], dev: { running: false, ready: false, pid: null } })
+    expect(ids(environmentActions(never))).toEqual(['up', 'dev-start', 'sync', 'destroy'])
+  })
+
+  it('offers a half-up stack both start and stop', () => {
+    const half = env(1, { services: [UP[0]!, STOPPED[1]!, UP[2]!], dev: { running: false, ready: false, pid: null } })
+    expect(ids(environmentActions(half))).toEqual(['up', 'down', 'dev-start', 'sync', 'destroy'])
+  })
+
+  it('offers stop while only the dev server runs', () => {
+    expect(ids(environmentActions(env(1, { services: STOPPED })))).toEqual(['up', 'down', 'dev-restart', 'dev-stop', 'sync', 'destroy'])
+  })
+
+  it('offers the main stack start or stop, and migrate and seed while its app and database run', () => {
+    expect(ids(environmentActions(env(0)))).toEqual(['down', 'migrate', 'seed'])
+    expect(ids(environmentActions(env(0, { services: STOPPED })))).toEqual(['up'])
+    expect(ids(environmentActions(env(0, { services: [] })))).toEqual(['up'])
+  })
+
+  it('marks every destroy dangerous, asks first, and offers force', () => {
+    const state = fleetState(app, mainRoot, [env(1, { sandboxes: [sandbox('tick-7')] })])
+    const slot = state.environments[0]!
+    const destroys = [slot.actions.find(a => a.id === 'destroy')!, slot.children![0]!.actions.find(a => a.id === 'destroy-sandbox')!]
+    for (const action of destroys) {
+      expect(action.danger).toBe(true)
+      expect(action.confirm).toMatch(/^Destroy /)
+      expect(action.params).toEqual([{ name: 'force', label: 'Even with uncommitted work in it', type: 'boolean' }])
+    }
+    expect(slot.actions.filter(a => a.danger).map(a => a.id)).toEqual(['destroy'])
+  })
+})
+
+describe('readFleetState', () => {
+  let root = ''
+  afterEach(() => {
+    if (root)
+      fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('reads through readEnvironments, with the app file\'s ports and names', async () => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-')))
+    fs.writeFileSync(path.join(root, 'app.json'), JSON.stringify({ name: 'notes', portBase: 23400 }))
+    fs.mkdirSync(path.join(slotDir(root, 2), '.worktrees', 'tick-9'), { recursive: true })
+    const asked: string[][] = []
+    const probes: StatusProbes = {
+      docker: (args) => {
+        asked.push(args)
+        const out = args === PS_ARGS
+          ? ['notes\tdb\trunning\tUp', 'notes-slot-2\tdb\texited\tExited (0)', 'notes-wt-tick-9\tdb-test\trunning\tUp', 'other\tdb\trunning\tUp'].join('\n')
+          : ''
+        return { status: 0, stdout: out, stderr: '' }
+      },
+      git: (dir, args) => {
+        if (args[0] === 'rev-parse' && args[1] === '--show-toplevel')
+          return fs.realpathSync(dir)
+        if (args === GIT_STATUS_ARGS)
+          return `# branch.oid abc1234def5678\n# branch.head ${dir === root ? 'main' : 'proj/PROJ-2'}\n? stray.md\n`
+        if (args[0] === 'branch' && args[1] === '--show-current')
+          return dir.endsWith('tick-9') ? 'tick/9' : ''
+        return ''
+      },
+      portOpen: async () => false,
+      pidAlive: () => false,
+    }
+    const { environments } = await readFleetState(root, probes)
+    expect(asked).toEqual([PS_ARGS, VOLUME_ARGS])
+    expect(environments.map(e => [e.id, e.exists, e.branch, e.dirty, e.status])).toEqual([
+      ['main', true, 'main', 1, 'up'],
+      ['slot-1', false, '', undefined, 'free'],
+      ['slot-2', true, 'proj/PROJ-2', 1, 'down'],
+      ['slot-3', false, '', undefined, 'free'],
+      ['slot-4', false, '', undefined, 'free'],
+    ])
+    const slot2 = environments[2]!
+    expect(slot2.url).toBe('https://wt2.notes.local')
+    expect(slot2.facts[0]).toEqual({ label: 'app port', value: '23420' })
+    expect(slot2.facts.at(-1)).toEqual({ label: 'at', value: 'abc1234' })
+    expect(slot2.children!.map(c => [c.id, c.branch, c.status])).toEqual([['slot-2/tick-9', 'tick/9', 'up']])
+    expect(ids(slot2.actions)).toEqual(['up', 'dev-start', 'sync', 'destroy'])
+  })
+})
