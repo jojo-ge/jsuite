@@ -3,8 +3,9 @@
  * `./stubapp wt-nuke [--yes]` removes every sandbox of the checkout it runs in
  * (the main checkout or a slot), each in any state, its uncommitted work lost:
  * its stack with its volumes, and its worktree. Branches are kept. Only
- * projects starting `stubapp-wt-` are touched, and of those none another
- * checkout's directory claims: another checkout's sandboxes, the slots and
+ * projects starting `stubapp-wt-` are touched, and of those only this
+ * checkout's (a directory-less one is the slot git's worktree record names,
+ * else the main checkout's): another checkout's sandboxes, the slots and
  * another app's projects are never removed. It asks first in a terminal;
  * `--yes` skips the question, and with no terminal it is required.
  */

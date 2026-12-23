@@ -70,13 +70,13 @@ export function sandboxSlugOf(app: string, project: string): string | null {
 }
 
 /**
- * Pure. The projects a listing or a nuke of `home`'s sandboxes takes: every
- * project of `app`'s sandboxes Docker has, and none cut in another home
- * (`others`: each other home's sandbox slugs). The main checkout and each
- * slot keep their own sandboxes; another app's projects are never taken.
+ * Pure. Every project of `app`'s sandboxes Docker has (`projects`) but those
+ * of the slugs in `claimed`; another app's projects are never taken. Given
+ * every home's sandbox directories, these are the directory-less projects,
+ * each of which slot-status.ts's `orphanHome` gives one home.
  */
-export function ownSandboxProjects(app: string, projects: Iterable<string>, others: Iterable<string>): string[] {
-  const foreign = new Set([...others].map(slug => sandboxProject(app, slug)))
+export function ownSandboxProjects(app: string, projects: Iterable<string>, claimed: Iterable<string>): string[] {
+  const foreign = new Set([...claimed].map(slug => sandboxProject(app, slug)))
   return [...new Set(projects)].filter(p => isSandboxProject(app, p) && !foreign.has(p)).sort()
 }
 

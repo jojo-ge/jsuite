@@ -3,8 +3,9 @@
  * `./stubapp wt-list [--json]` lists the sandboxes of the checkout it runs in
  * (inside a sandbox, of the checkout that cut it): each directory under its
  * `.worktrees/` that is one, and each compose project `stubapp-wt-<slug>`
- * Docker has that no other checkout's directory claims, with its branch and
- * containers. Only projects starting `stubapp-wt-` are read, so another app's
+ * Docker has that no checkout has a directory for and that is this one's (the
+ * slot git's worktree record names, else the main checkout), with its branch
+ * and containers. Only projects starting `stubapp-wt-` are read, so another app's
  * are never listed (bin/lib/wt.ts, `ownSandboxProjects`). It is its home's
  * slice of the read `slot list` prints (bin/lib/slot-status.ts,
  * `readSandboxes`).

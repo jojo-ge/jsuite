@@ -192,8 +192,10 @@ removes the sandboxes cut in the slot with it.
 
 **`wt-list` and `wt-nuke` work on this checkout's sandboxes:** the directories
 under its `.worktrees/`, and the compose projects starting `stubapp-wt-` that
-no other checkout's directory claims. An app's name has no hyphen, so another
-app's projects never match. `wt-nuke` removes each with its uncommitted work;
+are its own. A project no checkout has a directory for belongs to one only:
+the slot whose `.worktrees/<slug>` git's worktree list still names, else the
+main checkout. An app's name has no hyphen, so another app's projects never
+match. `wt-nuke` removes each with its uncommitted work;
 another checkout's sandboxes and the slots are never touched.
 
 **`wt-merged <base> [<branch>]` finds the leftovers a merge leaves:** every

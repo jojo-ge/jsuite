@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { checkoutEnvironment, devLogFile, devPidFile, devServerEnv, parseSlotDirName, slotDir, slotProblem, slotStateDir, slotUpstreams, slotUpstreamVar } from '../slot.js'
-import { servicesByProject } from '../slot-status.js'
+import { orphanHome, servicesByProject } from '../slot-status.js'
 
 describe('slot names and paths', () => {
   it('reads a slot from its directory name, and nothing else as one', () => {
@@ -77,5 +77,26 @@ describe('servicesByProject', () => {
       { service: 'app', state: 'exited', status: 'Exited (0)' },
       { service: 'db', state: 'running', status: 'Up' },
     ])
+  })
+})
+
+describe('orphanHome', () => {
+  // Slots 1 and 3 exist; slot 1 is reached through a link, so git prints its real path.
+  const slots = [{ n: 1, paths: ['/link/app/.worktrees/slot-1', '/real/app/.worktrees/slot-1'] }, { n: 3, paths: ['/app/.worktrees/slot-3'] }]
+
+  it('gives a directory-less sandbox to the slot whose worktree record names it, by either form of its path', () => {
+    expect(orphanHome('foo', slots, new Set(['/app/.worktrees/slot-3/.worktrees/foo']))).toBe(3)
+    expect(orphanHome('foo', slots, new Set(['/real/app/.worktrees/slot-1/.worktrees/foo']))).toBe(1)
+  })
+
+  it('gives it to the main checkout with no record, a record in the main checkout, or one under a slot that is gone', () => {
+    expect(orphanHome('foo', slots, new Set())).toBe(0)
+    expect(orphanHome('foo', slots, new Set(['/app/.worktrees/foo']))).toBe(0)
+    expect(orphanHome('foo', slots, new Set(['/app/.worktrees/slot-2/.worktrees/foo']))).toBe(0)
+    expect(orphanHome('foo', slots, new Set(['/app/.worktrees/slot-3/.worktrees/bar']))).toBe(0)
+  })
+
+  it('gives it to one home only, the first slot, when two records name it', () => {
+    expect(orphanHome('foo', slots, new Set(['/real/app/.worktrees/slot-1/.worktrees/foo', '/app/.worktrees/slot-3/.worktrees/foo']))).toBe(1)
   })
 })

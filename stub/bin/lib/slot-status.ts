@@ -6,7 +6,7 @@ import path from 'node:path'
 import { environmentProject, environmentUrl, ENVIRONMENTS, portsFor, readAppFile } from './app.js'
 import { checkoutEnvironment, devPidFile, isSandboxDirName, SLOT_NUMBERS, slotDir, WORKTREES_DIR } from './slot.js'
 import { PROJECT_LABEL, runDocker } from './stack.js'
-import { ownSandboxProjects, sandboxDir, sandboxProject, sandboxSlugOf } from './wt.js'
+import { ownSandboxProjects, parseWorktreeList, sandboxDir, sandboxProject, sandboxSlugOf } from './wt.js'
 
 /**
  * The app's environments as they are now: the main stack and slots 1 to 4,
@@ -157,15 +157,28 @@ interface DockerRead {
   volumeProjects: string[]
 }
 
+/** A slot that exists, with each form of its checkout's path git may print (as given, and real). */
+export interface SlotPaths { n: number, paths: string[] }
+
+/**
+ * Pure. The home a directory-less sandbox belongs to: the first slot whose
+ * `.worktrees/<slug>` git's worktree list still names (`records`, the
+ * worktree paths as git prints them), else the main checkout (0). So a
+ * project no home has a directory for is listed under exactly one home, and
+ * one slot's teardown never takes another checkout's.
+ */
+export function orphanHome(slug: string, slots: SlotPaths[], records: Set<string>): number {
+  return slots.find(s => s.paths.some(p => records.has(sandboxDir(p, slug))))?.n ?? 0
+}
+
 /**
  * The sandboxes of one home (the main checkout or a slot): every directory
- * under its `.worktrees/` that is one (`home.dirs`), and every compose
- * project of the app's sandboxes Docker has (containers or a volume) that no
- * other home's directory claims (`others`). Another app's projects are never
- * listed.
+ * under its `.worktrees/` that is one (`home.dirs`), and the app's sandbox
+ * projects Docker has (containers or a volume) that no home has a directory
+ * for and `orphanHome` gives this one (`home.orphans`).
  */
-function sandboxesIn(app: string, home: { dir: string, dirs: string[] }, others: string[], docker: DockerRead, git: StatusProbes['git']): SandboxStatus[] {
-  const slugs = new Set([...home.dirs, ...ownSandboxProjects(app, [...docker.projects.keys(), ...docker.volumeProjects], others).map(p => sandboxSlugOf(app, p)!)])
+function sandboxesIn(app: string, home: { dir: string, dirs: string[], orphans: string[] }, docker: DockerRead, git: StatusProbes['git']): SandboxStatus[] {
+  const slugs = new Set([...home.dirs, ...home.orphans])
   return [...slugs].sort().map((slug) => {
     const dir = home.dirs.includes(slug) ? sandboxDir(home.dir, slug) : null
     const project = sandboxProject(app, slug)
@@ -210,6 +223,11 @@ export async function readEnvironments(mainRoot: string, probes: StatusProbes = 
     const exists = existing.includes(dir)
     return { n, dir, exists, dirs: exists ? listSandboxDirs(dir) : [] }
   })
+  // Another app's projects, and every one a home's directory claims, are never orphans.
+  const orphans = ownSandboxProjects(app.name, [...projects.keys(), ...docker.volumeProjects], homes.flatMap(h => h.dirs)).map(p => sandboxSlugOf(app.name, p)!)
+  const records = new Set(parseWorktreeList(probes.git(mainRoot, ['worktree', 'list', '--porcelain'])).map(e => e.dir))
+  const slots = homes.filter(h => h.n !== 0 && h.exists).map(h => ({ n: h.n, paths: [h.dir, fs.realpathSync(h.dir)] }))
+  const orphanOf = new Map(orphans.map(slug => [slug, orphanHome(slug, slots, records)]))
   return Promise.all(homes.map(async (home): Promise<EnvironmentStatus> => {
     const { n, dir, exists } = home
     const project = environmentProject(app.name, n)
@@ -217,7 +235,7 @@ export async function readEnvironments(mainRoot: string, probes: StatusProbes = 
     const services = projects.get(project) ?? []
     const pid = n === 0 ? null : readDevPid(mainRoot, n, probes.pidAlive)
     const running = n === 0 ? services.some(s => s.service === 'app' && s.state === 'running') : pid !== null
-    const others = homes.filter(h => h.n !== n).flatMap(h => h.dirs)
+    const own = orphans.filter(slug => orphanOf.get(slug) === n)
     return {
       n,
       name: n === 0 ? 'main' : `slot ${n}`,
@@ -229,7 +247,7 @@ export async function readEnvironments(mainRoot: string, probes: StatusProbes = 
       git: exists ? readGit(probes.git, dir) : null,
       services,
       dev: { running, ready: running && await probes.portOpen(ports.app!), pid },
-      sandboxes: exists ? sandboxesIn(app.name, home, others, docker, probes.git) : [],
+      sandboxes: exists ? sandboxesIn(app.name, { ...home, orphans: own }, docker, probes.git) : [],
     }
   }))
 }
