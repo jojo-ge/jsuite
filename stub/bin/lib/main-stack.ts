@@ -1,5 +1,6 @@
 import type { StackContext } from './docker.js'
 import { spawnSync } from 'node:child_process'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { environmentUrl, portsFor } from './app.js'
 import { stackContext } from './docker.js'
 import { confirmRemoval, Refusal } from './stack-commands.js'
@@ -33,10 +34,6 @@ function contextOrRefusal(root: string, command: string): StackContext | { refus
 
 function docker(s: StackContext, args: string[]): number {
   return spawnSync('docker', args, { stdio: 'inherit', cwd: s.projectDir, env: s.env }).status ?? 1
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms))
 }
 
 /**

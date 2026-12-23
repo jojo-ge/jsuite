@@ -18,6 +18,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { environmentUrl, portsFor, readAppFile, renderEnv } from './lib/app.js'
 import { checkoutStackContext } from './lib/docker.js'
@@ -162,10 +163,6 @@ function hostInstall(dir: string): void {
   // A slot is below the main checkout: `hostInstallArgs` keeps pnpm from taking
   // the main checkout for its workspace when the slot's branch has no file of its own.
   run('pnpm', hostInstallArgs(dir), { cwd: dir, env: { ...process.env, HUSKY: '0' } })
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms))
 }
 
 function slotUrl(s: StackContext): string {
