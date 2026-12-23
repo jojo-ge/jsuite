@@ -47,7 +47,9 @@ const USAGE = `Usage: slot <command>
   sync <n>                          install on the host and rebuild the slot's
                                     app container from the slot's lockfile
   migrate <n>                       run pending migrations on the slot's database
+                                    (0: the main stack's)
   seed <n>                          drop, migrate and seed the slot's database
+                                    (0: the main stack's dev database)
   destroy <n> [--yes] [--force]     remove the slot: its dev server, its stack
                                     with its volumes, its worktree, and every
                                     sandbox cut in it (branches are kept);
@@ -60,7 +62,7 @@ const USAGE = `Usage: slot <command>
                                     volumes and its worktree (the branch is
                                     kept); --force loses uncommitted work
 
-  <n> is ${SLOT_NUMBERS.join(', ')}. \`up\`, \`down\` and \`destroy-sandbox\` also take 0, the main stack.`
+  <n> is ${SLOT_NUMBERS.join(', ')}. \`up\`, \`down\`, \`migrate\`, \`seed\` and \`destroy-sandbox\` also take 0, the main stack.`
 
 const COMMANDS = ['help', 'list', 'path', 'create', 'up', 'down', 'dev-start', 'dev-stop', 'dev-restart', 'switch', 'sync', 'migrate', 'seed', 'destroy', 'destroy-sandbox']
 
@@ -253,10 +255,10 @@ async function main(): Promise<number> {
       await syncSlot(mainRoot, onlySlotArg())
       return 0
     case 'migrate':
-      migrateSlot(mainRoot, onlySlotArg())
+      migrateSlot(mainRoot, onlySlotArg(true))
       return 0
     case 'seed':
-      seedSlot(mainRoot, onlySlotArg())
+      seedSlot(mainRoot, onlySlotArg(true))
       return 0
     case 'destroy-sandbox':
       await destroyOneSandbox()

@@ -69,12 +69,13 @@ A slot is environment 1 to 4: a second full checkout, a git worktree at
 ./stubapp slot create 1 my-branch   # worktree, .env, install, stack, migrate, seed, dev server
 ./stubapp slot list                 # every environment; --json for other tooling
 ./stubapp fleet state               # the same, as jTicket's Fleet page reads it
+./stubapp fleet run slot-1 dev-restart '{}'   # one Fleet action: runs `slot dev-restart 1`
 ./stubapp slot down 1               # stop its dev server and its stack; data kept
 ./stubapp slot up 1                 # start both again
 ./stubapp slot dev-restart 1        # the dev server alone (dev-start, dev-stop)
 ./stubapp slot switch 1 other       # another branch: syncs if the lockfile moved, migrates
 ./stubapp slot sync 1               # host install and a rebuilt app container
-./stubapp slot migrate 1            # or seed: drop, migrate and seed
+./stubapp slot migrate 1            # or seed: drop, migrate and seed; 0 is the main stack
 ./stubapp slot destroy 1            # stack, volumes and worktree; the branch is kept
 ```
 

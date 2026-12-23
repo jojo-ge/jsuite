@@ -146,8 +146,16 @@ function stackUp(s: StackContext): void {
 }
 
 function migrate(s: StackContext): void {
-  step('Running migrations on the slot\'s database...')
+  step(`Running migrations on ${s.environment === 0 ? 'the main stack' : `slot ${s.environment}`}'s database...`)
   inApp(s, ['pnpm', 'exec', 'tsx', 'server/database/migrate-cli.ts'])
+}
+
+/** Environment n's stack for the database commands: the main checkout's for 0, else the slot's, refused when it does not exist. */
+function databaseStack(mainRoot: string, n: number): StackContext {
+  if (n === 0)
+    return checkoutStack(mainRoot, mainRoot)
+  existingSlot(mainRoot, n)
+  return slotStack(mainRoot, n)
 }
 
 /** `slot dev-start <n>`, or with `restart` `dev-restart`: the host dev server alone. */
@@ -182,19 +190,18 @@ export async function downSlot(mainRoot: string, n: number): Promise<void> {
   compose(s, ['stop'])
 }
 
-/** `slot migrate <n>`: pending migrations on the slot's database. */
+/** `slot migrate <n>`: pending migrations on the slot's database; 0, the main stack's. */
 export function migrateSlot(mainRoot: string, n: number): void {
-  existingSlot(mainRoot, n)
+  const s = databaseStack(mainRoot, n)
   refuseUnlessOrbStack(mainRoot)
-  migrate(slotStack(mainRoot, n))
+  migrate(s)
 }
 
-/** `slot seed <n>`: drop, migrate and seed the slot's database. */
+/** `slot seed <n>`: drop, migrate and seed the slot's database; 0, the main stack's dev database. */
 export function seedSlot(mainRoot: string, n: number): void {
-  existingSlot(mainRoot, n)
+  const s = databaseStack(mainRoot, n)
   refuseUnlessOrbStack(mainRoot)
-  const s = slotStack(mainRoot, n)
-  // `db-seed` without `db-generate`: a slot shows a branch, it does not author migrations.
+  // `db-seed` without `db-generate`: seeding runs the migrations the branch has, it authors none. `db-seed` is for that.
   step('Dropping all tables...')
   inApp(s, ['pnpm', 'exec', 'tsx', 'server/database/drop-all.ts'])
   migrate(s)

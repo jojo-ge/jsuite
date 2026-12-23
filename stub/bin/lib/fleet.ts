@@ -3,6 +3,7 @@ import type { EnvironmentStatus, SandboxStatus, StatusProbes } from './slot-stat
 import { environmentProject, environmentUrl, portsFor, readAppFile } from './app.js'
 import { devLogFile } from './slot.js'
 import { readEnvironments, REAL_PROBES } from './slot-status.js'
+import { Refusal } from './stack-commands.js'
 
 /**
  * The app's environments in jTicket's Fleet contract
@@ -16,7 +17,8 @@ import { readEnvironments, REAL_PROBES } from './slot-status.js'
  * `readFleetState`, which reads.
  *
  * An action's id names the `slot` command it stands for (`slot up <n>`,
- * `slot destroy-sandbox <n> <slug>`).
+ * `slot destroy-sandbox <n> <slug>`), and `fleetSlotCommand` turns one into
+ * that command's arguments for `bin/fleet.ts run`.
  */
 
 export type FleetStatus = 'up' | 'partial' | 'down' | 'free' | 'unknown'
@@ -63,6 +65,12 @@ export interface FleetEnvironment {
 /** Environment n's id: `main`, or `slot-<n>`. A sandbox's is its home's id, `/` and its slug. */
 function fleetEnvId(n: number): string {
   return n === 0 ? 'main' : `slot-${n}`
+}
+
+/** `fleetEnvId` read back: environment n, and a sandbox's slug when the id is a child's. */
+function placeOf(id: string): { n: number, slug?: string } {
+  const [home, slug] = id.split('/')
+  return { n: home === 'main' ? 0 : Number(home!.slice('slot-'.length)), ...(slug ? { slug } : {}) }
 }
 
 type Services = EnvironmentStatus['services']
@@ -250,4 +258,105 @@ export function fleetState(app: AppFile, mainRoot: string, environments: Environ
 /** The fleet now: `readEnvironments` of the app at `mainRoot`, in the contract's shape. */
 export async function readFleetState(mainRoot: string, probes: StatusProbes = REAL_PROBES): Promise<{ environments: FleetEnvironment[] }> {
   return fleetState(readAppFile(mainRoot), mainRoot, await readEnvironments(mainRoot, probes))
+}
+
+/** The action ids `environmentActions` offers, each the `slot` command it stands for. */
+export const FLEET_ACTION_IDS = ['up', 'down', 'dev-start', 'dev-stop', 'dev-restart', 'sync', 'migrate', 'seed', 'switch', 'destroy', 'create', 'destroy-sandbox'] as const
+
+export type FleetActionId = typeof FLEET_ACTION_IDS[number]
+
+/** A parameter's value as `run` was handed it, checked against what its action declares. */
+type ParamValues = Record<string, string | boolean>
+
+/** The `slot` arguments of each action, from its environment and its checked parameters. */
+const SLOT_ARGS: Record<FleetActionId, (n: string, p: ParamValues, slug: string) => string[]> = {
+  'up': n => ['up', n],
+  'down': n => ['down', n],
+  'dev-start': n => ['dev-start', n],
+  'dev-stop': n => ['dev-stop', n],
+  'dev-restart': n => ['dev-restart', n],
+  'sync': n => ['sync', n],
+  'migrate': n => ['migrate', n],
+  'seed': n => ['seed', n],
+  'switch': (n, p) => ['switch', n, p.branch as string],
+  // No branch is a detached slot, at `from` when it is given; the dev database is seeded unless seed is false.
+  'create': (n, p) => ['create', n, ...(p.branch ? [p.branch as string] : []), ...(p.from ? ['--from', p.from as string] : []), ...(p.seed === false ? ['--no-seed'] : [])],
+  // jTicket has asked already, so --yes; uncommitted work is lost only with force, else `slot` refuses it.
+  'destroy': (n, p) => ['destroy', n, '--yes', ...(p.force === true ? ['--force'] : [])],
+  'destroy-sandbox': (n, p, slug) => ['destroy-sandbox', n, slug, '--yes', ...(p.force === true ? ['--force'] : [])],
+}
+
+/** The environment with this id, a child included, in the fleet as it stands. */
+function findEnvironment(environments: FleetEnvironment[], id: string): FleetEnvironment | undefined {
+  for (const e of environments) {
+    if (e.id === id)
+      return e
+    const child = e.children?.find(c => c.id === id)
+    if (child)
+      return child
+  }
+  return undefined
+}
+
+/**
+ * The action's parameters, each checked against its declaration: only the
+ * names it declares, a boolean for a boolean, a string for text and a branch,
+ * nothing that starts with `-`, a branch `isRef` accepts, and every required
+ * one there. An empty string is a value not given.
+ */
+function checkParams(action: FleetAction, given: Record<string, unknown>, isRef: (ref: string) => boolean): ParamValues {
+  const declared = new Map((action.params ?? []).map(p => [p.name, p]))
+  const unknown = Object.keys(given).filter(name => !declared.has(name))
+  if (unknown.length)
+    throw new Refusal(`${action.id} takes no ${unknown.join(', ')}${declared.size ? `; it takes ${[...declared.keys()].join(', ')}` : ''}.`, 2)
+  const values: ParamValues = {}
+  for (const param of declared.values()) {
+    const value = given[param.name]
+    if (value === undefined || value === null || value === '') {
+      if (param.required)
+        throw new Refusal(`${action.id} needs ${param.name}.`, 2)
+      continue
+    }
+    if (param.type === 'boolean') {
+      if (typeof value !== 'boolean')
+        throw new Refusal(`${param.name} is true or false, not ${JSON.stringify(value)}.`, 2)
+      values[param.name] = value
+      continue
+    }
+    if (typeof value !== 'string')
+      throw new Refusal(`${param.name} is text, not ${JSON.stringify(value)}.`, 2)
+    if (value.startsWith('-'))
+      throw new Refusal(`${param.name} may not start with "-": ${value}.`, 2)
+    if (param.type === 'branch' && !isRef(value))
+      throw new Refusal(`${param.name} "${value}" is not a valid branch name.`, 2)
+    values[param.name] = value
+  }
+  return values
+}
+
+/**
+ * Pure. The `slot` command's arguments for one Fleet action (`./<app> slot
+ * <these>`), for `bin/fleet.ts run`: the environment and the action must be in
+ * the fleet as it stands now (`fleetState`), so a stopped stack cannot be
+ * stopped and a free slot cannot be seeded, and the parameters are checked
+ * against the action's declaration. `isRef` says whether a branch name is
+ * well formed (`git check-ref-format`). A refusal throws a `Refusal`, code 2.
+ */
+export function fleetSlotCommand(
+  state: { environments: FleetEnvironment[] },
+  envId: string,
+  actionId: string,
+  params: Record<string, unknown>,
+  isRef: (ref: string) => boolean,
+): string[] {
+  const environment = findEnvironment(state.environments, envId)
+  if (!environment)
+    throw new Refusal(`there is no environment "${envId}" in the fleet now; it has ${state.environments.flatMap(e => [e.id, ...(e.children ?? []).map(c => c.id)]).join(', ')}.`, 2)
+  const action = environment.actions.find(a => a.id === actionId)
+  if (!action)
+    throw new Refusal(`${environment.name} offers no "${actionId}" now; it offers ${environment.actions.map(a => a.id).join(', ') || 'nothing'}.`, 2)
+  if (!(FLEET_ACTION_IDS as readonly string[]).includes(action.id))
+    throw new Refusal(`"${action.id}" has no slot command.`, 2)
+  const { n, slug } = placeOf(environment.id)
+  return SLOT_ARGS[action.id as FleetActionId](String(n), checkParams(action, params, isRef), slug ?? '')
 }

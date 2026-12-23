@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { environmentActions, fleetState, readFleetState } from '../fleet.js'
+import { environmentActions, FLEET_ACTION_IDS, fleetSlotCommand, fleetState, readFleetState } from '../fleet.js'
 import { devLogFile, slotDir } from '../slot.js'
 import { GIT_STATUS_ARGS, PS_ARGS, VOLUME_ARGS } from '../slot-status.js'
 
@@ -232,5 +232,115 @@ describe('readFleetState', () => {
     expect(slot2.facts.at(-1)).toEqual({ label: 'at', value: 'abc1234' })
     expect(slot2.children!.map(c => [c.id, c.branch, c.status])).toEqual([['slot-2/tick-9', 'tick/9', 'up']])
     expect(ids(slot2.actions)).toEqual(['up', 'dev-start', 'sync', 'destroy'])
+  })
+})
+
+describe('fleetSlotCommand', () => {
+  const NOT_RUNNING = { running: false, ready: false, pid: null }
+  // Every kind of place, in each state that offers a different set of actions.
+  const fleet = fleetState(app, mainRoot, [
+    env(0),
+    env(1, { sandboxes: [sandbox('tick-7')] }),
+    env(2, { services: STOPPED, dev: NOT_RUNNING }),
+    free(3),
+    env(4, { services: STOPPED, sandboxes: [sandbox('tick-9', { dir: path.join(mainRoot, '.worktrees', 'tick-9') })] }),
+  ])
+  const stoppedMain = fleetState(app, mainRoot, [env(0, { services: STOPPED, sandboxes: [sandbox('tick-5')] })])
+  const okRef = (ref: string) => !ref.includes('..') && !ref.includes(' ')
+  const command = (envId: string, action: string, params: Record<string, unknown> = {}, state = fleet) => fleetSlotCommand(state, envId, action, params, okRef)
+  const refusal = (envId: string, action: string, params: Record<string, unknown> = {}, state = fleet) => {
+    try {
+      command(envId, action, params, state)
+    }
+    catch (error) {
+      return { message: (error as Error).message, code: (error as { code?: number }).code }
+    }
+    throw new Error(`${envId} ${action} was not refused`)
+  }
+
+  // Every action with the one `slot` command it stands for: [environment, action, params, `slot` arguments].
+  const MAPPING: [string, string, Record<string, unknown>, string[], typeof fleet?][] = [
+    ['main', 'up', {}, ['up', '0'], stoppedMain],
+    ['main', 'down', {}, ['down', '0']],
+    ['main', 'migrate', {}, ['migrate', '0']],
+    ['main', 'seed', {}, ['seed', '0']],
+    ['main/tick-5', 'destroy-sandbox', {}, ['destroy-sandbox', '0', 'tick-5', '--yes'], stoppedMain],
+    ['slot-2', 'up', {}, ['up', '2']],
+    ['slot-1', 'down', {}, ['down', '1']],
+    ['slot-2', 'dev-start', {}, ['dev-start', '2']],
+    ['slot-1', 'dev-stop', {}, ['dev-stop', '1']],
+    ['slot-1', 'dev-restart', {}, ['dev-restart', '1']],
+    ['slot-2', 'sync', {}, ['sync', '2']],
+    ['slot-1', 'migrate', {}, ['migrate', '1']],
+    ['slot-1', 'seed', {}, ['seed', '1']],
+    ['slot-1', 'switch', { branch: 'tick/TICK-7-x' }, ['switch', '1', 'tick/TICK-7-x']],
+    ['slot-2', 'destroy', {}, ['destroy', '2', '--yes']],
+    ['slot-2', 'destroy', { force: true }, ['destroy', '2', '--yes', '--force']],
+    ['slot-3', 'create', {}, ['create', '3']],
+    ['slot-3', 'create', { branch: 'feature', seed: true }, ['create', '3', 'feature']],
+    ['slot-3', 'create', { branch: 'proj/PROJ-9', from: 'main', seed: false }, ['create', '3', 'proj/PROJ-9', '--from', 'main', '--no-seed']],
+    ['slot-3', 'create', { branch: '', from: 'main' }, ['create', '3', '--from', 'main']],
+    ['slot-1/tick-7', 'destroy-sandbox', {}, ['destroy-sandbox', '1', 'tick-7', '--yes']],
+    ['slot-4/tick-9', 'destroy-sandbox', { force: true }, ['destroy-sandbox', '4', 'tick-9', '--yes', '--force']],
+  ]
+
+  it.each(MAPPING)('%s %s %j is `slot %s`', (envId, action, params, args, state) => {
+    expect(command(envId, action, params, state ?? fleet)).toEqual(args)
+  })
+
+  it('covers every action an environment can offer, and offers none it cannot run', () => {
+    expect(new Set(MAPPING.map(([, action]) => action))).toEqual(new Set(FLEET_ACTION_IDS))
+    const offered = [...fleet.environments, ...stoppedMain.environments].flatMap(e => [e, ...(e.children ?? [])]).flatMap(e => e.actions.map(a => a.id))
+    expect(new Set(offered)).toEqual(new Set(FLEET_ACTION_IDS))
+  })
+
+  it('offers each kind of place the actions DOC-304 lists for it', () => {
+    const offers = (id: string, state = fleet) => [...state.environments, ...state.environments.flatMap(e => e.children ?? [])].find(e => e.id === id)!.actions.map(a => a.id)
+    expect(new Set([...offers('main'), ...offers('main', stoppedMain)])).toEqual(new Set(['up', 'down', 'migrate', 'seed']))
+    expect(new Set([...offers('slot-1'), ...offers('slot-2')])).toEqual(new Set(['up', 'down', 'dev-start', 'dev-stop', 'dev-restart', 'sync', 'migrate', 'seed', 'switch', 'destroy']))
+    expect(offers('slot-3')).toEqual(['create'])
+    expect(offers('slot-1/tick-7')).toEqual(['destroy-sandbox'])
+  })
+
+  it('refuses an environment that is not in the fleet now', () => {
+    for (const envId of ['slot-5', 'slot-1/tick-8', 'main/tick-7', 'nope', ''])
+      expect(refusal(envId, 'up'), envId).toEqual({ message: expect.stringMatching(/^there is no environment ".*" in the fleet now; it has main, slot-1, slot-1\/tick-7, slot-2/), code: 2 })
+  })
+
+  it('refuses an action the environment does not offer now', () => {
+    expect(refusal('slot-1', 'up')).toEqual({ message: 'slot 1 offers no "up" now; it offers down, dev-restart, dev-stop, sync, migrate, seed, switch, destroy.', code: 2 })
+    expect(refusal('slot-2', 'down').message).toMatch(/^slot 2 offers no "down" now/)
+    expect(refusal('slot-2', 'seed').message).toMatch(/^slot 2 offers no "seed" now/)
+    expect(refusal('slot-3', 'up').message).toBe('slot 3 offers no "up" now; it offers create.')
+    expect(refusal('slot-1', 'create').message).toMatch(/^slot 1 offers no "create" now/)
+    expect(refusal('main', 'destroy').message).toMatch(/^main offers no "destroy" now/)
+    expect(refusal('main', 'dev-start').message).toMatch(/^main offers no "dev-start" now/)
+    expect(refusal('main', 'seed', {}, stoppedMain).message).toMatch(/^main offers no "seed" now/)
+    expect(refusal('slot-1', 'destroy-sandbox').message).toMatch(/^slot 1 offers no "destroy-sandbox" now/)
+    expect(refusal('slot-1/tick-7', 'destroy').message).toMatch(/^tick-7 offers no "destroy" now/)
+    expect(refusal('slot-1', 'rm -rf').message).toMatch(/^slot 1 offers no "rm -rf" now/)
+  })
+
+  it('refuses parameters the action does not declare, of the wrong type, starting with "-", or a branch git would not take', () => {
+    expect(refusal('slot-1', 'down', { force: true })).toEqual({ message: 'down takes no force.', code: 2 })
+    expect(refusal('slot-2', 'destroy', { yes: true }).message).toBe('destroy takes no yes; it takes force.')
+    expect(refusal('slot-2', 'destroy', { force: 'yes' }).message).toBe('force is true or false, not "yes".')
+    expect(refusal('slot-3', 'create', { seed: 'no' }).message).toBe('seed is true or false, not "no".')
+    expect(refusal('slot-3', 'create', { branch: 7 }).message).toBe('branch is text, not 7.')
+    expect(refusal('slot-3', 'create', { branch: '--orphan' }).message).toBe('branch may not start with "-": --orphan.')
+    expect(refusal('slot-3', 'create', { from: '-f' }).message).toBe('from may not start with "-": -f.')
+    expect(refusal('slot-3', 'create', { branch: 'a..b' }).message).toBe('branch "a..b" is not a valid branch name.')
+    expect(refusal('slot-1', 'switch', { branch: 'has space' }).message).toBe('branch "has space" is not a valid branch name.')
+  })
+
+  it('refuses a switch with no branch to switch to', () => {
+    expect(refusal('slot-1', 'switch')).toEqual({ message: 'switch needs branch.', code: 2 })
+    expect(refusal('slot-1', 'switch', { branch: '' }).message).toBe('switch needs branch.')
+  })
+
+  it('passes --force to a destroy only when force is true, so `slot` refuses uncommitted work otherwise', () => {
+    expect(command('slot-2', 'destroy', { force: false })).not.toContain('--force')
+    expect(command('slot-1/tick-7', 'destroy-sandbox', { force: false })).not.toContain('--force')
+    expect(command('slot-1/tick-7', 'destroy-sandbox', { force: true })).toContain('--force')
   })
 })

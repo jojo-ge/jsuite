@@ -37,9 +37,11 @@ the directory you are in. `./stubapp` alone lists the commands. Scripts in
 | Fill in `.env` for the main stack | `./stubapp env` |
 | Start the main stack (the app, its two databases, Caddy) | `./stubapp up` |
 | Stop it, data kept | `./stubapp slot down 0` |
+| Migrate the main stack's database, or drop, migrate and seed its dev database, with no `db-generate` (Fleet's main checkout buttons) | `./stubapp slot migrate 0`, `./stubapp slot seed 0` |
 | Remove it with its volumes | `./stubapp nuke` |
 | Every environment: branch, containers, dev server, address | `./stubapp slot list [--json]` |
 | The environments as jTicket's Fleet page reads them, with the actions valid now | `./stubapp fleet state` (jTicket calls `node_modules/.bin/tsx bin/fleet.ts state`) |
+| Run one of those actions, as Fleet's buttons do | `./stubapp fleet run <env> <action> '<params-json>'`: prints and runs the one `./stubapp slot …` command it stands for |
 | Make slot n (1 to 4) on a branch, then install, start, migrate, seed and serve it | `./stubapp slot create [n] [branch]` |
 | Start or stop a slot's stack and dev server | `./stubapp slot up <n>`, `./stubapp slot down <n>` |
 | A slot's host dev server alone | `./stubapp slot dev-start\|dev-stop\|dev-restart <n>` |
@@ -126,7 +128,13 @@ jTicket's Fleet contract ([bin/lib/fleet.ts](bin/lib/fleet.ts)): the main
 checkout, the slots (a free one as a place to create), the sandboxes as their
 children, and only the actions valid now, each id named after the `slot`
 command it stands for. jTicket polls it every few seconds, so its record calls tsx directly,
-not `./stubapp`.
+not `./stubapp`. Fleet's buttons call `bin/fleet.ts run <env> <action>
+<params-json>`, which reads the state again, refuses an environment or an
+action that is not in it now, checks the parameters against the action's,
+and runs the one `./stubapp slot …` command the action stands for
+(`fleetSlotCommand`), so Fleet can do nothing the terminal cannot. A destroy
+gets `--yes`, because jTicket has asked, and `--force` only when the force
+box was ticked, so `slot` still refuses uncommitted work.
 
 **Never `pnpm install` on the host inside a checkout another stack runs from.**
 The `app` container's `node_modules` rides on the same directory, and a host
