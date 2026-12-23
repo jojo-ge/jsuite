@@ -6,37 +6,22 @@ import path from 'node:path'
 import process from 'node:process'
 import { readAppFile } from './app.js'
 import { MAIN_ENVIRONMENT } from './docker.js'
-import { checkoutEnvironment, isSandboxDirName, SLOT_NUMBERS, slotDir, WORKTREES_DIR } from './slot.js'
-import { PS_ARGS, servicesByProject } from './slot-status.js'
-import { addWorktree, branchExists, checkoutStack, compose, confirmRemoval, gitKnowsWorktree, gitOut, homeEnvText, inApp, isWorktree, Refusal, refuseUnlessOrbStack, removeWorktree, run, switchCheckout, takeDownStack, uncommitted } from './stack-commands.js'
+import { checkoutEnvironment } from './slot.js'
+import { listSandboxDirs, readSandboxes, sandboxHomes } from './slot-status.js'
+import { addWorktree, branchExists, checkoutStack, compose, confirmRemoval, gitKnowsWorktree, gitOut, homeEnvText, inApp, Refusal, refuseUnlessOrbStack, removeWorktree, run, switchCheckout, takeDownStack, uncommitted } from './stack-commands.js'
 import { labelListArgs, runDocker } from './stack.js'
 import { banner, info, step, success, warn } from './ui.js'
-import { mergedCandidates, ownSandboxProjects, parseWorktreeList, sandboxDir, sandboxEnvText, sandboxProject, sandboxSlugOf, slugify, WT_COMPOSE_FILE } from './wt.js'
+import { mergedCandidates, parseWorktreeList, sandboxDir, sandboxEnvText, sandboxProject, slugify, WT_COMPOSE_FILE } from './wt.js'
 
 /**
- * Making, switching, syncing, listing and removing sandboxes: what the `wt-*`
- * commands and `slot destroy-sandbox` run. The names and paths are wt.ts's.
+ * Making, switching, syncing and removing sandboxes: what the `wt-*`
+ * commands and `slot destroy-sandbox` run. The names and paths are wt.ts's;
+ * reading them, with every environment, is slot-status.ts's (`readSandboxes`).
  * A refusal or a failed step throws stack-commands.ts's `Refusal`, one line
  * and an exit code, which the command prints as `<command>: <why>`. Every
  * command runs unattended (stack-commands.ts, `unattended`): an agent runs
  * these with no terminal.
  */
-
-/** The sandbox directories under `home`'s `.worktrees/`, by slug, sorted; none when there is no such directory. */
-export function listSandboxDirs(home: string): string[] {
-  const root = path.join(path.resolve(home), WORKTREES_DIR)
-  if (!fs.existsSync(root))
-    return []
-  return fs.readdirSync(root, { withFileTypes: true })
-    .filter(d => d.isDirectory() && isSandboxDirName(d.name))
-    .map(d => d.name)
-    .sort()
-}
-
-/** Every checkout that can cut sandboxes: the main checkout, then each slot that exists. */
-export function sandboxHomes(mainRoot: string): string[] {
-  return [path.resolve(mainRoot), ...SLOT_NUMBERS.map(n => slotDir(mainRoot, n)).filter(d => fs.existsSync(d))]
-}
 
 /**
  * The checkout whose sandboxes a `wt-*` command at `checkout` works on: the
@@ -303,48 +288,13 @@ export async function destroySandbox(home: string, slug: string, opts: DestroyOp
     info(`Your shell stood inside it, and that directory is gone: cd ${home}`)
 }
 
-/** One of a home's sandboxes as `wt-list` shows it. */
-export interface SandboxStatus {
-  slug: string
-  /** Its checkout; null for a project whose directory is gone. */
-  dir: string | null
-  project: string
-  /** Its branch, `detached` with no branch, null with no git worktree there. */
-  branch: string | null
-  services: { service: string, state: string, status: string }[]
-}
-
 /**
- * `home`'s sandboxes: every directory under its `.worktrees/` that is one,
- * and every compose project of the app's sandboxes Docker has that no other
- * home's directory claims. Another app's projects are never listed.
- */
-export function readSandboxes(home: string): SandboxStatus[] {
-  const { mainRoot } = checkoutEnvironment(home)
-  const app = readAppFile(mainRoot)
-  const ps = runDocker(PS_ARGS, home)
-  const projects = servicesByProject(ps.status === 0 ? ps.stdout : '')
-  // A sandbox whose containers are gone can still hold its test database's volume.
-  const vols = runDocker(['volume', 'ls', '--filter', 'label=com.docker.compose.project', '--format', '{{.Label "com.docker.compose.project"}}'], home)
-  const volumeProjects = vols.status === 0 ? vols.stdout.split('\n').map(l => l.trim()).filter(Boolean) : []
-  const others = sandboxHomes(mainRoot).filter(h => h !== path.resolve(home)).flatMap(listSandboxDirs)
-  const dirs = listSandboxDirs(home)
-  const slugs = new Set([...dirs, ...ownSandboxProjects(app.name, [...projects.keys(), ...volumeProjects], others).map(p => sandboxSlugOf(app.name, p)!)])
-  return [...slugs].sort().map((slug) => {
-    const dir = dirs.includes(slug) ? sandboxDir(home, slug) : null
-    const project = sandboxProject(app.name, slug)
-    const branch = dir && isWorktree(dir) ? (gitOut(dir, ['branch', '--show-current']) || 'detached') : null
-    return { slug, dir, project, branch, services: projects.get(project) ?? [] }
-  })
-}
-
-/**
- * Removes every one of `home`'s sandboxes (`readSandboxes`): each in any
+ * Removes every one of `home`'s sandboxes (slot-status.ts, `readSandboxes`): each in any
  * state, its uncommitted work lost. Another home's sandboxes, the slots and
  * another app's projects are never touched.
  */
 export async function nukeSandboxes(home: string, opts: { yes?: boolean } = {}): Promise<number> {
-  const sandboxes = readSandboxes(home)
+  const sandboxes = await readSandboxes(home)
   if (!sandboxes.length) {
     success('No sandboxes here: nothing to remove.')
     return 0

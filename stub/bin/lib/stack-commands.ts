@@ -7,6 +7,7 @@ import process from 'node:process'
 import { readAppFile } from './app.js'
 import { appExecArgs, checkoutStackContext } from './docker.js'
 import { closePrompt, confirm } from './prompt.js'
+import { isWorktreeTop } from './slot-status.js'
 import { labelListArgs, orbstackProblem, runDocker } from './stack.js'
 import { banner, step, warn } from './ui.js'
 import { parseWorktreeList } from './wt.js'
@@ -165,10 +166,7 @@ export function switchCheckout(dir: string, target: CheckoutTarget, opts: Pick<C
 
 /** Whether `dir` is the top of a git worktree of its own (not a plain directory inside its home's). */
 export function isWorktree(dir: string): boolean {
-  if (!fs.existsSync(dir))
-    return false
-  const top = gitOut(dir, ['rev-parse', '--show-toplevel'])
-  return top !== null && top === fs.realpathSync(dir)
+  return isWorktreeTop(dir)
 }
 
 /** Whether git, from `home`, lists a worktree at `dir`, there or not. */

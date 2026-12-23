@@ -5,21 +5,24 @@
  * `.worktrees/` that is one, and each compose project `stubapp-wt-<slug>`
  * Docker has that no other checkout's directory claims, with its branch and
  * containers. Only projects starting `stubapp-wt-` are read, so another app's
- * are never listed (bin/lib/wt.ts, `ownSandboxProjects`).
+ * are never listed (bin/lib/wt.ts, `ownSandboxProjects`). It is its home's
+ * slice of the read `slot list` prints (bin/lib/slot-status.ts,
+ * `readSandboxes`).
  */
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { readSandboxes, sandboxHomeFor } from './lib/sandbox.js'
+import { sandboxHomeFor } from './lib/sandbox.js'
+import { readSandboxes } from './lib/slot-status.js'
 import { Refusal, runCommand } from './lib/stack-commands.js'
 import { banner, gray, info } from './lib/ui.js'
 
-await runCommand('wt-list', () => {
+await runCommand('wt-list', async () => {
   const args = process.argv.slice(2)
   if (args.some(a => a !== '--json'))
     throw new Refusal('takes no arguments but --json.', 2)
   const home = sandboxHomeFor(fileURLToPath(new URL('..', import.meta.url)))
-  const sandboxes = readSandboxes(home)
+  const sandboxes = await readSandboxes(home)
   if (args.includes('--json')) {
     console.log(JSON.stringify(sandboxes, null, 2))
     return

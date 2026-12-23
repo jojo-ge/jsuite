@@ -115,7 +115,9 @@ After a change to app.json, `./stubapp env <n>` inside slot n rewrites its
 
 **`slot list` is the one reader of the environments' state**
 ([bin/lib/slot-status.ts](bin/lib/slot-status.ts), `readEnvironments`):
-`./stubapp slot list --json` prints it for other tooling.
+each environment with the sandboxes cut in it, from one `docker ps` and one
+`docker volume ls`. `./stubapp slot list --json` prints it for other tooling,
+and `wt-list` prints its home's slice of the same read (`readSandboxes`).
 
 **Never `pnpm install` on the host inside a checkout another stack runs from.**
 The `app` container's `node_modules` rides on the same directory, and a host

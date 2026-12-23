@@ -355,6 +355,34 @@ describe('wt-list and wt-nuke', () => {
     expect(JSON.parse(inSlot.stdout).map((s: { slug: string }) => s.slug)).toEqual(['gone', 'in-slot', 'vol-only'])
   }, 30_000)
 
+  // One reader: `slot list` reads Docker once for every
+  // environment and its sandboxes, and `wt-list` is its home's slice of that read.
+  it('nests each home\'s sandboxes in `slot list --json`, read from one docker ps and one volume ls, the slice wt-list prints', async () => {
+    const repo = await withSandboxes()
+    const result = await cmd(repo, 'slot', ['list', '--json'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(lines(repo.docker)).toEqual([
+      expect.stringMatching(/^ps -a --filter label=com\.docker\.compose\.project --format /),
+      expect.stringMatching(/^volume ls --filter label=com\.docker\.compose\.project --format /),
+    ])
+    const environments = JSON.parse(result.stdout) as { n: number, sandboxes: { slug: string }[] }[]
+    expect(environments.map(e => [e.n, e.sandboxes.map(s => s.slug)])).toEqual([
+      [0, ['gone', 'tick-20', 'vol-only']],
+      [1, ['gone', 'in-slot', 'vol-only']],
+      [2, []],
+      [3, []],
+      [4, []],
+    ])
+
+    const main = await cmd(repo, 'wt-list', ['--json'])
+    const inSlot = await cmd(repo, 'wt-list', ['--json'], { cwd: path.join(repo.dir, '.worktrees', 'slot-1') })
+    expect(JSON.parse(main.stdout)).toEqual(environments[0]!.sandboxes)
+    expect(JSON.parse(inSlot.stdout)).toEqual(environments[1]!.sandboxes)
+
+    const table = await cmd(repo, 'slot', ['list'])
+    expect(table.stdout).toMatch(/sandbox in-slot +in-slot +1\/1 container\(s\) up/)
+  }, 30_000)
+
   it('nukes only those: another app\'s, a slot\'s and another checkout\'s projects are never touched', async () => {
     const repo = await withSandboxes()
     const unasked = await cmd(repo, 'wt-nuke', [])

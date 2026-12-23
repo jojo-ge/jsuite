@@ -2,20 +2,35 @@ import type { DockerRun } from './stack.js'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
+import path from 'node:path'
 import { environmentProject, environmentUrl, ENVIRONMENTS, portsFor, readAppFile } from './app.js'
-import { devPidFile, slotDir } from './slot.js'
+import { checkoutEnvironment, devPidFile, isSandboxDirName, SLOT_NUMBERS, slotDir, WORKTREES_DIR } from './slot.js'
 import { PROJECT_LABEL, runDocker } from './stack.js'
+import { ownSandboxProjects, sandboxDir, sandboxProject, sandboxSlugOf } from './wt.js'
 
 /**
  * The app's environments as they are now: the main stack and slots 1 to 4,
- * each with its checkout, its branch, its containers and its dev server. This
- * is the one reader of that state. `./stubapp slot list` prints it, and
- * `./stubapp slot list --json` prints it as JSON for other tooling (a Fleet
- * adapter); a script in the repo can import `readEnvironments` instead.
+ * each with its checkout, its branch, its containers, its dev server and the
+ * sandboxes cut in it. This is the one reader of that state. `./stubapp slot
+ * list` prints it, and `./stubapp slot list --json` prints it as JSON for
+ * other tooling (a Fleet adapter); a script in the repo can import
+ * `readEnvironments` instead. `wt-list` prints one home's slice of the same
+ * read (`readSandboxes`), so the two never disagree about a container.
  *
  * It reads and changes nothing: git runs with `--no-optional-locks`, so a
  * poll never takes `index.lock` from a commit running beside it.
  */
+
+/** One of a home's sandboxes, as `slot list --json` nests it and `wt-list` shows it. */
+export interface SandboxStatus {
+  slug: string
+  /** Its checkout; null for a project whose directory is gone. */
+  dir: string | null
+  project: string
+  /** Its branch, `detached` with no branch, null with no git worktree there. */
+  branch: string | null
+  services: { service: string, state: string, status: string }[]
+}
 
 export interface EnvironmentStatus {
   /** 0 is the main stack; 1 to 4 are the slots. */
@@ -37,6 +52,8 @@ export interface EnvironmentStatus {
    * `nuxt dev` in a slot (with its pid). `ready` is its port answering.
    */
   dev: { running: boolean, ready: boolean, pid: number | null }
+  /** The sandboxes cut in this checkout, by slug; none for a free slot. */
+  sandboxes: SandboxStatus[]
 }
 
 /** What the reader asks the machine; the specs pass their own. */
@@ -107,6 +124,56 @@ export function servicesByProject(stdout: string): Map<string, EnvironmentStatus
   return projects
 }
 
+/** The `docker volume ls` arguments that list the compose project of every volume, one a line. */
+export const VOLUME_ARGS = ['volume', 'ls', '--filter', `label=${PROJECT_LABEL}`, '--format', `{{.Label "${PROJECT_LABEL}"}}`]
+
+/** The sandbox directories under `home`'s `.worktrees/`, by slug, sorted; none when there is no such directory. */
+export function listSandboxDirs(home: string): string[] {
+  const root = path.join(path.resolve(home), WORKTREES_DIR)
+  if (!fs.existsSync(root))
+    return []
+  return fs.readdirSync(root, { withFileTypes: true })
+    .filter(d => d.isDirectory() && isSandboxDirName(d.name))
+    .map(d => d.name)
+    .sort()
+}
+
+/** Every checkout that can cut sandboxes: the main checkout, then each slot that exists. */
+export function sandboxHomes(mainRoot: string): string[] {
+  return [path.resolve(mainRoot), ...SLOT_NUMBERS.map(n => slotDir(mainRoot, n)).filter(d => fs.existsSync(d))]
+}
+
+/** Whether `dir` is the top of a git worktree of its own (not a plain directory inside its home's). */
+export function isWorktreeTop(dir: string, git: StatusProbes['git'] = REAL_PROBES.git): boolean {
+  if (!fs.existsSync(dir))
+    return false
+  const top = git(dir, ['rev-parse', '--show-toplevel'])
+  return top !== '' && top === fs.realpathSync(dir)
+}
+
+/** What Docker said, asked once: every compose project's containers, and every project that holds a volume. */
+interface DockerRead {
+  projects: Map<string, EnvironmentStatus['services']>
+  volumeProjects: string[]
+}
+
+/**
+ * The sandboxes of one home (the main checkout or a slot): every directory
+ * under its `.worktrees/` that is one (`home.dirs`), and every compose
+ * project of the app's sandboxes Docker has (containers or a volume) that no
+ * other home's directory claims (`others`). Another app's projects are never
+ * listed.
+ */
+function sandboxesIn(app: string, home: { dir: string, dirs: string[] }, others: string[], docker: DockerRead, git: StatusProbes['git']): SandboxStatus[] {
+  const slugs = new Set([...home.dirs, ...ownSandboxProjects(app, [...docker.projects.keys(), ...docker.volumeProjects], others).map(p => sandboxSlugOf(app, p)!)])
+  return [...slugs].sort().map((slug) => {
+    const dir = home.dirs.includes(slug) ? sandboxDir(home.dir, slug) : null
+    const project = sandboxProject(app, slug)
+    const branch = dir && isWorktreeTop(dir, git) ? (git(dir, ['branch', '--show-current']) || 'detached') : null
+    return { slug, dir, project, branch, services: docker.projects.get(project) ?? [] }
+  })
+}
+
 /** What a checkout is on: its branch, or, detached, the branches on the same commit. */
 function currentBranch(git: StatusProbes['git'], dir: string): string {
   const branch = git(dir, ['branch', '--show-current'])
@@ -124,19 +191,33 @@ function readGit(git: StatusProbes['git'], dir: string): EnvironmentStatus['git'
   return { branch: currentBranch(git, dir), sha, subject: git(dir, ['log', '-1', '--format=%s']), dirty: status ? status.split('\n').length : 0 }
 }
 
-/** Every environment of the app whose main checkout is `mainRoot`: the main stack first, then slots 1 to 4. */
+/**
+ * Every environment of the app whose main checkout is `mainRoot`: the main
+ * stack first, then slots 1 to 4, each with its sandboxes. Docker is asked
+ * twice, once for every compose container and once for every volume, and
+ * every environment and sandbox is read from those two answers.
+ */
 export async function readEnvironments(mainRoot: string, probes: StatusProbes = REAL_PROBES): Promise<EnvironmentStatus[]> {
   const app = readAppFile(mainRoot)
   const ps = probes.docker(PS_ARGS, mainRoot)
   const projects = servicesByProject(ps.status === 0 ? ps.stdout : '')
-  return Promise.all(ENVIRONMENTS.map(async (n): Promise<EnvironmentStatus> => {
-    const dir = n === 0 ? mainRoot : slotDir(mainRoot, n)
-    const exists = n === 0 || fs.existsSync(dir)
+  // A sandbox whose containers are gone can still hold its test database's volume.
+  const vols = probes.docker(VOLUME_ARGS, mainRoot)
+  const docker: DockerRead = { projects, volumeProjects: vols.status === 0 ? vols.stdout.split('\n').map(l => l.trim()).filter(Boolean) : [] }
+  const existing = sandboxHomes(mainRoot)
+  const homes = ENVIRONMENTS.map((n) => {
+    const dir = n === 0 ? path.resolve(mainRoot) : slotDir(mainRoot, n)
+    const exists = existing.includes(dir)
+    return { n, dir, exists, dirs: exists ? listSandboxDirs(dir) : [] }
+  })
+  return Promise.all(homes.map(async (home): Promise<EnvironmentStatus> => {
+    const { n, dir, exists } = home
     const project = environmentProject(app.name, n)
     const ports = portsFor(app.portBase, n)
     const services = projects.get(project) ?? []
     const pid = n === 0 ? null : readDevPid(mainRoot, n, probes.pidAlive)
     const running = n === 0 ? services.some(s => s.service === 'app' && s.state === 'running') : pid !== null
+    const others = homes.filter(h => h.n !== n).flatMap(h => h.dirs)
     return {
       n,
       name: n === 0 ? 'main' : `slot ${n}`,
@@ -148,6 +229,26 @@ export async function readEnvironments(mainRoot: string, probes: StatusProbes = 
       git: exists ? readGit(probes.git, dir) : null,
       services,
       dev: { running, ready: running && await probes.portOpen(ports.app!), pid },
+      sandboxes: exists ? sandboxesIn(app.name, home, others, docker, probes.git) : [],
     }
   }))
+}
+
+/**
+ * Pure. `home`'s slice of a read: the sandboxes of the environment whose
+ * checkout `home` is (the main checkout or a slot); none for a directory
+ * that is neither.
+ */
+export function sandboxesOf(environments: EnvironmentStatus[], home: string): SandboxStatus[] {
+  const want = path.resolve(home)
+  return environments.find(e => path.resolve(e.dir) === want)?.sandboxes ?? []
+}
+
+/**
+ * `home`'s sandboxes, read now: `sandboxesOf` over `readEnvironments` of its
+ * app. That is the whole read, every environment's git state and dev server
+ * included, so one home's listing costs what `slot list` does.
+ */
+export async function readSandboxes(home: string, probes: StatusProbes = REAL_PROBES): Promise<SandboxStatus[]> {
+  return sandboxesOf(await readEnvironments(checkoutEnvironment(home).mainRoot, probes), home)
 }

@@ -9,9 +9,9 @@ import { parseEnv } from './env-text.js'
 import { hostInstallArgs } from './host-install.js'
 import { statusAt } from './main-stack.js'
 import type { DestroyOptions } from './sandbox.js'
-import { destroySandbox, readSandboxes } from './sandbox.js'
+import { destroySandbox } from './sandbox.js'
 import { devLogFile, devPidFile, devServerEnv, SLOT_COMPOSE_FILE, SLOT_NUMBERS, slotDir, slotStateDir } from './slot.js'
-import { portOpen, readDevPid } from './slot-status.js'
+import { portOpen, readDevPid, readSandboxes } from './slot-status.js'
 import { addWorktree, branchExists, checkoutStack, compose, confirmRemoval, homeEnvText, inApp, isWorktree, Refusal, refuseUnlessOrbStack, removeWorktree, run, switchCheckout, takeDownStack, uncommitted } from './stack-commands.js'
 import { banner, info, step, success, warn } from './ui.js'
 
@@ -315,7 +315,7 @@ export async function destroySlot(mainRoot: string, n: number, opts: DestroyOpti
   if (fs.existsSync(dir) && !isWorktree(dir) && !force)
     throw new Refusal(`slot ${n}'s directory, ${dir}, is no git worktree; nothing was removed. Pass --force to remove it with what it holds.`)
   const s = slotStack(mainRoot, n)
-  const sandboxes = fs.existsSync(dir) ? readSandboxes(dir) : []
+  const sandboxes = fs.existsSync(dir) ? await readSandboxes(dir) : []
   // Checked before anything goes, so a refusal leaves the slot and its sandboxes whole.
   const dirty = [[`slot ${n}`, dir] as const, ...sandboxes.filter(sb => sb.dir).map(sb => [`sandbox ${sb.slug}`, sb.dir!] as const)]
     .map(([name, d]) => [name, uncommitted(d)] as const)

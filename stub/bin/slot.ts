@@ -199,6 +199,11 @@ async function list(): Promise<void> {
     const dev = e.dev.ready ? 'dev ready' : e.dev.running ? 'dev starting' : 'dev stopped'
     console.log(`  ${e.name.padEnd(8)} ${(e.git?.branch ?? '?').padEnd(40)} ${`${up} container(s) up`.padEnd(20)} ${dev.padEnd(13)} ${e.url}`)
     console.log(`           ${gray(path.relative(process.cwd(), e.dir) || '.')}`)
+    for (const sandbox of e.sandboxes) {
+      const running = sandbox.services.filter(x => x.state === 'running').length
+      const containers = sandbox.services.length ? `${running}/${sandbox.services.length} container(s) up` : 'no containers'
+      console.log(`           sandbox ${sandbox.slug.padEnd(30)} ${(sandbox.branch ?? '(no worktree)').padEnd(30)} ${containers}`)
+    }
   }
 }
 
