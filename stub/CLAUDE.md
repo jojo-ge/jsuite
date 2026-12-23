@@ -228,6 +228,14 @@ forwards to vitest and takes no lock
 ([bin/lib/vitest-args.ts](bin/lib/vitest-args.ts)). `STUBAPP_NO_HOST_LOCK=1`
 skips both locks, for CI.
 
+**`node bin/fleet-locks.mjs` prints the locks for jTicket's Fleet page**
+([bin/fleet-locks.mjs](bin/fleet-locks.mjs)): the machine lock and slot locks
+0 to 4, held or not, each with its holder and the runs waiting for it, read
+from `ps` and the locks' `.owner` files. It never takes a lock. It is plain
+node with no import from `bin/lib`, because jTicket runs it every few
+seconds; a change to the lock files' names in
+[bin/lib/host-lock.ts](bin/lib/host-lock.ts) goes into it too.
+
 **A run that takes no lock runs under a worker cap**
 ([bin/lib/vitest-workers.ts](bin/lib/vitest-workers.ts)): a filtered
 `test-fe` on 2 workers, `test-unit` on 3. `VITEST_MAX_WORKERS=<n>` in the
