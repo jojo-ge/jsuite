@@ -57,7 +57,8 @@ passes the same name with `-p`, so the folder's name never matters and `nuke`
 removes this project alone. Caddy publishes no host port: its one OrbStack
 label, `stubapp.local,*.stubapp.local`, claims the app's host and every name
 under it. An address the app adds, such as `staff.stubapp.local`, gets a site
-block in the Caddyfile's marked place and needs no new claim.
+block in the Caddyfile's marked place and needs no new claim; in slot n it is
+`staff.wt<n>.stubapp.local` (the marked place's comment says how).
 
 ## Slots
 

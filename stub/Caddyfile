@@ -41,6 +41,11 @@ http://wt4.stubapp.local {
 # ── The app's own site blocks ────────────────────────────────────────────────
 # An address the app adds is a name under stubapp.local, such as
 # staff.stubapp.local, so the label already claims it. Its site block goes
-# between these two lines.
+# between these two lines. In a slot the same address is a name under the
+# slot's, staff.wt1.stubapp.local: one more block for each slot it answers in,
+# each proxied to that slot's upstream, such as {$SLOT_1_UPSTREAM}. OrbStack
+# gives each name a trusted certificate of its own, and the dev server accepts
+# every name under its environment's host (bin/lib/app.ts, `allowedHostsFor`),
+# so a site block is all an address takes.
 
 # ── End of the app's own site blocks ─────────────────────────────────────────
