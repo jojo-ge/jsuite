@@ -1,7 +1,8 @@
-// The `wt-*` commands and `slot destroy-sandbox`, run against a fake `docker`
-// and a fake `pnpm` first on PATH, in a scratch git repo of its own with the
-// commands committed. git is real: a sandbox is a real worktree. The fake
-// docker logs every call and answers `docker info` as OrbStack; it lists the
+// The `wt-*` commands, `slot destroy-sandbox` and the test runners inside a
+// sandbox, run against a fake `docker` and a fake `pnpm` first on PATH, in a
+// scratch git repo of its own with the commands committed. git is real: a
+// sandbox is a real worktree. The fake docker logs every call, answers
+// `docker info` as OrbStack and the install probe as a match; it lists the
 // containers `ps.txt` names (`<project>\t<service>\t<state>\t<status>`) and
 // the volumes `volumes.txt` names (one project a line). Every command runs
 // with stdin a pipe, as under an agent: no terminal.
@@ -55,6 +56,8 @@ function repoWith({ ps = [] as string[], volumes = [] as string[] } = {}): Repo 
   fs.writeFileSync(path.join(fakes, 'docker'), [
     '#!/bin/sh',
     `echo "$*" >> '${docker}'`,
+    // The install probe (install-freshness.ts) in any stack's app container: the install matches its lockfile.
+    `case "$*" in *' app node -e '*lockfile*) printf '%s' '{"lockfile":"same","installed":"same"}' ;; esac`,
     'case "$1" in',
     `  info) echo OrbStack ;;`,
     // PS_ARGS: every compose container; `ps -aq --filter label=…=<project>`: that project's, by id.
@@ -279,6 +282,38 @@ describe('wt-sync', () => {
     const inSlot = await cmd(repo, 'wt-sync', [], { cwd: slot })
     expect(inSlot.stderr.trim()).toMatch(/slot sync 2/)
   }, 30_000)
+})
+
+describe('the test runners in a sandbox', () => {
+  const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+  // Each runner, run from inside the sandbox with a spec filter, probes and
+  // runs in the sandbox's own app container (`<app>-wt-<slug>`, on its own
+  // compose file and directory), never the main stack's or a slot's, and
+  // passes the filter on as given.
+  it('runs a filtered unit, frontend and backend spec in the sandbox\'s own app container, the filter passed on', async () => {
+    const repo = repoWith()
+    await created(repo, ['tick-40'])
+    const dir = path.join(repo.dir, '.worktrees', 'tick-40')
+    const compose = composeOf(dir, 'brain-wt-tick-40')
+    for (const [script, project, spec] of [
+      ['test-unit', 'unit', 'test/unit/app-file.test.ts'],
+      ['test-fe', 'nuxt', 'test/nuxt/notes-page.test.ts'],
+      ['test-be', 'server', 'test/server/routes/notes.test.ts'],
+    ] as const) {
+      fs.rmSync(repo.docker, { force: true })
+      const result = await cmd(repo, script, [spec], { cwd: dir })
+      expect(result.status, `${script}: ${result.stderr}`).toBe(0)
+      const calls = lines(repo.docker)
+      expect(calls.filter(l => l.startsWith('compose ')).every(l => l.startsWith(`${compose} `)), `${script}:\n${calls.join('\n')}`).toBe(true)
+      expect(calls, script).toContainEqual(expect.stringMatching(new RegExp(`^${escapeRegExp(compose)} exec -T app node -e .*lockfile`)))
+      // Between `exec` and `app` only `-T` and `-e NAME=value` may stand (a runner's
+      // env and suite tag): a `-w` workdir or another service fails the match.
+      expect(calls.filter(l => l.includes(' vitest run ')), script).toEqual([
+        expect.stringMatching(new RegExp(`^${escapeRegExp(compose)} exec( -T)?( -e \\S+)* app pnpm exec vitest run --project ${project} ${escapeRegExp(spec)}$`)),
+      ])
+    }
+  }, 60_000)
 })
 
 describe('wt-list and wt-nuke', () => {
