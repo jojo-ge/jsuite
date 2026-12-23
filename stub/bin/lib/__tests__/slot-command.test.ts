@@ -357,6 +357,41 @@ describe('slot destroy', () => {
     ])
   })
 
+  it('with --force, clears a slot whose checkout was deleted by hand from git too, so it can be made again', async () => {
+    const repo = await repoWith()
+    const dir = await created(repo, ['1', '--no-seed'])
+    fs.rmSync(dir, { recursive: true, force: true })
+    const forced = await slot(repo, ['destroy', '1', '--yes', '--force'])
+    expect(forced.status, forced.stderr).toBe(0)
+    expect(git(repo.dir, 'worktree', 'list', '--porcelain')).not.toContain(dir)
+    const again = await created(repo, ['1', '--no-seed'])
+    expect(git(again, 'rev-parse', 'HEAD')).toBe(git(repo.dir, 'rev-parse', 'HEAD'))
+  }, 40_000)
+
+  it('with --force, removes a slot whose worktree is locked', async () => {
+    const repo = await repoWith()
+    const dir = await created(repo, ['1', '--no-seed'])
+    git(repo.dir, 'worktree', 'lock', dir)
+    const forced = await slot(repo, ['destroy', '1', '--yes', '--force'])
+    expect(forced.status, forced.stderr).toBe(0)
+    expect(fs.existsSync(dir)).toBe(false)
+    expect(git(repo.dir, 'worktree', 'list', '--porcelain')).not.toContain(dir)
+  }, 30_000)
+
+  it('refuses, without --force, a slot directory that is no git worktree, and removes it with --force', async () => {
+    const repo = await repoWith()
+    const dir = path.join(repo.dir, '.worktrees', 'slot-2')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'kept')
+    const plain = await slot(repo, ['destroy', '2', '--yes'])
+    expect(plain.status).toBe(1)
+    expect(plain.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^slot destroy: slot 2's directory, .* is no git worktree; nothing was removed/)])
+    expect(fs.existsSync(path.join(dir, 'notes.txt'))).toBe(true)
+    expect(lines(repo.docker)).toEqual([])
+    expect((await slot(repo, ['destroy', '2', '--yes', '--force'])).status).toBe(0)
+    expect(fs.existsSync(dir)).toBe(false)
+  })
+
   it('removes nothing with uncommitted work unless --force, or without a "yes" and no terminal', async () => {
     const repo = await repoWith()
     const dir = await created(repo, ['1', '--no-seed'])

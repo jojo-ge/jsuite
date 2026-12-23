@@ -1,14 +1,12 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { environmentUrl, portsFor } from './app.js'
 import { stackContext } from './docker.js'
-import { compose, confirmRemoval, Refusal, refuseUnlessOrbStack, run } from './stack-commands.js'
-import { labelListArgs, runDocker } from './stack.js'
+import { compose, confirmRemoval, Refusal, refuseUnlessOrbStack, removeLeftovers } from './stack-commands.js'
 import { banner, info, step, success } from './ui.js'
 
 /**
  * Starting, stopping and removing the main stack, for `up`, `slot up 0`,
- * `slot down 0` and `nuke`, each given the main checkout; and removing a
- * project's leftovers, which `slot destroy` uses too. They run and refuse the
+ * `slot down 0` and `nuke`, each given the main checkout. They run and refuse the
  * way the other stack commands do (stack-commands.ts): a refusal or a failed
  * step throws a `Refusal`, which the command prints as `<command>: <why>` and
  * exits with. A bad app.json throws docker.ts's own one line.
@@ -62,26 +60,6 @@ export function downMainStack(root: string): void {
   const s = stackContext(root)
   step(`Stopping compose project ${s.projectName}...`)
   compose(s, ['stop'])
-}
-
-/**
- * Removes the containers, networks and volumes of one compose project that
- * compose could not reach, found by the project's label matched whole, so
- * another project is never touched. Returns the last failed removal's exit
- * code, or 0.
- */
-export function removeLeftovers(project: string, cwd: string, env: NodeJS.ProcessEnv): number {
-  let failed = 0
-  for (const kind of ['container', 'network', 'volume'] as const) {
-    const found = runDocker(labelListArgs(kind, project), cwd)
-    const ids = found.status === 0 ? found.stdout.trim().split('\n').filter(Boolean) : []
-    if (!ids.length)
-      continue
-    step(`Removing ${ids.length} leftover ${kind}(s) of ${project}`)
-    const rm = kind === 'container' ? ['rm', '-f'] : [kind, 'rm']
-    failed = run('docker', [...rm, ...ids], { cwd, env, allowFail: true }) || failed
-  }
-  return failed
 }
 
 /**

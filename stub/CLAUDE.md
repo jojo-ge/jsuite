@@ -101,7 +101,8 @@ there is no Caddy per slot. So a slot's name answers only while the main stack
 is up; from a shell, use `localhost:<base + 10n>`. Every `slot` command works
 on the main checkout's slots, from the main checkout or from inside a slot
 or a sandbox
-([bin/slot.ts](bin/slot.ts); paths and names in
+([bin/slot.ts](bin/slot.ts) parses the arguments,
+[bin/lib/slot-ops.ts](bin/lib/slot-ops.ts) does the work; paths and names in
 [bin/lib/slot.ts](bin/lib/slot.ts)). A command that starts or runs a stack
 refuses in one line when Docker is not OrbStack.
 
@@ -153,7 +154,8 @@ The slug is the branch made safe for a directory: `feat/Note-7_an-Export` is
 `feat-note-7-an-export`. [bin/lib/wt.ts](bin/lib/wt.ts) holds the names and
 paths, [bin/lib/sandbox.ts](bin/lib/sandbox.ts) the commands' work, and
 [bin/lib/stack-commands.ts](bin/lib/stack-commands.ts) what they share with
-`slot` and `nuke`.
+`slot` and `nuke`: making a worktree, switching it, taking its stack down and
+removing it in any state are written there once, for slots and sandboxes both.
 
 **Inside a sandbox, run its suites from it:** `./stubapp test-unit`,
 `test-be`, `test-fe` and `check` exec into its `app` container, on its own

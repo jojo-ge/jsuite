@@ -4,14 +4,19 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
-import { appExecArgs } from './docker.js'
+import { readAppFile } from './app.js'
+import { appExecArgs, checkoutStackContext } from './docker.js'
 import { closePrompt, confirm } from './prompt.js'
-import { orbstackProblem, runDocker } from './stack.js'
-import { banner, warn } from './ui.js'
+import { labelListArgs, orbstackProblem, runDocker } from './stack.js'
+import { banner, step, warn } from './ui.js'
+import { parseWorktreeList } from './wt.js'
 
 /**
- * What the commands that make, run and remove the app's stacks share: `slot`,
- * the `wt-*` commands (through sandbox.ts) and `nuke`. A refusal or a failed
+ * What the commands that make, run and remove the app's stacks share: `slot`
+ * (through slot-ops.ts), the `wt-*` commands (through sandbox.ts) and `nuke`
+ * (through main-stack.ts). A slot and a sandbox are both a git worktree with a
+ * stack: the steps they share (make the worktree, switch it, take its stack
+ * down, remove it in any state) are written here once. A refusal or a failed
  * step throws a `Refusal`, one line and an exit code. `slot` and the `wt-*`
  * commands end through `runCommand`, which prints it as `<command>: <why>` and
  * exits with its code; `nuke` prints its own (main-stack.ts).
@@ -120,4 +125,142 @@ export async function confirmRemoval(yes: boolean, q: RemovalQuestion): Promise<
   closePrompt()
   if (!ok)
     throw new Refusal('aborted. Nothing was removed.')
+}
+
+/** One git call's output, trimmed, or null when it fails. `--no-optional-locks`: a read never takes `index.lock`. */
+export function gitOut(cwd: string, args: string[]): string | null {
+  const result = spawnSync('git', ['--no-optional-locks', ...args], { cwd, encoding: 'utf8' })
+  return result.status === 0 ? (result.stdout ?? '').trim() : null
+}
+
+/** Whether the repo at `cwd` has the local branch `branch`. */
+export function branchExists(cwd: string, branch: string): boolean {
+  return gitOut(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) !== null
+}
+
+/** What a checkout is put on: a branch that exists, a new branch made from a ref, or no branch, detached at a ref. */
+export type CheckoutTarget = { branch: string } | { newBranch: string, from: string } | { detach: string }
+
+/** Makes `dir` a git worktree of the repo at `home`, on `target`. A failure refuses. */
+export function addWorktree(home: string, dir: string, target: CheckoutTarget, opts: Pick<CommandOptions, 'unattended'> = {}): void {
+  const args = 'detach' in target
+    ? ['--detach', dir, target.detach]
+    : 'newBranch' in target ? ['-b', target.newBranch, dir, target.from] : [dir, target.branch]
+  run('git', ['worktree', 'add', ...args], { cwd: home, ...opts })
+}
+
+/**
+ * Switches the checkout at `dir` to `target`, and says whether its
+ * `pnpm-lock.yaml` moved with it, so the caller brings its installs up to
+ * the new lockfile. A failure refuses.
+ */
+export function switchCheckout(dir: string, target: CheckoutTarget, opts: Pick<CommandOptions, 'unattended'> = {}): boolean {
+  const before = lockHash(dir)
+  const args = 'detach' in target
+    ? ['--detach', target.detach]
+    : 'newBranch' in target ? ['-c', target.newBranch, target.from] : [target.branch]
+  run('git', ['switch', ...args], { cwd: dir, ...opts })
+  return lockHash(dir) !== before
+}
+
+/** Whether `dir` is the top of a git worktree of its own (not a plain directory inside its home's). */
+export function isWorktree(dir: string): boolean {
+  if (!fs.existsSync(dir))
+    return false
+  const top = gitOut(dir, ['rev-parse', '--show-toplevel'])
+  return top !== null && top === fs.realpathSync(dir)
+}
+
+/** Whether git, from `home`, lists a worktree at `dir`, there or not. */
+export function gitKnowsWorktree(home: string, dir: string): boolean {
+  const want = [path.resolve(dir), fs.existsSync(dir) ? fs.realpathSync(dir) : null]
+  return parseWorktreeList(gitOut(home, ['worktree', 'list', '--porcelain']) ?? '').some(e => want.includes(e.dir))
+}
+
+/** Uncommitted paths in a worktree; none for a directory git does not know as a worktree of its own. */
+export function uncommitted(dir: string): number {
+  if (!isWorktree(dir))
+    return 0
+  const out = gitOut(dir, ['status', '--porcelain'])
+  return out ? out.split('\n').length : 0
+}
+
+/**
+ * Removes the worktree at `dir` of the repo at `home`, in any state: a plain
+ * one; with `force`, one with uncommitted work or locked (`--force` twice);
+ * one whose directory is gone but git still lists (git drops its record, so
+ * the next `git worktree add` there works); and a directory git never knew,
+ * or no longer knows. Ignored files (`.env`, `node_modules`) go with it.
+ * Returns false, with the directory left, when git refused it and `force`
+ * was not given; the caller says why in its own words.
+ */
+export function removeWorktree(home: string, dir: string, opts: { force?: boolean } & Pick<CommandOptions, 'unattended'> = {}): boolean {
+  if (isWorktree(dir) || gitKnowsWorktree(home, dir)) {
+    step(`Removing the worktree ${path.relative(home, dir)}...`)
+    const removed = run('git', ['worktree', 'remove', ...(opts.force ? ['--force', '--force'] : []), dir], { cwd: home, allowFail: true, unattended: opts.unattended })
+    if (removed !== 0 && !opts.force)
+      return false
+  }
+  fs.rmSync(dir, { recursive: true, force: true })
+  return true
+}
+
+/**
+ * The stack of the checkout at `dir` (the main checkout's own, a slot's or a
+ * sandbox's), through docker.ts's one constructor, from the main checkout's
+ * app.json and the checkout's `.env` when it has one: so a half-made checkout,
+ * or one whose directory is gone, can still be taken down.
+ */
+export function checkoutStack(dir: string, mainRoot: string): StackContext {
+  const envFile = path.join(dir, '.env')
+  return checkoutStackContext(dir, readAppFile(mainRoot), fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '')
+}
+
+/** The text a new checkout's `.env` is worked out from: `home`'s `.env`, else its `.env.example`, else ''. */
+export function homeEnvText(home: string): string {
+  const file = ['.env', '.env.example'].map(f => path.join(home, f)).find(f => fs.existsSync(f))
+  return file ? fs.readFileSync(file, 'utf8') : ''
+}
+
+/**
+ * Removes the containers, networks and volumes of one compose project that
+ * compose could not reach, found by the project's label matched whole, so
+ * another project is never touched. Returns the last failed removal's exit
+ * code, or 0.
+ */
+export function removeLeftovers(project: string, cwd: string, env: NodeJS.ProcessEnv): number {
+  let failed = 0
+  for (const kind of ['container', 'network', 'volume'] as const) {
+    const found = runDocker(labelListArgs(kind, project), cwd)
+    const ids = found.status === 0 ? found.stdout.trim().split('\n').filter(Boolean) : []
+    if (!ids.length)
+      continue
+    step(`Removing ${ids.length} leftover ${kind}(s) of ${project}`)
+    const rm = kind === 'container' ? ['rm', '-f'] : [kind, 'rm']
+    failed = run('docker', [...rm, ...ids], { cwd, env, allowFail: true }) || failed
+  }
+  return failed
+}
+
+export interface TakeDownOptions extends Pick<CommandOptions, 'unattended'> {
+  /** The stack's compose file: compose is asked only when it is there. */
+  composeFile: string
+  /** The images compose built for the project go too. */
+  rmi?: boolean
+}
+
+/**
+ * Takes a checkout's compose project down with its volumes: by compose when
+ * its compose file is there, then whatever compose could not reach, by the
+ * project's label (`removeLeftovers`), from `mainRoot`, which is there
+ * whatever state the checkout is in. Returns 0, or the exit code of the
+ * first step that failed; every step is tried.
+ */
+export function takeDownStack(s: StackContext, mainRoot: string, opts: TakeDownOptions): number {
+  step(`Removing compose project ${s.projectName} with its volumes...`)
+  const down = fs.existsSync(opts.composeFile)
+    ? compose(s, ['down', '-v', '--remove-orphans', ...(opts.rmi ? ['--rmi', 'local'] : [])], { allowFail: true, unattended: opts.unattended })
+    : 0
+  const left = removeLeftovers(s.projectName, mainRoot, s.env)
+  return down || left
 }

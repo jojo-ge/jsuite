@@ -1,14 +1,14 @@
 import type { StackContext } from './docker.js'
+import type { CheckoutTarget } from './stack-commands.js'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { readAppFile } from './app.js'
-import { checkoutStackContext, MAIN_ENVIRONMENT } from './docker.js'
-import { removeLeftovers } from './main-stack.js'
+import { MAIN_ENVIRONMENT } from './docker.js'
 import { checkoutEnvironment, isSandboxDirName, SLOT_NUMBERS, slotDir, WORKTREES_DIR } from './slot.js'
 import { PS_ARGS, servicesByProject } from './slot-status.js'
-import { compose, confirmRemoval, inApp, lockHash, Refusal, refuseUnlessOrbStack, run } from './stack-commands.js'
+import { addWorktree, branchExists, checkoutStack, compose, confirmRemoval, gitKnowsWorktree, gitOut, homeEnvText, inApp, isWorktree, Refusal, refuseUnlessOrbStack, removeWorktree, run, switchCheckout, takeDownStack, uncommitted } from './stack-commands.js'
 import { labelListArgs, runDocker } from './stack.js'
 import { banner, info, step, success, warn } from './ui.js'
 import { mergedCandidates, ownSandboxProjects, parseWorktreeList, sandboxDir, sandboxEnvText, sandboxProject, sandboxSlugOf, slugify, WT_COMPOSE_FILE } from './wt.js'
@@ -38,12 +38,6 @@ export function sandboxHomes(mainRoot: string): string[] {
   return [path.resolve(mainRoot), ...SLOT_NUMBERS.map(n => slotDir(mainRoot, n)).filter(d => fs.existsSync(d))]
 }
 
-/** One git call's output, trimmed, or null when it fails. `--no-optional-locks`: a read never takes `index.lock`. */
-function gitOut(cwd: string, args: string[]): string | null {
-  const result = spawnSync('git', ['--no-optional-locks', ...args], { cwd, encoding: 'utf8' })
-  return result.status === 0 ? (result.stdout ?? '').trim() : null
-}
-
 /**
  * The checkout whose sandboxes a `wt-*` command at `checkout` works on: the
  * main checkout or a slot. Inside a sandbox, the checkout that cut it, for a
@@ -60,17 +54,11 @@ export function sandboxHomeFor(checkout: string, opts: { refuseAs?: string } = {
 
 /** A sandbox's stack, through docker.ts's one constructor, from its home's app.json, so a half-made one can still be removed. */
 export function sandboxStack(home: string, slug: string): StackContext {
-  const dir = sandboxDir(home, slug)
-  const envFile = path.join(dir, '.env')
-  return checkoutStackContext(dir, readAppFile(checkoutEnvironment(home).mainRoot), fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '')
+  return checkoutStack(sandboxDir(home, slug), checkoutEnvironment(home).mainRoot)
 }
 
 /** Every command a sandbox runs: no terminal handed on, no TTY asked of compose without one. */
 const UNATTENDED = { unattended: true } as const
-
-function branchExists(cwd: string, branch: string): boolean {
-  return gitOut(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) !== null
-}
 
 /**
  * The local default branch: `init.defaultBranch` when that branch exists,
@@ -155,11 +143,11 @@ export async function createSandbox(home: string, opts: CreateOptions): Promise<
     throw new Refusal(`compose project ${project} already has containers. \`./${app.name} wt-list\` shows them; ${destroyCommand} removes them.`, 2)
 
   banner(`Create sandbox ${slug}`)
-  let gitArgs: string[]
+  let target: CheckoutTarget
   if (opts.detach) {
     const base = opts.from ? { ref: opts.from, said: opts.from } : defaultBase(home)
     step(`Making the git worktree ${path.relative(home, dir)}, detached at ${base.said}...`)
-    gitArgs = ['worktree', 'add', '--detach', dir, base.ref]
+    target = { detach: base.ref }
   }
   else if (branchExists(home, opts.name)) {
     // A ticket dispatched again, or carried over, finds its branch made: it
@@ -167,18 +155,17 @@ export async function createSandbox(home: string, opts: CreateOptions): Promise<
     if (opts.from !== undefined)
       info(`Branch ${opts.name} exists, so it is checked out as it is; --from ${opts.from} is not used.`)
     step(`Making the git worktree ${path.relative(home, dir)} on ${opts.name}...`)
-    gitArgs = ['worktree', 'add', dir, opts.name]
+    target = { branch: opts.name }
   }
   else {
     const base = opts.from ? { ref: opts.from, said: opts.from } : defaultBase(home)
     step(`Making the git worktree ${path.relative(home, dir)} on a new branch ${opts.name}, from ${base.said}...`)
-    gitArgs = ['worktree', 'add', '-b', opts.name, dir, base.ref]
+    target = { newBranch: opts.name, from: base.ref }
   }
-  run('git', gitArgs, { cwd: home, ...UNATTENDED })
+  addWorktree(home, dir, target, UNATTENDED)
 
   step('Writing the sandbox\'s .env...')
-  const homeEnv = ['.env', '.env.example'].map(f => path.join(home, f)).find(f => fs.existsSync(f))
-  fs.writeFileSync(path.join(dir, '.env'), sandboxEnvText(homeEnv ? fs.readFileSync(homeEnv, 'utf8') : '', app, environment))
+  fs.writeFileSync(path.join(dir, '.env'), sandboxEnvText(homeEnvText(home), app, environment))
 
   const s = sandboxStack(home, slug)
   step(`Starting compose project ${project}: its test database and the runners' container...`)
@@ -210,28 +197,6 @@ export function syncSandbox(s: StackContext): void {
   inApp(s, ['pnpm', 'nuxt', 'prepare'], UNATTENDED)
 }
 
-/** Uncommitted paths in a worktree; none for a directory git does not know as a worktree of its own. */
-export function uncommitted(dir: string): number {
-  if (!isWorktree(dir))
-    return 0
-  const out = gitOut(dir, ['status', '--porcelain'])
-  return out ? out.split('\n').length : 0
-}
-
-/** Whether `dir` is the top of a git worktree of its own (not a plain directory inside its home's). */
-function isWorktree(dir: string): boolean {
-  if (!fs.existsSync(dir))
-    return false
-  const top = gitOut(dir, ['rev-parse', '--show-toplevel'])
-  return top !== null && top === fs.realpathSync(dir)
-}
-
-/** Whether git, from `home`, lists a worktree at `dir`, there or not. */
-function gitKnowsWorktree(home: string, dir: string): boolean {
-  const want = [path.resolve(dir), fs.existsSync(dir) ? fs.realpathSync(dir) : null]
-  return parseWorktreeList(gitOut(home, ['worktree', 'list', '--porcelain']) ?? '').some(e => want.includes(e.dir))
-}
-
 /**
  * Switches the sandbox at `dir` (a pooled one, or any) to another branch: an
  * existing one, a new one from `from` (else the default base), or, detached,
@@ -247,20 +212,19 @@ export function switchSandbox(dir: string, target: { branch?: string, detach?: s
     throw new Refusal(`the sandbox has ${dirty} uncommitted change(s); nothing was switched. Commit them, or stash them, first.`)
   const s = sandboxStack(sandbox.home, sandbox.slug)
   refuseUnlessOrbStack(dir)
-  const before = lockHash(dir)
+  let to: CheckoutTarget
   if (target.detach !== undefined) {
-    run('git', ['switch', '--detach', target.detach], { cwd: dir, ...UNATTENDED })
+    to = { detach: target.detach }
   }
   else if (branchExists(dir, target.branch!)) {
     if (target.from !== undefined)
       info(`Branch ${target.branch} exists, so it is checked out as it is; --from ${target.from} is not used.`)
-    run('git', ['switch', target.branch!], { cwd: dir, ...UNATTENDED })
+    to = { branch: target.branch! }
   }
   else {
-    const base = target.from ?? defaultBase(sandbox.home).ref
-    run('git', ['switch', '-c', target.branch!, base], { cwd: dir, ...UNATTENDED })
+    to = { newBranch: target.branch!, from: target.from ?? defaultBase(sandbox.home).ref }
   }
-  if (lockHash(dir) !== before) {
+  if (switchCheckout(dir, to, UNATTENDED)) {
     info('pnpm-lock.yaml moved with the branch.')
     syncSandbox(s)
   }
@@ -328,21 +292,10 @@ export async function destroySandbox(home: string, slug: string, opts: DestroyOp
   const inside = standsIn(dir, [process.cwd(), process.env.PWD])
   if (inside)
     process.chdir(home)
-  step(`Removing compose project ${s.projectName} with its volumes...`)
-  const down = fs.existsSync(path.join(dir, WT_COMPOSE_FILE))
-    ? compose(s, ['down', '-v', '--remove-orphans', '--rmi', 'local'], { allowFail: true, ...UNATTENDED })
-    : 0
-  const left = [removeLeftovers(s.projectName, mainRoot, s.env), removeImages(s.projectName, mainRoot)].find(code => code !== 0) ?? 0
-  if (isWorktree(dir) || gitKnowsWorktree(home, dir)) {
-    step(`Removing the worktree ${path.relative(home, dir)}...`)
-    // Twice --force: a locked worktree too. .env and node_modules are ignored files, which go with it.
-    const removed = run('git', ['worktree', 'remove', ...(opts.force ? ['--force', '--force'] : []), dir], { cwd: home, allowFail: true, ...UNATTENDED })
-    if (removed !== 0 && !opts.force)
-      throw new Refusal(`git worktree remove failed for sandbox ${slug}. Its stack and volumes are gone; pass --force to remove the directory.`)
-  }
-  // A directory git never knew, or no longer knows, as a worktree. (One git
-  // knows whose directory is gone, or locked, `worktree remove` took above.)
-  fs.rmSync(dir, { recursive: true, force: true })
+  const down = takeDownStack(s, mainRoot, { composeFile: path.join(dir, WT_COMPOSE_FILE), rmi: true, ...UNATTENDED })
+  const left = removeImages(s.projectName, mainRoot)
+  if (!removeWorktree(home, dir, { force: opts.force, ...UNATTENDED }))
+    throw new Refusal(`git worktree remove failed for sandbox ${slug}. Its stack and volumes are gone; pass --force to remove the directory.`)
   if (down !== 0 || left !== 0)
     throw new Refusal(`sandbox ${slug}'s worktree is gone, but some of ${s.projectName} could not be removed; see above.`)
   success(`Sandbox ${slug} destroyed. Its branch is kept.`)
