@@ -108,14 +108,25 @@ another.
   Its command at each check level (DOC-305). Every level makes an app, checks
   the rename, commits the app (its guards read `git ls-files`, the sweep's
   selection reads the branch), then runs the app's own `verification-sweep`
-  and fails when that is red. `--only` takes the sweep's suites: `unit`,
-  `check`, `be`, `fe`, `e2e`.
+  and fails when that is red (`--only slots` alone runs no sweep, only that
+  check). `--only` takes the sweep's suites: `unit`,
+  `check`, `be`, `fe`, `e2e`, and the test's own check, `slots`.
+
+  **`slots`** works the app's environments as a person would, after the
+  sweep: `slot create 1` and the slot's page on its `localhost` port (base +
+  10), then `wt-create`, a filtered `test-be` inside the sandbox with no
+  `DATABASE_URL_TEST` in the shell, and `slot destroy-sandbox 0 <slug> --yes
+  --force`. The full level runs it; a ticket's own checks ask for it with
+  `--only slots` when the change touches the stub's slot or `wt-*` commands.
+  The test's cleanup stops the slot's dev server and removes the app's
+  `<app>-slot-` and `<app>-wt-` projects with their volumes; an app's name has
+  no hyphen, so no other app's projects match.
 
   | Level | Who runs it | Command | What it runs |
   | --- | --- | --- | --- |
-  | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` | the app's `verification-sweep --only <those suites>` |
+  | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` | the app's `verification-sweep --only <those suites>`, and `slots` when it is named |
   | light | a merge sweep whose merge is light | `jsuite stub test --only check,unit` | `verification-sweep --only unit,check` over the `app` container alone: no database suite, no Playwright spec |
-  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, its pages checked, then `verification-sweep --all` on the default shape. The Nuxt UI shape's `check`, `fe` and `e2e` join it with that option, which isn't built yet |
+  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, its pages checked, then `verification-sweep --all` on the default shape, then `slots`. The Nuxt UI shape's `check`, `fe` and `e2e` join it with that option, which isn't built yet |
 
   **The light level starts the `app` container alone** (settled in TICK-1666).
   `check`, `unit` and `fe` only exec into it and need no database, so for

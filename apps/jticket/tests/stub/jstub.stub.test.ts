@@ -6,7 +6,12 @@
 // and runs the app's own sweep (TICK-1666): at the full level — no `--only` —
 // `verification-sweep --all`, and with `--only <suites>` those suites of it.
 // `--only check,unit` is the light level: no database suite, no Playwright
-// spec, and only the `app` container started (`APP_ALONE_SUITES`).
+// spec, and only the `app` container started (`APP_ALONE_SUITES`). After the
+// sweep, the test's own `slots` check (TICK-1671) makes slot 1 and reads its
+// page on the slot's `localhost` port, then makes a sandbox, runs a filtered
+// backend spec in it with no test database URL in the shell, and removes it
+// with the one teardown command; slot 1 goes with the app at the end, its dev
+// server and its `<name>-slot-1` project with it. `--only slots` runs it alone.
 //
 // Not part of `pnpm test`: it runs under vitest.stub.config.ts, which
 // `jsuite stub test` (bin/stub.mjs) runs with its flags in the environment —
@@ -22,6 +27,7 @@ import {
   commitSteps,
   composeProjects,
   dockerAnswers,
+  environmentPort,
   endRun,
   lockPath,
   parseOnly,
@@ -29,12 +35,20 @@ import {
   placeholderHits,
   readRecords,
   registeredAppNames,
+  SANDBOX_BRANCH,
+  SANDBOX_DIR,
+  sandboxProject,
+  sandboxSteps,
+  SLOT,
+  slotProject,
+  slotSteps,
   STATE_DIR,
   startWizard,
   type StubRun,
   type Step,
   sweepArgs,
   sweepLeftovers,
+  sweeps,
   TEST_ROOT,
   wholeStack,
   writeRecord,
@@ -75,11 +89,11 @@ function runWizard(args: string[], log: string): Wizard {
   })
 }
 
-/** Runs one step in the app's folder, as `run.wizard` so afterAll can stop it, its output added to the log. */
-async function runStep({ step, cmd, args }: Step, dir: string, log: string, echo = false): Promise<Ran> {
+/** Runs one step in the app's folder (or its `cwd` under it), as `run.wizard` so afterAll can stop it, its output added to the log. */
+async function runStep({ step, cmd, args, cwd, env }: Step, dir: string, log: string, echo = false): Promise<Ran> {
   const command = [cmd, ...args].join(' ')
-  say(`→ ${step}: ${command}`)
-  run.wizard = startWizard(cmd, args, { cwd: dir, log, append: true, echo: (text) => {
+  say(`→ ${step}: ${command}${cwd ? ` (in ${cwd})` : ''}`)
+  run.wizard = startWizard(cmd, args, { cwd: cwd ? join(dir, cwd) : dir, log, append: true, env, echo: (text) => {
     if (echo) for (const line of text.split('\n')) if (line.trim()) say(`  ${line}`)
   } })
   const ran = { step, command, ...(await run.wizard.done) }
@@ -98,6 +112,27 @@ function expectPassed(planned: Step[]) {
     const ran = steps.find((r) => r.step === step)
     expect(ran?.exit, `${step}: ${failure(ran, made?.log ?? '')}`).toBe(0)
   }
+}
+
+/** The made app's port base, from its app.json. */
+function portBase(): number {
+  const { portBase } = JSON.parse(readFileSync(join(made!.dir, 'app.json'), 'utf8'))
+  return portBase as number
+}
+
+/** Asks `url` until it answers 200 or `ms` is out: a dev server answers 503 while it builds. */
+async function pageAt(url: string, ms = 180_000): Promise<{ status: number | null, type: string, body: string }> {
+  const deadline = Date.now() + ms
+  let last = { status: null as number | null, type: '', body: '' }
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+      last = { status: res.status, type: res.headers.get('content-type') ?? '', body: await res.text() }
+      if (res.status === 200) return last
+    } catch {}
+    await new Promise((r) => setTimeout(r, 1_000))
+  }
+  return last
 }
 
 function tail(text: string, n = 40) {
@@ -160,7 +195,7 @@ afterAll(async () => {
     say(`the wizard was still running when beforeAll ended: stopped it and ${end.wizard!.tree.length - 1} processes it started${end.wizard!.killed.length ? ` (${end.wizard!.killed.length} needed SIGKILL)` : ''}${KEEP ? '; --keep keeps only an app the wizard finished' : ''}`)
   if (end.kept) say(`--keep: ${end.name} is left in ${appDir(TEST_ROOT, end.name!)} and marked kept`)
   if (end.removed)
-    say(`removed ${end.name}: its folder${end.removed.projects.length ? ` and ${end.removed.projects.map((p) => `${p.project} (${p.volumes} volumes)`).join(', ')}` : ''}`)
+    say(`removed ${end.name}: its folder${end.removed.projects.length ? ` and ${end.removed.projects.map((p) => `${p.project} (${p.volumes} volumes)`).join(', ')}` : ''}${end.removed.servers.stopped.length ? `, after stopping ${end.removed.servers.stopped.length} slot dev server(s)` : ''}`)
   listKept()
 })
 
@@ -181,18 +216,13 @@ describe.runIf(!!level)('placeholder — the rename leaves no stubapp behind', (
 })
 
 describe.runIf(start)('start — the stack starts and serves the notes', () => {
-  const base = () => {
-    const { portBase } = JSON.parse(readFileSync(join(made!.dir, 'app.json'), 'utf8'))
-    return portBase as number
-  }
-
   it('`jsuite stub new` starts the app it made', () => {
     expect(made?.exit, made ? `the wizard exited ${made.exit}:\n${tail(made.output)}\n(whole output: ${made.log})` : 'no app made').toBe(0)
   })
 
   it('the note list page answers on the app’s localhost port', async () => {
     expect(made?.exit).toBe(0)
-    const res = await fetch(`http://localhost:${base()}/`, { signal: AbortSignal.timeout(60_000) })
+    const res = await fetch(`http://localhost:${portBase()}/`, { signal: AbortSignal.timeout(60_000) })
     const html = await res.text()
     expect(res.status, html.slice(0, 500)).toBe(200)
     expect(res.headers.get('content-type')).toMatch(/text\/html/)
@@ -204,7 +234,7 @@ describe.runIf(start)('start — the stack starts and serves the notes', () => {
 
   it('the list route answers with the seeded notes', async () => {
     expect(made?.exit).toBe(0)
-    const res = await fetch(`http://localhost:${base()}/api/notes`, { signal: AbortSignal.timeout(60_000) })
+    const res = await fetch(`http://localhost:${portBase()}/api/notes`, { signal: AbortSignal.timeout(60_000) })
     const body = await res.json()
     expect(res.status, JSON.stringify(body).slice(0, 500)).toBe(200)
     expect(Array.isArray(body.data)).toBe(true)
@@ -228,7 +258,7 @@ describe.runIf(!!level && !start)('start — the app container starts alone', ()
   })
 })
 
-describe.runIf(!!level)(`sweep — the app's own \`${level ? sweepArgs(level).join(' ') : ''}\` passes`, () => {
+describe.runIf(!!level && sweeps(level))(`sweep — the app's own \`${level ? sweepArgs(level).join(' ') : ''}\` passes`, () => {
   it('the test commits the app the wizard made', () => {
     expectPassed(commitSteps())
   })
@@ -240,4 +270,59 @@ describe.runIf(!!level)(`sweep — the app's own \`${level ? sweepArgs(level).jo
     const ran = await runStep({ step: 'sweep', cmd: `./${made!.name}`, args: sweepArgs(level!) }, made!.dir, made!.log, true)
     expect(ran.exit, failure(ran, made!.log)).toBe(0)
   }, 90 * 60_000)
+})
+
+// The test's own check of slots and sandboxes, after the sweep, so the sweep
+// runs on a machine no slot's dev server loads. Each step needs the one
+// before it; the first to fail leaves the rest with nothing to work on.
+describe.runIf(!!level?.checks.includes('slots'))('slots — slot 1 and a sandbox, worked as a person would', () => {
+  /** The steps of this check that ran, by name. */
+  const ran = new Map<string, Ran>()
+  const passed = (step: string) => ran.get(step)?.exit === 0
+  async function stepOf(planned: Step) {
+    const r = await runStep(planned, made!.dir, made!.log, true)
+    ran.set(planned.step, r)
+    return r
+  }
+  const sandbox = () => sandboxSteps(made!.name)
+  /** The app was made and committed: a slot or a sandbox is a worktree of that commit. */
+  const committed = () => made?.exit === 0 && commitSteps().every(({ step }) => steps.find((r) => r.step === step)?.exit === 0)
+
+  it('`slot create 1` makes slot 1, and its page answers on the slot’s localhost port', async () => {
+    expect(committed(), 'nothing to make a slot in: an earlier step failed').toBe(true)
+    const created = await stepOf(slotSteps(made!.name)[0]!)
+    expect(created.exit, failure(created, made!.log)).toBe(0)
+    expect(composeProjects()).toContain(slotProject(made!.name, SLOT))
+
+    const page = await pageAt(`http://localhost:${environmentPort(portBase(), SLOT)}/`)
+    expect(page.status, page.body.slice(0, 500)).toBe(200)
+    expect(page.type).toMatch(/text\/html/)
+    expect(page.body).toContain('<div id="__nuxt">')
+    expect(page.body).toContain(`<title>${made!.name}</title>`)
+  }, 30 * 60_000)
+
+  it('`wt-create` makes a sandbox: its checkout in the app, and its own compose project', async () => {
+    expect(committed(), 'nothing to cut a sandbox in: an earlier step failed').toBe(true)
+    const created = await stepOf(sandbox()[0]!)
+    expect(created.exit, failure(created, made!.log)).toBe(0)
+    expect(existsSync(join(made!.dir, SANDBOX_DIR, 'app.json'))).toBe(true)
+    expect(composeProjects()).toContain(sandboxProject(made!.name, SANDBOX_BRANCH))
+  }, 30 * 60_000)
+
+  it('a filtered backend spec passes in the sandbox, with no test database URL in the shell', async () => {
+    expect(passed('wt-create'), 'no sandbox: `wt-create` failed').toBe(true)
+    const spec = sandbox()[1]!
+    expect(spec.env).not.toHaveProperty('DATABASE_URL_TEST')
+    const tested = await stepOf(spec)
+    expect(tested.exit, failure(tested, made!.log)).toBe(0)
+  }, 30 * 60_000)
+
+  it('`slot destroy-sandbox 0 <slug> --yes --force` removes it: its checkout, and its project with its volumes', async () => {
+    expect(passed('wt-create'), 'no sandbox: `wt-create` failed').toBe(true)
+    const destroyed = await stepOf(sandbox()[2]!)
+    expect(destroyed.exit, failure(destroyed, made!.log)).toBe(0)
+    expect(existsSync(join(made!.dir, SANDBOX_DIR))).toBe(false)
+    // composeProjects reads containers, volumes and networks alike.
+    expect(composeProjects()).not.toContain(sandboxProject(made!.name, SANDBOX_BRANCH))
+  }, 10 * 60_000)
 })
