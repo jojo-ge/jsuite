@@ -13,7 +13,7 @@
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { switchSandbox } from './lib/sandbox.js'
-import { Refusal } from './lib/stack-commands.js'
+import { Refusal, runCommand } from './lib/stack-commands.js'
 
 const USAGE = 'usage: wt-switch <branch> [--from <ref>] | wt-switch --detach <ref>'
 
@@ -41,11 +41,6 @@ function parse(args: string[]): { branch?: string, detach?: string, from?: strin
   return { ...out, branch: positional[0] }
 }
 
-try {
+await runCommand('wt-switch', () => {
   switchSandbox(fileURLToPath(new URL('..', import.meta.url)), parse(process.argv.slice(2)))
-  process.exit(0)
-}
-catch (error) {
-  console.error(`wt-switch: ${(error as Error).message.split('\n')[0]}`)
-  process.exit(error instanceof Refusal ? error.code : 1)
-}
+})

@@ -13,10 +13,10 @@
 import process from 'node:process'
 import { activeStack } from './lib/docker.js'
 import { syncSandbox } from './lib/sandbox.js'
-import { Refusal } from './lib/stack-commands.js'
+import { Refusal, runCommand } from './lib/stack-commands.js'
 import { success } from './lib/ui.js'
 
-try {
+await runCommand('wt-sync', () => {
   if (process.argv.length > 2)
     throw new Refusal('takes no arguments: run it inside the sandbox to sync.', 2)
   const ctx = activeStack()
@@ -25,9 +25,4 @@ try {
   syncSandbox(ctx)
   console.log()
   success('The app container\'s install matches pnpm-lock.yaml.')
-  process.exit(0)
-}
-catch (error) {
-  console.error(`wt-sync: ${(error as Error).message.split('\n')[0]}`)
-  process.exit(error instanceof Refusal ? error.code : 1)
-}
+})

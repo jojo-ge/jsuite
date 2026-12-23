@@ -19,10 +19,10 @@
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { findMergedWorktrees, removeMergedWorktrees, repoMainRoot } from './lib/sandbox.js'
-import { Refusal } from './lib/stack-commands.js'
+import { Refusal, runCommand } from './lib/stack-commands.js'
 import { info, success } from './lib/ui.js'
 
-try {
+await runCommand('wt-merged', async () => {
   const args = process.argv.slice(2)
   const remove = args.includes('--remove')
   const positional = args.filter(a => a !== '--remove')
@@ -34,19 +34,14 @@ try {
   if (!remove) {
     for (const wt of found)
       console.log(wt.dir)
-    process.exit(0)
+    return
   }
   if (!found.length) {
     info(`No worktree's branch is merged into ${base}: nothing to remove.`)
-    process.exit(0)
+    return
   }
   const failed = await removeMergedWorktrees(mainRoot, found)
   if (failed.length)
     throw new Refusal(`${failed.length} of ${found.length} could not be removed: ${failed.map(f => f.dir).join(', ')}.`)
   success(`Removed ${found.length} worktree(s) merged into ${base}, with their branches.`)
-  process.exit(0)
-}
-catch (error) {
-  console.error(`wt-merged: ${(error as Error).message.split('\n')[0]}`)
-  process.exit(error instanceof Refusal ? error.code : 1)
-}
+})

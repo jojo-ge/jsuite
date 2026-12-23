@@ -12,14 +12,34 @@ import { banner, warn } from './ui.js'
 /**
  * What the commands that make, run and remove the app's stacks share: `slot`,
  * the `wt-*` commands (through sandbox.ts) and `nuke`. A refusal or a failed
- * step throws a `Refusal`, one line and an exit code, which the command
- * prints as `<command>: <why>` and exits with.
+ * step throws a `Refusal`, one line and an exit code. `slot` and the `wt-*`
+ * commands end through `runCommand`, which prints it as `<command>: <why>` and
+ * exits with its code; `nuke` prints its own (main-stack.ts).
  */
 
 export class Refusal extends Error {
   constructor(message: string, readonly code = 1) {
     super(message)
   }
+}
+
+/**
+ * A command's entry point: runs `main` and exits with the code it returns (0
+ * when it returns nothing). A failure is printed as one line on stderr,
+ * `<name>: <its message's first line>`, and exits with a `Refusal`'s code, or
+ * 1 for anything else. The one copy of that policy for `slot` and the `wt-*`
+ * commands.
+ */
+export async function runCommand(name: string, main: () => number | void | Promise<number | void>): Promise<never> {
+  let code: number
+  try {
+    code = (await main()) ?? 0
+  }
+  catch (error) {
+    console.error(`${name}: ${(error as Error).message.split('\n')[0]}`)
+    code = error instanceof Refusal ? error.code : 1
+  }
+  return process.exit(code)
 }
 
 export interface CommandOptions {

@@ -11,10 +11,10 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { readSandboxes, sandboxHomeFor } from './lib/sandbox.js'
-import { Refusal } from './lib/stack-commands.js'
+import { Refusal, runCommand } from './lib/stack-commands.js'
 import { banner, gray, info } from './lib/ui.js'
 
-try {
+await runCommand('wt-list', () => {
   const args = process.argv.slice(2)
   if (args.some(a => a !== '--json'))
     throw new Refusal('takes no arguments but --json.', 2)
@@ -22,7 +22,7 @@ try {
   const sandboxes = readSandboxes(home)
   if (args.includes('--json')) {
     console.log(JSON.stringify(sandboxes, null, 2))
-    process.exit(0)
+    return
   }
   banner('Sandboxes')
   if (!sandboxes.length)
@@ -33,9 +33,4 @@ try {
     console.log(`  ${sb.slug.padEnd(40)} ${(sb.branch ?? '(no worktree)').padEnd(40)} ${state}`)
     console.log(`  ${gray(sb.dir ? path.relative(process.cwd(), sb.dir) || '.' : '(directory gone)')}`)
   }
-  process.exit(0)
-}
-catch (error) {
-  console.error(`wt-list: ${(error as Error).message.split('\n')[0]}`)
-  process.exit(error instanceof Refusal ? error.code : 1)
-}
+})

@@ -11,16 +11,12 @@
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { nukeSandboxes, sandboxHomeFor } from './lib/sandbox.js'
-import { Refusal } from './lib/stack-commands.js'
+import { Refusal, runCommand } from './lib/stack-commands.js'
 
-try {
+await runCommand('wt-nuke', async () => {
   const args = process.argv.slice(2)
   if (args.some(a => a !== '--yes'))
     throw new Refusal('takes no arguments but --yes.', 2)
   const home = sandboxHomeFor(fileURLToPath(new URL('..', import.meta.url)), { refuseAs: 'wt-nuke' })
-  process.exit(await nukeSandboxes(home, { yes: args.includes('--yes') }))
-}
-catch (error) {
-  console.error(`wt-nuke: ${(error as Error).message.split('\n')[0]}`)
-  process.exit(error instanceof Refusal ? error.code : 1)
-}
+  return nukeSandboxes(home, { yes: args.includes('--yes') })
+})

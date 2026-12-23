@@ -27,7 +27,7 @@ import { downMainStack, removeLeftovers, statusAt, upMainStack } from './lib/mai
 import { destroySandbox, readSandboxes, uncommitted } from './lib/sandbox.js'
 import { checkoutEnvironment, devLogFile, devPidFile, devServerEnv, isSandboxDirName, parseSlotDirName, SLOT_NUMBERS, slotDir, slotProblem, slotStateDir } from './lib/slot.js'
 import { portOpen, readDevPid, readEnvironments } from './lib/slot-status.js'
-import { compose, confirmRemoval, inApp, lockHash, Refusal, refuseUnlessOrbStack, run } from './lib/stack-commands.js'
+import { compose, confirmRemoval, inApp, lockHash, Refusal, refuseUnlessOrbStack, run, runCommand } from './lib/stack-commands.js'
 import { banner, gray, info, step, success, warn } from './lib/ui.js'
 
 const USAGE = `Usage: slot <command>
@@ -528,12 +528,5 @@ async function main(): Promise<number> {
   }
 }
 
-try {
-  process.exit(await main())
-}
-catch (error) {
-  // A refusal, a failed step, or a bad app.json, which throws its own one line.
-  const name = command && COMMANDS.includes(command) ? `slot ${command}` : 'slot'
-  console.error(`${name}: ${(error as Error).message.split('\n')[0]}`)
-  process.exit(error instanceof Refusal ? error.code : 1)
-}
+// A refusal, a failed step or a bad app.json ends as one line, `slot <command>: <why>`.
+await runCommand(command && COMMANDS.includes(command) ? `slot ${command}` : 'slot', main)
