@@ -84,8 +84,8 @@ describe('parseGitStatus', () => {
   const oid = '2ef53c3a9d1b0c4e5f60718293a4b5c6d7e8f901'
 
   it('reads the commit, the branch and one uncommitted file a line, untracked ones too', () => {
-    const out = `# branch.oid ${oid}\n# branch.head proj/PROJ-2\n# branch.upstream origin/proj/PROJ-2\n1 .M N... 100644 100644 100644 a b app.ts\n2 R. N... 100644 100644 100644 a b R100 new.ts\told.ts\n? notes.md\n`
-    expect(parseGitStatus(out)).toEqual({ oid, branch: 'proj/PROJ-2', dirty: 3 })
+    const out = `# branch.oid ${oid}\n# branch.head feat/notes-2\n# branch.upstream origin/feat/notes-2\n1 .M N... 100644 100644 100644 a b app.ts\n2 R. N... 100644 100644 100644 a b R100 new.ts\told.ts\n? notes.md\n`
+    expect(parseGitStatus(out)).toEqual({ oid, branch: 'feat/notes-2', dirty: 3 })
   })
 
   it('reads a detached checkout as no branch, and a clean one as nothing uncommitted', () => {

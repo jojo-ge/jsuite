@@ -17,6 +17,16 @@ import {
   type Docker,
   endRun,
   environmentPort,
+  FLEET_LOCKS_ARGV,
+  FLEET_LOCKS_TIMEOUT_MS,
+  FLEET_SANDBOX_BRANCH,
+  FLEET_SANDBOX_DIR,
+  FLEET_STATE_ARGV,
+  FLEET_STATE_TIMEOUT_MS,
+  fleetLocksOf,
+  fleetPlacesProblems,
+  fleetStateOf,
+  fleetSteps,
   holderAlive,
   type Level,
   type LockHolder,
@@ -30,7 +40,9 @@ import {
   processStart,
   readRecords,
   registeredAppNames,
+  registeredUnder,
   releaseLock,
+  runArgv,
   remainsOf,
   removeApp,
   SANDBOX_BRANCH,
@@ -38,6 +50,8 @@ import {
   sandboxProject,
   sandboxSteps,
   SLOT,
+  SLOT_BRANCH,
+  SLOT_DIR,
   slotProject,
   DEV_PID_FILE,
   SLOT_STATE_DIR,
@@ -150,7 +164,7 @@ describe('--only', () => {
   it('is the full level when it is not given: every suite of the app\'s sweep, by --all, and every check of the test\'s own', () => {
     for (const value of [undefined, '', ' , ']) {
       const level = parseOnly(value)
-      expect(level).toEqual({ full: true, suites: [...SUITES], checks: ['slots'] })
+      expect(level).toEqual({ full: true, suites: [...SUITES], checks: ['slots', 'fleet'] })
       expect(sweepArgs(levelOf(value))).toEqual(['verification-sweep', '--all'])
     }
   })
@@ -170,7 +184,7 @@ describe('--only', () => {
   })
 
   it('selects the slots check by its name, alone or beside suites of the sweep', () => {
-    expect(CHECKS).toEqual(['slots'])
+    expect(CHECKS).toEqual(['slots', 'fleet'])
     const alone = levelOf('slots')
     expect(alone).toEqual({ full: false, suites: [], checks: ['slots'] })
     // Alone it runs no sweep, and starts the app container alone: slot 1 and the sandbox make stacks of their own.
@@ -181,7 +195,18 @@ describe('--only', () => {
     expect(sweeps(beside)).toBe(true)
     expect(sweepArgs(beside)).toEqual(['verification-sweep', '--only', 'be'])
     expect(sweeps(levelOf(''))).toBe(true)
-    expect((parseOnly('slot') as { problem: string }).problem).toMatch(/"slot".*unit, check, be, fe, e2e, and the test's own slots/)
+    expect((parseOnly('slot') as { problem: string }).problem).toMatch(/"slot".*unit, check, be, fe, e2e, and the test's own slots, fleet/)
+  })
+
+  it('selects the fleet check by its name, alone, beside slots or beside suites of the sweep', () => {
+    const alone = levelOf('fleet')
+    expect(alone).toEqual({ full: false, suites: [], checks: ['fleet'] })
+    // Alone it runs no sweep and starts the app container alone: the slot it needs makes a stack of its own.
+    expect(sweeps(alone)).toBe(false)
+    expect(wholeStack(alone)).toBe(false)
+    expect(levelOf('fleet,slots')).toEqual({ full: false, suites: [], checks: ['slots', 'fleet'] })
+    expect(levelOf('unit, fleet')).toEqual({ full: false, suites: ['unit'], checks: ['fleet'] })
+    expect(levelOf('').checks).toContain('fleet')
   })
 
   it('is named in jSuite\'s CLAUDE.md gate rule, every suite and check of it', () => {
@@ -278,6 +303,125 @@ describe('the slots check', () => {
 
   it('runs the spec file the stub holds', () => {
     expect(existsSync(join(CHECKOUT, 'stub', sandboxSteps('jstabc')[1]!.args[1]!))).toBe(true)
+  })
+})
+
+describe('the fleet check', () => {
+  /** A state as the stub's bin/fleet.ts prints it, cut down to what the contract asks: main, slot 1 and a sandbox inside the slot. */
+  function stateOf(app: string, edit: (envs: Record<string, any>[]) => void = () => {}) {
+    const env = (id: string, kind: string, dir: string, branch: string, children: unknown[] = []) =>
+      ({ id, name: id, kind, exists: true, dir, branch, status: 'up', summary: '', url: '', facts: [], services: [], logs: [], actions: [], children })
+    const environments = [
+      env('main', 'main', app, 'main'),
+      env('slot-1', 'slot', join(app, SLOT_DIR), SLOT_BRANCH, [env(`slot-1/${FLEET_SANDBOX_BRANCH}`, 'sandbox', join(app, FLEET_SANDBOX_DIR), FLEET_SANDBOX_BRANCH)]),
+      { ...env('slot-2', 'slot', join(app, '.worktrees', 'slot-2'), ''), exists: false, status: 'free' },
+    ]
+    edit(environments)
+    return JSON.stringify({ environments })
+  }
+  const ran = (stdout: string, over: Partial<{ status: number | null, stderr: string, error: string }> = {}, argv: readonly string[] = FLEET_STATE_ARGV) =>
+    ({ argv, status: 0, stdout, stderr: '', ...over })
+  const ranLocks = (stdout: string, over: Parameters<typeof ran>[1] = {}) => ran(stdout, over, FLEET_LOCKS_ARGV)
+  const locks = (list: unknown[]) => JSON.stringify({ locks: list })
+  const lock = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: id, about: '', order: 'any', holder: null, waiting: [], ...extra })
+
+  it('cuts a sandbox from inside slot 1, with the app\'s own `wt-create`', () => {
+    expect(SLOT_DIR).toBe(join('.worktrees', 'slot-1'))
+    expect(FLEET_SANDBOX_DIR).toBe(join(SLOT_DIR, '.worktrees', FLEET_SANDBOX_BRANCH))
+    expect(FLEET_SANDBOX_BRANCH).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/)
+    expect(FLEET_SANDBOX_BRANCH).not.toBe(SANDBOX_BRANCH)
+    const steps = fleetSteps('jstabc')
+    expect(steps.map((s) => [s.cmd, ...s.args].join(' '))).toEqual(['./jstabc wt-create jstub-test-fleet'])
+    expect(steps[0]!.cwd).toBe(SLOT_DIR)
+    expect(() => fleetSteps('../x')).toThrow(/refusing/)
+  })
+
+  it('runs the commands a made app\'s Fleet record names, as the stub states them', () => {
+    const fleet = readFileSync(join(CHECKOUT, 'stub', 'bin', 'fleet.ts'), 'utf8')
+    expect(fleet).toContain(`"state": ${JSON.stringify(FLEET_STATE_ARGV).replaceAll(',', ', ')}`)
+    const locksReader = readFileSync(join(CHECKOUT, 'stub', 'bin', 'fleet-locks.mjs'), 'utf8')
+    expect(locksReader).toContain(`//   ${FLEET_LOCKS_ARGV.join(' ')}\n`)
+    const slot = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'slot.ts'), 'utf8')
+    expect(slot).toContain('path.join(path.resolve(mainRoot), WORKTREES_DIR, slotDirName(n))')
+  })
+
+  it('gives each command as long as jTicket\'s server does, and fails one that runs past it', () => {
+    const server = (file: string) => readFileSync(join(JTICKET, 'server', 'utils', file), 'utf8')
+    expect(server('fleet.ts')).toContain(`const STATE_TIMEOUT_MS = ${FLEET_STATE_TIMEOUT_MS.toLocaleString('en').replace(',', '_')}\n`)
+    expect(server('fleetLocks.ts')).toContain(`const LOCKS_TIMEOUT_MS = ${FLEET_LOCKS_TIMEOUT_MS.toLocaleString('en').replace(',', '_')}\n`)
+    const slow = runArgv(['node', '-e', 'setTimeout(() => console.log("{\\"environments\\": []}"), 5000)'], tempDir(), 300)
+    expect(slow).toMatchObject({ status: null, error: "ran past jTicket's 0.3s and was killed" })
+    expect(fleetStateOf(slow)).toEqual({ ok: false, error: expect.stringMatching(/could not run \(ran past jTicket's 0\.3s and was killed\)/) })
+    const quick = runArgv(['node', '-e', 'console.log("{\\"environments\\": []}"); console.error("a warning")'], tempDir(), 10_000)
+    expect(quick).toMatchObject({ status: 0, stdout: '{"environments": []}\n', stderr: 'a warning\n' })
+    expect(quick).not.toHaveProperty('error')
+    expect(fleetStateOf(quick)).toEqual({ ok: true, value: [] })
+  })
+
+  it('takes a state jTicket\'s cleanFleetState accepts, and finds the main checkout, slot 1 and its sandbox in it', () => {
+    const app = tempDir()
+    const state = fleetStateOf(ran(`a banner first\n${stateOf(app)}\n`))
+    expect(state.ok ? null : state.error).toBeNull()
+    expect(fleetPlacesProblems(state.ok ? state.value : [], app)).toEqual([])
+  })
+
+  it('fails when cleanFleetState refuses the state, naming its reason', () => {
+    const app = tempDir()
+    const twice = fleetStateOf(ran(stateOf(app, (envs) => { envs[2]!.id = 'slot-1' })))
+    expect(twice).toEqual({ ok: false, error: expect.stringMatching(/^jTicket's cleanFleetState refused `node_modules\/\.bin\/tsx bin\/fleet\.ts state`'s output: environment id "slot-1" is used twice/) })
+    const nested = fleetStateOf(ran(stateOf(app, (envs) => { envs[1]!.children[0].children = [{ id: 'deeper' }] })))
+    expect(nested).toEqual({ ok: false, error: expect.stringMatching(/cleanFleetState refused.*is a child with children/) })
+    expect(fleetStateOf(ran('{"slots": []}'))).toEqual({ ok: false, error: expect.stringMatching(/cleanFleetState refused.*not \{"environments": \[\.\.\.\]\}/) })
+  })
+
+  it('fails when the command fails or prints no JSON, without asking cleanFleetState', () => {
+    expect(fleetStateOf(ran('', { status: 2, stderr: 'fleet state: no app.json' }))).toEqual({ ok: false, error: expect.stringMatching(/exited 2: fleet state: no app\.json/) })
+    expect(fleetStateOf(ran('', { status: null, error: 'spawn ENOENT' }))).toEqual({ ok: false, error: expect.stringMatching(/could not run \(spawn ENOENT\)/) })
+    expect(fleetStateOf(ran('nothing here'))).toEqual({ ok: false, error: expect.stringMatching(/printed no JSON jTicket can read/) })
+  })
+
+  it('names what the state lacks: the main checkout, slot 1, or its sandbox as its child', () => {
+    const app = tempDir()
+    const read = (edit: (envs: Record<string, any>[]) => void) => {
+      const state = fleetStateOf(ran(stateOf(app, edit)))
+      if (!state.ok) throw new Error(state.error)
+      return fleetPlacesProblems(state.value, app)
+    }
+    expect(read((envs) => { envs.splice(0, 1) })).toEqual([`no environment at the main checkout, ${app}`])
+    expect(read((envs) => { envs[0]!.kind = 'slot' })).toEqual([expect.stringMatching(/main checkout is listed as .*"kind":"slot"/)])
+    expect(read((envs) => { envs.splice(1, 1) })).toEqual([`no environment at slot 1, ${join(app, SLOT_DIR)}`])
+    expect(read((envs) => { envs[1]!.exists = false; envs[1]!.status = 'free'; envs[1]!.children = [] })).toEqual([
+      expect.stringMatching(/slot 1 is listed as .*"exists":false/),
+      expect.stringMatching(/slot 1 lists no child at its sandbox.*its children: none/),
+    ])
+    expect(read((envs) => { envs[1]!.branch = 'main' })).toEqual([expect.stringMatching(/not an existing slot on jstub-test-slot/)])
+    // The sandbox listed beside the slot rather than under it.
+    expect(read((envs) => { envs.push(envs[1]!.children.pop()) })).toEqual([expect.stringMatching(/lists no child at its sandbox.*listed as an environment of its own/)])
+    expect(read((envs) => { envs[1]!.children[0].kind = 'leftover' })).toEqual([expect.stringMatching(/sandbox is listed as .*"kind":"leftover"/)])
+    expect(read((envs) => { envs[1]!.children[0].branch = '' })).toEqual([expect.stringMatching(/not a sandbox on jstub-test-fleet/)])
+  })
+
+  it('takes locks jTicket\'s cleanFleetLocks accepts, and fails when it refuses them', () => {
+    const held = lock('slot-0', { holder: { pid: 41, command: 'test-be', dir: '/x', queuedAt: '2026-12-24T10:00:00Z', acquiredAt: '2026-12-24T10:00:01Z' } })
+    const ok = fleetLocksOf(ranLocks(locks([lock('machine'), held])))
+    expect(ok.ok && ok.value.map((l) => [l.id, l.holder?.pid ?? null])).toEqual([['machine', null], ['slot-0', 41]])
+    const twice = fleetLocksOf(ranLocks(locks([lock('machine'), lock('machine')])))
+    expect(twice).toEqual({ ok: false, error: 'jTicket\'s cleanFleetLocks refused `node bin/fleet-locks.mjs`\'s output: lock id "machine" is used twice' })
+    const noPid = fleetLocksOf(ranLocks(locks([lock('machine', { holder: { command: 'x' } })])))
+    expect(noPid).toEqual({ ok: false, error: expect.stringMatching(/cleanFleetLocks refused.*lock "machine" holder: a run needs its pid/) })
+    expect(fleetLocksOf(ranLocks('', { status: 1, stderr: 'no app.json' }))).toEqual({ ok: false, error: expect.stringMatching(/`node bin\/fleet-locks\.mjs` exited 1: no app\.json/) })
+  })
+
+  it('reads jTicket\'s codebases with one GET, and names any at the app or inside it', async () => {
+    const calls: { url: string, method?: string }[] = []
+    const get = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, method: init?.method })
+      return new Response(JSON.stringify({ repos: [{ path: '/code/jstub-test/jstab' }, { path: '/code/jstub-test/jstab/.worktrees/slot-1' }, { path: '/code/jstub-test/jstabc' }, { path: '/code/jstub-test' }, { path: 7 }] }))
+    }) as typeof fetch
+    expect(await registeredUnder('http://localhost:43000/', '/code/jstub-test/jstab', get)).toEqual(['/code/jstub-test/jstab', '/code/jstub-test/jstab/.worktrees/slot-1'])
+    expect(calls).toEqual([{ url: 'http://localhost:43000/api/repos', method: 'GET' }])
+    expect(await registeredUnder('http://localhost:43000', '/code/elsewhere', get)).toEqual([])
+    expect(await registeredUnder('http://localhost:1', '/x', (async () => { throw new Error('ECONNREFUSED') }) as typeof fetch)).toBeNull()
   })
 })
 
@@ -753,6 +897,24 @@ describe('the suite', () => {
     expect(suite).toMatch(/stepOf\(slotSteps\(made!\.name\)\[0\]!\)/)
     expect(suite).toMatch(/http:\/\/localhost:\$\{environmentPort\(portBase\(\), SLOT\)\}\//)
     for (const i of [0, 1, 2]) expect(suite).toContain(`sandbox()[${i}]!`)
+  })
+
+  it('runs the fleet check after the slots check, through the helpers, with jTicket\'s own check functions', () => {
+    const at = (text: string) => suite.indexOf(text)
+    expect(at("describe.runIf(!!level?.checks.includes('fleet'))")).toBeGreaterThan(at("describe.runIf(!!level?.checks.includes('slots'))"))
+    expect(suite).toContain('fleetStateOf(runArgv(FLEET_STATE_ARGV, made!.dir, FLEET_STATE_TIMEOUT_MS))')
+    expect(suite).toContain('fleetLocksOf(runArgv(FLEET_LOCKS_ARGV, made!.dir, FLEET_LOCKS_TIMEOUT_MS))')
+    expect(suite).toContain('fleetPlacesProblems(state.value, made!.dir)')
+    expect(suite).toContain('registeredUnder(JTICKET_URL, made!.dir)')
+    // The functions are jTicket's, imported, never restated.
+    expect(helpers).toMatch(/^import \{ cleanFleetState, parseFleetOutput, type FleetEnvironment \} from '\.\.\/\.\.\/app\/utils\/fleet'$/m)
+    expect(helpers).toMatch(/^import \{ cleanFleetLocks, type FleetLock \} from '\.\.\/\.\.\/app\/utils\/fleetLocks'$/m)
+    expect(helpers).not.toMatch(/function clean(FleetState|FleetLocks)/)
+    // jTicket is only ever read: no write method, no fleet record PUT.
+    for (const source of [suite, helpers]) {
+      expect(source).not.toMatch(/method: '(POST|PUT|PATCH|DELETE)'/)
+      expect(source).not.toContain('/api/fleet')
+    }
   })
 
   it('runs the app\'s own sweep at the level asked, and fails on its exit code', () => {

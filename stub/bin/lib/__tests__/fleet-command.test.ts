@@ -107,9 +107,9 @@ describe('fleet run', () => {
 
   it('turns a free slot\'s create, with its parameters, into one `slot create`', async () => {
     const repo = repoWith()
-    const result = await fleet(repo, ['run', 'slot-2', 'create', JSON.stringify({ branch: 'proj/PROJ-9', from: 'main', seed: false })])
+    const result = await fleet(repo, ['run', 'slot-2', 'create', JSON.stringify({ branch: 'feat/notes-9', from: 'main', seed: false })])
     expect(result.status, result.stderr).toBe(0)
-    expect(lines(repo.runs)).toEqual(['slot create 2 proj/PROJ-9 --from main --no-seed'])
+    expect(lines(repo.runs)).toEqual(['slot create 2 feat/notes-9 --from main --no-seed'])
   }, 20_000)
 
   it('takes {params} left out as none, and names a sandbox by its home and slug', async () => {

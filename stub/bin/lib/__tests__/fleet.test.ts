@@ -27,7 +27,7 @@ function env(n: number, over: Partial<EnvironmentStatus> = {}): EnvironmentStatu
     project: n === 0 ? 'brain' : `brain-slot-${n}`,
     url: n === 0 ? 'https://brain.local' : `https://wt${n}.brain.local`,
     ports: {},
-    git: { branch: n === 0 ? 'main' : `proj/PROJ-${n}`, detached: false, sha: 'abc1234', subject: 'A commit', dirty: 0 },
+    git: { branch: n === 0 ? 'main' : `feat/notes-${n}`, detached: false, sha: 'abc1234', subject: 'A commit', dirty: 0 },
     services: n === 0 ? [...UP, { service: 'caddy', state: 'running', status: 'Up 2 hours' }] : UP,
     dev: n === 0 ? { running: true, ready: true, pid: null } : { running: true, ready: true, pid: 4242 },
     sandboxes: [],
@@ -78,17 +78,17 @@ describe('fleetState', () => {
   })
 
   it('gives each environment its branch, status and services', () => {
-    expect(slot1).toMatchObject({ branch: 'proj/PROJ-1', dirty: 0, dir: slotDir(mainRoot, 1), summary: '3 of 3 containers up · dev ready' })
+    expect(slot1).toMatchObject({ branch: 'feat/notes-1', dirty: 0, dir: slotDir(mainRoot, 1), summary: '3 of 3 containers up · dev ready' })
     expect(slot1!.services).toEqual(UP.map(s => ({ name: s.service, state: s.state, detail: s.status })))
     expect(main!.summary).toBe('4 of 4 containers up · app ready')
   })
 
   it('gives a detached checkout no branch, and names the branches on its commit in a fact', () => {
-    const detached = fleetState(app, mainRoot, [env(1, { git: { branch: 'detached at main, tick/TICK-7', detached: true, sha: 'abc1234', subject: 'A commit', dirty: 2 } })]).environments[0]!
+    const detached = fleetState(app, mainRoot, [env(1, { git: { branch: 'detached at main, fix/note-7', detached: true, sha: 'abc1234', subject: 'A commit', dirty: 2 } })]).environments[0]!
     expect(detached).toMatchObject({ branch: '', dirty: 2 })
     expect(detached.facts.slice(3)).toEqual([
       { label: 'dev pid', value: '4242' },
-      { label: 'branch', value: 'detached at main, tick/TICK-7' },
+      { label: 'branch', value: 'detached at main, fix/note-7' },
       { label: 'at', value: 'abc1234 A commit' },
     ])
     const sb = fleetState(app, mainRoot, [env(1, { sandboxes: [sandbox('pool-1', { branch: 'detached' })] })]).environments[0]!.children![0]!
@@ -209,7 +209,7 @@ describe('readFleetState', () => {
         if (args[0] === 'rev-parse' && args[1] === '--show-toplevel')
           return fs.realpathSync(dir)
         if (args === GIT_STATUS_ARGS)
-          return `# branch.oid abc1234def5678\n# branch.head ${dir === root ? 'main' : 'proj/PROJ-2'}\n? stray.md\n`
+          return `# branch.oid abc1234def5678\n# branch.head ${dir === root ? 'main' : 'feat/notes-2'}\n? stray.md\n`
         if (args[0] === 'branch' && args[1] === '--show-current')
           return dir.endsWith('tick-9') ? 'tick/9' : ''
         return ''
@@ -222,7 +222,7 @@ describe('readFleetState', () => {
     expect(environments.map(e => [e.id, e.exists, e.branch, e.dirty, e.status])).toEqual([
       ['main', true, 'main', 1, 'up'],
       ['slot-1', false, '', undefined, 'free'],
-      ['slot-2', true, 'proj/PROJ-2', 1, 'down'],
+      ['slot-2', true, 'feat/notes-2', 1, 'down'],
       ['slot-3', false, '', undefined, 'free'],
       ['slot-4', false, '', undefined, 'free'],
     ])
@@ -273,12 +273,12 @@ describe('fleetSlotCommand', () => {
     ['slot-2', 'sync', {}, ['sync', '2']],
     ['slot-1', 'migrate', {}, ['migrate', '1']],
     ['slot-1', 'seed', {}, ['seed', '1']],
-    ['slot-1', 'switch', { branch: 'tick/TICK-7-x' }, ['switch', '1', 'tick/TICK-7-x']],
+    ['slot-1', 'switch', { branch: 'fix/note-7-x' }, ['switch', '1', 'fix/note-7-x']],
     ['slot-2', 'destroy', {}, ['destroy', '2', '--yes']],
     ['slot-2', 'destroy', { force: true }, ['destroy', '2', '--yes', '--force']],
     ['slot-3', 'create', {}, ['create', '3']],
     ['slot-3', 'create', { branch: 'feature', seed: true }, ['create', '3', 'feature']],
-    ['slot-3', 'create', { branch: 'proj/PROJ-9', from: 'main', seed: false }, ['create', '3', 'proj/PROJ-9', '--from', 'main', '--no-seed']],
+    ['slot-3', 'create', { branch: 'feat/notes-9', from: 'main', seed: false }, ['create', '3', 'feat/notes-9', '--from', 'main', '--no-seed']],
     ['slot-3', 'create', { branch: '', from: 'main' }, ['create', '3', '--from', 'main']],
     ['slot-1/tick-7', 'destroy-sandbox', {}, ['destroy-sandbox', '1', 'tick-7', '--yes']],
     ['slot-4/tick-9', 'destroy-sandbox', { force: true }, ['destroy-sandbox', '4', 'tick-9', '--yes', '--force']],
@@ -294,7 +294,7 @@ describe('fleetSlotCommand', () => {
     expect(new Set(offered)).toEqual(new Set(FLEET_ACTION_IDS))
   })
 
-  it('offers each kind of place the actions DOC-304 lists for it', () => {
+  it('offers each kind of place the actions the Fleet decisions list for it', () => {
     const offers = (id: string, state = fleet) => [...state.environments, ...state.environments.flatMap(e => e.children ?? [])].find(e => e.id === id)!.actions.map(a => a.id)
     expect(new Set([...offers('main'), ...offers('main', stoppedMain)])).toEqual(new Set(['up', 'down', 'migrate', 'seed']))
     expect(new Set([...offers('slot-1'), ...offers('slot-2')])).toEqual(new Set(['up', 'down', 'dev-start', 'dev-stop', 'dev-restart', 'sync', 'migrate', 'seed', 'switch', 'destroy']))
