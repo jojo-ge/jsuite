@@ -335,8 +335,10 @@ describe('slot destroy', () => {
     expect(fs.existsSync(dir)).toBe(false)
     expect(fs.existsSync(path.join(repo.dir, '.worktrees', '.slots', 'slot-1'))).toBe(false)
     expect(git(repo.dir, 'branch', '--list', 'feature')).toContain('feature')
-    // The first reads are the slot's sandboxes (none here), which go with it.
-    expect(lines(repo.docker).filter(l => !l.startsWith('  '))).toEqual([
+    // The first reads are the slot's sandboxes (none here), which go with it;
+    // those two run side by side, so they are logged in either order.
+    const calls = lines(repo.docker).filter(l => !l.startsWith('  '))
+    expect([...calls.slice(0, 2).sort(), ...calls.slice(2)]).toEqual([
       expect.stringMatching(/^ps -a --filter label=com\.docker\.compose\.project --format /),
       expect.stringMatching(/^volume ls --filter label=com\.docker\.compose\.project --format /),
       `compose -p brain-slot-1 -f ${dir}/docker-compose.slot.yml --project-directory ${dir} down -v --remove-orphans`,

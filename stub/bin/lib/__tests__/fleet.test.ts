@@ -198,14 +198,14 @@ describe('readFleetState', () => {
     fs.mkdirSync(path.join(slotDir(root, 2), '.worktrees', 'tick-9'), { recursive: true })
     const asked: string[][] = []
     const probes: StatusProbes = {
-      docker: (args) => {
+      docker: async (args) => {
         asked.push(args)
         const out = args === PS_ARGS
           ? ['notes\tdb\trunning\tUp', 'notes-slot-2\tdb\texited\tExited (0)', 'notes-wt-tick-9\tdb-test\trunning\tUp', 'other\tdb\trunning\tUp'].join('\n')
           : ''
         return { status: 0, stdout: out, stderr: '' }
       },
-      git: (dir, args) => {
+      git: async (dir, args) => {
         if (args[0] === 'rev-parse' && args[1] === '--show-toplevel')
           return fs.realpathSync(dir)
         if (args === GIT_STATUS_ARGS)

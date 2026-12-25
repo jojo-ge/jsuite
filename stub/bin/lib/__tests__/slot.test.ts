@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import type { StatusProbes } from '../slot-status.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import { checkoutEnvironment, devLogFile, devPidFile, devServerEnv, parseSlotDirName, slotDir, slotProblem, slotStateDir, slotUpstreams, slotUpstreamVar } from '../slot.js'
-import { orphanHome, parseGitStatus, servicesByProject } from '../slot-status.js'
+import { GIT_STATUS_ARGS, GIT_SUBJECT_ARGS, orphanHome, parseGitStatus, PS_ARGS, readEnvironments, servicesByProject, VOLUME_ARGS } from '../slot-status.js'
 
 describe('slot names and paths', () => {
   it('reads a slot from its directory name, and nothing else as one', () => {
@@ -116,5 +120,107 @@ describe('orphanHome', () => {
 
   it('gives it to one home only, the first slot, when two records name it', () => {
     expect(orphanHome('foo', slots, new Set(['/real/app/.worktrees/slot-1/.worktrees/foo', '/app/.worktrees/slot-3/.worktrees/foo']))).toBe(1)
+  })
+})
+
+describe('readEnvironments', () => {
+  let root = ''
+  afterEach(() => {
+    if (root)
+      fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('starts both docker calls and every checkout\'s and sandbox\'s git calls before any answers, and asks a detached one its branches after', async () => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'slot-status-')))
+    fs.writeFileSync(path.join(root, 'app.json'), JSON.stringify({ name: 'notes', portBase: 23400 }))
+    fs.mkdirSync(slotDir(root, 1), { recursive: true })
+    fs.mkdirSync(path.join(slotDir(root, 3), '.worktrees', 'tick-4'), { recursive: true })
+    // Every probe waits at the gate, so only what was started before any answer is listed when it opens.
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    const started: string[] = []
+    async function held<T>(what: string, answer: T): Promise<T> {
+      started.push(what)
+      await gate
+      return answer
+    }
+    const where = (dir: string) => path.relative(root, dir) || '.'
+    const probes: StatusProbes = {
+      docker: args => held(`docker ${args === PS_ARGS ? 'ps' : args === VOLUME_ARGS ? 'volume' : args.join(' ')}`, { status: 0, stdout: args === PS_ARGS ? 'notes-slot-1\tdb\trunning\tUp' : '', stderr: '' }),
+      git: (dir, args) => {
+        const what = `git ${where(dir)} ${args === GIT_STATUS_ARGS ? 'status' : args === GIT_SUBJECT_ARGS ? 'log' : args.join(' ')}`
+        if (args === GIT_STATUS_ARGS) {
+          const head = { '.': 'main', '.worktrees/slot-1': 'feat/one' }[where(dir)] ?? '(detached)'
+          return held(what, `# branch.oid abc1234def5678\n# branch.head ${head}\n`)
+        }
+        if (args === GIT_SUBJECT_ARGS)
+          return held(what, 'A commit')
+        if (args[0] === 'rev-parse')
+          return held(what, fs.realpathSync(dir))
+        if (args[0] === 'branch' && args[1] === '--show-current')
+          return held(what, 'tick/4')
+        if (args[0] === 'branch' && args[1] === '--points-at')
+          return held(what, 'feat/three')
+        return held(what, '')
+      },
+      portOpen: async () => false,
+      pidAlive: () => false,
+    }
+    const read = readEnvironments(root, probes)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(started.sort()).toEqual([
+      'docker ps',
+      'docker volume',
+      'git . log',
+      'git . status',
+      'git . worktree list --porcelain',
+      'git .worktrees/slot-1 log',
+      'git .worktrees/slot-1 status',
+      'git .worktrees/slot-3 log',
+      'git .worktrees/slot-3 status',
+      'git .worktrees/slot-3/.worktrees/tick-4 branch --show-current',
+      'git .worktrees/slot-3/.worktrees/tick-4 rev-parse --show-toplevel',
+    ])
+    open()
+    const environments = await read
+    expect(started).toContain('git .worktrees/slot-3 branch --points-at HEAD --format=%(refname:short)')
+    expect(environments.map(e => [e.name, e.exists, e.git?.branch ?? null, e.services.length])).toEqual([
+      ['main', true, 'main', 0],
+      ['slot 1', true, 'feat/one', 1],
+      ['slot 2', false, null, 0],
+      ['slot 3', true, 'detached at feat/three', 0],
+      ['slot 4', false, null, 0],
+    ])
+    expect(environments[3]!.sandboxes.map(s => [s.slug, s.branch])).toEqual([['tick-4', 'tick/4']])
+  })
+
+  it('rejects the read, leaving nothing unhandled, when a checkout\'s probe fails before Docker answers', async () => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'slot-status-')))
+    fs.writeFileSync(path.join(root, 'app.json'), JSON.stringify({ name: 'notes', portBase: 23400 }))
+    fs.mkdirSync(slotDir(root, 2), { recursive: true })
+    let answer!: () => void
+    const docker = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const probes: StatusProbes = {
+      docker: async () => {
+        await docker
+        return { status: 0, stdout: '', stderr: '' }
+      },
+      git: async (dir, args) => {
+        if (dir === slotDir(root, 2) && args === GIT_STATUS_ARGS)
+          throw new Error('slot 2 went away')
+        return ''
+      },
+      portOpen: async () => false,
+      pidAlive: () => false,
+    }
+    const read = expect(readEnvironments(root, probes)).rejects.toThrow('slot 2 went away')
+    // Let the failure land while Docker has still not answered.
+    await new Promise(resolve => setImmediate(resolve))
+    answer()
+    await read
   })
 })

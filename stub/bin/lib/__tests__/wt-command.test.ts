@@ -368,7 +368,8 @@ describe('wt-list and wt-nuke', () => {
     const repo = await withSandboxes()
     const result = await cmd(repo, 'slot', ['list', '--json'])
     expect(result.status, result.stderr).toBe(0)
-    expect(lines(repo.docker)).toEqual([
+    // The two calls run side by side, so they are logged in either order.
+    expect(lines(repo.docker).sort()).toEqual([
       expect.stringMatching(/^ps -a --filter label=com\.docker\.compose\.project --format /),
       expect.stringMatching(/^volume ls --filter label=com\.docker\.compose\.project --format /),
     ])
