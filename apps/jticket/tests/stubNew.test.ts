@@ -17,13 +17,19 @@ import {
   copyStub,
   envWithSecrets,
   nameProblem,
+  newNote,
+  NOTE_FILE,
   orbstackProblem,
   portListening,
+  readNote,
   registeredApps,
   renameText,
+  runSteps,
   startSteps,
+  stepFailure,
   stubFiles,
   targetProblem,
+  writeNote,
 } from '../../../bin/lib/stub.mjs'
 
 // `jsuite stub new` (TICK-1648): the wizard is plain node beside bin/jt
@@ -542,6 +548,33 @@ describe('the copy', () => {
     expect(targetProblem(withFile)).toMatch(/already has content \(\.git, file\)/)
     expect(targetProblem(join(withFile, 'file'))).toMatch(/not a folder/)
   })
+
+  // TICK-1684: a folder holding the wizard's note is a run to continue.
+  it('takes a folder with content that holds the wizard\'s note, and refuses one whose note is not one', () => {
+    const dir = tempDir('stub-target-')
+    writeFileSync(join(dir, 'README.md'), 'made by the first run')
+    expect(targetProblem(dir)).toMatch(/already has content/)
+    writeNote(dir, { ...newNote({ name: 'brain', base: 42800, nuxtUi: false }), done: ['copy'] })
+    expect(targetProblem(dir)).toBeNull()
+    expect(readNote(dir)).toEqual({ name: 'brain', base: 42800, nuxtUi: false, done: ['copy'] })
+    writeFileSync(join(dir, NOTE_FILE), '{"name": "brain"}')
+    expect(targetProblem(dir)).toMatch(/holds the wizard's \.jstub-wizard\.json, but it does not hold a name/)
+    writeFileSync(join(dir, NOTE_FILE), 'not json')
+    expect(targetProblem(dir)).toMatch(/but it is not JSON; it cannot be continued/)
+    expect(readNote(tempDir('stub-target-'))).toBeNull()
+  })
+
+  it('continues a copy that stopped part way, and never overwrites a file that differs', () => {
+    const stub = fixture()
+    const target = join(tempDir('stub-out-'), 'app')
+    mkdirSync(target)
+    writeFileSync(join(target, 'BRAIN.md'), '# Brain\n')
+    copyStub(stub, stubFiles(stub), target, 'brain')
+    expect(readFileSync(join(target, 'brain'), 'utf8')).toBe('#!/usr/bin/env bash\necho brain BRAIN Brain\n')
+    writeFileSync(join(target, 'BRAIN.md'), 'mine')
+    expect(() => copyStub(stub, stubFiles(stub), target, 'brain')).toThrow(/EEXIST/)
+    expect(readFileSync(join(target, 'BRAIN.md'), 'utf8')).toBe('mine')
+  })
 })
 
 describe('`jsuite stub new`, run', () => {
@@ -847,6 +880,25 @@ exit \${FAKE_DOCKER_STATUS:-0}
     runWizard(args, { env: { PATH: `${f.bin}:${process.env.PATH}`, FAKE_LOG: f.log, FAKE_DOCKER_OS: 'OrbStack', JTICKET_URL: 'http://127.0.0.1:9', ...env } })
   const pnpmCalls = (f: ReturnType<typeof fakes>) => f.calls().filter((c) => !c.startsWith('docker|'))
 
+  it('passes over the steps already done, tells of each it finishes, and names a write that failed', () => {
+    const ran: string[] = []
+    const finished: string[] = []
+    const steps = [
+      { step: 'copy', run: () => ran.push('copy') },
+      { step: '.env', run: () => { throw new Error('EEXIST: file already exists') } },
+      { step: 'install', cmd: 'pnpm', args: ['install'] },
+    ]
+    const spawn = (() => { ran.push('install'); return { status: 0 } }) as never
+    const failed = runSteps(steps, '/x', { done: ['copy'], onDone: (step: string) => finished.push(step), spawn, log: () => {} })
+    expect(ran).toEqual([])
+    expect(finished).toEqual([])
+    expect(failed).toEqual({ step: '.env', status: null, command: null, error: 'EEXIST: file already exists' })
+    expect(stepFailure(failed!, '/x')).toBe('the .env step failed: EEXIST: file already exists. Nothing was deleted; the app is in /x. Run the same command again to continue from that step.')
+    expect(runSteps(steps, '/x', { done: ['copy', '.env'], onDone: (step: string) => finished.push(step), spawn, log: () => {} })).toBeNull()
+    expect(ran).toEqual(['install'])
+    expect(finished).toEqual(['install'])
+  })
+
   it('names its steps in order: the frozen install, then env, up and db-seed through the runner', () => {
     expect(startSteps('brain')).toEqual([
       { step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] },
@@ -919,5 +971,128 @@ exit \${FAKE_DOCKER_STATUS:-0}
     expect(f.calls()).toEqual([])
     expect(res.stdout).toMatch(/Next: pnpm install --frozen-lockfile/)
     expect(res.stdout).not.toMatch(/is running/)
+  })
+
+  describe('continues a run that stopped', () => {
+    // TICK-1684 (DOC-305): each finished step is noted in a gitignored file in
+    // the folder, and the same command again goes on from the first step the
+    // note does not have.
+    const note = (target: string) => JSON.parse(readFileSync(join(target, NOTE_FILE), 'utf8'))
+    const ARGS = (target: string) => ['new', 'brain', '--dir', target, '--base', '42800', ...UNASKED]
+
+    it('after a failed install, the same command again starts at the install: nothing is copied again, and the note goes at the end', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-again-'), 'brain-app')
+      const first = await wizard(ARGS(target), f, { FAKE_FAIL: 'install' })
+      expect(first.code).toBe(1)
+      expect(first.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^jsuite stub: the install step failed: .*Run the same command again to continue from that step\.$/)])
+
+      // The note: the answers, and the four writes done; the app's .gitignore ignores it.
+      expect(note(target)).toEqual({ name: 'brain', base: 42800, nuxtUi: false, done: ['copy', 'app.json', '.env', 'git repo'] })
+      execFileSync('git', ['check-ignore', '--quiet', NOTE_FILE], { cwd: target })
+
+      // Mark what the first run made: a copy run again would refuse the changed file.
+      writeFileSync(join(target, 'README.md'), 'changed after the first run\n')
+      const env = readFileSync(join(target, '.env'), 'utf8')
+      writeFileSync(f.log, '')
+
+      const again = await wizard(ARGS(target), f)
+      expect(again.code, again.stderr).toBe(0)
+      expect(again.stdout).toContain(`Continuing brain in ${target}: copy, app.json, .env, git repo finished before; going on from the install step.`)
+      expect(again.stdout).not.toMatch(/files copied from stub/)
+      expect(readFileSync(join(target, 'README.md'), 'utf8')).toBe('changed after the first run\n')
+      expect(readFileSync(join(target, '.env'), 'utf8')).toBe(env)
+      const real = execFileSync('realpath', [target], { encoding: 'utf8' }).trim()
+      expect(pnpmCalls(f)).toEqual([
+        `${real}|env|install --frozen-lockfile`,
+        `${real}|env|exec tsx ${real}/bin/env.ts`,
+        `${real}|env|exec tsx ${real}/bin/up.ts`,
+        `${real}|env|exec tsx ${real}/bin/db-seed.ts`,
+      ])
+      expect(again.stdout.trimEnd().split('\n').slice(-3)).toEqual(['brain is running:', '  https://brain.local', '  http://localhost:42800'])
+      expect(existsSync(join(target, NOTE_FILE))).toBe(false)
+    })
+
+    it('notes each step as it finishes, and goes on from the first one not noted', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-again-'), 'app')
+      expect((await wizard(ARGS(target), f, { FAKE_FAIL: 'up.ts' })).code).toBe(1)
+      expect(note(target).done).toEqual(['copy', 'app.json', '.env', 'git repo', 'install', 'env'])
+      writeFileSync(f.log, '')
+      const again = await wizard(ARGS(target), f, { FAKE_FAIL: 'db-seed.ts' })
+      expect(again.code).toBe(1)
+      expect(again.stderr).toMatch(/the migrate and seed step failed/)
+      expect(pnpmCalls(f).map((c) => c.split('|')[2])).toEqual([expect.stringMatching(/up\.ts$/), expect.stringMatching(/db-seed\.ts$/)])
+      expect(note(target).done.slice(-1)).toEqual(['up'])
+    })
+
+    it('takes its answers from the note, and refuses another name or a flag that says otherwise', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-again-'), 'app')
+      expect((await wizard(ARGS(target), f, { FAKE_FAIL: 'install' })).code).toBe(1)
+      for (const [args, why] of [
+        [['new', 'cortex', '--dir', target, ...UNASKED], /holds a run of the wizard for "brain" that has not finished; run it again with that name/],
+        [['new', 'brain', '--dir', target, '--base', '42700', ...UNASKED], /began on the port block from 42800; continue with --base 42800/],
+      ] as const) {
+        const res = await wizard([...args], f)
+        expect(res.code, args.join(' ')).toBe(1)
+        expect(res.stderr.trim().split('\n')).toEqual([expect.stringMatching(why)])
+      }
+      // Asked nothing past the folder: Nuxt UI and the block are the note's.
+      writeFileSync(f.log, '')
+      const res = await runWizard(['new', '--without-jticket'], {
+        env: { PATH: `${f.bin}:${process.env.PATH}`, FAKE_LOG: f.log, FAKE_DOCKER_OS: 'OrbStack', JTICKET_URL: 'http://127.0.0.1:9' },
+        input: `brain\n${target}\n`,
+      })
+      expect(res.code, res.stderr).toBe(0)
+      expect(res.stdout).not.toContain('Add Nuxt UI?')
+      expect(res.stdout).not.toContain('Port block base')
+      expect(JSON.parse(readFileSync(join(target, 'app.json'), 'utf8')).portBase).toBe(42800)
+    })
+
+    it('leaves its own folder out of the name and block checks when jTicket has it registered, and no other', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-again-'), 'brain-app')
+      // jTicket already knows the folder, as it knows brain-app; the first run writes its app.json.
+      const url = await fakeJticket([target])
+      expect((await wizard(ARGS(target), f, { FAKE_FAIL: 'install', JTICKET_URL: url })).code).toBe(1)
+      const again = await wizard(ARGS(target), f, { JTICKET_URL: url })
+      expect(again.code, again.stderr).toBe(0)
+
+      // Another folder that holds an unfinished run of the name keeps it.
+      const other = join(tempDir('stub-again-'), 'other')
+      expect((await wizard(ARGS(other), fakes(), { FAKE_FAIL: 'install' })).code).toBe(1)
+      const elsewhere = join(tempDir('stub-again-'), 'new')
+      const res = await wizard(ARGS(elsewhere), f, { JTICKET_URL: await fakeJticket([other]) })
+      expect(res.code).toBe(1)
+      expect(res.stderr.trim().split('\n')).toEqual([`jsuite stub: The name "brain" is taken: the codebase at ${other} is that app. Give another name.`])
+      expect(existsSync(elsewhere)).toBe(false)
+    })
+
+    it('keeps an .env a run wrote before it stopped short of noting it', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-again-'), 'app')
+      expect((await wizard(ARGS(target), f, { FAKE_FAIL: 'install' })).code).toBe(1)
+      const env = readFileSync(join(target, '.env'), 'utf8')
+      writeFileSync(join(target, NOTE_FILE), JSON.stringify({ ...note(target), done: ['copy', 'app.json'] }))
+      const again = await wizard(ARGS(target), f)
+      expect(again.code, again.stderr).toBe(0)
+      expect(again.stdout).toContain('going on from the .env step')
+      expect(readFileSync(join(target, '.env'), 'utf8')).toBe(env)
+    })
+
+    it('refuses the folder once its note is gone, and leaves it as it was', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-again-'), 'app')
+      expect((await wizard(ARGS(target), f, { FAKE_FAIL: 'install' })).code).toBe(1)
+      unlinkSync(join(target, NOTE_FILE))
+      const before = walk(target).sort()
+      writeFileSync(f.log, '')
+      const res = await wizard(ARGS(target), f)
+      expect(res.code).toBe(1)
+      expect(res.stderr.trim().split('\n')).toEqual([expect.stringMatching(/already has content/)])
+      expect(walk(target).sort()).toEqual(before)
+      expect(pnpmCalls(f)).toEqual([])
+    })
   })
 })

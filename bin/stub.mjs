@@ -16,7 +16,7 @@
 // name rule, OrbStack, the folder and the block are all checked before the
 // first write, and a name another registered codebase's app.json holds is
 // refused. The folder may be new, empty, or hold only a .git with no commits,
-// which is kept with its branch.
+// which is kept with its branch — or hold the wizard's note file (below).
 //
 // Then it copies the files git knows under stub/ into the folder, renames the
 // placeholder `stubapp` (and `STUBAPP`, `Stubapp`) to the name in file contents
@@ -26,6 +26,13 @@
 // the app's own runner — the frozen install, `env`, `up`, and
 // `db-seed` (migrate and seed) — and ends with the app's `.local` address and
 // its `localhost` port. A failed step stops it with one line naming the step.
+//
+// Each step it finishes — the copy, app.json, .env, the git repo, then each
+// start step — is noted in .jstub-wizard.json in the folder (gitignored by the
+// stub's .gitignore). Running the same command again on a folder holding that
+// note continues from the first step it does not have, on the answers it
+// holds; there is no resume command or flag. A folder with content and no
+// note is refused, as above. The note is removed when the wizard finishes.
 // It refuses before the copy when Docker is not OrbStack; --no-start stops
 // after the copy, and skips that check. The first free block is one no
 // codebase registered in jTicket holds, with nothing listening on its ports.
@@ -56,21 +63,25 @@ import {
   baseProblem,
   blockListening,
   chooseBase,
-  copyStub,
   expandHome,
-  gitInit,
+  hasNote,
   jticketDownNotice,
   lineAsker,
   nameProblem,
+  newNote,
+  noteDisagrees,
   orbstackProblem,
+  readNote,
   registeredApps,
+  removeNote,
   runSteps,
+  samePath,
   startSteps,
   stepFailure,
   stubFiles,
   targetProblem,
-  writeAppFile,
-  writeEnv,
+  writeNote,
+  writeSteps,
 } from './lib/stub.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -96,7 +107,7 @@ function usage(out = process.stdout) {
 
 const NEW_FLAGS = [
   ['--name <name>', 'the app\'s name (or give it after `new`): lowercase letters and digits'],
-  ['--dir <folder>', 'the folder: new, empty, or holding only a .git with no commits'],
+  ['--dir <folder>', 'the folder: new, empty, holding only a .git with no commits, or a run of this wizard to continue'],
   ['--nuxt-ui, --no-nuxt-ui', 'whether to add Nuxt UI (no by default)'],
   ['--base <n>, --base first', 'the port block\'s base, or the first free block'],
   ['--without-jticket', 'go on when jTicket does not answer'],
@@ -172,8 +183,11 @@ async function newApp(opts, asker) {
   const name = await answer(asker, nameQ, opts.name)
   const nameIssue = nameProblem(name)
   if (nameIssue) throw new Refusal(nameIssue)
-  if (registered?.names.has(name))
-    throw new Refusal(`The name "${name}" is taken: the codebase at ${registered.names.get(name)} is that app. Give another name.`)
+  // A codebase holding the name is refused here, before the folder — unless it
+  // holds the wizard's note: that may be this run's own folder, being continued.
+  const nameHolder = registered?.names.get(name)
+  const nameTaken = () => new Refusal(`The name "${name}" is taken: the codebase at ${nameHolder} is that app. Give another name.`)
+  if (nameHolder && !hasNote(nameHolder)) throw nameTaken()
 
   const dir = await answer(asker, dirQ, opts.dir)
   if (!dir) throw new Refusal('give the folder the app goes in; the app\'s name is not its folder.')
@@ -182,45 +196,83 @@ async function newApp(opts, asker) {
   if (targetIssue) throw new Refusal(targetIssue)
   if (target === ROOT || target.startsWith(ROOT + path.sep))
     throw new Refusal(`${target} is inside the jSuite checkout, whose pnpm workspace would take it in; give a folder outside ${ROOT}.`)
+  if (nameHolder && !samePath(nameHolder, target)) throw nameTaken()
 
-  const nuxtUi = await answerYesNo(asker, nuxtQ, opts.nuxtUi)
-  if (nuxtUi)
-    throw new Refusal('Nuxt UI cannot be added yet: this jSuite has no Nuxt UI option for the stub. Answer no, or pass --no-nuxt-ui.')
-
+  // A folder holding the note is a run to continue: its answers are the note's.
   const taken = registered?.bases ?? new Map()
-  const proposed = await chooseBase({ taken: new Set(taken.keys()), listening: blockListening })
-  if (proposed === null) throw new Refusal('No port block is free.')
-  const typed = opts.base === 'first' ? '' : await answer(asker, baseQ, opts.base, proposed)
-  let base = proposed
-  if (typed !== '') {
-    base = /^\d+$/.test(typed) ? Number(typed) : typed
-    const baseIssue = baseProblem(base)
-    if (baseIssue) throw new Refusal(baseIssue)
-    if (taken.has(base)) throw new Refusal(`The block from ${base} is ${taken.get(base)}'s.`)
-    if (base !== proposed && (await blockListening(base))) throw new Refusal(`Something listens on a port from ${base} to ${base + BLOCK_SIZE - 1}.`)
+  let note = readNote(target)
+  if (note) {
+    if (note.name !== name)
+      throw new Refusal(`${target} holds a run of the wizard for "${note.name}" that has not finished; run it again with that name to continue it.`)
+    const disagrees = noteDisagrees(note, opts)
+    if (disagrees) throw new Refusal(disagrees)
+    const holder = taken.get(note.base)
+    if (holder && !samePath(holder, target)) throw new Refusal(`The block from ${note.base} is ${holder}'s now.`)
+  } else {
+    const nuxtUi = await answerYesNo(asker, nuxtQ, opts.nuxtUi)
+    if (nuxtUi)
+      throw new Refusal('Nuxt UI cannot be added yet: this jSuite has no Nuxt UI option for the stub. Answer no, or pass --no-nuxt-ui.')
+
+    const proposed = await chooseBase({ taken: new Set(taken.keys()), listening: blockListening })
+    if (proposed === null) throw new Refusal('No port block is free.')
+    const typed = opts.base === 'first' ? '' : await answer(asker, baseQ, opts.base, proposed)
+    let base = proposed
+    if (typed !== '') {
+      base = /^\d+$/.test(typed) ? Number(typed) : typed
+      const baseIssue = baseProblem(base)
+      if (baseIssue) throw new Refusal(baseIssue)
+      if (taken.has(base)) throw new Refusal(`The block from ${base} is ${taken.get(base)}'s.`)
+      if (base !== proposed && (await blockListening(base))) throw new Refusal(`Something listens on a port from ${base} to ${base + BLOCK_SIZE - 1}.`)
+    }
+    note = newNote({ name, base, nuxtUi })
+  }
+  const { base } = note
+
+  // The writes, then the start step through the app's own runner — each noted
+  // as it finishes, and passed over when the note has it. A failed step stops
+  // here with one line naming it; nothing is removed, and the same command
+  // again goes on from it.
+  const made = {}
+  const steps = writeSteps({ stubDir: STUB, files, target, name, base }, made)
+  const startList = opts.start ? startSteps(name) : []
+  const next = [...steps, ...startList].find(({ step }) => !note.done.includes(step))
+  if (note.done.length)
+    process.stdout.write(`Continuing ${name} in ${target}: ${note.done.join(', ')} finished before; ${next ? `going on from the ${next.step} step` : 'nothing is left to run'}.\n`)
+  try {
+    writeNote(target, note)
+  } catch (error) {
+    throw new Refusal(`cannot write the wizard's note in ${target}: ${error.message}`)
+  }
+  const run = (list) => {
+    const failed = runSteps(list, target, {
+      done: note.done,
+      onDone: (step) => {
+        note.done.push(step)
+        writeNote(target, note)
+      },
+    })
+    if (failed) throw new Refusal(stepFailure(failed, target))
   }
 
-  // The writes. A failure here stops with what was done; nothing is removed.
-  const copied = copyStub(STUB, files, target, name)
-  writeAppFile(target, name, base)
-  const secrets = writeEnv(target)
-  const madeRepo = gitInit(target)
+  run(steps)
+  if (made.copied) {
+    const out = [
+      `Made ${name} in ${target}`,
+      `  ${made.copied.length} files copied from stub/, renamed for ${name}`,
+      `  port block ${base}–${base + BLOCK_SIZE - 1} (app.json)`,
+      `  .env with generated ${made.secrets?.length ? made.secrets.join(', ') : 'secrets: none asked for'}`,
+      made.madeRepo ? '  a git repo on main, nothing committed' : '  the git repo already there kept, on its own branch, nothing committed',
+    ]
+    process.stdout.write(`${out.join('\n')}\n`)
+  }
+  if (!opts.start) {
+    removeNote(target)
+    process.stdout.write(`\nNext: pnpm install --frozen-lockfile, then ./${name} env to fill in the rest of .env, ./${name} up and ./${name} db-seed.\n`)
+    return
+  }
 
-  const out = [
-    `Made ${name} in ${target}`,
-    `  ${copied.length} files copied from stub/, renamed for ${name}`,
-    `  port block ${base}–${base + BLOCK_SIZE - 1} (app.json)`,
-    `  .env with generated ${secrets.length ? secrets.join(', ') : 'secrets: none asked for'}`,
-    madeRepo ? '  a git repo on main, nothing committed' : '  the git repo already there kept, on its own branch, nothing committed',
-  ]
-  if (!opts.start) out.push('', `Next: pnpm install --frozen-lockfile, then ./${name} env to fill in the rest of .env, ./${name} up and ./${name} db-seed.`)
-  process.stdout.write(`${out.join('\n')}\n`)
-  if (!opts.start) return
-
-  // The start step, through the app's own runner. A failed step stops here,
-  // with one line naming it; nothing made above is removed.
-  const failed = runSteps(startSteps(name), target)
-  if (failed) throw new Refusal(stepFailure(failed, target))
+  run(startList)
+  removeNote(target)
   const { local, localhost } = appAddresses(name, base)
   process.stdout.write(`\n${name} is running:\n  ${local}\n  ${localhost}\n`)
 }

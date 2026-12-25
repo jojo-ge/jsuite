@@ -41,17 +41,36 @@ export function answer(asker: { ask(prompt: string): Promise<string | null> }, q
 export function answerYesNo(asker: { ask(prompt: string): Promise<string | null> }, question: Question, given: boolean | undefined): Promise<boolean>
 
 export interface StartStep { step: string, cmd: string, args: string[] }
-export interface FailedStep { step: string, status: number | null, command: string, error?: string }
+export interface WriteStep { step: string, run: () => unknown }
+export interface FailedStep { step: string, status: number | null, command: string | null, error?: string }
 export interface DockerResult { status: number | null, stdout: string, stderr: string, error?: string }
 export const APP_PORT_OFFSET: number
 export function startSteps(name: string): StartStep[]
+export function writeSteps(
+  opts: { stubDir: string, files: string[], target: string, name: string, base: number },
+  made?: { copied?: string[], secrets?: string[], madeRepo?: boolean },
+): WriteStep[]
 export function runSteps(
-  steps: StartStep[],
+  steps: (StartStep | WriteStep)[],
   cwd: string,
-  spawn?: (cmd: string, args: string[], opts: { cwd: string, stdio: 'inherit' }) => { status: number | null, error?: Error },
-  log?: (line: string) => void,
+  opts?: {
+    done?: string[]
+    onDone?: (step: string) => void
+    spawn?: (cmd: string, args: string[], opts: { cwd: string, stdio: 'inherit' }) => { status: number | null, error?: Error }
+    log?: (line: string) => void
+  },
 ): FailedStep | null
 export function stepFailure(failed: FailedStep, target: string): string
 export function appAddresses(name: string, base: number): { local: string, localhost: string }
 export function orbstackProblem(run?: (args: string[]) => DockerResult): string | null
 export function runDocker(args: string[]): DockerResult
+
+export interface WizardNote { name: string, base: number, nuxtUi: boolean, done: string[] }
+export const NOTE_FILE: string
+export function newNote(answers: { name: string, base: number, nuxtUi: boolean }): WizardNote
+export function hasNote(dir: string): boolean
+export function readNote(target: string): WizardNote | null
+export function writeNote(target: string, note: WizardNote): void
+export function removeNote(target: string): void
+export function samePath(a: string, b: string): boolean
+export function noteDisagrees(note: WizardNote, given: { nuxtUi?: boolean, base?: string | number }): string | null

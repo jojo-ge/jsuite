@@ -121,8 +121,10 @@ export function repoCommits(target) {
 /**
  * What is wrong with `target` as the folder an app is made in, or null: it
  * must not exist yet, be an empty folder, or hold only a `.git` with no
- * commits (DOC-305) — that `.git` is kept, with its branch. Any other content
- * is refused, so nothing already there is ever overwritten.
+ * commits (DOC-305) — that `.git` is kept, with its branch. A folder holding
+ * the wizard's note file is a run to continue (readNote), whatever else it
+ * holds. Any other content is refused, so nothing already there is ever
+ * overwritten.
  */
 export function targetProblem(target) {
   let stat
@@ -135,6 +137,14 @@ export function targetProblem(target) {
   if (!stat.isDirectory()) return `${target} is a file, not a folder.`
   const entries = fs.readdirSync(target)
   if (!entries.length) return null
+  if (hasNote(target)) {
+    try {
+      readNote(target)
+      return null
+    } catch (error) {
+      return `${target} holds the wizard's ${NOTE_FILE}, but ${error.message}; it cannot be continued.`
+    }
+  }
   let why = `already has content (${entries.slice(0, 3).join(', ')}${entries.length > 3 ? ', …' : ''})`
   if (entries.join() === '.git') {
     const commits = repoCommits(target)
@@ -144,12 +154,25 @@ export function targetProblem(target) {
   return `${target} ${why}; give a new or empty folder, or one holding only a .git with no commits.`
 }
 
+/** Whether `to` exists and `same(to)` holds; false when nothing is there. */
+function alreadyThere(to, same) {
+  try {
+    fs.lstatSync(to)
+  } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+  return same(to)
+}
+
 /**
  * Copy `files` (relative to `stubDir`) into `target` as they are in the working
  * tree, renamed for `name` in their contents and their paths. Binary files are
  * copied unchanged; file modes are kept, so the runner stays executable; a
- * symlink is made again with its link text renamed. Returns the target paths
- * written, relative to `target`.
+ * symlink is made again with its link text renamed. A path already holding
+ * exactly what would be written is left as it is — a copy that stopped part
+ * way is continued — and any other file there is never overwritten: the copy
+ * fails on it. Returns the target paths copied, relative to `target`.
  */
 export function copyStub(stubDir, files, target, name) {
   const written = []
@@ -160,11 +183,15 @@ export function copyStub(stubDir, files, target, name) {
     fs.mkdirSync(path.dirname(to), { recursive: true })
     const stat = fs.lstatSync(from)
     if (stat.isSymbolicLink()) {
-      fs.symlinkSync(renameText(fs.readlinkSync(from), name), to)
+      const link = renameText(fs.readlinkSync(from), name)
+      if (!alreadyThere(to, (at) => fs.lstatSync(at).isSymbolicLink() && fs.readlinkSync(at) === link)) fs.symlinkSync(link, to)
     } else {
       const buffer = fs.readFileSync(from)
-      fs.writeFileSync(to, isBinary(buffer) ? buffer : renameText(buffer.toString('utf8'), name), { flag: 'wx' })
-      fs.chmodSync(to, stat.mode & 0o7777)
+      const body = isBinary(buffer) ? buffer : Buffer.from(renameText(buffer.toString('utf8'), name))
+      if (!alreadyThere(to, (at) => fs.lstatSync(at).isFile() && fs.readFileSync(at).equals(body))) {
+        fs.writeFileSync(to, body, { flag: 'wx' })
+        fs.chmodSync(to, stat.mode & 0o7777)
+      }
     }
     written.push(toRel)
   }
@@ -209,11 +236,17 @@ export function envWithSecrets(exampleText, secret = () => randomBytes(24).toStr
   return { text: lines.join('\n'), filled }
 }
 
-/** Create the app's `.env` from its `.env.example` with generated secrets; refuse to overwrite one. */
+/**
+ * Create the app's `.env` from its `.env.example` with generated secrets. An
+ * `.env` already there — written by a run that stopped before noting it — is
+ * kept as it is, never overwritten; the keys filled are then none.
+ */
 export function writeEnv(target) {
+  const file = path.join(target, '.env')
+  if (fs.existsSync(file)) return []
   const example = path.join(target, '.env.example')
   const { text, filled } = envWithSecrets(fs.existsSync(example) ? fs.readFileSync(example, 'utf8') : '')
-  fs.writeFileSync(path.join(target, '.env'), text, { flag: 'wx', mode: 0o600 })
+  fs.writeFileSync(file, text, { flag: 'wx', mode: 0o600 })
   return filled
 }
 
@@ -290,8 +323,8 @@ export function readName(root) {
  * What the codebases jTicket has registered hold, read from each one's
  * committed JSON file: `bases` (base → its folder) and `names` (app name → its
  * folder). `null` when jTicket does not answer. Never writes. A folder the
- * wizard is making an app in has no app.json of its own yet (a folder with
- * content is refused), so it is never among them.
+ * wizard is continuing a run in may be among them, holding the app.json the
+ * first run wrote: the wizard leaves its own folder out (samePath).
  */
 export async function registeredApps(jticketUrl, { timeoutMs = 3000 } = {}) {
   let body
@@ -433,6 +466,20 @@ export async function answerYesNo(asker, question, given) {
 /** The app service's place in its environment's ten ports (stub/bin/lib/app.ts's SERVICES). */
 export const APP_PORT_OFFSET = 0
 
+/**
+ * The writes, in order, each with the name the note and a failure use: the
+ * copy, app.json, .env and the git repo. What they made is put on `made`
+ * (`copied`, `secrets`, `madeRepo`) as each runs.
+ */
+export function writeSteps({ stubDir, files, target, name, base }, made = {}) {
+  return [
+    { step: 'copy', run: () => (made.copied = copyStub(stubDir, files, target, name)) },
+    { step: 'app.json', run: () => writeAppFile(target, name, base) },
+    { step: '.env', run: () => (made.secrets = writeEnv(target)) },
+    { step: 'git repo', run: () => (made.madeRepo = gitInit(target)) },
+  ]
+}
+
 /** The start step's commands, in order, each with the name a failure reports. Run from the app's folder. */
 export function startSteps(name) {
   const runner = `./${name}`
@@ -445,24 +492,132 @@ export function startSteps(name) {
 }
 
 /**
- * Runs the steps one after another in `cwd`, their output on this terminal,
- * and stops at the first that fails: `{ step, status, command }` for it, or
- * null when every one passed. Nothing is undone.
+ * Runs the steps one after another in `cwd`, and stops at the first that
+ * fails. A step is a command — `{ step, cmd, args }`, run in `cwd` with its
+ * output on this terminal — or a write — `{ step, run }`, a function that
+ * throws when it fails. A step whose name is in `done` is passed over, and
+ * `onDone(step)` is told of each that finishes, before the next starts — one
+ * that throws fails the step. Answers
+ * `{ step, status, command, error }` for the step that failed, or null when
+ * every one passed. Nothing is undone.
  */
-export function runSteps(steps, cwd, spawn = spawnSync, log = (line) => process.stdout.write(`${line}\n`)) {
-  for (const { step, cmd, args } of steps) {
-    const command = [cmd, ...args].join(' ')
-    log(`\n→ ${step}: ${command}`)
-    const res = spawn(cmd, args, { cwd, stdio: 'inherit' })
-    if (res.error || res.status !== 0) return { step, status: res.status ?? null, command, error: res.error?.message }
+export function runSteps(steps, cwd, { done = [], onDone = () => {}, spawn = spawnSync, log = (line) => process.stdout.write(`${line}\n`) } = {}) {
+  for (const { step, cmd, args, run } of steps) {
+    if (done.includes(step)) continue
+    if (run) {
+      try {
+        run()
+      } catch (error) {
+        return { step, status: null, command: null, error: error.message }
+      }
+    } else {
+      const command = [cmd, ...args].join(' ')
+      log(`\n→ ${step}: ${command}`)
+      const res = spawn(cmd, args, { cwd, stdio: 'inherit' })
+      if (res.error || res.status !== 0) return { step, status: res.status ?? null, command, error: res.error?.message }
+    }
+    try {
+      onDone(step)
+    } catch (error) {
+      return { step, status: null, command: null, error: `it finished, but could not be noted (${error.message})` }
+    }
   }
   return null
 }
 
 /** The one line a failed step ends the run with. */
 export function stepFailure(failed, target) {
-  const how = failed.error ? `could not run (${failed.error})` : failed.status === null ? 'was killed' : `exited ${failed.status}`
-  return `the ${failed.step} step failed: \`${failed.command}\` ${how}. Nothing was deleted; the app is in ${target}.`
+  return `the ${failed.step} step failed: ${failureWhy(failed)}. Nothing was deleted; the app is in ${target}. Run the same command again to continue from that step.`
+}
+
+/** What went wrong with a failed step: a write's error, or how its command ended. */
+function failureWhy({ command, status, error }) {
+  if (command === null) return error
+  if (error) return `\`${command}\` could not run (${error})`
+  if (status === null) return `\`${command}\` was killed`
+  return `\`${command}\` exited ${status}`
+}
+
+// ── Continuing a run (TICK-1684) ────────────────────────────────────────────
+// The wizard notes each step it finishes in a gitignored file in the target
+// folder (DOC-305). A folder holding that note is a run to continue: the same
+// command again passes over the steps the note has and goes on from the first
+// that is not there. There is no resume command or flag. The note holds the
+// answers the first run was given, so a continued run asks only the name and
+// the folder, and is refused when a flag says otherwise. The wizard removes it
+// once it has finished.
+
+/** The note's name in the target folder; stub/.gitignore ignores it, so a made app's does too. */
+export const NOTE_FILE = '.jstub-wizard.json'
+
+/** A note for a new run: the answers the steps are made with, and no step done. */
+export function newNote({ name, base, nuxtUi }) {
+  return { name, base, nuxtUi, done: [] }
+}
+
+/** Whether `dir` holds the wizard's note file, readable or not. */
+export function hasNote(dir) {
+  return fs.existsSync(path.join(dir, NOTE_FILE))
+}
+
+/**
+ * The note in `target`, or null when it has none. Throws, with what is wrong
+ * in a few words, when the file is there but is not a note the wizard wrote.
+ */
+export function readNote(target) {
+  let text
+  try {
+    text = fs.readFileSync(path.join(target, NOTE_FILE), 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+    throw new Error(`it cannot be read (${error.message})`)
+  }
+  let note
+  try {
+    note = JSON.parse(text)
+  } catch {
+    throw new Error('it is not JSON')
+  }
+  if (!note || typeof note !== 'object' || nameProblem(note.name) || baseProblem(note.base) || typeof note.nuxtUi !== 'boolean'
+    || !Array.isArray(note.done) || !note.done.every((step) => typeof step === 'string'))
+    throw new Error('it does not hold a name, a port base, the Nuxt UI answer and the steps done')
+  return { name: note.name, base: note.base, nuxtUi: note.nuxtUi, done: [...note.done] }
+}
+
+/** Write the note into `target`, making the folder when it is not there yet. */
+export function writeNote(target, note) {
+  fs.mkdirSync(target, { recursive: true })
+  fs.writeFileSync(path.join(target, NOTE_FILE), `${JSON.stringify(note, null, 2)}\n`)
+}
+
+/** Remove the note once the wizard has finished; the one file it ever removes, and only its own. */
+export function removeNote(target) {
+  fs.rmSync(path.join(target, NOTE_FILE), { force: true })
+}
+
+/** Whether `a` and `b` are one folder, links followed (on macOS /tmp is /private/tmp). */
+export function samePath(a, b) {
+  const real = (p) => {
+    try {
+      return fs.realpathSync(p)
+    } catch {
+      return path.resolve(p)
+    }
+  }
+  return real(a) === real(b)
+}
+
+/**
+ * What a continued run's flags say against its note, in one line, or null when
+ * they agree: a flag left out takes the note's answer; `--base first` takes the
+ * block the first run chose.
+ */
+export function noteDisagrees(note, { nuxtUi, base }) {
+  if (nuxtUi !== undefined && nuxtUi !== note.nuxtUi)
+    return `Nuxt UI was answered ${note.nuxtUi ? 'yes' : 'no'} when this run began; continue with ${note.nuxtUi ? '--nuxt-ui' : '--no-nuxt-ui'}, or leave the flag out.`
+  if (base !== undefined && base !== 'first' && String(base) !== String(note.base))
+    return `this run began on the port block from ${note.base}; continue with --base ${note.base}, or leave the flag out.`
+  return null
 }
 
 /** Where a started app answers: its `.local` address and its `localhost` port (environment 0). */
