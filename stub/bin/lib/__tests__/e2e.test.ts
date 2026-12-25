@@ -113,11 +113,21 @@ describe('bin/test-e2e', () => {
   // home's and reaches its test database through the relay (e2e-sandbox.ts),
   // never refusing for being a sandbox.
   it('runs in a sandbox on its home\'s install, through the relay to its test database', () => {
-    expect(code).toMatch(/borrowHomeDeps\(ctx\.projectDir, ctx\.sandbox\.home\)/)
-    expect(code).toMatch(/withHomeBinsOnPath\(process\.env\.PATH, ctx\.sandbox\.home\)/)
+    expect(code).toMatch(/borrowHomeDeps\(ctx\.projectDir, home\)/)
+    expect(code).toMatch(/withHostBinsOnPath\(process\.env\.PATH, home\)/)
     expect(code).toMatch(/openDbRelay\(ctx, runDocker\)/)
     expect(code).toMatch(/process\.on\('exit', relay\.close\)/)
     expect(code).not.toMatch(/publishes no port/)
+  })
+
+  // A branch that moved the lockfile runs on a host install of its own, in
+  // the sandbox's mirror, and never stops for it.
+  it('runs from the sandbox\'s host mirror when the home\'s install is not the branch\'s', () => {
+    expect(code).toMatch(/prepareHostMirror\(ctx\.projectDir, mirror, /)
+    expect(code).toMatch(/const mirror = hostMirrorDir\(home, slug\)/)
+    expect(code).toMatch(/return \{ runDir: mirror, installDir: mirror \}/)
+    expect(code).toMatch(/runPlaywrightSuite\(\{\n\s+runDir,/)
+    expect(code).not.toMatch(/in a slot/)
   })
 })
 

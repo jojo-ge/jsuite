@@ -206,9 +206,11 @@ test database. A sandbox is its home's environment, so its whole suites and
 `test-e2e` runs in a sandbox too, on the host, on its home's host install
 and the sandbox's own test database
 ([bin/lib/e2e-sandbox.ts](bin/lib/e2e-sandbox.ts) says how), so
-`verification-sweep --all` runs every suite from inside a sandbox. It stops
-when the branch has moved `pnpm-lock.yaml`: run E2E in a slot on the branch
-then. `env` and `nuke` refuse there.
+`verification-sweep --all` runs every suite from inside a sandbox. When the
+branch has moved `pnpm-lock.yaml`, or the home's install is stale, it runs
+from the sandbox's host mirror instead, `<home>/.worktrees/.host/<slug>/`: a
+copy of its working tree with a host install of the branch's own lockfile,
+which the sandbox's teardown removes with it. `env` and `nuke` refuse there.
 
 **A pooled sandbox**, for an orchestrator, is made once, detached, under a
 name: `./stubapp wt-create pool-1 --detach`. Inside it,
@@ -226,7 +228,7 @@ install and name it.
 **One teardown, for a sandbox in any state:**
 `./stubapp slot destroy-sandbox <n> <slug> --yes --force`, where `<n>` is the
 slot it was cut in, 0 for the main checkout. It removes the stack with its
-volumes and image, and the worktree. That works when the directory is
+volumes and image, the worktree, and its host mirror. That works when the directory is
 half-made, deleted by hand, unknown to git or locked, and when only Docker
 objects are left. It runs from anywhere in the app, inside the sandbox too,
 and then names the directory to `cd` to. The branch is kept. Without `--force`
@@ -239,7 +241,8 @@ under its `.worktrees/`, and the compose projects starting `stubapp-wt-` that
 are its own. A project no checkout has a directory for belongs to one only:
 the slot whose `.worktrees/<slug>` git's worktree list still names, else the
 main checkout. An app's name has no hyphen, so another app's projects never
-match. `wt-nuke` removes each with its uncommitted work;
+match. `wt-nuke` removes each with its uncommitted work and its host mirror,
+and any host mirror under `.worktrees/.host/` whose sandbox is gone;
 another checkout's sandboxes and the slots are never touched.
 
 **`wt-merged <base> [<branch>]` finds the leftovers a merge leaves:** every

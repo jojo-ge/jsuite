@@ -3,6 +3,9 @@ import type { DockerRun } from './stack.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import process from 'node:process'
+import { hostInstallCommand } from './host-install.js'
+import { listWorkingTreeFiles, readIfPresent, syncMirror } from './host-mirror.js'
 import { INSTALLED_LOCKFILE, judgeInstall, LOCKFILE } from './install-freshness.js'
 
 /**
@@ -15,7 +18,15 @@ import { INSTALLED_LOCKFILE, judgeInstall, LOCKFILE } from './install-freshness.
  *   Node's module resolution walks up to its home's `node_modules` on its own.
  *   That install is borrowed only when it is the one the sandbox's lockfile
  *   describes (`borrowHomeDeps`). `pnpm exec` does not walk up for binaries,
- *   so the home's `node_modules/.bin` goes first on PATH (`withHomeBinsOnPath`).
+ *   so the home's `node_modules/.bin` goes first on PATH (`withHostBinsOnPath`).
+ *   Otherwise (the branch moved `pnpm-lock.yaml`, or the home's install is
+ *   stale or missing) the run goes to the sandbox's host mirror,
+ *   `<home>/.worktrees/.host/<slug>/` (wt.ts, `hostMirrorDir`): a copy of its
+ *   working tree, refreshed on every run, with a host install of the
+ *   branch's own lockfile, kept between runs (`prepareHostMirror`). Playwright
+ *   and its dev server run from there; the sandbox's own `node_modules` is the
+ *   container's and is never touched. `slot destroy-sandbox`, and so
+ *   `wt-nuke` and `wt-merged --remove`, remove the mirror with the sandbox.
  * - **A way in to its test database.** `openDbRelay` starts one more container
  *   in the sandbox's compose project, from the image its `app` service built,
  *   that relays a free loopback port of the host to `db-test:5432`. The
@@ -98,24 +109,20 @@ export function relayedDatabaseUrl(testDatabaseUrl: string, port: number): strin
   return url.toString()
 }
 
-/** Pure. The home's binaries: where `playwright`, `nuxt` and `tsx` are for a sandbox. */
-export function homeBinDir(home: string): string {
-  return path.join(home, 'node_modules', '.bin')
+/** Pure. A host install's binaries, in `dir`: where `playwright`, `nuxt` and `tsx` are for a sandbox's run. */
+export function hostBinDir(dir: string): string {
+  return path.join(dir, 'node_modules', '.bin')
 }
 
-/** Pure. PATH with the home's binaries first, once. */
-export function withHomeBinsOnPath(currentPath: string | undefined, home: string): string {
-  const bin = homeBinDir(home)
+/** Pure. PATH with the binaries of the host install in `dir` first, once. */
+export function withHostBinsOnPath(currentPath: string | undefined, dir: string): string {
+  const bin = hostBinDir(dir)
   return [bin, ...(currentPath ?? '').split(path.delimiter).filter(entry => entry && entry !== bin)].join(path.delimiter)
 }
 
-function readIfPresent(file: string): string | null {
-  try {
-    return fs.readFileSync(file, 'utf8')
-  }
-  catch {
-    return null
-  }
+/** Whether the host install in `dir` is the one its own lockfile describes. */
+function hostInstallVerdict(dir: string) {
+  return judgeInstall({ lockfile: readIfPresent(path.join(dir, LOCKFILE)), installed: readIfPresent(path.join(dir, INSTALLED_LOCKFILE)) })
 }
 
 /**
@@ -124,22 +131,75 @@ function readIfPresent(file: string): string | null {
  * home's, and the home's install is the one that lockfile describes (pnpm's
  * copy of it, `node_modules/.pnpm/lock.yaml`, is the same bytes). A branch
  * that moved the lockfile would otherwise run E2E on the home's older tree.
+ * When it may not, the run takes the host mirror (`prepareHostMirror`).
  */
 export function borrowHomeDeps(projectDir: string, home: string): { ok: true } | { ok: false, why: string } {
-  if (!fs.existsSync(homeBinDir(home)))
-    return { ok: false, why: `its home, ${home}, has no host install (${homeBinDir(home)}) to borrow: run \`pnpm install\` there` }
+  if (!fs.existsSync(hostBinDir(home)))
+    return { ok: false, why: `its home, ${home}, has no host install (${hostBinDir(home)}) to borrow` }
   const mine = readIfPresent(path.join(projectDir, LOCKFILE))
   const theirs = readIfPresent(path.join(home, LOCKFILE))
   if (mine === null || mine !== theirs)
-    return { ok: false, why: `this branch's ${LOCKFILE} is not its home's, so the home's host install is not this branch's: run E2E in a slot on this branch` }
-  switch (judgeInstall({ lockfile: theirs, installed: readIfPresent(path.join(home, INSTALLED_LOCKFILE)) })) {
+    return { ok: false, why: `this branch's ${LOCKFILE} is not its home's, so the home's host install is not this branch's` }
+  switch (hostInstallVerdict(home)) {
     case 'match':
       return { ok: true }
     case 'no-install':
-      return { ok: false, why: `its home's host install, in ${home}, has no ${INSTALLED_LOCKFILE}, so it cannot be shown to match ${LOCKFILE}: run \`pnpm install\` there` }
+      return { ok: false, why: `its home's host install, in ${home}, has no ${INSTALLED_LOCKFILE}, so it cannot be shown to match ${LOCKFILE}` }
     default:
-      return { ok: false, why: `its home's host install, in ${home}, is not the one its ${LOCKFILE} describes: run \`pnpm install\` there` }
+      return { ok: false, why: `its home's host install, in ${home}, is not the one its ${LOCKFILE} describes` }
   }
+}
+
+/**
+ * The mirror's record of the lockfile its last install finished from, written
+ * only once the install, its postinstall `nuxt prepare` included, has exited
+ * 0. pnpm writes its own copy (`node_modules/.pnpm/lock.yaml`) before the
+ * postinstall runs, so that copy alone would take an install cut short for a
+ * whole one.
+ */
+export const MIRROR_INSTALLED = '.host-mirror-installed'
+
+/** Whether the host mirror in `dir` has no whole install of the lockfile it holds now. */
+export function mirrorNeedsInstall(dir: string): boolean {
+  if (!fs.existsSync(hostBinDir(dir)))
+    return true
+  const lockfile = readIfPresent(path.join(dir, LOCKFILE))
+  return lockfile === null || readIfPresent(path.join(dir, MIRROR_INSTALLED)) !== lockfile || hostInstallVerdict(dir) !== 'match'
+}
+
+/** A host `pnpm install` in `dir`, as `prepareHostMirror` runs it: its exit code. */
+export type HostInstall = (dir: string, args: string[], env: NodeJS.ProcessEnv) => number
+
+/** What `prepareHostMirror` did: the files the sync moved, and whether it installed. */
+export interface MirrorPrepared {
+  copied: number
+  removed: number
+  installed: boolean
+}
+
+/**
+ * Brings the sandbox at `projectDir`'s host mirror (`mirror`, wt.ts's
+ * `hostMirrorDir`) up to it: its working tree synced in, tracked and
+ * untracked files git does not ignore, plus its `.env` (host-mirror.ts,
+ * `syncMirror`), then a host install of the branch's own lockfile when the
+ * mirror has none or an older one (`mirrorNeedsInstall`). The install runs
+ * unattended (host-install.ts, `hostInstallCommand`), with `HUSKY=0`: the
+ * `prepare` script would look for a `.git` the mirror does not have. Nothing
+ * is ever committed from a mirror. A failed install answers why.
+ */
+export function prepareHostMirror(projectDir: string, mirror: string, install: HostInstall, hostEnv: NodeJS.ProcessEnv = process.env): MirrorPrepared | { problem: string } {
+  const files = [...listWorkingTreeFiles(projectDir), '.env']
+  const { copied, removed } = syncMirror(projectDir, mirror, files)
+  if (!mirrorNeedsInstall(mirror))
+    return { copied, removed, installed: false }
+  const { args } = hostInstallCommand(mirror, { terminal: false })
+  const record = path.join(mirror, MIRROR_INSTALLED)
+  fs.rmSync(record, { force: true })
+  const status = install(mirror, args, { ...hostEnv, HUSKY: '0' })
+  if (status !== 0)
+    return { problem: `\`pnpm ${args.join(' ')}\` exited ${status} in ${mirror}` }
+  fs.copyFileSync(path.join(mirror, LOCKFILE), record)
+  return { copied, removed, installed: true }
 }
 
 /** An open relay: the test database's host URL, and how to take the relay down. */

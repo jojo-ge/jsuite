@@ -8,10 +8,12 @@ import process from 'node:process'
 import { activeStack } from './lib/docker.js'
 import { missingBrowsers, missingBrowsersMessage, parseDryRunLocations, parseProbeOutput, parseRunSelection, preflightVerdict, requiredBrowsers, selectProjects } from './lib/e2e-browsers.js'
 import { runPlaywrightSuite } from './lib/e2e-rerun.js'
-import { borrowHomeDeps, homeBinDir, openDbRelay, withHomeBinsOnPath } from './lib/e2e-sandbox.js'
+import { borrowHomeDeps, hostBinDir, openDbRelay, prepareHostMirror, withHostBinsOnPath } from './lib/e2e-sandbox.js'
 import { givenDatabase, hostE2eDatabase, prepareE2eDatabase } from './lib/e2e.js'
+import { mirroredArgs } from './lib/host-mirror.js'
 import { runDocker } from './lib/stack.js'
 import { banner, fail, info, step, success, warn } from './lib/ui.js'
+import { hostMirrorDir } from './lib/wt.js'
 
 banner('E2E Tests')
 
@@ -26,26 +28,45 @@ banner('E2E Tests')
 // a container: the stack's test database server, on the block's port.
 //
 // In a sandbox, which has no host install and publishes no port, the run
-// borrows its home's host install and reaches the sandbox's own test database
+// borrows its home's host install, or, when that is not the branch's, runs
+// from the sandbox's host mirror, a copy of its working tree with a host
+// install of its own lockfile. It reaches the sandbox's own test database
 // through a relay on a free loopback port, for the run only
 // (bin/lib/e2e-sandbox.ts).
 //
 // It takes no lock. One browser on one worker against a database of its own
 // queues behind nothing, and nothing queues behind it (bin/lib/host-lock.ts).
-const args = process.argv.slice(2)
 const ctx = activeStack()
-const runDir = ctx.projectDir
-// Where a missing browser is installed: where the run's binaries are.
-const installDir = ctx.sandbox?.home ?? runDir
-if (ctx.sandbox) {
-  const borrow = borrowHomeDeps(ctx.projectDir, ctx.sandbox.home)
-  if (!borrow.ok) {
-    fail(`This checkout is the sandbox ${ctx.sandbox.slug}, and E2E runs on the host: ${borrow.why}.`)
+
+// Where Playwright and its dev server run, and with whose install: this
+// checkout; in a sandbox, the sandbox on its home's install, or its host
+// mirror, made ready here. Puts that install's binaries first on PATH.
+function prepareHostDeps(): { runDir: string, installDir: string } {
+  if (!ctx.sandbox)
+    return { runDir: ctx.projectDir, installDir: ctx.projectDir }
+  const { slug, home } = ctx.sandbox
+  const borrow = borrowHomeDeps(ctx.projectDir, home)
+  if (borrow.ok) {
+    process.env.PATH = withHostBinsOnPath(process.env.PATH, home)
+    info(`Sandbox ${slug}: borrowing the host install of ${home} (${hostBinDir(home)})`)
+    return { runDir: ctx.projectDir, installDir: home }
+  }
+  const mirror = hostMirrorDir(home, slug)
+  info(`Sandbox ${slug}: ${borrow.why}.`)
+  step(`Mirroring the sandbox into ${mirror}, with a host install of this branch's own pnpm-lock.yaml...`)
+  const prepared = prepareHostMirror(ctx.projectDir, mirror, (dir, installArgs, env) =>
+    spawnSync('pnpm', installArgs, { stdio: ['ignore', 'inherit', 'inherit'], cwd: dir, env }).status ?? 1)
+  if ('problem' in prepared) {
+    fail(`This checkout is the sandbox ${slug}, and its host mirror could not be installed: ${prepared.problem}.`)
     process.exit(2)
   }
-  process.env.PATH = withHomeBinsOnPath(process.env.PATH, ctx.sandbox.home)
-  info(`Sandbox ${ctx.sandbox.slug}: borrowing the host install of ${ctx.sandbox.home} (${homeBinDir(ctx.sandbox.home)})`)
+  info(`${prepared.copied} file(s) copied, ${prepared.removed} removed; ${prepared.installed ? 'installed' : 'its install already matches the lockfile'}`)
+  process.env.PATH = withHostBinsOnPath(process.env.PATH, mirror)
+  info('Playwright runs from the mirror: its test-results/ are there, not in the sandbox.')
+  return { runDir: mirror, installDir: mirror }
 }
+const { runDir, installDir } = prepareHostDeps()
+const args = mirroredArgs(process.argv.slice(2), ctx.projectDir, runDir)
 
 // Boot our dev server on a port that is free now. Playwright's webServer reuses
 // whatever already answers on PW_PORT — another app's dev server among them —

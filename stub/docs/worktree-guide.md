@@ -76,9 +76,13 @@ from inside one runs every suite. Playwright and the `nuxt dev` it boots are
 host processes: they run on the host install of the checkout that cut the
 sandbox, and reach the sandbox's own test database through a relay container,
 `e2e-db-relay`, published on a free loopback port for the run alone
-(`bin/lib/e2e-sandbox.ts`). When the branch has moved `pnpm-lock.yaml`, that
-install is not the branch's, and `test-e2e` stops and says so: run E2E in a
-slot on the branch.
+(`bin/lib/e2e-sandbox.ts`). When the branch has moved `pnpm-lock.yaml`, or
+that install is stale, it is not the branch's: E2E then runs from the
+sandbox's host mirror, `.worktrees/.host/<slug>/` beside the sandbox, a copy of
+its working tree refreshed on every run, with a host install of the branch's
+own lockfile (the first run installs it; later ones reuse it while the
+lockfile holds). Its `test-results/` are in the mirror. The sandbox's teardown
+removes the mirror with it.
 
 ### The check levels
 
@@ -156,7 +160,8 @@ sandbox too:
 ./stubapp slot destroy-sandbox <n> <slug> --yes --force  # <n>: the slot it was cut in, 0 for the main checkout
 ```
 
-It removes the stack with its volumes and image, and the worktree; run from
+It removes the stack with its volumes and image, the worktree, and the host
+mirror an E2E run left in `.worktrees/.host/<slug>/`; run from
 inside the sandbox, it names the directory to `cd` to. The branch is kept. Uncommitted leftovers in a
 sandbox whose PR is open are disposable, which is what `--force` is for.
 
@@ -178,6 +183,7 @@ sandbox. `--remove` removes each with its branch, asking nothing: a sandbox as
 
 - `jreview-<key>/`: a review checkout jTicket adds, detached and with no stack. Read code in it. To run anything on that commit, cut a pooled sandbox on it: `./stubapp wt-create review-<key> --detach --from <sha>`.
 - `.slots/`: the slots' dev-server pid files and logs.
+- `.host/<slug>/`: a sandbox's host mirror, where `test-e2e` ran when the home's install was not the branch's. It goes with the sandbox (`slot destroy-sandbox`, `wt-nuke`, `wt-merged --remove`); never install or edit in it.
 
 ## Sources
 
@@ -208,5 +214,6 @@ guide again.
 - `bin/lib/slot-ops.ts`
 - `bin/lib/docker.ts`
 - `bin/lib/e2e-sandbox.ts`
+- `bin/lib/host-mirror.ts`
 - `bin/lib/host-lock.ts`
 - `bin/lib/verification-sweep.ts`

@@ -94,6 +94,9 @@ export const SELECTION_RULES: SelectionRules = {
     // `playwright.config.ts` imports it for the run's own database.
     'bin/lib/e2e.ts',
     'bin/lib/env-text.ts',
+    // `e2e-sandbox.ts` imports both for a sandbox's host mirror: its install's arguments, and the sync.
+    'bin/lib/host-install.ts',
+    'bin/lib/host-mirror.ts',
     // `e2e-sandbox.ts` imports it: whether the home's install is its lockfile's.
     'bin/lib/install-freshness.ts',
     'bin/lib/judged-run.ts',

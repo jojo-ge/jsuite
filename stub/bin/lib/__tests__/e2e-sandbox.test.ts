@@ -4,7 +4,8 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkoutStackContext } from '../docker.js'
 import { hostE2eDatabase } from '../e2e.js'
-import { borrowHomeDeps, DB_RELAY_SERVICE, dbRelayOverride, homeBinDir, openDbRelay, parseMappedPort, relayedDatabaseUrl, withHomeBinsOnPath } from '../e2e-sandbox.js'
+import { spawnSync } from 'node:child_process'
+import { borrowHomeDeps, DB_RELAY_SERVICE, dbRelayOverride, hostBinDir, MIRROR_INSTALLED, mirrorNeedsInstall, openDbRelay, parseMappedPort, prepareHostMirror, relayedDatabaseUrl, withHostBinsOnPath } from '../e2e-sandbox.js'
 import { INSTALLED_LOCKFILE, LOCKFILE } from '../install-freshness.js'
 
 const scratch: string[] = []
@@ -86,12 +87,12 @@ describe('relayedDatabaseUrl', () => {
   })
 })
 
-describe('withHomeBinsOnPath', () => {
+describe('withHostBinsOnPath', () => {
   it('puts the home\'s binaries first, once', () => {
-    const bin = homeBinDir('/code/brain')
-    expect(withHomeBinsOnPath(['/usr/bin', bin, '/bin'].join(path.delimiter), '/code/brain'))
+    const bin = hostBinDir('/code/brain')
+    expect(withHostBinsOnPath(['/usr/bin', bin, '/bin'].join(path.delimiter), '/code/brain'))
       .toBe([bin, '/usr/bin', '/bin'].join(path.delimiter))
-    expect(withHomeBinsOnPath(undefined, '/code/brain')).toBe(bin)
+    expect(withHostBinsOnPath(undefined, '/code/brain')).toBe(bin)
   })
 })
 
@@ -105,7 +106,7 @@ describe('borrowHomeDeps', () => {
     fs.writeFileSync(path.join(home, LOCKFILE), LOCK)
     fs.writeFileSync(path.join(sandboxDir, LOCKFILE), mine)
     if (bins)
-      fs.mkdirSync(homeBinDir(home), { recursive: true })
+      fs.mkdirSync(hostBinDir(home), { recursive: true })
     if (installed !== null) {
       fs.mkdirSync(path.dirname(path.join(home, INSTALLED_LOCKFILE)), { recursive: true })
       fs.writeFileSync(path.join(home, INSTALLED_LOCKFILE), installed)
@@ -125,7 +126,10 @@ describe('borrowHomeDeps', () => {
 
   it('refuses a branch that moved the lockfile, which the home\'s tree is not', () => {
     const { home, sandboxDir } = homeAndSandbox({ mine: `${LOCK}# moved\n` })
-    expect(borrowHomeDeps(sandboxDir, home)).toEqual({ ok: false, why: expect.stringMatching(/is not its home's.*run E2E in a slot/) })
+    const borrow = borrowHomeDeps(sandboxDir, home)
+    expect(borrow).toEqual({ ok: false, why: expect.stringMatching(/is not its home's/) })
+    // The run goes on, on the host mirror: the reason prescribes no slot.
+    expect(borrow).not.toEqual({ ok: false, why: expect.stringMatching(/in a slot/) })
   })
 
   it('refuses a home install that is not its own lockfile\'s', () => {
@@ -136,6 +140,110 @@ describe('borrowHomeDeps', () => {
   it('refuses a home install that cannot show which lockfile it came from', () => {
     const { home, sandboxDir } = homeAndSandbox({ installed: null })
     expect(borrowHomeDeps(sandboxDir, home)).toEqual({ ok: false, why: expect.stringMatching(/cannot be shown to match/) })
+  })
+})
+
+describe('mirrorNeedsInstall', () => {
+  const LOCK = 'lockfileVersion: \'9.0\'\n'
+
+  function mirror({ bins = true, installed = LOCK as string | null, finished = LOCK as string | null } = {}) {
+    const dir = tempDir()
+    fs.writeFileSync(path.join(dir, LOCKFILE), LOCK)
+    if (bins)
+      fs.mkdirSync(hostBinDir(dir), { recursive: true })
+    if (installed !== null) {
+      fs.mkdirSync(path.dirname(path.join(dir, INSTALLED_LOCKFILE)), { recursive: true })
+      fs.writeFileSync(path.join(dir, INSTALLED_LOCKFILE), installed)
+    }
+    if (finished !== null)
+      fs.writeFileSync(path.join(dir, MIRROR_INSTALLED), finished)
+    return dir
+  }
+
+  it('is false once the mirror\'s install is its lockfile\'s, and finished', () => {
+    expect(mirrorNeedsInstall(mirror())).toBe(false)
+  })
+
+  // pnpm writes its copy of the lockfile before the postinstall `nuxt prepare` runs.
+  it('is true for an install cut short, which pnpm\'s own copy alone would take for a whole one', () => {
+    expect(mirrorNeedsInstall(mirror({ finished: null }))).toBe(true)
+    expect(mirrorNeedsInstall(mirror({ finished: `${LOCK}# older\n` }))).toBe(true)
+  })
+
+  it('is true with no install, no record of one, or an older one', () => {
+    expect(mirrorNeedsInstall(mirror({ bins: false }))).toBe(true)
+    expect(mirrorNeedsInstall(mirror({ installed: null }))).toBe(true)
+    expect(mirrorNeedsInstall(mirror({ installed: `${LOCK}# older\n` }))).toBe(true)
+  })
+})
+
+describe('prepareHostMirror', () => {
+  const LOCK = 'lockfileVersion: \'9.0\'\n# the branch moved it\n'
+
+  /** A sandbox: a git checkout with a lockfile, an untracked file, an ignored `.env` and the container's `node_modules`. */
+  function sandboxCheckout(): string {
+    const dir = tempDir()
+    const git = (...args: string[]) => spawnSync('git', ['-c', 'user.name=spec', '-c', 'user.email=spec@example.com', ...args], { cwd: dir })
+    git('init', '-q')
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules\n.env\n')
+    fs.writeFileSync(path.join(dir, LOCKFILE), LOCK)
+    fs.writeFileSync(path.join(dir, 'pnpm-workspace.yaml'), 'packages: []\n')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'init')
+    fs.writeFileSync(path.join(dir, 'untracked.ts'), 'new')
+    fs.writeFileSync(path.join(dir, '.env'), 'SOME_KEY=kept\n')
+    fs.mkdirSync(path.join(dir, 'node_modules', 'linux-only'), { recursive: true })
+    return dir
+  }
+
+  /** An install that records its call and writes what pnpm would: the bins and its copy of the lockfile. */
+  function fakeInstall(status = 0) {
+    const calls: { dir: string, args: string[], env: NodeJS.ProcessEnv }[] = []
+    const install = (dir: string, args: string[], env: NodeJS.ProcessEnv) => {
+      calls.push({ dir, args, env })
+      if (status === 0) {
+        fs.mkdirSync(hostBinDir(dir), { recursive: true })
+        fs.mkdirSync(path.dirname(path.join(dir, INSTALLED_LOCKFILE)), { recursive: true })
+        fs.copyFileSync(path.join(dir, LOCKFILE), path.join(dir, INSTALLED_LOCKFILE))
+      }
+      return status
+    }
+    return { calls, install }
+  }
+
+  it('copies the working tree and its .env into the mirror, and installs the branch\'s own lockfile there', () => {
+    const sandboxDir = sandboxCheckout()
+    const mirror = path.join(tempDir(), '.host', 'tick-7')
+    const { calls, install } = fakeInstall()
+    expect(prepareHostMirror(sandboxDir, mirror, install, {})).toEqual({ copied: 5, removed: 0, installed: true })
+    expect(fs.readFileSync(path.join(mirror, LOCKFILE), 'utf8')).toBe(LOCK)
+    expect(fs.readFileSync(path.join(mirror, '.env'), 'utf8')).toBe('SOME_KEY=kept\n')
+    expect(fs.existsSync(path.join(mirror, 'untracked.ts'))).toBe(true)
+    // The container's install stays in the sandbox.
+    expect(fs.existsSync(path.join(mirror, 'node_modules', 'linux-only'))).toBe(false)
+    // Unattended, frozen, in the mirror; husky's `prepare` finds no `.git` there.
+    expect(calls).toEqual([{ dir: mirror, args: ['install', '--frozen-lockfile', '--config.confirm-modules-purge=false'], env: { HUSKY: '0' } }])
+    expect(fs.readFileSync(path.join(mirror, MIRROR_INSTALLED), 'utf8')).toBe(LOCK)
+  })
+
+  it('reuses the mirror\'s install while the lockfile holds, and installs again once it moves', () => {
+    const sandboxDir = sandboxCheckout()
+    const mirror = path.join(tempDir(), 'tick-7')
+    const { calls, install } = fakeInstall()
+    prepareHostMirror(sandboxDir, mirror, install, {})
+    expect(prepareHostMirror(sandboxDir, mirror, install, {})).toEqual({ copied: 0, removed: 0, installed: false })
+    fs.writeFileSync(path.join(sandboxDir, LOCKFILE), `${LOCK}# moved again\n`)
+    expect(prepareHostMirror(sandboxDir, mirror, install, {})).toMatchObject({ copied: 1, installed: true })
+    expect(calls).toHaveLength(2)
+  })
+
+  it('says why when the install fails', () => {
+    const sandboxDir = sandboxCheckout()
+    const mirror = path.join(tempDir(), 'tick-7')
+    expect(prepareHostMirror(sandboxDir, mirror, fakeInstall(1).install, {})).toEqual({ problem: expect.stringMatching(/`pnpm install --frozen-lockfile.*` exited 1 in .*tick-7/) })
+    // Nothing records it as installed, so the next run installs again.
+    expect(fs.existsSync(path.join(mirror, MIRROR_INSTALLED))).toBe(false)
+    expect(mirrorNeedsInstall(mirror)).toBe(true)
   })
 })
 

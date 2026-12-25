@@ -265,7 +265,9 @@ Its database is `stubapp_test_e2e` in the main stack's test database server,
 on `localhost` at the block's test database port (`bin/lib/e2e.ts`): its own,
 so it runs beside `test-be`; `up` comes first. In a sandbox it is in the
 sandbox's own test database server, and the host side runs on the host
-install of the checkout that cut the sandbox (`bin/lib/e2e-sandbox.ts`). The
+install of the checkout that cut the sandbox, or, when that is not the
+branch's, from a mirror of the sandbox with an install of its own
+(`bin/lib/e2e-sandbox.ts`). The
 runner makes it when it is missing and empties its schema, and the global
 setup pushes the schema again.
 Each spec starts from an empty database (`truncateDb`, `test/server/setup.ts`)
