@@ -263,8 +263,11 @@ port, which Playwright starts and builds into `.cache/nuxt-e2e`, so it never
 rewrites the `.nuxt/` the container's suites read (`shared/e2e-build-dir.ts`).
 Its database is `stubapp_test_e2e` in the main stack's test database server,
 on `localhost` at the block's test database port (`bin/lib/e2e.ts`): its own,
-so it runs beside `test-be`; `up` comes first. The runner makes it when it is
-missing and empties its schema, and the global setup pushes the schema again.
+so it runs beside `test-be`; `up` comes first. In a sandbox it is in the
+sandbox's own test database server, and the host side runs on the host
+install of the checkout that cut the sandbox (`bin/lib/e2e-sandbox.ts`). The
+runner makes it when it is missing and empties its schema, and the global
+setup pushes the schema again.
 Each spec starts from an empty database (`truncateDb`, `test/server/setup.ts`)
 and makes its rows through the backend suite's factories (`seed` in
 `test/playwright/fixtures.ts`); nobody signs in. `test-e2e` takes no lock in

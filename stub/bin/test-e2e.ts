@@ -8,7 +8,9 @@ import process from 'node:process'
 import { activeStack } from './lib/docker.js'
 import { missingBrowsers, missingBrowsersMessage, parseDryRunLocations, parseProbeOutput, parseRunSelection, preflightVerdict, requiredBrowsers, selectProjects } from './lib/e2e-browsers.js'
 import { runPlaywrightSuite } from './lib/e2e-rerun.js'
+import { borrowHomeDeps, homeBinDir, openDbRelay, withHomeBinsOnPath } from './lib/e2e-sandbox.js'
 import { givenDatabase, hostE2eDatabase, prepareE2eDatabase } from './lib/e2e.js'
+import { runDocker } from './lib/stack.js'
 import { banner, fail, info, step, success, warn } from './lib/ui.js'
 
 banner('E2E Tests')
@@ -21,18 +23,29 @@ banner('E2E Tests')
 // its own Chromium build, which `checkBrowsers` below finds on disk before
 // anything else runs — and the app under test is a host `pnpm dev` that
 // Playwright's webServer boots (playwright.config.ts). Only the database is in
-// a container: the main stack's test database server, on the block's port.
+// a container: the stack's test database server, on the block's port.
+//
+// In a sandbox, which has no host install and publishes no port, the run
+// borrows its home's host install and reaches the sandbox's own test database
+// through a relay on a free loopback port, for the run only
+// (bin/lib/e2e-sandbox.ts).
 //
 // It takes no lock. One browser on one worker against a database of its own
 // queues behind nothing, and nothing queues behind it (bin/lib/host-lock.ts).
 const args = process.argv.slice(2)
 const ctx = activeStack()
-// A sandbox publishes no port, so a dev server on the host reaches no database of its own.
-if (ctx.sandbox) {
-  fail(`This checkout is the sandbox ${ctx.sandbox.slug}, which publishes no port: E2E runs on the host against a published test database. Run it in its home, ${ctx.sandbox.home}, or a slot.`)
-  process.exit(2)
-}
 const runDir = ctx.projectDir
+// Where a missing browser is installed: where the run's binaries are.
+const installDir = ctx.sandbox?.home ?? runDir
+if (ctx.sandbox) {
+  const borrow = borrowHomeDeps(ctx.projectDir, ctx.sandbox.home)
+  if (!borrow.ok) {
+    fail(`This checkout is the sandbox ${ctx.sandbox.slug}, and E2E runs on the host: ${borrow.why}.`)
+    process.exit(2)
+  }
+  process.env.PATH = withHomeBinsOnPath(process.env.PATH, ctx.sandbox.home)
+  info(`Sandbox ${ctx.sandbox.slug}: borrowing the host install of ${ctx.sandbox.home} (${homeBinDir(ctx.sandbox.home)})`)
+}
 
 // Boot our dev server on a port that is free now. Playwright's webServer reuses
 // whatever already answers on PW_PORT — another app's dev server among them —
@@ -92,12 +105,12 @@ function checkBrowsers(): void {
   const missing = missingBrowsers(requirements, locations, fs.existsSync)
   switch (preflightVerdict(selection, missing)) {
     case 'fail':
-      for (const message of missingBrowsersMessage(missing, runDir))
+      for (const message of missingBrowsersMessage(missing, installDir))
         fail(message)
       process.exit(1)
       break
     case 'warn':
-      for (const message of missingBrowsersMessage(missing, runDir))
+      for (const message of missingBrowsersMessage(missing, installDir))
         warn(message)
       warn('This run is narrowed (a spec filter, --grep, --last-failed or a shard), so it continues: Playwright fails only if a test reaches a missing browser.')
       break
@@ -119,7 +132,24 @@ catch (error) {
 // The run's own database in the stack's test database server: `<app>_test_e2e`,
 // on the dbTest port of the environment `ctx` is (bin/lib/e2e.ts). A caller's
 // own PW_DATABASE_URL is used as given, and its database must exist.
-const own = process.env.PW_DATABASE_URL ? givenDatabase(process.env.PW_DATABASE_URL) : hostE2eDatabase(ctx)
+//
+// A sandbox's test database server is reached through the relay, which this
+// run starts and takes down on every way out, a signal included.
+function openTestDatabaseServer(): Pick<typeof ctx, 'testDatabaseUrl'> {
+  if (!ctx.sandbox)
+    return ctx
+  step(`Relaying the sandbox's test database to a free host port...`)
+  const relay = openDbRelay(ctx, runDocker)
+  if ('problem' in relay) {
+    fail(`This checkout is the sandbox ${ctx.sandbox.slug}: ${relay.problem}.`)
+    process.exit(2)
+  }
+  process.on('exit', relay.close)
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]] as const)
+    process.on(signal, () => process.exit(code))
+  return relay
+}
+const own = process.env.PW_DATABASE_URL ? givenDatabase(process.env.PW_DATABASE_URL) : hostE2eDatabase(openTestDatabaseServer())
 // Named by its database and port alone: the URL carries the test password.
 info(`Test DB: ${own.name} on ${new URL(own.url).host}`)
 
@@ -132,7 +162,9 @@ try {
 }
 catch (error) {
   fail(`Could not reset the E2E database "${own.name}": ${error instanceof Error ? error.message : String(error)}`)
-  fail(`Is the test database up? \`./${ctx.app.name} up\` starts it, on localhost:${new URL(own.url).port}.`)
+  fail(ctx.sandbox
+    ? `Is the sandbox's test database up? \`docker compose -p ${ctx.projectName} ps\` lists its containers.`
+    : `Is the test database up? \`./${ctx.app.name} up\` starts it, on localhost:${new URL(own.url).port}.`)
   process.exit(2)
 }
 

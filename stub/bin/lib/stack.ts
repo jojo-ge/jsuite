@@ -23,12 +23,14 @@ export const PROJECT_LABEL = 'com.docker.compose.project'
 /**
  * One captured `docker <args>` call from `cwd`: its exit status and its output
  * as text. The OrbStack check takes it as a parameter, so its spec passes a stub.
+ * `env`, when given, is the call's whole environment: a compose call that must
+ * interpolate as `up` did passes the stack's.
  */
-export type DockerRun = (args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }
+export type DockerRun = (args: string[], cwd: string, env?: NodeJS.ProcessEnv) => { status: number | null, stdout: string, stderr: string }
 
 /** The real `DockerRun`: `spawnSync('docker', …)`. */
-export const runDocker: DockerRun = (args, cwd) => {
-  const result = spawnSync('docker', args, { cwd, encoding: 'utf8' })
+export const runDocker: DockerRun = (args, cwd, env) => {
+  const result = spawnSync('docker', args, { cwd, encoding: 'utf8', ...(env ? { env } : {}) })
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
 }
 

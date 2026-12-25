@@ -68,10 +68,17 @@ test database:
 ./stubapp test-fe <path>     # frontend specs, in a Nuxt environment
 ./stubapp lint-fix           # eslint --fix on the changed files
 ./stubapp check              # guards, lint, three typecheck passes
+./stubapp test-e2e <spec>    # E2E specs: Chromium and nuxt dev on the host, on the sandbox's test database
 ```
 
-`test-e2e` refuses in a sandbox, because a sandbox publishes no port: E2E runs
-in the main checkout or a slot.
+E2E runs in a sandbox like the other suites, so `verification-sweep --all`
+from inside one runs every suite. Playwright and the `nuxt dev` it boots are
+host processes: they run on the host install of the checkout that cut the
+sandbox, and reach the sandbox's own test database through a relay container,
+`e2e-db-relay`, published on a free loopback port for the run alone
+(`bin/lib/e2e-sandbox.ts`). When the branch has moved `pnpm-lock.yaml`, that
+install is not the branch's, and `test-e2e` stops and says so: run E2E in a
+slot on the branch.
 
 ### The check levels
 
@@ -200,5 +207,6 @@ guide again.
 - `bin/lib/slot.ts`
 - `bin/lib/slot-ops.ts`
 - `bin/lib/docker.ts`
+- `bin/lib/e2e-sandbox.ts`
 - `bin/lib/host-lock.ts`
 - `bin/lib/verification-sweep.ts`

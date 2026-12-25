@@ -203,8 +203,12 @@ removing it in any state are written there once, for slots and sandboxes both.
 `test-be`, `test-fe` and `check` exec into its `app` container, on its own
 test database. A sandbox is its home's environment, so its whole suites and
 `check` take its home's locks and queue with it; a filtered run takes none.
-`test-e2e` refuses in a sandbox: E2E runs on the host against a published test
-database, so run it in the home. `env` and `nuke` refuse there too.
+`test-e2e` runs in a sandbox too, on the host, on its home's host install
+and the sandbox's own test database
+([bin/lib/e2e-sandbox.ts](bin/lib/e2e-sandbox.ts) says how), so
+`verification-sweep --all` runs every suite from inside a sandbox. It stops
+when the branch has moved `pnpm-lock.yaml`: run E2E in a slot on the branch
+then. `env` and `nuke` refuse there.
 
 **A pooled sandbox**, for an orchestrator, is made once, detached, under a
 name: `./stubapp wt-create pool-1 --detach`. Inside it,

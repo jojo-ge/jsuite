@@ -89,9 +89,13 @@ export const SELECTION_RULES: SelectionRules = {
     'bin/lib/docker.ts',
     'bin/lib/e2e-browsers.ts',
     'bin/lib/e2e-rerun.ts',
+    // `bin/test-e2e.ts` imports it for a run inside a sandbox: the home's install and the relay.
+    'bin/lib/e2e-sandbox.ts',
     // `playwright.config.ts` imports it for the run's own database.
     'bin/lib/e2e.ts',
     'bin/lib/env-text.ts',
+    // `e2e-sandbox.ts` imports it: whether the home's install is its lockfile's.
+    'bin/lib/install-freshness.ts',
     'bin/lib/judged-run.ts',
     'bin/lib/rerun-verdicts.ts',
     // `docker.ts` and `stack.ts` import it: a checkout's environment is its path.

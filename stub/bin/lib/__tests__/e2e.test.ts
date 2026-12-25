@@ -103,9 +103,21 @@ describe('bin/test-e2e', () => {
   })
 
   it('points the run at the app\'s E2E database and goes through the judged run', () => {
-    expect(code).toMatch(/hostE2eDatabase\(ctx\)/)
+    expect(code).toMatch(/hostE2eDatabase\(openTestDatabaseServer\(\)\)/)
+    expect(code).toMatch(/if \(!ctx\.sandbox\)\n\s+return ctx\n/)
     expect(code).toMatch(/runPlaywrightSuite\(\{/)
     expect(code).toMatch(/PW_DATABASE_URL: own\.url/)
+  })
+
+  // A sandbox publishes no port and has no host install: the run borrows its
+  // home's and reaches its test database through the relay (e2e-sandbox.ts),
+  // never refusing for being a sandbox.
+  it('runs in a sandbox on its home\'s install, through the relay to its test database', () => {
+    expect(code).toMatch(/borrowHomeDeps\(ctx\.projectDir, ctx\.sandbox\.home\)/)
+    expect(code).toMatch(/withHomeBinsOnPath\(process\.env\.PATH, ctx\.sandbox\.home\)/)
+    expect(code).toMatch(/openDbRelay\(ctx, runDocker\)/)
+    expect(code).toMatch(/process\.on\('exit', relay\.close\)/)
+    expect(code).not.toMatch(/publishes no port/)
   })
 })
 
