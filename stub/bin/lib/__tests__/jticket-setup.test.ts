@@ -1,0 +1,254 @@
+// `./<app> jticket-setup`'s calls, read from the real app, and how they are
+// sent, against a fetch that answers for jTicket. The command itself is run
+// once, against a port nothing listens on. No case reaches a real jTicket.
+import type { Fetch, SetupCall } from '../jticket-setup.js'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
+import { readAppFile } from '../app.js'
+import { FLEET_COMMANDS, fleetSources, runSetup, setupCalls, verificationRules } from '../jticket-setup.js'
+import { Refusal } from '../stack-commands.js'
+import { GUIDE_FILE, guideSources } from '../worktree-guide.js'
+
+const root = fileURLToPath(new URL('../../..', import.meta.url))
+const app = readAppFile(root).name
+const scratch: string[] = []
+
+afterEach(() => {
+  for (const dir of scratch.splice(0))
+    fs.rmSync(dir, { recursive: true, force: true })
+})
+
+/** Which of `app`'s rules match `command`, by id, as jTicket matches them: case-insensitive. */
+function matching(name: string, command: string): string[] {
+  return verificationRules(name).filter(rule => new RegExp(rule.pattern, 'i').test(command)).map(rule => rule.id)
+}
+
+describe('verificationRules', () => {
+  it('are the four of DOC-304, built from the app\'s name', () => {
+    expect(verificationRules('brain')).toEqual([
+      { id: 'brain-verification-sweep', category: 'test', pattern: '(^|[\\s/])brain\\s+verification-sweep\\b' },
+      { id: 'brain-test', category: 'test', pattern: '(^|[\\s/])brain\\s+test-(unit|be|fe)\\b' },
+      { id: 'brain-test-e2e', category: 'e2e', pattern: '(^|[\\s/])brain\\s+test-e2e\\b' },
+      { id: 'brain-check', category: 'guards', pattern: '(^|[\\s/])brain\\s+check\\b' },
+    ])
+  })
+
+  it.each([
+    ['./brain verification-sweep --all', 'brain-verification-sweep'],
+    ['./brain verification-sweep --light --since main', 'brain-verification-sweep'],
+    ['/Users/me/code/brain/brain verification-sweep --only be,check', 'brain-verification-sweep'],
+    ['./brain test-unit bin/lib/__tests__/app.test.ts', 'brain-test'],
+    ['./brain test-be', 'brain-test'],
+    ['brain test-fe test/nuxt/notes-page.test.ts', 'brain-test'],
+    ['./brain test-e2e test/playwright/notes.spec.ts', 'brain-test-e2e'],
+    ['./brain check', 'brain-check'],
+  ])('%s matches %s alone', (command, rule) => {
+    expect(matching('brain', command)).toEqual([rule])
+  })
+
+  it.each([
+    './notes verification-sweep --all',
+    './notes test-unit',
+    './notes test-e2e',
+    './notes check',
+    './brainy check',
+    './mybrain check',
+    './brain-old check',
+    './brain checkout',
+    './brain test-unitx',
+    './brain slot list',
+    'bin/check.ts',
+  ])('%s is not one of brain\'s commands', (command) => {
+    expect(matching('brain', command)).toEqual([])
+  })
+
+  it('match another app\'s commands for that app, and not brain\'s', () => {
+    expect(matching('notes', './notes check')).toEqual(['notes-check'])
+    expect(matching('notes', './brain check')).toEqual([])
+  })
+})
+
+describe('setupCalls, on the app itself', () => {
+  const calls = setupCalls(root)
+  const byStep = Object.fromEntries(calls.map(call => [call.step, call])) as Record<string, SetupCall>
+  const repo = encodeURIComponent(root)
+
+  it('registers the codebase, saves the guide and the Fleet record, sets the rules and the gate, and gets the TODO project, in that order', () => {
+    expect(calls.map(call => `${call.method} ${call.path}`)).toEqual([
+      'POST /api/repos',
+      `PUT /api/repos/worktree?repo=${repo}`,
+      `PUT /api/fleet/record?repo=${repo}`,
+      `PATCH /api/repos?path=${repo}`,
+      'POST /api/projects/todo',
+    ])
+    expect(byStep.codebase!.body).toEqual({ path: root })
+    expect(byStep['TODO project']!.body).toEqual({ repo: root })
+  })
+
+  it('saves the committed guide, as verified, with the guide and its listed sources', () => {
+    const guide = fs.readFileSync(path.join(root, GUIDE_FILE), 'utf8')
+    expect(byStep['worktree guide']!.body).toMatchObject({ body: guide, verified: true, sources: [GUIDE_FILE, ...guideSources(guide)] })
+  })
+
+  it('saves a Fleet record whose commands call tsx and node directly, never the app\'s runner', () => {
+    const record = byStep['Fleet record']!.body
+    expect(record).toMatchObject({ ...FLEET_COMMANDS, verified: true })
+    expect(record.state).toEqual(['node_modules/.bin/tsx', 'bin/fleet.ts', 'state'])
+    expect(record.run).toEqual(['node_modules/.bin/tsx', 'bin/fleet.ts', 'run', '{env}', '{action}', '{params}'])
+    expect(record.locks).toEqual(['node', 'bin/fleet-locks.mjs'])
+    for (const argv of [record.state, record.run, record.locks] as string[][])
+      expect(argv.some(arg => arg === app || arg.endsWith(`/${app}`))).toBe(false)
+  })
+
+  it('lists the adapter, the slot modules it rests on and app.json as the Fleet record\'s sources, each a file', () => {
+    const sources = byStep['Fleet record']!.body.sources as string[]
+    expect(sources).toEqual(expect.arrayContaining(['app.json', 'bin/fleet.ts', 'bin/fleet-locks.mjs', 'bin/lib/fleet.ts', 'bin/lib/slot-status.ts', 'bin/lib/slot.ts', 'bin/lib/app.ts']))
+    expect(sources).toEqual(fleetSources(root))
+    expect(sources.length).toBeLessThanOrEqual(50) // jTicket's cap
+    for (const source of sources)
+      expect(fs.statSync(path.join(root, source)).isFile()).toBe(true)
+  })
+
+  it('registers the four rules built from app.json\'s name and sets verification to the full gate', () => {
+    expect(byStep['verification rules']!.body).toEqual({ verificationRules: verificationRules(app), verifyCeiling: 'full' })
+  })
+
+  it('never reads or writes the decision register', () => {
+    expect(calls.filter(call => /register/.test(call.path))).toEqual([])
+  })
+
+  it('builds the same calls on a second run', () => {
+    expect(setupCalls(root)).toEqual(calls)
+  })
+})
+
+describe('setupCalls, on a broken app', () => {
+  function appWith(guide: string | null): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jticket-setup-'))
+    scratch.push(dir)
+    fs.writeFileSync(path.join(dir, 'app.json'), JSON.stringify({ name: 'brain', portBase: 25600 }))
+    if (guide !== null) {
+      fs.mkdirSync(path.join(dir, 'docs'))
+      fs.writeFileSync(path.join(dir, GUIDE_FILE), guide)
+    }
+    return dir
+  }
+
+  it('refuses when there is no guide', () => {
+    expect(() => setupCalls(appWith(null))).toThrow(new Refusal(`no worktree guide at ${GUIDE_FILE}`))
+  })
+
+  it('refuses when the guide lists no sources', () => {
+    expect(() => setupCalls(appWith('# Worktrees\n\nNo sources here.\n'))).toThrow(/has no ## Sources section/)
+  })
+})
+
+describe('runSetup', () => {
+  const calls: SetupCall[] = [
+    { step: 'codebase', method: 'POST', path: '/api/repos', body: { path: '/a' } },
+    { step: 'TODO project', method: 'POST', path: '/api/projects/todo', body: { repo: '/a' } },
+  ]
+
+  /** A fetch that answers each call with `answer(url)`, and the calls it was sent. */
+  function fakeJticket(answer: (url: string) => { status: number, body: string }) {
+    const sent: { url: string, method: string, body: unknown }[] = []
+    const fetchFn: Fetch = async (url, init) => {
+      sent.push({ url, method: init.method, body: JSON.parse(init.body) })
+      const { status, body } = answer(url)
+      return { ok: status < 400, status, text: async () => body }
+    }
+    return { sent, fetchFn }
+  }
+
+  it('sends each call in order, as JSON, under the base, and returns the answers by step', async () => {
+    const { sent, fetchFn } = fakeJticket(url => ({ status: 200, body: JSON.stringify({ url }) }))
+    const answers = await runSetup('http://localhost:43100/', calls, fetchFn)
+    expect(sent).toEqual([
+      { url: 'http://localhost:43100/api/repos', method: 'POST', body: { path: '/a' } },
+      { url: 'http://localhost:43100/api/projects/todo', method: 'POST', body: { repo: '/a' } },
+    ])
+    expect(answers).toEqual({
+      'codebase': { url: 'http://localhost:43100/api/repos' },
+      'TODO project': { url: 'http://localhost:43100/api/projects/todo' },
+    })
+  })
+
+  it('answers an empty body with null', async () => {
+    const { fetchFn } = fakeJticket(() => ({ status: 204, body: '' }))
+    expect(await runSetup('http://localhost:43100', calls, fetchFn)).toEqual({ 'codebase': null, 'TODO project': null })
+  })
+
+  it('says in one line that jTicket is not running when nothing answers', async () => {
+    const fetchFn: Fetch = async () => {
+      throw new TypeError('fetch failed')
+    }
+    await expect(runSetup('http://localhost:43100', calls, fetchFn)).rejects.toThrow(
+      new Refusal('jTicket is not running at http://localhost:43100: start it (or set JTICKET_URL to the one to use) and run this again'),
+    )
+  })
+
+  it('says jTicket stopped answering, and at which step, when it goes away after the first call', async () => {
+    let n = 0
+    const fetchFn: Fetch = async () => {
+      if (n++)
+        throw new TypeError('fetch failed')
+      return { ok: true, status: 200, text: async () => '{}' }
+    }
+    await expect(runSetup('http://localhost:43100', calls, fetchFn)).rejects.toThrow(
+      new Refusal('jTicket at http://localhost:43100 stopped answering at the TODO project: run this again once it is up'),
+    )
+  })
+
+  it.each([
+    ['its statusMessage', JSON.stringify({ statusCode: 400, statusMessage: 'not a git repository: /a' }), '400 not a git repository: /a'],
+    ['its message, with no statusMessage', JSON.stringify({ message: 'body is required' }), '400 body is required'],
+    ['the first line of a body that is not JSON', 'Bad Gateway\nnginx', '400 Bad Gateway'],
+    ['the status alone, for an empty body', '', '400'],
+  ])('stops at a refusal, naming the step and %s', async (_, body, said) => {
+    const { sent, fetchFn } = fakeJticket(() => ({ status: 400, body }))
+    await expect(runSetup('http://localhost:43100', calls, fetchFn)).rejects.toThrow(new Refusal(`jTicket refused the codebase: ${said}`))
+    expect(sent).toHaveLength(1)
+  })
+})
+
+describe('the command', () => {
+  it.each(['CLAUDE.md', 'README.md'])('is named in %s', (file) => {
+    expect(fs.readFileSync(path.join(root, file), 'utf8')).toContain(`./${app} jticket-setup`)
+  })
+
+  /** A port on localhost that nothing listens on. */
+  async function closedPort(): Promise<number> {
+    const server = net.createServer()
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as net.AddressInfo
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    return port
+  }
+
+  function setup(args: string[], url: string) {
+    return spawnSync(path.join(root, 'node_modules', '.bin', 'tsx'), [path.join(root, 'bin', 'jticket-setup.ts'), ...args], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, JTICKET_URL: url },
+    })
+  }
+
+  it('refuses arguments with its usage, exit 2, sending nothing', async () => {
+    const result = setup(['--force'], `http://127.0.0.1:${await closedPort()}`)
+    expect(result.status).toBe(2)
+    expect(result.stderr).toBe('jticket-setup: usage: jticket-setup (it takes no arguments; JTICKET_URL names the jTicket to use)\n')
+  }, 30_000)
+
+  it('prints one line and exits non-zero when jTicket is not running', async () => {
+    const url = `http://127.0.0.1:${await closedPort()}`
+    const result = setup([], url)
+    expect(result.status).not.toBe(0)
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toBe(`jticket-setup: jTicket is not running at ${url}: start it (or set JTICKET_URL to the one to use) and run this again\n`)
+  }, 30_000)
+})

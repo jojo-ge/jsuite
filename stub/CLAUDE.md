@@ -42,6 +42,7 @@ the directory you are in. `./stubapp` alone lists the commands. Scripts in
 | Every environment: branch, containers, dev server, address | `./stubapp slot list [--json]` |
 | The environments as jTicket's Fleet page reads them, with the actions valid now | `./stubapp fleet state` (jTicket calls `node_modules/.bin/tsx bin/fleet.ts state`) |
 | Run one of those actions, as Fleet's buttons do | `./stubapp fleet run <env> <action> '<params-json>'`: prints and runs the one `./stubapp slot …` command it stands for |
+| Register the app with jTicket: the codebase, the worktree guide, the Fleet record, the verification rules, the full gate and the TODO project; safe to run again | `./stubapp jticket-setup` (`JTICKET_URL` names another jTicket, such as a sandbox) |
 | Make slot n (1 to 4) on a branch, then install, start, migrate, seed and serve it | `./stubapp slot create [n] [branch]` |
 | Start or stop a slot's stack and dev server | `./stubapp slot up <n>`, `./stubapp slot down <n>` |
 | A slot's host dev server alone | `./stubapp slot dev-start\|dev-stop\|dev-restart <n>` |
@@ -159,6 +160,19 @@ names goes into it in the same PR:
 [test/unit/worktree-guide.test.ts](test/unit/worktree-guide.test.ts) fails when
 it names a command, a subcommand, a flag or a `bin/` file that does not exist,
 or a source that is gone ([bin/lib/worktree-guide.ts](bin/lib/worktree-guide.ts)).
+
+**`./stubapp jticket-setup` is how jTicket learns the guide**, and everything
+else it needs ([bin/lib/jticket-setup.ts](bin/lib/jticket-setup.ts)): it
+registers the main checkout as a codebase, saves the guide with its sources as
+verified, saves the Fleet record (`bin/fleet.ts` and `bin/fleet-locks.mjs`,
+called with `tsx` and `node` directly, with the modules they import as
+sources), registers four verification rules built from the app's name (so
+Analytics counts `./stubapp check`, `test-*` and `verification-sweep` runs),
+sets verification to the full gate and gets the TODO project. Every step
+replaces or finds what is there, so run it again after the guide or the Fleet
+adapter changes; jTicket marks the guide or the record stale until you do. It
+never touches jTicket's decision register. With jTicket not running it says
+so in one line and exits 1.
 
 A sandbox is a ticket's checkout: a git worktree where its session runs its
 checks, with a sleeping `app` container and its own test database, and no
