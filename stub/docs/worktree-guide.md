@@ -38,7 +38,7 @@ cd .worktrees/<slug>
 ```
 
 - jTicket cuts a ticket's branch before its session starts, so the first form is the usual one. A new branch with no `--from` starts at the slot's HEAD in a slot and at the default branch in the main checkout.
-- The path is `.worktrees/<slug>/` of the checkout you ran it in. `<slug>` is the branch made safe for a directory and cut at 40 characters: `tick/TICK-7-a-fix` is `tick-tick-7-a-fix`. Its compose project is `stubapp-wt-<slug>`. `wt-create` ends by printing the sandbox's teardown command, slug and all: keep that line.
+- The path is `.worktrees/<slug>/` of the checkout you ran it in. `<slug>` is the branch made safe for a directory and cut at 40 characters: `feature/Cart-Fix` is `feature-cart-fix`. Its compose project is `stubapp-wt-<slug>`. `wt-create` ends by printing the sandbox's teardown command, slug and all: keep that line.
 - `.env`, the stack and Nuxt's types are all made by `wt-create`. Nothing is copied by hand.
 - git refuses a branch another worktree holds. Work in that worktree instead.
 - After the lockfile moves (a rebase, a merge): `./stubapp wt-sync` inside the sandbox reinstalls the `app` container (`bin/wt-sync.ts`). It asks nothing and needs no terminal. The runners stop on a stale install and say so.

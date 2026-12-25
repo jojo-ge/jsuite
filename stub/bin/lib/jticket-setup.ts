@@ -7,8 +7,7 @@ import { GUIDE_FILE, guideSources } from './worktree-guide.js'
 
 /**
  * `./<app> jticket-setup`: everything jTicket needs to run the app, written
- * from what the app's own repo holds (DOC-304, "The worktree guide and the
- * setup command"). Its six steps are five calls, in order:
+ * from what the app's own repo holds. Its six steps are five calls, in order:
  *
  * 1. register the codebase, by the main checkout's path;
  * 2. save the worktree guide, `docs/worktree-guide.md`, with the sources its
@@ -41,7 +40,7 @@ export interface VerificationRule {
 }
 
 /**
- * The four rules for the app named `app` (DOC-304's table). Each matches
+ * The four rules for the app named `app`. Each matches
  * `./<app> <command>` and `<app> <command>` after a path, and only this app's
  * name: `./<app>y check` and `./my<app> check` are another app's. The `bin/…`
  * forms need none: jTicket's built-in rules already match them.

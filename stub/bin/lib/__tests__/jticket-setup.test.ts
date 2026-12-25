@@ -29,7 +29,7 @@ function matching(name: string, command: string): string[] {
 }
 
 describe('verificationRules', () => {
-  it('are the four of DOC-304, built from the app\'s name', () => {
+  it('are the four runner commands\' rules, built from the app\'s name', () => {
     expect(verificationRules('brain')).toEqual([
       { id: 'brain-verification-sweep', category: 'test', pattern: '(^|[\\s/])brain\\s+verification-sweep\\b' },
       { id: 'brain-test', category: 'test', pattern: '(^|[\\s/])brain\\s+test-(unit|be|fe)\\b' },
