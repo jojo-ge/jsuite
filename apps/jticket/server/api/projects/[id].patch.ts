@@ -37,6 +37,10 @@ export default defineEventHandler(async (event) => {
     if (mode !== project.mode && (mode === 'monitor' || project.mode === 'monitor')) {
       throw createError({ statusCode: 400, statusMessage: 'a project cannot become or stop being a monitor run — one is made by running a monitor: POST /api/monitors/MON-n/runs' })
     }
+    // A codebase's standing Pre-deploy / Post-deploy project is a build for good.
+    if (mode !== project.mode && project.standing) {
+      throw createError({ statusCode: 400, statusMessage: `${project.key} is its codebase's standing ${project.standing === 'predeploy' ? 'pre-deploy' : 'post-deploy'} project — it does not change type` })
+    }
     const intoResearch = researchModeChangeError(project.mode, mode)
     if (intoResearch) throw createError({ statusCode: 400, statusMessage: intoResearch })
     project.mode = mode

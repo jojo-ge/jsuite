@@ -84,6 +84,7 @@ import {
   replacedSweepAction,
 } from '../../app/utils/autoLoop'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
+import { isReproduction } from '../../app/utils/deploys'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
 import { findByRef } from './ids'
 import { projectRepoPath, verifyCeilingFor } from './codebases'
@@ -838,7 +839,8 @@ export async function launchHumanTickets(projectId: string, keys: string[] = [])
   let firstError: unknown
   for (const key of keys.length ? keys : mine) {
     try {
-      const grilling = before.tickets.some((t) => t.key === key && isDecisionGrilling(t))
+      // A grilling has nothing to commit, and a reproduction lives and dies in its own throwaway worktree.
+      const grilling = before.tickets.some((t) => t.key === key && (isDecisionGrilling(t) || isReproduction(t)))
       if (!grilling && !queuePolicy(p0.auto)?.branchless) await ensureTicketBranch(key)
       const store = loadStore()
       const project = findProject(store, projectId)

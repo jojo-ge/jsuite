@@ -1,16 +1,29 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { TYPE_PAGES, isListedMode, projectHome, runCardId, typePageFor } from '../app/utils/projectPages'
+import { DEPLOYS_PAGE, TYPE_PAGES, isListedMode, projectHome, runCardId, typePageFor } from '../app/utils/projectPages'
 
 describe('a page per project type', () => {
-  it('lists Research, Plans, Builds and Predeploy, in the sidebar\'s order', () => {
+  it('lists Research, Plans and Builds, in the sidebar\'s order', () => {
     expect(TYPE_PAGES.map((p) => [p.label, p.to, p.mode])).toEqual([
       ['Research', '/research', 'research'],
       ['Plans', '/plans', 'plan'],
       ['Builds', '/builds', 'standard'],
-      ['Predeploy', '/predeploy', 'predeploy'],
     ])
+  })
+
+  it('keeps the standing two and the old audit boards off the type pages: their home is Deploys', () => {
+    for (const standing of ['predeploy', 'postdeploy'] as const) {
+      const project = { mode: 'standard', standing }
+      expect(isListedMode(project)).toBe(false)
+      expect(typePageFor(project)).toBeNull()
+      expect(projectHome(project)).toEqual({ to: DEPLOYS_PAGE.to, label: DEPLOYS_PAGE.home })
+    }
+    // A build with no standing mark is a build as before.
+    expect(typePageFor({ mode: 'standard', standing: null })?.to).toBe('/builds')
+    expect(isListedMode('predeploy')).toBe(false)
+    expect(projectHome('predeploy').to).toBe('/deploys')
+    expect(projectHome({ mode: 'predeploy' }).to).toBe('/deploys')
   })
 
   it('finds the page of a listed mode — wayfinder reading as plan — and none for the rest', () => {
@@ -25,7 +38,6 @@ describe('a page per project type', () => {
   it('sends a project\'s back link to its type\'s page, and the rest to their own homes', () => {
     expect(projectHome('standard')).toEqual({ to: '/builds', label: 'All builds' })
     expect(projectHome('plan')).toEqual({ to: '/plans', label: 'All plans' })
-    expect(projectHome('predeploy')).toEqual({ to: '/predeploy', label: 'All predeploy' })
     expect(projectHome('research')).toEqual({ to: '/research', label: 'All research' })
     expect(projectHome('prreview').to).toBe('/reviews')
     expect(projectHome('planreview').to).toBe('/reviews')

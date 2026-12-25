@@ -235,14 +235,25 @@ curl -s -X PATCH http://localhost:43000/api/tickets/TICK-31 \\
   -H 'content-type: application/json' \\
   -d '{ "status": "done", "resolution": "Chose X because…" }'`
 
-const predeployExample = `# A predeploy board: one suspected bug per ticket
-curl -s http://localhost:43000/api/projects \\
-  -H 'content-type: application/json' \\
-  -d '{ "title": "Predeploy — 4.2 release", "repo": "~/code/my-repo", "mode": "predeploy" }'
+const deploysExample = `# A codebase's two standing projects: get-or-create, never done
+curl -s http://localhost:43000/api/projects/standing \\
+  -H 'content-type: application/json' -d '{ "repo": "~/code/my-repo" }' | jq '{pre: .predeploy.key, post: .postdeploy.key}'
 
-# Its tickets dispatch /jreproduce, and come back carrying the verdict
-curl -s 'http://localhost:43000/api/tickets?projectId=PROJ-9' | jq '.[] | {key, title, status, labels}'
-curl -s 'http://localhost:43000/api/tickets?label=predeploy:reproduced' | jq '.[].key'`
+# The audit's door: open the deploy being audited before sweeping (409 while one is unanswered or tickets are due)
+curl -s http://localhost:43000/api/deploys \\
+  -H 'content-type: application/json' -d '{ "repo": "~/code/my-repo", "head": "b7d04e2", "base": "3f2a91c" }' | jq .deploy.key
+
+# A suspected bug into Pre-deploy: 'reproduce' makes its hand-off /jreproduce
+curl -s http://localhost:43000/api/tickets \\
+  -H 'content-type: application/json' \\
+  -d '{ "project": "PROJ-8", "title": "Cart total ignores the coupon", "type": "bug", "labels": ["afk", "reproduce"] }'
+
+# The answer: it went out. Post-deploy's open tickets become due; the inspection and release notes start
+curl -s http://localhost:43000/api/deploys/DEP-4/mark \\
+  -H 'content-type: application/json' -d '{ "deployed": true }' | jq '{due: [.due[].key], inspection, releaseNotes}'
+
+# Where the codebase stands
+curl -s 'http://localhost:43000/api/deploys?repo=~/code/my-repo' | jq '{pending, live, gate}'`
 
 const streamExample = `# Follow the tracker: one message whenever the store changes
 curl -N http://localhost:43000/api/stream
@@ -536,20 +547,27 @@ const methodColor: Record<string, string> = {
 
       <section>
         <h2 class="mb-2 flex items-center gap-2 text-base font-semibold">
-          <UIcon name="i-lucide-bug" class="size-4 text-primary" />Predeploy mode
+          <UIcon name="i-lucide-rocket" class="size-4 text-primary" />Deploys
         </h2>
         <p class="mb-3 text-sm text-muted">
-          Set a project's <code>mode</code> to <code>predeploy</code> and its tickets are
-          <strong>suspected bugs standing between a codebase and a deploy</strong> — one report per
-          ticket, its <code>description</code> written by whoever saw it. A ticket's herdr hand-off
-          fires <code>/jreproduce</code> instead of <code>/jimplement</code>: the agent reproduces the
-          bug in a throwaway git worktree as a <strong>failing test</strong>, writes that test verbatim
-          into the <code>resolution</code> with its verdict and a blocks-the-deploy call, appends a
-          <code>predeploy:&lt;reproduced|flaky|not-reproduced|already-fixed|invalid|unclear|blocked&gt;</code>
-          label, and tears the worktree down. It never fixes anything — no branch, no PR; the
-          resolution is the hand-off to whoever writes the fix.
+          Every codebase has two <strong>standing projects</strong>: <strong>Pre-deploy</strong> (what must be settled
+          before the next deploy) and <strong>Post-deploy</strong> (what waits until after it). They are build projects
+          marked <code>standing</code>, made by <code>POST /api/projects/standing</code>, and never done. A ticket
+          labelled <code>reproduce</code> fires <code>/jreproduce</code> instead of <code>/jimplement</code>: the agent
+          proves the suspected bug in a throwaway worktree as a <strong>failing test</strong> and never fixes it — a bug
+          it proves stays open as the fix ticket, labelled
+          <code>predeploy:&lt;reproduced|flaky&gt;</code>; the rest close with their verdict.
         </p>
-        <pre class="overflow-x-auto rounded-lg bg-elevated p-4 text-xs leading-relaxed"><code>{{ predeployExample }}</code></pre>
+        <p class="mb-3 text-sm text-muted">
+          A <strong>deploy</strong> (<code>DEP-n</code>) is one audited window, <code>base</code> to <code>head</code>.
+          The codebase's audit opens it with <code>POST /api/deploys</code> and is refused (409) while the last one has
+          no answer, or while post-deploy tickets <strong>due</strong> from a deploy that went out are still open. You
+          answer it with <code>POST /api/deploys/:key/mark</code>. One that went out makes Post-deploy's open tickets
+          due, and starts a read-only <strong>inspection</strong> and the <strong>release notes</strong> (a doc tagged
+          <code>release-notes</code>, written from <code>GET /api/deploys/:key/changes</code>).
+          <code>"mode": "predeploy"</code> on a new project is retired (400).
+        </p>
+        <pre class="overflow-x-auto rounded-lg bg-elevated p-4 text-xs leading-relaxed"><code>{{ deploysExample }}</code></pre>
       </section>
     </UContainer>
   </div>

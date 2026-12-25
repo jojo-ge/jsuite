@@ -168,7 +168,7 @@ POST /api/projects
 { "title": "Checkout",                  // required
   "description": "Everything payments-related",
   "repo": "~/code/my-repo",             // the codebase this project belongs to
-  "mode": "standard" }                  // required: "standard" (a build) or "plan" / "predeploy" / "research" (below);
+  "mode": "standard" }                  // required: "standard" (a build) or "plan" / "research" (below);
                                         // no mode, or one jTicket doesn't know, → 400 naming the valid modes
                                         // ("todo" has its own endpoint below — don't POST it here)
 ```
@@ -216,39 +216,107 @@ POST /api/projects/todo
 
 A todo is then a title-only ticket POSTed with that project's key.
 
-### Predeploy project (a bug sweep before a deploy)
+### Pre-deploy and Post-deploy — a codebase's two standing projects
 
-A board of **suspected bugs standing between a codebase and a deploy** — one report per
-ticket, written by whoever saw it. Plain `POST /api/projects` with `"mode": "predeploy"`;
-there is no dedicated endpoint and nothing is auto-created.
+Every codebase has one **Pre-deploy** project (what must be settled before the
+next deploy) and one **Post-deploy** project (what waits until after it, or can
+only be done once it is live). They are the one static place such tickets go —
+an audit's findings, a review's out-of-scope findings, anything a session
+would once have filed into a "follow ups" project. Get-or-create, like the
+TODO project:
 
 ```jsonc
-POST /api/projects
-{ "title": "Predeploy — 4.2 release", "repo": "~/code/my-repo", "mode": "predeploy" }
-→ 201 { "key": "PROJ-9", "mode": "predeploy", ... }
+POST /api/projects/standing
+{ "repo": "~/code/my-repo" }
+→ 201 { "predeploy": { "key": "PROJ-8", "standing": "predeploy", "mode": "standard", ... },
+        "postdeploy": { "key": "PROJ-9", "standing": "postdeploy", "mode": "standard", ... },
+        "created": ["predeploy", "postdeploy"] }      // 200 with created: [] on every later call
 ```
 
-Each ticket is one bug: the `description` is the human's report (an agent must never
-rewrite it) and the `acceptanceCriteria` are the observable, if they pinned one.
-Dispatching a ticket into herdr fires **`/jreproduce TICK-n`** instead of `/jimplement`:
-it reproduces the bug in a throwaway git worktree as a **failing test**, then writes the
-finding back and deletes the worktree. It never fixes anything, cuts no branch and opens
-no PR — the resolution IS the hand-off to `/jimplement`.
+Both are build projects (`mode: standard`) marked `standing`: their tickets are
+ordinary build tickets, they are never marked done (409) and their type never
+changes. `"mode": "predeploy"` on `POST /api/projects` is **retired** (400): a
+project per audit run is no longer made. One stored before still loads, as an
+**audit board**.
 
-What lands on the ticket when it finishes:
+**Which of the two** is the filing session's call: would it be wrong to deploy
+again without settling this? Yes → Pre-deploy. No, or it can only be done once
+live → Post-deploy. A ticket moves between them with `PATCH /api/tickets/:id
+{"projectId": "PROJ-9"}`.
 
-| Field | What the reproduction puts there |
+**A `reproduce` ticket** is a suspected bug nobody has proved: label it
+`reproduce` (in a standing project or any build) and its herdr hand-off fires
+**`/jreproduce TICK-n`** instead of `/jimplement`. A run never takes it; it is
+launched by hand. `/jreproduce` reproduces the bug in a throwaway worktree as a
+**failing test** and never fixes it:
+
+| Verdict | What happens to the ticket |
 | --- | --- |
-| `status` | `done` for every verdict; `in_progress` while `blocked` / `unclear` waits on the human |
-| `resolution` | Verdict + blocks-the-deploy call, what happens, **the failing test verbatim** with its path and run command, the failure output, where the bug lives |
-| `labels` | `predeploy:<verdict>` appended — `reproduced` · `flaky` · `not-reproduced` · `already-fixed` · `invalid` · `unclear` · `blocked` |
-| a doc | Only when the repro is too big for a resolution: labelled `predeploy` + `predeploy:repro` on the project, linked from it |
+| `reproduced` · `flaky` | Stays open as the **fix ticket**: `reproduce` comes off, `predeploy:<verdict>` goes on, the reproduction (the failing test verbatim, its run command, the failure output) is a comment, and "the failing test passes" joins the acceptance criteria. `/jimplement` or the project's run picks it up |
+| `not-reproduced` · `already-fixed` · `invalid` | `done`, the finding as its `resolution`, `predeploy:<verdict>` appended |
+| `unclear` · `blocked` | Stays `in_progress`, waiting on the human |
 
 ```bash
-# what the sweep found, at a glance
-jt ls projectId=PROJ-9 --json | jq '.[] | {key, title, status, labels}'
+jt ls projectId=PROJ-8 label=reproduce            # suspected bugs still to prove
 jt ls label=predeploy:reproduced --json | jq '.[].key'
 ```
+
+### Deploys — the record of each audited deploy
+
+A **deploy** (`DEP-n`) is one window of commits a codebase's pre-deploy audit
+swept: `base` (what was live) to `head` (what is being released). The audit
+opens it; the human answers it.
+
+```jsonc
+POST /api/deploys                      // the audit's door — call it BEFORE sweeping
+{ "repo": "~/code/my-repo", "head": "<sha>", "base": "<sha>" }   // base defaults to the last deploy that went out;
+                                                                  // required for a codebase with none on record
+→ 201 { "deploy": { "key": "DEP-4", "status": "pending", "base": "…", "head": "…", ... },
+        "projects": { "predeploy": {...}, "postdeploy": {...} } }
+→ 409 { data: { failed: "unanswered", deploy: "DEP-3" } }         // the last audit's deploy has no answer yet
+→ 409 { data: { failed: "due", deploy: "DEP-3", tickets: ["TICK-812"] } }   // post-deploy tickets from a deploy that
+                                                                  // went out are still open
+```
+
+File what the audit finds into the two projects, then write the verdict onto
+the deploy:
+
+```jsonc
+PATCH /api/deploys/DEP-4
+{ "verdict": "ship" | "no-ship", "summary": "…", "reportDoc": "DOC-31", "gateUrl": "https://…",
+  "tickets": ["TICK-820", "TICK-821"] }      // the pre-deploy tickets this audit filed; addTickets appends
+```
+
+The human then answers it on the Deploys page (`/deploys`), or:
+
+```jsonc
+POST /api/deploys/DEP-4/mark
+{ "deployed": true,                    // it went out — false: it did not ship
+  "head": "<sha>",                     // only when another commit went out than the audited one
+  "note": "…", "inspect": true, "notes": true }
+→ { "deploy": {...}, "due": [ {key, title, ...} ], "openPredeploy": [...],
+    "inspection": { "started": true, "why": "" }, "releaseNotes": { "started": true, "why": "" } }
+```
+
+Marked as gone out: every ticket open in Post-deploy at that moment becomes
+**due** for this deploy — the next audit cannot start until they are closed
+(or moved out of Post-deploy). A ticket filed into Post-deploy after the mark
+is not due: it waits for the next deploy. Two sessions start, and the mark
+never waits on either: an **inspection** (`/jdeploy-inspect DEP-n` — reads
+what production runs, works the due tickets, read-only; `POST
+/api/deploys/DEP-n/inspection/report {status, live?, summary, checks: [{ticket,
+result: held|failed|skipped, note}]}`) and the **release notes**
+(`/jrelease-notes DEP-n` — one doc tagged `release-notes` on the Post-deploy
+project, from `GET /api/deploys/DEP-n/changes`; `POST
+/api/deploys/DEP-n/release-notes/report {doc, summary}`). `POST` /
+`DELETE /api/deploys/DEP-n/inspection` and `…/release-notes` re-run or cancel
+them.
+
+```bash
+jt get "/api/deploys?repo=<path>" | jq '{pending, live, gate, projects}'   # where the codebase stands
+jt get /api/deploys/DEP-4 | jq '{status, verdict, counts, dueTickets}'
+```
+
 
 ### Ticket
 
@@ -326,7 +394,7 @@ Agency is a **tag** in `labels`: every ticket carries exactly one of `afk` (an a
 take it cold) or `hitl` (needs a human; gets its own herdr tab) — the server adds `afk`
 when neither is sent. `prototype` marks throwaway work that must never ship and
 combines with any type (a plan prototype is `research` + `prototype`). With no
-`type`, the server infers one: `review:finding` or a predeploy project → `bug`,
+`type`, the server infers one: `review:finding` or `reproduce` → `bug`,
 else `task`. Legacy input — `"type": "AFK" | "HITL"`, `wayfinder:<sub-type>` labels —
 is still accepted and folded into this shape; don't send it.
 

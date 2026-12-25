@@ -18,8 +18,10 @@ import {
   resolveResearchOutcomePrompt,
   resolveConnectPrompt,
   resolveMonitorPrompt,
+  resolveDeployPrompt,
   resolveTicketPrompt,
   type MonitorPromptKind,
+  type DeployPromptKind,
   type CodebasePrompts,
 } from '../../app/utils/prompts'
 import { recordOnlyError } from '../../app/utils/reviewFindings'
@@ -311,6 +313,17 @@ export function monitorPrompt(
 ): string {
   const codebase = { path: repoPath, prompts: findKnownRepo(store, repoPath)?.prompts }
   return resolveMonitorPrompt(kind, { codebase, ...input }, store.promptDefaults)
+}
+
+/** A deploy hand-off (`deploy:inspect`, `deploy:notes`), the codebase → global → built-in layers applied. */
+export function deployPrompt(
+  store: Store,
+  kind: DeployPromptKind,
+  repoPath: string,
+  input: { deploy: { key: string; base: string; head: string }; project?: { key: string; title: string } | null },
+): string {
+  const codebase = { path: repoPath, prompts: findKnownRepo(store, repoPath)?.prompts }
+  return resolveDeployPrompt(kind, { codebase, ...input }, store.promptDefaults)
 }
 
 /** How a batch names its tab: the first keys, then a count for the rest. */

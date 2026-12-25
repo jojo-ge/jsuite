@@ -23,12 +23,13 @@ pnpm dev          # http://localhost:43000
 
 | Route | What it shows |
 | --- | --- |
-| `/` | **All projects**, the homepage — every research, plan, build and predeploy project as one list on the type pages' layout (`ProjectTypePage.vue`, `mode="all"`), each row naming its type; reordering here moves a project through the whole saved order |
+| `/` | **All projects**, the homepage — every research, plan and build project as one list on the type pages' layout (`ProjectTypePage.vue`, `mode="all"`), each row naming its type; reordering here moves a project through the whole saved order |
 | `/prompts` | **Prompts** — the suite-wide hand-off prompt defaults every codebase and project inherits and can override |
 | `/codebase` | **Codebase settings** — the selected codebase's worktree guide (how it does worktrees, and the branches connected to one) and its prompt overrides |
 | `/fleet` | **Fleet** — the selected codebase's local dev environments: what runs where, the project or ticket each belongs to, their logs as live streams, and the codebase's own commands as buttons (see **Fleet** below) |
-| `/research` · `/plans` · `/builds` · `/predeploy` | A page per project type, one shared layout (`ProjectTypePage.vue`): **Up next** in the manual order (reordering moves a project only among its own type), **Recently finished** with Mark done, the **Backlog** of hidden projects, **Done**; a project with a run on is marked Running and links to its card on `/running` |
+| `/research` · `/plans` · `/builds` | A page per project type, one shared layout (`ProjectTypePage.vue`): **Up next** in the manual order (reordering moves a project only among its own type), **Recently finished** with Mark done, the **Backlog** of hidden projects, **Done**; a project with a run on is marked Running and links to its card on `/running` |
 | `/running` | **Running** — a card per project with a run on, any type: auto mode or a run plan, a research run or outcome session, a review out, a plan-build / ticket-plan / retro session, tickets launched by hand (`runSource` in `app/utils/projectRuns.ts`); the ones waiting on you first |
+| `/deploys` | **Deploys** — the selected codebase's standing Pre-deploy and Post-deploy projects, whether an audit can start, the deploy waiting for its answer, and every deploy on record with its due tickets, inspection and release notes (see **Deploys** below); `/predeploy` redirects here |
 | `/monitors` | **Monitors** — the selected codebase's repeatable checks of its services and its code: set up, run, and each one's runs (see **Monitors** below) |
 | `/projects/PROJ-1` | Project detail — the board (frontier cards with their hand-off and herdr buttons), overview, docs, pull requests, agents and loops tabs; the back link goes to its type's page. `/projects` itself redirects to `/` |
 | `/docs` · `/docs/DOC-1` | Docs list and a doc's block document |
@@ -38,7 +39,7 @@ pnpm dev          # http://localhost:43000
 ## Data model
 
 - **Project** — `{ key: "PROJ-1", title, description, mode, repo, integrationBranch }`. Top-level grouping; contains tickets.
-  - `mode`: `standard` (plain tracker) · `plan` (see **Plan mode** below — the `description` *is* the map body) · `todo` (a codebase's todo list, one per repo) · `predeploy` (suspected bugs reproduced before a deploy) · `prreview` (one GitHub PR, reviewed) · `planreview` (retired — a new one is a 400; a plan reviews its own spec and ticket plan, see **Plan review** below) · `research` (research questions as tickets, always in a codebase — `research: { outcome }`, the free-form outcome instruction; `app/utils/research.ts`). The two review modes are record-only and live on the Reviews board. The UI shows the mode as the project's **type** and calls `standard` **Build**, `prreview` **Review** and `planreview` **Plan review** (wording only — `app/utils/projectType.ts`). The mode picks which prompt a ticket's herdr hand-off fires — `/jimplement`, `/jplan`, `/jreproduce`, `/jresearch` (a research ticket: read-only, one findings document, no branch or PR; the jButton and run plans refuse research projects, which run with **Run research** — see **Research projects** below).
+  - `mode`: `standard` (plain tracker) · `plan` (see **Plan mode** below — the `description` *is* the map body) · `todo` (a codebase's todo list, one per repo) · `predeploy` (retired — a new one is a 400; a codebase's audit files into its standing Pre-deploy project, see **Deploys** below; one stored before loads as an audit board) · `prreview` (one GitHub PR, reviewed) · `planreview` (retired — a new one is a 400; a plan reviews its own spec and ticket plan, see **Plan review** below) · `research` (research questions as tickets, always in a codebase — `research: { outcome }`, the free-form outcome instruction; `app/utils/research.ts`). The two review modes are record-only and live on the Reviews board. The UI shows the mode as the project's **type** and calls `standard` **Build**, `prreview` **Review** and `planreview` **Plan review** (wording only — `app/utils/projectType.ts`). The mode picks which prompt a ticket's herdr hand-off fires — `/jimplement`, `/jplan`, `/jreproduce`, `/jresearch` (a research ticket: read-only, one findings document, no branch or PR; the jButton and run plans refuse research projects, which run with **Run research** — see **Research projects** below).
   - `repo` / `integrationBranch`: the optional GitHub link — see **GitHub** below. Both `""` when unset.
   - `integrationBase`: the branch the integration branch was cut from and the roll-up PR targets — `""` = the repo's default branch, or another build's integration branch when this build is **stacked** on it (see **Graphs** below).
 - **Ticket** — `{ key: "TICK-1", title, description, acceptanceCriteria[], type, status, projectId, assignee, labels[], resolution, blockedBy[], completedAt }`
@@ -465,6 +466,42 @@ jTicket knows no tool by name; a setup session works each recipe out.
 
 Runs are started by hand, and findings are reported only: turning one into
 build or plan work comes later.
+
+### Deploys
+
+Where a codebase's cycle closes (`app/utils/deploys.ts`,
+`server/utils/deploys.ts`, `server/utils/deploySessions.ts`,
+`server/utils/deployChanges.ts`; page `app/pages/deploys.vue`).
+
+- **Two standing projects per codebase.** `POST /api/projects/standing {repo}`
+  get-or-creates **Pre-deploy** (what must be settled before the next deploy)
+  and **Post-deploy** (what waits until after it). Both are build projects
+  (`mode: standard`) with `standing: 'predeploy' | 'postdeploy'`: never marked
+  done, never retyped, off the type pages. The codebase's own audit files
+  into them, and so does every out-of-scope finding a run's consensus review
+  agrees on — the filing session chooses which.
+- **Reproduce tickets.** A ticket labelled `reproduce` hands off with
+  `/jreproduce` (a failing test and a verdict, never a fix), cuts no branch
+  and is never taken by a run. A bug it proves stays open as the fix ticket.
+- **Deploy records** (`store.deploys`, `DEP-n`). The audit opens one before it
+  sweeps — `POST /api/deploys {repo, head, base?}` — and is refused (409)
+  while the last deploy has no answer, or while post-deploy tickets **due**
+  from a deploy that went out are still open. It writes its verdict back with
+  `PATCH /api/deploys/:key`.
+- **The answer.** `POST /api/deploys/:key/mark {deployed}`. Gone out: every
+  ticket open in Post-deploy becomes due for it, and two sessions start in the
+  codebase's herdr workspace — the **inspection** (`/jdeploy-inspect`,
+  read-only: what production runs, the due tickets) and the **release notes**
+  (`/jrelease-notes`: one `release-notes` doc on Post-deploy, written from
+  `GET /api/deploys/:key/changes`, every PR and direct commit accounted for).
+  Not shipped: nothing becomes due.
+- **Fold-in.** `POST /api/deploys/fold-in {repo}` (dry run: `GET …?repo=`)
+  moves the open tickets of every audit board (mode `predeploy`) into
+  Pre-deploy and of every `… follow ups` build into Post-deploy, and marks
+  each emptied project done. A project with work in flight is left alone.
+
+`JTICKET_DEPLOY_INSPECT_MODEL`/`_EFFORT` and `JTICKET_DEPLOY_NOTES_MODEL`/
+`_EFFORT` choose the sessions' runners. Machine-local: never synced.
 
 ### Fleet
 

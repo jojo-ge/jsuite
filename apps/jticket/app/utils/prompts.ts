@@ -25,6 +25,7 @@ import type { ProjectVars } from './projectVars'
 import type { CopySource } from './planningWork'
 import type { VerifyCeiling } from './runPlan'
 import { gateHealthUrl, gateRetryRule, knownFlakesText, type KnownFlake } from './gateIssues'
+import { isReproduction } from './deploys'
 
 export const PROMPT_KINDS = [
   'standard:local',
@@ -49,6 +50,8 @@ export const PROMPT_KINDS = [
   'monitor:discover',
   'monitor:setup',
   'monitor:run',
+  'deploy:inspect',
+  'deploy:notes',
 ] as const
 export type PromptKind = (typeof PROMPT_KINDS)[number]
 export type PromptOverrides = Partial<Record<PromptKind, string>>
@@ -85,6 +88,10 @@ export interface PromptVars {
   monitorsUrl: string
   /** The connect hand-off's word on the project's variables: each one with its value, and what the session does with them (connectVarsText). */
   connectVars: string
+  /** A deploy hand-off's deploy: its key (DEP-4), its record on jTicket's API, and its commit window, e.g. 'a1b2c3d..e4f5a6b'. */
+  deployKey: string
+  deployUrl: string
+  deployWindow: string
 }
 
 /** The variables a given kind's editor advertises, in the order they read best. */
@@ -102,6 +109,7 @@ const BATCH_VARS = ['keys','handoffs', 'projectKey', 'projectTitle', 'repo', 'in
 const MONITOR_DISCOVER_VARS = ['repo', 'monitorsUrl'] as const
 const MONITOR_SETUP_VARS = ['monitorKey', 'monitorName', 'monitorPurpose', 'monitorUrl', 'monitorsUrl', 'repo'] as const
 const MONITOR_RUN_VARS = ['monitorKey', 'monitorName', 'monitorPurpose', 'monitorUrl', 'projectKey', 'repo'] as const
+const DEPLOY_VARS = ['deployKey', 'deployUrl', 'deployWindow', 'projectKey', 'repo', 'worktreeGuide'] as const
 
 export const PROMPT_VAR_HINTS: Record<keyof PromptVars, string> = {
   key: "the ticket's key, e.g. TICK-42",
@@ -123,6 +131,14 @@ export const PROMPT_VAR_HINTS: Record<keyof PromptVars, string> = {
   monitorUrl: "the monitor's URL on jTicket's API — GET for its recipe and previous run, PUT to write the recipe",
   monitorsUrl: "the codebase's monitors on jTicket's API — GET to list them",
   connectVars: "the connect hand-off's sentence on the project's variables — each one and its value, and that the session connects the branch where they say",
+  deployKey: "the deploy's key, e.g. DEP-4",
+  deployUrl: "the deploy's record on jTicket's API — GET for its window, its due tickets and what its audit said",
+  deployWindow: "the deploy's commit window, e.g. 'a1b2c3d..e4f5a6b'",
+}
+
+/** Where one deploy lives on jTicket's API. */
+export function deployApiUrl(key: string): string {
+  return key ? `http://localhost:43000/api/deploys/${key}` : ''
 }
 
 /** Where one monitor lives on jTicket's API. */
@@ -273,9 +289,9 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       "{key}'s resolution. No branch, no PR.",
   },
   predeploy: {
-    label: 'Pre-deploy reproduction',
-    hint: 'Every ticket in a predeploy project — one suspected bug reproduced, never fixed.',
-    group: 'Predeploy',
+    label: 'Reproduction',
+    hint: "A ticket labelled `reproduce` — a suspected bug in the codebase's Pre-deploy project (or any build) proved as a failing test, never fixed; and every ticket of an older predeploy project.",
+    group: 'Deploys',
     level: 'ticket',
     command: '/jreproduce',
     vars: TICKET_VARS,
@@ -531,10 +547,43 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       'Nobody is watching this pane: decide for yourself and report, rather than ask.',
     ].join(' '),
   },
+  // A deploy that went out (app/utils/deploys.ts). jTicket knows no codebase's
+  // production by name: these two hand-offs carry which deploy and where its
+  // record is; how production is reached is the codebase's own docs' to say —
+  // a codebase override is where to name the CLI, the account or the runbook.
+  'deploy:inspect': {
+    label: 'Inspect a deploy',
+    hint: "Marking a deploy as gone out — one Opus 5.5 session checks what production is running and works the post-deploy tickets due for it, reading only. A codebase override is where to say how production is reached here.",
+    group: 'Deploys',
+    level: 'codebase',
+    command: '/jdeploy-inspect',
+    vars: DEPLOY_VARS,
+    template: [
+      '/jdeploy-inspect {deployKey} — the deploy {deployKey} ({deployWindow}) of this codebase ({repo}) was marked as gone out: inspect it.',
+      'Its record — the window, what its audit said, the post-deploy tickets due for it: GET {deployUrl}.',
+      "Read only: production, its services and the repo stay exactly as you found them. How production is reached is this codebase's docs' to say (CLAUDE.md, its deploy docs, its monitors: GET http://localhost:43000/api/monitors?repo={repo}).",
+      'Report to POST {deployUrl}/inspection/report — the inspection is finished when that answers 200, whether everything held, something failed, or it could not look.',
+      'Nobody is watching this pane: decide for yourself and report, rather than ask.',
+    ].join(' '),
+  },
+  'deploy:notes': {
+    label: "Write a deploy's release notes",
+    hint: "Marking a deploy as gone out — one Opus 5.5 session writes what went out: every feature, bug fix and other change in the window, as a doc on the codebase's Post-deploy project. A codebase override is where to say who the notes are for.",
+    group: 'Deploys',
+    level: 'codebase',
+    command: '/jrelease-notes',
+    vars: DEPLOY_VARS,
+    template: [
+      '/jrelease-notes {deployKey} — write the release notes of the deploy {deployKey} ({deployWindow}) of this codebase ({repo}): everything that went out, nothing left out.',
+      'What the window changed, joined to the jTicket projects and tickets it came from: GET {deployUrl}/changes. The deploy itself: GET {deployUrl}.',
+      'Publish them as ONE doc on project {projectKey}, tagged release-notes, then report it: POST {deployUrl}/release-notes/report.',
+      'Change no files and open no PR. Nobody is watching this pane: decide for yourself and report, rather than ask.',
+    ].join(' '),
+  },
 }
 
 /** The editor's sections, in the order they render. */
-export const PROMPT_GROUPS = ['Build', 'Review', 'Plan', 'Research', 'Todo', 'Predeploy', 'Merge', 'Worktrees', 'Run setup', 'Retro', 'Monitors'] as const
+export const PROMPT_GROUPS = ['Build', 'Review', 'Plan', 'Research', 'Todo', 'Deploys', 'Merge', 'Worktrees', 'Run setup', 'Retro', 'Monitors'] as const
 export function promptKindsInGroup(group: string): PromptKind[] {
   return PROMPT_KINDS.filter((k) => PROMPT_KIND_META[k].group === group)
 }
@@ -609,8 +658,8 @@ function withVarsNote(text: string, project: VarsProject | null | undefined): st
   return note ? `${text} ${note}` : text
 }
 
-/** The monitor variables of a hand-off that has no monitor. */
-const NO_MONITOR_VARS = { monitorKey: '', monitorName: '', monitorPurpose: '', monitorUrl: '', monitorsUrl: '' } as const
+/** The monitor and deploy variables of a hand-off that has neither. */
+const NO_MONITOR_VARS = { monitorKey: '', monitorName: '', monitorPurpose: '', monitorUrl: '', monitorsUrl: '', deployKey: '', deployUrl: '', deployWindow: '' } as const
 
 /** A project's repo as the API should see it: the resolved path when the tracker derived one. */
 function projectRepo(project: (Pick<Project, 'repo'> & { repoPath?: string }) | null | undefined): string {
@@ -693,7 +742,10 @@ export function isHumanWork(ticket: { labels?: readonly string[]; title?: string
  * `isHumanWork`. Leaves paused tickets out — `heldFromAgents` adds them.
  */
 export function waitsOnHuman(mode: ProjectMode | null | undefined, ticket: { labels?: readonly string[]; title?: string }): boolean {
-  return mode === 'research' ? (ticket.labels ?? []).includes('hitl') : isHumanWork(ticket)
+  if (mode === 'research') return (ticket.labels ?? []).includes('hitl')
+  // A reproduction (labelled `reproduce`, app/utils/deploys.ts) is never a run's either: it proves a
+  // bug and opens no PR, so it is launched by hand — from its card, or the run's own Launch button.
+  return isHumanWork(ticket) || isReproduction(ticket)
 }
 
 /**
@@ -714,6 +766,8 @@ export function promptKindFor(
   if (mode === 'predeploy') return 'predeploy'
   // A research ticket is researched, never built — whatever its type or agency.
   if (mode === 'research') return 'research'
+  // A ticket labelled `reproduce` is proved, not fixed — in the standing Pre-deploy project or any build.
+  if (isReproduction(ticket)) return 'predeploy'
   if (isDecisionGrilling(ticket)) return 'standard:decision'
   if (mode === 'prreview') return 'review:fix'
   return `standard:${target}` as PromptKind
@@ -1095,6 +1149,34 @@ export function resolveFleetSetupPrompt(
 ): string {
   const { template } = promptTemplateFor('fleet:setup', null, defaults, codebase)
   return renderPrompt(template, projectLevelVars(null, codebase.path))
+}
+
+/** The two hand-offs a deploy that went out starts. */
+export type DeployPromptKind = 'deploy:inspect' | 'deploy:notes'
+
+/**
+ * A deploy hand-off — layers 3–5, like a monitor's: a deploy belongs to a
+ * codebase. `project` is the codebase's Post-deploy project, where the
+ * release notes are published and the due tickets live.
+ */
+export function resolveDeployPrompt(
+  kind: DeployPromptKind,
+  input: {
+    codebase: { path: string; prompts?: PromptOverrides }
+    deploy: { key: string; base: string; head: string }
+    project?: { key: string; title: string } | null
+  },
+  defaults: PromptOverrides,
+): string {
+  const { template } = promptTemplateFor(kind, null, defaults, input.codebase)
+  return renderPrompt(template, {
+    ...projectLevelVars(null, input.codebase.path),
+    projectKey: input.project?.key ?? '',
+    projectTitle: input.project?.title ?? '',
+    deployKey: input.deploy.key,
+    deployUrl: deployApiUrl(input.deploy.key),
+    deployWindow: `${input.deploy.base.slice(0, 7)}..${input.deploy.head.slice(0, 7)}`,
+  })
 }
 
 /** The three monitor hand-offs. */
