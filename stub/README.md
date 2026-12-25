@@ -149,7 +149,7 @@ Where it lives:
 - `server/database/schema.ts` — the `note` table; `server/database/migrations/` its one migration and drizzle snapshot.
 - `server/services/note.service.ts` — the service; it takes the time as data. `note.reads.ts` beside it holds the queries and the serializer.
 - `server/schemas/notes/` — the Zod schemas for its input; `server/types/notes/` — its response types.
-- `server/routes/api/notes/` — the five routes. Each takes the database and the clock from its handler context (`server/types/api.ts`), which carries nothing else.
+- `server/routes/api/notes/` — the note's routes. Each takes the database and the clock from its handler context (`server/types/api.ts`), which carries nothing else.
 - `test/server/factories/note.factory.ts` — the factory; `server/database/seed.ts` — the seed.
 
 Under every route: `defineApiHandler` (`server/utils/`) parses params, body and
