@@ -15,13 +15,18 @@
 // did not start itself is a slot's dev server, the group its pid file in the
 // app's folder names. It writes nothing to jTicket: the calls it makes there
 // are GETs. What it takes from jTicket is code — the Fleet contract's two
-// check functions (`fleet`, below), imported, never restated.
+// check functions (`fleet`, below), and the readers of the guide and the Fleet
+// record a made app's `jticket-setup` would send (`jticket`, below), imported,
+// never restated.
 import { spawn, spawnSync } from 'node:child_process'
 import { createWriteStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { cleanFleetState, parseFleetOutput, type FleetEnvironment } from '../../app/utils/fleet'
 import { cleanFleetLocks, type FleetLock } from '../../app/utils/fleetLocks'
+import { guideSlotVar, guideVarsSection } from '../../app/utils/fleetSlots'
+import { buildFleetRecord } from '../../server/utils/fleet'
+import { buildGuide } from '../../server/utils/worktrees'
 
 /** Where every throwaway app is made: the same path from the main checkout and from a worktree. */
 export const TEST_ROOT = join(homedir(), 'code', 'jstub-test')
@@ -52,10 +57,12 @@ export const APP_ALONE_SUITES: readonly Suite[] = ['unit', 'check', 'fe']
  * works them as a person would (`slotSteps`, `sandboxSteps`); `fleet` cuts a
  * sandbox in slot 1 and passes the app's Fleet `state` and `locks` output
  * through jTicket's own `cleanFleetState` and `cleanFleetLocks`
- * (`fleetSteps`, `fleetStateOf`, `fleetLocksOf`). The full level runs every
- * one.
+ * (`fleetSteps`, `fleetStateOf`, `fleetLocksOf`); `jticket` reads the
+ * calls the app's `jticket-setup` would send, sending none, and passes its
+ * guide and Fleet record through jTicket's own readers (`setupCallsOf`,
+ * `setupProblems`). The full level runs every one.
  */
-export const CHECKS = ['slots', 'fleet'] as const
+export const CHECKS = ['slots', 'fleet', 'jticket'] as const
 export type Check = (typeof CHECKS)[number]
 
 /** The name rule of DOC-303: lowercase letters and digits, starting with a letter. */
@@ -262,11 +269,15 @@ export function runArgv(argv: readonly string[], cwd: string, timeoutMs: number)
 
 type Checked<T> = { ok: true, value: T } | { ok: false, error: string }
 
+/** Why a command named `command` failed, in one message: it could not run, or how it exited and the end of its stderr. */
+function failedRun(command: string, run: CommandRun): string {
+  return `${command} ${run.error ? `could not run (${run.error})` : `exited ${run.status}`}: ${run.stderr.trim().split('\n').slice(-5).join('\n') || 'no output on stderr'}`
+}
+
 /** A run's stdout through jTicket's parse and one of its check functions; why not, in one message, when the command failed, printed no JSON or was refused. */
 function throughContract<T>(run: CommandRun, check: string, clean: (input: unknown) => { ok: true } & T | { ok: false, error: string }): Checked<T> {
   const command = run.argv.join(' ')
-  if (run.status !== 0)
-    return { ok: false, error: `\`${command}\` ${run.error ? `could not run (${run.error})` : `exited ${run.status}`}: ${run.stderr.trim().split('\n').slice(-5).join('\n') || 'no output on stderr'}` }
+  if (run.status !== 0) return { ok: false, error: failedRun(`\`${command}\``, run) }
   let parsed: unknown
   try {
     parsed = parseFleetOutput(run.stdout)
@@ -343,6 +354,90 @@ export async function registeredUnder(jticketUrl: string, dir: string, get: type
       const rel = relative(dir, p)
     return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
   })
+}
+
+// ── What jTicket reads of the app ───────────────────────────────────────────
+// The `jticket` check (TICK-1681, DOC-304): a made app's `jticket-setup`
+// saves its worktree guide and its Fleet record, and jTicket reads the slot
+// variable off the guide's "Project variables" section — the slot gate, Move
+// on's slot and a graph run's hand-over all rest on it. A reworded heading or
+// a source the app lacks fails nowhere in jTicket: a source that is not there
+// hashes as empty and never reads stale. So the check reads the calls the
+// app's own `setupCalls` builds — sending none — and passes the guide and the
+// record through jTicket's own `buildGuide`, `buildFleetRecord`,
+// `guideSlotVar` and `guideVarsSection`, imported.
+
+/** The slot variable a made app's guide must name (DOC-304). */
+export const SLOT_VAR = 'slot_environment'
+
+/**
+ * Prints the calls `./<name> jticket-setup` would send, from the app's root:
+ * its own bin/lib/jticket-setup.ts's `setupCalls`, which builds them and
+ * sends nothing — `runSetup`, which sends them, is never called.
+ */
+export const SETUP_CALLS_ARGV = [
+  'node_modules/.bin/tsx',
+  '-e',
+  "import(process.cwd() + '/bin/lib/jticket-setup.ts').then((m) => process.stdout.write(JSON.stringify(m.setupCalls(process.cwd()))))",
+] as const
+/** Room for tsx's first compile of the app's lib on a loaded machine; nothing in jTicket runs it, so no timeout of jTicket's applies. */
+export const SETUP_CALLS_TIMEOUT_MS = 60_000
+
+/** One call as the app's `setupCalls` builds it. */
+export interface SetupCall { step: string, method: string, path: string, body: Record<string, unknown> }
+
+/** The calls printed by `SETUP_CALLS_ARGV`; why not, in one message, when it failed or printed something else. */
+export function setupCallsOf(run: CommandRun): Checked<SetupCall[]> {
+  const command = `the app's setupCalls (${run.argv.slice(0, 2).join(' ')} …)`
+  if (run.status !== 0) return { ok: false, error: failedRun(command, run) }
+  let calls: unknown
+  try {
+    calls = JSON.parse(run.stdout)
+  } catch (error) {
+    return { ok: false, error: `${command} printed no JSON: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  if (!Array.isArray(calls) || !calls.every((c) => c && typeof c.step === 'string' && c.body && typeof c.body === 'object'))
+    return { ok: false, error: `${command} printed no list of calls: ${run.stdout.slice(0, 200)}` }
+  return { ok: true, value: calls as SetupCall[] }
+}
+
+/**
+ * What jTicket would make of the guide and the Fleet record in `calls`, for
+ * the app at `appDir`, in words: either refused by jTicket's `buildGuide` or
+ * `buildFleetRecord`; the guide's slot variable, as `guideSlotVar` reads it,
+ * not `slot_environment`; no "Project variables" heading `guideVarsSection`
+ * finds — `guideSlotVar` would read the whole guide instead — or one whose
+ * section names another; and each source either lists that the app has no
+ * file at. Empty when jTicket reads both as the app means them.
+ */
+export function setupProblems(calls: SetupCall[], appDir: string): string[] {
+  const problems: string[] = []
+  const at = new Date().toISOString()
+  const named = (name: string) => (name ? `\`${name}\`` : 'no slot variable')
+  const body = (step: string) => calls.find((c) => c.step === step)?.body
+  const missing = (what: string, sources: { path: string, hash: string }[]) =>
+    sources.filter((s) => !s.hash).map((s) => `the ${what} lists ${s.path} as a source, and the app has no such file (or cannot read it)`)
+
+  const guideBody = body('worktree guide')
+  const guide = guideBody ? buildGuide(appDir, guideBody, at) : null
+  if (!guide) problems.push('jticket-setup sends no worktree guide')
+  else if (!guide.ok) problems.push(`jTicket's buildGuide refuses the guide: ${guide.error}`)
+  else {
+    const whole = guideSlotVar(guide.guide.body)
+    if (whole !== SLOT_VAR) problems.push(`jTicket's guideSlotVar reads ${named(whole)} off the guide, not \`${SLOT_VAR}\``)
+    const section = guideVarsSection(guide.guide.body)
+    const inSection = section === null ? null : guideSlotVar(section)
+    if (inSection === null) problems.push('the guide has no "Project variables" heading jTicket\'s guideVarsSection finds: jTicket reads the slot variable off the whole guide instead')
+    else if (inSection !== SLOT_VAR) problems.push(`the guide's "Project variables" section names ${named(inSection)}, not \`${SLOT_VAR}\``)
+    problems.push(...missing('guide', guide.guide.sources))
+  }
+
+  const fleetBody = body('Fleet record')
+  const fleet = fleetBody ? buildFleetRecord(appDir, fleetBody, at) : null
+  if (!fleet) problems.push('jticket-setup sends no Fleet record')
+  else if (!fleet.ok) problems.push(`jTicket's buildFleetRecord refuses the Fleet record: ${fleet.error}`)
+  else problems.push(...missing('Fleet record', fleet.record.sources))
+  return problems
 }
 
 /** Where the stub keeps a slot's dev-server pid file, under the app: bin/lib/slot.ts's `devPidFile` (stubTest.test.ts reads that file and holds the two in step). */
