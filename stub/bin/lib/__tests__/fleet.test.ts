@@ -172,6 +172,33 @@ describe('environmentActions', () => {
     expect(ids(environmentActions(env(0, { services: [] })))).toEqual(['up'])
   })
 
+  // The status shown and the stack actions offered come from one rule: whatever
+  // a container's state counts as, an environment shown up offers no Start
+  // stack and one shown down no Stop stack.
+  it('offers start and stop as the status Fleet shows says, whatever state the containers are in', () => {
+    const states = ['running', 'restarting', 'paused', 'created', 'removing', 'exited', 'dead']
+    const mixes = [[], ...states.flatMap(a => [[a], ...states.map(b => [a, b])])]
+    const devs = [{ running: false, ready: false, pid: null }, { running: true, ready: true, pid: 4242 }]
+    for (const mix of mixes) {
+      const services = mix.map((state, i) => ({ service: `svc-${i}`, state, status: state }))
+      const [main, ...slots] = fleetState(app, mainRoot, [env(0, { services }), ...devs.map((dev, i) => env(i + 1, { services, dev }))]).environments
+      const offers = (e: typeof main) => ({ mix, status: e!.status, start: ids(e!.actions).includes('up'), stop: ids(e!.actions).includes('down') })
+      // The main checkout's status is its containers' alone: it decides both.
+      expect(offers(main)).toEqual({ mix, status: main!.status, start: main!.status !== 'up', stop: main!.status !== 'down' })
+      // A slot's status counts its dev server too, which Stop stack also stops;
+      // Start stack starts the containers, so it is offered as on main.
+      for (const slot of slots)
+        expect(offers(slot)).toEqual({ mix, status: slot!.status, start: offers(main).start, stop: slot!.status !== 'down' })
+      expect(slots.some(s => s.status === 'up' && ids(s.actions).includes('up'))).toBe(false)
+    }
+  })
+
+  it('shows a slot with no containers and its dev server running partial, offering start and stop', () => {
+    const slot = fleetState(app, mainRoot, [env(1, { services: [] })]).environments[0]!
+    expect(slot.status).toBe('partial')
+    expect(ids(slot.actions).filter(id => id === 'up' || id === 'down')).toEqual(['up', 'down'])
+  })
+
   it('marks every destroy dangerous, asks first, and offers force', () => {
     const state = fleetState(app, mainRoot, [env(1, { sandboxes: [sandbox('tick-7')] })])
     const slot = state.environments[0]!

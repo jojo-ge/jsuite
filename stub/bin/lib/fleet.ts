@@ -85,6 +85,16 @@ function fleetStatusOf(states: string[]): FleetStatus {
   return up && up === states.length ? 'up' : up ? 'partial' : 'down'
 }
 
+/** The stack's states: its containers', or one stopped stack when it has none. */
+function stackStates(e: EnvironmentStatus): string[] {
+  return e.services.length ? e.services.map(s => s.state) : ['stopped']
+}
+
+/** What an environment's status counts: its stack, and a slot's dev server as one more. */
+function environmentStates(e: EnvironmentStatus): string[] {
+  return [...stackStates(e), ...(e.n === 0 ? [] : [e.dev.running ? 'running' : 'stopped'])]
+}
+
 /** "2 of 3 containers up", or "no containers". */
 function containersSummary(services: Services, none = 'no containers'): string {
   if (!services.length)
@@ -121,13 +131,14 @@ export function environmentActions(e: EnvironmentStatus): FleetAction[] {
       ],
     }]
   }
-  const up = upCount(e.services.map(s => s.state))
-  const anyUp = up > 0
-  const allUp = anyUp && up === e.services.length
+  // One rule, `fleetStatusOf`, for the status Fleet shows and the stack's
+  // actions: Stop stack stops what that status counts, so it is offered unless
+  // the status is down; Start stack starts the stack, so it is offered unless
+  // the stack is up — and a stack shown up is never offered a start.
   const dbReady = running(e.services, 'app') && running(e.services, 'db')
   const stack: FleetAction[] = [
-    ...(allUp ? [] : [{ id: 'up', label: 'Start stack' }]),
-    ...(anyUp || (e.n !== 0 && e.dev.running)
+    ...(fleetStatusOf(stackStates(e)) === 'up' ? [] : [{ id: 'up', label: 'Start stack' }]),
+    ...(fleetStatusOf(environmentStates(e)) !== 'down'
       ? [{ id: 'down', label: 'Stop stack', confirm: e.n === 0 ? 'Stop the main stack? Its data is kept.' : `Stop ${e.name}'s containers and dev server? Its data is kept.` }]
       : []),
   ]
@@ -220,7 +231,6 @@ function fleetEnvironment(app: AppFile, mainRoot: string, e: EnvironmentStatus):
   const project = environmentProject(app.name, e.n)
   const devWord = e.n === 0 ? 'app' : 'dev'
   const dev = e.dev.ready ? `${devWord} ready` : e.dev.running ? `${devWord} starting` : `${devWord} stopped`
-  const states = [...e.services.map(s => s.state), ...(e.n === 0 ? [] : [e.dev.running ? 'running' : 'stopped'])]
   return {
     id,
     name: e.name,
@@ -230,7 +240,7 @@ function fleetEnvironment(app: AppFile, mainRoot: string, e: EnvironmentStatus):
     // Detached, it is on no branch: jTicket joins environments by branch, so it gets none, and the commit's branches go in a fact.
     branch: e.git && !e.git.detached ? e.git.branch : '',
     ...(e.git ? { dirty: e.git.dirty } : {}),
-    status: fleetStatusOf(states),
+    status: fleetStatusOf(environmentStates(e)),
     summary: `${containersSummary(e.services, '0 containers up')} · ${dev}`,
     url,
     facts: [
