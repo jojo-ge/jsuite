@@ -44,8 +44,21 @@ export type FleetLog
   = | { id: string, label: string, kind: 'file', path: string }
     | { id: string, label: string, kind: 'compose', project: string, service?: string }
 
+/**
+ * An environment as the `slot` commands address it: environment n (0 the main
+ * checkout, 1 to 4 a slot) and, for a sandbox, its slug. Not a contract field:
+ * jTicket keeps only the contract's and echoes back only the id, so
+ * `fleetSlotCommand` finds the environment by id and reads its target here,
+ * never out of the id string.
+ */
+export interface SlotTarget {
+  n: number
+  slug?: string
+}
+
 export interface FleetEnvironment {
   id: string
+  target: SlotTarget
   name: string
   kind: 'main' | 'slot' | 'sandbox' | 'leftover'
   exists: boolean
@@ -62,15 +75,13 @@ export interface FleetEnvironment {
   children?: FleetEnvironment[]
 }
 
-/** Environment n's id: `main`, or `slot-<n>`. A sandbox's is its home's id, `/` and its slug. */
-function fleetEnvId(n: number): string {
-  return n === 0 ? 'main' : `slot-${n}`
-}
-
-/** `fleetEnvId` read back: environment n, and a sandbox's slug when the id is a child's. */
-function placeOf(id: string): { n: number, slug?: string } {
-  const [home, slug] = id.split('/')
-  return { n: home === 'main' ? 0 : Number(home!.slice('slot-'.length)), ...(slug ? { slug } : {}) }
+/**
+ * Environment n's id and its target, built together: the id is `main` or
+ * `slot-<n>`, and a sandbox's is its home's id, `/` and its slug.
+ */
+function envIdentity(target: SlotTarget): { id: string, target: SlotTarget } {
+  const home = target.n === 0 ? 'main' : `slot-${target.n}`
+  return { id: target.slug === undefined ? home : `${home}/${target.slug}`, target }
 }
 
 type Services = EnvironmentStatus['services']
@@ -177,7 +188,7 @@ export function environmentActions(e: EnvironmentStatus): FleetAction[] {
 
 function sandboxEnvironment(home: EnvironmentStatus, sb: SandboxStatus): FleetEnvironment {
   return {
-    id: `${fleetEnvId(home.n)}/${sb.slug}`,
+    ...envIdentity({ n: home.n, slug: sb.slug }),
     name: sb.slug,
     kind: sb.dir ? 'sandbox' : 'leftover',
     exists: true,
@@ -206,13 +217,13 @@ function sandboxEnvironment(home: EnvironmentStatus, sb: SandboxStatus): FleetEn
 
 /** One environment of `readEnvironments` in the contract's shape; `mainRoot` places a slot's dev log. */
 function fleetEnvironment(app: AppFile, mainRoot: string, e: EnvironmentStatus): FleetEnvironment {
-  const id = fleetEnvId(e.n)
+  const identity = envIdentity({ n: e.n })
   const ports = portsFor(app.portBase, e.n)
   const url = environmentUrl(app.name, e.n)
   const portFacts = Object.entries(ports).map(([service, port]) => ({ label: `${service} port`, value: String(port) }))
   if (!e.exists) {
     return {
-      id,
+      ...identity,
       name: e.name,
       kind: 'slot',
       exists: false,
@@ -232,7 +243,7 @@ function fleetEnvironment(app: AppFile, mainRoot: string, e: EnvironmentStatus):
   const devWord = e.n === 0 ? 'app' : 'dev'
   const dev = e.dev.ready ? `${devWord} ready` : e.dev.running ? `${devWord} starting` : `${devWord} stopped`
   return {
-    id,
+    ...identity,
     name: e.name,
     kind: e.n === 0 ? 'main' : 'slot',
     exists: true,
@@ -367,6 +378,6 @@ export function fleetSlotCommand(
     throw new Refusal(`${environment.name} offers no "${actionId}" now; it offers ${environment.actions.map(a => a.id).join(', ') || 'nothing'}.`, 2)
   if (!(FLEET_ACTION_IDS as readonly string[]).includes(action.id))
     throw new Refusal(`"${action.id}" has no slot command.`, 2)
-  const { n, slug } = placeOf(environment.id)
+  const { n, slug } = environment.target
   return SLOT_ARGS[action.id as FleetActionId](String(n), checkParams(action, params, isRef), slug ?? '')
 }

@@ -365,6 +365,32 @@ describe('fleetSlotCommand', () => {
     expect(refusal('slot-1', 'switch', { branch: '' }).message).toBe('switch needs branch.')
   })
 
+  it('gives every environment its slot target, a sandbox its home\'s number and its slug', () => {
+    const targets = fleet.environments.flatMap(e => [e, ...(e.children ?? [])]).map(e => [e.id, e.target])
+    expect(targets).toEqual([
+      ['main', { n: 0 }],
+      ['slot-1', { n: 1 }],
+      ['slot-1/tick-7', { n: 1, slug: 'tick-7' }],
+      ['slot-2', { n: 2 }],
+      ['slot-3', { n: 3 }],
+      ['slot-4', { n: 4 }],
+      ['slot-4/tick-9', { n: 4, slug: 'tick-9' }],
+    ])
+  })
+
+  it('takes the slot and the slug from the environment\'s target, never out of its id', () => {
+    // Ids of another shape: no `slot-` prefix, and a `/` inside a sandbox's part.
+    // Parsing them would hand `slot` environment 0 or NaN, or the slug cut at its `/`.
+    const reshaped = { environments: fleet.environments.map(e => ({
+      ...e,
+      id: `env:${e.id}`,
+      children: e.children?.map(c => ({ ...c, id: `env:${c.id}/kept/whole` })),
+    })) }
+    expect(command('env:slot-2', 'up', {}, reshaped)).toEqual(['up', '2'])
+    expect(command('env:main', 'migrate', {}, reshaped)).toEqual(['migrate', '0'])
+    expect(command('env:slot-1/tick-7/kept/whole', 'destroy-sandbox', {}, reshaped)).toEqual(['destroy-sandbox', '1', 'tick-7', '--yes'])
+  })
+
   it('passes --force to a destroy only when force is true, so `slot` refuses uncommitted work otherwise', () => {
     expect(command('slot-2', 'destroy', { force: false })).not.toContain('--force')
     expect(command('slot-1/tick-7', 'destroy-sandbox', { force: false })).not.toContain('--force')
