@@ -1,10 +1,9 @@
-import { execFile, execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer, type Server } from 'node:http'
 import { createServer as createTcpServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   APP_PORT_OFFSET,
@@ -13,13 +12,14 @@ import {
   BASE_MIN,
   BLOCK_SIZE,
   blockBases,
+  blockListening,
   chooseBase,
   copyStub,
   envWithSecrets,
   nameProblem,
   orbstackProblem,
   portListening,
-  registeredBases,
+  registeredApps,
   renameText,
   startSteps,
   stubFiles,
@@ -32,7 +32,6 @@ import {
 
 const ROOT = join(__dirname, '..', '..', '..')
 const WIZARD = join(ROOT, 'bin', 'stub.mjs')
-const run = promisify(execFile)
 
 const tmp: string[] = []
 const servers: Server[] = []
@@ -56,6 +55,27 @@ function walk(dir: string, base = dir): string[] {
 }
 
 const PLACEHOLDER_FORMS = /stubapp|STUBAPP|Stubapp/
+
+/**
+ * Runs the wizard with these arguments. `input` is what the person types, its
+ * stdin ended after it ('' by default, so a question nobody answers is refused
+ * rather than waited on); null leaves stdin open and never writes to it, so a
+ * run that asked anything would hang until the spec's timeout.
+ */
+function runWizard(args: string[], { env = {}, input = '' }: { env?: Record<string, string>, input?: string | null } = {}) {
+  return new Promise<{ code: number | null, stdout: string, stderr: string }>((resolve) => {
+    const child = spawn('node', [WIZARD, ...args], { env: { ...process.env, ...env } })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (d) => (stdout += d))
+    child.stderr.on('data', (d) => (stderr += d))
+    child.on('close', (code) => resolve({ code, stdout, stderr }))
+    if (input !== null) child.stdin.end(input)
+  })
+}
+
+/** Every flag but --dir and --base, for a run that asks nothing: no Nuxt UI, on without jTicket. */
+const UNASKED = ['--no-nuxt-ui', '--without-jticket']
 
 describe('the rename', () => {
   it('turns stubapp, STUBAPP and Stubapp into the name’s three forms', () => {
@@ -420,11 +440,11 @@ describe('the block choice', () => {
     writeFileSync(join(a, 'app.json'), JSON.stringify({ name: 'one', portBase: 21000 }))
     writeFileSync(join(b, 'app.json'), JSON.stringify({ name: 'two', portBase: 30500 }))
     const url = await fakeJticket([a, b, tempDir('stub-reg-none-'), '/nowhere/at/all'])
-    expect(await registeredBases(url)).toEqual(new Map([[21000, a], [30500, b]]))
+    expect((await registeredApps(url))?.bases).toEqual(new Map([[21000, a], [30500, b]]))
   })
 
   it('answers null when jTicket does not', async () => {
-    expect(await registeredBases('http://127.0.0.1:9', 500)).toBeNull()
+    expect(await registeredApps('http://127.0.0.1:9', { timeoutMs: 500 })).toBeNull()
   })
 })
 
@@ -508,23 +528,24 @@ describe('the copy', () => {
     expect(envWithSecrets(example).text).toMatch(/^POSTGRES_PASSWORD=[0-9a-f]{48}$/m)
   })
 
-  it('refuses a target with anything in it, a .git included', () => {
+  it('takes a new folder, an empty one, or one holding only a .git with no commits; refuses any other', () => {
     const dir = tempDir('stub-target-')
     expect(targetProblem(join(dir, 'new'))).toBeNull()
     expect(targetProblem(dir)).toBeNull()
-    mkdirSync(join(dir, '.git'))
-    expect(targetProblem(dir)).toMatch(/already has content/)
-    writeFileSync(join(dir, 'file'), '')
-    expect(targetProblem(join(dir, 'file'))).toMatch(/not a folder/)
+    execFileSync('git', ['init', '--quiet', '--initial-branch=trunk', dir])
+    expect(targetProblem(dir)).toBeNull()
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '--allow-empty', '-m', 'x'], { cwd: dir })
+    expect(targetProblem(dir)).toMatch(/git repo with commits/)
+    const withFile = tempDir('stub-target-')
+    execFileSync('git', ['init', '--quiet', withFile])
+    writeFileSync(join(withFile, 'file'), '')
+    expect(targetProblem(withFile)).toMatch(/already has content \(\.git, file\)/)
+    expect(targetProblem(join(withFile, 'file'))).toMatch(/not a folder/)
   })
 })
 
 describe('`jsuite stub new`, run', () => {
-  const wizard = (args: string[], env: Record<string, string> = {}) =>
-    run('node', [WIZARD, ...args], { env: { ...process.env, ...env } }).then(
-      (r) => ({ code: 0, ...r }),
-      (e) => ({ code: e.code as number, stdout: e.stdout as string, stderr: e.stderr as string }),
-    )
+  const wizard = (args: string[], env: Record<string, string> = {}) => runWizard(args, { env })
 
   it('makes the app from stub/ with no prompt: renamed, on a free block, with .env and a fresh repo on main', async () => {
     const held = tempDir('stub-held-')
@@ -532,7 +553,7 @@ describe('`jsuite stub new`, run', () => {
     const url = await fakeJticket([held])
     const target = join(tempDir('stub-run-'), 'brain-app')
 
-    const res = await wizard(['new', 'brain', '--dir', target, '--no-start'], { JTICKET_URL: url })
+    const res = await wizard(['new', 'brain', '--dir', target, '--base', 'first', ...UNASKED, '--no-start'], { JTICKET_URL: url })
     expect(res.code, res.stderr).toBe(0)
 
     // Every file git knows under stub/, renamed, and nothing else (but .env and .git).
@@ -564,7 +585,7 @@ describe('`jsuite stub new`, run', () => {
 
   it('writes the base it is given', async () => {
     const target = join(tempDir('stub-run-'), 'app')
-    const res = await wizard(['new', 'given', '--dir', target, '--base', '42900', '--no-start'], { JTICKET_URL: 'http://127.0.0.1:9' })
+    const res = await wizard(['new', 'given', '--dir', target, '--base', '42900', ...UNASKED, '--no-start'], { JTICKET_URL: 'http://127.0.0.1:9' })
     expect(res.code, res.stderr).toBe(0)
     expect(JSON.parse(readFileSync(join(target, 'app.json'), 'utf8')).portBase).toBe(42900)
     expect(res.stdout).toMatch(/jTicket does not answer/)
@@ -573,27 +594,226 @@ describe('`jsuite stub new`, run', () => {
   it('refuses a bad name, tnt, a bad base or a folder with content before writing anything', async () => {
     const parent = tempDir('stub-refuse-')
     for (const [args, why] of [
-      [['new', 'Brain', '--dir', join(parent, 'a')], /lowercase letters and digits/],
-      [['new', 'my-app', '--dir', join(parent, 'b')], /lowercase letters and digits/],
-      [['new', 'tnt', '--dir', join(parent, 'c')], /tnt/],
-      [['new', 'brain', '--dir', join(parent, 'd'), '--base', '21050'], /multiple of 100/],
-      [['new', 'brain'], /--dir/],
+      [['new', 'Brain', '--dir', join(parent, 'a'), ...UNASKED], /lowercase letters and digits/],
+      [['new', 'my-app', '--dir', join(parent, 'b'), ...UNASKED], /lowercase letters and digits/],
+      [['new', 'tnt', '--dir', join(parent, 'c'), ...UNASKED], /tnt/],
+      [['new', 'brain', '--dir', join(parent, 'd'), '--base', '21050', ...UNASKED], /multiple of 100/],
+      [['new', 'brain', '--dir', join(parent, 'e'), '--nuxt-ui', '--without-jticket'], /Nuxt UI cannot be added yet/],
+      [['new', 'brain', ...UNASKED], /--dir/],
     ] as const) {
-      const res = await wizard([...args], { JTICKET_URL: 'http://127.0.0.1:9' })
+      const res = await wizard([...args, '--no-start'], { JTICKET_URL: 'http://127.0.0.1:9' })
       expect(res.code, args.join(' ')).toBe(1)
-      expect(res.stderr).toMatch(why)
+      expect(res.stderr.trim().split('\n'), args.join(' ')).toEqual([expect.stringMatching(why)])
     }
     expect(readdirSync(parent)).toEqual([])
 
     const full = join(parent, 'full')
     mkdirSync(full)
     writeFileSync(join(full, 'keep.txt'), 'mine')
-    const res = await wizard(['new', 'brain', '--dir', full], { JTICKET_URL: 'http://127.0.0.1:9' })
+    const res = await wizard(['new', 'brain', '--dir', full, ...UNASKED], { JTICKET_URL: 'http://127.0.0.1:9' })
     expect(res.code).toBe(1)
     expect(res.stderr).toMatch(/already has content/)
     expect(readdirSync(full)).toEqual(['keep.txt'])
     expect(readFileSync(join(full, 'keep.txt'), 'utf8')).toBe('mine')
     expect(existsSync(join(full, '.git'))).toBe(false)
+  })
+})
+
+describe('`jsuite stub new` asks, and checks before it writes', () => {
+  // TICK-1683. Every run here is --no-start: Docker is not asked, nothing is installed.
+  const DOWN = 'http://127.0.0.1:9'
+  const ask = (args: string[], input: string | null, url = DOWN) => runWizard(['new', ...args, '--no-start'], { env: { JTICKET_URL: url }, input })
+  const PROMPTS = ['App name:', 'Folder for the app:', 'Add Nuxt UI? [y/N]', 'Port block base [']
+  const app = (dir: string) => JSON.parse(readFileSync(join(dir, 'app.json'), 'utf8'))
+  const proposedIn = (stdout: string) => Number(stdout.match(/Port block base \[(\d+)\]/)![1])
+
+  it('asks for the name, the folder, "Add Nuxt UI?" and the port block, in that order, and takes the first free block on Enter', async () => {
+    const held = tempDir('stub-held-')
+    writeFileSync(join(held, 'app.json'), JSON.stringify({ name: 'held', portBase: 21000 }))
+    const url = await fakeJticket([held])
+    const target = join(tempDir('stub-ask-'), 'brain-app')
+
+    const res = await ask([], `brain\n${target}\n\n\n`, url)
+    expect(res.code, res.stderr).toBe(0)
+    const at = PROMPTS.map((p) => res.stdout.indexOf(p))
+    expect(at.every((i) => i >= 0), res.stdout).toBe(true)
+    expect([...at].sort((a, b) => a - b)).toEqual(at)
+    // With jTicket up, nothing is said about it and nothing more is asked.
+    expect(res.stdout).not.toMatch(/jTicket does not answer|Go on without/)
+
+    const proposed = proposedIn(res.stdout)
+    expect(proposed).toBeGreaterThan(21000)
+    expect(app(target)).toEqual({ name: 'brain', portBase: proposed })
+  })
+
+  it('takes another base typed over the proposal', async () => {
+    const target = join(tempDir('stub-ask-'), 'app')
+    const res = await ask(['brain', '--dir', target, '--no-nuxt-ui', '--without-jticket'], '42900\n')
+    expect(res.code, res.stderr).toBe(0)
+    expect(res.stdout).toMatch(/Port block base \[\d+\]: /)
+    expect(app(target).portBase).toBe(42900)
+  })
+
+  it('with every flag, asks nothing and never reads stdin', async () => {
+    const target = join(tempDir('stub-flags-'), 'app')
+    // stdin is left open: a question would wait on it until the spec timed out.
+    const res = await ask(['--name', 'brain', '--dir', target, '--no-nuxt-ui', '--base', 'first', '--without-jticket'], null)
+    expect(res.code, res.stderr).toBe(0)
+    for (const prompt of [...PROMPTS, 'Go on without']) expect(res.stdout).not.toContain(prompt)
+    expect(app(target).name).toBe('brain')
+  })
+
+  it('refuses a question nobody answers, naming its flag, and writes nothing', async () => {
+    const parent = tempDir('stub-unanswered-')
+    const dir = join(parent, 'app')
+    for (const [args, flag] of [
+      [[], '--name'],
+      [['brain'], '--dir'],
+      [['brain', '--dir', dir], '--nuxt-ui'],
+      [['brain', '--dir', dir, '--no-nuxt-ui'], '--base'],
+    ] as const) {
+      const res = await ask([...args, '--without-jticket'], '')
+      expect(res.code, flag).toBe(1)
+      expect(res.stderr.trim().split('\n'), flag).toEqual([expect.stringContaining(`give ${flag}`)])
+    }
+    expect(readdirSync(parent)).toEqual([])
+  })
+
+  it('checks each typed answer before the first write, and says why in one line', async () => {
+    const held = tempDir('stub-held-')
+    writeFileSync(join(held, 'app.json'), JSON.stringify({ name: 'held', portBase: 30500 }))
+    const url = await fakeJticket([held])
+    const parent = tempDir('stub-typed-')
+    const full = join(parent, 'full')
+    mkdirSync(full)
+    writeFileSync(join(full, 'keep.txt'), 'mine')
+    for (const [input, why] of [
+      ['my-app\n', /lowercase letters and digits/],
+      [`brain\n${full}\n`, /already has content/],
+      [`brain\n${join(parent, 'a')}\nmaybe\n`, /answer y or n/],
+      [`brain\n${join(parent, 'a')}\nn\n21050\n`, /multiple of 100/],
+      [`brain\n${join(parent, 'a')}\nn\n30500\n`, new RegExp(`30500 is ${held.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'s`)],
+    ] as const) {
+      const res = await ask([], input, url)
+      expect(res.code, input).toBe(1)
+      expect(res.stderr.trim().split('\n'), input).toEqual([expect.stringMatching(why)])
+    }
+    expect(readdirSync(parent)).toEqual(['full'])
+    expect(readdirSync(full)).toEqual(['keep.txt'])
+  })
+
+  it('refuses a block something listens on when it is typed', async () => {
+    const server = createTcpServer().listen(42955, '127.0.0.1')
+    await new Promise((r) => server.once('listening', r))
+    try {
+      const parent = tempDir('stub-listen-')
+      const res = await ask(['brain', '--dir', join(parent, 'app'), '--no-nuxt-ui', '--without-jticket', '--base', '42900'], '')
+      expect(res.code).toBe(1)
+      expect(res.stderr).toMatch(/Something listens on a port from 42900 to 42999/)
+      expect(readdirSync(parent)).toEqual([])
+    } finally {
+      await new Promise((r) => server.close(r))
+    }
+  })
+
+  it('refuses a name another codebase registered in jTicket already uses, whatever its folder is called', async () => {
+    const other = tempDir('stub-other-')
+    writeFileSync(join(other, 'app.json'), JSON.stringify({ name: 'brain', portBase: 30500 }))
+    const url = await fakeJticket([other])
+    const parent = tempDir('stub-dup-')
+    for (const res of [
+      await ask(['brain', '--dir', join(parent, 'brain-app'), '--no-nuxt-ui', '--base', 'first'], null, url),
+      await ask([], 'brain\n', url),
+    ]) {
+      expect(res.code).toBe(1)
+      // Refused at the name, before the folder is asked.
+      expect(res.stdout).not.toContain('Folder for the app:')
+      expect(res.stderr.trim().split('\n')).toEqual([`jsuite stub: The name "brain" is taken: the codebase at ${other} is that app. Give another name.`])
+    }
+    expect(readdirSync(parent)).toEqual([])
+    // Another name goes ahead beside it.
+    const res = await ask(['cortex', '--dir', join(parent, 'brain-app'), '--no-nuxt-ui', '--base', 'first'], null, url)
+    expect(res.code, res.stderr).toBe(0)
+  })
+
+  it('reads the names and bases of registered codebases from their committed files', async () => {
+    const a = tempDir('stub-reg-a-')
+    const b = tempDir('stub-reg-b-')
+    writeFileSync(join(a, 'app.json'), JSON.stringify({ name: 'one', portBase: 21000 }))
+    writeFileSync(join(b, 'app.json'), JSON.stringify({ name: 'two', portBase: 30500 }))
+    const url = await fakeJticket([a, b, tempDir('stub-reg-none-')])
+    expect(await registeredApps(url)).toEqual({ bases: new Map([[21000, a], [30500, b]]), names: new Map([['one', a], ['two', b]]) })
+  })
+
+  it('keeps a .git with no commits, on its own branch, and makes nothing else of it', async () => {
+    const target = join(tempDir('stub-repo-'), 'brain-app')
+    execFileSync('git', ['init', '--quiet', '--initial-branch=trunk', target])
+    execFileSync('git', ['config', 'jstub.mark', 'kept'], { cwd: target })
+    const res = await ask(['brain', '--dir', target, '--no-nuxt-ui', '--base', 'first', '--without-jticket'], null)
+    expect(res.code, res.stderr).toBe(0)
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: target, encoding: 'utf8' }).trim()
+    expect(git('config', 'jstub.mark')).toBe('kept')
+    expect(git('symbolic-ref', '--short', 'HEAD')).toBe('trunk')
+    expect(() => git('rev-parse', '--verify', '--quiet', 'HEAD')).toThrow()
+    expect(res.stdout).toMatch(/the git repo already there kept, on its own branch/)
+    expect(app(target).name).toBe('brain')
+  })
+
+  it('refuses a folder whose .git has commits, or that holds anything else, and leaves it as it was', async () => {
+    const withCommit = tempDir('stub-repo-')
+    execFileSync('git', ['init', '--quiet', withCommit])
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '--allow-empty', '-m', 'x'], { cwd: withCommit })
+    const withFile = tempDir('stub-repo-')
+    execFileSync('git', ['init', '--quiet', withFile])
+    writeFileSync(join(withFile, 'README.md'), 'mine')
+    const gitFile = tempDir('stub-repo-')
+    writeFileSync(join(gitFile, '.git'), 'gitdir: /nowhere\n')
+    const broken = tempDir('stub-repo-')
+    mkdirSync(join(broken, '.git'))
+    for (const [dir, why] of [[withCommit, /git repo with commits/], [withFile, /already has content/], [gitFile, /\.git that git cannot read/], [broken, /\.git that git cannot read/]] as const) {
+      const res = await ask(['brain', '--dir', dir, '--no-nuxt-ui', '--base', 'first', '--without-jticket'], null)
+      expect(res.code).toBe(1)
+      expect(res.stderr.trim().split('\n')).toEqual([expect.stringMatching(why)])
+    }
+    expect(readdirSync(withCommit)).toEqual(['.git'])
+    expect(readdirSync(withFile).sort()).toEqual(['.git', 'README.md'])
+  })
+
+  describe('with jTicket down', () => {
+    const NOTICE = 'so two things cannot be checked: the port blocks of apps that are stopped, and whether another codebase already uses the name'
+
+    it('says once what it cannot check and asks whether to go on, no by default, before any other question', async () => {
+      for (const input of ['\n', 'n\n', '']) {
+        const parent = tempDir('stub-down-')
+        const res = await ask(['brain', '--dir', join(parent, 'app'), '--no-nuxt-ui', '--base', 'first'], input)
+        expect(res.code, JSON.stringify(input)).toBe(1)
+        expect(res.stdout.split(NOTICE)).toHaveLength(2)
+        expect(res.stdout).toContain('Go on without those checks? [y/N] ')
+        expect(res.stderr.trim().split('\n')).toHaveLength(1)
+        expect(readdirSync(parent)).toEqual([])
+      }
+      const res = await ask([], 'y\n')
+      expect(res.stdout.indexOf('Go on without')).toBeGreaterThan(-1)
+      expect(res.stdout.indexOf('Go on without')).toBeLessThan(res.stdout.indexOf('App name:'))
+    })
+
+    it('on a yes, or --without-jticket, goes on and takes the block from the listening check alone', async () => {
+      // A yes, then Enter at the block: the proposal is the first block nothing listens on.
+      const asked = join(tempDir('stub-down-'), 'app')
+      const yes = await ask(['brain', '--dir', asked, '--no-nuxt-ui'], 'y\n\n')
+      expect(yes.code, yes.stderr).toBe(0)
+      expect(yes.stdout.split(NOTICE)).toHaveLength(2)
+      const first = await chooseBase({ listening: blockListening })
+      expect(proposedIn(yes.stdout)).toBe(first)
+      expect(app(asked).portBase).toBe(first)
+
+      const flagged = join(tempDir('stub-down-'), 'app')
+      const res = await ask(['brain', '--dir', flagged, '--no-nuxt-ui', '--base', 'first', '--without-jticket'], null)
+      expect(res.code, res.stderr).toBe(0)
+      expect(res.stdout.split(NOTICE)).toHaveLength(2)
+      expect(res.stdout).not.toContain('Go on without')
+      expect(app(flagged).portBase).toBe(first)
+    })
   })
 })
 
@@ -624,12 +844,7 @@ exit \${FAKE_DOCKER_STATUS:-0}
     return { bin, log, calls }
   }
   const wizard = (args: string[], f: ReturnType<typeof fakes>, env: Record<string, string> = {}) =>
-    run('node', [WIZARD, ...args], {
-      env: { ...process.env, PATH: `${f.bin}:${process.env.PATH}`, FAKE_LOG: f.log, FAKE_DOCKER_OS: 'OrbStack', JTICKET_URL: 'http://127.0.0.1:9', ...env },
-    }).then(
-      (r) => ({ code: 0, ...r }),
-      (e) => ({ code: e.code as number, stdout: e.stdout as string, stderr: e.stderr as string }),
-    )
+    runWizard(args, { env: { PATH: `${f.bin}:${process.env.PATH}`, FAKE_LOG: f.log, FAKE_DOCKER_OS: 'OrbStack', JTICKET_URL: 'http://127.0.0.1:9', ...env } })
   const pnpmCalls = (f: ReturnType<typeof fakes>) => f.calls().filter((c) => !c.startsWith('docker|'))
 
   it('names its steps in order: the frozen install, then env, up and db-seed through the runner', () => {
@@ -644,7 +859,7 @@ exit \${FAKE_DOCKER_STATUS:-0}
   it('after the copy and .env, installs frozen, runs env, up and db-seed through the app’s runner, and ends with its addresses', async () => {
     const f = fakes()
     const target = join(tempDir('stub-start-'), 'app')
-    const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800'], f)
+    const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800', ...UNASKED], f)
     expect(res.code, res.stderr).toBe(0)
 
     const real = execFileSync('realpath', [target], { encoding: 'utf8' }).trim()
@@ -667,7 +882,7 @@ exit \${FAKE_DOCKER_STATUS:-0}
     ] as const) {
       const f = fakes()
       const target = join(tempDir('stub-fail-'), 'app')
-      const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800'], f, { FAKE_FAIL: fail })
+      const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800', ...UNASKED], f, { FAKE_FAIL: fail })
       expect(res.code, fail).toBe(1)
       const lines = res.stderr.trim().split('\n')
       expect(lines, fail).toHaveLength(1)
@@ -684,7 +899,7 @@ exit \${FAKE_DOCKER_STATUS:-0}
     for (const env of [{ FAKE_DOCKER_OS: 'Docker Desktop' }, { FAKE_DOCKER_OS: '', FAKE_DOCKER_STATUS: '1' }] as Record<string, string>[]) {
       const f = fakes()
       const parent = tempDir('stub-docker-')
-      const res = await wizard(['new', 'brain', '--dir', join(parent, 'app'), '--base', '42800'], f, env)
+      const res = await wizard(['new', 'brain', '--dir', join(parent, 'app'), '--base', '42800', ...UNASKED], f, env)
       expect(res.code).toBe(1)
       const lines = res.stderr.trim().split('\n')
       expect(lines).toHaveLength(1)
@@ -697,7 +912,7 @@ exit \${FAKE_DOCKER_STATUS:-0}
   it('with --no-start, stops after the copy: nothing installed or started, and Docker never asked', async () => {
     const f = fakes()
     const target = join(tempDir('stub-nostart-'), 'app')
-    const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800', '--no-start'], f, { FAKE_DOCKER_OS: 'Docker Desktop' })
+    const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800', ...UNASKED, '--no-start'], f, { FAKE_DOCKER_OS: 'Docker Desktop' })
     expect(res.code, res.stderr).toBe(0)
     expect(existsSync(join(target, 'app.json'))).toBe(true)
     expect(existsSync(join(target, '.env'))).toBe(true)

@@ -1,7 +1,8 @@
-// The parts of `jsuite stub new` that decide something: the name rule, the
-// rename, which files are copied, the target rule, the port block, the
-// generated secrets, and the start step that follows the copy (its steps, the
-// OrbStack check before the copy, the addresses it ends with). Plain node, no
+// The parts of `jsuite stub new` that decide something: the questions and how
+// they are answered, the name rule, the rename, which files are copied, the
+// target rule, the port block, the generated secrets, and the start step that
+// follows the copy (its steps, the OrbStack check before the copy, the
+// addresses it ends with). Plain node, no
 // dependencies and no import from jTicket or from stub/ (DOC-305): stub/ holds
 // only what is copied into an app.
 //
@@ -15,6 +16,7 @@ import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import process from 'node:process'
+import { createInterface } from 'node:readline'
 
 /** The stub's own name, in its one lowercase form. The rename replaces it and its two other forms. */
 export const PLACEHOLDER = 'stubapp'
@@ -105,9 +107,22 @@ export function stubFiles(stubDir) {
 }
 
 /**
- * What is wrong with `target` as the folder an app is made in, or null: it must
- * not exist yet, or be an empty folder. A folder with anything in it — a `.git`
- * included — is refused, so nothing already there is ever overwritten.
+ * Whether the repo in `target/.git` has a commit on any ref: 'none', 'some',
+ * or 'unreadable' when `.git` is not a folder git can read as a repo.
+ */
+export function repoCommits(target) {
+  const gitDir = path.join(target, '.git')
+  if (!fs.statSync(gitDir).isDirectory()) return 'unreadable'
+  const res = spawnSync('git', ['--git-dir', gitDir, 'rev-list', '-n', '1', '--all'], { encoding: 'utf8' })
+  if (res.error || res.status !== 0) return 'unreadable'
+  return res.stdout.trim() === '' ? 'none' : 'some'
+}
+
+/**
+ * What is wrong with `target` as the folder an app is made in, or null: it
+ * must not exist yet, be an empty folder, or hold only a `.git` with no
+ * commits (DOC-305) — that `.git` is kept, with its branch. Any other content
+ * is refused, so nothing already there is ever overwritten.
  */
 export function targetProblem(target) {
   let stat
@@ -119,8 +134,14 @@ export function targetProblem(target) {
   }
   if (!stat.isDirectory()) return `${target} is a file, not a folder.`
   const entries = fs.readdirSync(target)
-  if (entries.length) return `${target} already has content (${entries.slice(0, 3).join(', ')}${entries.length > 3 ? ', …' : ''}); give a new or empty folder.`
-  return null
+  if (!entries.length) return null
+  let why = `already has content (${entries.slice(0, 3).join(', ')}${entries.length > 3 ? ', …' : ''})`
+  if (entries.join() === '.git') {
+    const commits = repoCommits(target)
+    if (commits === 'none') return null
+    why = commits === 'some' ? 'holds a git repo with commits' : 'holds a .git that git cannot read as a repo'
+  }
+  return `${target} ${why}; give a new or empty folder, or one holding only a .git with no commits.`
 }
 
 /**
@@ -196,9 +217,15 @@ export function writeEnv(target) {
   return filled
 }
 
-/** A fresh git repo in `target`, on `main`. Nothing is committed. */
+/**
+ * A fresh git repo in `target`, on `main`, unless the target already held one
+ * (an empty repo, as targetProblem lets through): that one is kept as it is,
+ * on its own branch. Nothing is committed. Answers whether a repo was made.
+ */
 export function gitInit(target) {
+  if (fs.existsSync(path.join(target, '.git'))) return false
   execFileSync('git', ['init', '--quiet', '--initial-branch=main', target], { stdio: ['ignore', 'ignore', 'pipe'] })
+  return true
 }
 
 /** Every block base, lowest first. */
@@ -249,11 +276,24 @@ export async function blockListening(base) {
   return answers.some(Boolean)
 }
 
+/** The name in a codebase's committed JSON file, or null when it has none. */
+export function readName(root) {
+  try {
+    const { name } = JSON.parse(fs.readFileSync(path.join(root, APP_FILE), 'utf8'))
+    return typeof name === 'string' && name ? name : null
+  } catch {
+    return null
+  }
+}
+
 /**
- * The bases held by the codebases jTicket has registered, read from each one's
- * committed JSON file; `null` when jTicket does not answer. Never writes.
+ * What the codebases jTicket has registered hold, read from each one's
+ * committed JSON file: `bases` (base → its folder) and `names` (app name → its
+ * folder). `null` when jTicket does not answer. Never writes. A folder the
+ * wizard is making an app in has no app.json of its own yet (a folder with
+ * content is refused), so it is never among them.
  */
-export async function registeredBases(jticketUrl, timeoutMs = 3000) {
+export async function registeredApps(jticketUrl, { timeoutMs = 3000 } = {}) {
   let body
   try {
     const res = await fetch(`${jticketUrl.replace(/\/$/, '')}/api/repos`, { signal: AbortSignal.timeout(timeoutMs) })
@@ -262,13 +302,127 @@ export async function registeredBases(jticketUrl, timeoutMs = 3000) {
   } catch {
     return null
   }
-  const taken = new Map()
+  const bases = new Map()
+  const names = new Map()
   for (const repo of Array.isArray(body?.repos) ? body.repos : []) {
     if (typeof repo?.path !== 'string') continue
     const base = readBase(repo.path)
-    if (base !== null && !taken.has(base)) taken.set(base, repo.path)
+    if (base !== null && !bases.has(base)) bases.set(base, repo.path)
+    const name = readName(repo.path)
+    if (name !== null && !names.has(name)) names.set(name, repo.path)
   }
-  return taken
+  return { bases, names }
+}
+
+// ── The questions (TICK-1683) ───────────────────────────────────────────────
+// The wizard asks four things, in this order — the name, the folder, "Add
+// Nuxt UI?" and the port block — and each has a flag; a run with every flag
+// asks nothing and never reads stdin. A question asked of a stdin that ends
+// before it is answered is refused, naming the flag that answers it, so an
+// unattended run that left one out stops before it writes.
+
+/** The wizard's questions, in the order it asks them, each with the flag that answers it. */
+export const QUESTIONS = [
+  { key: 'name', prompt: 'App name: ', flag: '--name <name>, or the name after `new`' },
+  { key: 'dir', prompt: 'Folder for the app: ', flag: '--dir <folder>' },
+  { key: 'nuxtUi', prompt: 'Add Nuxt UI? [y/N] ', flag: '--nuxt-ui or --no-nuxt-ui' },
+  { key: 'base', prompt: (proposed) => `Port block base [${proposed}]: `, flag: '--base <n>, or --base first for the block proposed' },
+]
+
+/** The question asked when jTicket does not answer, before the four; no is the default. */
+export const WITHOUT_JTICKET = { key: 'withoutJticket', prompt: 'Go on without those checks? [y/N] ', flag: '--without-jticket' }
+
+/** What the wizard says, once, when jTicket does not answer. */
+export function jticketDownNotice(jticketUrl) {
+  return `jTicket does not answer at ${jticketUrl}, so two things cannot be checked: the port blocks of apps that are stopped, and whether another codebase already uses the name. Going on takes the port block from what listens on it alone.`
+}
+
+/** A yes-or-no answer: true, false, or null when it is neither. An empty answer is the default. */
+export function yesNo(answer, byDefault = false) {
+  const a = answer.trim().toLowerCase()
+  if (a === '') return byDefault
+  if (a === 'y' || a === 'yes') return true
+  if (a === 'n' || a === 'no') return false
+  return null
+}
+
+/** A typed folder, with a leading `~` taken as the home folder. */
+export function expandHome(dir, home = process.env.HOME || '') {
+  if (dir === '~') return home
+  if (dir.startsWith('~/')) return path.join(home, dir.slice(2))
+  return dir
+}
+
+/**
+ * A line reader over `input` that asks on `output`: `ask(prompt)` writes the
+ * prompt and answers the next line, or null once `input` has ended. stdin is
+ * read only from the first question on, so a run that asks nothing never
+ * touches it. `close()` lets the process exit.
+ */
+export function lineAsker(input = process.stdin, output = process.stdout) {
+  let rl = null
+  const lines = []
+  const waiting = []
+  let ended = false
+  const open = () => {
+    if (rl) return
+    rl = createInterface({ input, terminal: false })
+    rl.on('line', (line) => (waiting.length ? waiting.shift()(line) : lines.push(line)))
+    rl.on('close', () => {
+      ended = true
+      for (const resolve of waiting.splice(0)) resolve(null)
+    })
+  }
+  // A terminal echoes what is typed; a pipe does not, so the line is ended here.
+  const endLine = (line) => {
+    if (!input.isTTY) output.write('\n')
+    return line
+  }
+  return {
+    async ask(prompt) {
+      output.write(prompt)
+      open()
+      if (lines.length) return endLine(lines.shift())
+      if (ended) return endLine(null)
+      return new Promise((resolve) => waiting.push(resolve)).then(endLine)
+    },
+    close() {
+      rl?.close()
+    },
+  }
+}
+
+/** The text a question is asked with; the port block's names the block proposed. */
+export function promptText(question, proposed = '…') {
+  return typeof question.prompt === 'function' ? question.prompt(proposed) : question.prompt
+}
+
+/** The one line a question nobody answered is refused with. */
+export function unanswered(question) {
+  return `no answer to "${promptText(question).trim()}"; give ${question.flag} to run without asking.`
+}
+
+/** A question's answer refused, in one line: what the person did not answer, or answered wrong. */
+export class AnswerRefused extends Error {}
+
+/**
+ * The answer to `question`: `given` — the flag's value — when it is not
+ * undefined, else what is typed at `asker`, trimmed. Refused when the input
+ * ends before an answer.
+ */
+export async function answer(asker, question, given, proposed) {
+  if (given !== undefined) return given
+  const typed = await asker.ask(promptText(question, proposed))
+  if (typed === null) throw new AnswerRefused(unanswered(question))
+  return typed.trim()
+}
+
+/** A yes-or-no question's answer, no by default: `given` when it is not undefined, else what is typed. */
+export async function answerYesNo(asker, question, given) {
+  if (given !== undefined) return given
+  const yes = yesNo(await answer(asker, question))
+  if (yes === null) throw new AnswerRefused(`answer y or n to "${promptText(question).trim()}".`)
+  return yes
 }
 
 // ── The start step (TICK-1652) ──────────────────────────────────────────────

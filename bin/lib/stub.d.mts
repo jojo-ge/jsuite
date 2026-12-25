@@ -11,19 +11,34 @@ export function nameForms(name: string): Record<'stubapp' | 'STUBAPP' | 'Stubapp
 export function renameText(text: string, name: string): string
 export function isBinary(buffer: Buffer): boolean
 export function stubFiles(stubDir: string): string[]
+export function repoCommits(target: string): 'none' | 'some' | 'unreadable'
 export function targetProblem(target: string): string | null
 export function copyStub(stubDir: string, files: string[], target: string, name: string): string[]
 export function writeAppFile(target: string, name: string, portBase: number): void
 export function readBase(root: string): number | null
 export function envWithSecrets(exampleText: string, secret?: () => string): { text: string, filled: string[] }
 export function writeEnv(target: string): string[]
-export function gitInit(target: string): void
+export function gitInit(target: string): boolean
 export function blockBases(): number[]
 export function blockPorts(base: number): number[]
 export function chooseBase(opts: { taken?: Set<number>, listening: (base: number) => Promise<boolean> | boolean }): Promise<number | null>
 export function portListening(port: number, host?: string, timeoutMs?: number): Promise<boolean>
 export function blockListening(base: number): Promise<boolean>
-export function registeredBases(jticketUrl: string, timeoutMs?: number): Promise<Map<number, string> | null>
+export function readName(root: string): string | null
+export function registeredApps(jticketUrl: string, opts?: { timeoutMs?: number }): Promise<{ bases: Map<number, string>, names: Map<string, string> } | null>
+
+export interface Question { key: string, prompt: string | ((proposed: number) => string), flag: string }
+export const QUESTIONS: [Question, Question, Question, Question]
+export const WITHOUT_JTICKET: Question
+export function jticketDownNotice(jticketUrl: string): string
+export function yesNo(answer: string, byDefault?: boolean): boolean | null
+export function expandHome(dir: string, home?: string): string
+export function lineAsker(input?: NodeJS.ReadableStream, output?: NodeJS.WritableStream): { ask(prompt: string): Promise<string | null>, close(): void }
+export function promptText(question: Question, proposed?: number | string): string
+export function unanswered(question: Question): string
+export class AnswerRefused extends Error {}
+export function answer(asker: { ask(prompt: string): Promise<string | null> }, question: Question, given: string | undefined, proposed?: number): Promise<string>
+export function answerYesNo(asker: { ask(prompt: string): Promise<string | null> }, question: Question, given: boolean | undefined): Promise<boolean>
 
 export interface StartStep { step: string, cmd: string, args: string[] }
 export interface FailedStep { step: string, status: number | null, command: string, error?: string }

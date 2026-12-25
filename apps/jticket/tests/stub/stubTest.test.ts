@@ -1030,7 +1030,7 @@ describe('the suite', () => {
 
   it('drives `jsuite stub new` through its flags', () => {
     expect(suite).toMatch(/join\(CHECKOUT, 'jsuite'\), \['stub', 'new', \.\.\.args\]/)
-    expect(suite).toMatch(/\[name, '--dir', dir, \.\.\.\(start \? \[\] : \['--no-start'\]\)\]/)
+    expect(suite).toMatch(/\[name, '--dir', dir, '--no-nuxt-ui', '--base', 'first', '--without-jticket', \.\.\.\(start \? \[\] : \['--no-start'\]\)\]/)
     expect(suite).toMatch(/^const start = !!level && wholeStack\(level\)$/m)
   })
 

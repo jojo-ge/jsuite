@@ -213,8 +213,10 @@ beforeAll(async () => {
   const log = join(TEST_ROOT, STATE_DIR, 'last.log')
   say(`making ${name} in ${dir}${start ? '' : ' (--no-start: the suites picked need only the app container)'}; the run's output is in ${log}`)
 
-  // No --base: the wizard takes the first free block.
-  run.wizard = runWizard([name, '--dir', dir, ...(start ? [] : ['--no-start'])], log)
+  // Every question answered by its flag, so the wizard asks nothing: no Nuxt UI
+  // (the default shape), the first free block, and on without jTicket when it
+  // is down — the name was checked against Docker and TEST_ROOT above.
+  run.wizard = runWizard([name, '--dir', dir, '--no-nuxt-ui', '--base', 'first', '--without-jticket', ...(start ? [] : ['--no-start'])], log)
   made = { name, dir, log, ...(await run.wizard.done) }
   if (made.exit !== 0) return
 

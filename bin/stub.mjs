@@ -3,21 +3,32 @@
 // hands its arguments here.
 //
 //   jsuite stub                                   lists the commands
-//   jsuite stub new <name> --dir <folder> [--base <n>] [--no-start]
+//   jsuite stub new [<name>] [--dir <folder>] [--nuxt-ui | --no-nuxt-ui]
+//                   [--base <n> | --base first] [--without-jticket] [--no-start]
 //   jsuite stub test [--keep] [--only <suites>]
 //
-// `new` copies the files git knows under stub/ into the folder, renames the
+// `new` asks four things, in order — the app's name, the folder, "Add Nuxt
+// UI?" (no by default) and the port block, proposing the first free one for
+// the person to confirm or type another base over — and each has a flag: a
+// run with every flag asks nothing. OrbStack is checked first (unless
+// --no-start), then jTicket is looked for; when it does not answer, the wizard says once what it then cannot check (stopped apps'
+// blocks, duplicate names) and goes on only on a yes (--without-jticket). The
+// name rule, OrbStack, the folder and the block are all checked before the
+// first write, and a name another registered codebase's app.json holds is
+// refused. The folder may be new, empty, or hold only a .git with no commits,
+// which is kept with its branch.
+//
+// Then it copies the files git knows under stub/ into the folder, renames the
 // placeholder `stubapp` (and `STUBAPP`, `Stubapp`) to the name in file contents
 // and file names, writes the port base into the app's app.json, creates `.env`
-// with generated secrets, and makes a fresh git repo on `main`. Every check runs
-// before the first write; nothing is ever deleted. Then it starts the app it
-// made through the app's own runner — the frozen install, `env`, `up`, and
+// with generated secrets, and makes a fresh git repo on `main` when the folder
+// had none. Nothing is ever deleted. Then it starts the app it made through
+// the app's own runner — the frozen install, `env`, `up`, and
 // `db-seed` (migrate and seed) — and ends with the app's `.local` address and
 // its `localhost` port. A failed step stops it with one line naming the step.
 // It refuses before the copy when Docker is not OrbStack; --no-start stops
-// after the copy, and skips that check. With no --base it takes the
-// first free block: one no codebase registered in jTicket holds, with nothing
-// listening on its ports.
+// after the copy, and skips that check. The first free block is one no
+// codebase registered in jTicket holds, with nothing listening on its ports.
 //
 // `test` runs jStub's own test, a vitest suite in apps/jticket under a config
 // of its own (vitest.stub.config.ts, `pnpm test:stub`): it makes a throwaway
@@ -36,15 +47,23 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   BLOCK_SIZE,
+  AnswerRefused,
+  QUESTIONS,
+  WITHOUT_JTICKET,
+  answer,
+  answerYesNo,
   appAddresses,
   baseProblem,
   blockListening,
   chooseBase,
   copyStub,
+  expandHome,
   gitInit,
+  jticketDownNotice,
+  lineAsker,
   nameProblem,
   orbstackProblem,
-  registeredBases,
+  registeredApps,
   runSteps,
   startSteps,
   stepFailure,
@@ -59,7 +78,7 @@ const STUB = path.join(ROOT, 'stub')
 const JTICKET_URL = process.env.JTICKET_URL || 'http://localhost:43000'
 
 const COMMANDS = [
-  ['new <name> --dir <folder> [--base <n>] [--no-start]', 'make an app from stub/ in a new or empty folder, and start it'],
+  ['new [<name>] [<flags>]', 'ask for the name, the folder, Nuxt UI and the port block, check them all, then make the app from stub/ and start it'],
   ['test [--keep] [--only <suites>]', 'make a throwaway app in ~/code/jstub-test, run its verification sweep, its slot and sandbox check, its Fleet contract check and its check of what jTicket reads of it (--only: those suites and checks), and remove it'],
 ]
 
@@ -70,88 +89,129 @@ function usage(out = process.stdout) {
   out.write('Usage: jsuite stub <command>\n\nCommands:\n')
   const width = Math.max(...COMMANDS.map(([cmd]) => cmd.length)) + 1
   for (const [cmd, what] of COMMANDS) out.write(`  ${cmd.padEnd(width)} ${what}\n`)
+  out.write('\nFlags of new — each answers its question, and a run with every flag asks nothing:\n')
+  const flagWidth = Math.max(...NEW_FLAGS.map(([flag]) => flag.length)) + 1
+  for (const [flag, what] of NEW_FLAGS) out.write(`  ${flag.padEnd(flagWidth)} ${what}\n`)
 }
 
-/** `new`'s arguments: the name, and the flags. Anything else is refused. */
+const NEW_FLAGS = [
+  ['--name <name>', 'the app\'s name (or give it after `new`): lowercase letters and digits'],
+  ['--dir <folder>', 'the folder: new, empty, or holding only a .git with no commits'],
+  ['--nuxt-ui, --no-nuxt-ui', 'whether to add Nuxt UI (no by default)'],
+  ['--base <n>, --base first', 'the port block\'s base, or the first free block'],
+  ['--without-jticket', 'go on when jTicket does not answer'],
+  ['--no-start', 'stop after the copy: no install, no stack, and OrbStack not asked'],
+]
+
+/** `new`'s arguments: the name, and the flags. Anything else is refused. Every answer left out is asked. */
 function parseNew(args) {
-  const opts = { name: undefined, dir: undefined, base: undefined, start: true }
+  // undefined: not given, so asked. --without-jticket answers yes; nothing answers no but the person.
+  const opts = { name: undefined, dir: undefined, base: undefined, nuxtUi: undefined, withoutJticket: undefined, start: true }
+  const setName = (value) => {
+    if (opts.name !== undefined && opts.name !== value) throw new Refusal(`one name only; got "${opts.name}" and "${value}".`)
+    opts.name = value
+  }
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
-    if (arg === '--no-start') {
-      opts.start = false
-      continue
-    }
-    const flag = arg.match(/^--(dir|base)(?:=(.*))?$/)
-    if (flag) {
-      const value = flag[2] ?? args[++i]
-      if (value === undefined || value === '') throw new Refusal(`--${flag[1]} needs a value.`)
-      opts[flag[1]] = value
-    } else if (arg.startsWith('-')) {
-      throw new Refusal(`unknown flag ${arg}. Usage: jsuite stub new <name> --dir <folder> [--base <n>] [--no-start]`)
-    } else if (opts.name === undefined) {
-      opts.name = arg
-    } else {
-      throw new Refusal(`one name only; got "${opts.name}" and "${arg}".`)
+    if (arg === '--no-start') opts.start = false
+    else if (arg === '--nuxt-ui') opts.nuxtUi = true
+    else if (arg === '--no-nuxt-ui') opts.nuxtUi = false
+    else if (arg === '--without-jticket') opts.withoutJticket = true
+    else {
+      const flag = arg.match(/^--(name|dir|base)(?:=(.*))?$/)
+      if (flag) {
+        const value = flag[2] ?? args[++i]
+        if (value === undefined || value === '' || (flag[2] === undefined && value.startsWith('-'))) throw new Refusal(`--${flag[1]} needs a value.`)
+        if (flag[1] === 'name') setName(value)
+        else opts[flag[1]] = value
+      } else if (arg.startsWith('-')) {
+        throw new Refusal(`unknown flag ${arg}. Usage: jsuite stub new ${NEW_USAGE}`)
+      } else {
+        setName(arg)
+      }
     }
   }
-  if (opts.name === undefined) throw new Refusal('give the app\'s name: jsuite stub new <name> --dir <folder>')
-  if (opts.dir === undefined) throw new Refusal('give the folder with --dir <folder>; the app\'s name is not its folder.')
   return opts
 }
 
+const NEW_USAGE = '[<name>] [--dir <folder>] [--nuxt-ui | --no-nuxt-ui] [--base <n> | --base first] [--without-jticket] [--no-start]'
+
 async function cmdNew(args) {
   const opts = parseNew(args)
+  const asker = lineAsker()
+  try {
+    await newApp(opts, asker)
+  } finally {
+    asker.close()
+  }
+}
 
-  // Every check, before anything is written.
-  const nameIssue = nameProblem(opts.name)
+async function newApp(opts, asker) {
+  const [nameQ, dirQ, nuxtQ, baseQ] = QUESTIONS
+
+  // Every check, before anything is written: OrbStack, jTicket, then each
+  // answer as it is given — the name, the folder, Nuxt UI, the port block.
+  const files = stubFiles(STUB)
+  if (!files.length) throw new Refusal(`git knows no files under ${STUB}.`)
+
+  // An app that cannot start here is not made, unless the caller asked for no start.
+  if (opts.start) {
+    const dockerIssue = orbstackProblem()
+    if (dockerIssue) throw new Refusal(dockerIssue)
+  }
+
+  // jTicket next: with it down, say once what cannot be checked, and go on
+  // only on a yes.
+  const registered = await registeredApps(JTICKET_URL)
+  if (registered === null) {
+    process.stdout.write(`${jticketDownNotice(JTICKET_URL)}\n`)
+    if (!(await answerYesNo(asker, WITHOUT_JTICKET, opts.withoutJticket)))
+      throw new Refusal('stopped before making anything: start jTicket, or pass --without-jticket to go on without those checks.')
+  }
+
+  const name = await answer(asker, nameQ, opts.name)
+  const nameIssue = nameProblem(name)
   if (nameIssue) throw new Refusal(nameIssue)
-  const name = opts.name
+  if (registered?.names.has(name))
+    throw new Refusal(`The name "${name}" is taken: the codebase at ${registered.names.get(name)} is that app. Give another name.`)
 
-  const target = path.resolve(opts.dir)
+  const dir = await answer(asker, dirQ, opts.dir)
+  if (!dir) throw new Refusal('give the folder the app goes in; the app\'s name is not its folder.')
+  const target = path.resolve(expandHome(dir))
   const targetIssue = targetProblem(target)
   if (targetIssue) throw new Refusal(targetIssue)
   if (target === ROOT || target.startsWith(ROOT + path.sep))
     throw new Refusal(`${target} is inside the jSuite checkout, whose pnpm workspace would take it in; give a folder outside ${ROOT}.`)
 
-  const files = stubFiles(STUB)
-  if (!files.length) throw new Refusal(`git knows no files under ${STUB}.`)
+  const nuxtUi = await answerYesNo(asker, nuxtQ, opts.nuxtUi)
+  if (nuxtUi)
+    throw new Refusal('Nuxt UI cannot be added yet: this jSuite has no Nuxt UI option for the stub. Answer no, or pass --no-nuxt-ui.')
 
-  const registered = await registeredBases(JTICKET_URL)
-  if (registered === null)
-    process.stdout.write(`jTicket does not answer at ${JTICKET_URL}: the port blocks of its codebases cannot be skipped, so a block is checked by what listens on it alone.\n`)
-  const taken = registered ?? new Map()
-
-  let base
-  if (opts.base !== undefined) {
-    base = /^\d+$/.test(opts.base) ? Number(opts.base) : opts.base
+  const taken = registered?.bases ?? new Map()
+  const proposed = await chooseBase({ taken: new Set(taken.keys()), listening: blockListening })
+  if (proposed === null) throw new Refusal('No port block is free.')
+  const typed = opts.base === 'first' ? '' : await answer(asker, baseQ, opts.base, proposed)
+  let base = proposed
+  if (typed !== '') {
+    base = /^\d+$/.test(typed) ? Number(typed) : typed
     const baseIssue = baseProblem(base)
     if (baseIssue) throw new Refusal(baseIssue)
     if (taken.has(base)) throw new Refusal(`The block from ${base} is ${taken.get(base)}'s.`)
-    if (await blockListening(base)) throw new Refusal(`Something listens on a port from ${base} to ${base + BLOCK_SIZE - 1}.`)
-  } else {
-    base = await chooseBase({ taken: new Set(taken.keys()), listening: blockListening })
-    if (base === null) throw new Refusal('No port block is free.')
-  }
-
-  // Last before the copy: an app that cannot start here is not made, unless
-  // the caller asked for no start.
-  if (opts.start) {
-    const dockerIssue = orbstackProblem()
-    if (dockerIssue) throw new Refusal(dockerIssue)
+    if (base !== proposed && (await blockListening(base))) throw new Refusal(`Something listens on a port from ${base} to ${base + BLOCK_SIZE - 1}.`)
   }
 
   // The writes. A failure here stops with what was done; nothing is removed.
   const copied = copyStub(STUB, files, target, name)
   writeAppFile(target, name, base)
   const secrets = writeEnv(target)
-  gitInit(target)
+  const madeRepo = gitInit(target)
 
   const out = [
     `Made ${name} in ${target}`,
     `  ${copied.length} files copied from stub/, renamed for ${name}`,
     `  port block ${base}–${base + BLOCK_SIZE - 1} (app.json)`,
     `  .env with generated ${secrets.length ? secrets.join(', ') : 'secrets: none asked for'}`,
-    '  a git repo on main, nothing committed',
+    madeRepo ? '  a git repo on main, nothing committed' : '  the git repo already there kept, on its own branch, nothing committed',
   ]
   if (!opts.start) out.push('', `Next: pnpm install --frozen-lockfile, then ./${name} env to fill in the rest of .env, ./${name} up and ./${name} db-seed.`)
   process.stdout.write(`${out.join('\n')}\n`)
@@ -216,6 +276,6 @@ async function main(argv) {
 try {
   process.exitCode = await main(process.argv.slice(2))
 } catch (error) {
-  process.stderr.write(`jsuite stub: ${error instanceof Refusal ? error.message : error.stack || error}\n`)
+  process.stderr.write(`jsuite stub: ${error instanceof Refusal || error instanceof AnswerRefused ? error.message : error.stack || error}\n`)
   process.exitCode = 1
 }
