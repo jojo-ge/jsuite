@@ -107,6 +107,10 @@ function slot(repo: Repo, args: string[], { cwd = repo.dir } = {}): Promise<{ st
   })
 }
 
+// `slot` runs here with stdin closed, as Fleet runs it, so the host install
+// confirms a modules purge itself instead of asking.
+const INSTALL = 'install --frozen-lockfile --config.confirm-modules-purge=false'
+
 function lines(file: string): string[] {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean) : []
 }
@@ -164,7 +168,7 @@ describe('slot create', () => {
       `${compose} exec app pnpm exec tsx server/database/seed.ts`,
     ])
     expect(lines(repo.docker)[2]).toBe(`  PORT_APP=${base + 10} PORT_DB=${base + 11} PORT_DB_TEST=${base + 12}`)
-    expect(lines(repo.pnpm)).toEqual([`install --frozen-lockfile (in ${dir})`, `dev --port ${base + 10} (in ${dir})`])
+    expect(lines(repo.pnpm)).toEqual([`${INSTALL} (in ${dir})`, `dev --port ${base + 10} (in ${dir})`])
 
     // The dev server runs on the host, on the slot's app port, on the slot's own database.
     expect(await page(base + 10)).toBe(`postgresql://brain:main-secret@localhost:${base + 11}/brain https://wt1.brain.local`)
@@ -286,7 +290,7 @@ describe('sync, migrate, seed and switch', () => {
     fs.rmSync(repo.pnpm)
     expect((await slot(repo, ['sync', '1'])).status).toBe(0)
     pids.push(devPid(repo, 1)!)
-    expect(lines(repo.pnpm)).toEqual([`install --frozen-lockfile (in ${dir})`, `dev --port ${repo.base + 10} (in ${dir})`])
+    expect(lines(repo.pnpm)).toEqual([`${INSTALL} (in ${dir})`, `dev --port ${repo.base + 10} (in ${dir})`])
     expect(lines(repo.docker).filter(l => !l.startsWith('  '))).toEqual(['info --format {{.OperatingSystem}}', `${compose} up -d --build --force-recreate --renew-anon-volumes --wait app`])
   }, 40_000)
 
@@ -316,7 +320,7 @@ describe('sync, migrate, seed and switch', () => {
     expect((await slot(repo, ['switch', '1', 'moved'])).status).toBe(0)
     pids.push(devPid(repo, 1)!)
     expect(git(dir, 'branch', '--show-current')).toBe('moved')
-    expect(lines(repo.pnpm)[0]).toBe(`install --frozen-lockfile (in ${dir})`)
+    expect(lines(repo.pnpm)[0]).toBe(`${INSTALL} (in ${dir})`)
   }, 40_000)
 })
 
