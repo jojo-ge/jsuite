@@ -151,6 +151,15 @@ run ([bin/lib/install-freshness.ts](bin/lib/install-freshness.ts)).
 
 ## Sandboxes
 
+**The worktree guide, [docs/worktree-guide.md](docs/worktree-guide.md), is
+what every session that makes a worktree here follows**: the three forms,
+cheapest first, the one teardown, the check levels and the `slot_environment`
+project variable. jTicket serves it to its sessions. A change to the tooling it
+names goes into it in the same PR:
+[test/unit/worktree-guide.test.ts](test/unit/worktree-guide.test.ts) fails when
+it names a command, a subcommand, a flag or a `bin/` file that does not exist,
+or a source that is gone ([bin/lib/worktree-guide.ts](bin/lib/worktree-guide.ts)).
+
 A sandbox is a ticket's checkout: a git worktree where its session runs its
 checks, with a sleeping `app` container and its own test database, and no
 host port and no app server. `./stubapp wt-create <branch> [--from <ref>]`,
