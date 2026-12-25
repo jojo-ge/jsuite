@@ -14,13 +14,17 @@ import { GUIDE_FILE, guideSources } from './worktree-guide.js'
  *    `## Sources` section lists, as verified;
  * 3. save the Fleet record: `state`, `run` and `locks`, which call `tsx` and
  *    `node` directly, with the files they rest on as sources;
- * 4. and 5. register the four verification rules built from the app's name,
- *    and set verification to the full gate (one PATCH);
+ * 4. and 5. read the codebase's verification rules and register the four
+ *    built from the app's name in place of their earlier copies (a GET, then
+ *    one PATCH);
  * 6. get-or-create the codebase's TODO project.
  *
- * Each call replaces what it writes, or finds what is there, so a second run
+ * Each call replaces what it owns, or finds what is there, so a second run
  * leaves one codebase, one TODO project and the guide, record and rules the
- * repo holds now. It never reads or writes the decision register.
+ * repo holds now. It owns only what the repo defines: an operator's own
+ * verification rules are kept, and the verify ceiling — the operator's, in
+ * Codebase settings — is never sent, so it stays what they set (the full gate
+ * until they set one). It never reads or writes the decision register.
  *
  * `setupCalls` reads the repo and builds the calls; `runSetup` sends them.
  * Neither knows where jTicket is: the command passes `JTICKET_URL`, else
@@ -88,6 +92,20 @@ export interface SetupCall {
   /** From jTicket's root, with its query. */
   path: string
   body: Record<string, unknown>
+  /**
+   * Read the codebase `repo` first (`GET /api/repos`), and send the body with
+   * its `verificationRules` laid over the ones jTicket holds there
+   * (`mergeVerificationRules`), so a rule the operator added stays.
+   */
+  mergeRules?: { repo: string }
+}
+
+/** The codebase's rules with each of `owned` in place of the one of its id, and the owned ones it lacks after them: setup replaces only its own. */
+export function mergeVerificationRules(current: readonly VerificationRule[], owned: readonly VerificationRule[]): VerificationRule[] {
+  const ours = new Map(owned.map(rule => [rule.id, rule]))
+  const merged = current.map(rule => ours.get(rule.id) ?? rule)
+  const held = new Set(current.map(rule => rule.id))
+  return [...merged, ...owned.filter(rule => !held.has(rule.id))]
 }
 
 /**
@@ -136,14 +154,15 @@ export function setupCalls(root: string): SetupCall[] {
       step: 'verification rules',
       method: 'PATCH',
       path: `/api/repos?path=${repo}`,
-      body: { verificationRules: verificationRules(name), verifyCeiling: 'full' },
+      body: { verificationRules: verificationRules(name) },
+      mergeRules: { repo: root },
     },
     { step: 'TODO project', method: 'POST', path: '/api/projects/todo', body: { repo: root } },
   ]
 }
 
 /** `fetch`'s shape, as far as `runSetup` uses it, so a spec can answer for jTicket. */
-export type Fetch = (url: string, init: { method: string, headers: Record<string, string>, body: string }) => Promise<{ ok: boolean, status: number, text: () => Promise<string> }>
+export type Fetch = (url: string, init: { method: string, headers: Record<string, string>, body?: string }) => Promise<{ ok: boolean, status: number, text: () => Promise<string> }>
 
 /** What jTicket's error body says, in one line: its `statusMessage`, else its `message`, else the body itself. */
 function errorText(status: number, body: string): string {
@@ -158,30 +177,45 @@ function errorText(status: number, body: string): string {
 
 /**
  * Sends `calls` to the jTicket at `base`, in order, and returns each answer
- * by its step (`null` for an empty one). Stops at the first that fails:
+ * by its step (`null` for an empty one). A call with `mergeRules` is preceded
+ * by a `GET /api/repos`, whose answer goes into its body and is not returned;
+ * a codebase that read does not list counts as one with no rules. Stops at the
+ * first that fails:
  * jTicket not answering is one line that says so; a refusal names the step
  * and what jTicket said.
  */
 export async function runSetup(base: string, calls: SetupCall[], fetchFn: Fetch = fetch as unknown as Fetch): Promise<Partial<Record<SetupStep, unknown>>> {
   const answers: Partial<Record<SetupStep, unknown>> = {}
-  for (const [i, call] of calls.entries()) {
+  let sent = 0
+  /** One request; its parsed answer, `null` for an empty one. */
+  async function send(step: SetupStep, method: string, path: string, body?: Record<string, unknown>): Promise<unknown> {
     let response: Awaited<ReturnType<Fetch>>
     try {
-      response = await fetchFn(`${base.replace(/\/+$/, '')}${call.path}`, {
-        method: call.method,
+      response = await fetchFn(`${base.replace(/\/+$/, '')}${path}`, {
+        method,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(call.body),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       })
     }
     catch {
-      throw new Refusal(i === 0
+      throw new Refusal(sent === 0
         ? `jTicket is not running at ${base}: start it (or set JTICKET_URL to the one to use) and run this again`
-        : `jTicket at ${base} stopped answering at the ${call.step}: run this again once it is up`)
+        : `jTicket at ${base} stopped answering at the ${step}: run this again once it is up`)
     }
+    sent++
     const text = await response.text()
     if (!response.ok)
-      throw new Refusal(`jTicket refused the ${call.step}: ${errorText(response.status, text)}`)
-    answers[call.step] = text ? JSON.parse(text) : null
+      throw new Refusal(`jTicket refused the ${step}: ${errorText(response.status, text)}`)
+    return text ? JSON.parse(text) : null
+  }
+  for (const call of calls) {
+    let body = call.body
+    if (call.mergeRules) {
+      const { repos } = (await send(call.step, 'GET', '/api/repos') ?? {}) as { repos?: { path?: string, verificationRules?: VerificationRule[] }[] }
+      const known = (repos ?? []).find(row => row.path === call.mergeRules!.repo)
+      body = { ...body, verificationRules: mergeVerificationRules(known?.verificationRules ?? [], body.verificationRules as VerificationRule[]) }
+    }
+    answers[call.step] = await send(call.step, call.method, call.path, body)
   }
   return answers
 }

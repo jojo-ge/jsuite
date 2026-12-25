@@ -1,7 +1,7 @@
 // `./<app> jticket-setup`'s calls, read from the real app, and how they are
 // sent, against a fetch that answers for jTicket. The command itself is run
 // once, against a port nothing listens on. No case reaches a real jTicket.
-import type { Fetch, SetupCall } from '../jticket-setup.js'
+import type { Fetch, SetupCall, VerificationRule } from '../jticket-setup.js'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -10,7 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { readAppFile } from '../app.js'
-import { FLEET_COMMANDS, fleetSources, runSetup, setupCalls, verificationRules } from '../jticket-setup.js'
+import { FLEET_COMMANDS, fleetSources, mergeVerificationRules, runSetup, setupCalls, verificationRules } from '../jticket-setup.js'
 import { Refusal } from '../stack-commands.js'
 import { GUIDE_FILE, guideSources } from '../worktree-guide.js'
 
@@ -24,6 +24,9 @@ afterEach(() => {
 })
 
 /** Which of `app`'s rules match `command`, by id, as jTicket matches them: case-insensitive. */
+/** A rule the operator added in Codebase settings. */
+const operatorRule: VerificationRule = { id: 'my-smoke', category: 'test', pattern: 'smoke\\.sh' }
+
 function matching(name: string, command: string): string[] {
   return verificationRules(name).filter(rule => new RegExp(rule.pattern, 'i').test(command)).map(rule => rule.id)
 }
@@ -78,7 +81,7 @@ describe('setupCalls, on the app itself', () => {
   const byStep = Object.fromEntries(calls.map(call => [call.step, call])) as Record<string, SetupCall>
   const repo = encodeURIComponent(root)
 
-  it('registers the codebase, saves the guide and the Fleet record, sets the rules and the gate, and gets the TODO project, in that order', () => {
+  it('registers the codebase, saves the guide and the Fleet record, sets the rules, and gets the TODO project, in that order', () => {
     expect(calls.map(call => `${call.method} ${call.path}`)).toEqual([
       'POST /api/repos',
       `PUT /api/repos/worktree?repo=${repo}`,
@@ -114,8 +117,9 @@ describe('setupCalls, on the app itself', () => {
       expect(fs.statSync(path.join(root, source)).isFile()).toBe(true)
   })
 
-  it('registers the four rules built from app.json\'s name and sets verification to the full gate', () => {
-    expect(byStep['verification rules']!.body).toEqual({ verificationRules: verificationRules(app), verifyCeiling: 'full' })
+  it('registers the four rules built from app.json\'s name over the codebase\'s own, and never sends the verify ceiling', () => {
+    expect(byStep['verification rules']!.body).toEqual({ verificationRules: verificationRules(app) })
+    expect(byStep['verification rules']!.mergeRules).toEqual({ repo: root })
   })
 
   it('never reads or writes the decision register', () => {
@@ -148,6 +152,24 @@ describe('setupCalls, on a broken app', () => {
   })
 })
 
+describe('mergeVerificationRules', () => {
+  const mine = operatorRule
+  const ours = verificationRules('brain')
+
+  it('is the app\'s rules alone for a codebase with none', () => {
+    expect(mergeVerificationRules([], ours)).toEqual(ours)
+  })
+
+  it('keeps the operator\'s rules, in their place, and adds the app\'s after them', () => {
+    expect(mergeVerificationRules([mine], ours)).toEqual([mine, ...ours])
+  })
+
+  it('replaces an earlier copy of an app rule where it stands, and adds none twice', () => {
+    const old = { ...ours[1]!, pattern: 'old' }
+    expect(mergeVerificationRules([old, mine], ours)).toEqual([ours[1], mine, ours[0], ours[2], ours[3]])
+  })
+})
+
 describe('runSetup', () => {
   const calls: SetupCall[] = [
     { step: 'codebase', method: 'POST', path: '/api/repos', body: { path: '/a' } },
@@ -158,7 +180,7 @@ describe('runSetup', () => {
   function fakeJticket(answer: (url: string) => { status: number, body: string }) {
     const sent: { url: string, method: string, body: unknown }[] = []
     const fetchFn: Fetch = async (url, init) => {
-      sent.push({ url, method: init.method, body: JSON.parse(init.body) })
+      sent.push({ url, method: init.method, body: init.body === undefined ? undefined : JSON.parse(init.body) })
       const { status, body } = answer(url)
       return { ok: status < 400, status, text: async () => body }
     }
@@ -213,6 +235,75 @@ describe('runSetup', () => {
     const { sent, fetchFn } = fakeJticket(() => ({ status: 400, body }))
     await expect(runSetup('http://localhost:43100', calls, fetchFn)).rejects.toThrow(new Refusal(`jTicket refused the codebase: ${said}`))
     expect(sent).toHaveLength(1)
+  })
+})
+
+describe('runSetup, run again over an operator\'s settings', () => {
+  /**
+   * A jTicket holding one codebase, answering the five setup calls the way its
+   * routes do: `PATCH /api/repos` replaces the rule list it is sent, and
+   * `verifyCeiling: 'full'` deletes the ceiling.
+   */
+  function jticketHolding(codebase: { verificationRules: VerificationRule[], verifyCeiling?: 'light' }, listed: (rows: unknown[]) => unknown = rows => ({ repos: rows })) {
+    const sent: string[] = []
+    const fetchFn: Fetch = async (url, init) => {
+      const { pathname } = new URL(url)
+      sent.push(`${init.method} ${pathname}`)
+      const body = init.body === undefined ? {} : JSON.parse(init.body) as Record<string, unknown>
+      let answer: unknown = {}
+      if (init.method === 'POST' && pathname === '/api/repos')
+        answer = { path: root }
+      else if (init.method === 'GET' && pathname === '/api/repos')
+        answer = listed([{ path: '/elsewhere', verificationRules: [operatorRule] }, { path: root, ...codebase, verifyCeiling: codebase.verifyCeiling ?? 'full' }])
+      else if (init.method === 'PATCH' && pathname === '/api/repos') {
+        if (body.verificationRules !== undefined)
+          codebase.verificationRules = body.verificationRules as VerificationRule[]
+        if (body.verifyCeiling === 'light')
+          codebase.verifyCeiling = 'light'
+        else if (body.verifyCeiling === 'full')
+          delete codebase.verifyCeiling
+        answer = { verificationRules: codebase.verificationRules, verifyCeiling: codebase.verifyCeiling ?? 'full' }
+      }
+      return { ok: true, status: 200, text: async () => answer === null ? '' : JSON.stringify(answer) }
+    }
+    return { sent, fetchFn }
+  }
+
+  it.each([
+    ['does not list the codebase', (rows: unknown[]) => ({ repos: rows.slice(0, 1) })],
+    ['answers with no repos', () => ({})],
+    ['answers with an empty body', () => null],
+  ])('registers the app\'s rules alone when the read %s, taking no other codebase\'s', async (_, listed) => {
+    const codebase: { verificationRules: VerificationRule[] } = { verificationRules: [] }
+    await runSetup('http://localhost:43100', setupCalls(root), jticketHolding(codebase, listed).fetchFn)
+    expect(codebase.verificationRules).toEqual(verificationRules(app))
+  })
+
+  it('keeps a rule the operator added and the light ceiling they set, and replaces only the app\'s own rules', async () => {
+    const mine = operatorRule
+    const stale = { ...verificationRules(app)[0]!, pattern: 'an older pattern' }
+    const codebase: { verificationRules: VerificationRule[], verifyCeiling?: 'light' } = { verificationRules: [stale, mine], verifyCeiling: 'light' }
+    const { sent, fetchFn } = jticketHolding(codebase)
+
+    const answers = await runSetup('http://localhost:43100', setupCalls(root), fetchFn)
+
+    expect(sent).toEqual(['POST /api/repos', 'PUT /api/repos/worktree', 'PUT /api/fleet/record', 'GET /api/repos', 'PATCH /api/repos', 'POST /api/projects/todo'])
+    expect(codebase.verifyCeiling).toBe('light')
+    expect(codebase.verificationRules).toEqual(mergeVerificationRules([stale, mine], verificationRules(app)))
+    expect(answers['verification rules']).toEqual({ verificationRules: codebase.verificationRules, verifyCeiling: 'light' })
+
+    // And a second run changes nothing.
+    const after = structuredClone(codebase)
+    await runSetup('http://localhost:43100', setupCalls(root), fetchFn)
+    expect(codebase).toEqual(after)
+  })
+
+  it('names the verification rules when reading the codebase is refused', async () => {
+    const fetchFn: Fetch = async (url, init) => {
+      const refused = init.method === 'GET'
+      return { ok: !refused, status: refused ? 500 : 200, text: async () => refused ? JSON.stringify({ statusMessage: 'store unreadable' }) : '{}' }
+    }
+    await expect(runSetup('http://localhost:43100', setupCalls(root), fetchFn)).rejects.toThrow(new Refusal('jTicket refused the verification rules: 500 store unreadable'))
   })
 })
 

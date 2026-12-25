@@ -1,11 +1,12 @@
 #!/usr/bin/env -S pnpm exec tsx
 /**
  * `./stubapp jticket-setup`: registers the app with jTicket in one command —
- * the codebase, the worktree guide, the Fleet record, the verification rules,
- * the full gate and the TODO project — all read from the app's own repo
+ * the codebase, the worktree guide, the Fleet record, the app's verification
+ * rules and the TODO project — all read from the app's own repo
  * (bin/lib/jticket-setup.ts). Run it after a clone on a new machine, and again
  * after the guide or the Fleet adapter changes: a second run changes nothing
- * but what the repo changed.
+ * but what the repo changed. An operator's own verification rules and their
+ * verify ceiling are theirs: it keeps the one and never sends the other.
  *
  * It works on the main checkout whichever checkout it is run from. jTicket is
  * `JTICKET_URL`, else http://localhost:43000; with none answering there it
@@ -44,6 +45,6 @@ await runCommand('jticket-setup', async () => {
   success(`Codebase ${codebase.path} is registered with jTicket at ${base}.`)
   success(`Worktree guide saved, verified, with ${guide.guide.sources.length} sources (${guide.state}).`)
   success(`Fleet record saved: ${fleet.environments} environments, ${fleet.locks} locks.`)
-  success(`${rules.verificationRules.length} verification rules registered; verification is the ${rules.verifyCeiling} gate.`)
+  success(`${rules.verificationRules.length} verification rules registered; verification is the ${rules.verifyCeiling} gate (Codebase settings sets it).`)
   success(`TODO project ${todo.key} ${todo.created ? 'created' : 'already there'}.`)
 })
