@@ -112,6 +112,7 @@ Sandboxes section.
 ```bash
 ./stubapp jticket-setup                               # register the app with the jTicket on localhost:43000
 JTICKET_URL=http://localhost:43100 ./stubapp jticket-setup   # or with another one, such as a sandbox
+./stubapp jticket-setup --print                       # the calls it would send, as one line of JSON; sends nothing
 ```
 
 One command does the whole jTicket step, from what the repo holds: it

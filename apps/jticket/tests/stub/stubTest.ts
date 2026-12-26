@@ -363,8 +363,8 @@ export async function registeredUnder(jticketUrl: string, dir: string, get: type
 // on's slot and a graph run's hand-over all rest on it. A reworded heading or
 // a source the app lacks fails nowhere in jTicket: a source that is not there
 // hashes as empty and never reads stale. So the check reads the calls the
-// app's own `setupCalls` builds — sending none — and passes the guide and the
-// record through jTicket's own `buildGuide`, `buildFleetRecord`,
+// app's own `jticket-setup --print` prints — it sends none — and passes the
+// guide and the record through jTicket's own `buildGuide`, `buildFleetRecord`,
 // `guideSlotVar` and `guideVarsSection`, imported.
 
 /** The slot variable a made app's guide must name (DOC-304). */
@@ -372,23 +372,21 @@ export const SLOT_VAR = 'slot_environment'
 
 /**
  * Prints the calls `./<name> jticket-setup` would send, from the app's root:
- * its own bin/lib/jticket-setup.ts's `setupCalls`, which builds them and
- * sends nothing — `runSetup`, which sends them, is never called.
+ * the command itself with `--print`, which prints them as one line of JSON
+ * and sends nothing. Called with tsx directly, as the Fleet record's commands
+ * are, so the check rests on the app's command and its printed output, never
+ * on a module of the app or its source text.
  */
-export const SETUP_CALLS_ARGV = [
-  'node_modules/.bin/tsx',
-  '-e',
-  "import(process.cwd() + '/bin/lib/jticket-setup.ts').then((m) => process.stdout.write(JSON.stringify(m.setupCalls(process.cwd()))))",
-] as const
+export const SETUP_CALLS_ARGV = ['node_modules/.bin/tsx', 'bin/jticket-setup.ts', '--print'] as const
 /** Room for tsx's first compile of the app's lib on a loaded machine; nothing in jTicket runs it, so no timeout of jTicket's applies. */
 export const SETUP_CALLS_TIMEOUT_MS = 60_000
 
-/** One call as the app's `setupCalls` builds it. */
+/** One call as `jticket-setup --print` prints it; the check reads two, by the steps the command names them: `worktree guide` and `Fleet record`. */
 export interface SetupCall { step: string, method: string, path: string, body: Record<string, unknown> }
 
 /** The calls printed by `SETUP_CALLS_ARGV`; why not, in one message, when it failed or printed something else. */
 export function setupCallsOf(run: CommandRun): Checked<SetupCall[]> {
-  const command = `the app's setupCalls (${run.argv.slice(0, 2).join(' ')} …)`
+  const command = `\`${run.argv.join(' ')}\``
   if (run.status !== 0) return { ok: false, error: failedRun(command, run) }
   let calls: unknown
   try {

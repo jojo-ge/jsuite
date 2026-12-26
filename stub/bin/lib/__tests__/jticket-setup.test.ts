@@ -353,7 +353,24 @@ describe('the command', () => {
   it('refuses arguments with its usage, exit 2, sending nothing', async () => {
     const result = setup(['--force'], `http://127.0.0.1:${await closedPort()}`)
     expect(result.status).toBe(2)
-    expect(result.stderr).toBe('jticket-setup: usage: jticket-setup (it takes no arguments; JTICKET_URL names the jTicket to use)\n')
+    expect(result.stderr).toBe('jticket-setup: usage: jticket-setup [--print] (--print prints the calls as JSON and sends none; JTICKET_URL names the jTicket to use)\n')
+    expect(setup(['--print', 'more'], `http://127.0.0.1:${await closedPort()}`).status).toBe(2)
+  }, 30_000)
+
+  it('with --print, prints the calls a run would send as one line of JSON, and reaches no jTicket', async () => {
+    // Nothing listens there: a call sent would exit 1.
+    const result = setup(['--print'], `http://127.0.0.1:${await closedPort()}`)
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout.endsWith('\n')).toBe(true)
+    expect(result.stdout.trim().split('\n')).toHaveLength(1)
+    const printed = JSON.parse(result.stdout) as SetupCall[]
+    // What `setupCalls` builds for the main checkout, as JSON carries it.
+    expect(printed).toEqual(JSON.parse(JSON.stringify(setupCalls(fs.realpathSync(root)))))
+    // The steps are the output's names for the calls: a reader finds the guide and the record by them.
+    expect(printed.map(call => call.step)).toEqual(['codebase', 'worktree guide', 'Fleet record', 'verification rules', 'TODO project'])
+    expect(printed[1]!.body).toMatchObject({ body: fs.readFileSync(path.join(root, GUIDE_FILE), 'utf8'), sources: expect.arrayContaining([GUIDE_FILE]) })
+    expect(printed[2]!.body).toMatchObject({ ...FLEET_COMMANDS, sources: fleetSources(root) })
   }, 30_000)
 
   it('prints one line and exits non-zero when jTicket is not running', async () => {

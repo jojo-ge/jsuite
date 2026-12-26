@@ -19,7 +19,7 @@
 // the state lacks the main checkout, slot 1 or the sandbox as its child. It
 // registers nothing in jTicket. `--only fleet` runs it alone. Then the
 // `jticket` check (TICK-1681) reads the calls the app's `jticket-setup` would
-// send, through its own `setupCalls`, sending none, and passes the guide and
+// send, off its own `jticket-setup --print`, which sends none, and passes the guide and
 // the Fleet record through jTicket's own readers: it fails unless
 // `guideSlotVar` answers `slot_environment` from the guide's "Project
 // variables" section, and for each source either lists that the app lacks.
@@ -395,8 +395,8 @@ describe.runIf(!!level?.checks.includes('fleet'))('fleet — the app\'s Fleet ou
 })
 
 // What jTicket reads of the app (TICK-1681): the guide and the Fleet record
-// `jticket-setup` would send, built by the app's own `setupCalls` and sent
-// nowhere, through jTicket's own readers.
+// `jticket-setup` would send, printed by the app's own `jticket-setup --print`
+// and sent nowhere, through jTicket's own readers.
 describe.runIf(!!level?.checks.includes('jticket'))('jticket — jTicket reads the app\'s guide and Fleet record as the app means them', () => {
   it('the guide answers `slot_environment` from its "Project variables" section, and every source the guide and the Fleet record list is in the app', () => {
     expect(made?.exit, 'no app made').toBe(0)
