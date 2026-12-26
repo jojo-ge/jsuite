@@ -26,7 +26,7 @@ kinds differ in who files them and what the tickets are for:
 | | **Consensus review** (`consensus` is set) | **Agreement review** (`agreement` is set) |
 | --- | --- | --- |
 | Who asked | jTicket's auto loop or a run plan — the diff is this loop's own changes | a PR review project's Review tab — the diff is someone else's pull request (or a plan's own Start review — §P) |
-| You run on | Sonnet 5.5 high — match and file, don't re-review | Opus 5.5 — you also verify each finding and judge approvability |
+| You run on | Sonnet 5.6 high — match and file, don't re-review | Opus 5.6 — you also verify each finding and judge approvability |
 | Follow | §2 (or §2a) → §3 → §4 | §A, in place of §2a–§4 |
 | Tickets | **jTicket** files one per agreed in-scope finding you hand back (§3) — or updates the open finding ticket it matches — work the loop implements next; an architecture pass's too (§2a); **you** file only the out-of-scope ones, into the codebase's standing Pre-deploy or Post-deploy project (§3a) | **jTicket** files one per finding you hand back (§A5) — the human posts them to the PR or has them fixed locally; a plan review's land on the plan as HITL decision tickets. You file none |
 | You write | no document | the consensus document (§A4) |

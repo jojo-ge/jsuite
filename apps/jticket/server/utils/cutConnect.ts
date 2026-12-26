@@ -4,7 +4,7 @@
 // Where the branch then LIVES (which worktree, which long-lived environment)
 // is the codebase's call, made by the 'worktree:connect' session following
 // its worktree guide and the project's variables (app/utils/projectVars.ts).
-// This dispatches that session (Sonnet 5.5 — CONNECT_MODEL) right after the
+// This dispatches that session (Sonnet 5.6 — CONNECT_MODEL) right after the
 // cut, unless the caller said connect: false — so one press does both.
 //
 // It never fails the cut: the branch is cut and recorded either way, and when

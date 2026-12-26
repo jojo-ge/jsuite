@@ -50,8 +50,8 @@ export type PlanStepKind = 'implement' | 'merge' | 'review' | 'gate'
 // pins and the name the UI shows.
 export type PlanModel = 'opus' | 'sonnet' | 'haiku' | 'fable'
 export const PLAN_MODELS: Record<PlanModel, { label: string; id: string }> = {
-  opus: { label: 'Opus 5.5', id: 'claude-opus-5-5' },
-  sonnet: { label: 'Sonnet 5.5', id: 'claude-sonnet-5-5' },
+  opus: { label: 'Opus 5.6', id: 'claude-opus-5-6' },
+  sonnet: { label: 'Sonnet 5.6', id: 'claude-sonnet-5-6' },
   haiku: { label: 'Haiku 5.5', id: 'claude-haiku-5-5' },
   fable: { label: 'Fable 5.2', id: 'claude-fable-5-2' },
 }

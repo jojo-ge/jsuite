@@ -110,7 +110,7 @@ export interface TranscriptSubagent extends TranscriptSession {
   parentToolUseId: string
   description: string
   prompt: string
-  /** What the parent asked for (`sonnet`) and what actually ran (`claude-sonnet-5-5`), when recorded. */
+  /** What the parent asked for (`sonnet`) and what actually ran (`claude-sonnet-5-6`), when recorded. */
   requestedModel: string
   resolvedModel: string
 }

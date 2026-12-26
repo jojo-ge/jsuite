@@ -317,7 +317,7 @@ async function runAsLoop() {
   if (!p || loopBlocker.value) return
   const keys = loopRows.value.map((t) => t.key)
   const where = mode.value === 'prreview' ? `${p.integrationBranch} (the local mirror of the PR head — nothing is pushed)` : p.integrationBranch
-  if (!window.confirm(`Run one auto loop on ${p.key} over ${keys.join(', ')}?\n\nImplement (Opus 5.5 high, each in its own session, ${STEP_SESSIONS_MAX} at once) → merge into ${where} → 2-reviewer review (Opus 5.5 high) → fix → merge, then auto mode turns off.`)) return
+  if (!window.confirm(`Run one auto loop on ${p.key} over ${keys.join(', ')}?\n\nImplement (Opus 5.6 high, each in its own session, ${STEP_SESSIONS_MAX} at once) → merge into ${where} → 2-reviewer review (Opus 5.6 high) → fix → merge, then auto mode turns off.`)) return
   // No picks → no list: the loop takes whatever the AFK frontier is when it starts.
   await runLoop(p, pickedFrontier.value.length ? keys : undefined).catch(() => {})
   picked.value = new Set()

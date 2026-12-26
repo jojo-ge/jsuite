@@ -102,15 +102,15 @@ const phaseText = computed(() => {
   }
   if ((a.phase === 'merging' || a.phase === 'merging-fixes' || a.phase === 'arch-merging') && a.mergeDispatchedAt && !a.mergeReportedAt) {
     const n = a.prs.length
-    if (a.gateSweep && a.endSweep) return "Gate sweep on Sonnet 5.5 high — the run ends on a tip only a light check passed, so the codebase's full gate runs once on it before the run ships; the run ends when the sweep reports back."
-    if (a.gateSweep) return "Gate sweep on Sonnet 5.5 high — the review filed nothing to fix, so the codebase's full gate runs once on the reviewed tip before the run ships; moves on when the sweep reports back."
+    if (a.gateSweep && a.endSweep) return "Gate sweep on Sonnet 5.6 high — the run ends on a tip only a light check passed, so the codebase's full gate runs once on it before the run ships; the run ends when the sweep reports back."
+    if (a.gateSweep) return "Gate sweep on Sonnet 5.6 high — the review filed nothing to fix, so the codebase's full gate runs once on the reviewed tip before the run ships; moves on when the sweep reports back."
     const check =
       a.mergeVerify === 'light'
         ? "a light check of the merged tip (lint, typecheck, the PRs' own tests — the full gate runs at a later merge)"
         : a.mergeVerify === 'failed'
           ? 'only the suites that failed on the red tip, plus lint and typecheck (the full gate runs at a later merge)'
           : "the codebase's full gate on the merged tip"
-    return `Merge sweep on Sonnet 5.5 high — landing ${n} ${a.phase === 'arch-merging' ? 'architectural fix ' : a.phase === 'merging-fixes' ? 'fix ' : ''}PR${n === 1 ? '' : 's'}, then ${check}; moves on when the sweep reports back.`
+    return `Merge sweep on Sonnet 5.6 high — landing ${n} ${a.phase === 'arch-merging' ? 'architectural fix ' : a.phase === 'merging-fixes' ? 'fix ' : ''}PR${n === 1 ? '' : 's'}, then ${check}; moves on when the sweep reports back.`
   }
   const o = effectiveOrchestration(a)
   const model = PLAN_MODELS[o.model].label
@@ -167,10 +167,10 @@ const phaseText = computed(() => {
         return `${planStepNo.value}: implementing ${n} ticket${n === 1 ? '' : 's'}, each as its own agent${q && (q.waiting.length || n > q.slots) ? ` — ${queueText(q)}` : ''}${a.lastSliceDoc ? ` — every session read ${a.lastSliceDoc} first` : ''}.`
       }
       case 'slice-reporting':
-        return `${planStepNo.value}: an Opus 5.5 session is writing the slice report — facts only, what the last slice built and decided — for this step's agents to read first.`
+        return `${planStepNo.value}: an Opus 5.6 session is writing the slice report — facts only, what the last slice built and decided — for this step's agents to read first.`
       case 'arch-reviewing':
         return a.reviewKey
-          ? `${planStepNo.value}: the architectural & technical reviewer (${reviewStep.value?.review.arch ? runnerLabel(reviewStep.value.review.arch) : 'Opus 5.5 high'}) is reading the changes since this step's checkpoint; its architectural findings come back as tickets, then get fixed and merged before the regular reviewers run.`
+          ? `${planStepNo.value}: the architectural & technical reviewer (${reviewStep.value?.review.arch ? runnerLabel(reviewStep.value.review.arch) : 'Opus 5.6 high'}) is reading the changes since this step's checkpoint; its architectural findings come back as tickets, then get fixed and merged before the regular reviewers run.`
           : `${planStepNo.value}: starting the architectural review of the changes since this step's checkpoint.`
       case 'arch-fixing':
         return `${planStepNo.value}: fixing ${a.fixTickets.length} architectural finding${a.fixTickets.length === 1 ? '' : 's'} — mandatory — before the regular reviewers run.`
@@ -178,7 +178,7 @@ const phaseText = computed(() => {
         return `${planStepNo.value}: merge sweep landing the architectural fixes; then the regular reviewers read the result.`
       case 'reviewing':
         return a.reviewKey
-          ? `${planStepNo.value}: ${reviewers.value} reviewers (${reviewStep.value ? runnerLabel({ model: reviewStep.value.review.model, effort: reviewStep.value.review.effort }) : 'Opus 5.5 medium'}) are reading the changes since this step's checkpoint${a.archReviewKey ? ', architectural fixes included' : ''}; findings they all raise come back as tickets, then get fixed and merged.`
+          ? `${planStepNo.value}: ${reviewers.value} reviewers (${reviewStep.value ? runnerLabel({ model: reviewStep.value.review.model, effort: reviewStep.value.review.effort }) : 'Opus 5.6 medium'}) are reading the changes since this step's checkpoint${a.archReviewKey ? ', architectural fixes included' : ''}; findings they all raise come back as tickets, then get fixed and merged.`
           : `${planStepNo.value}: starting a review of the changes since this step's checkpoint.`
       case 'gate': {
         const note = plan.value.steps[a.cursor]?.note
@@ -192,19 +192,19 @@ const phaseText = computed(() => {
     case 'implementing':
       return `Implementing ${a.tickets.length} frontier ticket${a.tickets.length === 1 ? '' : 's'} on ${model}.`
     case 'merging':
-      return `Merge sweep on Sonnet 5.5 high — landing ${a.prs.length} PR${a.prs.length === 1 ? '' : 's'}.`
+      return `Merge sweep on Sonnet 5.6 high — landing ${a.prs.length} PR${a.prs.length === 1 ? '' : 's'}.`
     case 'reviewing':
       return a.reviewKey
-        ? 'Two Opus 5.5 reviewers are reading this loop\'s changes; agreed findings come back as tickets.'
+        ? 'Two Opus 5.6 reviewers are reading this loop\'s changes; agreed findings come back as tickets.'
         : 'Starting a review of this loop\'s changes.'
     case 'fixing':
       return `Fixing ${findings} finding${findings === 1 ? '' : 's'} both reviewers agreed on${strayText}.`
     case 'merging-fixes':
-      return `Merge sweep on Sonnet 5.5 high — landing ${a.prs.length} fix PR${a.prs.length === 1 ? '' : 's'}.`
+      return `Merge sweep on Sonnet 5.6 high — landing ${a.prs.length} fix PR${a.prs.length === 1 ? '' : 's'}.`
     case 'reporting':
       return a.reportedAt
         ? `Outcome report ${a.reportDoc} is in — finishing up.`
-        : `Every ticket is finished. An Opus 5.5 session is writing the project's outcome report (≤${OUTCOME_WORD_LIMIT} words: what was built and how it works).`
+        : `Every ticket is finished. An Opus 5.6 session is writing the project's outcome report (≤${OUTCOME_WORD_LIMIT} words: what was built and how it works).`
   }
   return ''
 })

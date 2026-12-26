@@ -31,7 +31,7 @@ beforeAll(async () => {
   vi.stubGlobal('herdrAgents', async () => new Set())
   vi.stubGlobal('planReadyPrompt', (_s: unknown, p: Project) => `ready ${p.key}`)
   vi.stubGlobal('dispatchProjectSession', dispatch)
-  vi.stubGlobal('PLANREADY_MODEL', 'claude-opus-5-5')
+  vi.stubGlobal('PLANREADY_MODEL', 'claude-opus-5-6')
   vi.stubGlobal('PLANREADY_EFFORT', 'medium')
   ready = await import('../server/utils/planReady')
   copy = await import('../server/utils/planningCopy')

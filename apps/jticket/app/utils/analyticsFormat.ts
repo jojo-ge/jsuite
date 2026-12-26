@@ -41,7 +41,7 @@ export function fmtWhen(iso: string | null | undefined): string {
   return Number.isFinite(d.getTime()) ? d.toLocaleString(LOCALE, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '–'
 }
 
-/** Short model names for tables: claude-opus-5-5 → Opus 5.5. */
+/** Short model names for tables: claude-opus-5-6 → Opus 5.6. */
 export function shortModel(id: string): string {
   const m = /^claude-(fable|mythos|opus|sonnet|haiku)-(\d+)(?:-(\d+))?/.exec(id)
   if (!m) return id || '–'

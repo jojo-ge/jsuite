@@ -61,7 +61,7 @@ describe('parseTranscript', () => {
     expect(t.toolCalls[0]!.resultText).toContain('Test Files')
     // Three streamed lines of one message count once.
     expect(t.usage).toEqual([
-      { model: 'claude-opus-5-5', messages: 2, input: 15, cacheWrite5m: 0, cacheWrite1h: 1000, cacheWriteOther: 0, cacheRead: 5000, output: 220, thinking: 50 },
+      { model: 'claude-opus-5-6', messages: 2, input: 15, cacheWrite5m: 0, cacheWrite1h: 1000, cacheWriteOther: 0, cacheRead: 5000, output: 220, thinking: 50 },
     ])
     expect(t.badLines).toBe(0)
   })
@@ -146,7 +146,7 @@ describe('readTranscript + subagents', () => {
     expect(report.subagents[0]).toMatchObject({ firstEditAt: T(10), edits: 1 })
     expect(report.subagents[0]!.verification).toMatchObject({ count: 1, filtered: 1, whole: 0, wallMs: 10_000 })
     // Orchestrator (Fable) + subagents (Opus), summed by model.
-    expect(report.totalCost.lines.map((l) => l.model).sort()).toEqual(['claude-fable-5-2', 'claude-opus-5-5'])
+    expect(report.totalCost.lines.map((l) => l.model).sort()).toEqual(['claude-fable-5-2', 'claude-opus-5-6'])
     expect(report.totalCost.usd).toBeCloseTo(report.session.cost.usd + report.subagents.reduce((a, s) => a + s.cost.usd, 0), 10)
     // Two implementers overlapped (6s → 100s), the spec check ran alone.
     expect(report.concurrency.max).toBe(2)
@@ -398,13 +398,13 @@ describe('classifySubagent / concurrencyOf', () => {
 
 describe('pricing', () => {
   it('matches dated and suffixed ids by prefix', () => {
-    expect(priceFor('claude-opus-5-5-20260401')).toEqual(DEFAULT_PRICES['claude-opus-5-5'])
+    expect(priceFor('claude-opus-5-6-20260401')).toEqual(DEFAULT_PRICES['claude-opus-5-6'])
     expect(priceFor('claude-opus-5')).toEqual(DEFAULT_PRICES['claude-opus-5'])
-    expect(priceFor('claude-opus-5-5[1m]')).toEqual(DEFAULT_PRICES['claude-opus-5-5'])
+    expect(priceFor('claude-opus-5-6[1m]')).toEqual(DEFAULT_PRICES['claude-opus-5-6'])
     expect(priceFor('gpt-x')).toBeNull()
   })
   it('prices cache writes by TTL', () => {
-    const u = { model: 'claude-sonnet-5-5', messages: 1, input: 0, cacheWrite5m: 1_000_000, cacheWrite1h: 1_000_000, cacheWriteOther: 0, cacheRead: 0, output: 0, thinking: 0 }
+    const u = { model: 'claude-sonnet-5-6', messages: 1, input: 0, cacheWrite5m: 1_000_000, cacheWrite1h: 1_000_000, cacheWriteOther: 0, cacheRead: 0, output: 0, thinking: 0 }
     expect(priceUsage(u).usd).toBeCloseTo(2 * 1.25 + 2 * 2, 9)
   })
 })

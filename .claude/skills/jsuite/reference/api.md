@@ -75,7 +75,7 @@ and the Pull requests tab): `POST /api/projects/:id/integration-branch
 branch it was cut from; `''` = the default branch, also settable with
 `PATCH /api/projects/:id {integrationBase}`). The cut is git in the main clone
 and checks the branch out nowhere; `connect` also dispatches the
-`worktree:connect` session (Sonnet 5.5, `JTICKET_CONNECT_MODEL`) that puts it where the codebase's worktree guide and
+`worktree:connect` session (Sonnet 5.6, `JTICKET_CONNECT_MODEL`) that puts it where the codebase's worktree guide and
 the project's variables say (left out, it connects — only `connect: false`
 skips it) — it never fails the cut, and the answer's `connect` is
 `{dispatched, why, agent}`;
@@ -297,7 +297,7 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
   on its upstream build (the node's `stackOn` is set) — through the cut the
   integration-branch route uses (`server/utils/integrationCut.ts`); a build
   that has a branch keeps it, a stacked build whose upstream has none is
-  skipped with why. Then one Opus 5.5 medium session (prompt kind
+  skipped with why. Then one Opus 5.6 medium session (prompt kind
   `ticketplan:ready`, overridable; `JTICKET_PLANREADY_MODEL`/`_EFFORT`; ledger
   role `plan-ready`) does the rest through:
   - `GET …/ready[?slotVar=&slots=1,2]` → `{plan, ready, decisions, adrBuilds,
@@ -373,7 +373,7 @@ in `pricing.ts`, overridable at `.data/jticket/pricing.json`).
 **Done and the retro.** `POST /api/projects/:id/done {retro?}` stamps
 `project.doneAt` (the explicit Done mark — a marked project is done whatever
 its tickets say; 409 for a TODO list or a project in auto mode) and, unless
-`retro: false`, launches the retro: one Opus 5.5 session on the global
+`retro: false`, launches the retro: one Opus 5.6 session on the global
 `/retro` skill (prompt kind `retro`) that reads the project's sessions through
 the harness capture below and answers with
 `POST /api/projects/:id/retro/findings {summary?, findings: [{category,
@@ -548,13 +548,13 @@ plan?, continue?}`:
 - `continue: true` — pass the gate step in progress (409 when auto is off).
 - `enabled: false` — stop; "Stop at the end of next loop" sets `stopRequested`.
 
-Each loop: dispatch the AFK frontier on Opus 5.5 high, each ticket in its own
+Each loop: dispatch the AFK frontier on Opus 5.6 high, each ticket in its own
 session, at most 4 at once (`STEP_SESSIONS_MAX` — the rest queue in key order
 and start as sessions free; `soloQueue`; `/jimplement`, local PRs) —
 or, in **orchestrated** mode (`project.auto.orchestration`), one Fable 5.2
-`/jorchestrate` session per phase working tickets through Opus 5.5 subagents
+`/jorchestrate` session per phase working tickets through Opus 5.6 subagents
 in pooled worktrees — wait for every ticket (finished with no PR → look twice
-more, 20s apart, then skip the merge) → merge sweep on Sonnet 5.5 high (`JTICKET_MERGE_MODEL`/`_EFFORT`) — only the PRs
+more, 20s apart, then skip the merge) → merge sweep on Sonnet 5.6 high (`JTICKET_MERGE_MODEL`/`_EFFORT`) — only the PRs
 it was handed; a conflicted one rebased in a scratch worktree, never the main
 checkout; a refused call never re-run; a PR with no commit its base lacks
 closed as a no-op (`POST /api/prs/:id/merge` → `noop: true`) — which then runs
@@ -577,7 +577,7 @@ run builds on the tip — at most `TIP_FIX_ROUNDS_MAX` = 2 rounds, then the
 pause `tip-red`; a sweep silent past `MERGE_STALL_MS` pauses `phase-stalled`,
 and Retry step applies a report that landed meanwhile, or sweeps again even
 over PRs that all landed — the step never finishes without a report) →
-2-reviewer consensus review on Opus 5.5 high (`reviewers: 2, consensus:
+2-reviewer consensus review on Opus 5.6 high (`reviewers: 2, consensus:
 {projectKey, loop}`; `AUTO_REVIEW_RUNNER`) → implement (3 at once) + merge the
 agreed findings → next loop.
 
@@ -588,8 +588,8 @@ AFK ticket — `finalReviewDue`), the engine reviews the integration branch
 against its base: where the branch's own work starts, the slice base for a
 stacked build (`integrationBaseSha`, off `integrationDiffBase`). It is a run
 plan's review step with the architecture pass on (`FINAL_REVIEW`,
-`FINAL_REVIEWERS`: one architectural & technical reviewer on Opus 5.5 high,
-then 2 reviewers on Opus 5.5 medium; both `consensus: {projectKey, loop}`
+`FINAL_REVIEWERS`: one architectural & technical reviewer on Opus 5.6 high,
+then 2 reviewers on Opus 5.6 medium; both `consensus: {projectKey, loop}`
 reviews titled `PROJ-n · final review …`), on the phases `arch-reviewing` →
 `arch-fixing` → `arch-merging` → `reviewing` → `fixing` → `merging-fixes`
 with `project.auto.final` = `{base, after: 'plan'|'loop', report, startedAt}`
@@ -615,7 +615,7 @@ and a graph briefing reads it for every upstream build (`finalReview` on its
 facts).
 
 With no open
-ticket left, a last Opus 5.5 session writes the ≤500-word `outcome`-labelled
+ticket left, a last Opus 5.6 session writes the ≤500-word `outcome`-labelled
 doc and reports back via `POST …/auto/outcome-report {doc}`; then auto turns off.
 
 Orchestrator endpoints: `GET …/auto/queue?orchestrator=n` (409 unless an
@@ -672,7 +672,7 @@ step) and on a shared project's peer side.
 
 Steps: **implement** (3-step wizard: pick tickets → who runs each → confirm).
 Each ticket runs as its own `/jimplement` agent — `--model`/`--effort` from the
-step's `dispatch` (Opus 5.5 high by default) or the ticket's `runners[key]` —
+step's `dispatch` (Opus 5.6 high by default) or the ticket's `runners[key]` —
 unless in an orchestrator group (`step.groups`): then a Fable 5.2
 `/jorchestrate` session works that group through subagents on the step's
 model/effort or the group's own (`step.groupRunners`), under its own budget.
@@ -692,14 +692,14 @@ or any earlier step): optionally an architectural & technical pass first
 `/jarch-review` skill; its `architecture` findings become mandatory fix
 tickets, `technical` ones advisory HITL tickets) — phases `arch-reviewing` →
 `arch-fixing` → `arch-merging` — then the 2–4 reviewer consensus review
-(`step.review.model`/`effort`, Opus 5.5 medium by default; the review gets
+(`step.review.model`/`effort`, Opus 5.6 medium by default; the review gets
 `context.review` = the arch review so its reviewers read it first), whose
 agreed findings are fixed and merged inside the step. **gate** waits for
 `{continue: true}`.
 
 Slice reports: before every implement step after the plan's first, when the
 tip moved since the last one, the engine enters `slice-reporting` — one
-Opus 5.5 medium `/jslice-report` session (`server/utils/sliceReport.ts`)
+Opus 5.6 medium `/jslice-report` session (`server/utils/sliceReport.ts`)
 writes a facts-only ≤300-word `slice`-labelled doc and reports back via
 `POST …/auto/slice-report {doc}` (409 when none is awaited; a doc with no project is linked to this one, another project's is a 400; the doc gets `slice` and `slice:step-<n>`); every hand-off,
 claim prompt and review of that step opens with "read DOC-n first"
@@ -772,7 +772,7 @@ the project has its PR, or when another project already reviews that one).
 `POST /api/projects/:id/reviews {reviewers?}` is Start /
 Rerun review (`startPrReview` in `server/utils/prReview.ts`): the head is
 re-fetched and one agreement review of the PR's diff starts — 2–4 reviewers
-(default 3) on Opus 5.5 high, `verify: true`; 409 while the last one is still
+(default 3) on Opus 5.6 high, `verify: true`; 409 while the last one is still
 `reviewing`/`triaging` (retry a stuck reviewer with `…/reviews/:key/action`).
 State `project.prReview` = `{pr, runs}` — one run per review started (`n`,
 `status: running|done|stopped`, `headSha`, `reviewKey`, `verdict?`), settled
@@ -817,7 +817,7 @@ one run per review started (`n`, `status`, `reviewKey`, `verdict?`, `drafts`,
 `builds` — the ticket plan's size then, `startedAt`, `endedAt`).
 - `POST /api/projects/:id/reviews {reviewers?}` on a plan — the Ticket plan
   tab's (and the Review tab's) Start / Rerun review (`startPlanReview`): 2–4
-  reviewers (default 3) on Opus 5.5 high, `agreement: {loop}`, `verify: true`,
+  reviewers (default 3) on Opus 5.6 high, `agreement: {loop}`, `verify: true`,
   `subject: {kind: 'plan', projectKey}`, `project` = the plan — no branch, PR,
   base, worktree or head sha. 409 while the last review is still out, while a
   session is drafting the ticket plan, on the peer side of a share, for a plan
@@ -872,7 +872,7 @@ this" ticket. Sessions are ledgered with role `research`.
 
 **Run research**: `POST /api/projects/:id/research-run` with no body takes
 every ticket open now (`researchRunPick`) and works them on `/jresearch`, 4 at
-once on Opus 5.5 high (`JTICKET_RESEARCH_MODEL`/`_EFFORT`), the rest queued in
+once on Opus 5.6 high (`JTICKET_RESEARCH_MODEL`/`_EFFORT`), the rest queued in
 key order — auto mode with `queue: 'research'` (`startResearch` in
 `server/utils/researchRun.ts`, over the shared `startQueue` in
 `server/utils/queueRun.ts`; `startQueueRun` and `researchStep` in
@@ -920,7 +920,7 @@ missing: [{key, title, why: open|never-run|no-findings}], sources: [{ticketId,
 ticketKey, title, status, buildKey, copy: {ticketKey, …}, doc: {docKey, url} |
 null}], model, effort, blocker, running, records}` (`outcomeConfirmation`,
 `app/utils/researchOutcome.ts`). `POST …/outcome {confirm: true}` (400
-without it) dispatches one session — prompt kind `research:outcome`, Opus 5.5
+without it) dispatches one session — prompt kind `research:outcome`, Opus 5.6
 high (`JTICKET_RESEARCH_OUTCOME_MODEL`/`_EFFORT`), role `research-outcome` —
 409 (`outcomeBlocker`) for another type, no repo, a share's other side, a run
 on, a session already out, no instruction, no findings document. The session
@@ -1335,7 +1335,7 @@ as tickets, Post to PR) goes through the project's routes,
 `/api/projects/:id/reviews/:key/{action,tickets,pr-comments}` (above), which
 404 a review that isn't the project's. The room page is `/reviews/<key>`
 (`/r/<key>` alias) and uses those routes too. Models: reviewers and agreement consensus
-`claude-opus-5-5` (`JREVIEW_MODEL`), consensus `claude-sonnet-5-5` at high effort
+`claude-opus-5-6` (`JREVIEW_MODEL`), consensus `claude-sonnet-5-6` at high effort
 (`JREVIEW_CONSENSUS_MODEL`/`_EFFORT`). Watcher `server/plugins/reviewWatcher.ts` (off in
 a sandbox without `--engines`): polls the document pool for the pre-assigned
 report keys, dispatches triage/consensus when every reviewer is in, closes the

@@ -7,7 +7,7 @@
 // run (what the outcome will be missing), the build tickets its questions were
 // copied up from (which the session amends from the findings), the model —
 // and only on confirm is
-// ONE session dispatched (prompt kind `research:outcome`, Opus 5.5 high). It
+// ONE session dispatched (prompt kind `research:outcome`, Opus 5.6 high). It
 // reads the brief, the instruction and every findings document with their
 // sources, does what the instruction asks (a summary document, a PRD, a plan
 // project, a build project with tickets, anything) and reports back what it

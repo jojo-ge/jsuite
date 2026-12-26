@@ -21,7 +21,7 @@ const save = () => writeFileSync(statePath, JSON.stringify(s))
 const ok = (result) => { process.stdout.write(JSON.stringify({ result })); process.exit(0) }
 const fail = (code, message) => { process.stderr.write(JSON.stringify({ error: { code, message } })); process.exit(1) }
 const agent = () => ({ name: 'pj-1', agent: 'claude', agent_status: s.status })
-const box = (input) => `${s.transcript ?? ''}\n${'─'.repeat(40)}\n❯ ${input}\n${'─'.repeat(40)}\n  Opus 5.5:high`
+const box = (input) => `${s.transcript ?? ''}\n${'─'.repeat(40)}\n❯ ${input}\n${'─'.repeat(40)}\n  Opus 5.6:high`
 
 if (cmd === '--version') { process.stdout.write('herdr 0.9.1'); process.exit(0) }
 

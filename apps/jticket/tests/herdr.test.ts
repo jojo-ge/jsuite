@@ -35,7 +35,7 @@ const sent = (sub: string) => calls().filter((c) => c[0] === 'agent' && c[1] ===
 const state = () => JSON.parse(readFileSync(STATE, 'utf8'))
 
 const RULE = '─'.repeat(84)
-const screenWith = (input: string) => `✻ Churned for 11m 59s\n\n${RULE}\n❯ ${input}\n${RULE}\n  Opus 5.5:high\n  ~/code/jsuite · master\n`
+const screenWith = (input: string) => `✻ Churned for 11m 59s\n\n${RULE}\n❯ ${input}\n${RULE}\n  Opus 5.6:high\n  ~/code/jsuite · master\n`
 
 describe('readInputBox', () => {
   it('reads the text sitting in claude’s input', () => {

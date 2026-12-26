@@ -233,7 +233,7 @@ describe('runSetupView — a run', () => {
 describe('the final review after the last step', () => {
   it('a plan that implements anything shows the engine\'s whole-branch review after its last step', () => {
     const v = view(five(), fiveTickets())
-    expect(v.final).toMatchObject({ state: 'todo', stateLabel: '', title: 'Final review · whole branch', reviewers: 2, runnerText: 'Opus 5.5 medium', archText: 'Opus 5.5 high' })
+    expect(v.final).toMatchObject({ state: 'todo', stateLabel: '', title: 'Final review · whole branch', reviewers: 2, runnerText: 'Opus 5.6 medium', archText: 'Opus 5.6 high' })
     expect(v.final!.line).toMatch(/engine, not the plan/)
   })
   it('a plan with no implement step has none', () => {

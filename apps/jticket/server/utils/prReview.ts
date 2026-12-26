@@ -267,7 +267,7 @@ const startsInFlight = new Set<string>()
 /**
  * The Review tab's Start / Rerun review on a PR review project (POST
  * /api/projects/:id/reviews): re-fetch the PR head, then start ONE agreement
- * review of its diff — `reviewers` (2…4, default 3) on Opus 5.5, every agreed
+ * review of its diff — `reviewers` (2…4, default 3) on Opus 5.6, every agreed
  * finding adversarially verified. The consensus session hands the findings,
  * the verdict and the summary back; the server files the findings on this
  * project as record-only tickets (a rerun matches the open ones).

@@ -97,7 +97,7 @@ async function copy() {
         </template>
         <template v-else>
           <UButton v-if="findings.length" icon="i-lucide-clipboard" color="neutral" variant="ghost" size="sm" @click="copy">Copy</UButton>
-          <UTooltip :text="blocker || 'One Opus 5.5 session on /retro reads the sessions jTicket ran for this project and reports its findings here. It changes no files.'">
+          <UTooltip :text="blocker || 'One Opus 5.6 session on /retro reads the sessions jTicket ran for this project and reports its findings here. It changes no files.'">
             <UButton icon="i-lucide-history" color="primary" variant="soft" size="sm" :loading="busy === 'retro'" :disabled="!!blocker || !!busy" @click="rerun">
               {{ retro?.reportedAt ? 'Rerun retro' : 'Run retro' }}
             </UButton>

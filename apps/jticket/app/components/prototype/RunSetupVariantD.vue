@@ -621,7 +621,7 @@ const cardMeta = (s: PlanStep) => {
   Slice reports: an engine transition before every implement step after the
   first (tip moved since the last report → one session writes a `slice`-
   labelled doc from the diff, resolutions and review reports, under the rules
-  above, on Opus 5.5 at medium effort — a REPORT_MODEL/effort pin in
+  above, on Opus 5.6 at medium effort — a REPORT_MODEL/effort pin in
   server/utils/models.ts), the doc key prepended to that step's hand-offs and claim prompts and
   to the next review's reviewers; the outcome report then synthesises the
   slice reports.

@@ -5,16 +5,16 @@
 // One loop:
 //
 //   implementing   the AFK frontier, snapshotted at loop start, each ticket
-//                  in a session of its own (Opus 5.5 high) — at most
+//                  in a session of its own (Opus 5.6 high) — at most
 //                  STEP_SESSIONS_MAX at once, the rest queued in key order and
 //                  started as sessions free; waits until all are finished.
 //                  Finished with no PR in sight, it looks again twice, 20s
 //                  apart, before deciding there is nothing to merge — an agent
 //                  may still be opening one
-//   merging        the merge sweep over those tickets' local PRs (Sonnet 5.5 high);
+//   merging        the merge sweep over those tickets' local PRs (Sonnet 5.6 high);
 //                  waits for the sweep to report back (POST …/auto/merge-report),
 //                  then moves on if every PR landed, or pauses if any didn't
-//   reviewing      a 2-reviewer consensus review (Opus 5.5 high) over this
+//   reviewing      a 2-reviewer consensus review (Opus 5.6 high) over this
 //                  loop's diff (baseSha...integration tip); its consensus
 //                  session files the findings BOTH reviewers raised as
 //                  tickets here

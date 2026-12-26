@@ -29,7 +29,7 @@ beforeAll(async () => {
   vi.stubGlobal('captureHarness', capture)
   vi.stubGlobal('retroPrompt', (_store: unknown, p: Project) => `/retro ${p.key}`)
   vi.stubGlobal('dispatchProjectSession', dispatch)
-  vi.stubGlobal('RETRO_MODEL', 'claude-opus-5-5')
+  vi.stubGlobal('RETRO_MODEL', 'claude-opus-5-6')
   vi.stubGlobal('RETRO_EFFORT', 'high')
   retro = await import('../server/utils/projectRetro')
 })
@@ -79,7 +79,7 @@ describe('Mark done', () => {
     expect(stored().retro?.running).toMatchObject({ agent: 'retro-PROJ-1', paneId: 'pane-1', sessionId: 'sess-1' })
     expect(res.project.retro?.running?.agent).toBe('retro-PROJ-1')
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ key: 'PROJ-1' }), 'retro', '/retro PROJ-1', {
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       effort: 'high',
       session: { role: 'retro' },
     })

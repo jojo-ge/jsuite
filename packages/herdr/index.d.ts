@@ -101,7 +101,7 @@ export function focusHerdrWindow(): Promise<boolean>
  * startup screen, or a prompt that never starts, throws HerdrError with the
  * pane's screen in the message. Blocks for seconds (up to a couple of minutes
  * worst case) — a slow button, not fire-and-forget. `opts.args` are extra CLI
- * args for the claude binary itself (e.g. ['--model', 'claude-opus-5-5']).
+ * args for the claude binary itself (e.g. ['--model', 'claude-opus-5-6']).
  */
 export function startClaudeIn(
   paneId: string,

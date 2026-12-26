@@ -254,7 +254,7 @@ const script = computed(() =>
           <!-- review / gate / merge -->
           <div v-else-if="selected.kind === 'review'" class="mt-3 flex flex-col gap-2 text-sm">
             <USelect v-model="selected.reviewers" :items="[1, 2, 3, 4].map((n) => ({ label: `${n} reviewer${n > 1 ? 's' : ''}`, value: n }))" size="sm" class="w-40" :disabled="d.locked(selectedIndex)" />
-            <p class="text-xs text-muted">Opus 5.5 reviewers read the changes since the last checkpoint; findings they all raise become tickets, fixed and merged inside this step.</p>
+            <p class="text-xs text-muted">Opus 5.6 reviewers read the changes since the last checkpoint; findings they all raise become tickets, fixed and merged inside this step.</p>
           </div>
           <div v-else-if="selected.kind === 'gate'" class="mt-3 flex flex-col gap-2 text-sm">
             <UInput v-model="selected.note" size="sm" placeholder="What to check before continuing" class="max-w-md" :disabled="d.locked(selectedIndex)" />

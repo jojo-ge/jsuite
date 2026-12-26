@@ -38,7 +38,7 @@ describe('layoutRunPlan — a horizontal pipeline', () => {
       expect(f.y).toBe(l.spineY)
       expect(f.x2 - f.x1).toBe(GRAPH.gap)
     }
-    expect(l.nodes.map((n) => n.summary)).toEqual(['1 own agent', 'lands the open PRs, then a light check of the tip', '2 reviewers · Opus 5.5 medium', 'check staging'])
+    expect(l.nodes.map((n) => n.summary)).toEqual(['1 own agent', 'lands the open PRs, then a light check of the tip', '2 reviewers · Opus 5.6 medium', 'check staging'])
     // Implement columns are wider than the single-node steps.
     expect(l.nodes[0]!.w).toBe(GRAPH.implW)
     expect(l.nodes[1]!.w).toBe(GRAPH.mergeW)
@@ -56,14 +56,14 @@ describe('layoutRunPlan — a horizontal pipeline', () => {
     const l = layoutRunPlan(plan(step), info(['T-1', 'T-2', 'T-3', 'T-4', 'T-5'], { 'T-4': { hitl: true } }), run)
     const node = l.nodes[0]!
     expect(l.boxes.map((b) => [b.group, b.label, b.tickets, b.queueY])).toEqual([
-      [0, 'Orchestrator 1 · Sonnet 5.5 low', ['T-3', 'T-4', 'T-5'], null],
+      [0, 'Orchestrator 1 · Sonnet 5.6 low', ['T-3', 'T-4', 'T-5'], null],
       [null, 'Own agents', ['T-1', 'T-2'], null],
     ])
-    expect(l.tickets.find((t) => t.key === 'T-1')).toMatchObject({ group: null, order: 1, queued: false, runner: 'Opus 5.5 high' })
+    expect(l.tickets.find((t) => t.key === 'T-1')).toMatchObject({ group: null, order: 1, queued: false, runner: 'Opus 5.6 high' })
     expect(l.tickets.find((t) => t.key === 'T-2')).toMatchObject({ group: null, order: 2, queued: false, runner: 'Haiku 5.5 low' })
-    expect(l.tickets.find((t) => t.key === 'T-3')).toMatchObject({ group: 0, order: null, queued: false, runner: 'Sonnet 5.5 low' })
+    expect(l.tickets.find((t) => t.key === 'T-3')).toMatchObject({ group: 0, order: null, queued: false, runner: 'Sonnet 5.6 low' })
     expect(l.tickets.find((t) => t.key === 'T-4')).toMatchObject({ group: 0, hitl: true })
-    expect(l.tickets.find((t) => t.key === 'T-5')).toMatchObject({ group: 0, runner: 'Sonnet 5.5 low' })
+    expect(l.tickets.find((t) => t.key === 'T-5')).toMatchObject({ group: 0, runner: 'Sonnet 5.6 low' })
     expect(node.summary).toBe('2 own agents · 1 orchestrator')
     // Boxes sit under the node, stacked without overlap, inside the column; every card inside its box.
     let last = node.y + node.h
@@ -202,7 +202,7 @@ describe('layoutRunPlan — the engine\'s final review', () => {
     expect(f.x).toBeGreaterThan(l.nodes[2]!.x + l.nodes[2]!.w)
     expect(l.end.x).toBeGreaterThan(f.x + f.w)
     expect(f.y + f.h / 2).toBe(l.spineY)
-    expect(f.summary).toBe('2 reviewers · Opus 5.5 medium · arch pass first (Opus 5.5 high)')
+    expect(f.summary).toBe('2 reviewers · Opus 5.6 medium · arch pass first (Opus 5.6 high)')
     // Into each step, into the final review, into End.
     expect(l.flows.map((x) => x.to)).toEqual([0, 1, 2, 3, 4])
     expect(l.flows.at(-1)).toMatchObject({ from: 3, to: 4, x1: f.x + f.w })

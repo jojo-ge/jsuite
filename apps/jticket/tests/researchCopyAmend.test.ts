@@ -36,7 +36,7 @@ beforeAll(async () => {
   vi.stubGlobal('invalidateHerdrState', () => {})
   vi.stubGlobal('researchOutcomePrompt', prompt)
   vi.stubGlobal('dispatchProjectSession', dispatch)
-  vi.stubGlobal('RESEARCH_OUTCOME_MODEL', 'claude-opus-5-5')
+  vi.stubGlobal('RESEARCH_OUTCOME_MODEL', 'claude-opus-5-6')
   vi.stubGlobal('RESEARCH_OUTCOME_EFFORT', 'high')
   outcome = await import('../server/utils/researchOutcome')
 })

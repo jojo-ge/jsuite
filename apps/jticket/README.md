@@ -413,7 +413,7 @@ makes one from a primed conversation with `/to-jresearch`, or with
 - **Follow-ups**: `POST /api/tickets {title, followUpOf: "TICK-n"}` files a
   `research:follow-up` ticket on the same project. It waits for the next run.
 - **Run research** (`POST /api/projects/:id/research-run`) runs every ticket
-  open at that moment, 4 at once on Opus 5.5 high, the rest queued. It is auto
+  open at that moment, 4 at once on Opus 5.6 high, the rest queued. It is auto
   mode with `queue: 'research'`, on the loop's queue and watchdog; the set is frozen
   and nothing follows the run.
 - **Produce outcome** (`GET`/`POST /api/projects/:id/outcome`) shows a
@@ -450,7 +450,7 @@ jTicket knows no tool by name; a setup session works each recipe out.
   records how the check authenticates by name and never a secret.
   **Discover** has the same session propose the monitors a codebase should
   have and set up the ones you pick.
-- **Run** dispatches one Opus 5.5 high session (`/jmonitor-run`) on the
+- **Run** dispatches one Opus 5.6 high session (`/jmonitor-run`) on the
   recipe. Every run is its own project of type **Monitor**: the session
   reports a status (OK, warning, alert, or could not run), a summary and its
   findings, and each finding becomes a ticket there. Findings carry a

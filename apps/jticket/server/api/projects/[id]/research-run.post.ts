@@ -3,7 +3,7 @@
 // Body: { stop?: boolean, retry?: boolean, dismiss?: boolean } — none of them
 // (or no body) starts a run; anything else in the body is a 400.
 //   (start)   every ticket open right now, each in its own /jresearch session
-//             (Opus 5.5 high; JTICKET_RESEARCH_MODEL / _EFFORT override), at
+//             (Opus 5.6 high; JTICKET_RESEARCH_MODEL / _EFFORT override), at
 //             most 4 at once, the rest queued in key order and started as
 //             sessions free. The set is fixed here: a ticket filed while the
 //             run is on waits for the next one. The run ends when every one

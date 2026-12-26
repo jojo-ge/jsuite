@@ -90,7 +90,7 @@ const doneOn = computed(() =>
             <template v-if="noRetro">{{ noRetro }}.</template>
             <template v-else-if="retroOut">A retro of this project is already running — its findings land on the Retro tab.</template>
             <template v-else>
-              One <span class="font-mono text-xs">Opus 5.5</span> session on <span class="font-mono text-xs">/retro</span> reads the sessions jTicket ran for
+              One <span class="font-mono text-xs">Opus 5.6</span> session on <span class="font-mono text-xs">/retro</span> reads the sessions jTicket ran for
               this project — what failed, what was nudged, what was read over and over — and reports what to change in the agents' environment.
               Its findings land on the Retro tab; it changes no files.
             </template>

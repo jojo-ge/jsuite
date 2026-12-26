@@ -753,16 +753,16 @@ describe('server — starting, stopping and reading a run', () => {
     expect(store.tickets[0]).toMatchObject({ status: 'done' })
   })
 
-  it('pins its sessions to Opus 5.5 high unless the environment says otherwise', async () => {
+  it('pins its sessions to Opus 5.6 high unless the environment says otherwise', async () => {
     vi.resetModules()
     vi.stubEnv('JTICKET_RESEARCH_MODEL', '')
     vi.stubEnv('JTICKET_RESEARCH_EFFORT', '')
     const plain = await import('../server/utils/models')
-    expect([plain.RESEARCH_MODEL, plain.RESEARCH_EFFORT]).toEqual(['claude-opus-5-5', 'high'])
+    expect([plain.RESEARCH_MODEL, plain.RESEARCH_EFFORT]).toEqual(['claude-opus-5-6', 'high'])
     vi.resetModules()
-    vi.stubEnv('JTICKET_RESEARCH_MODEL', 'claude-sonnet-5-5')
+    vi.stubEnv('JTICKET_RESEARCH_MODEL', 'claude-sonnet-5-6')
     vi.stubEnv('JTICKET_RESEARCH_EFFORT', 'medium')
     const pinned = await import('../server/utils/models')
-    expect([pinned.RESEARCH_MODEL, pinned.RESEARCH_EFFORT]).toEqual(['claude-sonnet-5-5', 'medium'])
+    expect([pinned.RESEARCH_MODEL, pinned.RESEARCH_EFFORT]).toEqual(['claude-sonnet-5-6', 'medium'])
   })
 })

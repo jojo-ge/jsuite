@@ -2,7 +2,7 @@
 // 'PROJ-n · worktree' tab in the project's workspace, running claude with the
 // 'worktree:connect' prompt — check the branch out in a worktree the
 // codebase's way, set it up, and POST the link back. Created --no-focus.
-// Runs on Sonnet 5.5 (CONNECT_MODEL), like the connect a cut dispatches.
+// Runs on Sonnet 5.6 (CONNECT_MODEL), like the connect a cut dispatches.
 //
 // Refused (409) until the codebase has a worktree guide: the connect prompt's
 // whole job is to follow it. The kickoff lives on codebase settings.

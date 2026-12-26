@@ -3,7 +3,7 @@
 // The rules and the stored shape are app/utils/researchOutcome.ts.
 //
 // The dispatch follows the retro's (projectRetro.ts): one session (prompt
-// kind `research:outcome`, layers applied; Opus 5.5 high; ledgered as
+// kind `research:outcome`, layers applied; Opus 5.6 high; ledgered as
 // `research-outcome`), `researchOutcomes.running` marks it out, POST
 // …/outcome/report appends its record and — when the report names that
 // session — clears the mark, DELETE …/outcome cancels it and closes the pane.

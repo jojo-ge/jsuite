@@ -84,7 +84,7 @@ describe('buildAnalytics', () => {
       prs: [pr('pr_1', 't1', 'p1', T(300), { status: 'merged', mergedAt: T(2055) }), pr('pr_2', 't2', 'p1', T(1290))],
     })
     const sessions = [
-      sessionRow({ id: 'solo-1', role: 'implement', ticketKey: 'TICK-1', projectId: 'p1', projectKey: 'PROJ-1', repo: REPO, cwd: REPO, loop: 1, model: 'claude-opus-5-5', effort: 'high', dispatchedAt: T(5) }),
+      sessionRow({ id: 'solo-1', role: 'implement', ticketKey: 'TICK-1', projectId: 'p1', projectKey: 'PROJ-1', repo: REPO, cwd: REPO, loop: 1, model: 'claude-opus-5-6', effort: 'high', dispatchedAt: T(5) }),
       sessionRow({ id: 'orch-1', role: 'orchestrate', tickets: ['TICK-2'], projectId: 'p1', projectKey: 'PROJ-1', repo: REPO, cwd: REPO, loop: 2, orchestrator: 1, model: 'claude-fable-5-2', dispatchedAt: T(899) }),
       sessionRow({ id: 'merge-1', role: 'merge', projectId: 'p1', projectKey: 'PROJ-1', repo: REPO, cwd: REPO, loop: 2, model: 'claude-sonnet-5', dispatchedAt: T(1999) }),
       sessionRow({ id: 'gone-1', role: 'implement', ticketKey: 'TICK-3', projectId: 'p1', projectKey: 'PROJ-1', repo: REPO, cwd: REPO, dispatchedAt: T(3000) }),
@@ -93,7 +93,7 @@ describe('buildAnalytics', () => {
     expect(data.ledger).toEqual({ sessions: 4, withTranscript: 3, missing: 1 })
 
     const t1 = data.tickets.find((r) => r.key === 'TICK-1')!
-    expect(t1).toMatchObject({ mode: 'solo', loop: 1, model: 'claude-opus-5-5', effort: 'high', pickedUpAt: T(0), sessionStart: T(10), firstEditAt: T(70), firstTestAt: T(100), prOpenedAt: T(300), completedAt: T(320), sessionEnd: T(600), reviewFiled: true, sessions: 1 })
+    expect(t1).toMatchObject({ mode: 'solo', loop: 1, model: 'claude-opus-5-6', effort: 'high', pickedUpAt: T(0), sessionStart: T(10), firstEditAt: T(70), firstTestAt: T(100), prOpenedAt: T(300), completedAt: T(320), sessionEnd: T(600), reviewFiled: true, sessions: 1 })
     expect(t1.phases).toMatchObject({ waitMs: 10_000, researchMs: 60_000, buildMs: 230_000, verificationMs: 70_000, toPrMs: 290_000, toCloseMs: 320_000, tailMs: 280_000, sessionMs: 590_000 })
     expect(t1.verification).toMatchObject({ count: 2, whole: 1, wholeMs: 60_000, filtered: 1, filteredMs: 10_000 })
     expect(t1.cost.usd).toBeGreaterThan(0)
@@ -244,7 +244,7 @@ describe('backfill', () => {
     const r1 = await backfillSessions(st)
     expect(r1).toMatchObject({ scanned: 3, added: 2, skipped: { known: 0, unmatched: 1, unreadable: 0 }, byRole: { implement: 1, orchestrate: 1 } })
     const rows = loadSessions()
-    expect(rows.find((s) => s.id === 'bf-impl')).toMatchObject({ role: 'implement', ticketKey: 'TICK-7', projectKey: 'PROJ-7', source: 'backfill', model: 'claude-opus-5-5', dispatchedAt: T(0) })
+    expect(rows.find((s) => s.id === 'bf-impl')).toMatchObject({ role: 'implement', ticketKey: 'TICK-7', projectKey: 'PROJ-7', source: 'backfill', model: 'claude-opus-5-6', dispatchedAt: T(0) })
     expect(rows.find((s) => s.id === 'bf-wt')).toMatchObject({ role: 'orchestrate', tickets: ['TICK-7'], cwd: '/bf/.worktrees/x', model: 'claude-fable-5-2' })
     const r2 = await backfillSessions(st)
     expect(r2).toMatchObject({ added: 0, skipped: { known: 2 } })

@@ -59,15 +59,15 @@ const pExecFile = promisify(execFile)
 // jTicket project's Review tab when it belongs to one. That watcher sweep is
 // the only one: the auto loop's cleanup leaves review tabs to it.
 
-/** Every session is pinned to Opus 5.5; JREVIEW_MODEL overrides it. */
-export const REVIEW_MODEL = process.env.JREVIEW_MODEL?.trim() || 'claude-opus-5-5'
+/** Every session is pinned to Opus 5.6; JREVIEW_MODEL overrides it. */
+export const REVIEW_MODEL = process.env.JREVIEW_MODEL?.trim() || 'claude-opus-5-6'
 
 /**
  * The consensus session only matches finished reports and files tickets —
- * Sonnet 5.5 at high effort is plenty; JREVIEW_CONSENSUS_MODEL / _EFFORT
+ * Sonnet 5.6 at high effort is plenty; JREVIEW_CONSENSUS_MODEL / _EFFORT
  * override them.
  */
-export const CONSENSUS_MODEL = process.env.JREVIEW_CONSENSUS_MODEL?.trim() || 'claude-sonnet-5-5'
+export const CONSENSUS_MODEL = process.env.JREVIEW_CONSENSUS_MODEL?.trim() || 'claude-sonnet-5-6'
 export const CONSENSUS_EFFORT = process.env.JREVIEW_CONSENSUS_EFFORT?.trim() || 'high'
 
 /** A review skill the reviewed codebase carries in its own .claude/skills. */

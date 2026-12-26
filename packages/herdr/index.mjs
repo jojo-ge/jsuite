@@ -717,7 +717,7 @@ async function submitPromptLocked(agentName, prompt) {
  * Returns the name that stuck. Holds the dispatch lock throughout and logs
  * any failure before throwing it. `opts.args` are extra CLI args for the
  * claude binary itself (herdr passes everything after `--` through) — e.g.
- * ['--model', 'claude-opus-5-5'].
+ * ['--model', 'claude-opus-5-6'].
  */
 export function startClaudeIn(paneId, name, prompt, opts = {}) {
   return withHerdrLock(async () => {

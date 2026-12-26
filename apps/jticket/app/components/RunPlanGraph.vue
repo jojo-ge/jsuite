@@ -144,7 +144,7 @@ const px = (n: number) => `${n}px`
           class="absolute flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border border-default bg-default px-1.5 py-0.5 text-[10px] text-muted shadow-sm"
           :class="sliceDocs[f.to] && 'hover:border-primary hover:text-primary'"
           :style="{ left: px((f.x1 + f.x2) / 2), top: px(f.y) }"
-          :title="`A facts-only slice report is written here (Opus 5.5 medium) and every agent in the next step reads it first${sliceDocs[f.to] ? ` — ${sliceDocs[f.to]}` : ''}`"
+          :title="`A facts-only slice report is written here (Opus 5.6 medium) and every agent in the next step reads it first${sliceDocs[f.to] ? ` — ${sliceDocs[f.to]}` : ''}`"
         >
           <UIcon name="i-lucide-file-text" class="size-3" />{{ sliceDocs[f.to] ? sliceDocs[f.to] : 'slice' }}
         </component>

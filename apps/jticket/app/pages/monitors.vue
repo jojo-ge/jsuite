@@ -5,7 +5,7 @@
 // setup session explores the codebase, works out how it reaches the thing,
 // proves the check once and writes the monitor's recipe.
 //
-// Run starts one Opus 5.5 session on the recipe. Each run is its own project
+// Run starts one Opus 5.6 session on the recipe. Each run is its own project
 // of mode 'monitor' — its findings are record-only tickets there, marked new
 // or recurring against the run before — and those projects live here, off
 // the type pages. Nothing in one is dispatched. See
@@ -162,7 +162,7 @@ const stalled = (r: MonitorRunSummary | null) => !!r && r.status === 'running' &
                   </UButton>
                   <UButton size="sm" color="neutral" variant="ghost" :loading="busy === `cancel:${m.running.project}`" @click="cancelRun(m.running)">Cancel</UButton>
                 </template>
-                <UTooltip v-else :text="m.state === 'draft' ? 'A draft has no recipe yet — set it up first' : 'One Opus 5.5 session follows the recipe, read-only, and reports into a new monitor project'">
+                <UTooltip v-else :text="m.state === 'draft' ? 'A draft has no recipe yet — set it up first' : 'One Opus 5.6 session follows the recipe, read-only, and reports into a new monitor project'">
                   <UButton size="sm" icon="i-lucide-play" :disabled="!herdrUp || m.state === 'draft'" :loading="busy === `run:${m.key}`" @click="run(m)">Run</UButton>
                 </UTooltip>
                 <UButton

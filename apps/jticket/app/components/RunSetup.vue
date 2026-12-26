@@ -812,7 +812,7 @@ async function resumeRun() {
           <div v-if="selected.took != null"><dt class="text-xs text-muted">{{ selected.state === 'done' || selected.state === 'skipped' ? 'Took' : 'Running for' }}</dt><dd class="font-medium tabular-nums">{{ minutesText(selected.took) }}</dd></div>
           <div v-if="selected.readsSlice">
             <dt class="text-xs text-muted">Reads first</dt>
-            <dd class="font-medium">the slice report <NuxtLink v-if="selected.sliceDoc" :to="`/docs/${selected.sliceDoc}`" class="font-mono text-primary hover:underline">{{ selected.sliceDoc }} ↗</NuxtLink><span v-else class="font-normal text-muted">(written just before the step, Opus 5.5 medium, facts only)</span></dd>
+            <dd class="font-medium">the slice report <NuxtLink v-if="selected.sliceDoc" :to="`/docs/${selected.sliceDoc}`" class="font-mono text-primary hover:underline">{{ selected.sliceDoc }} ↗</NuxtLink><span v-else class="font-normal text-muted">(written just before the step, Opus 5.6 medium, facts only)</span></dd>
           </div>
           <div v-if="selected.merge"><dt class="text-xs text-muted">Tip check</dt><dd class="font-medium">{{ MERGE_VERIFY_LABELS[selected.merge.level] }}</dd></div>
           <div v-if="selected.merge?.tip"><dt class="text-xs text-muted">Result</dt><dd class="font-medium" :class="selected.merge.tip.status === 'red' ? 'text-error' : selected.merge.tip.status === 'green' ? 'text-success' : ''">tip {{ selected.merge.tip.status }} · {{ SWEEP_LEVEL_LABELS[selected.merge.tip.scope] }}</dd></div>
@@ -1056,7 +1056,7 @@ async function resumeRun() {
             </UFormField>
             <p v-if="readsSliceAt(position)" class="flex items-center gap-1.5 text-xs text-muted">
               <UIcon name="i-lucide-file-text" class="size-3.5 text-primary" />
-              Every agent in this step starts by reading the slice report written just before it (Opus 5.5 medium) — the previous slice's decisions and outcomes, facts only.
+              Every agent in this step starts by reading the slice report written just before it (Opus 5.6 medium) — the previous slice's decisions and outcomes, facts only.
             </p>
             <UAlert v-if="previewProblems.length" color="error" variant="subtle" icon="i-lucide-triangle-alert" :description="previewProblems.map((p) => p.message).join(' ')" />
             <UAlert v-else color="success" variant="subtle" icon="i-lucide-check" description="This step fits the plan as it stands." />
@@ -1119,7 +1119,7 @@ async function resumeRun() {
 
         <!-- merge (edit only — adding one needs no modal) -->
         <div v-else class="flex flex-col gap-3">
-          <p class="text-sm text-muted">Lands every open PR the plan's tickets have so far on the integration branch (Sonnet 5.5 high sweep), then checks the merged tip. Skipped when there is none.</p>
+          <p class="text-sm text-muted">Lands every open PR the plan's tickets have so far on the integration branch (Sonnet 5.6 high sweep), then checks the merged tip. Skipped when there is none.</p>
           <UAlert v-if="ceiling === 'light'" color="info" variant="subtle" icon="i-lucide-feather" :description="mergeVerifyFloorNote('codebase')" />
           <UFormField v-else label="Check on the merged tip">
             <div class="grid gap-2 sm:grid-cols-2">

@@ -1,7 +1,7 @@
 // The two sessions a deploy that went out starts, in herdr, and the answer
-// that starts them: its **inspection** (one Opus 5.5 session checks what
+// that starts them: its **inspection** (one Opus 5.6 session checks what
 // production runs and works the post-deploy tickets due for it, reading only)
-// and its **release notes** (one Opus 5.5 session writes everything the
+// and its **release notes** (one Opus 5.6 session writes everything the
 // window shipped, as a doc on the Post-deploy project). The records and
 // their rules are deploys.ts and app/utils/deploys.ts; this file only
 // dispatches, marks and cancels.

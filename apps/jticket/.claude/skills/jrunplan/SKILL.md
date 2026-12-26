@@ -79,9 +79,9 @@ changes a contract others build on, whether tests exist around it.
 
 | Weight | Looks like | Runs as |
 | --- | --- | --- |
-| light | a one-file fix, a doc, a rename, a copy change, a test gap | grouped under an orchestrator — Sonnet 5.5 or Haiku 5.5, `low`/`medium` |
-| medium | a feature inside one module, a bug with a clear repro | grouped under an orchestrator on Opus 5.5 `medium`/`high`, or its own agent |
-| heavy | a new module, a migration, a cross-cutting contract change, anything with design in it | its own agent — Opus 5.5 `high` (Fable 5.2 `high` only when it needs real judgment) |
+| light | a one-file fix, a doc, a rename, a copy change, a test gap | grouped under an orchestrator — Sonnet 5.6 or Haiku 5.5, `low`/`medium` |
+| medium | a feature inside one module, a bug with a clear repro | grouped under an orchestrator on Opus 5.6 `medium`/`high`, or its own agent |
+| heavy | a new module, a migration, a cross-cutting contract change, anything with design in it | its own agent — Opus 5.6 `high` (Fable 5.2 `high` only when it needs real judgment) |
 
 Orchestrators pay off on **four or more related small or medium tickets**: one
 Fable 5.2 session shares worktree slots, runs them through subagents (2 at
@@ -397,7 +397,7 @@ and `kind`; the rest by kind:
 
 Models: `opus`, `sonnet`, `haiku`, `fable`. Efforts: `low`, `medium`,
 `high`, `xhigh`, `max`. `mode` follows the groups (any group → orchestrated).
-A step without `dispatch` runs on the run's default (Opus 5.5 high) — set it
+A step without `dispatch` runs on the run's default (Opus 5.6 high) — set it
 on every implement step instead, so the board says what you decided.
 
 ```bash

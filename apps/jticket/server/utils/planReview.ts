@@ -101,7 +101,7 @@ const startsInFlight = new Set<string>()
 /**
  * Start / Rerun review on a plan (POST /api/projects/:id/reviews — the Ticket
  * plan tab's button and the Review tab's): ONE agreement review of the plan's
- * spec and ticket plan — `reviewers` (2…4, default 3) on Opus 5.5 high, every
+ * spec and ticket plan — `reviewers` (2…4, default 3) on Opus 5.6 high, every
  * agreed finding adversarially verified, no diff. The consensus session hands
  * the findings and the verdict back; the server files them on the plan as
  * HITL decision tickets (a rerun matches the open ones). 409 while the last

@@ -37,7 +37,7 @@ beforeAll(async () => {
   vi.stubGlobal('linkState', () => ({ state: linked ? 'linked' : 'none' }))
   vi.stubGlobal('dispatchProjectSession', dispatchProjectSession)
   vi.stubGlobal('connectWorktreePrompt', (_s: Store, p: Project) => `connect ${p.key}`)
-  vi.stubGlobal('CONNECT_MODEL', 'claude-sonnet-5-5')
+  vi.stubGlobal('CONNECT_MODEL', 'claude-sonnet-5-6')
   cut = await import('../server/utils/cutConnect')
   vi.stubGlobal('connectOnSlotChange', cut.connectOnSlotChange)
 })

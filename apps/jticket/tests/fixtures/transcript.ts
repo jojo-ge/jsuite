@@ -19,7 +19,7 @@ export class TranscriptBuilder {
   constructor(
     public sessionId: string,
     public cwd = '/repo',
-    private model = 'claude-opus-5-5',
+    private model = 'claude-opus-5-6',
   ) {}
 
   private push(obj: Record<string, unknown>) {
@@ -93,7 +93,7 @@ export class TranscriptBuilder {
       mkdirSync(sd, { recursive: true })
       for (const s of subagents) {
         writeFileSync(join(sd, `agent-${s.agentId}.jsonl`), s.builder.text())
-        writeFileSync(join(sd, `agent-${s.agentId}.meta.json`), JSON.stringify({ toolUseId: s.toolUseId, description: 'd', model: s.model ?? 'opus', pickedEffortModel: s.model ?? 'claude-opus-5-5', finished: true }))
+        writeFileSync(join(sd, `agent-${s.agentId}.meta.json`), JSON.stringify({ toolUseId: s.toolUseId, description: 'd', model: s.model ?? 'opus', pickedEffortModel: s.model ?? 'claude-opus-5-6', finished: true }))
       }
     }
     return join(dir, `${this.sessionId}.jsonl`)

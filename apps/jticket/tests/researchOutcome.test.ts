@@ -29,7 +29,7 @@ import type { Doc, Project, Ticket } from '../server/utils/store'
 
 const AT = '2026-11-30T10:00:00.000Z'
 const LATER = '2026-11-30T11:00:00.000Z'
-const RUNNER = { model: 'claude-opus-5-5', effort: 'high' }
+const RUNNER = { model: 'claude-opus-5-6', effort: 'high' }
 
 const finding = (docId: string, docKey: string) => ({ docId, docKey, documentKey: `${docKey.toLowerCase()}-findings`, url: `https://jticket.local/e/${docKey.toLowerCase()}-findings`, at: AT })
 const t = (key: string, over: Partial<Ticket> = {}) => ({ key, title: `Question ${key}`, status: 'done', pickedUpAt: AT, findingsDoc: null, ...over }) as Ticket
@@ -101,7 +101,7 @@ describe('the confirmation — what the session will read, and what the outcome 
 
   it('names the model and effort the session runs on, and may be confirmed', () => {
     const view = outcomeConfirmation(research(), tickets, docs, RUNNER)
-    expect(view).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', blocker: null })
+    expect(view).toMatchObject({ model: 'claude-opus-5-6', effort: 'high', blocker: null })
     expect(view.findings).toHaveLength(2)
     expect(view.missing).toHaveLength(5)
   })
@@ -257,7 +257,7 @@ beforeAll(async () => {
   vi.stubGlobal('invalidateHerdrState', () => {})
   vi.stubGlobal('researchOutcomePrompt', prompt)
   vi.stubGlobal('dispatchProjectSession', dispatch)
-  vi.stubGlobal('RESEARCH_OUTCOME_MODEL', 'claude-opus-5-5')
+  vi.stubGlobal('RESEARCH_OUTCOME_MODEL', 'claude-opus-5-6')
   vi.stubGlobal('RESEARCH_OUTCOME_EFFORT', 'high')
   outcome = await import('../server/utils/researchOutcome')
 })
@@ -289,7 +289,7 @@ describe('Produce outcome, on the server', () => {
   it('reading the confirmation dispatches nothing', async () => {
     seed({}, [{ findingsDoc: finding('d1', 'DOC-1') }, { status: 'todo', pickedUpAt: null }])
     const view = await outcome.readResearchOutcome('PROJ-9')
-    expect(view).toMatchObject({ instruction: 'Write a summary.', model: 'claude-opus-5-5', effort: 'high', blocker: null, running: null, records: [] })
+    expect(view).toMatchObject({ instruction: 'Write a summary.', model: 'claude-opus-5-6', effort: 'high', blocker: null, running: null, records: [] })
     expect(view.findings.map((f) => `${f.docKey} ${f.title}`)).toEqual(['DOC-1 Token buckets'])
     expect(view.missing).toEqual([{ key: 'TICK-2', title: 'Q2', why: 'open' }])
     expect(dispatch).not.toHaveBeenCalled()
@@ -313,7 +313,7 @@ describe('Produce outcome, on the server', () => {
     expect(res).toEqual({ agent: 'outcome-PROJ-9', paneId: 'pane-1', sessionId: minted })
     expect(minted).toMatch(/^[0-9a-f-]{36}$/)
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ key: 'PROJ-9' }), 'outcome', `Produce the outcome of PROJ-9 as ${minted}`, {
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       effort: 'high',
       session: { role: 'research-outcome' },
       sessionId: minted,

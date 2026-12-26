@@ -534,7 +534,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   },
   'monitor:run': {
     label: 'Run a monitor',
-    hint: "A monitor's Run button — one Opus 5.5 session follows the recipe, read-only, and reports what it found into the run's own project. A codebase override is where to say what every run here should also note.",
+    hint: "A monitor's Run button — one Opus 5.6 session follows the recipe, read-only, and reports what it found into the run's own project. A codebase override is where to say what every run here should also note.",
     group: 'Monitors',
     level: 'codebase',
     command: '/jmonitor-run',
@@ -553,7 +553,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   // a codebase override is where to name the CLI, the account or the runbook.
   'deploy:inspect': {
     label: 'Inspect a deploy',
-    hint: "Marking a deploy as gone out — one Opus 5.5 session checks what production is running and works the post-deploy tickets due for it, reading only. A codebase override is where to say how production is reached here.",
+    hint: "Marking a deploy as gone out — one Opus 5.6 session checks what production is running and works the post-deploy tickets due for it, reading only. A codebase override is where to say how production is reached here.",
     group: 'Deploys',
     level: 'codebase',
     command: '/jdeploy-inspect',
@@ -568,7 +568,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   },
   'deploy:notes': {
     label: "Write a deploy's release notes",
-    hint: "Marking a deploy as gone out — one Opus 5.5 session writes what went out: every feature, bug fix and other change in the window, as a doc on the codebase's Post-deploy project. A codebase override is where to say who the notes are for.",
+    hint: "Marking a deploy as gone out — one Opus 5.6 session writes what went out: every feature, bug fix and other change in the window, as a doc on the codebase's Post-deploy project. A codebase override is where to say who the notes are for.",
     group: 'Deploys',
     level: 'codebase',
     command: '/jrelease-notes',

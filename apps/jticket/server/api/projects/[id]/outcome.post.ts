@@ -1,6 +1,6 @@
 // Produce outcome — on the operator's confirmation only. Body {confirm: true}
 // (400 without it: nothing ever starts by itself). Dispatches ONE session
-// (prompt kind `research:outcome`, Opus 5.5 high, ledgered as
+// (prompt kind `research:outcome`, Opus 5.6 high, ledgered as
 // `research-outcome`) that reads the brief, the outcome instruction and every
 // findings document, makes what the instruction asks for and reports back
 // (POST …/outcome/report). project.researchOutcomes.running marks it out

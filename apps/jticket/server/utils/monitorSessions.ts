@@ -1,6 +1,6 @@
 // The sessions a codebase's monitors run, in herdr: discovery and setup (one
 // Fable 5.2 session each — it explores the codebase's tooling and writes a
-// recipe) and a run (one Opus 5.5 session on the recipe, reporting into the
+// recipe) and a run (one Opus 5.6 session on the recipe, reporting into the
 // run's own project). The records and their rules are monitors.ts and
 // app/utils/monitors.ts; this file only dispatches, marks and cancels.
 //
@@ -145,7 +145,7 @@ function runIsLive(project: Project, agents: Map<string, string> | null): boolea
 
 /**
  * POST /api/monitors/:key/runs — run the monitor: a new project of mode
- * `monitor` is the run's record, and one Opus 5.5 high session follows the
+ * `monitor` is the run's record, and one Opus 5.6 high session follows the
  * recipe and reports into it (POST /api/projects/:id/monitor-run/report).
  * 409 for a draft (no recipe yet) and while a run herdr still lists is out; a
  * run whose session went away without reporting is closed as `error` and
