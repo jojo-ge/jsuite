@@ -133,6 +133,204 @@ adds it.
 `db-reset` and `db-seed` run inside the `app` container of the main stack, so
 `up` comes first. `db-generate` runs where it is called.
 
+## Tests
+
+```bash
+./stubapp test-unit                          # the unit suite, in the main stack's app container
+./stubapp test-unit test/unit/failure.test.ts   # one spec; any other vitest argument (`-t`) goes through too
+./stubapp test-be                            # the backend suite, on the main stack's test database
+./stubapp test-be test/server/routes/notes.test.ts   # one spec, or `-t "creates a note"`
+./stubapp test-fe                            # the frontend suite, in a Nuxt environment
+./stubapp test-fe test/nuxt/note-page.test.ts   # one spec, or `-t "starts from the note as read"`
+./stubapp test-e2e                           # the Playwright suite, in Chromium on the host
+./stubapp test-e2e test/playwright/notes.spec.ts   # one spec; any other Playwright argument (`--grep`, `--headed`) goes through too
+```
+
+`test-unit` runs vitest's `unit` project (`vitest.config.ts`): plain-node
+specs under `test/unit/` and `bin/**/__tests__/`, the tooling's own and the
+note's, with no database and no Nuxt environment. It needs `up` first, takes
+no lock in any form, and runs on three workers (`bin/lib/vitest-workers.ts`;
+`VITEST_MAX_WORKERS` in your shell wins). It stops before the run when the
+container's install is not the one `pnpm-lock.yaml` describes, and says what
+to run (`bin/lib/install-freshness.ts`).
+
+`test-fe` runs vitest's `nuxt` project: specs that mount the app's pages and
+components in a Nuxt environment on happy-dom, and the composables and utils
+specs beside their files (`app/`, `layers/ui/app/`). So far: the note list
+page and the note page's edit form (`test/nuxt/`), the note writes
+(`app/composables/notes/note-writes.test.ts`) and the `layers/ui` card. A spec
+answers the API in-process with `registerEndpoint`, or swaps the app's api
+instance with `stubApiFetch` (`test/nuxt/stub-api-fetch.ts`), which is undone
+after each test. The full run takes the machine's suite lock and then the
+slot's, and runs on half the cores (`vitest.config.ts`); a run narrowed to a
+spec or a `-t` takes neither lock and runs on two workers
+(`bin/lib/vitest-workers.ts`). The run goes through the same idle watchdog as
+`test-be`, and a hung one ends `fe hung after …` with exit 124.
+
+`test/setup/` is the setup the `nuxt` project runs before every file:
+same-origin fetch, the api-fetch restore, unmounting and a heap ceiling.
+Nothing in it serves a sign-in session or a native shell: an app that adds
+one adds its setup with it (`test/unit/vitest-setup.test.ts`).
+
+`test-be` runs vitest's `server` project: the specs under `test/server/`,
+against the main stack's test database, which it empties and gives the schema
+first. Each test starts from an empty database (`cleanDb`,
+`test/server/setup.ts`) and makes its rows through the factories in
+`test/server/factories/`. A route spec serves the route files through
+`defineApiHandler` and h3 and sends real requests (`test/server/serve-routes.ts`),
+each route handed over as a literal `import()` so the spec is related to it.
+The project runs one file at a time, because every file shares the one
+database. The full run takes the machine's suite lock and then the slot's, so
+one full suite of the app runs at a time; a run narrowed to a spec or a `-t`
+takes neither (`bin/lib/host-lock.ts`, `bin/lib/vitest-args.ts`). Every
+container step runs under the idle watchdog: one that prints nothing for 10
+minutes (`SUITE_IDLE_MIN=<minutes>` in your shell sets another limit) is
+stopped, what it left in the container is killed, and the run ends with
+`be hung after <where it got to>: it printed nothing for … and was killed`
+and exit 124 (`bin/lib/hung-suite.ts`).
+
+`test-e2e` runs Playwright on the host, in Chromium alone: there is no WebKit
+project, and `pnpm test:e2e:install` installs Chromium, once per host. Before
+anything else it asks Playwright which browser the run launches and whether it
+is on disk, and stops with the install command when it is not
+(`bin/lib/e2e-browsers.ts`). The app under test is a host `pnpm dev` on a free
+port, which Playwright starts and builds into `.cache/nuxt-e2e`, so it never
+rewrites the `.nuxt/` the container's suites read (`shared/e2e-build-dir.ts`).
+Its database is `stubapp_test_e2e` in the main stack's test database server,
+on `localhost` at the block's test database port (`bin/lib/e2e.ts`): its own,
+so it runs beside `test-be`; `up` comes first. The runner makes it when it is
+missing and empties its schema, and the global setup pushes the schema again.
+Each spec starts from an empty database (`truncateDb`, `test/server/setup.ts`)
+and makes its rows through the backend suite's factories (`seed` in
+`test/playwright/fixtures.ts`); nobody signs in. `test-e2e` takes no lock in
+any form.
+
+A full run of `test-be`, `test-fe` or `test-e2e` judges its own failures:
+when it fails, the spec files that failed rerun once, one at a time, and only a
+file that failed alone fails the run; a file that passed alone is a load flake,
+listed and forgiven (`bin/lib/judged-run.ts`, `bin/lib/rerun-verdicts.ts`;
+`bin/lib/vitest-rerun.ts` reads vitest's report, `bin/lib/e2e-rerun.ts`
+Playwright's). A vitest run with an unhandled error is not forgiven by its
+rerun, and a run the idle watchdog stopped is not judged at all: it hung, and
+nothing is rerun. A narrowed run (a spec, `-t`, `--grep`, `--project`) runs
+once, as given.
+
+## Check
+
+```bash
+./stubapp check           # the guards, ESLint and the typecheck
+./stubapp lint-fix        # eslint --fix on the files the branch changed (or the paths given)
+```
+
+`check` runs, in this order, and stops at the first step that fails:
+
+1. **The guards**, on the host: every module in `bin/lib/` whose name ends
+   `-guard.ts` or `-register.ts` exports a `checkGuard`, and the registry
+   (`bin/lib/guard-registry.ts`) finds and runs each by its file name. A new
+   guard is its own file, plus its line in `CLAUDE.md`'s list. Each runs even when another failed,
+   so one run names every broken rule. The guards judge what git tracks, need
+   no container and no lock, and print their verdict with the stack down.
+2. **The install probe**: the container's install must be the lockfile's.
+3. **The slot's lock**, never the machine's: a slot runs one check at a time.
+4. **ESLint** (`eslint.config.mjs`), `--fix` with a content cache, in the app
+   container. A fix that rewrites a file fails the check and names the file:
+   read the rewrite, keep it, and run `check` again.
+5. **The typecheck**, in the app container: the Nuxt pass over `app/`,
+   `server/`, `layers/` and `test/nuxt/`, then `tsconfig.test.json` over the
+   rest of `test/` and `bin/`, then `tsconfig.e2e.json` over the Playwright
+   specs and their config, with the browser's `dom` types.
+
+`CLAUDE.md` lists the guards, one line each, in its Verification section; each
+guard's file header says what it refuses and, for a guard with a register,
+what the register keeps. `docs/adr/` holds the decisions they lean on.
+
+`lint-fix` is the quick pass before `check`: no lock, no guard, no typecheck.
+It reports every file ESLint rewrote, and exits non-zero when errors are left.
+
+A commit runs `.husky/pre-commit`: gitleaks scans the staged changes for
+secrets (8.25.0 or later; `brew install gitleaks`), then lint-staged runs
+`eslint --fix` on the staged files. A false positive goes in `.gitleaks.toml`
+with its reason.
+
+## The verification sweep
+
+```bash
+./stubapp verification-sweep --all          # every suite, one verdict: the gate at an integration tip
+./stubapp verification-sweep --only be,fe   # these suites and no others
+./stubapp verification-sweep                # the suites the branch's changes need
+./stubapp verification-sweep --light --since <ref>   # check, and only the tests the changes since <ref> relate to
+```
+
+`verification-sweep` runs the five suites, `unit`, `check`, `be`, `fe` and
+`e2e`, each as its own script with its output captured to a log, and gives one
+verdict: a line per suite while it runs, then only the failures, under the
+suite each came from (`--details` prints a failed suite's whole log,
+`--verbose` streams every suite as it runs). When suites fail, its last line
+is the command that reruns them, and nothing follows it:
+
+```text
+./stubapp verification-sweep --only check,be,fe
+```
+
+The suites run in two stages (`STAGES` in `bin/lib/verification-sweep.ts`):
+`unit` then `check` alone, since `check` writes the `.nuxt/` types every vitest
+run reads when it starts; then `fe`, `be` and `e2e` side by side, `fe` on three
+workers so the three do not ask for more cores than there are. `--serial` runs
+them one at a time. A failed suite stops nothing.
+
+With neither `--all` nor `--only`, the sweep reads the files the branch
+changed, from the merge base with the default branch to the working tree plus
+untracked files (`bin/lib/changed-files.ts`; `--since <ref>` takes another
+base), and skips a suite the changes cannot reach, with its reason
+(`bin/lib/suite-selection.ts`). Every suite runs on the default branch, on a
+`proj/…` integration branch, when nothing changed, and when git fails.
+`--skip` leaves suites out on top of either. The rules keep lists of the files
+that cross a boundary: the server files the frontend suites read start empty,
+beside the two server folders they read as a whole, `server/schemas/` and
+`server/types/` (the wire types name the schemas of the bodies they describe).
+`bin/lib/__tests__/suite-selection-proof.test.ts` walks each suite's imports
+over the real tree and fails, naming the list to extend, when a suite reaches
+a file its rule would skip it for.
+
+`--light` is the light check of a merge: `check`, whole, then in `unit`, `be`
+and `fe` only the spec files related to the files changed since `<ref>`, and
+in `e2e` only the spec files that were themselves added or changed. A source
+change alone runs no E2E. It never runs a whole suite and never turns
+selection off, whatever the branch, so it takes the slot's lock and never the
+machine's: it does not queue behind another checkout's full suite. A suite
+with no related test is skipped, and a skip is not a failure.
+
+- **The changed files** are read from git on the host, as the selection reads
+  them. `<ref>` is the tip before the merges. With no `--since`, the base is
+  the merge base with the default branch.
+- **Related** is vitest's answer: a spec that is one of the changed files, or
+  imports one, directly or through other modules, auto-imports included
+  (`bin/lib/related-tests.ts`; the probe runs in the app container). A route
+  file relates to the spec that serves it, which loads it by a literal
+  `import()` (`test/server/serve-routes.ts`). A file no spec imports relates to
+  none: a migration, a doc, `package.json` and a setup file vitest loads for a
+  spec. The full gate carries those. A file every spec imports relates every
+  spec, and they still run as a filtered run under the slot's lock.
+- **Each suite runs as a filtered run** of its own script on those spec files,
+  so a failure is not judged by a rerun: rerun the file yourself.
+- **The stages** are `check` then `unit`, then `fe`, `be` and `e2e` side by
+  side. `--only` and `--skip` narrow it, and `--all` cannot be combined with it.
+- **A red light sweep's last line stays light**:
+  `./stubapp verification-sweep --light --since <ref> --only be`.
+- **When git or the listing fails** it exits 2 with nothing run. It never falls
+  back to a whole suite.
+
+Before anything runs, the sweep checks that the app container is up and that
+its install is the lockfile's, and stops with the command to run when it is
+not. Then it takes the machine's suite lock, then the slot's (a light sweep,
+the slot's alone), and holds them for the whole pass; the suites it starts
+take neither (`bin/lib/host-lock.ts`).
+A suite that prints nothing for the idle limit is killed, what it left in the
+container with it, and reported as hung; `test-be` and `test-fe` stop their own
+silent steps and name where they got to, and the sweep's own watchdog, a
+minute later, is for the rest. The sweep exits 0 when every suite passed, 124
+when one hung, 1 when suites failed and none hung, and 2 when it ran nothing.
+
 ## Dependencies
 
 `pnpm-workspace.yaml` holds pnpm's settings. pnpm refuses a version published

@@ -13,6 +13,12 @@ RUN pnpm install --frozen-lockfile
 # it does not invalidate the cached node_modules. Dev/test only.
 RUN apk add --no-cache git
 
+# `bin/test-unit` runs the runner's and the commands' specs in this container,
+# and they run the real scripts: the runner is bash, and every command's
+# shebang is `env -S`, which BusyBox's env does not take. Dev/test only, after
+# the install layer like git.
+RUN apk add --no-cache bash coreutils
+
 EXPOSE 3000 24678
 
 CMD ["pnpm", "dev", "--host", "0.0.0.0"]

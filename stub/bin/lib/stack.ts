@@ -52,19 +52,35 @@ export function orbstackProblem(run: DockerRun, cwd: string): string | null {
  * name, so a `COMPOSE_PROJECT_NAME` left in a shell or in `.env` cannot point
  * a call at another project.
  */
-export function composeArgs(root: string, app: AppFile): string[] {
+export function composeArgs(root: string, project: string): string[] {
   const dir = path.resolve(root)
-  return ['compose', '-p', appNames(app.name).project, '-f', path.join(dir, COMPOSE_FILE), '--project-directory', dir]
+  return ['compose', '-p', project, '-f', path.join(dir, COMPOSE_FILE), '--project-directory', dir]
 }
 
 /**
- * The variables compose interpolates for the main stack: environment 0's
+ * The variables compose interpolates for a stack: environment `environment`'s
  * values worked out from app.json, over the passwords `.env` holds. They are
  * handed to compose in its environment, which wins over `.env`, so the ports
- * always follow app.json even when `.env` was written for an older base.
+ * always follow app.json even when `.env` was written for an older base. The
+ * environment is the caller's StackContext's (docker.ts), never decided here.
  */
-export function mainStackEnv(app: AppFile, envText: string): Record<string, string> {
-  return environmentEnv(app, 0, parseEnv(envText))
+export function stackEnv(app: AppFile, environment: number, envText: string): Record<string, string> {
+  return environmentEnv(app, environment, parseEnv(envText))
+}
+
+/**
+ * Pure. The test database's URL as the `app` container reaches it: `db-test:5432`
+ * inside the compose network, with the user, password and name the stack's
+ * environment gives `db-test` (`POSTGRES_TEST_*`). `.env`'s `DATABASE_URL_TEST`
+ * names the published port on `localhost` instead, which is right for a
+ * session's shell and reaches nothing from inside the container, so a runner
+ * that execs specs there hands them this one.
+ */
+export function containerTestDatabaseUrl(env: Record<string, string | undefined>): string {
+  const { POSTGRES_TEST_USER: user, POSTGRES_TEST_PASSWORD: password, POSTGRES_TEST_DB: db } = env
+  if (!user || !password || !db)
+    throw new Error('The stack names no test database: POSTGRES_TEST_USER, POSTGRES_TEST_PASSWORD and POSTGRES_TEST_DB are all needed.')
+  return `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@db-test:5432/${encodeURIComponent(db)}`
 }
 
 /** The `docker` arguments that list one project's objects of a kind by its label: that project's alone, matched whole. */

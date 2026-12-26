@@ -66,7 +66,7 @@ export async function upMainStack(root: string, command: string): Promise<number
     return refuse(command, problem)
 
   const project = s.projectName
-  const port = portsFor(s.app.portBase, 0).app
+  const port = portsFor(s.app.portBase, s.environment).app
   banner(`Start ${project}`)
   step(`Starting compose project ${project}: the app, its database, its test database and Caddy...`)
   const status = docker(s, [...s.compose, 'up', '-d', '--wait'])
@@ -85,7 +85,7 @@ export async function upMainStack(root: string, command: string): Promise<number
     }
     await sleep(1000)
   }
-  success(`Ready: ${environmentUrl(s.app.name, 0)}`)
+  success(`Ready: ${environmentUrl(s.app.name, s.environment)}`)
   info(`From a shell: ${local}`)
   return 0
 }

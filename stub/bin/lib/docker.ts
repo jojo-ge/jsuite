@@ -4,29 +4,52 @@ import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { appNames, readAppFile } from './app.js'
-import { composeArgs, mainStackEnv } from './stack.js'
+import { environmentProject, readAppFile } from './app.js'
+import { composeArgs, stackEnv } from './stack.js'
 import { bold, cyan, dim, elapsed, fail, gray, info, step, success } from './ui.js'
 
 const SERVICE = 'app'
+
+/**
+ * The variable that names the suite a process belongs to: the app's name in
+ * capitals, then `_SUITE_TAG`, so two apps' tags never meet. A runner that
+ * watches a suite for silence (hung-suite.ts) sets it for the container
+ * steps it starts, and `appExecArgs` hands it on to the container, where
+ * `killTaggedInApp` finds a hung suite's processes by it (suite-tag.ts).
+ */
+export const suiteTagVarFor = (app: string): string => `${app.toUpperCase()}_SUITE_TAG`
 
 /** The checkout this runner belongs to: `bin/lib/` is two levels below it. */
 const CHECKOUT = fileURLToPath(new URL('../..', import.meta.url))
 
 /**
- * The stack a command runs against: the app it belongs to, its compose
- * project, the folder compose runs from, the `docker` arguments that start
- * every compose call on it, and compose's environment. Environment 0, the main
- * stack, is the only one this app has so far. This module is its one
- * constructor: `stackContext` for a command that refuses in its own words,
- * `activeStack` for one that exits on a bad app.json.
+ * The environment the main stack is: 0. Environments 1 to 4 are the slots,
+ * which this app does not have yet. `mainStackContext` is the one place that
+ * says which environment a checkout is; everything else reads `environment`
+ * off its StackContext.
+ */
+export const MAIN_ENVIRONMENT = 0
+
+/**
+ * The stack a command runs against: the app it belongs to, which environment
+ * of the app's port block it is (`environment`), its compose project, the
+ * folder compose runs from, the `docker` arguments that start every compose
+ * call on it, compose's environment, and the test database as a process on
+ * the host reaches it (`testDatabaseUrl`). Environment 0, the main stack, is
+ * the only one this app has so far. This module is its one constructor:
+ * `stackContext` for a command that refuses in its own words, `activeStack`
+ * for one that exits on a bad app.json. The E2E database (e2e.ts) and the
+ * verify locks (host-lock.ts) take the environment from here, so a slot
+ * changes this constructor alone.
  */
 export interface StackContext {
   app: AppFile
+  environment: number
   projectName: string
   projectDir: string
   compose: string[]
   env: NodeJS.ProcessEnv
+  testDatabaseUrl: string
 }
 
 export interface RunOptions {
@@ -41,12 +64,17 @@ export interface RunOptions {
  * lays them, so a call here reaches the stack `up` started.
  */
 export function mainStackContext(root: string, app: AppFile, envText: string, hostEnv: NodeJS.ProcessEnv = process.env): StackContext {
+  const environment = MAIN_ENVIRONMENT
+  const env = stackEnv(app, environment, envText)
+  const projectName = environmentProject(app.name, environment)
   return {
     app,
-    projectName: appNames(app.name).project,
+    environment,
+    projectName,
     projectDir: path.resolve(root),
-    compose: composeArgs(root, app),
-    env: { ...hostEnv, ...mainStackEnv(app, envText) },
+    compose: composeArgs(root, projectName),
+    env: { ...hostEnv, ...env },
+    testDatabaseUrl: env.DATABASE_URL_TEST!,
   }
 }
 
@@ -68,19 +96,28 @@ export function activeStack(root: string = CHECKOUT): StackContext {
   }
 }
 
-export function composePrefix(ctx: StackContext): string[] {
+export function composePrefix(ctx: Pick<StackContext, 'compose'>): string[] {
   return [...ctx.compose]
 }
 
-/** Pure. The `docker` arguments that run a command in the stack's `app` container. */
+/**
+ * Pure. The `docker` arguments that run a command in the stack's `app` container.
+ * A suite tag in the host environment goes to the container with it
+ * (`suiteTagVarFor`).
+ */
 export function appExecArgs(
-  ctx: StackContext,
+  ctx: Pick<StackContext, 'app' | 'compose'>,
   cmd: string,
   args: readonly string[] = [],
-  opts: Pick<RunOptions, 'env' | 'workdir'> = {},
+  opts: Pick<RunOptions, 'env' | 'workdir'> & { noTty?: boolean } = {},
+  hostEnv: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const dockerArgs = composePrefix(ctx)
   dockerArgs.push('exec')
+
+  // A caller that reads the output through a pipe has no TTY to give compose.
+  if (opts.noTty)
+    dockerArgs.push('-T')
 
   if (opts.workdir)
     dockerArgs.push('-w', opts.workdir)
@@ -89,6 +126,11 @@ export function appExecArgs(
     for (const [k, v] of Object.entries(opts.env))
       dockerArgs.push('-e', `${k}=${v}`)
   }
+
+  const tagVar = suiteTagVarFor(ctx.app.name)
+  const suiteTag = hostEnv[tagVar]
+  if (suiteTag)
+    dockerArgs.push('-e', `${tagVar}=${suiteTag}`)
 
   dockerArgs.push(SERVICE, cmd, ...args)
   return dockerArgs
