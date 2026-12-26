@@ -1,5 +1,5 @@
 import { SEVERITIES, type Severity } from '../../../../app/utils/reviewTypes'
-import { architectureFindingKind } from '../../../../app/utils/reviewFindings'
+import { architectureFindingKind, cleanSlots, filedUndecided, mergeUndecided, parseUndecided, undecidedSummary } from '../../../../app/utils/reviewFindings'
 import type { ConsensusFinding } from '../../../utils/reviewTickets'
 
 /** A ticket key as people write it (TICK-n, or a shared project's prefix). */
@@ -27,6 +27,19 @@ const TICKET_KEY = /^[A-Za-z][A-Za-z0-9]*-\d+$/
  * same way. Advisory tickets are filed but are not the loop's: they stay out
  * of the review's ticket keys. A regular pass's findings carry no kind.
  *
+ * A finding that lost the vote and that a prover proved comes in `findings`
+ * too, with `proof` (the prover's evidence, one line) and `reviewers` (the
+ * slots that raised it): it is filed like an agreed one, with the
+ * `review:proved` label, and its ticket record keeps the proof.
+ *
+ * `undecided` is the record of the other findings that lost the vote:
+ * [{ title, severity, category?, file?, line?, reviewers, fate, note,
+ * ticketKey? }], fate `deferred` (a prover could not settle it; `ticketKey`
+ * is the Pre-deploy ticket the session filed), `refuted`, `recorded` (a
+ * `medium`, no ticket) or `proved` (one the session filed itself, out of
+ * scope). The review keeps the list with the proved findings of `findings`
+ * added (`review.undecided`). A re-POST replaces it.
+ *
  * `ticketKeys` are tickets the session filed itself (none, these days — the
  * list is kept for a session still on the old skill). jReview keeps only the
  * keys — the filed and matched tickets first, then `ticketKeys` — never the
@@ -45,7 +58,7 @@ export default defineEventHandler(async (event) => {
   const ticketKeys = [...new Set<string>((Array.isArray(body.ticketKeys) ? body.ticketKeys : []).map((k: unknown) => String(k).trim()))].filter((k) => TICKET_KEY.test(k))
   const count = (v: unknown) => (Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : undefined)
 
-  const filed: { created: string[]; matched: string[]; advisory: string[] } = { created: [], matched: [], advisory: [] }
+  const filed: { created: string[]; matched: string[]; advisory: string[]; byFinding: Map<string, string> } = { created: [], matched: [], advisory: [], byFinding: new Map() }
   let sentFindings = false
   const review = await updateReview(key, (r) => {
     if (!r.consensus) {
@@ -54,7 +67,7 @@ export default defineEventHandler(async (event) => {
     if (r.status === 'reviewing') {
       throw createError({ statusCode: 409, message: `review ${key} is still waiting on its reviewers` })
     }
-    const findings = parseFindings(body.findings, r.pass === 'architecture')
+    const findings = parseFindings(body.findings, r.pass === 'architecture', r.reviewers.length)
     const now = new Date().toISOString()
     let keys = ticketKeys
     if (findings) {
@@ -63,11 +76,16 @@ export default defineEventHandler(async (event) => {
       filed.created = filing.created
       filed.matched = filing.matched
       filed.advisory = filing.advisory
+      filed.byFinding = filing.byFinding
       keys = [...new Set([...filing.forLoop, ...ticketKeys])]
       r.consensus.matched = filing.matched.filter((k) => filing.forLoop.includes(k))
     } else {
       delete r.consensus.matched
     }
+    const proved = (findings ?? []).filter((f) => f.proof).map((f) => filedUndecided(f, 'proved', f.proof!, filed.byFinding.get(f.id)))
+    const undecided = mergeUndecided(parseUndecided(body.undecided, r.reviewers.length), proved)
+    if (undecided.length) r.undecided = undecided
+    else delete r.undecided
     r.consensus.considered = count(body.considered)
     r.consensus.kept = count(body.kept) ?? (findings ? findings.filter((f) => f.kind !== 'advisory').length : keys.length)
     r.tickets = { projectKey: r.consensus.projectKey, ticketKeys: keys, createdAt: now }
@@ -80,7 +98,8 @@ export default defineEventHandler(async (event) => {
     key: review.key,
     projectKey: review.tickets!.projectKey,
     ticketKeys: review.tickets!.ticketKeys,
-    ...(sentFindings ? { tickets: filed } : {}),
+    ...(sentFindings ? { tickets: { created: filed.created, matched: filed.matched, advisory: filed.advisory } } : {}),
+    ...(review.undecided?.length ? { undecided: undecidedSummary(review.undecided) } : {}),
   }
 })
 
@@ -88,9 +107,10 @@ export default defineEventHandler(async (event) => {
  * The hand-back's findings, validated wholesale — null when none were sent.
  * Ids are reassigned f1…fn in the order sent. An architecture pass's each
  * get a kind (sent, else read off the category — architectureFindingKind); a
- * regular pass's may carry none.
+ * regular pass's may carry none. `slots` is the review's reviewer count, for
+ * the `reviewers` of a proved finding.
  */
-function parseFindings(raw: unknown, architecture: boolean): ConsensusFinding[] | null {
+function parseFindings(raw: unknown, architecture: boolean, slots: number): ConsensusFinding[] | null {
   if (!Array.isArray(raw)) return null
   const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
   const out: ConsensusFinding[] = []
@@ -104,6 +124,12 @@ function parseFindings(raw: unknown, architecture: boolean): ConsensusFinding[] 
     const criteria = (Array.isArray(f?.acceptanceCriteria) ? f.acceptanceCriteria : []).map((c: unknown) => str(c, 500)).filter(Boolean)
     const category = str(f?.category, 40).toLowerCase().replace(/[^a-z0-9-]+/g, '-') || 'general'
     const kind = architectureFindingKind(f?.kind, category)
+    // A finding that lost the vote and was proved: the proof is its ticket's verification.
+    const proof = str(f?.proof, 500)
+    const reviewers = cleanSlots(f?.reviewers, slots)
+    if (architecture && proof) {
+      throw createError({ statusCode: 400, message: `finding "${title}" has a proof — an architecture pass has one reviewer and no vote to lose` })
+    }
     if (architecture && !kind) {
       throw createError({ statusCode: 400, message: `finding "${title}" has kind "${String(f?.kind)}" — an architecture pass's findings are mandatory or advisory` })
     }
@@ -122,6 +148,8 @@ function parseFindings(raw: unknown, architecture: boolean): ConsensusFinding[] 
       ...(f?.scope === 'in' || f?.scope === 'out' ? { scope: f.scope } : {}),
       ...(TICKET_KEY.test(ticketKey) ? { ticketKey } : {}),
       ...(architecture && kind ? { kind } : {}),
+      ...(reviewers.length ? { reviewers } : {}),
+      ...(proof ? { proof, verdict: 'confirmed' as const, verification: proof } : {}),
     })
   }
   return out

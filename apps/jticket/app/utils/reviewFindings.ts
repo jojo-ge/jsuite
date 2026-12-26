@@ -23,7 +23,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/reviewFindings.test.ts. The store side is
 // server/utils/reviewTickets.ts.
-import { SEVERITIES, type Finding, type Review, type Severity } from './reviewTypes'
+import { SEVERITIES, UNDECIDED_FATES, type Finding, type Review, type Severity, type UndecidedFate, type UndecidedFinding } from './reviewTypes'
 import { draftError, isDraftTicket } from './ticketPlan'
 import { monitorRecordError } from './monitors'
 
@@ -31,6 +31,8 @@ import { monitorRecordError } from './monitors'
 export const FINDING_LABEL = 'review:finding'
 /** Stamped on a finding ticket once it has been posted to the PR. */
 export const POSTED_LABEL = 'pr:posted'
+/** On the ticket of a finding that not every reviewer raised and a prover proved. */
+export const PROVED_LABEL = 'review:proved'
 /** The acceptance criterion a finding ticket filed as work carries when nothing more specific was sent. */
 export const FINDING_ACCEPTANCE = 'The failure scenario described above no longer occurs, and a test covers it'
 
@@ -54,6 +56,12 @@ export interface TicketFinding {
   /** Adversarial verification's verdict, and the evidence in one line. */
   verdict?: 'confirmed' | 'plausible'
   verification?: string
+  /**
+   * Set on an agreement review's finding that not every reviewer raised and
+   * that its prover could neither prove nor refute: the human decides it, so
+   * no agent takes its ticket (findingUnsettled).
+   */
+  unsettled?: true
   /** When it was last posted to the PR, and the GitHub review it went in. */
   postedAt?: string
   postedUrl?: string
@@ -262,7 +270,7 @@ export const findingReviews = (f: Pick<TicketFinding, 'review' | 'reviews'>): st
  */
 export function findingRecord(
   reviewKey: string,
-  f: Pick<Finding, 'id' | 'severity' | 'category' | 'file' | 'line' | 'scope' | 'verdict' | 'verification'>,
+  f: Pick<Finding, 'id' | 'severity' | 'category' | 'file' | 'line' | 'scope' | 'verdict' | 'verification'> & { unsettled?: boolean },
   was?: Pick<TicketFinding, 'review' | 'reviews' | 'postedAt' | 'postedUrl'>,
 ): TicketFinding {
   const before = was ? findingReviews(was) : []
@@ -278,6 +286,7 @@ export function findingRecord(
     ...(f.scope ? { scope: f.scope } : {}),
     ...(f.verdict ? { verdict: f.verdict } : {}),
     ...(f.verification ? { verification: f.verification } : {}),
+    ...(f.unsettled ? { unsettled: true as const } : {}),
     ...(was?.postedAt ? { postedAt: was.postedAt, ...(was.postedUrl ? { postedUrl: was.postedUrl } : {}) } : {}),
   }
 }
@@ -335,16 +344,115 @@ export function findingLabels(f: Pick<Finding, 'severity' | 'category' | 'scope'
  * A PR review project's finding ticket as the jButton takes it: one filed
  * HITL from when its board held only records becomes AFK. Only an open,
  * in-scope finding changes — an out-of-scope one (there before the PR) stays
- * HITL, as findingLabels files it, and a paused ticket keeps its pause. The
- * same array when nothing changes.
+ * HITL, as findingLabels files it, and so does one its prover could not
+ * settle (`unsettled`); a paused ticket keeps its pause. The same array when
+ * nothing changes.
  */
-export function releasedFindingLabels(t: { labels: readonly string[]; status: string; finding?: Pick<TicketFinding, 'scope'> | null }): readonly string[] {
-  if (!t.finding || !isOpen(t.status) || t.finding.scope === 'out' || !t.labels.includes('hitl')) return t.labels
+export function releasedFindingLabels(t: { labels: readonly string[]; status: string; finding?: Pick<TicketFinding, 'scope' | 'unsettled'> | null }): readonly string[] {
+  if (!t.finding || !isOpen(t.status) || t.finding.scope === 'out' || t.finding.unsettled || !t.labels.includes('hitl')) return t.labels
   return ['afk', ...t.labels.filter((l) => l !== 'hitl' && l !== 'afk')]
 }
 
 /** `path:line` in backticks, or the words for "nowhere in particular". */
 export const findingWhere = (f: Pick<Finding, 'file' | 'line'>) => (f.file ? `\`${f.file}${f.line ? `:${f.line}` : ''}\`` : 'not pinned to a file')
+
+// ── Findings that lost the vote ─────────────────────────────────────────────
+
+/** A ticket key as people write it (TICK-n, or a shared project's prefix). */
+const TICKET_KEY_SHAPE = /^[A-Za-z][A-Za-z0-9]*-\d+$/
+
+/** How many undecided findings one hand-back may record. */
+export const MAX_UNDECIDED = 100
+
+/**
+ * The hand-back's `undecided` list, cleaned: the findings that lost the vote
+ * and what became of each. An entry with no title is left out. An unknown
+ * severity reads as `medium`, and an unknown fate as `recorded`: a record with
+ * a wrong word is worth more than no record. `slots` is the review's reviewer
+ * count.
+ */
+export function parseUndecided(raw: unknown, slots: number): UndecidedFinding[] {
+  if (!Array.isArray(raw)) return []
+  const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+  const out: UndecidedFinding[] = []
+  for (const u of raw.slice(0, MAX_UNDECIDED)) {
+    const title = str(u?.title, 200)
+    if (!title) continue
+    const line = Number(u?.line)
+    const ticketKey = str(u?.ticketKey, 40)
+    out.push({
+      title,
+      severity: SEVERITIES.includes(u?.severity) ? (u.severity as Severity) : 'medium',
+      category: str(u?.category, 40).toLowerCase().replace(/[^a-z0-9-]+/g, '-') || 'general',
+      ...(str(u?.file, 300) ? { file: str(u?.file, 300) } : {}),
+      ...(Number.isInteger(line) && line > 0 ? { line } : {}),
+      reviewers: cleanSlots(u?.reviewers, slots),
+      fate: UNDECIDED_FATES.includes(u?.fate) ? (u.fate as UndecidedFate) : 'recorded',
+      note: str(u?.note, 1000),
+      ...(TICKET_KEY_SHAPE.test(ticketKey) ? { ticketKey } : {}),
+    })
+  }
+  return out
+}
+
+/** Reviewer slots as sent, kept to 1…`slots`, each once, in order. */
+export function cleanSlots(raw: unknown, slots: number): number[] {
+  return [...new Set<number>((Array.isArray(raw) ? raw : []).map(Number))].filter((n) => Number.isInteger(n) && n >= 1 && n <= slots).sort((a, b) => a - b)
+}
+
+/**
+ * One list from what the session sent and what the server read off the filed
+ * findings (`filed`: a proved or deferred finding that is a ticket now). The
+ * server's entry wins over a sent one with the same title, because it holds
+ * the ticket. The order is the session's, then the server's own.
+ */
+export function mergeUndecided(sent: UndecidedFinding[], filed: UndecidedFinding[]): UndecidedFinding[] {
+  const byTitle = new Map(filed.map((u) => [normalTitle(u.title), u]))
+  const out = sent.map((u) => {
+    const mine = byTitle.get(normalTitle(u.title))
+    if (!mine) return u
+    byTitle.delete(normalTitle(u.title))
+    return { ...u, ...mine, note: mine.note || u.note }
+  })
+  return [...out, ...byTitle.values()]
+}
+
+/**
+ * The record of a finding that lost the vote and was filed all the same: a
+ * proved one, or (an agreement review) one the prover could not settle.
+ * `note` is the prover's evidence, and `ticketKey` the ticket it became.
+ */
+export function filedUndecided(
+  f: Pick<Finding, 'title' | 'severity' | 'category' | 'file' | 'line'> & { reviewers?: readonly number[] },
+  fate: 'proved' | 'deferred',
+  note: string,
+  ticketKey?: string,
+): UndecidedFinding {
+  return {
+    title: f.title,
+    severity: f.severity,
+    category: f.category,
+    ...(f.file ? { file: f.file } : {}),
+    ...(f.line ? { line: f.line } : {}),
+    reviewers: [...(f.reviewers ?? [])],
+    fate,
+    note,
+    ...(ticketKey ? { ticketKey } : {}),
+  }
+}
+
+const FATE_WORDS: Record<UndecidedFate, string> = { proved: 'proved', deferred: 'kept for later', refuted: 'refuted', recorded: 'on record' }
+
+/** A fate in words a person reads. */
+export const fateLabel = (fate: UndecidedFate): string => FATE_WORDS[fate]
+
+/** "1 proved · 2 on record", in the order of UNDECIDED_FATES, or '' when there is none. */
+export function undecidedSummary(list: readonly Pick<UndecidedFinding, 'fate'>[] | null | undefined): string {
+  return UNDECIDED_FATES.map((fate) => [list?.filter((u) => u.fate === fate).length ?? 0, fate] as const)
+    .filter(([n]) => n > 0)
+    .map(([n, fate]) => `${n} ${FATE_WORDS[fate]}`)
+    .join(' · ')
+}
 
 // ── Post to PR ──────────────────────────────────────────────────────────────
 

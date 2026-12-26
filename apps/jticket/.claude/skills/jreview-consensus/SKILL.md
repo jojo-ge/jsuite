@@ -8,10 +8,11 @@ disable-model-invocation: true
 # jreview-consensus
 
 Several reviewers ran independently over the same diff and each published a
-report document. Your job is to find the findings **every** reviewer raised.
-Anything only some reviewers raised is dropped — agreement is the filter. You
-run in the reviewed checkout (cwd), so you can read the code. Don't add
-findings of your own.
+report document. Your job is to find the findings **every** reviewer raised:
+agreement is the filter. A finding that only some reviewers raised lost the
+vote, and its severity and a prover settle it, never your judgment (§2,
+"Lost the vote"). You run in the reviewed checkout (cwd), so you can read the
+code. Don't add findings of your own.
 
 Argument: the review key.
 
@@ -64,6 +65,13 @@ usually with `**Where:**` and `**Category:**` lines.
   Keep only agreed findings. (With one reviewer agreement is trivial — every
   finding is agreed; the code check below is then your only filter.) Don't add findings of your own, and don't rescue
   a finding one reviewer missed because you think it's right.
+- **Lost the vote.** A finding that some reviewer's report has no match for
+  is not agreed, and it is not dropped yet. On a regular pass and on an
+  agreement review, read
+  `~/.claude/skills/jreview-consensus/reference/undecided.md` in full when
+  the matching is done, and follow it to the end before your hand-back: a
+  prover settles each `high` or `critical` one, each `medium` one goes on
+  record, and the POST carries what became of them.
 - Drop an agreed finding only when reading the code (`git diff
   <base>...HEAD`) shows it is plainly wrong. Say so in your final reply.
 - For each agreed finding: the clearest title, the most concrete failure

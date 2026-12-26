@@ -1324,7 +1324,14 @@ jTicket files each agreed in-scope finding on `consensus.projectKey`, or
 updates the open `review:finding` ticket it matches (`finding.reviews` gains
 the review, a comment notes it) instead of filing a duplicate; a finished
 ticket's finding is filed anew; answers `ticketKeys` and `tickets: {created,
-matched, advisory}`. An architecture pass sends its findings the same way,
+matched, advisory}`. A finding that lost the vote (not every reviewer raised
+it) and that a prover proved comes in `findings` too, with `reviewers` and
+`proof`: filed the same way, labelled `review:proved`. Both hand-backs take
+`undecided: [{title, severity, category?, file?, line?, reviewers, fate:
+proved|deferred|refuted|recorded, note, ticketKey?}]`, the record of the
+other findings that lost the vote; the review keeps it as `undecided`, with
+the filed ones added (an agreement review's are the findings whose
+`reviewers` are not every slot), and the answer sums it up. An architecture pass sends its findings the same way,
 each with `kind: mandatory|advisory` (else read off the category: `architecture` → mandatory, anything else advisory;
 a regular pass's carry none, 400 otherwise): mandatory ones filed as AFK
 `review:architecture` tasks, advisory ones as HITL `review:advisory` tasks,

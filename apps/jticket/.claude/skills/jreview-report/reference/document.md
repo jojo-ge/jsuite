@@ -15,7 +15,7 @@ Block vocabulary: the "Block vocabulary" section of
 Header lines `BASE:`, `SKILL:`, `SOURCES:`, `VERDICT:` (and `APPROVAL:` on a PR review), then zero or more
 `FINDING` sections (`severity`, `claim`, `where`, `category`, optional
 `scope` — only when the review prompt asked for it: a consensus review
-that isn't an architecture pass, or a PR review — `scenario`, `fix`, optional `quote`), then
+that isn't an architecture pass, or a PR review — `scenario`, `evidence` on a critical or high one, `fix`, optional `quote`), then
 `TAKEAWAYS`. Findings are already in order, most
 severe first. Keep that order.
 
@@ -54,7 +54,9 @@ Blocks, in order:
    - `tone`: `warning` for critical/high, `insight` for medium, `aside` for low
    - `title`: `[<severity>] <claim>`
    - `md`: `**Where:** \`<where>\`` · `**Category:** <category>` (· `**Scope:** in|out` when the dump has a `scope:` line), then a blank
-     line, then the scenario, then a blank line, then `**Fix:** <fix>`.
+     line, then the scenario, then (when the dump has an `evidence:` line) a
+     blank line and `**Evidence:** <evidence>`, then a blank line, then
+     `**Fix:** <fix>`.
 
    When the finding has a `quote:`, follow its callout with a block showing
    those lines. For `path:start-end`, use a `code` block (`file`, `startLine`,

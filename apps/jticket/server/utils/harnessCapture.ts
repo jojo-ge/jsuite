@@ -35,6 +35,7 @@ import { loadPrices } from './pricing'
 import { DEFAULT_VERIFICATION_RULES, type VerificationRule } from './verification'
 import { readReview } from './reviewStore'
 import { attributeFindings, gitBlame, reviewRev, type FindingAttribution } from './findingAttribution'
+import type { UndecidedFinding } from '../../app/utils/reviewTypes'
 import { readJournal } from './runJournal'
 import { eventCounts, journalRuns, type JournalLine, type JournalRun, type PlannedTicket, type RunEventKind } from '../../app/utils/runJournal'
 import { CARRYOVER_LABEL } from '../../app/utils/autoLoop'
@@ -184,6 +185,8 @@ export interface RunReview {
   reviewers: number
   model: string
   findings: FindingAttribution[]
+  /** The findings that lost the vote, each with its fate (proved, deferred, refuted, recorded): how much the vote alone would have dropped. */
+  undecided: UndecidedFinding[]
   /** Findings by where blame put them: one of the run's tickets, or code from before it. */
   attributed: number
   unattributed: number
@@ -320,6 +323,7 @@ export async function buildRunSnapshot(store: Store, run: JournalRun, sessions: 
       reviewers: review.reviewers.length,
       model: review.model ?? '',
       findings,
+      undecided: review.undecided ?? [],
       attributed: findings.filter((f) => f.introducedBy).length,
       unattributed: findings.filter((f) => !f.introducedBy).length,
     })
