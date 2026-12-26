@@ -17,6 +17,12 @@
 //
 // Watched sessions: JTICKET_HERDR_SESSIONS (comma-separated), else the
 // dispatch session plus herdr's `default` — a sandbox watches only its own.
+//
+// All of it is the `herdr` CLI's. With the Herdr app as the backend
+// (JTICKET_HERDR_BACKEND=app) the bridge is never started: no mirror, no
+// projection, no plugin. Its readers then take their fallbacks — agents from
+// `agent list` (bridgeAgents), a project's workspace from the listing
+// (linkedWorkspace) — which the app backend answers.
 // The projection writes only to panes jTicket dispatched or adopted, and only
 // to workspaces linked to a project.
 //
@@ -28,7 +34,7 @@ import { dirname, join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { appDataFile } from '@jsuite/data'
-import { herdrConfigDir, herdrJson, herdrRequest, herdrSessionName, herdrSocketPath, subscribeHerdr, type HerdrPushedEvent } from '@jsuite/herdr'
+import { herdrBackend, herdrConfigDir, herdrJson, herdrRequest, herdrSessionName, herdrSocketPath, herdrState, subscribeHerdr, type HerdrPushedEvent } from '@jsuite/herdr'
 import { agentPaneKey, agentStatusSubscriptions, applyAgentList, applyHerdrEvent, emptyMirror, MIRROR_SUBSCRIPTIONS, mirrorAgents, mirrorFromSnapshot, mirrorKnowsAgents, type HerdrMirror } from '../../app/utils/herdrMirror'
 import {
   AGENT_VIEWS,
@@ -108,7 +114,8 @@ export function ledgerMap(): Map<string, LedgerRow> {
 /** The herdr sessions this jTicket watches. */
 export function watchedSessions(): string[] {
   const own = herdrSessionName()
-  if (IN_SANDBOX) return [own]
+  // The Herdr app has no sessions: the one name stands for its window.
+  if (IN_SANDBOX || herdrBackend() === 'app') return [own]
   const env = process.env.JTICKET_HERDR_SESSIONS?.trim()
   const list = env ? env.split(',').map((s) => s.trim()).filter(Boolean) : [own, 'default']
   return [...new Set(list)]
@@ -483,6 +490,13 @@ export function linkWorkspace(projectKey: string, session: string, workspaceId: 
  */
 export async function linkedWorkspace(project: { key: string; title: string }): Promise<string | null> {
   const session = herdrSessionName()
+  if (herdrBackend() === 'app') {
+    // The app's space ids are never reused, so the recorded one is the project's while it is still there.
+    const link = readLinks().workspaces[project.key]
+    if (!link || link.session !== session) return null
+    const state = await herdrState(true).catch(() => null)
+    return state?.workspaces.some((w) => w.workspaceId === link.workspaceId) ? link.workspaceId : null
+  }
   let m = mirrorOf(session)
   if (!m) {
     try {

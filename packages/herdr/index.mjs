@@ -6,6 +6,11 @@
 // dispatching work never steals the screen; focus moves only through explicit
 // focus endpoints.
 //
+// Two herdrs answer these commands (backend.mjs, JTICKET_HERDR_BACKEND): the
+// `herdr` CLI — the default — and the Herdr desktop app (app.mjs), which
+// takes the CLI's commands and answers in its shapes. Everything below is
+// written against the CLI and holds for both.
+//
 // Everything degrades: no herdr binary or no running server ⇒ herdrState()
 // reports { available: false } and app UIs hide their buttons.
 import { execFile } from 'node:child_process'
@@ -13,23 +18,16 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { appDataFile } from '@jsuite/data'
+import { appInstalled, appRun, HERDR_APP_BUNDLE_ID } from './app.mjs'
+import { herdrBackend } from './backend.mjs'
+import { HerdrError } from './errors.mjs'
+import { readInputBox, shellQuestion, tail, trustDialogKeys } from './screens.mjs'
+
+export { HerdrError } from './errors.mjs'
+export { herdrBackend, HERDR_BACKENDS, HERDR_BACKEND_DEFAULT } from './backend.mjs'
+export { readInputBox, shellQuestion, trustDialogKeys } from './screens.mjs'
 
 const pExecFile = promisify(execFile)
-
-/**
- * Error with an HTTP-ish statusCode, throwable straight into an h3 handler.
- * `code` is herdr's own error code when it gave one (agent_not_ready,
- * agent_prompt_stalled, …) or ours (cli_timeout, lock_busy) — match on it,
- * not on the message text.
- */
-export class HerdrError extends Error {
-  constructor(message, statusCode = 502, code = undefined) {
-    super(message)
-    this.name = 'HerdrError'
-    this.statusCode = statusCode
-    this.code = code
-  }
-}
 
 /** Default ceiling for one herdr CLI call — a wedged server must not hang a request (or the auto loop) forever. */
 const CLI_TIMEOUT_MS = 30_000
@@ -80,9 +78,13 @@ function sessionArgs(session) {
 /**
  * Run a herdr CLI command and return its raw stdout. Throws HerdrError 503 (not
  * installed), 504 `cli_timeout` (no answer within `opts.timeoutMs`, default
- * 30s), or 502 carrying herdr's error `code`.
+ * 30s), or 502 carrying herdr's error `code`. With the app backend the same
+ * command is answered by the Herdr app (app.mjs).
  */
 async function herdrRun(args, opts = {}) {
+  // The Herdr app has no sessions and keeps its own time: a send there waits
+  // for a person's unfinished draft, so the CLI's per-call ceiling doesn't apply.
+  if (herdrBackend() === 'app') return appRun(args)
   const bin = await herdrBin()
   if (!bin) {
     throw new HerdrError('herdr is not installed (or set HERDR_BIN to where it lives)', 503)
@@ -218,7 +220,7 @@ export function invalidateHerdrState() {
 }
 
 async function readState() {
-  if (!(await herdrBin())) return { available: false, workspaces: [] }
+  if (!(await (herdrBackend() === 'app' ? appInstalled() : herdrBin()))) return { available: false, workspaces: [] }
   let list
   try {
     list = await herdrJson(['workspace', 'list'])
@@ -383,7 +385,8 @@ let cachedBundleId
 
 export async function focusHerdrWindow() {
   try {
-    const bundleId = await clientBundleId()
+    // The app is its own window; the CLI lives in whichever terminal hosts its client.
+    const bundleId = herdrBackend() === 'app' ? HERDR_APP_BUNDLE_ID : await clientBundleId()
     if (!bundleId) return false
     await pExecFile('osascript', ['-e', `tell application id "${bundleId}" to activate`])
     return true
@@ -441,61 +444,6 @@ const SUBMIT_WAIT_MS = 15_000
 const SUBMIT_ATTEMPTS = 3
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const RULE_RE = /^\s*[╭╰]?─{8,}[╮╯]?\s*$/
-const INPUT_RE = /^\s*│?\s*[❯>](\s|$)/
-
-/**
- * Split a claude screen into what's above its input box and the text in the
- * box (`input`, '' when empty). The box is a horizontal rule, a line starting
- * '❯', then everything up to the next rule. `input` is null when no box is
- * on screen (a dialog, a different UI) — callers must not read that as empty.
- */
-export function readInputBox(screen) {
-  const lines = String(screen ?? '').split('\n')
-  for (let i = lines.length - 1; i > 0; i--) {
-    if (!INPUT_RE.test(lines[i]) || !RULE_RE.test(lines[i - 1])) continue
-    const box = [lines[i].replace(INPUT_RE, '')]
-    for (let j = i + 1; j < lines.length && !RULE_RE.test(lines[j]); j++) box.push(lines[j].replace(/^\s*│/, ''))
-    return { input: box.join('\n').replace(/│\s*$/gm, '').trim(), before: lines.slice(0, i - 1).join('\n') }
-  }
-  return { input: null, before: String(screen ?? '') }
-}
-
-/**
- * The keys that accept claude's trust-this-folder dialog, or null when the
- * screen isn't that dialog (or its options can't be read). Works out the
- * moves from wherever the cursor sits to the "Yes" option, so it holds
- * whichever order claude lists them in — Enter alone picks "No, exit" today.
- */
-export function trustDialogKeys(screen) {
-  const text = String(screen ?? '')
-  if (!/trust (the files in )?this (folder|directory)|one you trust/i.test(text)) return null
-  // Options may be numbered ('❯ 1. Yes, …') or not ('❯ No, exit').
-  const options = text.split('\n').filter((l) => /^\s*(?:[❯›>]\s*)?(?:\d+\.\s+)?(?:yes|no)\b/i.test(l))
-  const yes = options.findIndex((l) => /\byes\b/i.test(l))
-  const cursor = options.findIndex((l) => /^\s*[❯›>]/.test(l))
-  if (yes < 0 || cursor < 0) return null
-  const moves = yes - cursor
-  return [...Array(Math.abs(moves)).fill(moves > 0 ? 'down' : 'up'), 'enter']
-}
-
-const tail = (text, n = 12) => String(text ?? '').trimEnd().split('\n').slice(-n).join('\n')
-
-const YES_NO_RE = /[[(]\s*y(?:es)?\s*\/\s*n(?:o)?\s*[\])]/i
-
-/**
- * A yes/no question a shell's startup asked in a fresh pane — oh-my-zsh's
- * "[oh-my-zsh] Would you like to update? [Y/n]" — which swallows the launch
- * command typed at it. 'pending' = it is the screen's last line, still
- * waiting for its answer; 'passed' = it is among the last lines but the
- * shell has moved on; null = no such question on screen.
- */
-export function shellQuestion(screen) {
-  const lines = String(screen ?? '').split('\n').map((l) => l.trimEnd()).filter(Boolean)
-  if (!lines.length) return null
-  if (YES_NO_RE.test(lines.at(-1))) return 'pending'
-  return lines.slice(-6).some((l) => YES_NO_RE.test(l)) ? 'passed' : null
-}
 
 async function screenText(target, kind = 'agent') {
   try {

@@ -6,7 +6,10 @@
 //
 // While the bridge is connected to the dispatch session this reads no CLI at
 // all; otherwise it falls back to herdrState() (~5s cache over CLI reads).
-import { herdrSessionName } from '@jsuite/herdr'
+// `backend` says which herdr that is: the `cli`, or the Herdr `app`
+// (JTICKET_HERDR_BACKEND) — there the bridge is off, so `sessions` and
+// `untracked` are empty and the shape always comes from herdrState().
+import { herdrBackend, herdrSessionName } from '@jsuite/herdr'
 import { mirrorWorkspaces } from '../../../app/utils/herdrMirror'
 import { untrackedPanes } from '../../../app/utils/herdrProjection'
 import { bridgeStatus, joinedPanes, ledgerMap, liveMirrors, mirrorOf, readLinks } from '../../utils/herdrBridge'
@@ -33,5 +36,5 @@ export default defineEventHandler(async (event) => {
       adopted: j.adopted,
     }))
   const untracked = liveMirrors().flatMap((m) => untrackedPanes(m, ledger, links))
-  return { ...base, sessions, untracked, bridge: bridgeStatus() }
+  return { ...base, backend: herdrBackend(), sessions, untracked, bridge: bridgeStatus() }
 })

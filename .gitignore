@@ -8,6 +8,8 @@ node_modules/
 # ./jsuite sandbox — its copy of .data
 .sandbox/
 .DS_Store
+# local settings ./jsuite reads (see .env.example)
+.env
 logs/
 run/
 __pycache__/

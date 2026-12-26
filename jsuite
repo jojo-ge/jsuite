@@ -34,6 +34,27 @@ ROOT="$HERE/apps"
 LOGS="$HERE/logs"
 RUN="$HERE/run"
 
+# Local settings: a .env at this checkout's root (gitignored; .env.example
+# lists what is read — JTICKET_HERDR_BACKEND among them). Read here, for every
+# command, so `start` and `sandbox` run jTicket with the same values. Plain
+# KEY=VALUE lines only — nothing in it is run — and a variable already set in
+# the calling shell wins.
+if [[ -f "$HERE/.env" ]]; then
+  while IFS= read -r _line || [[ -n "$_line" ]]; do
+    [[ "$_line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    _key="${BASH_REMATCH[2]}"
+    _val="${BASH_REMATCH[3]}"
+    if [[ "$_val" =~ ^\"(.*)\"[[:space:]]*$ || "$_val" =~ ^\'(.*)\'[[:space:]]*$ ]]; then
+      _val="${BASH_REMATCH[1]}"
+    else
+      _val="${_val%%[[:space:]]#*}"                  # a trailing comment
+      _val="${_val%"${_val##*[![:space:]]}"}"        # trailing blanks
+    fi
+    printenv "$_key" >/dev/null 2>&1 || export "$_key=$_val"
+  done < "$HERE/.env"
+  unset _line _key _val
+fi
+
 # Every app keeps its state in .data/<app>/ via @jsuite/data, which finds this
 # directory on its own. Exporting it anyway pins the location regardless of the
 # cwd an app is launched from, and lets a one-off run redirect somewhere else.
@@ -509,6 +530,10 @@ cmd_setup() {
 #   HERDR_SESSION         its panes live in herdr session `jsuite-sandbox`
 #                         (start it with `herdr session attach jsuite-sandbox`;
 #                         until then dispatch is simply unavailable)
+#   JTICKET_HERDR_BACKEND as set (this checkout's .env, or the shell): with
+#                         `app` its panes go to the Herdr app instead, into
+#                         spaces of its own — it lists only the spaces recorded
+#                         in its own .data, never the live suite's
 cmd_sandbox() {
   local port="" fresh=0 repos="" engines=off
   while [[ $# -gt 0 ]]; do
@@ -556,7 +581,11 @@ cmd_sandbox() {
 
   bold "jTicket sandbox"
   ok "http://localhost:$port  (data $data)"
-  dim "engines $engines · herdr session $HERDR_SESSION · writable repos: ${repos:-none}"
+  if [[ "${JTICKET_HERDR_BACKEND:-cli}" == app ]]; then
+    dim "engines $engines · herdr: the Herdr app · writable repos: ${repos:-none}"
+  else
+    dim "engines $engines · herdr session $HERDR_SESSION · writable repos: ${repos:-none}"
+  fi
   cd "$ROOT/jticket"
   exec pnpm dev --port "$port"
 }

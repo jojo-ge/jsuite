@@ -228,6 +228,30 @@ work stays clear of automated panes. Start or watch it with
 `herdrState()` says unavailable and dispatch buttons hide. The "go to herdr"
 buttons bring forward the terminal attached to that session.
 
+**Two backends.** `JTICKET_HERDR_BACKEND` picks which herdr those calls drive
+— set it in a `.env` at the checkout's root (copy `.env.example`; `./jsuite`
+reads it on every command, so `./jsuite restart` applies a change):
+
+- `cli` (the default) — the `herdr` multiplexer, as described above.
+- `app` — the Herdr desktop app on herdr-core. A project's workspace is a
+  space in the app's window, so its sessions also show on every other Herdr
+  client of that computer (the iPhone app). `app.mjs` answers the same herdr
+  CLI commands in the CLI's shapes: the window through `herdr-app do …`
+  (`space.new`, `tab.new`, `pane.split`, …), terminals through herdr-core's
+  API over `hc connect` (claude is typed into the pane's shell; an agent is a
+  terminal whose program reports a status, named by a `jticket.agent` label).
+  Binaries resolve like herdr's (`HERDR_APP_BIN`, `HC_BIN` → PATH →
+  `~/.local/bin`).
+
+What differs in `app` mode: jTicket lists only the spaces it made itself
+(recorded in `.data/herdr/app-spaces.json`) — never your own spaces, and a
+sandbox, with its own `.data`, never the live suite's; making a pane needs the
+Herdr window open (reading agents does not); the app has no pane geometry, so
+the 2×2 pack follows split order; and herdr's socket API is refused
+(`backend_app`), so jTicket's herdr bridge — sidebar labels, the plugin, the
+untracked-session list — stays off. Sessions stay where they were started:
+switch between runs, not during one.
+
 ## @jsuite/relay — jTicket project sync
 
 `packages/relay` is the setup half of **jTicket sync**: two people, each

@@ -9,10 +9,16 @@
 //
 // Sessions: herdr's default session listens on <config>/herdr.sock, a named
 // one on <config>/sessions/<name>/herdr.sock.
+//
+// This is the `herdr` CLI's socket. With the app backend
+// (JTICKET_HERDR_BACKEND=app) nothing here is asked: a request or subscription
+// is refused 503 `backend_app`, so a caller degrades as it does for a session
+// that isn't running instead of reading the CLI's session by mistake.
 import net from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { HerdrError } from './index.mjs'
+import { herdrBackend } from './backend.mjs'
+import { HerdrError } from './errors.mjs'
 
 /** herdr's config directory (HERDR_CONFIG_DIR overrides ~/.config/herdr). */
 export function herdrConfigDir() {
@@ -35,6 +41,11 @@ export function herdrSessionForSocket(socketPath) {
   return m ? m[1] : null
 }
 
+/** The refusal for a socket call made while the Herdr app is the backend. */
+function appBackendRefusal(method) {
+  return new HerdrError(`herdr ${method}: the Herdr app backend has no socket API`, 503, 'backend_app')
+}
+
 let seq = 0
 function nextId(prefix) {
   seq = (seq + 1) % 1_000_000_000
@@ -47,6 +58,7 @@ function nextId(prefix) {
  * listens on the socket, or `socket_timeout` (504).
  */
 export function herdrRequest(session, method, params = {}, opts = {}) {
+  if (herdrBackend() === 'app') return Promise.reject(appBackendRefusal(method))
   const timeoutMs = opts.timeoutMs ?? 10_000
   const path = herdrSocketPath(session)
   return new Promise((resolve, reject) => {
@@ -93,6 +105,7 @@ export function herdrRequest(session, method, params = {}, opts = {}) {
  * Returns `{ close() }`.
  */
 export function subscribeHerdr(session, subscriptions, onEvent, onClose = () => {}, opts = {}) {
+  if (herdrBackend() === 'app') return Promise.reject(appBackendRefusal('events.subscribe'))
   const path = herdrSocketPath(session)
   const timeoutMs = opts.timeoutMs ?? 10_000
   return new Promise((resolve, reject) => {

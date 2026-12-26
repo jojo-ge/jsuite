@@ -167,3 +167,44 @@ describe('skill links have one implementation', () => {
     expect(jsetup).toMatch(/"\$JSUITE" "\$\{skills_args\[@\]\}"/)
   })
 })
+
+// Local settings (JTICKET_HERDR_BACKEND, …) live in a .env at the checkout's
+// root, which the launcher reads before it starts anything. The block is run
+// here as the launcher runs it, against a throwaway root.
+describe('the launcher reads the checkout’s .env', () => {
+  const block = launcher.match(/^if \[\[ -f "\$HERE\/\.env" \]\]; then\n[\s\S]*?\n^fi$/m)?.[0]
+  const dirs: string[] = []
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+  })
+
+  function load(env: string, shell: Record<string, string> = {}): string[] {
+    const here = mkdtempSync(join(tmpdir(), 'jsuite-env-'))
+    dirs.push(here)
+    writeFileSync(join(here, '.env'), env)
+    const script = `set -euo pipefail\n${block}\nprintf '[%s]\\n' "\${JTICKET_HERDR_BACKEND-unset}" "\${A-unset}" "\${B-unset}" "\${C-unset}" "\${D-unset}"`
+    const res = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HERE: here, ...shell } })
+    expect(res.stderr).toBe('')
+    expect(res.status).toBe(0)
+    return res.stdout.trimEnd().split('\n').map((line) => line.slice(1, -1))
+  }
+
+  it('is there, before the app table it configures', () => {
+    expect(block).toBeTruthy()
+    expect(launcher.indexOf(block!)).toBeLessThan(launcher.indexOf('APPS=('))
+  })
+
+  it('takes plain KEY=VALUE lines — quotes, comments and `export` included', () => {
+    const env = ['# which herdr', 'JTICKET_HERDR_BACKEND=app', 'export A="two words"  ', "B='kept # as typed'", 'C=bare value   # a comment', 'D=', 'not a setting', ''].join('\n')
+    expect(load(env)).toEqual(['app', 'two words', 'kept # as typed', 'bare value', ''])
+  })
+
+  it('lets the calling shell win, and runs nothing the file says', () => {
+    expect(load('JTICKET_HERDR_BACKEND=app\nA=$(echo ran)\nB=`echo ran`\n', { JTICKET_HERDR_BACKEND: 'cli' })).toEqual(['cli', '$(echo ran)', '`echo ran`', 'unset', 'unset'])
+  })
+
+  it('is kept out of git, with a template that starts on the default', () => {
+    expect(read('.gitignore').split('\n')).toContain('.env')
+    expect(read('.env.example')).toMatch(/^JTICKET_HERDR_BACKEND=cli$/m)
+  })
+})

@@ -10,6 +10,25 @@ export class HerdrError extends Error {
   constructor(message: string, statusCode?: number, code?: string)
 }
 
+/** Which herdr jTicket drives: the `herdr` CLI, or the Herdr desktop app (herdr-core). */
+export type HerdrBackend = 'cli' | 'app'
+export const HERDR_BACKENDS: readonly HerdrBackend[]
+export const HERDR_BACKEND_DEFAULT: 'cli'
+/**
+ * The backend in use — JTICKET_HERDR_BACKEND (`cli` or `app`), else `cli`; an
+ * unknown value is `cli`, warned about once. Read on every call.
+ *
+ * `app` drives the Herdr desktop app: a workspace is a space in its window,
+ * tabs and panes are its own, and claude is started, typed into and read
+ * through herdr-core (`hc`). Every function here keeps its meaning. What the
+ * app lacks: pane geometry (packing follows split order), sessions (it lists
+ * only the spaces jTicket made, recorded in .data/herdr/app-spaces.json) and
+ * the socket API below — herdrRequest and subscribeHerdr reject 503
+ * `backend_app`. Making a pane needs the Herdr window open; reading agents
+ * does not.
+ */
+export function herdrBackend(): HerdrBackend
+
 export interface HerdrTab {
   tabId: string
   label: string
@@ -32,7 +51,9 @@ export interface HerdrState {
 /**
  * Run a herdr CLI command and parse its JSON answer. Throws HerdrError
  * (503 not installed, 504 `cli_timeout` after `opts.timeoutMs` — default
- * 30s — or 502 with herdr's error `code`).
+ * 30s — or 502 with herdr's error `code`). With the app backend the command
+ * is answered by the Herdr app in the CLI's shape (`opts` is not used there);
+ * one it has no word for is 502 `unsupported`.
  */
 export function herdrJson<T = any>(args: string[], opts?: { timeoutMs?: number; session?: string }): Promise<T>
 
@@ -91,7 +112,7 @@ export function createJobTab(
   cwd: string,
 ): Promise<{ tabId: string; paneId: string }>
 
-/** Bring the terminal window hosting the herdr client to the macOS front. Best-effort. */
+/** Bring the terminal window hosting the herdr client — or, with the app backend, the Herdr app — to the macOS front. Best-effort. */
 export function focusHerdrWindow(): Promise<boolean>
 
 /**
@@ -146,7 +167,8 @@ export function herdrSessionForSocket(socketPath: string): string | null
 /**
  * One socket request on its own connection (herdr answers one request per
  * connection). Rejects HerdrError: 502 with herdr's `code`, 503
- * `server_not_running`, 504 `socket_timeout`.
+ * `server_not_running`, 504 `socket_timeout` — and 503 `backend_app` with the
+ * app backend, which has no socket API.
  */
 export function herdrRequest<T = any>(session: string, method: string, params?: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<T>
 export interface HerdrPushedEvent { event: string; data: any }

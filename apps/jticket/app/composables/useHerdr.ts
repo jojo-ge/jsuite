@@ -44,6 +44,8 @@ export interface HerdrUntrackedPane {
 }
 export interface HerdrClientState {
   available: boolean
+  /** Which herdr the server drives: the `herdr` CLI or the Herdr desktop app (JTICKET_HERDR_BACKEND). */
+  backend?: 'cli' | 'app'
   workspaces: HerdrWorkspace[]
   sessions?: HerdrLiveSession[]
   untracked?: HerdrUntrackedPane[]

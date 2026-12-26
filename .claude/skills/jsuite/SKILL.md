@@ -421,7 +421,14 @@ Skills (all in `apps/jticket/.claude/skills`): `to-jticket`,
   prompts, slice/outcome reports, reviewers, triage and consensus, tours. Nothing runs a headless claude. Every pane
   lives in the herdr session `jticket` (never herdr's default session;
   `HERDR_SESSION` overrides, the sandbox uses `jsuite-sandbox`) — watch it
-  with `herdr session attach jticket`.
+  with `herdr session attach jticket`. That is the default backend, `cli`;
+  `JTICKET_HERDR_BACKEND=app` in the checkout's `.env` (read by `./jsuite`;
+  `.env.example` is the template) sends the same sessions to the Herdr desktop
+  app instead — a space per project, visible on every Herdr client of that
+  computer, the iPhone app included. There jTicket lists only the spaces it
+  made, needs the Herdr window open to make a pane, and runs without the herdr
+  bridge (no sidebar labels, plugin or untracked list). `GET /api/herdr`
+  answers `backend`.
 - **Notes loop**: documents and charts keep human feedback in
   `<key>.notes.json` sidecars — annotate in the browser, Claude reads it back.
 - **Skills are jTicket's** in `apps/jticket/.claude/skills` (plus this one at
