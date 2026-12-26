@@ -18,9 +18,12 @@ import { parseWorktreeList } from './wt.js'
  * (through main-stack.ts). A slot and a sandbox are both a git worktree with a
  * stack: the steps they share (make the worktree, switch it, take its stack
  * down, remove it in any state) are written here once. A refusal or a failed
- * step throws a `Refusal`, one line and an exit code. `slot` and the `wt-*`
- * commands end through `runCommand`, which prints it as `<command>: <why>` and
- * exits with its code; `nuke` prints its own (main-stack.ts).
+ * step throws a `Refusal`, one line and an exit code. All three end through
+ * `runCommand`, which prints it as `<command>: <why>` and exits with its
+ * code: `slot`, every `wt-*` command and `nuke` (main-stack.ts prints nothing
+ * of its own). What compose could not reach of a project is removed here too
+ * (`removeLeftovers`, `removeImages`), for a slot, a sandbox and the main
+ * stack alike.
  */
 
 export class Refusal extends Error {
@@ -33,8 +36,8 @@ export class Refusal extends Error {
  * A command's entry point: runs `main` and exits with the code it returns (0
  * when it returns nothing). A failure is printed as one line on stderr,
  * `<name>: <its message's first line>`, and exits with a `Refusal`'s code, or
- * 1 for anything else. The one copy of that policy for `slot` and the `wt-*`
- * commands.
+ * 1 for anything else. The one copy of that policy for `slot`, the `wt-*`
+ * commands and `nuke`: a new stack command ends through it too.
  */
 export async function runCommand(name: string, main: () => number | void | Promise<number | void>): Promise<never> {
   let code: number
@@ -238,6 +241,22 @@ export function removeLeftovers(project: string, cwd: string, env: NodeJS.Proces
     failed = run('docker', [...rm, ...ids], { cwd, env, allowFail: true }) || failed
   }
   return failed
+}
+
+/**
+ * Removes the images compose built for one project, found by the project's
+ * label matched whole, so another project's are never touched: a sandbox
+ * builds its `app` image under its own name, and `down --rmi` cannot reach
+ * one whose compose file is gone. The build cache is kept, so the next build
+ * is quick. Returns the removal's exit code, or 0.
+ */
+export function removeImages(project: string, cwd: string): number {
+  const found = runDocker(labelListArgs('image', project), cwd)
+  const ids = [...new Set(found.status === 0 ? found.stdout.trim().split('\n').filter(Boolean) : [])]
+  if (!ids.length)
+    return 0
+  step(`Removing ${ids.length} leftover image(s) of ${project}`)
+  return run('docker', ['rmi', '-f', ...ids], { cwd, allowFail: true, unattended: true })
 }
 
 export interface TakeDownOptions extends Pick<CommandOptions, 'unattended'> {

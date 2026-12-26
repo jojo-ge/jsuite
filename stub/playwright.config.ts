@@ -28,8 +28,11 @@ const launchOptions = process.env.PW_CHROMIUM_PATH
   : {}
 
 // The specs' fixtures (test/playwright/fixtures.ts) seed through the backend
-// suite's factories, which reach the database `DATABASE_URL_TEST` names.
-process.env.DATABASE_URL_TEST ??= TEST_DB_URL
+// suite's factories, which reach the database `DATABASE_URL_TEST` names, and
+// global setup pushes the schema there. It is set whatever the shell holds: a
+// shell that exported `.env` names the backend suite's database, and the dev
+// server below never reads that one. PW_DATABASE_URL is the caller's override.
+process.env.DATABASE_URL_TEST = TEST_DB_URL
 
 export default defineConfig({
   testDir: 'test/playwright',

@@ -1,14 +1,14 @@
 import type { StackContext } from './docker.js'
 import type { CheckoutTarget } from './stack-commands.js'
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { readAppFile } from './app.js'
 import { MAIN_ENVIRONMENT } from './docker.js'
+import { foreignDirLines, isSandboxDir } from './sandbox-mark.js'
 import { checkoutEnvironment } from './slot.js'
 import { listSandboxDirs, readSandboxes, sandboxHomes } from './slot-status.js'
-import { addWorktree, branchExists, checkoutStack, compose, confirmRemoval, gitKnowsWorktree, gitOut, homeEnvText, inApp, Refusal, refuseUnlessOrbStack, removeWorktree, run, switchCheckout, takeDownStack, uncommitted } from './stack-commands.js'
+import { addWorktree, branchExists, checkoutStack, compose, confirmRemoval, gitKnowsWorktree, gitOut, homeEnvText, inApp, Refusal, refuseUnlessOrbStack, removeImages, removeWorktree, run, switchCheckout, takeDownStack, uncommitted } from './stack-commands.js'
 import { labelListArgs, runDocker } from './stack.js'
 import { banner, info, step, success, warn } from './ui.js'
 import { mergedCandidates, parseWorktreeList, sandboxDir, sandboxEnvText, sandboxProject, slugify, WT_COMPOSE_FILE } from './wt.js'
@@ -113,8 +113,10 @@ export async function createSandbox(home: string, opts: CreateOptions): Promise<
   const dir = sandboxDir(home, slug)
   const project = sandboxProject(app.name, slug)
   const destroyCommand = `./${app.name} slot destroy-sandbox ${environment} ${slug} --yes --force`
-  if (fs.existsSync(dir))
+  if (fs.existsSync(dir) && isSandboxDir(dir))
     throw new Refusal(`sandbox ${slug} already exists, at ${dir}. To start over: ${destroyCommand}`, 2)
+  if (fs.existsSync(dir))
+    throw new Refusal(`${dir} is already there, and wt-create did not make it, or did not finish. Pick another name; only when it is a sandbox left half-made, remove it first: ${destroyCommand}`, 2)
   // The project is named by the slug alone, so one slug is one sandbox in the
   // whole app: a second, cut in another home, would share its stack.
   const elsewhere = sandboxHomes(mainRoot).find(h => h !== path.resolve(home) && listSandboxDirs(h).includes(slug))
@@ -220,21 +222,6 @@ export function switchSandbox(dir: string, target: { branch?: string, detach?: s
   success(`Sandbox ${sandbox.slug} is on ${target.detach !== undefined ? `${target.detach} (detached)` : target.branch}.`)
 }
 
-/**
- * Removes the images compose built for one sandbox's project, found by the
- * project's label matched whole: each sandbox builds its `app` image under its
- * own name, and `down --rmi` cannot reach one whose compose file is gone.
- * The build cache is kept, so the next sandbox builds quickly.
- */
-function removeImages(project: string, cwd: string): number {
-  const found = runDocker(['images', '-q', '--filter', `label=com.docker.compose.project=${project}`], cwd)
-  const ids = [...new Set(found.status === 0 ? found.stdout.trim().split('\n').filter(Boolean) : [])]
-  if (!ids.length)
-    return 0
-  step(`Removing ${ids.length} leftover image(s) of ${project}`)
-  return spawnSync('docker', ['rmi', '-f', ...ids], { stdio: ['ignore', 'inherit', 'inherit'], cwd }).status ?? 1
-}
-
 /** Whether `dirs` (the process's directory, the shell's `$PWD`) holds `target` or a directory below it. */
 function standsIn(target: string, dirs: (string | undefined)[]): boolean {
   const real = (d: string) => fs.existsSync(d) ? fs.realpathSync(d) : path.resolve(d)
@@ -242,7 +229,16 @@ function standsIn(target: string, dirs: (string | undefined)[]): boolean {
   return dirs.some(d => !!d && (real(d) === root || real(d).startsWith(root + path.sep)))
 }
 
-export interface DestroyOptions { force?: boolean, yes?: boolean }
+export interface DestroyOptions {
+  force?: boolean
+  yes?: boolean
+  /**
+   * A directory `wt-create` did not make (sandbox-mark.ts) is removed too.
+   * Only the command that was given the sandbox by name says so, on
+   * `--force` (`slot destroy-sandbox`); one that works from a list never does.
+   */
+  unmarked?: boolean
+}
 
 /**
  * Removes sandbox `slug` of `home`, in any state: its stack with its volumes
@@ -267,6 +263,9 @@ export async function destroySandbox(home: string, slug: string, opts: DestroyOp
   const dirty = uncommitted(dir)
   if (dirty && !opts.force)
     throw new Refusal(`sandbox ${slug} has ${dirty} uncommitted change(s); nothing was removed. Commit them, or pass --force to lose them.`)
+  // A directory there that wt-create did not make is a sandbox's only on its name's word.
+  if (fs.existsSync(dir) && !isSandboxDir(dir) && !opts.unmarked)
+    throw new Refusal(`${dir} is not a sandbox wt-create made (its .env does not start with a sandbox's line); nothing was removed. To remove it with what it holds: ./${app.name} slot destroy-sandbox ${checkoutEnvironment(home).environment} ${slug} --yes --force`)
   await confirmRemoval(!!opts.yes, {
     what: `removing sandbox ${slug}`,
     title: `Destroy sandbox ${slug}`,
@@ -294,6 +293,7 @@ export async function destroySandbox(home: string, slug: string, opts: DestroyOp
  * another app's projects are never touched.
  */
 export async function nukeSandboxes(home: string, opts: { yes?: boolean } = {}): Promise<number> {
+  foreignDirLines(home).forEach(line => info(line))
   const sandboxes = await readSandboxes(home)
   if (!sandboxes.length) {
     success('No sandboxes here: nothing to remove.')
@@ -373,7 +373,8 @@ export async function removeMergedWorktrees(mainRoot: string, found: MergedWorkt
   for (const wt of found) {
     try {
       const { sandbox } = checkoutEnvironment(wt.dir)
-      if (sandbox && checkoutEnvironment(sandbox.home).mainRoot === main) {
+      // One wt-create did not make is a worktree like any other: it has no stack to take down.
+      if (sandbox && checkoutEnvironment(sandbox.home).mainRoot === main && (isSandboxDir(wt.dir) || !fs.existsSync(wt.dir))) {
         await destroySandbox(sandbox.home, sandbox.slug, { force: true, yes: true })
       }
       else {

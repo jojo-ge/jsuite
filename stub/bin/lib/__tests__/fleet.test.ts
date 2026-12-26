@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { environmentActions, FLEET_ACTION_IDS, fleetSlotCommand, fleetState, readFleetState } from '../fleet.js'
 import { devLogFile, slotDir } from '../slot.js'
 import { GIT_STATUS_ARGS, PS_ARGS, VOLUME_ARGS } from '../slot-status.js'
+import { SANDBOX_ENV_MARK } from '../wt.js'
 
 const mainRoot = '/repo/brain'
 
@@ -233,6 +234,7 @@ describe('readFleetState', () => {
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-')))
     fs.writeFileSync(path.join(root, 'app.json'), JSON.stringify({ name: 'notes', portBase: 23400 }))
     fs.mkdirSync(path.join(slotDir(root, 2), '.worktrees', 'tick-9'), { recursive: true })
+    fs.writeFileSync(path.join(slotDir(root, 2), '.worktrees', 'tick-9', '.env'), `${SANDBOX_ENV_MARK}\n`)
     const asked: string[][] = []
     const probes: StatusProbes = {
       docker: async (args) => {

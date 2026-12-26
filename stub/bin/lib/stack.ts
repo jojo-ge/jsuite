@@ -147,10 +147,12 @@ export function containerTestDatabaseUrl(app: AppFile, environment: number, shel
 }
 
 /** The `docker` arguments that list one project's objects of a kind by its label: that project's alone, matched whole. */
-export function labelListArgs(kind: 'container' | 'network' | 'volume', project: string): string[] {
+export function labelListArgs(kind: 'container' | 'network' | 'volume' | 'image', project: string): string[] {
   const filter = ['--filter', `label=${PROJECT_LABEL}=${project}`]
   if (kind === 'container')
     return ['ps', '-aq', ...filter]
+  if (kind === 'image')
+    return ['images', '-q', ...filter]
   return [kind, 'ls', '-q', ...filter]
 }
 
