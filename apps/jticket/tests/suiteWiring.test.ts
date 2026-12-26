@@ -82,6 +82,14 @@ describe('the suite is wired as one app', () => {
     expect(list.status, list.stderr).toBe(0)
     expect(list.stdout).toMatch(/^Commands:\n\s+new \[<name>\] \[<flags>\]/m)
     for (const flag of ['--name', '--dir', '--nuxt-ui', '--base', '--without-jticket', '--no-start', '--no-jticket-setup', '--smoke', '--start-app-only']) expect(list.stdout).toMatch(new RegExp(`^  ${flag}\\b`, 'm'))
+    // The two flags that narrow the smoke test are the stub test's, under a heading of their own, after every flag a person gives (TICK-1922).
+    const [forPeople, forTheTest] = list.stdout.split(/^Flags of new for jStub's own test\b.*$/m)
+    expect(forTheTest, list.stdout).toBeDefined()
+    for (const flag of ['--smoke', '--start-app-only']) {
+      expect(forTheTest).toMatch(new RegExp(`^  ${flag}\\b`, 'm'))
+      expect(forPeople).not.toMatch(new RegExp(`^  ${flag}\\b`, 'm'))
+    }
+    for (const flag of ['--name', '--dir', '--nuxt-ui', '--base', '--without-jticket', '--no-start', '--no-jticket-setup']) expect(forPeople).toMatch(new RegExp(`^  ${flag}\\b`, 'm'))
     const unknown = spawnSync('bash', [join(ROOT, 'jsuite'), 'stub', 'nope'], { encoding: 'utf8' })
     expect(unknown.status).toBe(2)
     expect(unknown.stderr).toContain('no command "nope"')

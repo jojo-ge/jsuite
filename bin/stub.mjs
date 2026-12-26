@@ -31,8 +31,9 @@
 // `db-seed` (migrate and seed). Then the smoke test: the app's gate, once
 // (`verification-sweep --all`, every file staged first, as the guards read
 // `git ls-files`); a red one stops the wizard before the commit. Then the
-// first commit, whose message names the jSuite commit the app was made from,
-// with no remote added and nothing pushed. Last, the app's own `./<app>
+// first commit, whose message names the jSuite commit the app was made from
+// and the smoke test that ran before it, with no remote added and nothing
+// pushed. Last, the app's own `./<app>
 // jticket-setup` — skipped with --no-jticket-setup, and when jTicket did not
 // answer at the start: the last line then names it as the one step left. It
 // ends with the app's `.local` address and its `localhost` port. A failed
@@ -52,7 +53,8 @@
 // one: --smoke <suites> runs only those suites of the app's sweep as the smoke
 // test (none: no sweep), and --start-app-only starts the `app` container alone
 // in place of the whole stack, for a smoke test of suites that need no
-// database.
+// database. Usage lists the two under a heading of their own, and the commit's
+// message says which smoke test ran: a person's app takes the whole gate.
 // It refuses before the copy when Docker is not OrbStack; --no-start stops
 // after the copy, and skips that check. The first free block is one no
 // codebase registered in jTicket holds, with nothing listening on its ports.
@@ -130,11 +132,13 @@ function usage(out = process.stdout) {
   out.write('Usage: jsuite stub <command>\n\nCommands:\n')
   const width = Math.max(...COMMANDS.map(([cmd]) => cmd.length)) + 1
   for (const [cmd, what] of COMMANDS) out.write(`  ${cmd.padEnd(width)} ${what}\n`)
-  const flagWidth = Math.max(...[...ANSWER_FLAGS, ...RUN_FLAGS].map(([flag]) => flag.length)) + 1
+  const flagWidth = Math.max(...[...ANSWER_FLAGS, ...RUN_FLAGS, ...TEST_FLAGS].map(([flag]) => flag.length)) + 1
   out.write('\nFlags of new that answer its questions — a run with all of them asks nothing:\n')
   for (const [flag, what] of ANSWER_FLAGS) out.write(`  ${flag.padEnd(flagWidth)} ${what}\n`)
   out.write('\nFlags of new that shape the run:\n')
   for (const [flag, what] of RUN_FLAGS) out.write(`  ${flag.padEnd(flagWidth)} ${what}\n`)
+  out.write('\nFlags of new for jStub\'s own test — leave them out of an app you mean to keep: its first commit then follows the whole gate:\n')
+  for (const [flag, what] of TEST_FLAGS) out.write(`  ${flag.padEnd(flagWidth)} ${what}\n`)
 }
 
 const ANSWER_FLAGS = [
@@ -148,7 +152,11 @@ const ANSWER_FLAGS = [
 const RUN_FLAGS = [
   ['--no-start', 'stop after the copy: no install, no stack, no smoke test or commit, and OrbStack not asked'],
   ['--no-jticket-setup', 'leave out the last step, ./<app> jticket-setup'],
-  ['--smoke <suites>, --smoke none', 'run only these suites of the app\'s sweep as the smoke test (comma-separated), or none'],
+]
+
+/** The flags `jsuite stub test` passes for its lighter levels. The first commit's message names the smoke test they left. */
+const TEST_FLAGS = [
+  ['--smoke <suites>, --smoke none', 'run only these suites of the app\'s sweep as the smoke test (comma-separated), or none; the first commit says so'],
   ['--start-app-only', 'start the app container alone: no database, no Caddy, no seed (with --smoke)'],
 ]
 
@@ -303,7 +311,7 @@ async function newApp(opts, asker) {
     ? [
         ...startSteps(name, { appOnly }),
         ...[smokeStep(target, name, smoke)].filter(Boolean),
-        commitStep(target, () => commitMessage(name, note.from), made),
+        commitStep(target, () => commitMessage(name, note.from, smoke), made),
         ...(jticketLeft === null ? [jticketSetupStep(name, JTICKET_URL)] : []),
       ]
     : []

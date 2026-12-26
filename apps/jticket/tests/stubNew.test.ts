@@ -36,6 +36,7 @@ import {
   removeNote,
   renameText,
   runSteps,
+  smokeStep,
   startSteps,
   stepFailure,
   stubFiles,
@@ -1281,8 +1282,10 @@ exit \${FAKE_DOCKER_STATUS:-0}
 
       expect(commits(target)).toHaveLength(1)
       const sha = git(ROOT, 'rev-parse', 'HEAD')
-      expect(git(target, 'log', '-1', '--format=%B')).toBe(commitMessage('brain', jsuiteCommit(ROOT)).trim())
+      expect(git(target, 'log', '-1', '--format=%B')).toBe(commitMessage('brain', jsuiteCommit(ROOT), null).trim())
       expect(git(target, 'log', '-1', '--format=%B')).toContain(`from jSuite commit ${sha}`)
+      // The smoke test this run passed was the whole gate, and the commit says so.
+      expect(git(target, 'log', '-1', '--format=%B').split('\n').at(-1)).toBe('Smoke test before this commit: the app\'s whole gate, `./brain verification-sweep --all`.')
       expect(git(target, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main')
       // Every file but the ignored .env and the note; nothing left out of the commit.
       const tracked = git(target, 'ls-files').split('\n')
@@ -1305,7 +1308,7 @@ exit \${FAKE_DOCKER_STATUS:-0}
       // As if the checkout had moved on while the person fixed the red gate.
       writeFileSync(join(target, NOTE_FILE), JSON.stringify({ ...noted, from: { sha: 'f'.repeat(40), dirty: true } }))
       expect((await wizard(ARGS(target), f)).code).toBe(0)
-      expect(git(target, 'log', '-1', '--format=%B')).toBe(commitMessage('brain', { sha: 'f'.repeat(40), dirty: true }).trim())
+      expect(git(target, 'log', '-1', '--format=%B')).toBe(commitMessage('brain', { sha: 'f'.repeat(40), dirty: true }, null).trim())
     })
 
     it('refuses to continue on a note that holds no jSuite commit: the commit never names the checkout\'s HEAD in its place', async () => {
@@ -1359,8 +1362,24 @@ exit \${FAKE_DOCKER_STATUS:-0}
     })
 
     it('names the jSuite commit, and says so when stub/ held changes it does not', () => {
-      expect(commitMessage('brain', { sha: 'abc123', dirty: false })).toBe('Make brain from jStub\n\nMade by `jsuite stub new` from jSuite commit abc123.\n')
-      expect(commitMessage('brain', { sha: 'abc123', dirty: true })).toBe('Make brain from jStub\n\nMade by `jsuite stub new` from jSuite commit abc123, with changes under stub/ that commit does not hold.\n')
+      const GATE = 'Smoke test before this commit: the app\'s whole gate, `./brain verification-sweep --all`.\n'
+      expect(commitMessage('brain', { sha: 'abc123', dirty: false }, null)).toBe(`Make brain from jStub\n\nMade by \`jsuite stub new\` from jSuite commit abc123.\n${GATE}`)
+      expect(commitMessage('brain', { sha: 'abc123', dirty: true }, null)).toBe(`Make brain from jStub\n\nMade by \`jsuite stub new\` from jSuite commit abc123, with changes under stub/ that commit does not hold.\n${GATE}`)
+    })
+
+    // TICK-1922: a first commit the whole gate did not run on is told from one that passed it.
+    it('names the smoke test that ran before the commit: the whole gate, the suites --smoke named, or none', () => {
+      const smokeLine = (smoke: string[] | null) => commitMessage('brain', { sha: 'abc123', dirty: false }, smoke).trimEnd().split('\n').at(-1)
+      expect(smokeLine(null)).toBe('Smoke test before this commit: the app\'s whole gate, `./brain verification-sweep --all`.')
+      expect(smokeLine(['unit', 'check'])).toBe('Smoke test before this commit: `./brain verification-sweep --only unit,check` alone (--smoke unit,check); the app\'s whole gate, `./brain verification-sweep --all`, has not run on it.')
+      expect(smokeLine([])).toBe('Smoke test before this commit: none (--smoke none); the app\'s whole gate, `./brain verification-sweep --all`, has not run on it.')
+      // The command it names is the one the smoke test's step runs.
+      for (const smoke of [null, ['unit', 'check'], ['e2e']]) {
+        const step = smokeStep('/app', 'brain', smoke)!
+        expect(smokeLine(smoke)).toContain(`\`${step.cmd} ${step.args.join(' ')}\``)
+      }
+      // Only the whole gate's message leaves out "has not run".
+      expect(smokeLine(null)).not.toContain('has not run')
     })
 
     it('runs `./<app> jticket-setup` last, against the jTicket it checked', async () => {
@@ -1431,12 +1450,17 @@ exit \${FAKE_DOCKER_STATUS:-0}
       expect(f.calls().filter((c) => c.startsWith('docker|'))).toEqual(['docker|info --format {{.OperatingSystem}}', 'docker|compose up -d --wait --wait-timeout 300 --no-deps app'])
       expect(res.stdout).toContain('brain\'s app container is running alone: no database, no Caddy, no seed.')
       expect(commits(target)).toHaveLength(1)
+      // The commit names the narrower smoke test, and that the whole gate has not run on it (TICK-1922).
+      expect(git(target, 'log', '-1', '--format=%B')).toBe(commitMessage('brain', jsuiteCommit(ROOT), ['unit', 'check']).trim())
+      expect(git(target, 'log', '-1', '--format=%B')).toContain('`./brain verification-sweep --only unit,check` alone (--smoke unit,check); the app\'s whole gate, `./brain verification-sweep --all`, has not run on it.')
 
       const none = fakes()
       const other = join(tempDir('stub-smoke-'), 'app')
       expect((await wizard([...ARGS(other), '--smoke', 'none'], none)).code).toBe(0)
       expect(pnpmCalls(none).some((c) => c.includes('verification-sweep'))).toBe(false)
       expect(commits(other)).toHaveLength(1)
+      // No gate ran at all, and the commit says so: it cannot be read as one that passed it.
+      expect(git(other, 'log', '-1', '--format=%B')).toContain('Smoke test before this commit: none (--smoke none); the app\'s whole gate, `./brain verification-sweep --all`, has not run on it.')
     })
 
     it('refuses --smoke or --start-app-only it cannot honour, before writing anything', async () => {

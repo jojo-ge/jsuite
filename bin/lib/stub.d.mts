@@ -79,7 +79,7 @@ export const SWEEP_SUITES: string[]
 export function parseSmoke(value: string): { suites: string[] } | { problem: string }
 export function smokeStep(target: string, name: string, suites?: string[] | null): StartStep | null
 export function jsuiteCommit(root: string): { sha: string, dirty: boolean }
-export function commitMessage(name: string, from: { sha: string, dirty: boolean }): string
+export function commitMessage(name: string, from: { sha: string, dirty: boolean }, smoke: string[] | null): string
 export function firstCommit(target: string, message: string): { sha: string, branch: string }
 export function headCommit(target: string): { sha: string, branch: string }
 export function commitStep(target: string, message: () => string, made?: { commit?: { sha: string, branch: string } }): WriteStep

@@ -36,6 +36,7 @@ const SAYS = [
   'confirms the name, the folder and the Nuxt UI answer in conversation first',
   'never picks a name itself',
   'runs the wizard with those answers as flags',
+  'never passes `--smoke` or `--start-app-only`',
   'names the port block it took',
   'Making an app is not a jTicket project',
   'goes through intake',

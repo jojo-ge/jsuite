@@ -632,7 +632,7 @@ describe('the commit', () => {
     for (const message of messages) await git(dir, ['commit', '-q', '--allow-empty', '-m', message])
     return dir
   }
-  const MADE = 'Make jstabc123 from jStub\n\nMade by `jsuite stub new` from jSuite commit 1234abcd.'
+  const MADE = 'Make jstabc123 from jStub\n\nMade by `jsuite stub new` from jSuite commit 1234abcd.\nSmoke test before this commit: the app\'s whole gate, `./jstabc123 verification-sweep --all`.'
 
   it('reads the wizard\'s commit off the app: one, naming the jSuite commit, and no remote', async () => {
     const dir = await repo(MADE)

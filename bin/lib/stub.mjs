@@ -748,8 +748,11 @@ export function runDocker(args) {
 // and makes the first commit only when it is green: a red one stops the
 // wizard there, unnoted, so the same command again starts at the smoke test
 // (DOC-305). The commit's message names the jSuite commit the app was made
-// from. The last step is the app's own `./<app> jticket-setup`; the wizard
-// holds no jTicket logic of its own. It adds no remote and pushes nothing.
+// from and the smoke test that ran before it — the whole gate, the suites
+// `--smoke` named, or none — so a commit no gate ran on never reads as one
+// that passed it (TICK-1922). The last step is the app's own `./<app>
+// jticket-setup`; the wizard holds no jTicket logic of its own. It adds no
+// remote and pushes nothing.
 
 /** The app sweep's suites (stub/bin/lib/verification-sweep.ts's `SUITES`; stubNew.test.ts holds them in step). */
 export const SWEEP_SUITES = ['unit', 'check', 'be', 'fe', 'e2e']
@@ -780,6 +783,11 @@ function stageAll(target) {
   git(target, ['rm', '--cached', '--quiet', '--ignore-unmatch', '--', NOTE_FILE])
 }
 
+/** The app sweep's arguments for a smoke test: the whole gate (`suites` null), or only `suites`. */
+function sweepArgs(suites) {
+  return ['verification-sweep', ...(suites === null ? ['--all'] : ['--only', suites.join(',')])]
+}
+
 /**
  * The smoke test: the app's gate, run once through its runner — the whole of
  * it (`verification-sweep --all`), or only `suites` — with every file staged
@@ -790,7 +798,7 @@ export function smokeStep(target, name, suites = null) {
   return {
     step: 'smoke test',
     cmd: `./${name}`,
-    args: ['verification-sweep', ...(suites === null ? ['--all'] : ['--only', suites.join(',')])],
+    args: sweepArgs(suites),
     before: () => stageAll(target),
   }
 }
@@ -807,9 +815,19 @@ export function jsuiteCommit(root) {
   }
 }
 
-/** The first commit's message: what it is, and the jSuite commit the app was made from. */
-export function commitMessage(name, from) {
-  return `Make ${name} from jStub\n\nMade by \`jsuite stub new\` from jSuite commit ${from.sha}${from.dirty ? ', with changes under stub/ that commit does not hold' : ''}.\n`
+/**
+ * The first commit's message: what it is, the jSuite commit the app was made
+ * from, and the smoke test that ran before it (`smoke`, the note's: null for
+ * the whole gate, the suites `--smoke` named, `[]` for none). A commit the
+ * whole gate did not run on says so, in the command that would run it.
+ */
+export function commitMessage(name, from, smoke) {
+  const sweep = (suites) => `\`./${name} ${sweepArgs(suites).join(' ')}\``
+  const gate = `the app's whole gate, ${sweep(null)}`
+  const ran = smoke === null
+    ? gate
+    : `${smoke.length ? `${sweep(smoke)} alone (--smoke ${smoke.join(',')})` : 'none (--smoke none)'}; ${gate}, has not run on it`
+  return `Make ${name} from jStub\n\nMade by \`jsuite stub new\` from jSuite commit ${from.sha}${from.dirty ? ', with changes under stub/ that commit does not hold' : ''}.\nSmoke test before this commit: ${ran}.\n`
 }
 
 /**
