@@ -32,9 +32,10 @@ function matching(name: string, command: string): string[] {
 }
 
 describe('verificationRules', () => {
+  // The sweep is `guards`, as jTicket's built-in rule for a `verification-sweep` is: under `test`, Analytics would count a whole gate as test time in this codebase and not in the other.
   it('are the four runner commands\' rules, built from the app\'s name', () => {
     expect(verificationRules('brain')).toEqual([
-      { id: 'brain-verification-sweep', category: 'test', pattern: '(^|[\\s/])brain\\s+verification-sweep\\b' },
+      { id: 'brain-verification-sweep', category: 'guards', pattern: '(^|[\\s/])brain\\s+verification-sweep\\b' },
       { id: 'brain-test', category: 'test', pattern: '(^|[\\s/])brain\\s+test-(unit|be|fe)\\b' },
       { id: 'brain-test-e2e', category: 'e2e', pattern: '(^|[\\s/])brain\\s+test-e2e\\b' },
       { id: 'brain-check', category: 'guards', pattern: '(^|[\\s/])brain\\s+check\\b' },

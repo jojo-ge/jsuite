@@ -51,12 +51,18 @@ export interface VerificationRule {
  * `./<app> <command>` and `<app> <command>` after a path, and only this app's
  * name: `./<app>y check` and `./my<app> check` are another app's. The `bin/…`
  * forms need none: jTicket's built-in rules already match them.
+ *
+ * The sweep is `guards`, as `check` is, and as jTicket's built-in rule for
+ * another codebase's `verification-sweep` is: it is the gate, over whatever
+ * suites it selects, not one test suite. Under `test` its time would be
+ * counted with the unit suites' here and with the guards' there, so
+ * Analytics could not compare the two codebases.
  */
 export function verificationRules(app: string): VerificationRule[] {
   // Written into the regex as is: app.json's name is lowercase letters and digits (`nameProblem`).
   const runner = `(^|[\\s/])${app}\\s+`
   return [
-    { id: `${app}-verification-sweep`, category: 'test', pattern: `${runner}verification-sweep\\b` },
+    { id: `${app}-verification-sweep`, category: 'guards', pattern: `${runner}verification-sweep\\b` },
     { id: `${app}-test`, category: 'test', pattern: `${runner}test-(unit|be|fe)\\b` },
     { id: `${app}-test-e2e`, category: 'e2e', pattern: `${runner}test-e2e\\b` },
     { id: `${app}-check`, category: 'guards', pattern: `${runner}check\\b` },
