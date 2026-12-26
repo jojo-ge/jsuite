@@ -7,7 +7,6 @@ import { environmentActions, FLEET_ACTION_IDS, fleetSlotCommand, fleetState, rea
 import { devLogFile, slotDir } from '../slot.js'
 import { GIT_STATUS_ARGS, PS_ARGS, VOLUME_ARGS } from '../slot-status.js'
 
-const app = { name: 'brain', portBase: 21000 }
 const mainRoot = '/repo/brain'
 
 const UP = [
@@ -17,7 +16,7 @@ const UP = [
 ]
 const STOPPED = UP.map(s => ({ ...s, state: 'exited', status: 'Exited (0) 3 minutes ago' }))
 
-/** One environment as `readEnvironments` gives it: slot n, made, its stack up and its dev server ready. */
+/** One environment as `readEnvironments` gives it: slot n of an app named brain on base 21000, made, its stack up and its dev server ready. */
 function env(n: number, over: Partial<EnvironmentStatus> = {}): EnvironmentStatus {
   return {
     n,
@@ -26,7 +25,7 @@ function env(n: number, over: Partial<EnvironmentStatus> = {}): EnvironmentStatu
     exists: true,
     project: n === 0 ? 'brain' : `brain-slot-${n}`,
     url: n === 0 ? 'https://brain.local' : `https://wt${n}.brain.local`,
-    ports: {},
+    ports: { app: 21000 + 10 * n, db: 21001 + 10 * n, dbTest: 21002 + 10 * n },
     git: { branch: n === 0 ? 'main' : `feat/notes-${n}`, detached: false, sha: 'abc1234', subject: 'A commit', dirty: 0 },
     services: n === 0 ? [...UP, { service: 'caddy', state: 'running', status: 'Up 2 hours' }] : UP,
     dev: n === 0 ? { running: true, ready: true, pid: null } : { running: true, ready: true, pid: 4242 },
@@ -53,7 +52,7 @@ function sandbox(slug: string, over: Partial<SandboxStatus> = {}): SandboxStatus
 const ids = (actions: { id: string }[]): string[] => actions.map(a => a.id)
 
 describe('fleetState', () => {
-  const state = fleetState(app, mainRoot, [
+  const state = fleetState(mainRoot, [
     env(0),
     env(1, { sandboxes: [sandbox('tick-7'), sandbox('tick-8', { dir: null, branch: null, services: [] })] }),
     env(2),
@@ -84,29 +83,29 @@ describe('fleetState', () => {
   })
 
   it('gives a detached checkout no branch, and names the branches on its commit in a fact', () => {
-    const detached = fleetState(app, mainRoot, [env(1, { git: { branch: 'detached at main, fix/note-7', detached: true, sha: 'abc1234', subject: 'A commit', dirty: 2 } })]).environments[0]!
+    const detached = fleetState(mainRoot, [env(1, { git: { branch: 'detached at main, fix/note-7', detached: true, sha: 'abc1234', subject: 'A commit', dirty: 2 } })]).environments[0]!
     expect(detached).toMatchObject({ branch: '', dirty: 2 })
     expect(detached.facts.slice(3)).toEqual([
       { label: 'dev pid', value: '4242' },
       { label: 'branch', value: 'detached at main, fix/note-7' },
       { label: 'at', value: 'abc1234 A commit' },
     ])
-    const sb = fleetState(app, mainRoot, [env(1, { sandboxes: [sandbox('pool-1', { branch: 'detached' })] })]).environments[0]!.children![0]!
+    const sb = fleetState(mainRoot, [env(1, { sandboxes: [sandbox('pool-1', { branch: 'detached' })] })]).environments[0]!.children![0]!
     expect(sb).toMatchObject({ branch: '', summary: 'detached · 2 of 2 containers up' })
   })
 
   it('says how the dev server and the containers stand', () => {
-    const summary = (over: Partial<EnvironmentStatus>, n = 1) => fleetState(app, mainRoot, [env(n, over)]).environments[0]!.summary
+    const summary = (over: Partial<EnvironmentStatus>, n = 1) => fleetState(mainRoot, [env(n, over)]).environments[0]!.summary
     expect(summary({ dev: { running: true, ready: false, pid: 4242 } })).toBe('3 of 3 containers up · dev starting')
     expect(summary({ services: STOPPED, dev: { running: false, ready: false, pid: null } })).toBe('0 of 3 containers up · dev stopped')
     expect(summary({ services: [UP[1]!] })).toBe('1 of 1 container up · dev ready')
     expect(summary({ services: [], dev: { running: false, ready: false, pid: null } }, 0)).toBe('0 containers up · app stopped')
-    const sandboxes = fleetState(app, mainRoot, [env(1, { sandboxes: [sandbox('a', { branch: null }), sandbox('b', { dir: null, branch: null, services: [] })] })]).environments[0]!.children!
+    const sandboxes = fleetState(mainRoot, [env(1, { sandboxes: [sandbox('a', { branch: null }), sandbox('b', { dir: null, branch: null, services: [] })] })]).environments[0]!.children!
     expect(sandboxes.map(s => s.summary)).toEqual(['no git worktree · 2 of 2 containers up', 'no directory, only Docker objects · no containers'])
-    expect(fleetState(app, mainRoot, [env(0)]).environments[0]!.facts.map(f => f.label)).toEqual(['app port', 'db port', 'dbTest port', 'at'])
+    expect(fleetState(mainRoot, [env(0)]).environments[0]!.facts.map(f => f.label)).toEqual(['app port', 'db port', 'dbTest port', 'at'])
   })
 
-  it('takes ports and .local names from the app file', () => {
+  it('shows the ports, the address and the compose project the read gives', () => {
     expect(main!.url).toBe('https://brain.local')
     expect(slot1!.url).toBe('https://wt1.brain.local')
     expect(slot1!.facts.slice(0, 3)).toEqual([
@@ -114,10 +113,20 @@ describe('fleetState', () => {
       { label: 'db port', value: '21011' },
       { label: 'dbTest port', value: '21012' },
     ])
-    const other = fleetState({ name: 'notes', portBase: 23400 }, mainRoot, [env(2)]).environments[0]!
-    expect(other.url).toBe('https://wt2.notes.local')
-    expect(other.facts[0]).toEqual({ label: 'app port', value: '23420' })
-    expect(other.logs.find(l => l.id === 'containers')).toMatchObject({ project: 'notes-slot-2' })
+  })
+
+  // `slot list` prints the same read, so Fleet works none of it out again:
+  // whatever the reader says an environment's ports, address and project are, Fleet shows.
+  it('works out no port, address or compose project of its own', () => {
+    const read = { ports: { web: 5173, cache: 6379 }, url: 'https://elsewhere.test', project: 'another-project' }
+    const other = fleetState(mainRoot, [env(2, read)]).environments[0]!
+    expect(other.url).toBe('https://elsewhere.test')
+    expect(other.facts.slice(0, 2)).toEqual([{ label: 'web port', value: '5173' }, { label: 'cache port', value: '6379' }])
+    expect(other.facts.map(f => f.label)).not.toContain('app port')
+    expect(other.logs.flatMap(l => l.kind === 'compose' ? [l.project] : [])).toEqual(['another-project', 'another-project', 'another-project', 'another-project'])
+    const unmade = fleetState(mainRoot, [{ ...free(3), ...read }]).environments[0]!
+    expect(unmade.summary).toContain('at https://elsewhere.test')
+    expect(unmade.facts).toEqual([{ label: 'web port', value: '5173' }, { label: 'cache port', value: '6379' }])
   })
 
   it('lists the log sources: the main stack\'s containers and each service, a slot\'s dev log too, a sandbox\'s containers, none for a free slot', () => {
@@ -181,7 +190,7 @@ describe('environmentActions', () => {
     const devs = [{ running: false, ready: false, pid: null }, { running: true, ready: true, pid: 4242 }]
     for (const mix of mixes) {
       const services = mix.map((state, i) => ({ service: `svc-${i}`, state, status: state }))
-      const [main, ...slots] = fleetState(app, mainRoot, [env(0, { services }), ...devs.map((dev, i) => env(i + 1, { services, dev }))]).environments
+      const [main, ...slots] = fleetState(mainRoot, [env(0, { services }), ...devs.map((dev, i) => env(i + 1, { services, dev }))]).environments
       const offers = (e: typeof main) => ({ mix, status: e!.status, start: ids(e!.actions).includes('up'), stop: ids(e!.actions).includes('down') })
       // The main checkout's status is its containers' alone: it decides both.
       expect(offers(main)).toEqual({ mix, status: main!.status, start: main!.status !== 'up', stop: main!.status !== 'down' })
@@ -194,13 +203,13 @@ describe('environmentActions', () => {
   })
 
   it('shows a slot with no containers and its dev server running partial, offering start and stop', () => {
-    const slot = fleetState(app, mainRoot, [env(1, { services: [] })]).environments[0]!
+    const slot = fleetState(mainRoot, [env(1, { services: [] })]).environments[0]!
     expect(slot.status).toBe('partial')
     expect(ids(slot.actions).filter(id => id === 'up' || id === 'down')).toEqual(['up', 'down'])
   })
 
   it('marks every destroy dangerous, asks first, and offers force', () => {
-    const state = fleetState(app, mainRoot, [env(1, { sandboxes: [sandbox('tick-7')] })])
+    const state = fleetState(mainRoot, [env(1, { sandboxes: [sandbox('tick-7')] })])
     const slot = state.environments[0]!
     const destroys = [slot.actions.find(a => a.id === 'destroy')!, slot.children![0]!.actions.find(a => a.id === 'destroy-sandbox')!]
     for (const action of destroys) {
@@ -265,14 +274,14 @@ describe('readFleetState', () => {
 describe('fleetSlotCommand', () => {
   const NOT_RUNNING = { running: false, ready: false, pid: null }
   // Every kind of place, in each state that offers a different set of actions.
-  const fleet = fleetState(app, mainRoot, [
+  const fleet = fleetState(mainRoot, [
     env(0),
     env(1, { sandboxes: [sandbox('tick-7')] }),
     env(2, { services: STOPPED, dev: NOT_RUNNING }),
     free(3),
     env(4, { services: STOPPED, sandboxes: [sandbox('tick-9', { dir: path.join(mainRoot, '.worktrees', 'tick-9') })] }),
   ])
-  const stoppedMain = fleetState(app, mainRoot, [env(0, { services: STOPPED, sandboxes: [sandbox('tick-5')] })])
+  const stoppedMain = fleetState(mainRoot, [env(0, { services: STOPPED, sandboxes: [sandbox('tick-5')] })])
   const okRef = (ref: string) => !ref.includes('..') && !ref.includes(' ')
   const command = (envId: string, action: string, params: Record<string, unknown> = {}, state = fleet) => fleetSlotCommand(state, envId, action, params, okRef)
   const refusal = (envId: string, action: string, params: Record<string, unknown> = {}, state = fleet) => {
