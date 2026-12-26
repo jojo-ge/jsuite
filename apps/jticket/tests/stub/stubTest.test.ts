@@ -402,19 +402,15 @@ describe('the fleet check', () => {
     expect(() => fleetSteps('../x')).toThrow(/refusing/)
   })
 
-  it('runs the commands a made app\'s Fleet record names, as the stub states them', () => {
-    const fleet = readFileSync(join(CHECKOUT, 'stub', 'bin', 'fleet.ts'), 'utf8')
-    expect(fleet).toContain(`"state": ${JSON.stringify(FLEET_STATE_ARGV).replaceAll(',', ', ')}`)
-    const locksReader = readFileSync(join(CHECKOUT, 'stub', 'bin', 'fleet-locks.mjs'), 'utf8')
-    expect(locksReader).toContain(`//   ${FLEET_LOCKS_ARGV.join(' ')}\n`)
+  it('finds the slot\'s folder where the stub puts it', () => {
     const slot = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'slot.ts'), 'utf8')
     expect(slot).toContain('path.join(path.resolve(mainRoot), WORKTREES_DIR, slotDirName(n))')
   })
 
-  it('gives each command as long as jTicket\'s server does, and fails one that runs past it', () => {
-    const server = (file: string) => readFileSync(join(JTICKET, 'server', 'utils', file), 'utf8')
-    expect(server('fleet.ts')).toContain(`const STATE_TIMEOUT_MS = ${FLEET_STATE_TIMEOUT_MS.toLocaleString('en').replace(',', '_')}\n`)
-    expect(server('fleetLocks.ts')).toContain(`const LOCKS_TIMEOUT_MS = ${FLEET_LOCKS_TIMEOUT_MS.toLocaleString('en').replace(',', '_')}\n`)
+  it('gives each command as long as jTicket\'s server does, and fails one that runs past it', async () => {
+    // The server's own two values, imported and not restated; tests/fleetTimeouts.test.ts holds the server to them.
+    expect(FLEET_STATE_TIMEOUT_MS).toBe((await import('../../app/utils/fleet')).FLEET_STATE_TIMEOUT_MS)
+    expect(FLEET_LOCKS_TIMEOUT_MS).toBe((await import('../../app/utils/fleetLocks')).FLEET_LOCKS_TIMEOUT_MS)
     const slow = runArgv(['node', '-e', 'setTimeout(() => console.log("{\\"environments\\": []}"), 5000)'], tempDir(), 300)
     expect(slow).toMatchObject({ status: null, error: "ran past jTicket's 0.3s and was killed" })
     expect(fleetStateOf(slow)).toEqual({ ok: false, error: expect.stringMatching(/could not run \(ran past jTicket's 0\.3s and was killed\)/) })
@@ -589,38 +585,58 @@ describe('the jticket check', () => {
     expect(setupProblems(calls().slice(0, 1), app())).toEqual(['jticket-setup sends no worktree guide', 'jticket-setup sends no Fleet record'])
   })
 
-  it('reads the calls off the app\'s own setupCalls, and fails when it fails or prints something else', () => {
+  it('fails when the Fleet record\'s state or locks command is not the one the fleet check runs', () => {
+    // The fixture's record is the one the check runs, so the commands are held to the record, not to a comment.
+    expect(calls()[2]!.body.state).toEqual([...FLEET_STATE_ARGV])
+    expect(calls()[2]!.body.locks).toEqual([...FLEET_LOCKS_ARGV])
+    expect(setupProblems(calls({ fleet: (f) => { f.state = ['./app', 'fleet', 'state'] } }), app())).toEqual([
+      'the Fleet record\'s state command is `./app fleet state`, and the fleet check runs `node_modules/.bin/tsx bin/fleet.ts state`',
+    ])
+    expect(setupProblems(calls({ fleet: (f) => { f.locks = ['node', 'bin/locks.mjs'] } }), app())).toEqual([
+      'the Fleet record\'s locks command is `node bin/locks.mjs`, and the fleet check runs `node bin/fleet-locks.mjs`',
+    ])
+    // One argument more or fewer is another command too.
+    expect(setupProblems(calls({ fleet: (f) => { f.state = [...f.state, '--json'] } }), app())).toEqual([
+      expect.stringMatching(/^the Fleet record's state command is `node_modules\/\.bin\/tsx bin\/fleet\.ts state --json`/),
+    ])
+    // No locks command is a record jTicket accepts ("none watched"), and not the one the fleet check runs.
+    expect(setupProblems(calls({ fleet: (f) => { f.locks = [] } }), app())).toEqual([
+      'the Fleet record\'s locks command is ``, and the fleet check runs `node bin/fleet-locks.mjs`',
+    ])
+  })
+
+  it('reads the calls off the app\'s `jticket-setup --print`, and fails when it fails or prints something else', () => {
     expect(setupCallsOf(ran(JSON.stringify(calls())))).toEqual({ ok: true, value: calls() })
-    expect(setupCallsOf(ran('', { status: 1, stderr: 'jticket-setup: no worktree guide at docs/worktree-guide.md' }))).toEqual({ ok: false, error: expect.stringMatching(/exited 1: jticket-setup: no worktree guide/) })
+    expect(setupCallsOf(ran(`${JSON.stringify(calls())}\n`))).toEqual({ ok: true, value: calls() })
+    expect(setupCallsOf(ran('', { status: 1, stderr: 'jticket-setup: no worktree guide at docs/worktree-guide.md' }))).toEqual({ ok: false, error: '`node_modules/.bin/tsx bin/jticket-setup.ts --print` exited 1: jticket-setup: no worktree guide at docs/worktree-guide.md' })
     expect(setupCallsOf(ran('', { status: null, error: 'spawn ENOENT' }))).toEqual({ ok: false, error: expect.stringMatching(/could not run \(spawn ENOENT\)/) })
     expect(setupCallsOf(ran('a banner'))).toEqual({ ok: false, error: expect.stringMatching(/printed no JSON/) })
     expect(setupCallsOf(ran('{"calls": []}'))).toEqual({ ok: false, error: expect.stringMatching(/printed no list of calls/) })
   })
 
-  it('runs the app\'s setupCalls with tsx from the app\'s root, and never runSetup, which sends the calls', () => {
-    expect(SETUP_CALLS_ARGV.slice(0, 2)).toEqual(['node_modules/.bin/tsx', '-e'])
-    expect(SETUP_CALLS_ARGV[2]).toContain("'/bin/lib/jticket-setup.ts'")
-    expect(SETUP_CALLS_ARGV[2]).toContain('m.setupCalls(process.cwd())')
-    expect(SETUP_CALLS_ARGV[2]).not.toMatch(/runSetup|fetch/)
-    // The stub's lib has the function, under that name, and the command sends what it builds.
-    const lib = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'jticket-setup.ts'), 'utf8')
-    expect(lib).toMatch(/^export function setupCalls\(root: string\): SetupCall\[\]/m)
-    // The check finds the two calls it reads by the step names the lib gives them.
-    expect(lib).toContain("{\n      step: 'worktree guide',")
-    expect(lib).toContain("{\n      step: 'Fleet record',")
-    expect(readFileSync(join(CHECKOUT, 'stub', 'bin', 'jticket-setup.ts'), 'utf8')).toContain('await runSetup(base, setupCalls(root))')
+  it('runs the app\'s own command, with tsx from the app\'s root as the Fleet record\'s commands are, and asks it only to print', () => {
+    // A command and its output, as the fleet check rests on: no module of the app is imported, and no source text of it is read.
+    expect(SETUP_CALLS_ARGV).toEqual(['node_modules/.bin/tsx', 'bin/jticket-setup.ts', '--print'])
+    expect(SETUP_CALLS_ARGV.slice(0, 2)).toEqual([FLEET_STATE_ARGV[0], 'bin/jticket-setup.ts'])
   })
 
-  it('runs as jTicket\'s reader of the app would: the script prints what the app\'s module builds', () => {
+  it('runs as jTicket\'s reader of the app would: the command, run from the app\'s root with --print, and its stdout read', () => {
     const dir = app()
     mkdirSync(join(dir, 'node_modules', '.bin'), { recursive: true })
     // pnpm's shim runs `$basedir/../tsx/dist/cli.mjs`: the package goes beside it.
     symlinkSync(join(JTICKET, 'node_modules', '.bin', 'tsx'), join(dir, 'node_modules', '.bin', 'tsx'))
     symlinkSync(realpathSync(join(JTICKET, 'node_modules', 'tsx')), join(dir, 'node_modules', 'tsx'))
-    mkdirSync(join(dir, 'bin', 'lib'), { recursive: true })
-    writeFileSync(join(dir, 'bin', 'lib', 'jticket-setup.ts'), `export function setupCalls(root: string) { return [{ step: 'worktree guide', method: 'PUT', path: '/x', body: { root } }] }\n`)
+    // An app's command, wherever it keeps what builds the calls: with --print it prints them, a line of JSON, and without it this one fails.
+    writeFileSync(join(dir, 'bin', 'jticket-setup.ts'), [
+      `const calls: unknown[] = [{ step: 'worktree guide', method: 'PUT', path: '/x', body: { root: process.cwd(), args: process.argv.slice(2) } }]`,
+      `if (process.argv[2] !== '--print') process.exit(3)`,
+      `process.stdout.write(JSON.stringify(calls) + '\\n')`,
+      '',
+    ].join('\n'))
     const read = setupCallsOf(runArgv(SETUP_CALLS_ARGV, dir, SETUP_CALLS_TIMEOUT_MS))
-    expect(read.ok ? read.value : read.error).toEqual([{ step: 'worktree guide', method: 'PUT', path: '/x', body: { root: realpathSync(dir) } }])
+    expect(read.ok ? read.value : read.error).toEqual([{ step: 'worktree guide', method: 'PUT', path: '/x', body: { root: realpathSync(dir), args: ['--print'] } }])
+    // The same command without the flag is not what the check runs: it would send.
+    expect(setupCallsOf(runArgv(SETUP_CALLS_ARGV.slice(0, 2), dir, SETUP_CALLS_TIMEOUT_MS))).toEqual({ ok: false, error: expect.stringMatching(/exited 3/) })
   }, 60_000)
 })
 

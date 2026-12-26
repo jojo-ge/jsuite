@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { SLOT_COMPOSE_FILE } from '../slot.js'
 import { COMPOSE_FILE } from '../stack.js'
+import { SANDBOX_ENV_MARK } from '../wt.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
 const tsx = path.join(root, 'node_modules', '.bin', 'tsx')
@@ -37,7 +38,7 @@ function repoWith({ running = [] as string[], runner = 'fake' as 'fake' | 'real'
   for (const f of ['package.json', COMPOSE_FILE, SLOT_COMPOSE_FILE, '.env.example'])
     fs.copyFileSync(path.join(root, f), path.join(dir, f))
   fs.writeFileSync(path.join(dir, 'app.json'), JSON.stringify({ name: 'brain', portBase: 25600 }))
-  fs.writeFileSync(path.join(dir, '.gitignore'), '.worktrees/\nnode_modules\n.fakes/\n')
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.worktrees/\n.env\nnode_modules\n.fakes/\n')
   const fakes = path.join(dir, '.fakes')
   const runs = path.join(fakes, 'runs.log')
   const docker = path.join(fakes, 'docker.log')
@@ -116,6 +117,7 @@ describe('fleet run', () => {
     const repo = repoWith()
     slotMade(repo, 1)
     fs.mkdirSync(path.join(repo.dir, '.worktrees', 'slot-1', '.worktrees', 'tick-7'), { recursive: true })
+    fs.writeFileSync(path.join(repo.dir, '.worktrees', 'slot-1', '.worktrees', 'tick-7', '.env'), `${SANDBOX_ENV_MARK}\n`)
     expect((await fleet(repo, ['run', 'slot-1', 'up'])).status).toBe(0)
     expect((await fleet(repo, ['run', 'slot-1/tick-7', 'destroy-sandbox', '{"force":true}'])).status).toBe(0)
     expect(lines(repo.runs)).toEqual(['slot up 1', 'slot destroy-sandbox 1 tick-7 --yes --force'])
@@ -165,6 +167,7 @@ describe('fleet run', () => {
     const repo = repoWith({ runner: 'real' })
     const dir = path.join(repo.dir, '.worktrees', 'tick-7')
     git(repo.dir, 'worktree', 'add', '-q', dir, 'feature')
+    fs.writeFileSync(path.join(dir, '.env'), `${SANDBOX_ENV_MARK}\n`)
     fs.writeFileSync(path.join(dir, 'work.txt'), 'unsaved')
     const refused = await fleet(repo, ['run', 'main/tick-7', 'destroy-sandbox', '{}'])
     expect(refused.status).toBe(1)

@@ -120,7 +120,20 @@ export function withHostBinsOnPath(currentPath: string | undefined, dir: string)
   return [bin, ...(currentPath ?? '').split(path.delimiter).filter(entry => entry && entry !== bin)].join(path.delimiter)
 }
 
-/** Whether the host install in `dir` is the one its own lockfile describes. */
+/**
+ * The one rule for "a whole host install of its lockfile", for the home and
+ * the mirror both: whether the `node_modules` in `dir` is the one `dir`'s own
+ * lockfile describes, by pnpm's copy of the lockfile it installed from
+ * (`node_modules/.pnpm/lock.yaml`) being the same bytes.
+ *
+ * pnpm writes that copy once every package is linked and its build scripts
+ * have run, and before the project's own scripts: the postinstall
+ * `nuxt prepare`, husky's `prepare`. So a match shows a whole `node_modules`,
+ * and shows nothing of what the postinstall leaves beside it, `.nuxt/`.
+ * `borrowHomeDeps` asks no more: a borrowing run takes `node_modules` alone
+ * from the home. A run from `dir` itself needs the postinstall's work too,
+ * which is what the mirror's own record adds (`MIRROR_INSTALLED`).
+ */
 function hostInstallVerdict(dir: string) {
   return judgeInstall({ lockfile: readIfPresent(path.join(dir, LOCKFILE)), installed: readIfPresent(path.join(dir, INSTALLED_LOCKFILE)) })
 }
@@ -128,10 +141,18 @@ function hostInstallVerdict(dir: string) {
 /**
  * Whether the sandbox at `projectDir` may run on its home's host install, and
  * why not when it may not: the home has one, the sandbox's lockfile is the
- * home's, and the home's install is the one that lockfile describes (pnpm's
- * copy of it, `node_modules/.pnpm/lock.yaml`, is the same bytes). A branch
- * that moved the lockfile would otherwise run E2E on the home's older tree.
- * When it may not, the run takes the host mirror (`prepareHostMirror`).
+ * home's, and the home's install is the one that lockfile describes
+ * (`hostInstallVerdict`). A branch that moved the lockfile would otherwise
+ * run E2E on the home's older tree. When it may not, the run takes the host
+ * mirror (`prepareHostMirror`).
+ *
+ * pnpm's copy of the lockfile is trusted here with no record that the home's
+ * postinstall finished, as the mirror keeps: the run borrows the home's
+ * packages and binaries and nothing else. It runs in the sandbox, on the
+ * `.nuxt/` `wt-create` prepared there, and its dev server builds into a
+ * directory of its own (shared/e2e-build-dir.ts). A home install cut short in
+ * its postinstall has a whole `node_modules` and a home `.nuxt/` this run
+ * never reads.
  */
 export function borrowHomeDeps(projectDir: string, home: string): { ok: true } | { ok: false, why: string } {
   if (!fs.existsSync(hostBinDir(home)))
@@ -155,11 +176,13 @@ export function borrowHomeDeps(projectDir: string, home: string): { ok: true } |
  * only once the install, its postinstall `nuxt prepare` included, has exited
  * 0. pnpm writes its own copy (`node_modules/.pnpm/lock.yaml`) before the
  * postinstall runs, so that copy alone would take an install cut short for a
- * whole one.
+ * whole one. That matters in the mirror and not in the home
+ * (`hostInstallVerdict`): Playwright and its dev server run from the mirror,
+ * and the postinstall is the only thing that prepares a `.nuxt/` there.
  */
 export const MIRROR_INSTALLED = '.host-mirror-installed'
 
-/** Whether the host mirror in `dir` has no whole install of the lockfile it holds now. */
+/** Whether the host mirror in `dir` has no whole install of the lockfile it holds now: its `node_modules` is not that lockfile's (`hostInstallVerdict`), or no install of it ran to its end here (`MIRROR_INSTALLED`). */
 export function mirrorNeedsInstall(dir: string): boolean {
   if (!fs.existsSync(hostBinDir(dir)))
     return true

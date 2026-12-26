@@ -117,6 +117,7 @@ Sandboxes section.
 ```bash
 ./stubapp jticket-setup                               # register the app with the jTicket on localhost:43000
 JTICKET_URL=http://localhost:43100 ./stubapp jticket-setup   # or with another one, such as a sandbox
+./stubapp jticket-setup --print                       # the calls it would send, as one line of JSON; sends nothing
 ```
 
 One command does the whole jTicket step, from what the repo holds: it
@@ -124,7 +125,9 @@ registers the codebase by the main checkout's path, saves the worktree guide
 (`docs/worktree-guide.md`) with its sources as verified, saves the Fleet record
 (`bin/fleet.ts` for `state` and `run`, `bin/fleet-locks.mjs` for `locks`),
 registers the four verification rules built from the app's name in place of
-their earlier copies and gets the codebase's TODO project. Rules the operator
+their earlier copies and gets the codebase's TODO project. It owns every rule
+whose id starts `stubapp-`, and removes one under that prefix that it no longer
+defines, so give a rule of your own any other id. Rules the operator
 added in Codebase settings stay, and the verify ceiling is never sent: it is
 the full gate until the operator sets it there, and a rerun leaves it as they
 set it. Run it after a clone on a new machine, and again after the guide or the

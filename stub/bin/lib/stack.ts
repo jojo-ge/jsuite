@@ -1,5 +1,5 @@
 import type { AppFile, Service } from './app.js'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { appNames, environmentEnv, portVar, SERVICES } from './app.js'
 import { parseEnv } from './env-text.js'
@@ -10,8 +10,9 @@ import { slotUpstreams } from './slot.js'
  * test database and Caddy, in `docker-compose.yml` under a compose project
  * named after the app. A slot, environment 1 to 4: its databases and a
  * sleeping `app` container for the runners, in `docker-compose.slot.yml`
- * under `<app>-slot-<n>` (slot.ts). Everything here is pure but `runDocker`;
- * `bin/lib/main-stack.ts` and `bin/slot.ts` do the running.
+ * under `<app>-slot-<n>` (slot.ts). Everything here is pure but `runDocker`
+ * and its asynchronous form, `runDockerAsync` (with `capture` under it);
+ * `bin/lib/main-stack.ts` and `bin/lib/slot-ops.ts` do the running.
  */
 
 export const COMPOSE_FILE = 'docker-compose.yml'
@@ -33,6 +34,29 @@ export const runDocker: DockerRun = (args, cwd, env) => {
   const result = spawnSync('docker', args, { cwd, encoding: 'utf8', ...(env ? { env } : {}) })
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
 }
+
+/** What one captured call gives, blocking or not: its exit status (null when it could not start) and its output as text. */
+export type Captured = ReturnType<DockerRun>
+
+/**
+ * `DockerRun` without blocking: one captured `docker <args>` call from `cwd`,
+ * for a reader that asks Docker several things at once (slot-status.ts). A
+ * spec passes a stub.
+ */
+export type DockerRunAsync = (args: string[], cwd: string) => Promise<Captured>
+
+/** One `<command> <args>` from `cwd`, run without blocking: its exit status (null when it could not start) and its output. */
+export function capture(command: string, args: string[], cwd?: string): Promise<Captured> {
+  return new Promise((resolve) => {
+    execFile(command, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+      const status = error ? (typeof error.code === 'number' ? error.code : null) : 0
+      resolve({ status, stdout: stdout ?? '', stderr: stderr ?? '' })
+    })
+  })
+}
+
+/** The real `DockerRunAsync`: `execFile('docker', …)`. */
+export const runDockerAsync: DockerRunAsync = (args, cwd) => capture('docker', args, cwd)
 
 /**
  * Why the app cannot start here, in one line, or null when Docker is OrbStack.
@@ -125,10 +149,12 @@ export function containerTestDatabaseUrl(app: AppFile, environment: number, shel
 }
 
 /** The `docker` arguments that list one project's objects of a kind by its label: that project's alone, matched whole. */
-export function labelListArgs(kind: 'container' | 'network' | 'volume', project: string): string[] {
+export function labelListArgs(kind: 'container' | 'network' | 'volume' | 'image', project: string): string[] {
   const filter = ['--filter', `label=${PROJECT_LABEL}=${project}`]
   if (kind === 'container')
     return ['ps', '-aq', ...filter]
+  if (kind === 'image')
+    return ['images', '-q', ...filter]
   return [kind, 'ls', '-q', ...filter]
 }
 

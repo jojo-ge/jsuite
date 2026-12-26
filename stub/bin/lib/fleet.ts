@@ -1,6 +1,4 @@
-import type { AppFile } from './app.js'
 import type { EnvironmentStatus, SandboxStatus, StatusProbes } from './slot-status.js'
-import { environmentProject, environmentUrl, portsFor, readAppFile } from './app.js'
 import { devLogFile } from './slot.js'
 import { readEnvironments, REAL_PROBES } from './slot-status.js'
 import { Refusal } from './stack-commands.js'
@@ -13,8 +11,9 @@ import { Refusal } from './stack-commands.js'
  * branch, status, services, log sources and the actions valid right now.
  *
  * It is read with `readEnvironments`, the reader `slot list` prints, so Fleet
- * and the terminal never disagree. Everything here is pure but
- * `readFleetState`, which reads.
+ * and the terminal never disagree: an environment's ports, address and
+ * compose project are the ones that read gives, never worked out again here.
+ * Everything here is pure but `readFleetState`, which reads.
  *
  * An action's id names the `slot` command it stands for (`slot up <n>`,
  * `slot destroy-sandbox <n> <slug>`), and `fleetSlotCommand` turns one into
@@ -33,7 +32,8 @@ export interface FleetParam {
 }
 
 export interface FleetAction {
-  id: string
+  /** One of `FLEET_ACTION_IDS`, so an action with no `slot` command does not compile. */
+  id: FleetActionId
   label: string
   danger?: boolean
   confirm?: string
@@ -148,9 +148,9 @@ export function environmentActions(e: EnvironmentStatus): FleetAction[] {
   // the stack is up — and a stack shown up is never offered a start.
   const dbReady = running(e.services, 'app') && running(e.services, 'db')
   const stack: FleetAction[] = [
-    ...(fleetStatusOf(stackStates(e)) === 'up' ? [] : [{ id: 'up', label: 'Start stack' }]),
+    ...(fleetStatusOf(stackStates(e)) === 'up' ? [] : [{ id: 'up', label: 'Start stack' }] satisfies FleetAction[]),
     ...(fleetStatusOf(environmentStates(e)) !== 'down'
-      ? [{ id: 'down', label: 'Stop stack', confirm: e.n === 0 ? 'Stop the main stack? Its data is kept.' : `Stop ${e.name}'s containers and dev server? Its data is kept.` }]
+      ? [{ id: 'down', label: 'Stop stack', confirm: e.n === 0 ? 'Stop the main stack? Its data is kept.' : `Stop ${e.name}'s containers and dev server? Its data is kept.` }] satisfies FleetAction[]
       : []),
   ]
   const database: FleetAction[] = dbReady
@@ -163,9 +163,9 @@ export function environmentActions(e: EnvironmentStatus): FleetAction[] {
     return [...stack, ...database]
   return [
     ...stack,
-    ...(e.dev.running
+    ...((e.dev.running
       ? [{ id: 'dev-restart', label: 'Restart dev server' }, { id: 'dev-stop', label: 'Stop dev server' }]
-      : [{ id: 'dev-start', label: 'Start dev server' }]),
+      : [{ id: 'dev-start', label: 'Start dev server' }]) satisfies FleetAction[]),
     { id: 'sync', label: 'Sync dependencies' },
     ...database,
     ...(dbReady
@@ -173,8 +173,8 @@ export function environmentActions(e: EnvironmentStatus): FleetAction[] {
           id: 'switch',
           label: 'Switch branch',
           confirm: `Switch ${e.name} to another branch? A project may live here: its integration branch is what the slot is on now.`,
-          params: [{ name: 'branch', label: 'Branch', type: 'branch', required: true } satisfies FleetParam],
-        }]
+          params: [{ name: 'branch', label: 'Branch', type: 'branch', required: true }],
+        }] satisfies FleetAction[]
       : []),
     {
       id: 'destroy',
@@ -216,11 +216,10 @@ function sandboxEnvironment(home: EnvironmentStatus, sb: SandboxStatus): FleetEn
 }
 
 /** One environment of `readEnvironments` in the contract's shape; `mainRoot` places a slot's dev log. */
-function fleetEnvironment(app: AppFile, mainRoot: string, e: EnvironmentStatus): FleetEnvironment {
+function fleetEnvironment(mainRoot: string, e: EnvironmentStatus): FleetEnvironment {
   const identity = envIdentity({ n: e.n })
-  const ports = portsFor(app.portBase, e.n)
-  const url = environmentUrl(app.name, e.n)
-  const portFacts = Object.entries(ports).map(([service, port]) => ({ label: `${service} port`, value: String(port) }))
+  const { url, project } = e
+  const portFacts = Object.entries(e.ports).map(([service, port]) => ({ label: `${service} port`, value: String(port) }))
   if (!e.exists) {
     return {
       ...identity,
@@ -239,7 +238,6 @@ function fleetEnvironment(app: AppFile, mainRoot: string, e: EnvironmentStatus):
       children: [],
     }
   }
-  const project = environmentProject(app.name, e.n)
   const devWord = e.n === 0 ? 'app' : 'dev'
   const dev = e.dev.ready ? `${devWord} ready` : e.dev.running ? `${devWord} starting` : `${devWord} stopped`
   return {
@@ -272,13 +270,13 @@ function fleetEnvironment(app: AppFile, mainRoot: string, e: EnvironmentStatus):
 }
 
 /** Pure. A whole `readEnvironments` read as the JSON `state` prints. */
-export function fleetState(app: AppFile, mainRoot: string, environments: EnvironmentStatus[]): { environments: FleetEnvironment[] } {
-  return { environments: environments.map(e => fleetEnvironment(app, mainRoot, e)) }
+export function fleetState(mainRoot: string, environments: EnvironmentStatus[]): { environments: FleetEnvironment[] } {
+  return { environments: environments.map(e => fleetEnvironment(mainRoot, e)) }
 }
 
 /** The fleet now: `readEnvironments` of the app at `mainRoot`, in the contract's shape. */
 export async function readFleetState(mainRoot: string, probes: StatusProbes = REAL_PROBES): Promise<{ environments: FleetEnvironment[] }> {
-  return fleetState(readAppFile(mainRoot), mainRoot, await readEnvironments(mainRoot, probes))
+  return fleetState(mainRoot, await readEnvironments(mainRoot, probes))
 }
 
 /** The action ids `environmentActions` offers, each the `slot` command it stands for. */
@@ -376,8 +374,6 @@ export function fleetSlotCommand(
   const action = environment.actions.find(a => a.id === actionId)
   if (!action)
     throw new Refusal(`${environment.name} offers no "${actionId}" now; it offers ${environment.actions.map(a => a.id).join(', ') || 'nothing'}.`, 2)
-  if (!(FLEET_ACTION_IDS as readonly string[]).includes(action.id))
-    throw new Refusal(`"${action.id}" has no slot command.`, 2)
   const { n, slug } = environment.target
-  return SLOT_ARGS[action.id as FleetActionId](String(n), checkParams(action, params, isRef), slug ?? '')
+  return SLOT_ARGS[action.id](String(n), checkParams(action, params, isRef), slug ?? '')
 }

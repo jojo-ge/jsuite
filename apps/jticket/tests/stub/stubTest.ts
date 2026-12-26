@@ -346,20 +346,20 @@ export const FLEET_SANDBOX_BRANCH = 'jstub-test-fleet'
 export const FLEET_SANDBOX_DIR = join(SLOT_DIR, '.worktrees', FLEET_SANDBOX_BRANCH)
 
 /**
- * The commands a made app's Fleet record names, run from its root: `state`
- * from the stub's bin/fleet.ts header, `locks` from bin/fleet-locks.mjs's
- * (stubTest.test.ts holds both to those files).
+ * The commands a made app's Fleet record names, run from its root, as the
+ * `fleet` check runs them. The `jticket` check holds both to the record the
+ * app's own `setupCalls` builds (`setupProblems`): a record whose `state` or
+ * `locks` is another command fails it, so the two cannot drift apart.
  */
 export const FLEET_STATE_ARGV = ['node_modules/.bin/tsx', 'bin/fleet.ts', 'state'] as const
 export const FLEET_LOCKS_ARGV = ['node', 'bin/fleet-locks.mjs'] as const
 /**
- * How long jTicket's server waits for each (server/utils/fleet.ts's
- * `STATE_TIMEOUT_MS`, fleetLocks.ts's `LOCKS_TIMEOUT_MS`; stubTest.test.ts
- * holds them in step): a command slower than this fails on the Fleet page,
- * so it fails here.
+ * How long jTicket's server waits for each: its own two values, which it and
+ * this test both take from the contract modules, never restated. A command
+ * slower than this fails on the Fleet page, so it fails here.
  */
-export const FLEET_STATE_TIMEOUT_MS = 20_000
-export const FLEET_LOCKS_TIMEOUT_MS = 10_000
+export { FLEET_STATE_TIMEOUT_MS } from '../../app/utils/fleet'
+export { FLEET_LOCKS_TIMEOUT_MS } from '../../app/utils/fleetLocks'
 
 /** Cutting the sandbox in slot 1, as a ticket's session in the slot would: `wt-create`, run from inside the slot. */
 export function fleetSteps(name: string): Step[] {
@@ -475,8 +475,8 @@ export async function registeredUnder(jticketUrl: string, dir: string, get: type
 // on's slot and a graph run's hand-over all rest on it. A reworded heading or
 // a source the app lacks fails nowhere in jTicket: a source that is not there
 // hashes as empty and never reads stale. So the check reads the calls the
-// app's own `setupCalls` builds — sending none — and passes the guide and the
-// record through jTicket's own `buildGuide`, `buildFleetRecord`,
+// app's own `jticket-setup --print` prints — it sends none — and passes the
+// guide and the record through jTicket's own `buildGuide`, `buildFleetRecord`,
 // `guideSlotVar` and `guideVarsSection`, imported.
 
 /** The slot variable a made app's guide must name (DOC-304). */
@@ -484,23 +484,21 @@ export const SLOT_VAR = 'slot_environment'
 
 /**
  * Prints the calls `./<name> jticket-setup` would send, from the app's root:
- * its own bin/lib/jticket-setup.ts's `setupCalls`, which builds them and
- * sends nothing — `runSetup`, which sends them, is never called.
+ * the command itself with `--print`, which prints them as one line of JSON
+ * and sends nothing. Called with tsx directly, as the Fleet record's commands
+ * are, so the check rests on the app's command and its printed output, never
+ * on a module of the app or its source text.
  */
-export const SETUP_CALLS_ARGV = [
-  'node_modules/.bin/tsx',
-  '-e',
-  "import(process.cwd() + '/bin/lib/jticket-setup.ts').then((m) => process.stdout.write(JSON.stringify(m.setupCalls(process.cwd()))))",
-] as const
+export const SETUP_CALLS_ARGV = ['node_modules/.bin/tsx', 'bin/jticket-setup.ts', '--print'] as const
 /** Room for tsx's first compile of the app's lib on a loaded machine; nothing in jTicket runs it, so no timeout of jTicket's applies. */
 export const SETUP_CALLS_TIMEOUT_MS = 60_000
 
-/** One call as the app's `setupCalls` builds it. */
+/** One call as `jticket-setup --print` prints it; the check reads two, by the steps the command names them: `worktree guide` and `Fleet record`. */
 export interface SetupCall { step: string, method: string, path: string, body: Record<string, unknown> }
 
 /** The calls printed by `SETUP_CALLS_ARGV`; why not, in one message, when it failed or printed something else. */
 export function setupCallsOf(run: CommandRun): Checked<SetupCall[]> {
-  const command = `the app's setupCalls (${run.argv.slice(0, 2).join(' ')} …)`
+  const command = `\`${run.argv.join(' ')}\``
   if (run.status !== 0) return { ok: false, error: failedRun(command, run) }
   let calls: unknown
   try {
@@ -519,8 +517,10 @@ export function setupCallsOf(run: CommandRun): Checked<SetupCall[]> {
  * `buildFleetRecord`; the guide's slot variable, as `guideSlotVar` reads it,
  * not `slot_environment`; no "Project variables" heading `guideVarsSection`
  * finds — `guideSlotVar` would read the whole guide instead — or one whose
- * section names another; and each source either lists that the app has no
- * file at. Empty when jTicket reads both as the app means them.
+ * section names another; each source either lists that the app has no
+ * file at; and a Fleet record whose `state` or `locks` command is not the one
+ * the `fleet` check runs (`FLEET_STATE_ARGV`, `FLEET_LOCKS_ARGV`). Empty when
+ * jTicket reads both as the app means them.
  */
 export function setupProblems(calls: SetupCall[], appDir: string): string[] {
   const problems: string[] = []
@@ -548,7 +548,12 @@ export function setupProblems(calls: SetupCall[], appDir: string): string[] {
   const fleet = fleetBody ? buildFleetRecord(appDir, fleetBody, at) : null
   if (!fleet) problems.push('jticket-setup sends no Fleet record')
   else if (!fleet.ok) problems.push(`jTicket's buildFleetRecord refuses the Fleet record: ${fleet.error}`)
-  else problems.push(...missing('Fleet record', fleet.record.sources))
+  else {
+    problems.push(...missing('Fleet record', fleet.record.sources))
+    const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((arg, i) => arg === b[i])
+    if (!same(fleet.record.state, FLEET_STATE_ARGV)) problems.push(`the Fleet record's state command is \`${fleet.record.state.join(' ')}\`, and the fleet check runs \`${FLEET_STATE_ARGV.join(' ')}\``)
+    if (!same(fleet.record.locks, FLEET_LOCKS_ARGV)) problems.push(`the Fleet record's locks command is \`${fleet.record.locks.join(' ')}\`, and the fleet check runs \`${FLEET_LOCKS_ARGV.join(' ')}\``)
+  }
   return problems
 }
 

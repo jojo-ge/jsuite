@@ -113,12 +113,25 @@ export function sandboxTestDatabaseUrl(env: Record<string, string>): string {
 }
 
 /**
+ * How a sandbox's `.env` starts, and so the mark that `wt-create` made the
+ * directory it is in: no other tool writes this line. sandbox-mark.ts reads
+ * it, and says who honours it.
+ */
+export const SANDBOX_ENV_MARK = '# A sandbox\'s .env, written by `wt-create`'
+
+/** Pure. Whether `envText` is a sandbox's `.env`: it starts with `SANDBOX_ENV_MARK`. */
+export function isSandboxEnvText(envText: string): boolean {
+  return envText.startsWith(SANDBOX_ENV_MARK)
+}
+
+/**
  * Pure. A sandbox's `.env`: its home's, secrets kept, with its home
  * environment's values worked out from app.json, then the database URLs
  * pointed at the sandbox's own test database inside its compose network. A
  * sandbox has no dev database and serves no app, so `DATABASE_URL` names the
  * test database too, and `APP_URL` and every `PORT_<NAME>` are empty: nothing
- * in a sandbox reaches its home's databases or ports by `.env`.
+ * in a sandbox reaches its home's databases or ports by `.env`. Its first
+ * line is `SANDBOX_ENV_MARK`.
  */
 export function sandboxEnvText(homeEnvText: string, app: AppFile, environment: number): string {
   const derived = environmentEnv(app, environment, parseEnv(homeEnvText))
@@ -127,7 +140,7 @@ export function sandboxEnvText(homeEnvText: string, app: AppFile, environment: n
   const values: Record<string, string> = { ...derived, ...noPorts, APP_URL: '', DATABASE_URL: url, DATABASE_URL_TEST: url }
   const { text, unset } = setEnvValues(homeEnvText, values)
   const rest = unset.map(k => `${k}=${values[k]}`)
-  const header = '# A sandbox\'s .env, written by `wt-create` from its home\'s. A sandbox publishes\n# no port: both database URLs name its own test database in its compose network.\n'
+  const header = `${SANDBOX_ENV_MARK} from its home's. A sandbox publishes\n# no port: both database URLs name its own test database in its compose network.\n`
   return `${header}${text.trimEnd()}${rest.length ? `\n\n${rest.join('\n')}` : ''}\n`
 }
 

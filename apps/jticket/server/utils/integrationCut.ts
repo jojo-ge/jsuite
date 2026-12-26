@@ -13,7 +13,7 @@
 // first never writes over what changed meanwhile.
 import { diffTabUrl } from '../../app/utils/diffTarget'
 import { normalizeBase } from '../../app/utils/stacking'
-import { forgetRepoGithub, isSafeRef, localBranchExists, remoteBranchExists, repoContext, resolveRepoDir, run, suggestBranchName } from './github'
+import { forgetRepoGithub, hasOrigin, isSafeRef, localBranchExists, remoteBranchExists, repoContext, resolveRepoDir, run, suggestBranchName } from './github'
 import type { Project } from './store'
 
 export interface CutAnswer {
@@ -95,15 +95,6 @@ export function applyCut(project: Project, record: CutAnswer['record'], at: stri
 // Why a cut pushed nothing: there is no origin, or the branch is on it already.
 export const NO_ORIGIN_WHY = 'this codebase has no origin remote, so the branch was made locally only'
 export const ALREADY_ON_ORIGIN_WHY = 'it is already on origin'
-
-/** Whether the repo has an `origin` remote to fetch from and push to. */
-async function hasOrigin(path: string): Promise<boolean> {
-  try {
-    return !!(await run('git', ['remote', 'get-url', 'origin'], path)).trim()
-  } catch {
-    return false
-  }
-}
 
 async function tryFetch(path: string, base: string): Promise<void> {
   try {

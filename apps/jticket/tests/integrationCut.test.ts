@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
   Object.assign(new Error(o.statusMessage), o)
 
 const { applyCut, cutIntegrationBranch, NO_ORIGIN_WHY } = await import('../server/utils/integrationCut')
+const { hasOrigin } = await import('../server/utils/github')
 
 let root: string
 
@@ -42,6 +43,27 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(root, { recursive: true, force: true })
   vi.unstubAllGlobals()
+})
+
+// "No origin" as a fact about the codebase: it lives with the other remote
+// facts in server/utils/github.ts, where the cut and any other path that
+// touches the remote read it.
+describe('hasOrigin', () => {
+  it('is true for a repo with an origin remote, whatever else it has', async () => {
+    const repo = join(root, 'clone')
+    initRepo(repo)
+    gitIn(repo, 'remote', 'add', 'upstream', join(root, 'elsewhere.git'))
+    expect(await hasOrigin(repo)).toBe(false)
+    gitIn(repo, 'remote', 'add', 'origin', join(root, 'origin.git'))
+    expect(await hasOrigin(repo)).toBe(true)
+  })
+
+  it('is false for a repo with no remote, and for a path that is no repo', async () => {
+    const repo = join(root, 'app')
+    initRepo(repo)
+    expect(await hasOrigin(repo)).toBe(false)
+    expect(await hasOrigin(join(root, 'nowhere'))).toBe(false)
+  })
 })
 
 describe('cutIntegrationBranch', () => {

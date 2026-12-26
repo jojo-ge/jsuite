@@ -2,6 +2,11 @@
 // runs it: `node bin/fleet-locks.mjs` in a root with its own app.json. `ps`,
 // `lsof` and `flock` are stand-ins on PATH: `ps` prints the processes a case
 // sets up, and `flock` records that it was called, which it never may be.
+//
+// The reader imports nothing from bin/lib, so it restates the lock files'
+// names, the flock helper's command line and the environments. The cases here
+// take all three from their sources (host-lock.ts, app.ts), and the last
+// group holds the reader's own copies to them.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -9,6 +14,9 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { HELPER, lockFiles } from '../../fleet-locks.mjs'
+import { ENVIRONMENTS } from '../app.js'
+import { flockArgs, machineLockFor, slotLockFor } from '../host-lock.js'
 
 const reader = fileURLToPath(new URL('../../fleet-locks.mjs', import.meta.url))
 
@@ -21,7 +29,12 @@ const iso = (time: string): string => new Date(at(time)).toISOString()
 
 let root: string
 let app: string
-const lockFile = (id: string): string => `/tmp/${app}-verify-${id}.lock`
+/** Every lock file of `name`, as host-lock.ts names them: the machine's, then each environment's. */
+const sourceLockFiles = (name: string): string[] => [machineLockFor(name), ...ENVIRONMENTS.map(n => slotLockFor(name, n))]
+/** The lock file behind one of the reader's ids: `machine`, or `slot-<n>`. */
+const lockFile = (id: string): string => id === 'machine' ? machineLockFor(app) : slotLockFor(app, Number(id.slice('slot-'.length)))
+/** A flock helper's command line as `ps` prints it: host-lock.ts's own arguments, joined. */
+const helperCommand = (file: string): string => ['flock', ...flockArgs(file)].join(' ')
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-locks-'))
@@ -37,9 +50,9 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true })
-  for (const id of ['machine', 'slot-0', 'slot-1', 'slot-2', 'slot-3', 'slot-4']) {
-    fs.rmSync(lockFile(id), { force: true })
-    fs.rmSync(`${lockFile(id)}.owner`, { force: true })
+  for (const file of sourceLockFiles(app)) {
+    fs.rmSync(file, { force: true })
+    fs.rmSync(`${file}.owner`, { force: true })
   }
 })
 
@@ -58,7 +71,7 @@ function read(procs: Proc[]): Record<string, Lock> {
 }
 
 const helper = (pid: number, ppid: number, id: string, time: string): Proc =>
-  ({ pid, ppid, start: at(time), command: `flock -x ${lockFile(id)} sh -c echo LOCKED; exec cat` })
+  ({ pid, ppid, start: at(time), command: helperCommand(lockFile(id)) })
 
 describe('fleet-locks', () => {
   it('lists the machine lock and slot locks 0 to 4, free, in that order, when nothing runs', () => {
@@ -108,7 +121,7 @@ describe('fleet-locks', () => {
   it('looks at no other app\'s lock', () => {
     const locks = read([
       { pid: 400, ppid: 1, start: at('10:00:00'), command: 'node /other/bin/check.ts' },
-      { pid: 401, ppid: 400, start: at('10:00:01'), command: 'flock -x /tmp/otherapp-verify-machine.lock sh -c echo LOCKED; exec cat' },
+      { pid: 401, ppid: 400, start: at('10:00:01'), command: helperCommand(machineLockFor('otherapp')) },
       { pid: 402, ppid: 401, start: at('10:00:02'), command: 'cat' },
     ])
     expect(Object.keys(locks)).toHaveLength(6)
@@ -121,5 +134,21 @@ describe('fleet-locks', () => {
     fs.writeFileSync(`${lockFile('slot-1')}.owner`, JSON.stringify({ pid: process.pid, cmd: 'check', cwd: '/repo/.worktrees/slot-1', since }))
     const locks = read([{ pid: process.pid, ppid: 1, start: at('10:09:00'), command: 'vitest' }])
     expect(locks['slot-1']!.holder).toMatchObject({ pid: process.pid, command: 'check', dir: '/repo/.worktrees/slot-1', queuedAt: iso('10:09:00'), acquiredAt: iso('10:10:00') })
+  })
+})
+
+// A rename in host-lock.ts, another helper command line or a fifth slot in
+// app.ts would leave the reader looking at files no run locks: every lock
+// would read free while a sweep held it.
+describe('fleet-locks, in step with host-lock.ts and app.ts', () => {
+  it('names the lock files as host-lock.ts does, one slot lock for each environment of app.ts', () => {
+    for (const name of ['stubapp', 'brain'])
+      expect(lockFiles(name).map(l => l.file)).toEqual(sourceLockFiles(name))
+    expect(lockFiles('brain').map(l => l.id)).toEqual(['machine', ...ENVIRONMENTS.map(n => `slot-${n}`)])
+  })
+
+  it('finds the lock file in the command line of the flock helper host-lock.ts spawns', () => {
+    for (const file of sourceLockFiles('brain'))
+      expect(HELPER.exec(helperCommand(file))?.[1]).toBe(file)
   })
 })

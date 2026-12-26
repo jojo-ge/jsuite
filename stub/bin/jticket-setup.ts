@@ -11,6 +11,16 @@
  * It works on the main checkout whichever checkout it is run from. jTicket is
  * `JTICKET_URL`, else http://localhost:43000; with none answering there it
  * says so in one line and exits 1.
+ *
+ * `--print` sends nothing: it prints the calls a run would send, as one line
+ * of JSON, and reaches no jTicket. The line is a list, in the order sent, of
+ * `{ step, method, path, body }`; the steps are `codebase`, `worktree guide`
+ * (its body holds the guide's `body` and `sources`), `Fleet record` (the
+ * record's `state`, `run`, `locks` and `sources`), `verification rules` and
+ * `TODO project`. It is how a check reads what jTicket would be sent, without
+ * a jTicket to send it to; called without the runner it is
+ *
+ *   node_modules/.bin/tsx bin/jticket-setup.ts --print
  */
 import fs from 'node:fs'
 import process from 'node:process'
@@ -29,12 +39,21 @@ interface Answers {
   'TODO project': { key: string, created: boolean }
 }
 
+/** A pipe's stdout is asynchronous on macOS, and runCommand exits: wait for the write to land. */
+function write(text: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => process.stdout.write(text, error => (error ? reject(error) : resolve())))
+}
+
 await runCommand('jticket-setup', async () => {
-  if (process.argv.length > 2)
-    throw new Refusal('usage: jticket-setup (it takes no arguments; JTICKET_URL names the jTicket to use)', 2)
+  const args = process.argv.slice(2)
+  const print = args.length === 1 && args[0] === '--print'
+  if (args.length && !print)
+    throw new Refusal('usage: jticket-setup [--print] (--print prints the calls as JSON and sends none; JTICKET_URL names the jTicket to use)', 2)
   const base = process.env.JTICKET_URL || JTICKET_URL_DEFAULT
   const { mainRoot } = checkoutEnvironment(fileURLToPath(new URL('..', import.meta.url)))
   const root = fs.realpathSync(mainRoot)
+  if (print)
+    return write(`${JSON.stringify(setupCalls(root))}\n`)
   const {
     'codebase': codebase,
     'worktree guide': guide,

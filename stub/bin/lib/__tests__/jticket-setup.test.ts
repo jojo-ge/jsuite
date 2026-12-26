@@ -10,7 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { readAppFile } from '../app.js'
-import { FLEET_COMMANDS, fleetSources, mergeVerificationRules, runSetup, setupCalls, verificationRules } from '../jticket-setup.js'
+import { FLEET_COMMANDS, fleetSources, guideSourceFiles, mergeVerificationRules, runSetup, setupCalls, verificationRules } from '../jticket-setup.js'
 import { Refusal } from '../stack-commands.js'
 import { GUIDE_FILE, guideSources } from '../worktree-guide.js'
 
@@ -32,9 +32,10 @@ function matching(name: string, command: string): string[] {
 }
 
 describe('verificationRules', () => {
+  // The sweep is `guards`, as jTicket's built-in rule for a `verification-sweep` is: under `test`, Analytics would count a whole gate as test time in this codebase and not in the other.
   it('are the four runner commands\' rules, built from the app\'s name', () => {
     expect(verificationRules('brain')).toEqual([
-      { id: 'brain-verification-sweep', category: 'test', pattern: '(^|[\\s/])brain\\s+verification-sweep\\b' },
+      { id: 'brain-verification-sweep', category: 'guards', pattern: '(^|[\\s/])brain\\s+verification-sweep\\b' },
       { id: 'brain-test', category: 'test', pattern: '(^|[\\s/])brain\\s+test-(unit|be|fe)\\b' },
       { id: 'brain-test-e2e', category: 'e2e', pattern: '(^|[\\s/])brain\\s+test-e2e\\b' },
       { id: 'brain-check', category: 'guards', pattern: '(^|[\\s/])brain\\s+check\\b' },
@@ -93,9 +94,23 @@ describe('setupCalls, on the app itself', () => {
     expect(byStep['TODO project']!.body).toEqual({ repo: root })
   })
 
-  it('saves the committed guide, as verified, with the guide and its listed sources', () => {
+  it('saves the committed guide, as verified, with the guide, its listed sources and the modules those import', () => {
     const guide = fs.readFileSync(path.join(root, GUIDE_FILE), 'utf8')
-    expect(byStep['worktree guide']!.body).toMatchObject({ body: guide, verified: true, sources: [GUIDE_FILE, ...guideSources(guide)] })
+    const listed = guideSources(guide)
+    const sources = byStep['worktree guide']!.body.sources as string[]
+    expect(byStep['worktree guide']!.body).toMatchObject({ body: guide, verified: true, sources: [GUIDE_FILE, ...guideSourceFiles(root, listed)] })
+    // The listed ones first, as the guide orders them.
+    expect(sources.slice(0, listed.length + 1)).toEqual([GUIDE_FILE, ...listed])
+    // The guide describes E2E's host mirror; its install rule is in two modules e2e-sandbox.ts imports, which the section does not list.
+    expect(listed).toContain('bin/lib/e2e-sandbox.ts')
+    for (const imported of ['bin/lib/install-freshness.ts', 'bin/lib/host-install.ts']) {
+      expect(listed).not.toContain(imported)
+      expect(sources).toContain(imported)
+    }
+    expect(new Set(sources).size).toBe(sources.length)
+    expect(sources.length).toBeLessThanOrEqual(50) // jTicket's cap
+    for (const source of sources)
+      expect(fs.statSync(path.join(root, source)).isFile()).toBe(true)
   })
 
   it('saves a Fleet record whose commands call tsx and node directly, never the app\'s runner', () => {
@@ -119,7 +134,7 @@ describe('setupCalls, on the app itself', () => {
 
   it('registers the four rules built from app.json\'s name over the codebase\'s own, and never sends the verify ceiling', () => {
     expect(byStep['verification rules']!.body).toEqual({ verificationRules: verificationRules(app) })
-    expect(byStep['verification rules']!.mergeRules).toEqual({ repo: root })
+    expect(byStep['verification rules']!.mergeRules).toEqual({ repo: root, app })
   })
 
   it('never reads or writes the decision register', () => {
@@ -152,21 +167,71 @@ describe('setupCalls, on a broken app', () => {
   })
 })
 
+describe('guideSourceFiles', () => {
+  /** An app whose files are `files`, by path from its root. */
+  function appOf(files: Record<string, string>): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jticket-setup-'))
+    scratch.push(dir)
+    for (const [file, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+      fs.writeFileSync(path.join(dir, file), text)
+    }
+    return dir
+  }
+  const files = {
+    'app.json': '{}',
+    'bin/run.ts': 'import \'./lib/runner.js\'\n',
+    'bin/lib/runner.ts': '',
+    'bin/lib/sandbox.ts': 'import { install } from \'./install.js\'\nimport fs from \'node:fs\'\n',
+    'bin/lib/install.ts': 'import type { Lock } from \'./lock.js\'\n',
+    'bin/lib/lock.ts': '',
+    'bin/lib/unrelated.ts': '',
+  }
+
+  it('adds every module a listed bin/lib module imports, followed to the end, after the listed ones in their order', () => {
+    expect(guideSourceFiles(appOf(files), ['bin/lib/sandbox.ts', 'app.json'])).toEqual(['bin/lib/sandbox.ts', 'app.json', 'bin/lib/install.ts', 'bin/lib/lock.ts'])
+  })
+
+  it('names a file once, listed or imported, and follows no script\'s imports: a script is listed for its own arguments', () => {
+    expect(guideSourceFiles(appOf(files), ['bin/run.ts', 'bin/lib/install.ts', 'bin/lib/sandbox.ts'])).toEqual(['bin/run.ts', 'bin/lib/install.ts', 'bin/lib/sandbox.ts', 'bin/lib/lock.ts'])
+  })
+
+  it('leaves a listed source the app has no file at as it is, for the guide\'s own check to name', () => {
+    expect(guideSourceFiles(appOf(files), ['bin/lib/gone.ts', 'docker-compose.wt.yml'])).toEqual(['bin/lib/gone.ts', 'docker-compose.wt.yml'])
+  })
+})
+
 describe('mergeVerificationRules', () => {
   const mine = operatorRule
   const ours = verificationRules('brain')
 
   it('is the app\'s rules alone for a codebase with none', () => {
-    expect(mergeVerificationRules([], ours)).toEqual(ours)
+    expect(mergeVerificationRules([], ours, 'brain')).toEqual(ours)
   })
 
   it('keeps the operator\'s rules, in their place, and adds the app\'s after them', () => {
-    expect(mergeVerificationRules([mine], ours)).toEqual([mine, ...ours])
+    expect(mergeVerificationRules([mine], ours, 'brain')).toEqual([mine, ...ours])
   })
 
   it('replaces an earlier copy of an app rule where it stands, and adds none twice', () => {
     const old = { ...ours[1]!, pattern: 'old' }
-    expect(mergeVerificationRules([old, mine], ours)).toEqual([ours[1], mine, ours[0], ours[2], ours[3]])
+    expect(mergeVerificationRules([old, mine], ours, 'brain')).toEqual([ours[1], mine, ours[0], ours[2], ours[3]])
+  })
+
+  it('removes a rule setup defined before and no longer does: one under the app\'s prefix that is not among today\'s', () => {
+    const dropped: VerificationRule = { id: 'brain-old', category: 'test', pattern: 'brain\\s+old' }
+    const renamed: VerificationRule = { id: 'brain-test-suites', category: 'test', pattern: 'brain\\s+test-' }
+    expect(mergeVerificationRules([dropped, mine, renamed], ours, 'brain')).toEqual([mine, ...ours])
+  })
+
+  it('takes only its own app\'s prefix: another app\'s rules, Codebase settings\' own and a name that only starts alike stay', () => {
+    const theirs: VerificationRule[] = [
+      { id: 'notes-check', category: 'guards', pattern: 'notes\\s+check' },
+      { id: 'codebase-1', category: 'test', pattern: 'make\\s+test' },
+      { id: 'brainy-check', category: 'guards', pattern: 'brainy\\s+check' },
+      { id: 'brain', category: 'test', pattern: 'brain\\.sh' },
+    ]
+    expect(mergeVerificationRules(theirs, ours, 'brain')).toEqual([...theirs, ...ours])
   })
 })
 
@@ -282,14 +347,18 @@ describe('runSetup, run again over an operator\'s settings', () => {
   it('keeps a rule the operator added and the light ceiling they set, and replaces only the app\'s own rules', async () => {
     const mine = operatorRule
     const stale = { ...verificationRules(app)[0]!, pattern: 'an older pattern' }
-    const codebase: { verificationRules: VerificationRule[], verifyCeiling?: 'light' } = { verificationRules: [stale, mine], verifyCeiling: 'light' }
+    // A rule an earlier setup defined under the app's prefix, which today's no longer does.
+    const gone: VerificationRule = { id: `${app}-old`, category: 'test', pattern: 'an old command' }
+    const codebase: { verificationRules: VerificationRule[], verifyCeiling?: 'light' } = { verificationRules: [stale, gone, mine], verifyCeiling: 'light' }
     const { sent, fetchFn } = jticketHolding(codebase)
 
     const answers = await runSetup('http://localhost:43100', setupCalls(root), fetchFn)
 
     expect(sent).toEqual(['POST /api/repos', 'PUT /api/repos/worktree', 'PUT /api/fleet/record', 'GET /api/repos', 'PATCH /api/repos', 'POST /api/projects/todo'])
     expect(codebase.verifyCeiling).toBe('light')
-    expect(codebase.verificationRules).toEqual(mergeVerificationRules([stale, mine], verificationRules(app)))
+    // The operator's rule and the four current ones: the earlier copy replaced where it stood, the old rule gone.
+    const [sweep, ...rest] = verificationRules(app)
+    expect(codebase.verificationRules).toEqual([sweep, mine, ...rest])
     expect(answers['verification rules']).toEqual({ verificationRules: codebase.verificationRules, verifyCeiling: 'light' })
 
     // And a second run changes nothing.
@@ -332,7 +401,24 @@ describe('the command', () => {
   it('refuses arguments with its usage, exit 2, sending nothing', async () => {
     const result = setup(['--force'], `http://127.0.0.1:${await closedPort()}`)
     expect(result.status).toBe(2)
-    expect(result.stderr).toBe('jticket-setup: usage: jticket-setup (it takes no arguments; JTICKET_URL names the jTicket to use)\n')
+    expect(result.stderr).toBe('jticket-setup: usage: jticket-setup [--print] (--print prints the calls as JSON and sends none; JTICKET_URL names the jTicket to use)\n')
+    expect(setup(['--print', 'more'], `http://127.0.0.1:${await closedPort()}`).status).toBe(2)
+  }, 30_000)
+
+  it('with --print, prints the calls a run would send as one line of JSON, and reaches no jTicket', async () => {
+    // Nothing listens there: a call sent would exit 1.
+    const result = setup(['--print'], `http://127.0.0.1:${await closedPort()}`)
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout.endsWith('\n')).toBe(true)
+    expect(result.stdout.trim().split('\n')).toHaveLength(1)
+    const printed = JSON.parse(result.stdout) as SetupCall[]
+    // What `setupCalls` builds for the main checkout, as JSON carries it.
+    expect(printed).toEqual(JSON.parse(JSON.stringify(setupCalls(fs.realpathSync(root)))))
+    // The steps are the output's names for the calls: a reader finds the guide and the record by them.
+    expect(printed.map(call => call.step)).toEqual(['codebase', 'worktree guide', 'Fleet record', 'verification rules', 'TODO project'])
+    expect(printed[1]!.body).toMatchObject({ body: fs.readFileSync(path.join(root, GUIDE_FILE), 'utf8'), sources: expect.arrayContaining([GUIDE_FILE]) })
+    expect(printed[2]!.body).toMatchObject({ ...FLEET_COMMANDS, sources: fleetSources(root) })
   }, 30_000)
 
   it('prints one line and exits non-zero when jTicket is not running', async () => {

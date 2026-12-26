@@ -1,6 +1,6 @@
 // How a stack command ends: `runCommand` in stack-commands.ts, the one copy of
-// the refusal line and the exit-code policy that `slot` and every `wt-*`
-// command end through. Written once, a change to it (multi-line messages, a
+// the refusal line and the exit-code policy that `slot`, `nuke` and every
+// `wt-*` command end through. Written once, a change to it (multi-line messages, a
 // new code) reaches every command; the scan below keeps a command from
 // growing a catch of its own again.
 import fs from 'node:fs'
@@ -68,7 +68,7 @@ describe('the stack commands', () => {
     .filter(({ source }) => source.includes('/lib/stack-commands.js'))
 
   it('are found', () => {
-    expect(commands.map(c => c.file)).toEqual(expect.arrayContaining(['slot.ts', 'wt-create.ts', 'wt-list.ts', 'wt-merged.ts', 'wt-nuke.ts', 'wt-switch.ts', 'wt-sync.ts']))
+    expect(commands.map(c => c.file)).toEqual(expect.arrayContaining(['nuke.ts', 'slot.ts', 'wt-create.ts', 'wt-list.ts', 'wt-merged.ts', 'wt-nuke.ts', 'wt-switch.ts', 'wt-sync.ts']))
   })
 
   it('each end through runCommand, with no catch-and-exit of their own', () => {

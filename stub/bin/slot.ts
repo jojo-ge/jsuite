@@ -170,7 +170,8 @@ async function destroyOneSandbox(): Promise<void> {
     throw new Refusal(`usage: ./${appName()} slot destroy-sandbox <n> <slug> [--yes] [--force]; n is 0 for the main checkout.`, 2)
   if (!isSandboxDirName(slug))
     throw new Refusal(`"${slug}" is no sandbox's name.${parseSlotDirName(slug) !== null ? ` A slot goes with \`slot destroy ${parseSlotDirName(slug)}\`.` : ''}`, 2)
-  await destroySandbox(n === 0 ? mainRoot : slotDir(mainRoot, n), slug, { force: flags.has('--force'), yes: flags.has('--yes') })
+  // The sandbox is named here, so --force takes a directory wt-create did not mark too: a half-made one has none.
+  await destroySandbox(n === 0 ? mainRoot : slotDir(mainRoot, n), slug, { force: flags.has('--force'), yes: flags.has('--yes'), unmarked: flags.has('--force') })
 }
 
 async function switchBranch(): Promise<void> {

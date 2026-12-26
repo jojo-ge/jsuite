@@ -119,6 +119,17 @@ describe('borrowHomeDeps', () => {
     expect(borrowHomeDeps(sandboxDir, home)).toEqual({ ok: true })
   })
 
+  // pnpm writes its copy of the lockfile after every package is linked and built, and before the postinstall
+  // `nuxt prepare`: the home's `node_modules` is whole, and its `.nuxt/` is not what a borrowing run reads.
+  it('borrows a home whose install was cut short in its postinstall: the run takes its node_modules alone, and asks for no record the mirror keeps', () => {
+    const { home, sandboxDir } = homeAndSandbox()
+    expect(fs.existsSync(path.join(home, '.nuxt'))).toBe(false)
+    expect(fs.existsSync(path.join(home, MIRROR_INSTALLED))).toBe(false)
+    expect(borrowHomeDeps(sandboxDir, home)).toEqual({ ok: true })
+    // The same directory as a mirror, which a run starts from, is not whole.
+    expect(mirrorNeedsInstall(home)).toBe(true)
+  })
+
   it('refuses a home with no host install', () => {
     const { home, sandboxDir } = homeAndSandbox({ bins: false })
     expect(borrowHomeDeps(sandboxDir, home)).toEqual({ ok: false, why: expect.stringMatching(/has no host install/) })

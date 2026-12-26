@@ -169,8 +169,8 @@ verified, saves the Fleet record (`bin/fleet.ts` and `bin/fleet-locks.mjs`,
 called with `tsx` and `node` directly, with the modules they import as
 sources), registers four verification rules built from the app's name (so
 Analytics counts `./stubapp check`, `test-*` and `verification-sweep` runs)
-in place of their earlier copies, keeping any rule the operator added, and gets
-the TODO project. It never sends the verify ceiling: that is the operator's,
+in place of every rule whose id starts `stubapp-`, keeping any other rule, the
+operator's, and gets the TODO project. It never sends the verify ceiling: that is the operator's,
 in Codebase settings, and the full gate until they set one. Every step
 replaces or finds what it owns, so run it again after the guide or the Fleet
 adapter changes; jTicket marks the guide or the record stale until you do. It
@@ -201,6 +201,19 @@ paths, [bin/lib/sandbox.ts](bin/lib/sandbox.ts) the commands' work, and
 [bin/lib/stack-commands.ts](bin/lib/stack-commands.ts) what they share with
 `slot` and `nuke`: making a worktree, switching it, taking its stack down and
 removing it in any state are written there once, for slots and sandboxes both.
+
+**A directory under `.worktrees/` is a sandbox only when `wt-create` made
+it.** Its mark is the first line of the `.env` `wt-create` writes there
+([bin/lib/sandbox-mark.ts](bin/lib/sandbox-mark.ts)). A worktree put there
+any other way, with `git worktree add` or by another tool, is no sandbox, so
+a ticket's checkout is always made with `wt-create`. `wt-list` names such a
+directory in a line and `wt-nuke` leaves it; `slot destroy <n>` refuses while
+slot n holds one, `--force` or not, because removing the slot's checkout
+would take it; `wt-merged --remove` removes it as any other worktree. Only
+`slot destroy-sandbox <n> <slug> --yes --force` removes one, because it was
+given its name: that is how a sandbox left half-made, with no `.env` yet,
+still goes. The runners go by the path alone, so inside such a directory they
+aim at a stack that was never made.
 
 **Inside a sandbox, run its suites from it:** `./stubapp test-unit`,
 `test-be`, `test-fe` and `check` exec into its `app` container, on its own
@@ -240,8 +253,8 @@ refuses. A ticket's sandbox goes as soon as its PR is open. `slot destroy <n>`
 removes the sandboxes cut in the slot with it.
 
 **`wt-list` and `wt-nuke` work on this checkout's sandboxes:** the directories
-under its `.worktrees/`, and the compose projects starting `stubapp-wt-` that
-are its own. A project no checkout has a directory for belongs to one only:
+`wt-create` made under its `.worktrees/`, and the compose projects starting
+`stubapp-wt-` that are its own. A project no checkout has a directory for belongs to one only:
 the slot whose `.worktrees/<slug>` git's worktree list still names, else the
 main checkout. An app's name has no hyphen, so another app's projects never
 match. `wt-nuke` removes each with its uncommitted work and its host mirror,
@@ -283,8 +296,9 @@ skips both locks, for CI.
 0 to 4, held or not, each with its holder and the runs waiting for it, read
 from `ps` and the locks' `.owner` files. It never takes a lock. It is plain
 node with no import from `bin/lib`, because jTicket runs it every few
-seconds; a change to the lock files' names in
-[bin/lib/host-lock.ts](bin/lib/host-lock.ts) goes into it too.
+seconds; a change to the lock files' names or the flock helper's command line in
+[bin/lib/host-lock.ts](bin/lib/host-lock.ts) goes into it too, and
+`bin/lib/__tests__/fleet-locks.test.ts` fails until it does.
 
 **A run that takes no lock runs under a worker cap**
 ([bin/lib/vitest-workers.ts](bin/lib/vitest-workers.ts)): a filtered

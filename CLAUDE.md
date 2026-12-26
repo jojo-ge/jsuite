@@ -160,9 +160,10 @@ another.
   `fleet-locks` commands, or the contract files above.
 
   **`jticket`** checks what jTicket would read of the app, after `fleet`, and
-  sends jTicket nothing: it runs the app's own `setupCalls`
-  (`bin/lib/jticket-setup.ts`, which builds the calls `./<app> jticket-setup`
-  sends, and sends none) from the app's root, and passes the guide and the
+  sends jTicket nothing: it runs the app's own `jticket-setup --print`
+  (`node_modules/.bin/tsx bin/jticket-setup.ts --print`, which prints the
+  calls `./<app> jticket-setup` sends as one line of JSON, and sends none)
+  from the app's root, and passes the guide and the
   Fleet record in them through jTicket's own `buildGuide`, `buildFleetRecord`,
   `guideSlotVar` and `guideVarsSection`, imported. It fails unless
   `guideSlotVar` answers `slot_environment`, and from the guide's "Project
