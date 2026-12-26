@@ -106,6 +106,9 @@ function runWizard(args: string[], { env = {}, input = '' }: { env?: Record<stri
   })
 }
 
+/** A jSuite commit for a note a spec writes by hand: every note holds the one its run began from. */
+const FROM = { sha: 'a'.repeat(40), dirty: false }
+
 /** Every flag but --dir and --base, for a run that asks nothing: no Nuxt UI, on without jTicket. */
 const UNASKED = ['--no-nuxt-ui', '--without-jticket']
 
@@ -225,7 +228,7 @@ describe('nothing under stub/ is the wizard\'s', () => {
       const dir = tempDir('stub-note-')
       writeFileSync(join(dir, '.gitignore'), 'node_modules\n.env\n')
       writeFileSync(join(dir, 'app.json'), '{}\n')
-      writeNote(dir, newNote({ name: 'brain', base: 42800, nuxtUi: false }))
+      writeNote(dir, newNote({ name: 'brain', base: 42800, nuxtUi: false, from: FROM }))
       return dir
     }
 
@@ -656,14 +659,25 @@ describe('the copy', () => {
     const dir = tempDir('stub-target-')
     writeFileSync(join(dir, 'README.md'), 'made by the first run')
     expect(targetProblem(dir)).toMatch(/already has content/)
-    writeNote(dir, { ...newNote({ name: 'brain', base: 42800, nuxtUi: false }), done: ['copy'] })
+    const note = { ...newNote({ name: 'brain', base: 42800, nuxtUi: false, from: FROM }), done: ['copy'] }
+    writeNote(dir, note)
     expect(targetProblem(dir)).toBeNull()
-    expect(readNote(dir)).toEqual({ name: 'brain', base: 42800, nuxtUi: false, smoke: null, appOnly: false, from: null, done: ['copy'] })
-    // A note from before the smoke test (TICK-1684) reads as the whole gate on the whole stack.
-    writeFileSync(join(dir, NOTE_FILE), JSON.stringify({ name: 'brain', base: 42800, nuxtUi: false, done: ['copy'] }))
-    expect(readNote(dir)).toEqual({ name: 'brain', base: 42800, nuxtUi: false, smoke: null, appOnly: false, from: null, done: ['copy'] })
-    writeFileSync(join(dir, NOTE_FILE), JSON.stringify({ name: 'brain', base: 42800, nuxtUi: false, smoke: ['lint'], done: [] }))
-    expect(targetProblem(dir)).toMatch(/its smoke test, start or jSuite commit is not one the wizard writes/)
+    expect(readNote(dir)).toEqual({ name: 'brain', base: 42800, nuxtUi: false, smoke: null, appOnly: false, from: FROM, done: ['copy'] })
+    // Every note the wizard writes holds its smoke test, its start and its jSuite commit (TICK-1925):
+    // one without any of them, or with one it never writes, is no note of the wizard's.
+    for (const wrong of [
+      { ...note, smoke: undefined },
+      { ...note, appOnly: undefined },
+      { ...note, from: undefined },
+      { ...note, from: null },
+      { ...note, smoke: ['lint'] },
+      { ...note, appOnly: 'yes' },
+      { ...note, from: { sha: FROM.sha } },
+    ]) {
+      writeFileSync(join(dir, NOTE_FILE), JSON.stringify(wrong))
+      expect(targetProblem(dir), JSON.stringify(wrong)).toMatch(/its smoke test, start or jSuite commit is not one the wizard writes; it cannot be continued/)
+      expect(() => readNote(dir), JSON.stringify(wrong)).toThrow(/its smoke test, start or jSuite commit is not one the wizard writes/)
+    }
     writeFileSync(join(dir, NOTE_FILE), '{"name": "brain"}')
     expect(targetProblem(dir)).toMatch(/holds the wizard's \.jstub-wizard\.json, but it does not hold a name/)
     writeFileSync(join(dir, NOTE_FILE), 'not json')
@@ -899,7 +913,7 @@ describe('the Nuxt UI option', () => {
 
   it('continues a run on the Nuxt UI answer its note holds', async () => {
     const target = join(tempDir('stub-continue-'), 'app')
-    writeNote(target, newNote({ name: 'brain', base: 42800, nuxtUi: true }))
+    writeNote(target, newNote({ name: 'brain', base: 42800, nuxtUi: true, from: FROM }))
     const res = await runWizard(['new', 'brain', '--dir', target, '--without-jticket', '--no-start'], { env: { JTICKET_URL: 'http://127.0.0.1:9' }, input: null })
     expect(res.code, res.stderr).toBe(0)
     expect(readFileSync(join(target, LOCKFILE))).toEqual(readFileSync(join(NUXT_UI_DIR, LOCKFILE)))
@@ -1267,6 +1281,20 @@ exit \${FAKE_DOCKER_STATUS:-0}
       writeFileSync(join(target, NOTE_FILE), JSON.stringify({ ...noted, from: { sha: 'f'.repeat(40), dirty: true } }))
       expect((await wizard(ARGS(target), f)).code).toBe(0)
       expect(git(target, 'log', '-1', '--format=%B')).toBe(commitMessage('brain', { sha: 'f'.repeat(40), dirty: true }).trim())
+    })
+
+    it('refuses to continue on a note that holds no jSuite commit: the commit never names the checkout\'s HEAD in its place', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-commit-'), 'app')
+      expect((await wizard(ARGS(target), f, { FAKE_FAIL: 'verification-sweep.ts' })).code).toBe(1)
+      const { from: _, ...noted } = JSON.parse(readFileSync(join(target, NOTE_FILE), 'utf8'))
+      writeFileSync(join(target, NOTE_FILE), JSON.stringify(noted))
+      writeFileSync(f.log, '')
+      const res = await wizard(ARGS(target), f)
+      expect(res.code).toBe(1)
+      expect(res.stderr.trim().split('\n')).toEqual([expect.stringMatching(/holds the wizard's \.jstub-wizard\.json, but its smoke test, start or jSuite commit is not one the wizard writes; it cannot be continued\.$/)])
+      expect(pnpmCalls(f)).toEqual([])
+      expect(commits(target)).toEqual([])
     })
 
     it('a continued run keeps the smoke test it began with: an app red at the gate is never committed on a narrower one', async () => {

@@ -622,7 +622,7 @@ function unexcludeNote(target) {
  * made from (read now, at the copy, so the commit names the stub that was
  * copied), and no step done.
  */
-export function newNote({ name, base, nuxtUi, smoke = null, appOnly = false, from = null }) {
+export function newNote({ name, base, nuxtUi, smoke = null, appOnly = false, from }) {
   return { name, base, nuxtUi, smoke, appOnly, from, done: [] }
 }
 
@@ -652,13 +652,11 @@ export function readNote(target) {
   if (!note || typeof note !== 'object' || nameProblem(note.name) || baseProblem(note.base) || typeof note.nuxtUi !== 'boolean'
     || !Array.isArray(note.done) || !note.done.every((step) => typeof step === 'string'))
     throw new Error('it does not hold a name, a port base, the Nuxt UI answer and the steps done')
-  // A note from before TICK-1685 has no smoke test, start or jSuite commit: the whole gate, the whole stack, read at the commit.
-  const smoke = note.smoke ?? null
-  const appOnly = note.appOnly ?? false
-  const from = note.from ?? null
-  if ((smoke !== null && !(Array.isArray(smoke) && smoke.every((s) => SWEEP_SUITES.includes(s))))
+  // Every note the wizard writes holds all three (newNote): one without is not the wizard's.
+  const { smoke, appOnly, from } = note
+  if (!(smoke === null || (Array.isArray(smoke) && smoke.every((s) => SWEEP_SUITES.includes(s))))
     || typeof appOnly !== 'boolean'
-    || (from !== null && !(typeof from?.sha === 'string' && typeof from.dirty === 'boolean')))
+    || !(typeof from?.sha === 'string' && typeof from.dirty === 'boolean'))
     throw new Error('its smoke test, start or jSuite commit is not one the wizard writes')
   return { name: note.name, base: note.base, nuxtUi: note.nuxtUi, smoke, appOnly, from, done: [...note.done] }
 }

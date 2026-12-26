@@ -303,7 +303,7 @@ async function newApp(opts, asker) {
     ? [
         ...startSteps(name, { appOnly }),
         ...[smokeStep(target, name, smoke)].filter(Boolean),
-        commitStep(target, () => commitMessage(name, note.from ?? jsuiteCommit(ROOT)), made),
+        commitStep(target, () => commitMessage(name, note.from), made),
         ...(jticketLeft === null ? [jticketSetupStep(name, JTICKET_URL)] : []),
       ]
     : []

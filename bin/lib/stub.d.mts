@@ -65,9 +65,9 @@ export function appAddresses(name: string, base: number): { local: string, local
 export function orbstackProblem(run?: (args: string[]) => DockerResult): string | null
 export function runDocker(args: string[]): DockerResult
 
-export interface WizardNote { name: string, base: number, nuxtUi: boolean, smoke: string[] | null, appOnly: boolean, from: { sha: string, dirty: boolean } | null, done: string[] }
+export interface WizardNote { name: string, base: number, nuxtUi: boolean, smoke: string[] | null, appOnly: boolean, from: { sha: string, dirty: boolean }, done: string[] }
 export const NOTE_FILE: string
-export function newNote(answers: { name: string, base: number, nuxtUi: boolean, smoke?: string[] | null, appOnly?: boolean, from?: { sha: string, dirty: boolean } | null }): WizardNote
+export function newNote(answers: { name: string, base: number, nuxtUi: boolean, smoke?: string[] | null, appOnly?: boolean, from: { sha: string, dirty: boolean } }): WizardNote
 export function hasNote(dir: string): boolean
 export function readNote(target: string): WizardNote | null
 export function writeNote(target: string, note: WizardNote): void
