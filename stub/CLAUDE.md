@@ -250,8 +250,9 @@ skips both locks, for CI.
 0 to 4, held or not, each with its holder and the runs waiting for it, read
 from `ps` and the locks' `.owner` files. It never takes a lock. It is plain
 node with no import from `bin/lib`, because jTicket runs it every few
-seconds; a change to the lock files' names in
-[bin/lib/host-lock.ts](bin/lib/host-lock.ts) goes into it too.
+seconds; a change to the lock files' names or the flock helper's command line in
+[bin/lib/host-lock.ts](bin/lib/host-lock.ts) goes into it too, and
+`bin/lib/__tests__/fleet-locks.test.ts` fails until it does.
 
 **A run that takes no lock runs under a worker cap**
 ([bin/lib/vitest-workers.ts](bin/lib/vitest-workers.ts)): a filtered

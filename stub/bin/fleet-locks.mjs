@@ -35,8 +35,12 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
 const APP_NAME = /^[a-z][a-z0-9]*$/
+// The environments (bin/lib/app.ts's `ENVIRONMENTS`) and the flock helper's
+// command line (bin/lib/host-lock.ts's `flockArgs`), restated: the reader
+// imports nothing. bin/lib/__tests__/fleet-locks.test.ts fails when either,
+// or a lock file's name below, differs from its source.
 const SLOTS = [0, 1, 2, 3, 4]
-const HELPER = /^\S*flock\s+-x\s+(\S+)\s+sh\s+-c\b/
+export const HELPER = /^\S*flock\s+-x\s+(\S+)\s+sh\s+-c\b/
 // A script by its absolute path (`./stubapp check`, a sweep's suites) names its checkout;
 // one run by a relative path (`bin/check.ts` typed in a sandbox) is placed by its working directory.
 const SCRIPT = /(\/\S+)\/bin\/([\w.-]+)\.ts(?:\s+(.*))?$/
