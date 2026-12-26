@@ -1,0 +1,106 @@
+# stubapp's main stack: environment 0 of its port block. `./stubapp up` starts
+# it and `./stubapp nuke` removes it, with its volumes.
+#
+# The project is named here, not taken from the folder, so a clone in any
+# folder is the same project and no other app's cleanup can reach it. The
+# runner names it with `-p` too, from app.json.
+#
+# No host port is written here. Each `ports:` entry publishes a variable of the
+# service table in bin/lib/app.ts — `${PORT_<NAME>}:<the container's port>` —
+# which the runner hands to compose, worked out from the base in app.json. A
+# spec (bin/lib/__tests__/stack-files.test.ts) fails on anything else. The
+# app and both databases answer on `localhost` at their block's ports; Caddy
+# publishes none.
+#
+# OrbStack names the stack: the `dev.orbstack.domains` label on Caddy claims
+# `stubapp.local` and every name under it, resolves them, terminates HTTPS with
+# its own trusted CA and hands Caddy plain HTTP. Nothing takes host port 80 or
+# 443, and nothing goes in /etc/hosts.
+name: stubapp
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - '${PORT_DB}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  db-test:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_TEST_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_TEST_DB}
+    ports:
+      - '${PORT_DB_TEST}:5432'
+    volumes:
+      - pgdata_test:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U ${POSTGRES_TEST_USER} -d ${POSTGRES_TEST_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      target: dev
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - .:/app
+      - /app/node_modules
+    ports:
+      - '${PORT_APP}:3000'
+    environment:
+      # The container reaches its database inside the compose network. The
+      # host's `.env` names the published port instead, for a session's shell;
+      # these win over it, since Nuxt fills only the keys the environment lacks.
+      NUXT_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      # The app's address; the dev server accepts its host besides localhost
+      # (nuxt.config.ts).
+      APP_URL: ${APP_URL}
+      # The same address as runtimeConfig.appUrl, the origin the HTTPS redirect
+      # names (server/middleware/httpsRedirect.ts).
+      NUXT_APP_URL: ${APP_URL}
+      WATCHPACK_POLLING: 'true'
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    labels:
+      # The one OrbStack label: a claim for the main stack and every name under
+      # it, a slot's wt<n>.stubapp.local and any address the app adds in the
+      # Caddyfile. Caddy listens on its default HTTP port alone (`admin off`),
+      # which OrbStack finds by itself.
+      dev.orbstack.domains: stubapp.local,*.stubapp.local
+    environment:
+      # The Caddyfile's upstream for the app: its container, inside this network.
+      APP_UPSTREAM: app:3000
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  pgdata_test:
+  caddy_data:
+  caddy_config:

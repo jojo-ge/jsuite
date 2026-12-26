@@ -1,0 +1,468 @@
+import { execFile, execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpServer, type Server } from 'node:http'
+import { createServer as createTcpServer, type AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
+import { promisify } from 'node:util'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  APP_PORT_OFFSET,
+  appAddresses,
+  BASE_MAX,
+  BASE_MIN,
+  BLOCK_SIZE,
+  blockBases,
+  chooseBase,
+  copyStub,
+  envWithSecrets,
+  nameProblem,
+  orbstackProblem,
+  portListening,
+  registeredBases,
+  renameText,
+  startSteps,
+  stubFiles,
+  targetProblem,
+} from '../../../bin/lib/stub.mjs'
+
+// `jsuite stub new` (TICK-1648): the wizard is plain node beside bin/jt
+// (bin/stub.mjs over bin/lib/stub.mjs, DOC-305). These specs hold its rename,
+// its name rule, its block choice and what a run of the command leaves behind.
+
+const ROOT = join(__dirname, '..', '..', '..')
+const WIZARD = join(ROOT, 'bin', 'stub.mjs')
+const run = promisify(execFile)
+
+const tmp: string[] = []
+const servers: Server[] = []
+afterEach(async () => {
+  for (const dir of tmp.splice(0)) rmSync(dir, { recursive: true, force: true })
+  await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))))
+})
+function tempDir(prefix: string) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tmp.push(dir)
+  return dir
+}
+
+/** Every path under `dir` but .git, relative to it. */
+function walk(dir: string, base = dir): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    if (e.name === '.git') return []
+    const full = join(dir, e.name)
+    return e.isDirectory() ? [relative(base, full), ...walk(full, base)] : [relative(base, full)]
+  })
+}
+
+const PLACEHOLDER_FORMS = /stubapp|STUBAPP|Stubapp/
+
+describe('the rename', () => {
+  it('turns stubapp, STUBAPP and Stubapp into the name’s three forms', () => {
+    expect(renameText('./stubapp env · stubapp-slot-1 · stubapp_test · stubapp.local', 'brain')).toBe(
+      './brain env · brain-slot-1 · brain_test · brain.local',
+    )
+    expect(renameText('STUBAPP_NO_HOST_LOCK=1', 'brain')).toBe('BRAIN_NO_HOST_LOCK=1')
+    expect(renameText('# Stubapp', 'brain')).toBe('# Brain')
+    expect(renameText('stubapp STUBAPP Stubapp', 'app2')).toBe('app2 APP2 App2')
+  })
+
+  it('leaves every other word alone', () => {
+    expect(renameText('vi.stubGlobal and jStub and StubApp stay', 'brain')).toBe('vi.stubGlobal and jStub and StubApp stay')
+  })
+})
+
+describe('the name rule', () => {
+  it('takes lowercase letters and digits starting with a letter', () => {
+    for (const name of ['brain', 'app2', 'x', 'stubapp']) expect(nameProblem(name), name).toBeNull()
+  })
+
+  it('refuses anything else, and tnt', () => {
+    for (const name of ['Brain', 'BRAIN', '2app', 'brain-app', 'brain_app', 'brain.app', '', ' brain', 'brän'])
+      expect(nameProblem(name), name).toMatch(/lowercase letters and digits/)
+    expect(nameProblem('tnt')).toMatch(/tnt/)
+    expect(nameProblem(undefined)).not.toBeNull()
+  })
+})
+
+describe('the wizard and the stub agree', () => {
+  // The wizard cannot import the stub's TS module: it is plain node, and stub/
+  // is never installed in place (its tsconfig extends a .nuxt only a made app
+  // has). So it keeps its own copy of the two rules app.json is read by, and
+  // this holds the copy to the stub's source.
+  const source = readFileSync(join(ROOT, 'stub/bin/lib/app.ts'), 'utf8')
+  const constant = (name: string) => source.match(new RegExp(`^(?:export )?const ${name} = (.+)$`, 'm'))?.[1]
+
+  // The wizard refuses tnt on its own (above); the stub knows nothing of it.
+  it('on the name rule and the block range', () => {
+    expect(constant('APP_NAME')).toBe(String(/^[a-z][a-z0-9]*$/))
+    expect(Number(constant('BLOCK_SIZE'))).toBe(BLOCK_SIZE)
+    expect(Number(constant('BASE_MIN'))).toBe(BASE_MIN)
+    expect(Number(constant('BASE_MAX'))).toBe(BASE_MAX)
+    expect(blockBases()[0]).toBe(BASE_MIN)
+    expect(blockBases().at(-1)).toBe(BASE_MAX)
+    for (const name of ['brain', 'app2', 'brain-app', 'Brain'])
+      expect(nameProblem(name) === null, name).toBe(new RegExp(constant('APP_NAME')!.slice(1, -1)).test(name))
+  })
+
+  // TICK-1652: the address the start step prints is the app service's port.
+  it('on the app service\'s port', () => {
+    expect(Number(source.match(/\{ name: 'app', offset: (\d+) \}/)?.[1])).toBe(APP_PORT_OFFSET)
+    expect(source).toContain('host: `${name}.local`,')
+    expect(appAddresses('brain', 21300)).toEqual({ local: 'https://brain.local', localhost: 'http://localhost:21300' })
+  })
+
+  // TICK-1652: the wizard asks stack.ts's OrbStack question before the copy.
+  it('on what OrbStack answers', () => {
+    const stack = readFileSync(join(ROOT, 'stub/bin/lib/stack.ts'), 'utf8')
+    expect(stack).toContain(`run(['info', '--format', '{{.OperatingSystem}}'], cwd)`)
+    expect(stack).toContain(`if (os !== 'OrbStack')`)
+    const answer = (stdout: string, status = 0) => () => ({ status, stdout, stderr: '' })
+    expect(orbstackProblem(answer('OrbStack\n'))).toBeNull()
+    expect(orbstackProblem(answer('Docker Desktop\n'))).toMatch(/"Docker Desktop", not OrbStack/)
+    expect(orbstackProblem(answer('', 1))).toMatch(/Docker is not answering/)
+  })
+})
+
+describe('the stub names nothing of jSuite\'s neighbours', () => {
+  // TICK-1646: every app `jsuite stub new` makes is a copy of stub/, so nothing
+  // in it may name tnt or trythings — refusing those names is the wizard's job.
+  it('no file the wizard copies contains tnt or trythings', () => {
+    const stub = join(ROOT, 'stub')
+    const hits = stubFiles(stub)
+      // The lockfile's base64 integrity hashes spell TNT by chance.
+      .filter((file) => file !== 'pnpm-lock.yaml')
+      .flatMap((file) =>
+        readFileSync(join(stub, file), 'utf8')
+          .split('\n')
+          .flatMap((line, i) => (/tnt|trythings/i.test(line) ? [`${file}:${i + 1}: ${line.trim()}`] : [])),
+      )
+    expect(hits).toEqual([])
+  })
+})
+
+describe('the block choice', () => {
+  it('takes the lowest block when nothing holds it', async () => {
+    expect(await chooseBase({ listening: () => false })).toBe(21000)
+  })
+
+  it('skips the blocks registered codebases hold, then any block something listens on', async () => {
+    const asked: number[] = []
+    const base = await chooseBase({
+      taken: new Set([21000, 21200]),
+      listening: (b) => {
+        asked.push(b)
+        return b === 21100 || b === 21300
+      },
+    })
+    expect(base).toBe(21400)
+    // The listening check is asked only of blocks no codebase holds, lowest first.
+    expect(asked).toEqual([21100, 21300, 21400])
+  })
+
+  it('answers null when no block is free', async () => {
+    expect(await chooseBase({ taken: new Set(blockBases()), listening: () => false })).toBeNull()
+    expect(await chooseBase({ listening: () => true })).toBeNull()
+  })
+
+  it('sees a port something listens on, and not one nothing does', async () => {
+    const server = createTcpServer().listen(0, '127.0.0.1')
+    await new Promise((r) => server.once('listening', r))
+    const { port } = server.address() as AddressInfo
+    expect(await portListening(port)).toBe(true)
+    await new Promise((r) => server.close(r))
+    expect(await portListening(port)).toBe(false)
+  })
+
+  it('reads the base of every codebase registered in jTicket from its committed file', async () => {
+    const a = tempDir('stub-reg-a-')
+    const b = tempDir('stub-reg-b-')
+    writeFileSync(join(a, 'app.json'), JSON.stringify({ name: 'one', portBase: 21000 }))
+    writeFileSync(join(b, 'app.json'), JSON.stringify({ name: 'two', portBase: 30500 }))
+    const url = await fakeJticket([a, b, tempDir('stub-reg-none-'), '/nowhere/at/all'])
+    expect(await registeredBases(url)).toEqual(new Map([[21000, a], [30500, b]]))
+  })
+
+  it('answers null when jTicket does not', async () => {
+    expect(await registeredBases('http://127.0.0.1:9', 500)).toBeNull()
+  })
+})
+
+/** A jTicket that answers GET /api/repos with these paths; its URL. */
+async function fakeJticket(paths: string[]) {
+  const server = createHttpServer((req, res) => {
+    if (req.url !== '/api/repos') {
+      res.writeHead(404).end()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ repos: paths.map((path) => ({ path })) }))
+  })
+  servers.push(server)
+  server.listen(0, '127.0.0.1')
+  await new Promise((r) => server.once('listening', r))
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+}
+
+describe('the copy', () => {
+  /** A git repo with a stub/ holding tracked, new, ignored and deleted files. */
+  function fixture() {
+    const repo = tempDir('stub-src-')
+    const stub = join(repo, 'stub')
+    const write = (rel: string, body: string | Buffer) => {
+      mkdirSync(join(stub, rel, '..'), { recursive: true })
+      writeFileSync(join(stub, rel), body)
+    }
+    execFileSync('git', ['init', '--quiet', repo])
+    write('.gitignore', 'node_modules\n.env\n')
+    write('stubapp', '#!/usr/bin/env bash\necho stubapp STUBAPP Stubapp\n')
+    chmodSync(join(stub, 'stubapp'), 0o755)
+    write('STUBAPP.md', '# Stubapp\n')
+    write('lib/Stubapp/stubapp-names.ts', 'export const host = "stubapp.local"\n')
+    write('logo.bin', Buffer.from([0x00, 0x73, 0x74, 0x75, 0x62, 0x61, 0x70, 0x70]))
+    write('latin1.txt', Buffer.from('caf\xe9 stubapp', 'latin1'))
+    write('gone.txt', 'deleted after commit\n')
+    execFileSync('git', ['add', '-A'], { cwd: repo })
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '-m', 'x'], { cwd: repo })
+    unlinkSync(join(stub, 'gone.txt'))
+    write('stubapp.changed.txt', 'new, not ignored: stubapp\n')
+    write('.env', 'SECRET=ignored\n')
+    write('node_modules/x/index.js', 'ignored\n')
+    writeFileSync(join(repo, 'outside.txt'), 'not under stub/\n')
+    return stub
+  }
+
+  it('takes the files git knows under stub/ — tracked, and new ones not ignored — and nothing else', () => {
+    expect(stubFiles(fixture())).toEqual([
+      '.gitignore',
+      'STUBAPP.md',
+      'latin1.txt',
+      'lib/Stubapp/stubapp-names.ts',
+      'logo.bin',
+      'stubapp',
+      'stubapp.changed.txt',
+    ])
+  })
+
+  it('renames all three forms in file names and contents, as the working tree has them', () => {
+    const stub = fixture()
+    const target = join(tempDir('stub-out-'), 'app')
+    copyStub(stub, stubFiles(stub), target, 'brain')
+    expect(walk(target).sort()).toEqual(['.gitignore', 'BRAIN.md', 'brain', 'brain.changed.txt', 'latin1.txt', 'lib', 'lib/Brain', 'lib/Brain/brain-names.ts', 'logo.bin'])
+    expect(readFileSync(join(target, 'brain'), 'utf8')).toBe('#!/usr/bin/env bash\necho brain BRAIN Brain\n')
+    expect(readFileSync(join(target, 'BRAIN.md'), 'utf8')).toBe('# Brain\n')
+    expect(readFileSync(join(target, 'lib/Brain/brain-names.ts'), 'utf8')).toBe('export const host = "brain.local"\n')
+    expect(readFileSync(join(target, 'brain.changed.txt'), 'utf8')).toBe('new, not ignored: brain\n')
+    expect(statSync(join(target, 'brain')).mode & 0o111).not.toBe(0)
+    // A binary file is copied byte for byte.
+    expect(readFileSync(join(target, 'logo.bin'))).toEqual(readFileSync(join(stub, 'logo.bin')))
+    // So is a text file that is not UTF-8, rather than mangled by decoding it.
+    expect(readFileSync(join(target, 'latin1.txt'))).toEqual(readFileSync(join(stub, 'latin1.txt')))
+  })
+
+  it('fills every empty password and secret in .env, and keeps every other line', () => {
+    let n = 0
+    const example = '# a note\nPOSTGRES_USER=\nPOSTGRES_PASSWORD=\nSESSION_SECRET=\nKEPT_PASSWORD=set\nAPP_URL=\n'
+    const { text, filled } = envWithSecrets(example, () => `s${++n}`)
+    expect(filled).toEqual(['POSTGRES_PASSWORD', 'SESSION_SECRET'])
+    expect(text).toBe('# a note\nPOSTGRES_USER=\nPOSTGRES_PASSWORD=s1\nSESSION_SECRET=s2\nKEPT_PASSWORD=set\nAPP_URL=\n')
+    expect(envWithSecrets(example).text).toMatch(/^POSTGRES_PASSWORD=[0-9a-f]{48}$/m)
+  })
+
+  it('refuses a target with anything in it, a .git included', () => {
+    const dir = tempDir('stub-target-')
+    expect(targetProblem(join(dir, 'new'))).toBeNull()
+    expect(targetProblem(dir)).toBeNull()
+    mkdirSync(join(dir, '.git'))
+    expect(targetProblem(dir)).toMatch(/already has content/)
+    writeFileSync(join(dir, 'file'), '')
+    expect(targetProblem(join(dir, 'file'))).toMatch(/not a folder/)
+  })
+})
+
+describe('`jsuite stub new`, run', () => {
+  const wizard = (args: string[], env: Record<string, string> = {}) =>
+    run('node', [WIZARD, ...args], { env: { ...process.env, ...env } }).then(
+      (r) => ({ code: 0, ...r }),
+      (e) => ({ code: e.code as number, stdout: e.stdout as string, stderr: e.stderr as string }),
+    )
+
+  it('makes the app from stub/ with no prompt: renamed, on a free block, with .env and a fresh repo on main', async () => {
+    const held = tempDir('stub-held-')
+    writeFileSync(join(held, 'app.json'), JSON.stringify({ name: 'held', portBase: 21000 }))
+    const url = await fakeJticket([held])
+    const target = join(tempDir('stub-run-'), 'brain-app')
+
+    const res = await wizard(['new', 'brain', '--dir', target, '--no-start'], { JTICKET_URL: url })
+    expect(res.code, res.stderr).toBe(0)
+
+    // Every file git knows under stub/, renamed, and nothing else (but .env and .git).
+    const expected = stubFiles(join(ROOT, 'stub')).map((f) => renameText(f, 'brain'))
+    const files = walk(target).filter((p) => statSync(join(target, p)).isFile())
+    expect(files.sort()).toEqual([...expected, '.env'].sort())
+    for (const file of files) {
+      expect(file, 'a file name').not.toMatch(PLACEHOLDER_FORMS)
+      expect(readFileSync(join(target, file), 'utf8'), file).not.toMatch(PLACEHOLDER_FORMS)
+    }
+    expect(statSync(join(target, 'brain')).mode & 0o111).not.toBe(0)
+
+    // The base: written into app.json, not the block jTicket's codebase holds.
+    const app = JSON.parse(readFileSync(join(target, 'app.json'), 'utf8'))
+    expect(app.name).toBe('brain')
+    expect(app.portBase % 100).toBe(0)
+    expect(app.portBase).toBeGreaterThan(21000)
+    expect(res.stdout).toContain(`port block ${app.portBase}`)
+
+    const env = readFileSync(join(target, '.env'), 'utf8')
+    expect(env).toMatch(/^POSTGRES_PASSWORD=[0-9a-f]{48}$/m)
+    expect(env).toMatch(/^POSTGRES_TEST_PASSWORD=[0-9a-f]{48}$/m)
+
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: target, encoding: 'utf8' }).trim()
+    expect(git('rev-parse', '--show-toplevel')).toBe(execFileSync('realpath', [target], { encoding: 'utf8' }).trim())
+    expect(git('symbolic-ref', '--short', 'HEAD')).toBe('main')
+    expect(() => git('rev-parse', '--verify', '--quiet', 'HEAD')).toThrow()
+  })
+
+  it('writes the base it is given', async () => {
+    const target = join(tempDir('stub-run-'), 'app')
+    const res = await wizard(['new', 'given', '--dir', target, '--base', '42900', '--no-start'], { JTICKET_URL: 'http://127.0.0.1:9' })
+    expect(res.code, res.stderr).toBe(0)
+    expect(JSON.parse(readFileSync(join(target, 'app.json'), 'utf8')).portBase).toBe(42900)
+    expect(res.stdout).toMatch(/jTicket does not answer/)
+  })
+
+  it('refuses a bad name, tnt, a bad base or a folder with content before writing anything', async () => {
+    const parent = tempDir('stub-refuse-')
+    for (const [args, why] of [
+      [['new', 'Brain', '--dir', join(parent, 'a')], /lowercase letters and digits/],
+      [['new', 'my-app', '--dir', join(parent, 'b')], /lowercase letters and digits/],
+      [['new', 'tnt', '--dir', join(parent, 'c')], /tnt/],
+      [['new', 'brain', '--dir', join(parent, 'd'), '--base', '21050'], /multiple of 100/],
+      [['new', 'brain'], /--dir/],
+    ] as const) {
+      const res = await wizard([...args], { JTICKET_URL: 'http://127.0.0.1:9' })
+      expect(res.code, args.join(' ')).toBe(1)
+      expect(res.stderr).toMatch(why)
+    }
+    expect(readdirSync(parent)).toEqual([])
+
+    const full = join(parent, 'full')
+    mkdirSync(full)
+    writeFileSync(join(full, 'keep.txt'), 'mine')
+    const res = await wizard(['new', 'brain', '--dir', full], { JTICKET_URL: 'http://127.0.0.1:9' })
+    expect(res.code).toBe(1)
+    expect(res.stderr).toMatch(/already has content/)
+    expect(readdirSync(full)).toEqual(['keep.txt'])
+    expect(readFileSync(join(full, 'keep.txt'), 'utf8')).toBe('mine')
+    expect(existsSync(join(full, '.git'))).toBe(false)
+  })
+})
+
+describe('`jsuite stub new` starts the app it made', () => {
+  // TICK-1652. `pnpm` and `docker` are fakes put first on PATH: each logs how
+  // it was called, from where, and whether .env was there yet. The app's own
+  // runner is real — `./brain env` execs bin/env.ts, whose `pnpm exec tsx`
+  // shebang reaches the fake pnpm — so the log shows each step going through it.
+  const FAKE_PNPM = `#!/bin/sh
+echo "$(pwd -P)|$(test -f .env && echo env)|$*" >> "$FAKE_LOG"
+if [ -n "$FAKE_FAIL" ]; then case "$*" in *"$FAKE_FAIL"*) exit 3 ;; esac; fi
+exit 0
+`
+  const FAKE_DOCKER = `#!/bin/sh
+echo "docker|$*" >> "$FAKE_LOG"
+echo "$FAKE_DOCKER_OS"
+exit \${FAKE_DOCKER_STATUS:-0}
+`
+  function fakes() {
+    const bin = tempDir('stub-fakes-')
+    for (const [name, text] of [['pnpm', FAKE_PNPM], ['docker', FAKE_DOCKER]] as const) {
+      writeFileSync(join(bin, name), text)
+      chmodSync(join(bin, name), 0o755)
+    }
+    const log = join(bin, 'calls.log')
+    writeFileSync(log, '')
+    const calls = () => readFileSync(log, 'utf8').split('\n').filter(Boolean)
+    return { bin, log, calls }
+  }
+  const wizard = (args: string[], f: ReturnType<typeof fakes>, env: Record<string, string> = {}) =>
+    run('node', [WIZARD, ...args], {
+      env: { ...process.env, PATH: `${f.bin}:${process.env.PATH}`, FAKE_LOG: f.log, FAKE_DOCKER_OS: 'OrbStack', JTICKET_URL: 'http://127.0.0.1:9', ...env },
+    }).then(
+      (r) => ({ code: 0, ...r }),
+      (e) => ({ code: e.code as number, stdout: e.stdout as string, stderr: e.stderr as string }),
+    )
+  const pnpmCalls = (f: ReturnType<typeof fakes>) => f.calls().filter((c) => !c.startsWith('docker|'))
+
+  it('names its steps in order: the frozen install, then env, up and db-seed through the runner', () => {
+    expect(startSteps('brain')).toEqual([
+      { step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] },
+      { step: 'env', cmd: './brain', args: ['env'] },
+      { step: 'up', cmd: './brain', args: ['up'] },
+      { step: 'migrate and seed', cmd: './brain', args: ['db-seed'] },
+    ])
+  })
+
+  it('after the copy and .env, installs frozen, runs env, up and db-seed through the app’s runner, and ends with its addresses', async () => {
+    const f = fakes()
+    const target = join(tempDir('stub-start-'), 'app')
+    const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800'], f)
+    expect(res.code, res.stderr).toBe(0)
+
+    const real = execFileSync('realpath', [target], { encoding: 'utf8' }).trim()
+    expect(pnpmCalls(f)).toEqual([
+      `${real}|env|install --frozen-lockfile`,
+      `${real}|env|exec tsx ${real}/bin/env.ts`,
+      `${real}|env|exec tsx ${real}/bin/up.ts`,
+      `${real}|env|exec tsx ${real}/bin/db-seed.ts`,
+    ])
+    expect(f.calls()[0]).toBe('docker|info --format {{.OperatingSystem}}')
+    expect(res.stdout.trimEnd().split('\n').slice(-3)).toEqual(['brain is running:', '  https://brain.local', '  http://localhost:42800'])
+  })
+
+  it('stops at a failed step with one line that names it, and deletes nothing', async () => {
+    for (const [fail, step, after] of [
+      ['install', 'install', 'env.ts'],
+      ['env.ts', 'env', 'up.ts'],
+      ['up.ts', 'up', 'db-seed.ts'],
+      ['db-seed.ts', 'migrate and seed', null],
+    ] as const) {
+      const f = fakes()
+      const target = join(tempDir('stub-fail-'), 'app')
+      const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800'], f, { FAKE_FAIL: fail })
+      expect(res.code, fail).toBe(1)
+      const lines = res.stderr.trim().split('\n')
+      expect(lines, fail).toHaveLength(1)
+      expect(lines[0]).toMatch(new RegExp(`^jsuite stub: the ${step} step failed: .* exited 3\\. Nothing was deleted`))
+      if (after) expect(pnpmCalls(f).some((c) => c.includes(after)), fail).toBe(false)
+      expect(res.stdout).not.toMatch(/is running/)
+      // Everything the copy made is still there.
+      const expected = stubFiles(join(ROOT, 'stub')).map((p) => renameText(p, 'brain'))
+      for (const file of [...expected, '.env', '.git']) expect(existsSync(join(target, file)), `${fail}: ${file}`).toBe(true)
+    }
+  })
+
+  it('refuses with one line when Docker is not OrbStack, before the copy', async () => {
+    for (const env of [{ FAKE_DOCKER_OS: 'Docker Desktop' }, { FAKE_DOCKER_OS: '', FAKE_DOCKER_STATUS: '1' }] as Record<string, string>[]) {
+      const f = fakes()
+      const parent = tempDir('stub-docker-')
+      const res = await wizard(['new', 'brain', '--dir', join(parent, 'app'), '--base', '42800'], f, env)
+      expect(res.code).toBe(1)
+      const lines = res.stderr.trim().split('\n')
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toMatch(/OrbStack/)
+      expect(readdirSync(parent)).toEqual([])
+      expect(pnpmCalls(f)).toEqual([])
+    }
+  })
+
+  it('with --no-start, stops after the copy: nothing installed or started, and Docker never asked', async () => {
+    const f = fakes()
+    const target = join(tempDir('stub-nostart-'), 'app')
+    const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800', '--no-start'], f, { FAKE_DOCKER_OS: 'Docker Desktop' })
+    expect(res.code, res.stderr).toBe(0)
+    expect(existsSync(join(target, 'app.json'))).toBe(true)
+    expect(existsSync(join(target, '.env'))).toBe(true)
+    expect(f.calls()).toEqual([])
+    expect(res.stdout).toMatch(/Next: pnpm install --frozen-lockfile/)
+    expect(res.stdout).not.toMatch(/is running/)
+  })
+})

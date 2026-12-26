@@ -1,0 +1,241 @@
+// `up`, `slot` and `nuke`, run against a fake `docker` first on PATH that
+// answers `docker info` as the case asks and logs every call, with the ports
+// compose was handed. Each case copies the commands into a scratch repo of its
+// own and runs them with the stub's tsx.
+import type { AddressInfo } from 'node:net'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
+import { BASE_MAX, BASE_MIN, BLOCK_SIZE } from '../app.js'
+import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
+
+const root = fileURLToPath(new URL('../../..', import.meta.url))
+const tsx = path.join(root, 'node_modules', '.bin', 'tsx')
+const scratch: string[] = []
+const servers: http.Server[] = []
+
+interface Repo { dir: string, log: string, envLog: string, fakes: string }
+
+interface FakeDocker {
+  /** What `docker info` says the operating system is. */
+  os: string
+  /** `docker info`'s exit status: not 0 is a Docker that does not answer. */
+  infoStatus?: number
+  /** What `docker ps -aq` lists: a leftover container. */
+  leftover?: string
+  /** `docker rm`'s exit status. */
+  rmStatus?: number
+}
+
+function repoWith(docker: FakeDocker, { portBase = 25600, files = {} }: { portBase?: number, files?: Record<string, string> } = {}): Repo {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'main-stack-')))
+  scratch.push(dir)
+  fs.cpSync(path.join(root, 'bin'), path.join(dir, 'bin'), { recursive: true, filter: src => !src.includes('__tests__') })
+  for (const f of ['package.json', COMPOSE_FILE, CADDYFILE, '.env.example'])
+    fs.copyFileSync(path.join(root, f), path.join(dir, f))
+  // `up` runs `bin/slot.ts` through its shebang, which takes tsx from here.
+  fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'))
+  fs.writeFileSync(path.join(dir, 'app.json'), JSON.stringify({ name: 'brain', portBase }))
+  for (const [name, body] of Object.entries(files))
+    fs.writeFileSync(path.join(dir, name), body)
+  const fakes = path.join(dir, '.fakes')
+  const log = path.join(dir, '.docker-calls')
+  const envLog = path.join(dir, '.docker-env')
+  fs.mkdirSync(fakes)
+  fs.writeFileSync(path.join(fakes, 'docker'), [
+    '#!/bin/sh',
+    `echo "$*" >> '${log}'`,
+    `[ "$1" = compose ] && echo "PORT_APP=$PORT_APP PORT_DB=$PORT_DB PORT_DB_TEST=$PORT_DB_TEST" >> '${envLog}'`,
+    'if [ "$1" = info ]; then',
+    `  [ ${docker.infoStatus ?? 0} -eq 0 ] || { echo 'Cannot connect to the Docker daemon' >&2; exit ${docker.infoStatus}; }`,
+    `  echo '${docker.os}'`,
+    'fi',
+    `[ "$1" = ps ] && echo '${docker.leftover ?? ''}'`,
+    `[ "$1" = rm ] && exit ${docker.rmStatus ?? 0}`,
+    'exit 0',
+  ].join('\n'))
+  fs.chmodSync(path.join(fakes, 'docker'), 0o755)
+  return { dir, log, envLog, fakes }
+}
+
+/** Runs a command to its end without blocking this process, so a server the case started can answer it. */
+function run(repo: Repo, command: string, args: string[] = [], env: Record<string, string> = {}): Promise<{ status: number | null, stdout: string, stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(tsx, [path.join(repo.dir, 'bin', `${command}.ts`), ...args], {
+      cwd: repo.dir,
+      env: { ...process.env, ...env, PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` },
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (d) => { stdout += d })
+    child.stderr.on('data', (d) => { stderr += d })
+    child.stdin.end()
+    child.on('close', status => resolve({ status, stdout, stderr }))
+  })
+}
+
+function calls(repo: Repo): string[] {
+  return fs.existsSync(repo.log) ? fs.readFileSync(repo.log, 'utf8').trim().split('\n').filter(Boolean) : []
+}
+
+/** An HTTP server on the first block base whose port is free here: the page `up` waits for. */
+async function pageOnAFreeBase(building = 0): Promise<number> {
+  let asked = 0
+  for (let base = BASE_MAX; base >= BASE_MIN; base -= BLOCK_SIZE) {
+    // A dev server that is still building answers 503 for its first `building` requests.
+    const server = http.createServer((_, res) => {
+      res.statusCode = ++asked <= building ? 503 : 200
+      res.end('page')
+    })
+    const listening = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false))
+      server.listen(base, '127.0.0.1', () => resolve(true))
+    })
+    if (listening) {
+      servers.push(server)
+      return (server.address() as AddressInfo).port
+    }
+  }
+  throw new Error('No block base is free on this machine.')
+}
+
+afterEach(async () => {
+  for (const dir of scratch.splice(0))
+    fs.rmSync(dir, { recursive: true, force: true })
+  await Promise.all(servers.splice(0).map(s => new Promise(resolve => s.close(resolve))))
+})
+
+describe('up', () => {
+  it('starts the app\'s own project on the block\'s ports, waits for the page and names where it is', async () => {
+    const base = await pageOnAFreeBase()
+    const repo = repoWith({ os: 'OrbStack' }, { portBase: base })
+    const result = await run(repo, 'up')
+    expect(result.status, result.stderr).toBe(0)
+    // Nothing else is started: no dashboard, no second project.
+    expect(calls(repo)).toEqual([
+      'info --format {{.OperatingSystem}}',
+      `compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} up -d --wait`,
+    ])
+    expect(fs.readFileSync(repo.envLog, 'utf8').trim()).toBe(`PORT_APP=${base} PORT_DB=${base + 1} PORT_DB_TEST=${base + 2}`)
+    expect(result.stdout).toContain('Ready: https://brain.local')
+    expect(result.stdout).toContain(`http://localhost:${base}`)
+  })
+  it('waits while the dev server answers 503 as it builds', async () => {
+    const base = await pageOnAFreeBase(2)
+    const repo = repoWith({ os: 'OrbStack' }, { portBase: base })
+    const started = Date.now()
+    const result = await run(repo, 'up')
+    expect(result.status, result.stderr).toBe(0)
+    expect(Date.now() - started).toBeGreaterThan(1500)
+    expect(result.stdout).toContain('Ready: https://brain.local')
+  }, 20_000)
+})
+
+describe('up when Docker is not OrbStack', () => {
+  for (const [label, command, args] of [['up', 'up', []], ['slot up 0', 'slot', ['up', '0']]] as const) {
+    it(`${label} exits non-zero with one line that says why, and starts nothing`, async () => {
+      const repo = repoWith({ os: 'Docker Desktop' })
+      const result = await run(repo, command, [...args])
+      expect(result.status).toBe(1)
+      expect(result.stdout).toBe('')
+      expect(result.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^slot up: Docker here is "Docker Desktop", not OrbStack\./)])
+      expect(calls(repo)).toEqual(['info --format {{.OperatingSystem}}'])
+    })
+  }
+
+  it('says so in one line when Docker does not answer, and starts nothing', async () => {
+    const repo = repoWith({ os: '', infoStatus: 1 })
+    const result = await run(repo, 'up')
+    expect(result.status).toBe(1)
+    expect(result.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^slot up: Docker is not answering \(Cannot connect to the Docker daemon\)\. The app needs OrbStack/)])
+    expect(calls(repo).filter(c => c.startsWith('compose'))).toEqual([])
+  })
+})
+
+describe('a bad app.json', () => {
+  // `up` is `slot up 0`, so its refusal names that command.
+  const commands = [
+    ['up', 'up', [], 'slot up'],
+    ['slot up 0', 'slot', ['up', '0'], 'slot up'],
+    ['slot down 0', 'slot', ['down', '0'], 'slot down'],
+    ['nuke', 'nuke', ['--yes'], 'nuke'],
+  ] as const
+  for (const [what, appJson, why] of [
+    ['not JSON', '{ "name": ', /Cannot read app\.json/],
+    ['a bad name', JSON.stringify({ name: 'Not A Name', portBase: 25600 }), /name/i],
+  ] as const) {
+    for (const [label, command, args, refusedAs] of commands) {
+      it(`${label} refuses in one line when app.json is ${what}, and runs nothing`, async () => {
+        const repo = repoWith({ os: 'OrbStack' }, { files: { 'app.json': appJson } })
+        const result = await run(repo, command, [...args])
+        expect(result.status).toBe(1)
+        expect(result.stdout).toBe('')
+        const lines = result.stderr.trim().split('\n')
+        expect(lines).toEqual([expect.stringMatching(new RegExp(`^${refusedAs}: `))])
+        expect(lines[0]).toMatch(why)
+        expect(calls(repo)).toEqual([])
+      })
+    }
+  }
+})
+
+describe('slot', () => {
+  it('has only the main stack, environment 0, so far', async () => {
+    const repo = repoWith({ os: 'OrbStack' })
+    for (const args of [['up', '1'], ['up', '5'], ['up', 'x'], ['up'], ['down', '0', '1'], ['nope']]) {
+      const result = await run(repo, 'slot', args)
+      expect(result.status, args.join(' ')).toBe(2)
+      expect(result.stderr.trim().split('\n'), args.join(' ')).toHaveLength(1)
+    }
+    expect(calls(repo)).toEqual([])
+  })
+
+  it('stops the main stack\'s project with down 0', async () => {
+    const repo = repoWith({ os: 'OrbStack' })
+    expect((await run(repo, 'slot', ['down', '0'])).status).toBe(0)
+    expect(calls(repo)).toEqual([`compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} stop`])
+  })
+})
+
+describe('nuke', () => {
+  it('removes the app\'s own project with its volumes, and looks for leftovers by its label alone', async () => {
+    const repo = repoWith({ os: 'OrbStack' })
+    const result = await run(repo, 'nuke', ['--yes'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(calls(repo)).toEqual([
+      `compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} down -v --remove-orphans`,
+      'ps -aq --filter label=com.docker.compose.project=brain',
+      'network ls -q --filter label=com.docker.compose.project=brain',
+      'volume ls -q --filter label=com.docker.compose.project=brain',
+    ])
+  })
+
+  it('removes a leftover compose could not reach, and fails when it cannot', async () => {
+    const removed = repoWith({ os: 'OrbStack', leftover: 'c1' })
+    expect((await run(removed, 'nuke', ['--yes'])).status).toBe(0)
+    expect(calls(removed)).toContain('rm -f c1')
+    const stuck = repoWith({ os: 'OrbStack', leftover: 'c1', rmStatus: 1 })
+    const result = await run(stuck, 'nuke', ['--yes'])
+    expect(result.status).not.toBe(0)
+    expect(result.stdout).not.toContain('is gone')
+  })
+
+  it('names the app\'s project even when the shell or .env names another', async () => {
+    const repo = repoWith({ os: 'OrbStack' }, { files: { '.env': 'COMPOSE_PROJECT_NAME=other\n' } })
+    expect((await run(repo, 'nuke', ['--yes'], { COMPOSE_PROJECT_NAME: 'brain-slot-1' })).status).toBe(0)
+    for (const call of calls(repo))
+      expect(call).toMatch(/(-p brain |project=brain$)/)
+  })
+
+  it('removes nothing without a "yes" when there is no terminal to ask in', async () => {
+    const repo = repoWith({ os: 'OrbStack' })
+    const result = await run(repo, 'nuke')
+    expect(result.status).toBe(2)
+    expect(result.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^nuke: .*pass --yes/)])
+    expect(calls(repo)).toEqual([])
+  })
+})

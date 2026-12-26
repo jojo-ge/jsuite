@@ -76,6 +76,22 @@ describe('the suite is wired as one app', () => {
     expect(herdr).not.toMatch(/jSuite apps|several processes|jReview's watcher|\bjDiff\b/)
   })
 
+  it('`jsuite stub` hands off to the plain-node wizard beside bin/jt, and alone lists its commands', () => {
+    expect(launcher).toMatch(/^\s*stub\) shift; exec node "\$HERE\/bin\/stub\.mjs" "\$@" ;;$/m)
+    const list = spawnSync('bash', [join(ROOT, 'jsuite'), 'stub'], { encoding: 'utf8' })
+    expect(list.status, list.stderr).toBe(0)
+    expect(list.stdout).toMatch(/^Commands:\n\s+new <name> --dir <folder>/m)
+    const unknown = spawnSync('bash', [join(ROOT, 'jsuite'), 'stub', 'nope'], { encoding: 'utf8' })
+    expect(unknown.status).toBe(2)
+    expect(unknown.stderr).toContain('no command "nope"')
+    // The wizard is not jTicket's: it imports nothing from the app or its packages.
+    for (const file of ['bin/stub.mjs', 'bin/lib/stub.mjs']) {
+      const specifiers = [...read(file).matchAll(/\bfrom\s+['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1] ?? m[2])
+      expect(specifiers.length, file).toBeGreaterThan(0)
+      expect(specifiers.filter((s) => !s!.startsWith('node:') && !s!.startsWith('./lib/')), file).toEqual([])
+    }
+  })
+
   it('no root script starts a retired app', () => {
     const scripts = Object.keys(JSON.parse(read('package.json')).scripts)
     expect(scripts.filter((s) => s.startsWith('dev:'))).toEqual([])

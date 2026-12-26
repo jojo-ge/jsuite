@@ -1,0 +1,60 @@
+import type { DockerRun } from '../stack.js'
+import { describe, expect, it } from 'vitest'
+import { environmentEnv } from '../app.js'
+import { composeArgs, labelListArgs, mainStackEnv, orbstackProblem } from '../stack.js'
+
+const app = { name: 'brain', portBase: 21000 }
+
+function dockerSaying(status: number, stdout: string, stderr = ''): DockerRun {
+  return () => ({ status, stdout, stderr })
+}
+
+describe('orbstackProblem', () => {
+  it('passes OrbStack', () => {
+    expect(orbstackProblem(dockerSaying(0, 'OrbStack\n'), '/')).toBeNull()
+  })
+
+  it('refuses any other Docker in one line that names it', () => {
+    const problem = orbstackProblem(dockerSaying(0, 'Docker Desktop\n'), '/')
+    expect(problem).toMatch(/"Docker Desktop", not OrbStack/)
+    expect(problem).not.toContain('\n')
+  })
+
+  it('refuses a Docker that does not answer, in one line', () => {
+    const problem = orbstackProblem(dockerSaying(1, '', 'Cannot connect to the Docker daemon\nIs it running?\n'), '/')
+    expect(problem).toMatch(/not answering \(Cannot connect to the Docker daemon\).*OrbStack/)
+    expect(problem).not.toContain('\n')
+  })
+
+  it('asks docker for the operating system it runs on', () => {
+    const asked: string[][] = []
+    orbstackProblem((args) => {
+      asked.push(args)
+      return { status: 0, stdout: 'OrbStack', stderr: '' }
+    }, '/')
+    expect(asked).toEqual([['info', '--format', '{{.OperatingSystem}}']])
+  })
+})
+
+describe('composeArgs', () => {
+  it('names the app\'s project and its compose file, whatever folder it is in', () => {
+    expect(composeArgs('/x/brain-app/', app)).toEqual(['compose', '-p', 'brain', '-f', '/x/brain-app/docker-compose.yml', '--project-directory', '/x/brain-app'])
+  })
+})
+
+describe('labelListArgs', () => {
+  it('matches the project label whole, so no other project is listed', () => {
+    expect(labelListArgs('container', 'brain')).toEqual(['ps', '-aq', '--filter', 'label=com.docker.compose.project=brain'])
+    expect(labelListArgs('volume', 'brain')).toEqual(['volume', 'ls', '-q', '--filter', 'label=com.docker.compose.project=brain'])
+    expect(labelListArgs('network', 'brain')).toEqual(['network', 'ls', '-q', '--filter', 'label=com.docker.compose.project=brain'])
+  })
+})
+
+describe('mainStackEnv', () => {
+  it('is environment 0\'s values, with the passwords .env holds', () => {
+    const env = mainStackEnv(app, 'POSTGRES_PASSWORD=p1\nPORT_APP=99999\n')
+    expect(env).toEqual(environmentEnv(app, 0, { POSTGRES_PASSWORD: 'p1' }))
+    expect(env.PORT_APP).toBe('21000')
+    expect(env.POSTGRES_PASSWORD).toBe('p1')
+  })
+})

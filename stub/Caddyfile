@@ -1,0 +1,26 @@
+# stubapp's edge, the main stack's `caddy` service. OrbStack claims the names
+# (the `dev.orbstack.domains` label in docker-compose.yml), terminates HTTPS
+# and hands Caddy plain HTTP, so every site here is `http://` and Caddy serves
+# no certificate of its own.
+#
+# No port is written here: an upstream is a placeholder compose fills, such as
+# {$APP_UPSTREAM}, and a site with no port is plain HTTP on Caddy's default.
+# A spec (bin/lib/__tests__/stack-files.test.ts) fails on a literal port.
+
+{
+	auto_https off
+	admin off
+}
+
+# The main stack. The Host header passes through unchanged, which the dev
+# server's host check accepts (nuxt.config.ts); websockets pass through too.
+http://stubapp.local {
+	reverse_proxy {$APP_UPSTREAM}
+}
+
+# ── The app's own site blocks ────────────────────────────────────────────────
+# An address the app adds is a name under stubapp.local, such as
+# staff.stubapp.local, so the label already claims it. Its site block goes
+# between these two lines.
+
+# ── End of the app's own site blocks ─────────────────────────────────────────

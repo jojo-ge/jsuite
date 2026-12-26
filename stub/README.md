@@ -1,0 +1,141 @@
+# Stubapp
+
+A Nuxt 4 app on Node 22 and pnpm 10.34.9. Every command goes through the runner
+at the repo root:
+
+```bash
+./stubapp                 # lists the commands
+./stubapp <command> ...   # runs bin/<command>.ts with those arguments
+```
+
+The runner runs from the directory you are in, so inside a slot or a sandbox it
+targets that stack.
+
+## Host requirements
+
+- **OrbStack** — required. The app's Caddy takes its `.local` names from an
+  OrbStack label and publishes no host port 80 or 443, so nothing goes in
+  `/etc/hosts`. Docker Desktop does not resolve those names, so the app does
+  not run without OrbStack.
+- **pnpm** 10.34.9 — the version `packageManager` in `package.json` names.
+- **Node** 22.
+
+## The app's name and ports
+
+`app.json` holds the app's name and the base of its block of 100 host ports.
+Every host port the app uses is worked out from that base; no other file
+writes a host port as a number.
+
+`bin/lib/app.ts` does the working out. Environment n (0 is the main stack, 1
+to 4 the slots) takes the ten ports from base + 10n, one per row of its service
+table: `app` 0, `db` 1, `dbTest` 2. An app adds a service of its own with one
+row there, and every environment gets a `PORT_<NAME>` for it. The compose
+projects, the database names and the `.local` hosts are worked out from the
+name in the same file.
+
+```bash
+cp .env.example .env
+./stubapp env             # fills in the main stack's URLs, names and ports
+```
+
+## The main stack
+
+```bash
+./stubapp up              # the app, its database, its test database and Caddy
+./stubapp slot down 0     # stop them; the data is kept
+./stubapp nuke            # remove them with their volumes (asks; --yes skips)
+```
+
+`up` refuses, in one line and with nothing started, when Docker is not
+OrbStack. It ends when the page answers: at `https://stubapp.local` in a
+browser, and at `localhost:<base>` from a shell, where the databases answer on
+the next two ports (`DATABASE_URL` and `DATABASE_URL_TEST` in `.env`). `up` is
+`./stubapp slot up 0`: environment 0 is the main stack.
+
+`docker-compose.yml` names its compose project `stubapp`, and the runner
+passes the same name with `-p`, so the folder's name never matters and `nuke`
+removes this project alone. Caddy publishes no host port: its one OrbStack
+label, `stubapp.local,*.stubapp.local`, claims the app's host and every name
+under it. An address the app adds, such as `staff.stubapp.local`, gets a site
+block in the Caddyfile's marked place and needs no new claim.
+
+## The example: notes over the API
+
+The app starts with one resource, a `note`: a title, a body, a created time
+and an updated time. It belongs to nobody and a delete removes the row. It is
+there so every layer has real code to copy a pattern from; replace it with the
+app's own first resource.
+
+| Route | Answers |
+| --- | --- |
+| `GET /api/notes?page=&limit=` | a page of notes, newest first, with `meta` (default page 1, 20 a page, at most 100) |
+| `GET /api/notes/:id` | one note |
+| `POST /api/notes` `{title, body?}` | the note it made |
+| `PATCH /api/notes/:id` `{title?, body?}` | the note after the edit; at least one field |
+| `DELETE /api/notes/:id` | `{id}` of the note that is gone |
+
+A refusal carries its code in `data.code` (`shared/api-error.ts`): a bad body
+or query is a 422 `VALIDATION_ERROR` with the refused fields in `data.issues`,
+a missing note or a malformed id a 404 `NOT_FOUND`. Times cross the wire as
+ISO strings, and the response types under `server/types/` say `string`.
+
+Where it lives:
+
+- `server/database/schema.ts` — the `note` table; `server/database/migrations/` its one migration and drizzle snapshot.
+- `server/services/note.service.ts` — the service; it takes the time as data. `note.reads.ts` beside it holds the queries and the serializer.
+- `server/schemas/notes/` — the Zod schemas for its input; `server/types/notes/` — its response types.
+- `server/routes/api/notes/` — the five routes. Each takes the database and the clock from its handler context (`server/types/api.ts`), which carries nothing else.
+- `test/server/factories/note.factory.ts` — the factory; `server/database/seed.ts` — the seed.
+
+Under every route: `defineApiHandler` (`server/utils/`) parses params, body and
+query and logs a route's failure; three middleware (`server/middleware/`) mint
+the request id, refuse an encoded `?` in an `/api/` path, and redirect proxied
+plain HTTP to HTTPS outside dev; two plugins check the required config at
+startup (`NUXT_DATABASE_URL` always, `NUXT_APP_URL` in production) and send
+server errors to the dev error log.
+
+## The example on screen
+
+The app's address lists the notes three to a page, with a form that makes one;
+`/notes/:id` opens one in a form that edits it, and deletes it. The pages are
+plain Vue on Tailwind 4. There is no component library: an app that wants one
+adds it.
+
+- `app/pages/index.vue` and `app/pages/notes/[id].vue` — the two pages.
+- `app/composables/notes/` — `keys.ts` (the cache keys), `types.ts` (`toNote`,
+  the one mapper from the wire), the two reads and the three writes. Nested
+  composables are not auto-imported: import them by path.
+- `app/composables/useQuery.ts`, `usePaginatedQuery.ts`, `useMutation.ts` — the
+  factories every read and write is built on. A write names the keys it
+  dirties in `invalidate`, which is required; nobody refreshes by hand.
+- `app/utils/api-fetch.ts` — `apiFetch`, the one way app code calls the API;
+  `app/plugins/00.api-fetch.ts` installs it. `app/utils/api-param.ts` —
+  `apiParam`, through which every value placed in an `/api/` URL goes.
+- `app/utils/failure.ts` — `RequestFailure`, what every factory's `error` is:
+  the server's words in `message`, its `code` and a 422's `issues`. A page
+  branches on the code, never the status: opening a note that is gone reads
+  `NOT_FOUND` (`useFetchNoteDetail`'s `isGone`).
+- `layers/ui/` — the UI layer: its stylesheet, its own types
+  (`app/utils/types.ts`) and its components under `app/components/App/`, one
+  so far (`UIAppNotesCard`). It imports nothing from `server/` or the app's
+  composables (`test/unit/ui-layer.test.ts`).
+
+## The database
+
+```bash
+./stubapp db-generate     # the next migration from schema.ts; keeps one snapshot
+./stubapp db-reset        # drop every table and migrate again (asks)
+./stubapp db-seed         # drop, migrate and insert the seed's notes
+./stubapp db-shell        # psql in the main stack's database (SQL on stdin works too)
+./stubapp dev-errors      # the dev error log: every 500 the server hit (`clear` empties it)
+```
+
+`db-reset` and `db-seed` run inside the `app` container of the main stack, so
+`up` comes first. `db-generate` runs where it is called.
+
+## Dependencies
+
+`pnpm-workspace.yaml` holds pnpm's settings. pnpm refuses a version published
+less than three days ago; the comments there say what to do when a security fix
+is younger than that. Install from the lockfile with
+`pnpm install --frozen-lockfile`.

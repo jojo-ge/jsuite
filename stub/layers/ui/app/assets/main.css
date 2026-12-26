@@ -1,0 +1,5 @@
+@import "tailwindcss";
+/* The app's pages and the layer's components. Tailwind scans these for the
+   classes it emits; a class written only in a .ts file needs its own line. */
+@source "../../../../app/**/*.vue";
+@source "../**/*.vue";
