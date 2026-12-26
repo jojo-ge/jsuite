@@ -188,7 +188,9 @@ sandbox. `--remove` removes each with its branch, asking nothing: a sandbox as
 ## Sources
 
 The files this guide rests on. A change to one of them is a reason to read the
-guide again.
+guide again. `./stubapp jticket-setup` saves them with every module the
+`bin/lib/` ones import, so list a module the guide describes, not what it
+imports.
 
 - `stubapp`
 - `app.json`

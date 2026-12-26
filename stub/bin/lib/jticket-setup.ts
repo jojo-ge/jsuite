@@ -11,7 +11,8 @@ import { GUIDE_FILE, guideSources } from './worktree-guide.js'
  *
  * 1. register the codebase, by the main checkout's path;
  * 2. save the worktree guide, `docs/worktree-guide.md`, with the sources its
- *    `## Sources` section lists, as verified;
+ *    `## Sources` section lists and the modules those import
+ *    (`guideSourceFiles`), as verified;
  * 3. save the Fleet record: `state`, `run` and `locks`, which call `tsx` and
  *    `node` directly, with the files they rest on as sources;
  * 4. and 5. read the codebase's verification rules and register the four
@@ -91,6 +92,30 @@ export function fleetSources(root: string): string[] {
   return [...new Set([...reached.keys(), FLEET_LOCKS_SCRIPT, 'app.json'])].sort()
 }
 
+/** Where the app's own modules are, from its root. */
+const LIB_FOLDER = 'bin/lib/'
+
+/**
+ * The files the guide rests on, as jTicket is told them: the ones its
+ * `## Sources` section lists (`listed`), in its order, then every file of the
+ * app that the listed `bin/lib/` modules import, followed to the end, sorted.
+ * The section is written by hand and names the modules the guide describes;
+ * what a module does also lives in the modules it imports, which nobody
+ * lists by hand: the host mirror's install rule the guide describes is in
+ * install-freshness.ts and host-install.ts, which e2e-sandbox.ts imports. A
+ * change to one of those marks the guide stale in jTicket, as a change to a
+ * listed file does.
+ *
+ * A listed script (`bin/<command>.ts`) is there for the command's own
+ * arguments, and its imports are not followed: every command's whole graph is
+ * more files than the 50 jTicket takes as one guide's sources. So a module
+ * the guide describes that no listed module imports is listed by hand.
+ */
+export function guideSourceFiles(root: string, listed: readonly string[]): string[] {
+  const { reached } = importClosure(readSourceTree(root), listed.filter(source => source.startsWith(LIB_FOLDER)))
+  return [...new Set([...listed, ...[...reached.keys()].sort()])]
+}
+
 /** The calls, by what each sets up; a refusal names it, and `runSetup` keys its answers by it. */
 export type SetupStep = 'codebase' | 'worktree guide' | 'Fleet record' | 'verification rules' | 'TODO project'
 
@@ -153,7 +178,7 @@ export function setupCalls(root: string): SetupCall[] {
       path: `/api/repos/worktree?repo=${repo}`,
       // The guide file is a source too: an edit to it, unsaved, reads as stale.
       // No `root`: a sandbox goes under the `.worktrees/` of the checkout it is cut in, the guide says which.
-      body: { body: guide, sources: [GUIDE_FILE, ...sources], verified: true, author },
+      body: { body: guide, sources: [GUIDE_FILE, ...guideSourceFiles(root, sources)], verified: true, author },
     },
     {
       step: 'Fleet record',

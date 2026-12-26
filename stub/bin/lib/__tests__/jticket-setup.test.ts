@@ -10,7 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { readAppFile } from '../app.js'
-import { FLEET_COMMANDS, fleetSources, mergeVerificationRules, runSetup, setupCalls, verificationRules } from '../jticket-setup.js'
+import { FLEET_COMMANDS, fleetSources, guideSourceFiles, mergeVerificationRules, runSetup, setupCalls, verificationRules } from '../jticket-setup.js'
 import { Refusal } from '../stack-commands.js'
 import { GUIDE_FILE, guideSources } from '../worktree-guide.js'
 
@@ -94,9 +94,23 @@ describe('setupCalls, on the app itself', () => {
     expect(byStep['TODO project']!.body).toEqual({ repo: root })
   })
 
-  it('saves the committed guide, as verified, with the guide and its listed sources', () => {
+  it('saves the committed guide, as verified, with the guide, its listed sources and the modules those import', () => {
     const guide = fs.readFileSync(path.join(root, GUIDE_FILE), 'utf8')
-    expect(byStep['worktree guide']!.body).toMatchObject({ body: guide, verified: true, sources: [GUIDE_FILE, ...guideSources(guide)] })
+    const listed = guideSources(guide)
+    const sources = byStep['worktree guide']!.body.sources as string[]
+    expect(byStep['worktree guide']!.body).toMatchObject({ body: guide, verified: true, sources: [GUIDE_FILE, ...guideSourceFiles(root, listed)] })
+    // The listed ones first, as the guide orders them.
+    expect(sources.slice(0, listed.length + 1)).toEqual([GUIDE_FILE, ...listed])
+    // The guide describes E2E's host mirror; its install rule is in two modules e2e-sandbox.ts imports, which the section does not list.
+    expect(listed).toContain('bin/lib/e2e-sandbox.ts')
+    for (const imported of ['bin/lib/install-freshness.ts', 'bin/lib/host-install.ts']) {
+      expect(listed).not.toContain(imported)
+      expect(sources).toContain(imported)
+    }
+    expect(new Set(sources).size).toBe(sources.length)
+    expect(sources.length).toBeLessThanOrEqual(50) // jTicket's cap
+    for (const source of sources)
+      expect(fs.statSync(path.join(root, source)).isFile()).toBe(true)
   })
 
   it('saves a Fleet record whose commands call tsx and node directly, never the app\'s runner', () => {
@@ -150,6 +164,40 @@ describe('setupCalls, on a broken app', () => {
 
   it('refuses when the guide lists no sources', () => {
     expect(() => setupCalls(appWith('# Worktrees\n\nNo sources here.\n'))).toThrow(/has no ## Sources section/)
+  })
+})
+
+describe('guideSourceFiles', () => {
+  /** An app whose files are `files`, by path from its root. */
+  function appOf(files: Record<string, string>): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jticket-setup-'))
+    scratch.push(dir)
+    for (const [file, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+      fs.writeFileSync(path.join(dir, file), text)
+    }
+    return dir
+  }
+  const files = {
+    'app.json': '{}',
+    'bin/run.ts': 'import \'./lib/runner.js\'\n',
+    'bin/lib/runner.ts': '',
+    'bin/lib/sandbox.ts': 'import { install } from \'./install.js\'\nimport fs from \'node:fs\'\n',
+    'bin/lib/install.ts': 'import type { Lock } from \'./lock.js\'\n',
+    'bin/lib/lock.ts': '',
+    'bin/lib/unrelated.ts': '',
+  }
+
+  it('adds every module a listed bin/lib module imports, followed to the end, after the listed ones in their order', () => {
+    expect(guideSourceFiles(appOf(files), ['bin/lib/sandbox.ts', 'app.json'])).toEqual(['bin/lib/sandbox.ts', 'app.json', 'bin/lib/install.ts', 'bin/lib/lock.ts'])
+  })
+
+  it('names a file once, listed or imported, and follows no script\'s imports: a script is listed for its own arguments', () => {
+    expect(guideSourceFiles(appOf(files), ['bin/run.ts', 'bin/lib/install.ts', 'bin/lib/sandbox.ts'])).toEqual(['bin/run.ts', 'bin/lib/install.ts', 'bin/lib/sandbox.ts', 'bin/lib/lock.ts'])
+  })
+
+  it('leaves a listed source the app has no file at as it is, for the guide\'s own check to name', () => {
+    expect(guideSourceFiles(appOf(files), ['bin/lib/gone.ts', 'docker-compose.wt.yml'])).toEqual(['bin/lib/gone.ts', 'docker-compose.wt.yml'])
   })
 })
 
