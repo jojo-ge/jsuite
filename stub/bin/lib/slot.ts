@@ -13,7 +13,12 @@ import { portsFor } from './app.js'
  * reading.
  */
 
-/** The slots: every environment but the main stack. */
+/**
+ * The slots: every environment but the main stack. This is the list. Two
+ * files write one entry a slot out by hand: the Caddyfile's `wt<n>` site
+ * blocks and docker-compose.yml's `SLOT_<n>_UPSTREAM` lines.
+ * `__tests__/stack-files.test.ts` fails when either differs from it.
+ */
 export const SLOT_NUMBERS = [1, 2, 3, 4] as const
 
 /** A slot's compose file. It sits in every checkout, so a slot runs the one its own branch holds. */
