@@ -145,8 +145,11 @@ another.
   `--only slots` when the change touches the stub's slot or `wt-*` commands.
   The test's cleanup asks the app to destroy each slot first (`slot destroy
   <n> --yes --force`), then stops any slot dev server left and removes the
-  app's `<app>-slot-` and `<app>-wt-` projects with their volumes; an app's
-  name has no hyphen, so no other app's projects match.
+  app's `<app>-slot-` and `<app>-wt-` projects with their volumes and images,
+  the image a destroyed slot leaves included (`slot destroy` keeps it); an
+  app's name has no hyphen, so no other app's projects match. Its output
+  names each removal: the projects, and each slot's `slot destroy` with its
+  exit status.
 
   **`fleet`** checks the app against jTicket's Fleet contract with jTicket's
   own code, after `slots`: it cuts a sandbox inside slot 1 (`wt-create` run in

@@ -75,6 +75,7 @@ import {
   readRecords,
   registeredAppNames,
   registeredUnder,
+  removalLine,
   runArgv,
   SANDBOX_BRANCH,
   SANDBOX_DIR,
@@ -263,8 +264,7 @@ afterAll(async () => {
   if (end.cutShort)
     say(`the wizard was still running when beforeAll ended: stopped it and ${end.wizard!.tree.length - 1} processes it started${end.wizard!.killed.length ? ` (${end.wizard!.killed.length} needed SIGKILL)` : ''}${KEEP ? '; --keep keeps only an app the wizard finished' : ''}`)
   if (end.kept) say(`--keep: ${end.name} is left in ${appDir(TEST_ROOT, end.name!)} and marked kept`)
-  if (end.removed)
-    say(`removed ${end.name}: its folder${end.removed.projects.length ? ` and ${end.removed.projects.map((p) => `${p.project} (${p.volumes} volumes)`).join(', ')}` : ''}${end.removed.slots.length ? `, after its own \`slot destroy\` of ${end.removed.slots.map((s) => `slot ${s.slot} (exit ${s.status ?? 'none'})`).join(', ')}` : ''}${end.removed.servers.stopped.length ? `, after stopping ${end.removed.servers.stopped.length} slot dev server(s) left` : ''}`)
+  if (end.removed) say(removalLine(end.removed))
   listKept()
 })
 
@@ -475,7 +475,7 @@ describe.runIf(!!level && makesNuxtUiShape(level))(`nuxt ui — the Nuxt UI shap
   beforeAll(async () => {
     const end = await endRun(TEST_ROOT, run, { keep: KEEP, release: false })
     if (end.kept) say(`--keep: ${end.name} is left in ${appDir(TEST_ROOT, end.name!)} and marked kept`)
-    if (end.removed) say(`removed ${end.name} before the Nuxt UI shape`)
+    if (end.removed) say(`${removalLine(end.removed)}, before the Nuxt UI shape`)
     run.name = null
     run.wizard = null
 

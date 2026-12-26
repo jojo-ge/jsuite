@@ -796,9 +796,27 @@ export function composeProjects(run: Docker = docker): Set<string> {
   ])
 }
 
+/**
+ * Every compose project on the machine that still has an image it built. A
+ * slot's image outlives its project: the app's own `slot destroy` removes the
+ * slot's containers, volumes and network and keeps the image it built, so
+ * `composeProjects` no longer names the slot and only this does.
+ */
+export function imageProjects(run: Docker = docker): Set<string> {
+  const ids = [...new Set(lines(must(run, ['image', 'ls', '-q', '--filter', `label=${COMPOSE_PROJECT}`])))]
+  if (!ids.length) return new Set()
+  // An image removed since the list fails the inspect, which still prints the rest: what it printed is read.
+  return new Set(lines(run(['image', 'inspect', '--format', `{{index .Config.Labels "${COMPOSE_PROJECT}"}}`, ...ids]).stdout))
+}
+
 /** The projects named after the app: its main stack `<name>`, and `<name>-…` (its slots and sandboxes). */
 export function appProjects(name: string, projects: Iterable<string>): string[] {
   return [...projects].filter((p) => p === name || p.startsWith(`${name}-`)).sort()
+}
+
+/** The app's projects with anything of theirs left on the machine: a container, a volume, a network or an image. */
+export function appProjectsLeft(name: string, run: Docker = docker): string[] {
+  return appProjects(name, new Set([...composeProjects(run), ...imageProjects(run)]))
 }
 
 /**
@@ -992,7 +1010,9 @@ export function appDir(root: string, name: string) {
  * `slot destroy` (`destroySlots`), while Docker answers. Then what that left,
  * or all of it for an app cut short before its install: its slots' dev
  * servers, the processes outside Docker, then its Docker projects — the main
- * stack, `<name>-slot-…` and `<name>-wt-…`, volumes and all — then its
+ * stack, `<name>-slot-…` and `<name>-wt-…`, volumes, images and all; a slot
+ * the app destroyed itself is one of them, by the image that is all it left
+ * (`appProjectsLeft`) — then its
  * folder, then its record — so a run that stops partway leaves the record,
  * and the next run finishes the job. When Docker does not answer, the folder
  * goes, the projects are left and the record is kept (`dockerDown`), for the
@@ -1007,17 +1027,30 @@ export function removeApp(root: string, name: string, run: Docker = docker, { gr
     rmSync(dir, { recursive: true, force: true })
     return { name, slots, servers, projects: [] as ReturnType<typeof removeProject>[], dockerDown: true }
   }
-  const projects = appProjects(name, composeProjects(run)).map((p) => removeProject(p, run))
+  const projects = appProjectsLeft(name, run).map((p) => removeProject(p, run))
   rmSync(dir, { recursive: true, force: true })
   rmSync(recordPath(root, name), { force: true })
   return { name, slots, servers, projects, dockerDown: false }
 }
 
-/** What is left of an app after it was removed: its folder, and any project named after it. */
+/**
+ * A removal in one line, for the run's output: each project with what it
+ * held, the app's own `slot destroy` of each slot with its exit status, and
+ * the slot dev servers that were left to stop.
+ */
+export function removalLine(removed: ReturnType<typeof removeApp>): string {
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+  const projects = removed.projects.map((p) => `${p.project} (${count(p.volumes, 'volume')}, ${count(p.images, 'image')})`)
+  return `removed ${removed.name}: its folder${projects.length ? ` and ${projects.join(', ')}` : ''}`
+    + `${removed.slots.length ? `, after its own \`slot destroy\` of ${removed.slots.map((s) => `slot ${s.slot} (exit ${s.status ?? 'none'})`).join(', ')}` : ''}`
+    + `${removed.servers.stopped.length ? `, after stopping ${removed.servers.stopped.length} slot dev server(s) left` : ''}`
+}
+
+/** What is left of an app after it was removed: its folder, and any project named after it, one only an image is left of included. */
 export function remainsOf(root: string, name: string, run: Docker = docker) {
   return {
     folder: existsSync(appDir(root, name)),
-    projects: dockerAnswers(run) ? appProjects(name, composeProjects(run)) : [],
+    projects: dockerAnswers(run) ? appProjectsLeft(name, run) : [],
   }
 }
 

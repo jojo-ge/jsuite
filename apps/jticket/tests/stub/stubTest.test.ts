@@ -11,8 +11,10 @@ import {
   appDir,
   appHistory,
   appProjects,
+  appProjectsLeft,
   candidateName,
   CHECKS,
+  composeProjects,
   descendants,
   type Docker,
   endRun,
@@ -30,6 +32,7 @@ import {
   fleetStateOf,
   fleetSteps,
   holderAlive,
+  imageProjects,
   type Level,
   type LockHolder,
   lockPath,
@@ -56,6 +59,7 @@ import {
   SLOT_VAR,
   runArgv,
   remainsOf,
+  removalLine,
   removeApp,
   SANDBOX_BRANCH,
   SANDBOX_DIR,
@@ -108,12 +112,16 @@ function tempDir(prefix = 'jstub-test-') {
   return dir
 }
 
-/** A Docker that holds containers, images, volumes and networks, each labelled with its compose project, and logs every call. */
-function fakeDocker(projects: string[], { down = false } = {}) {
+/**
+ * A Docker that holds containers, images, volumes and networks, each labelled with its compose project, and logs every
+ * call. A project in `images` has its image alone: a slot the app's own `slot destroy` took down.
+ */
+function fakeDocker(projects: string[], { down = false, images = [] as string[] } = {}) {
   const kinds = ['container', 'image', 'volume', 'network'] as const
   type Kind = (typeof kinds)[number]
   const objects = new Map<string, { kind: Kind, project: string }>()
   for (const project of projects) for (const kind of kinds) objects.set(`${kind}-${project}`, { kind, project })
+  for (const project of images) objects.set(`image-${project}`, { kind: 'image', project })
   const calls: string[][] = []
   const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' })
   const of = (kind: Kind, args: string[]) => {
@@ -134,6 +142,8 @@ function fakeDocker(projects: string[], { down = false } = {}) {
     if (cmd === 'ps') return list('container', [sub!, ...rest])
     if (cmd === 'rm') return remove(args.filter((a) => !a.startsWith('-')).slice(1))
     if ((cmd === 'image' || cmd === 'volume' || cmd === 'network') && sub === 'ls') return list(cmd, rest)
+    // `image inspect --format <the project label> <ids>`: each image's project, one a line.
+    if (cmd === 'image' && sub === 'inspect') return ok(rest.flatMap((id) => (objects.has(id) ? [objects.get(id)!.project] : [])).join('\n'))
     if ((cmd === 'image' || cmd === 'volume' || cmd === 'network') && sub === 'rm') return remove(rest.filter((a) => !a.startsWith('-')))
     return { status: 1, stdout: '', stderr: `fake docker: ${args.join(' ')}` }
   }
@@ -861,6 +871,40 @@ describe('removing an app', () => {
     expect(existsSync(app.dir)).toBe(false)
     expect(readRecords(root)).toEqual([])
     expect(SLOT_DESTROY_TIMEOUT_MS).toBe(5 * 60_000)
+  })
+
+  it('removes the image a slot leaves behind when the app destroyed the slot itself, and no other app\'s', () => {
+    const root = tempDir()
+    const app = appWithRunner(root)
+    // The app's `slot destroy` took the slot's containers, volumes and network, and kept the image it built.
+    const fake = fakeDocker(['jstabc', 'tnt'], { images: ['jstabc-slot-1', 'jstabcd-slot-1', 'tnt-slot-1'] })
+    expect([...composeProjects(fake.docker)].sort()).toEqual(['jstabc', 'tnt'])
+    expect([...imageProjects(fake.docker)].sort()).toEqual(['jstabc', 'jstabc-slot-1', 'jstabcd-slot-1', 'tnt', 'tnt-slot-1'])
+    expect(appProjectsLeft('jstabc', fake.docker)).toEqual(['jstabc', 'jstabc-slot-1'])
+    expect(remainsOf(root, 'jstabc', fake.docker).projects).toEqual(['jstabc', 'jstabc-slot-1'])
+
+    const res = removeApp(root, 'jstabc', fake.docker)
+    expect(res.slots).toEqual([{ slot: 1, status: 0 }])
+    expect(res.projects).toEqual([
+      { project: 'jstabc', containers: 1, images: 1, volumes: 1, networks: 1 },
+      { project: 'jstabc-slot-1', containers: 0, images: 1, volumes: 0, networks: 0 },
+    ])
+    expect(fake.left()).toEqual(['jstabcd-slot-1', 'tnt', 'tnt-slot-1'])
+    expect(remainsOf(root, 'jstabc', fake.docker)).toEqual({ folder: false, projects: [] })
+    expect(existsSync(app.dir)).toBe(false)
+    expect(removalLine(res)).toBe('removed jstabc: its folder and jstabc (1 volume, 1 image), jstabc-slot-1 (0 volumes, 1 image), after its own `slot destroy` of slot 1 (exit 0)')
+    // No image on the machine with a compose label: nothing is inspected.
+    const none = fakeDocker([])
+    expect(imageProjects(none.docker)).toEqual(new Set())
+    expect(none.calls.some((c) => c.includes('inspect'))).toBe(false)
+  })
+
+  it('says in one line what a removal took: each project, each slot the app destroyed with its exit, the dev servers left to stop', () => {
+    const removed = (over: Partial<ReturnType<typeof removeApp>>) => removalLine({ name: 'jstabc', slots: [], servers: { stopped: [], survived: [] }, projects: [], dockerDown: false, ...over })
+    expect(removed({})).toBe('removed jstabc: its folder')
+    expect(removed({ projects: [{ project: 'jstabc', containers: 4, images: 1, volumes: 4, networks: 1 }] })).toBe('removed jstabc: its folder and jstabc (4 volumes, 1 image)')
+    expect(removed({ slots: [{ slot: 1, status: 1 }, { slot: 2, status: null }], servers: { stopped: [41, 42], survived: [] } }))
+      .toBe('removed jstabc: its folder, after its own `slot destroy` of slot 1 (exit 1), slot 2 (exit none), after stopping 2 slot dev server(s) left')
   })
 
   it('removes the app all the same when its own `slot destroy` fails or runs out of time: what it left goes by label', () => {
