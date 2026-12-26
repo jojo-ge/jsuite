@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SUITE_IDLE_MIN, formatElapsed, HUNG_EXIT, hungAfter, hungLine, MAX_SUITE_IDLE_MIN, runWatchedInApp, SUITE_IDLE_ENV, suiteIdleMs } from '../hung-suite.js'
+import { DEFAULT_SUITE_IDLE_MIN, HUNG_EXIT, hungAfter, hungLine, MAX_SUITE_IDLE_MIN, parseHungLine, runWatchedInApp, SUITE_IDLE_ENV, suiteIdleMs } from '../hung-suite.js'
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
 
@@ -27,20 +27,6 @@ describe('suiteIdleMs', () => {
   it('refuses a value that is not a limit, naming the variable and the value', () => {
     for (const bad of ['ten', '0', '-5', 'Infinity', '10m', String(MAX_SUITE_IDLE_MIN + 1)])
       expect(() => suiteIdleMs({ SUITE_IDLE_MIN: bad }), bad).toThrow(`SUITE_IDLE_MIN must be a number of minutes above 0 and at most 1440, not "${bad}".`)
-  })
-})
-
-describe('formatElapsed', () => {
-  it('reads milliseconds, seconds, then minutes and seconds', () => {
-    expect(formatElapsed(999)).toBe('999ms')
-    expect(formatElapsed(12_345)).toBe('12.3s')
-    expect(formatElapsed(61_000)).toBe('1m01s')
-    expect(formatElapsed(754_000)).toBe('12m34s')
-  })
-
-  it('carries a rounded-up minute over, never printing 60 seconds', () => {
-    expect(formatElapsed(119_600)).toBe('2m00s')
-    expect(formatElapsed(59_999)).toBe('60.0s')
   })
 })
 
@@ -116,6 +102,34 @@ describe('the hung verdict', () => {
 
   it('exits with timeout(1)\'s code, apart from a plain failure, a refusal and the OOM killer', () => {
     expect(HUNG_EXIT).toBe(124)
+  })
+})
+
+// The reader of the line `hungLine` writes, as `runWatchedInApp` prints it
+// (`ui.fail`'s cross, then the suite): a reworded verdict fails here, beside
+// its writer, and not only in the sweep that reads it.
+describe('parseHungLine', () => {
+  it('reads back the suite and where it got to from the line hungLine writes', () => {
+    for (const after of ['test/server/routes/notes.test.ts', 'starting "pnpm exec drizzle-kit push --force"', 'it printed no file', 'no output']) {
+      for (const idleMs of [400, 6000, 600_000]) {
+        for (const cross of ['\u00D7', '\u2716']) {
+          expect(parseHungLine(`noise\n  ${cross} be ${hungLine({ after, idleMs })}\n  Its process group got SIGTERM, then SIGKILL.\n`), `${after}, ${idleMs}`)
+            .toEqual({ suite: 'be', after })
+        }
+      }
+    }
+  })
+
+  it('reads through colour codes, and takes the last verdict of several', () => {
+    expect(parseHungLine(`\x1B[31m\u2716\x1B[39m \x1B[31mfe ${hungLine({ after: 'test/nuxt/a.test.ts', idleMs: 6000 })}\x1B[39m`))
+      .toEqual({ suite: 'fe', after: 'test/nuxt/a.test.ts' })
+    expect(parseHungLine(`  \u00D7 be ${hungLine({ after: 'first', idleMs: 6000 })}\n  \u00D7 be ${hungLine({ after: 'second', idleMs: 6000 })}\n`)?.after).toBe('second')
+  })
+
+  it('is null for output that holds no verdict', () => {
+    expect(parseHungLine('')).toBeNull()
+    expect(parseHungLine('exited 124 by itself\n')).toBeNull()
+    expect(parseHungLine(`be ${hungLine({ after: 'no output', idleMs: 6000 })}`)).toBeNull()
   })
 })
 

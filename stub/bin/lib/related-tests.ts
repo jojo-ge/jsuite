@@ -23,8 +23,8 @@ import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import process from 'node:process'
 import { appExecArgs, suiteTagVarFor } from './docker.js'
-import { formatElapsed } from './hung-suite.js'
 import { killTaggedInApp } from './suite-tag.js'
+import { formatElapsed } from './ui.js'
 
 /**
  * The suites a light sweep narrows to their related spec files, each with the

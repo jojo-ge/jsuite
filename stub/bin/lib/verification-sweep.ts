@@ -11,10 +11,11 @@ import type { RelatedSuite } from './related-tests.js'
 import type { Verdict } from './rerun-verdicts.js'
 import type { SuiteName } from './suite-selection.js'
 import process from 'node:process'
-import { DEFAULT_SUITE_IDLE_MIN, HUNG_EXIT, stripAnsi, SUITE_IDLE_ENV } from './hung-suite.js'
+import { DEFAULT_SUITE_IDLE_MIN, HUNG_EXIT, parseHungLine, SUITE_IDLE_ENV } from './hung-suite.js'
 import { KILL_GRACE_MS } from './idle-watchdog.js'
 import { isVerdictLine, parseVerdicts, RERUN_MARKER } from './rerun-verdicts.js'
 import { decideSuites } from './suite-selection.js'
+import { stripAnsi } from './ui.js'
 import { workerEnv } from './vitest-workers.js'
 
 export interface Suite {
@@ -591,9 +592,6 @@ export function rerunVerdicts(kind: SuiteKind, output: string): Verdict[] {
   return parseVerdicts(afterLastRerun(stripAnsi(output).split('\n')))
 }
 
-// The verdict a suite's own watchdog prints for a step it stopped (hung-suite.ts's `hungLine`).
-const OWN_HANG = /^\s*[×✖✘] (\S+) hung after (.+): it printed nothing for \S+ and was killed\s*$/
-
 /**
  * Pure. Where a suite that exited `HUNG_EXIT` said its own watchdog stopped it
  * (`test-be` and `test-fe` watch their container steps), or null when it said
@@ -603,13 +601,7 @@ const OWN_HANG = /^\s*[×✖✘] (\S+) hung after (.+): it printed nothing for \
 export function ownHang(code: number, output: string): string | null {
   if (code !== HUNG_EXIT)
     return null
-  const lines = stripAnsi(output).split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const match = OWN_HANG.exec(lines[i]!)
-    if (match)
-      return match[2]!
-  }
-  return null
+  return parseHungLine(output)?.after ?? null
 }
 
 export interface SuiteResult {
