@@ -18,13 +18,17 @@ import {
   copyStub,
   envWithSecrets,
   jsuiteCommit,
+  LOCKFILE,
   nameProblem,
   newNote,
   NOTE_FILE,
+  NUXT_UI_DIR,
+  nuxtUiFiles,
   orbstackProblem,
   parseSmoke,
   portListening,
   readNote,
+  readNuxtUiOption,
   registeredApps,
   renameText,
   runSteps,
@@ -33,6 +37,8 @@ import {
   stubFiles,
   SWEEP_SUITES,
   targetProblem,
+  withDependencies,
+  withLines,
   writeNote,
 } from '../../../bin/lib/stub.mjs'
 
@@ -648,7 +654,6 @@ describe('`jsuite stub new`, run', () => {
       [['new', 'my-app', '--dir', join(parent, 'b'), ...UNASKED], /lowercase letters and digits/],
       [['new', 'tnt', '--dir', join(parent, 'c'), ...UNASKED], /tnt/],
       [['new', 'brain', '--dir', join(parent, 'd'), '--base', '21050', ...UNASKED], /multiple of 100/],
-      [['new', 'brain', '--dir', join(parent, 'e'), '--nuxt-ui', '--without-jticket'], /Nuxt UI cannot be added yet/],
       [['new', 'brain', ...UNASKED], /--dir/],
     ] as const) {
       const res = await wizard([...args, '--no-start'], { JTICKET_URL: 'http://127.0.0.1:9' })
@@ -668,6 +673,169 @@ describe('`jsuite stub new`, run', () => {
     expect(existsSync(join(full, '.git'))).toBe(false)
   })
 })
+
+// TICK-1686: the one switch. `--nuxt-ui` (or a yes) writes the option's
+// shape of four files in the copy, before the install; every other file is the
+// default shape's. The option's files are bin/stub-nuxt-ui's.
+describe('the Nuxt UI option', () => {
+  const STUB = join(ROOT, 'stub')
+  /** The four files the option's shape has its own way, under the app. */
+  const CHANGED = ['layers/ui/app/assets/main.css', 'nuxt.config.ts', 'package.json', 'pnpm-lock.yaml']
+
+  /** Makes `name` in a new folder with `flags`, not started, against no jTicket; answers its folder. */
+  async function made(flags: string[], name = 'brain') {
+    const target = join(tempDir('stub-shape-'), name)
+    const res = await runWizard(['new', name, '--dir', target, '--base', '42800', '--without-jticket', ...flags, '--no-start'], { env: { JTICKET_URL: 'http://127.0.0.1:9' } })
+    expect(res.code, res.stderr).toBe(0)
+    return { target, res }
+  }
+  const lines = (file: string) => readFileSync(file, 'utf8').split('\n')
+
+  it('adds the module, its config and its CSS import before the install, and nothing else: every other file is the default shape\'s', async () => {
+    const plain = (await made(['--no-nuxt-ui'])).target
+    const { target: ui, res } = await made(['--nuxt-ui'])
+    expect(res.stdout).toContain('Nuxt UI added: the module, its config and its CSS import')
+    // The copy writes the shape; nothing after it runs here (--no-start), so it is there before the install.
+    expect(res.stdout).toContain('Next: pnpm install --frozen-lockfile')
+
+    const files = (dir: string) => walk(dir).filter((p) => statSync(join(dir, p)).isFile() && p !== '.env').sort()
+    expect(files(ui)).toEqual(files(plain))
+    const differ = files(ui).filter((f) => !readFileSync(join(ui, f)).equals(readFileSync(join(plain, f))))
+    expect(differ).toEqual(CHANGED)
+
+    // The module: one dependency, every other byte of package.json as it was.
+    const pkg = (dir: string) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+    const { dependencies } = readNuxtUiOption()
+    expect(pkg(ui).dependencies).toEqual({ ...pkg(plain).dependencies, ...dependencies })
+    expect({ ...pkg(ui), dependencies: null }).toEqual({ ...pkg(plain), dependencies: null })
+    expect(lines(join(ui, 'package.json')).filter((l) => !lines(join(plain, 'package.json')).includes(l))).toEqual([`    "@nuxt/ui": "${dependencies['@nuxt/ui']}",`])
+    // Its config: the module in `modules`, and the stub's own Tailwind plugin out, which the module registers itself.
+    const config = (dir: string) => lines(join(dir, 'nuxt.config.ts'))
+    expect(config(ui).filter((l) => !config(plain).includes(l))).toEqual(['    \'@nuxt/ui\','])
+    expect(config(plain).filter((l) => !config(ui).includes(l))).toEqual(['import tailwindcss from \'@tailwindcss/vite\'', '    plugins: [tailwindcss()],'])
+    expect(config(ui)[config(ui).indexOf('  modules: [') + 1]).toBe('    \'@nuxt/ui\',')
+    // Its CSS import, right after Tailwind's.
+    const css = lines(join(ui, 'layers/ui/app/assets/main.css'))
+    expect(css.slice(0, 2)).toEqual(['@import "tailwindcss";', '@import "@nuxt/ui";'])
+    expect(css.filter((l) => l !== '@import "@nuxt/ui";')).toEqual(lines(join(plain, 'layers/ui/app/assets/main.css')))
+    // And its lockfile: the option's own, byte for byte.
+    expect(readFileSync(join(ui, LOCKFILE))).toEqual(readFileSync(join(NUXT_UI_DIR, LOCKFILE)))
+    expect(readFileSync(join(plain, LOCKFILE))).toEqual(readFileSync(join(STUB, LOCKFILE)))
+  }, 60_000)
+
+  it('keeps the option\'s files with the wizard, a second committed lockfile among them, and nothing of the option under stub/', () => {
+    expect(NUXT_UI_DIR).toBe(join(ROOT, 'bin', 'stub-nuxt-ui'))
+    const tracked = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '--', 'bin/stub-nuxt-ui', 'stub/pnpm-lock.yaml'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(Boolean).sort()
+    expect(tracked).toEqual(['bin/stub-nuxt-ui/README.md', 'bin/stub-nuxt-ui/option.json', 'bin/stub-nuxt-ui/pnpm-lock.yaml', 'bin/stub-nuxt-ui/refresh-lockfile.mjs', 'stub/pnpm-lock.yaml'])
+    // stub/ has one lockfile, names the option's folder nowhere, and its own files carry none of the option's lines.
+    expect(stubFiles(STUB).filter((f) => f.endsWith(LOCKFILE))).toEqual([LOCKFILE])
+    expect(lineHits(STUB, stubFiles(STUB), (_, line) => line.includes('stub-nuxt-ui'))).toEqual([])
+    expect(lineHits(STUB, CHANGED.filter((f) => f !== LOCKFILE), (_, line) => line.includes('@nuxt/ui'))).toEqual([])
+  })
+
+  it('writes down beside its files that the option changes marked lines, not whole files', () => {
+    const readme = readFileSync(join(NUXT_UI_DIR, 'README.md'), 'utf8')
+    expect(readme).toMatch(/^## Marked lines, not whole files$/m)
+    // Every line the option changes is a line of the stub's, there once: the mark.
+    for (const { file, ...change } of readNuxtUiOption().lines) {
+      const mark = 'drop' in change ? change.drop : change.after
+      expect(lines(join(STUB, file)).filter((l) => l === mark), `${file}: ${mark}`).toHaveLength(1)
+    }
+  })
+
+  it('installs both shapes frozen from their committed lockfile, and runs no `pnpm add`', () => {
+    const steps = startSteps('brain')
+    expect(steps[0]).toEqual({ step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] })
+    expect(steps.filter((s) => s.cmd === 'pnpm')).toHaveLength(1)
+    // The wizard's code runs pnpm in two places: that install, and `jsuite stub test`'s suite. Nothing adds a package.
+    const code = ['bin/stub.mjs', 'bin/lib/stub.mjs'].map((file) => readFileSync(join(ROOT, file), 'utf8')).join('\n')
+    expect([...code.matchAll(/'pnpm',? ([^\n]{0,80})/g)].map((m) => m[1]!.split(']')[0])).toEqual([
+      "['--dir', path.join(ROOT, 'apps', 'jticket'), 'run', 'test:stub'",
+      "args: ['install', '--frozen-lockfile'",
+    ])
+  })
+
+  // What `pnpm install --frozen-lockfile` holds the lockfile to: each
+  // dependency's specifier and the overrides. Caught here, in `pnpm test`,
+  // before jStub's test fails at the Nuxt UI shape's install.
+  it('holds the option\'s lockfile in step with the stub\'s package.json, the option\'s dependency and the stub\'s overrides', () => {
+    const pkg = JSON.parse(nuxtUiFiles(STUB, 'stubapp').get('package.json')!.toString('utf8'))
+    const lock = readFileSync(join(NUXT_UI_DIR, LOCKFILE), 'utf8')
+    expect(lockSpecifiers(lock)).toEqual({ ...pkg.dependencies, ...pkg.devDependencies })
+    expect(topLevelMap(lock, 'overrides')).toEqual(topLevelMap(readFileSync(join(STUB, 'pnpm-workspace.yaml'), 'utf8'), 'overrides'))
+    // The reader sees what it reads: the stub's own lockfile matches the stub's own package.json the same way.
+    const own = JSON.parse(readFileSync(join(STUB, 'package.json'), 'utf8'))
+    expect(lockSpecifiers(readFileSync(join(STUB, LOCKFILE), 'utf8'))).toEqual({ ...own.dependencies, ...own.devDependencies })
+  })
+
+  it('places an added dependency in the names\' order and changes no other byte; refuses a package file laid out otherwise, or one naming it', () => {
+    const text = `${JSON.stringify({ name: 'x', dependencies: { '@a/b': '1', 'c': '2' }, devDependencies: { d: '3' } }, null, 2)}\n`
+    expect(withDependencies(text, { '@a/c': '^9' })).toBe(text.replace('    "c": "2"', '    "@a/c": "^9",\n    "c": "2"'))
+    expect(withDependencies(text, { zz: '1' })).toBe(text.replace('    "c": "2"', '    "c": "2",\n    "zz": "1"'))
+    expect(() => withDependencies(text.replace(/\n {4}/g, '\n\t'), { zz: '1' })).toThrow(/laid out/)
+    expect(() => withDependencies(text, { d: '1' })).toThrow(/names d already/)
+  })
+
+  it('changes each marked line once, and refuses a mark the stub no longer has, or has twice', () => {
+    const change = [{ file: 'f', after: 'a', add: ['b'] }, { file: 'f', drop: 'c' }, { file: 'g', drop: 'a' }]
+    expect(withLines('a\nc\nd\n', 'f', change)).toBe('a\nb\nd\n')
+    expect(() => withLines('x\nc\n', 'f', change)).toThrow(/line "a" is no longer in the stub's f/)
+    expect(() => withLines('a\na\nc\n', 'f', change)).toThrow(/line "a" is in the stub's f 2 times/)
+  })
+
+  it('refuses a yes in one line, before writing anything, when a marked line has moved in the stub', async () => {
+    // A jSuite of its own: the wizard and the option as they are, over a stub whose nuxt.config.ts lacks a mark.
+    const repo = tempDir('stub-moved-')
+    for (const rel of ['bin/stub.mjs', 'bin/lib/stub.mjs', 'bin/stub-nuxt-ui/option.json', 'bin/stub-nuxt-ui/pnpm-lock.yaml']) {
+      mkdirSync(join(repo, rel, '..'), { recursive: true })
+      writeFileSync(join(repo, rel), readFileSync(join(ROOT, rel)))
+    }
+    for (const rel of ['package.json', 'pnpm-lock.yaml', 'layers/ui/app/assets/main.css']) {
+      mkdirSync(join(repo, 'stub', rel, '..'), { recursive: true })
+      writeFileSync(join(repo, 'stub', rel), readFileSync(join(STUB, rel)))
+    }
+    writeFileSync(join(repo, 'stub', 'nuxt.config.ts'), readFileSync(join(STUB, 'nuxt.config.ts'), 'utf8').replace('  modules: [\n', '  modules: [ // moved on\n'))
+    execFileSync('git', ['init', '--quiet', repo])
+    execFileSync('git', ['add', '-A'], { cwd: repo })
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '-m', 'x'], { cwd: repo })
+
+    const parent = tempDir('stub-refuse-')
+    const target = join(parent, 'app')
+    const res = await new Promise<{ code: number | null, stderr: string }>((resolve) => {
+      const child = spawn('node', [join(repo, 'bin', 'stub.mjs'), 'new', 'brain', '--dir', target, '--nuxt-ui', '--without-jticket', '--base', 'first', '--no-start'], { env: { ...process.env, JTICKET_URL: 'http://127.0.0.1:9' } })
+      let stderr = ''
+      child.stderr.on('data', (d) => (stderr += d))
+      child.on('close', (code) => resolve({ code, stderr }))
+      child.stdin.end('')
+    })
+    expect(res.code).toBe(1)
+    expect(res.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^jsuite stub: Nuxt UI cannot be added: the Nuxt UI option's line " {2}modules: \[" is no longer in the stub's nuxt\.config\.ts; bring bin\/stub-nuxt-ui\/option\.json in step with it\.$/)])
+    expect(readdirSync(parent)).toEqual([])
+  }, 60_000)
+
+  it('continues a run on the Nuxt UI answer its note holds', async () => {
+    const target = join(tempDir('stub-continue-'), 'app')
+    writeNote(target, newNote({ name: 'brain', base: 42800, nuxtUi: true }))
+    const res = await runWizard(['new', 'brain', '--dir', target, '--without-jticket', '--no-start'], { env: { JTICKET_URL: 'http://127.0.0.1:9' }, input: null })
+    expect(res.code, res.stderr).toBe(0)
+    expect(readFileSync(join(target, LOCKFILE))).toEqual(readFileSync(join(NUXT_UI_DIR, LOCKFILE)))
+    expect(readFileSync(join(target, 'nuxt.config.ts'), 'utf8')).toContain('    \'@nuxt/ui\',')
+  }, 60_000)
+})
+
+/** A lockfile's root importer, as `pnpm install --frozen-lockfile` compares it: each dependency's name and specifier. */
+function lockSpecifiers(lock: string): Record<string, string> {
+  const root = lock.split('\nimporters:\n\n  .:\n')[1]!.split('\n\n')[0]!
+  const out: Record<string, string> = {}
+  for (const m of root.matchAll(/^ {6}'?([^':\n]+)'?:\n {8}specifier: (.+)$/gm)) out[m[1]!] = m[2]!.replace(/^'(.*)'$/, '$1')
+  return out
+}
+
+/** A top-level YAML map of plain `key: value` lines, such as `overrides:`. */
+function topLevelMap(text: string, key: string): Record<string, string> {
+  const block = text.split(`\n${key}:\n`)[1]?.split(/\n(?! {2})/)[0] ?? ''
+  return Object.fromEntries([...block.matchAll(/^ {2}(\S+): (.+)$/gm)].map((m) => [m[1]!, m[2]!]))
+}
 
 describe('`jsuite stub new` asks, and checks before it writes', () => {
   // TICK-1683. Every run here is --no-start: Docker is not asked, nothing is installed.

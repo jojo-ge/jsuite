@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,6 +23,7 @@ import {
   FLEET_SANDBOX_DIR,
   FLEET_STATE_ARGV,
   FLEET_STATE_TIMEOUT_MS,
+  filesUnlikeStub,
   fleetLocksOf,
   firstCommitProblems,
   fleetPlacesProblems,
@@ -32,8 +33,13 @@ import {
   type Level,
   type LockHolder,
   lockPath,
+  makesNuxtUiShape,
   markKept,
   nameProblem,
+  NUXT_UI_DIR,
+  NUXT_UI_FILES,
+  NUXT_UI_SUITES,
+  nuxtUiWizardArgs,
   parseOnly,
   pidAlive,
   pickName,
@@ -273,6 +279,46 @@ describe('the level', () => {
     // Only the test's own checks: no sweep, but the wizard's commit, which slots and fleet cut worktrees of.
     expect(wizardArgs('jstabc123', '/d', levelOf('slots,jticket'))).toEqual([...asked, '--smoke', 'none', '--start-app-only'])
     expect(() => wizardArgs('../x', '/d', levelOf(''))).toThrow(/refusing/)
+  })
+})
+
+describe('the Nuxt UI shape', () => {
+  it('is made at the full level only, after the default one, its smoke test check, fe and e2e on the whole stack', () => {
+    expect(makesNuxtUiShape(levelOf(''))).toBe(true)
+    for (const value of ['check,unit', 'check,fe,e2e', 'slots', 'unit,check,be,fe,e2e']) expect(makesNuxtUiShape(levelOf(value)), value).toBe(false)
+    expect(NUXT_UI_SUITES).toEqual(['check', 'fe', 'e2e'])
+    expect(nuxtUiWizardArgs('jstabc123', '/d')).toEqual(['jstabc123', '--dir', '/d', '--nuxt-ui', '--base', 'first', '--without-jticket', '--no-jticket-setup', '--smoke', 'check,fe,e2e'])
+    // The default shape's flags but --nuxt-ui, and the shape's suites; no --start-app-only: e2e needs the test database.
+    expect(nuxtUiWizardArgs('jstabc123', '/d')).not.toContain('--start-app-only')
+    expect(() => nuxtUiWizardArgs('../x', '/d')).toThrow(/refusing/)
+  })
+
+  it('reads the option\'s files where the wizard keeps them, and the four the option has its own way', () => {
+    expect(NUXT_UI_DIR).toBe('bin/stub-nuxt-ui')
+    expect(existsSync(join(CHECKOUT, NUXT_UI_DIR, 'pnpm-lock.yaml'))).toBe(true)
+    expect(NUXT_UI_FILES).toEqual(['layers/ui/app/assets/main.css', 'nuxt.config.ts', 'package.json', 'pnpm-lock.yaml'])
+  })
+
+  it('names the files of an app that are not the stub\'s, renamed: none for a plain copy, each one changed or missing, app.json never', () => {
+    const checkout = tempDir()
+    const stub = join(checkout, 'stub')
+    mkdirSync(join(stub, 'lib'), { recursive: true })
+    writeFileSync(join(stub, 'stubapp.json'), '{"name": "stubapp"}\n')
+    writeFileSync(join(stub, 'lib', 'a.ts'), 'export const a = "Stubapp"\n')
+    writeFileSync(join(stub, 'logo.bin'), Buffer.from([0, 1, 2]))
+    writeFileSync(join(stub, 'app.json'), '{"name": "stubapp"}\n')
+    execFileSync('git', ['init', '--quiet', checkout])
+    const app = tempDir()
+    mkdirSync(join(app, 'lib'))
+    writeFileSync(join(app, 'jstx.json'), '{"name": "jstx"}\n')
+    writeFileSync(join(app, 'lib', 'a.ts'), 'export const a = "Jstx"\n')
+    writeFileSync(join(app, 'logo.bin'), Buffer.from([0, 1, 2]))
+    // app.json holds the port base the wizard wrote, in either shape: never counted.
+    writeFileSync(join(app, 'app.json'), '{"name": "jstx", "portBase": 21000}\n')
+    expect(filesUnlikeStub(checkout, app, 'jstx')).toEqual([])
+    writeFileSync(join(app, 'lib', 'a.ts'), 'export const a = "Jstx"\nexport const b = 1\n')
+    rmSync(join(app, 'logo.bin'))
+    expect(filesUnlikeStub(checkout, app, 'jstx')).toEqual(['lib/a.ts', 'logo.bin'])
   })
 })
 
@@ -948,6 +994,17 @@ describe('the wizard, cut short', () => {
     expect(readRecords(root)).toEqual([])
   })
 
+  it('keeps the lock with `release: false`, for the app the run makes next', async () => {
+    const root = tempDir()
+    acquireLock(root)
+    writeRecord(root, { name: 'jstnext', madeAt: '' })
+    expect(await endRun(root, { name: 'jstnext', wizard: null }, { docker: fakeDocker([]).docker, release: false })).toMatchObject({ removed: { name: 'jstnext' } })
+    expect(readRecords(root)).toEqual([])
+    expect(existsSync(lockPath(root))).toBe(true)
+    await endRun(root, { name: null, wizard: null }, { docker: fakeDocker([]).docker })
+    expect(existsSync(lockPath(root))).toBe(false)
+  })
+
   it('lets the lock go when no app was named yet', async () => {
     const root = tempDir()
     acquireLock(root)
@@ -1076,7 +1133,7 @@ describe('the suite', () => {
     expect(suite).toContain('fleetStateOf(runArgv(FLEET_STATE_ARGV, made!.dir, FLEET_STATE_TIMEOUT_MS))')
     expect(suite).toContain('fleetLocksOf(runArgv(FLEET_LOCKS_ARGV, made!.dir, FLEET_LOCKS_TIMEOUT_MS))')
     expect(suite).toContain('fleetPlacesProblems(state.value, made!.dir)')
-    expect(suite).toContain('registeredUnder(JTICKET_URL, made!.dir)')
+    expect(suite).toContain('registeredUnder(JTICKET_URL, app!.dir)')
     expect(suite).toMatch(/fleet — [^\n]*\n(?:.*\n)*?.*'registers nothing in the live jTicket[^']*', expectNothingRegistered\)/)
     // The functions are jTicket's, imported, never restated.
     expect(helpers).toMatch(/^import \{ cleanFleetState, parseFleetOutput, type FleetEnvironment \} from '\.\.\/\.\.\/app\/utils\/fleet'$/m)
@@ -1099,6 +1156,18 @@ describe('the suite', () => {
     expect(helpers).toMatch(/^import \{ buildFleetRecord \} from '\.\.\/\.\.\/server\/utils\/fleet'$/m)
     expect(helpers).toMatch(/^import \{ buildGuide \} from '\.\.\/\.\.\/server\/utils\/worktrees'$/m)
     expect(helpers).not.toMatch(/function (guideSlotVar|guideVarsSection|buildGuide|buildFleetRecord|hashSource)\b/)
+  })
+
+  it('makes the Nuxt UI shape last, at the full level, after removing the default app with the lock kept', () => {
+    const at = (text: string) => suite.indexOf(text)
+    const block = "describe.runIf(!!level && makesNuxtUiShape(level))"
+    expect(at(block)).toBeGreaterThan(at("describe.runIf(!!level?.checks.includes('jticket'))"))
+    const ui = suite.slice(at(block))
+    expect(ui).toMatch(/beforeAll\(async \(\) => \{\n\s*const end = await endRun\(TEST_ROOT, run, \{ keep: KEEP, release: false \}\)/)
+    expect(ui).toMatch(/run\.name = name\n\s*writeRecord\(/)
+    expect(ui).toContain('run.wizard = runWizard(nuxtUiWizardArgs(name, dir), log)')
+    expect(ui).toContain("['→ install: pnpm install --frozen-lockfile']")
+    expect(ui).toContain('filesUnlikeStub(CHECKOUT, ui!.dir, ui!.name)).toEqual([...NUXT_UI_FILES])')
   })
 
   it('reads the app\'s own sweep at the level asked off the wizard\'s smoke test, and fails on the wizard\'s exit code', () => {

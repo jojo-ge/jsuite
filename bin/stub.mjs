@@ -21,8 +21,11 @@
 //
 // Then it copies the files git knows under stub/ into the folder, renames the
 // placeholder `stubapp` (and `STUBAPP`, `Stubapp`) to the name in file contents
-// and file names, writes the port base into the app's app.json, creates `.env`
-// with generated secrets, and makes a fresh git repo on `main` when the folder
+// and file names — with Nuxt UI, the files the option changes written in its
+// shape (bin/stub-nuxt-ui: the module, its config, its CSS import and the
+// option's own lockfile, which the frozen install then reads; no `pnpm add`)
+// — writes the port base into the app's app.json, creates `.env` with
+// generated secrets, and makes a fresh git repo on `main` when the folder
 // had none. Nothing is ever deleted. Then it starts the app it made through
 // the app's own runner — the frozen install, `env`, `up`, and
 // `db-seed` (migrate and seed). Then the smoke test: the app's gate, once
@@ -91,6 +94,8 @@ import {
   nameProblem,
   newNote,
   noteDisagrees,
+  NUXT_UI_DIR,
+  nuxtUiFiles,
   orbstackProblem,
   parseSmoke,
   readNote,
@@ -242,6 +247,8 @@ async function newApp(opts, asker) {
   // A folder holding the note is a run to continue: its answers are the note's.
   const taken = registered?.bases ?? new Map()
   let note = readNote(target)
+  // The Nuxt UI option's files, made once: on a new run at its answer, on a continued one from the note.
+  let overrides
   if (note) {
     if (note.name !== name)
       throw new Refusal(`${target} holds a run of the wizard for "${note.name}" that has not finished; run it again with that name to continue it.`)
@@ -251,8 +258,8 @@ async function newApp(opts, asker) {
     if (holder && !samePath(holder, target)) throw new Refusal(`The block from ${note.base} is ${holder}'s now.`)
   } else {
     const nuxtUi = await answerYesNo(asker, nuxtQ, opts.nuxtUi)
-    if (nuxtUi)
-      throw new Refusal('Nuxt UI cannot be added yet: this jSuite has no Nuxt UI option for the stub. Answer no, or pass --no-nuxt-ui.')
+    // A yes is checked here, with the rest: the option must still fit the stub.
+    if (nuxtUi) overrides = nuxtUiShape(name)
 
     const proposed = await chooseBase({ taken: new Set(taken.keys()), listening: blockListening })
     if (proposed === null) throw new Refusal('No port block is free.')
@@ -276,13 +283,15 @@ async function newApp(opts, asker) {
   }
   // A continued run keeps the smoke test and start it began with (noteDisagrees refused any other).
   const { base, smoke, appOnly } = note
+  // With Nuxt UI, the copy writes the option's shape of the files it changes, before the install.
+  if (note.nuxtUi) overrides ??= nuxtUiShape(name)
 
   // The writes, then the start step through the app's own runner — each noted
   // as it finishes, and passed over when the note has it. A failed step stops
   // here with one line naming it; nothing is removed, and the same command
   // again goes on from it.
   const made = {}
-  const steps = writeSteps({ stubDir: STUB, files, target, name, base }, made)
+  const steps = writeSteps({ stubDir: STUB, files, target, name, base, overrides }, made)
   // After the start, the smoke test, the commit and the jTicket step: a red
   // smoke test fails its step, unnoted, so nothing is committed and the same
   // command again starts at it. The jTicket step needs jTicket answering now.
@@ -320,6 +329,7 @@ async function newApp(opts, asker) {
     const out = [
       `Made ${name} in ${target}`,
       `  ${made.copied.length} files copied from stub/, renamed for ${name}`,
+      ...(overrides ? [`  Nuxt UI added: the module, its config and its CSS import, installed from the option's own lockfile (${path.relative(ROOT, NUXT_UI_DIR)})`] : []),
       `  port block ${base}–${base + BLOCK_SIZE - 1} (app.json)`,
       `  .env with generated ${made.secrets?.length ? made.secrets.join(', ') : 'secrets: none asked for'}`,
       made.madeRepo ? '  a git repo on main, nothing committed' : '  the git repo already there kept, on its own branch, nothing committed',
@@ -344,6 +354,19 @@ async function newApp(opts, asker) {
     jticketLeft === null ? `${name} is registered with jTicket at ${JTICKET_URL}.` : jticketStepLeft(name, jticketLeft),
   ]
   process.stdout.write(`${out.join('\n')}\n`)
+}
+
+/**
+ * The Nuxt UI option's shape of the stub's files for `name` (nuxtUiFiles), or
+ * a refusal, in one line, when the option no longer fits the stub: a line it
+ * changes has moved, or its files cannot be read.
+ */
+function nuxtUiShape(name) {
+  try {
+    return nuxtUiFiles(STUB, name)
+  } catch (error) {
+    throw new Refusal(`Nuxt UI cannot be added: ${error.message}.`)
+  }
 }
 
 /** `test`'s flags: --keep, and --only <suites>. Anything else is refused. */

@@ -13,7 +13,7 @@ export function isBinary(buffer: Buffer): boolean
 export function stubFiles(stubDir: string): string[]
 export function repoCommits(target: string): 'none' | 'some' | 'unreadable'
 export function targetProblem(target: string): string | null
-export function copyStub(stubDir: string, files: string[], target: string, name: string): string[]
+export function copyStub(stubDir: string, files: string[], target: string, name: string, overrides?: Map<string, Buffer>): string[]
 export function writeAppFile(target: string, name: string, portBase: number): void
 export function readBase(root: string): number | null
 export function envWithSecrets(exampleText: string, secret?: () => string): { text: string, filled: string[] }
@@ -47,7 +47,7 @@ export interface DockerResult { status: number | null, stdout: string, stderr: s
 export const APP_PORT_OFFSET: number
 export function startSteps(name: string, opts?: { appOnly?: boolean }): StartStep[]
 export function writeSteps(
-  opts: { stubDir: string, files: string[], target: string, name: string, base: number },
+  opts: { stubDir: string, files: string[], target: string, name: string, base: number, overrides?: Map<string, Buffer> },
   made?: { copied?: string[], secrets?: string[], madeRepo?: boolean },
 ): WriteStep[]
 export function runSteps(
@@ -85,3 +85,12 @@ export function headCommit(target: string): { sha: string, branch: string }
 export function commitStep(target: string, message: () => string, made?: { commit?: { sha: string, branch: string } }): WriteStep
 export function jticketSetupStep(name: string, jticketUrl: string, env?: NodeJS.ProcessEnv): StartStep
 export function jticketStepLeft(name: string, why: string): string
+
+export type NuxtUiLine = { file: string, drop: string } | { file: string, after: string, add: string[] }
+export const NUXT_UI_DIR: string
+export const NUXT_UI_OPTION: string
+export const LOCKFILE: string
+export function readNuxtUiOption(dir?: string): { dependencies: Record<string, string>, lines: NuxtUiLine[] }
+export function withDependencies(text: string, dependencies: Record<string, string>): string
+export function withLines(text: string, file: string, lines: NuxtUiLine[]): string
+export function nuxtUiFiles(stubDir: string, name: string, dir?: string): Map<string, Buffer>

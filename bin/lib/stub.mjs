@@ -2,7 +2,8 @@
 // they are answered, the name rule, the rename, which files are copied, the
 // target rule, the port block, the generated secrets, and the start step that
 // follows the copy (its steps, the OrbStack check before the copy, the
-// addresses it ends with). Plain node, no
+// addresses it ends with), and the Nuxt UI option's shape of the files it
+// changes (nuxtUiFiles, over bin/stub-nuxt-ui). Plain node, no
 // dependencies and no import from jTicket or from stub/ (DOC-305): stub/ holds
 // only what is copied into an app.
 //
@@ -17,6 +18,7 @@ import net from 'node:net'
 import path from 'node:path'
 import process from 'node:process'
 import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
 
 /** The stub's own name, in its one lowercase form. The rename replaces it and its two other forms. */
 export const PLACEHOLDER = 'stubapp'
@@ -172,9 +174,12 @@ function alreadyThere(to, same) {
  * symlink is made again with its link text renamed. A path already holding
  * exactly what would be written is left as it is — a copy that stopped part
  * way is continued — and any other file there is never overwritten: the copy
- * fails on it. Returns the target paths copied, relative to `target`.
+ * fails on it. A file `overrides` holds (keyed by its path under `stubDir`) is
+ * written with that body in place of its own, renamed already: the Nuxt UI
+ * option's shape of it (nuxtUiFiles). Returns the target paths copied,
+ * relative to `target`.
  */
-export function copyStub(stubDir, files, target, name) {
+export function copyStub(stubDir, files, target, name, overrides = new Map()) {
   const written = []
   for (const rel of files) {
     const from = path.join(stubDir, rel)
@@ -187,7 +192,7 @@ export function copyStub(stubDir, files, target, name) {
       if (!alreadyThere(to, (at) => fs.lstatSync(at).isSymbolicLink() && fs.readlinkSync(at) === link)) fs.symlinkSync(link, to)
     } else {
       const buffer = fs.readFileSync(from)
-      const body = isBinary(buffer) ? buffer : Buffer.from(renameText(buffer.toString('utf8'), name))
+      const body = overrides.get(rel) ?? (isBinary(buffer) ? buffer : Buffer.from(renameText(buffer.toString('utf8'), name)))
       if (!alreadyThere(to, (at) => fs.lstatSync(at).isFile() && fs.readFileSync(at).equals(body))) {
         fs.writeFileSync(to, body, { flag: 'wx' })
         fs.chmodSync(to, stat.mode & 0o7777)
@@ -468,12 +473,14 @@ export const APP_PORT_OFFSET = 0
 
 /**
  * The writes, in order, each with the name the note and a failure use: the
- * copy, app.json, .env and the git repo. What they made is put on `made`
+ * copy (with the Nuxt UI option's files in it when `overrides` holds them,
+ * so they are in before the install), app.json, .env and the git repo. What
+ * they made is put on `made`
  * (`copied`, `secrets`, `madeRepo`) as each runs.
  */
-export function writeSteps({ stubDir, files, target, name, base }, made = {}) {
+export function writeSteps({ stubDir, files, target, name, base, overrides }, made = {}) {
   return [
-    { step: 'copy', run: () => (made.copied = copyStub(stubDir, files, target, name)) },
+    { step: 'copy', run: () => (made.copied = copyStub(stubDir, files, target, name, overrides)) },
     { step: 'app.json', run: () => writeAppFile(target, name, base) },
     { step: '.env', run: () => (made.secrets = writeEnv(target)) },
     { step: 'git repo', run: () => (made.madeRepo = gitInit(target)) },
@@ -803,4 +810,125 @@ function git(cwd, args, input) {
     throw new Error(`\`git ${args.join(' ')}\` ${res.error ? 'could not run' : `exited ${res.status}`}${why ? ` (${why})` : ''}`)
   }
   return res.stdout.trim()
+}
+
+// ── The Nuxt UI option (TICK-1686) ──────────────────────────────────────────
+// The one switch the stub has (DOC-300): a yes to "Add Nuxt UI?" adds the
+// module, its config and its CSS import, and nothing else — the example
+// pages, the guards and the tests are the same in both shapes. The option's
+// files are kept with the wizard, in bin/stub-nuxt-ui/, not under stub/
+// (DOC-305): `option.json` says what changes in which of the stub's files,
+// and `pnpm-lock.yaml` is the second committed lockfile, the one the option's
+// shape installs from, frozen — no `pnpm add` runs when an app is made. Its
+// README says how the option's lines are written, and how to refresh the
+// lockfile.
+
+/** The option's folder, beside the wizard: bin/stub-nuxt-ui. */
+export const NUXT_UI_DIR = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'stub-nuxt-ui')
+
+/** The option's file of changes, and its lockfile, in NUXT_UI_DIR. */
+export const NUXT_UI_OPTION = 'option.json'
+export const LOCKFILE = 'pnpm-lock.yaml'
+
+/** The stub's file the option adds its dependencies to; its other files take `lines`. */
+const PACKAGE_FILE = 'package.json'
+
+/**
+ * The option's changes, read from `option.json`: `dependencies`, the packages
+ * it adds to the stub's package.json (name → specifier), and `lines`, each a
+ * change to one line of one of the stub's files — `{ file, after, add }`
+ * puts the `add` lines right after the line `after`, `{ file, drop }` takes
+ * the line `drop` out. A line is named whole, its indent included. Throws,
+ * saying what is wrong, when the file is not one of these.
+ */
+export function readNuxtUiOption(dir = NUXT_UI_DIR) {
+  let option
+  try {
+    option = JSON.parse(fs.readFileSync(path.join(dir, NUXT_UI_OPTION), 'utf8'))
+  } catch (error) {
+    throw new Error(`the Nuxt UI option's ${NUXT_UI_OPTION} in ${dir} cannot be read (${error.message})`)
+  }
+  const { dependencies, lines } = option ?? {}
+  const isText = (v) => typeof v === 'string' && v !== '' && !v.includes('\n')
+  if (!dependencies || typeof dependencies !== 'object' || !Object.keys(dependencies).length || !Object.values(dependencies).every(isText)
+    || !Array.isArray(lines) || !lines.every((l) => isText(l?.file) && (isText(l.drop) ? l.after === undefined && l.add === undefined
+      : isText(l.after) && Array.isArray(l.add) && l.add.length > 0 && l.add.every((a) => typeof a === 'string' && !a.includes('\n')))))
+    throw new Error(`the Nuxt UI option's ${NUXT_UI_OPTION} in ${dir} does not hold its dependencies and its lines`)
+  return { dependencies, lines }
+}
+
+/**
+ * The package file's text with `dependencies` added to its `dependencies`,
+ * each in its place in the names' order; every other byte as it was. Throws
+ * when the text is not the JSON the stub writes (two spaces, a newline at the
+ * end), which a rewrite would reformat, or already names one of them.
+ */
+export function withDependencies(text, dependencies) {
+  const pkg = JSON.parse(text)
+  if (`${JSON.stringify(pkg, null, 2)}\n` !== text) throw new Error(`the stub's ${PACKAGE_FILE} is not laid out as JSON.stringify lays it out, two spaces, so adding to it would change more than the option's lines`)
+  const own = Object.entries(pkg.dependencies ?? {})
+  const added = Object.entries(dependencies)
+  for (const [dep] of added)
+    if (dep in (pkg.dependencies ?? {}) || dep in (pkg.devDependencies ?? {})) throw new Error(`the stub's ${PACKAGE_FILE} names ${dep} already; the Nuxt UI option adds it`)
+  // The stub's own names keep their order; each added one goes before the first that sorts after it.
+  const merged = []
+  for (const entry of own) {
+    for (const add of added) if (!merged.includes(add) && add[0] < entry[0]) merged.push(add)
+    merged.push(entry)
+  }
+  for (const add of added) if (!merged.includes(add)) merged.push(add)
+  return `${JSON.stringify({ ...pkg, dependencies: Object.fromEntries(merged) }, null, 2)}\n`
+}
+
+/**
+ * `text` with the option's `lines` for `file` changed in it. Each line a
+ * change names must be in the text exactly once, whole: a stub whose file has
+ * moved on from the line throws, naming it, so the option never lands
+ * somewhere it was not written for.
+ */
+export function withLines(text, file, lines) {
+  let out = text.split('\n')
+  for (const change of lines.filter((l) => l.file === file)) {
+    const mark = change.drop ?? change.after
+    const at = out.flatMap((line, i) => (line === mark ? [i] : []))
+    if (at.length !== 1)
+      throw new Error(`the Nuxt UI option's line ${JSON.stringify(mark)} is ${at.length ? `in the stub's ${file} ${at.length} times` : `no longer in the stub's ${file}`}; bring bin/stub-nuxt-ui/${NUXT_UI_OPTION} in step with it`)
+    out = change.drop !== undefined ? out.toSpliced(at[0], 1) : out.toSpliced(at[0] + 1, 0, ...change.add)
+  }
+  return out.join('\n')
+}
+
+/**
+ * The option's shape of the stub's files for the app `name`: the stub's
+ * package.json with the option's dependencies added, each file `lines` names
+ * with its lines changed, and the option's own lockfile in place of the
+ * stub's — each body renamed, keyed by its path under `stubDir`, for
+ * copyStub's `overrides`. Every other file of the stub is copied as it is.
+ * Throws, in one line, when the option no longer fits the stub.
+ */
+export function nuxtUiFiles(stubDir, name, dir = NUXT_UI_DIR) {
+  const { dependencies, lines } = readNuxtUiOption(dir)
+  const stubText = (rel) => {
+    try {
+      return renameText(fs.readFileSync(path.join(stubDir, rel), 'utf8'), name)
+    } catch (error) {
+      throw new Error(`the Nuxt UI option changes ${rel}, which the stub has no readable file at (${error.message})`)
+    }
+  }
+  const files = new Map()
+  files.set(PACKAGE_FILE, Buffer.from(withDependencies(stubText(PACKAGE_FILE), dependencies)))
+  for (const file of [...new Set(lines.map((l) => l.file))]) {
+    if (file === PACKAGE_FILE || file === LOCKFILE) throw new Error(`the Nuxt UI option's lines may not change ${file}`)
+    files.set(file, Buffer.from(withLines(stubText(file), file, lines)))
+  }
+  // The option's lockfile replaces the stub's: the stub must have one to replace.
+  stubText(LOCKFILE)
+  let lockfile
+  try {
+    lockfile = fs.readFileSync(path.join(dir, LOCKFILE), 'utf8')
+  } catch (error) {
+    throw new Error(`the Nuxt UI option's ${LOCKFILE} cannot be read (${error.message})`)
+  }
+  files.set(LOCKFILE, Buffer.from(renameText(lockfile, name)))
+  return files
 }

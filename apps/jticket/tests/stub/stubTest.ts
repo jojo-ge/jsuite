@@ -19,7 +19,7 @@
 // record a made app's `jticket-setup` would send (`jticket`, below), imported,
 // never restated.
 import { spawn, spawnSync } from 'node:child_process'
-import { createWriteStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { cleanFleetState, parseFleetOutput, type FleetEnvironment } from '../../app/utils/fleet'
@@ -143,6 +143,62 @@ export function wizardArgs(name: string, dir: string, level: Level): string[] {
   ]
 }
 
+// ── The Nuxt UI shape (TICK-1686) ───────────────────────────────────────────
+// The stub's one switch (DOC-300): at the full level the test makes a second
+// app after the default one, with `--nuxt-ui`, and its smoke test is that
+// shape's `check`, `fe` and `e2e` (DOC-305) — the one Playwright spec is the
+// check that the page still renders with Nuxt UI's CSS loaded. Its install is
+// the wizard's frozen one, from the option's own lockfile, so a lockfile out
+// of step with the stub's package.json fails the test there.
+
+/** The Nuxt UI shape's suites, in the sweep's order. */
+export const NUXT_UI_SUITES: readonly Suite[] = ['check', 'fe', 'e2e']
+
+/** The option's files in the checkout: kept with the wizard, not under stub/. Read as files, never imported. */
+export const NUXT_UI_DIR = join('bin', 'stub-nuxt-ui')
+
+/** The stub's files the option has its own way: its module, its config, its CSS import and its lockfile. */
+export const NUXT_UI_FILES = ['layers/ui/app/assets/main.css', 'nuxt.config.ts', 'package.json', 'pnpm-lock.yaml'] as const
+
+/** Whether the level makes the Nuxt UI shape after the default one: the full level only. */
+export function makesNuxtUiShape(level: Level): boolean {
+  return level.full
+}
+
+/**
+ * The flags the Nuxt UI shape is made with: those of the default shape at
+ * the full level but `--nuxt-ui`, and its smoke test `check`, `fe` and `e2e`
+ * on the whole stack (`e2e` reaches the test database).
+ */
+export function nuxtUiWizardArgs(name: string, dir: string): string[] {
+  if (nameProblem(name)) throw new Error(`refusing ${name}: ${nameProblem(name)}`)
+  return [name, '--dir', dir, '--nuxt-ui', '--base', 'first', '--without-jticket', '--no-jticket-setup', '--smoke', NUXT_UI_SUITES.join(',')]
+}
+
+/**
+ * The files of the app at `dir` whose bytes are not those of the checkout's
+ * stub/ copied for `name` (each one renamed as stubFilesFor renames, in text
+ * files — a file with a NUL in its first 8000 bytes or that is not UTF-8 is
+ * compared as it is, the wizard's rule restated, not imported). The app's
+ * `app.json` is left out: the wizard writes the port base into it in every
+ * shape. The Nuxt UI shape's answer is NUXT_UI_FILES, the default shape's
+ * none. A file the app lacks counts.
+ */
+export function filesUnlikeStub(checkout: string, dir: string, name: string): string[] {
+  const rename = renamerFor(name)
+  const unlike: string[] = []
+  for (const rel of stubPaths(checkout)) {
+    const from = join(checkout, 'stub', rel)
+    if (rel === 'app.json' || lstatSync(from).isSymbolicLink()) continue
+    const to = join(dir, rename(rel))
+    const body = readFileSync(from)
+    const text = body.toString('utf8')
+    const expected = body.subarray(0, 8000).includes(0) || !Buffer.from(text, 'utf8').equals(body) ? body : Buffer.from(rename(text))
+    if (!existsSync(to) || !readFileSync(to).equals(expected)) unlike.push(rename(rel))
+  }
+  return unlike.sort()
+}
+
 /**
  * The identity the wizard's first commit is made under in the test's app, so
  * the test passes on a machine with no git identity of its own, and unsigned,
@@ -181,10 +237,19 @@ export function appHistory(dir: string): AppHistory {
  * nothing the start or the smoke test wrote.
  */
 export function stubFilesFor(checkout: string, name: string): string[] {
+  return [...new Set(stubPaths(checkout).map(renamerFor(name)))].sort()
+}
+
+/** The files git knows under the checkout's stub/, tracked or new and not ignored, that are there: paths under stub/. */
+function stubPaths(checkout: string): string[] {
   const res = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { cwd: join(checkout, 'stub'), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  return [...new Set(res.stdout.split('\0').filter((f) => f && existsSync(join(checkout, 'stub', f))))]
+}
+
+/** Replaces the placeholder's three forms with the name's, in a path or a text. */
+function renamerFor(name: string): (text: string) => string {
   const forms: Record<string, string> = { stubapp: name, STUBAPP: name.toUpperCase(), Stubapp: name[0]!.toUpperCase() + name.slice(1) }
-  const files = res.stdout.split('\0').filter((f) => f && existsSync(join(checkout, 'stub', f)))
-  return [...new Set(files.map((f) => f.replace(/stubapp|STUBAPP|Stubapp/g, (form) => forms[form]!)))].sort()
+  return (text) => text.replace(/stubapp|STUBAPP|Stubapp/g, (form) => forms[form]!)
 }
 
 /**
@@ -1051,12 +1116,14 @@ const REMOVAL_ROUNDS = 3
  * removal, and removed again, up to three rounds. With `keep`, an app whose
  * wizard finished by itself is marked kept instead; one cut short is removed
  * all the same. Throws when the app was not removed whole, or a process of
- * the wizard's outlived SIGKILL — the lock let go regardless.
+ * the wizard's outlived SIGKILL — the lock let go regardless. With `release`
+ * false the lock is kept, for a run that makes another app next (the Nuxt UI
+ * shape, after the default one).
  */
 export async function endRun(
   root: string,
   stub: StubRun,
-  { keep = false, docker: run = docker, graceMs, settleMs = 3_000 }: { keep?: boolean, docker?: Docker, graceMs?: number, settleMs?: number } = {},
+  { keep = false, docker: run = docker, graceMs, settleMs = 3_000, release = true }: { keep?: boolean, docker?: Docker, graceMs?: number, settleMs?: number, release?: boolean } = {},
 ) {
   try {
     const wizard = stub.wizard ? await stopWizard(stub.wizard, { graceMs }) : null
@@ -1087,7 +1154,7 @@ export async function endRun(
       throw new Error(`${name} was not removed whole: ${JSON.stringify({ ...left, dockerDown: removed.dockerDown, survived: wizard?.survived ?? [], serversLeft })}`)
     return { ...end, removed }
   } finally {
-    releaseLock(root)
+    if (release) releaseLock(root)
   }
 }
 

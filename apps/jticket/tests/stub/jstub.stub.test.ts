@@ -30,6 +30,12 @@
 // variables" section, and for each source either lists that the app lacks.
 // `--only jticket` runs it alone.
 //
+// Last, at the full level only, the Nuxt UI shape (TICK-1686): the default
+// app is removed, the lock kept, and a second app is made with `--nuxt-ui`,
+// its smoke test that shape's `check`, `fe` and `e2e`. Its install is the
+// wizard's frozen one from the option's own lockfile (bin/stub-nuxt-ui), so
+// a lockfile out of step with the stub's package.json fails the run there.
+//
 // Not part of `pnpm test`: it runs under vitest.stub.config.ts, which
 // `jsuite stub test` (bin/stub.mjs) runs with its flags in the environment —
 // JSTUB_TEST_KEEP=1 for `--keep`, JSTUB_TEST_ONLY=<suites> for `--only`.
@@ -55,8 +61,14 @@ import {
   fleetPlacesProblems,
   fleetStateOf,
   fleetSteps,
+  filesUnlikeStub,
   firstCommitProblems,
   lockPath,
+  makesNuxtUiShape,
+  NUXT_UI_DIR,
+  NUXT_UI_FILES,
+  NUXT_UI_SUITES,
+  nuxtUiWizardArgs,
   parseOnly,
   pickName,
   placeholderHits,
@@ -153,9 +165,14 @@ async function runStep({ step, cmd, args, cwd, env }: Step, dir: string, log: st
 }
 
 /** The live jTicket lists no codebase at the made app or inside it: the run registered nothing there. */
-async function expectNothingRegistered() {
-  expect(made, 'no app made').not.toBeNull()
-  const under = await registeredUnder(JTICKET_URL, made!.dir)
+function expectNothingRegistered() {
+  return expectNothingRegisteredAt(made)
+}
+
+/** The live jTicket lists no codebase at `app` or inside it. */
+async function expectNothingRegisteredAt(app: Made | null) {
+  expect(app, 'no app made').not.toBeNull()
+  const under = await registeredUnder(JTICKET_URL, app!.dir)
   if (under === null) say(`jTicket does not answer at ${JTICKET_URL}: nothing could have been registered there`)
   expect(under ?? []).toEqual([])
 }
@@ -434,4 +451,59 @@ describe.runIf(!!level?.checks.includes('jticket'))('jticket — jTicket reads t
   }, 5 * 60_000)
 
   it('registers nothing in the live jTicket: no codebase at the app or inside it', expectNothingRegistered)
+})
+
+// The Nuxt UI shape (TICK-1686, DOC-305), at the full level only, after
+// every check of the default shape: the default app is removed first — one
+// stack at a time, unless --keep keeps it running — with the lock kept, then a second app is made with
+// `--nuxt-ui`, its smoke test that shape's `check`, `fe` and `e2e`. Its
+// install is the wizard's frozen one, from the option's own lockfile: a
+// lockfile out of step with the stub's package.json fails it there.
+describe.runIf(!!level && makesNuxtUiShape(level))(`nuxt ui — the Nuxt UI shape installs frozen from its own lockfile and passes ${NUXT_UI_SUITES.join(', ')}`, () => {
+  let ui: Made | null = null
+  let uiHistory: AppHistory | null = null
+
+  beforeAll(async () => {
+    const end = await endRun(TEST_ROOT, run, { keep: KEEP, release: false })
+    if (end.kept) say(`--keep: ${end.name} is left in ${appDir(TEST_ROOT, end.name!)} and marked kept`)
+    if (end.removed) say(`removed ${end.name} before the Nuxt UI shape`)
+    run.name = null
+    run.wizard = null
+
+    const registered = await registeredAppNames(JTICKET_URL)
+    const name = pickName({ root: TEST_ROOT, projects: dockerAnswers() ? composeProjects() : [], registered: registered ?? [] })
+    const dir = appDir(TEST_ROOT, name)
+    run.name = name
+    writeRecord(TEST_ROOT, { name, madeAt: new Date().toISOString() })
+    const log = join(TEST_ROOT, STATE_DIR, 'last-nuxt-ui.log')
+    say(`making ${name} in ${dir} with Nuxt UI; the run's output is in ${log}`)
+    run.wizard = runWizard(nuxtUiWizardArgs(name, dir), log)
+    ui = { name, dir, log, ...(await run.wizard.done) }
+    if (ui.exit === 0) uiHistory = appHistory(dir)
+  })
+
+  it('installs frozen, then runs check, fe and e2e as the wizard\'s smoke test, green', () => {
+    expect(ui, 'no app made').not.toBeNull()
+    // The install is the frozen one: pnpm fails it, before anything else, on a lockfile out of step.
+    const install = ui!.output.split('\n').filter((l) => l.startsWith('→ install'))
+    expect(install, tail(ui!.output)).toEqual(['→ install: pnpm install --frozen-lockfile'])
+    expect(ui!.output).not.toMatch(/pnpm add\b/)
+    const smoke = ui!.output.split('\n').filter((l) => l.startsWith('→ smoke test'))
+    expect(smoke, tail(ui!.output)).toEqual([`→ smoke test: ./${ui!.name} verification-sweep --only ${NUXT_UI_SUITES.join(',')}`])
+    expect(ui!.exit, `the wizard exited ${ui!.exit}:\n${tail(ui!.output)}\n(whole output: ${ui!.log})`).toBe(0)
+  })
+
+  it('holds the stub\'s files, the option\'s four its own way and every other as the default shape has it, the lockfile the option\'s', () => {
+    expect(ui?.exit, 'no app made').toBe(0)
+    expect(filesUnlikeStub(CHECKOUT, ui!.dir, ui!.name)).toEqual([...NUXT_UI_FILES])
+    expect(readFileSync(join(ui!.dir, 'pnpm-lock.yaml'))).toEqual(readFileSync(join(CHECKOUT, NUXT_UI_DIR, 'pnpm-lock.yaml')))
+    expect(JSON.parse(readFileSync(join(ui!.dir, 'package.json'), 'utf8')).dependencies).toHaveProperty('@nuxt/ui')
+  })
+
+  it('the app holds one commit, the wizard\'s, naming this jSuite commit, and no remote; nothing is registered', async () => {
+    expect(ui?.exit, 'no app made').toBe(0)
+    expect(firstCommitProblems(uiHistory!, JSUITE_SHA)).toEqual([])
+    expect(uiHistory!.files).toEqual(stubFilesFor(CHECKOUT, ui!.name))
+    await expectNothingRegisteredAt(ui)
+  })
 })

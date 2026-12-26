@@ -98,11 +98,23 @@ another.
   `APPS` table in `./jsuite` hold only jTicket, and the lockfile has no other
   app importer. `stub/` is not an app and sits outside `apps/` (next rule).
 - **`stub/` holds only what is copied into a made app** (jStub; placeholder
-  `stubapp`). The wizard (`bin/stub.mjs`, `bin/lib/stub.mjs`) and the test
-  (`apps/jticket/tests/stub/`) live elsewhere, so no file under `stub/` has to
-  be left out of a copy.
+  `stubapp`). The wizard (`bin/stub.mjs`, `bin/lib/stub.mjs`), its Nuxt UI
+  option (`bin/stub-nuxt-ui/`) and the test (`apps/jticket/tests/stub/`) live
+  elsewhere, so no file under `stub/` has to be left out of a copy.
+- **A dependency change to the stub means refreshing two lockfiles.** A made
+  app installs `--frozen-lockfile` from a committed lockfile, and never runs
+  `pnpm add`: the default shape from `stub/pnpm-lock.yaml`, and the Nuxt UI
+  shape (`jsuite stub new --nuxt-ui`) from `bin/stub-nuxt-ui/pnpm-lock.yaml`.
+  The Nuxt UI shape is the stub with the module, its config and its CSS
+  import added (marked lines, `bin/stub-nuxt-ui/README.md`). When
+  `stub/package.json` or the overrides in `stub/pnpm-workspace.yaml` change,
+  refresh the stub's lockfile. Then run `node
+  bin/stub-nuxt-ui/refresh-lockfile.mjs`, and commit both lockfiles. A second
+  lockfile left out of step fails `stubNew.test.ts` in `pnpm test`, and it
+  fails the stub test's full level at the Nuxt UI shape's frozen install.
 - **The stub test is not part of `pnpm test`; the gate runs it only when a
-  change touches** `stub/`, the wizard, the test itself, `fleet.ts`,
+  change touches** `stub/`, the wizard (its Nuxt UI option
+  `bin/stub-nuxt-ui/` included), the test itself, `fleet.ts`,
   `fleetLocks.ts` or `fleetSlots.ts` under jTicket's `app/utils/`, or `fleet.ts`
   or `worktrees.ts` under its `server/utils/`. jSuite has no
   worktree guide, so this is where the rule lives. Any other change skips it.
@@ -163,7 +175,7 @@ another.
   | --- | --- | --- | --- |
   | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` | the app's `verification-sweep --only <those suites>`, and `slots`, `fleet` and `jticket` when they are named |
   | light | a merge sweep whose merge is light | `jsuite stub test --only check,unit` | `verification-sweep --only unit,check` over the `app` container alone: no database suite, no Playwright spec |
-  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, then `verification-sweep --all` on the default shape (the wizard's smoke test, before its commit), its pages checked, then `slots`, then `fleet`, then `jticket`. The Nuxt UI shape's `check`, `fe` and `e2e` join it with that option, which isn't built yet |
+  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, then `verification-sweep --all` on the default shape (the wizard's smoke test, before its commit), its pages checked, then `slots`, then `fleet`, then `jticket`; then the default app is removed and the **Nuxt UI shape** made (`--nuxt-ui`, installed frozen from `bin/stub-nuxt-ui/pnpm-lock.yaml`), its smoke test that shape's `check`, `fe` and `e2e` (TICK-1686). Only this level makes it |
 
   **The light level starts the `app` container alone** (settled in TICK-1666).
   `check`, `unit` and `fe` only exec into it and need no database, so for
@@ -255,5 +267,6 @@ packages/         # @jsuite/charting + @jsuite/documents (Nuxt layers), @jsuite/
 .data/<area>/     # ALL state, gitignored
 bin/jt            # the jTicket CLI
 bin/stub.mjs      # `jsuite stub`: make an app from stub/ (plain node, no jTicket import; bin/lib/stub.mjs)
+bin/stub-nuxt-ui/ # the wizard's Nuxt UI option: its marked lines, its own lockfile, how to refresh it
 stub/             # jStub: only what is copied into a made app, placeholder `stubapp`
 ```
