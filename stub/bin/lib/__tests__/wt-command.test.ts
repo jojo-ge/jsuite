@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { suiteTagVarFor } from '../docker.js'
 import { parseEnv } from '../env-text.js'
 import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
 import { SLOT_COMPOSE_FILE } from '../slot.js'
@@ -20,6 +21,19 @@ import { WT_COMPOSE_FILE } from '../wt.js'
 const root = fileURLToPath(new URL('../../..', import.meta.url))
 const tsx = path.join(root, 'node_modules', '.bin', 'tsx')
 const scratch: string[] = []
+
+/**
+ * The environment a command under test runs with: the host's, with `extra`
+ * over it, less the fixture app's suite tag. The scratch app is named `brain`,
+ * so the sweep of an app made from the stub under that name sets
+ * BRAIN_SUITE_TAG, and the command under test would hand it on to every
+ * container step it logs (`appExecArgs`).
+ */
+function childEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...extra }
+  delete env[suiteTagVarFor('brain')]
+  return env
+}
 
 interface Repo { dir: string, docker: string, pnpm: string, fakes: string, ps: string, volumes: string }
 
@@ -80,7 +94,7 @@ function cmd(repo: Repo, script: string, args: string[], { cwd = repo.dir } = {}
   return new Promise((resolve) => {
     const child = spawn(tsx, [path.join(cwd, 'bin', `${script}.ts`), ...args], {
       cwd,
-      env: { ...process.env, PWD: cwd, PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` },
+      env: childEnv({ PWD: cwd, PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` }),
     })
     let stdout = ''
     let stderr = ''
