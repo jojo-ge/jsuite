@@ -305,6 +305,13 @@ function cleanEnvironment(input: unknown, seen: Set<string>, child: boolean): Fl
   }
 }
 
+/**
+ * How long the server gives a record's `state` command (server/utils/fleet.ts):
+ * one that runs longer is killed and the read fails. Here, with the contract,
+ * so that anything that runs the command as jTicket does waits as long.
+ */
+export const FLEET_STATE_TIMEOUT_MS = 20_000
+
 /** What a `state` command printed, checked against the contract — the first problem, in words, when it doesn't hold. */
 export function cleanFleetState(input: unknown): { ok: true; environments: FleetEnvironment[] } | { ok: false; error: string } {
   const list = Array.isArray(input) ? input : input && typeof input === 'object' ? (input as Record<string, unknown>).environments : null

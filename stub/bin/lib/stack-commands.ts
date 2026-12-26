@@ -60,7 +60,7 @@ export interface CommandOptions {
    * No terminal is handed on: the command's stdin is closed, and compose is
    * asked for no TTY when this process has none, so a run under an agent or a
    * pipe never stops to ask. The `wt-*` commands run so; `slot` hands its
-   * terminal on, for a host install that asks.
+   * terminal on, for a host install that asks, when it has one.
    */
   unattended?: boolean
 }

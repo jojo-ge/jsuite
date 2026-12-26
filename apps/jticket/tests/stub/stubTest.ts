@@ -13,12 +13,15 @@
 // matches no other app's projects: its slots' `<name>-slot-<n>` and its
 // sandboxes' `<name>-wt-<slug>` among them). The one process it stops that it
 // did not start itself is a slot's dev server, the group its pid file in the
-// app's folder names. It writes nothing to jTicket: the one call it makes
-// there is a GET.
+// app's folder names. It writes nothing to jTicket: the calls it makes there
+// are GETs. What it takes from jTicket is code — the Fleet contract's two
+// check functions (`fleet`, below), imported, never restated.
 import { spawn, spawnSync } from 'node:child_process'
-import { createWriteStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
+import { cleanFleetState, parseFleetOutput, type FleetEnvironment } from '../../app/utils/fleet'
+import { cleanFleetLocks, type FleetLock } from '../../app/utils/fleetLocks'
 
 /** Where every throwaway app is made: the same path from the main checkout and from a worktree. */
 export const TEST_ROOT = join(homedir(), 'code', 'jstub-test')
@@ -46,10 +49,13 @@ export const APP_ALONE_SUITES: readonly Suite[] = ['unit', 'check', 'fe']
 /**
  * The stub test's own checks, beside the app's sweep, which `--only` picks by
  * name as it picks a suite: `slots` makes slot 1 and a sandbox in the app and
- * works them as a person would (`slotSteps`, `sandboxSteps`). The full level
- * runs every one.
+ * works them as a person would (`slotSteps`, `sandboxSteps`); `fleet` cuts a
+ * sandbox in slot 1 and passes the app's Fleet `state` and `locks` output
+ * through jTicket's own `cleanFleetState` and `cleanFleetLocks`
+ * (`fleetSteps`, `fleetStateOf`, `fleetLocksOf`). The full level runs every
+ * one.
  */
-export const CHECKS = ['slots'] as const
+export const CHECKS = ['slots', 'fleet'] as const
 export type Check = (typeof CHECKS)[number]
 
 /** The name rule of DOC-303: lowercase letters and digits, starting with a letter. */
@@ -179,6 +185,11 @@ export function withoutTestDatabaseUrl(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
   return rest
 }
 
+/** Whether the app was made and committed, by the record of the steps run after the wizard: a slot or a sandbox is a worktree of that commit. */
+export function appCommitted(wizardExit: number | null | undefined, ran: { step: string, exit: number | null }[]): boolean {
+  return wizardExit === 0 && commitSteps().every(({ step }) => ran.find((r) => r.step === step)?.exit === 0)
+}
+
 /** Making slot 1, as a person would at the app's prompt: it installs, starts, migrates, seeds and serves it. */
 export function slotSteps(name: string): Step[] {
   if (nameProblem(name)) throw new Error(`refusing ${name}: ${nameProblem(name)}`)
@@ -198,6 +209,139 @@ export function sandboxSteps(name: string, env: NodeJS.ProcessEnv = process.env)
     { step: 'test-be in the sandbox', cmd: `./${name}`, args: ['test-be', SANDBOX_SPEC], cwd: SANDBOX_DIR, env: withoutTestDatabaseUrl(env) },
     { step: 'slot destroy-sandbox', cmd: `./${name}`, args: ['slot', 'destroy-sandbox', '0', SANDBOX_BRANCH, '--yes', '--force'] },
   ]
+}
+
+// ── The Fleet contract ──────────────────────────────────────────────────────
+// The `fleet` check (TICK-1676, DOC-304): a change to jTicket's Fleet contract
+// fails jSuite's gate instead of breaking made apps unnoticed. The app's two
+// commands a Fleet record names run as jTicket runs them — the argv, from the
+// app's root, no shell — and their stdout goes through jTicket's own
+// `parseFleetOutput`, then `cleanFleetState` and `cleanFleetLocks`, imported
+// from app/utils. Nothing is registered in jTicket: no codebase, no record.
+
+/** The folder of the slot the checks make, under the app (bin/lib/slot.ts's `slotDir`). */
+export const SLOT_DIR = join('.worktrees', `slot-${SLOT}`)
+/** The sandbox the fleet check cuts inside slot 1, so the state has a child to list. */
+export const FLEET_SANDBOX_BRANCH = 'jstub-test-fleet'
+/** That sandbox's folder, under the slot's. */
+export const FLEET_SANDBOX_DIR = join(SLOT_DIR, '.worktrees', FLEET_SANDBOX_BRANCH)
+
+/**
+ * The commands a made app's Fleet record names, run from its root: `state`
+ * from the stub's bin/fleet.ts header, `locks` from bin/fleet-locks.mjs's
+ * (stubTest.test.ts holds both to those files).
+ */
+export const FLEET_STATE_ARGV = ['node_modules/.bin/tsx', 'bin/fleet.ts', 'state'] as const
+export const FLEET_LOCKS_ARGV = ['node', 'bin/fleet-locks.mjs'] as const
+/**
+ * How long jTicket's server waits for each: its own two values, which it and
+ * this test both take from the contract modules, never restated. A command
+ * slower than this fails on the Fleet page, so it fails here.
+ */
+export { FLEET_STATE_TIMEOUT_MS } from '../../app/utils/fleet'
+export { FLEET_LOCKS_TIMEOUT_MS } from '../../app/utils/fleetLocks'
+
+/** Cutting the sandbox in slot 1, as a ticket's session in the slot would: `wt-create`, run from inside the slot. */
+export function fleetSteps(name: string): Step[] {
+  if (nameProblem(name)) throw new Error(`refusing ${name}: ${nameProblem(name)}`)
+  return [{ step: 'wt-create in the slot', cmd: `./${name}`, args: ['wt-create', FLEET_SANDBOX_BRANCH], cwd: SLOT_DIR }]
+}
+
+/** One command's run, its stdout apart from its stderr: the contract is read off stdout alone. */
+export interface CommandRun extends DockerResult { argv: readonly string[], error?: string }
+
+/** Runs `argv` in `cwd` as jTicket's server does: execFile, no shell, no colour, killed after `timeoutMs`. */
+export function runArgv(argv: readonly string[], cwd: string, timeoutMs: number): CommandRun {
+  const [cmd, ...args] = argv
+  const res = spawnSync(cmd!, args, { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' } })
+  const timedOut = (res.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
+  const error = timedOut ? `ran past jTicket's ${timeoutMs / 1000}s and was killed` : res.error ? res.error.message : res.signal ? `killed by ${res.signal}` : undefined
+  return { argv, status: error ? null : res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', ...(error ? { error } : {}) }
+}
+
+type Checked<T> = { ok: true, value: T } | { ok: false, error: string }
+
+/** A run's stdout through jTicket's parse and one of its check functions; why not, in one message, when the command failed, printed no JSON or was refused. */
+function throughContract<T>(run: CommandRun, check: string, clean: (input: unknown) => { ok: true } & T | { ok: false, error: string }): Checked<T> {
+  const command = run.argv.join(' ')
+  if (run.status !== 0)
+    return { ok: false, error: `\`${command}\` ${run.error ? `could not run (${run.error})` : `exited ${run.status}`}: ${run.stderr.trim().split('\n').slice(-5).join('\n') || 'no output on stderr'}` }
+  let parsed: unknown
+  try {
+    parsed = parseFleetOutput(run.stdout)
+  } catch (error) {
+    return { ok: false, error: `\`${command}\` printed no JSON jTicket can read: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  const res = clean(parsed)
+  return res.ok ? { ok: true, value: res as T } : { ok: false, error: `jTicket's ${check} refused \`${command}\`'s output: ${res.error}` }
+}
+
+/** `fleet state`'s output as jTicket's `cleanFleetState` reads it. */
+export function fleetStateOf(run: CommandRun): Checked<FleetEnvironment[]> {
+  const res = throughContract<{ environments: FleetEnvironment[] }>(run, 'cleanFleetState', cleanFleetState)
+  return res.ok ? { ok: true, value: res.value.environments } : res
+}
+
+/** `fleet-locks`'s output as jTicket's `cleanFleetLocks` reads it. */
+export function fleetLocksOf(run: CommandRun): Checked<FleetLock[]> {
+  const res = throughContract<{ locks: FleetLock[] }>(run, 'cleanFleetLocks', cleanFleetLocks)
+  return res.ok ? { ok: true, value: res.value.locks } : res
+}
+
+/** Two paths name one folder: equal once each is resolved, when it exists. */
+function samePath(a: string, b: string): boolean {
+  const real = (p: string) => {
+    try {
+      return realpathSync(p)
+    } catch {
+      return p
+    }
+  }
+  return !!a && !!b && real(a) === real(b)
+}
+
+/**
+ * What the fleet state lacks, in words: the app's main checkout (`kind:
+ * main`, at the app's folder), slot `SLOT` on its branch, and inside that
+ * slot's environment the sandbox the check cut, as its child on its branch.
+ * Each is found by its folder, as a person reads the page. Empty when all
+ * three are there.
+ */
+export function fleetPlacesProblems(environments: FleetEnvironment[], appDir: string): string[] {
+  const problems: string[] = []
+  const main = environments.find((e) => samePath(e.dir, appDir))
+  if (!main) problems.push(`no environment at the main checkout, ${appDir}`)
+  else if (main.kind !== 'main' || !main.exists) problems.push(`the main checkout is listed as ${JSON.stringify({ kind: main.kind, exists: main.exists })}, not an existing main`)
+  const slotDir = join(appDir, SLOT_DIR)
+  const slot = environments.find((e) => samePath(e.dir, slotDir))
+  if (!slot) {
+    problems.push(`no environment at slot ${SLOT}, ${slotDir}`)
+    return problems
+  }
+  if (slot.kind !== 'slot' || !slot.exists || slot.branch !== SLOT_BRANCH)
+    problems.push(`slot ${SLOT} is listed as ${JSON.stringify({ kind: slot.kind, exists: slot.exists, branch: slot.branch })}, not an existing slot on ${SLOT_BRANCH}`)
+  const sandboxDir = join(appDir, FLEET_SANDBOX_DIR)
+  const child = slot.children.find((c) => samePath(c.dir, sandboxDir))
+  if (!child) {
+    const elsewhere = environments.find((e) => samePath(e.dir, sandboxDir))
+    problems.push(`slot ${SLOT} lists no child at its sandbox, ${sandboxDir}${elsewhere ? ' (it is listed as an environment of its own)' : ''}; its children: ${slot.children.map((c) => c.dir || c.id).join(', ') || 'none'}`)
+  } else if (child.kind !== 'sandbox' || child.branch !== FLEET_SANDBOX_BRANCH) {
+    problems.push(`slot ${SLOT}'s sandbox is listed as ${JSON.stringify({ kind: child.kind, branch: child.branch })}, not a sandbox on ${FLEET_SANDBOX_BRANCH}`)
+  }
+  return problems
+}
+
+/**
+ * The codebases jTicket has registered at the app's folder or inside it —
+ * none, after a run that registered nothing — or null when jTicket does not
+ * answer. One GET; nothing is written.
+ */
+export async function registeredUnder(jticketUrl: string, dir: string, get: typeof fetch = fetch): Promise<string[] | null> {
+  const paths = await registeredPaths(jticketUrl, get)
+  return paths && paths.filter((p) => {
+      const rel = relative(dir, p)
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  })
 }
 
 /** Where the stub keeps a slot's dev-server pid file, under the app: bin/lib/slot.ts's `devPidFile` (stubTest.test.ts reads that file and holds the two in step). */
@@ -811,6 +955,20 @@ export async function endRun(
  * name), or null when jTicket does not answer. One GET; nothing is written.
  */
 export async function registeredAppNames(jticketUrl: string, get: typeof fetch = fetch): Promise<Set<string> | null> {
+  const paths = await registeredPaths(jticketUrl, get)
+  if (!paths) return null
+  const names = new Set<string>()
+  for (const path of paths) {
+    try {
+      const { name } = JSON.parse(readFileSync(join(path, 'app.json'), 'utf8'))
+      if (typeof name === 'string') names.add(name)
+    } catch {}
+  }
+  return names
+}
+
+/** The folders of the codebases jTicket has registered, or null when it does not answer. One GET; nothing is written. */
+export async function registeredPaths(jticketUrl: string, get: typeof fetch = fetch): Promise<string[] | null> {
   let body: { repos?: { path?: unknown }[] }
   try {
     const res = await get(`${jticketUrl.replace(/\/$/, '')}/api/repos`, { method: 'GET', signal: AbortSignal.timeout(3000) })
@@ -819,15 +977,7 @@ export async function registeredAppNames(jticketUrl: string, get: typeof fetch =
   } catch {
     return null
   }
-  const names = new Set<string>()
-  for (const repo of body.repos ?? []) {
-    if (typeof repo.path !== 'string') continue
-    try {
-      const { name } = JSON.parse(readFileSync(join(repo.path, 'app.json'), 'utf8'))
-      if (typeof name === 'string') names.add(name)
-    } catch {}
-  }
-  return names
+  return (body.repos ?? []).map((r) => r.path).filter((p): p is string => typeof p === 'string')
 }
 
 /** Why `name` is not unique on the machine, or null: a folder or record under the root, a Docker project, a registered app. */

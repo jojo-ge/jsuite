@@ -12,6 +12,12 @@
 // backend spec in it with no test database URL in the shell, and removes it
 // with the one teardown command; slot 1 goes with the app at the end, its dev
 // server and its `<name>-slot-1` project with it. `--only slots` runs it alone.
+// Then the `fleet` check (TICK-1676) cuts a sandbox inside slot 1 (making the
+// slot when `slots` did not), runs the app's Fleet `state` and `locks`
+// commands as jTicket would, passes their output through jTicket's own
+// `cleanFleetState` and `cleanFleetLocks`, and fails when either refuses it or
+// the state lacks the main checkout, slot 1 or the sandbox as its child. It
+// registers nothing in jTicket. `--only fleet` runs it alone.
 //
 // Not part of `pnpm test`: it runs under vitest.stub.config.ts, which
 // `jsuite stub test` (bin/stub.mjs) runs with its flags in the environment —
@@ -23,18 +29,29 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   acquireLock,
   appAloneSteps,
+  appCommitted,
   appDir,
   commitSteps,
   composeProjects,
   dockerAnswers,
   environmentPort,
   endRun,
+  FLEET_LOCKS_ARGV,
+  FLEET_LOCKS_TIMEOUT_MS,
+  FLEET_STATE_ARGV,
+  FLEET_STATE_TIMEOUT_MS,
+  fleetLocksOf,
+  fleetPlacesProblems,
+  fleetStateOf,
+  fleetSteps,
   lockPath,
   parseOnly,
   pickName,
   placeholderHits,
   readRecords,
   registeredAppNames,
+  registeredUnder,
+  runArgv,
   SANDBOX_BRANCH,
   SANDBOX_DIR,
   sandboxProject,
@@ -285,8 +302,7 @@ describe.runIf(!!level?.checks.includes('slots'))('slots — slot 1 and a sandbo
     return r
   }
   const sandbox = () => sandboxSteps(made!.name)
-  /** The app was made and committed: a slot or a sandbox is a worktree of that commit. */
-  const committed = () => made?.exit === 0 && commitSteps().every(({ step }) => steps.find((r) => r.step === step)?.exit === 0)
+  const committed = () => appCommitted(made?.exit, steps)
 
   it('`slot create 1` makes slot 1, and its page answers on the slot’s localhost port', async () => {
     expect(committed(), 'nothing to make a slot in: an earlier step failed').toBe(true)
@@ -325,4 +341,42 @@ describe.runIf(!!level?.checks.includes('slots'))('slots — slot 1 and a sandbo
     // composeProjects reads containers, volumes and networks alike.
     expect(composeProjects()).not.toContain(sandboxProject(made!.name, SANDBOX_BRANCH))
   }, 10 * 60_000)
+})
+
+// The Fleet contract, checked with jTicket's own functions (TICK-1676): after
+// the slots check, which made slot 1 when it ran; else this check makes it.
+describe.runIf(!!level?.checks.includes('fleet'))('fleet — the app\'s Fleet output passes jTicket\'s own checks', () => {
+  const committed = () => appCommitted(made?.exit, steps)
+  let cut: Ran | null = null
+
+  it('slot 1, and a sandbox cut from inside it', async () => {
+    expect(committed(), 'nothing to make a slot in: an earlier step failed').toBe(true)
+    const slot = slotSteps(made!.name)[0]!
+    const created = steps.find((r) => r.step === slot.step) ?? await runStep(slot, made!.dir, made!.log, true)
+    expect(created.exit, failure(created, made!.log)).toBe(0)
+    cut = await runStep(fleetSteps(made!.name)[0]!, made!.dir, made!.log, true)
+    expect(cut.exit, failure(cut, made!.log)).toBe(0)
+  }, 30 * 60_000)
+
+  it(`\`${FLEET_STATE_ARGV.join(' ')}\` passes jTicket's cleanFleetState, and lists the main checkout, slot 1 and its sandbox as its child`, () => {
+    expect(cut?.exit, 'no sandbox in slot 1: an earlier step failed').toBe(0)
+    const state = fleetStateOf(runArgv(FLEET_STATE_ARGV, made!.dir, FLEET_STATE_TIMEOUT_MS))
+    expect(state.ok ? null : state.error).toBeNull()
+    const problems = state.ok ? fleetPlacesProblems(state.value, made!.dir) : []
+    expect(problems, JSON.stringify(state.ok ? state.value : null, null, 2).slice(0, 4000)).toEqual([])
+  }, 5 * 60_000)
+
+  it(`\`${FLEET_LOCKS_ARGV.join(' ')}\` passes jTicket's cleanFleetLocks`, () => {
+    expect(made?.exit, 'no app made').toBe(0)
+    const locks = fleetLocksOf(runArgv(FLEET_LOCKS_ARGV, made!.dir, FLEET_LOCKS_TIMEOUT_MS))
+    expect(locks.ok ? null : locks.error).toBeNull()
+    expect(locks.ok && locks.value.length, 'the app lists no lock').toBeGreaterThan(0)
+  }, 5 * 60_000)
+
+  it('registers nothing in the live jTicket: no codebase at the app or inside it', async () => {
+    expect(made, 'no app made').not.toBeNull()
+    const under = await registeredUnder(JTICKET_URL, made!.dir)
+    if (under === null) say(`jTicket does not answer at ${JTICKET_URL}: nothing could have been registered there`)
+    expect(under ?? []).toEqual([])
+  })
 })

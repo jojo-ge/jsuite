@@ -189,7 +189,7 @@ describe('a bad app.json', () => {
 describe('slot', () => {
   it('refuses in one line, and runs nothing, for a slot not made yet or a number that is no environment', async () => {
     const repo = repoWith({ os: 'OrbStack' })
-    for (const args of [['up', '1'], ['down', '4'], ['up', '5'], ['up', 'x'], ['up'], ['down', '0', '1'], ['nope']]) {
+    for (const args of [['up', '1'], ['down', '4'], ['up', '5'], ['up', 'x'], ['up'], ['down', '0', '1'], ['migrate', '1'], ['seed', '3'], ['seed', '0', '1'], ['nope']]) {
       const result = await run(repo, 'slot', args)
       expect(result.status, args.join(' ')).toBe(2)
       expect(result.stderr.trim().split('\n'), args.join(' ')).toHaveLength(1)
@@ -201,6 +201,26 @@ describe('slot', () => {
     const repo = repoWith({ os: 'OrbStack' })
     expect((await run(repo, 'slot', ['down', '0'])).status).toBe(0)
     expect(calls(repo)).toEqual([`compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} stop`])
+  })
+
+  it('migrates the main stack\'s database with migrate 0, and seeds it with seed 0 by dropping, migrating and seeding', async () => {
+    const repo = repoWith({ os: 'OrbStack' })
+    expect((await run(repo, 'slot', ['migrate', '0'])).status).toBe(0)
+    expect((await run(repo, 'slot', ['seed', '0'])).status).toBe(0)
+    const exec = `compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} exec`
+    const inApp = calls(repo).filter(c => c !== 'info --format {{.OperatingSystem}}')
+    expect(inApp.every(c => c.startsWith(exec) && c.includes(' app pnpm exec tsx server/database/')), inApp.join('\n')).toBe(true)
+    expect(inApp.map(c => c.split('server/database/')[1])).toEqual(['migrate-cli.ts', 'drop-all.ts', 'migrate-cli.ts', 'seed.ts'])
+  })
+
+  it('refuses migrate 0 and seed 0 when Docker is not OrbStack, and runs nothing in the app', async () => {
+    const repo = repoWith({ os: 'Docker Desktop' })
+    for (const command of ['migrate', 'seed']) {
+      const result = await run(repo, 'slot', [command, '0'])
+      expect(result.status, command).toBe(1)
+      expect(result.stderr.trim().split('\n')).toEqual([expect.stringMatching(new RegExp(`^slot ${command}: Docker here is "Docker Desktop", not OrbStack\\.`))])
+    }
+    expect(calls(repo).filter(c => c.startsWith('compose'))).toEqual([])
   })
 })
 

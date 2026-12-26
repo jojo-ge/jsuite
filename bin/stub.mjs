@@ -24,8 +24,8 @@
 // app in ~/code/jstub-test through `new`'s flags, checks it, commits it, runs
 // the app's own `verification-sweep --all`, and removes it. --keep leaves the
 // app, marked kept; --only <suites> (comma-separated: unit, check, be, fe, e2e,
-// and the test's own `slots`) runs those suites of the app's sweep and those
-// checks instead, `--only check,unit` being the light level. Both reach the
+// and the test's own `slots` and `fleet`) runs those suites of the app's sweep
+// and those checks instead, `--only check,unit` being the light level. Both reach the
 // suite through the environment.
 //
 // Plain node, no dependencies, no import from jTicket (DOC-305). The decisions
@@ -60,7 +60,7 @@ const JTICKET_URL = process.env.JTICKET_URL || 'http://localhost:43000'
 
 const COMMANDS = [
   ['new <name> --dir <folder> [--base <n>] [--no-start]', 'make an app from stub/ in a new or empty folder, and start it'],
-  ['test [--keep] [--only <suites>]', 'make a throwaway app in ~/code/jstub-test, run its verification sweep and its slot and sandbox check (--only: those suites and checks), and remove it'],
+  ['test [--keep] [--only <suites>]', 'make a throwaway app in ~/code/jstub-test, run its verification sweep, its slot and sandbox check and its Fleet contract check (--only: those suites and checks), and remove it'],
 ]
 
 class Refusal extends Error {}
@@ -177,7 +177,7 @@ function parseTest(args) {
     const only = arg.match(/^--only(?:=(.*))?$/)
     if (only) {
       const value = only[1] ?? args[++i]
-      if (value === undefined || value === '' || value.startsWith('-')) throw new Refusal('--only needs the suites to run, comma-separated: the app sweep\'s unit, check, be, fe, e2e, and the test\'s own slots.')
+      if (value === undefined || value === '' || value.startsWith('-')) throw new Refusal('--only needs the suites to run, comma-separated: the app sweep\'s unit, check, be, fe, e2e, and the test\'s own slots and fleet.')
       opts.only = value
       continue
     }

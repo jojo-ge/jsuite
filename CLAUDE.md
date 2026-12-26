@@ -108,9 +108,9 @@ another.
   Its command at each check level (DOC-305). Every level makes an app, checks
   the rename, commits the app (its guards read `git ls-files`, the sweep's
   selection reads the branch), then runs the app's own `verification-sweep`
-  and fails when that is red (`--only slots` alone runs no sweep, only that
-  check). `--only` takes the sweep's suites: `unit`,
-  `check`, `be`, `fe`, `e2e`, and the test's own check, `slots`.
+  and fails when that is red (`--only slots` or `--only fleet` alone runs no
+  sweep, only that check). `--only` takes the sweep's suites: `unit`,
+  `check`, `be`, `fe`, `e2e`, and the test's own checks, `slots` and `fleet`.
 
   **`slots`** works the app's environments as a person would, after the
   sweep: `slot create 1` and the slot's page on its `localhost` port (base +
@@ -122,11 +122,26 @@ another.
   `<app>-slot-` and `<app>-wt-` projects with their volumes; an app's name has
   no hyphen, so no other app's projects match.
 
+  **`fleet`** checks the app against jTicket's Fleet contract with jTicket's
+  own code, after `slots`: it cuts a sandbox inside slot 1 (`wt-create` run in
+  the slot; it makes slot 1 itself when `slots` didn't run), runs the two
+  commands a made app's Fleet record names — `node_modules/.bin/tsx
+  bin/fleet.ts state` and `node bin/fleet-locks.mjs` — from the app's root as
+  jTicket does (no shell, within jTicket's own 20s and 10s timeouts), and
+  passes their stdout through `parseFleetOutput`, `cleanFleetState` and
+  `cleanFleetLocks`, imported from `app/utils/`. It
+  fails when either is refused, or when the state lacks the main checkout,
+  slot 1 or that sandbox as slot 1's child, and checks that jTicket lists no
+  codebase at the app: it registers nothing (`tests/stub/stubTest.ts`, the
+  Fleet contract section). The full level runs it; a ticket's own checks ask
+  for it with `--only fleet` when the change touches the stub's `fleet` or
+  `fleet-locks` commands, or the contract files above.
+
   | Level | Who runs it | Command | What it runs |
   | --- | --- | --- | --- |
-  | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` | the app's `verification-sweep --only <those suites>`, and `slots` when it is named |
+  | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` | the app's `verification-sweep --only <those suites>`, and `slots` and `fleet` when they are named |
   | light | a merge sweep whose merge is light | `jsuite stub test --only check,unit` | `verification-sweep --only unit,check` over the `app` container alone: no database suite, no Playwright spec |
-  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, its pages checked, then `verification-sweep --all` on the default shape, then `slots`. The Nuxt UI shape's `check`, `fe` and `e2e` join it with that option, which isn't built yet |
+  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, its pages checked, then `verification-sweep --all` on the default shape, then `slots`, then `fleet`. The Nuxt UI shape's `check`, `fe` and `e2e` join it with that option, which isn't built yet |
 
   **The light level starts the `app` container alone** (settled in TICK-1666).
   `check`, `unit` and `fe` only exec into it and need no database, so for
