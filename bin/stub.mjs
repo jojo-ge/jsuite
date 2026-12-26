@@ -39,11 +39,13 @@
 // step stops it with one line naming the step.
 //
 // Each step it finishes — the copy, app.json, .env, the git repo, then each
-// start step — is noted in .jstub-wizard.json in the folder (gitignored by the
-// stub's .gitignore). Running the same command again on a folder holding that
-// note continues from the first step it does not have, on the answers it
-// holds; there is no resume command or flag. A folder with content and no
-// note is refused, as above. The note is removed when the wizard finishes.
+// start step — is noted in .jstub-wizard.json in the folder (ignored by the
+// wizard itself, in the repo's .git/info/exclude, and left out of every git
+// add it runs; nothing under stub/ names it). Running the same command again
+// on a folder holding that note continues from the first step it does not
+// have, on the answers it holds; there is no resume command or flag. A folder
+// with content and no note is refused, as above. The note is removed when the
+// wizard finishes.
 // A red smoke test is not noted, so the next run starts again at it.
 //
 // For jStub's own test, which reads the wizard's commit rather than making

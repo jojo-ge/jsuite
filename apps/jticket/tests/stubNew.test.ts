@@ -17,6 +17,9 @@ import {
   commitMessage,
   copyStub,
   envWithSecrets,
+  excludeNote,
+  firstCommit,
+  gitInit,
   jsuiteCommit,
   LOCKFILE,
   nameProblem,
@@ -30,6 +33,7 @@ import {
   readNote,
   readNuxtUiOption,
   registeredApps,
+  removeNote,
   renameText,
   runSteps,
   startSteps,
@@ -71,6 +75,18 @@ function walk(dir: string, base = dir): string[] {
 }
 
 const PLACEHOLDER_FORMS = /stubapp|STUBAPP|Stubapp/
+
+// The commit's identity is the spec's, and no machine config of the person's (signing, hooks) reaches it.
+const GIT_ENV = {
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'stub-spec',
+  GIT_AUTHOR_EMAIL: 'stub-spec@localhost',
+  GIT_COMMITTER_NAME: 'stub-spec',
+  GIT_COMMITTER_EMAIL: 'stub-spec@localhost',
+}
+/** `git <args>` in `cwd`, under the spec's identity; its output trimmed. */
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } }).trim()
 
 /**
  * Runs the wizard with these arguments. `input` is what the person types, its
@@ -186,6 +202,74 @@ describe('the stub names nothing of jSuite\'s neighbours', () => {
       // The lockfile's base64 integrity hashes spell TNT by chance.
       .filter((file) => file !== 'pnpm-lock.yaml')
     expect(lineHits(stub, files, (_, line) => /tnt|trythings/i.test(line))).toEqual([])
+  })
+})
+
+describe('nothing under stub/ is the wizard\'s', () => {
+  // TICK-1921 (DOC-305): stub/ holds only what is copied into an app. The
+  // wizard's note was once ignored by a line in stub/.gitignore, so every app
+  // kept the wizard's rule, and a tidy of that file would have put the note
+  // into every app's first commit. The wizard owns its exclusion now.
+  it('no file the wizard copies names the wizard\'s note', () => {
+    const stub = join(ROOT, 'stub')
+    const files = stubFiles(stub).filter((file) => file !== 'pnpm-lock.yaml')
+    expect(files).toContain('.gitignore')
+    expect(lineHits(stub, files, (_, line) => line.includes(NOTE_FILE))).toEqual([])
+  })
+
+  describe('the wizard ignores its note itself', () => {
+    const ignored = (cwd: string) => spawnSync('git', ['check-ignore', '--quiet', NOTE_FILE], { cwd }).status === 0
+    const exclude = (cwd: string) => join(cwd, '.git', 'info', 'exclude')
+    /** A folder as the wizard leaves it before its git repo step: an app whose .gitignore does not name the note, and the note. */
+    function app() {
+      const dir = tempDir('stub-note-')
+      writeFileSync(join(dir, '.gitignore'), 'node_modules\n.env\n')
+      writeFileSync(join(dir, 'app.json'), '{}\n')
+      writeNote(dir, newNote({ name: 'brain', base: 42800, nuxtUi: false }))
+      return dir
+    }
+
+    it('the git repo step ignores the note in the repo\'s own exclude file, once, in a repo it made or one it kept', () => {
+      const made = app()
+      expect(gitInit(made)).toBe(true)
+      expect(ignored(made)).toBe(true)
+      expect(git(made, 'status', '--porcelain', '--untracked-files=all')).not.toContain(NOTE_FILE)
+
+      const kept = app()
+      execFileSync('git', ['init', '--quiet', kept])
+      writeFileSync(exclude(kept), '# the person\'s own\n*.log')
+      expect(gitInit(kept)).toBe(false)
+      excludeNote(kept)
+      expect(readFileSync(exclude(kept), 'utf8')).toBe(`# the person's own\n*.log\n/${NOTE_FILE}\n`)
+      expect(ignored(kept)).toBe(true)
+    })
+
+    it('the first commit leaves the note out whatever the ignore rules say, and the note\'s line goes with the note', () => {
+      const dir = app()
+      gitInit(dir)
+      // The failure scenario: nothing ignores the note any more (a tidied
+      // .gitignore, a repo from an older run), and it is still in the folder
+      // when the smoke test stages every file and the first commit is made.
+      writeFileSync(exclude(dir), '# the person\'s own\n')
+      expect(ignored(dir)).toBe(false)
+      const prev = { ...process.env }
+      Object.assign(process.env, GIT_ENV)
+      try {
+        firstCommit(dir, 'Make brain from jStub\n')
+      } finally {
+        for (const key of Object.keys(GIT_ENV)) if (prev[key] === undefined) delete process.env[key]
+        Object.assign(process.env, prev)
+      }
+      const tracked = git(dir, 'ls-files').split('\n')
+      expect(tracked).toEqual(['.gitignore', 'app.json'])
+      expect(existsSync(join(dir, NOTE_FILE))).toBe(true)
+
+      excludeNote(dir)
+      removeNote(dir)
+      expect(existsSync(join(dir, NOTE_FILE))).toBe(false)
+      expect(readFileSync(exclude(dir), 'utf8')).toBe('# the person\'s own\n')
+      expect(git(dir, 'status', '--porcelain')).toBe('')
+    })
   })
 })
 
@@ -1063,19 +1147,9 @@ exit \${FAKE_DOCKER_STATUS:-0}
     const calls = () => readFileSync(log, 'utf8').split('\n').filter(Boolean)
     return { bin, log, calls }
   }
-  // The commit's identity is the spec's, and no machine config of the person's (signing, hooks) reaches it.
-  const GIT_ENV = {
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'stub-spec',
-    GIT_AUTHOR_EMAIL: 'stub-spec@localhost',
-    GIT_COMMITTER_NAME: 'stub-spec',
-    GIT_COMMITTER_EMAIL: 'stub-spec@localhost',
-  }
   const wizard = (args: string[], f: ReturnType<typeof fakes>, env: Record<string, string> = {}) =>
     runWizard(args, { env: { PATH: `${f.bin}:${process.env.PATH}`, FAKE_LOG: f.log, FAKE_DOCKER_OS: 'OrbStack', JTICKET_URL: 'http://127.0.0.1:9', ...GIT_ENV, ...env } })
   const pnpmCalls = (f: ReturnType<typeof fakes>) => f.calls().filter((c) => !c.startsWith('docker|') && !c.startsWith('jticket|'))
-  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } }).trim()
   const commits = (cwd: string) => (spawnSync('git', ['rev-list', '--all'], { cwd, encoding: 'utf8' }).stdout ?? '').split('\n').filter(Boolean)
   /** What the full start runs through the fake pnpm, from the app's folder. */
   const STARTED = (real: string) => [
@@ -1395,9 +1469,10 @@ exit \${FAKE_DOCKER_STATUS:-0}
       expect(first.code).toBe(1)
       expect(first.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^jsuite stub: the install step failed: .*Run the same command again to continue from that step\.$/)])
 
-      // The note: the answers, and the four writes done; the app's .gitignore ignores it.
+      // The note: the answers, and the four writes done; git ignores it by the wizard's line in the repo's exclude file, not by the app's .gitignore.
       expect(note(target)).toEqual({ name: 'brain', base: 42800, nuxtUi: false, smoke: null, appOnly: false, from: jsuiteCommit(ROOT), done: ['copy', 'app.json', '.env', 'git repo'] })
-      execFileSync('git', ['check-ignore', '--quiet', NOTE_FILE], { cwd: target })
+      expect(execFileSync('git', ['check-ignore', '--verbose', NOTE_FILE], { cwd: target, encoding: 'utf8' })).toMatch(/^\.git\/info\/exclude:\d+:/)
+      expect(readFileSync(join(target, '.gitignore'), 'utf8')).not.toContain(NOTE_FILE)
 
       // Mark what the first run made: a copy run again would refuse the changed file.
       writeFileSync(join(target, 'README.md'), 'changed after the first run\n')
@@ -1414,6 +1489,7 @@ exit \${FAKE_DOCKER_STATUS:-0}
       expect(pnpmCalls(f)).toEqual([...STARTED(real), SMOKE(real)])
       expect(again.stdout.trimEnd().split('\n').slice(-5, -2)).toEqual(['brain is running:', '  https://brain.local', '  http://localhost:42800'])
       expect(existsSync(join(target, NOTE_FILE))).toBe(false)
+      expect(readFileSync(join(target, '.git', 'info', 'exclude'), 'utf8')).not.toContain(NOTE_FILE)
     })
 
     it('notes each step as it finishes, and goes on from the first one not noted', async () => {

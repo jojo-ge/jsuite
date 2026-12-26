@@ -43,6 +43,3 @@ playwright/.cache/
 
 # The dev error log (`./stubapp dev-errors`)
 tmp/
-
-# The jStub wizard's note of the steps it has finished, while it makes the app
-.jstub-wizard.json

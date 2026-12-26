@@ -258,12 +258,15 @@ export function writeEnv(target) {
 /**
  * A fresh git repo in `target`, on `main`, unless the target already held one
  * (an empty repo, as targetProblem lets through): that one is kept as it is,
- * on its own branch. Nothing is committed. Answers whether a repo was made.
+ * on its own branch. Nothing is committed. Either way the repo's own
+ * exclude file then ignores the wizard's note (excludeNote). Answers whether
+ * a repo was made.
  */
 export function gitInit(target) {
-  if (fs.existsSync(path.join(target, '.git'))) return false
-  execFileSync('git', ['init', '--quiet', '--initial-branch=main', target], { stdio: ['ignore', 'ignore', 'pipe'] })
-  return true
+  const made = !fs.existsSync(path.join(target, '.git'))
+  if (made) execFileSync('git', ['init', '--quiet', '--initial-branch=main', target], { stdio: ['ignore', 'ignore', 'pipe'] })
+  excludeNote(target)
+  return made
 }
 
 /** Every block base, lowest first. */
@@ -563,16 +566,54 @@ function failureWhy({ command, status, error }) {
 }
 
 // ── Continuing a run (TICK-1684) ────────────────────────────────────────────
-// The wizard notes each step it finishes in a gitignored file in the target
-// folder (DOC-305). A folder holding that note is a run to continue: the same
-// command again passes over the steps the note has and goes on from the first
-// that is not there. There is no resume command or flag. The note holds the
-// answers the first run was given, so a continued run asks only the name and
-// the folder, and is refused when a flag says otherwise. The wizard removes it
-// once it has finished.
+// The wizard notes each step it finishes in a file in the target folder that
+// git ignores by the wizard's own rule (DOC-305; excludeNote). A folder
+// holding that note is a run to continue: the same command again passes over
+// the steps the note has and goes on from the first that is not there. There
+// is no resume command or flag. The note holds the answers the first run was
+// given, so a continued run asks only the name and the folder, and is refused
+// when a flag says otherwise. The wizard removes it once it has finished.
 
-/** The note's name in the target folder; stub/.gitignore ignores it, so a made app's does too. */
+/**
+ * The note's name in the target folder. Nothing under stub/ names it (DOC-305:
+ * nothing there is the wizard's): the wizard ignores it itself, in the repo's
+ * own `.git/info/exclude` while the note lives (excludeNote), and leaves it out
+ * of every `git add` it runs (stageAll).
+ */
 export const NOTE_FILE = '.jstub-wizard.json'
+
+/** The exclude file's line for the note: the note at the repo's top, and nothing else. */
+const NOTE_EXCLUDE = `/${NOTE_FILE}`
+
+/** The repo's own exclude file in `target`, or null when `target` holds no repo of its own (never a repo it sits inside). */
+function excludeFile(target) {
+  if (!fs.existsSync(path.join(target, '.git'))) return null
+  const res = spawnSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: target, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  return res.status === 0 ? path.resolve(target, res.stdout.trim()) : null
+}
+
+/**
+ * Ignore the note in the repo's own exclude file — never committed, never in
+ * the app — so `git status`, and the app's own tools that list untracked files
+ * (`--exclude-standard`), pass it over while the wizard runs. Kept once.
+ */
+export function excludeNote(target) {
+  const file = excludeFile(target)
+  if (!file) return
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+  if (text.split('\n').includes(NOTE_EXCLUDE)) return
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${NOTE_EXCLUDE}\n`)
+}
+
+/** Take the note's line back out of the repo's exclude file, leaving every other line as it was. */
+function unexcludeNote(target) {
+  const file = excludeFile(target)
+  if (!file || !fs.existsSync(file)) return
+  const text = fs.readFileSync(file, 'utf8')
+  const kept = text.split('\n').filter((line) => line !== NOTE_EXCLUDE).join('\n')
+  if (kept !== text) fs.writeFileSync(file, kept)
+}
 
 /**
  * A note for a new run: the answers the steps are made with, the smoke test
@@ -628,9 +669,10 @@ export function writeNote(target, note) {
   fs.writeFileSync(path.join(target, NOTE_FILE), `${JSON.stringify(note, null, 2)}\n`)
 }
 
-/** Remove the note once the wizard has finished; the one file it ever removes, and only its own. */
+/** Remove the note once the wizard has finished, and its line in the repo's exclude file; the one file it ever removes, and only its own. */
 export function removeNote(target) {
   fs.rmSync(path.join(target, NOTE_FILE), { force: true })
+  unexcludeNote(target)
 }
 
 /** Whether `a` and `b` are one folder, links followed (on macOS /tmp is /private/tmp). */
@@ -717,9 +759,16 @@ export function parseSmoke(value) {
   return { suites: SWEEP_SUITES.filter((s) => asked.includes(s)) }
 }
 
-/** Stage every file the app holds that git does not ignore: the guards judge `git ls-files`, so the gate needs them in the index before the first commit. */
+/**
+ * Stage every file the app holds that git does not ignore: the guards judge
+ * `git ls-files`, so the gate needs them in the index before the first commit.
+ * The note is still in the folder here (it goes only once the wizard has
+ * finished), so it is taken back out of the index by name, whatever the
+ * app's ignore rules say.
+ */
 function stageAll(target) {
   git(target, ['add', '-A'])
+  git(target, ['rm', '--cached', '--quiet', '--ignore-unmatch', '--', NOTE_FILE])
 }
 
 /**
