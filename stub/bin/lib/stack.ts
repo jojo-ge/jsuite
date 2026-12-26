@@ -12,7 +12,7 @@ import { slotUpstreams } from './slot.js'
  * sleeping `app` container for the runners, in `docker-compose.slot.yml`
  * under `<app>-slot-<n>` (slot.ts). Everything here is pure but `runDocker`
  * and its asynchronous form, `runDockerAsync` (with `capture` under it);
- * `bin/lib/main-stack.ts` and `bin/slot.ts` do the running.
+ * `bin/lib/main-stack.ts` and `bin/lib/slot-ops.ts` do the running.
  */
 
 export const COMPOSE_FILE = 'docker-compose.yml'
