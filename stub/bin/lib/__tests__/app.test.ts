@@ -168,14 +168,15 @@ describe('names derived from the app\'s name', () => {
 })
 
 describe('allowedHostsFor', () => {
-  it('lets the dev server accept the host of the URL .env names as APP_URL', () => {
-    expect(allowedHostsFor('https://brain.local')).toEqual(['brain.local'])
-    expect(allowedHostsFor('https://wt3.brain.local/')).toEqual(['wt3.brain.local'])
-    expect(allowedHostsFor(environmentEnv({ name: 'brain', portBase: 21000 }, 2).APP_URL)).toEqual(['wt2.brain.local'])
+  // Vite reads a leading dot as the host and every name under it.
+  it('lets the dev server accept the host of the URL .env names as APP_URL, and every name under it', () => {
+    expect(allowedHostsFor('https://brain.local')).toEqual(['.brain.local'])
+    expect(allowedHostsFor('https://wt3.brain.local/')).toEqual(['.wt3.brain.local'])
+    expect(allowedHostsFor(environmentEnv({ name: 'brain', portBase: 21000 }, 2).APP_URL)).toEqual(['.wt2.brain.local'])
   })
 
-  it('takes a bare host, as an older .env holds it, as it is', () => {
-    expect(allowedHostsFor('brain.local')).toEqual(['brain.local'])
+  it('reads a bare host, as an older .env holds it, as that hostname', () => {
+    expect(allowedHostsFor('brain.local')).toEqual(['.brain.local'])
   })
 
   it('adds no host when APP_URL is unset, empty or names none', () => {

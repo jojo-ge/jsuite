@@ -296,7 +296,8 @@ const SOURCE_DOMAIN = new RegExp([
   // its things, named in a fixture's text
   String.raw`\b(?:proofs|seasons)\b`,
   // its sign-in: auth.client, the authed and anon Playwright projects and folders
-  String.raw`\bauth\.client\b|\bauthClient\b|\b(?:un)?authed\b|-anon\b|\banon\/|\bunsubscribe\b`,
+  // (`chromium-anon` ends the name; docker's `--renew-anon-volumes` goes on past it)
+  String.raw`\bauth\.client\b|\bauthClient\b|\b(?:un)?authed\b|-anon(?![\w-])|\banon\/|\bunsubscribe\b`,
   // its storage: the transcoder, presigned uploads, the image uploader
   String.raw`[Tt]ranscod|[Pp]resign|ImageUploader`,
 ].join('|'))
@@ -342,6 +343,7 @@ describe('the stub\'s specs speak the note example\'s domain', () => {
       "'server/transcoder/index.ts'",
       "'layers/ui/app/components/App/Proof/Page/UIAppProofPage.vue'",
       "isFilteredE2eRun(['--project=chromium-authed'])",
+      "isFilteredE2eRun(['--project=chromium-anon'])",
       "pwReport({ 'anon/b.spec.ts': [true] })",
       "useQuery({ url: '/api/me' })",
       "'server/services/group.service.ts'",
@@ -361,6 +363,7 @@ describe('the stub\'s specs speak the note example\'s domain', () => {
       "'app/composables/notes/useFetchNoteDetail.ts'",
       "sequence: { groupOrder: 1 }",
       "`/api/notes/${apiParam(id)}`",
+      "`${compose} up -d --build --force-recreate --renew-anon-volumes --wait app`",
     ]
     writeFileSync(join(dir, 'dirty.test.ts'), dirty.join('\n'))
     writeFileSync(join(dir, 'clean.test.ts'), clean.join('\n'))

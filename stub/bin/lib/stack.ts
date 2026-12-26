@@ -3,12 +3,15 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { appNames, environmentEnv, portVar, SERVICES } from './app.js'
 import { parseEnv } from './env-text.js'
+import { slotUpstreams } from './slot.js'
 
 /**
- * The main stack, environment 0: the app, its database, its test database and
- * Caddy, in `docker-compose.yml` under a compose project named after the app.
- * Everything here is pure but `runDocker`; `bin/lib/main-stack.ts` does the
- * running.
+ * The app's stacks. The main stack, environment 0: the app, its database, its
+ * test database and Caddy, in `docker-compose.yml` under a compose project
+ * named after the app. A slot, environment 1 to 4: its databases and a
+ * sleeping `app` container for the runners, in `docker-compose.slot.yml`
+ * under `<app>-slot-<n>` (slot.ts). Everything here is pure but `runDocker`;
+ * `bin/lib/main-stack.ts` and `bin/slot.ts` do the running.
  */
 
 export const COMPOSE_FILE = 'docker-compose.yml'
@@ -47,47 +50,85 @@ export function orbstackProblem(run: DockerRun, cwd: string): string | null {
 }
 
 /**
- * The `docker` arguments that start every compose call on the main stack. The
- * project is named with `-p` as well as in the compose file, from the same
- * name, so a `COMPOSE_PROJECT_NAME` left in a shell or in `.env` cannot point
- * a call at another project.
+ * The `docker` arguments that start every compose call on a stack: the
+ * checkout at `root`, its compose file (the main stack's unless `file` names
+ * a slot's) and its project. The project is named with `-p`, and the main
+ * stack's in its compose file too, so a `COMPOSE_PROJECT_NAME` left in a
+ * shell or in `.env` cannot point a call at another project.
  */
-export function composeArgs(root: string, project: string): string[] {
+export function composeArgs(root: string, project: string, file: string = COMPOSE_FILE): string[] {
   const dir = path.resolve(root)
-  return ['compose', '-p', project, '-f', path.join(dir, COMPOSE_FILE), '--project-directory', dir]
+  return ['compose', '-p', project, '-f', path.join(dir, file), '--project-directory', dir]
 }
 
 /**
  * The variables compose interpolates for a stack: environment `environment`'s
- * values worked out from app.json, over the passwords `.env` holds. They are
- * handed to compose in its environment, which wins over `.env`, so the ports
- * always follow app.json even when `.env` was written for an older base. The
- * environment is the caller's StackContext's (docker.ts), never decided here.
+ * values worked out from app.json, over the passwords `.env` holds, and the
+ * slots' upstreams the main stack's Caddy routes `wt<n>.<app>.local` to. They
+ * are handed to compose in its environment, which wins over `.env`, so the
+ * ports always follow app.json even when `.env` was written for an older
+ * base. The environment is the caller's StackContext's (docker.ts), never
+ * decided here.
  */
 export function stackEnv(app: AppFile, environment: number, envText: string): Record<string, string> {
-  return environmentEnv(app, environment, parseEnv(envText))
+  return { ...environmentEnv(app, environment, parseEnv(envText)), ...slotUpstreams(app.portBase) }
 }
 
 /**
- * Pure. The test database's URL as the `app` container reaches it: `db-test:5432`
- * inside the compose network, with the user, password and name the stack's
- * environment gives `db-test` (`POSTGRES_TEST_*`). `.env`'s `DATABASE_URL_TEST`
- * names the published port on `localhost` instead, which is right for a
- * session's shell and reaches nothing from inside the container, so a runner
- * that execs specs there hands them this one.
+ * Host names that are this machine: a URL on one reaches nothing from inside a
+ * container. An empty host is one too, as libpq reads it. `postgresql:` is not
+ * a scheme `URL` lowercases, so the match ignores case.
  */
-export function containerTestDatabaseUrl(env: Record<string, string | undefined>): string {
-  const { POSTGRES_TEST_USER: user, POSTGRES_TEST_PASSWORD: password, POSTGRES_TEST_DB: db } = env
-  if (!user || !password || !db)
-    throw new Error('The stack names no test database: POSTGRES_TEST_USER, POSTGRES_TEST_PASSWORD and POSTGRES_TEST_DB are all needed.')
-  return `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@db-test:5432/${encodeURIComponent(db)}`
+function isLoopback(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  return host === '' || host === 'localhost' || host === '0.0.0.0' || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host)
+}
+
+/**
+ * Pure. The test database URL as the `app` container reaches it, which `test-be`
+ * hands its specs. It is read from
+ * `DATABASE_URL_TEST`: the shell's when it is set, else the checkout's `.env`
+ * (`envText`), so the command runs from any shell. With neither it throws one
+ * line that names the key.
+ *
+ * The value names the database as a session's shell reaches it, which from
+ * inside the container is wrong: a URL on `localhost` at the port the stack
+ * publishes its test database on is the same database as `db-test:5432` inside
+ * the compose network, and is handed over as that, its user, password and name
+ * kept. A `localhost` URL on any other port reaches nothing from the container
+ * and is refused, naming the port to use. Any other host is handed over as
+ * given. The published port is environment `environment`'s, from app.json.
+ */
+export function containerTestDatabaseUrl(app: AppFile, environment: number, shellEnv: Record<string, string | undefined>, envText: string): string {
+  const fromShell = shellEnv.DATABASE_URL_TEST
+  const given = fromShell || parseEnv(envText).DATABASE_URL_TEST
+  const where = fromShell ? 'the shell' : '.env'
+  if (!given)
+    throw new Error(`DATABASE_URL_TEST is set in neither the shell nor .env: run \`./${app.name} env\`, which writes it into .env.`)
+  let url: URL
+  try {
+    url = new URL(given)
+  }
+  catch {
+    throw new Error(`DATABASE_URL_TEST in ${where} is not a URL.`)
+  }
+  if (!isLoopback(url.hostname))
+    return given
+  const published = stackEnv(app, environment, envText)[portVar('dbTest')]
+  if (url.port !== published)
+    throw new Error(`DATABASE_URL_TEST in ${where} names ${url.host || 'no host'}, which the app container cannot reach: this stack publishes its test database on localhost:${published}. Run \`./${app.name} env\` to write it.`)
+  url.hostname = 'db-test'
+  url.port = '5432'
+  return url.toString()
 }
 
 /** The `docker` arguments that list one project's objects of a kind by its label: that project's alone, matched whole. */
-export function labelListArgs(kind: 'container' | 'network' | 'volume', project: string): string[] {
+export function labelListArgs(kind: 'container' | 'network' | 'volume' | 'image', project: string): string[] {
   const filter = ['--filter', `label=${PROJECT_LABEL}=${project}`]
   if (kind === 'container')
     return ['ps', '-aq', ...filter]
+  if (kind === 'image')
+    return ['images', '-q', ...filter]
   return [kind, 'ls', '-q', ...filter]
 }
 

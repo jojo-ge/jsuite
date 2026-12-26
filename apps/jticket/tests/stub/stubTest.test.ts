@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -11,10 +11,12 @@ import {
   appDir,
   appProjects,
   candidateName,
+  CHECKS,
   commitSteps,
   descendants,
   type Docker,
   endRun,
+  environmentPort,
   holderAlive,
   type Level,
   type LockHolder,
@@ -31,13 +33,25 @@ import {
   releaseLock,
   remainsOf,
   removeApp,
+  SANDBOX_BRANCH,
+  SANDBOX_DIR,
+  sandboxProject,
+  sandboxSteps,
+  SLOT,
+  slotProject,
+  DEV_PID_FILE,
+  SLOT_STATE_DIR,
+  slotServerPids,
+  slotSteps,
   startWizard,
   stopWizard,
   SUITES,
   sweepArgs,
   sweepLeftovers,
+  sweeps,
   TEST_ROOT,
   wholeStack,
+  withoutTestDatabaseUrl,
   type Wizard,
   writeRecord,
 } from './stubTest'
@@ -133,17 +147,17 @@ function levelOf(value: string | undefined): Level {
 }
 
 describe('--only', () => {
-  it('is the full level when it is not given: every suite of the app\'s sweep, by --all', () => {
+  it('is the full level when it is not given: every suite of the app\'s sweep, by --all, and every check of the test\'s own', () => {
     for (const value of [undefined, '', ' , ']) {
       const level = parseOnly(value)
-      expect(level).toEqual({ full: true, suites: [...SUITES] })
+      expect(level).toEqual({ full: true, suites: [...SUITES], checks: ['slots'] })
       expect(sweepArgs(levelOf(value))).toEqual(['verification-sweep', '--all'])
     }
   })
 
   it('narrows the app\'s sweep to the suites it names, in the sweep\'s order', () => {
-    expect(parseOnly('be')).toEqual({ full: false, suites: ['be'] })
-    expect(parseOnly(' e2e , check,unit,check ')).toEqual({ full: false, suites: ['unit', 'check', 'e2e'] })
+    expect(parseOnly('be')).toEqual({ full: false, suites: ['be'], checks: [] })
+    expect(parseOnly(' e2e , check,unit,check ')).toEqual({ full: false, suites: ['unit', 'check', 'e2e'], checks: [] })
     expect(sweepArgs(levelOf('fe,be'))).toEqual(['verification-sweep', '--only', 'be,fe'])
   })
 
@@ -153,6 +167,30 @@ describe('--only', () => {
       expect(res).toHaveProperty('problem')
       expect((res as { problem: string }).problem).toMatch(/"(sweep|start|placeholder)".*unit, check, be, fe, e2e/)
     }
+  })
+
+  it('selects the slots check by its name, alone or beside suites of the sweep', () => {
+    expect(CHECKS).toEqual(['slots'])
+    const alone = levelOf('slots')
+    expect(alone).toEqual({ full: false, suites: [], checks: ['slots'] })
+    // Alone it runs no sweep, and starts the app container alone: slot 1 and the sandbox make stacks of their own.
+    expect(sweeps(alone)).toBe(false)
+    expect(wholeStack(alone)).toBe(false)
+    const beside = levelOf('slots, be')
+    expect(beside).toEqual({ full: false, suites: ['be'], checks: ['slots'] })
+    expect(sweeps(beside)).toBe(true)
+    expect(sweepArgs(beside)).toEqual(['verification-sweep', '--only', 'be'])
+    expect(sweeps(levelOf(''))).toBe(true)
+    expect((parseOnly('slot') as { problem: string }).problem).toMatch(/"slot".*unit, check, be, fe, e2e, and the test's own slots/)
+  })
+
+  it('is named in jSuite\'s CLAUDE.md gate rule, every suite and check of it', () => {
+    const doc = readFileSync(join(CHECKOUT, 'CLAUDE.md'), 'utf8')
+    const from = doc.indexOf('**The stub test is not part of `pnpm test`')
+    expect(from).toBeGreaterThan(-1)
+    const rule = doc.slice(from, doc.indexOf('\n- **', from))
+    const onlyTakes = rule.slice(rule.indexOf('`--only` takes'))
+    for (const name of [...SUITES, ...CHECKS]) expect(onlyTakes.split('\n\n')[0], name).toContain(`\`${name}\``)
   })
 
   it('names the suites the app\'s own sweep has, in its order', () => {
@@ -190,6 +228,56 @@ describe('the level', () => {
       'docker compose up -d --wait --wait-timeout 300 --no-deps app',
     ])
     expect(() => appAloneSteps('../x')).toThrow(/refusing/)
+  })
+})
+
+describe('the slots check', () => {
+  it('makes slot 1 with the app\'s own `slot create`, on a branch of its own, and reads it on base + 10', () => {
+    expect(SLOT).toBe(1)
+    expect(slotSteps('jstabc').map((s) => [s.cmd, ...s.args].join(' '))).toEqual(['./jstabc slot create 1 jstub-test-slot'])
+    expect(slotSteps('jstabc')[0]).not.toHaveProperty('cwd')
+    expect(environmentPort(21000, 0)).toBe(21000)
+    expect(environmentPort(21300, SLOT)).toBe(21310)
+    expect(slotProject('jstabc', 1)).toBe('jstabc-slot-1')
+    expect(() => slotSteps('../x')).toThrow(/refusing/)
+  })
+
+  it('makes a sandbox, runs one backend spec from inside it with no test database URL, and removes it with the one teardown', () => {
+    const env = { PATH: '/bin', HOME: '/h', DATABASE_URL_TEST: 'postgres://x@localhost:1/x' }
+    const steps = sandboxSteps('jstabc', env)
+    expect(steps.map((s) => [s.cmd, ...s.args].join(' '))).toEqual([
+      './jstabc wt-create jstub-test-sandbox',
+      './jstabc test-be test/server/routes/notes.test.ts',
+      './jstabc slot destroy-sandbox 0 jstub-test-sandbox --yes --force',
+    ])
+    expect(steps.map((s) => s.cwd)).toEqual([undefined, '.worktrees/jstub-test-sandbox', undefined])
+    expect(steps[1]!.env).toEqual({ PATH: '/bin', HOME: '/h' })
+    expect(steps[0]!.env).toBeUndefined()
+    expect(steps[2]!.env).toBeUndefined()
+    expect(withoutTestDatabaseUrl(env)).not.toHaveProperty('DATABASE_URL_TEST')
+    expect(env.DATABASE_URL_TEST).toBeDefined()
+    // The branch is its own slug, so its folder and project carry it unchanged.
+    expect(SANDBOX_BRANCH).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/)
+    expect(SANDBOX_DIR).toBe(join('.worktrees', SANDBOX_BRANCH))
+    expect(sandboxProject('jstabc', SANDBOX_BRANCH)).toBe('jstabc-wt-jstub-test-sandbox')
+    expect(() => sandboxSteps('../x')).toThrow(/refusing/)
+  })
+
+  it('reads the dev servers\' pid files and the slot\'s port where the stub puts them', () => {
+    const slot = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'slot.ts'), 'utf8')
+    const app = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'app.ts'), 'utf8')
+    const worktrees = slot.match(/export const WORKTREES_DIR = '([^']+)'/)?.[1]
+    const parent = slot.match(/export const SLOT_STATE_PARENT = '([^']+)'/)?.[1]
+    expect(join(worktrees!, parent!)).toBe(SLOT_STATE_DIR)
+    expect(slot).toContain('return `slot-${n}`')
+    expect(slot).toContain(`return path.join(slotStateDir(mainRoot, n), '${DEV_PID_FILE}')`)
+    expect(app).toContain('export const PORTS_PER_ENVIRONMENT = 10')
+    expect(app).toContain('base + PORTS_PER_ENVIRONMENT * n + s.offset')
+    expect(app).toMatch(/name: 'app',[^}]*offset: 0/)
+  })
+
+  it('runs the spec file the stub holds', () => {
+    expect(existsSync(join(CHECKOUT, 'stub', sandboxSteps('jstabc')[1]!.args[1]!))).toBe(true)
   })
 })
 
@@ -304,6 +392,56 @@ describe('removing an app', () => {
     expect(removals.flatMap((c) => c.filter((a) => /^(container|image|volume|network)-/.test(a)))).toEqual([
       'container-jstabc', 'image-jstabc', 'volume-jstabc', 'network-jstabc',
     ])
+  })
+
+  it('stops its slots\' dev servers first, each the process group its pid file names, and nothing a pid file names that is not the slot\'s', async () => {
+    const root = tempDir()
+    const dir = join(root, 'jstabc')
+    /** Starts `script` as `slot dev-start` leaves a server: detached, leading a group, started by a command that has exited since. */
+    const detached = async (script: string) => {
+      const started = await run(process.execPath, ['-e', `const c = require('node:child_process').spawn('sh', ['-c', ${JSON.stringify(script)}], { detached: true, stdio: 'ignore' }); c.unref(); console.log(c.pid)`])
+      return Number(started.stdout.trim())
+    }
+    // pnpm dev, with a child of its own.
+    const server = await detached('sleep 300 & wait')
+    // pnpm gone, nuxt left behind in the group it led.
+    const orphaned = await detached('sleep 300 & exit 0')
+    // A pid handed to a later process, which leads a group of its own.
+    const reused = await detached('sleep 300 & wait')
+    // A pid naming a process that leads no group of its own.
+    const stranger = spawn('sleep', ['300'], { stdio: 'ignore' })
+    const groups = [server, orphaned, reused]
+    try {
+      const files = [server, orphaned, reused, stranger.pid!].map((pid, i) => {
+        const file = join(dir, SLOT_STATE_DIR, `slot-${i + 1}`, DEV_PID_FILE)
+        mkdirSync(join(file, '..'), { recursive: true })
+        writeFileSync(file, `${pid}\n`)
+        return file
+      })
+      // Its file was written an hour before the process now holding the pid started.
+      const anHourAgo = new Date(Date.now() - 3_600_000)
+      utimesSync(files[2]!, anHourAgo, anHourAgo)
+      writeFileSync(join(dir, SLOT_STATE_DIR, 'notes.txt'), '')
+      expect(slotServerPids(dir).map((s) => s.pid).sort()).toEqual([server, orphaned, reused, stranger.pid].sort())
+      // Give each shell the moment it takes to start its sleep, and the orphan's to exit.
+      await new Promise((r) => setTimeout(r, 300))
+      expect(() => process.kill(orphaned, 0)).toThrow()
+      writeRecord(root, { name: 'jstabc', madeAt: '' })
+      const fake = fakeDocker(['jstabc-slot-1'])
+      const res = removeApp(root, 'jstabc', fake.docker, { graceMs: 2_000 })
+      expect(res.servers).toEqual({ stopped: [server, orphaned], survived: [] })
+      for (const pgid of [server, orphaned]) expect(() => process.kill(-pgid, 0), String(pgid)).toThrow()
+      expect(() => process.kill(-reused, 0)).not.toThrow()
+      expect(pidAlive(stranger.pid!)).toBe(true)
+      expect(res.projects.map((p) => p.project)).toEqual(['jstabc-slot-1'])
+      expect(existsSync(dir)).toBe(false)
+    } finally {
+      for (const kill of [...groups.map((g) => () => process.kill(-g, 'SIGKILL')), () => stranger.kill('SIGKILL')]) {
+        try {
+          kill()
+        } catch {}
+      }
+    }
   })
 
   it('refuses a name that could reach outside the root', () => {
@@ -607,6 +745,14 @@ describe('the suite', () => {
 
   it('starts the app container alone when no whole stack is needed, then commits the app, before any check', () => {
     expect(suite).toMatch(/for \(const step of \[\.\.\.\(start \? \[\] : appAloneSteps\(name\)\), \.\.\.commitSteps\(\)\]\)\n\s*if \(\(await runStep\(step, dir, log\)\)\.exit !== 0\) return/)
+  })
+
+  it('runs the slots check after the sweep, from the steps the helpers plan', () => {
+    const at = (text: string) => suite.indexOf(text)
+    expect(at("describe.runIf(!!level?.checks.includes('slots'))")).toBeGreaterThan(at('describe.runIf(!!level && sweeps(level))'))
+    expect(suite).toMatch(/stepOf\(slotSteps\(made!\.name\)\[0\]!\)/)
+    expect(suite).toMatch(/http:\/\/localhost:\$\{environmentPort\(portBase\(\), SLOT\)\}\//)
+    for (const i of [0, 1, 2]) expect(suite).toContain(`sandbox()[${i}]!`)
   })
 
   it('runs the app\'s own sweep at the level asked, and fails on its exit code', () => {

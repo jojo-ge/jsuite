@@ -15,12 +15,16 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { environmentProblem, readAppFile, renderEnv } from './lib/app.js'
+import { checkoutEnvironment } from './lib/slot.js'
 
 const DIGITS = /^\d+$/
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
 function main(args: string[]): void {
+  const { sandbox } = checkoutEnvironment(root)
+  if (sandbox)
+    throw new Error(`This checkout is the sandbox ${sandbox.slug}: its .env is wt-create's, pointed at its own test database. Nothing was written.`)
   const app = readAppFile(root)
   if (args.length > 1)
     throw new Error(`Usage: ./${app.name} env [n]: n is 0 (the main stack) or a slot from 1 to 4.`)

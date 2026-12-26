@@ -57,7 +57,53 @@ passes the same name with `-p`, so the folder's name never matters and `nuke`
 removes this project alone. Caddy publishes no host port: its one OrbStack
 label, `stubapp.local,*.stubapp.local`, claims the app's host and every name
 under it. An address the app adds, such as `staff.stubapp.local`, gets a site
-block in the Caddyfile's marked place and needs no new claim.
+block in the Caddyfile's marked place and needs no new claim; in slot n it is
+`staff.wt<n>.stubapp.local` (the marked place's comment says how).
+
+## Slots
+
+A slot is environment 1 to 4: a second full checkout, a git worktree at
+`.worktrees/slot-<n>/`, for running another branch beside the main one.
+
+```bash
+./stubapp slot create 1 my-branch   # worktree, .env, install, stack, migrate, seed, dev server
+./stubapp slot list                 # every environment; --json for other tooling
+./stubapp slot down 1               # stop its dev server and its stack; data kept
+./stubapp slot up 1                 # start both again
+./stubapp slot dev-restart 1        # the dev server alone (dev-start, dev-stop)
+./stubapp slot switch 1 other       # another branch: syncs if the lockfile moved, migrates
+./stubapp slot sync 1               # host install and a rebuilt app container
+./stubapp slot migrate 1            # or seed: drop, migrate and seed
+./stubapp slot destroy 1            # stack, volumes and worktree; the branch is kept
+```
+
+A slot's stack is `docker-compose.slot.yml` under the project
+`stubapp-slot-<n>`: its database and test database on base + 10n + 1 and + 2,
+and a sleeping `app` container for the runners. Its dev server runs on the
+host at base + 10n, and the main stack's Caddy serves it at
+`https://wt<n>.stubapp.local`, so that name answers only while the main stack
+is up. The runners work on the checkout they are run in: inside a slot, on
+that slot's stack and that slot's locks. There is no slot dashboard.
+
+## Sandboxes
+
+A sandbox is a ticket's checkout: a git worktree at `.worktrees/<slug>/` of the
+main checkout or a slot, with a sleeping `app` container and its own test
+database under the project `stubapp-wt-<slug>`. It publishes no host port and
+serves no app.
+
+```bash
+./stubapp wt-create my-branch --from main    # a ticket's sandbox
+./stubapp wt-create pool-1 --detach          # a pooled one, switched with wt-switch inside it
+./stubapp wt-list                            # this checkout's sandboxes
+./stubapp wt-sync                            # inside one: the container install, from its lockfile
+./stubapp slot destroy-sandbox 0 my-branch --yes --force   # one teardown, in any state
+./stubapp wt-nuke                            # every sandbox this checkout cut
+./stubapp wt-merged main --remove             # every worktree whose branch main contains
+```
+
+Run its suites from inside it: they exec into its container. See `CLAUDE.md`'s
+Sandboxes section.
 
 ## The example: notes over the API
 

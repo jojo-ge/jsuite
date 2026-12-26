@@ -1,0 +1,53 @@
+# A sandbox's stack: a ticket's checkout, `.worktrees/<slug>/` of the main
+# checkout or of a slot, under the compose project `stubapp-wt-<slug>`.
+# `./stubapp wt-create` starts it and `./stubapp slot destroy-sandbox` removes
+# it. It holds the sandbox's own test database and a sleeping `app` container
+# the runners exec into: no dev database, no dev server, no Caddy.
+#
+# It publishes no host port: nothing on the host reaches a sandbox's
+# containers, so any number of sandboxes run side by side, and a spec
+# (bin/lib/__tests__/stack-files.test.ts) fails on a `ports:` entry here.
+# Always run through the bin/ runners in the sandbox's checkout. They name the
+# project with `-p` and pass the sandbox's checkout as `--project-directory`,
+# so the bind mount and the build context are the sandbox's own. The test
+# database is named after the app, as in the main stack.
+
+services:
+  db-test:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_TEST_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_TEST_DB}
+    volumes:
+      - pgdata_test:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U ${POSTGRES_TEST_USER} -d ${POSTGRES_TEST_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # The runners' container (test-unit, test-be, test-fe, check). `check`,
+  # `test-be` and `test-fe` take the locks of the sandbox's home, the main
+  # checkout or the slot it was cut in (bin/lib/host-lock.ts), so a sandbox's
+  # whole suites queue with its home's. A filtered run never queues.
+  app:
+    build:
+      context: .
+      target: dev
+    restart: unless-stopped
+    depends_on:
+      db-test:
+        condition: service_healthy
+    command: sleep infinity
+    volumes:
+      - .:/app
+      - /app/node_modules
+    environment:
+      DATABASE_URL_TEST: postgresql://${POSTGRES_TEST_USER}:${POSTGRES_TEST_PASSWORD}@db-test:5432/${POSTGRES_TEST_DB}
+      DATABASE_URL: postgresql://${POSTGRES_TEST_USER}:${POSTGRES_TEST_PASSWORD}@db-test:5432/${POSTGRES_TEST_DB}
+      NUXT_DATABASE_URL: postgresql://${POSTGRES_TEST_USER}:${POSTGRES_TEST_PASSWORD}@db-test:5432/${POSTGRES_TEST_DB}
+
+volumes:
+  pgdata_test:

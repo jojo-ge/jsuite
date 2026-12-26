@@ -27,6 +27,11 @@ banner('E2E Tests')
 // queues behind nothing, and nothing queues behind it (bin/lib/host-lock.ts).
 const args = process.argv.slice(2)
 const ctx = activeStack()
+// A sandbox publishes no port, so a dev server on the host reaches no database of its own.
+if (ctx.sandbox) {
+  fail(`This checkout is the sandbox ${ctx.sandbox.slug}, which publishes no port: E2E runs on the host against a published test database. Run it in its home, ${ctx.sandbox.home}, or a slot.`)
+  process.exit(2)
+}
 const runDir = ctx.projectDir
 
 // Boot our dev server on a port that is free now. Playwright's webServer reuses
