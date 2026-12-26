@@ -52,9 +52,25 @@ export function info(msg: string) {
   console.log(`  ${gray(msg)}`)
 }
 
-export function elapsed(startMs: number): string {
-  const ms = Date.now() - startMs
+const ANSI = /\x1B\[[0-9;]*[A-Z]/gi
+
+/** Pure. `text` without its terminal colour codes. */
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI, '')
+}
+
+/** Pure. A duration as the runners print it: `999ms`, `12.3s`, `12m34s`. */
+export function formatElapsed(ms: number): string {
   if (ms < 1000)
     return `${ms}ms`
-  return `${(ms / 1000).toFixed(1)}s`
+  if (ms < 60_000)
+    return `${(ms / 1000).toFixed(1)}s`
+  // Whole seconds first, so 1m59.6s reads 2m00s and never 1m60s.
+  const seconds = Math.round(ms / 1000)
+  return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`
+}
+
+/** The time since `startMs`, as `formatElapsed` prints it. */
+export function elapsed(startMs: number): string {
+  return formatElapsed(Date.now() - startMs)
 }
