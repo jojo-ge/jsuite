@@ -5,8 +5,8 @@ import { compose, confirmRemoval, Refusal, refuseUnlessOrbStack, removeLeftovers
 import { banner, info, step, success } from './ui.js'
 
 /**
- * Starting, stopping and removing the main stack, for `up`, `slot up 0`,
- * `slot down 0` and `nuke`, each given the main checkout. They run and refuse the
+ * Starting, stopping and removing the main stack, for `up`, `up --app-only`,
+ * `slot up 0`, `slot down 0` and `nuke`, each given the main checkout. They run and refuse the
  * way the other stack commands do (stack-commands.ts): a refusal or a failed
  * step throws a `Refusal`, which the command prints as `<command>: <why>` and
  * exits with. A bad app.json throws docker.ts's own one line.
@@ -53,6 +53,28 @@ export async function upMainStack(root: string): Promise<void> {
   }
   success(`Ready: ${environmentUrl(s.app.name, s.environment)}`)
   info(`From a shell: ${local}`)
+}
+
+/** How long `up --app-only` gives the `app` container to start, in seconds. */
+const APP_ALONE_WAIT_S = 300
+
+/**
+ * `up --app-only`: refuses unless Docker is OrbStack, then starts the main
+ * stack's `app` container alone (compose's `--no-deps`): no database, no test
+ * database and no Caddy. It is for the suites that only exec into that
+ * container (`check`, `test-unit`, `test-fe`). The app has no database to
+ * answer from, so no page is waited for.
+ */
+export function upAppAlone(root: string): void {
+  const s = stackContext(root)
+  refuseUnlessOrbStack(root)
+
+  const project = s.projectName
+  banner(`Start ${project}'s app container`)
+  step(`Starting compose project ${project}'s app container alone: no database, no test database, no Caddy...`)
+  compose(s, ['up', '-d', '--wait', '--wait-timeout', String(APP_ALONE_WAIT_S), '--no-deps', 'app'])
+  success(`${project}'s app container is up, alone.`)
+  info('The suites that only exec into it run now: check, test-unit and test-fe. For the whole stack, run up with no flag.')
 }
 
 /** `slot down 0`: stops the main stack's containers. Their data is kept. */

@@ -190,7 +190,7 @@ export async function nextWaiting(session: string, from: string) {
 
 // ── Tracking a hand-started session ─────────────────────────────────────────
 
-const TRACK_MODES = ['standard', 'plan', 'research', 'predeploy'] as const
+const TRACK_MODES = ['standard', 'plan', 'research'] as const
 
 /** The repo a cwd sits in, among the codebases jTicket knows (longest match). */
 function repoFor(cwd: string, repos: Array<{ path: string }>): string {

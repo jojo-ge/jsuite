@@ -138,6 +138,50 @@ describe('up', () => {
   }, 20_000)
 })
 
+describe('up --app-only', () => {
+  it('starts the app container of the app\'s own project alone, on the block\'s ports, and waits for no page', async () => {
+    // Nothing listens on the app's port: a run that waited for the page would never end.
+    const repo = repoWith({ os: 'OrbStack' })
+    const result = await run(repo, 'up', ['--app-only'])
+    expect(result.status, result.stderr).toBe(0)
+    // No database, no test database, no Caddy: compose starts the one service, with no dependency.
+    expect(calls(repo)).toEqual([
+      'info --format {{.OperatingSystem}}',
+      `compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} up -d --wait --wait-timeout 300 --no-deps app`,
+    ])
+    expect(fs.readFileSync(repo.envLog, 'utf8').trim()).toBe('PORT_APP=25600 PORT_DB=25601 PORT_DB_TEST=25602')
+    expect(result.stdout).toContain('brain\'s app container is up, alone.')
+    expect(result.stdout).not.toContain('Waiting for the app')
+  })
+
+  it('refuses in one line, and starts nothing, when Docker is not OrbStack', async () => {
+    const repo = repoWith({ os: 'Docker Desktop' })
+    const result = await run(repo, 'up', ['--app-only'])
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe('')
+    expect(result.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^up: Docker here is "Docker Desktop", not OrbStack\./)])
+    expect(calls(repo)).toEqual(['info --format {{.OperatingSystem}}'])
+  })
+
+  it('a failed compose step is refused by stack-commands\' run, with compose\'s status', async () => {
+    const repo = repoWith({ os: 'OrbStack', composeStatus: { up: 3 } })
+    const result = await run(repo, 'up', ['--app-only'])
+    expect(result.status).toBe(3)
+    expect(result.stderr.trim().split('\n')).toEqual([`up: \`docker compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} up -d --wait --wait-timeout 300 --no-deps app\` exited 3.`])
+    expect(result.stdout).not.toContain('is up, alone')
+  })
+
+  it('refuses any other argument with exit 2, and runs nothing', async () => {
+    for (const args of [['--all'], ['--app-only', '--all'], ['0']]) {
+      const repo = repoWith({ os: 'OrbStack' })
+      const result = await run(repo, 'up', args)
+      expect(result.status, args.join(' ')).toBe(2)
+      expect(result.stderr.trim().split('\n')).toEqual([`up: takes no arguments but --app-only; got ${args.join(' ')}.`])
+      expect(calls(repo)).toEqual([])
+    }
+  })
+})
+
 describe('up when Docker is not OrbStack', () => {
   for (const [label, command, args] of [['up', 'up', []], ['slot up 0', 'slot', ['up', '0']]] as const) {
     it(`${label} exits non-zero with one line that says why, and starts nothing`, async () => {

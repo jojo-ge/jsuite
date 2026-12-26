@@ -27,10 +27,20 @@ describe('newProjectMode — the rule for a new project', () => {
   })
 
   it('takes every known mode, and reads wayfinder as plan', () => {
-    for (const m of ['standard', 'plan', 'todo', 'predeploy', 'prreview', 'monitor', 'research', 'backlog']) {
+    for (const m of ['standard', 'plan', 'todo', 'prreview', 'monitor', 'research', 'backlog']) {
       expect(newProjectMode(m)).toEqual({ mode: m })
     }
     expect(newProjectMode('wayfinder')).toEqual({ mode: 'plan' })
+  })
+
+  it('refuses predeploy, retired — an audit files into the standing Pre-deploy project', () => {
+    const r = newProjectMode('predeploy')
+    expect(r.mode).toBeUndefined()
+    expect(r.problem).toMatch(/retired/)
+    expect(r.problem).toContain('/api/projects/standing')
+    expect(NEW_PROJECT_MODES).not.toContain('predeploy')
+    // One stored before still loads as what it was.
+    expect(coerceProjectMode('predeploy')).toBe('predeploy')
   })
 
   it('refuses planreview, retired — a plan reviews its own spec and ticket plan', () => {

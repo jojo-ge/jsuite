@@ -165,7 +165,7 @@ function readReport(file: string): unknown {
 }
 
 export interface PlaywrightSuiteOptions {
-  /** The checkout Playwright runs from: the sandbox, its host mirror, or the main checkout. */
+  /** The checkout Playwright runs from: the main checkout, a slot or a sandbox. */
   runDir: string
   /** Where the JSON reports go: `E2E_REPORT_DIR` under this checkout. */
   reportRoot: string

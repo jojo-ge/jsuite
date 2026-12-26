@@ -74,6 +74,9 @@ const totalMs = computed(() => Object.values(props.profile.byCategory).reduce((a
         <dt class="text-muted">Same command re-run</dt><dd class="tabular-nums">{{ fmtNum(profile.repeated) }}</dd>
         <dt class="text-muted">Waited on in loops</dt><dd class="tabular-nums">{{ fmtDuration(profile.waitedMs ?? 0) }}</dd>
       </dl>
+      <NuxtLink to="/gate-health" class="mt-3 inline-flex items-center gap-1 text-xs text-primary hover:underline">
+        <UIcon name="i-lucide-heart-pulse" class="size-3.5" />Each gate's red rate, flaky tests, wasted runs and the machine's lock: Gate health
+      </NuxtLink>
     </div>
 
     <div>

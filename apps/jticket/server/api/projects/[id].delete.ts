@@ -11,6 +11,12 @@ export default defineEventHandler((event) => {
     saveStore(store)
     return { ok: true }
   }
+  // A standing project is where its codebase's audit and its runs' follow-ups
+  // file: deleting one with tickets in it would orphan them, and the next
+  // get-or-create would only make an empty one in its place.
+  if (project.standing && store.tickets.some((t) => t.projectId === project.id)) {
+    throw createError({ statusCode: 409, statusMessage: `${project.key} is its codebase's standing ${project.standing === 'predeploy' ? 'pre-deploy' : 'post-deploy'} project and still holds tickets — move or delete them first` })
+  }
   store.projects = store.projects.filter((p) => p.id !== project.id)
   // Orphan the project's tickets and docs rather than deleting them.
   for (const t of store.tickets) {

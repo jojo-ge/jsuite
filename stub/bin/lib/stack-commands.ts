@@ -14,14 +14,14 @@ import { parseWorktreeList } from './wt.js'
 
 /**
  * What the commands that make, run and remove the app's stacks share: `slot`
- * (through slot-ops.ts), the `wt-*` commands (through sandbox.ts) and `nuke`
- * (through main-stack.ts). A slot and a sandbox are both a git worktree with a
+ * (through slot-ops.ts), the `wt-*` commands (through sandbox.ts), and `up`
+ * and `nuke` (through main-stack.ts). A slot and a sandbox are both a git worktree with a
  * stack: the steps they share (make the worktree, switch it, take its stack
  * down, remove it in any state) are written here once. A refusal or a failed
- * step throws a `Refusal`, one line and an exit code. All three end through
+ * step throws a `Refusal`, one line and an exit code. All of them end through
  * `runCommand`, which prints it as `<command>: <why>` and exits with its
- * code: `slot`, every `wt-*` command and `nuke` (main-stack.ts prints nothing
- * of its own). What compose could not reach of a project is removed here too
+ * code: `slot`, every `wt-*` command, `up` and `nuke` (main-stack.ts prints
+ * nothing of its own). What compose could not reach of a project is removed here too
  * (`removeLeftovers`, `removeImages`), for a slot, a sandbox and the main
  * stack alike.
  */
@@ -37,7 +37,7 @@ export class Refusal extends Error {
  * when it returns nothing). A failure is printed as one line on stderr,
  * `<name>: <its message's first line>`, and exits with a `Refusal`'s code, or
  * 1 for anything else. The one copy of that policy for `slot`, the `wt-*`
- * commands and `nuke`: a new stack command ends through it too.
+ * commands, `up` and `nuke`: a new stack command ends through it too.
  */
 export async function runCommand(name: string, main: () => number | void | Promise<number | void>): Promise<never> {
   let code: number

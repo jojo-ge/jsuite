@@ -49,6 +49,29 @@ export function sandboxDir(home: string, slug: string): string {
   return path.join(path.resolve(home), WORKTREES_DIR, slug)
 }
 
+/**
+ * The directory under `<home>/.worktrees/` that holds the sandboxes' host
+ * mirrors. A dot-name, so no reader takes it for a sandbox (slot.ts,
+ * `isSandboxDirName`).
+ */
+export const HOST_MIRROR_PARENT = '.host'
+
+/**
+ * Sandbox `slug`'s host mirror: a copy of its working tree with a host
+ * install of the branch's own lockfile, where `test-e2e` runs when the home's
+ * install is not the branch's (e2e-sandbox.ts, `prepareHostMirror`). It sits
+ * beside the sandbox, outside the directory its `app` container mounts, so
+ * the host install never meets the container's.
+ */
+export function hostMirrorDir(home: string, slug: string): string {
+  return path.join(hostMirrorsRoot(home), slug)
+}
+
+/** The directory that holds the host mirrors of the sandboxes cut in `home`. */
+export function hostMirrorsRoot(home: string): string {
+  return path.join(path.resolve(home), WORKTREES_DIR, HOST_MIRROR_PARENT)
+}
+
 /** Sandbox `slug`'s compose project: `<app>-wt-<slug>`. */
 export function sandboxProject(app: string, slug: string): string {
   return appNames(app).sandboxProject(slug)
