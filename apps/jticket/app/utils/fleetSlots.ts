@@ -135,17 +135,26 @@ const VAR_NAME = /^[A-Za-z_]\w*$/
  */
 export function guideSlotVar(body: string | null | undefined): string {
   const text = String(body ?? '')
-  const lines = text.split('\n')
-  const start = lines.findIndex((l) => /^#{1,6}\s.*project variables/i.test(l))
-  let section = text
-  if (start >= 0) {
-    const level = /^#+/.exec(lines[start]!)![0].length
-    const rest = lines.slice(start + 1)
-    const end = rest.findIndex((l) => { const m = /^(#{1,6})\s/.exec(l); return !!m && m[1]!.length <= level })
-    section = (end < 0 ? rest : rest.slice(0, end)).join('\n')
-  }
+  const section = guideVarsSection(text)
   const find = (s: string) => [...s.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]!.trim()).find((n) => VAR_NAME.test(n) && /slot/i.test(n)) ?? ''
-  return find(section) || (start >= 0 ? find(text) : '')
+  return (section !== null && find(section)) || find(text)
+}
+
+/**
+ * The guide's "Project variables" section as guideSlotVar finds it: the
+ * lines under the first heading that names it, up to the next heading of its
+ * level or higher, without the heading — or null when no heading names it,
+ * and guideSlotVar reads the whole guide instead. `jsuite stub test` holds a
+ * made app's guide to having one (TICK-1681).
+ */
+export function guideVarsSection(body: string | null | undefined): string | null {
+  const lines = String(body ?? '').split('\n')
+  const start = lines.findIndex((l) => /^#{1,6}\s.*project variables/i.test(l))
+  if (start < 0) return null
+  const level = /^#+/.exec(lines[start]!)![0].length
+  const rest = lines.slice(start + 1)
+  const end = rest.findIndex((l) => { const m = /^(#{1,6})\s/.exec(l); return !!m && m[1]!.length <= level })
+  return (end < 0 ? rest : rest.slice(0, end)).join('\n')
 }
 
 /** The repo's main checkout, as the server knows it: never a slot (TICK-1291). */

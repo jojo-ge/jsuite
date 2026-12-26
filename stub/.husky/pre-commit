@@ -1,0 +1,28 @@
+# Scan the staged changes for secrets before anything else, then lint the
+# staged files (lint-staged, configured in package.json).
+# A hit stops the commit; the output redacts the value.
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks is not on the PATH, so the staged changes cannot be scanned for secrets." >&2
+  echo "pre-commit: install it with: brew install gitleaks" >&2
+  exit 1
+fi
+
+# A false positive goes in .gitleaks.toml as a top-level [[allowlists]] entry,
+# which gitleaks reads from 8.25.0 on. An older release ignores those
+# allowlists, so its known false positives would stop clean commits. Refuse it
+# here instead.
+gitleaks_min=8.25.0
+gitleaks_version=$(gitleaks version 2>/dev/null | sed -n 's/^v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)
+if [ -z "$gitleaks_version" ] || [ "$(printf '%s\n%s\n' "$gitleaks_min" "$gitleaks_version" | sort -t . -k1,1n -k2,2n -k3,3n | head -n 1)" != "$gitleaks_min" ]; then
+  echo "pre-commit: gitleaks ${gitleaks_version:-of an unknown version} is on the PATH, but .gitleaks.toml needs gitleaks $gitleaks_min or later." >&2
+  echo "pre-commit: upgrade it with: brew upgrade gitleaks" >&2
+  exit 1
+fi
+
+if ! gitleaks git --pre-commit --staged --redact --verbose --no-banner --config .gitleaks.toml; then
+  echo "pre-commit: gitleaks stopped the commit (a secret in the staged changes, or a scan error above)." >&2
+  echo "pre-commit: unstage the secret. If it was ever real, rotate it. A false positive goes in .gitleaks.toml with its reason." >&2
+  exit 1
+fi
+
+pnpm lint-staged

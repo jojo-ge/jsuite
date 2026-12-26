@@ -166,8 +166,34 @@ invocation all the same: follow this file directly — don't call the Skill tool
 - **A check that is running is never cut short.** Wait for it — in the foreground, or by
   ending your turn until its notification arrives. Never stop it, skip it, or tear down
   the worktree under it to close the ticket sooner; never file a ticket whose only job
-  is to run a check; and when a full run fails under load, rerun only the files that
-  failed, on their own, and say which passed alone.
+  is to run a check.
+
+### A failing test: the retry rule (Gate health)
+
+Any check — a whole run or a filtered one — that fails on a test is retried the same
+way, and the hand-off repeats this rule with the codebase's **known flakes**:
+
+1. **Rerun the failing test's file alone**, up to **three** times.
+2. **It passes on a rerun → a flake.** Report it, then carry on as if it had passed:
+   ```bash
+   jt flake TICK-7 file=apps/web/tests/cart.test.ts test="cart > adds an item" \
+     reruns=1 gate=test error=@/tmp/cart-fail.txt   # prints the issue's key, GI-n
+   ```
+   `gate` is `test`, `e2e`, `lint`, `typecheck`, `guards` or `build`. A timeout is
+   `kind=timeout`; an infrastructure failure — a database not up, a port taken — is
+   `kind=infra suite=<the suite>` with its `error`, no file needed. Report every one,
+   known or not: a known flake excuses nothing, and each sighting is what Gate health
+   counts.
+3. **Still failing after the third rerun → a real failure.** Fix it before you finish,
+   whether or not your change caused it, and report no flake. If Gate health already
+   lists that test (a known flake in the hand-off, or `GET /api/gate-health?repo=`),
+   say it is fixed:
+   ```bash
+   jt flake fixed TICK-7 GI-4 pr=PR-12          # or: jt flake fixed TICK-7 file=… test="…"
+   ```
+
+Gate health (`https://jticket.local/gate-health`) is where these land; nothing there is
+pushed at anyone, and filing a ticket for one is the operator's call.
 
 ### Commits and the PR
 

@@ -1,0 +1,82 @@
+# A slot's stack: environment n (1 to 4) of stubapp's port block, under the
+# compose project `stubapp-slot-<n>`. `./stubapp slot` starts and stops it;
+# `nuxt dev` is not here. A slot runs its dev server on the host, on the
+# slot's app port, and the main stack's Caddy routes `wt<n>.stubapp.local` to
+# it (Caddyfile).
+#
+# Always run through `./stubapp slot` or the bin/ runners in the slot's
+# checkout. They name the project with `-p` and pass the slot's checkout as
+# `--project-directory`, so the bind mount and the build context are the
+# slot's own.
+#
+# No host port is written here, as in docker-compose.yml: each `ports:` entry
+# publishes a variable of the service table in bin/lib/app.ts, worked out for
+# the slot from the base in app.json. A spec
+# (bin/lib/__tests__/stack-files.test.ts) fails on anything else. The
+# databases are named after the app, as in the main stack; each lives in its
+# own project's volumes.
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - '${PORT_DB}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  db-test:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_TEST_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_TEST_DB}
+    ports:
+      - '${PORT_DB_TEST}:5432'
+    volumes:
+      - pgdata_test:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U ${POSTGRES_TEST_USER} -d ${POSTGRES_TEST_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # The runners' container (test-unit, test-be, test-fe, check) and the home
+  # of the database scripts (migrations, seeding). It never serves the app,
+  # so it publishes no port.
+  app:
+    build:
+      context: .
+      target: dev
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      db-test:
+        condition: service_healthy
+    command: sleep infinity
+    volumes:
+      - .:/app
+      - /app/node_modules
+    environment:
+      # The container reaches its databases inside the compose network. The
+      # slot's `.env` names the published ports on `localhost` instead, for
+      # the host dev server and a session's shell.
+      NUXT_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      APP_URL: ${APP_URL}
+      NUXT_APP_URL: ${APP_URL}
+
+volumes:
+  pgdata:
+  pgdata_test:

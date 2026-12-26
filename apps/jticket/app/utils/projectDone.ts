@@ -16,6 +16,7 @@
 //
 // Pure (no Nuxt, no store): the server half is server/utils/projectRetro.ts.
 // Machine-local like `auto` and `prompts` — never on the sync wire.
+import { standingDoneBlocker, standingOf } from './deploys'
 
 /** What a finding proposes to change — the retro skill's categories. */
 export const RETRO_CATEGORIES = ['navigation', 'checks', 'standards', 'agents-md', 'tool-economy', 'no-ops', 'information-access', 'other'] as const
@@ -184,13 +185,15 @@ export function coerceDoneAt(raw: unknown): string | null {
  * is finished, so it waits for the mark (its type page's Recently
  * finished); null = still open. An empty, unmarked project is open — nothing
  * is finished about it, it just hasn't been broken down — and so is a TODO
- * list with every todo ticked: it is never finished, and can't be marked.
+ * list with every todo ticked: it is never finished, and can't be marked. Nor
+ * is a codebase's standing Pre-deploy or Post-deploy project (`standing`):
+ * tickets come and go there, and an empty list is not a finished one.
  */
 export type DoneState = 'done' | 'finished' | null
 
-export function projectDoneState(project: { doneAt?: string | null; mode?: string | null }, tickets: Array<{ status: string }>): DoneState {
+export function projectDoneState(project: { doneAt?: string | null; mode?: string | null; standing?: string | null }, tickets: Array<{ status: string }>): DoneState {
   if (project.doneAt) return 'done'
-  if (project.mode === 'todo') return null
+  if (project.mode === 'todo' || standingOf(project)) return null
   return tickets.length > 0 && tickets.every((t) => t.status === 'done' || t.status === 'merged') ? 'finished' : null
 }
 
@@ -240,7 +243,9 @@ export function openAtDoneWarning(open: readonly OpenAtDone[]): string {
 }
 
 /** Why a project can't be marked done — null when it can. */
-export function doneBlocker(project: { key: string; mode: string; auto?: { enabled?: boolean } | null }): string | null {
+export function doneBlocker(project: { key: string; mode: string; standing?: string | null; auto?: { enabled?: boolean } | null }): string | null {
+  const standing = standingDoneBlocker(project)
+  if (standing) return standing
   if (project.mode === 'todo') return `${project.key} is its codebase's running TODO list — it is never finished`
   if (project.mode === 'monitor') return `${project.key} is one run of a monitor — a report, with nothing to finish`
   if (project.mode === 'backlog') return `${project.key} is a backlog item — promoting it is what marks it done`

@@ -308,7 +308,7 @@ async function useBranch(name: string) {
           <UButton icon="i-lucide-git-branch-plus" size="sm" :loading="creating === project.id" @click="cut">
             Create integration branch
           </UButton>
-          <span class="text-xs text-muted">empty branch off {{ cutBaseName }}, pushed to origin</span>
+          <span class="text-xs text-muted">empty branch off {{ cutBaseName }}, pushed to origin if the codebase has one</span>
           <UButton icon="i-lucide-search" size="sm" color="neutral" variant="ghost" @click="openPicker">
             or use an existing branch
           </UButton>

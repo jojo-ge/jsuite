@@ -151,9 +151,10 @@ export function environmentUrl(name: string, n: number): string {
 
 /**
  * The hosts the dev server accepts besides localhost, from `.env`'s APP_URL:
- * the URL's hostname. A bare host, as `.env` held it before APP_URL carried
- * its scheme, is taken as it is; nothing, or something that names no host,
- * adds none.
+ * the URL's hostname and every name under it, written with Vite's leading dot
+ * (`.wt1.stubapp.local`). A bare host, as `.env` held it before APP_URL carried
+ * its scheme, is read as that hostname; nothing, or something that names no
+ * host, adds none.
  */
 export function allowedHostsFor(appUrl: string | undefined): string[] {
   const value = appUrl?.trim()
@@ -161,7 +162,7 @@ export function allowedHostsFor(appUrl: string | undefined): string[] {
     return []
   try {
     const { hostname } = new URL(value.includes('://') ? value : `https://${value}`)
-    return hostname ? [hostname] : []
+    return hostname ? [`.${hostname}`] : []
   }
   catch {
     return []

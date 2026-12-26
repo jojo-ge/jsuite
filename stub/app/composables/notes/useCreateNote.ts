@@ -1,4 +1,4 @@
-import type { CreateNoteInput } from '~~/server/types/notes/create'
+import type { CreateNoteInput } from './types'
 import type { MutationSurfaceOptions } from '~/composables/useMutation'
 import { notesListKey } from './keys'
 import { toNote } from './types'

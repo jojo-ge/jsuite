@@ -1,9 +1,13 @@
 import tailwindcss from '@tailwindcss/vite'
 import { allowedHostsFor } from './bin/lib/app.js'
+import { E2E_BUILD_DIR_ENV } from './shared/e2e-build-dir'
 
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
+  // The E2E dev server builds into a directory of its own, so it never rewrites
+  // the `.nuxt/` that the vitest suites read beside it: shared/e2e-build-dir.ts.
+  buildDir: process.env[E2E_BUILD_DIR_ENV] || undefined,
   // SPA mode (no server-side rendering). The Nitro server still serves the
   // app shell and the /api routes; only HTML rendering moves to the client.
   ssr: false,
@@ -44,8 +48,9 @@ export default defineNuxtConfig({
       },
     },
     server: {
-      // The dev server is reached through Caddy on the checkout's own host:
-      // the host of the URL `.env` names as APP_URL.
+      // The dev server is reached through Caddy on the checkout's own host,
+      // the host of the URL `.env` names as APP_URL, and on any name under it
+      // (the Caddyfile's own site blocks).
       allowedHosts: allowedHostsFor(process.env.APP_URL),
     },
   },

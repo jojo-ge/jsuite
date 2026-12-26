@@ -30,7 +30,7 @@ const groups = computed(() => {
   return [...by.values()]
 })
 
-const MODES = ['standard', 'plan', 'research', 'predeploy'].map((id) => ({ label: projectTypeLabel(id), value: id }))
+const MODES = ['standard', 'plan', 'research'].map((id) => ({ label: projectTypeLabel(id), value: id }))
 const making = ref<string | null>(null)
 const form = reactive({ title: '', mode: 'standard' })
 const busy = ref('')

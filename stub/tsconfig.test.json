@@ -1,0 +1,23 @@
+// Nuxt's generated tsconfigs only reach `test/nuxt/**` (via tsconfig.app.json).
+// Everything else under `test/` — server specs, unit specs, setup files — plus
+// `bin/` is invisible to `nuxi typecheck`. This config typechecks that remainder
+// against the server environment (same aliases, same strictness), and `bin/check`
+// runs it as a second pass. Playwright specs need a `dom` lib, which collides
+// with the server config's `webworker` lib, so they need a pass of their own.
+{
+  "extends": "./.nuxt/tsconfig.server.json",
+  "include": [
+    // Nitro's ambient globals (auto-imports, `defineEventHandler`, …). The base
+    // config lists these; `include` is replaced wholesale, not merged, so the
+    // server sources these specs pull in would otherwise lose them.
+    "./.nuxt/types/nitro-nuxt.d.ts",
+    "./.nuxt/types/nitro.d.ts",
+    // Loose files sitting directly in test/, which belong to no subdirectory.
+    "./test/*.ts",
+    "./test/server/**/*",
+    "./test/unit/**/*",
+    "./test/setup/**/*",
+    "./bin/**/*"
+  ],
+  "exclude": ["./node_modules", "./dist", "./.output", "./.data"]
+}

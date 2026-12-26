@@ -31,6 +31,7 @@ import {
   commandLine,
   exitFromLog,
   findFleetEnv,
+  FLEET_STATE_TIMEOUT_MS,
   fleetRunArgv,
   joinFleet,
   liveLinks,
@@ -50,7 +51,6 @@ import { currentLocks } from './fleetLocks'
 import { changedSources, hashSource, normalizeSourcePath, parseWorktreeList } from './worktrees'
 import type { Store } from './store'
 
-const STATE_TIMEOUT_MS = 20_000
 const POLL_MS = 3_000
 const SOURCES_CAP = 50
 
@@ -91,7 +91,7 @@ export function buildFleetRecord(repoPath: string, input: FleetRecordInput, at: 
 /** Run a record's `state` command and check what it printed against the contract. */
 export async function readContractState(repoPath: string, record: FleetRecord): Promise<{ ok: true; environments: FleetEnvironment[] } | { ok: false; error: string }> {
   const [cmd, ...args] = record.state
-  const res = await run(cmd!, args, repoPath, STATE_TIMEOUT_MS)
+  const res = await run(cmd!, args, repoPath, FLEET_STATE_TIMEOUT_MS)
   if (!res.ok) return { ok: false, error: `\`${commandLine(record.state)}\` failed: ${res.stderr.trim().split('\n').slice(-3).join(' ').slice(0, 400) || 'no output'}` }
   try {
     return cleanFleetState(parseFleetOutput(res.stdout))

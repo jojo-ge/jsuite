@@ -47,6 +47,8 @@ const ROLE_LABEL: Record<string, string> = {
   'research-outcome': 'research outcome',
   'monitor-setup': 'monitor setup',
   'monitor-run': 'monitor run',
+  'deploy-inspect': 'deploy inspection',
+  'deploy-notes': 'release notes',
   'pr-assess': 'PR assessment',
   worktree: 'worktree',
   tour: 'tour build',

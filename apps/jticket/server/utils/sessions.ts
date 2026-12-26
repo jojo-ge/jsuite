@@ -41,6 +41,8 @@ export type SessionRole =
   | 'research-outcome' // a research project's Produce outcome (researchOutcome.ts)
   | 'monitor-setup' // a codebase monitor's setup or discovery session (monitorSessions.ts)
   | 'monitor-run' // one run of a codebase's monitor — its project is the run's record
+  | 'deploy-inspect' // the inspection of a deploy marked as gone out (deploySessions.ts)
+  | 'deploy-notes' // that deploy's release notes
   | 'other'
 
 export interface SessionRecord {
@@ -101,7 +103,7 @@ export function saveSessions(sessions: SessionRecord[]): void {
   writeFileSync(SESSIONS_FILE, JSON.stringify({ sessions }, null, 2) + '\n', 'utf8')
 }
 
-const ROLES: SessionRole[] = ['implement', 'research', 'batch', 'orchestrate', 'merge', 'slice-report', 'outcome-report', 'runplan-build', 'ticketplan-build', 'plan-ready', 'pr-assess', 'worktree', 'tour', 'review', 'arch-review', 'review-triage', 'review-consensus', 'retro', 'research-outcome', 'monitor-setup', 'monitor-run', 'other']
+const ROLES: SessionRole[] = ['implement', 'research', 'batch', 'orchestrate', 'merge', 'slice-report', 'outcome-report', 'runplan-build', 'ticketplan-build', 'plan-ready', 'pr-assess', 'worktree', 'tour', 'review', 'arch-review', 'review-triage', 'review-consensus', 'retro', 'research-outcome', 'monitor-setup', 'monitor-run', 'deploy-inspect', 'deploy-notes', 'other']
 
 function coerceSession(raw: any): SessionRecord | null {
   if (!raw || typeof raw.id !== 'string' || !raw.id) return null

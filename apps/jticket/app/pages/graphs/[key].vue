@@ -253,7 +253,7 @@ const nodeModal = ref({ open: false, kind: 'existing' as 'existing' | 'proposed'
 const inAGraph = computed(() => new Set([...(listData.value ?? []), ...(graph.value ? [graph.value] : [])].flatMap((g) => g.nodes.map((n) => n.projectId)).filter(Boolean)))
 const projectItems = computed(() =>
   (selectedPath.value ? scopedProjects.value : projects.value)
-    .filter((p) => !inAGraph.value.has(p.id) && p.mode !== 'todo' && !isBacklogItem(p) && !isReviewNodeMode(p.mode))
+    .filter((p) => !inAGraph.value.has(p.id) && p.mode !== 'todo' && !isBacklogItem(p) && !isReviewNodeMode(p.mode) && !p.standing && p.mode !== 'predeploy')
     .map((p) => ({ label: `${p.key} · ${p.title}`, value: p.id })),
 )
 const afterItems = computed(() => (graph.value?.nodes ?? []).map((n) => ({ label: n.project ? `${n.project.key} · ${n.title}` : n.title, value: n.id })))

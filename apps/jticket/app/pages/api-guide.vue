@@ -133,6 +133,13 @@ const endpoints = [
   { m: 'GET', p: '/api/retros?repo=|project=', d: "The codebase's retro backlog: open findings (&all=1 every one, &status=open|filed|fixed|dismissed), most-seen first, each with status, projects and ticketNow → {repo, findings, counts}" },
   { m: 'POST', p: '/api/retros/:id/ticket', d: 'File as ticket {project, agency?} — a retro:finding task on a project of its codebase; finishing it marks the finding fixed. 409 for a record-only project, while filed, or once fixed' },
   { m: 'PATCH', p: '/api/retros/:id', d: 'Dismiss or restore {dismissed: bool}; 409 while filed' },
+  { m: 'GET', p: '/api/gate-health?repo=|project=', d: "Gate health: the codebase's gate issues (GI-n) — flaky tests, timeouts, infrastructure failures, tests a monitor found failing, and the derived figures over their line — unsolved first, then most sightings in 14 days, then reruns (&all=1 every one, &status=open|filed|fixed|dismissed, &counts=1 only the counts) → {repo, issues, counts: {open, filed, fixed, dismissed, unsolved}, lastPass, thresholds}; unless &figures=0 also the figures (&days=7|14|30, default 14) — gates, runs, sessions, sweeps" },
+  { m: 'GET', p: '/api/gate-health/figures?repo=&days=', d: 'The figures alone: a row per gate (runs, passed, failed, unknown, redRate, medianMs, p90Ms, whole, filtered, totalMinutes, minutesPerTicket, wasted, lateCatches, causes) and the last 50 gate runs joined to the lock history' },
+  { m: 'POST', p: '/api/gate-health/issues', d: 'Report a gate issue {ticket|project|repo, kind?: flake|timeout|infra, gate?: test|e2e|lint|typecheck|guards|build, file, test?, suite?, error?, reruns?, command?, scope?: whole|filtered, source?, monitorRun?, at?, session?} — the same test again is a sighting on its entry; the machine\'s load is stamped on it → {issue, sighting, existed, duplicate, message}. 400, storing nothing, for no known codebase, an unknown kind or gate, or a flake with no file. `jt flake` is this call' },
+  { m: 'POST', p: '/api/gate-health/issues/fixed', d: 'A session fixed a listed issue inline {issue?: GI-n | ticket|project|repo + file, test?, pr?, note?} → {fixed, already?, issue, message}; one matching nothing answers fixed: false and stores nothing; 409 for a derived issue. `jt flake fixed` is this call' },
+  { m: 'PATCH', p: '/api/gate-health/issues/:id', d: 'Dismiss or restore {dismissed: bool}; 409 while filed or once fixed. A dismissed issue still gains sightings and stays out of the unsolved count' },
+  { m: 'POST', p: '/api/gate-health/issues/:id/ticket', d: 'File as ticket {project, agency?} — a bug labelled gate:issue with the test, file, gate and latest errors; finishing it marks the issue fixed. 409 for a record-only, research or done project, while filed, or once fixed' },
+  { m: 'POST', p: '/api/gate-health/passes', d: "A monitor run's pass over the suite {project: its monitor run, runs: [{outcome: passed|failed, failed?, ms?, note?}] (3 to 5), summary?} → {pass, notSeen}; a clean pass closes nothing — what it did not see reads 'not seen in the last pass'" },
   { m: 'GET', p: '/api/notifications', d: 'System notification settings {enabled, sound, kinds: {started, finished, waiting, claude, run}}, whether this jTicket sends any (off = why not) and the notifier app\'s state' },
   { m: 'PUT', p: '/api/notifications', d: 'Change them {enabled?, sound?, kinds?} — whatever is left out stays' },
   { m: 'POST', p: '/api/notifications/test', d: 'Send one test notification now → {ok, via: app|osascript|none, why}' },
@@ -228,14 +235,25 @@ curl -s -X PATCH http://localhost:43000/api/tickets/TICK-31 \\
   -H 'content-type: application/json' \\
   -d '{ "status": "done", "resolution": "Chose X because…" }'`
 
-const predeployExample = `# A predeploy board: one suspected bug per ticket
-curl -s http://localhost:43000/api/projects \\
-  -H 'content-type: application/json' \\
-  -d '{ "title": "Predeploy — 4.2 release", "repo": "~/code/my-repo", "mode": "predeploy" }'
+const deploysExample = `# A codebase's two standing projects: get-or-create, never done
+curl -s http://localhost:43000/api/projects/standing \\
+  -H 'content-type: application/json' -d '{ "repo": "~/code/my-repo" }' | jq '{pre: .predeploy.key, post: .postdeploy.key}'
 
-# Its tickets dispatch /jreproduce, and come back carrying the verdict
-curl -s 'http://localhost:43000/api/tickets?projectId=PROJ-9' | jq '.[] | {key, title, status, labels}'
-curl -s 'http://localhost:43000/api/tickets?label=predeploy:reproduced' | jq '.[].key'`
+# The audit's door: open the deploy being audited before sweeping (409 while one is unanswered or tickets are due)
+curl -s http://localhost:43000/api/deploys \\
+  -H 'content-type: application/json' -d '{ "repo": "~/code/my-repo", "head": "b7d04e2", "base": "3f2a91c" }' | jq .deploy.key
+
+# A suspected bug into Pre-deploy: 'reproduce' makes its hand-off /jreproduce
+curl -s http://localhost:43000/api/tickets \\
+  -H 'content-type: application/json' \\
+  -d '{ "project": "PROJ-8", "title": "Cart total ignores the coupon", "type": "bug", "labels": ["afk", "reproduce"] }'
+
+# The answer: it went out. Post-deploy's open tickets become due; the inspection and release notes start
+curl -s http://localhost:43000/api/deploys/DEP-4/mark \\
+  -H 'content-type: application/json' -d '{ "deployed": true }' | jq '{due: [.due[].key], inspection, releaseNotes}'
+
+# Where the codebase stands
+curl -s 'http://localhost:43000/api/deploys?repo=~/code/my-repo' | jq '{pending, live, gate}'`
 
 const streamExample = `# Follow the tracker: one message whenever the store changes
 curl -N http://localhost:43000/api/stream
@@ -529,20 +547,27 @@ const methodColor: Record<string, string> = {
 
       <section>
         <h2 class="mb-2 flex items-center gap-2 text-base font-semibold">
-          <UIcon name="i-lucide-bug" class="size-4 text-primary" />Predeploy mode
+          <UIcon name="i-lucide-rocket" class="size-4 text-primary" />Deploys
         </h2>
         <p class="mb-3 text-sm text-muted">
-          Set a project's <code>mode</code> to <code>predeploy</code> and its tickets are
-          <strong>suspected bugs standing between a codebase and a deploy</strong> — one report per
-          ticket, its <code>description</code> written by whoever saw it. A ticket's herdr hand-off
-          fires <code>/jreproduce</code> instead of <code>/jimplement</code>: the agent reproduces the
-          bug in a throwaway git worktree as a <strong>failing test</strong>, writes that test verbatim
-          into the <code>resolution</code> with its verdict and a blocks-the-deploy call, appends a
-          <code>predeploy:&lt;reproduced|flaky|not-reproduced|already-fixed|invalid|unclear|blocked&gt;</code>
-          label, and tears the worktree down. It never fixes anything — no branch, no PR; the
-          resolution is the hand-off to whoever writes the fix.
+          Every codebase has two <strong>standing projects</strong>: <strong>Pre-deploy</strong> (what must be settled
+          before the next deploy) and <strong>Post-deploy</strong> (what waits until after it). They are build projects
+          marked <code>standing</code>, made by <code>POST /api/projects/standing</code>, and never done. A ticket
+          labelled <code>reproduce</code> fires <code>/jreproduce</code> instead of <code>/jimplement</code>: the agent
+          proves the suspected bug in a throwaway worktree as a <strong>failing test</strong> and never fixes it — a bug
+          it proves stays open as the fix ticket, labelled
+          <code>predeploy:&lt;reproduced|flaky&gt;</code>; the rest close with their verdict.
         </p>
-        <pre class="overflow-x-auto rounded-lg bg-elevated p-4 text-xs leading-relaxed"><code>{{ predeployExample }}</code></pre>
+        <p class="mb-3 text-sm text-muted">
+          A <strong>deploy</strong> (<code>DEP-n</code>) is one audited window, <code>base</code> to <code>head</code>.
+          The codebase's audit opens it with <code>POST /api/deploys</code> and is refused (409) while the last one has
+          no answer, or while post-deploy tickets <strong>due</strong> from a deploy that went out are still open. You
+          answer it with <code>POST /api/deploys/:key/mark</code>. One that went out makes Post-deploy's open tickets
+          due, and starts a read-only <strong>inspection</strong> and the <strong>release notes</strong> (a doc tagged
+          <code>release-notes</code>, written from <code>GET /api/deploys/:key/changes</code>).
+          <code>"mode": "predeploy"</code> on a new project is retired (400).
+        </p>
+        <pre class="overflow-x-auto rounded-lg bg-elevated p-4 text-xs leading-relaxed"><code>{{ deploysExample }}</code></pre>
       </section>
     </UContainer>
   </div>

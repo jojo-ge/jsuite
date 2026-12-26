@@ -6,7 +6,12 @@
 // spec and ticket plan before its builds run. Monitor (mode 'monitor') is one
 // run of a codebase's monitor — what it found. Research (mode 'research') is
 // research questions ending in an outcome the operator chose. Backlog (mode
-// 'backlog') is something to do, written down before it has a type. Only the
+// 'backlog') is something to do, written down before it has a type. A
+// codebase's two standing projects — builds carrying `standing`
+// (app/utils/deploys.ts) — read **Pre-deploy** and **Post-deploy**, and an
+// older per-audit project (mode 'predeploy', retired) reads **Audit board**;
+// pass the project, not just its mode, wherever those two should be told
+// from a build. Only the
 // wording is here: the stored modes, the API and what each mode does keep their names, so nothing on disk or on the wire changed
 // when 'standard' started reading "Build" and 'prreview' "Review".
 //
@@ -17,7 +22,9 @@ const PROJECT_TYPE_LABEL: Record<string, string> = {
   standard: 'Build',
   plan: 'Plan',
   todo: 'TODO list',
-  predeploy: 'Predeploy',
+  predeploy: 'Audit board',
+  'standing:predeploy': 'Pre-deploy',
+  'standing:postdeploy': 'Post-deploy',
   prreview: 'Review',
   planreview: 'Plan review',
   monitor: 'Monitor',
@@ -25,16 +32,26 @@ const PROJECT_TYPE_LABEL: Record<string, string> = {
   backlog: 'Backlog',
 }
 
+/** A project's mode, or the project itself — which also says whether it is one of its codebase's standing two. */
+export type ProjectTyped = string | null | undefined | { mode?: string | null; standing?: string | null }
+
+function typeKey(of: ProjectTyped): string {
+  if (!of || typeof of === 'string') return of ?? ''
+  return of.standing === 'predeploy' || of.standing === 'postdeploy' ? `standing:${of.standing}` : (of.mode ?? '')
+}
+
 /** A badge or option label: "Build", "Review", "Plan"… An unknown mode reads as Build, as the store coerces it to 'standard'. */
-export function projectTypeLabel(mode: string | null | undefined): string {
-  return PROJECT_TYPE_LABEL[mode ?? ''] ?? PROJECT_TYPE_LABEL.standard!
+export function projectTypeLabel(of: ProjectTyped): string {
+  return PROJECT_TYPE_LABEL[typeKey(of)] ?? PROJECT_TYPE_LABEL.standard!
 }
 
 const PROJECT_TYPE_NOUN: Record<string, string> = {
   standard: 'build',
   plan: 'plan',
   todo: 'TODO',
-  predeploy: 'predeploy',
+  predeploy: 'audit board',
+  'standing:predeploy': 'pre-deploy',
+  'standing:postdeploy': 'post-deploy',
   prreview: 'review',
   planreview: 'plan review',
   monitor: 'monitor',
@@ -43,6 +60,6 @@ const PROJECT_TYPE_NOUN: Record<string, string> = {
 }
 
 /** The type mid-sentence: "this is a review project", "auto mode drives build projects". */
-export function projectTypeNoun(mode: string | null | undefined): string {
-  return PROJECT_TYPE_NOUN[mode ?? ''] ?? PROJECT_TYPE_NOUN.standard!
+export function projectTypeNoun(of: ProjectTyped): string {
+  return PROJECT_TYPE_NOUN[typeKey(of)] ?? PROJECT_TYPE_NOUN.standard!
 }

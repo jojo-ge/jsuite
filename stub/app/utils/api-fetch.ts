@@ -57,8 +57,7 @@ export function installApiFetch(): GlobalFetch {
 /**
  * Swap the instance {@link apiFetch} forwards to, and return the one it
  * replaced. Specs only: the frontend suite stubs the API through it and puts
- * the original back after each test. Kept for that suite, which no spec of
- * the stub's uses yet.
+ * the original back after each test (`test/nuxt/stub-api-fetch.ts`).
  */
 export function replaceApiFetchInstance(next: GlobalFetch | null): GlobalFetch | null {
   const previous = installed
