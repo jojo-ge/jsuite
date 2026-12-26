@@ -7,10 +7,21 @@
 // dependencies and no import from jTicket or from stub/ (DOC-305): stub/ holds
 // only what is copied into an app.
 //
-// bin/stub.mjs is the command; everything it writes itself goes through
-// copyStub, writeAppFile, writeEnv and gitInit, and every check runs before the
-// first of them. The start step's writes after those — node_modules, `.env`'s
-// derived values, the stack — are the app's own runner's.
+// bin/stub.mjs is the command, and every check runs before its first write.
+// Everything it writes itself goes through the functions named here, in the
+// order a run reaches them:
+//   - writeNote: the note, written first, right after the checks and before
+//     the copy, then again as each step finishes;
+//   - the write steps: copyStub, writeAppFile, writeEnv and gitInit, which
+//     also puts the note's line in the repo's own exclude file (excludeNote);
+//   - stageAll: the index, staged for the smoke test's guards and again for
+//     the commit;
+//   - firstCommit: the first commit;
+//   - removeNote: the note, and its line in the exclude file (unexcludeNote),
+//     once the run has finished.
+// The start step's writes between those — node_modules, `.env`'s derived
+// values, the stack — the smoke test's and the jTicket step's are the app's
+// own runner's.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'

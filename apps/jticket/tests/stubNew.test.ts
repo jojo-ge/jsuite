@@ -196,6 +196,31 @@ function lineHits(dir: string, files: string[], isHit: (file: string, line: stri
   )
 }
 
+describe('the wizard\'s header names every write it makes itself', () => {
+  // TICK-1924. The header of bin/lib/stub.mjs is where a reader checks the
+  // "every check before the first write" rule, so it names each function that
+  // writes: to the target's files, to its index, or a commit.
+  const source = readFileSync(join(ROOT, 'bin', 'lib', 'stub.mjs'), 'utf8')
+  const header = source.slice(0, source.indexOf('\nimport '))
+  const WRITES = /\bfs\.(?:writeFileSync|mkdirSync|symlinkSync|chmodSync|rmSync|unlinkSync|renameSync|cpSync|copyFileSync|appendFileSync)\(|\['(?:init|add|rm|commit)'/
+  /** Each function of the module, by name, with its body: the source from its line to the next function's. */
+  const functions = [...source.matchAll(/^(?:export )?(?:async )?function (\w+)\(/gm)].map((m, i, all) => ({ name: m[1]!, body: source.slice(m.index, all[i + 1]?.index) }))
+
+  it('names each function that writes a file, the index or a commit, the note\'s first', () => {
+    const writers = functions.filter(({ body }) => WRITES.test(body)).map(({ name }) => name)
+    expect(writers).toEqual(expect.arrayContaining(['writeNote', 'copyStub', 'writeAppFile', 'writeEnv', 'gitInit', 'stageAll', 'firstCommit', 'removeNote']))
+    for (const name of writers) expect(header, name).toMatch(new RegExp(`\\b${name}\\b`))
+    // The note is written before the copy, and the header says so in that order.
+    expect(header.indexOf('writeNote')).toBeLessThan(header.indexOf('copyStub'))
+  })
+
+  it('catches a write function the header leaves out', () => {
+    expect(WRITES.test('function x(target) {\n  fs.writeFileSync(target, \'\')\n}')).toBe(true)
+    expect(WRITES.test('function x(target) {\n  git(target, [\'add\', \'-A\'])\n}')).toBe(true)
+    expect(WRITES.test('function x(target) {\n  return fs.readFileSync(target, \'utf8\')\n}')).toBe(false)
+  })
+})
+
 describe('the stub names nothing of jSuite\'s neighbours', () => {
   // TICK-1646: every app `jsuite stub new` makes is a copy of stub/, so nothing
   // in it may name tnt or trythings — refusing those names is the wizard's job.
