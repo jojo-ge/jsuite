@@ -1,5 +1,5 @@
 // How a stack command ends: `runCommand` in stack-commands.ts, the one copy of
-// the refusal line and the exit-code policy that `slot`, `nuke` and every
+// the refusal line and the exit-code policy that `slot`, `up`, `nuke` and every
 // `wt-*` command end through. Written once, a change to it (multi-line messages, a
 // new code) reaches every command; the scan below keeps a command from
 // growing a catch of its own again.
