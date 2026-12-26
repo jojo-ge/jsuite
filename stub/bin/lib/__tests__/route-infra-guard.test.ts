@@ -111,9 +111,12 @@ describe('assertNoRouteInfra', () => {
     expect(() => assertNoRouteInfra(repo.dir(), [file])).toThrow(/index\.post\.ts:\d+ — requestClock\(/)
   })
 
-  it('reads the five note routes in the real tree, and finds nothing built in them', () => {
+  it('reads the note routes the stub ships in the real tree, and finds nothing built in them', () => {
     const files = listRepoFiles(repoRoot, ['server/routes'])
-    expect(files.filter(isRouteInfraScanned).filter(file => file.startsWith('server/routes/api/notes/'))).toHaveLength(5)
+    // By name, not by count: an app's own new note route is one more file read, not a red gate.
+    const shipped = ['index.get.ts', 'index.post.ts', '[id].get.ts', '[id].patch.ts', '[id].delete.ts']
+      .map(name => `server/routes/api/notes/${name}`)
+    expect(files.filter(isRouteInfraScanned)).toEqual(expect.arrayContaining(shipped))
     expect(checkLineRegister(collectRouteInfra(repoRoot, files), ROUTE_INFRA_REGISTER)).toEqual({ unregistered: [], stale: [] })
   })
 })

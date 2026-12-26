@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -42,6 +42,11 @@ import {
   registeredAppNames,
   registeredUnder,
   releaseLock,
+  SETUP_CALLS_ARGV,
+  SETUP_CALLS_TIMEOUT_MS,
+  setupCallsOf,
+  setupProblems,
+  SLOT_VAR,
   runArgv,
   remainsOf,
   removeApp,
@@ -164,7 +169,7 @@ describe('--only', () => {
   it('is the full level when it is not given: every suite of the app\'s sweep, by --all, and every check of the test\'s own', () => {
     for (const value of [undefined, '', ' , ']) {
       const level = parseOnly(value)
-      expect(level).toEqual({ full: true, suites: [...SUITES], checks: ['slots', 'fleet'] })
+      expect(level).toEqual({ full: true, suites: [...SUITES], checks: ['slots', 'fleet', 'jticket'] })
       expect(sweepArgs(levelOf(value))).toEqual(['verification-sweep', '--all'])
     }
   })
@@ -184,7 +189,7 @@ describe('--only', () => {
   })
 
   it('selects the slots check by its name, alone or beside suites of the sweep', () => {
-    expect(CHECKS).toEqual(['slots', 'fleet'])
+    expect(CHECKS).toEqual(['slots', 'fleet', 'jticket'])
     const alone = levelOf('slots')
     expect(alone).toEqual({ full: false, suites: [], checks: ['slots'] })
     // Alone it runs no sweep, and starts the app container alone: slot 1 and the sandbox make stacks of their own.
@@ -207,6 +212,15 @@ describe('--only', () => {
     expect(levelOf('fleet,slots')).toEqual({ full: false, suites: [], checks: ['slots', 'fleet'] })
     expect(levelOf('unit, fleet')).toEqual({ full: false, suites: ['unit'], checks: ['fleet'] })
     expect(levelOf('').checks).toContain('fleet')
+  })
+
+  it('selects the jticket check by its name, alone or beside others', () => {
+    const alone = levelOf('jticket')
+    expect(alone).toEqual({ full: false, suites: [], checks: ['jticket'] })
+    expect(sweeps(alone)).toBe(false)
+    expect(wholeStack(alone)).toBe(false)
+    expect(levelOf('jticket,fleet,unit')).toEqual({ full: false, suites: ['unit'], checks: ['fleet', 'jticket'] })
+    expect(levelOf('').checks).toContain('jticket')
   })
 
   it('is named in jSuite\'s CLAUDE.md gate rule, every suite and check of it', () => {
@@ -336,11 +350,7 @@ describe('the fleet check', () => {
     expect(() => fleetSteps('../x')).toThrow(/refusing/)
   })
 
-  it('runs the commands a made app\'s Fleet record names, as the stub states them', () => {
-    const fleet = readFileSync(join(CHECKOUT, 'stub', 'bin', 'fleet.ts'), 'utf8')
-    expect(fleet).toContain(`"state": ${JSON.stringify(FLEET_STATE_ARGV).replaceAll(',', ', ')}`)
-    const locksReader = readFileSync(join(CHECKOUT, 'stub', 'bin', 'fleet-locks.mjs'), 'utf8')
-    expect(locksReader).toContain(`//   ${FLEET_LOCKS_ARGV.join(' ')}\n`)
+  it('finds the slot\'s folder where the stub puts it', () => {
     const slot = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'slot.ts'), 'utf8')
     expect(slot).toContain('path.join(path.resolve(mainRoot), WORKTREES_DIR, slotDirName(n))')
   })
@@ -423,6 +433,159 @@ describe('the fleet check', () => {
     expect(await registeredUnder('http://localhost:43000', '/code/elsewhere', get)).toEqual([])
     expect(await registeredUnder('http://localhost:1', '/x', (async () => { throw new Error('ECONNREFUSED') }) as typeof fetch)).toBeNull()
   })
+})
+
+describe('the jticket check', () => {
+  /** A guide as the stub's is laid out: a section before, the "Project variables" section naming the slot variable, a section after, and its sources. */
+  const GUIDE = [
+    '# Worktree guide',
+    '',
+    '## The three forms',
+    '',
+    'A slot only when the project\'s variable gives it one (Project variables, below).',
+    '',
+    '## Project variables',
+    '',
+    `One variable, \`${SLOT_VAR}\`, names the checkout that is the project's home.`,
+    '',
+    '### `1` to `4`',
+    '',
+    'Slot n.',
+    '',
+    '## Sources',
+    '',
+    '- `bin/slot.ts`',
+    '',
+  ].join('\n')
+  /** An app with the files the calls below list. */
+  function app(files: string[] = ['docs/worktree-guide.md', 'bin/slot.ts', 'bin/fleet.ts', 'bin/fleet-locks.mjs', 'app.json']) {
+    const dir = tempDir()
+    for (const file of files) {
+      mkdirSync(join(dir, file, '..'), { recursive: true })
+      writeFileSync(join(dir, file), `${file}\n`)
+    }
+    return dir
+  }
+  /** The calls as the stub's setupCalls builds them, cut down to what the check reads. */
+  function calls(edit: { guide?: (body: Record<string, any>) => void, fleet?: (body: Record<string, any>) => void } = {}) {
+    const guide: Record<string, any> = { body: GUIDE, sources: ['docs/worktree-guide.md', 'bin/slot.ts'], verified: true, author: 'jstab jticket-setup' }
+    const fleet: Record<string, any> = {
+      state: ['node_modules/.bin/tsx', 'bin/fleet.ts', 'state'],
+      run: ['node_modules/.bin/tsx', 'bin/fleet.ts', 'run', '{env}', '{action}', '{params}'],
+      locks: ['node', 'bin/fleet-locks.mjs'],
+      sources: ['app.json', 'bin/fleet-locks.mjs', 'bin/fleet.ts'],
+      verified: true,
+    }
+    edit.guide?.(guide)
+    edit.fleet?.(fleet)
+    return [
+      { step: 'codebase', method: 'POST', path: '/api/repos', body: { path: '/x' } },
+      { step: 'worktree guide', method: 'PUT', path: '/api/repos/worktree?repo=x', body: guide },
+      { step: 'Fleet record', method: 'PUT', path: '/api/fleet/record?repo=x', body: fleet },
+    ]
+  }
+  const ran = (stdout: string, over: Partial<{ status: number | null, stderr: string, error: string }> = {}) =>
+    ({ argv: SETUP_CALLS_ARGV, status: 0, stdout, stderr: '', ...over })
+
+  it('finds nothing wrong with a guide whose "Project variables" section names the slot variable, and sources the app holds', () => {
+    expect(setupProblems(calls(), app())).toEqual([])
+  })
+
+  it('fails when the guide or the Fleet record lists a source the app has no file at', () => {
+    const dir = app(['docs/worktree-guide.md', 'bin/fleet.ts', 'app.json'])
+    expect(setupProblems(calls(), dir)).toEqual([
+      'the guide lists bin/slot.ts as a source, and the app has no such file (or cannot read it)',
+      'the Fleet record lists bin/fleet-locks.mjs as a source, and the app has no such file (or cannot read it)',
+    ])
+    // A directory is no file either: jTicket hashes it as it does a missing one.
+    expect(setupProblems(calls({ guide: (g) => { g.sources.push('bin') } }), app())).toEqual(['the guide lists bin as a source, and the app has no such file (or cannot read it)'])
+  })
+
+  it('fails when the "Project variables" heading is reworded, though guideSlotVar still finds the name in the whole guide', () => {
+    const reworded = calls({ guide: (g) => { g.body = g.body.replace('## Project variables', '## The project\'s settings') } })
+    expect(setupProblems(reworded, app())).toEqual([
+      'the guide has no "Project variables" heading jTicket\'s guideVarsSection finds: jTicket reads the slot variable off the whole guide instead',
+    ])
+    // Any heading level or wording that still names it is the section.
+    expect(setupProblems(calls({ guide: (g) => { g.body = g.body.replace('## Project variables', '### The project variables') } }), app())).toEqual([])
+  })
+
+  it('fails unless guideSlotVar answers slot_environment, from the section', () => {
+    const renamed = calls({ guide: (g) => { g.body = g.body.replace(`\`${SLOT_VAR}\``, '`slot_env`') } })
+    expect(setupProblems(renamed, app())).toEqual([
+      'jTicket\'s guideSlotVar reads `slot_env` off the guide, not `slot_environment`',
+      'the guide\'s "Project variables" section names `slot_env`, not `slot_environment`',
+    ])
+    const gone = calls({ guide: (g) => { g.body = g.body.replace(`\`${SLOT_VAR}\``, 'slot_environment') } })
+    expect(setupProblems(gone, app())).toEqual([
+      'jTicket\'s guideSlotVar reads no slot variable off the guide, not `slot_environment`',
+      'the guide\'s "Project variables" section names no slot variable, not `slot_environment`',
+    ])
+    // Named only outside the section: the whole guide answers, the section does not.
+    const outside = calls({ guide: (g) => { g.body = g.body.replace(`\`${SLOT_VAR}\``, 'it').replace('## The three forms', `## The three forms\n\nSee \`${SLOT_VAR}\`.`) } })
+    expect(setupProblems(outside, app())).toEqual(['the guide\'s "Project variables" section names no slot variable, not `slot_environment`'])
+  })
+
+  it('fails when jTicket\'s buildGuide or buildFleetRecord refuses what the app sends, or it sends neither', () => {
+    expect(setupProblems(calls({ guide: (g) => { g.body = '' } }), app())).toEqual([expect.stringMatching(/^jTicket's buildGuide refuses the guide: body is required/)])
+    expect(setupProblems(calls({ fleet: (f) => { f.sources = ['../outside'] } }), app())).toEqual([expect.stringMatching(/^jTicket's buildFleetRecord refuses the Fleet record: source is not a file inside the repo/)])
+    expect(setupProblems(calls({ fleet: (f) => { delete f.state } }), app())).toEqual([expect.stringMatching(/^jTicket's buildFleetRecord refuses the Fleet record/)])
+    expect(setupProblems(calls().slice(0, 1), app())).toEqual(['jticket-setup sends no worktree guide', 'jticket-setup sends no Fleet record'])
+  })
+
+  it('fails when the Fleet record\'s state or locks command is not the one the fleet check runs', () => {
+    // The fixture's record is the one the check runs, so the commands are held to the record, not to a comment.
+    expect(calls()[2]!.body.state).toEqual([...FLEET_STATE_ARGV])
+    expect(calls()[2]!.body.locks).toEqual([...FLEET_LOCKS_ARGV])
+    expect(setupProblems(calls({ fleet: (f) => { f.state = ['./app', 'fleet', 'state'] } }), app())).toEqual([
+      'the Fleet record\'s state command is `./app fleet state`, and the fleet check runs `node_modules/.bin/tsx bin/fleet.ts state`',
+    ])
+    expect(setupProblems(calls({ fleet: (f) => { f.locks = ['node', 'bin/locks.mjs'] } }), app())).toEqual([
+      'the Fleet record\'s locks command is `node bin/locks.mjs`, and the fleet check runs `node bin/fleet-locks.mjs`',
+    ])
+    // One argument more or fewer is another command too.
+    expect(setupProblems(calls({ fleet: (f) => { f.state = [...f.state, '--json'] } }), app())).toEqual([
+      expect.stringMatching(/^the Fleet record's state command is `node_modules\/\.bin\/tsx bin\/fleet\.ts state --json`/),
+    ])
+    // No locks command is a record jTicket accepts ("none watched"), and not the one the fleet check runs.
+    expect(setupProblems(calls({ fleet: (f) => { f.locks = [] } }), app())).toEqual([
+      'the Fleet record\'s locks command is ``, and the fleet check runs `node bin/fleet-locks.mjs`',
+    ])
+  })
+
+  it('reads the calls off the app\'s `jticket-setup --print`, and fails when it fails or prints something else', () => {
+    expect(setupCallsOf(ran(JSON.stringify(calls())))).toEqual({ ok: true, value: calls() })
+    expect(setupCallsOf(ran(`${JSON.stringify(calls())}\n`))).toEqual({ ok: true, value: calls() })
+    expect(setupCallsOf(ran('', { status: 1, stderr: 'jticket-setup: no worktree guide at docs/worktree-guide.md' }))).toEqual({ ok: false, error: '`node_modules/.bin/tsx bin/jticket-setup.ts --print` exited 1: jticket-setup: no worktree guide at docs/worktree-guide.md' })
+    expect(setupCallsOf(ran('', { status: null, error: 'spawn ENOENT' }))).toEqual({ ok: false, error: expect.stringMatching(/could not run \(spawn ENOENT\)/) })
+    expect(setupCallsOf(ran('a banner'))).toEqual({ ok: false, error: expect.stringMatching(/printed no JSON/) })
+    expect(setupCallsOf(ran('{"calls": []}'))).toEqual({ ok: false, error: expect.stringMatching(/printed no list of calls/) })
+  })
+
+  it('runs the app\'s own command, with tsx from the app\'s root as the Fleet record\'s commands are, and asks it only to print', () => {
+    // A command and its output, as the fleet check rests on: no module of the app is imported, and no source text of it is read.
+    expect(SETUP_CALLS_ARGV).toEqual(['node_modules/.bin/tsx', 'bin/jticket-setup.ts', '--print'])
+    expect(SETUP_CALLS_ARGV.slice(0, 2)).toEqual([FLEET_STATE_ARGV[0], 'bin/jticket-setup.ts'])
+  })
+
+  it('runs as jTicket\'s reader of the app would: the command, run from the app\'s root with --print, and its stdout read', () => {
+    const dir = app()
+    mkdirSync(join(dir, 'node_modules', '.bin'), { recursive: true })
+    // pnpm's shim runs `$basedir/../tsx/dist/cli.mjs`: the package goes beside it.
+    symlinkSync(join(JTICKET, 'node_modules', '.bin', 'tsx'), join(dir, 'node_modules', '.bin', 'tsx'))
+    symlinkSync(realpathSync(join(JTICKET, 'node_modules', 'tsx')), join(dir, 'node_modules', 'tsx'))
+    // An app's command, wherever it keeps what builds the calls: with --print it prints them, a line of JSON, and without it this one fails.
+    writeFileSync(join(dir, 'bin', 'jticket-setup.ts'), [
+      `const calls: unknown[] = [{ step: 'worktree guide', method: 'PUT', path: '/x', body: { root: process.cwd(), args: process.argv.slice(2) } }]`,
+      `if (process.argv[2] !== '--print') process.exit(3)`,
+      `process.stdout.write(JSON.stringify(calls) + '\\n')`,
+      '',
+    ].join('\n'))
+    const read = setupCallsOf(runArgv(SETUP_CALLS_ARGV, dir, SETUP_CALLS_TIMEOUT_MS))
+    expect(read.ok ? read.value : read.error).toEqual([{ step: 'worktree guide', method: 'PUT', path: '/x', body: { root: realpathSync(dir), args: ['--print'] } }])
+    // The same command without the flag is not what the check runs: it would send.
+    expect(setupCallsOf(runArgv(SETUP_CALLS_ARGV.slice(0, 2), dir, SETUP_CALLS_TIMEOUT_MS))).toEqual({ ok: false, error: expect.stringMatching(/exited 3/) })
+  }, 60_000)
 })
 
 describe('the commit', () => {
@@ -906,6 +1069,7 @@ describe('the suite', () => {
     expect(suite).toContain('fleetLocksOf(runArgv(FLEET_LOCKS_ARGV, made!.dir, FLEET_LOCKS_TIMEOUT_MS))')
     expect(suite).toContain('fleetPlacesProblems(state.value, made!.dir)')
     expect(suite).toContain('registeredUnder(JTICKET_URL, made!.dir)')
+    expect(suite).toMatch(/fleet — [^\n]*\n(?:.*\n)*?.*'registers nothing in the live jTicket[^']*', expectNothingRegistered\)/)
     // The functions are jTicket's, imported, never restated.
     expect(helpers).toMatch(/^import \{ cleanFleetState, parseFleetOutput, type FleetEnvironment \} from '\.\.\/\.\.\/app\/utils\/fleet'$/m)
     expect(helpers).toMatch(/^import \{ cleanFleetLocks, type FleetLock \} from '\.\.\/\.\.\/app\/utils\/fleetLocks'$/m)
@@ -915,6 +1079,18 @@ describe('the suite', () => {
       expect(source).not.toMatch(/method: '(POST|PUT|PATCH|DELETE)'/)
       expect(source).not.toContain('/api/fleet')
     }
+  })
+
+  it('runs the jticket check after the fleet check, through the helpers, with jTicket\'s own readers', () => {
+    const at = (text: string) => suite.indexOf(text)
+    expect(at("describe.runIf(!!level?.checks.includes('jticket'))")).toBeGreaterThan(at("describe.runIf(!!level?.checks.includes('fleet'))"))
+    expect(suite).toContain('setupCallsOf(runArgv(SETUP_CALLS_ARGV, made!.dir, SETUP_CALLS_TIMEOUT_MS))')
+    expect(suite).toContain('setupProblems(calls.value, made!.dir)')
+    expect(suite.slice(at("describe.runIf(!!level?.checks.includes('jticket'))"))).toContain(', expectNothingRegistered)')
+    expect(helpers).toMatch(/^import \{ guideSlotVar, guideVarsSection \} from '\.\.\/\.\.\/app\/utils\/fleetSlots'$/m)
+    expect(helpers).toMatch(/^import \{ buildFleetRecord \} from '\.\.\/\.\.\/server\/utils\/fleet'$/m)
+    expect(helpers).toMatch(/^import \{ buildGuide \} from '\.\.\/\.\.\/server\/utils\/worktrees'$/m)
+    expect(helpers).not.toMatch(/function (guideSlotVar|guideVarsSection|buildGuide|buildFleetRecord|hashSource)\b/)
   })
 
   it('runs the app\'s own sweep at the level asked, and fails on its exit code', () => {

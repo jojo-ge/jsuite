@@ -16,10 +16,9 @@
  * has asked the human already.
  *
  * jTicket polls `state` every few seconds, so its Fleet record calls tsx
- * directly, from the main checkout's root, not through `./<app>`:
- *
- *   "state": ["node_modules/.bin/tsx", "bin/fleet.ts", "state"]
- *   "run":   ["node_modules/.bin/tsx", "bin/fleet.ts", "run", "{env}", "{action}", "{params}"]
+ * directly, from the main checkout's root, not through `./<app>`. The
+ * record's commands are written once, as data: `FLEET_COMMANDS` in
+ * bin/lib/jticket-setup.ts, which `jticket-setup` sends as they are.
  */
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'

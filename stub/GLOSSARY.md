@@ -31,6 +31,12 @@ A checkout cut for one task, with its own test database and no host ports,
 that borrows the stack of the checkout it was cut in.
 _Avoid_: slot
 
+**Host mirror**:
+A copy of a **sandbox**'s working tree beside it, with a host install of the
+branch's own lockfile, where its E2E runs when the home's install is not the
+branch's. It goes with the sandbox.
+_Avoid_: shadow checkout
+
 ## Checks
 
 **Suite**:

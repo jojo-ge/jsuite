@@ -11,7 +11,7 @@ import { listSandboxDirs, readSandboxes, sandboxHomes } from './slot-status.js'
 import { addWorktree, branchExists, checkoutStack, compose, confirmRemoval, gitKnowsWorktree, gitOut, homeEnvText, inApp, Refusal, refuseUnlessOrbStack, removeImages, removeWorktree, run, switchCheckout, takeDownStack, uncommitted } from './stack-commands.js'
 import { labelListArgs, runDocker } from './stack.js'
 import { banner, info, step, success, warn } from './ui.js'
-import { mergedCandidates, parseWorktreeList, sandboxDir, sandboxEnvText, sandboxProject, slugify, WT_COMPOSE_FILE } from './wt.js'
+import { hostMirrorDir, hostMirrorsRoot, mergedCandidates, parseWorktreeList, sandboxDir, sandboxEnvText, sandboxProject, slugify, WT_COMPOSE_FILE } from './wt.js'
 
 /**
  * Making, switching, syncing and removing sandboxes: what the `wt-*`
@@ -240,11 +240,36 @@ export interface DestroyOptions {
   unmarked?: boolean
 }
 
+/** The host mirrors under `home`'s `.worktrees/.host/`, by slug, sorted; none when there are none. */
+export function listHostMirrors(home: string): string[] {
+  const root = hostMirrorsRoot(home)
+  if (!fs.existsSync(root))
+    return []
+  return fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort()
+}
+
+/**
+ * Removes sandbox `slug`'s host mirror (wt.ts, `hostMirrorDir`), the copy of
+ * its tree `test-e2e` ran from with a host install of its own, and the
+ * `.host/` directory once it holds no other. Nothing when it has none.
+ */
+export function removeHostMirror(home: string, slug: string): void {
+  const mirror = hostMirrorDir(home, slug)
+  if (fs.existsSync(mirror)) {
+    step(`Removing the host mirror ${path.relative(home, mirror)}...`)
+    fs.rmSync(mirror, { recursive: true, force: true })
+  }
+  const root = hostMirrorsRoot(home)
+  if (fs.existsSync(root) && fs.readdirSync(root).length === 0)
+    fs.rmdirSync(root)
+}
+
 /**
  * Removes sandbox `slug` of `home`, in any state: its stack with its volumes
  * and image (by compose when its file is there, then by the project's label
  * for whatever compose could not reach, images included), its worktree (git's, or a directory
- * git no longer knows, and git's record of one whose directory is gone). The
+ * git no longer knows, and git's record of one whose directory is gone), and
+ * its host mirror, what a `test-e2e` run left on the host. The
  * branch is kept. Uncommitted work is refused unless `force`; with no "yes"
  * and no terminal it refuses too. Run from inside the sandbox, it steps out to
  * the home first, and says so: the shell's directory is gone after it.
@@ -255,11 +280,12 @@ export async function destroySandbox(home: string, slug: string, opts: DestroyOp
   const app = readAppFile(mainRoot)
   const dir = sandboxDir(home, slug)
   const s = sandboxStack(home, slug)
-  const known = fs.existsSync(dir) || gitKnowsWorktree(home, dir)
+  const mirror = hostMirrorDir(home, slug)
+  const known = fs.existsSync(dir) || gitKnowsWorktree(home, dir) || fs.existsSync(mirror)
   const docker = runDocker(labelListArgs('container', s.projectName), mainRoot).stdout.trim()
     || runDocker(labelListArgs('volume', s.projectName), mainRoot).stdout.trim()
   if (!known && !docker)
-    throw new Refusal(`there is no sandbox ${slug} in ${home}: no directory, no git worktree and no containers or volumes of ${s.projectName}. \`./${app.name} wt-list\` shows them.`, 2)
+    throw new Refusal(`there is no sandbox ${slug} in ${home}: no directory, no git worktree, no host mirror and no containers or volumes of ${s.projectName}. \`./${app.name} wt-list\` shows them.`, 2)
   const dirty = uncommitted(dir)
   if (dirty && !opts.force)
     throw new Refusal(`sandbox ${slug} has ${dirty} uncommitted change(s); nothing was removed. Commit them, or pass --force to lose them.`)
@@ -269,17 +295,18 @@ export async function destroySandbox(home: string, slug: string, opts: DestroyOp
   await confirmRemoval(!!opts.yes, {
     what: `removing sandbox ${slug}`,
     title: `Destroy sandbox ${slug}`,
-    warnings: [`This removes compose project ${s.projectName} with its volumes, and the worktree at ${dir}. The branch is kept.`],
+    warnings: [`This removes compose project ${s.projectName} with its volumes, the worktree at ${dir} and its host mirror. The branch is kept.`],
     question: `Destroy sandbox ${slug}?`,
   })
 
-  const inside = standsIn(dir, [process.cwd(), process.env.PWD])
+  const inside = standsIn(dir, [process.cwd(), process.env.PWD]) || standsIn(mirror, [process.cwd(), process.env.PWD])
   if (inside)
     process.chdir(home)
   const down = takeDownStack(s, mainRoot, { composeFile: path.join(dir, WT_COMPOSE_FILE), rmi: true, ...UNATTENDED })
   const left = removeImages(s.projectName, mainRoot)
+  removeHostMirror(home, slug)
   if (!removeWorktree(home, dir, { force: opts.force, ...UNATTENDED }))
-    throw new Refusal(`git worktree remove failed for sandbox ${slug}. Its stack and volumes are gone; pass --force to remove the directory.`)
+    throw new Refusal(`git worktree remove failed for sandbox ${slug}. Its stack, volumes and host mirror are gone; pass --force to remove the directory.`)
   if (down !== 0 || left !== 0)
     throw new Refusal(`sandbox ${slug}'s worktree is gone, but some of ${s.projectName} could not be removed; see above.`)
   success(`Sandbox ${slug} destroyed. Its branch is kept.`)
@@ -289,24 +316,28 @@ export async function destroySandbox(home: string, slug: string, opts: DestroyOp
 
 /**
  * Removes every one of `home`'s sandboxes (slot-status.ts, `readSandboxes`): each in any
- * state, its uncommitted work lost. Another home's sandboxes, the slots and
- * another app's projects are never touched.
+ * state, its uncommitted work lost, its host mirror with it. A host mirror
+ * whose sandbox is otherwise gone goes too. Another home's sandboxes, the
+ * slots and another app's projects are never touched.
  */
 export async function nukeSandboxes(home: string, opts: { yes?: boolean } = {}): Promise<number> {
   foreignDirLines(home).forEach(line => info(line))
   const sandboxes = await readSandboxes(home)
-  if (!sandboxes.length) {
+  const listed = new Set(sandboxes.map(sb => sb.slug))
+  const strayMirrors = listHostMirrors(home).filter(slug => !listed.has(slug))
+  if (!sandboxes.length && !strayMirrors.length) {
     success('No sandboxes here: nothing to remove.')
     return 0
   }
   await confirmRemoval(!!opts.yes, {
-    what: `removing ${sandboxes.length} sandbox(es)`,
+    what: `removing ${sandboxes.length} sandbox(es) and ${strayMirrors.length} lone host mirror(s)`,
     title: 'Nuke every sandbox here',
     warnings: [
       ...sandboxes.map(sb => `  ${sb.slug}  ${sb.project}  ${sb.dir ?? '(directory gone)'}`),
-      'This removes each one\'s stack with its volumes and its worktree, uncommitted work lost. Branches are kept.',
+      ...strayMirrors.map(slug => `  ${slug}  (a host mirror alone)  ${hostMirrorDir(home, slug)}`),
+      'This removes each one\'s stack with its volumes, its worktree and its host mirror, uncommitted work lost. Branches are kept.',
     ],
-    question: `Remove all ${sandboxes.length}?`,
+    question: `Remove all ${sandboxes.length}${strayMirrors.length ? `, and ${strayMirrors.length} lone host mirror(s)` : ''}?`,
   })
   let failed = 0
   for (const sb of sandboxes) {
@@ -318,6 +349,8 @@ export async function nukeSandboxes(home: string, opts: { yes?: boolean } = {}):
       failed++
     }
   }
+  for (const slug of strayMirrors)
+    removeHostMirror(home, slug)
   return failed ? 1 : 0
 }
 

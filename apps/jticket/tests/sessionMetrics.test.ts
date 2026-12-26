@@ -260,6 +260,9 @@ describe('verification', () => {
     // The sweep is a known runner without the codebase's rule too.
     expect(call('./tnt verification-sweep --only fe')).toMatchObject({ category: 'guards', rule: 'tnt-sweep', runner: 'tnt verification-sweep', scope: 'filtered' })
     expect(call('cd "$(tnt slot path 2)" && tnt verification-sweep > sweep.log 2>&1')).toMatchObject({ rule: 'tnt-sweep', scope: 'whole' })
+    // `--light` narrows a sweep to the changed files; `--all` is the whole thing.
+    expect(call('./tnt verification-sweep --light --since origin/master')).toMatchObject({ rule: 'tnt-sweep', scope: 'filtered' })
+    expect(call('./tnt verification-sweep --all')).toMatchObject({ rule: 'tnt-sweep', scope: 'whole' })
     expect(call('cd "$(tnt slot path 2)" && ls')).toBeNull()
   })
 

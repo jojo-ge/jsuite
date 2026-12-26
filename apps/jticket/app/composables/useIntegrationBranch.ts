@@ -30,12 +30,14 @@ export function useIntegrationBranch() {
   async function createBranch(projectId: string, branch?: string, base?: string, connect?: boolean): Promise<boolean> {
     creating.value = projectId
     try {
-      const res = await $fetch<{ branch: string; base: string; created: boolean; connect?: { dispatched: boolean; why: string; agent: string | null } }>(
+      const res = await $fetch<{ branch: string; base: string; created: boolean; pushed?: boolean; pushWhy?: string; connect?: { dispatched: boolean; why: string; agent: string | null } }>(
         `/api/projects/${projectId}/integration-branch`,
         { method: 'POST', body: { branch: branch?.trim() || undefined, base: base?.trim() || undefined, connect } },
       )
       const cutText = res.created
-        ? `Empty branch off ${res.base}, pushed to origin.`
+        ? res.pushed === false && res.pushWhy
+          ? `Empty branch off ${res.base}, not pushed: ${res.pushWhy}.`
+          : `Empty branch off ${res.base}, pushed to origin.`
         : 'The branch already existed — it is now this project’s.'
       toast.add({
         title: res.created ? `Cut ${res.branch}` : `Adopted ${res.branch}`,

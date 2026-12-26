@@ -152,6 +152,18 @@ export async function localBranchExists(path: string, branch: string): Promise<b
   return !!(out ?? '').trim()
 }
 
+/**
+ * Whether the repo has an `origin` remote to fetch from and push to. A
+ * generated app has none by decision (DOC-304), so "no origin" is a fact about
+ * a codebase, not a failed git call: a path that fetches from or pushes to
+ * origin asks here first when it has an answer for a codebase without one
+ * (the integration-branch cut does, integrationCut.ts).
+ */
+export async function hasOrigin(path: string): Promise<boolean> {
+  const out = await tryRun('git', ['remote', 'get-url', 'origin'], path)
+  return !!(out ?? '').trim()
+}
+
 export async function remoteBranchExists(path: string, branch: string): Promise<boolean> {
   const out = await tryRun('git', ['ls-remote', '--heads', 'origin', branch], path)
   return !!(out ?? '').trim()

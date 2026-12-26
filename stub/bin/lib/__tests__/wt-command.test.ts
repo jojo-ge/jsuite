@@ -760,6 +760,19 @@ describe('wt-merged', () => {
     expect(fs.existsSync(outside)).toBe(true)
   }, 40_000)
 
+  it('--remove removes a sandbox\'s host mirror with it, in the main checkout or a slot, and leaves the others\'', async () => {
+    const { repo, wt, slot } = await withMergedWorktrees()
+    const t1 = mirrorWith(repo.dir, 't1')
+    const t2 = mirrorWith(slot, 't2')
+    const t3 = mirrorWith(repo.dir, 't3')
+    const result = await cmd(repo, 'wt-merged', ['integ', '--remove'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(fs.existsSync(t1)).toBe(false)
+    expect(fs.existsSync(t2)).toBe(false)
+    expect(fs.existsSync(t3)).toBe(true)
+    expect(fs.existsSync(wt('t3'))).toBe(true)
+  }, 40_000)
+
   it('refuses, in one line, no base, a base git does not know, and an unknown flag', async () => {
     const repo = repoWith()
     for (const [args, why] of [[[], /usage: wt-merged <base>/], [['no-such-base'], /git knows no no-such-base/], [['main', '--force'], /usage: wt-merged <base>/]] as const) {
@@ -768,4 +781,71 @@ describe('wt-merged', () => {
       expect(result.stderr.trim().split('\n'), args.join(' ')).toEqual([expect.stringMatching(new RegExp(`^wt-merged: .*${why.source}`))])
     }
   }, 30_000)
+})
+
+/** A host mirror of sandbox `slug` of `home`, as a `test-e2e` run leaves it: a copy with an install of its own. */
+function mirrorWith(home: string, slug: string): string {
+  const mirror = path.join(home, '.worktrees', '.host', slug)
+  fs.mkdirSync(path.join(mirror, 'node_modules', '.pnpm'), { recursive: true })
+  fs.writeFileSync(path.join(mirror, 'node_modules', '.pnpm', 'lock.yaml'), 'installed')
+  fs.writeFileSync(path.join(mirror, 'package.json'), '{}')
+  return mirror
+}
+
+// A sandbox whose branch moved the lockfile has no host install to borrow:
+// `test-e2e` runs on one of its own, in the sandbox's host mirror, and every
+// teardown of the sandbox removes the mirror with it.
+describe('the host mirror', () => {
+  it('is where test-e2e runs when the branch moved the lockfile, installed from it, never refused for a slot', async () => {
+    const repo = repoWith()
+    await created(repo, ['tick-41'])
+    const dir = path.join(repo.dir, '.worktrees', 'tick-41')
+    const mirror = path.join(repo.dir, '.worktrees', '.host', 'tick-41')
+    const moved = `${fs.readFileSync(path.join(dir, 'pnpm-lock.yaml'), 'utf8')}# the branch moved it\n`
+    fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), moved)
+    fs.writeFileSync(path.join(dir, 'untracked.ts'), 'new work')
+
+    fs.rmSync(repo.pnpm, { force: true })
+    const result = await cmd(repo, 'test-e2e', [], { cwd: dir })
+    expect(`${result.stdout}${result.stderr}`).not.toMatch(/in a slot|E2E runs on the host:/)
+    expect(result.stdout).toMatch(/is not its home's/)
+    expect(result.stdout).toContain(`Mirroring the sandbox into ${mirror}`)
+    // The run goes on to the sandbox's test database (the fake docker answers no port, so it stops there).
+    expect(result.stdout).toMatch(/Relaying the sandbox's test database/)
+    expect(fs.readFileSync(path.join(mirror, 'pnpm-lock.yaml'), 'utf8')).toBe(moved)
+    expect(fs.readFileSync(path.join(mirror, 'untracked.ts'), 'utf8')).toBe('new work')
+    expect(fs.readFileSync(path.join(mirror, '.env'), 'utf8')).toBe(fs.readFileSync(path.join(dir, '.env'), 'utf8'))
+    const installs = lines(repo.pnpm).filter(l => l.startsWith('install '))
+    expect(installs).toEqual([expect.stringMatching(new RegExp(`^install --frozen-lockfile .*\\(in ${mirror}\\)$`))])
+    // Playwright's own checks run from the mirror too.
+    expect(lines(repo.pnpm).filter(l => l.startsWith('exec ')).every(l => l.endsWith(`(in ${mirror})`))).toBe(true)
+
+    const destroyed = await cmd(repo, 'slot', ['destroy-sandbox', '0', 'tick-41', '--yes', '--force'])
+    expect(destroyed.status, destroyed.stderr).toBe(0)
+    expect(fs.existsSync(mirror)).toBe(false)
+    expect(fs.existsSync(path.join(repo.dir, '.worktrees', '.host'))).toBe(false)
+  }, 60_000)
+
+  it('goes with slot destroy-sandbox when nothing else of the sandbox is left', async () => {
+    const repo = repoWith()
+    const mirror = mirrorWith(repo.dir, 'tick-43')
+    const destroyed = await cmd(repo, 'slot', ['destroy-sandbox', '0', 'tick-43', '--yes', '--force'])
+    expect(destroyed.status, destroyed.stderr).toBe(0)
+    expect(fs.existsSync(mirror)).toBe(false)
+  }, 30_000)
+
+  it('goes with wt-nuke, a sandbox\'s and one whose sandbox is gone, and is never listed as a sandbox', async () => {
+    const repo = repoWith()
+    await created(repo, ['tick-42'])
+    const own = mirrorWith(repo.dir, 'tick-42')
+    const stray = mirrorWith(repo.dir, 'gone-1')
+    const listed = await cmd(repo, 'wt-list', [])
+    expect(listed.stdout).not.toMatch(/\.host|gone-1/)
+
+    const nuked = await cmd(repo, 'wt-nuke', ['--yes'])
+    expect(nuked.status, nuked.stderr).toBe(0)
+    expect(fs.existsSync(own)).toBe(false)
+    expect(fs.existsSync(stray)).toBe(false)
+    expect(fs.existsSync(path.join(repo.dir, '.worktrees', '.host'))).toBe(false)
+  }, 40_000)
 })

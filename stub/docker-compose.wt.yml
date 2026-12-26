@@ -7,6 +7,8 @@
 # It publishes no host port: nothing on the host reaches a sandbox's
 # containers, so any number of sandboxes run side by side, and a spec
 # (bin/lib/__tests__/stack-files.test.ts) fails on a `ports:` entry here.
+# `test-e2e` adds a relay to `db-test` on a free loopback port for its run,
+# through a throwaway compose file of its own (bin/lib/e2e-sandbox.ts).
 # Always run through the bin/ runners in the sandbox's checkout. They name the
 # project with `-p` and pass the sandbox's checkout as `--project-directory`,
 # so the bind mount and the build context are the sandbox's own. The test

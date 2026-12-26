@@ -107,6 +107,28 @@ serves no app.
 Run its suites from inside it: they exec into its container. See `CLAUDE.md`'s
 Sandboxes section.
 
+## jTicket
+
+```bash
+./stubapp jticket-setup                               # register the app with the jTicket on localhost:43000
+JTICKET_URL=http://localhost:43100 ./stubapp jticket-setup   # or with another one, such as a sandbox
+./stubapp jticket-setup --print                       # the calls it would send, as one line of JSON; sends nothing
+```
+
+One command does the whole jTicket step, from what the repo holds: it
+registers the codebase by the main checkout's path, saves the worktree guide
+(`docs/worktree-guide.md`) with its sources as verified, saves the Fleet record
+(`bin/fleet.ts` for `state` and `run`, `bin/fleet-locks.mjs` for `locks`),
+registers the four verification rules built from the app's name in place of
+their earlier copies and gets the codebase's TODO project. It owns every rule
+whose id starts `stubapp-`, and removes one under that prefix that it no longer
+defines, so give a rule of your own any other id. Rules the operator
+added in Codebase settings stay, and the verify ceiling is never sent: it is
+the full gate until the operator sets it there, and a rerun leaves it as they
+set it. Run it after a clone on a new machine, and again after the guide or the
+Fleet adapter changes: a second run leaves one codebase and one TODO project.
+With jTicket not running it says so in one line and exits non-zero.
+
 ## The example: notes over the API
 
 The app starts with one resource, a `note`: a title, a body, a created time
@@ -132,7 +154,7 @@ Where it lives:
 - `server/database/schema.ts` — the `note` table; `server/database/migrations/` its one migration and drizzle snapshot.
 - `server/services/note.service.ts` — the service; it takes the time as data. `note.reads.ts` beside it holds the queries and the serializer.
 - `server/schemas/notes/` — the Zod schemas for its input; `server/types/notes/` — its response types.
-- `server/routes/api/notes/` — the five routes. Each takes the database and the clock from its handler context (`server/types/api.ts`), which carries nothing else.
+- `server/routes/api/notes/` — the note's routes. Each takes the database and the clock from its handler context (`server/types/api.ts`), which carries nothing else.
 - `test/server/factories/note.factory.ts` — the factory; `server/database/seed.ts` — the seed.
 
 Under every route: `defineApiHandler` (`server/utils/`) parses params, body and
@@ -246,8 +268,13 @@ port, which Playwright starts and builds into `.cache/nuxt-e2e`, so it never
 rewrites the `.nuxt/` the container's suites read (`shared/e2e-build-dir.ts`).
 Its database is `stubapp_test_e2e` in the main stack's test database server,
 on `localhost` at the block's test database port (`bin/lib/e2e.ts`): its own,
-so it runs beside `test-be`; `up` comes first. The runner makes it when it is
-missing and empties its schema, and the global setup pushes the schema again.
+so it runs beside `test-be`; `up` comes first. In a sandbox it is in the
+sandbox's own test database server, and the host side runs on the host
+install of the checkout that cut the sandbox, or, when that is not the
+branch's, from a mirror of the sandbox with an install of its own
+(`bin/lib/e2e-sandbox.ts`). The
+runner makes it when it is missing and empties its schema, and the global
+setup pushes the schema again.
 Each spec starts from an empty database (`truncateDb`, `test/server/setup.ts`)
 and makes its rows through the backend suite's factories (`seed` in
 `test/playwright/fixtures.ts`); nobody signs in. `test-e2e` takes no lock in

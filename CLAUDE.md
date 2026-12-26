@@ -102,15 +102,17 @@ another.
   (`apps/jticket/tests/stub/`) live elsewhere, so no file under `stub/` has to
   be left out of a copy.
 - **The stub test is not part of `pnpm test`; the gate runs it only when a
-  change touches** `stub/`, the wizard, the test itself, or `fleet.ts`,
-  `fleetLocks.ts` or `fleetSlots.ts` under jTicket's `app/utils/`. jSuite has no
+  change touches** `stub/`, the wizard, the test itself, `fleet.ts`,
+  `fleetLocks.ts` or `fleetSlots.ts` under jTicket's `app/utils/`, or `fleet.ts`
+  or `worktrees.ts` under its `server/utils/`. jSuite has no
   worktree guide, so this is where the rule lives. Any other change skips it.
   Its command at each check level (DOC-305). Every level makes an app, checks
   the rename, commits the app (its guards read `git ls-files`, the sweep's
   selection reads the branch), then runs the app's own `verification-sweep`
-  and fails when that is red (`--only slots` or `--only fleet` alone runs no
-  sweep, only that check). `--only` takes the sweep's suites: `unit`,
-  `check`, `be`, `fe`, `e2e`, and the test's own checks, `slots` and `fleet`.
+  and fails when that is red (`--only slots`, `--only fleet` or `--only
+  jticket` alone runs no sweep, only that check). `--only` takes the sweep's
+  suites: `unit`, `check`, `be`, `fe`, `e2e`, and the test's own checks,
+  `slots`, `fleet` and `jticket`.
 
   **`slots`** works the app's environments as a person would, after the
   sweep: `slot create 1` and the slot's page on its `localhost` port (base +
@@ -137,11 +139,27 @@ another.
   for it with `--only fleet` when the change touches the stub's `fleet` or
   `fleet-locks` commands, or the contract files above.
 
+  **`jticket`** checks what jTicket would read of the app, after `fleet`, and
+  sends jTicket nothing: it runs the app's own `jticket-setup --print`
+  (`node_modules/.bin/tsx bin/jticket-setup.ts --print`, which prints the
+  calls `./<app> jticket-setup` sends as one line of JSON, and sends none)
+  from the app's root, and passes the guide and the
+  Fleet record in them through jTicket's own `buildGuide`, `buildFleetRecord`,
+  `guideSlotVar` and `guideVarsSection`, imported. It fails unless
+  `guideSlotVar` answers `slot_environment`, and from the guide's "Project
+  variables" section — with no such heading jTicket reads the whole guide, so
+  a reworded heading would pass unnoticed — and for every source the guide or
+  the Fleet record lists that the app has no file at (jTicket hashes a
+  missing source as empty and never reads it stale). It checks too that
+  jTicket lists no codebase at the app. The full level runs it; a ticket's own
+  checks ask for it with `--only jticket` when the change touches the stub's
+  guide, `jticket-setup`, the Fleet adapter's imports, or the readers above.
+
   | Level | Who runs it | Command | What it runs |
   | --- | --- | --- | --- |
-  | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` | the app's `verification-sweep --only <those suites>`, and `slots` and `fleet` when they are named |
+  | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` | the app's `verification-sweep --only <those suites>`, and `slots`, `fleet` and `jticket` when they are named |
   | light | a merge sweep whose merge is light | `jsuite stub test --only check,unit` | `verification-sweep --only unit,check` over the `app` container alone: no database suite, no Playwright spec |
-  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, its pages checked, then `verification-sweep --all` on the default shape, then `slots`, then `fleet`. The Nuxt UI shape's `check`, `fe` and `e2e` join it with that option, which isn't built yet |
+  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, its pages checked, then `verification-sweep --all` on the default shape, then `slots`, then `fleet`, then `jticket`. The Nuxt UI shape's `check`, `fe` and `e2e` join it with that option, which isn't built yet |
 
   **The light level starts the `app` container alone** (settled in TICK-1666).
   `check`, `unit` and `fe` only exec into it and need no database, so for

@@ -17,7 +17,13 @@
 // commands as jTicket would, passes their output through jTicket's own
 // `cleanFleetState` and `cleanFleetLocks`, and fails when either refuses it or
 // the state lacks the main checkout, slot 1 or the sandbox as its child. It
-// registers nothing in jTicket. `--only fleet` runs it alone.
+// registers nothing in jTicket. `--only fleet` runs it alone. Then the
+// `jticket` check (TICK-1681) reads the calls the app's `jticket-setup` would
+// send, off its own `jticket-setup --print`, which sends none, and passes the guide and
+// the Fleet record through jTicket's own readers: it fails unless
+// `guideSlotVar` answers `slot_environment` from the guide's "Project
+// variables" section, and for each source either lists that the app lacks.
+// `--only jticket` runs it alone.
 //
 // Not part of `pnpm test`: it runs under vitest.stub.config.ts, which
 // `jsuite stub test` (bin/stub.mjs) runs with its flags in the environment —
@@ -56,6 +62,10 @@ import {
   SANDBOX_DIR,
   sandboxProject,
   sandboxSteps,
+  SETUP_CALLS_ARGV,
+  SETUP_CALLS_TIMEOUT_MS,
+  setupCallsOf,
+  setupProblems,
   SLOT,
   slotProject,
   slotSteps,
@@ -116,6 +126,14 @@ async function runStep({ step, cmd, args, cwd, env }: Step, dir: string, log: st
   const ran = { step, command, ...(await run.wizard.done) }
   steps.push(ran)
   return ran
+}
+
+/** The live jTicket lists no codebase at the made app or inside it: the run registered nothing there. */
+async function expectNothingRegistered() {
+  expect(made, 'no app made').not.toBeNull()
+  const under = await registeredUnder(JTICKET_URL, made!.dir)
+  if (under === null) say(`jTicket does not answer at ${JTICKET_URL}: nothing could have been registered there`)
+  expect(under ?? []).toEqual([])
 }
 
 /** A failed step's message: what ran, how it ended, the end of its output, and where the whole of it is. */
@@ -373,10 +391,19 @@ describe.runIf(!!level?.checks.includes('fleet'))('fleet — the app\'s Fleet ou
     expect(locks.ok && locks.value.length, 'the app lists no lock').toBeGreaterThan(0)
   }, 5 * 60_000)
 
-  it('registers nothing in the live jTicket: no codebase at the app or inside it', async () => {
-    expect(made, 'no app made').not.toBeNull()
-    const under = await registeredUnder(JTICKET_URL, made!.dir)
-    if (under === null) say(`jTicket does not answer at ${JTICKET_URL}: nothing could have been registered there`)
-    expect(under ?? []).toEqual([])
-  })
+  it('registers nothing in the live jTicket: no codebase at the app or inside it', expectNothingRegistered)
+})
+
+// What jTicket reads of the app (TICK-1681): the guide and the Fleet record
+// `jticket-setup` would send, printed by the app's own `jticket-setup --print`
+// and sent nowhere, through jTicket's own readers.
+describe.runIf(!!level?.checks.includes('jticket'))('jticket — jTicket reads the app\'s guide and Fleet record as the app means them', () => {
+  it('the guide answers `slot_environment` from its "Project variables" section, and every source the guide and the Fleet record list is in the app', () => {
+    expect(made?.exit, 'no app made').toBe(0)
+    const calls = setupCallsOf(runArgv(SETUP_CALLS_ARGV, made!.dir, SETUP_CALLS_TIMEOUT_MS))
+    expect(calls.ok ? null : calls.error).toBeNull()
+    expect(calls.ok ? setupProblems(calls.value, made!.dir) : []).toEqual([])
+  }, 5 * 60_000)
+
+  it('registers nothing in the live jTicket: no codebase at the app or inside it', expectNothingRegistered)
 })

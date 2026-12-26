@@ -1,7 +1,8 @@
 // Cut the project's integration branch: an EMPTY branch off its base — the
 // repo's default branch, or the integration branch of the build it stacks on
 // (identical to it at creation) — pushed to origin so the project's PRs
-// can target it. The branch name is recorded on the project, which is what
+// can target it; a codebase with no origin gets it locally only, the answer's
+// `pushWhy` saying so. The branch name is recorded on the project, which is what
 // makes GET /api/projects/:id/github able to find the project's PRs.
 //
 // Idempotent: if the branch already exists locally or on origin it is adopted

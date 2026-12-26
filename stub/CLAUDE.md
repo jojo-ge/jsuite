@@ -42,6 +42,7 @@ the directory you are in. `./stubapp` alone lists the commands. Scripts in
 | Every environment: branch, containers, dev server, address | `./stubapp slot list [--json]` |
 | The environments as jTicket's Fleet page reads them, with the actions valid now | `./stubapp fleet state` (jTicket calls `node_modules/.bin/tsx bin/fleet.ts state`) |
 | Run one of those actions, as Fleet's buttons do | `./stubapp fleet run <env> <action> '<params-json>'`: prints and runs the one `./stubapp slot …` command it stands for |
+| Register the app with jTicket: the codebase, the worktree guide, the Fleet record, the app's verification rules and the TODO project; safe to run again, and it keeps the operator's own rules and verify ceiling | `./stubapp jticket-setup` (`JTICKET_URL` names another jTicket, such as a sandbox) |
 | Make slot n (1 to 4) on a branch, then install, start, migrate, seed and serve it | `./stubapp slot create [n] [branch]` |
 | Start or stop a slot's stack and dev server | `./stubapp slot up <n>`, `./stubapp slot down <n>` |
 | A slot's host dev server alone | `./stubapp slot dev-start\|dev-stop\|dev-restart <n>` |
@@ -151,6 +152,30 @@ run ([bin/lib/install-freshness.ts](bin/lib/install-freshness.ts)).
 
 ## Sandboxes
 
+**The worktree guide, [docs/worktree-guide.md](docs/worktree-guide.md), is
+what every session that makes a worktree here follows**: the three forms,
+cheapest first, the one teardown, the check levels and the `slot_environment`
+project variable. jTicket serves it to its sessions. A change to the tooling it
+names goes into it in the same PR:
+[test/unit/worktree-guide.test.ts](test/unit/worktree-guide.test.ts) fails when
+it names a command, a subcommand, a flag or a `bin/` file that does not exist,
+or a source that is gone ([bin/lib/worktree-guide.ts](bin/lib/worktree-guide.ts)).
+
+**`./stubapp jticket-setup` is how jTicket learns the guide**, and everything
+else it needs ([bin/lib/jticket-setup.ts](bin/lib/jticket-setup.ts)): it
+registers the main checkout as a codebase, saves the guide with its sources as
+verified, saves the Fleet record (`bin/fleet.ts` and `bin/fleet-locks.mjs`,
+called with `tsx` and `node` directly, with the modules they import as
+sources), registers four verification rules built from the app's name (so
+Analytics counts `./stubapp check`, `test-*` and `verification-sweep` runs)
+in place of every rule whose id starts `stubapp-`, keeping any other rule, the
+operator's, and gets the TODO project. It never sends the verify ceiling: that is the operator's,
+in Codebase settings, and the full gate until they set one. Every step
+replaces or finds what it owns, so run it again after the guide or the Fleet
+adapter changes; jTicket marks the guide or the record stale until you do. It
+never touches jTicket's decision register. With jTicket not running it says
+so in one line and exits 1.
+
 A sandbox is a ticket's checkout: a git worktree where its session runs its
 checks, with a sleeping `app` container and its own test database, and no
 host port and no app server. `./stubapp wt-create <branch> [--from <ref>]`,
@@ -193,8 +218,14 @@ aim at a stack that was never made.
 `test-be`, `test-fe` and `check` exec into its `app` container, on its own
 test database. A sandbox is its home's environment, so its whole suites and
 `check` take its home's locks and queue with it; a filtered run takes none.
-`test-e2e` refuses in a sandbox: E2E runs on the host against a published test
-database, so run it in the home. `env` and `nuke` refuse there too.
+`test-e2e` runs in a sandbox too, on the host, on its home's host install
+and the sandbox's own test database
+([bin/lib/e2e-sandbox.ts](bin/lib/e2e-sandbox.ts) says how), so
+`verification-sweep --all` runs every suite from inside a sandbox. When the
+branch has moved `pnpm-lock.yaml`, or the home's install is stale, it runs
+from the sandbox's host mirror instead, `<home>/.worktrees/.host/<slug>/`: a
+copy of its working tree with a host install of the branch's own lockfile,
+which the sandbox's teardown removes with it. `env` and `nuke` refuse there.
 
 **A pooled sandbox**, for an orchestrator, is made once, detached, under a
 name: `./stubapp wt-create pool-1 --detach`. Inside it,
@@ -212,7 +243,7 @@ install and name it.
 **One teardown, for a sandbox in any state:**
 `./stubapp slot destroy-sandbox <n> <slug> --yes --force`, where `<n>` is the
 slot it was cut in, 0 for the main checkout. It removes the stack with its
-volumes and image, and the worktree. That works when the directory is
+volumes and image, the worktree, and its host mirror. That works when the directory is
 half-made, deleted by hand, unknown to git or locked, and when only Docker
 objects are left. It runs from anywhere in the app, inside the sandbox too,
 and then names the directory to `cd` to. The branch is kept. Without `--force`
@@ -221,11 +252,12 @@ refuses. A ticket's sandbox goes as soon as its PR is open. `slot destroy <n>`
 removes the sandboxes cut in the slot with it.
 
 **`wt-list` and `wt-nuke` work on this checkout's sandboxes:** the directories
-under its `.worktrees/`, and the compose projects starting `stubapp-wt-` that
-are its own. A project no checkout has a directory for belongs to one only:
+`wt-create` made under its `.worktrees/`, and the compose projects starting
+`stubapp-wt-` that are its own. A project no checkout has a directory for belongs to one only:
 the slot whose `.worktrees/<slug>` git's worktree list still names, else the
 main checkout. An app's name has no hyphen, so another app's projects never
-match. `wt-nuke` removes each with its uncommitted work;
+match. `wt-nuke` removes each with its uncommitted work and its host mirror,
+and any host mirror under `.worktrees/.host/` whose sandbox is gone;
 another checkout's sandboxes and the slots are never touched.
 
 **`wt-merged <base> [<branch>]` finds the leftovers a merge leaves:** every
