@@ -92,7 +92,7 @@ then on.
 
 ```
 jsuite/
-├── jsuite              # the launcher (start/stop/status/logs/open/setup/sandbox)
+├── jsuite              # the launcher (start/stop/status/logs/open/setup/sandbox/stub)
 ├── Caddyfile           # edge routing config (runs in Docker; OrbStack does TLS)
 ├── docker-compose.yml
 ├── www/                # static index page (https://jsuite.local)
@@ -328,6 +328,13 @@ Always include the scheme: `https://jticket.local`.
                           # run THIS checkout's jTicket on a port from 43100, over a
                           # copy of the live .data, engines off, git/gh writes and
                           # herdr sessions refused outside --repos (for worktrees)
+./jsuite stub new [<name>] [<flags>]
+                          # jStub's wizard: ask the name, the folder, Nuxt UI and the
+                          # port block, then make a new app from stub/ in its own repo,
+                          # start it, run its gate, commit it and run its jticket-setup
+./jsuite stub test [--keep] [--only <suites>]
+                          # make a throwaway app in ~/code/jstub-test, check it, remove it
+                          # (`./jsuite stub` alone lists new's flags)
 ```
 
 State lives beside the script: `logs/<app>.log`, `run/<app>.pid`.
