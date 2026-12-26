@@ -68,7 +68,7 @@ describe('the stack commands', () => {
     .filter(({ source }) => source.includes('/lib/stack-commands.js'))
 
   it('are found', () => {
-    expect(commands.map(c => c.file)).toEqual(expect.arrayContaining(['nuke.ts', 'slot.ts', 'wt-create.ts', 'wt-list.ts', 'wt-merged.ts', 'wt-nuke.ts', 'wt-switch.ts', 'wt-sync.ts']))
+    expect(commands.map(c => c.file)).toEqual(expect.arrayContaining(['nuke.ts', 'slot.ts', 'up.ts', 'wt-create.ts', 'wt-list.ts', 'wt-merged.ts', 'wt-nuke.ts', 'wt-switch.ts', 'wt-sync.ts']))
   })
 
   it('each end through runCommand, with no catch-and-exit of their own', () => {
