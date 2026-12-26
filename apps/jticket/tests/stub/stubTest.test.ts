@@ -345,10 +345,10 @@ describe('the fleet check', () => {
     expect(slot).toContain('path.join(path.resolve(mainRoot), WORKTREES_DIR, slotDirName(n))')
   })
 
-  it('gives each command as long as jTicket\'s server does, and fails one that runs past it', () => {
-    const server = (file: string) => readFileSync(join(JTICKET, 'server', 'utils', file), 'utf8')
-    expect(server('fleet.ts')).toContain(`const STATE_TIMEOUT_MS = ${FLEET_STATE_TIMEOUT_MS.toLocaleString('en').replace(',', '_')}\n`)
-    expect(server('fleetLocks.ts')).toContain(`const LOCKS_TIMEOUT_MS = ${FLEET_LOCKS_TIMEOUT_MS.toLocaleString('en').replace(',', '_')}\n`)
+  it('gives each command as long as jTicket\'s server does, and fails one that runs past it', async () => {
+    // The server's own two values, imported and not restated; tests/fleetTimeouts.test.ts holds the server to them.
+    expect(FLEET_STATE_TIMEOUT_MS).toBe((await import('../../app/utils/fleet')).FLEET_STATE_TIMEOUT_MS)
+    expect(FLEET_LOCKS_TIMEOUT_MS).toBe((await import('../../app/utils/fleetLocks')).FLEET_LOCKS_TIMEOUT_MS)
     const slow = runArgv(['node', '-e', 'setTimeout(() => console.log("{\\"environments\\": []}"), 5000)'], tempDir(), 300)
     expect(slow).toMatchObject({ status: null, error: "ran past jTicket's 0.3s and was killed" })
     expect(fleetStateOf(slow)).toEqual({ ok: false, error: expect.stringMatching(/could not run \(ran past jTicket's 0\.3s and was killed\)/) })

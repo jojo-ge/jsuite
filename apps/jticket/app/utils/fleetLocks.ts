@@ -67,6 +67,9 @@ function cleanRequest(input: unknown): FleetLockRequest | string {
   return { pid, command: str(r.command, 200) || `pid ${pid}`, dir: str(r.dir, 1000), queuedAt }
 }
 
+/** How long the server gives a record's `locks` command (server/utils/fleetLocks.ts) before it kills it and the read fails. */
+export const FLEET_LOCKS_TIMEOUT_MS = 10_000
+
 /** What a `locks` command printed, checked — the first problem, in words, when it doesn't hold. */
 export function cleanFleetLocks(input: unknown): { ok: true; locks: FleetLock[] } | { ok: false; error: string } {
   const list = Array.isArray(input) ? input : input && typeof input === 'object' ? (input as Record<string, unknown>).locks : null
