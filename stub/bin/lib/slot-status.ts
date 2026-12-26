@@ -1,11 +1,11 @@
-import type { DockerRun } from './stack.js'
-import { execFile, spawnSync } from 'node:child_process'
+import type { DockerRunAsync } from './stack.js'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import { environmentProject, environmentUrl, ENVIRONMENTS, portsFor, readAppFile } from './app.js'
 import { checkoutEnvironment, devPidFile, isSandboxDirName, SLOT_NUMBERS, slotDir, WORKTREES_DIR } from './slot.js'
-import { PROJECT_LABEL } from './stack.js'
+import { capture, PROJECT_LABEL, runDockerAsync } from './stack.js'
 import { ownSandboxProjects, parseWorktreeList, sandboxDir, sandboxProject, sandboxSlugOf } from './wt.js'
 
 /**
@@ -62,28 +62,17 @@ export interface EnvironmentStatus {
 /** `git -C <dir> <args>`'s output, trimmed; '' when it fails. The synchronous form, for `isWorktreeTop`. */
 type SyncGit = (dir: string, args: string[]) => string
 
-/** One command's exit status (null when it could not start) and its output. */
-type Captured = ReturnType<DockerRun>
-
 /**
  * What the reader asks the machine; the specs pass their own. The docker and
  * git probes answer asynchronously, so the reader can run them side by side.
+ * Docker is run by stack.ts, which owns that (`runDockerAsync`), and git by
+ * the same `capture`.
  */
 export interface StatusProbes {
-  docker: (args: string[], cwd: string) => Promise<Captured>
+  docker: DockerRunAsync
   git: (dir: string, args: string[]) => Promise<string>
   portOpen: (port: number) => Promise<boolean>
   pidAlive: (pid: number) => boolean
-}
-
-/** One `<command> <args>` from `cwd`, run without blocking: its exit status (null when it could not start) and its output. */
-function capture(command: string, args: string[], cwd?: string): Promise<Captured> {
-  return new Promise((resolve) => {
-    execFile(command, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
-      const status = error ? (typeof error.code === 'number' ? error.code : null) : 0
-      resolve({ status, stdout: stdout ?? '', stderr: stderr ?? '' })
-    })
-  })
 }
 
 const GIT_PREFIX = ['--no-optional-locks', '-C']
@@ -123,7 +112,7 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
-export const REAL_PROBES: StatusProbes = { docker: (args, cwd) => capture('docker', args, cwd), git: realGit, portOpen, pidAlive }
+export const REAL_PROBES: StatusProbes = { docker: runDockerAsync, git: realGit, portOpen, pidAlive }
 
 /** The pid a slot's dev server pid file names, when that process is alive. */
 export function readDevPid(mainRoot: string, n: number, alive: (pid: number) => boolean = pidAlive): number | null {

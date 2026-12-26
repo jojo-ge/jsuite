@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import process from 'node:process'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { hostInstallCommand, WORKSPACE_FILE } from '../host-install.js'
 
@@ -68,6 +69,25 @@ describe('hostInstallCommand', () => {
     fs.writeFileSync(path.join(nested, WORKSPACE_FILE), 'minimumReleaseAge: 4320\n')
 
     expect(hostInstallCommand(nested, NO_TERMINAL)).toEqual({ args: ['install', '--frozen-lockfile', '--config.confirm-modules-purge=false'], unattended: true })
+  })
+
+  // The caller passes no terminal: whether there is one is read here, off
+  // this process's stdin, so `unattended` tells the caller what it did not know.
+  it('finds for itself whether there is a terminal, from its own stdin, when it is not told', () => {
+    fs.writeFileSync(path.join(nested, WORKSPACE_FILE), 'minimumReleaseAge: 4320\n')
+    const isTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY')
+    try {
+      Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true })
+      expect(hostInstallCommand(nested)).toEqual(hostInstallCommand(nested, TERMINAL))
+      Object.defineProperty(process.stdin, 'isTTY', { value: undefined, configurable: true })
+      expect(hostInstallCommand(nested)).toEqual(hostInstallCommand(nested, NO_TERMINAL))
+    }
+    finally {
+      if (isTTY)
+        Object.defineProperty(process.stdin, 'isTTY', isTTY)
+      else
+        delete (process.stdin as { isTTY?: boolean }).isTTY
+    }
   })
 
   // The three cases below run the real pnpm, so a pnpm bump that changes the

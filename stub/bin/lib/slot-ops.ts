@@ -68,7 +68,7 @@ function hostInstall(dir: string): void {
   // A slot is below the main checkout: `hostInstallCommand` keeps pnpm from taking
   // the main checkout for its workspace when the slot's branch has no file of its own,
   // and confirms a modules purge itself when there is no terminal to ask on.
-  const { args, unattended } = hostInstallCommand(dir, { terminal: !!process.stdin.isTTY })
+  const { args, unattended } = hostInstallCommand(dir)
   run('pnpm', args, { cwd: dir, env: { ...process.env, HUSKY: '0' }, unattended })
 }
 
