@@ -252,8 +252,8 @@ refuses. A ticket's sandbox goes as soon as its PR is open. `slot destroy <n>`
 removes the sandboxes cut in the slot with it.
 
 **`wt-list` and `wt-nuke` work on this checkout's sandboxes:** the directories
-under its `.worktrees/`, and the compose projects starting `stubapp-wt-` that
-are its own. A project no checkout has a directory for belongs to one only:
+`wt-create` made under its `.worktrees/`, and the compose projects starting
+`stubapp-wt-` that are its own. A project no checkout has a directory for belongs to one only:
 the slot whose `.worktrees/<slug>` git's worktree list still names, else the
 main checkout. An app's name has no hyphen, so another app's projects never
 match. `wt-nuke` removes each with its uncommitted work and its host mirror,

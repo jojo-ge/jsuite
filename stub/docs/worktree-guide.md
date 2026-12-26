@@ -182,6 +182,7 @@ sandbox. `--remove` removes each with its branch, asking nothing: a sandbox as
 ## Other things under `.worktrees/`
 
 - `jreview-<key>/`: a review checkout jTicket adds, detached and with no stack. Read code in it. To run anything on that commit, cut a pooled sandbox on it: `./stubapp wt-create review-<key> --detach --from <sha>`.
+- Any directory `wt-create` did not make, `jreview-<key>/` included, is no sandbox: a sandbox's `.env` starts with the line `wt-create` writes, and nothing else writes it. `wt-list` names such a directory in a line, `wt-nuke` leaves it, and `slot destroy <n>` refuses while slot n holds one. So make a ticket's checkout with `wt-create`, never with `git worktree add`.
 - `.slots/`: the slots' dev-server pid files and logs.
 - `.host/<slug>/`: a sandbox's host mirror, where `test-e2e` ran when the home's install was not the branch's. It goes with the sandbox (`slot destroy-sandbox`, `wt-nuke`, `wt-merged --remove`); never install or edit in it.
 
@@ -210,6 +211,7 @@ imports.
 - `bin/test-e2e.ts`
 - `bin/verification-sweep.ts`
 - `bin/lib/sandbox.ts`
+- `bin/lib/sandbox-mark.ts`
 - `bin/lib/stack-commands.ts`
 - `bin/lib/wt.ts`
 - `bin/lib/slot.ts`
