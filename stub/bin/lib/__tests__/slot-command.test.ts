@@ -12,6 +12,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BASE_MAX, BASE_MIN, BLOCK_SIZE } from '../app.js'
+import { suiteTagVarFor } from '../docker.js'
 import { parseEnv } from '../env-text.js'
 import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
 import { SLOT_COMPOSE_FILE } from '../slot.js'
@@ -20,6 +21,19 @@ const root = fileURLToPath(new URL('../../..', import.meta.url))
 const tsx = path.join(root, 'node_modules', '.bin', 'tsx')
 const scratch: string[] = []
 const pids: number[] = []
+
+/**
+ * The environment a command under test runs with: the host's, with `extra`
+ * over it, less the fixture app's suite tag. The scratch app is named `brain`,
+ * so the sweep of an app made from the stub under that name sets
+ * BRAIN_SUITE_TAG, and the command under test would hand it on to every
+ * container step it logs (`appExecArgs`).
+ */
+function childEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...extra }
+  delete env[suiteTagVarFor('brain')]
+  return env
+}
 
 interface Repo { dir: string, base: number, docker: string, pnpm: string, fakes: string }
 
@@ -96,7 +110,7 @@ function slot(repo: Repo, args: string[], { cwd = repo.dir } = {}): Promise<{ st
   return new Promise((resolve) => {
     const child = spawn(tsx, [path.join(cwd, 'bin', 'slot.ts'), ...args], {
       cwd,
-      env: { ...process.env, PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` },
+      env: childEnv({ PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` }),
     })
     let stdout = ''
     let stderr = ''
@@ -106,6 +120,10 @@ function slot(repo: Repo, args: string[], { cwd = repo.dir } = {}): Promise<{ st
     child.on('close', status => resolve({ status, stdout, stderr }))
   })
 }
+
+// `slot` runs here with stdin closed, as Fleet runs it, so the host install
+// confirms a modules purge itself instead of asking.
+const INSTALL = 'install --frozen-lockfile --config.confirm-modules-purge=false'
 
 function lines(file: string): string[] {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean) : []
@@ -164,7 +182,7 @@ describe('slot create', () => {
       `${compose} exec app pnpm exec tsx server/database/seed.ts`,
     ])
     expect(lines(repo.docker)[2]).toBe(`  PORT_APP=${base + 10} PORT_DB=${base + 11} PORT_DB_TEST=${base + 12}`)
-    expect(lines(repo.pnpm)).toEqual([`install --frozen-lockfile (in ${dir})`, `dev --port ${base + 10} (in ${dir})`])
+    expect(lines(repo.pnpm)).toEqual([`${INSTALL} (in ${dir})`, `dev --port ${base + 10} (in ${dir})`])
 
     // The dev server runs on the host, on the slot's app port, on the slot's own database.
     expect(await page(base + 10)).toBe(`postgresql://brain:main-secret@localhost:${base + 11}/brain https://wt1.brain.local`)
@@ -266,7 +284,7 @@ describe('the dev server and the stack', () => {
     const dir = await created(repo, ['1', '--no-seed'])
     fs.rmSync(repo.docker)
     const result = await new Promise<{ status: number | null, stderr: string }>((resolve) => {
-      const child = spawn(tsx, [path.join(dir, 'bin', 'nuke.ts'), '--yes'], { cwd: dir, env: { ...process.env, PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` } })
+      const child = spawn(tsx, [path.join(dir, 'bin', 'nuke.ts'), '--yes'], { cwd: dir, env: childEnv({ PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` }) })
       let stderr = ''
       child.stderr.on('data', (d) => { stderr += d })
       child.on('close', status => resolve({ status, stderr }))
@@ -286,7 +304,7 @@ describe('sync, migrate, seed and switch', () => {
     fs.rmSync(repo.pnpm)
     expect((await slot(repo, ['sync', '1'])).status).toBe(0)
     pids.push(devPid(repo, 1)!)
-    expect(lines(repo.pnpm)).toEqual([`install --frozen-lockfile (in ${dir})`, `dev --port ${repo.base + 10} (in ${dir})`])
+    expect(lines(repo.pnpm)).toEqual([`${INSTALL} (in ${dir})`, `dev --port ${repo.base + 10} (in ${dir})`])
     expect(lines(repo.docker).filter(l => !l.startsWith('  '))).toEqual(['info --format {{.OperatingSystem}}', `${compose} up -d --build --force-recreate --renew-anon-volumes --wait app`])
   }, 40_000)
 
@@ -316,7 +334,7 @@ describe('sync, migrate, seed and switch', () => {
     expect((await slot(repo, ['switch', '1', 'moved'])).status).toBe(0)
     pids.push(devPid(repo, 1)!)
     expect(git(dir, 'branch', '--show-current')).toBe('moved')
-    expect(lines(repo.pnpm)[0]).toBe(`install --frozen-lockfile (in ${dir})`)
+    expect(lines(repo.pnpm)[0]).toBe(`${INSTALL} (in ${dir})`)
   }, 40_000)
 })
 
@@ -331,8 +349,10 @@ describe('slot destroy', () => {
     expect(fs.existsSync(dir)).toBe(false)
     expect(fs.existsSync(path.join(repo.dir, '.worktrees', '.slots', 'slot-1'))).toBe(false)
     expect(git(repo.dir, 'branch', '--list', 'feature')).toContain('feature')
-    // The first reads are the slot's sandboxes (none here), which go with it.
-    expect(lines(repo.docker).filter(l => !l.startsWith('  '))).toEqual([
+    // The first reads are the slot's sandboxes (none here), which go with it;
+    // those two run side by side, so they are logged in either order.
+    const calls = lines(repo.docker).filter(l => !l.startsWith('  '))
+    expect([...calls.slice(0, 2).sort(), ...calls.slice(2)]).toEqual([
       expect.stringMatching(/^ps -a --filter label=com\.docker\.compose\.project --format /),
       expect.stringMatching(/^volume ls --filter label=com\.docker\.compose\.project --format /),
       `compose -p brain-slot-1 -f ${dir}/docker-compose.slot.yml --project-directory ${dir} down -v --remove-orphans`,

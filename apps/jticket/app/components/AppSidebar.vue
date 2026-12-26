@@ -60,6 +60,10 @@ const live = computed(() => LIVE_META[liveStatus.value])
 
 // The runs standing still for the human — the Running entry's badge.
 const { waitingOnYou } = useRuns()
+// The codebase's unsolved gate issues — Gate health's badge, none at zero.
+const { unsolved: gateUnsolved } = useGateHealthCount()
+// A deploy audited and not answered yet, or post-deploy tickets still due — Deploys' badge, none at zero.
+const { waiting: deployWaiting } = useDeploysCount()
 
 const colorMode = useColorMode()
 function toggleTheme() {
@@ -92,7 +96,8 @@ const sections = computed<{ title: string; links: NavLink[] }[]>(() => [
       typeLink('plan'),
       typeLink('standard'),
       { label: 'Reviews', icon: 'i-lucide-git-pull-request', to: '/reviews' },
-      typeLink('predeploy'),
+      // Where the cycle closes: the standing Pre-deploy and Post-deploy projects and every deploy that went out — the badge is the deploy waiting for its answer.
+      { label: DEPLOYS_PAGE.label, icon: DEPLOYS_PAGE.icon, to: DEPLOYS_PAGE.to, badge: deployWaiting.value || undefined, badgeColor: 'warning' },
     ],
   },
   {
@@ -102,6 +107,8 @@ const sections = computed<{ title: string; links: NavLink[] }[]>(() => [
       { label: 'Monitors', icon: 'i-lucide-radar', to: '/monitors' },
       // The codebase's retro backlog — every retro finding once, with the projects that raised it.
       { label: 'Retros', icon: 'i-lucide-history', to: '/retros' },
+      // The codebase's gates — flaky tests, timeouts, broken environments, each gate's figures and the machine lock; the badge is the unsolved issues.
+      { label: 'Gate health', icon: 'i-lucide-heart-pulse', to: '/gate-health', badge: gateUnsolved.value || undefined, badgeColor: 'warning' },
       // The codebase's local dev environments — what runs where, their logs, and the commands that drive them.
       { label: 'Fleet', icon: 'i-lucide-server', to: '/fleet' },
       // How projects perform: close times, spend, verification and concurrency across every project.
@@ -130,7 +137,7 @@ const footLinks: NavLink[] = [
 // lights its type's page — the one its back link goes to.
 const activeHome = computed(() => {
   const project = projects.value.find((p) => p.id === defaultProjectId.value)
-  return project ? projectHome(project.mode).to : null
+  return project ? projectHome(project).to : null
 })
 // The homepage's link is lit on the homepage only — every path starts with '/'.
 const isActive = (to: string) =>

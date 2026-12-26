@@ -1,8 +1,12 @@
 import type { DockerRun } from '../stack.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import process from 'node:process'
 import { describe, expect, it } from 'vitest'
 import { environmentEnv } from '../app.js'
 import { slotUpstreams } from '../slot.js'
-import { composeArgs, containerTestDatabaseUrl, labelListArgs, orbstackProblem, stackEnv } from '../stack.js'
+import { REAL_PROBES } from '../slot-status.js'
+import { capture, composeArgs, containerTestDatabaseUrl, labelListArgs, orbstackProblem, runDockerAsync, stackEnv } from '../stack.js'
 
 const app = { name: 'brain', portBase: 21000 }
 
@@ -34,6 +38,26 @@ describe('orbstackProblem', () => {
       return { status: 0, stdout: 'OrbStack', stderr: '' }
     }, '/')
     expect(asked).toEqual([['info', '--format', '{{.OperatingSystem}}']])
+  })
+})
+
+describe('capture', () => {
+  it('answers a command\'s exit status and its output, run from the directory given, without blocking', async () => {
+    const run = capture(process.execPath, ['-e', 'console.log(process.cwd()); console.error("why"); process.exit(3)'], os.tmpdir())
+    expect(run).toBeInstanceOf(Promise)
+    expect(await run).toEqual({ status: 3, stdout: `${fs.realpathSync(os.tmpdir())}\n`, stderr: 'why\n' })
+    expect(await capture(process.execPath, ['-e', 'console.log("ok")'])).toEqual({ status: 0, stdout: 'ok\n', stderr: '' })
+  })
+
+  it('answers a null status for a command that could not start', async () => {
+    expect(await capture('no-such-command-on-this-machine', [])).toEqual({ status: null, stdout: '', stderr: '' })
+  })
+})
+
+describe('runDockerAsync', () => {
+  // Docker is run in this module alone: the reader of the environments brings no runner of its own.
+  it('is the docker probe the environments\' reader asks', () => {
+    expect(REAL_PROBES.docker).toBe(runDockerAsync)
   })
 })
 

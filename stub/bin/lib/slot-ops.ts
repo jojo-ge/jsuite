@@ -6,7 +6,7 @@ import process from 'node:process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { environmentUrl, portsFor, readAppFile, renderEnv } from './app.js'
 import { parseEnv } from './env-text.js'
-import { hostInstallArgs } from './host-install.js'
+import { hostInstallCommand } from './host-install.js'
 import { statusAt } from './main-stack.js'
 import type { DestroyOptions } from './sandbox.js'
 import { destroySandbox } from './sandbox.js'
@@ -24,7 +24,8 @@ import { banner, info, step, success, warn } from './ui.js'
  * steps a slot shares with a sandbox (its worktree, its stack's teardown) are
  * stack-commands.ts's. A refusal or a failed step throws a `Refusal`, which
  * the command prints as `slot <command>: <why>`. Unlike a sandbox's, a slot's
- * commands hand the terminal on, for a host install that asks.
+ * commands hand the terminal on, for a host install that asks; with none (Fleet
+ * runs `slot` with stdin closed), the host install confirms a purge itself.
  */
 
 /** How long `create`, `up` and `dev-start` wait for the dev server to open its port. */
@@ -65,9 +66,11 @@ export function slotStack(mainRoot: string, n: number): StackContext {
 function hostInstall(dir: string): void {
   step('Installing dependencies on the host...')
   // HUSKY=0: the hooks are set up once, in the main checkout's git config.
-  // A slot is below the main checkout: `hostInstallArgs` keeps pnpm from taking
-  // the main checkout for its workspace when the slot's branch has no file of its own.
-  run('pnpm', hostInstallArgs(dir), { cwd: dir, env: { ...process.env, HUSKY: '0' } })
+  // A slot is below the main checkout: `hostInstallCommand` keeps pnpm from taking
+  // the main checkout for its workspace when the slot's branch has no file of its own,
+  // and confirms a modules purge itself when there is no terminal to ask on.
+  const { args, unattended } = hostInstallCommand(dir)
+  run('pnpm', args, { cwd: dir, env: { ...process.env, HUSKY: '0' }, unattended })
 }
 
 function slotUrl(s: StackContext): string {
@@ -147,8 +150,16 @@ function stackUp(s: StackContext): void {
 }
 
 function migrate(s: StackContext): void {
-  step('Running migrations on the slot\'s database...')
+  step(`Running migrations on ${s.environment === 0 ? 'the main stack' : `slot ${s.environment}`}'s database...`)
   inApp(s, ['pnpm', 'exec', 'tsx', 'server/database/migrate-cli.ts'])
+}
+
+/** Environment n's stack for the database commands: the main checkout's for 0, else the slot's, refused when it does not exist. */
+function databaseStack(mainRoot: string, n: number): StackContext {
+  if (n === 0)
+    return checkoutStack(mainRoot, mainRoot)
+  existingSlot(mainRoot, n)
+  return slotStack(mainRoot, n)
 }
 
 /** `slot dev-start <n>`, or with `restart` `dev-restart`: the host dev server alone. */
@@ -183,19 +194,18 @@ export async function downSlot(mainRoot: string, n: number): Promise<void> {
   compose(s, ['stop'])
 }
 
-/** `slot migrate <n>`: pending migrations on the slot's database. */
+/** `slot migrate <n>`: pending migrations on the slot's database; 0, the main stack's. */
 export function migrateSlot(mainRoot: string, n: number): void {
-  existingSlot(mainRoot, n)
+  const s = databaseStack(mainRoot, n)
   refuseUnlessOrbStack(mainRoot)
-  migrate(slotStack(mainRoot, n))
+  migrate(s)
 }
 
-/** `slot seed <n>`: drop, migrate and seed the slot's database. */
+/** `slot seed <n>`: drop, migrate and seed the slot's database; 0, the main stack's dev database. */
 export function seedSlot(mainRoot: string, n: number): void {
-  existingSlot(mainRoot, n)
+  const s = databaseStack(mainRoot, n)
   refuseUnlessOrbStack(mainRoot)
-  const s = slotStack(mainRoot, n)
-  // `db-seed` without `db-generate`: a slot shows a branch, it does not author migrations.
+  // `db-seed` without `db-generate`: seeding runs the migrations the branch has, it authors none. `db-seed` is for that.
   step('Dropping all tables...')
   inApp(s, ['pnpm', 'exec', 'tsx', 'server/database/drop-all.ts'])
   migrate(s)

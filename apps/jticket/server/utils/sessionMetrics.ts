@@ -194,6 +194,13 @@ function summarizeVerification(runs: VerificationRun[]): VerificationSummary {
 export function metricsOf(t: TranscriptSession, opts: MetricsOptions): SessionMetrics {
   const compiled = compileRules(opts.rules ?? DEFAULT_VERIFICATION_RULES)
   const { runs } = verificationRunsOf(t.toolCalls, compiled)
+  // Each run's count of edits before it: Gate health's wasted-run rule asks whether anything was edited between two runs.
+  const writes = t.toolCalls.filter(isWrite).map((c) => c.at).sort()
+  for (const r of runs) {
+    let n = 0
+    while (n < writes.length && writes[n]! < r.at) n++
+    r.editsBefore = n
+  }
   let firstToolAt = ''
   let firstEditAt = ''
   let lastEditAt = ''

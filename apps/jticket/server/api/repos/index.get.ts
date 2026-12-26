@@ -25,6 +25,9 @@ export default defineEventHandler(() => {
       // Project keys pointing here. project.repo is stored as typed ('~/…'),
       // so compare on the resolved form.
       projects: store.projects.filter((p) => p.repo && expandHome(p.repo) === r.path).map((p) => p.key),
+      // Gate health's unsolved test issues, most seen first: every hand-off
+      // the browser builds that runs the checks names them (gateHealthNote).
+      knownFlakes: knownFlakesFor(store, r.path),
     }))
     .sort((a, b) => (b.lastUsedAt ?? '').localeCompare(a.lastUsedAt ?? ''))
   return { repos }

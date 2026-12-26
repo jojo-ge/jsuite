@@ -46,6 +46,15 @@ export default defineNitroPlugin((nitroApp) => {
     } catch (err) {
       console.error('[jticket] harness capture failed:', err)
     }
+    // Gate health's derived issues (never green, a recurring cause, caught
+    // late) follow their figures on the same tick, so the sidebar number is
+    // right with no page open (server/utils/gateFigures.ts).
+    try {
+      const d = await evaluateDerivedGateIssues()
+      if (d.changed) console.log(`[jticket] gate health: ${d.changed} derived issue(s) changed`)
+    } catch (err) {
+      console.error('[jticket] gate health evaluation failed:', err)
+    }
   }
   const captureTimer = setInterval(capture, CAPTURE_MS)
   captureTimer.unref?.()

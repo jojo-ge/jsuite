@@ -15,6 +15,16 @@
   jt claim PROJECT KEY [orchestrator=N]  orchestrator claim (JSON; exit 75 when the budget is full)
   jt prs [field=value ...]         list local PRs (projectId= ticket= status= repo=)
                                    prints TSV rows: key status ticketKey title
+  jt flake REF file=PATH test="NAME" reruns=N [gate= kind= suite= error=@out.txt command= scope=]
+                                   report a gate issue to Gate health — a test that failed and
+                                   passed when its file was rerun alone; REF is the TICK-n or
+                                   PROJ-n it ran for (or a repo path). kind=flake (default),
+                                   timeout or infra (with suite=, no file needed); gate=test
+                                   (default), e2e, lint, typecheck, guards or build.
+                                   prints the issue's key (GI-n)
+  jt flake fixed REF GI-n|file=PATH test="NAME" [pr=PR-n]
+                                   a real failure Gate health listed, fixed inline; prints the
+                                   key, or why nothing matched
   jt get|post|patch|put|delete PATH [JSON|@file.json|-]   raw call, e.g. jt get /api/docs/DOC-3
                                    body inline, from a file (@plan.json) or stdin (-); prints JSON
 
@@ -152,6 +162,28 @@ def main(argv):
         dump(call('GET', f'/api/projects/{a[0]}/auto/queue' + query(a[1:])))
     elif cmd == 'claim':
         dump(call('POST', f'/api/projects/{a[0]}/auto/claim', {'ticket': a[1], **fields(a[2:])}))
+    elif cmd == 'flake':
+        fixed = bool(a) and a[0] == 'fixed'
+        if fixed:
+            a = a[1:]
+        if not a:
+            sys.exit('jt: jt flake [fixed] TICK-n|PROJ-n|REPO … — jt help')
+        ref, rest = a[0], a[1:]
+        place = 'ticket' if ref.upper().startswith('TICK-') else 'project' if ref.upper().startswith('PROJ-') else 'repo'
+        body = {place: ref}
+        if fixed and rest and '=' not in rest[0]:
+            body['issue'], rest = rest[0], rest[1:]
+        body.update(fields(rest))
+        if 'reruns' in body:
+            try:
+                body['reruns'] = int(body['reruns'])
+            except ValueError:
+                sys.exit(f"jt: reruns is a number, got {body['reruns']!r}")
+        if fixed:
+            res = call('POST', '/api/gate-health/issues/fixed', body)
+            print(res['issue']['key'] if res.get('fixed') else res.get('message', 'nothing matched'))
+        else:
+            print(call('POST', '/api/gate-health/issues', body)['issue']['key'])
     elif cmd == 'prs':
         rows = call('GET', '/api/prs' + query(a))
         dump(rows) if as_json else table(rows, ['key', 'status', 'ticketKey', 'title'])
