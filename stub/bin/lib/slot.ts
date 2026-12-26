@@ -8,8 +8,9 @@ import { portsFor } from './app.js'
  * project `<app>-slot-<n>`) and its own `nuxt dev` on the host, on the slot's
  * app port. The main stack's Caddy routes `wt<n>.<app>.local` to that port.
  *
- * Everything here is pure. `bin/slot.ts` does the running, and
- * `bin/lib/slot-status.ts` the reading.
+ * Everything here is pure. `bin/slot.ts` parses the command,
+ * `bin/lib/slot-ops.ts` does the running, and `bin/lib/slot-status.ts` the
+ * reading.
  */
 
 /** The slots: every environment but the main stack. */
