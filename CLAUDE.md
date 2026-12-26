@@ -47,6 +47,7 @@ unless `--json`).
 | Request smells like… | Feature | How to drive it |
 | --- | --- | --- |
 | new work — "build X", "we should…", "look into Y", turning a conversation into a project; which project type it gets | **intake** — the first question | skill `jintake`, asked in order, stopping at the first yes: outcome unknown → a **Research** project (`/to-jresearch`; then **Run research** and **Produce outcome**); outcome known but decisions open → a **Plan** project (`/jplan`; **Grill Figure-outs** works its Figure-outs into decision docs, then the **Ticket plan** tab drafts, reviews, approves and readies its builds); acceptance criteria writable now → a **Build** (mode `standard`; `/to-jticket`, then `/jimplement`, the board's run buttons or the **jButton**). A build whose open tickets turn out to be planning or research warns, and can copy them up into a plan or research project — the build's own tickets are left as they are |
+| make a new app, or start a new codebase — "make me an app called brain", "a new repo for X" | **jStub's wizard** — not a jTicket feature | `jsuite stub new <name>` (`bin/stub.mjs`; `./jsuite stub` alone lists its flags). An agent may run it. It confirms the name, the folder and the Nuxt UI answer in conversation first, and never picks a name itself: a request with no name is answered with a question. Then it runs the wizard with those answers as flags — `./jsuite stub new --name <name> --dir <folder> --nuxt-ui\|--no-nuxt-ui --base first`, which asks nothing — taking the first free port block the wizard proposes (it asks about the block only when the person brought one up; when jTicket is down the wizard can't check duplicate names, so it asks before passing `--without-jticket`). It never passes `--smoke` or `--start-app-only`: they are for jStub's own test, and without them the app's first commit follows its whole gate. Its report says what the wizard made and names the port block it took (the wizard's `port block …` line). Making an app is not a jTicket project: nothing goes on a board for it, and the wizard runs the app's own `./<app> jticket-setup` as its last step. What is built in the new app afterwards goes through intake (`jintake`, the row above) like any new work. `./jsuite stub test` checks that the stub still makes a working app. The wizard has no skill of its own |
 | something to do that has no type yet — "put this in my backlog", a brain dump to talk through later; "promote this to a build project" | **Backlog** | the Backlog page (`/backlog`, `app/pages/backlog.vue`): each item is a project of mode `backlog` (`POST /api/projects {mode: "backlog", repo, title, description}`; repo required) holding a title and an overview and nothing else — a ticket, doc or graph node on one, and every write under `/api/projects/:id/` but `promote`, is 409, so nothing can be started from it. **Copy** puts the item on the clipboard (`backlogCopyText`) to talk through in a chat outside jTicket; saying "promote this to a build project" (or plan, or research) there runs the model-invocable `jpromote` skill, which writes a new title and overview from what was settled and calls `POST /api/projects/:id/promote {mode: research\|plan\|standard, title, description, research?}`: a NEW project in the same codebase, nothing started, and the item marked done with `promotedTo` naming it. A promoted item keeps its first wording (its title and description are then fixed) and is listed under the page's **Done**; the new project's Overview tab links back to it. No button promotes: the page only copies. A project hidden on a type page is **Hidden**, not backlog. Rules `app/utils/backlog.ts`, server `server/utils/backlog.ts` and `server/middleware/backlog.ts` |
 | tickets, epics, breakdowns, boards, specs, draft docs | the board | skills `to-jticket`, `to-jdoc` (specs and every other doc; it absorbed `to-jspec`), `jplan`, `jimplement`. A build most of whose open tickets are research, decision or Figure-out work (at least 3, and over half) warns on its page — it only warns, holding nothing (`planningWarning` in `app/utils/planningWork.ts`; `PlanningWarning.vue`) — and **Copy up**, from the warning or from ticked cards on the board (`CopyUpModal.vue`), copies tickets into a new or existing plan or research project, leaving the build unwritten (`POST /api/projects/:id/planning/copy`; `server/utils/planningCopy.ts`) |
 | the TODO inbox; my PRs' CI and the PRs asking for my review | no page of their own | the Board and Today pages are retired: the homepage is **All projects** (next row) and a project's board is its own page, `/projects/KEY`. The TODO inbox is the codebase's todo-mode project (`POST /api/projects/todo {repo}`, get-or-create), read on that project's page (All projects links to it); `GET /api/today/github?repo=` still rolls up my open PRs' CI and review requests via `gh` (drafts left out unless `&drafts=1`), with no page reading it. What waits on me is the Running page's badge |
@@ -97,7 +98,108 @@ another.
 - **jTicket is the only app.** New product surface goes into `apps/jticket`, not
   a new app. `apps/jticket/tests/suiteWiring.test.ts` guards it: `apps/` and the
   `APPS` table in `./jsuite` hold only jTicket, and the lockfile has no other
-  app importer.
+  app importer. `stub/` is not an app and sits outside `apps/` (next rule).
+- **`stub/` holds only what is copied into a made app** (jStub; placeholder
+  `stubapp`). The wizard (`bin/stub.mjs`, `bin/lib/stub.mjs`), its Nuxt UI
+  option (`bin/stub-nuxt-ui/`) and the test (`apps/jticket/tests/stub/`) live
+  elsewhere, so no file under `stub/` has to be left out of a copy.
+- **A dependency change to the stub means refreshing two lockfiles.** A made
+  app installs `--frozen-lockfile` from a committed lockfile, and never runs
+  `pnpm add`: the default shape from `stub/pnpm-lock.yaml`, and the Nuxt UI
+  shape (`jsuite stub new --nuxt-ui`) from `bin/stub-nuxt-ui/pnpm-lock.yaml`.
+  The Nuxt UI shape is the stub with the module, its config and its CSS
+  import added (marked lines, `bin/stub-nuxt-ui/README.md`). When
+  `stub/package.json` or the overrides in `stub/pnpm-workspace.yaml` change,
+  refresh the stub's lockfile. Then run `node
+  bin/stub-nuxt-ui/refresh-lockfile.mjs`, and commit both lockfiles. A second
+  lockfile left out of step fails `stubNew.test.ts` in `pnpm test`, and it
+  fails the stub test's full level at the Nuxt UI shape's frozen install.
+- **The stub test is not part of `pnpm test`; the gate runs it only when a
+  change touches** `stub/`, the wizard (its Nuxt UI option
+  `bin/stub-nuxt-ui/` included), the test itself, `fleet.ts`,
+  `fleetLocks.ts` or `fleetSlots.ts` under jTicket's `app/utils/`, or `fleet.ts`
+  or `worktrees.ts` under its `server/utils/`. jSuite has no
+  worktree guide, so this is where the rule lives. Any other change skips it.
+  Its command at each check level (DOC-305). Every level makes an app with
+  `jsuite stub new`, checks the rename, and has the wizard's own smoke test
+  run the app's `verification-sweep` at the level — the whole gate at the full
+  level, else `--smoke <the level's suites>` — failing when that is red; the
+  wizard then makes the app's first commit, which the test reads (one commit,
+  naming the checkout's jSuite commit, no remote) and never makes itself
+  (TICK-1685). The commit's message names the smoke test that ran before it,
+  so one made under `--smoke` never reads as one that passed the whole gate
+  (TICK-1922). `--only slots`, `--only fleet` or `--only jticket` alone runs
+  no sweep (`--smoke none`), only that check, on the wizard's commit. The test
+  passes `--no-jticket-setup`, so the wizard's last line names `./<app>
+  jticket-setup` as the step left and nothing is registered. `--only` takes
+  the sweep's suites: `unit`, `check`, `be`, `fe`, `e2e`, and the test's own
+  checks, `slots`, `fleet` and `jticket`.
+
+  **`slots`** works the app's environments as a person would, after the
+  sweep: `slot create 1` and the slot's page on its `localhost` port (base +
+  10), then the app's own `slot list --json`, which must put the slot, its
+  project, its port and its dev server's pid where the test and its cleanup
+  look, then `wt-create`, a filtered `test-be` inside the sandbox with no
+  `DATABASE_URL_TEST` in the shell, and `slot destroy-sandbox 0 <slug> --yes
+  --force`. The full level runs it; a ticket's own checks ask for it with
+  `--only slots` when the change touches the stub's slot or `wt-*` commands.
+  The test's cleanup asks the app to destroy each slot first (`slot destroy
+  <n> --yes --force`), then stops any slot dev server left and removes the
+  app's `<app>-slot-` and `<app>-wt-` projects with their volumes and images,
+  the image a destroyed slot leaves included (`slot destroy` keeps it); an
+  app's name has no hyphen, so no other app's projects match. Its output
+  names each removal: the projects, and each slot's `slot destroy` with its
+  exit status.
+
+  **`fleet`** checks the app against jTicket's Fleet contract with jTicket's
+  own code, after `slots`: it cuts a sandbox inside slot 1 (`wt-create` run in
+  the slot; it makes slot 1 itself when `slots` didn't run), runs the two
+  commands a made app's Fleet record names — `node_modules/.bin/tsx
+  bin/fleet.ts state` and `node bin/fleet-locks.mjs` — from the app's root as
+  jTicket does (no shell, within jTicket's own 20s and 10s timeouts), and
+  passes their stdout through `parseFleetOutput`, `cleanFleetState` and
+  `cleanFleetLocks`, imported from `app/utils/`. It
+  fails when either is refused, or when the state lacks the main checkout,
+  slot 1 or that sandbox as slot 1's child, and checks that jTicket lists no
+  codebase at the app: it registers nothing (`tests/stub/stubTest.ts`, the
+  Fleet contract section). The full level runs it; a ticket's own checks ask
+  for it with `--only fleet` when the change touches the stub's `fleet` or
+  `fleet-locks` commands, or the contract files above.
+
+  **`jticket`** checks what jTicket would read of the app, after `fleet`, and
+  sends jTicket nothing: it runs the app's own `jticket-setup --print`
+  (`node_modules/.bin/tsx bin/jticket-setup.ts --print`, which prints the
+  calls `./<app> jticket-setup` sends as one line of JSON, and sends none)
+  from the app's root, and passes the guide and the
+  Fleet record in them through jTicket's own `buildGuide`, `buildFleetRecord`,
+  `guideSlotVar` and `guideVarsSection`, imported. It fails unless
+  `guideSlotVar` answers `slot_environment`, and from the guide's "Project
+  variables" section — with no such heading jTicket reads the whole guide, so
+  a reworded heading would pass unnoticed — and for every source the guide or
+  the Fleet record lists that the app has no file at (jTicket hashes a
+  missing source as empty and never reads it stale). It checks too that
+  jTicket lists no codebase at the app. The full level runs it; a ticket's own
+  checks ask for it with `--only jticket` when the change touches the stub's
+  guide, `jticket-setup`, the Fleet adapter's imports, or the readers above.
+
+  | Level | Who runs it | Command | What it runs |
+  | --- | --- | --- | --- |
+  | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` | the app's `verification-sweep --only <those suites>`, and `slots`, `fleet` and `jticket` when they are named |
+  | light | a merge sweep whose merge is light | `jsuite stub test --only check,unit` | `verification-sweep --only unit,check` over the `app` container alone: no database suite, no Playwright spec |
+  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, then `verification-sweep --all` on the default shape (the wizard's smoke test, before its commit), its pages checked, then `slots`, then `fleet`, then `jticket`; then the default app is removed and the **Nuxt UI shape** made (`--nuxt-ui`, installed frozen from `bin/stub-nuxt-ui/pnpm-lock.yaml`), its smoke test that shape's `check`, `fe` and `e2e` (TICK-1686). Only this level makes it |
+
+  **The light level starts the `app` container alone** (settled in TICK-1666).
+  `check`, `unit` and `fe` only exec into it and need no database, so for
+  those suites the test runs `jsuite stub new --smoke <them>
+  --start-app-only`, whose start is the app's `pnpm install
+  --frozen-lockfile`, `./<app> env` and `./<app> up --app-only` (the
+  runner's own `docker compose up -d --wait --no-deps app`, so the wizard
+  holds no compose call): no database, no test database, no Caddy, no seed.
+  `be` and `e2e` reach the test database (`db-test`; `e2e` from a host dev
+  server Playwright boots), so asking for either starts the whole stack
+  through the wizard, as the full level does.
+  The test makes its apps in `~/code/jstub-test/` and removes them when it
+  ends; one runs at a time.
 - **State lives in `.data/<area>/` at this root, never inside an app.** Use
   `@jsuite/data` (`appDataDir`/`appDataFile`) to resolve paths. The directories
   keep the retired apps' names: `.data/jticket/` (the store — API-only: go
@@ -167,7 +269,7 @@ another.
 ## Layout
 
 ```
-jsuite            # launcher: start/stop/restart/status/logs/open/setup/sandbox/root
+jsuite            # launcher: start/stop/restart/status/logs/open/setup/sandbox/stub/root
                   # (setup also installs every jskill globally — SKILLS_MANIFEST)
 Caddyfile         # edge config — jticket.local, jsuite.local, and the redirect-only hosts
 www/              # static page at https://jsuite.local
@@ -176,4 +278,7 @@ apps/jticket/     # the app — and every skill but jsuite (apps/jticket/.claude
 packages/         # @jsuite/charting + @jsuite/documents (Nuxt layers), @jsuite/data (.data resolver), @jsuite/herdr (herdr dispatch adapter), @jsuite/relay (sync setup wizard + local broadcast relay)
 .data/<area>/     # ALL state, gitignored
 bin/jt            # the jTicket CLI
+bin/stub.mjs      # `jsuite stub`: make an app from stub/ (plain node, no jTicket import; bin/lib/stub.mjs)
+bin/stub-nuxt-ui/ # the wizard's Nuxt UI option: its marked lines, its own lockfile, how to refresh it
+stub/             # jStub: only what is copied into a made app, placeholder `stubapp`
 ```

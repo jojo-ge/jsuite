@@ -11,6 +11,7 @@
     "postinstall": "nuxt prepare && node ../../packages/charting/scripts/copy-excalidraw-assets.mjs",
     "test": "vitest run",
     "test:e2e": "vitest run -c vitest.e2e.config.ts",
+    "test:stub": "vitest run -c vitest.stub.config.ts",
     "test:e2e:bundle-media": "tests/e2e-bundle-media.sh"
   },
   "dependencies": {

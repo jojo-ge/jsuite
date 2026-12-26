@@ -1,0 +1,13 @@
+node_modules
+.nuxt
+.output
+.git
+# Sandboxes and their host dependency mirrors (bin/wt-create, bin/test-e2e):
+# whole checkouts, and under .worktrees/.host/ whole macOS node_modules trees.
+.worktrees
+.gitignore
+.env
+*.md
+.vscode
+.idea
+.DS_Store

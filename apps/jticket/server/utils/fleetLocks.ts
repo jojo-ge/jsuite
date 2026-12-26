@@ -21,6 +21,7 @@ import {
   advanceLockRuns,
   cleanFleetLocks,
   cleanLockRun,
+  FLEET_LOCKS_TIMEOUT_MS,
   joinFleetLocks,
   lockStats,
   type FleetLock,
@@ -35,7 +36,6 @@ import type { Store } from './store'
 
 export const FLEET_LOCK_SAMPLE_MS = 5_000
 const LOCKS_MAX_AGE_MS = 2_500
-const LOCKS_TIMEOUT_MS = 10_000
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 type LocksRead = { ok: true; locks: FleetLock[] } | { ok: false; error: string }
@@ -44,7 +44,7 @@ type LocksRead = { ok: true; locks: FleetLock[] } | { ok: false; error: string }
 export function runLocksCommand(repoPath: string, argv: string[]): Promise<LocksRead> {
   const [cmd, ...args] = argv
   return new Promise((resolve) => {
-    execFile(cmd!, args, { cwd: repoPath, timeout: LOCKS_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' } }, (err, stdout, stderr) => {
+    execFile(cmd!, args, { cwd: repoPath, timeout: FLEET_LOCKS_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' } }, (err, stdout, stderr) => {
       if (err) {
         const why = String(stderr ?? '').trim().split('\n').slice(-3).join(' ').slice(0, 400) || err.message
         return resolve({ ok: false, error: `\`${commandLine(argv)}\` failed: ${why}` })

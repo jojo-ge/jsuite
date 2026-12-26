@@ -96,7 +96,7 @@ export const DEFAULT_VERIFICATION_RULES: VerificationRule[] = [
   { id: 'bin-test', category: 'test', pattern: String.raw`(^|[\s/])bin/test([-_][\w-]+)?\b` },
 ]
 
-const FILTER_FLAGS = /(^|\s)(-t|-g|-k|--testNamePattern|--grep|--changed|--related|--only|--filter|--spec|--file)(\s|=|$)/
+const FILTER_FLAGS = /(^|\s)(-t|-g|-k|--testNamePattern|--grep|--changed|--related|--only|--filter|--spec|--file|--light)(\s|=|$)/
 const PATH_ARG = /(^|\s)(\.\/|\/)?[\w@./-]+\.(test|spec)\.[cm]?[jt]sx?(\s|$)|(^|\s)(\.\/)?[\w./-]*(tests?|__tests__|spec)\/[\w./-]+(\s|$)|(^|\s)(\.\/)?[\w./-]*test_[\w]+\.py(\s|$)/
 /** An interpreter whose next argument is the script it runs — part of the verb, not a target. */
 const INTERPRETERS = /^(node|tsx|ts-node|bun|deno|python3?|bash|sh|zsh)$/

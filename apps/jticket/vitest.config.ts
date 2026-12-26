@@ -10,11 +10,13 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts', 'test/**/*.test.ts', 'server/**/*.test.ts'],
     // ownership.test.ts is a node:test file (run with `node --test`), not a
-    // vitest suite; *.e2e.test.ts belong to the e2e config.
+    // vitest suite; *.e2e.test.ts belong to the e2e config, and
+    // *.stub.test.ts (`jsuite stub test`) to vitest.stub.config.ts.
     exclude: [
       ...configDefaults.exclude,
       'server/utils/ownership.test.ts',
       'test/**/*.e2e.test.ts',
+      'tests/**/*.stub.test.ts',
     ],
     environment: 'node',
     testTimeout: 20_000,
