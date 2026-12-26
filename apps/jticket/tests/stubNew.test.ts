@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer, type Server } from 'node:http'
 import { createServer as createTcpServer, type AddressInfo } from 'node:net'
@@ -14,12 +14,15 @@ import {
   blockBases,
   blockListening,
   chooseBase,
+  commitMessage,
   copyStub,
   envWithSecrets,
+  jsuiteCommit,
   nameProblem,
   newNote,
   NOTE_FILE,
   orbstackProblem,
+  parseSmoke,
   portListening,
   readNote,
   registeredApps,
@@ -28,6 +31,7 @@ import {
   startSteps,
   stepFailure,
   stubFiles,
+  SWEEP_SUITES,
   targetProblem,
   writeNote,
 } from '../../../bin/lib/stub.mjs'
@@ -147,6 +151,14 @@ describe('the wizard and the stub agree', () => {
     expect(orbstackProblem(answer('OrbStack\n'))).toBeNull()
     expect(orbstackProblem(answer('Docker Desktop\n'))).toMatch(/"Docker Desktop", not OrbStack/)
     expect(orbstackProblem(answer('', 1))).toMatch(/Docker is not answering/)
+  })
+
+  // TICK-1685: --smoke names suites of the app's own sweep.
+  it('on the suites of the app\'s sweep, in its order', () => {
+    const sweep = readFileSync(join(ROOT, 'stub/bin/lib/verification-sweep.ts'), 'utf8')
+    const from = sweep.indexOf('export const SUITES')
+    const list = sweep.slice(from, sweep.indexOf('\n]', from))
+    expect([...list.matchAll(/\{ name: '([a-z0-9]+)', script:/g)].map((m) => m[1])).toEqual(SWEEP_SUITES)
   })
 })
 
@@ -556,7 +568,12 @@ describe('the copy', () => {
     expect(targetProblem(dir)).toMatch(/already has content/)
     writeNote(dir, { ...newNote({ name: 'brain', base: 42800, nuxtUi: false }), done: ['copy'] })
     expect(targetProblem(dir)).toBeNull()
-    expect(readNote(dir)).toEqual({ name: 'brain', base: 42800, nuxtUi: false, done: ['copy'] })
+    expect(readNote(dir)).toEqual({ name: 'brain', base: 42800, nuxtUi: false, smoke: null, appOnly: false, from: null, done: ['copy'] })
+    // A note from before the smoke test (TICK-1684) reads as the whole gate on the whole stack.
+    writeFileSync(join(dir, NOTE_FILE), JSON.stringify({ name: 'brain', base: 42800, nuxtUi: false, done: ['copy'] }))
+    expect(readNote(dir)).toEqual({ name: 'brain', base: 42800, nuxtUi: false, smoke: null, appOnly: false, from: null, done: ['copy'] })
+    writeFileSync(join(dir, NOTE_FILE), JSON.stringify({ name: 'brain', base: 42800, nuxtUi: false, smoke: ['lint'], done: [] }))
+    expect(targetProblem(dir)).toMatch(/its smoke test, start or jSuite commit is not one the wizard writes/)
     writeFileSync(join(dir, NOTE_FILE), '{"name": "brain"}')
     expect(targetProblem(dir)).toMatch(/holds the wizard's \.jstub-wizard\.json, but it does not hold a name/)
     writeFileSync(join(dir, NOTE_FILE), 'not json')
@@ -855,8 +872,10 @@ describe('`jsuite stub new` starts the app it made', () => {
   // it was called, from where, and whether .env was there yet. The app's own
   // runner is real — `./brain env` execs bin/env.ts, whose `pnpm exec tsx`
   // shebang reaches the fake pnpm — so the log shows each step going through it.
+  // The jTicket step's call also logs the jTicket it was pointed at.
   const FAKE_PNPM = `#!/bin/sh
 echo "$(pwd -P)|$(test -f .env && echo env)|$*" >> "$FAKE_LOG"
+case "$*" in *jticket-setup*) echo "jticket|$JTICKET_URL" >> "$FAKE_LOG" ;; esac
 if [ -n "$FAKE_FAIL" ]; then case "$*" in *"$FAKE_FAIL"*) exit 3 ;; esac; fi
 exit 0
 `
@@ -876,9 +895,29 @@ exit \${FAKE_DOCKER_STATUS:-0}
     const calls = () => readFileSync(log, 'utf8').split('\n').filter(Boolean)
     return { bin, log, calls }
   }
+  // The commit's identity is the spec's, and no machine config of the person's (signing, hooks) reaches it.
+  const GIT_ENV = {
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'stub-spec',
+    GIT_AUTHOR_EMAIL: 'stub-spec@localhost',
+    GIT_COMMITTER_NAME: 'stub-spec',
+    GIT_COMMITTER_EMAIL: 'stub-spec@localhost',
+  }
   const wizard = (args: string[], f: ReturnType<typeof fakes>, env: Record<string, string> = {}) =>
-    runWizard(args, { env: { PATH: `${f.bin}:${process.env.PATH}`, FAKE_LOG: f.log, FAKE_DOCKER_OS: 'OrbStack', JTICKET_URL: 'http://127.0.0.1:9', ...env } })
-  const pnpmCalls = (f: ReturnType<typeof fakes>) => f.calls().filter((c) => !c.startsWith('docker|'))
+    runWizard(args, { env: { PATH: `${f.bin}:${process.env.PATH}`, FAKE_LOG: f.log, FAKE_DOCKER_OS: 'OrbStack', JTICKET_URL: 'http://127.0.0.1:9', ...GIT_ENV, ...env } })
+  const pnpmCalls = (f: ReturnType<typeof fakes>) => f.calls().filter((c) => !c.startsWith('docker|') && !c.startsWith('jticket|'))
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } }).trim()
+  const commits = (cwd: string) => (spawnSync('git', ['rev-list', '--all'], { cwd, encoding: 'utf8' }).stdout ?? '').split('\n').filter(Boolean)
+  /** What the full start runs through the fake pnpm, from the app's folder. */
+  const STARTED = (real: string) => [
+    `${real}|env|install --frozen-lockfile`,
+    `${real}|env|exec tsx ${real}/bin/env.ts`,
+    `${real}|env|exec tsx ${real}/bin/up.ts`,
+    `${real}|env|exec tsx ${real}/bin/db-seed.ts`,
+  ]
+  const SMOKE = (real: string, args = '--all') => `${real}|env|exec tsx ${real}/bin/verification-sweep.ts ${args}`
+  const SETUP = (real: string) => `${real}|env|exec tsx ${real}/bin/jticket-setup.ts`
 
   it('passes over the steps already done, tells of each it finishes, and names a write that failed', () => {
     const ran: string[] = []
@@ -906,23 +945,224 @@ exit \${FAKE_DOCKER_STATUS:-0}
       { step: 'up', cmd: './brain', args: ['up'] },
       { step: 'migrate and seed', cmd: './brain', args: ['db-seed'] },
     ])
+    expect(startSteps('brain', { appOnly: true }).slice(2)).toEqual([
+      { step: 'app container', cmd: 'docker', args: ['compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--no-deps', 'app'] },
+    ])
   })
 
-  it('after the copy and .env, installs frozen, runs env, up and db-seed through the app’s runner, and ends with its addresses', async () => {
+  it('after the copy and .env, installs frozen, runs env, up and db-seed through the app’s runner, then the gate, and ends with its addresses', async () => {
     const f = fakes()
     const target = join(tempDir('stub-start-'), 'app')
     const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800', ...UNASKED], f)
     expect(res.code, res.stderr).toBe(0)
 
     const real = execFileSync('realpath', [target], { encoding: 'utf8' }).trim()
-    expect(pnpmCalls(f)).toEqual([
-      `${real}|env|install --frozen-lockfile`,
-      `${real}|env|exec tsx ${real}/bin/env.ts`,
-      `${real}|env|exec tsx ${real}/bin/up.ts`,
-      `${real}|env|exec tsx ${real}/bin/db-seed.ts`,
-    ])
+    expect(pnpmCalls(f)).toEqual([...STARTED(real), SMOKE(real)])
     expect(f.calls()[0]).toBe('docker|info --format {{.OperatingSystem}}')
-    expect(res.stdout.trimEnd().split('\n').slice(-3)).toEqual(['brain is running:', '  https://brain.local', '  http://localhost:42800'])
+    expect(res.stdout.trimEnd().split('\n').slice(-4, -2)).toEqual(['  https://brain.local', '  http://localhost:42800'])
+  })
+
+  // TICK-1685 (DOC-305): the smoke test, the first commit and the jTicket step.
+  describe('the smoke test, the first commit and the jTicket step', () => {
+    const ARGS = (target: string) => ['new', 'brain', '--dir', target, '--base', '42800', ...UNASKED]
+
+    it('runs the gate once after the start, every file staged; a red one stops before the commit, and the next run starts again at it', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-smoke-'), 'app')
+      const red = await wizard(ARGS(target), f, { FAKE_FAIL: 'verification-sweep.ts' })
+      expect(red.code).toBe(1)
+      const real = execFileSync('realpath', [target], { encoding: 'utf8' }).trim()
+      expect(red.stderr.trim().split('\n')).toEqual([`jsuite stub: the smoke test step failed: \`./brain verification-sweep --all\` exited 3. Nothing was deleted; the app is in ${target}. Run the same command again to continue from that step.`])
+      expect(pnpmCalls(f)).toEqual([...STARTED(real), SMOKE(real)])
+      // Nothing committed, nothing set up; the files were staged for the guards, which read `git ls-files`.
+      expect(commits(target)).toEqual([])
+      expect(git(target, 'ls-files')).toContain('app.json')
+      expect(f.calls().some((c) => c.startsWith('jticket|'))).toBe(false)
+      expect(JSON.parse(readFileSync(join(target, NOTE_FILE), 'utf8')).done.slice(-1)).toEqual(['migrate and seed'])
+
+      writeFileSync(f.log, '')
+      const again = await wizard(ARGS(target), f)
+      expect(again.code, again.stderr).toBe(0)
+      expect(again.stdout).toContain('going on from the smoke test step')
+      expect(pnpmCalls(f)).toEqual([SMOKE(real)])
+      expect(commits(target)).toHaveLength(1)
+    })
+
+    it('makes the first commit of every file the app holds but ignored ones, naming the jSuite commit it was made from, with no hook, no remote and no push', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-commit-'), 'app')
+      // A hook that fails every commit, as the app's pre-commit would without gitleaks.
+      const hooks = tempDir('stub-hooks-')
+      writeFileSync(join(hooks, 'pre-commit'), '#!/bin/sh\nexit 1\n')
+      chmodSync(join(hooks, 'pre-commit'), 0o755)
+      const res = await wizard(ARGS(target), f, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks })
+      expect(res.code, res.stderr).toBe(0)
+
+      expect(commits(target)).toHaveLength(1)
+      const sha = git(ROOT, 'rev-parse', 'HEAD')
+      expect(git(target, 'log', '-1', '--format=%B')).toBe(commitMessage('brain', jsuiteCommit(ROOT)).trim())
+      expect(git(target, 'log', '-1', '--format=%B')).toContain(`from jSuite commit ${sha}`)
+      expect(git(target, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main')
+      // Every file but the ignored .env and the note; nothing left out of the commit.
+      const tracked = git(target, 'ls-files').split('\n')
+      expect(tracked).toContain('app.json')
+      expect(tracked).not.toContain('.env')
+      expect(tracked).not.toContain(NOTE_FILE)
+      expect(git(target, 'status', '--porcelain')).toBe('')
+      // No remote, so nothing could be pushed, and no remote-tracking ref.
+      expect(git(target, 'remote')).toBe('')
+      expect(git(target, 'for-each-ref', 'refs/remotes')).toBe('')
+      expect(res.stdout).toMatch(new RegExp(`\\n  committed as ${git(target, 'rev-parse', 'HEAD').slice(0, 9)} on main; no remote\\n`))
+    })
+
+    it('names the jSuite commit the run began from, noted at the copy, not the one the checkout is at by the commit', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-commit-'), 'app')
+      expect((await wizard(ARGS(target), f, { FAKE_FAIL: 'verification-sweep.ts' })).code).toBe(1)
+      const noted = JSON.parse(readFileSync(join(target, NOTE_FILE), 'utf8'))
+      expect(noted.from).toEqual(jsuiteCommit(ROOT))
+      // As if the checkout had moved on while the person fixed the red gate.
+      writeFileSync(join(target, NOTE_FILE), JSON.stringify({ ...noted, from: { sha: 'f'.repeat(40), dirty: true } }))
+      expect((await wizard(ARGS(target), f)).code).toBe(0)
+      expect(git(target, 'log', '-1', '--format=%B')).toBe(commitMessage('brain', { sha: 'f'.repeat(40), dirty: true }).trim())
+    })
+
+    it('a continued run keeps the smoke test it began with: an app red at the gate is never committed on a narrower one', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-smoke-'), 'app')
+      expect((await wizard(ARGS(target), f, { FAKE_FAIL: 'verification-sweep.ts' })).code).toBe(1)
+      for (const [extra, why] of [
+        [['--smoke', 'none'], /began with the whole gate as its smoke test, which a continued run keeps; leave --smoke out/],
+        [['--smoke', 'unit'], /began with the whole gate as its smoke test/],
+        [['--smoke', 'unit', '--start-app-only'], /began with the whole gate as its smoke test/],
+      ] as const) {
+        const res = await wizard([...ARGS(target), ...extra], f)
+        expect(res.code, extra.join(' ')).toBe(1)
+        expect(res.stderr.trim().split('\n')).toEqual([expect.stringMatching(why)])
+      }
+      expect(commits(target)).toEqual([])
+
+      // Begun on --smoke unit, a continued run with the flag left out keeps it.
+      const narrow = join(tempDir('stub-smoke-'), 'app')
+      expect((await wizard([...ARGS(narrow), '--smoke', 'unit'], f, { FAKE_FAIL: 'verification-sweep.ts' })).code).toBe(1)
+      writeFileSync(f.log, '')
+      expect((await wizard(ARGS(narrow), f)).code).toBe(0)
+      const real = execFileSync('realpath', [narrow], { encoding: 'utf8' }).trim()
+      expect(pnpmCalls(f)).toEqual([SMOKE(real, '--only unit')])
+    })
+
+    it('fails the commit step on a commit it did not make, and keeps that commit', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-commit-'), 'app')
+      expect((await wizard(ARGS(target), f, { FAKE_FAIL: 'verification-sweep.ts' })).code).toBe(1)
+      git(target, 'commit', '--quiet', '--no-verify', '-m', 'my own commit')
+      const mine = commits(target)
+      const res = await wizard(ARGS(target), f)
+      expect(res.code).toBe(1)
+      expect(res.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^jsuite stub: the commit step failed: the repo has a commit the wizard did not make \([0-9a-f]+ my own commit\)/)])
+      expect(commits(target)).toEqual(mine)
+    })
+
+    it('names the jSuite commit, and says so when stub/ held changes it does not', () => {
+      expect(commitMessage('brain', { sha: 'abc123', dirty: false })).toBe('Make brain from jStub\n\nMade by `jsuite stub new` from jSuite commit abc123.\n')
+      expect(commitMessage('brain', { sha: 'abc123', dirty: true })).toBe('Make brain from jStub\n\nMade by `jsuite stub new` from jSuite commit abc123, with changes under stub/ that commit does not hold.\n')
+    })
+
+    it('runs `./<app> jticket-setup` last, against the jTicket it checked', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-setup-'), 'app')
+      const url = await fakeJticket([])
+      const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800', '--no-nuxt-ui'], f, { JTICKET_URL: url })
+      expect(res.code, res.stderr).toBe(0)
+      const real = execFileSync('realpath', [target], { encoding: 'utf8' }).trim()
+      expect(pnpmCalls(f)).toEqual([...STARTED(real), SMOKE(real), SETUP(real)])
+      expect(f.calls().filter((c) => c.startsWith('jticket|'))).toEqual([`jticket|${url}`])
+      expect(commits(target)).toHaveLength(1)
+      expect(res.stdout.trimEnd().split('\n').at(-1)).toBe(`brain is registered with jTicket at ${url}.`)
+      expect(existsSync(join(target, NOTE_FILE))).toBe(false)
+    })
+
+    it('leaves it out with --no-jticket-setup, its last line naming it as the one step left', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-setup-'), 'app')
+      const res = await wizard(['new', 'brain', '--dir', target, '--base', '42800', '--no-nuxt-ui', '--no-jticket-setup'], f, { JTICKET_URL: await fakeJticket([]) })
+      expect(res.code, res.stderr).toBe(0)
+      expect(f.calls().some((c) => c.includes('jticket'))).toBe(false)
+      expect(commits(target)).toHaveLength(1)
+      expect(res.stdout.trimEnd().split('\n').at(-1)).toBe('One step is left: ./brain jticket-setup, which --no-jticket-setup left out.')
+    })
+
+    it('with jTicket down, still finishes the app, and its last line names `./brain jticket-setup` as the one step left', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-down-'), 'app')
+      const res = await wizard(ARGS(target), f)
+      expect(res.code, res.stderr).toBe(0)
+      expect(f.calls().some((c) => c.includes('jticket'))).toBe(false)
+      expect(commits(target)).toHaveLength(1)
+      expect(existsSync(join(target, NOTE_FILE))).toBe(false)
+      expect(res.stdout.trimEnd().split('\n').at(-1)).toBe('One step is left: ./brain jticket-setup, once jTicket answers at http://127.0.0.1:9.')
+    })
+
+    it('after a failed jTicket step, the same command again runs only it, and keeps the commit a run made before it could note it', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-setup-'), 'app')
+      const url = await fakeJticket([])
+      const args = ['new', 'brain', '--dir', target, '--base', '42800', '--no-nuxt-ui']
+      const failed = await wizard(args, f, { JTICKET_URL: url, FAKE_FAIL: 'jticket-setup' })
+      expect(failed.code).toBe(1)
+      expect(failed.stderr).toMatch(/the jticket setup step failed: `\.\/brain jticket-setup` exited 3/)
+      const first = commits(target)
+      expect(first).toHaveLength(1)
+      // As if the run had stopped between the commit and its note.
+      const note = JSON.parse(readFileSync(join(target, NOTE_FILE), 'utf8'))
+      writeFileSync(join(target, NOTE_FILE), JSON.stringify({ ...note, done: note.done.filter((s: string) => s !== 'commit') }))
+
+      writeFileSync(f.log, '')
+      const again = await wizard(args, f, { JTICKET_URL: url })
+      expect(again.code, again.stderr).toBe(0)
+      const real = execFileSync('realpath', [target], { encoding: 'utf8' }).trim()
+      expect(pnpmCalls(f)).toEqual([SETUP(real)])
+      expect(commits(target)).toEqual(first)
+      expect(again.stdout).toContain(`committed as ${first[0]!.slice(0, 9)} on main`)
+    })
+
+    it('--smoke runs only those suites of the sweep, or none; --start-app-only starts the app container alone', async () => {
+      const f = fakes()
+      const target = join(tempDir('stub-smoke-'), 'app')
+      const res = await wizard([...ARGS(target), '--smoke', 'check,unit', '--start-app-only'], f)
+      expect(res.code, res.stderr).toBe(0)
+      const real = execFileSync('realpath', [target], { encoding: 'utf8' }).trim()
+      expect(pnpmCalls(f)).toEqual([...STARTED(real).slice(0, 2), SMOKE(real, '--only unit,check')])
+      expect(f.calls().filter((c) => c.startsWith('docker|'))).toEqual(['docker|info --format {{.OperatingSystem}}', 'docker|compose up -d --wait --wait-timeout 300 --no-deps app'])
+      expect(res.stdout).toContain('brain\'s app container is running alone: no database, no Caddy, no seed.')
+      expect(commits(target)).toHaveLength(1)
+
+      const none = fakes()
+      const other = join(tempDir('stub-smoke-'), 'app')
+      expect((await wizard([...ARGS(other), '--smoke', 'none'], none)).code).toBe(0)
+      expect(pnpmCalls(none).some((c) => c.includes('verification-sweep'))).toBe(false)
+      expect(commits(other)).toHaveLength(1)
+    })
+
+    it('refuses --smoke or --start-app-only it cannot honour, before writing anything', async () => {
+      expect(parseSmoke('e2e,unit')).toEqual({ suites: ['unit', 'e2e'] })
+      expect(parseSmoke('none')).toEqual({ suites: [] })
+      expect(parseSmoke('unit,lint')).toHaveProperty('problem')
+      for (const [extra, why] of [
+        [['--smoke', 'lint'], /--smoke takes the app sweep's suites/],
+        [['--no-start', '--smoke', 'unit'], /--no-start runs no smoke test/],
+        [['--no-start', '--smoke', 'unit', '--start-app-only'], /--no-start runs no smoke test; leave out --start-app-only/],
+        [['--start-app-only'], /--start-app-only starts no database, which the whole gate needs/],
+      ] as const) {
+        const f = fakes()
+        const parent = tempDir('stub-smoke-')
+        const res = await wizard([...ARGS(join(parent, 'app')), ...extra], f)
+        expect(res.code, extra.join(' ')).toBe(1)
+        expect(res.stderr.trim().split('\n')).toEqual([expect.stringMatching(why)])
+        expect(readdirSync(parent)).toEqual([])
+        expect(f.calls()).toEqual([])
+      }
+    })
   })
 
   it('stops at a failed step with one line that names it, and deletes nothing', async () => {
@@ -988,7 +1228,7 @@ exit \${FAKE_DOCKER_STATUS:-0}
       expect(first.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^jsuite stub: the install step failed: .*Run the same command again to continue from that step\.$/)])
 
       // The note: the answers, and the four writes done; the app's .gitignore ignores it.
-      expect(note(target)).toEqual({ name: 'brain', base: 42800, nuxtUi: false, done: ['copy', 'app.json', '.env', 'git repo'] })
+      expect(note(target)).toEqual({ name: 'brain', base: 42800, nuxtUi: false, smoke: null, appOnly: false, from: jsuiteCommit(ROOT), done: ['copy', 'app.json', '.env', 'git repo'] })
       execFileSync('git', ['check-ignore', '--quiet', NOTE_FILE], { cwd: target })
 
       // Mark what the first run made: a copy run again would refuse the changed file.
@@ -1003,13 +1243,8 @@ exit \${FAKE_DOCKER_STATUS:-0}
       expect(readFileSync(join(target, 'README.md'), 'utf8')).toBe('changed after the first run\n')
       expect(readFileSync(join(target, '.env'), 'utf8')).toBe(env)
       const real = execFileSync('realpath', [target], { encoding: 'utf8' }).trim()
-      expect(pnpmCalls(f)).toEqual([
-        `${real}|env|install --frozen-lockfile`,
-        `${real}|env|exec tsx ${real}/bin/env.ts`,
-        `${real}|env|exec tsx ${real}/bin/up.ts`,
-        `${real}|env|exec tsx ${real}/bin/db-seed.ts`,
-      ])
-      expect(again.stdout.trimEnd().split('\n').slice(-3)).toEqual(['brain is running:', '  https://brain.local', '  http://localhost:42800'])
+      expect(pnpmCalls(f)).toEqual([...STARTED(real), SMOKE(real)])
+      expect(again.stdout.trimEnd().split('\n').slice(-5, -2)).toEqual(['brain is running:', '  https://brain.local', '  http://localhost:42800'])
       expect(existsSync(join(target, NOTE_FILE))).toBe(false)
     })
 

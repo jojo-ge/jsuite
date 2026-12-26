@@ -7,12 +7,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   acquireLock,
   APP_ALONE_SUITES,
-  appAloneSteps,
+  appCommitted,
   appDir,
+  appHistory,
   appProjects,
   candidateName,
   CHECKS,
-  commitSteps,
   descendants,
   type Docker,
   endRun,
@@ -24,6 +24,7 @@ import {
   FLEET_STATE_ARGV,
   FLEET_STATE_TIMEOUT_MS,
   fleetLocksOf,
+  firstCommitProblems,
   fleetPlacesProblems,
   fleetStateOf,
   fleetSteps,
@@ -63,6 +64,7 @@ import {
   slotServerPids,
   slotSteps,
   startWizard,
+  stubFilesFor,
   stopWizard,
   SUITES,
   sweepArgs,
@@ -72,6 +74,7 @@ import {
   wholeStack,
   withoutTestDatabaseUrl,
   type Wizard,
+  wizardArgs,
   writeRecord,
 } from './stubTest'
 
@@ -260,13 +263,16 @@ describe('the level', () => {
     expect(wholeStack(levelOf(''))).toBe(true)
   })
 
-  it('starts the app container alone as a person would: install, env, then compose with --no-deps', () => {
-    expect(appAloneSteps('jstabc123').map((s) => [s.cmd, ...s.args].join(' '))).toEqual([
-      'pnpm install --frozen-lockfile',
-      './jstabc123 env',
-      'docker compose up -d --wait --wait-timeout 300 --no-deps app',
-    ])
-    expect(() => appAloneSteps('../x')).toThrow(/refusing/)
+  it('runs the wizard with every question answered and its jTicket step left out, its smoke test the level\'s sweep', () => {
+    const asked = ['jstabc123', '--dir', '/d', '--no-nuxt-ui', '--base', 'first', '--without-jticket', '--no-jticket-setup']
+    // The full level: the wizard's own smoke test, the whole gate, on the whole stack.
+    expect(wizardArgs('jstabc123', '/d', levelOf(''))).toEqual(asked)
+    // The light level: those suites, the app container alone.
+    expect(wizardArgs('jstabc123', '/d', levelOf('check,unit'))).toEqual([...asked, '--smoke', 'unit,check', '--start-app-only'])
+    expect(wizardArgs('jstabc123', '/d', levelOf('be,slots'))).toEqual([...asked, '--smoke', 'be'])
+    // Only the test's own checks: no sweep, but the wizard's commit, which slots and fleet cut worktrees of.
+    expect(wizardArgs('jstabc123', '/d', levelOf('slots,jticket'))).toEqual([...asked, '--smoke', 'none', '--start-app-only'])
+    expect(() => wizardArgs('../x', '/d', levelOf(''))).toThrow(/refusing/)
   })
 })
 
@@ -573,33 +579,49 @@ describe('the jticket check', () => {
 })
 
 describe('the commit', () => {
-  const git = (cwd: string, args: string[], env: NodeJS.ProcessEnv = process.env) => run('git', args, { cwd, env })
-  /** Runs the steps in `dir`, each as the suite does: one command, no shell. */
-  async function commit(dir: string, env: NodeJS.ProcessEnv) {
-    for (const { cmd, args } of commitSteps()) await run(cmd, args, { cwd: dir, env })
-  }
-
-  it('commits every file the app holds, ignored ones left out, with no identity of the machine\'s and no hook', async () => {
+  const git = (cwd: string, args: string[]) => run('git', args, { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@x', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@x' } })
+  async function repo(...messages: string[]) {
     const dir = tempDir('jstub-commit-')
-    const home = tempDir('jstub-home-')
-    // No global git config, so the commit's identity is the test's own.
-    const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'none') }
-    await git(dir, ['init', '-q', '-b', 'main'], env)
-    mkdirSync(join(dir, 'bin'))
-    writeFileSync(join(dir, 'bin', 'check.ts'), 'x\n')
-    writeFileSync(join(dir, 'README.md'), 'y\n')
-    writeFileSync(join(dir, '.gitignore'), '.env\n')
-    writeFileSync(join(dir, '.env'), 'SECRET=1\n')
-    // A pre-commit hook that fails, as the app's gitleaks would without gitleaks.
-    mkdirSync(join(dir, '.git', 'hooks'), { recursive: true })
-    writeFileSync(join(dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n')
-    chmodSync(join(dir, '.git', 'hooks', 'pre-commit'), 0o755)
+    await git(dir, ['init', '-q', '-b', 'main'])
+    for (const message of messages) await git(dir, ['commit', '-q', '--allow-empty', '-m', message])
+    return dir
+  }
+  const MADE = 'Make jstabc123 from jStub\n\nMade by `jsuite stub new` from jSuite commit 1234abcd.'
 
-    await commit(dir, env)
-    expect((await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'], env)).stdout.trim()).toBe('main')
-    expect((await git(dir, ['ls-files'], env)).stdout.trim().split('\n')).toEqual(['.gitignore', 'README.md', 'bin/check.ts'])
-    expect((await git(dir, ['status', '--porcelain'], env)).stdout).toBe('')
-    expect((await git(dir, ['log', '-1', '--format=%an <%ae>'], env)).stdout.trim()).toBe('jstub-test <jstub-test@localhost>')
+  it('reads the wizard\'s commit off the app: one, naming the jSuite commit, and no remote', async () => {
+    const dir = await repo(MADE)
+    const history = appHistory(dir)
+    expect(history.commits).toHaveLength(1)
+    expect(history.message).toBe(MADE)
+    expect(firstCommitProblems(history, '1234abcd')).toEqual([])
+    expect(appCommitted(0, history)).toBe(true)
+    expect(appCommitted(1, history)).toBe(false)
+  })
+
+  it('reads the files the commit holds, and the copy of stub/ it should hold, renamed for the app', async () => {
+    const checkout = await repo()
+    mkdirSync(join(checkout, 'stub', 'bin'), { recursive: true })
+    for (const [file, body] of [['stub/stubapp', 'x'], ['stub/bin/Stubapp-STUBAPP.ts', 'y'], ['stub/.gitignore', 'out\n'], ['stub/out', 'ignored']]) writeFileSync(join(checkout, file), body)
+    await git(checkout, ['add', 'stub/stubapp'])
+    expect(stubFilesFor(checkout, 'jstabc123')).toEqual(['.gitignore', 'bin/Jstabc123-JSTABC123.ts', 'jstabc123'])
+
+    const app = await repo()
+    writeFileSync(join(app, 'jstabc123'), 'x')
+    await git(app, ['add', '-A'])
+    await git(app, ['commit', '-q', '-m', MADE])
+    writeFileSync(join(app, 'written-later'), 'z')
+    expect(appHistory(app).files).toEqual(['jstabc123'])
+  })
+
+  it('names what is wrong: no commit, another jSuite commit, a second commit, a remote', async () => {
+    const none = appHistory(await repo())
+    expect(appCommitted(0, none)).toBe(false)
+    expect(firstCommitProblems(none, '1234abcd')).toEqual(['the app has 0 commits, not the wizard\'s one', 'the first commit\'s message does not name jSuite commit 1234abcd: ""'])
+    expect(firstCommitProblems(appHistory(await repo(MADE)), 'ffff')).toEqual([expect.stringMatching(/does not name jSuite commit ffff/)])
+    expect(firstCommitProblems(appHistory(await repo('jstub-test: the app as made', MADE)), '1234abcd')).toEqual(['the app has 2 commits, not the wizard\'s one'])
+    const pushed = await repo(MADE)
+    await git(pushed, ['remote', 'add', 'origin', 'https://example.invalid/x.git'])
+    expect(firstCommitProblems(appHistory(pushed), '1234abcd')).toEqual(['the app has remotes: origin'])
   })
 })
 
@@ -1030,12 +1052,14 @@ describe('the suite', () => {
 
   it('drives `jsuite stub new` through its flags', () => {
     expect(suite).toMatch(/join\(CHECKOUT, 'jsuite'\), \['stub', 'new', \.\.\.args\]/)
-    expect(suite).toMatch(/\[name, '--dir', dir, '--no-nuxt-ui', '--base', 'first', '--without-jticket', \.\.\.\(start \? \[\] : \['--no-start'\]\)\]/)
+    expect(suite).toContain('run.wizard = runWizard(wizardArgs(name, dir, level), log)')
     expect(suite).toMatch(/^const start = !!level && wholeStack\(level\)$/m)
   })
 
-  it('starts the app container alone when no whole stack is needed, then commits the app, before any check', () => {
-    expect(suite).toMatch(/for \(const step of \[\.\.\.\(start \? \[\] : appAloneSteps\(name\)\), \.\.\.commitSteps\(\)\]\)\n\s*if \(\(await runStep\(step, dir, log\)\)\.exit !== 0\) return/)
+  it('starts nothing and commits nothing itself: it reads the wizard\'s commit before any check', () => {
+    expect(suite).toMatch(/made = \{ name, dir, log, \.\.\.\(await run\.wizard\.done\) \}\n\s*if \(made\.exit === 0\) history = appHistory\(dir\)\n\}\)/)
+    for (const source of [suite, helpers]) expect(source).not.toMatch(/'commit'|'--no-deps'/)
+    expect(suite).toContain('firstCommitProblems(history!, JSUITE_SHA)')
   })
 
   it('runs the slots check after the sweep, from the steps the helpers plan', () => {
@@ -1077,9 +1101,9 @@ describe('the suite', () => {
     expect(helpers).not.toMatch(/function (guideSlotVar|guideVarsSection|buildGuide|buildFleetRecord|hashSource)\b/)
   })
 
-  it('runs the app\'s own sweep at the level asked, and fails on its exit code', () => {
-    expect(suite).toMatch(/runStep\(\{ step: 'sweep', cmd: `\.\/\$\{made!\.name\}`, args: sweepArgs\(level!\) \}/)
-    expect(suite).toMatch(/expect\(ran\.exit, failure\(ran, made!\.log\)\)\.toBe\(0\)/)
+  it('reads the app\'s own sweep at the level asked off the wizard\'s smoke test, and fails on the wizard\'s exit code', () => {
+    expect(suite).toContain('const line = `→ smoke test: ./${made!.name} ${sweepArgs(level!).join(\' \')}`')
+    expect(suite).toMatch(/expect\(made!\.exit, `the wizard exited/)
   })
 
   it('keeps the app’s name and the wizard where afterAll reaches them, and ends the run with endRun', () => {

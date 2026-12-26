@@ -81,7 +81,7 @@ describe('the suite is wired as one app', () => {
     const list = spawnSync('bash', [join(ROOT, 'jsuite'), 'stub'], { encoding: 'utf8' })
     expect(list.status, list.stderr).toBe(0)
     expect(list.stdout).toMatch(/^Commands:\n\s+new \[<name>\] \[<flags>\]/m)
-    for (const flag of ['--name', '--dir', '--nuxt-ui', '--base', '--without-jticket', '--no-start']) expect(list.stdout).toMatch(new RegExp(`^  ${flag}\\b`, 'm'))
+    for (const flag of ['--name', '--dir', '--nuxt-ui', '--base', '--without-jticket', '--no-start', '--no-jticket-setup', '--smoke', '--start-app-only']) expect(list.stdout).toMatch(new RegExp(`^  ${flag}\\b`, 'm'))
     const unknown = spawnSync('bash', [join(ROOT, 'jsuite'), 'stub', 'nope'], { encoding: 'utf8' })
     expect(unknown.status).toBe(2)
     expect(unknown.stderr).toContain('no command "nope"')

@@ -5,6 +5,7 @@
 //   jsuite stub                                   lists the commands
 //   jsuite stub new [<name>] [--dir <folder>] [--nuxt-ui | --no-nuxt-ui]
 //                   [--base <n> | --base first] [--without-jticket] [--no-start]
+//                   [--no-jticket-setup] [--smoke <suites> | --smoke none] [--start-app-only]
 //   jsuite stub test [--keep] [--only <suites>]
 //
 // `new` asks four things, in order — the app's name, the folder, "Add Nuxt
@@ -24,8 +25,15 @@
 // with generated secrets, and makes a fresh git repo on `main` when the folder
 // had none. Nothing is ever deleted. Then it starts the app it made through
 // the app's own runner — the frozen install, `env`, `up`, and
-// `db-seed` (migrate and seed) — and ends with the app's `.local` address and
-// its `localhost` port. A failed step stops it with one line naming the step.
+// `db-seed` (migrate and seed). Then the smoke test: the app's gate, once
+// (`verification-sweep --all`, every file staged first, as the guards read
+// `git ls-files`); a red one stops the wizard before the commit. Then the
+// first commit, whose message names the jSuite commit the app was made from,
+// with no remote added and nothing pushed. Last, the app's own `./<app>
+// jticket-setup` — skipped with --no-jticket-setup, and when jTicket did not
+// answer at the start: the last line then names it as the one step left. It
+// ends with the app's `.local` address and its `localhost` port. A failed
+// step stops it with one line naming the step.
 //
 // Each step it finishes — the copy, app.json, .env, the git repo, then each
 // start step — is noted in .jstub-wizard.json in the folder (gitignored by the
@@ -33,6 +41,13 @@
 // note continues from the first step it does not have, on the answers it
 // holds; there is no resume command or flag. A folder with content and no
 // note is refused, as above. The note is removed when the wizard finishes.
+// A red smoke test is not noted, so the next run starts again at it.
+//
+// For jStub's own test, which reads the wizard's commit rather than making
+// one: --smoke <suites> runs only those suites of the app's sweep as the smoke
+// test (none: no sweep), and --start-app-only starts the `app` container alone
+// in place of the whole stack, for a smoke test of suites that need no
+// database.
 // It refuses before the copy when Docker is not OrbStack; --no-start stops
 // after the copy, and skips that check. The first free block is one no
 // codebase registered in jTicket holds, with nothing listening on its ports.
@@ -64,18 +79,26 @@ import {
   blockListening,
   chooseBase,
   expandHome,
+  headCommit,
   hasNote,
+  commitMessage,
+  commitStep,
+  jsuiteCommit,
   jticketDownNotice,
+  jticketSetupStep,
+  jticketStepLeft,
   lineAsker,
   nameProblem,
   newNote,
   noteDisagrees,
   orbstackProblem,
+  parseSmoke,
   readNote,
   registeredApps,
   removeNote,
   runSteps,
   samePath,
+  smokeStep,
   startSteps,
   stepFailure,
   stubFiles,
@@ -89,7 +112,7 @@ const STUB = path.join(ROOT, 'stub')
 const JTICKET_URL = process.env.JTICKET_URL || 'http://localhost:43000'
 
 const COMMANDS = [
-  ['new [<name>] [<flags>]', 'ask for the name, the folder, Nuxt UI and the port block, check them all, then make the app from stub/ and start it'],
+  ['new [<name>] [<flags>]', 'ask for the name, the folder, Nuxt UI and the port block, check them all, then make the app from stub/, start it, run its gate once, make its first commit and run its jticket-setup'],
   ['test [--keep] [--only <suites>]', 'make a throwaway app in ~/code/jstub-test, run its verification sweep, its slot and sandbox check, its Fleet contract check and its check of what jTicket reads of it (--only: those suites and checks), and remove it'],
 ]
 
@@ -100,24 +123,32 @@ function usage(out = process.stdout) {
   out.write('Usage: jsuite stub <command>\n\nCommands:\n')
   const width = Math.max(...COMMANDS.map(([cmd]) => cmd.length)) + 1
   for (const [cmd, what] of COMMANDS) out.write(`  ${cmd.padEnd(width)} ${what}\n`)
-  out.write('\nFlags of new — each answers its question, and a run with every flag asks nothing:\n')
-  const flagWidth = Math.max(...NEW_FLAGS.map(([flag]) => flag.length)) + 1
-  for (const [flag, what] of NEW_FLAGS) out.write(`  ${flag.padEnd(flagWidth)} ${what}\n`)
+  const flagWidth = Math.max(...[...ANSWER_FLAGS, ...RUN_FLAGS].map(([flag]) => flag.length)) + 1
+  out.write('\nFlags of new that answer its questions — a run with all of them asks nothing:\n')
+  for (const [flag, what] of ANSWER_FLAGS) out.write(`  ${flag.padEnd(flagWidth)} ${what}\n`)
+  out.write('\nFlags of new that shape the run:\n')
+  for (const [flag, what] of RUN_FLAGS) out.write(`  ${flag.padEnd(flagWidth)} ${what}\n`)
 }
 
-const NEW_FLAGS = [
+const ANSWER_FLAGS = [
   ['--name <name>', 'the app\'s name (or give it after `new`): lowercase letters and digits'],
   ['--dir <folder>', 'the folder: new, empty, holding only a .git with no commits, or a run of this wizard to continue'],
   ['--nuxt-ui, --no-nuxt-ui', 'whether to add Nuxt UI (no by default)'],
   ['--base <n>, --base first', 'the port block\'s base, or the first free block'],
   ['--without-jticket', 'go on when jTicket does not answer'],
-  ['--no-start', 'stop after the copy: no install, no stack, and OrbStack not asked'],
+]
+
+const RUN_FLAGS = [
+  ['--no-start', 'stop after the copy: no install, no stack, no smoke test or commit, and OrbStack not asked'],
+  ['--no-jticket-setup', 'leave out the last step, ./<app> jticket-setup'],
+  ['--smoke <suites>, --smoke none', 'run only these suites of the app\'s sweep as the smoke test (comma-separated), or none'],
+  ['--start-app-only', 'start the app container alone: no database, no Caddy, no seed (with --smoke)'],
 ]
 
 /** `new`'s arguments: the name, and the flags. Anything else is refused. Every answer left out is asked. */
 function parseNew(args) {
   // undefined: not given, so asked. --without-jticket answers yes; nothing answers no but the person.
-  const opts = { name: undefined, dir: undefined, base: undefined, nuxtUi: undefined, withoutJticket: undefined, start: true }
+  const opts = { name: undefined, dir: undefined, base: undefined, nuxtUi: undefined, withoutJticket: undefined, start: true, jticketSetup: true, smoke: null, appOnly: false }
   const setName = (value) => {
     if (opts.name !== undefined && opts.name !== value) throw new Refusal(`one name only; got "${opts.name}" and "${value}".`)
     opts.name = value
@@ -128,13 +159,19 @@ function parseNew(args) {
     else if (arg === '--nuxt-ui') opts.nuxtUi = true
     else if (arg === '--no-nuxt-ui') opts.nuxtUi = false
     else if (arg === '--without-jticket') opts.withoutJticket = true
+    else if (arg === '--no-jticket-setup') opts.jticketSetup = false
+    else if (arg === '--start-app-only') opts.appOnly = true
     else {
-      const flag = arg.match(/^--(name|dir|base)(?:=(.*))?$/)
+      const flag = arg.match(/^--(name|dir|base|smoke)(?:=(.*))?$/)
       if (flag) {
         const value = flag[2] ?? args[++i]
         if (value === undefined || value === '' || (flag[2] === undefined && value.startsWith('-'))) throw new Refusal(`--${flag[1]} needs a value.`)
         if (flag[1] === 'name') setName(value)
-        else opts[flag[1]] = value
+        else if (flag[1] === 'smoke') {
+          const smoke = parseSmoke(value)
+          if (smoke.problem) throw new Refusal(smoke.problem)
+          opts.smoke = smoke.suites
+        } else opts[flag[1]] = value
       } else if (arg.startsWith('-')) {
         throw new Refusal(`unknown flag ${arg}. Usage: jsuite stub new ${NEW_USAGE}`)
       } else {
@@ -142,10 +179,14 @@ function parseNew(args) {
       }
     }
   }
+  if (!opts.start && (opts.smoke !== null || opts.appOnly))
+    throw new Refusal(`--no-start runs no smoke test; leave out ${opts.appOnly ? '--start-app-only' : '--smoke'}.`)
+  if (opts.appOnly && opts.smoke === null)
+    throw new Refusal('--start-app-only starts no database, which the whole gate needs; name the smoke test\'s suites with --smoke.')
   return opts
 }
 
-const NEW_USAGE = '[<name>] [--dir <folder>] [--nuxt-ui | --no-nuxt-ui] [--base <n> | --base first] [--without-jticket] [--no-start]'
+const NEW_USAGE = '[<name>] [--dir <folder>] [--nuxt-ui | --no-nuxt-ui] [--base <n> | --base first] [--without-jticket] [--no-start] [--no-jticket-setup] [--smoke <suites> | --smoke none] [--start-app-only]'
 
 async function cmdNew(args) {
   const opts = parseNew(args)
@@ -224,9 +265,17 @@ async function newApp(opts, asker) {
       if (taken.has(base)) throw new Refusal(`The block from ${base} is ${taken.get(base)}'s.`)
       if (base !== proposed && (await blockListening(base))) throw new Refusal(`Something listens on a port from ${base} to ${base + BLOCK_SIZE - 1}.`)
     }
-    note = newNote({ name, base, nuxtUi })
+    // The jSuite commit is read now, beside the copy, so the first commit names the stub copied.
+    let from
+    try {
+      from = jsuiteCommit(ROOT)
+    } catch (error) {
+      throw new Refusal(`cannot read which jSuite commit ${ROOT} is at: ${error.message}`)
+    }
+    note = newNote({ name, base, nuxtUi, smoke: opts.smoke, appOnly: opts.appOnly, from })
   }
-  const { base } = note
+  // A continued run keeps the smoke test and start it began with (noteDisagrees refused any other).
+  const { base, smoke, appOnly } = note
 
   // The writes, then the start step through the app's own runner — each noted
   // as it finishes, and passed over when the note has it. A failed step stops
@@ -234,7 +283,19 @@ async function newApp(opts, asker) {
   // again goes on from it.
   const made = {}
   const steps = writeSteps({ stubDir: STUB, files, target, name, base }, made)
-  const startList = opts.start ? startSteps(name) : []
+  // After the start, the smoke test, the commit and the jTicket step: a red
+  // smoke test fails its step, unnoted, so nothing is committed and the same
+  // command again starts at it. The jTicket step needs jTicket answering now.
+  // Why the jTicket step is left out, or null when it runs.
+  const jticketLeft = !opts.jticketSetup ? 'which --no-jticket-setup left out' : registered === null ? `once jTicket answers at ${JTICKET_URL}` : null
+  const startList = opts.start
+    ? [
+        ...startSteps(name, { appOnly }),
+        ...[smokeStep(target, name, smoke)].filter(Boolean),
+        commitStep(target, () => commitMessage(name, note.from ?? jsuiteCommit(ROOT)), made),
+        ...(jticketLeft === null ? [jticketSetupStep(name, JTICKET_URL)] : []),
+      ]
+    : []
   const next = [...steps, ...startList].find(({ step }) => !note.done.includes(step))
   if (note.done.length)
     process.stdout.write(`Continuing ${name} in ${target}: ${note.done.join(', ')} finished before; ${next ? `going on from the ${next.step} step` : 'nothing is left to run'}.\n`)
@@ -267,14 +328,22 @@ async function newApp(opts, asker) {
   }
   if (!opts.start) {
     removeNote(target)
-    process.stdout.write(`\nNext: pnpm install --frozen-lockfile, then ./${name} env to fill in the rest of .env, ./${name} up and ./${name} db-seed.\n`)
+    process.stdout.write(`\nNext: pnpm install --frozen-lockfile, then ./${name} env to fill in the rest of .env, ./${name} up and ./${name} db-seed, ./${name} verification-sweep --all, the first commit, and ./${name} jticket-setup.\n`)
     return
   }
 
   run(startList)
   removeNote(target)
   const { local, localhost } = appAddresses(name, base)
-  process.stdout.write(`\n${name} is running:\n  ${local}\n  ${localhost}\n`)
+  // A continued run whose commit an earlier run made reads that one back.
+  const { sha, branch } = made.commit ?? headCommit(target)
+  const out = [
+    '',
+    appOnly ? `${name}'s app container is running alone: no database, no Caddy, no seed.` : `${name} is running:\n  ${local}\n  ${localhost}`,
+    `  committed as ${sha.slice(0, 9)} on ${branch || 'a detached HEAD'}; no remote`,
+    jticketLeft === null ? `${name} is registered with jTicket at ${JTICKET_URL}.` : jticketStepLeft(name, jticketLeft),
+  ]
+  process.stdout.write(`${out.join('\n')}\n`)
 }
 
 /** `test`'s flags: --keep, and --only <suites>. Anything else is refused. */

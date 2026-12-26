@@ -45,7 +45,8 @@ export type Suite = (typeof SUITES)[number]
 
 /**
  * The suites that only exec into the app's `app` container and need no
- * database: for them the test starts that container alone (`appAloneSteps`).
+ * database: for them the wizard starts that container alone (`wizardArgs`'s
+ * `--start-app-only`).
  * `be` and `e2e` reach the test database (`db-test`; `e2e` from a host dev
  * server Playwright boots), so either one starts the whole stack.
  */
@@ -124,34 +125,85 @@ export function sweepArgs(level: Level): string[] {
 export interface Step { step: string, cmd: string, args: string[], cwd?: string, env?: NodeJS.ProcessEnv }
 
 /**
- * After `jsuite stub new --no-start`, what starts the `app` container alone,
- * as a person would at the app's prompt: the frozen install, `./<name> env`
- * (which writes every `PORT_*` compose reads into `.env`), then compose's
- * `--no-deps`, so neither database nor Caddy starts. The service has no
- * health check, so `--wait` returns once the container is running, or fails
- * after five minutes; the sweep's preflight asks again that `app` is running.
+ * The flags `jsuite stub new` is run with: every question answered — no Nuxt
+ * UI (the default shape), the first free block, on without jTicket when it is
+ * down — and the jTicket step left out, so the run writes nothing to jTicket
+ * (DOC-305). The wizard's own smoke test is the level's sweep: the whole gate
+ * at the full level, else `--smoke` with the level's suites (`none` when it
+ * names only the test's own checks); and with no suite that needs a database,
+ * `--start-app-only` starts the `app` container alone. The wizard then makes
+ * the first commit, which the checks after it read: the test commits nothing.
  */
-export function appAloneSteps(name: string): Step[] {
+export function wizardArgs(name: string, dir: string, level: Level): string[] {
   if (nameProblem(name)) throw new Error(`refusing ${name}: ${nameProblem(name)}`)
   return [
-    { step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] },
-    { step: 'env', cmd: `./${name}`, args: ['env'] },
-    { step: 'the app container alone', cmd: 'docker', args: ['compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--no-deps', 'app'] },
+    name, '--dir', dir, '--no-nuxt-ui', '--base', 'first', '--without-jticket', '--no-jticket-setup',
+    ...(level.full ? [] : ['--smoke', level.suites.length ? level.suites.join(',') : 'none']),
+    ...(wholeStack(level) ? [] : ['--start-app-only']),
   ]
 }
 
 /**
- * The commit the test makes in its app, which the wizard leaves uncommitted:
- * `check`'s guards read `git ls-files`, and the sweep's changed-file selection
- * reads the branch. With an identity of its own, and no hooks — the app's
- * pre-commit (gitleaks, lint-staged) is not what this commit is for.
+ * The identity the wizard's first commit is made under in the test's app, so
+ * the test passes on a machine with no git identity of its own, and unsigned,
+ * so a machine that signs commits never waits on a key nobody is there for.
  */
-export function commitSteps(): Step[] {
-  const git = ['-c', 'user.name=jstub-test', '-c', 'user.email=jstub-test@localhost', '-c', 'commit.gpgsign=false']
-  return [
-    { step: 'git add', cmd: 'git', args: ['add', '-A'] },
-    { step: 'git commit', cmd: 'git', args: [...git, 'commit', '--no-verify', '-q', '-m', 'jstub-test: the app as made'] },
-  ]
+export const COMMIT_IDENTITY: NodeJS.ProcessEnv = {
+  GIT_AUTHOR_NAME: 'jstub-test',
+  GIT_AUTHOR_EMAIL: 'jstub-test@localhost',
+  GIT_COMMITTER_NAME: 'jstub-test',
+  GIT_COMMITTER_EMAIL: 'jstub-test@localhost',
+  GIT_CONFIG_COUNT: '1',
+  GIT_CONFIG_KEY_0: 'commit.gpgsign',
+  GIT_CONFIG_VALUE_0: 'false',
+}
+
+/** The app's git history as a person reads it: its commits, newest first, the last one's message, its remotes, and the files its HEAD holds. */
+export interface AppHistory { commits: string[], message: string, remotes: string[], files: string[] }
+
+/** Reads the app's history off git, in the app's folder. */
+export function appHistory(dir: string): AppHistory {
+  const git = (args: string[]) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' }).stdout?.trim() ?? ''
+  const commits = git(['rev-list', '--all']).split('\n').filter(Boolean)
+  return {
+    commits,
+    message: commits.length ? git(['log', '-1', '--format=%B']) : '',
+    remotes: git(['remote']).split('\n').filter(Boolean),
+    files: commits.length ? git(['ls-tree', '-r', '--name-only', 'HEAD']).split('\n').filter(Boolean) : [],
+  }
+}
+
+/**
+ * The files a copy of the checkout's stub/ holds for `name`: the files git
+ * knows under stub/, tracked or new and not ignored, each path renamed — the
+ * placeholder's three forms to the name's (restated, as the name rule is,
+ * not borrowed from the wizard). The first commit holds these and no other:
+ * nothing the start or the smoke test wrote.
+ */
+export function stubFilesFor(checkout: string, name: string): string[] {
+  const res = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { cwd: join(checkout, 'stub'), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  const forms: Record<string, string> = { stubapp: name, STUBAPP: name.toUpperCase(), Stubapp: name[0]!.toUpperCase() + name.slice(1) }
+  const files = res.stdout.split('\0').filter((f) => f && existsSync(join(checkout, 'stub', f)))
+  return [...new Set(files.map((f) => f.replace(/stubapp|STUBAPP|Stubapp/g, (form) => forms[form]!)))].sort()
+}
+
+/**
+ * What is wrong with the app's first commit, in words: there is exactly one,
+ * the wizard's, its message names `jsuiteSha` — the jSuite commit the app was
+ * made from — and the app has no remote, so nothing was pushed. Empty when
+ * all of that holds.
+ */
+export function firstCommitProblems(history: AppHistory, jsuiteSha: string): string[] {
+  const problems: string[] = []
+  if (history.commits.length !== 1) problems.push(`the app has ${history.commits.length} commits, not the wizard's one`)
+  if (!history.message.includes(`jSuite commit ${jsuiteSha}`)) problems.push(`the first commit's message does not name jSuite commit ${jsuiteSha}: ${JSON.stringify(history.message)}`)
+  if (history.remotes.length) problems.push(`the app has remotes: ${history.remotes.join(', ')}`)
+  return problems
+}
+
+/** Whether the wizard made the app and its first commit: a slot or a sandbox is a worktree of that commit. */
+export function appCommitted(wizardExit: number | null | undefined, history: AppHistory | null): boolean {
+  return wizardExit === 0 && history?.commits.length === 1
 }
 
 // ── Slots and sandboxes ─────────────────────────────────────────────────────
@@ -190,11 +242,6 @@ export const SANDBOX_DIR = join('.worktrees', SANDBOX_BRANCH)
 export function withoutTestDatabaseUrl(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const { DATABASE_URL_TEST: _, ...rest } = env
   return rest
-}
-
-/** Whether the app was made and committed, by the record of the steps run after the wizard: a slot or a sandbox is a worktree of that commit. */
-export function appCommitted(wizardExit: number | null | undefined, ran: { step: string, exit: number | null }[]): boolean {
-  return wizardExit === 0 && commitSteps().every(({ step }) => ran.find((r) => r.step === step)?.exit === 0)
 }
 
 /** Making slot 1, as a person would at the app's prompt: it installs, starts, migrates, seeds and serves it. */

@@ -480,29 +480,41 @@ export function writeSteps({ stubDir, files, target, name, base }, made = {}) {
   ]
 }
 
-/** The start step's commands, in order, each with the name a failure reports. Run from the app's folder. */
-export function startSteps(name) {
+/**
+ * The start step's commands, in order, each with the name a failure reports.
+ * Run from the app's folder. With `appOnly`, the `app` container is started
+ * alone after the install and `env` — compose's `--no-deps`, so no database,
+ * no Caddy and no seed — for a smoke test of suites that only exec into it
+ * (jStub's own test, at its light level). Its step has a name of its own, so a
+ * run continued without it still starts the whole stack.
+ */
+export function startSteps(name, { appOnly = false } = {}) {
   const runner = `./${name}`
   return [
     { step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] },
     { step: 'env', cmd: runner, args: ['env'] },
-    { step: 'up', cmd: runner, args: ['up'] },
-    { step: 'migrate and seed', cmd: runner, args: ['db-seed'] },
+    ...(appOnly
+      ? [{ step: 'app container', cmd: 'docker', args: ['compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--no-deps', 'app'] }]
+      : [
+          { step: 'up', cmd: runner, args: ['up'] },
+          { step: 'migrate and seed', cmd: runner, args: ['db-seed'] },
+        ]),
   ]
 }
 
 /**
  * Runs the steps one after another in `cwd`, and stops at the first that
  * fails. A step is a command — `{ step, cmd, args }`, run in `cwd` with its
- * output on this terminal — or a write — `{ step, run }`, a function that
- * throws when it fails. A step whose name is in `done` is passed over, and
- * `onDone(step)` is told of each that finishes, before the next starts — one
- * that throws fails the step. Answers
+ * output on this terminal, under `env` when the step has one, after its
+ * `before` (a write the command needs, which throws when it fails) — or a
+ * write — `{ step, run }`, a function that throws when it fails. A step whose
+ * name is in `done` is passed over, and `onDone(step)` is told of each that
+ * finishes, before the next starts — one that throws fails the step. Answers
  * `{ step, status, command, error }` for the step that failed, or null when
  * every one passed. Nothing is undone.
  */
 export function runSteps(steps, cwd, { done = [], onDone = () => {}, spawn = spawnSync, log = (line) => process.stdout.write(`${line}\n`) } = {}) {
-  for (const { step, cmd, args, run } of steps) {
+  for (const { step, cmd, args, run, before, env } of steps) {
     if (done.includes(step)) continue
     if (run) {
       try {
@@ -513,7 +525,12 @@ export function runSteps(steps, cwd, { done = [], onDone = () => {}, spawn = spa
     } else {
       const command = [cmd, ...args].join(' ')
       log(`\n→ ${step}: ${command}`)
-      const res = spawn(cmd, args, { cwd, stdio: 'inherit' })
+      try {
+        before?.()
+      } catch (error) {
+        return { step, status: null, command: null, error: error.message }
+      }
+      const res = spawn(cmd, args, { cwd, stdio: 'inherit', ...(env ? { env } : {}) })
       if (res.error || res.status !== 0) return { step, status: res.status ?? null, command, error: res.error?.message }
     }
     try {
@@ -550,9 +567,15 @@ function failureWhy({ command, status, error }) {
 /** The note's name in the target folder; stub/.gitignore ignores it, so a made app's does too. */
 export const NOTE_FILE = '.jstub-wizard.json'
 
-/** A note for a new run: the answers the steps are made with, and no step done. */
-export function newNote({ name, base, nuxtUi }) {
-  return { name, base, nuxtUi, done: [] }
+/**
+ * A note for a new run: the answers the steps are made with, the smoke test
+ * and start it chose (TICK-1685: a continued run may not narrow its gate, so
+ * an app red at the smoke test is never committed), the jSuite commit it is
+ * made from (read now, at the copy, so the commit names the stub that was
+ * copied), and no step done.
+ */
+export function newNote({ name, base, nuxtUi, smoke = null, appOnly = false, from = null }) {
+  return { name, base, nuxtUi, smoke, appOnly, from, done: [] }
 }
 
 /** Whether `dir` holds the wizard's note file, readable or not. */
@@ -581,7 +604,15 @@ export function readNote(target) {
   if (!note || typeof note !== 'object' || nameProblem(note.name) || baseProblem(note.base) || typeof note.nuxtUi !== 'boolean'
     || !Array.isArray(note.done) || !note.done.every((step) => typeof step === 'string'))
     throw new Error('it does not hold a name, a port base, the Nuxt UI answer and the steps done')
-  return { name: note.name, base: note.base, nuxtUi: note.nuxtUi, done: [...note.done] }
+  // A note from before TICK-1685 has no smoke test, start or jSuite commit: the whole gate, the whole stack, read at the commit.
+  const smoke = note.smoke ?? null
+  const appOnly = note.appOnly ?? false
+  const from = note.from ?? null
+  if ((smoke !== null && !(Array.isArray(smoke) && smoke.every((s) => SWEEP_SUITES.includes(s))))
+    || typeof appOnly !== 'boolean'
+    || (from !== null && !(typeof from?.sha === 'string' && typeof from.dirty === 'boolean')))
+    throw new Error('its smoke test, start or jSuite commit is not one the wizard writes')
+  return { name: note.name, base: note.base, nuxtUi: note.nuxtUi, smoke, appOnly, from, done: [...note.done] }
 }
 
 /** Write the note into `target`, making the folder when it is not there yet. */
@@ -610,13 +641,19 @@ export function samePath(a, b) {
 /**
  * What a continued run's flags say against its note, in one line, or null when
  * they agree: a flag left out takes the note's answer; `--base first` takes the
- * block the first run chose.
+ * block the first run chose. `--smoke` and `--start-app-only`, given, must be
+ * the note's: a run red at its smoke test continues on the same gate.
  */
-export function noteDisagrees(note, { nuxtUi, base }) {
+export function noteDisagrees(note, { nuxtUi, base, smoke = null, appOnly = false }) {
   if (nuxtUi !== undefined && nuxtUi !== note.nuxtUi)
     return `Nuxt UI was answered ${note.nuxtUi ? 'yes' : 'no'} when this run began; continue with ${note.nuxtUi ? '--nuxt-ui' : '--no-nuxt-ui'}, or leave the flag out.`
   if (base !== undefined && base !== 'first' && String(base) !== String(note.base))
     return `this run began on the port block from ${note.base}; continue with --base ${note.base}, or leave the flag out.`
+  const smokeOf = (suites) => (suites === null ? 'the whole gate' : suites.length ? `--smoke ${suites.join(',')}` : '--smoke none')
+  if (smoke !== null && smokeOf(smoke) !== smokeOf(note.smoke))
+    return `this run began with ${smokeOf(note.smoke)} as its smoke test, which a continued run keeps; leave --smoke out to continue.`
+  if (appOnly && !note.appOnly)
+    return 'this run began on the whole stack, which a continued run keeps; leave --start-app-only out to continue.'
   return null
 }
 
@@ -646,4 +683,124 @@ export function orbstackProblem(run = runDocker) {
 export function runDocker(args) {
   const res = spawnSync('docker', args, { encoding: 'utf8' })
   return { status: res.error ? null : res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', error: res.error?.message }
+}
+
+// ── The smoke test, the first commit and the jTicket step (TICK-1685) ──────
+// After the start step the wizard runs the app's gate once — the smoke test —
+// and makes the first commit only when it is green: a red one stops the
+// wizard there, unnoted, so the same command again starts at the smoke test
+// (DOC-305). The commit's message names the jSuite commit the app was made
+// from. The last step is the app's own `./<app> jticket-setup`; the wizard
+// holds no jTicket logic of its own. It adds no remote and pushes nothing.
+
+/** The app sweep's suites (stub/bin/lib/verification-sweep.ts's `SUITES`; stubNew.test.ts holds them in step). */
+export const SWEEP_SUITES = ['unit', 'check', 'be', 'fe', 'e2e']
+
+/**
+ * What `--smoke <value>` asks for: `{ suites }`, the sweep's suites to run in
+ * the sweep's own order — `[]` for `none`, no sweep at all — or `{ problem }`
+ * in one line. Left out, the smoke test is the whole gate.
+ */
+export function parseSmoke(value) {
+  if (value === 'none') return { suites: [] }
+  const asked = String(value).split(',').map((s) => s.trim()).filter(Boolean)
+  const unknown = asked.filter((s) => !SWEEP_SUITES.includes(s))
+  if (!asked.length || unknown.length)
+    return { problem: `--smoke takes the app sweep's suites, comma-separated (${SWEEP_SUITES.join(', ')}), or none; got ${JSON.stringify(value)}.` }
+  return { suites: SWEEP_SUITES.filter((s) => asked.includes(s)) }
+}
+
+/** Stage every file the app holds that git does not ignore: the guards judge `git ls-files`, so the gate needs them in the index before the first commit. */
+function stageAll(target) {
+  git(target, ['add', '-A'])
+}
+
+/**
+ * The smoke test: the app's gate, run once through its runner — the whole of
+ * it (`verification-sweep --all`), or only `suites` — with every file staged
+ * first. Null for `suites` `[]`: no smoke test.
+ */
+export function smokeStep(target, name, suites = null) {
+  if (suites !== null && !suites.length) return null
+  return {
+    step: 'smoke test',
+    cmd: `./${name}`,
+    args: ['verification-sweep', ...(suites === null ? ['--all'] : ['--only', suites.join(',')])],
+    before: () => stageAll(target),
+  }
+}
+
+/**
+ * The jSuite commit the app is made from: the checkout's HEAD, and whether
+ * `stub/` held changes git has not committed — then the app is not that
+ * commit's stub alone.
+ */
+export function jsuiteCommit(root) {
+  return {
+    sha: git(root, ['rev-parse', 'HEAD']),
+    dirty: git(root, ['status', '--porcelain', '--untracked-files=all', '--', 'stub']) !== '',
+  }
+}
+
+/** The first commit's message: what it is, and the jSuite commit the app was made from. */
+export function commitMessage(name, from) {
+  return `Make ${name} from jStub\n\nMade by \`jsuite stub new\` from jSuite commit ${from.sha}${from.dirty ? ', with changes under stub/ that commit does not hold' : ''}.\n`
+}
+
+/**
+ * The first commit: every file the app holds that git does not ignore, under
+ * the person's own git identity, with no hook — the app's pre-commit would
+ * lint what the smoke test just passed, and gitleaks may not be installed.
+ * A commit already there with this message is this one, made by a run that
+ * stopped before noting it (the target rule lets in no repo with commits),
+ * and it is kept; any other commit there fails the step. Answers the commit
+ * and the branch it is on.
+ */
+export function firstCommit(target, message) {
+  if (!hasCommit(target)) {
+    stageAll(target)
+    git(target, ['commit', '--no-verify', '--quiet', '--file', '-'], message)
+  } else if (git(target, ['log', '-1', '--format=%B']) !== message.trim()) {
+    throw new Error(`the repo has a commit the wizard did not make (${git(target, ['log', '-1', '--format=%h %s'])}); the app's first commit is the wizard's, so take that commit off the branch and run the same command again`)
+  }
+  return headCommit(target)
+}
+
+/** The repo's HEAD commit and the branch it is on ('' on a detached HEAD). */
+export function headCommit(target) {
+  const branch = spawnSync('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: target, encoding: 'utf8' })
+  return { sha: git(target, ['rev-parse', 'HEAD']), branch: branch.status === 0 ? branch.stdout.trim() : '' }
+}
+
+/** Whether the repo in `target` has a HEAD commit. */
+function hasCommit(target) {
+  return spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: target, stdio: 'ignore' }).status === 0
+}
+
+/** The first commit's step, its commit put on `made.commit`; `message()` is asked only when the step runs. */
+export function commitStep(target, message, made = {}) {
+  return { step: 'commit', run: () => (made.commit = firstCommit(target, message())) }
+}
+
+/** The last step: the app's own `./<app> jticket-setup`, against the jTicket the wizard checked. */
+export function jticketSetupStep(name, jticketUrl, env = process.env) {
+  return { step: 'jticket setup', cmd: `./${name}`, args: ['jticket-setup'], env: { ...env, JTICKET_URL: jticketUrl } }
+}
+
+/**
+ * The wizard's last line when the jTicket step did not run: it names
+ * `./<app> jticket-setup` as the one step left, and why it is left.
+ */
+export function jticketStepLeft(name, why) {
+  return `One step is left: ./${name} jticket-setup, ${why}.`
+}
+
+/** `git <args>` in `cwd`, its stdout trimmed; throws with git's own first line when it fails. */
+function git(cwd, args, input) {
+  const res = spawnSync('git', args, { cwd, encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] })
+  if (res.error || res.status !== 0) {
+    const why = (res.stderr || res.error?.message || '').trim().split('\n').find(Boolean)
+    throw new Error(`\`git ${args.join(' ')}\` ${res.error ? 'could not run' : `exited ${res.status}`}${why ? ` (${why})` : ''}`)
+  }
+  return res.stdout.trim()
 }

@@ -40,12 +40,12 @@ export class AnswerRefused extends Error {}
 export function answer(asker: { ask(prompt: string): Promise<string | null> }, question: Question, given: string | undefined, proposed?: number): Promise<string>
 export function answerYesNo(asker: { ask(prompt: string): Promise<string | null> }, question: Question, given: boolean | undefined): Promise<boolean>
 
-export interface StartStep { step: string, cmd: string, args: string[] }
+export interface StartStep { step: string, cmd: string, args: string[], before?: () => void, env?: NodeJS.ProcessEnv }
 export interface WriteStep { step: string, run: () => unknown }
 export interface FailedStep { step: string, status: number | null, command: string | null, error?: string }
 export interface DockerResult { status: number | null, stdout: string, stderr: string, error?: string }
 export const APP_PORT_OFFSET: number
-export function startSteps(name: string): StartStep[]
+export function startSteps(name: string, opts?: { appOnly?: boolean }): StartStep[]
 export function writeSteps(
   opts: { stubDir: string, files: string[], target: string, name: string, base: number },
   made?: { copied?: string[], secrets?: string[], madeRepo?: boolean },
@@ -56,7 +56,7 @@ export function runSteps(
   opts?: {
     done?: string[]
     onDone?: (step: string) => void
-    spawn?: (cmd: string, args: string[], opts: { cwd: string, stdio: 'inherit' }) => { status: number | null, error?: Error }
+    spawn?: (cmd: string, args: string[], opts: { cwd: string, stdio: 'inherit', env?: NodeJS.ProcessEnv }) => { status: number | null, error?: Error }
     log?: (line: string) => void
   },
 ): FailedStep | null
@@ -65,12 +65,23 @@ export function appAddresses(name: string, base: number): { local: string, local
 export function orbstackProblem(run?: (args: string[]) => DockerResult): string | null
 export function runDocker(args: string[]): DockerResult
 
-export interface WizardNote { name: string, base: number, nuxtUi: boolean, done: string[] }
+export interface WizardNote { name: string, base: number, nuxtUi: boolean, smoke: string[] | null, appOnly: boolean, from: { sha: string, dirty: boolean } | null, done: string[] }
 export const NOTE_FILE: string
-export function newNote(answers: { name: string, base: number, nuxtUi: boolean }): WizardNote
+export function newNote(answers: { name: string, base: number, nuxtUi: boolean, smoke?: string[] | null, appOnly?: boolean, from?: { sha: string, dirty: boolean } | null }): WizardNote
 export function hasNote(dir: string): boolean
 export function readNote(target: string): WizardNote | null
 export function writeNote(target: string, note: WizardNote): void
 export function removeNote(target: string): void
 export function samePath(a: string, b: string): boolean
-export function noteDisagrees(note: WizardNote, given: { nuxtUi?: boolean, base?: string | number }): string | null
+export function noteDisagrees(note: WizardNote, given: { nuxtUi?: boolean, base?: string | number, smoke?: string[] | null, appOnly?: boolean }): string | null
+
+export const SWEEP_SUITES: string[]
+export function parseSmoke(value: string): { suites: string[] } | { problem: string }
+export function smokeStep(target: string, name: string, suites?: string[] | null): StartStep | null
+export function jsuiteCommit(root: string): { sha: string, dirty: boolean }
+export function commitMessage(name: string, from: { sha: string, dirty: boolean }): string
+export function firstCommit(target: string, message: string): { sha: string, branch: string }
+export function headCommit(target: string): { sha: string, branch: string }
+export function commitStep(target: string, message: () => string, made?: { commit?: { sha: string, branch: string } }): WriteStep
+export function jticketSetupStep(name: string, jticketUrl: string, env?: NodeJS.ProcessEnv): StartStep
+export function jticketStepLeft(name: string, why: string): string

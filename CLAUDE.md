@@ -106,13 +106,18 @@ another.
   `fleetLocks.ts` or `fleetSlots.ts` under jTicket's `app/utils/`, or `fleet.ts`
   or `worktrees.ts` under its `server/utils/`. jSuite has no
   worktree guide, so this is where the rule lives. Any other change skips it.
-  Its command at each check level (DOC-305). Every level makes an app, checks
-  the rename, commits the app (its guards read `git ls-files`, the sweep's
-  selection reads the branch), then runs the app's own `verification-sweep`
-  and fails when that is red (`--only slots`, `--only fleet` or `--only
-  jticket` alone runs no sweep, only that check). `--only` takes the sweep's
-  suites: `unit`, `check`, `be`, `fe`, `e2e`, and the test's own checks,
-  `slots`, `fleet` and `jticket`.
+  Its command at each check level (DOC-305). Every level makes an app with
+  `jsuite stub new`, checks the rename, and has the wizard's own smoke test
+  run the app's `verification-sweep` at the level — the whole gate at the full
+  level, else `--smoke <the level's suites>` — failing when that is red; the
+  wizard then makes the app's first commit, which the test reads (one commit,
+  naming the checkout's jSuite commit, no remote) and never makes itself
+  (TICK-1685). `--only slots`, `--only fleet` or `--only jticket` alone runs
+  no sweep (`--smoke none`), only that check, on the wizard's commit. The test
+  passes `--no-jticket-setup`, so the wizard's last line names `./<app>
+  jticket-setup` as the step left and nothing is registered. `--only` takes
+  the sweep's suites: `unit`, `check`, `be`, `fe`, `e2e`, and the test's own
+  checks, `slots`, `fleet` and `jticket`.
 
   **`slots`** works the app's environments as a person would, after the
   sweep: `slot create 1` and the slot's page on its `localhost` port (base +
@@ -158,13 +163,14 @@ another.
   | --- | --- | --- | --- |
   | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` | the app's `verification-sweep --only <those suites>`, and `slots`, `fleet` and `jticket` when they are named |
   | light | a merge sweep whose merge is light | `jsuite stub test --only check,unit` | `verification-sweep --only unit,check` over the `app` container alone: no database suite, no Playwright spec |
-  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, its pages checked, then `verification-sweep --all` on the default shape, then `slots`, then `fleet`, then `jticket`. The Nuxt UI shape's `check`, `fe` and `e2e` join it with that option, which isn't built yet |
+  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, then `verification-sweep --all` on the default shape (the wizard's smoke test, before its commit), its pages checked, then `slots`, then `fleet`, then `jticket`. The Nuxt UI shape's `check`, `fe` and `e2e` join it with that option, which isn't built yet |
 
   **The light level starts the `app` container alone** (settled in TICK-1666).
   `check`, `unit` and `fe` only exec into it and need no database, so for
-  those suites the test runs `jsuite stub new --no-start`, then the app's
-  `pnpm install --frozen-lockfile`, `./<app> env` and `docker compose up -d
-  --wait --no-deps app`: no database, no test database, no Caddy, no seed.
+  those suites the test runs `jsuite stub new --smoke <them>
+  --start-app-only`, whose start is the app's `pnpm install
+  --frozen-lockfile`, `./<app> env` and `docker compose up -d --wait
+  --no-deps app`: no database, no test database, no Caddy, no seed.
   `be` and `e2e` reach the test database (`db-test`; `e2e` from a host dev
   server Playwright boots), so asking for either starts the whole stack
   through the wizard, as the full level does.
