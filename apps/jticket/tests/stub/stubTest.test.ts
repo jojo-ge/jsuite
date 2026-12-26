@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,12 +7,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   acquireLock,
   APP_ALONE_SUITES,
-  appAloneSteps,
+  appCommitted,
   appDir,
+  appHistory,
   appProjects,
+  appProjectsLeft,
   candidateName,
   CHECKS,
-  commitSteps,
+  composeProjects,
   descendants,
   type Docker,
   endRun,
@@ -23,16 +25,24 @@ import {
   FLEET_SANDBOX_DIR,
   FLEET_STATE_ARGV,
   FLEET_STATE_TIMEOUT_MS,
+  filesUnlikeStub,
   fleetLocksOf,
+  firstCommitProblems,
   fleetPlacesProblems,
   fleetStateOf,
   fleetSteps,
   holderAlive,
+  imageProjects,
   type Level,
   type LockHolder,
   lockPath,
+  makesNuxtUiShape,
   markKept,
   nameProblem,
+  NUXT_UI_DIR,
+  NUXT_UI_FILES,
+  NUXT_UI_SUITES,
+  nuxtUiWizardArgs,
   parseOnly,
   pidAlive,
   pickName,
@@ -49,6 +59,7 @@ import {
   SLOT_VAR,
   runArgv,
   remainsOf,
+  removalLine,
   removeApp,
   SANDBOX_BRANCH,
   SANDBOX_DIR,
@@ -60,9 +71,16 @@ import {
   slotProject,
   DEV_PID_FILE,
   SLOT_STATE_DIR,
+  destroySlots,
+  listedSlot,
+  SLOT_DESTROY_TIMEOUT_MS,
+  SLOT_LIST_TIMEOUT_MS,
+  slotLayoutProblems,
+  slotListArgv,
   slotServerPids,
   slotSteps,
   startWizard,
+  stubFilesFor,
   stopWizard,
   SUITES,
   sweepArgs,
@@ -72,6 +90,7 @@ import {
   wholeStack,
   withoutTestDatabaseUrl,
   type Wizard,
+  wizardArgs,
   writeRecord,
 } from './stubTest'
 
@@ -93,12 +112,16 @@ function tempDir(prefix = 'jstub-test-') {
   return dir
 }
 
-/** A Docker that holds containers, images, volumes and networks, each labelled with its compose project, and logs every call. */
-function fakeDocker(projects: string[], { down = false } = {}) {
+/**
+ * A Docker that holds containers, images, volumes and networks, each labelled with its compose project, and logs every
+ * call. A project in `images` has its image alone: a slot the app's own `slot destroy` took down.
+ */
+function fakeDocker(projects: string[], { down = false, images = [] as string[] } = {}) {
   const kinds = ['container', 'image', 'volume', 'network'] as const
   type Kind = (typeof kinds)[number]
   const objects = new Map<string, { kind: Kind, project: string }>()
   for (const project of projects) for (const kind of kinds) objects.set(`${kind}-${project}`, { kind, project })
+  for (const project of images) objects.set(`image-${project}`, { kind: 'image', project })
   const calls: string[][] = []
   const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' })
   const of = (kind: Kind, args: string[]) => {
@@ -119,6 +142,8 @@ function fakeDocker(projects: string[], { down = false } = {}) {
     if (cmd === 'ps') return list('container', [sub!, ...rest])
     if (cmd === 'rm') return remove(args.filter((a) => !a.startsWith('-')).slice(1))
     if ((cmd === 'image' || cmd === 'volume' || cmd === 'network') && sub === 'ls') return list(cmd, rest)
+    // `image inspect --format <the project label> <ids>`: each image's project, one a line.
+    if (cmd === 'image' && sub === 'inspect') return ok(rest.flatMap((id) => (objects.has(id) ? [objects.get(id)!.project] : [])).join('\n'))
     if ((cmd === 'image' || cmd === 'volume' || cmd === 'network') && sub === 'rm') return remove(rest.filter((a) => !a.startsWith('-')))
     return { status: 1, stdout: '', stderr: `fake docker: ${args.join(' ')}` }
   }
@@ -260,13 +285,56 @@ describe('the level', () => {
     expect(wholeStack(levelOf(''))).toBe(true)
   })
 
-  it('starts the app container alone as a person would: install, env, then compose with --no-deps', () => {
-    expect(appAloneSteps('jstabc123').map((s) => [s.cmd, ...s.args].join(' '))).toEqual([
-      'pnpm install --frozen-lockfile',
-      './jstabc123 env',
-      'docker compose up -d --wait --wait-timeout 300 --no-deps app',
-    ])
-    expect(() => appAloneSteps('../x')).toThrow(/refusing/)
+  it('runs the wizard with every question answered and its jTicket step left out, its smoke test the level\'s sweep', () => {
+    const asked = ['jstabc123', '--dir', '/d', '--no-nuxt-ui', '--base', 'first', '--without-jticket', '--no-jticket-setup']
+    // The full level: the wizard's own smoke test, the whole gate, on the whole stack.
+    expect(wizardArgs('jstabc123', '/d', levelOf(''))).toEqual(asked)
+    // The light level: those suites, the app container alone.
+    expect(wizardArgs('jstabc123', '/d', levelOf('check,unit'))).toEqual([...asked, '--smoke', 'unit,check', '--start-app-only'])
+    expect(wizardArgs('jstabc123', '/d', levelOf('be,slots'))).toEqual([...asked, '--smoke', 'be'])
+    // Only the test's own checks: no sweep, but the wizard's commit, which slots and fleet cut worktrees of.
+    expect(wizardArgs('jstabc123', '/d', levelOf('slots,jticket'))).toEqual([...asked, '--smoke', 'none', '--start-app-only'])
+    expect(() => wizardArgs('../x', '/d', levelOf(''))).toThrow(/refusing/)
+  })
+})
+
+describe('the Nuxt UI shape', () => {
+  it('is made at the full level only, after the default one, its smoke test check, fe and e2e on the whole stack', () => {
+    expect(makesNuxtUiShape(levelOf(''))).toBe(true)
+    for (const value of ['check,unit', 'check,fe,e2e', 'slots', 'unit,check,be,fe,e2e']) expect(makesNuxtUiShape(levelOf(value)), value).toBe(false)
+    expect(NUXT_UI_SUITES).toEqual(['check', 'fe', 'e2e'])
+    expect(nuxtUiWizardArgs('jstabc123', '/d')).toEqual(['jstabc123', '--dir', '/d', '--nuxt-ui', '--base', 'first', '--without-jticket', '--no-jticket-setup', '--smoke', 'check,fe,e2e'])
+    // The default shape's flags but --nuxt-ui, and the shape's suites; no --start-app-only: e2e needs the test database.
+    expect(nuxtUiWizardArgs('jstabc123', '/d')).not.toContain('--start-app-only')
+    expect(() => nuxtUiWizardArgs('../x', '/d')).toThrow(/refusing/)
+  })
+
+  it('reads the option\'s files where the wizard keeps them, and the four the option has its own way', () => {
+    expect(NUXT_UI_DIR).toBe('bin/stub-nuxt-ui')
+    expect(existsSync(join(CHECKOUT, NUXT_UI_DIR, 'pnpm-lock.yaml'))).toBe(true)
+    expect(NUXT_UI_FILES).toEqual(['layers/ui/app/assets/main.css', 'nuxt.config.ts', 'package.json', 'pnpm-lock.yaml'])
+  })
+
+  it('names the files of an app that are not the stub\'s, renamed: none for a plain copy, each one changed or missing, app.json never', () => {
+    const checkout = tempDir()
+    const stub = join(checkout, 'stub')
+    mkdirSync(join(stub, 'lib'), { recursive: true })
+    writeFileSync(join(stub, 'stubapp.json'), '{"name": "stubapp"}\n')
+    writeFileSync(join(stub, 'lib', 'a.ts'), 'export const a = "Stubapp"\n')
+    writeFileSync(join(stub, 'logo.bin'), Buffer.from([0, 1, 2]))
+    writeFileSync(join(stub, 'app.json'), '{"name": "stubapp"}\n')
+    execFileSync('git', ['init', '--quiet', checkout])
+    const app = tempDir()
+    mkdirSync(join(app, 'lib'))
+    writeFileSync(join(app, 'jstx.json'), '{"name": "jstx"}\n')
+    writeFileSync(join(app, 'lib', 'a.ts'), 'export const a = "Jstx"\n')
+    writeFileSync(join(app, 'logo.bin'), Buffer.from([0, 1, 2]))
+    // app.json holds the port base the wizard wrote, in either shape: never counted.
+    writeFileSync(join(app, 'app.json'), '{"name": "jstx", "portBase": 21000}\n')
+    expect(filesUnlikeStub(checkout, app, 'jstx')).toEqual([])
+    writeFileSync(join(app, 'lib', 'a.ts'), 'export const a = "Jstx"\nexport const b = 1\n')
+    rmSync(join(app, 'logo.bin'))
+    expect(filesUnlikeStub(checkout, app, 'jstx')).toEqual(['lib/a.ts', 'logo.bin'])
   })
 })
 
@@ -302,17 +370,74 @@ describe('the slots check', () => {
     expect(() => sandboxSteps('../x')).toThrow(/refusing/)
   })
 
-  it('reads the dev servers\' pid files and the slot\'s port where the stub puts them', () => {
-    const slot = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'slot.ts'), 'utf8')
-    const app = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'app.ts'), 'utf8')
-    const worktrees = slot.match(/export const WORKTREES_DIR = '([^']+)'/)?.[1]
-    const parent = slot.match(/export const SLOT_STATE_PARENT = '([^']+)'/)?.[1]
-    expect(join(worktrees!, parent!)).toBe(SLOT_STATE_DIR)
-    expect(slot).toContain('return `slot-${n}`')
-    expect(slot).toContain(`return path.join(slotStateDir(mainRoot, n), '${DEV_PID_FILE}')`)
-    expect(app).toContain('export const PORTS_PER_ENVIRONMENT = 10')
-    expect(app).toContain('base + PORTS_PER_ENVIRONMENT * n + s.offset')
-    expect(app).toMatch(/name: 'app',[^}]*offset: 0/)
+  describe('what it assumes of the slot, held to the app\'s own `slot list --json`', () => {
+    /** An app's folder holding slot 1's dev-server pid file where the cleanup reads it, and the app's account of its environments. */
+    function slotMade(pid: number | null = 4242) {
+      const dir = tempDir()
+      mkdirSync(join(dir, SLOT_DIR), { recursive: true })
+      if (pid !== null) {
+        mkdirSync(join(dir, SLOT_STATE_DIR, 'slot-1'), { recursive: true })
+        writeFileSync(join(dir, SLOT_STATE_DIR, 'slot-1', DEV_PID_FILE), `${pid}\n`)
+      }
+      const environments = [
+        { n: 0, dir, project: 'jstabc', ports: { app: 21300, db: 21301 }, dev: { running: true, ready: true, pid: null } },
+        { n: 1, dir: join(dir, SLOT_DIR), project: 'jstabc-slot-1', ports: { app: 21310, db: 21311 }, dev: { running: true, ready: true, pid: 4242 } },
+        { n: 2, dir: join(dir, '.worktrees', 'slot-2'), project: 'jstabc-slot-2', ports: { app: 21320 }, dev: { running: false, ready: false, pid: null } },
+      ]
+      return { dir, environments }
+    }
+    const listed = (environments: unknown, over: Partial<{ status: number | null, stderr: string, error: string }> = {}) =>
+      ({ argv: slotListArgv('jstabc'), status: 0, stdout: typeof environments === 'string' ? environments : JSON.stringify(environments, null, 2), stderr: '', ...over })
+    const problems = (app: ReturnType<typeof slotMade>, edit: (slot: Record<string, any>) => void = () => {}) => {
+      edit(app.environments[1]!)
+      return slotLayoutProblems(listed(app.environments), app.dir, 'jstabc', 21300)
+    }
+
+    it('asks the app as a person would, and gives it a minute', () => {
+      expect(slotListArgv('jstabc')).toEqual(['./jstabc', 'slot', 'list', '--json'])
+      expect(() => slotListArgv('../x')).toThrow(/refusing/)
+      expect(SLOT_LIST_TIMEOUT_MS).toBe(60_000)
+    })
+
+    it('reads one environment\'s folder, project, app port and dev-server pid off the list', () => {
+      const app = slotMade()
+      expect(listedSlot(listed(app.environments), 1)).toEqual({ ok: true, value: { dir: join(app.dir, SLOT_DIR), project: 'jstabc-slot-1', appPort: 21310, devPid: 4242 } })
+      expect(listedSlot(listed(app.environments), 2)).toEqual({ ok: true, value: { dir: join(app.dir, '.worktrees', 'slot-2'), project: 'jstabc-slot-2', appPort: 21320, devPid: null } })
+      expect(listedSlot(listed(app.environments), 4)).toEqual({ ok: false, error: '`./jstabc slot list --json` lists no environment 4' })
+      expect(listedSlot(listed('Environments\n  main'), 1)).toEqual({ ok: false, error: expect.stringMatching(/^`\.\/jstabc slot list --json` printed no JSON: /) })
+      expect(listedSlot(listed({ n: 1 }), 1)).toEqual({ ok: false, error: expect.stringMatching(/^`\.\/jstabc slot list --json` printed no list of environments: /) })
+      expect(listedSlot(listed('', { status: 1, stderr: 'slot list: app.json: no "name".' }), 1)).toEqual({ ok: false, error: '`./jstabc slot list --json` exited 1: slot list: app.json: no "name".' })
+      expect(listedSlot(listed('', { status: null, error: 'spawn ./jstabc ENOENT' }), 1)).toEqual({ ok: false, error: expect.stringMatching(/could not run \(spawn \.\/jstabc ENOENT\)/) })
+    })
+
+    it('finds nothing wrong when the app puts slot 1, its project, its port and its dev server\'s pid where the test looks', () => {
+      expect(problems(slotMade())).toEqual([])
+    })
+
+    it('names each place the app\'s account and the test\'s assumption part', () => {
+      const moved = slotMade()
+      expect(problems(moved, (s) => { s.dir = join(moved.dir, 'slots', '1') })).toEqual([
+        `the app puts slot 1 at ${join(moved.dir, 'slots', '1')}, and the test looks for it at ${join(moved.dir, SLOT_DIR)}`,
+      ])
+      expect(problems(slotMade(), (s) => { s.project = 'jstabc-env-1' })).toEqual(['the app names slot 1\'s compose project jstabc-env-1, and the test removes jstabc-slot-1'])
+      expect(problems(slotMade(), (s) => { s.ports.app = 21400 })).toEqual(['the app serves slot 1 on port 21400, and the test reads its page on 21310'])
+      expect(problems(slotMade(), (s) => { delete s.ports })).toEqual(['the app serves slot 1 on port none, and the test reads its page on 21310'])
+    })
+
+    it('fails when the dev server the app reports is not the one the cleanup would stop', () => {
+      // The app moved its pid files: it reports a server, and the cleanup finds none where it reads.
+      const renamed = slotMade(null)
+      expect(problems(renamed)).toEqual([`the app reports slot 1's dev server as pid 4242, and the cleanup reads no pid off ${join(renamed.dir, SLOT_STATE_DIR)}`])
+      const other = slotMade(999)
+      expect(problems(other)).toEqual([`the app reports slot 1's dev server as pid 4242, and the cleanup reads 999 off ${join(other.dir, SLOT_STATE_DIR)}`])
+      expect(problems(slotMade(), (s) => { s.dev.pid = null })).toEqual(['the app reports no dev server running in slot 1'])
+    })
+
+    it('says why in one message when the app gives no account', () => {
+      const app = slotMade()
+      expect(slotLayoutProblems(listed('', { status: 2, stderr: 'slot list: takes no arguments but --json.' }), app.dir, 'jstabc', 21300)).toEqual(['`./jstabc slot list --json` exited 2: slot list: takes no arguments but --json.'])
+      expect(slotLayoutProblems(listed(app.environments.slice(0, 1)), app.dir, 'jstabc', 21300)).toEqual(['`./jstabc slot list --json` lists no environment 1'])
+    })
   })
 
   it('runs the spec file the stub holds', () => {
@@ -348,11 +473,6 @@ describe('the fleet check', () => {
     expect(steps.map((s) => [s.cmd, ...s.args].join(' '))).toEqual(['./jstabc wt-create jstub-test-fleet'])
     expect(steps[0]!.cwd).toBe(SLOT_DIR)
     expect(() => fleetSteps('../x')).toThrow(/refusing/)
-  })
-
-  it('finds the slot\'s folder where the stub puts it', () => {
-    const slot = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'slot.ts'), 'utf8')
-    expect(slot).toContain('path.join(path.resolve(mainRoot), WORKTREES_DIR, slotDirName(n))')
   })
 
   it('gives each command as long as jTicket\'s server does, and fails one that runs past it', async () => {
@@ -589,33 +709,49 @@ describe('the jticket check', () => {
 })
 
 describe('the commit', () => {
-  const git = (cwd: string, args: string[], env: NodeJS.ProcessEnv = process.env) => run('git', args, { cwd, env })
-  /** Runs the steps in `dir`, each as the suite does: one command, no shell. */
-  async function commit(dir: string, env: NodeJS.ProcessEnv) {
-    for (const { cmd, args } of commitSteps()) await run(cmd, args, { cwd: dir, env })
-  }
-
-  it('commits every file the app holds, ignored ones left out, with no identity of the machine\'s and no hook', async () => {
+  const git = (cwd: string, args: string[]) => run('git', args, { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@x', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@x' } })
+  async function repo(...messages: string[]) {
     const dir = tempDir('jstub-commit-')
-    const home = tempDir('jstub-home-')
-    // No global git config, so the commit's identity is the test's own.
-    const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'none') }
-    await git(dir, ['init', '-q', '-b', 'main'], env)
-    mkdirSync(join(dir, 'bin'))
-    writeFileSync(join(dir, 'bin', 'check.ts'), 'x\n')
-    writeFileSync(join(dir, 'README.md'), 'y\n')
-    writeFileSync(join(dir, '.gitignore'), '.env\n')
-    writeFileSync(join(dir, '.env'), 'SECRET=1\n')
-    // A pre-commit hook that fails, as the app's gitleaks would without gitleaks.
-    mkdirSync(join(dir, '.git', 'hooks'), { recursive: true })
-    writeFileSync(join(dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n')
-    chmodSync(join(dir, '.git', 'hooks', 'pre-commit'), 0o755)
+    await git(dir, ['init', '-q', '-b', 'main'])
+    for (const message of messages) await git(dir, ['commit', '-q', '--allow-empty', '-m', message])
+    return dir
+  }
+  const MADE = 'Make jstabc123 from jStub\n\nMade by `jsuite stub new` from jSuite commit 1234abcd.\nSmoke test before this commit: the app\'s whole gate, `./jstabc123 verification-sweep --all`.'
 
-    await commit(dir, env)
-    expect((await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'], env)).stdout.trim()).toBe('main')
-    expect((await git(dir, ['ls-files'], env)).stdout.trim().split('\n')).toEqual(['.gitignore', 'README.md', 'bin/check.ts'])
-    expect((await git(dir, ['status', '--porcelain'], env)).stdout).toBe('')
-    expect((await git(dir, ['log', '-1', '--format=%an <%ae>'], env)).stdout.trim()).toBe('jstub-test <jstub-test@localhost>')
+  it('reads the wizard\'s commit off the app: one, naming the jSuite commit, and no remote', async () => {
+    const dir = await repo(MADE)
+    const history = appHistory(dir)
+    expect(history.commits).toHaveLength(1)
+    expect(history.message).toBe(MADE)
+    expect(firstCommitProblems(history, '1234abcd')).toEqual([])
+    expect(appCommitted(0, history)).toBe(true)
+    expect(appCommitted(1, history)).toBe(false)
+  })
+
+  it('reads the files the commit holds, and the copy of stub/ it should hold, renamed for the app', async () => {
+    const checkout = await repo()
+    mkdirSync(join(checkout, 'stub', 'bin'), { recursive: true })
+    for (const [file, body] of [['stub/stubapp', 'x'], ['stub/bin/Stubapp-STUBAPP.ts', 'y'], ['stub/.gitignore', 'out\n'], ['stub/out', 'ignored']]) writeFileSync(join(checkout, file), body)
+    await git(checkout, ['add', 'stub/stubapp'])
+    expect(stubFilesFor(checkout, 'jstabc123')).toEqual(['.gitignore', 'bin/Jstabc123-JSTABC123.ts', 'jstabc123'])
+
+    const app = await repo()
+    writeFileSync(join(app, 'jstabc123'), 'x')
+    await git(app, ['add', '-A'])
+    await git(app, ['commit', '-q', '-m', MADE])
+    writeFileSync(join(app, 'written-later'), 'z')
+    expect(appHistory(app).files).toEqual(['jstabc123'])
+  })
+
+  it('names what is wrong: no commit, another jSuite commit, a second commit, a remote', async () => {
+    const none = appHistory(await repo())
+    expect(appCommitted(0, none)).toBe(false)
+    expect(firstCommitProblems(none, '1234abcd')).toEqual(['the app has 0 commits, not the wizard\'s one', 'the first commit\'s message does not name jSuite commit 1234abcd: ""'])
+    expect(firstCommitProblems(appHistory(await repo(MADE)), 'ffff')).toEqual([expect.stringMatching(/does not name jSuite commit ffff/)])
+    expect(firstCommitProblems(appHistory(await repo('jstub-test: the app as made', MADE)), '1234abcd')).toEqual(['the app has 2 commits, not the wizard\'s one'])
+    const pushed = await repo(MADE)
+    await git(pushed, ['remote', 'add', 'origin', 'https://example.invalid/x.git'])
+    expect(firstCommitProblems(appHistory(pushed), '1234abcd')).toEqual(['the app has remotes: origin'])
   })
 })
 
@@ -701,7 +837,117 @@ describe('removing an app', () => {
     ])
   })
 
-  it('stops its slots\' dev servers first, each the process group its pid file names, and nothing a pid file names that is not the slot\'s', async () => {
+  /** An app's folder with a runner that logs what it was asked and exits `status`, an install's tsx, and these entries under `.worktrees/`. */
+  function appWithRunner(root: string, { status = 0, tsx = true, worktrees = ['slot-1'] }: { status?: number, tsx?: boolean, worktrees?: string[] } = {}) {
+    const dir = join(root, 'jstabc')
+    const asked = join(root, 'asked.log')
+    mkdirSync(dir, { recursive: true })
+    // By then the app has stopped the slot's dev server and removed its pid file, as `slot destroy` does.
+    writeFileSync(join(dir, 'jstabc'), `#!/bin/sh\necho "$PWD: $*" >> '${asked}'\nrm -rf .worktrees/.slots\nexit ${status}\n`)
+    chmodSync(join(dir, 'jstabc'), 0o755)
+    if (tsx) {
+      mkdirSync(join(dir, 'node_modules', '.bin'), { recursive: true })
+      writeFileSync(join(dir, 'node_modules', '.bin', 'tsx'), '')
+    }
+    for (const entry of worktrees) mkdirSync(join(dir, '.worktrees', entry), { recursive: true })
+    writeRecord(root, { name: 'jstabc', madeAt: '' })
+    const lines = () => (existsSync(asked) ? readFileSync(asked, 'utf8').trim().split('\n') : [])
+    return { dir, real: realpathSync(dir), lines }
+  }
+
+  it('asks the app to destroy each slot it holds first, with its own `slot destroy <n> --yes --force`, from its root', () => {
+    const root = tempDir()
+    const app = appWithRunner(root, { worktrees: ['slot-3', 'slot-1', 'slot-x', 'tick-7', '.slots'] })
+    writeFileSync(join(app.dir, '.worktrees', 'slot-2'), 'a file, no slot')
+    // A pid file the app's own teardown removes: the fallback has nothing left to stop.
+    mkdirSync(join(app.dir, SLOT_STATE_DIR, 'slot-1'), { recursive: true })
+    writeFileSync(join(app.dir, SLOT_STATE_DIR, 'slot-1', DEV_PID_FILE), `${process.pid}\n`)
+    const fake = fakeDocker(['jstabc'])
+    const res = removeApp(root, 'jstabc', fake.docker)
+    expect(app.lines()).toEqual([`${app.real}: slot destroy 1 --yes --force`, `${app.real}: slot destroy 3 --yes --force`])
+    expect(res.slots).toEqual([{ slot: 1, status: 0 }, { slot: 3, status: 0 }])
+    expect(res.servers).toEqual({ stopped: [], survived: [] })
+    expect(res.projects.map((p) => p.project)).toEqual(['jstabc'])
+    expect(existsSync(app.dir)).toBe(false)
+    expect(readRecords(root)).toEqual([])
+    expect(SLOT_DESTROY_TIMEOUT_MS).toBe(5 * 60_000)
+  })
+
+  it('removes the image a slot leaves behind when the app destroyed the slot itself, and no other app\'s', () => {
+    const root = tempDir()
+    const app = appWithRunner(root)
+    // The app's `slot destroy` took the slot's containers, volumes and network, and kept the image it built.
+    const fake = fakeDocker(['jstabc', 'tnt'], { images: ['jstabc-slot-1', 'jstabcd-slot-1', 'tnt-slot-1'] })
+    expect([...composeProjects(fake.docker)].sort()).toEqual(['jstabc', 'tnt'])
+    expect([...imageProjects(fake.docker)].sort()).toEqual(['jstabc', 'jstabc-slot-1', 'jstabcd-slot-1', 'tnt', 'tnt-slot-1'])
+    expect(appProjectsLeft('jstabc', fake.docker)).toEqual(['jstabc', 'jstabc-slot-1'])
+    expect(remainsOf(root, 'jstabc', fake.docker).projects).toEqual(['jstabc', 'jstabc-slot-1'])
+
+    const res = removeApp(root, 'jstabc', fake.docker)
+    expect(res.slots).toEqual([{ slot: 1, status: 0 }])
+    expect(res.projects).toEqual([
+      { project: 'jstabc', containers: 1, images: 1, volumes: 1, networks: 1 },
+      { project: 'jstabc-slot-1', containers: 0, images: 1, volumes: 0, networks: 0 },
+    ])
+    expect(fake.left()).toEqual(['jstabcd-slot-1', 'tnt', 'tnt-slot-1'])
+    expect(remainsOf(root, 'jstabc', fake.docker)).toEqual({ folder: false, projects: [] })
+    expect(existsSync(app.dir)).toBe(false)
+    expect(removalLine(res)).toBe('removed jstabc: its folder and jstabc (1 volume, 1 image), jstabc-slot-1 (0 volumes, 1 image), after its own `slot destroy` of slot 1 (exit 0)')
+    // No image on the machine with a compose label: nothing is inspected.
+    const none = fakeDocker([])
+    expect(imageProjects(none.docker)).toEqual(new Set())
+    expect(none.calls.some((c) => c.includes('inspect'))).toBe(false)
+  })
+
+  it('says in one line what a removal took: each project, each slot the app destroyed with its exit, the dev servers left to stop', () => {
+    const removed = (over: Partial<ReturnType<typeof removeApp>>) => removalLine({ name: 'jstabc', slots: [], servers: { stopped: [], survived: [] }, projects: [], dockerDown: false, ...over })
+    expect(removed({})).toBe('removed jstabc: its folder')
+    expect(removed({ projects: [{ project: 'jstabc', containers: 4, images: 1, volumes: 4, networks: 1 }] })).toBe('removed jstabc: its folder and jstabc (4 volumes, 1 image)')
+    expect(removed({ slots: [{ slot: 1, status: 1 }, { slot: 2, status: null }], servers: { stopped: [41, 42], survived: [] } }))
+      .toBe('removed jstabc: its folder, after its own `slot destroy` of slot 1 (exit 1), slot 2 (exit none), after stopping 2 slot dev server(s) left')
+  })
+
+  it('removes the app all the same when its own `slot destroy` fails or runs out of time: what it left goes by label', () => {
+    const root = tempDir()
+    const failing = appWithRunner(root, { status: 1 })
+    const fake = fakeDocker(['jstabc', 'jstabc-slot-1'])
+    const res = removeApp(root, 'jstabc', fake.docker)
+    expect(res.slots).toEqual([{ slot: 1, status: 1 }])
+    expect(res.projects.map((p) => p.project)).toEqual(['jstabc', 'jstabc-slot-1'])
+    expect(fake.left()).toEqual([])
+    expect(existsSync(failing.dir)).toBe(false)
+
+    const slow = appWithRunner(root)
+    writeFileSync(join(slow.dir, 'jstabc'), '#!/bin/sh\nexec sleep 30\n')
+    const started = Date.now()
+    expect(destroySlots(slow.dir, 'jstabc', { timeoutMs: 200 })).toEqual([{ slot: 1, status: null }])
+    expect(Date.now() - started).toBeLessThan(5_000)
+  })
+
+  it('asks the app nothing when it has no runner or no install yet, when it holds no slot, or when Docker does not answer', () => {
+    const root = tempDir()
+    // Cut short before its install: the runner is there, and nothing to run it with.
+    const early = appWithRunner(root, { tsx: false })
+    expect(destroySlots(early.dir, 'jstabc')).toEqual([])
+    rmSync(early.dir, { recursive: true })
+    const noSlot = appWithRunner(root, { worktrees: ['tick-7', '.slots'] })
+    expect(destroySlots(noSlot.dir, 'jstabc')).toEqual([])
+    rmSync(join(noSlot.dir, '.worktrees'), { recursive: true })
+    expect(destroySlots(noSlot.dir, 'jstabc')).toEqual([])
+    rmSync(noSlot.dir, { recursive: true })
+    // No runner at all: only the folder.
+    mkdirSync(join(root, 'jstabc', '.worktrees', 'slot-1'), { recursive: true })
+    expect(destroySlots(join(root, 'jstabc'), 'jstabc')).toEqual([])
+    rmSync(join(root, 'jstabc'), { recursive: true })
+
+    const down = appWithRunner(root)
+    const res = removeApp(root, 'jstabc', fakeDocker([], { down: true }).docker)
+    expect(res).toMatchObject({ slots: [], dockerDown: true })
+    expect(down.lines()).toEqual([])
+    expect(() => destroySlots(root, '../x')).toThrow(/refusing/)
+  })
+
+  it('stops what is left of its slots\' dev servers, for an app with no runner to ask: each the process group its pid file names, and nothing a pid file names that is not the slot\'s', async () => {
     const root = tempDir()
     const dir = join(root, 'jstabc')
     /** Starts `script` as `slot dev-start` leaves a server: detached, leading a group, started by a command that has exited since. */
@@ -736,6 +982,8 @@ describe('removing an app', () => {
       writeRecord(root, { name: 'jstabc', madeAt: '' })
       const fake = fakeDocker(['jstabc-slot-1'])
       const res = removeApp(root, 'jstabc', fake.docker, { graceMs: 2_000 })
+      // No runner in this app's folder: nothing was asked of it, and the pid sweep did the stopping.
+      expect(res.slots).toEqual([])
       expect(res.servers).toEqual({ stopped: [server, orphaned], survived: [] })
       for (const pgid of [server, orphaned]) expect(() => process.kill(-pgid, 0), String(pgid)).toThrow()
       expect(() => process.kill(-reused, 0)).not.toThrow()
@@ -942,6 +1190,17 @@ describe('the wizard, cut short', () => {
     expect(readRecords(root)).toEqual([])
   })
 
+  it('keeps the lock with `release: false`, for the app the run makes next', async () => {
+    const root = tempDir()
+    acquireLock(root)
+    writeRecord(root, { name: 'jstnext', madeAt: '' })
+    expect(await endRun(root, { name: 'jstnext', wizard: null }, { docker: fakeDocker([]).docker, release: false })).toMatchObject({ removed: { name: 'jstnext' } })
+    expect(readRecords(root)).toEqual([])
+    expect(existsSync(lockPath(root))).toBe(true)
+    await endRun(root, { name: null, wizard: null }, { docker: fakeDocker([]).docker })
+    expect(existsSync(lockPath(root))).toBe(false)
+  })
+
   it('lets the lock go when no app was named yet', async () => {
     const root = tempDir()
     acquireLock(root)
@@ -1046,12 +1305,14 @@ describe('the suite', () => {
 
   it('drives `jsuite stub new` through its flags', () => {
     expect(suite).toMatch(/join\(CHECKOUT, 'jsuite'\), \['stub', 'new', \.\.\.args\]/)
-    expect(suite).toMatch(/\[name, '--dir', dir, \.\.\.\(start \? \[\] : \['--no-start'\]\)\]/)
+    expect(suite).toContain('run.wizard = runWizard(wizardArgs(name, dir, level), log)')
     expect(suite).toMatch(/^const start = !!level && wholeStack\(level\)$/m)
   })
 
-  it('starts the app container alone when no whole stack is needed, then commits the app, before any check', () => {
-    expect(suite).toMatch(/for \(const step of \[\.\.\.\(start \? \[\] : appAloneSteps\(name\)\), \.\.\.commitSteps\(\)\]\)\n\s*if \(\(await runStep\(step, dir, log\)\)\.exit !== 0\) return/)
+  it('starts nothing and commits nothing itself: it reads the wizard\'s commit before any check', () => {
+    expect(suite).toMatch(/made = \{ name, dir, log, \.\.\.\(await run\.wizard\.done\) \}\n\s*if \(made\.exit === 0\) history = appHistory\(dir\)\n\}\)/)
+    for (const source of [suite, helpers]) expect(source).not.toMatch(/'commit'|'--no-deps'/)
+    expect(suite).toContain('firstCommitProblems(history!, JSUITE_SHA)')
   })
 
   it('runs the slots check after the sweep, from the steps the helpers plan', () => {
@@ -1059,6 +1320,8 @@ describe('the suite', () => {
     expect(at("describe.runIf(!!level?.checks.includes('slots'))")).toBeGreaterThan(at('describe.runIf(!!level && sweeps(level))'))
     expect(suite).toMatch(/stepOf\(slotSteps\(made!\.name\)\[0\]!\)/)
     expect(suite).toMatch(/http:\/\/localhost:\$\{environmentPort\(portBase\(\), SLOT\)\}\//)
+    // What the helpers assume of the slot is held to the app's own account of it, not to the stub's source.
+    expect(suite).toContain('slotLayoutProblems(runArgv(slotListArgv(made!.name), made!.dir, SLOT_LIST_TIMEOUT_MS), made!.dir, made!.name, portBase())')
     for (const i of [0, 1, 2]) expect(suite).toContain(`sandbox()[${i}]!`)
   })
 
@@ -1068,7 +1331,7 @@ describe('the suite', () => {
     expect(suite).toContain('fleetStateOf(runArgv(FLEET_STATE_ARGV, made!.dir, FLEET_STATE_TIMEOUT_MS))')
     expect(suite).toContain('fleetLocksOf(runArgv(FLEET_LOCKS_ARGV, made!.dir, FLEET_LOCKS_TIMEOUT_MS))')
     expect(suite).toContain('fleetPlacesProblems(state.value, made!.dir)')
-    expect(suite).toContain('registeredUnder(JTICKET_URL, made!.dir)')
+    expect(suite).toContain('registeredUnder(JTICKET_URL, app!.dir)')
     expect(suite).toMatch(/fleet — [^\n]*\n(?:.*\n)*?.*'registers nothing in the live jTicket[^']*', expectNothingRegistered\)/)
     // The functions are jTicket's, imported, never restated.
     expect(helpers).toMatch(/^import \{ cleanFleetState, parseFleetOutput, type FleetEnvironment \} from '\.\.\/\.\.\/app\/utils\/fleet'$/m)
@@ -1093,9 +1356,21 @@ describe('the suite', () => {
     expect(helpers).not.toMatch(/function (guideSlotVar|guideVarsSection|buildGuide|buildFleetRecord|hashSource)\b/)
   })
 
-  it('runs the app\'s own sweep at the level asked, and fails on its exit code', () => {
-    expect(suite).toMatch(/runStep\(\{ step: 'sweep', cmd: `\.\/\$\{made!\.name\}`, args: sweepArgs\(level!\) \}/)
-    expect(suite).toMatch(/expect\(ran\.exit, failure\(ran, made!\.log\)\)\.toBe\(0\)/)
+  it('makes the Nuxt UI shape last, at the full level, after removing the default app with the lock kept', () => {
+    const at = (text: string) => suite.indexOf(text)
+    const block = "describe.runIf(!!level && makesNuxtUiShape(level))"
+    expect(at(block)).toBeGreaterThan(at("describe.runIf(!!level?.checks.includes('jticket'))"))
+    const ui = suite.slice(at(block))
+    expect(ui).toMatch(/beforeAll\(async \(\) => \{\n\s*const end = await endRun\(TEST_ROOT, run, \{ keep: KEEP, release: false \}\)/)
+    expect(ui).toMatch(/run\.name = name\n\s*writeRecord\(/)
+    expect(ui).toContain('run.wizard = runWizard(nuxtUiWizardArgs(name, dir), log)')
+    expect(ui).toContain("['→ install: pnpm install --frozen-lockfile']")
+    expect(ui).toContain('filesUnlikeStub(CHECKOUT, ui!.dir, ui!.name)).toEqual([...NUXT_UI_FILES])')
+  })
+
+  it('reads the app\'s own sweep at the level asked off the wizard\'s smoke test, and fails on the wizard\'s exit code', () => {
+    expect(suite).toContain('const line = `→ smoke test: ./${made!.name} ${sweepArgs(level!).join(\' \')}`')
+    expect(suite).toMatch(/expect\(made!\.exit, `the wizard exited/)
   })
 
   it('keeps the app’s name and the wizard where afterAll reaches them, and ends the run with endRun', () => {

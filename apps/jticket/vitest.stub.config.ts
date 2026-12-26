@@ -13,8 +13,10 @@ export default defineConfig({
     environment: 'node',
     // One app, one stack, one run on the machine: never in parallel.
     fileParallelism: false,
-    // The install, the image build and the first page compile come first.
-    hookTimeout: 30 * 60_000,
+    // The wizard runs in beforeAll: the install, the image build and the
+    // first page compile, then its smoke test — at the full level the app's
+    // whole sweep — and its commit.
+    hookTimeout: 120 * 60_000,
     testTimeout: 5 * 60_000,
     // The wizard's step lines and the cleanup report stream as they happen.
     disableConsoleIntercept: true,

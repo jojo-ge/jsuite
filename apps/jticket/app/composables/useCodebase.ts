@@ -17,6 +17,7 @@ import { isMonitorProject } from '~/utils/monitors'
 import { isResearchProject } from '~/utils/research'
 import type { FleetRecord, FleetRecordState } from '~/utils/fleet'
 import type { VerifyCeiling } from '~/utils/runPlan'
+import type { KnownFlake } from '~/utils/gateIssues'
 
 // A codebase's worktree guide and links — see server/utils/worktrees.ts.
 export interface WorktreeGuide {
@@ -68,6 +69,9 @@ export interface Codebase {
   // The most any check jTicket asks for here may run: 'light' = no whole
   // suite, ever (~/utils/runPlan.ts). The server always sends it.
   verifyCeiling: VerifyCeiling
+  // Gate health's unsolved test issues here, most seen first — the hand-offs
+  // that run the checks name them (~/utils/prompts.ts gateHealthNote).
+  knownFlakes?: KnownFlake[]
 }
 
 export function useCodebase() {

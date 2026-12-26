@@ -38,6 +38,7 @@ interface FormState {
   agency: AgencyTag
   prototype: boolean
   paused: boolean
+  reproduce: boolean
   status: TicketStatus
   projectId: string | null
   assignee: string
@@ -63,6 +64,7 @@ function blank(): FormState {
     agency: 'afk',
     prototype: false,
     paused: false,
+    reproduce: false,
     status: 'todo',
     projectId: props.defaultProjectId ?? null,
     assignee: '',
@@ -99,6 +101,7 @@ function reset() {
       agency: isHitl(t) ? 'hitl' : 'afk',
       prototype: isPrototype(t),
       paused: isPaused(t),
+      reproduce: isReproduction(t),
       status: t.status,
       projectId: t.projectId,
       assignee: t.assignee ?? '',
@@ -148,6 +151,8 @@ const promptModeOptions = [
 
 const promptProject = computed(() => props.projects.find((p) => p.id === form.projectId) ?? null)
 const projectMode = computed<ProjectMode>(() => promptProject.value?.mode ?? 'standard')
+// Reproduce is a build project's tag: the standing Pre-deploy project's suspected bugs, or one on any build's board.
+const canReproduce = computed(() => projectMode.value === 'standard' || form.reproduce)
 const promptKind = computed(() =>
   promptKindFor(projectMode.value, { labels: live.value?.labels ?? [], type: live.value?.type, title: live.value?.title ?? form.title }, promptTarget.value),
 )
@@ -198,8 +203,8 @@ async function save() {
   try {
     // Preserve every other label (mode labels like arch:* ride here); set the
     // well-known tags from the pickers.
-    const otherLabels = (live.value?.labels ?? []).filter((l) => l !== 'afk' && l !== 'hitl' && l !== 'prototype' && l !== 'paused')
-    const labels = [form.agency, ...(form.prototype ? ['prototype'] : []), ...(form.paused ? ['paused'] : []), ...otherLabels]
+    const otherLabels = (live.value?.labels ?? []).filter((l) => l !== 'afk' && l !== 'hitl' && l !== 'prototype' && l !== 'paused' && l !== 'reproduce')
+    const labels = [form.agency, ...(form.prototype ? ['prototype'] : []), ...(form.paused ? ['paused'] : []), ...(form.reproduce ? ['reproduce'] : []), ...otherLabels]
     const payload = {
       title: form.title,
       description: form.description,
@@ -302,6 +307,7 @@ defineExpose({ save, reset, saving, canSave })
         </UFieldGroup>
         <UCheckbox v-model="form.prototype" :label="`${TICKET_TAG_META.prototype.label} — ${TICKET_TAG_META.prototype.hint.toLowerCase()}`" />
         <UCheckbox v-model="form.paused" :label="`${TICKET_TAG_META.paused.label} — ${TICKET_TAG_META.paused.hint.toLowerCase()}`" />
+        <UCheckbox v-if="canReproduce" v-model="form.reproduce" :label="`${TICKET_TAG_META.reproduce.label} — ${TICKET_TAG_META.reproduce.hint.toLowerCase()}`" />
       </div>
     </UFormField>
 

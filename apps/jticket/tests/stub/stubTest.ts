@@ -11,15 +11,16 @@
 // root whose name passes the name rule, and the Docker projects named after
 // such an app (`<name>`, and `<name>-…` — a name has no hyphen, so that prefix
 // matches no other app's projects: its slots' `<name>-slot-<n>` and its
-// sandboxes' `<name>-wt-<slug>` among them). The one process it stops that it
-// did not start itself is a slot's dev server, the group its pid file in the
-// app's folder names. It writes nothing to jTicket: the calls it makes there
+// sandboxes' `<name>-wt-<slug>` among them). A slot goes by the app's own
+// `slot destroy` first (`destroySlots`). The one process it stops that it
+// did not start itself is a slot's dev server that outlived that, the group
+// its pid file in the app's folder names. It writes nothing to jTicket: the calls it makes there
 // are GETs. What it takes from jTicket is code — the Fleet contract's two
 // check functions (`fleet`, below), and the readers of the guide and the Fleet
 // record a made app's `jticket-setup` would send (`jticket`, below), imported,
 // never restated.
 import { spawn, spawnSync } from 'node:child_process'
-import { createWriteStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { cleanFleetState, parseFleetOutput, type FleetEnvironment } from '../../app/utils/fleet'
@@ -45,7 +46,8 @@ export type Suite = (typeof SUITES)[number]
 
 /**
  * The suites that only exec into the app's `app` container and need no
- * database: for them the test starts that container alone (`appAloneSteps`).
+ * database: for them the wizard starts that container alone (`wizardArgs`'s
+ * `--start-app-only`).
  * `be` and `e2e` reach the test database (`db-test`; `e2e` from a host dev
  * server Playwright boots), so either one starts the whole stack.
  */
@@ -124,34 +126,150 @@ export function sweepArgs(level: Level): string[] {
 export interface Step { step: string, cmd: string, args: string[], cwd?: string, env?: NodeJS.ProcessEnv }
 
 /**
- * After `jsuite stub new --no-start`, what starts the `app` container alone,
- * as a person would at the app's prompt: the frozen install, `./<name> env`
- * (which writes every `PORT_*` compose reads into `.env`), then compose's
- * `--no-deps`, so neither database nor Caddy starts. The service has no
- * health check, so `--wait` returns once the container is running, or fails
- * after five minutes; the sweep's preflight asks again that `app` is running.
+ * The flags `jsuite stub new` is run with: every question answered — no Nuxt
+ * UI (the default shape), the first free block, on without jTicket when it is
+ * down — and the jTicket step left out, so the run writes nothing to jTicket
+ * (DOC-305). The wizard's own smoke test is the level's sweep: the whole gate
+ * at the full level, else `--smoke` with the level's suites (`none` when it
+ * names only the test's own checks); and with no suite that needs a database,
+ * `--start-app-only` starts the `app` container alone. The wizard then makes
+ * the first commit, which the checks after it read: the test commits nothing.
  */
-export function appAloneSteps(name: string): Step[] {
+export function wizardArgs(name: string, dir: string, level: Level): string[] {
   if (nameProblem(name)) throw new Error(`refusing ${name}: ${nameProblem(name)}`)
   return [
-    { step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] },
-    { step: 'env', cmd: `./${name}`, args: ['env'] },
-    { step: 'the app container alone', cmd: 'docker', args: ['compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--no-deps', 'app'] },
+    name, '--dir', dir, '--no-nuxt-ui', '--base', 'first', '--without-jticket', '--no-jticket-setup',
+    ...(level.full ? [] : ['--smoke', level.suites.length ? level.suites.join(',') : 'none']),
+    ...(wholeStack(level) ? [] : ['--start-app-only']),
   ]
 }
 
+// ── The Nuxt UI shape (TICK-1686) ───────────────────────────────────────────
+// The stub's one switch (DOC-300): at the full level the test makes a second
+// app after the default one, with `--nuxt-ui`, and its smoke test is that
+// shape's `check`, `fe` and `e2e` (DOC-305) — the one Playwright spec is the
+// check that the page still renders with Nuxt UI's CSS loaded. Its install is
+// the wizard's frozen one, from the option's own lockfile, so a lockfile out
+// of step with the stub's package.json fails the test there.
+
+/** The Nuxt UI shape's suites, in the sweep's order. */
+export const NUXT_UI_SUITES: readonly Suite[] = ['check', 'fe', 'e2e']
+
+/** The option's files in the checkout: kept with the wizard, not under stub/. Read as files, never imported. */
+export const NUXT_UI_DIR = join('bin', 'stub-nuxt-ui')
+
+/** The stub's files the option has its own way: its module, its config, its CSS import and its lockfile. */
+export const NUXT_UI_FILES = ['layers/ui/app/assets/main.css', 'nuxt.config.ts', 'package.json', 'pnpm-lock.yaml'] as const
+
+/** Whether the level makes the Nuxt UI shape after the default one: the full level only. */
+export function makesNuxtUiShape(level: Level): boolean {
+  return level.full
+}
+
 /**
- * The commit the test makes in its app, which the wizard leaves uncommitted:
- * `check`'s guards read `git ls-files`, and the sweep's changed-file selection
- * reads the branch. With an identity of its own, and no hooks — the app's
- * pre-commit (gitleaks, lint-staged) is not what this commit is for.
+ * The flags the Nuxt UI shape is made with: those of the default shape at
+ * the full level but `--nuxt-ui`, and its smoke test `check`, `fe` and `e2e`
+ * on the whole stack (`e2e` reaches the test database).
  */
-export function commitSteps(): Step[] {
-  const git = ['-c', 'user.name=jstub-test', '-c', 'user.email=jstub-test@localhost', '-c', 'commit.gpgsign=false']
-  return [
-    { step: 'git add', cmd: 'git', args: ['add', '-A'] },
-    { step: 'git commit', cmd: 'git', args: [...git, 'commit', '--no-verify', '-q', '-m', 'jstub-test: the app as made'] },
-  ]
+export function nuxtUiWizardArgs(name: string, dir: string): string[] {
+  if (nameProblem(name)) throw new Error(`refusing ${name}: ${nameProblem(name)}`)
+  return [name, '--dir', dir, '--nuxt-ui', '--base', 'first', '--without-jticket', '--no-jticket-setup', '--smoke', NUXT_UI_SUITES.join(',')]
+}
+
+/**
+ * The files of the app at `dir` whose bytes are not those of the checkout's
+ * stub/ copied for `name` (each one renamed as stubFilesFor renames, in text
+ * files — a file with a NUL in its first 8000 bytes or that is not UTF-8 is
+ * compared as it is, the wizard's rule restated, not imported). The app's
+ * `app.json` is left out: the wizard writes the port base into it in every
+ * shape. The Nuxt UI shape's answer is NUXT_UI_FILES, the default shape's
+ * none. A file the app lacks counts.
+ */
+export function filesUnlikeStub(checkout: string, dir: string, name: string): string[] {
+  const rename = renamerFor(name)
+  const unlike: string[] = []
+  for (const rel of stubPaths(checkout)) {
+    const from = join(checkout, 'stub', rel)
+    if (rel === 'app.json' || lstatSync(from).isSymbolicLink()) continue
+    const to = join(dir, rename(rel))
+    const body = readFileSync(from)
+    const text = body.toString('utf8')
+    const expected = body.subarray(0, 8000).includes(0) || !Buffer.from(text, 'utf8').equals(body) ? body : Buffer.from(rename(text))
+    if (!existsSync(to) || !readFileSync(to).equals(expected)) unlike.push(rename(rel))
+  }
+  return unlike.sort()
+}
+
+/**
+ * The identity the wizard's first commit is made under in the test's app, so
+ * the test passes on a machine with no git identity of its own, and unsigned,
+ * so a machine that signs commits never waits on a key nobody is there for.
+ */
+export const COMMIT_IDENTITY: NodeJS.ProcessEnv = {
+  GIT_AUTHOR_NAME: 'jstub-test',
+  GIT_AUTHOR_EMAIL: 'jstub-test@localhost',
+  GIT_COMMITTER_NAME: 'jstub-test',
+  GIT_COMMITTER_EMAIL: 'jstub-test@localhost',
+  GIT_CONFIG_COUNT: '1',
+  GIT_CONFIG_KEY_0: 'commit.gpgsign',
+  GIT_CONFIG_VALUE_0: 'false',
+}
+
+/** The app's git history as a person reads it: its commits, newest first, the last one's message, its remotes, and the files its HEAD holds. */
+export interface AppHistory { commits: string[], message: string, remotes: string[], files: string[] }
+
+/** Reads the app's history off git, in the app's folder. */
+export function appHistory(dir: string): AppHistory {
+  const git = (args: string[]) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' }).stdout?.trim() ?? ''
+  const commits = git(['rev-list', '--all']).split('\n').filter(Boolean)
+  return {
+    commits,
+    message: commits.length ? git(['log', '-1', '--format=%B']) : '',
+    remotes: git(['remote']).split('\n').filter(Boolean),
+    files: commits.length ? git(['ls-tree', '-r', '--name-only', 'HEAD']).split('\n').filter(Boolean) : [],
+  }
+}
+
+/**
+ * The files a copy of the checkout's stub/ holds for `name`: the files git
+ * knows under stub/, tracked or new and not ignored, each path renamed — the
+ * placeholder's three forms to the name's (restated, as the name rule is,
+ * not borrowed from the wizard). The first commit holds these and no other:
+ * nothing the start or the smoke test wrote.
+ */
+export function stubFilesFor(checkout: string, name: string): string[] {
+  return [...new Set(stubPaths(checkout).map(renamerFor(name)))].sort()
+}
+
+/** The files git knows under the checkout's stub/, tracked or new and not ignored, that are there: paths under stub/. */
+function stubPaths(checkout: string): string[] {
+  const res = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { cwd: join(checkout, 'stub'), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  return [...new Set(res.stdout.split('\0').filter((f) => f && existsSync(join(checkout, 'stub', f))))]
+}
+
+/** Replaces the placeholder's three forms with the name's, in a path or a text. */
+function renamerFor(name: string): (text: string) => string {
+  const forms: Record<string, string> = { stubapp: name, STUBAPP: name.toUpperCase(), Stubapp: name[0]!.toUpperCase() + name.slice(1) }
+  return (text) => text.replace(/stubapp|STUBAPP|Stubapp/g, (form) => forms[form]!)
+}
+
+/**
+ * What is wrong with the app's first commit, in words: there is exactly one,
+ * the wizard's, its message names `jsuiteSha` — the jSuite commit the app was
+ * made from — and the app has no remote, so nothing was pushed. Empty when
+ * all of that holds.
+ */
+export function firstCommitProblems(history: AppHistory, jsuiteSha: string): string[] {
+  const problems: string[] = []
+  if (history.commits.length !== 1) problems.push(`the app has ${history.commits.length} commits, not the wizard's one`)
+  if (!history.message.includes(`jSuite commit ${jsuiteSha}`)) problems.push(`the first commit's message does not name jSuite commit ${jsuiteSha}: ${JSON.stringify(history.message)}`)
+  if (history.remotes.length) problems.push(`the app has remotes: ${history.remotes.join(', ')}`)
+  return problems
+}
+
+/** Whether the wizard made the app and its first commit: a slot or a sandbox is a worktree of that commit. */
+export function appCommitted(wizardExit: number | null | undefined, history: AppHistory | null): boolean {
+  return wizardExit === 0 && history?.commits.length === 1
 }
 
 // ── Slots and sandboxes ─────────────────────────────────────────────────────
@@ -160,7 +278,13 @@ export function commitSteps(): Step[] {
 // port; then a sandbox, a filtered backend spec run in it with no test
 // database URL in the shell, and the sandbox removed with the one teardown
 // command its docs name. Slot 1 is left for the run's end, which removes it
-// with the app (`removeApp`: its dev server, then `<name>-slot-1`).
+// with the app (`removeApp`: the app's own `slot destroy 1`, then whatever
+// that left of its dev server and of `<name>-slot-1`).
+//
+// What the test assumes of the app's layout — a slot's port, its project's
+// name, where its dev server's pid is kept — it holds to the app's own
+// account, `slot list --json` after `slot create` (`listedSlot`), never to the
+// stub's source text.
 
 /** The slot the check makes, and the branch it is made on. */
 export const SLOT = 1
@@ -170,7 +294,7 @@ export const SANDBOX_BRANCH = 'jstub-test-sandbox'
 /** The backend spec run in the sandbox, filtered to one file. */
 export const SANDBOX_SPEC = 'test/server/routes/notes.test.ts'
 
-/** Where environment n's ten ports start, the app's own first (DOC-303: base + 10n + offset, the app at offset 0; stubTest.test.ts holds it to the stub's bin/lib/app.ts). */
+/** Where environment n's ten ports start, the app's own first (DOC-303: base + 10n + offset, the app at offset 0; the slots check holds it to the port the made app's `slot list --json` reports). */
 export function environmentPort(base: number, n: number): number {
   return base + 10 * n
 }
@@ -190,11 +314,6 @@ export const SANDBOX_DIR = join('.worktrees', SANDBOX_BRANCH)
 export function withoutTestDatabaseUrl(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const { DATABASE_URL_TEST: _, ...rest } = env
   return rest
-}
-
-/** Whether the app was made and committed, by the record of the steps run after the wizard: a slot or a sandbox is a worktree of that commit. */
-export function appCommitted(wizardExit: number | null | undefined, ran: { step: string, exit: number | null }[]): boolean {
-  return wizardExit === 0 && commitSteps().every(({ step }) => ran.find((r) => r.step === step)?.exit === 0)
 }
 
 /** Making slot 1, as a person would at the app's prompt: it installs, starts, migrates, seeds and serves it. */
@@ -445,9 +564,98 @@ export function setupProblems(calls: SetupCall[], appDir: string): string[] {
   return problems
 }
 
-/** Where the stub keeps a slot's dev-server pid file, under the app: bin/lib/slot.ts's `devPidFile` (stubTest.test.ts reads that file and holds the two in step). */
+/**
+ * Where the stub keeps a slot's dev-server pid file, under the app. The slots
+ * check holds the two to the app itself: after `slot create`, the pid
+ * `slotServerPids` reads there is the one the app's own `slot list --json`
+ * reports (`listedSlot`).
+ */
 export const SLOT_STATE_DIR = join('.worktrees', '.slots')
 export const DEV_PID_FILE = 'dev.pid'
+
+/** The app's own account of its environments, asked for as a person would. */
+export function slotListArgv(name: string): string[] {
+  if (nameProblem(name)) throw new Error(`refusing ${name}: ${nameProblem(name)}`)
+  return [`./${name}`, 'slot', 'list', '--json']
+}
+/** How long `slot list --json` gets: two Docker reads and a few of git's. */
+export const SLOT_LIST_TIMEOUT_MS = 60_000
+
+/** What the checks and the cleanup assume of one environment, as the app reports it: its checkout, its compose project, its app's host port, and its dev server's pid (null when none runs). */
+export interface ListedSlot { dir: string, project: string, appPort: number | null, devPid: number | null }
+
+/**
+ * Environment `n` off a run of `slot list --json`. Why not, in one message,
+ * when the command failed, printed something else than a JSON list, or lists
+ * no such environment.
+ */
+export function listedSlot(run: CommandRun, n: number): Checked<ListedSlot> {
+  const command = `\`${run.argv.join(' ')}\``
+  if (run.status !== 0) return { ok: false, error: failedRun(command, run) }
+  let listed: unknown
+  try {
+    listed = JSON.parse(run.stdout)
+  } catch (error) {
+    return { ok: false, error: `${command} printed no JSON: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  if (!Array.isArray(listed)) return { ok: false, error: `${command} printed no list of environments: ${run.stdout.slice(0, 200)}` }
+  const found = listed.find((e) => e && typeof e === 'object' && e.n === n)
+  if (!found) return { ok: false, error: `${command} lists no environment ${n}` }
+  const whole = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) ? value : null)
+  const text = (value: unknown) => (typeof value === 'string' ? value : '')
+  return { ok: true, value: { dir: text(found.dir), project: text(found.project), appPort: whole(found.ports?.app), devPid: whole(found.dev?.pid) } }
+}
+
+/**
+ * Where what the test assumes of slot `SLOT` differs from the app's own
+ * account of it, in words: `run` is `slot list --json` after `slot create`
+ * in the app at `appDir`, named `name`, on port base `base`. Its folder
+ * (`SLOT_DIR`), its compose project (`slotProject`), its app's port
+ * (`environmentPort`), and the dev server the cleanup would stop: the pid
+ * `slotServerPids` reads off the app's folder, against the one the app
+ * reports. Empty when they agree; one message when the app gave no account.
+ */
+export function slotLayoutProblems(run: CommandRun, appDir: string, name: string, base: number): string[] {
+  const listed = listedSlot(run, SLOT)
+  if (!listed.ok) return [listed.error]
+  const { dir, project, appPort, devPid } = listed.value
+  const problems: string[] = []
+  if (!samePath(dir, join(appDir, SLOT_DIR))) problems.push(`the app puts slot ${SLOT} at ${dir || 'no folder'}, and the test looks for it at ${join(appDir, SLOT_DIR)}`)
+  if (project !== slotProject(name, SLOT)) problems.push(`the app names slot ${SLOT}'s compose project ${project || 'nothing'}, and the test removes ${slotProject(name, SLOT)}`)
+  if (appPort !== environmentPort(base, SLOT)) problems.push(`the app serves slot ${SLOT} on port ${appPort ?? 'none'}, and the test reads its page on ${environmentPort(base, SLOT)}`)
+  const read = slotServerPids(appDir).map((s) => s.pid)
+  if (devPid === null) problems.push(`the app reports no dev server running in slot ${SLOT}`)
+  else if (read.length !== 1 || read[0] !== devPid) problems.push(`the app reports slot ${SLOT}'s dev server as pid ${devPid}, and the cleanup reads ${read.length ? read.join(', ') : 'no pid'} off ${join(appDir, SLOT_STATE_DIR)}`)
+  return problems
+}
+
+/** How long one `slot destroy` gets: it stops a dev server and takes a stack down with its volumes and image. */
+export const SLOT_DESTROY_TIMEOUT_MS = 5 * 60_000
+
+/**
+ * The app's own teardown of every slot it holds, before anything of it is
+ * removed from outside: `./<name> slot destroy <n> --yes --force` for each
+ * `.worktrees/slot-<n>` folder, from the app's root, with no terminal, each
+ * given `timeoutMs`. So a slot's dev server and stack go as the app's own
+ * tooling takes them down, wherever it keeps their state. Nothing runs for an
+ * app with no runner or no install yet (a wizard cut short before either):
+ * `stopSlotServers` and the projects' removal by label are what is left for
+ * that, and for a `slot destroy` that fails or runs out of time. Returns each
+ * slot it asked the app to destroy, with the command's exit status (null when
+ * it could not run or was stopped).
+ */
+export function destroySlots(dir: string, name: string, { timeoutMs = SLOT_DESTROY_TIMEOUT_MS }: { timeoutMs?: number } = {}): { slot: number, status: number | null }[] {
+  if (nameProblem(name)) throw new Error(`refusing ${name}: ${nameProblem(name)}`)
+  const worktrees = join(dir, '.worktrees')
+  if (!existsSync(join(dir, name)) || !existsSync(join(dir, 'node_modules', '.bin', 'tsx')) || !existsSync(worktrees)) return []
+  return readdirSync(worktrees, { withFileTypes: true })
+    .flatMap((d) => (d.isDirectory() && /^slot-\d+$/.test(d.name) ? [Number(d.name.slice('slot-'.length))] : []))
+    .sort((a, b) => a - b)
+    .map((slot) => {
+      const res = spawnSync(`./${name}`, ['slot', 'destroy', String(slot), '--yes', '--force'], { cwd: dir, stdio: 'ignore', timeout: timeoutMs })
+      return { slot, status: res.error ? null : res.status }
+    })
+}
 
 /**
  * The app's slot dev servers, read off their pid files,
@@ -588,9 +796,27 @@ export function composeProjects(run: Docker = docker): Set<string> {
   ])
 }
 
+/**
+ * Every compose project on the machine that still has an image it built. A
+ * slot's image outlives its project: the app's own `slot destroy` removes the
+ * slot's containers, volumes and network and keeps the image it built, so
+ * `composeProjects` no longer names the slot and only this does.
+ */
+export function imageProjects(run: Docker = docker): Set<string> {
+  const ids = [...new Set(lines(must(run, ['image', 'ls', '-q', '--filter', `label=${COMPOSE_PROJECT}`])))]
+  if (!ids.length) return new Set()
+  // An image removed since the list fails the inspect, which still prints the rest: what it printed is read.
+  return new Set(lines(run(['image', 'inspect', '--format', `{{index .Config.Labels "${COMPOSE_PROJECT}"}}`, ...ids]).stdout))
+}
+
 /** The projects named after the app: its main stack `<name>`, and `<name>-…` (its slots and sandboxes). */
 export function appProjects(name: string, projects: Iterable<string>): string[] {
   return [...projects].filter((p) => p === name || p.startsWith(`${name}-`)).sort()
+}
+
+/** The app's projects with anything of theirs left on the machine: a container, a volume, a network or an image. */
+export function appProjectsLeft(name: string, run: Docker = docker): string[] {
+  return appProjects(name, new Set([...composeProjects(run), ...imageProjects(run)]))
 }
 
 /**
@@ -780,31 +1006,51 @@ export function appDir(root: string, name: string) {
 }
 
 /**
- * Removes one app the test made: its slots' dev servers first, the processes
- * outside Docker, then its Docker projects — the main stack, `<name>-slot-…`
- * and `<name>-wt-…`, volumes and all — then its folder, then its record — so
- * a run that stops partway leaves the record, and the next run finishes the
- * job. When Docker does not answer, the folder goes, the projects are left
- * and the record is kept (`dockerDown`), for the next run to finish.
+ * Removes one app the test made. Its slots first, by the app's own
+ * `slot destroy` (`destroySlots`), while Docker answers. Then what that left,
+ * or all of it for an app cut short before its install: its slots' dev
+ * servers, the processes outside Docker, then its Docker projects — the main
+ * stack, `<name>-slot-…` and `<name>-wt-…`, volumes, images and all; a slot
+ * the app destroyed itself is one of them, by the image that is all it left
+ * (`appProjectsLeft`) — then its
+ * folder, then its record — so a run that stops partway leaves the record,
+ * and the next run finishes the job. When Docker does not answer, the folder
+ * goes, the projects are left and the record is kept (`dockerDown`), for the
+ * next run to finish.
  */
-export function removeApp(root: string, name: string, run: Docker = docker, { graceMs }: { graceMs?: number } = {}) {
+export function removeApp(root: string, name: string, run: Docker = docker, { graceMs, destroyMs }: { graceMs?: number, destroyMs?: number } = {}) {
   const dir = appDir(root, name)
+  const up = dockerAnswers(run)
+  const slots = up ? destroySlots(dir, name, { timeoutMs: destroyMs }) : []
   const servers = stopSlotServers(dir, { graceMs })
-  if (!dockerAnswers(run)) {
+  if (!up) {
     rmSync(dir, { recursive: true, force: true })
-    return { name, servers, projects: [] as ReturnType<typeof removeProject>[], dockerDown: true }
+    return { name, slots, servers, projects: [] as ReturnType<typeof removeProject>[], dockerDown: true }
   }
-  const projects = appProjects(name, composeProjects(run)).map((p) => removeProject(p, run))
+  const projects = appProjectsLeft(name, run).map((p) => removeProject(p, run))
   rmSync(dir, { recursive: true, force: true })
   rmSync(recordPath(root, name), { force: true })
-  return { name, servers, projects, dockerDown: false }
+  return { name, slots, servers, projects, dockerDown: false }
 }
 
-/** What is left of an app after it was removed: its folder, and any project named after it. */
+/**
+ * A removal in one line, for the run's output: each project with what it
+ * held, the app's own `slot destroy` of each slot with its exit status, and
+ * the slot dev servers that were left to stop.
+ */
+export function removalLine(removed: ReturnType<typeof removeApp>): string {
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+  const projects = removed.projects.map((p) => `${p.project} (${count(p.volumes, 'volume')}, ${count(p.images, 'image')})`)
+  return `removed ${removed.name}: its folder${projects.length ? ` and ${projects.join(', ')}` : ''}`
+    + `${removed.slots.length ? `, after its own \`slot destroy\` of ${removed.slots.map((s) => `slot ${s.slot} (exit ${s.status ?? 'none'})`).join(', ')}` : ''}`
+    + `${removed.servers.stopped.length ? `, after stopping ${removed.servers.stopped.length} slot dev server(s) left` : ''}`
+}
+
+/** What is left of an app after it was removed: its folder, and any project named after it, one only an image is left of included. */
 export function remainsOf(root: string, name: string, run: Docker = docker) {
   return {
     folder: existsSync(appDir(root, name)),
-    projects: dockerAnswers(run) ? appProjects(name, composeProjects(run)) : [],
+    projects: dockerAnswers(run) ? appProjectsLeft(name, run) : [],
   }
 }
 
@@ -1009,12 +1255,14 @@ const REMOVAL_ROUNDS = 3
  * removal, and removed again, up to three rounds. With `keep`, an app whose
  * wizard finished by itself is marked kept instead; one cut short is removed
  * all the same. Throws when the app was not removed whole, or a process of
- * the wizard's outlived SIGKILL — the lock let go regardless.
+ * the wizard's outlived SIGKILL — the lock let go regardless. With `release`
+ * false the lock is kept, for a run that makes another app next (the Nuxt UI
+ * shape, after the default one).
  */
 export async function endRun(
   root: string,
   stub: StubRun,
-  { keep = false, docker: run = docker, graceMs, settleMs = 3_000 }: { keep?: boolean, docker?: Docker, graceMs?: number, settleMs?: number } = {},
+  { keep = false, docker: run = docker, graceMs, settleMs = 3_000, release = true }: { keep?: boolean, docker?: Docker, graceMs?: number, settleMs?: number, release?: boolean } = {},
 ) {
   try {
     const wizard = stub.wizard ? await stopWizard(stub.wizard, { graceMs }) : null
@@ -1035,6 +1283,7 @@ export async function endRun(
       const again = removeApp(root, name, run)
       removed = {
         ...again,
+        slots: [...removed.slots, ...again.slots],
         servers: { stopped: [...removed.servers.stopped, ...again.servers.stopped], survived: again.servers.survived },
         projects: [...removed.projects, ...again.projects],
       }
@@ -1045,7 +1294,7 @@ export async function endRun(
       throw new Error(`${name} was not removed whole: ${JSON.stringify({ ...left, dockerDown: removed.dockerDown, survived: wizard?.survived ?? [], serversLeft })}`)
     return { ...end, removed }
   } finally {
-    releaseLock(root)
+    if (release) releaseLock(root)
   }
 }
 

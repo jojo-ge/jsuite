@@ -35,6 +35,8 @@ import { coercePromotedTo, type PromotedTo } from '../../app/utils/backlog'
 import { coerceMonitor, coerceMonitorRun, withFindingPriority, type Monitor, type MonitorRun, type TicketMonitorFinding } from '../../app/utils/monitors'
 import type { TicketPromoted } from '../../app/utils/monitorPromote'
 import { coerceRetroBacklogFinding, type RetroBacklogFinding } from '../../app/utils/retroBacklog'
+import { coerceGateIssue, coerceGatePass, type GateIssue, type GatePass } from '../../app/utils/gateIssues'
+import { coerceDeploy, coerceStanding, type Deploy, type Standing } from '../../app/utils/deploys'
 import { coerceResearch, type ProjectResearch } from '../../app/utils/research'
 import { coerceResearchOutcomes, type ResearchOutcomes } from '../../app/utils/researchOutcome'
 
@@ -65,12 +67,13 @@ export type LocalPrStatus = 'open' | 'conflicted' | 'merged' | 'closed'
 // grouped into frontier / blocked / done. In 'todo' mode the
 // project is its codebase's one running todo list — human-written one-liner
 // tickets exercised with the Grill action (no branches, no PRs); made only by
-// get-or-create (POST /api/projects/todo), one per codebase. In 'predeploy'
-// mode every ticket is one suspected bug
-// standing between the repo and a deploy: its herdr button dispatches
-// /jreproduce, which reproduces the bug in a throwaway worktree, records the
-// failing test and the verdict on the ticket, and never implements the fix (no
-// branches, no PRs — the worktree is torn down when it finishes).
+// get-or-create (POST /api/projects/todo), one per codebase. 'predeploy' is
+// retired: such a project was one pre-deploy audit run's board, every ticket a
+// suspected bug whose herdr button dispatches /jreproduce. A codebase's audit
+// files into its standing Pre-deploy project now (`standing`, below;
+// app/utils/deploys.ts), where a ticket labelled `reproduce` is reproduced
+// the same way; one stored before still loads and works as it did until it
+// is folded in.
 // In 'prreview' mode the project reviews one GitHub pull request
 // (`prReview.pr`) and never changes it: its integration branch is a local,
 // never-pushed copy of the PR head (jreview/pr-<n>), and its Review tab starts
@@ -101,7 +104,7 @@ const PROJECT_MODES: ProjectMode[] = ['plan', 'todo', 'predeploy', 'prreview', '
 // loads as 'standard', as it always has. A NEW project gets no such fallback
 // (newProjectMode, below).
 export function coerceProjectMode(mode: unknown): ProjectMode {
-  if (mode === 'planreview') return 'planreview'
+  if (mode === 'planreview' || mode === 'predeploy') return mode
   return newProjectMode(mode).mode ?? 'standard'
 }
 
@@ -112,8 +115,9 @@ export function coerceProjectMode(mode: unknown): ProjectMode {
 // Nor is 'backlog', which a plain POST makes: it is where work waits before
 // anyone has chosen a type, not an answer to which type it is.
 // 'planreview' is retired and refused (newProjectMode says where a plan's
-// review is now).
-export const NEW_PROJECT_MODES: ProjectMode[] = ['standard', 'plan', 'research', 'predeploy', 'prreview']
+// review is now), and so is 'predeploy' (a codebase's standing Pre-deploy
+// project took its place).
+export const NEW_PROJECT_MODES: ProjectMode[] = ['standard', 'plan', 'research', 'prreview']
 
 // The mode a NEW project is made with — POST /api/projects and the import's
 // project entries. Unlike coerceProjectMode (which keeps stored projects,
@@ -127,6 +131,7 @@ export function newProjectMode(mode: unknown): { mode: ProjectMode; problem?: un
   // the rename still say 'wayfinder'.
   if (mode === 'wayfinder') return { mode: 'plan' }
   if (mode === 'planreview') return { problem: `plan review projects are retired — a plan reviews its own spec and ticket plan: Start review on the plan's Ticket plan tab (POST /api/projects/PROJ-n/reviews on the plan). Choose ${valid}` }
+  if (mode === 'predeploy') return { problem: `predeploy projects are retired — a codebase has ONE standing Pre-deploy project and one Post-deploy: get or create them with POST /api/projects/standing {repo} and file into those (label a suspected bug \`reproduce\` for /jreproduce). Choose ${valid}` }
   if (mode === 'standard' || PROJECT_MODES.includes(mode as ProjectMode)) return { mode: mode as ProjectMode }
   return { problem: `unknown project mode ${JSON.stringify(mode)} — ${valid}` }
 }
@@ -225,6 +230,13 @@ export interface Project {
   // The retro Mark done launches — the session out collecting it and the
   // findings the last one reported (server/utils/projectRetro.ts). Machine-local.
   retro?: ProjectRetro | null
+  // One of the codebase's two standing projects (app/utils/deploys.ts):
+  // 'predeploy' = what must be settled before the next deploy, 'postdeploy' =
+  // what waits until after it. A build project (mode 'standard') that is never
+  // done; made only by get-or-create (POST /api/projects/standing), one of
+  // each per codebase, never set through PATCH. Absent/null on every other
+  // project. Machine-local.
+  standing?: Standing | null
   // A backlog item's project, once promoted (app/utils/backlog.ts): the item is
   // done and this is what it became. Absent/null on every other mode.
   // Machine-local.
@@ -444,7 +456,20 @@ export interface Store {
   // its projects' retros reported, kept once however often it recurs.
   // Machine-local, never synced. Optional: absent reads as none.
   retroFindings?: RetroBacklogFinding[]
-  counters: { project: number; ticket: number; doc: number; pr: number; graph: number; monitor: number; retroFinding?: number }
+  // Each codebase's gate issues (app/utils/gateIssues.ts) — flaky tests,
+  // timeouts, infrastructure failures and the derived figures over their
+  // line, each once with a sighting per time it was hit — and the monitor
+  // passes that ran its suite. Machine-local, never synced, not carried by an
+  // import. Optional: absent reads as none.
+  gateIssues?: GateIssue[]
+  gatePasses?: GatePass[]
+  // Each codebase's deploy records (app/utils/deploys.ts) — one per audited
+  // deploy: its window, the audit's verdict, whether it went out, the
+  // post-deploy tickets due for it, its inspection and its release notes.
+  // Machine-local, never synced, not carried by an import. Optional: absent
+  // reads as none.
+  deploys?: Deploy[]
+  counters: { project: number; ticket: number; doc: number; pr: number; graph: number; monitor: number; retroFinding?: number; gateIssue?: number; deploy?: number }
 }
 
 // ── Persistence ─────────────────────────────────────────────────────────────
@@ -465,7 +490,10 @@ function emptyStore(): Store {
     graphs: [],
     monitors: [],
     retroFindings: [],
-    counters: { project: 0, ticket: 0, doc: 0, pr: 0, graph: 0, monitor: 0, retroFinding: 0 },
+    gateIssues: [],
+    gatePasses: [],
+    deploys: [],
+    counters: { project: 0, ticket: 0, doc: 0, pr: 0, graph: 0, monitor: 0, retroFinding: 0, gateIssue: 0, deploy: 0 },
   }
 }
 
@@ -541,6 +569,8 @@ export function loadStore(): Store {
         doneAt: coerceDoneAt(p.doneAt),
         retro: coerceProjectRetro(p.retro),
         promotedTo: coercePromotedTo(p.promotedTo),
+        // Only a build project is ever one of the codebase's standing two.
+        standing: coerceProjectMode(p.mode) === 'standard' ? coerceStanding(p.standing) : null,
       })),
       // Tickets predating the assignee / label / resolution / comment fields get defaults.
       // Tickets already done before completedAt existed fall back to updatedAt —
@@ -631,6 +661,11 @@ export function loadStore(): Store {
       monitors: (Array.isArray(parsed.monitors) ? parsed.monitors : []).map(coerceMonitor).filter((m): m is Monitor => !!m),
       // The retro backlog postdates everything else; absent = none kept yet.
       retroFindings: (Array.isArray(parsed.retroFindings) ? parsed.retroFindings : []).map(coerceRetroBacklogFinding).filter((f): f is RetroBacklogFinding => !!f),
+      // Gate health postdates everything else; absent = nothing reported yet.
+      gateIssues: (Array.isArray(parsed.gateIssues) ? parsed.gateIssues : []).map(coerceGateIssue).filter((f): f is GateIssue => !!f),
+      gatePasses: (Array.isArray(parsed.gatePasses) ? parsed.gatePasses : []).map(coerceGatePass).filter((f): f is GatePass => !!f),
+      // Deploy records postdate everything else; absent = no deploy recorded yet.
+      deploys: (Array.isArray(parsed.deploys) ? parsed.deploys : []).map(coerceDeploy).filter((d): d is Deploy => !!d),
       counters: {
         project: parsed.counters?.project ?? 0,
         ticket: parsed.counters?.ticket ?? 0,
@@ -639,6 +674,8 @@ export function loadStore(): Store {
         graph: parsed.counters?.graph ?? 0,
         monitor: parsed.counters?.monitor ?? 0,
         retroFinding: parsed.counters?.retroFinding ?? 0,
+        gateIssue: parsed.counters?.gateIssue ?? 0,
+        deploy: parsed.counters?.deploy ?? 0,
       },
     }
     if (!Array.isArray(parsed.graphs)) seedGraphs(store)
@@ -710,7 +747,7 @@ export function newId(_prefix: string): string {
   return uuidv7()
 }
 
-type KeyKind = 'project' | 'ticket' | 'doc' | 'pr' | 'graph' | 'monitor' | 'retroFinding'
+type KeyKind = 'project' | 'ticket' | 'doc' | 'pr' | 'graph' | 'monitor' | 'retroFinding' | 'gateIssue' | 'deploy'
 
 const KEY_PREFIX: Record<KeyKind, string> = {
   project: 'PROJ',
@@ -720,6 +757,8 @@ const KEY_PREFIX: Record<KeyKind, string> = {
   graph: 'G',
   monitor: 'MON',
   retroFinding: 'RF',
+  gateIssue: 'GI',
+  deploy: 'DEP',
 }
 
 export function nextKey(store: Store, kind: KeyKind): string {

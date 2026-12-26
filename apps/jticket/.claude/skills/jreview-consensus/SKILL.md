@@ -28,7 +28,7 @@ kinds differ in who files them and what the tickets are for:
 | Who asked | jTicket's auto loop or a run plan — the diff is this loop's own changes | a PR review project's Review tab — the diff is someone else's pull request (or a plan's own Start review — §P) |
 | You run on | Sonnet 5.5 high — match and file, don't re-review | Opus 5.5 — you also verify each finding and judge approvability |
 | Follow | §2 (or §2a) → §3 → §4 | §A, in place of §2a–§4 |
-| Tickets | **jTicket** files one per agreed in-scope finding you hand back (§3) — or updates the open finding ticket it matches — work the loop implements next; an architecture pass's too (§2a); **you** file only the follow-ups (§3a) | **jTicket** files one per finding you hand back (§A5) — the human posts them to the PR or has them fixed locally; a plan review's land on the plan as HITL decision tickets. You file none |
+| Tickets | **jTicket** files one per agreed in-scope finding you hand back (§3) — or updates the open finding ticket it matches — work the loop implements next; an architecture pass's too (§2a); **you** file only the out-of-scope ones, into the codebase's standing Pre-deploy or Post-deploy project (§3a) | **jTicket** files one per finding you hand back (§A5) — the human posts them to the PR or has them fixed locally; a plan review's land on the plan as HITL decision tickets. You file none |
 | You write | no document | the consensus document (§A4) |
 | You POST | the findings (and any keys you filed) to `/consensus` (§4) — never `/findings` | the findings + assessment to `/findings` (§A5) — never `/consensus` |
 
@@ -96,7 +96,7 @@ POST, as §3 describes, with one more field — its `kind`:
   (`"kind": "advisory"`, `"category": "technical"`): jTicket files it as a
   HITL `task` the loop leaves alone (labels `hitl`, `jreview`,
   `review:advisory`, `severity:…`, `category:technical`, `auto-loop:<n>`) on
-  the loop's project, never the follow-ups one. The human decides later.
+  the loop's project, never a standing one. The human decides later.
 - **Matching**: an earlier architecture pass — a slice review's — may have
   left the same decision open. jTicket matches each finding against the
   project's OPEN tickets **of its own kind** (mandatory against
@@ -207,22 +207,33 @@ reviewer saw. So, with the agreed in-scope findings in hand:
 
 No agreed in-scope findings → nothing to hand back here.
 
-### 3a. Out-of-scope findings → the follow-ups project
+### 3a. Out-of-scope findings → Pre-deploy or Post-deploy
 
 The loop fixes only what the slice set out to do; out-of-scope findings
-would pull it off task. File each agreed out-of-scope finding into a
-separate project titled **`<projectKey> follow ups`** (e.g. `PROJ-7 follow
-ups`) — find it by title, create it when there isn't one:
+would pull it off task. They go into the codebase's two **standing
+projects** instead — one static place per codebase, never a project per
+build. Get them (the call makes them when they aren't there):
 
 ```sh
-jt projects --json | jq -r '.[] | select(.title == "PROJ-7 follow ups") | .key'
-# none → create it on the same repo (no integration branch; the human cuts one when they pick it up)
-jt post /api/projects '{"title": "PROJ-7 follow ups", "mode": "standard", "repo": "<repoPath>", "description": "Out-of-scope findings from PROJ-7 reviews — agreed by every reviewer, left for later so the run stayed on task."}'
+jt post /api/projects/standing '{"repo": "<repoPath>"}' | jq '{pre: .predeploy.key, post: .postdeploy.key}'
 ```
 
-The title match can return several keys when duplicate follow-ups projects
-exist: pick the one whose `repo` is this review's `repoPath`, and among those
-the newest (highest key). Never create another when one matches.
+**You decide which of the two each finding goes to**, by one question: would
+it be wrong to deploy again without settling this?
+
+| Goes to | When | Examples |
+| --- | --- | --- |
+| **Pre-deploy** | yes — it is a defect in code that is live or goes live with the next deploy | a bug a user can hit, a security or data-integrity hole, existing behaviour broken |
+| **Post-deploy** | no — it can wait until after the next deploy, or can only be done once this work is live | debt, a refactor, hardening, a cleanup, a missing test for behaviour that works, a nice-to-have |
+
+Unsure → Post-deploy. Nothing there is forgotten: its open tickets become
+due when the next deploy is marked as gone out, and they hold the audit
+after that until they are closed.
+
+A Pre-deploy finding that is a **suspected** bug — the reviewers agree it
+looks wrong, nobody showed it failing — also gets the label `reproduce`: it
+is handed to `/jreproduce` first, and becomes a fix ticket once a failing
+test proves it. One the reviewers demonstrated needs no `reproduce`.
 
 Then file them yourself — write the JSON to a file and post it:
 
@@ -232,8 +243,8 @@ Then file them yourself — write the JSON to a file and post it:
     {
       "title": "…",
       "type": "bug",
-      "project": "<follow-ups key>",
-      "labels": ["afk", "jreview", "review:follow-up", "severity:…", "category:…"],
+      "project": "<the Pre-deploy or Post-deploy key>",
+      "labels": ["afk", "jreview", "review:follow-up", "from:<projectKey>", "severity:…", "category:…"],
       "description": "…",
       "acceptanceCriteria": ["The failure scenario described above no longer occurs, and a test covers it"]
     }
@@ -245,13 +256,19 @@ Then file them yourself — write the JSON to a file and post it:
 jt post /api/import @tickets.json
 ```
 
-The description is §3's, with a first line saying which review and project it
-came from (no `auto-loop:<n>` label). These keys are **not** in §4's POST.
+`from:<projectKey>` names the build the review was of (`from:PROJ-7`). The
+description is §3's, with a first line saying which review and project it
+came from (no `auto-loop:<n>` label). `type` is `bug` for a defect and `task`
+for the rest. These keys are **not** in §4's POST.
+
+Before filing, read what is already open in the project you chose
+(`jt ls projectId=<key> label=review:follow-up`): a finding that matches an
+open ticket there adds a comment to it (`jt comment`) instead of a duplicate.
 
 ## 4. Hand back — last
 
 This POST flips the review to *ticketed*, which is what the auto loop waits
-on, so send it last — after the follow-ups (§3a) exist. A regular pass sends
+on, so send it last — after the out-of-scope tickets (§3a) exist. A regular pass sends
 its in-scope findings (§3), most severe first; write the JSON to a file:
 
 ```json
@@ -275,7 +292,7 @@ carry no `kind` (refused there).
 Zero agreed findings is a normal outcome — POST `{"findings": [],
 "considered": <n>, "kept": 0}` so the loop moves on.
 
-Then reply with one line — "N considered → M agreed → tickets … (U updated, K to <follow-ups key>)"
+Then reply with one line — "N considered → M agreed → tickets … (U updated, K to Pre-deploy <key>, L to Post-deploy <key>)"
 plus the review's URL (`https://jticket.local/reviews/<key>`) — and stop. Don't implement
 anything; the auto loop dispatches the tickets. The review watcher closes this
 pane (and the reviewers') once you've gone idle.
@@ -284,7 +301,7 @@ pane (and the reviewers') once you've gone idle.
 
 Everything here replaces §2a–§4: **you file no tickets** (no `/api/import`, no
 `jt new` — jTicket files each finding you hand back in §A5 as a ticket on
-`project`), **no follow-ups project, no /consensus POST, and never
+`project`), **nothing into the standing projects, no /consensus POST, and never
 anything on GitHub** (no `gh pr review`, no `gh pr comment`, no approval —
 that is the human's, always).
 

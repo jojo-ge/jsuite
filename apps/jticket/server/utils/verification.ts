@@ -24,6 +24,7 @@
 // settings; the defaults cover the usual runners. Everything here is a
 // heuristic over command text — reported as such, never as fact.
 import type { TranscriptToolCall } from './transcripts'
+import { gateCausesOf, type GateCause } from '../../app/utils/gateCauses'
 
 export type VerificationCategory = 'test' | 'e2e' | 'lint' | 'typecheck' | 'guards' | 'build'
 export const VERIFICATION_CATEGORIES: VerificationCategory[] = ['test', 'e2e', 'lint', 'typecheck', 'guards', 'build']
@@ -64,6 +65,15 @@ export interface VerificationRun {
   failed: number | null
   /** Time spent in wait loops on this run after it was launched (already in `wallMs`). */
   waitedMs: number
+  /**
+   * What a failed run's output says made it fail — lint rules, type error
+   * codes, failing test files (app/utils/gateCauses.ts); [] for a run that
+   * didn't fail or whose output is in no shape jTicket reads. Kept in the
+   * session digest, so Gate health still has them after the transcript goes.
+   */
+  causes?: GateCause[]
+  /** How many file edits the session had made before this run started (sessionMetrics.ts) — two runs with the same count had no edit between them. */
+  editsBefore?: number
 }
 
 /** First match wins, so the specific (e2e, guards) sit above the general (test). */
@@ -88,6 +98,41 @@ export const DEFAULT_VERIFICATION_RULES: VerificationRule[] = [
 
 const FILTER_FLAGS = /(^|\s)(-t|-g|-k|--testNamePattern|--grep|--changed|--related|--only|--filter|--spec|--file|--light)(\s|=|$)/
 const PATH_ARG = /(^|\s)(\.\/|\/)?[\w@./-]+\.(test|spec)\.[cm]?[jt]sx?(\s|$)|(^|\s)(\.\/)?[\w./-]*(tests?|__tests__|spec)\/[\w./-]+(\s|$)|(^|\s)(\.\/)?[\w./-]*test_[\w]+\.py(\s|$)/
+/** An interpreter whose next argument is the script it runs — part of the verb, not a target. */
+const INTERPRETERS = /^(node|tsx|ts-node|bun|deno|python3?|bash|sh|zsh)$/
+
+/**
+ * Whether a command names what it runs on: a positional path after the verb
+ * (`bin/test-fe.ts layers/ui/components/`, `pnpm vitest run src/cart/`) or a
+ * variable standing for one (`bin/test-unit.ts $spec`). A redirect's target,
+ * a flag and anything after a pipe or `&&` are not one; neither is the script
+ * itself (`bin/check.ts`, `node bin/test.ts`).
+ */
+export function namesTarget(ranText: string): boolean {
+  const tokens = ranText.trim().split(/\s+/)
+  let scriptSeen = false
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!.replace(/^['"]|['"]$/g, '')
+    if (/^(\||\|\||&&|;)$/.test(t)) break
+    if (/^\d?>>?$|^&>$/.test(t)) {
+      i++
+      continue
+    }
+    if (/^\d?>/.test(t) || t.startsWith('-') || !t) continue
+    const pathy = t.includes('/') && !/^https?:/.test(t)
+    if (i === 0 || (i === 1 && INTERPRETERS.test(tokens[0]!))) {
+      if (pathy) scriptSeen = true
+      continue
+    }
+    if (pathy && !scriptSeen && i > 0 && tokens.slice(0, i).every((x) => !x.includes('/')) && INTERPRETERS.test(tokens[i - 1]!)) {
+      scriptSeen = true
+      continue
+    }
+    if (pathy || /^\$(\{?\w+\}?|@|\*|\{@\})$/.test(t)) return true
+  }
+  return false
+}
+
 const TIMEOUT_TEXT = /Command timed out after|\btimed out\b.*\b(after|ms|s)\b|exit code 124\b/i
 
 /** Strip `cd x && ` / `cd x; ` prefixes and env assignments so rules see the verb. */
@@ -350,10 +395,11 @@ function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule
   else if (call.resultAt && !call.background) passed = !call.isError && !timedOut
   if (timedOut) passed = false
 
-  let scope: VerificationScope = FILTER_FLAGS.test(ranText) || PATH_ARG.test(ranText) ? 'filtered' : 'whole'
+  let scope: VerificationScope = FILTER_FLAGS.test(ranText) || PATH_ARG.test(ranText) || namesTarget(ranText) ? 'filtered' : 'whole'
   // The output outranks the command: a "whole" run that touched one file was filtered.
   if (scope === 'whole' && summary.files !== null && summary.files <= 1 && (rule.category === 'test' || rule.category === 'e2e')) scope = 'filtered'
 
+  const finalPassed = errored && passed === null ? false : passed
   return {
     toolUseId: call.id,
     at: call.at,
@@ -364,7 +410,7 @@ function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule
     scope,
     // The segment that ran it, not the cd/env/heredoc chain around it.
     command: focusCommand(ran?.segment ?? command, runner) || command.slice(0, 300),
-    passed: errored && passed === null ? false : passed,
+    passed: finalPassed,
     timedOut,
     background: call.background,
     reportedMs: summary.durationMs,
@@ -372,6 +418,7 @@ function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule
     tests: summary.tests,
     failed: summary.failed,
     waitedMs: 0,
+    causes: finalPassed === false ? gateCausesOf(output) : [],
   }
 }
 
@@ -500,6 +547,8 @@ function absorbOutput(run: VerificationRun, loop: TranscriptToolCall) {
     run.passed = /\[exit 0\]/.test(loop.resultText)
   }
   if (TIMEOUT_TEXT.test(loop.resultText)) run.timedOut = true
+  // The causes are in the output the loop tailed, not the launch's.
+  if (run.passed === false && !run.causes?.length) run.causes = gateCausesOf(loop.resultText)
 }
 
 interface RunnerSummary {

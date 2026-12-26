@@ -12,12 +12,17 @@
 //
 // Live over GET /api/fleet/watch; logs stream from GET /api/fleet/logs. See
 // ~/utils/fleet.ts. A codebase whose record has a `locks` command also gets a
-// one-line lock summary that opens the Test locks modal (?locks=1;
-// FleetLocks.vue, ~/utils/fleetLocks.ts).
+// one-line lock summary that opens Gate health's machine lock section
+// (/gate-health#locks — FleetLocks.vue, ~/utils/fleetLocks.ts); the old
+// `?locks=1` link lands there too.
 import { FLEET_STATUS_META, JOB_LOG_SOURCE, findFleetEnv, flatFleet, type FleetAction, type FleetEnvView, type FleetJob, type FleetParamValues } from '~/utils/fleet'
 import { formatDuration } from '~/utils/fleetLocks'
 
 useHead({ title: 'Fleet' })
+// The lock reading moved to Gate health: an old ?locks=1 link still arrives at it.
+definePageMeta({
+  middleware: (to) => (to.query.locks === '1' ? navigateTo({ path: '/gate-health', hash: '#locks' }, { replace: true }) : undefined),
+})
 
 const route = useRoute()
 const router = useRouter()
@@ -79,16 +84,10 @@ function closeLogs() {
 }
 const logsOpen = computed({ get: () => !!logTarget.value, set: (open) => { if (!open) closeLogs() } })
 
-// ── Test locks — a one-line summary on the page, the whole of it in a modal (?locks=1) ──
+// ── Test locks — a one-line summary here, the whole of it on Gate health (#locks) ──
 const locks = computed(() => snapshot.value?.locks ?? [])
 const hasLocks = computed(() => !!(locks.value.length || snapshot.value?.locksError))
-const locksOpen = computed({
-  get: () => route.query.locks === '1' && hasLocks.value,
-  set: (open) => {
-    const { locks: _locks, ...query } = route.query
-    router.replace({ query: open ? { ...query, locks: '1' } : query })
-  },
-})
+
 // The first lock the codebase lists is the one the summary names (tnt: the machine's suite lock).
 const mainLock = computed(() => locks.value[0] ?? null)
 const otherHeld = computed(() => locks.value.slice(1).filter((l) => l.holder).length)
@@ -210,12 +209,11 @@ const when = (iso: string) => (iso ? new Date(iso).toLocaleString(undefined, { d
           </div>
         </UCard>
 
-        <!-- The codebase's verification locks, when its record has a locks command: one line, the rest in a modal -->
-        <button
+        <!-- The codebase's verification locks, when its record has a locks command: one line, the rest on Gate health -->
+        <NuxtLink
           v-if="hasLocks"
-          type="button"
+          :to="{ path: '/gate-health', hash: '#locks' }"
           class="flex w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-default px-4 py-2.5 text-left text-sm hover:bg-elevated/50"
-          @click="locksOpen = true"
         >
           <UIcon name="i-lucide-lock" class="size-4 shrink-0 text-muted" />
           <span class="font-medium">Test locks</span>
@@ -237,9 +235,9 @@ const when = (iso: string) => (iso ? new Date(iso).toLocaleString(undefined, { d
             <span v-if="otherHeld" class="text-xs text-muted">· {{ otherHeld }} other lock{{ otherHeld === 1 ? '' : 's' }} held</span>
           </template>
           <span class="ml-auto flex items-center gap-1 text-xs text-primary">
-            Details and history<UIcon name="i-lucide-chevron-right" class="size-3.5" />
+            Details and history on Gate health<UIcon name="i-lucide-chevron-right" class="size-3.5" />
           </span>
-        </button>
+        </NuxtLink>
 
         <div v-if="environments.length" class="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
           <span>{{ counts.inUse }} environment{{ counts.inUse === 1 ? '' : 's' }} in use</span>
@@ -373,18 +371,6 @@ const when = (iso: string) => (iso ? new Date(iso).toLocaleString(undefined, { d
         </UCard>
       </div>
     </UContainer>
-
-    <!-- Test locks -->
-    <UModal
-      v-model:open="locksOpen"
-      title="Test locks"
-      description="What holds the machine's verification locks now, who is waiting, and how long runs take."
-      :ui="{ content: 'sm:max-w-6xl' }"
-    >
-      <template #body>
-        <FleetLocks v-if="selectedPath" :repo="selectedPath" :locks="locks" :error="snapshot?.locksError ?? ''" />
-      </template>
-    </UModal>
 
     <!-- Logs -->
     <UModal v-model:open="logsOpen" :title="logTarget ? `Logs — ${logTarget.env.name}` : 'Logs'" :ui="{ content: 'sm:max-w-6xl' }">
