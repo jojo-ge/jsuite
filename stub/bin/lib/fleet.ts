@@ -32,7 +32,8 @@ export interface FleetParam {
 }
 
 export interface FleetAction {
-  id: string
+  /** One of `FLEET_ACTION_IDS`, so an action with no `slot` command does not compile. */
+  id: FleetActionId
   label: string
   danger?: boolean
   confirm?: string
@@ -147,9 +148,9 @@ export function environmentActions(e: EnvironmentStatus): FleetAction[] {
   // the stack is up — and a stack shown up is never offered a start.
   const dbReady = running(e.services, 'app') && running(e.services, 'db')
   const stack: FleetAction[] = [
-    ...(fleetStatusOf(stackStates(e)) === 'up' ? [] : [{ id: 'up', label: 'Start stack' }]),
+    ...(fleetStatusOf(stackStates(e)) === 'up' ? [] : [{ id: 'up', label: 'Start stack' }] satisfies FleetAction[]),
     ...(fleetStatusOf(environmentStates(e)) !== 'down'
-      ? [{ id: 'down', label: 'Stop stack', confirm: e.n === 0 ? 'Stop the main stack? Its data is kept.' : `Stop ${e.name}'s containers and dev server? Its data is kept.` }]
+      ? [{ id: 'down', label: 'Stop stack', confirm: e.n === 0 ? 'Stop the main stack? Its data is kept.' : `Stop ${e.name}'s containers and dev server? Its data is kept.` }] satisfies FleetAction[]
       : []),
   ]
   const database: FleetAction[] = dbReady
@@ -162,9 +163,9 @@ export function environmentActions(e: EnvironmentStatus): FleetAction[] {
     return [...stack, ...database]
   return [
     ...stack,
-    ...(e.dev.running
+    ...((e.dev.running
       ? [{ id: 'dev-restart', label: 'Restart dev server' }, { id: 'dev-stop', label: 'Stop dev server' }]
-      : [{ id: 'dev-start', label: 'Start dev server' }]),
+      : [{ id: 'dev-start', label: 'Start dev server' }]) satisfies FleetAction[]),
     { id: 'sync', label: 'Sync dependencies' },
     ...database,
     ...(dbReady
@@ -172,8 +173,8 @@ export function environmentActions(e: EnvironmentStatus): FleetAction[] {
           id: 'switch',
           label: 'Switch branch',
           confirm: `Switch ${e.name} to another branch? A project may live here: its integration branch is what the slot is on now.`,
-          params: [{ name: 'branch', label: 'Branch', type: 'branch', required: true } satisfies FleetParam],
-        }]
+          params: [{ name: 'branch', label: 'Branch', type: 'branch', required: true }],
+        }] satisfies FleetAction[]
       : []),
     {
       id: 'destroy',
@@ -373,8 +374,6 @@ export function fleetSlotCommand(
   const action = environment.actions.find(a => a.id === actionId)
   if (!action)
     throw new Refusal(`${environment.name} offers no "${actionId}" now; it offers ${environment.actions.map(a => a.id).join(', ') || 'nothing'}.`, 2)
-  if (!(FLEET_ACTION_IDS as readonly string[]).includes(action.id))
-    throw new Refusal(`"${action.id}" has no slot command.`, 2)
   const { n, slug } = environment.target
-  return SLOT_ARGS[action.id as FleetActionId](String(n), checkParams(action, params, isRef), slug ?? '')
+  return SLOT_ARGS[action.id](String(n), checkParams(action, params, isRef), slug ?? '')
 }

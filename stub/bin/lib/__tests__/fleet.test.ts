@@ -1,3 +1,4 @@
+import type { FleetAction } from '../fleet.js'
 import type { EnvironmentStatus, SandboxStatus, StatusProbes } from '../slot-status.js'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -328,6 +329,15 @@ describe('fleetSlotCommand', () => {
     expect(new Set(MAPPING.map(([, action]) => action))).toEqual(new Set(FLEET_ACTION_IDS))
     const offered = [...fleet.environments, ...stoppedMain.environments].flatMap(e => [e, ...(e.children ?? [])]).flatMap(e => e.actions.map(a => a.id))
     expect(new Set(offered)).toEqual(new Set(FLEET_ACTION_IDS))
+  })
+
+  // The type holds the two lists in step: `check`'s typecheck fails on an
+  // action whose id has no `slot` command, so the state never offers a button
+  // that `run` would refuse.
+  it('takes no action whose id has no slot command: it does not compile', () => {
+    // @ts-expect-error 'restart-all' is not one of FLEET_ACTION_IDS
+    const unknown: FleetAction = { id: 'restart-all', label: 'Restart everything' }
+    expect(FLEET_ACTION_IDS).not.toContain(unknown.id)
   })
 
   it('offers each kind of place the actions the Fleet decisions list for it', () => {
