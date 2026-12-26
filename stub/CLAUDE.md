@@ -159,6 +159,19 @@ paths, [bin/lib/sandbox.ts](bin/lib/sandbox.ts) the commands' work, and
 `slot` and `nuke`: making a worktree, switching it, taking its stack down and
 removing it in any state are written there once, for slots and sandboxes both.
 
+**A directory under `.worktrees/` is a sandbox only when `wt-create` made
+it.** Its mark is the first line of the `.env` `wt-create` writes there
+([bin/lib/sandbox-mark.ts](bin/lib/sandbox-mark.ts)). A worktree put there
+any other way, with `git worktree add` or by another tool, is no sandbox, so
+a ticket's checkout is always made with `wt-create`. `wt-list` names such a
+directory in a line and `wt-nuke` leaves it; `slot destroy <n>` refuses while
+slot n holds one, `--force` or not, because removing the slot's checkout
+would take it; `wt-merged --remove` removes it as any other worktree. Only
+`slot destroy-sandbox <n> <slug> --yes --force` removes one, because it was
+given its name: that is how a sandbox left half-made, with no `.env` yet,
+still goes. The runners go by the path alone, so inside such a directory they
+aim at a stack that was never made.
+
 **Inside a sandbox, run its suites from it:** `./stubapp test-unit`,
 `test-be`, `test-fe` and `check` exec into its `app` container, on its own
 test database. A sandbox is its home's environment, so its whole suites and

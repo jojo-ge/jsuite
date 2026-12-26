@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { parseEnv } from '../env-text.js'
 import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
 import { SLOT_COMPOSE_FILE } from '../slot.js'
-import { WT_COMPOSE_FILE } from '../wt.js'
+import { SANDBOX_ENV_MARK, WT_COMPOSE_FILE } from '../wt.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
 const tsx = path.join(root, 'node_modules', '.bin', 'tsx')
@@ -105,6 +105,16 @@ async function created(repo: Repo, args: string[], cwd = repo.dir): Promise<stri
   return result.stdout
 }
 
+/**
+ * Makes `dir` a worktree on a new branch as `wt-create` leaves a sandbox,
+ * less its stack: with the `.env` whose first line marks it as one.
+ */
+function sandboxMade(repo: Repo, dir: string, ...branch: string[]): string {
+  git(repo.dir, 'worktree', 'add', '-q', dir, ...branch)
+  fs.writeFileSync(path.join(dir, '.env'), `${SANDBOX_ENV_MARK}\n`)
+  return dir
+}
+
 afterEach(() => {
   for (const dir of scratch.splice(0))
     fs.rmSync(dir, { recursive: true, force: true })
@@ -184,11 +194,14 @@ describe('wt-create', () => {
     const inside = path.join(repo.dir, '.worktrees', 'tick-11')
     const slot = path.join(repo.dir, '.worktrees', 'slot-1')
     git(repo.dir, 'worktree', 'add', '-q', slot, 'feature')
+    git(repo.dir, 'worktree', 'add', '-q', path.join(repo.dir, '.worktrees', 'by-hand'), '-b', 'by-hand')
     for (const [args, cwd, why] of [
       [['tick-12'], inside, /from the checkout that cut this sandbox/],
       [['tick-11'], repo.dir, /sandbox tick-11 already exists.*destroy-sandbox 0 tick-11/],
       [['tick-11'], slot, /sandbox tick-11 already exists in the main checkout, and the two would share brain-wt-tick-11.*destroy-sandbox 0 tick-11/],
       [['slot-2'], repo.dir, /reads as a slot's directory/],
+      // A directory there that wt-create did not make is no sandbox to start over.
+      [['by-hand'], repo.dir, /\.worktrees\/by-hand is already there, and wt-create did not make it/],
     ] as const) {
       const result = await cmd(repo, 'wt-create', [...args], { cwd })
       expect(result.status, args.join(' ')).toBe(2)
@@ -338,10 +351,10 @@ describe('wt-list and wt-nuke', () => {
 
   async function withSandboxes(): Promise<Repo> {
     const repo = repoWith({ ps, volumes })
-    git(repo.dir, 'worktree', 'add', '-q', path.join(repo.dir, '.worktrees', 'tick-20'), '-b', 'tick-20')
+    sandboxMade(repo, path.join(repo.dir, '.worktrees', 'tick-20'), '-b', 'tick-20')
     const slot = path.join(repo.dir, '.worktrees', 'slot-1')
     git(repo.dir, 'worktree', 'add', '-q', slot, 'feature')
-    git(repo.dir, 'worktree', 'add', '-q', path.join(slot, '.worktrees', 'in-slot'), '-b', 'in-slot')
+    sandboxMade(repo, path.join(slot, '.worktrees', 'in-slot'), '-b', 'in-slot')
     git(repo.dir, 'worktree', 'add', '-q', path.join(slot, '.worktrees', 'slot-gone'), '-b', 'slot-gone')
     fs.rmSync(path.join(slot, '.worktrees', 'slot-gone'), { recursive: true })
     return repo
@@ -526,6 +539,103 @@ describe('slot destroy-sandbox', () => {
   }, 40_000)
 })
 
+// A worktree put under `.worktrees/` by hand sits where a sandbox does and is
+// none: wt-create did not make it, so its `.env` (it has none here) does not
+// start with a sandbox's line. No command that works from the list of
+// sandboxes removes it; only `slot destroy-sandbox`, given its name and --force.
+describe('a directory under .worktrees/ that wt-create did not make', () => {
+  async function withOneByHand(docker: { ps?: string[], volumes?: string[] } = {}): Promise<{ repo: Repo, slot: string, byHand: string, inSlot: string }> {
+    const repo = repoWith(docker)
+    await created(repo, ['made'])
+    const slot = path.join(repo.dir, '.worktrees', 'slot-1')
+    git(repo.dir, 'worktree', 'add', '-q', slot, 'feature')
+    await created(repo, ['made-in-slot'], slot)
+    const byHand = path.join(repo.dir, '.worktrees', 'by-hand')
+    const inSlot = path.join(slot, '.worktrees', 'by-hand-too')
+    git(repo.dir, 'worktree', 'add', '-q', byHand, '-b', 'by-hand')
+    git(repo.dir, 'worktree', 'add', '-q', inSlot, '-b', 'by-hand-too')
+    for (const dir of [byHand, inSlot])
+      fs.writeFileSync(path.join(dir, 'work.txt'), 'unsaved')
+    fs.rmSync(repo.docker, { force: true })
+    return { repo, slot, byHand, inSlot }
+  }
+  const removals = (repo: Repo) => lines(repo.docker).filter(l => /^(rm|volume rm|network rm|rmi)|\bdown\b/.test(l))
+
+  it('is never listed as a sandbox: wt-list and `slot list` leave it out, and wt-list names it as left alone', async () => {
+    const { repo, slot } = await withOneByHand()
+    const json = await cmd(repo, 'wt-list', ['--json'])
+    expect(JSON.parse(json.stdout).map((s: { slug: string }) => s.slug)).toEqual(['made'])
+    const environments = JSON.parse((await cmd(repo, 'slot', ['list', '--json'])).stdout) as { n: number, sandboxes: { slug: string }[] }[]
+    expect(environments.slice(0, 2).map(e => e.sandboxes.map(s => s.slug))).toEqual([['made'], ['made-in-slot']])
+
+    const table = await cmd(repo, 'wt-list', [])
+    expect(table.stdout).toMatch(/\.worktrees\/by-hand is not a sandbox: wt-create did not make it/)
+    const inSlot = await cmd(repo, 'wt-list', [], { cwd: slot })
+    expect(inSlot.stdout).toMatch(/\.worktrees\/by-hand-too is not a sandbox/)
+    expect(inSlot.stdout).not.toMatch(/by-hand is not/)
+  }, 40_000)
+
+  it('is left by wt-nuke with its uncommitted work, and named, while the sandboxes go', async () => {
+    const { repo, byHand } = await withOneByHand()
+    const result = await cmd(repo, 'wt-nuke', ['--yes'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toMatch(/\.worktrees\/by-hand is not a sandbox: wt-create did not make it/)
+    expect(fs.existsSync(path.join(repo.dir, '.worktrees', 'made'))).toBe(false)
+    expect(fs.readFileSync(path.join(byHand, 'work.txt'), 'utf8')).toBe('unsaved')
+    expect(git(repo.dir, 'worktree', 'list')).toMatch(/by-hand/)
+    expect(lines(repo.docker).join('\n')).not.toMatch(/brain-wt-by-hand/)
+  }, 40_000)
+
+  // Docker holds a project of its name (a sandbox once sat there): the project
+  // is listed with no directory, and the teardown still leaves the directory.
+  it('is left by wt-nuke even when Docker holds a project of its name, and wt-nuke says so and fails', async () => {
+    const { repo, byHand } = await withOneByHand({ ps: ['brain-wt-by-hand\tapp\texited\tExited'] })
+    const listed = JSON.parse((await cmd(repo, 'wt-list', ['--json'])).stdout) as { slug: string, dir: string | null }[]
+    expect(listed.map(s => [s.slug, s.dir === null])).toEqual([['by-hand', true], ['made', false]])
+    fs.rmSync(repo.docker, { force: true })
+    const result = await cmd(repo, 'wt-nuke', ['--yes'])
+    expect(result.status).toBe(1)
+    expect(result.stdout).toMatch(/by-hand: .*is not a sandbox wt-create made.*nothing was removed.*slot destroy-sandbox 0 by-hand --yes --force/)
+    expect(fs.readFileSync(path.join(byHand, 'work.txt'), 'utf8')).toBe('unsaved')
+    expect(removals(repo).join('\n')).not.toMatch(/brain-wt-by-hand/)
+    expect(fs.existsSync(path.join(repo.dir, '.worktrees', 'made'))).toBe(false)
+  }, 40_000)
+
+  it('stops slot destroy, --force or not, before anything is removed', async () => {
+    const { repo, slot, inSlot } = await withOneByHand()
+    for (const flags of [['--yes'], ['--yes', '--force']]) {
+      const result = await cmd(repo, 'slot', ['destroy', '1', ...flags])
+      expect(result.status, flags.join(' ')).toBe(1)
+      expect(result.stderr.trim().split('\n'), flags.join(' ')).toEqual([expect.stringMatching(/^slot destroy: slot 1 holds .*\.worktrees\/slot-1\/\.worktrees\/by-hand-too, which wt-create did not make; nothing was removed\./)])
+    }
+    expect(removals(repo)).toEqual([])
+    expect(fs.readFileSync(path.join(inSlot, 'work.txt'), 'utf8')).toBe('unsaved')
+    expect(fs.existsSync(path.join(slot, '.worktrees', 'made-in-slot'))).toBe(true)
+
+    // Once it is moved out of the slot, the slot goes, with the sandbox cut in it.
+    git(repo.dir, 'worktree', 'move', inSlot, path.join(repo.dir, '.fakes', 'moved-out'))
+    const destroyed = await cmd(repo, 'slot', ['destroy', '1', '--yes'])
+    expect(destroyed.status, destroyed.stderr).toBe(0)
+    expect(fs.existsSync(slot)).toBe(false)
+    expect(fs.readFileSync(path.join(repo.dir, '.fakes', 'moved-out', 'work.txt'), 'utf8')).toBe('unsaved')
+  }, 60_000)
+
+  it('goes with slot destroy-sandbox only when it is named with --force', async () => {
+    const { repo, byHand } = await withOneByHand()
+    fs.rmSync(path.join(byHand, 'work.txt'))
+    const unforced = await cmd(repo, 'slot', ['destroy-sandbox', '0', 'by-hand', '--yes'])
+    expect(unforced.status).toBe(1)
+    expect(unforced.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^slot destroy-sandbox: .*\.worktrees\/by-hand is not a sandbox wt-create made .*nothing was removed\. .*slot destroy-sandbox 0 by-hand --yes --force$/)])
+    expect(fs.existsSync(byHand)).toBe(true)
+    expect(removals(repo)).toEqual([])
+
+    const forced = await cmd(repo, 'slot', ['destroy-sandbox', '0', 'by-hand', '--yes', '--force'])
+    expect(forced.status, forced.stderr).toBe(0)
+    expect(fs.existsSync(byHand)).toBe(false)
+    expect(git(repo.dir, 'branch', '--list', 'by-hand')).toContain('by-hand')
+  }, 40_000)
+})
+
 describe('wt-merged', () => {
   // `integ` is the base. Merged into it: t1 by a squash, t2 (a sandbox cut in
   // slot 1) by a merge commit, `outside` (a worktree outside .worktrees) by a
@@ -548,12 +658,14 @@ describe('wt-merged', () => {
     git(repo.dir, 'branch', 'integ')
     git(repo.dir, 'worktree', 'add', '-q', wt('integ'), 'integ')
     git(repo.dir, 'worktree', 'add', '-q', slot, '-b', 's1', 'integ')
-    for (const [dir, branch] of [[wt('t1'), 't1'], [wt('t3'), 't3'], [wt('fresh'), 'fresh'], [path.join(slot, '.worktrees', 't2'), 't2'], [outside, 'outside'], [wt('slot-5'), 's5'], [wt('pool-2'), 'p2']] as const)
+    for (const [dir, branch] of [[wt('t1'), 't1'], [wt('t3'), 't3'], [wt('fresh'), 'fresh'], [path.join(slot, '.worktrees', 't2'), 't2'], [wt('pool-2'), 'p2']] as const)
+      sandboxMade(repo, dir, '-b', branch, 'integ')
+    for (const [dir, branch] of [[outside, 'outside'], [wt('slot-5'), 's5']] as const)
       git(repo.dir, 'worktree', 'add', '-q', dir, '-b', branch, 'integ')
     for (const [dir, file] of [[wt('t1'), 't1.txt'], [wt('t3'), 't3.txt'], [path.join(slot, '.worktrees', 't2'), 't2.txt'], [outside, 'outside.txt'], [slot, 's1.txt'], [repo.dir, 'main.txt'], [wt('slot-5'), 's5.txt'], [wt('pool-2'), 'p2.txt']] as const)
       commitOn(dir, file)
     git(repo.dir, 'branch', 'pooled', 'integ')
-    git(repo.dir, 'worktree', 'add', '-q', wt('pool-1'), 'pooled')
+    sandboxMade(repo, wt('pool-1'), 'pooled')
     commitOn(wt('pool-1'), 'pool.txt')
     git(wt('pool-1'), 'switch', '-q', '--detach')
     git(repo.dir, 'worktree', 'add', '-q', '--detach', path.join(repo.dir, '.fakes', 'review'), 'pooled')
@@ -626,6 +738,17 @@ describe('wt-merged', () => {
     expect(result.status, result.stderr).toBe(0)
     expect(git(repo.dir, 'branch', '--list', 't1', 'outside')).toBe('')
     expect(git(repo.dir, 'worktree', 'list')).not.toMatch(/t1|outside/)
+  }, 40_000)
+
+  it('--remove removes one wt-create did not make as a worktree, never as a sandbox', async () => {
+    const { repo, wt } = await withMergedWorktrees()
+    fs.rmSync(path.join(wt('t1'), '.env'))
+    fs.rmSync(repo.docker, { force: true })
+    const result = await cmd(repo, 'wt-merged', ['integ', 't1', '--remove'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(fs.existsSync(wt('t1'))).toBe(false)
+    expect(git(repo.dir, 'branch', '--list', 't1')).toBe('')
+    expect(lines(repo.docker)).toEqual([])
   }, 40_000)
 
   it('--remove with a branch removes that one only', async () => {

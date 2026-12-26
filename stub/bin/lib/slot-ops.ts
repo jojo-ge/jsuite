@@ -10,7 +10,8 @@ import { hostInstallArgs } from './host-install.js'
 import { statusAt } from './main-stack.js'
 import type { DestroyOptions } from './sandbox.js'
 import { destroySandbox } from './sandbox.js'
-import { devLogFile, devPidFile, devServerEnv, SLOT_COMPOSE_FILE, SLOT_NUMBERS, slotDir, slotStateDir } from './slot.js'
+import { foreignDirs } from './sandbox-mark.js'
+import { devLogFile, devPidFile, devServerEnv, SLOT_COMPOSE_FILE, SLOT_NUMBERS, slotDir, slotStateDir, WORKTREES_DIR } from './slot.js'
 import { portOpen, readDevPid, readSandboxes } from './slot-status.js'
 import { addWorktree, branchExists, checkoutStack, compose, confirmRemoval, homeEnvText, inApp, isWorktree, Refusal, refuseUnlessOrbStack, removeWorktree, run, switchCheckout, takeDownStack, uncommitted } from './stack-commands.js'
 import { banner, info, step, success, warn } from './ui.js'
@@ -303,7 +304,9 @@ export async function switchSlot(mainRoot: string, n: number, branch: string, op
  * `removeWorktree`). Branches are kept. Uncommitted work, the slot's or a
  * sandbox's, is refused unless `force`; with `force`, a slot whose checkout
  * is gone has what it left removed, git's record of its worktree included,
- * so `slot create <n>` works again.
+ * so `slot create <n>` works again. A directory under the slot's
+ * `.worktrees/` that `wt-create` did not make (sandbox-mark.ts) is refused,
+ * `force` or not: it would go with the slot's checkout.
  */
 export async function destroySlot(mainRoot: string, n: number, opts: DestroyOptions = {}): Promise<void> {
   const dir = slotDir(mainRoot, n)
@@ -314,6 +317,10 @@ export async function destroySlot(mainRoot: string, n: number, opts: DestroyOpti
   // Git cannot say what such a directory holds, so only --force loses it.
   if (fs.existsSync(dir) && !isWorktree(dir) && !force)
     throw new Refusal(`slot ${n}'s directory, ${dir}, is no git worktree; nothing was removed. Pass --force to remove it with what it holds.`)
+  // Removing the slot's checkout would take them with it, and no flag here says whose they are.
+  const foreign = foreignDirs(dir)
+  if (foreign.length)
+    throw new Refusal(`slot ${n} holds ${foreign.map(name => path.join(dir, WORKTREES_DIR, name)).join(', ')}, which wt-create did not make; nothing was removed. Move each out of the slot, or remove it yourself (a sandbox left half-made: \`slot destroy-sandbox ${n} <slug> --yes --force\`), then destroy the slot.`)
   const s = slotStack(mainRoot, n)
   const sandboxes = fs.existsSync(dir) ? await readSandboxes(dir) : []
   // Checked before anything goes, so a refusal leaves the slot and its sandboxes whole.

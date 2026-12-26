@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import { environmentProject, environmentUrl, ENVIRONMENTS, portsFor, readAppFile } from './app.js'
+import { isSandboxDir } from './sandbox-mark.js'
 import { checkoutEnvironment, devPidFile, isSandboxDirName, SLOT_NUMBERS, slotDir, WORKTREES_DIR } from './slot.js'
 import { PROJECT_LABEL, runDocker } from './stack.js'
 import { ownSandboxProjects, parseWorktreeList, sandboxDir, sandboxProject, sandboxSlugOf } from './wt.js'
@@ -127,13 +128,18 @@ export function servicesByProject(stdout: string): Map<string, EnvironmentStatus
 /** The `docker volume ls` arguments that list the compose project of every volume, one a line. */
 export const VOLUME_ARGS = ['volume', 'ls', '--filter', `label=${PROJECT_LABEL}`, '--format', `{{.Label "${PROJECT_LABEL}"}}`]
 
-/** The sandbox directories under `home`'s `.worktrees/`, by slug, sorted; none when there is no such directory. */
+/**
+ * The sandbox directories under `home`'s `.worktrees/`, by slug, sorted; none
+ * when there is no such directory. Only one `wt-create` made is one
+ * (sandbox-mark.ts, `isSandboxDir`): a worktree put there any other way is
+ * never listed, so no command that works from this list removes it.
+ */
 export function listSandboxDirs(home: string): string[] {
   const root = path.join(path.resolve(home), WORKTREES_DIR)
   if (!fs.existsSync(root))
     return []
   return fs.readdirSync(root, { withFileTypes: true })
-    .filter(d => d.isDirectory() && isSandboxDirName(d.name))
+    .filter(d => d.isDirectory() && isSandboxDirName(d.name) && isSandboxDir(path.join(root, d.name)))
     .map(d => d.name)
     .sort()
 }
