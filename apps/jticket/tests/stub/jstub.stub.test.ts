@@ -85,6 +85,9 @@ import {
   setupCallsOf,
   setupProblems,
   SLOT,
+  SLOT_LIST_TIMEOUT_MS,
+  slotLayoutProblems,
+  slotListArgv,
   slotProject,
   slotSteps,
   STATE_DIR,
@@ -261,7 +264,7 @@ afterAll(async () => {
     say(`the wizard was still running when beforeAll ended: stopped it and ${end.wizard!.tree.length - 1} processes it started${end.wizard!.killed.length ? ` (${end.wizard!.killed.length} needed SIGKILL)` : ''}${KEEP ? '; --keep keeps only an app the wizard finished' : ''}`)
   if (end.kept) say(`--keep: ${end.name} is left in ${appDir(TEST_ROOT, end.name!)} and marked kept`)
   if (end.removed)
-    say(`removed ${end.name}: its folder${end.removed.projects.length ? ` and ${end.removed.projects.map((p) => `${p.project} (${p.volumes} volumes)`).join(', ')}` : ''}${end.removed.servers.stopped.length ? `, after stopping ${end.removed.servers.stopped.length} slot dev server(s)` : ''}`)
+    say(`removed ${end.name}: its folder${end.removed.projects.length ? ` and ${end.removed.projects.map((p) => `${p.project} (${p.volumes} volumes)`).join(', ')}` : ''}${end.removed.slots.length ? `, after its own \`slot destroy\` of ${end.removed.slots.map((s) => `slot ${s.slot} (exit ${s.status ?? 'none'})`).join(', ')}` : ''}${end.removed.servers.stopped.length ? `, after stopping ${end.removed.servers.stopped.length} slot dev server(s) left` : ''}`)
   listKept()
 })
 
@@ -380,6 +383,11 @@ describe.runIf(!!level?.checks.includes('slots'))('slots — slot 1 and a sandbo
     expect(page.body).toContain('<div id="__nuxt">')
     expect(page.body).toContain(`<title>${made!.name}</title>`)
   }, 30 * 60_000)
+
+  it('`slot list --json` puts slot 1, its project, its port and its dev server\'s pid where the test and its cleanup look', () => {
+    expect(passed('slot create'), 'no slot: `slot create` failed').toBe(true)
+    expect(slotLayoutProblems(runArgv(slotListArgv(made!.name), made!.dir, SLOT_LIST_TIMEOUT_MS), made!.dir, made!.name, portBase())).toEqual([])
+  })
 
   it('`wt-create` makes a sandbox: its checkout in the app, and its own compose project', async () => {
     expect(committed(), 'nothing to cut a sandbox in: an earlier step failed').toBe(true)

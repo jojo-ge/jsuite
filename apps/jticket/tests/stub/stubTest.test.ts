@@ -67,6 +67,12 @@ import {
   slotProject,
   DEV_PID_FILE,
   SLOT_STATE_DIR,
+  destroySlots,
+  listedSlot,
+  SLOT_DESTROY_TIMEOUT_MS,
+  SLOT_LIST_TIMEOUT_MS,
+  slotLayoutProblems,
+  slotListArgv,
   slotServerPids,
   slotSteps,
   startWizard,
@@ -354,17 +360,74 @@ describe('the slots check', () => {
     expect(() => sandboxSteps('../x')).toThrow(/refusing/)
   })
 
-  it('reads the dev servers\' pid files and the slot\'s port where the stub puts them', () => {
-    const slot = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'slot.ts'), 'utf8')
-    const app = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'app.ts'), 'utf8')
-    const worktrees = slot.match(/export const WORKTREES_DIR = '([^']+)'/)?.[1]
-    const parent = slot.match(/export const SLOT_STATE_PARENT = '([^']+)'/)?.[1]
-    expect(join(worktrees!, parent!)).toBe(SLOT_STATE_DIR)
-    expect(slot).toContain('return `slot-${n}`')
-    expect(slot).toContain(`return path.join(slotStateDir(mainRoot, n), '${DEV_PID_FILE}')`)
-    expect(app).toContain('export const PORTS_PER_ENVIRONMENT = 10')
-    expect(app).toContain('base + PORTS_PER_ENVIRONMENT * n + s.offset')
-    expect(app).toMatch(/name: 'app',[^}]*offset: 0/)
+  describe('what it assumes of the slot, held to the app\'s own `slot list --json`', () => {
+    /** An app's folder holding slot 1's dev-server pid file where the cleanup reads it, and the app's account of its environments. */
+    function slotMade(pid: number | null = 4242) {
+      const dir = tempDir()
+      mkdirSync(join(dir, SLOT_DIR), { recursive: true })
+      if (pid !== null) {
+        mkdirSync(join(dir, SLOT_STATE_DIR, 'slot-1'), { recursive: true })
+        writeFileSync(join(dir, SLOT_STATE_DIR, 'slot-1', DEV_PID_FILE), `${pid}\n`)
+      }
+      const environments = [
+        { n: 0, dir, project: 'jstabc', ports: { app: 21300, db: 21301 }, dev: { running: true, ready: true, pid: null } },
+        { n: 1, dir: join(dir, SLOT_DIR), project: 'jstabc-slot-1', ports: { app: 21310, db: 21311 }, dev: { running: true, ready: true, pid: 4242 } },
+        { n: 2, dir: join(dir, '.worktrees', 'slot-2'), project: 'jstabc-slot-2', ports: { app: 21320 }, dev: { running: false, ready: false, pid: null } },
+      ]
+      return { dir, environments }
+    }
+    const listed = (environments: unknown, over: Partial<{ status: number | null, stderr: string, error: string }> = {}) =>
+      ({ argv: slotListArgv('jstabc'), status: 0, stdout: typeof environments === 'string' ? environments : JSON.stringify(environments, null, 2), stderr: '', ...over })
+    const problems = (app: ReturnType<typeof slotMade>, edit: (slot: Record<string, any>) => void = () => {}) => {
+      edit(app.environments[1]!)
+      return slotLayoutProblems(listed(app.environments), app.dir, 'jstabc', 21300)
+    }
+
+    it('asks the app as a person would, and gives it a minute', () => {
+      expect(slotListArgv('jstabc')).toEqual(['./jstabc', 'slot', 'list', '--json'])
+      expect(() => slotListArgv('../x')).toThrow(/refusing/)
+      expect(SLOT_LIST_TIMEOUT_MS).toBe(60_000)
+    })
+
+    it('reads one environment\'s folder, project, app port and dev-server pid off the list', () => {
+      const app = slotMade()
+      expect(listedSlot(listed(app.environments), 1)).toEqual({ ok: true, value: { dir: join(app.dir, SLOT_DIR), project: 'jstabc-slot-1', appPort: 21310, devPid: 4242 } })
+      expect(listedSlot(listed(app.environments), 2)).toEqual({ ok: true, value: { dir: join(app.dir, '.worktrees', 'slot-2'), project: 'jstabc-slot-2', appPort: 21320, devPid: null } })
+      expect(listedSlot(listed(app.environments), 4)).toEqual({ ok: false, error: '`./jstabc slot list --json` lists no environment 4' })
+      expect(listedSlot(listed('Environments\n  main'), 1)).toEqual({ ok: false, error: expect.stringMatching(/^`\.\/jstabc slot list --json` printed no JSON: /) })
+      expect(listedSlot(listed({ n: 1 }), 1)).toEqual({ ok: false, error: expect.stringMatching(/^`\.\/jstabc slot list --json` printed no list of environments: /) })
+      expect(listedSlot(listed('', { status: 1, stderr: 'slot list: app.json: no "name".' }), 1)).toEqual({ ok: false, error: '`./jstabc slot list --json` exited 1: slot list: app.json: no "name".' })
+      expect(listedSlot(listed('', { status: null, error: 'spawn ./jstabc ENOENT' }), 1)).toEqual({ ok: false, error: expect.stringMatching(/could not run \(spawn \.\/jstabc ENOENT\)/) })
+    })
+
+    it('finds nothing wrong when the app puts slot 1, its project, its port and its dev server\'s pid where the test looks', () => {
+      expect(problems(slotMade())).toEqual([])
+    })
+
+    it('names each place the app\'s account and the test\'s assumption part', () => {
+      const moved = slotMade()
+      expect(problems(moved, (s) => { s.dir = join(moved.dir, 'slots', '1') })).toEqual([
+        `the app puts slot 1 at ${join(moved.dir, 'slots', '1')}, and the test looks for it at ${join(moved.dir, SLOT_DIR)}`,
+      ])
+      expect(problems(slotMade(), (s) => { s.project = 'jstabc-env-1' })).toEqual(['the app names slot 1\'s compose project jstabc-env-1, and the test removes jstabc-slot-1'])
+      expect(problems(slotMade(), (s) => { s.ports.app = 21400 })).toEqual(['the app serves slot 1 on port 21400, and the test reads its page on 21310'])
+      expect(problems(slotMade(), (s) => { delete s.ports })).toEqual(['the app serves slot 1 on port none, and the test reads its page on 21310'])
+    })
+
+    it('fails when the dev server the app reports is not the one the cleanup would stop', () => {
+      // The app moved its pid files: it reports a server, and the cleanup finds none where it reads.
+      const renamed = slotMade(null)
+      expect(problems(renamed)).toEqual([`the app reports slot 1's dev server as pid 4242, and the cleanup reads no pid off ${join(renamed.dir, SLOT_STATE_DIR)}`])
+      const other = slotMade(999)
+      expect(problems(other)).toEqual([`the app reports slot 1's dev server as pid 4242, and the cleanup reads 999 off ${join(other.dir, SLOT_STATE_DIR)}`])
+      expect(problems(slotMade(), (s) => { s.dev.pid = null })).toEqual(['the app reports no dev server running in slot 1'])
+    })
+
+    it('says why in one message when the app gives no account', () => {
+      const app = slotMade()
+      expect(slotLayoutProblems(listed('', { status: 2, stderr: 'slot list: takes no arguments but --json.' }), app.dir, 'jstabc', 21300)).toEqual(['`./jstabc slot list --json` exited 2: slot list: takes no arguments but --json.'])
+      expect(slotLayoutProblems(listed(app.environments.slice(0, 1)), app.dir, 'jstabc', 21300)).toEqual(['`./jstabc slot list --json` lists no environment 1'])
+    })
   })
 
   it('runs the spec file the stub holds', () => {
@@ -400,11 +463,6 @@ describe('the fleet check', () => {
     expect(steps.map((s) => [s.cmd, ...s.args].join(' '))).toEqual(['./jstabc wt-create jstub-test-fleet'])
     expect(steps[0]!.cwd).toBe(SLOT_DIR)
     expect(() => fleetSteps('../x')).toThrow(/refusing/)
-  })
-
-  it('finds the slot\'s folder where the stub puts it', () => {
-    const slot = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'slot.ts'), 'utf8')
-    expect(slot).toContain('path.join(path.resolve(mainRoot), WORKTREES_DIR, slotDirName(n))')
   })
 
   it('gives each command as long as jTicket\'s server does, and fails one that runs past it', async () => {
@@ -769,7 +827,83 @@ describe('removing an app', () => {
     ])
   })
 
-  it('stops its slots\' dev servers first, each the process group its pid file names, and nothing a pid file names that is not the slot\'s', async () => {
+  /** An app's folder with a runner that logs what it was asked and exits `status`, an install's tsx, and these entries under `.worktrees/`. */
+  function appWithRunner(root: string, { status = 0, tsx = true, worktrees = ['slot-1'] }: { status?: number, tsx?: boolean, worktrees?: string[] } = {}) {
+    const dir = join(root, 'jstabc')
+    const asked = join(root, 'asked.log')
+    mkdirSync(dir, { recursive: true })
+    // By then the app has stopped the slot's dev server and removed its pid file, as `slot destroy` does.
+    writeFileSync(join(dir, 'jstabc'), `#!/bin/sh\necho "$PWD: $*" >> '${asked}'\nrm -rf .worktrees/.slots\nexit ${status}\n`)
+    chmodSync(join(dir, 'jstabc'), 0o755)
+    if (tsx) {
+      mkdirSync(join(dir, 'node_modules', '.bin'), { recursive: true })
+      writeFileSync(join(dir, 'node_modules', '.bin', 'tsx'), '')
+    }
+    for (const entry of worktrees) mkdirSync(join(dir, '.worktrees', entry), { recursive: true })
+    writeRecord(root, { name: 'jstabc', madeAt: '' })
+    const lines = () => (existsSync(asked) ? readFileSync(asked, 'utf8').trim().split('\n') : [])
+    return { dir, real: realpathSync(dir), lines }
+  }
+
+  it('asks the app to destroy each slot it holds first, with its own `slot destroy <n> --yes --force`, from its root', () => {
+    const root = tempDir()
+    const app = appWithRunner(root, { worktrees: ['slot-3', 'slot-1', 'slot-x', 'tick-7', '.slots'] })
+    writeFileSync(join(app.dir, '.worktrees', 'slot-2'), 'a file, no slot')
+    // A pid file the app's own teardown removes: the fallback has nothing left to stop.
+    mkdirSync(join(app.dir, SLOT_STATE_DIR, 'slot-1'), { recursive: true })
+    writeFileSync(join(app.dir, SLOT_STATE_DIR, 'slot-1', DEV_PID_FILE), `${process.pid}\n`)
+    const fake = fakeDocker(['jstabc'])
+    const res = removeApp(root, 'jstabc', fake.docker)
+    expect(app.lines()).toEqual([`${app.real}: slot destroy 1 --yes --force`, `${app.real}: slot destroy 3 --yes --force`])
+    expect(res.slots).toEqual([{ slot: 1, status: 0 }, { slot: 3, status: 0 }])
+    expect(res.servers).toEqual({ stopped: [], survived: [] })
+    expect(res.projects.map((p) => p.project)).toEqual(['jstabc'])
+    expect(existsSync(app.dir)).toBe(false)
+    expect(readRecords(root)).toEqual([])
+    expect(SLOT_DESTROY_TIMEOUT_MS).toBe(5 * 60_000)
+  })
+
+  it('removes the app all the same when its own `slot destroy` fails or runs out of time: what it left goes by label', () => {
+    const root = tempDir()
+    const failing = appWithRunner(root, { status: 1 })
+    const fake = fakeDocker(['jstabc', 'jstabc-slot-1'])
+    const res = removeApp(root, 'jstabc', fake.docker)
+    expect(res.slots).toEqual([{ slot: 1, status: 1 }])
+    expect(res.projects.map((p) => p.project)).toEqual(['jstabc', 'jstabc-slot-1'])
+    expect(fake.left()).toEqual([])
+    expect(existsSync(failing.dir)).toBe(false)
+
+    const slow = appWithRunner(root)
+    writeFileSync(join(slow.dir, 'jstabc'), '#!/bin/sh\nexec sleep 30\n')
+    const started = Date.now()
+    expect(destroySlots(slow.dir, 'jstabc', { timeoutMs: 200 })).toEqual([{ slot: 1, status: null }])
+    expect(Date.now() - started).toBeLessThan(5_000)
+  })
+
+  it('asks the app nothing when it has no runner or no install yet, when it holds no slot, or when Docker does not answer', () => {
+    const root = tempDir()
+    // Cut short before its install: the runner is there, and nothing to run it with.
+    const early = appWithRunner(root, { tsx: false })
+    expect(destroySlots(early.dir, 'jstabc')).toEqual([])
+    rmSync(early.dir, { recursive: true })
+    const noSlot = appWithRunner(root, { worktrees: ['tick-7', '.slots'] })
+    expect(destroySlots(noSlot.dir, 'jstabc')).toEqual([])
+    rmSync(join(noSlot.dir, '.worktrees'), { recursive: true })
+    expect(destroySlots(noSlot.dir, 'jstabc')).toEqual([])
+    rmSync(noSlot.dir, { recursive: true })
+    // No runner at all: only the folder.
+    mkdirSync(join(root, 'jstabc', '.worktrees', 'slot-1'), { recursive: true })
+    expect(destroySlots(join(root, 'jstabc'), 'jstabc')).toEqual([])
+    rmSync(join(root, 'jstabc'), { recursive: true })
+
+    const down = appWithRunner(root)
+    const res = removeApp(root, 'jstabc', fakeDocker([], { down: true }).docker)
+    expect(res).toMatchObject({ slots: [], dockerDown: true })
+    expect(down.lines()).toEqual([])
+    expect(() => destroySlots(root, '../x')).toThrow(/refusing/)
+  })
+
+  it('stops what is left of its slots\' dev servers, for an app with no runner to ask: each the process group its pid file names, and nothing a pid file names that is not the slot\'s', async () => {
     const root = tempDir()
     const dir = join(root, 'jstabc')
     /** Starts `script` as `slot dev-start` leaves a server: detached, leading a group, started by a command that has exited since. */
@@ -804,6 +938,8 @@ describe('removing an app', () => {
       writeRecord(root, { name: 'jstabc', madeAt: '' })
       const fake = fakeDocker(['jstabc-slot-1'])
       const res = removeApp(root, 'jstabc', fake.docker, { graceMs: 2_000 })
+      // No runner in this app's folder: nothing was asked of it, and the pid sweep did the stopping.
+      expect(res.slots).toEqual([])
       expect(res.servers).toEqual({ stopped: [server, orphaned], survived: [] })
       for (const pgid of [server, orphaned]) expect(() => process.kill(-pgid, 0), String(pgid)).toThrow()
       expect(() => process.kill(-reused, 0)).not.toThrow()
@@ -1140,6 +1276,8 @@ describe('the suite', () => {
     expect(at("describe.runIf(!!level?.checks.includes('slots'))")).toBeGreaterThan(at('describe.runIf(!!level && sweeps(level))'))
     expect(suite).toMatch(/stepOf\(slotSteps\(made!\.name\)\[0\]!\)/)
     expect(suite).toMatch(/http:\/\/localhost:\$\{environmentPort\(portBase\(\), SLOT\)\}\//)
+    // What the helpers assume of the slot is held to the app's own account of it, not to the stub's source.
+    expect(suite).toContain('slotLayoutProblems(runArgv(slotListArgv(made!.name), made!.dir, SLOT_LIST_TIMEOUT_MS), made!.dir, made!.name, portBase())')
     for (const i of [0, 1, 2]) expect(suite).toContain(`sandbox()[${i}]!`)
   })
 

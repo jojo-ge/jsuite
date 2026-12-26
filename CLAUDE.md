@@ -136,13 +136,16 @@ another.
 
   **`slots`** works the app's environments as a person would, after the
   sweep: `slot create 1` and the slot's page on its `localhost` port (base +
-  10), then `wt-create`, a filtered `test-be` inside the sandbox with no
+  10), then the app's own `slot list --json`, which must put the slot, its
+  project, its port and its dev server's pid where the test and its cleanup
+  look, then `wt-create`, a filtered `test-be` inside the sandbox with no
   `DATABASE_URL_TEST` in the shell, and `slot destroy-sandbox 0 <slug> --yes
   --force`. The full level runs it; a ticket's own checks ask for it with
   `--only slots` when the change touches the stub's slot or `wt-*` commands.
-  The test's cleanup stops the slot's dev server and removes the app's
-  `<app>-slot-` and `<app>-wt-` projects with their volumes; an app's name has
-  no hyphen, so no other app's projects match.
+  The test's cleanup asks the app to destroy each slot first (`slot destroy
+  <n> --yes --force`), then stops any slot dev server left and removes the
+  app's `<app>-slot-` and `<app>-wt-` projects with their volumes; an app's
+  name has no hyphen, so no other app's projects match.
 
   **`fleet`** checks the app against jTicket's Fleet contract with jTicket's
   own code, after `slots`: it cuts a sandbox inside slot 1 (`wt-create` run in

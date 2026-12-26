@@ -11,9 +11,10 @@
 // root whose name passes the name rule, and the Docker projects named after
 // such an app (`<name>`, and `<name>-…` — a name has no hyphen, so that prefix
 // matches no other app's projects: its slots' `<name>-slot-<n>` and its
-// sandboxes' `<name>-wt-<slug>` among them). The one process it stops that it
-// did not start itself is a slot's dev server, the group its pid file in the
-// app's folder names. It writes nothing to jTicket: the calls it makes there
+// sandboxes' `<name>-wt-<slug>` among them). A slot goes by the app's own
+// `slot destroy` first (`destroySlots`). The one process it stops that it
+// did not start itself is a slot's dev server that outlived that, the group
+// its pid file in the app's folder names. It writes nothing to jTicket: the calls it makes there
 // are GETs. What it takes from jTicket is code — the Fleet contract's two
 // check functions (`fleet`, below), and the readers of the guide and the Fleet
 // record a made app's `jticket-setup` would send (`jticket`, below), imported,
@@ -277,7 +278,13 @@ export function appCommitted(wizardExit: number | null | undefined, history: App
 // port; then a sandbox, a filtered backend spec run in it with no test
 // database URL in the shell, and the sandbox removed with the one teardown
 // command its docs name. Slot 1 is left for the run's end, which removes it
-// with the app (`removeApp`: its dev server, then `<name>-slot-1`).
+// with the app (`removeApp`: the app's own `slot destroy 1`, then whatever
+// that left of its dev server and of `<name>-slot-1`).
+//
+// What the test assumes of the app's layout — a slot's port, its project's
+// name, where its dev server's pid is kept — it holds to the app's own
+// account, `slot list --json` after `slot create` (`listedSlot`), never to the
+// stub's source text.
 
 /** The slot the check makes, and the branch it is made on. */
 export const SLOT = 1
@@ -287,7 +294,7 @@ export const SANDBOX_BRANCH = 'jstub-test-sandbox'
 /** The backend spec run in the sandbox, filtered to one file. */
 export const SANDBOX_SPEC = 'test/server/routes/notes.test.ts'
 
-/** Where environment n's ten ports start, the app's own first (DOC-303: base + 10n + offset, the app at offset 0; stubTest.test.ts holds it to the stub's bin/lib/app.ts). */
+/** Where environment n's ten ports start, the app's own first (DOC-303: base + 10n + offset, the app at offset 0; the slots check holds it to the port the made app's `slot list --json` reports). */
 export function environmentPort(base: number, n: number): number {
   return base + 10 * n
 }
@@ -557,9 +564,98 @@ export function setupProblems(calls: SetupCall[], appDir: string): string[] {
   return problems
 }
 
-/** Where the stub keeps a slot's dev-server pid file, under the app: bin/lib/slot.ts's `devPidFile` (stubTest.test.ts reads that file and holds the two in step). */
+/**
+ * Where the stub keeps a slot's dev-server pid file, under the app. The slots
+ * check holds the two to the app itself: after `slot create`, the pid
+ * `slotServerPids` reads there is the one the app's own `slot list --json`
+ * reports (`listedSlot`).
+ */
 export const SLOT_STATE_DIR = join('.worktrees', '.slots')
 export const DEV_PID_FILE = 'dev.pid'
+
+/** The app's own account of its environments, asked for as a person would. */
+export function slotListArgv(name: string): string[] {
+  if (nameProblem(name)) throw new Error(`refusing ${name}: ${nameProblem(name)}`)
+  return [`./${name}`, 'slot', 'list', '--json']
+}
+/** How long `slot list --json` gets: two Docker reads and a few of git's. */
+export const SLOT_LIST_TIMEOUT_MS = 60_000
+
+/** What the checks and the cleanup assume of one environment, as the app reports it: its checkout, its compose project, its app's host port, and its dev server's pid (null when none runs). */
+export interface ListedSlot { dir: string, project: string, appPort: number | null, devPid: number | null }
+
+/**
+ * Environment `n` off a run of `slot list --json`. Why not, in one message,
+ * when the command failed, printed something else than a JSON list, or lists
+ * no such environment.
+ */
+export function listedSlot(run: CommandRun, n: number): Checked<ListedSlot> {
+  const command = `\`${run.argv.join(' ')}\``
+  if (run.status !== 0) return { ok: false, error: failedRun(command, run) }
+  let listed: unknown
+  try {
+    listed = JSON.parse(run.stdout)
+  } catch (error) {
+    return { ok: false, error: `${command} printed no JSON: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  if (!Array.isArray(listed)) return { ok: false, error: `${command} printed no list of environments: ${run.stdout.slice(0, 200)}` }
+  const found = listed.find((e) => e && typeof e === 'object' && e.n === n)
+  if (!found) return { ok: false, error: `${command} lists no environment ${n}` }
+  const whole = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) ? value : null)
+  const text = (value: unknown) => (typeof value === 'string' ? value : '')
+  return { ok: true, value: { dir: text(found.dir), project: text(found.project), appPort: whole(found.ports?.app), devPid: whole(found.dev?.pid) } }
+}
+
+/**
+ * Where what the test assumes of slot `SLOT` differs from the app's own
+ * account of it, in words: `run` is `slot list --json` after `slot create`
+ * in the app at `appDir`, named `name`, on port base `base`. Its folder
+ * (`SLOT_DIR`), its compose project (`slotProject`), its app's port
+ * (`environmentPort`), and the dev server the cleanup would stop: the pid
+ * `slotServerPids` reads off the app's folder, against the one the app
+ * reports. Empty when they agree; one message when the app gave no account.
+ */
+export function slotLayoutProblems(run: CommandRun, appDir: string, name: string, base: number): string[] {
+  const listed = listedSlot(run, SLOT)
+  if (!listed.ok) return [listed.error]
+  const { dir, project, appPort, devPid } = listed.value
+  const problems: string[] = []
+  if (!samePath(dir, join(appDir, SLOT_DIR))) problems.push(`the app puts slot ${SLOT} at ${dir || 'no folder'}, and the test looks for it at ${join(appDir, SLOT_DIR)}`)
+  if (project !== slotProject(name, SLOT)) problems.push(`the app names slot ${SLOT}'s compose project ${project || 'nothing'}, and the test removes ${slotProject(name, SLOT)}`)
+  if (appPort !== environmentPort(base, SLOT)) problems.push(`the app serves slot ${SLOT} on port ${appPort ?? 'none'}, and the test reads its page on ${environmentPort(base, SLOT)}`)
+  const read = slotServerPids(appDir).map((s) => s.pid)
+  if (devPid === null) problems.push(`the app reports no dev server running in slot ${SLOT}`)
+  else if (read.length !== 1 || read[0] !== devPid) problems.push(`the app reports slot ${SLOT}'s dev server as pid ${devPid}, and the cleanup reads ${read.length ? read.join(', ') : 'no pid'} off ${join(appDir, SLOT_STATE_DIR)}`)
+  return problems
+}
+
+/** How long one `slot destroy` gets: it stops a dev server and takes a stack down with its volumes and image. */
+export const SLOT_DESTROY_TIMEOUT_MS = 5 * 60_000
+
+/**
+ * The app's own teardown of every slot it holds, before anything of it is
+ * removed from outside: `./<name> slot destroy <n> --yes --force` for each
+ * `.worktrees/slot-<n>` folder, from the app's root, with no terminal, each
+ * given `timeoutMs`. So a slot's dev server and stack go as the app's own
+ * tooling takes them down, wherever it keeps their state. Nothing runs for an
+ * app with no runner or no install yet (a wizard cut short before either):
+ * `stopSlotServers` and the projects' removal by label are what is left for
+ * that, and for a `slot destroy` that fails or runs out of time. Returns each
+ * slot it asked the app to destroy, with the command's exit status (null when
+ * it could not run or was stopped).
+ */
+export function destroySlots(dir: string, name: string, { timeoutMs = SLOT_DESTROY_TIMEOUT_MS }: { timeoutMs?: number } = {}): { slot: number, status: number | null }[] {
+  if (nameProblem(name)) throw new Error(`refusing ${name}: ${nameProblem(name)}`)
+  const worktrees = join(dir, '.worktrees')
+  if (!existsSync(join(dir, name)) || !existsSync(join(dir, 'node_modules', '.bin', 'tsx')) || !existsSync(worktrees)) return []
+  return readdirSync(worktrees, { withFileTypes: true })
+    .flatMap((d) => (d.isDirectory() && /^slot-\d+$/.test(d.name) ? [Number(d.name.slice('slot-'.length))] : []))
+    .sort((a, b) => a - b)
+    .map((slot) => {
+      const res = spawnSync(`./${name}`, ['slot', 'destroy', String(slot), '--yes', '--force'], { cwd: dir, stdio: 'ignore', timeout: timeoutMs })
+      return { slot, status: res.error ? null : res.status }
+    })
+}
 
 /**
  * The app's slot dev servers, read off their pid files,
@@ -892,24 +988,29 @@ export function appDir(root: string, name: string) {
 }
 
 /**
- * Removes one app the test made: its slots' dev servers first, the processes
- * outside Docker, then its Docker projects — the main stack, `<name>-slot-…`
- * and `<name>-wt-…`, volumes and all — then its folder, then its record — so
- * a run that stops partway leaves the record, and the next run finishes the
- * job. When Docker does not answer, the folder goes, the projects are left
- * and the record is kept (`dockerDown`), for the next run to finish.
+ * Removes one app the test made. Its slots first, by the app's own
+ * `slot destroy` (`destroySlots`), while Docker answers. Then what that left,
+ * or all of it for an app cut short before its install: its slots' dev
+ * servers, the processes outside Docker, then its Docker projects — the main
+ * stack, `<name>-slot-…` and `<name>-wt-…`, volumes and all — then its
+ * folder, then its record — so a run that stops partway leaves the record,
+ * and the next run finishes the job. When Docker does not answer, the folder
+ * goes, the projects are left and the record is kept (`dockerDown`), for the
+ * next run to finish.
  */
-export function removeApp(root: string, name: string, run: Docker = docker, { graceMs }: { graceMs?: number } = {}) {
+export function removeApp(root: string, name: string, run: Docker = docker, { graceMs, destroyMs }: { graceMs?: number, destroyMs?: number } = {}) {
   const dir = appDir(root, name)
+  const up = dockerAnswers(run)
+  const slots = up ? destroySlots(dir, name, { timeoutMs: destroyMs }) : []
   const servers = stopSlotServers(dir, { graceMs })
-  if (!dockerAnswers(run)) {
+  if (!up) {
     rmSync(dir, { recursive: true, force: true })
-    return { name, servers, projects: [] as ReturnType<typeof removeProject>[], dockerDown: true }
+    return { name, slots, servers, projects: [] as ReturnType<typeof removeProject>[], dockerDown: true }
   }
   const projects = appProjects(name, composeProjects(run)).map((p) => removeProject(p, run))
   rmSync(dir, { recursive: true, force: true })
   rmSync(recordPath(root, name), { force: true })
-  return { name, servers, projects, dockerDown: false }
+  return { name, slots, servers, projects, dockerDown: false }
 }
 
 /** What is left of an app after it was removed: its folder, and any project named after it. */
@@ -1149,6 +1250,7 @@ export async function endRun(
       const again = removeApp(root, name, run)
       removed = {
         ...again,
+        slots: [...removed.slots, ...again.slots],
         servers: { stopped: [...removed.servers.stopped, ...again.servers.stopped], survived: again.servers.survived },
         projects: [...removed.projects, ...again.projects],
       }
