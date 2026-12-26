@@ -350,11 +350,7 @@ describe('the fleet check', () => {
     expect(() => fleetSteps('../x')).toThrow(/refusing/)
   })
 
-  it('runs the commands a made app\'s Fleet record names, as the stub states them', () => {
-    const fleet = readFileSync(join(CHECKOUT, 'stub', 'bin', 'fleet.ts'), 'utf8')
-    expect(fleet).toContain(`"state": ${JSON.stringify(FLEET_STATE_ARGV).replaceAll(',', ', ')}`)
-    const locksReader = readFileSync(join(CHECKOUT, 'stub', 'bin', 'fleet-locks.mjs'), 'utf8')
-    expect(locksReader).toContain(`//   ${FLEET_LOCKS_ARGV.join(' ')}\n`)
+  it('finds the slot\'s folder where the stub puts it', () => {
     const slot = readFileSync(join(CHECKOUT, 'stub', 'bin', 'lib', 'slot.ts'), 'utf8')
     expect(slot).toContain('path.join(path.resolve(mainRoot), WORKTREES_DIR, slotDirName(n))')
   })
@@ -535,6 +531,26 @@ describe('the jticket check', () => {
     expect(setupProblems(calls({ fleet: (f) => { f.sources = ['../outside'] } }), app())).toEqual([expect.stringMatching(/^jTicket's buildFleetRecord refuses the Fleet record: source is not a file inside the repo/)])
     expect(setupProblems(calls({ fleet: (f) => { delete f.state } }), app())).toEqual([expect.stringMatching(/^jTicket's buildFleetRecord refuses the Fleet record/)])
     expect(setupProblems(calls().slice(0, 1), app())).toEqual(['jticket-setup sends no worktree guide', 'jticket-setup sends no Fleet record'])
+  })
+
+  it('fails when the Fleet record\'s state or locks command is not the one the fleet check runs', () => {
+    // The fixture's record is the one the check runs, so the commands are held to the record, not to a comment.
+    expect(calls()[2]!.body.state).toEqual([...FLEET_STATE_ARGV])
+    expect(calls()[2]!.body.locks).toEqual([...FLEET_LOCKS_ARGV])
+    expect(setupProblems(calls({ fleet: (f) => { f.state = ['./app', 'fleet', 'state'] } }), app())).toEqual([
+      'the Fleet record\'s state command is `./app fleet state`, and the fleet check runs `node_modules/.bin/tsx bin/fleet.ts state`',
+    ])
+    expect(setupProblems(calls({ fleet: (f) => { f.locks = ['node', 'bin/locks.mjs'] } }), app())).toEqual([
+      'the Fleet record\'s locks command is `node bin/locks.mjs`, and the fleet check runs `node bin/fleet-locks.mjs`',
+    ])
+    // One argument more or fewer is another command too.
+    expect(setupProblems(calls({ fleet: (f) => { f.state = [...f.state, '--json'] } }), app())).toEqual([
+      expect.stringMatching(/^the Fleet record's state command is `node_modules\/\.bin\/tsx bin\/fleet\.ts state --json`/),
+    ])
+    // No locks command is a record jTicket accepts ("none watched"), and not the one the fleet check runs.
+    expect(setupProblems(calls({ fleet: (f) => { f.locks = [] } }), app())).toEqual([
+      'the Fleet record\'s locks command is ``, and the fleet check runs `node bin/fleet-locks.mjs`',
+    ])
   })
 
   it('reads the calls off the app\'s `jticket-setup --print`, and fails when it fails or prints something else', () => {

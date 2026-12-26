@@ -234,9 +234,10 @@ export const FLEET_SANDBOX_BRANCH = 'jstub-test-fleet'
 export const FLEET_SANDBOX_DIR = join(SLOT_DIR, '.worktrees', FLEET_SANDBOX_BRANCH)
 
 /**
- * The commands a made app's Fleet record names, run from its root: `state`
- * from the stub's bin/fleet.ts header, `locks` from bin/fleet-locks.mjs's
- * (stubTest.test.ts holds both to those files).
+ * The commands a made app's Fleet record names, run from its root, as the
+ * `fleet` check runs them. The `jticket` check holds both to the record the
+ * app's own `setupCalls` builds (`setupProblems`): a record whose `state` or
+ * `locks` is another command fails it, so the two cannot drift apart.
  */
 export const FLEET_STATE_ARGV = ['node_modules/.bin/tsx', 'bin/fleet.ts', 'state'] as const
 export const FLEET_LOCKS_ARGV = ['node', 'bin/fleet-locks.mjs'] as const
@@ -404,8 +405,10 @@ export function setupCallsOf(run: CommandRun): Checked<SetupCall[]> {
  * `buildFleetRecord`; the guide's slot variable, as `guideSlotVar` reads it,
  * not `slot_environment`; no "Project variables" heading `guideVarsSection`
  * finds — `guideSlotVar` would read the whole guide instead — or one whose
- * section names another; and each source either lists that the app has no
- * file at. Empty when jTicket reads both as the app means them.
+ * section names another; each source either lists that the app has no
+ * file at; and a Fleet record whose `state` or `locks` command is not the one
+ * the `fleet` check runs (`FLEET_STATE_ARGV`, `FLEET_LOCKS_ARGV`). Empty when
+ * jTicket reads both as the app means them.
  */
 export function setupProblems(calls: SetupCall[], appDir: string): string[] {
   const problems: string[] = []
@@ -433,7 +436,12 @@ export function setupProblems(calls: SetupCall[], appDir: string): string[] {
   const fleet = fleetBody ? buildFleetRecord(appDir, fleetBody, at) : null
   if (!fleet) problems.push('jticket-setup sends no Fleet record')
   else if (!fleet.ok) problems.push(`jTicket's buildFleetRecord refuses the Fleet record: ${fleet.error}`)
-  else problems.push(...missing('Fleet record', fleet.record.sources))
+  else {
+    problems.push(...missing('Fleet record', fleet.record.sources))
+    const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((arg, i) => arg === b[i])
+    if (!same(fleet.record.state, FLEET_STATE_ARGV)) problems.push(`the Fleet record's state command is \`${fleet.record.state.join(' ')}\`, and the fleet check runs \`${FLEET_STATE_ARGV.join(' ')}\``)
+    if (!same(fleet.record.locks, FLEET_LOCKS_ARGV)) problems.push(`the Fleet record's locks command is \`${fleet.record.locks.join(' ')}\`, and the fleet check runs \`${FLEET_LOCKS_ARGV.join(' ')}\``)
+  }
   return problems
 }
 
