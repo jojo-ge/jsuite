@@ -12,11 +12,12 @@ import type { Block, Explainer } from './types'
 
 /**
  * The kinds the library lists and searches without being asked — what a person
- * wrote, or asked for, to be read. Every other kind (slice, outcome and status
- * reports, review outputs and briefs, reproductions) is filed, not browsed: it
- * stays out of the list and out of search until the library's switch is on.
+ * wrote, or asked for, to be read — a deploy's release notes among them. Every
+ * other kind (slice, outcome and status reports, review outputs and briefs,
+ * reproductions) is filed, not browsed: it stays out of the list and out of
+ * search until the library's switch is on.
  */
-export const LIBRARY_KINDS: readonly string[] = ['explainer', 'research', 'decision', 'spec', 'proposal']
+export const LIBRARY_KINDS: readonly string[] = ['explainer', 'research', 'decision', 'spec', 'proposal', 'release-notes']
 
 export function isLibraryKind(tag: string): boolean {
   return LIBRARY_KINDS.includes(tag)

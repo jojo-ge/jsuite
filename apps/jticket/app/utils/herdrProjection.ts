@@ -170,6 +170,8 @@ const ROLE_WORD: Record<string, string> = {
   'research-outcome': 'outcome',
   'monitor-setup': 'monitor setup',
   'monitor-run': 'monitor',
+  'deploy-inspect': 'inspect',
+  'deploy-notes': 'notes',
   adopted: 'tracked',
   other: 'job',
 }
@@ -194,6 +196,8 @@ const ROLE_WORKING: Record<string, string> = {
   'research-outcome': 'producing the outcome',
   'monitor-setup': 'setting up the monitor',
   'monitor-run': 'running the monitor',
+  'deploy-inspect': 'inspecting the deploy',
+  'deploy-notes': 'writing release notes',
 }
 
 export const roleWord = (role: string) => ROLE_WORD[role] ?? (role || 'job')

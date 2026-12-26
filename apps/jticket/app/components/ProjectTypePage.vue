@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// One project type's page — Builds, Plans, Predeploy or Research (TYPE_PAGES
+// One project type's page — Builds, Plans or Research (TYPE_PAGES
 // in ~/utils/projectPages.ts) — or, with mode 'all', the homepage: All
 // projects, every one of those types as one list, each row naming its type.
 // The projects of the selected codebase, in four sections. Up next — every open project, in your order (drag the ⋮⋮
@@ -29,9 +29,10 @@ const { refresh, updateProject, reorderProjects } = useTracker()
 const { scopedProjects, scopedTickets: tickets, selectedPath, reviewProjects } = useCodebase()
 const { openNewProject, openEditProject, onDeleteProject } = useTrackerModals()
 
-// Every project the type pages list (all four types), and this page's own.
-const listed = computed(() => scopedProjects.value.filter((p) => isListedMode(p.mode)))
-const ofThisType = (p: Project) => all.value || typePageFor(p.mode)?.mode === props.mode
+// Every project the type pages list (all three types), and this page's own. A codebase's
+// standing Pre-deploy and Post-deploy projects are builds no type page lists: Deploys has them.
+const listed = computed(() => scopedProjects.value.filter((p) => isListedMode(p)))
+const ofThisType = (p: Project) => all.value || typePageFor(p)?.mode === props.mode
 // What All projects leaves to other pages: the reviews (their own board) and the TODO list.
 const todoProject = computed(() => scopedProjects.value.find((p) => p.mode === 'todo') ?? null)
 const projects = computed(() => listed.value.filter(ofThisType))

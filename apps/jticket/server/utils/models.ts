@@ -59,6 +59,14 @@ export const MONITOR_SETUP_EFFORT = process.env.JTICKET_MONITOR_SETUP_EFFORT?.tr
 export const MONITOR_MODEL = process.env.JTICKET_MONITOR_MODEL?.trim() || 'claude-opus-5-5'
 export const MONITOR_EFFORT = process.env.JTICKET_MONITOR_EFFORT?.trim() || 'high'
 
+/** A deploy's inspection — Opus 5.5 at high effort: it reads what production says and judges whether each post-deploy check holds. */
+export const DEPLOY_INSPECT_MODEL = process.env.JTICKET_DEPLOY_INSPECT_MODEL?.trim() || 'claude-opus-5-5'
+export const DEPLOY_INSPECT_EFFORT = process.env.JTICKET_DEPLOY_INSPECT_EFFORT?.trim() || 'high'
+
+/** A deploy's release notes — Opus 5.5 at medium effort: a window of merged work, written up whole. */
+export const DEPLOY_NOTES_MODEL = process.env.JTICKET_DEPLOY_NOTES_MODEL?.trim() || 'claude-opus-5-5'
+export const DEPLOY_NOTES_EFFORT = process.env.JTICKET_DEPLOY_NOTES_EFFORT?.trim() || 'medium'
+
 /** A done project's retro — the latest Opus at high effort: it reads a project's worth of session digests and the transcripts behind the rough ones. */
 export const RETRO_MODEL = process.env.JTICKET_RETRO_MODEL?.trim() || 'claude-opus-5-5'
 export const RETRO_EFFORT = process.env.JTICKET_RETRO_EFFORT?.trim() || 'high'

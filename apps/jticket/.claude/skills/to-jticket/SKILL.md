@@ -49,9 +49,10 @@ then tickets from that spec. Ask if it is genuinely a coin flip.
 ## 2. Core model
 
 - **Project** `PROJ-n` — `{ key, title, description, mode, repo, integrationBranch }`. `mode` is
-  `standard`, `plan` (a map + its tickets — `/jplan`'s territory), `predeploy` (a pre-deploy bug
-  sweep — each ticket is one suspected bug and dispatches `/jreproduce`, which reproduces it
-  as a failing test and never fixes it), `research` (a brief + one research question per
+  `standard` (a build — a codebase's standing **Pre-deploy** and **Post-deploy** projects are
+  builds too, marked `standing`: `POST /api/projects/standing {repo}` get-or-creates them, and a
+  ticket labelled `reproduce` in one dispatches `/jreproduce`, which proves a suspected bug as a
+  failing test and never fixes it), `plan` (a map + its tickets — `/jplan`'s territory), `research` (a brief + one research question per
   ticket, each worked read-only by `/jresearch` into a findings document with sources, ending
   in a free-form outcome instruction `research.outcome`; the repo is required — see
   reference/api.md), `backlog` (something to do that has no type yet: a title and an overview,

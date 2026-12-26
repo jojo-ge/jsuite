@@ -18,11 +18,14 @@ import {
   resolveResearchOutcomePrompt,
   resolveConnectPrompt,
   resolveMonitorPrompt,
+  resolveDeployPrompt,
   resolveTicketPrompt,
   type MonitorPromptKind,
+  type DeployPromptKind,
   type CodebasePrompts,
 } from '../../app/utils/prompts'
 import { recordOnlyError } from '../../app/utils/reviewFindings'
+import { knownFlakesFor } from './gateIssues'
 import { basename } from 'node:path'
 import { newSessionId, recordSession, sessionRow, type SessionRecord, type SessionRole } from './sessions'
 
@@ -312,6 +315,17 @@ export function monitorPrompt(
   return resolveMonitorPrompt(kind, { codebase, ...input }, store.promptDefaults)
 }
 
+/** A deploy hand-off (`deploy:inspect`, `deploy:notes`), the codebase → global → built-in layers applied. */
+export function deployPrompt(
+  store: Store,
+  kind: DeployPromptKind,
+  repoPath: string,
+  input: { deploy: { key: string; base: string; head: string }; project?: { key: string; title: string } | null },
+): string {
+  const codebase = { path: repoPath, prompts: findKnownRepo(store, repoPath)?.prompts }
+  return resolveDeployPrompt(kind, { codebase, ...input }, store.promptDefaults)
+}
+
 /** How a batch names its tab: the first keys, then a count for the rest. */
 export function batchJobLabel(keys: string[], shown = 3): string {
   const head = keys.slice(0, shown).join(', ')
@@ -422,7 +436,11 @@ export async function cutTicketBranch(store: Store, ticket: Ticket, requested = 
 
 function codebasePromptsFor(store: Store, project: Project): NonNullable<CodebasePrompts> | null {
   const path = projectRepoPath(project)
-  return path ? (findKnownRepo(store, path) ?? null) : null
+  if (!path) return null
+  // The codebase's known flakes ride along: every hand-off that runs the checks names them (gateHealthNote).
+  const knownFlakes = knownFlakesFor(store, path)
+  const repo = findKnownRepo(store, path)
+  return repo ? { ...repo, knownFlakes } : knownFlakes.length ? { knownFlakes } : null
 }
 
 /**

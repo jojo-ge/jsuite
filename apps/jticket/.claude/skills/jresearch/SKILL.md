@@ -1,7 +1,6 @@
 ---
 name: jresearch
 description: Research one question from a jTicket research project — read-only, in the codebase's main checkout — and publish ONE findings document with its sources, recorded on the ticket; file follow-up research tickets for other subjects the findings depend on. Use when "/jresearch [TICK-n]" is invoked (jTicket dispatches these into herdr from a research project's board).
-disable-model-invocation: true
 argument-hint: "[TICK-n]"
 ---
 

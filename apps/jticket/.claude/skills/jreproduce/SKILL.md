@@ -1,18 +1,21 @@
 ---
 name: jreproduce
-description: Reproduce one suspected bug from a predeploy-mode jTicket project — in a throwaway worktree, as a failing test — and record the test, the failure and the verdict back on the ticket without fixing anything. Use when "/jreproduce [TICK-n]" is invoked (jTicket dispatches these into herdr from a predeploy board).
+description: Reproduce one suspected bug — a jTicket ticket labelled `reproduce`, usually in a codebase's standing Pre-deploy project — in a throwaway worktree, as a failing test, and record the test, the failure and the verdict back on the ticket without fixing anything. Use when "/jreproduce [TICK-n]" is invoked (jTicket dispatches these into herdr from a `reproduce` ticket's card).
 disable-model-invocation: true
 argument-hint: "[TICK-n]"
 ---
 
 # jReproduce — prove the bug, don't fix it
 
-You were dispatched from a **predeploy-mode** jTicket project: a board of
-suspected bugs standing between a codebase and a deploy. Each ticket is one
-report. Your job is to find out whether it is **real**, encode it as a **test
-that fails for the bug's reason**, and write that test plus the verdict onto the
-ticket — so the human can decide what blocks the deploy without reading a diff
-or re-running your session.
+You were dispatched from a ticket labelled **`reproduce`**: a suspected bug
+nobody has proved yet. It usually sits in the codebase's standing
+**Pre-deploy** project — what has to be settled before the next deploy — and
+may sit on any build's board. (An **audit board**, a project of the retired
+mode `predeploy`, holds the same kind of ticket without the label.) Each
+ticket is one report. Your job is to find out whether it is **real**, encode
+it as a **test that fails for the bug's reason**, and write that test plus the
+verdict onto the ticket — so the human can decide what blocks the deploy
+without reading a diff or re-running your session.
 
 You do **not** fix anything. The reproduction happens in a git worktree you
 create and delete; nothing you write survives in the repo. The failing test
@@ -40,8 +43,13 @@ Markdown dialect for anything you write into a resolution or doc: the `to-jdoc` 
 
 ```bash
 jt show TICK-n | jq '{title, description, acceptanceCriteria, labels, comments, projectId}'
-jt project PROJ-key | jq '{title, repo, integrationBranch, description}'
+jt project PROJ-key | jq '{title, mode, standing, repo, integrationBranch, description}'
 ```
+
+- `standing` (`predeploy` or `postdeploy`) and `mode` decide how you write the
+  finding back in §6: a build project (`mode: standard`, standing or not)
+  keeps a real bug open as its fix ticket; an audit board (`mode: predeploy`)
+  closes every ticket with its verdict.
 
 - The `description` is the human's report — **never edit it**. It is the claim
   you are testing.
@@ -64,8 +72,8 @@ jt set TICK-n assignee=claude status=in_progress
 
 ## 3. Cut a throwaway worktree — the codebase's way
 
-The repo's own checkout is the human's, and a predeploy sweep may be running
-several of these at once. Work in a worktree of your own, detached at a commit
+The repo's own checkout is the human's, and several reproductions may be
+running at once. Work in a worktree of your own, detached at a commit
 you name in the finding — a reproduction against "whatever was checked out" is
 not a reproduction.
 
@@ -197,10 +205,38 @@ jt post /api/docs - <<'JSON'
 JSON
 ```
 
-Write the ticket back — `done` for every verdict except `blocked`/`unclear`
-(those stay `in_progress`, waiting on the human). Labels are replaced wholesale,
-so read them first (`jt show TICK-n | jq -r '.labels | join(",")'`) and send the
-full list back with the verdict label appended:
+Write the ticket back. Labels are replaced wholesale, so read them first
+(`jt show TICK-n | jq -r '.labels | join(",")'`) and send the full list back.
+
+**In a build project** (`mode: standard` — the standing Pre-deploy project,
+or any build) the ticket is where the fix gets done, so a bug you proved
+stays open:
+
+| Verdict | What you write |
+| --- | --- |
+| `reproduced`, `flaky` | The reproduction goes in a **comment** (`jt comment TICK-n @resolution.md`). Then the ticket becomes the fix ticket: take `reproduce` off, add the verdict label, `status=todo`, no assignee, and add the acceptance criterion "The failing test in the reproduction comment passes". It is now an ordinary build ticket: `/jimplement` or the project's run picks it up. |
+| `not-reproduced`, `already-fixed`, `invalid` | `status=done` with the reproduction as the `resolution`, the verdict label added, `reproduce` taken off. |
+| `blocked`, `unclear` | Stays `in_progress` with `reproduce` on, waiting on the human; say what is missing in a comment. |
+
+```bash
+# reproduced / flaky — the ticket stays open as the fix
+jt comment TICK-n @resolution.md
+jt patch /api/tickets/TICK-n '{"status": "todo", "assignee": null,
+  "labels": ["<existing labels without reproduce>", "predeploy:reproduced"],
+  "acceptanceCriteria": ["<the existing ones>", "The failing test in the reproduction comment passes"]}'
+# not-reproduced / already-fixed / invalid — closed with the finding
+jt set TICK-n labels=<existing labels without reproduce>,predeploy:not-reproduced status=done resolution=@resolution.md assignee=claude
+```
+
+**Which standing project it belongs in is yours to say.** A bug you proved in
+the Pre-deploy project whose answer to "does this block the deploy?" is
+**no** moves to Post-deploy, and one proved in Post-deploy that does block
+moves to Pre-deploy — add `"projectId": "<the other one's key>"` to the PATCH
+(`jt post /api/projects/standing '{"repo": "<repo>"}'` names both). "Human's
+call" stays where it is, with `hitl` in place of `afk`.
+
+**On an audit board** (`mode: predeploy`) every verdict but `blocked` and
+`unclear` closes the ticket, the reproduction as its resolution:
 
 ```bash
 jt set TICK-n labels=<existing labels>,predeploy:reproduced status=done resolution=@resolution.md assignee=claude
@@ -228,8 +264,9 @@ worktree is the one thing here a human must clean up by hand.
 ## 8. Report back
 
 One line per: `TICK-n — <title>` with its URL, the verdict, whether it blocks the
-deploy, and where the test is. Then stop. **Do not** take the next ticket unless
-asked — a predeploy board is dispatched a ticket at a time on purpose.
+deploy, where the test is, and — in a build project — whether the ticket stays
+open as the fix and in which project. Then stop. **Do not** take the next
+ticket unless asked: reproductions are dispatched a ticket at a time on purpose.
 
 ## Never
 
@@ -241,6 +278,7 @@ asked — a predeploy board is dispatched a ticket at a time on purpose.
   "I read the code and it looks wrong" is a suspicion, and belongs under **Where
   it lives**, not in the verdict.
 - Never edit the ticket's description; the report is the human's.
-- Never open a fix ticket, a project, or a PR off the back of the finding unless
-  the human asks. The resolution IS the hand-off — `/jimplement` picks it up
-  from there.
+- Never open a new ticket, a project, or a PR off the back of the finding unless
+  the human asks. The reproduction IS the hand-off: in a build project the
+  ticket itself stays open for `/jimplement`; on an audit board the resolution
+  is what the fix is written from.

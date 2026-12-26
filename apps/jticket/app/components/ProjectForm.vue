@@ -28,6 +28,9 @@ const isTodoProject = computed(() => props.project?.mode === 'todo')
 const isPrReviewProject = computed(() => props.project?.mode === 'prreview')
 // A plan review project (retired: a plan reviews its own spec and ticket plan) is never made here; one made before stays locked.
 const isPlanReviewProject = computed(() => props.project?.mode === 'planreview')
+// An old per-audit board (mode predeploy, retired) and a codebase's standing Pre-deploy / Post-deploy project never change type.
+const isAuditBoard = computed(() => props.project?.mode === 'predeploy')
+const isStandingProject = computed(() => !!props.project?.standing)
 // A monitor project is one run of a monitor — made only by running it, and nothing else becomes one.
 const isMonitorRun = computed(() => props.project?.mode === 'monitor')
 // Nothing becomes or stops being a research project either.
@@ -148,7 +151,8 @@ function slugForBranch(title: string): string {
 const modeOptions = computed(() => [
   { label: 'Build — plain tracker', value: 'standard' },
   { label: 'Plan — the description is a map, tickets have a frontier', value: 'plan' },
-  { label: 'Predeploy — tickets are suspected bugs, reproduced (never fixed) with /jreproduce', value: 'predeploy' },
+  // Retired — only so an audit board made before can render its locked select: a codebase's audit files into its standing Pre-deploy project now.
+  ...(isAuditBoard.value ? [{ label: "Audit board — retired: one pre-deploy audit run's suspected bugs", value: 'predeploy' }] : []),
   // Only so the locked select on the TODO project can render its own value —
   // never offered as a choice (the select is disabled whenever this applies).
   ...(isTodoProject.value ? [{ label: "TODO — the codebase's todo list (one per codebase, auto-created)", value: 'todo' }] : []),
@@ -249,7 +253,7 @@ defineExpose({ save, reset, saving, canSave })
             ? 'Its tickets are research questions; the description is the brief. It always belongs to a codebase, and lives on the Research page.'
             : 'Plan projects treat the description as a map and surface a takeable frontier of tickets.'"
     >
-      <USelect v-model="form.mode" :items="modeOptions" :disabled="isTodoProject || isPrReviewProject || isPlanReviewProject || isMonitorRun || editingResearch" class="w-full" />
+      <USelect v-model="form.mode" :items="modeOptions" :disabled="isTodoProject || isPrReviewProject || isPlanReviewProject || isMonitorRun || editingResearch || isAuditBoard || isStandingProject" class="w-full" />
     </UFormField>
     <UFormField
       v-if="researchMode"
