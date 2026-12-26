@@ -51,8 +51,8 @@ export async function monitorAgents(store: Store, monitors: Monitor[]): Promise<
   return anythingOut ? herdrAgents() : new Map()
 }
 
-/** Close the panes of the tabs named `labels` whose agent isn't working or blocked. Best-effort. */
-async function closeTabs(labels: Set<string>, opts: { evenIfBusy?: boolean } = {}): Promise<void> {
+/** Close the panes of the tabs named `labels` whose agent isn't working or blocked. Best-effort. Shared with a deploy's sessions (deploySessions.ts). */
+export async function closeCodebaseTabs(labels: Set<string>, opts: { evenIfBusy?: boolean } = {}): Promise<void> {
   if (!labels.size) return
   try {
     const [tabList, paneList] = await Promise.all([herdrJson<any>(['tab', 'list']), herdrJson<any>(['pane', 'list'])])
@@ -130,7 +130,7 @@ export async function cancelMonitorSetup(ref: unknown): Promise<boolean> {
   if (!was) return false
   monitor.setup = null
   saveStore(store)
-  await closeTabs(new Set([setupTab(monitor)]), { evenIfBusy: true })
+  await closeCodebaseTabs(new Set([setupTab(monitor)]), { evenIfBusy: true })
   return true
 }
 
@@ -169,7 +169,7 @@ export async function startMonitorRun(ref: unknown): Promise<{ monitor: string; 
   saveStore(store)
 
   // Earlier runs' tabs are done with once a new run starts.
-  await closeTabs(new Set(earlier.map((p) => runTab(monitor, p))))
+  await closeCodebaseTabs(new Set(earlier.map((p) => runTab(monitor, p))))
 
   const prompt = monitorPrompt(store, 'monitor:run', monitor.repo, { monitor, run: project })
   let res: Awaited<ReturnType<typeof dispatchCodebaseSession>>
@@ -215,11 +215,11 @@ export async function cancelMonitorRun(projectRef: unknown): Promise<{ cancelled
   if (project.monitorRun.status !== 'running') return { cancelled: false, project }
   endMonitorRun(project, 'cancelled', '', now())
   saveStore(store)
-  await closeTabs(new Set([runTab({ key: project.monitorRun.monitorKey }, project)]), { evenIfBusy: true })
+  await closeCodebaseTabs(new Set([runTab({ key: project.monitorRun.monitorKey }, project)]), { evenIfBusy: true })
   return { cancelled: true, project }
 }
 
 /** The tabs a monitor's sessions may still hold — closed when the monitor is deleted. */
 export async function closeMonitorTabs(monitor: Pick<Monitor, 'key'>, runProjects: string[]): Promise<void> {
-  await closeTabs(new Set([setupTab(monitor), ...runProjects.map((key) => runTab(monitor, { key }))]), { evenIfBusy: true })
+  await closeCodebaseTabs(new Set([setupTab(monitor), ...runProjects.map((key) => runTab(monitor, { key }))]), { evenIfBusy: true })
 }

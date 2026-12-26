@@ -303,8 +303,9 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   if (stamped(b?.mergeReportedAt, after.mergeReportedAt)) {
     const unmerged = after.mergeReport?.unmerged ?? []
     const verify = after.mergeReport?.verify ?? null
-    const said = [unmerged.map((u) => `${u.pr}: ${u.reason}`).join('; '), verify ? `tip ${verify.status}${verify.scope === 'light' ? ' (light check)' : ''}${verify.summary ? ` — ${verify.summary}` : ''}` : ''].filter(Boolean).join(' · ')
-    ev('merge-reported', { detail: said.slice(0, 500), data: { unmerged, verify, ungated: after.ungated, ms: msBetween(after.mergeDispatchedAt, after.mergeReportedAt) } })
+    const flakes = verify?.flakes ?? 0
+    const said = [unmerged.map((u) => `${u.pr}: ${u.reason}`).join('; '), verify ? `tip ${verify.status}${verify.scope === 'light' ? ' (light check)' : ''}${flakes ? ` with ${flakes} flake${flakes === 1 ? '' : 's'}` : ''}${verify.summary ? ` — ${verify.summary}` : ''}` : ''].filter(Boolean).join(' · ')
+    ev('merge-reported', { detail: said.slice(0, 500), data: { unmerged, verify, flakes, ungated: after.ungated, ms: msBetween(after.mergeDispatchedAt, after.mergeReportedAt) } })
   }
   if (b && after.prChecks > b.prChecks) ev('no-pr-look', { data: { look: after.prChecks } })
 

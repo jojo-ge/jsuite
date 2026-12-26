@@ -6,8 +6,9 @@
 #   ./jsuite herdr [same flags]                      (just setup's herdr plugin + theme steps)
 #   ./jsuite skills [--dry-run] [--only <app dir>]   (just setup's skill links)
 #   ./jsuite sandbox [--port N] [--fresh] [--repos A:B] [--engines]
-#   ./jsuite stub [new <name> --dir <folder> [--base <n>] [--no-start] | test [--keep] [--only <suites>]]
-#                     (bin/stub.mjs: make an app from stub/ and start it; test that the stub still makes one)
+#   ./jsuite stub [new [<name>] [<flags>] | test [--keep] [--only <suites>]]
+#                     (bin/stub.mjs: ask, check, make an app from stub/ and start it; test that the stub still makes one;
+#                      `./jsuite stub` alone lists new's flags)
 #
 # jTicket runs natively on a fixed port (it needs host git/gh/claude and the
 # macOS GUI, so it is deliberately NOT containerised). A single Caddy container
@@ -63,7 +64,7 @@ DOMAINS=(jsuite.local jticket.local jexplain.local jreview.local jchart.local)
 # installs this table's apps/jticket row through `./jsuite skills`.
 SKILLS_MANIFEST=(
   ".|jsuite"
-  "apps/jticket|jimplement jorchestrate jplan jplan-to-jtickets to-jticket to-jdoc jreproduce jslice-report jrunplan j-explain j-chart jdiff-tour jreview-report jreview-triage jreview-consensus jarch-review jplan-review jmonitor-setup jmonitor-run jresearch to-jresearch jintake jpromote"
+  "apps/jticket|jimplement jorchestrate jplan jplan-to-jtickets to-jticket to-jdoc jreproduce jslice-report jrunplan j-explain j-chart jdiff-tour jreview-report jreview-triage jreview-consensus jarch-review jplan-review jmonitor-setup jmonitor-run jresearch to-jresearch jintake jpromote jdeploy-inspect jrelease-notes"
 )
 POCOCK_SOURCE="mattpocock/skills"
 

@@ -36,6 +36,7 @@ the directory you are in. `./stubapp` alone lists the commands. Scripts in
 |---|---|
 | Fill in `.env` for the main stack | `./stubapp env` |
 | Start the main stack (the app, its two databases, Caddy) | `./stubapp up` |
+| Start the main stack's `app` container alone, for `check`, `test-unit` and `test-fe`, which only exec into it | `./stubapp up --app-only` |
 | Stop it, data kept | `./stubapp slot down 0` |
 | Migrate the main stack's database, or drop, migrate and seed its dev database, with no `db-generate` (Fleet's main checkout buttons) | `./stubapp slot migrate 0`, `./stubapp slot seed 0` |
 | Remove it with its volumes | `./stubapp nuke` |

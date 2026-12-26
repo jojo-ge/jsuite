@@ -491,8 +491,10 @@ export function newPlainProject(store: Store, input: { title: string; descriptio
  * proposed node, and what an approve step that creates the projects of
  * proposed nodes (without entering them) should call. Starts nothing.
  *
- *  - build / plan / predeploy: a plain project in the graph's codebase, titled
- *    and described from the node.
+ *  - build / plan: a plain project in the graph's codebase, titled and
+ *    described from the node.
+ *  - predeploy (retired — a codebase's audit files into its standing
+ *    Pre-deploy project): refused, 409.
  *  - research: an empty research project in the graph's codebase, the node's
  *    note as its brief, no outcome instruction yet.
  *  - review / plan review: refused (409, moveOnRefusal) — a proposed review
@@ -516,7 +518,9 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
   } else if (node.mode === 'research') {
     if (!graph.repo) throw bad(`${graph.key} has no codebase — a research project belongs to one`)
     projectId = createResearchProject(store, { repo: graph.repo, title, description: noteMarkdown(node.note) }).id
-  } else if (node.mode === 'standard' || node.mode === 'plan' || node.mode === 'predeploy') {
+  } else if (node.mode === 'predeploy') {
+    throw createError({ statusCode: 409, statusMessage: "Predeploy projects are retired — a codebase's audit files into its standing Pre-deploy project (the Deploys page). Remove this node." })
+  } else if (node.mode === 'standard' || node.mode === 'plan') {
     projectId = newPlainProject(store, { title, description: noteMarkdown(node.note), mode: node.mode, repo: graph.repo }).id
   } else {
     throw bad(`a ${projectTypeLabel(node.mode)} node can't make its project here yet`)

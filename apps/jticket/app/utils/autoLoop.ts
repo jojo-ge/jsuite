@@ -890,6 +890,8 @@ export interface TipVerify {
   tickets: string[]
   /** Red: the suites or checks that failed, by the name the codebase's gate gives them — what the fix merge's 'failed' sweep runs again. */
   failed: string[]
+  /** How many flakes the sweep listed (`verify.flakes`) that Gate health recorded — stamped by the server; a green tip with flakes is still green. */
+  flakes?: number
 }
 
 /**
@@ -1301,6 +1303,7 @@ export function coerceTipVerify(raw: any): TipVerify | null {
     summary: str(raw.summary).trim().slice(0, 600),
     tickets: status === 'red' ? names(raw.tickets) : [],
     failed: status === 'red' ? names(raw.failed).map((k) => k.slice(0, 80)).slice(0, 20) : [],
+    ...(typeof raw.flakes === 'number' && Number.isInteger(raw.flakes) && raw.flakes > 0 ? { flakes: raw.flakes } : {}),
   }
 }
 

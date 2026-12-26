@@ -12,6 +12,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BASE_MAX, BASE_MIN, BLOCK_SIZE } from '../app.js'
+import { suiteTagVarFor } from '../docker.js'
 import { parseEnv } from '../env-text.js'
 import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
 import { SLOT_COMPOSE_FILE } from '../slot.js'
@@ -20,6 +21,19 @@ const root = fileURLToPath(new URL('../../..', import.meta.url))
 const tsx = path.join(root, 'node_modules', '.bin', 'tsx')
 const scratch: string[] = []
 const pids: number[] = []
+
+/**
+ * The environment a command under test runs with: the host's, with `extra`
+ * over it, less the fixture app's suite tag. The scratch app is named `brain`,
+ * so the sweep of an app made from the stub under that name sets
+ * BRAIN_SUITE_TAG, and the command under test would hand it on to every
+ * container step it logs (`appExecArgs`).
+ */
+function childEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...extra }
+  delete env[suiteTagVarFor('brain')]
+  return env
+}
 
 interface Repo { dir: string, base: number, docker: string, pnpm: string, fakes: string }
 
@@ -96,7 +110,7 @@ function slot(repo: Repo, args: string[], { cwd = repo.dir } = {}): Promise<{ st
   return new Promise((resolve) => {
     const child = spawn(tsx, [path.join(cwd, 'bin', 'slot.ts'), ...args], {
       cwd,
-      env: { ...process.env, PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` },
+      env: childEnv({ PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` }),
     })
     let stdout = ''
     let stderr = ''
@@ -270,7 +284,7 @@ describe('the dev server and the stack', () => {
     const dir = await created(repo, ['1', '--no-seed'])
     fs.rmSync(repo.docker)
     const result = await new Promise<{ status: number | null, stderr: string }>((resolve) => {
-      const child = spawn(tsx, [path.join(dir, 'bin', 'nuke.ts'), '--yes'], { cwd: dir, env: { ...process.env, PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` } })
+      const child = spawn(tsx, [path.join(dir, 'bin', 'nuke.ts'), '--yes'], { cwd: dir, env: childEnv({ PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` }) })
       let stderr = ''
       child.stderr.on('data', (d) => { stderr += d })
       child.on('close', status => resolve({ status, stderr }))

@@ -52,6 +52,11 @@ browser, and at `localhost:<base>` from a shell, where the databases answer on
 the next two ports (`DATABASE_URL` and `DATABASE_URL_TEST` in `.env`). `up` is
 `./stubapp slot up 0`: environment 0 is the main stack.
 
+`./stubapp up --app-only` starts the main stack's `app` container alone: no
+database, no test database, no Caddy, and no page to wait for. `check`,
+`test-unit` and `test-fe` only exec into that container, so it is enough for
+them; `test-be` and `test-e2e` need the whole stack.
+
 `docker-compose.yml` names its compose project `stubapp`, and the runner
 passes the same name with `-p`, so the folder's name never matters and `nuke`
 removes this project alone. Caddy publishes no host port: its one OrbStack

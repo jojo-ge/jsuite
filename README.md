@@ -34,7 +34,8 @@ jTicket's features, by where they live:
 | Feature | Where | Drive it with |
 | --- | --- | --- |
 | Project boards, local PRs, Analytics | `/projects/KEY`, `/analytics` | `jt`, `to-jticket`, `jimplement`, `jplan` |
-| Every project, projects by type, and every run at once | `/` — All projects, the homepage: every research, plan, build and predeploy project as one list; a sidebar page per type — `/research`, `/plans`, `/builds`, `/predeploy` (up next, recently finished, hidden, done); `/running` (a card per project with a run on, any type). `/projects` redirects to `/` | — |
+| Every project, projects by type, and every run at once | `/` — All projects, the homepage: every research, plan and build project as one list; a sidebar page per type — `/research`, `/plans`, `/builds` (up next, recently finished, hidden, done); `/running` (a card per project with a run on, any type). `/projects` redirects to `/` | — |
+| Deploys — a codebase's two standing projects, **Pre-deploy** and **Post-deploy**, where its audit and every run's out-of-scope findings file; the record of each audited deploy (`DEP-n`), answered by the operator — it went out, or it didn't; a deploy that went out is inspected by one read-only session and gets release notes of everything it shipped; what it leaves open in Post-deploy holds the next audit | `/deploys` | `jreproduce`, `jdeploy-inspect`, `jrelease-notes` (the audit itself is the codebase's own skill) |
 | Backlog — what there is to do, written down before it has a type: a title and an overview, copied out to talk through in any chat, then promoted to a new research, plan or build project | `/backlog` | `jpromote` |
 | Research projects (mode `research`) — a brief, one research question per ticket, each worked read-only into a findings document with sources; an outcome the operator chose | `/research`; a research project's **Run research** and **Produce outcome** buttons; a research node in a graph | `to-jresearch`, `jresearch` |
 | Graphs — large work cut into builds, one per capability, handed research → plan → builds; every cut named with its reason; stacked builds; each build reviewed whole by its own run's final review (graphs take no new review nodes). **Run graph** starts each build when the one before it has shipped and stops only where a cut says to; the codebase's **decision register** holds what the operator decided about risk and scoping | `/graphs`; a Plan project's **Ticket plan** tab; a build's integration-branch card; Codebase settings → Decision register | `jplan-to-jtickets` |
@@ -92,7 +93,7 @@ then on.
 
 ```
 jsuite/
-├── jsuite              # the launcher (start/stop/status/logs/open/setup/sandbox)
+├── jsuite              # the launcher (start/stop/status/logs/open/setup/sandbox/stub)
 ├── Caddyfile           # edge routing config (runs in Docker; OrbStack does TLS)
 ├── docker-compose.yml
 ├── www/                # static index page (https://jsuite.local)
@@ -328,6 +329,13 @@ Always include the scheme: `https://jticket.local`.
                           # run THIS checkout's jTicket on a port from 43100, over a
                           # copy of the live .data, engines off, git/gh writes and
                           # herdr sessions refused outside --repos (for worktrees)
+./jsuite stub new [<name>] [<flags>]
+                          # jStub's wizard: ask the name, the folder, Nuxt UI and the
+                          # port block, then make a new app from stub/ in its own repo,
+                          # start it, run its gate, commit it and run its jticket-setup
+./jsuite stub test [--keep] [--only <suites>]
+                          # make a throwaway app in ~/code/jstub-test, check it, remove it
+                          # (`./jsuite stub` alone lists new's flags)
 ```
 
 State lives beside the script: `logs/<app>.log`, `run/<app>.pid`.

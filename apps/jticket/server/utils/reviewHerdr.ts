@@ -150,7 +150,7 @@ export function reviewerPrompt(review: Review, n: number, priorDocs: string[] = 
     ...(review.consensus && !arch
       ? [
           'Stay in scope: judge the diff against what it set out to do (its tickets, the slice report, the commit messages) — defects in that work, and anything that breaks the build, the tests or existing behaviour, are in scope; ' +
-            'pre-existing debt, unrelated refactors, style you would have chosen differently and nice-to-haves are not. Mark every finding `scope: in` or `scope: out`; out-of-scope findings are filed as follow-ups in a separate project, never fixed in this run.',
+            'pre-existing debt, unrelated refactors, style you would have chosen differently and nice-to-haves are not. Mark every finding `scope: in` or `scope: out`; out-of-scope findings are filed into the standing Pre-deploy or Post-deploy project of this codebase, never fixed in this run.',
         ]
       : []),
     'Work unattended: do not stop to ask questions — if no spec turns up, carry on without one and say so.',
