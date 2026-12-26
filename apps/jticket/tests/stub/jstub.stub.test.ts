@@ -316,7 +316,8 @@ describe.runIf(!!level && !start)('start — the app container starts alone', ()
 
   it('the wizard starts the `app` container, and nothing else', () => {
     expect(made?.exit, 'no app made').toBe(0)
-    expect(made!.output).toContain('\n→ app container: docker compose up -d --wait --wait-timeout 300 --no-deps app\n')
+    // Through the app's own runner, which holds the compose call (TICK-1923).
+    expect(made!.output).toContain(`\n→ app container: ./${made!.name} up --app-only\n`)
     // Compose's own list of the project's containers, stopped ones included: `app` and no other.
     const ps = spawnSync('docker', ['compose', 'ps', '-a', '--format', '{{.Service}}'], { cwd: made!.dir, encoding: 'utf8' })
     expect(ps.status, ps.stderr).toBe(0)

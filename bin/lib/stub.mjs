@@ -503,11 +503,13 @@ export function writeSteps({ stubDir, files, target, name, base, overrides }, ma
 
 /**
  * The start step's commands, in order, each with the name a failure reports.
- * Run from the app's folder. With `appOnly`, the `app` container is started
- * alone after the install and `env` — compose's `--no-deps`, so no database,
- * no Caddy and no seed — for a smoke test of suites that only exec into it
- * (jStub's own test, at its light level). Its step has a name of its own, so a
- * run continued without it still starts the whole stack.
+ * Run from the app's folder, and every one after the install is the app's own
+ * runner's: the wizard holds no compose service name or flag of the stub's
+ * (TICK-1923). With `appOnly`, the `app` container is started alone after the
+ * install and `env` — the runner's `up --app-only`, so no database, no Caddy
+ * and no seed — for a smoke test of suites that only exec into it (jStub's
+ * own test, at its light level). Its step has a name of its own, so a run
+ * continued without it still starts the whole stack.
  */
 export function startSteps(name, { appOnly = false } = {}) {
   const runner = `./${name}`
@@ -515,7 +517,7 @@ export function startSteps(name, { appOnly = false } = {}) {
     { step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] },
     { step: 'env', cmd: runner, args: ['env'] },
     ...(appOnly
-      ? [{ step: 'app container', cmd: 'docker', args: ['compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--no-deps', 'app'] }]
+      ? [{ step: 'app container', cmd: runner, args: ['up', '--app-only'] }]
       : [
           { step: 'up', cmd: runner, args: ['up'] },
           { step: 'migrate and seed', cmd: runner, args: ['db-seed'] },

@@ -52,8 +52,8 @@
 // For jStub's own test, which reads the wizard's commit rather than making
 // one: --smoke <suites> runs only those suites of the app's sweep as the smoke
 // test (none: no sweep), and --start-app-only starts the `app` container alone
-// in place of the whole stack, for a smoke test of suites that need no
-// database. Usage lists the two under a heading of their own, and the commit's
+// in place of the whole stack (the runner's `up --app-only`), for a smoke test
+// of suites that need no database. Usage lists the two under a heading of their own, and the commit's
 // message says which smoke test ran: a person's app takes the whole gate.
 // It refuses before the copy when Docker is not OrbStack; --no-start stops
 // after the copy, and skips that check. The first free block is one no

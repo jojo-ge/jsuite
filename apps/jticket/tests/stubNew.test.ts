@@ -1228,8 +1228,21 @@ exit \${FAKE_DOCKER_STATUS:-0}
       { step: 'migrate and seed', cmd: './brain', args: ['db-seed'] },
     ])
     expect(startSteps('brain', { appOnly: true }).slice(2)).toEqual([
-      { step: 'app container', cmd: 'docker', args: ['compose', 'up', '-d', '--wait', '--wait-timeout', '300', '--no-deps', 'app'] },
+      { step: 'app container', cmd: './brain', args: ['up', '--app-only'] },
     ])
+  })
+
+  // TICK-1923: how the stub starts a stack is the stub's to know. The wizard calls docker for nothing but its OrbStack question.
+  it('starts through the app\'s own runner at every step after the install, the app-only start included', () => {
+    for (const steps of [startSteps('brain'), startSteps('brain', { appOnly: true })])
+      expect(steps.slice(1).map(({ cmd }) => cmd)).toEqual(steps.slice(1).map(() => './brain'))
+    // The runner the wizard copies takes the flag, and holds the compose call itself.
+    expect(readFileSync(join(ROOT, 'stub', 'bin', 'up.ts'), 'utf8')).toMatch(/args\[0\] === '--app-only'/)
+    expect(readFileSync(join(ROOT, 'stub', 'bin', 'lib', 'main-stack.ts'), 'utf8')).toMatch(/'--no-deps', 'app'\]/)
+    for (const file of ['bin/stub.mjs', 'bin/lib/stub.mjs']) {
+      const code = readFileSync(join(ROOT, file), 'utf8').split('\n').filter((line) => !line.trimStart().startsWith('//') && !line.trimStart().startsWith('*')).join('\n')
+      expect(code, file).not.toMatch(/'compose'|--no-deps|--wait\b/)
+    }
   })
 
   it('after the copy and .env, installs frozen, runs env, up and db-seed through the app’s runner, then the gate, and ends with its addresses', async () => {
@@ -1446,8 +1459,9 @@ exit \${FAKE_DOCKER_STATUS:-0}
       const res = await wizard([...ARGS(target), '--smoke', 'check,unit', '--start-app-only'], f)
       expect(res.code, res.stderr).toBe(0)
       const real = execFileSync('realpath', [target], { encoding: 'utf8' }).trim()
-      expect(pnpmCalls(f)).toEqual([...STARTED(real).slice(0, 2), SMOKE(real, '--only unit,check')])
-      expect(f.calls().filter((c) => c.startsWith('docker|'))).toEqual(['docker|info --format {{.OperatingSystem}}', 'docker|compose up -d --wait --wait-timeout 300 --no-deps app'])
+      // The app-only start goes through the app's runner, like every other start step: the wizard asks docker only what it is.
+      expect(pnpmCalls(f)).toEqual([...STARTED(real).slice(0, 2), `${real}|env|exec tsx ${real}/bin/up.ts --app-only`, SMOKE(real, '--only unit,check')])
+      expect(f.calls().filter((c) => c.startsWith('docker|'))).toEqual(['docker|info --format {{.OperatingSystem}}'])
       expect(res.stdout).toContain('brain\'s app container is running alone: no database, no Caddy, no seed.')
       expect(commits(target)).toHaveLength(1)
       // The commit names the narrower smoke test, and that the whole gate has not run on it (TICK-1922).

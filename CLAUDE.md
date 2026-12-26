@@ -184,8 +184,9 @@ another.
   `check`, `unit` and `fe` only exec into it and need no database, so for
   those suites the test runs `jsuite stub new --smoke <them>
   --start-app-only`, whose start is the app's `pnpm install
-  --frozen-lockfile`, `./<app> env` and `docker compose up -d --wait
-  --no-deps app`: no database, no test database, no Caddy, no seed.
+  --frozen-lockfile`, `./<app> env` and `./<app> up --app-only` (the
+  runner's own `docker compose up -d --wait --no-deps app`, so the wizard
+  holds no compose call): no database, no test database, no Caddy, no seed.
   `be` and `e2e` reach the test database (`db-test`; `e2e` from a host dev
   server Playwright boots), so asking for either starts the whole stack
   through the wizard, as the full level does.
