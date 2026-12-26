@@ -22,6 +22,12 @@ http://stubapp.local {
 # this network, on its own app port; compose hands Caddy where each one
 # listens (bin/lib/slot.ts, `slotUpstreams`). The label's wildcard already
 # claims every wt<n> name. A slot's name answers only while this stack is up.
+#
+# One block a slot, written out: the list of slots is `SLOT_NUMBERS` in
+# bin/lib/slot.ts, and bin/lib/__tests__/stack-files.test.ts fails when these
+# blocks, or the SLOT_<n>_UPSTREAM lines of docker-compose.yml's `caddy`
+# service, are not one for each number there. So another slot is a number
+# there, a block here and a line there, and the spec says which is missing.
 http://wt1.stubapp.local {
 	reverse_proxy {$SLOT_1_UPSTREAM}
 }

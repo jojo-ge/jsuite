@@ -241,13 +241,12 @@ export const FLEET_SANDBOX_DIR = join(SLOT_DIR, '.worktrees', FLEET_SANDBOX_BRAN
 export const FLEET_STATE_ARGV = ['node_modules/.bin/tsx', 'bin/fleet.ts', 'state'] as const
 export const FLEET_LOCKS_ARGV = ['node', 'bin/fleet-locks.mjs'] as const
 /**
- * How long jTicket's server waits for each (server/utils/fleet.ts's
- * `STATE_TIMEOUT_MS`, fleetLocks.ts's `LOCKS_TIMEOUT_MS`; stubTest.test.ts
- * holds them in step): a command slower than this fails on the Fleet page,
- * so it fails here.
+ * How long jTicket's server waits for each: its own two values, which it and
+ * this test both take from the contract modules, never restated. A command
+ * slower than this fails on the Fleet page, so it fails here.
  */
-export const FLEET_STATE_TIMEOUT_MS = 20_000
-export const FLEET_LOCKS_TIMEOUT_MS = 10_000
+export { FLEET_STATE_TIMEOUT_MS } from '../../app/utils/fleet'
+export { FLEET_LOCKS_TIMEOUT_MS } from '../../app/utils/fleetLocks'
 
 /** Cutting the sandbox in slot 1, as a ticket's session in the slot would: `wt-create`, run from inside the slot. */
 export function fleetSteps(name: string): Step[] {

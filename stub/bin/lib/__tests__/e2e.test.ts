@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { environmentEnv } from '../app.js'
@@ -141,4 +142,30 @@ describe('playwright.config.ts', () => {
     expect(code).toMatch(/hostE2eDatabase\(stackContext\(/)
     expect(code).not.toMatch(/readAppFile|environmentEnv|\.env['"]|bin\/lib\/app\.js/)
   })
+
+  // A raw `PW_PORT=<port> pnpm test:e2e` from a shell that exported `.env`:
+  // its DATABASE_URL_TEST is the backend suite's database. The fixtures and
+  // global setup read that variable, so the config sets it to the database it
+  // hands the dev server, or the specs seed one database and read another.
+  // The import loads @playwright/test cold, so it gets a longer allowance.
+  it('names one database for the dev server, the fixtures and global setup, whatever the shell exported', async () => {
+    const saved = { ...process.env }
+    const shell = 'postgresql://shell:shell@localhost:1/the_backend_suites'
+    try {
+      process.env.PW_PORT = '4000'
+      delete process.env.PW_DATABASE_URL
+      process.env.DATABASE_URL_TEST = shell
+      const { webServer } = (await import('../../../playwright.config')).default as { webServer: { env: Record<string, string> } }
+      expect(webServer.env.DATABASE_URL).toMatch(/_test_e2e$/)
+      expect(process.env.DATABASE_URL_TEST).toBe(webServer.env.DATABASE_URL)
+      expect([webServer.env.NUXT_DATABASE_URL, webServer.env.DATABASE_URL_TEST]).toEqual([webServer.env.DATABASE_URL, webServer.env.DATABASE_URL])
+    }
+    finally {
+      for (const key of Object.keys(process.env)) {
+        if (!(key in saved))
+          delete process.env[key]
+      }
+      Object.assign(process.env, saved)
+    }
+  }, 30_000)
 })

@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import process from 'node:process'
 
 export const WORKSPACE_FILE = 'pnpm-workspace.yaml'
 
@@ -28,8 +29,12 @@ export interface HostInstallCommand {
  * (Fleet runs `slot` with stdin closed) pnpm would abort
  * (ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY) or wait on the question for
  * good, so the purge is confirmed in the arguments and stdin is kept from it.
+ *
+ * Whether there is a terminal is this function's to find, from its own stdin:
+ * a caller asks and passes nothing. `terminal` is for a spec, and for an
+ * install that hands none on whatever the shell has.
  */
-export function hostInstallCommand(dir: string, { terminal }: { terminal: boolean }): HostInstallCommand {
+export function hostInstallCommand(dir: string, { terminal = !!process.stdin.isTTY }: { terminal?: boolean } = {}): HostInstallCommand {
   const args = ['install', '--frozen-lockfile']
   if (!terminal)
     args.push('--config.confirm-modules-purge=false')

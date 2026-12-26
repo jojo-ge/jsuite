@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkoutEnvironment, devLogFile, devPidFile, devServerEnv, parseSlotDirName, slotDir, slotProblem, slotStateDir, slotUpstreams, slotUpstreamVar } from '../slot.js'
 import { GIT_STATUS_ARGS, GIT_SUBJECT_ARGS, orphanHome, parseGitStatus, PS_ARGS, readEnvironments, servicesByProject, VOLUME_ARGS } from '../slot-status.js'
+import { SANDBOX_ENV_MARK } from '../wt.js'
 
 describe('slot names and paths', () => {
   it('reads a slot from its directory name, and nothing else as one', () => {
@@ -135,6 +136,7 @@ describe('readEnvironments', () => {
     fs.writeFileSync(path.join(root, 'app.json'), JSON.stringify({ name: 'notes', portBase: 23400 }))
     fs.mkdirSync(slotDir(root, 1), { recursive: true })
     fs.mkdirSync(path.join(slotDir(root, 3), '.worktrees', 'tick-4'), { recursive: true })
+    fs.writeFileSync(path.join(slotDir(root, 3), '.worktrees', 'tick-4', '.env'), `${SANDBOX_ENV_MARK}\n`)
     // Every probe waits at the gate, so only what was started before any answer is listed when it opens.
     let open!: () => void
     const gate = new Promise<void>((resolve) => {

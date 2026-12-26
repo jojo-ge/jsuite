@@ -8,11 +8,17 @@ import { portsFor } from './app.js'
  * project `<app>-slot-<n>`) and its own `nuxt dev` on the host, on the slot's
  * app port. The main stack's Caddy routes `wt<n>.<app>.local` to that port.
  *
- * Everything here is pure. `bin/slot.ts` does the running, and
- * `bin/lib/slot-status.ts` the reading.
+ * Everything here is pure. `bin/slot.ts` parses the command,
+ * `bin/lib/slot-ops.ts` does the running, and `bin/lib/slot-status.ts` the
+ * reading.
  */
 
-/** The slots: every environment but the main stack. */
+/**
+ * The slots: every environment but the main stack. This is the list. Two
+ * files write one entry a slot out by hand: the Caddyfile's `wt<n>` site
+ * blocks and docker-compose.yml's `SLOT_<n>_UPSTREAM` lines.
+ * `__tests__/stack-files.test.ts` fails when either differs from it.
+ */
 export const SLOT_NUMBERS = [1, 2, 3, 4] as const
 
 /** A slot's compose file. It sits in every checkout, so a slot runs the one its own branch holds. */

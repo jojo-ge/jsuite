@@ -6,7 +6,9 @@
  * projects starting `stubapp-wt-` are touched, and of those only this
  * checkout's (a directory-less one is the slot git's worktree record names,
  * else the main checkout's): another checkout's sandboxes, the slots and
- * another app's projects are never removed. It asks first in a terminal;
+ * another app's projects are never removed. Nor is a directory under
+ * `.worktrees/` that `wt-create` did not make (bin/lib/sandbox-mark.ts): it
+ * is named in a line and left as it is. It asks first in a terminal;
  * `--yes` skips the question, and with no terminal it is required.
  */
 import process from 'node:process'

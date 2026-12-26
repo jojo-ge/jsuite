@@ -9,7 +9,7 @@
  * the docker client in a process group of its own, its output passed through as
  * it comes, and, when it goes silent, the group stopped and what it left in the
  * `app` container killed by its tag (suite-tag.ts). The verdict is `hungLine`,
- * and the exit code `HUNG_EXIT`.
+ * which `parseHungLine` reads back, and the exit code `HUNG_EXIT`.
  *
  * The idle limit is `SUITE_IDLE_MIN` minutes, 10 by default. The timer starts at
  * the step's spawn, so a run that queued for a lock spends none of it there.
@@ -20,7 +20,7 @@ import process from 'node:process'
 import { appExecArgs, suiteTagVarFor } from './docker.js'
 import { spawnWatched } from './idle-watchdog.js'
 import { killTaggedInApp } from './suite-tag.js'
-import { bold, cyan, fail, gray, info, step, warn } from './ui.js'
+import { bold, cyan, fail, formatElapsed, gray, info, step, stripAnsi, warn } from './ui.js'
 
 /** The environment variable that sets the idle limit, in minutes. */
 export const SUITE_IDLE_ENV = 'SUITE_IDLE_MIN'
@@ -48,24 +48,6 @@ export function suiteIdleMs(env: NodeJS.ProcessEnv): number {
   if (!Number.isFinite(minutes) || minutes <= 0 || minutes > MAX_SUITE_IDLE_MIN)
     throw new Error(`${SUITE_IDLE_ENV} must be a number of minutes above 0 and at most ${MAX_SUITE_IDLE_MIN}, not "${raw}".`)
   return Math.round(minutes * 60_000)
-}
-
-const ANSI = /\x1B\[[0-9;]*[A-Z]/gi
-
-/** Pure. `text` without its terminal colour codes. */
-export function stripAnsi(text: string): string {
-  return text.replace(ANSI, '')
-}
-
-/** Pure. A duration as the verdict prints it: `999ms`, `12.3s`, `12m34s`. */
-export function formatElapsed(ms: number): string {
-  if (ms < 1000)
-    return `${ms}ms`
-  if (ms < 60_000)
-    return `${(ms / 1000).toFixed(1)}s`
-  // Whole seconds first, so 1m59.6s reads 2m00s and never 1m60s.
-  const seconds = Math.round(ms / 1000)
-  return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`
 }
 
 /**
@@ -116,9 +98,27 @@ export interface HungSuite {
   idleMs: number
 }
 
-/** Pure. The words that follow a hung suite's name in its verdict. */
+/** Pure. The words that follow a hung suite's name in its verdict. `parseHungLine` reads them back: reword the two together. */
 export function hungLine(hung: HungSuite): string {
   return `hung after ${hung.after}: it printed nothing for ${formatElapsed(hung.idleMs)} and was killed`
+}
+
+// The verdict as `runWatchedInApp` prints it: `ui.fail`'s cross, the suite, then `hungLine`.
+const HUNG_LINE = /^\s*[×✖✘] (\S+) hung after (.+): it printed nothing for \S+ and was killed\s*$/
+
+/**
+ * Pure. The last hung verdict in a run's output, colour codes or none: the
+ * suite it names and where it had got to (`HungSuite.after`). Null when the
+ * output holds no such line.
+ */
+export function parseHungLine(output: string): { suite: string, after: string } | null {
+  const lines = stripAnsi(output).split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const match = HUNG_LINE.exec(lines[i]!)
+    if (match)
+      return { suite: match[1]!, after: match[2]! }
+  }
+  return null
 }
 
 /** How `runWatchedInApp` runs a step and names it when it hangs. */

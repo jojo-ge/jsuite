@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseEnv } from '../env-text.js'
-import { baseBranchName, isSandboxProject, mergedCandidates, ownSandboxProjects, parseWorktreeList, sandboxEnvText, sandboxSlugOf, slugify } from '../wt.js'
+import { baseBranchName, isSandboxEnvText, isSandboxProject, mergedCandidates, ownSandboxProjects, parseWorktreeList, SANDBOX_ENV_MARK, sandboxEnvText, sandboxSlugOf, slugify } from '../wt.js'
 
 const app = { name: 'brain', portBase: 21000 }
 
@@ -56,6 +56,14 @@ describe('sandboxEnvText', () => {
     expect(env.APP_URL).toBe('')
     expect(Object.entries(env).filter(([k, v]) => k.startsWith('PORT_') && v !== '')).toEqual([])
     expect(text).not.toMatch(/localhost|:210\d\d/)
+  })
+
+  it('starts with the mark that wt-create made the directory, which a home\'s .env never carries', () => {
+    expect(sandboxEnvText(home, app, 0).split('\n')[0]).toBe(`${SANDBOX_ENV_MARK} from its home's. A sandbox publishes`)
+    expect(isSandboxEnvText(sandboxEnvText(home, app, 0))).toBe(true)
+    expect(isSandboxEnvText(sandboxEnvText('', app, 3))).toBe(true)
+    for (const other of [home, '', `\n${SANDBOX_ENV_MARK}\n`, `SOME_SECRET=abc\n${SANDBOX_ENV_MARK}\n`])
+      expect(isSandboxEnvText(other), other).toBe(false)
   })
 })
 
