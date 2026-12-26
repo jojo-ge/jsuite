@@ -21,10 +21,13 @@ import { GUIDE_FILE, guideSources } from './worktree-guide.js'
  *
  * Each call replaces what it owns, or finds what is there, so a second run
  * leaves one codebase, one TODO project and the guide, record and rules the
- * repo holds now. It owns only what the repo defines: an operator's own
- * verification rules are kept, and the verify ceiling — the operator's, in
- * Codebase settings — is never sent, so it stays what they set (the full gate
- * until they set one). It never reads or writes the decision register.
+ * repo holds now. It owns only what the repo defines. Of the verification
+ * rules, those are the ones whose id starts `<app>-`: a rule under that prefix
+ * that the repo no longer defines is removed, so an operator names a rule of
+ * their own any other way (Codebase settings names one `codebase-<n>`), and it
+ * is kept. The verify ceiling — the operator's, in Codebase settings — is
+ * never sent, so it stays what they set (the full gate until they set one).
+ * It never reads or writes the decision register.
  *
  * `setupCalls` reads the repo and builds the calls; `runSetup` sends them.
  * Neither knows where jTicket is: the command passes `JTICKET_URL`, else
@@ -95,17 +98,27 @@ export interface SetupCall {
   /**
    * Read the codebase `repo` first (`GET /api/repos`), and send the body with
    * its `verificationRules` laid over the ones jTicket holds there
-   * (`mergeVerificationRules`), so a rule the operator added stays.
+   * (`mergeVerificationRules`, for the app named `app`), so a rule the
+   * operator added stays.
    */
-  mergeRules?: { repo: string }
+  mergeRules?: { repo: string, app: string }
 }
 
-/** The codebase's rules with each of `owned` in place of the one of its id, and the owned ones it lacks after them: setup replaces only its own. */
-export function mergeVerificationRules(current: readonly VerificationRule[], owned: readonly VerificationRule[]): VerificationRule[] {
+/**
+ * The codebase's rules as setup leaves them for the app named `app`. Setup
+ * owns every rule whose id starts `<app>-`: the ids are built from the app's
+ * name, which has no hyphen, so no other app's rule and no rule Codebase
+ * settings names (`codebase-<n>`) starts so. Each of `owned` takes the place
+ * of the one of its id, the owned ones the codebase lacks go after the rest,
+ * and a rule under the prefix that is not in `owned` — one setup defined
+ * before and no longer does — is dropped. Every other rule is the operator's
+ * and stays where it is.
+ */
+export function mergeVerificationRules(current: readonly VerificationRule[], owned: readonly VerificationRule[], app: string): VerificationRule[] {
   const ours = new Map(owned.map(rule => [rule.id, rule]))
-  const merged = current.map(rule => ours.get(rule.id) ?? rule)
-  const held = new Set(current.map(rule => rule.id))
-  return [...merged, ...owned.filter(rule => !held.has(rule.id))]
+  const kept = current.filter(rule => ours.has(rule.id) || !rule.id.startsWith(`${app}-`))
+  const held = new Set(kept.map(rule => rule.id))
+  return [...kept.map(rule => ours.get(rule.id) ?? rule), ...owned.filter(rule => !held.has(rule.id))]
 }
 
 /**
@@ -155,7 +168,7 @@ export function setupCalls(root: string): SetupCall[] {
       method: 'PATCH',
       path: `/api/repos?path=${repo}`,
       body: { verificationRules: verificationRules(name) },
-      mergeRules: { repo: root },
+      mergeRules: { repo: root, app: name },
     },
     { step: 'TODO project', method: 'POST', path: '/api/projects/todo', body: { repo: root } },
   ]
@@ -212,8 +225,9 @@ export async function runSetup(base: string, calls: SetupCall[], fetchFn: Fetch 
     let body = call.body
     if (call.mergeRules) {
       const { repos } = (await send(call.step, 'GET', '/api/repos') ?? {}) as { repos?: { path?: string, verificationRules?: VerificationRule[] }[] }
-      const known = (repos ?? []).find(row => row.path === call.mergeRules!.repo)
-      body = { ...body, verificationRules: mergeVerificationRules(known?.verificationRules ?? [], body.verificationRules as VerificationRule[]) }
+      const { repo, app } = call.mergeRules
+      const known = (repos ?? []).find(row => row.path === repo)
+      body = { ...body, verificationRules: mergeVerificationRules(known?.verificationRules ?? [], body.verificationRules as VerificationRule[], app) }
     }
     answers[call.step] = await send(call.step, call.method, call.path, body)
   }

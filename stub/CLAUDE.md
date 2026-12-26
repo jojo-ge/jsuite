@@ -168,8 +168,8 @@ verified, saves the Fleet record (`bin/fleet.ts` and `bin/fleet-locks.mjs`,
 called with `tsx` and `node` directly, with the modules they import as
 sources), registers four verification rules built from the app's name (so
 Analytics counts `./stubapp check`, `test-*` and `verification-sweep` runs)
-in place of their earlier copies, keeping any rule the operator added, and gets
-the TODO project. It never sends the verify ceiling: that is the operator's,
+in place of every rule whose id starts `stubapp-`, keeping any other rule, the
+operator's, and gets the TODO project. It never sends the verify ceiling: that is the operator's,
 in Codebase settings, and the full gate until they set one. Every step
 replaces or finds what it owns, so run it again after the guide or the Fleet
 adapter changes; jTicket marks the guide or the record stale until you do. It

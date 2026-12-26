@@ -119,7 +119,7 @@ describe('setupCalls, on the app itself', () => {
 
   it('registers the four rules built from app.json\'s name over the codebase\'s own, and never sends the verify ceiling', () => {
     expect(byStep['verification rules']!.body).toEqual({ verificationRules: verificationRules(app) })
-    expect(byStep['verification rules']!.mergeRules).toEqual({ repo: root })
+    expect(byStep['verification rules']!.mergeRules).toEqual({ repo: root, app })
   })
 
   it('never reads or writes the decision register', () => {
@@ -157,16 +157,32 @@ describe('mergeVerificationRules', () => {
   const ours = verificationRules('brain')
 
   it('is the app\'s rules alone for a codebase with none', () => {
-    expect(mergeVerificationRules([], ours)).toEqual(ours)
+    expect(mergeVerificationRules([], ours, 'brain')).toEqual(ours)
   })
 
   it('keeps the operator\'s rules, in their place, and adds the app\'s after them', () => {
-    expect(mergeVerificationRules([mine], ours)).toEqual([mine, ...ours])
+    expect(mergeVerificationRules([mine], ours, 'brain')).toEqual([mine, ...ours])
   })
 
   it('replaces an earlier copy of an app rule where it stands, and adds none twice', () => {
     const old = { ...ours[1]!, pattern: 'old' }
-    expect(mergeVerificationRules([old, mine], ours)).toEqual([ours[1], mine, ours[0], ours[2], ours[3]])
+    expect(mergeVerificationRules([old, mine], ours, 'brain')).toEqual([ours[1], mine, ours[0], ours[2], ours[3]])
+  })
+
+  it('removes a rule setup defined before and no longer does: one under the app\'s prefix that is not among today\'s', () => {
+    const dropped: VerificationRule = { id: 'brain-old', category: 'test', pattern: 'brain\\s+old' }
+    const renamed: VerificationRule = { id: 'brain-test-suites', category: 'test', pattern: 'brain\\s+test-' }
+    expect(mergeVerificationRules([dropped, mine, renamed], ours, 'brain')).toEqual([mine, ...ours])
+  })
+
+  it('takes only its own app\'s prefix: another app\'s rules, Codebase settings\' own and a name that only starts alike stay', () => {
+    const theirs: VerificationRule[] = [
+      { id: 'notes-check', category: 'guards', pattern: 'notes\\s+check' },
+      { id: 'codebase-1', category: 'test', pattern: 'make\\s+test' },
+      { id: 'brainy-check', category: 'guards', pattern: 'brainy\\s+check' },
+      { id: 'brain', category: 'test', pattern: 'brain\\.sh' },
+    ]
+    expect(mergeVerificationRules(theirs, ours, 'brain')).toEqual([...theirs, ...ours])
   })
 })
 
@@ -282,14 +298,18 @@ describe('runSetup, run again over an operator\'s settings', () => {
   it('keeps a rule the operator added and the light ceiling they set, and replaces only the app\'s own rules', async () => {
     const mine = operatorRule
     const stale = { ...verificationRules(app)[0]!, pattern: 'an older pattern' }
-    const codebase: { verificationRules: VerificationRule[], verifyCeiling?: 'light' } = { verificationRules: [stale, mine], verifyCeiling: 'light' }
+    // A rule an earlier setup defined under the app's prefix, which today's no longer does.
+    const gone: VerificationRule = { id: `${app}-old`, category: 'test', pattern: 'an old command' }
+    const codebase: { verificationRules: VerificationRule[], verifyCeiling?: 'light' } = { verificationRules: [stale, gone, mine], verifyCeiling: 'light' }
     const { sent, fetchFn } = jticketHolding(codebase)
 
     const answers = await runSetup('http://localhost:43100', setupCalls(root), fetchFn)
 
     expect(sent).toEqual(['POST /api/repos', 'PUT /api/repos/worktree', 'PUT /api/fleet/record', 'GET /api/repos', 'PATCH /api/repos', 'POST /api/projects/todo'])
     expect(codebase.verifyCeiling).toBe('light')
-    expect(codebase.verificationRules).toEqual(mergeVerificationRules([stale, mine], verificationRules(app)))
+    // The operator's rule and the four current ones: the earlier copy replaced where it stood, the old rule gone.
+    const [sweep, ...rest] = verificationRules(app)
+    expect(codebase.verificationRules).toEqual([sweep, mine, ...rest])
     expect(answers['verification rules']).toEqual({ verificationRules: codebase.verificationRules, verifyCeiling: 'light' })
 
     // And a second run changes nothing.
