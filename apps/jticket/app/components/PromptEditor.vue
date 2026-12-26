@@ -106,6 +106,9 @@ const sampleVars = computed<PromptVars>(() => ({
   monitorUrl: monitorApiUrl('MON-3'),
   monitorsUrl: monitorsApiUrl(props.project?.repoPath || props.project?.repo || props.codebase?.path || '~/code/checkout'),
   connectVars: connectVarsText(props.project?.vars),
+  deployKey: 'DEP-4',
+  deployUrl: deployApiUrl('DEP-4'),
+  deployWindow: '3f2a91c..b7d04e2',
 }))
 
 // What this kind fires today, at this scope — the draft if you've typed one,

@@ -22,7 +22,14 @@ describe('project type wording', () => {
   })
 
   it('keeps the other modes their own names', () => {
-    expect(['todo', 'predeploy'].map(projectTypeLabel)).toEqual(['TODO list', 'Predeploy'])
+    expect(['todo', 'predeploy'].map((m) => projectTypeLabel(m))).toEqual(['TODO list', 'Audit board'])
+  })
+
+  it('names a standing project by what it stands for, not as a build', () => {
+    expect(projectTypeLabel({ mode: 'standard', standing: 'predeploy' })).toBe('Pre-deploy')
+    expect(projectTypeLabel({ mode: 'standard', standing: 'postdeploy' })).toBe('Post-deploy')
+    expect(projectTypeNoun({ mode: 'standard', standing: 'postdeploy' })).toBe('post-deploy')
+    expect(projectTypeLabel({ mode: 'standard', standing: null })).toBe('Build')
   })
 
   it('reads a retired architect project as Build', () => {

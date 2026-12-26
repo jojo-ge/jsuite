@@ -18,9 +18,40 @@ http://stubapp.local {
 	reverse_proxy {$APP_UPSTREAM}
 }
 
+# The slots (`./stubapp slot`): each runs its `nuxt dev` on the host, not in
+# this network, on its own app port; compose hands Caddy where each one
+# listens (bin/lib/slot.ts, `slotUpstreams`). The label's wildcard already
+# claims every wt<n> name. A slot's name answers only while this stack is up.
+#
+# One block a slot, written out: the list of slots is `SLOT_NUMBERS` in
+# bin/lib/slot.ts, and bin/lib/__tests__/stack-files.test.ts fails when these
+# blocks, or the SLOT_<n>_UPSTREAM lines of docker-compose.yml's `caddy`
+# service, are not one for each number there. So another slot is a number
+# there, a block here and a line there, and the spec says which is missing.
+http://wt1.stubapp.local {
+	reverse_proxy {$SLOT_1_UPSTREAM}
+}
+
+http://wt2.stubapp.local {
+	reverse_proxy {$SLOT_2_UPSTREAM}
+}
+
+http://wt3.stubapp.local {
+	reverse_proxy {$SLOT_3_UPSTREAM}
+}
+
+http://wt4.stubapp.local {
+	reverse_proxy {$SLOT_4_UPSTREAM}
+}
+
 # ── The app's own site blocks ────────────────────────────────────────────────
 # An address the app adds is a name under stubapp.local, such as
 # staff.stubapp.local, so the label already claims it. Its site block goes
-# between these two lines.
+# between these two lines. In a slot the same address is a name under the
+# slot's, staff.wt1.stubapp.local: one more block for each slot it answers in,
+# each proxied to that slot's upstream, such as {$SLOT_1_UPSTREAM}. OrbStack
+# gives each name a trusted certificate of its own, and the dev server accepts
+# every name under its environment's host (bin/lib/app.ts, `allowedHostsFor`),
+# so a site block is all an address takes.
 
 # ── End of the app's own site blocks ─────────────────────────────────────────

@@ -32,7 +32,8 @@
  *   order by one session, each on its own hand-off (project-level; not a ticket)
  * - `plan` — a frontier ticket of a plan project
  * - `todo` — a todo-list ticket's grilling
- * - `predeploy` — a pre-deploy bug reproduction
+ * - `predeploy` — a reproduction: a ticket labelled `reproduce` (or any
+ *   ticket of an older predeploy project), proved as a failing test, never fixed
  * - `research` — a research project's ticket: /jresearch, read-only in the main
  *   checkout — one findings document, no branch, no PR
  * - `research:outcome` — a research project's Produce outcome: one session,
@@ -58,6 +59,9 @@
  *   session proposes them, or writes one's recipe (codebase-level; no project)
  * - `monitor:run` — one run of a monitor, reported into the run's own project
  *   (codebase-level: the project is the run's record, not an override layer)
+ * - `deploy:inspect` / `deploy:notes` — a deploy marked as gone out: one session
+ *   inspects it against its due post-deploy tickets, another writes its
+ *   release notes (codebase-level; no project layer)
  */
 export const PROMPT_KINDS = [
   'standard:local',
@@ -82,6 +86,8 @@ export const PROMPT_KINDS = [
   'monitor:discover',
   'monitor:setup',
   'monitor:run',
+  'deploy:inspect',
+  'deploy:notes',
 ] as const
 export type PromptKind = (typeof PROMPT_KINDS)[number]
 

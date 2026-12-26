@@ -7,9 +7,8 @@
  * The slot's lock (`acquireHostLock`) is for `check`: lint and typecheck keep
  * about one core busy, so each slot may run one. Whose lock it is follows the
  * caller's StackContext's `environment` (docker.ts), the one place that says
- * which environment a checkout is. Only environment 0, the main stack, exists
- * today (`MAIN_ENVIRONMENT`), so every checkout takes slot 0's lock; once the
- * app has slots, a slot's checkout will take its own slot's lock.
+ * which environment a checkout is: the main checkout takes slot 0's lock, and
+ * a run inside slot n's checkout (`.worktrees/slot-<n>`) takes slot n's.
  * `verification-sweep --light` takes it too, and it alone: `check` and
  * filtered specs, never a whole suite.
  *
@@ -76,6 +75,12 @@ export interface HostLockOptions {
 }
 
 export const hasFlock = (): boolean => spawnSync('sh', ['-c', 'command -v flock'], { stdio: 'ignore' }).status === 0
+/**
+ * The arguments of the `flock` helper that holds or waits for `file`.
+ * bin/fleet-locks.mjs finds every run by this command line in `ps`, and
+ * fleet-locks.test.ts holds its pattern to these.
+ */
+export const flockArgs = (file: string): string[] => ['-x', file, 'sh', '-c', 'echo LOCKED; exec cat']
 const ago = (ms: number): string => ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`
 
 function holderLine(file: string, name: string): string {
@@ -88,7 +93,7 @@ function holderLine(file: string, name: string): string {
 
 function viaFlock(file: string, onWait: () => void): Promise<() => void> {
   return new Promise((resolve, reject) => {
-    const child = spawn('flock', ['-x', file, 'sh', '-c', 'echo LOCKED; exec cat'], { stdio: ['pipe', 'pipe', 'inherit'] })
+    const child = spawn('flock', flockArgs(file), { stdio: ['pipe', 'pipe', 'inherit'] })
     const timer = setTimeout(onWait, 300)
     child.once('error', reject)
     child.once('exit', code => reject(new Error(`flock exited with ${code} before locking ${file}`)))

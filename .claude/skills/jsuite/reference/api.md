@@ -24,6 +24,8 @@ jt projects [repo=...] | jt project KEY
 jt queue PROJECT [orchestrator=N]       auto-loop queue as orchestrator N sees it
 jt claim PROJECT KEY [orchestrator=N]   orchestrator claim; exit 75 while the budget is full
 jt prs [projectId= ticket= status= repo=]
+jt flake REF file= test= reruns= [gate= kind= suite= error=@out.txt]   report a gate issue → GI-n
+jt flake fixed REF GI-n|file= test= [pr=]                              a listed issue fixed inline
 jt get|post|patch|put|delete PATH [JSON|@file.json|-]   raw call; body inline, from a file, or stdin
 ```
 
@@ -558,8 +560,16 @@ checkout; a refused call never re-run; a PR with no commit its base lacks
 closed as a no-op (`POST /api/prs/:id/merge` → `noop: true`) — which then runs
 the codebase's full gate once on the merged tip and reports back via
 `POST …/auto/merge-report {unmerged: [{pr, reason}], verify: {status:
-green|red|skipped, summary, tickets, failed}}` (`failed`: a red report's
-failing suites, by the gate's own names; jTicket stamps `verify.scope:
+green|red|skipped, summary, tickets, failed, flakes}}` (`failed`: a red report's
+failing suites, by the gate's own names; `flakes`: `[{file, test, kind,
+suite?, reruns, error}]` — what failed and passed when its file was rerun
+alone, up to three times; they become Gate health sightings with the sweep
+as source, once per sweep (`applyMergeReport`), a malformed one dropped and
+named in the answer's `flakes.dropped`, a green tip with flakes still green,
+and the journal's `merge-reported` event carries `flakes`, the count; every
+form of the tip check — full, light, failed suites, a gate sweep, a graph's
+merge-down — states the reruns, the list and that the sweep fixes nothing
+(`sweepFlakeRule`), and names the codebase's known flakes; jTicket stamps `verify.scope:
 full|light|failed` — only a run plan's sweeps can be narrower than full, see
 run plans below; a PR it couldn't land pauses the loop;
 a red tip's fix tickets, labelled `auto-loop:tip-red`, are fixed before the
@@ -948,6 +958,33 @@ until dismissed), the project's Overview (brief, instruction, outcomes) and
 **Docs** tab (the findings), and in a graph a `research` node whose briefing
 carries `project.research` (see Graphs).
 
+## Deploys
+
+A codebase's two standing projects and the record of each audited deploy
+(`app/utils/deploys.ts`, `server/utils/deploys.ts`; page `/deploys`).
+
+| Call | What it does |
+| --- | --- |
+| `POST /api/projects/standing {repo}` | Get-or-create the codebase's **Pre-deploy** and **Post-deploy** projects → `{predeploy, postdeploy, created}` (201 when it made one). Builds (`mode: standard`) marked `standing`; never done, never retyped |
+| `GET /api/deploys?repo=` | The page's snapshot: `projects` (each counted: `open`, `reproduce`, `hitl`, `due`, `waiting`), `deploys` newest first, `pending`, `live`, `gate: {open, blocker}`, `fold` |
+| `POST /api/deploys {repo, head, base?, …}` | **The audit's door** — open the record before sweeping. `base` defaults to the last deploy that went out. 409 with `data.failed`: `unanswered` (the last one has no answer) or `due` (`data.tickets` still open from a deploy that went out). 400 for no head, no base on a first deploy, an empty window |
+| `GET /api/deploys/:key` | One record with `counts`, `filed` (the audit's pre-deploy tickets) and `dueTickets` |
+| `PATCH /api/deploys/:key {verdict?, summary?, reportDoc?, gateUrl?, tickets?, addTickets?, head?, base?}` | What the audit writes back. The window moves only while unanswered |
+| `POST /api/deploys/:key/mark {deployed, head?, note?, inspect?, notes?}` | **The answer.** `true`: Post-deploy's open tickets become `due`, and the inspection and release-notes sessions start (unless `inspect: false` / `notes: false`) → `{deploy, due, openPredeploy, inspection: {started, why}, releaseNotes: {started, why}}`. `false`: nothing due. Only the newest record is answered again (409) |
+| `GET /api/deploys/:key/changes` | The release notes' raw material: `commits`, `prs` (each with its `project` and `tickets`), `direct`, `commitCount`, `stat`, `problem`, `ghError` |
+| `POST` / `DELETE /api/deploys/:key/inspection` | Re-run or cancel the inspection (`deploy:inspect`, skill `jdeploy-inspect`) |
+| `POST /api/deploys/:key/inspection/report {status?, live?, summary?, checks}` | The inspection's report; `checks: [{ticket, result: held\|failed\|skipped, note}]` |
+| `POST` / `DELETE /api/deploys/:key/release-notes` | Re-run or cancel the release notes (`deploy:notes`, skill `jrelease-notes`) |
+| `POST /api/deploys/:key/release-notes/report {doc, summary?}` | The notes are written: `doc` is the DOC-n, tagged `release-notes` |
+| `DELETE /api/deploys/:key` | Drop a record; tickets and docs stay |
+| `GET` / `POST /api/deploys/fold-in` (`?repo=` / `{repo, projects?}`) | Dry run / fold open audit boards (mode `predeploy`) into Pre-deploy and `… follow ups` builds into Post-deploy; each emptied project is marked done |
+
+A **due** ticket is one that was open in Post-deploy when a deploy was marked
+as gone out. It holds the next audit until it is closed or moved out of
+Post-deploy; a ticket filed after the mark waits for the next deploy. A ticket
+labelled `reproduce` hands off with `/jreproduce` and is never taken by a run.
+`POST /api/projects {mode: "predeploy"}` is a 400.
+
 ## Monitors
 
 A **monitor** is a per-codebase record (`store.monitors`, key `MON-n`): a
@@ -1146,6 +1183,120 @@ sampler `server/plugins/fleetLocks.ts`.
   commands longest-held first.
 
 `GET /api/repos` rows carry `fleet` and `fleetStanding: {state, changed}`.
+
+The lock reading — holder, queue, live, and the history above — is shown on
+**Gate health**'s machine lock section (`/gate-health#locks`,
+`FleetLocks.vue`); the Fleet page sums it up in one line that links there,
+and its old `/fleet?locks=1` link redirects there.
+
+## Gate health
+
+What is wrong with a codebase's gates — `test`, `e2e`, `lint`, `typecheck`,
+`guards`, `build` — and how each is running. The page is `/gate-health`
+(sidebar under Ops, badged with the unsolved count; nothing else is pushed —
+no notification, no automatic ticket). Rules `app/utils/gateIssues.ts`
+(register, fingerprint, status, load reading, hand-off text),
+`app/utils/gateFigures.ts` (figures, waste, late catches, lock join, derived
+issues), `app/utils/gateCauses.ts` (causes read off a failed run's output);
+server `server/utils/gateIssues.ts`, `gateFigures.ts`, `gateLoad.ts`. State:
+`store.gateIssues` (key `GI-n`), `store.gatePasses` — machine-local, never
+synced.
+
+**The register** follows the retro backlog's pattern: an entry per
+fingerprint, a sighting per occurrence, a status read and never stored.
+Kinds: `flake`, `timeout`, `infra` (reported), `failing` (a monitor only),
+`never-green`, `recurring-cause`, `caught-late` (derived). Fingerprint: a test
+by its file and name (`test:<file>::<name>`, any checkout's prefix and
+`:line:col` taken off, so a flake and a timeout of one test share an entry);
+an infra failure by gate, suite and its error's first line with numbers,
+paths and quoted values taken out (two errors differing only by a port share
+one). A sighting keeps `at`, `kind`, `source` (`session`, `sweep`,
+`monitor`, `shell`), ticket, project, monitor run, reruns, command, scope, a
+≤2000-char error excerpt and the machine's **load** — `{scope, lock:
+held|queued|free, agents}`, read by the server (`machineLoad`, each part
+bounded to 1.5 s, an unknown part left empty, never refusing). Statuses:
+`open`, `filed` (its ticket open), `fixed` (its ticket finished, a session
+reported it fixed, or — derived — its figure back under the line),
+`dismissed`; `open` and `filed` are **unsolved**, the sidebar's number. A
+sighting after a fix reopens it (`cameBack`), history and old ticket kept;
+a dismissed one gains sightings and stays dismissed. **Load reading**
+(`loadReading`): `under-load`, `fails-alone` or `unclear`, thresholds in
+`LOAD_THRESHOLDS`. The list sorts unsolved first, then sightings in the last
+14 days, then total reruns.
+
+- `GET /api/gate-health?repo=|project=` → `{repo, issues, counts: {open,
+  filed, fixed, dismissed, unsolved}, lastPass, thresholds: {load,
+  derived}}` — unsolved only unless `&all=1`, or `&status=`; `&counts=1`
+  answers `{repo, counts}`; unless `&figures=0` the figures ride along
+  (`&days=7|14|30`, default 14).
+- `GET /api/gate-health/figures?repo=&days=` → `{gates: [{gate, runs,
+  passed, failed, unknown, redRate, medianMs, p90Ms, whole, filtered,
+  totalMinutes, tickets, minutesPerTicket, wasted: {count, minutes,
+  byReason, runs}, lateCatches: {red, sweeps, items}, causes: [{kind, id,
+  failures, sessions, files, example, lastSeen}]}], runs (the last 50,
+  newest first: an agent's run with the lock it held, or a lock run no
+  session accounts for, `source: lock`), sessions: {read, missing}, sweeps,
+  thresholds}`. Runs are the verification runs of the codebase's ledgered
+  sessions (transcript first, the digest once it is gone; the codebase's
+  verification rules decide the gate); a whole or filtered run is the
+  classifier's word. **Wasted**: the same command again after a pass with
+  no edit between, or a whole test/e2e suite in an auto run's ticket
+  session — never a rerun after a failure. **Late catches**: merge sweeps
+  red on the gate over sweeps that checked the tip, from the journal's
+  `merge-reported` events. **Lock join** (`matchLockRuns`): the same
+  directory tree, overlapping time (30 s slack), nearest start wins; one
+  process's nested locks read as one run (`collapseLockRuns`).
+- `POST /api/gate-health/issues {ticket|project|repo, kind?, gate?, file,
+  test?, suite?, error?, reruns?, command?, scope?, source?, monitorRun?,
+  at?, session?}` → `{issue, sighting, existed, duplicate, message}`; 400
+  (storing nothing) for no known codebase, an unknown kind or gate, a flake
+  with no file, `failing` or `at` from anyone but a monitor. A monitor's
+  transcript sighting is dated `at` and keyed by `session` — the same
+  session and test again adds nothing. `jt flake`.
+- `POST /api/gate-health/issues/fixed {issue?: GI-n | ticket|project|repo
+  + file, test?; pr?, note?}` → `{fixed, already?, issue, message}` — one
+  matching nothing answers `fixed: false` and stores nothing; 409 for a
+  derived issue. `jt flake fixed`.
+- `PATCH /api/gate-health/issues/:id {dismissed}` — 409 while filed or
+  once fixed.
+- `POST /api/gate-health/issues/:id/ticket {project, agency?}` → `{issue,
+  ticket}` — a `bug` labelled `gate:issue` with the test, file, gate and
+  latest errors; 409 for a record-only, research or done project, while
+  filed, or once fixed.
+- `POST /api/gate-health/passes {project, runs: [{outcome:
+  passed|failed, failed?, ms?, note?}], summary?}` — a monitor run's pass
+  (3–5 runs, else 400; `project` must be a monitor run) → `{pass,
+  notSeen}`. A clean pass closes nothing: the unsolved test issues it did
+  not sight read "not seen in the last pass".
+
+**The retry rule** (`gateRetryRule`, one sentence on every ticket hand-off
+that ends in checks — the `/jimplement` kinds: a card's dispatch, Run
+selected, One session (said once at the batch's end), the jButton's and a
+run plan's tickets, review fix and red-tip fix tickets; after the template
+and the brief, before the variables note, so an override still carries it
+and the slash command stays first; a ticket's own replacing text that runs
+no `/jimplement` is left alone): rerun the failing test's file alone up to
+three times; a pass on a rerun is a flake — report it; still failing is a
+real failure — fix it inline, report no flake, and report it fixed when
+Gate health lists it. Each hand-off also names up to 10 known flakes (the
+unsolved test issues, most seen first; `knownFlakesFor`, carried as
+`knownFlakes` on `GET /api/repos` rows) and where to read the rest. A merge
+sweep reruns and reports but fixes nothing.
+
+**Derived issues** (`DERIVED_THRESHOLDS`, shown on the page): `never-green`
+— 5+ whole runs of a gate in 14 days, none green; `recurring-cause` — one
+lint rule or type error failing in 4+ sessions; `caught-late` — a gate red
+at 3+ merge sweeps. Evaluated every 10 minutes on the auto-loop plugin's
+capture tick (`evaluateDerivedGateIssues`), page open or not: they open when
+crossed, close when back under (a dismissal lapses with the recovery) and
+reopen on a later crossing with history kept. File as ticket and Dismiss
+work on them.
+
+**Watching on demand**: a monitor whose recipe reports to Gate health
+(`jmonitor-run`, its Gate health section) runs the suite 3 to 5 times — past
+the third only while waiting for a green run after a failing one — reads
+recent transcripts, posts each sighting with `source: monitor`, then the
+pass. What still fails at the fifth run is `failing`, not flaky.
 
 ## Review engine (`/api/reviews`)
 

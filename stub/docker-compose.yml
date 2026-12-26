@@ -94,6 +94,14 @@ services:
     environment:
       # The Caddyfile's upstream for the app: its container, inside this network.
       APP_UPSTREAM: app:3000
+      # Each slot's dev server, on the host at the slot's app port. The runner
+      # hands these over, worked out from app.json (bin/lib/slot.ts). One line
+      # a slot of `SLOT_NUMBERS` there, as the Caddyfile has one block a slot:
+      # bin/lib/__tests__/stack-files.test.ts fails when either falls behind.
+      SLOT_1_UPSTREAM: ${SLOT_1_UPSTREAM}
+      SLOT_2_UPSTREAM: ${SLOT_2_UPSTREAM}
+      SLOT_3_UPSTREAM: ${SLOT_3_UPSTREAM}
+      SLOT_4_UPSTREAM: ${SLOT_4_UPSTREAM}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

@@ -36,8 +36,25 @@ the directory you are in. `./stubapp` alone lists the commands. Scripts in
 |---|---|
 | Fill in `.env` for the main stack | `./stubapp env` |
 | Start the main stack (the app, its two databases, Caddy) | `./stubapp up` |
+| Start the main stack's `app` container alone, for `check`, `test-unit` and `test-fe`, which only exec into it | `./stubapp up --app-only` |
 | Stop it, data kept | `./stubapp slot down 0` |
+| Migrate the main stack's database, or drop, migrate and seed its dev database, with no `db-generate` (Fleet's main checkout buttons) | `./stubapp slot migrate 0`, `./stubapp slot seed 0` |
 | Remove it with its volumes | `./stubapp nuke` |
+| Every environment: branch, containers, dev server, address | `./stubapp slot list [--json]` |
+| The environments as jTicket's Fleet page reads them, with the actions valid now | `./stubapp fleet state` (jTicket calls `node_modules/.bin/tsx bin/fleet.ts state`) |
+| Run one of those actions, as Fleet's buttons do | `./stubapp fleet run <env> <action> '<params-json>'`: prints and runs the one `./stubapp slot …` command it stands for |
+| Register the app with jTicket: the codebase, the worktree guide, the Fleet record, the app's verification rules and the TODO project; safe to run again, and it keeps the operator's own rules and verify ceiling | `./stubapp jticket-setup` (`JTICKET_URL` names another jTicket, such as a sandbox) |
+| Make slot n (1 to 4) on a branch, then install, start, migrate, seed and serve it | `./stubapp slot create [n] [branch]` |
+| Start or stop a slot's stack and dev server | `./stubapp slot up <n>`, `./stubapp slot down <n>` |
+| A slot's host dev server alone | `./stubapp slot dev-start\|dev-stop\|dev-restart <n>` |
+| Sync, migrate, seed, switch the branch, destroy | `./stubapp slot sync\|migrate\|seed <n>`, `slot switch <n> <branch>`, `slot destroy <n>` |
+| Make a ticket's sandbox here (the main checkout or a slot) | `./stubapp wt-create <branch> [--from <ref>]` |
+| Make a pooled sandbox, detached, and switch it from inside | `./stubapp wt-create <name> --detach [--from <ref>]`, then `./stubapp wt-switch <branch> [--from <ref>]` |
+| Bring a sandbox's container install up to its lockfile | `./stubapp wt-sync`, inside the sandbox |
+| This checkout's sandboxes | `./stubapp wt-list [--json]` |
+| Remove one sandbox, in any state, from anywhere | `./stubapp slot destroy-sandbox <n> <slug> --yes --force` |
+| Remove every sandbox this checkout cut | `./stubapp wt-nuke [--yes]` |
+| The worktrees whose branch is merged into a base, and removing them | `./stubapp wt-merged <base> [<branch>] [--remove]` |
 | Unit tests (`test/unit/`, `bin/**/__tests__/`) | `./stubapp test-unit [spec] [vitest args]` |
 | Backend tests, on the test database | `./stubapp test-be [spec] [vitest args]` |
 | Frontend tests, in a Nuxt environment | `./stubapp test-fe [spec] [vitest args]` |
@@ -66,17 +83,194 @@ The Bash tool's shell is zsh on macOS, not bash on Linux.
 [bin/lib/app.ts](bin/lib/app.ts) works out every port, compose project,
 database name and `.local` host from those two. Environment n takes the ten
 ports from base + 10n: environment 0 is the main stack, and 1 to 4 are the
-slots. The app has the main stack only so far: `./stubapp slot up 0` and
-`./stubapp slot down 0`.
+slots. There is no slot dashboard: jTicket's Fleet page is where slots are
+watched.
+
+A slot is a second full checkout, for running another branch beside the main
+one. `./stubapp slot create [n] [branch]` makes slot n a git worktree at
+`.worktrees/slot-<n>/` and gives it:
+
+- a `.env` worked out for slot n from the main checkout's `.env`, secrets kept
+  (`https://wt<n>.stubapp.local`, its databases on `localhost` at base + 10n + 1
+  and + 2);
+- its own stack, [docker-compose.slot.yml](docker-compose.slot.yml), under the
+  compose project `stubapp-slot-<n>`: its database, its test database (named
+  after the app, as in the main stack) and a sleeping `app` container for the
+  runners and the database scripts;
+- `nuxt dev` on the host, on the slot's app port. Its pid file and log are in
+  `.worktrees/.slots/slot-<n>/`.
+
+The main stack's Caddy routes `https://wt<n>.stubapp.local` to that dev server
+([Caddyfile](Caddyfile)): the label's wildcard already claims the name, and
+there is no Caddy per slot. So a slot's name answers only while the main stack
+is up; from a shell, use `localhost:<base + 10n>`. Every `slot` command works
+on the main checkout's slots, from the main checkout or from inside a slot
+or a sandbox
+([bin/slot.ts](bin/slot.ts) parses the arguments,
+[bin/lib/slot-ops.ts](bin/lib/slot-ops.ts) does the work; paths and names in
+[bin/lib/slot.ts](bin/lib/slot.ts)). A command that starts or runs a stack
+refuses in one line when Docker is not OrbStack.
+
+**A checkout's environment is its path.** A runner in `.worktrees/slot-<n>/`
+works on slot n: its compose project, its databases and its locks
+([bin/lib/docker.ts](bin/lib/docker.ts), `checkoutStackContext`, the one place
+that decides it). Run the suites of a slot's branch from inside the slot.
+After a change to app.json, `./stubapp env <n>` inside slot n rewrites its
+`.env`. `nuke` refuses inside a slot: a slot goes with `slot destroy <n>`.
+
+**`slot list` is the one reader of the environments' state**
+([bin/lib/slot-status.ts](bin/lib/slot-status.ts), `readEnvironments`):
+each environment with the sandboxes cut in it, from one `docker ps` and one
+`docker volume ls`. `./stubapp slot list --json` prints it for other tooling,
+and `wt-list` prints its home's slice of the same read (`readSandboxes`).
+
+**jTicket's Fleet page reads the same state** through
+[bin/fleet.ts](bin/fleet.ts) `state`, which maps `readEnvironments` into
+jTicket's Fleet contract ([bin/lib/fleet.ts](bin/lib/fleet.ts)): the main
+checkout, the slots (a free one as a place to create), the sandboxes as their
+children, and only the actions valid now, each id named after the `slot`
+command it stands for. jTicket polls it every few seconds, so its record calls tsx directly,
+not `./stubapp`. Fleet's buttons call `bin/fleet.ts run <env> <action>
+<params-json>`, which reads the state again, refuses an environment or an
+action that is not in it now, checks the parameters against the action's,
+and runs the one `./stubapp slot …` command the action stands for
+(`fleetSlotCommand`), so Fleet can do nothing the terminal cannot. A destroy
+gets `--yes`, because jTicket has asked, and `--force` only when the force
+box was ticked, so `slot` still refuses uncommitted work.
 
 **Never `pnpm install` on the host inside a checkout another stack runs from.**
 The `app` container's `node_modules` rides on the same directory, and a host
-install replaces its Linux tree with a macOS one. `test-unit`, `test-be`,
+install replaces its Linux tree with a macOS one. A slot's host install, for its
+dev server, is `slot create`'s and `slot sync <n>`'s, with the arguments
+[bin/lib/host-install.ts](bin/lib/host-install.ts) gives a checkout nested below
+the main one: `sync` installs on the
+host and rebuilds the slot's container with a fresh `node_modules` volume. `test-unit`, `test-be`,
 `test-fe` and `check` stop before their first container step when the
 container's install is not the one `pnpm-lock.yaml` describes, and say what to
 run ([bin/lib/install-freshness.ts](bin/lib/install-freshness.ts)).
 
 **pnpm's settings are in [pnpm-workspace.yaml](pnpm-workspace.yaml), never in `.npmrc`.** pnpm 11 ignores them there without an error.
+
+## Sandboxes
+
+**The worktree guide, [docs/worktree-guide.md](docs/worktree-guide.md), is
+what every session that makes a worktree here follows**: the three forms,
+cheapest first, the one teardown, the check levels and the `slot_environment`
+project variable. jTicket serves it to its sessions. A change to the tooling it
+names goes into it in the same PR:
+[test/unit/worktree-guide.test.ts](test/unit/worktree-guide.test.ts) fails when
+it names a command, a subcommand, a flag or a `bin/` file that does not exist,
+or a source that is gone ([bin/lib/worktree-guide.ts](bin/lib/worktree-guide.ts)).
+
+**`./stubapp jticket-setup` is how jTicket learns the guide**, and everything
+else it needs ([bin/lib/jticket-setup.ts](bin/lib/jticket-setup.ts)): it
+registers the main checkout as a codebase, saves the guide with its sources as
+verified, saves the Fleet record (`bin/fleet.ts` and `bin/fleet-locks.mjs`,
+called with `tsx` and `node` directly, with the modules they import as
+sources), registers four verification rules built from the app's name (so
+Analytics counts `./stubapp check`, `test-*` and `verification-sweep` runs)
+in place of every rule whose id starts `stubapp-`, keeping any other rule, the
+operator's, and gets the TODO project. It never sends the verify ceiling: that is the operator's,
+in Codebase settings, and the full gate until they set one. Every step
+replaces or finds what it owns, so run it again after the guide or the Fleet
+adapter changes; jTicket marks the guide or the record stale until you do. It
+never touches jTicket's decision register. With jTicket not running it says
+so in one line and exits 1.
+
+A sandbox is a ticket's checkout: a git worktree where its session runs its
+checks, with a sleeping `app` container and its own test database, and no
+host port and no app server. `./stubapp wt-create <branch> [--from <ref>]`,
+run in the main checkout or in a slot (its home), makes it at
+`.worktrees/<slug>/` of that checkout and gives it:
+
+- the branch: checked out when it exists, else made from `--from`, else from
+  the home's default: in a slot, the slot's HEAD; in the main checkout, the
+  default branch, origin's (fetched) when the repo has an `origin` remote and
+  the local one (`init.defaultBranch`, else `main`, else `master`) when it has
+  none;
+- a `.env` from its home's, secrets kept, whose database URLs name its own test
+  database inside its compose network (`db-test:5432`) and which names no host
+  port and no address;
+- its own stack, [docker-compose.wt.yml](docker-compose.wt.yml), under the
+  compose project `stubapp-wt-<slug>`: its test database and the runners'
+  container. It publishes nothing, so any number run side by side.
+
+The slug is the branch made safe for a directory: `feat/Note-7_an-Export` is
+`feat-note-7-an-export`. [bin/lib/wt.ts](bin/lib/wt.ts) holds the names and
+paths, [bin/lib/sandbox.ts](bin/lib/sandbox.ts) the commands' work, and
+[bin/lib/stack-commands.ts](bin/lib/stack-commands.ts) what they share with
+`slot` and `nuke`: making a worktree, switching it, taking its stack down and
+removing it in any state are written there once, for slots and sandboxes both.
+
+**A directory under `.worktrees/` is a sandbox only when `wt-create` made
+it.** Its mark is the first line of the `.env` `wt-create` writes there
+([bin/lib/sandbox-mark.ts](bin/lib/sandbox-mark.ts)). A worktree put there
+any other way, with `git worktree add` or by another tool, is no sandbox, so
+a ticket's checkout is always made with `wt-create`. `wt-list` names such a
+directory in a line and `wt-nuke` leaves it; `slot destroy <n>` refuses while
+slot n holds one, `--force` or not, because removing the slot's checkout
+would take it; `wt-merged --remove` removes it as any other worktree. Only
+`slot destroy-sandbox <n> <slug> --yes --force` removes one, because it was
+given its name: that is how a sandbox left half-made, with no `.env` yet,
+still goes. The runners go by the path alone, so inside such a directory they
+aim at a stack that was never made.
+
+**Inside a sandbox, run its suites from it:** `./stubapp test-unit`,
+`test-be`, `test-fe` and `check` exec into its `app` container, on its own
+test database. A sandbox is its home's environment, so its whole suites and
+`check` take its home's locks and queue with it; a filtered run takes none.
+`test-e2e` runs in a sandbox too, on the host, on its home's host install
+and the sandbox's own test database
+([bin/lib/e2e-sandbox.ts](bin/lib/e2e-sandbox.ts) says how), so
+`verification-sweep --all` runs every suite from inside a sandbox. When the
+branch has moved `pnpm-lock.yaml`, or the home's install is stale, it runs
+from the sandbox's host mirror instead, `<home>/.worktrees/.host/<slug>/`: a
+copy of its working tree with a host install of the branch's own lockfile,
+which the sandbox's teardown removes with it. `env` and `nuke` refuse there.
+
+**A pooled sandbox**, for an orchestrator, is made once, detached, under a
+name: `./stubapp wt-create pool-1 --detach`. Inside it,
+`./stubapp wt-switch <branch> [--from <ref>]` (or `--detach <ref>`) moves it to
+the next ticket's branch; it refuses on uncommitted work. When the lockfile
+moved with the branch, the container's install follows it, and Nuxt's types
+are prepared either way.
+
+**A sandbox has no host install.** Its `node_modules` is the `app`
+container's, so never `pnpm install` on the host inside one. After the
+lockfile moves, `./stubapp wt-sync` inside the sandbox reinstalls the
+container; it asks nothing and needs no terminal. The runners stop on a stale
+install and name it.
+
+**One teardown, for a sandbox in any state:**
+`./stubapp slot destroy-sandbox <n> <slug> --yes --force`, where `<n>` is the
+slot it was cut in, 0 for the main checkout. It removes the stack with its
+volumes and image, the worktree, and its host mirror. That works when the directory is
+half-made, deleted by hand, unknown to git or locked, and when only Docker
+objects are left. It runs from anywhere in the app, inside the sandbox too,
+and then names the directory to `cd` to. The branch is kept. Without `--force`
+it refuses on uncommitted work; without `--yes` and with no terminal it
+refuses. A ticket's sandbox goes as soon as its PR is open. `slot destroy <n>`
+removes the sandboxes cut in the slot with it.
+
+**`wt-list` and `wt-nuke` work on this checkout's sandboxes:** the directories
+`wt-create` made under its `.worktrees/`, and the compose projects starting
+`stubapp-wt-` that are its own. A project no checkout has a directory for belongs to one only:
+the slot whose `.worktrees/<slug>` git's worktree list still names, else the
+main checkout. An app's name has no hyphen, so another app's projects never
+match. `wt-nuke` removes each with its uncommitted work and its host mirror,
+and any host mirror under `.worktrees/.host/` whose sandbox is gone;
+another checkout's sandboxes and the slots are never touched.
+
+**`wt-merged <base> [<branch>]` finds the leftovers a merge leaves:** every
+worktree of the repo whose branch `<base>` already contains, by a merge commit
+or a squash (merging it would change nothing), one directory a line, from
+anywhere in the repo. It never lists the main checkout, a slot, the worktree
+holding `<base>`'s branch, a detached worktree or a pooled sandbox, whatever
+it is on; a branch with no commits of its own (a fast-forward merge reads so
+too) only when `<branch>` names it. `--remove` removes each with its branch,
+asking nothing, uncommitted leftovers lost: a sandbox with its compose
+project, as `slot destroy-sandbox` does, any other worktree with
+`git worktree remove`.
 
 ## Verification
 
@@ -89,12 +283,22 @@ After every change to `bin/` or anything else the `unit` project covers:
 **One whole suite of the app at a time, and one `check` per slot.** A full
 `./stubapp test-be` or `./stubapp test-fe` takes the app's machine lock, then
 its slot's ([bin/lib/host-lock.ts](bin/lib/host-lock.ts)); `./stubapp check`
-takes only the slot's. Each queues behind the holder and prints who holds it.
+takes only the slot's. The slot is the checkout's: slot 0's in the main
+checkout, slot n's inside `.worktrees/slot-<n>/`. Each queues behind the holder and prints who holds it.
 The locks are named after the app, so two apps' suites run side by side. While
 a ticket is in progress, run filtered specs: a spec path, `-t` or `--changed`
 forwards to vitest and takes no lock
 ([bin/lib/vitest-args.ts](bin/lib/vitest-args.ts)). `STUBAPP_NO_HOST_LOCK=1`
 skips both locks, for CI.
+
+**`node bin/fleet-locks.mjs` prints the locks for jTicket's Fleet page**
+([bin/fleet-locks.mjs](bin/fleet-locks.mjs)): the machine lock and slot locks
+0 to 4, held or not, each with its holder and the runs waiting for it, read
+from `ps` and the locks' `.owner` files. It never takes a lock. It is plain
+node with no import from `bin/lib`, because jTicket runs it every few
+seconds; a change to the lock files' names or the flock helper's command line in
+[bin/lib/host-lock.ts](bin/lib/host-lock.ts) goes into it too, and
+`bin/lib/__tests__/fleet-locks.test.ts` fails until it does.
 
 **A run that takes no lock runs under a worker cap**
 ([bin/lib/vitest-workers.ts](bin/lib/vitest-workers.ts)): a filtered

@@ -130,7 +130,7 @@ const tabItems = computed(() =>
 // Where the back link and a delete lead: the project type's own page (Builds,
 // Plans, Predeploy, Research); a review's the Reviews board, a monitor run's the
 // Monitors page, the TODO list's the homepage — projectHome in ~/utils/projectPages.ts.
-const home = computed(() => projectHome(project.value?.mode))
+const home = computed(() => projectHome(project.value))
 // The backlog item this project was promoted from — the first wording of what it is for.
 const backlogSource = computed(() => projects.value.find((p) => !!p.promotedTo && p.promotedTo.projectId === project.value?.id) ?? null)
 // A research project's outcome instruction, rendered on its Overview tab.
@@ -179,11 +179,11 @@ const menuItems = computed(() => {
       { label: 'Edit project', icon: 'i-lucide-pencil', onSelect: () => openEditProject(p) },
       // Its type page's Hidden section — parks the project off Up next; nothing
       // about the project itself changes. Only a type page lists one.
-      ...(!isListedMode(p.mode)
+      ...(!isListedMode(p)
         ? []
         : [p.hidden
-            ? { label: `Unhide on ${typePageFor(p.mode)!.label}`, icon: 'i-lucide-eye', onSelect: () => updateProject(p.id, { hidden: false }) }
-            : { label: `Hide on ${typePageFor(p.mode)!.label}`, icon: 'i-lucide-eye-off', onSelect: () => updateProject(p.id, { hidden: true }) }]),
+            ? { label: `Unhide on ${typePageFor(p)!.label}`, icon: 'i-lucide-eye', onSelect: () => updateProject(p.id, { hidden: false }) }
+            : { label: `Hide on ${typePageFor(p)!.label}`, icon: 'i-lucide-eye-off', onSelect: () => updateProject(p.id, { hidden: true }) }]),
       // The Done mark comes off here; putting it on is the header's Mark done button.
       ...(p.doneAt ? [{ label: 'Reopen project', icon: 'i-lucide-rotate-ccw', onSelect: () => reopenProject(p) }] : []),
       ...branch,
@@ -327,8 +327,13 @@ async function removeProject() {
                   size="sm"
                   icon="i-lucide-bug"
                 >
-                  Predeploy
+                  {{ projectTypeLabel(project) }}
                 </UBadge>
+                <UTooltip v-else-if="project.standing" :text="STANDING_META[project.standing].blurb">
+                  <UBadge color="primary" variant="subtle" size="sm" :icon="STANDING_META[project.standing].icon">
+                    {{ projectTypeLabel(project) }} · standing
+                  </UBadge>
+                </UTooltip>
                 <UBadge
                   v-else-if="project.mode === 'prreview'"
                   color="primary"
@@ -392,7 +397,7 @@ async function removeProject() {
               <!-- Produce outcome — only on confirmation; while one is out, a badge with Cancel -->
               <ResearchOutcomeButton v-if="project.mode === 'research'" :project="project" :tickets="projectTickets" />
               <!-- The explicit Done mark — pressing it also launches the project's retro -->
-              <ProjectDoneButton v-if="project.mode !== 'todo' && project.mode !== 'monitor'" :project="project" :tickets="projectTickets" />
+              <ProjectDoneButton v-if="project.mode !== 'todo' && project.mode !== 'monitor' && !project.standing" :project="project" :tickets="projectTickets" />
               <UDropdownMenu :items="menuItems" :content="{ align: 'end' }">
                 <UButton
                   icon="i-lucide-ellipsis"
@@ -425,7 +430,10 @@ async function removeProject() {
         </ClientOnly>
 
         <!-- A build whose open tickets are mostly planning says so — a warning only, it holds nothing -->
-        <PlanningWarning v-if="project.mode === 'standard' && !project.share" :key="`planning-${project.id}`" :project="project" :tickets="projectTickets" />
+        <PlanningWarning v-if="project.mode === 'standard' && !project.share && !project.standing" :key="`planning-${project.id}`" :project="project" :tickets="projectTickets" />
+
+        <!-- One of the codebase's standing two: what it is for, and — on Post-deploy — what is due -->
+        <ProjectStandingStrip v-if="project.standing" :key="`standing-${project.id}`" :project="project" :tickets="projectTickets" />
 
         <!-- A monitor run: how it came out, and how its findings stand against the run before -->
         <ProjectMonitorRun v-if="project.mode === 'monitor'" :project="project" :tickets="projectTickets" />

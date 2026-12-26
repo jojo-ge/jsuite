@@ -1,0 +1,29 @@
+{
+  "dependencies": {
+    "@nuxt/ui": "^4.13.3"
+  },
+  "lines": [
+    {
+      "file": "nuxt.config.ts",
+      "drop": "import tailwindcss from '@tailwindcss/vite'"
+    },
+    {
+      "file": "nuxt.config.ts",
+      "drop": "    plugins: [tailwindcss()],"
+    },
+    {
+      "file": "nuxt.config.ts",
+      "after": "  modules: [",
+      "add": [
+        "    '@nuxt/ui',"
+      ]
+    },
+    {
+      "file": "layers/ui/app/assets/main.css",
+      "after": "@import \"tailwindcss\";",
+      "add": [
+        "@import \"@nuxt/ui\";"
+      ]
+    }
+  ]
+}

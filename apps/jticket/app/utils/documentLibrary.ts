@@ -66,6 +66,7 @@ export const DOCUMENT_KIND_META: Record<string, DocumentKindMeta> = {
   decision: { label: 'Decision', hint: 'Options weighed, or a decision record', icon: 'i-lucide-signpost', text: 'text-fuchsia-600 dark:text-fuchsia-400', bg: 'bg-fuchsia-500/15' },
   spec: { label: 'Spec', hint: 'What is to be built, and how', icon: 'i-lucide-clipboard-list', text: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-500/15' },
   proposal: { label: 'Proposal', hint: 'A plan put forward', icon: 'i-lucide-drafting-compass', text: 'text-orange-600 dark:text-orange-400', bg: 'bg-orange-500/15' },
+  'release-notes': { label: 'Release notes', hint: 'Everything one deploy sent out', icon: 'i-lucide-scroll-text', text: 'text-teal-600 dark:text-teal-400', bg: 'bg-teal-500/15' },
   'review-output': { label: 'Review output', hint: 'A reviewer, triage or consensus report', icon: 'i-lucide-scan-eye', text: 'text-violet-600 dark:text-violet-400', bg: 'bg-violet-500/15' },
   'review-brief': { label: 'Review brief', hint: 'What a review\'s reviewers read first', icon: 'i-lucide-file-search', text: 'text-indigo-600 dark:text-indigo-400', bg: 'bg-indigo-500/15' },
   'slice-report': { label: 'Slice report', hint: 'What a run plan had built before a step', icon: 'i-lucide-layers', text: 'text-cyan-600 dark:text-cyan-400', bg: 'bg-cyan-500/15' },

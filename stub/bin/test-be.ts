@@ -1,4 +1,6 @@
 #!/usr/bin/env -S pnpm exec tsx
+import fs from 'node:fs'
+import path from 'node:path'
 import process from 'node:process'
 import { activeStack } from './lib/docker.js'
 import { acquireSuiteLock } from './lib/host-lock.js'
@@ -13,13 +15,15 @@ banner('Backend Tests')
 
 const ctx = activeStack()
 
-// The specs run in the `app` container, which reaches the test database inside
-// the compose network: the URL is composed from the stack's POSTGRES_TEST_*,
-// never `.env`'s localhost one (bin/lib/stack.ts).
+// The test database is `DATABASE_URL_TEST`: the shell's, else the checkout's
+// `.env`, so no shell has to export it. The specs run in the `app` container, so
+// a URL on the stack's published port goes in as `db-test:5432`, and one the
+// container cannot reach is refused (bin/lib/stack.ts).
+const envFile = path.join(ctx.projectDir, '.env')
 let TEST_DB_URL: string
 let idleMs: number
 try {
-  TEST_DB_URL = containerTestDatabaseUrl(ctx.env)
+  TEST_DB_URL = containerTestDatabaseUrl(ctx.app, ctx.environment, process.env, fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '')
   idleMs = suiteIdleMs(process.env)
 }
 catch (err) {

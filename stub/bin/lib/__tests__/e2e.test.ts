@@ -4,7 +4,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { environmentEnv } from '../app.js'
-import { mainStackContext } from '../docker.js'
+import { checkoutStackContext } from '../docker.js'
 import { e2eDatabaseUrl, givenDatabase, hostE2eDatabase } from '../e2e.js'
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
@@ -23,7 +23,7 @@ describe('e2eDatabaseUrl', () => {
 })
 
 describe('hostE2eDatabase', () => {
-  const main = (app: { name: string, portBase: number }, envText: string) => mainStackContext('/code/app', app, envText, {})
+  const main = (app: { name: string, portBase: number }, envText: string) => checkoutStackContext('/code/app', app, envText, {})
 
   // The test database server of the main stack, as a process on the host
   // reaches it: localhost on the block's dbTest port (base + 2), as the
@@ -104,9 +104,31 @@ describe('bin/test-e2e', () => {
   })
 
   it('points the run at the app\'s E2E database and goes through the judged run', () => {
-    expect(code).toMatch(/hostE2eDatabase\(ctx\)/)
+    expect(code).toMatch(/hostE2eDatabase\(openTestDatabaseServer\(\)\)/)
+    expect(code).toMatch(/if \(!ctx\.sandbox\)\n\s+return ctx\n/)
     expect(code).toMatch(/runPlaywrightSuite\(\{/)
     expect(code).toMatch(/PW_DATABASE_URL: own\.url/)
+  })
+
+  // A sandbox publishes no port and has no host install: the run borrows its
+  // home's and reaches its test database through the relay (e2e-sandbox.ts),
+  // never refusing for being a sandbox.
+  it('runs in a sandbox on its home\'s install, through the relay to its test database', () => {
+    expect(code).toMatch(/borrowHomeDeps\(ctx\.projectDir, home\)/)
+    expect(code).toMatch(/withHostBinsOnPath\(process\.env\.PATH, home\)/)
+    expect(code).toMatch(/openDbRelay\(ctx, runDocker\)/)
+    expect(code).toMatch(/process\.on\('exit', relay\.close\)/)
+    expect(code).not.toMatch(/publishes no port/)
+  })
+
+  // A branch that moved the lockfile runs on a host install of its own, in
+  // the sandbox's mirror, and never stops for it.
+  it('runs from the sandbox\'s host mirror when the home\'s install is not the branch\'s', () => {
+    expect(code).toMatch(/prepareHostMirror\(ctx\.projectDir, mirror, /)
+    expect(code).toMatch(/const mirror = hostMirrorDir\(home, slug\)/)
+    expect(code).toMatch(/return \{ runDir: mirror, installDir: mirror \}/)
+    expect(code).toMatch(/runPlaywrightSuite\(\{\n\s+runDir,/)
+    expect(code).not.toMatch(/in a slot/)
   })
 })
 

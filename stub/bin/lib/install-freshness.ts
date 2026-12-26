@@ -1,7 +1,7 @@
 import type { StackContext } from './docker.js'
 import type { DockerRun } from './stack.js'
 import process from 'node:process'
-import { activeStack, composePrefix } from './docker.js'
+import { activeStack, composePrefix, MAIN_ENVIRONMENT } from './docker.js'
 import { runDocker } from './stack.js'
 import { fail, gray, info, success } from './ui.js'
 
@@ -68,20 +68,26 @@ export function judgeInstall(probe: InstallProbe): InstallVerdict {
 
 /**
  * The command that brings this checkout's container install up to its
- * lockfile. The main stack is the only environment so far: the reinstall runs
+ * lockfile. In a sandbox, `wt-sync`, run inside it: it reinstalls the `app`
+ * container, unattended, and the sandbox has no host install. In a slot, `slot sync <n>`, which installs on the host and
+ * rebuilds the slot's `app` container. In the main stack the reinstall runs
  * in its `app` container, then the container restarts so `nuxt dev` loads the
  * new install. The image installs from the store under /root, and in the
  * container pnpm picks /app/.pnpm-store, on the bind mount's filesystem; a
  * store change makes pnpm purge node_modules first, and without a TTY it asks
  * and aborts, so the purge is confirmed in the command.
  */
-export function syncCommand(ctx: Pick<StackContext, 'projectName'>): string {
+export function syncCommand(ctx: Pick<StackContext, 'projectName' | 'environment' | 'app' | 'sandbox'>): string {
+  if (ctx.sandbox)
+    return `\`./${ctx.app.name} wt-sync\`, from inside the sandbox`
+  if (ctx.environment !== MAIN_ENVIRONMENT)
+    return `\`./${ctx.app.name} slot sync ${ctx.environment}\``
   const compose = `docker compose -p ${ctx.projectName}`
   return `\`${compose} exec app pnpm install --frozen-lockfile --config.confirm-modules-purge=false\`, then \`${compose} restart app\` so \`nuxt dev\` loads the new install`
 }
 
 /** Null on a match; otherwise why the runner stops, and what to run. */
-export function installVerdictMessage(verdict: InstallVerdict, ctx: Pick<StackContext, 'projectName'>): string | null {
+export function installVerdictMessage(verdict: InstallVerdict, ctx: Pick<StackContext, 'projectName' | 'environment' | 'app' | 'sandbox'>): string | null {
   switch (verdict) {
     case 'match':
       return null

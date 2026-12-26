@@ -1,7 +1,9 @@
 <script setup lang="ts">
-// Predeploy — predeploy projects, on the layout every type page shares (ProjectTypePage.vue).
+// The old Predeploy type page: a codebase's audit files into its standing
+// Pre-deploy project now, and Deploys is where that lives (~/utils/deploys.ts).
+definePageMeta({ redirect: '/deploys' })
 </script>
 
 <template>
-  <ProjectTypePage mode="predeploy" />
+  <div />
 </template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The Fleet page's lock view, the body of its Test locks modal: what the codebase's verification locks are
+// The lock view — Gate health's machine lock section (GateHealthLock.vue; the Fleet page's lock line leads there): what the codebase's verification locks are
 // doing right now — who holds each, on which step, for how long, who waits —
 // and, below, what the history says about how long runs take, how much they
 // vary and how long they wait. The live part comes with the fleet snapshot

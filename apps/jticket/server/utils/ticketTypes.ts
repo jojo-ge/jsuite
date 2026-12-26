@@ -43,6 +43,8 @@ const WAYFINDER_LABEL = /^wayfinder:(research|prototype|grilling|task)$/
 // this module stays import-free.
 export function defaultTicketType(labels: readonly string[], projectMode?: string | null): TicketType {
   if (labels.includes('review:finding')) return 'bug'
+  // A reproduction (app/utils/deploys.ts REPRODUCE_LABEL) is a suspected bug.
+  if (labels.includes('reproduce')) return 'bug'
   if (projectMode === 'predeploy') return 'bug'
   if (projectMode === 'prreview') return 'verification'
   if (projectMode === 'research') return 'research'

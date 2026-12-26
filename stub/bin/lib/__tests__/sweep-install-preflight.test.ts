@@ -19,6 +19,7 @@ import { SUITES } from '../verification-sweep.js'
 const main: StackContext = {
   app: { name: 'brain', portBase: 21000 },
   environment: 0,
+  sandbox: null,
   projectName: 'brain',
   projectDir: '/code/brain',
   compose: ['compose', '-p', 'brain', '-f', '/code/brain/docker-compose.yml', '--project-directory', '/code/brain'],

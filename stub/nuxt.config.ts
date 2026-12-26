@@ -48,8 +48,9 @@ export default defineNuxtConfig({
       },
     },
     server: {
-      // The dev server is reached through Caddy on the checkout's own host:
-      // the host of the URL `.env` names as APP_URL.
+      // The dev server is reached through Caddy on the checkout's own host,
+      // the host of the URL `.env` names as APP_URL, and on any name under it
+      // (the Caddyfile's own site blocks).
       allowedHosts: allowedHostsFor(process.env.APP_URL),
     },
   },

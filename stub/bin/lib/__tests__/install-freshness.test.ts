@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mainStackContext } from '../docker.js'
+import { checkoutStackContext } from '../docker.js'
 import { assertInstallMatchesLockfile, INSTALLED_LOCKFILE, installRefusal, installVerdictMessage, judgeInstall, LOCKFILE, parseProbe, PROBE_SCRIPT, syncCommand } from '../install-freshness.js'
 import { symbols } from '../ui.js'
 
@@ -26,7 +26,7 @@ importers:
 `
 
 // The main stack of an app named `brain`, checked out at /code/brain.
-const MAIN: StackContext = mainStackContext('/code/brain', { name: 'brain', portBase: 21000 }, '', {})
+const MAIN: StackContext = checkoutStackContext('/code/brain', { name: 'brain', portBase: 21000 }, '', {})
 
 describe('the probe, run by node in a checkout', () => {
   let dir: string
@@ -131,6 +131,20 @@ describe('installVerdictMessage', () => {
 
   it('names the missing lockfile', () => {
     expect(installVerdictMessage('no-lockfile', MAIN)).toContain(`no ${LOCKFILE}`)
+  })
+  it('names the slot\'s own sync inside a slot', () => {
+    const slot = checkoutStackContext('/code/brain/.worktrees/slot-3', { name: 'brain', portBase: 21000 }, '', {})
+    expect(syncCommand(slot)).toBe('`./brain slot sync 3`')
+    expect(installVerdictMessage('mismatch', slot)).toContain('`./brain slot sync 3`')
+    expect(syncCommand(MAIN)).toContain('docker compose -p brain exec app pnpm install')
+  })
+
+  it('names wt-sync, run inside the sandbox, in a sandbox: a slot\'s too, whose own sync is the slot\'s', () => {
+    for (const dir of ['/code/brain/.worktrees/tick-4', '/code/brain/.worktrees/slot-3/.worktrees/tick-4']) {
+      const sandbox = checkoutStackContext(dir, { name: 'brain', portBase: 21000 }, '', {})
+      expect(syncCommand(sandbox), dir).toBe('`./brain wt-sync`, from inside the sandbox')
+      expect(installVerdictMessage('mismatch', sandbox), dir).toContain('Stopped before the run; nothing was synced. Run `./brain wt-sync`')
+    }
   })
 })
 

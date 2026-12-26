@@ -29,6 +29,8 @@ interface FakeDocker {
   leftover?: string
   /** `docker rm`'s exit status. */
   rmStatus?: number
+  /** The exit status of `docker compose … <subcommand>`, by subcommand: `up`, `down`. */
+  composeStatus?: Record<string, number>
 }
 
 function repoWith(docker: FakeDocker, { portBase = 25600, files = {} }: { portBase?: number, files?: Record<string, string> } = {}): Repo {
@@ -56,6 +58,7 @@ function repoWith(docker: FakeDocker, { portBase = 25600, files = {} }: { portBa
     'fi',
     `[ "$1" = ps ] && echo '${docker.leftover ?? ''}'`,
     `[ "$1" = rm ] && exit ${docker.rmStatus ?? 0}`,
+    ...Object.entries(docker.composeStatus ?? {}).map(([sub, status]) => `[ "$1" = compose ] && case " $* " in *" ${sub} "*) exit ${status};; esac`),
     'exit 0',
   ].join('\n'))
   fs.chmodSync(path.join(fakes, 'docker'), 0o755)
@@ -135,6 +138,50 @@ describe('up', () => {
   }, 20_000)
 })
 
+describe('up --app-only', () => {
+  it('starts the app container of the app\'s own project alone, on the block\'s ports, and waits for no page', async () => {
+    // Nothing listens on the app's port: a run that waited for the page would never end.
+    const repo = repoWith({ os: 'OrbStack' })
+    const result = await run(repo, 'up', ['--app-only'])
+    expect(result.status, result.stderr).toBe(0)
+    // No database, no test database, no Caddy: compose starts the one service, with no dependency.
+    expect(calls(repo)).toEqual([
+      'info --format {{.OperatingSystem}}',
+      `compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} up -d --wait --wait-timeout 300 --no-deps app`,
+    ])
+    expect(fs.readFileSync(repo.envLog, 'utf8').trim()).toBe('PORT_APP=25600 PORT_DB=25601 PORT_DB_TEST=25602')
+    expect(result.stdout).toContain('brain\'s app container is up, alone.')
+    expect(result.stdout).not.toContain('Waiting for the app')
+  })
+
+  it('refuses in one line, and starts nothing, when Docker is not OrbStack', async () => {
+    const repo = repoWith({ os: 'Docker Desktop' })
+    const result = await run(repo, 'up', ['--app-only'])
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe('')
+    expect(result.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^up: Docker here is "Docker Desktop", not OrbStack\./)])
+    expect(calls(repo)).toEqual(['info --format {{.OperatingSystem}}'])
+  })
+
+  it('a failed compose step is refused by stack-commands\' run, with compose\'s status', async () => {
+    const repo = repoWith({ os: 'OrbStack', composeStatus: { up: 3 } })
+    const result = await run(repo, 'up', ['--app-only'])
+    expect(result.status).toBe(3)
+    expect(result.stderr.trim().split('\n')).toEqual([`up: \`docker compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} up -d --wait --wait-timeout 300 --no-deps app\` exited 3.`])
+    expect(result.stdout).not.toContain('is up, alone')
+  })
+
+  it('refuses any other argument with exit 2, and runs nothing', async () => {
+    for (const args of [['--all'], ['--app-only', '--all'], ['0']]) {
+      const repo = repoWith({ os: 'OrbStack' })
+      const result = await run(repo, 'up', args)
+      expect(result.status, args.join(' ')).toBe(2)
+      expect(result.stderr.trim().split('\n')).toEqual([`up: takes no arguments but --app-only; got ${args.join(' ')}.`])
+      expect(calls(repo)).toEqual([])
+    }
+  })
+})
+
 describe('up when Docker is not OrbStack', () => {
   for (const [label, command, args] of [['up', 'up', []], ['slot up 0', 'slot', ['up', '0']]] as const) {
     it(`${label} exits non-zero with one line that says why, and starts nothing`, async () => {
@@ -184,9 +231,9 @@ describe('a bad app.json', () => {
 })
 
 describe('slot', () => {
-  it('has only the main stack, environment 0, so far', async () => {
+  it('refuses in one line, and runs nothing, for a slot not made yet or a number that is no environment', async () => {
     const repo = repoWith({ os: 'OrbStack' })
-    for (const args of [['up', '1'], ['up', '5'], ['up', 'x'], ['up'], ['down', '0', '1'], ['nope']]) {
+    for (const args of [['up', '1'], ['down', '4'], ['up', '5'], ['up', 'x'], ['up'], ['down', '0', '1'], ['migrate', '1'], ['seed', '3'], ['seed', '0', '1'], ['nope']]) {
       const result = await run(repo, 'slot', args)
       expect(result.status, args.join(' ')).toBe(2)
       expect(result.stderr.trim().split('\n'), args.join(' ')).toHaveLength(1)
@@ -198,6 +245,26 @@ describe('slot', () => {
     const repo = repoWith({ os: 'OrbStack' })
     expect((await run(repo, 'slot', ['down', '0'])).status).toBe(0)
     expect(calls(repo)).toEqual([`compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} stop`])
+  })
+
+  it('migrates the main stack\'s database with migrate 0, and seeds it with seed 0 by dropping, migrating and seeding', async () => {
+    const repo = repoWith({ os: 'OrbStack' })
+    expect((await run(repo, 'slot', ['migrate', '0'])).status).toBe(0)
+    expect((await run(repo, 'slot', ['seed', '0'])).status).toBe(0)
+    const exec = `compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} exec`
+    const inApp = calls(repo).filter(c => c !== 'info --format {{.OperatingSystem}}')
+    expect(inApp.every(c => c.startsWith(exec) && c.includes(' app pnpm exec tsx server/database/')), inApp.join('\n')).toBe(true)
+    expect(inApp.map(c => c.split('server/database/')[1])).toEqual(['migrate-cli.ts', 'drop-all.ts', 'migrate-cli.ts', 'seed.ts'])
+  })
+
+  it('refuses migrate 0 and seed 0 when Docker is not OrbStack, and runs nothing in the app', async () => {
+    const repo = repoWith({ os: 'Docker Desktop' })
+    for (const command of ['migrate', 'seed']) {
+      const result = await run(repo, 'slot', [command, '0'])
+      expect(result.status, command).toBe(1)
+      expect(result.stderr.trim().split('\n')).toEqual([expect.stringMatching(new RegExp(`^slot ${command}: Docker here is "Docker Desktop", not OrbStack\\.`))])
+    }
+    expect(calls(repo).filter(c => c.startsWith('compose'))).toEqual([])
   })
 })
 
@@ -218,9 +285,10 @@ describe('nuke', () => {
     const removed = repoWith({ os: 'OrbStack', leftover: 'c1' })
     expect((await run(removed, 'nuke', ['--yes'])).status).toBe(0)
     expect(calls(removed)).toContain('rm -f c1')
-    const stuck = repoWith({ os: 'OrbStack', leftover: 'c1', rmStatus: 1 })
+    const stuck = repoWith({ os: 'OrbStack', leftover: 'c1', rmStatus: 5 })
     const result = await run(stuck, 'nuke', ['--yes'])
-    expect(result.status).not.toBe(0)
+    expect(result.status).toBe(5)
+    expect(result.stderr.trim().split('\n')).toEqual(['nuke: some of brain\'s leftovers could not be removed; see above.'])
     expect(result.stdout).not.toContain('is gone')
   })
 
@@ -231,11 +299,55 @@ describe('nuke', () => {
       expect(call).toMatch(/(-p brain |project=brain$)/)
   })
 
-  it('removes nothing without a "yes" when there is no terminal to ask in', async () => {
+  it('removes nothing without a "yes" when there is no terminal to ask in, refused in confirmRemoval\'s own words', async () => {
     const repo = repoWith({ os: 'OrbStack' })
     const result = await run(repo, 'nuke')
     expect(result.status).toBe(2)
-    expect(result.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^nuke: .*pass --yes/)])
+    expect(result.stderr.trim().split('\n')).toEqual(['nuke: removing brain\'s containers and volumes needs a "yes": pass --yes when there is no terminal to ask in.'])
     expect(calls(repo)).toEqual([])
+  })
+
+  it('refuses an argument it does not take with exit 2, and runs nothing', async () => {
+    const repo = repoWith({ os: 'OrbStack' })
+    const result = await run(repo, 'nuke', ['--yes', '--all'])
+    expect(result.status).toBe(2)
+    expect(result.stderr.trim().split('\n')).toEqual(['nuke: takes no arguments but --yes; got --all.'])
+    expect(calls(repo)).toEqual([])
+  })
+
+  it('still looks for leftovers when compose down fails, then exits with compose\'s status in one line', async () => {
+    const repo = repoWith({ os: 'OrbStack', composeStatus: { down: 4 } })
+    const result = await run(repo, 'nuke', ['--yes'])
+    expect(result.status).toBe(4)
+    expect(result.stderr.trim().split('\n')).toEqual([`nuke: \`docker compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} down -v --remove-orphans\` exited 4.`])
+    expect(calls(repo)).toContain('volume ls -q --filter label=com.docker.compose.project=brain')
+    expect(result.stdout).not.toContain('is gone')
+  })
+})
+
+// The main stack's commands are the stack commands' too: one way to refuse
+// and one way to spawn (stack-commands.ts), so an edit to either reaches every
+// command at once.
+describe('the main stack\'s commands refuse and spawn as the other stack commands do', () => {
+  it('a failed compose step in up is refused by stack-commands\' run, as in slot up <n>, with compose\'s status', async () => {
+    const repo = repoWith({ os: 'OrbStack', composeStatus: { up: 3 } })
+    const result = await run(repo, 'up')
+    expect(result.status).toBe(3)
+    expect(result.stderr.trim().split('\n')).toEqual([`slot up: \`docker compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} up -d --wait\` exited 3.`])
+    expect(result.stdout).not.toContain('Waiting for the app')
+  })
+
+  it('a failed compose stop in slot down 0 is refused the same way, with compose\'s status', async () => {
+    const repo = repoWith({ os: 'OrbStack', composeStatus: { stop: 6 } })
+    const result = await run(repo, 'slot', ['down', '0'])
+    expect(result.status).toBe(6)
+    expect(result.stderr.trim().split('\n')).toEqual([`slot down: \`docker compose -p brain -f ${repo.dir}/docker-compose.yml --project-directory ${repo.dir} stop\` exited 6.`])
+  })
+
+  it('main-stack.ts keeps no spawn helper or refusal printer of its own', () => {
+    const source = fs.readFileSync(path.join(root, 'bin', 'lib', 'main-stack.ts'), 'utf8')
+    expect(source).not.toMatch(/node:child_process/)
+    expect(source).not.toMatch(/console\.error|function refuse\b|orbstackProblem/)
+    expect(source).toMatch(/from '\.\/stack-commands\.js'/)
   })
 })
