@@ -1,6 +1,5 @@
 import type { StackContext } from './docker.js'
 import type { CheckoutTarget } from './stack-commands.js'
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -9,7 +8,7 @@ import { MAIN_ENVIRONMENT } from './docker.js'
 import { foreignDirLines, isSandboxDir } from './sandbox-mark.js'
 import { checkoutEnvironment } from './slot.js'
 import { listSandboxDirs, readSandboxes, sandboxHomes } from './slot-status.js'
-import { addWorktree, branchExists, checkoutStack, compose, confirmRemoval, gitKnowsWorktree, gitOut, homeEnvText, inApp, Refusal, refuseUnlessOrbStack, removeWorktree, run, switchCheckout, takeDownStack, uncommitted } from './stack-commands.js'
+import { addWorktree, branchExists, checkoutStack, compose, confirmRemoval, gitKnowsWorktree, gitOut, homeEnvText, inApp, Refusal, refuseUnlessOrbStack, removeImages, removeWorktree, run, switchCheckout, takeDownStack, uncommitted } from './stack-commands.js'
 import { labelListArgs, runDocker } from './stack.js'
 import { banner, info, step, success, warn } from './ui.js'
 import { mergedCandidates, parseWorktreeList, sandboxDir, sandboxEnvText, sandboxProject, slugify, WT_COMPOSE_FILE } from './wt.js'
@@ -221,21 +220,6 @@ export function switchSandbox(dir: string, target: { branch?: string, detach?: s
     inApp(s, ['pnpm', 'nuxt', 'prepare'], UNATTENDED)
   }
   success(`Sandbox ${sandbox.slug} is on ${target.detach !== undefined ? `${target.detach} (detached)` : target.branch}.`)
-}
-
-/**
- * Removes the images compose built for one sandbox's project, found by the
- * project's label matched whole: each sandbox builds its `app` image under its
- * own name, and `down --rmi` cannot reach one whose compose file is gone.
- * The build cache is kept, so the next sandbox builds quickly.
- */
-function removeImages(project: string, cwd: string): number {
-  const found = runDocker(['images', '-q', '--filter', `label=com.docker.compose.project=${project}`], cwd)
-  const ids = [...new Set(found.status === 0 ? found.stdout.trim().split('\n').filter(Boolean) : [])]
-  if (!ids.length)
-    return 0
-  step(`Removing ${ids.length} leftover image(s) of ${project}`)
-  return spawnSync('docker', ['rmi', '-f', ...ids], { stdio: ['ignore', 'inherit', 'inherit'], cwd }).status ?? 1
 }
 
 /** Whether `dirs` (the process's directory, the shell's `$PWD`) holds `target` or a directory below it. */

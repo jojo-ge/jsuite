@@ -48,6 +48,7 @@ describe('labelListArgs', () => {
     expect(labelListArgs('container', 'brain')).toEqual(['ps', '-aq', '--filter', 'label=com.docker.compose.project=brain'])
     expect(labelListArgs('volume', 'brain')).toEqual(['volume', 'ls', '-q', '--filter', 'label=com.docker.compose.project=brain'])
     expect(labelListArgs('network', 'brain')).toEqual(['network', 'ls', '-q', '--filter', 'label=com.docker.compose.project=brain'])
+    expect(labelListArgs('image', 'brain-wt-tick-1')).toEqual(['images', '-q', '--filter', 'label=com.docker.compose.project=brain-wt-tick-1'])
   })
 })
 

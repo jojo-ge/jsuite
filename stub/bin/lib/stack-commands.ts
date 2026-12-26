@@ -240,6 +240,22 @@ export function removeLeftovers(project: string, cwd: string, env: NodeJS.Proces
   return failed
 }
 
+/**
+ * Removes the images compose built for one project, found by the project's
+ * label matched whole, so another project's are never touched: a sandbox
+ * builds its `app` image under its own name, and `down --rmi` cannot reach
+ * one whose compose file is gone. The build cache is kept, so the next build
+ * is quick. Returns the removal's exit code, or 0.
+ */
+export function removeImages(project: string, cwd: string): number {
+  const found = runDocker(labelListArgs('image', project), cwd)
+  const ids = [...new Set(found.status === 0 ? found.stdout.trim().split('\n').filter(Boolean) : [])]
+  if (!ids.length)
+    return 0
+  step(`Removing ${ids.length} leftover image(s) of ${project}`)
+  return run('docker', ['rmi', '-f', ...ids], { cwd, allowFail: true, unattended: true })
+}
+
 export interface TakeDownOptions extends Pick<CommandOptions, 'unattended'> {
   /** The stack's compose file: compose is asked only when it is there. */
   composeFile: string
