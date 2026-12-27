@@ -4,6 +4,27 @@ Base URL `${JTICKET_URL:-http://localhost:43000}` — `jt` reads the same variab
 every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@file.json|-]`;
 `-` = stdin). The running app also serves a live reference at `/api-guide`.
 
+## Contents
+
+- Endpoints — the table below, one row per route
+- Query params
+- Payloads
+  - Project
+  - TODO project (per codebase)
+  - Pre-deploy and Post-deploy — a codebase's two standing projects
+  - Deploys — the record of each audited deploy
+  - Ticket
+  - Ticket comments
+  - Local PRs
+  - Codebase worktrees
+  - Doc
+  - Attachments (images in ticket markdown)
+  - Images in docs (`image` blocks)
+- Bulk import
+- Storage
+
+## Endpoints
+
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET / POST | `/api/projects` | List / create projects |

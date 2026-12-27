@@ -11,11 +11,14 @@
 //   5. the code default               PROMPT_KIND_META[kind].template  ← here
 //
 // Layers 2–5 are templates rendered with the ticket's/project's values (see
-// PROMPT_VARS); layer 1 either appends to or replaces the result. With nothing
-// overridden anywhere, every prompt is byte-identical to what jTicket fired
-// before overrides existed — the code defaults below ARE the old literals —
-// except that a /jimplement hand-off ends with the implement brief, whatever
-// layer wrote it (implementBrief).
+// PROMPT_VARS); layer 1 either appends to or replaces the result.
+//
+// A hand-off that opens with a slash command is kept SHORT (handoff.ts): typed
+// into the pane as more than ~800 characters, Claude Code collapses it into
+// pasted text and its command never runs. So the built-in templates of the
+// kinds that run a jSuite skill carry only what the skill cannot know — which
+// ticket, which branch, who is asking — and the standing rules are the
+// skill's. A hand-off that opens with no command is plain text however long.
 //
 // The client twin of server/utils/prompts.ts (which owns storage and the same
 // PROMPT_KINDS list); tests/prompts.test.ts holds the two lists together.
@@ -26,6 +29,7 @@ import type { CopySource } from './planningWork'
 import type { VerifyCeiling } from './runPlan'
 import { gateHealthUrl, gateRetryRule, knownFlakesText, type KnownFlake } from './gateIssues'
 import { isReproduction } from './deploys'
+import { isCommandHandoff, runsSkill } from './handoff'
 
 export const PROMPT_KINDS = [
   'standard:local',
@@ -190,7 +194,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     command: '/jimplement',
     vars: TICKET_VARS,
     template:
-      '/jimplement {key} in a worktree{onBranch}. Commit, then open a LOCAL PR in jTicket (POST /api/prs) — no push, no GitHub — and only once the PR exists and the work is complete mark the ticket done; then tear down the worktree.',
+      '/jimplement {key} in a worktree{onBranch}. Open a LOCAL PR in jTicket (no push, no GitHub), mark the ticket done only once it exists, then tear down the worktree.',
   },
   'standard:master': {
     label: 'PR to master',
@@ -242,8 +246,8 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     command: '/jimplement',
     vars: TICKET_VARS,
     template:
-      '/jimplement {key} in a worktree{onBranch} — a finding from the review of a pull request, to be fixed locally on {integrationBranch}, this project\'s local mirror of the PR head (if the ticket still calls itself "a record, not work", that note predates local fixes: fix it). ' +
-      'Commit, then open a LOCAL PR in jTicket (POST /api/prs) onto {integrationBranch} — no push, no GitHub, and never touch the pull request itself — and only once the PR exists and the work is complete mark the ticket done; then tear down the worktree.',
+      '/jimplement {key} in a worktree{onBranch} — a PR review finding, fixed locally on {integrationBranch}, the local mirror of the pull request\'s head. ' +
+      'Open a LOCAL PR in jTicket onto it (no push, no GitHub), mark the ticket done only once it exists, then tear down the worktree.',
   },
   // The board's "One session" button: the ticked tickets, worked one after
   // another by a single claude session in its own tab. Not the orchestrator —
@@ -263,6 +267,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       'Work these {projectKey} tickets in this one session, one after another, in this order: {keys}.',
       'No subagents and nothing in parallel: finish each ticket completely — its outcome recorded on it, its status updated, any PR its hand-off asks for opened — before starting the next, then move straight on without stopping to ask.',
       'A HITL ticket is the one exception: put its questions to me here in this pane and wait for my answers.',
+      'A hand-off that opens with a slash command asks for the skill of that name: before the first ticket, read ~/.claude/skills/<that name>/SKILL.md and follow it for each such ticket — do not call the Skill tool for it.',
       "Each ticket's hand-off, which you follow as written when its turn comes: {handoffs}",
     ].join(' '),
   },
@@ -308,7 +313,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     command: '/jresearch',
     vars: TICKET_VARS,
     template:
-      '/jresearch {key} — research it read-only in the main checkout at {repo} (no branch, no worktree, no commits, no PR), publish one findings document on {projectKey} and record it on the ticket, then write a short resolution and mark the ticket done.',
+      '/jresearch {key} — read-only in the main checkout at {repo}: publish one findings document on {projectKey}, record it on the ticket, then mark the ticket done.',
   },
   // A research project's Produce outcome (app/utils/researchOutcome.ts): one
   // session, dispatched only on the operator's confirmation, reads the brief,
@@ -421,15 +426,9 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     level: 'project',
     command: 'Build run plan',
     vars: BUILD_PLAN_VARS,
-    template: [
-      "/jrunplan {projectKey} — build {projectKey} ({projectTitle})'s run plan.",
-      'Read the project, its docs and every open ticket (GET http://localhost:43000/api/projects/{projectKey}, /api/docs?projectId={projectKey}, /api/tickets?projectId={projectKey}), then the code in {repo} (integration branch {integrationBranch}; worktree guide {worktreeGuide}) to judge what each ticket touches and how heavy it is.',
-      'Group related small tickets under orchestrators and give heavy ones their own agent; pick the model and effort per agent to match the work; put merges where later tickets build on earlier ones; place reviews sparingly — a few implement steps and a good number of landed tickets between them, scaled to the project, between slices only: the engine ends a finished build with its own whole-branch review, so never one as the last step — and a gate only where a human must look.',
-      "Record a prediction for every ticket you place (weight, minutes, risk, why — its step's predictions): the run is scored against it.",
-      "First ask whether the project is one capability: a build is one capability that could ship and stay shipped if nothing after it were built — never a line count. Read the codebase's decision register (GET http://localhost:43000/api/projects/{projectKey}/register) for what I have already decided about cuts and risk here. Only when its open work holds more than one capability — a second one that depends on the first, an improvement the essential part is whole without, a change to existing data production must verify before more goes on, a step in a change I class as high risk — propose splitting it into stacked builds with the AskUserQuestion tool, saying which of those reasons each cut has, and wait for my answer — apply the split (POST http://localhost:43000/api/projects/{projectKey}/run-plan/split) only if I accept it, then plan what stays in this project. Never propose a split for size, for a feature flag, or because a cut would be safe to ship.",
-      'Save with PUT http://localhost:43000/api/projects/{projectKey}/run-plan until it reports no problems, then POST http://localhost:43000/api/projects/{projectKey}/run-plan/built.',
-      "Ask nothing else — nobody is watching this pane; the split question is the one thing that flags it for me.",
-    ].join(' '),
+    template:
+      "/jrunplan {projectKey} — build {projectKey} ({projectTitle})'s run plan, in {repo}. " +
+      'Nobody is watching this pane: ask only what the skill says you may, with the question tool — that is what flags it for me.',
   },
   // A plan project's Ticket plan button: one session turns the resolved plan
   // into draft build tickets and a proposed graph shape. It proposes only —
@@ -441,16 +440,9 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     level: 'project',
     command: '/jplan-to-jtickets',
     vars: TICKET_PLAN_VARS,
-    template: [
-      "/jplan-to-jtickets {projectKey} — turn the plan {projectKey} ({projectTitle}) into a ticket plan.",
-      'Read the map, every resolved ticket, the plan\'s decision docs (GET http://localhost:43000/api/projects/{projectKey}/ticket-plan → decisions) and its other docs (GET http://localhost:43000/api/projects/{projectKey}, /api/docs?projectId={projectKey}), then the code in {repo}.',
-      'Write the spec as a doc on {projectKey} citing each decision doc it builds on, draft the build tickets on {projectKey}, each naming the decision docs it implements, with plannedFor set to the proposed build it belongs to, and propose the graph\'s shape: one build per capability — a capability that could ship and stay shipped if nothing after it were built — never cut by line count, by feature flag, or because a cut would be safe to ship; each cut between two builds named with its reason (depends, improvement, verify, risk) — no Review or Plan review nodes: a build reviews its own work in its run.',
-      'Read the codebase\'s decision register first (GET http://localhost:43000/api/projects/{projectKey}/register): what I have already decided about cuts and risk here.',
-      'Propose only — create no build projects and start nothing.',
-      'Draft no work resting on a Figure-out still open — leave it out.',
-      'Check GET http://localhost:43000/api/projects/{projectKey}/ticket-plan until its warnings are the ones you mean, then POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/built with a summary that names every Figure-out still open as work left out.',
-      "Ask me one thing, with the AskUserQuestion tool (it flags this pane): which of the plan's changes I class as high risk — say what the register already settles and what you would propose for the rest, and never assume the answer. Record what I decide in the register (POST http://localhost:43000/api/projects/{projectKey}/register). Ask nothing else.",
-    ].join(' '),
+    template:
+      '/jplan-to-jtickets {projectKey} — turn the plan {projectKey} ({projectTitle}) into a ticket plan, in {repo}. ' +
+      'Propose only: create no build project and start nothing. Ask me one thing — which of its changes I class as high risk — and nothing else.',
   },
   // A plan's last step, after Approve: jTicket has cut the builds' branches;
   // one session writes an ADR per decision doc (jTicket commits them onto
@@ -489,12 +481,12 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     vars: RETRO_VARS,
     template: [
       '/retro the sessions jTicket ran for project {projectKey} ({projectTitle}) in {repo}, which has just been marked done — every session of the project, not this one.',
+      'Change no files and open no PR, and ask nothing: nobody is watching this pane, and the findings go to jTicket for me to act on.',
       "GET http://localhost:43000/api/harness/sessions?project={projectKey}&full=1 lists them, each with its role, ticket, model, metrics, friction (failed tool calls with their error text, refused API calls, human turns, watchdog nudges, reads before the first edit, most-read files, repeated commands, compactions) and its transcript's path; GET http://localhost:43000/api/harness/journal?project={projectKey} is what its auto-mode runs did (nudges, forced closes, pauses), and GET http://localhost:43000/api/projects/{projectKey} is the project with its tickets.",
       'Start from those digests and open a transcript only where one shows friction worth explaining; skip sessions whose role is retro. A session with no digest yet still has its transcript under ~/.claude/projects/.',
       "Then GET http://localhost:43000/api/retros?project={projectKey} — the codebase's open retro findings (RF-n), each with its fingerprint and how many projects' retros reported it. Before you report a finding, check it against the code as it stands in {repo} now: drop any whose fix has already landed (the pointer, check, rule or file it asks for is there), and name what you dropped in the summary. A finding that is one of those open ones again goes in with that finding's key as `matches` and its fingerprint, so jTicket counts this project as another sighting instead of filing a duplicate.",
-      "Nobody is watching this pane, so don't present the candidates to me and don't ask questions: report them to jTicket instead — POST http://localhost:43000/api/projects/{projectKey}/retro/findings with JSON {\"summary\": \"<two or three sentences: how the project's sessions went and the one change that would help most>\", \"findings\": [{\"category\": \"navigation|checks|standards|agents-md|tool-economy|no-ops|information-access|other\", \"severity\": \"high|medium|low\", \"title\": \"<one line: what to change>\", \"detail\": \"<what happened and what it cost>\", \"evidence\": \"<session ids, ticket keys, files, quoted errors>\", \"suggestion\": \"<the concrete change, and the file it goes in>\", \"fingerprint\": \"<the file and the rule it names, specific enough that two different changes to one file differ, e.g. apps/web/server/routes.ts:fix-tickets-pile-up>\", \"matches\": \"<RF-n when it is an open finding seen again; else leave it out>\"}]}, most severe first.",
+      "Don't present the candidates to me: report them to jTicket instead — POST http://localhost:43000/api/projects/{projectKey}/retro/findings with JSON {\"summary\": \"<two or three sentences: how the project's sessions went and the one change that would help most>\", \"findings\": [{\"category\": \"navigation|checks|standards|agents-md|tool-economy|no-ops|information-access|other\", \"severity\": \"high|medium|low\", \"title\": \"<one line: what to change>\", \"detail\": \"<what happened and what it cost>\", \"evidence\": \"<session ids, ticket keys, files, quoted errors>\", \"suggestion\": \"<the concrete change, and the file it goes in>\", \"fingerprint\": \"<the file and the rule it names, specific enough that two different changes to one file differ, e.g. apps/web/server/routes.ts:fix-tickets-pile-up>\", \"matches\": \"<RF-n when it is an open finding seen again; else leave it out>\"}]}, most severe first.",
       'Report only what the sessions show; with no sessions on record, or nothing worth changing, post an empty findings list and say so in the summary.',
-      'Change no files and open no PR — the findings are for me to act on.',
     ].join(' '),
   },
   // A codebase's monitors (app/utils/monitors.ts). jTicket knows no tool by
@@ -541,9 +533,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     vars: MONITOR_RUN_VARS,
     template: [
       "/jmonitor-run {monitorKey} {projectKey} — run the monitor {monitorKey} ({monitorName}) of this codebase ({repo}); project {projectKey} is this run's record.",
-      'Its recipe, and what the previous run found: GET {monitorUrl}.',
-      'Follow the recipe, reading only: the service and the repo stay exactly as you found them.',
-      'Report to POST http://localhost:43000/api/projects/{projectKey}/monitor-run/report — the run is finished when that answers 200, whether it found something, nothing, or could not run.',
+      'Read only: the service and the repo stay exactly as you found them.',
       'Nobody is watching this pane: decide for yourself and report, rather than ask.',
     ].join(' '),
   },
@@ -560,9 +550,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     vars: DEPLOY_VARS,
     template: [
       '/jdeploy-inspect {deployKey} — the deploy {deployKey} ({deployWindow}) of this codebase ({repo}) was marked as gone out: inspect it.',
-      'Its record — the window, what its audit said, the post-deploy tickets due for it: GET {deployUrl}.',
-      "Read only: production, its services and the repo stay exactly as you found them. How production is reached is this codebase's docs' to say (CLAUDE.md, its deploy docs, its monitors: GET http://localhost:43000/api/monitors?repo={repo}).",
-      'Report to POST {deployUrl}/inspection/report — the inspection is finished when that answers 200, whether everything held, something failed, or it could not look.',
+      'Read only: production, its services and the repo stay exactly as you found them.',
       'Nobody is watching this pane: decide for yourself and report, rather than ask.',
     ].join(' '),
   },
@@ -575,8 +563,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     vars: DEPLOY_VARS,
     template: [
       '/jrelease-notes {deployKey} — write the release notes of the deploy {deployKey} ({deployWindow}) of this codebase ({repo}): everything that went out, nothing left out.',
-      'What the window changed, joined to the jTicket projects and tickets it came from: GET {deployUrl}/changes. The deploy itself: GET {deployUrl}.',
-      'Publish them as ONE doc on project {projectKey}, tagged release-notes, then report it: POST {deployUrl}/release-notes/report.',
+      'Publish them as ONE doc on project {projectKey}, tagged release-notes, then report it.',
       'Change no files and open no PR. Nobody is watching this pane: decide for yourself and report, rather than ask.',
     ].join(' '),
   },
@@ -642,10 +629,13 @@ function varPair(key: string, value: string): string {
  * The sentence every hand-off of a project with variables ends on; '' when it
  * has none. `repo` (the project's codebase) puts the guide's address in it —
  * a session told only "the worktree guide" guesses the URL, and guesses wrong.
+ * `compact` is the form after a slash command, whose skill reads the guide.
  */
-export function projectVarsNote(vars: ProjectVars | null | undefined, repo = ''): string {
+export function projectVarsNote(vars: ProjectVars | null | undefined, repo = '', compact = false): string {
   const pairs = Object.entries(projectVarEntries(vars)).map(([k, v]) => varPair(k, v))
   if (!pairs.length) return ''
+  // After a command the note is one clause: the session's skill knows how to read the guide.
+  if (compact) return `Project variables: ${pairs.join(', ')} (the worktree guide says what each means).`
   const guide = worktreeGuideUrl(repo)
   return `Project variables: ${pairs.join(', ')} — the codebase's worktree guide${guide ? ` (GET ${guide})` : ''} says what each means for where this project's branches and worktrees go; follow it.`
 }
@@ -654,7 +644,7 @@ type VarsProject = { vars?: ProjectVars | null; repo?: string; repoPath?: string
 
 /** `text` with the project's variables note after it — unchanged for a project with none. */
 function withVarsNote(text: string, project: VarsProject | null | undefined): string {
-  const note = projectVarsNote(project?.vars, project?.repoPath || project?.repo || '')
+  const note = projectVarsNote(project?.vars, project?.repoPath || project?.repo || '', isCommandHandoff(text))
   return note ? `${text} ${note}` : text
 }
 
@@ -813,72 +803,35 @@ export interface ResolvedPrompt {
 }
 
 // ── The implement brief ─────────────────────────────────────────────────────
-// What every /jimplement hand-off carries after its template, whichever layer
-// supplied it: the ticket's acceptance criteria verbatim (a session that never
-// read them closed a fix with two unmet — PROJ-75), the step that maps the
-// codebase's skills before the first edit (PROJ-63: eight of nine sessions
-// loaded none), the proof each criterion needs in the resolution (PROJ-64:
-// specs passed with the code they test removed), and the short recipe sessions
-// used to dig out of memory files — the sandbox, the local PR call, and what
-// to do when the hand-off arrives as pasted text (PROJ-78). One line: herdr
-// submits the prompt as typed input.
+// What a /jimplement hand-off says after its template, whichever layer wrote
+// it. It used to repeat the skill — the acceptance criteria verbatim, the
+// skills step, the proof rule, the local PR recipe, the sandbox, and what to
+// do when the hand-off arrived as pasted text (PROJ-63, -64, -75, -78) —
+// because the skill often was not loaded: a hand-off that long reached its
+// session as a paste, and a paste runs no command (handoff.ts). Kept short, the
+// hand-off IS the skill's invocation, and all of that is /jimplement's to say
+// (its §3–§5). What is left is the one fact the skill cannot know: that this
+// codebase never runs a whole suite.
 
-/** The hand-off kinds whose /jimplement sessions open a local PR in jTicket. */
-const LOCAL_PR_KINDS: ReadonlySet<PromptKind> = new Set<PromptKind>(['standard:local', 'review:fix'])
-
-/** Text on one line: herdr types the prompt, so a newline would submit it early. */
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, ' ').trim()
-}
-
-/** The ticket's acceptance criteria, numbered and verbatim — or the word that it has none. */
-export function criteriaSentence(key: string, criteria: readonly string[] | null | undefined): string {
-  const listed = (criteria ?? []).map(oneLine).filter(Boolean)
-  if (!listed.length) return `${key} lists no acceptance criteria: hold it to its description, and say in the resolution what you held it to.`
-  return `${key}'s acceptance criteria, verbatim: ${listed.map((c, i) => `(${i + 1}) ${c}`).join(' ')}`
-}
+/** What a /jimplement hand-off in a codebase capped at light checks says — the skill's "never runs a whole suite" rule keys on it. */
+export const LIGHT_CHECKS_NOTE = 'This codebase never runs a whole test suite.'
 
 /**
- * The brief a /jimplement hand-off ends with (before the project's variables
- * note). `kind` decides the PR recipe: only a local-PR hand-off gets the
- * POST /api/prs shape — the master and integration hand-offs open GitHub PRs.
+ * The brief a /jimplement hand-off carries after its template: '' but in a
+ * codebase whose `verifyCeiling` is `light`, where it says so. Everything else
+ * a session needs is /jimplement's own text.
  */
-export function implementBrief(
-  ticket: { key: string; acceptanceCriteria?: readonly string[] | null },
-  kind: PromptKind,
-  vars: Pick<PromptVars, 'repo' | 'worktreeGuide'>,
-  ceiling: VerifyCeiling = 'full',
-): string {
-  const { key } = ticket
-  const where = vars.repo ? `${vars.repo}'s` : "the codebase's"
-  const parts = [
-    criteriaSentence(key, ticket.acceptanceCriteria),
-    `Skills: before your first edit, read ${where} CLAUDE.md (or AGENTS.md) and the one nearest each path you will touch, and load every skill they name for those layers.`,
-    `Proof: the resolution lists each criterion with the spec or check that proves it — for a test, you removed the line it serves and saw the case fail; a criterion with no proof goes under "Left" and becomes a follow-up ticket.`,
-  ]
-  if (ceiling === 'light') {
-    parts.push(
-      `Checks: this codebase never runs a whole test suite (backend, frontend, package or e2e). Wherever /jimplement, the codebase's docs or ${key}'s criteria say the full gate or a full run, run lint, typecheck and the tests of the files you touched, filtered to them${vars.worktreeGuide ? ` — the worktree guide (GET ${vars.worktreeGuide}) says how` : ''}.`,
-    )
-  }
-  if (LOCAL_PR_KINDS.has(kind)) {
-    parts.push(
-      `The local PR: jt post /api/prs '{"ticket": "${key}", "description": "<the squash commit body>"}' (POST http://localhost:43000/api/prs); its answer carries the PR key, and ${key} is marked done only after that.`,
-    )
-  }
-  parts.push(
-    `To see the change running, never start, stop or restart the live app: run it from the worktree as the worktree guide${vars.worktreeGuide ? ` (GET ${vars.worktreeGuide})` : ''} says, or its CLAUDE.md where the guide is silent.`,
-    `If this hand-off reached you as pasted text rather than a running /jimplement command, do it directly: read ~/.claude/skills/jimplement/SKILL.md and follow it — do not call the Skill tool for jimplement.`,
-  )
-  return parts.join(' ')
+export function implementBrief(ceiling: VerifyCeiling = 'full'): string {
+  return ceiling === 'light' ? LIGHT_CHECKS_NOTE : ''
 }
 
 // ── Gate health ─────────────────────────────────────────────────────────────
-// Every session that runs a codebase's checks for a ticket is told the same
-// retry rule, in one sentence written once (gateRetryRule), and the codebase's
-// known flakes — after the template and the brief, before the variables note,
-// so a project's or codebase's own override still gets it, and a hand-off
-// whose slash command must be typed first still starts with it.
+// Every session that runs a codebase's checks for a ticket follows the same
+// retry rule. A /jimplement hand-off carries none of it: the skill states the
+// rule and where the codebase's known flakes are listed. A hand-off of those
+// kinds that runs no /jimplement — a project's or codebase's own text — still
+// gets the rule, written once (gateRetryRule), and the known flakes, after the
+// template and before the variables note.
 
 /** The hand-off kinds that end in the codebase's checks: the /jimplement ones. */
 const CHECKED_KINDS: ReadonlySet<PromptKind> = new Set<PromptKind>(['standard:local', 'standard:master', 'standard:integration', 'review:fix'])
@@ -886,7 +839,7 @@ const CHECKED_KINDS: ReadonlySet<PromptKind> = new Set<PromptKind>(['standard:lo
 /** Where sessions report to Gate health. */
 export const GATE_HEALTH_API = 'http://localhost:43000/api/gate-health'
 
-/** The retry rule and the codebase's known flakes, for a hand-off of `kind` — '' for a kind that runs no checks. */
+/** The retry rule and the codebase's known flakes, for a hand-off of `kind` that runs no /jimplement — '' for a kind that runs no checks. */
 export function gateHealthNote(kind: PromptKind, codebase: CodebasePrompts, repo: string): string {
   if (!CHECKED_KINDS.has(kind)) return ''
   const flakes = knownFlakesText(codebase?.knownFlakes ?? [], gateHealthUrl(repo))
@@ -922,13 +875,15 @@ export function resolveTicketPrompt(input: {
   const base = renderPrompt(template, vars)
   const extra = ticketMode ? renderPrompt(own, vars) : ''
   const body = ticketMode === 'replace' ? extra : ticketMode === 'append' ? `${base}\n\n${extra}` : base
-  // Whichever layer wrote it, a hand-off that runs /jimplement carries the brief.
-  const briefed = body.trimStart().startsWith('/jimplement') ? `${body} ${implementBrief(ticket, kind, vars, input.codebase?.verifyCeiling)}` : body
-  // Every hand-off that ends in the codebase's checks carries the retry rule —
-  // whichever layer wrote it, but for a ticket's own replacing text that runs
-  // no /jimplement: that is exactly what the human chose to fire.
-  const replaced = ticketMode === 'replace' && !body.trimStart().startsWith('/jimplement')
-  const gate = replaced ? '' : gateHealthNote(kind, input.codebase, projectRepo(project))
+  // Whichever layer wrote it, a hand-off that runs /jimplement carries the brief —
+  // and nothing of the retry rule, which is the skill's.
+  const implement = runsSkill(body, 'jimplement')
+  const brief = implement ? implementBrief(input.codebase?.verifyCeiling) : ''
+  const briefed = brief ? `${body} ${brief}` : body
+  // Any other hand-off that ends in the codebase's checks carries the retry
+  // rule — but for a ticket's own replacing text: that is exactly what the
+  // human chose to fire.
+  const gate = implement || ticketMode === 'replace' ? '' : gateHealthNote(kind, input.codebase, projectRepo(project))
   const text = withVarsNote(gate ? `${briefed} ${gate}` : briefed, project)
 
   return { kind, text, layer, ticketMode, custom: layer !== 'built-in' || ticketMode !== '' }
@@ -1083,13 +1038,16 @@ export function resolveBatchPrompt(
   // Each hand-off arrives carrying the project's variables note and — one that
   // runs the checks — Gate health's retry rule; said once, at the end of the
   // batch, they read better than once per ticket.
+  // (A hand-off that opens with a command carries the note in its short form.)
   const note = projectVarsNote(project.vars, projectRepo(project))
+  const shortNote = projectVarsNote(project.vars, projectRepo(project), true)
   const gate = gateHealthNote('standard:local', codebase, projectRepo(project))
   const strip = (text: string, tail: string) => (tail && text.endsWith(tail) ? text.slice(0, -tail.length).trimEnd() : text)
   let gated = false
   const bare = handoffs.map((h) => {
-    const text = strip(strip(h.text, note), gate)
-    if (text !== strip(h.text, note)) gated = true
+    const unnoted = strip(strip(h.text, note), shortNote)
+    const text = strip(unnoted, gate)
+    if (text !== unnoted) gated = true
     return text === h.text ? h : { ...h, text }
   })
   const body = renderPrompt(template, { ...vars, keys: bare.map((h) => h.key).join(', '), handoffs: batchHandoffsText(bare) })

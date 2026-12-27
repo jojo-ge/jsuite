@@ -1,6 +1,6 @@
 ---
 name: jrelease-notes
-description: Write the release notes of one deploy that went out — every feature, bug fix and other change in its window, joined to the jTicket projects and tickets it came from — as one doc on the codebase's Post-deploy project. Dispatched by jTicket as `/jrelease-notes DEP-n` when a deploy is marked deployed, or from the Deploys page. Not for general use.
+description: Write the release notes of a deploy that went out — every change in its window, joined to its jTicket projects and tickets — as one doc on the Post-deploy project. Dispatched by jTicket as /jrelease-notes DEP-n.
 argument-hint: "[DEP-n]"
 disable-model-invocation: true
 ---

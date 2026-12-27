@@ -1,6 +1,8 @@
 // Splitting a build project into stacked builds (app/utils/runPlanSplit.ts) —
 // the rules an accepted proposal must hold to, who may be split, the push
 // that ends every run, and the one question the builder is allowed to ask.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { coerceSplitBuilds, splitNote, splitProblems, type SplitTicket } from '../app/utils/runPlanSplit'
 import { coerceShipped, newAutoLoop, coerceAutoLoop, shipsOnEnd } from '../app/utils/autoLoop'
@@ -124,15 +126,15 @@ describe('the push that ends a run', () => {
 
 describe('the run plan builder may ask one thing', () => {
   it('proposes a split with the question tool and applies it only on a yes', () => {
+    // The hand-off only opens the door — it is typed short so /jrunplan runs — and the skill says what may be asked and how.
     const text = resolveBuildPlanPrompt({ key: 'PROJ-1', title: 'Checkout', repo: '/r', integrationBranch: 'proj/x', prompts: {} } as any, {})
-    expect(text).toMatch(/AskUserQuestion/)
+    expect(text).toMatch(/ask only what the skill says you may, with the question tool/)
+    const skill = readFileSync(join(__dirname, '../.claude/skills/jrunplan/SKILL.md'), 'utf8')
+    expect(skill).toMatch(/AskUserQuestion/)
     // A split is proposed for a second capability, with its reason — never for size.
-    expect(text).toMatch(/more than one capability/)
-    expect(text).toMatch(/never a line count/)
-    expect(text).not.toMatch(/800|one sitting/)
-    expect(text).toContain('/api/projects/PROJ-1/register')
-    expect(text).toMatch(/only if I accept it/)
-    expect(text).toContain('/api/projects/PROJ-1/run-plan/split')
+    expect(skill).toMatch(/Propose it; never apply it on your own/)
+    expect(skill).toContain('/register')
+    expect(skill).toContain('/run-plan/split')
     expect(PROMPT_KIND_META['runplan:build'].hint).toMatch(/split/)
   })
 })

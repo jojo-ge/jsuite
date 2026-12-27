@@ -21,6 +21,13 @@ describe('auto loop hand-off lines', () => {
     expect(line).toContain('every 10 minutes')
   })
 
+  it('says it in one sentence after /jimplement, whose skill says the rest', () => {
+    const line = mod.autoTicketInstruction('TICK-7', 'PROJ-2', 'full', '/jimplement TICK-7 in a worktree.')
+    expect(line).toBe("Dispatched by jTicket's auto loop — nobody is watching this pane: finish with TICK-7 marked done, and ask nothing.")
+    // Any other hand-off — an override that runs no /jimplement — still gets the rule in full.
+    expect(mod.autoTicketInstruction('TICK-7', 'PROJ-2', 'full', 'Build TICK-7 my way.')).toContain('Never stop a running check')
+  })
+
   it('checks in with a stopped session on one line, and leaves the choice to it', () => {
     const line = mod.autoNudgePrompt('TICK-7', 'PROJ-2')
     expect(line).not.toContain('\n')
@@ -44,10 +51,13 @@ describe('auto loop hand-off lines', () => {
   it('opens every hand-off with its slash command: the slice report sentence comes after', () => {
     const auto = { lastSliceDoc: 'DOC-9', phase: 'implementing', plan: { steps: [] } } as any
     const handoff = mod.withSlice(auto, '/jimplement TICK-7 in a worktree.')
-    expect(handoff.startsWith('/jimplement TICK-7 ')).toBe(true)
-    expect(handoff).toContain('read the slice report DOC-9')
-    expect(handoff).toContain('/api/documents/DOC-9')
-    expect(handoff).not.toContain('\n')
+    // After a command it is one short sentence: the session's skill says how the report is read.
+    expect(handoff).toBe('/jimplement TICK-7 in a worktree. Read the slice report DOC-9 before you start.')
+    // After any other text it says where the report is.
+    const text = mod.withSlice(auto, 'Build TICK-7 my way.')
+    expect(text).toContain('read the slice report DOC-9')
+    expect(text).toContain('/api/documents/DOC-9')
+    expect(text).not.toContain('\n')
     expect(mod.withSlice(auto, mod.orchestratorPrompt('PROJ-2', 'implementing', ['TICK-7'], 2)).startsWith('/jorchestrate PROJ-2 ')).toBe(true)
     // No slice report to read (the plain loop, a first step): the hand-off is untouched.
     expect(mod.withSlice({ ...auto, lastSliceDoc: '' }, '/jimplement TICK-7')).toBe('/jimplement TICK-7')

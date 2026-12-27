@@ -1,6 +1,6 @@
 ---
 name: jplan-review
-description: Review a jTicket plan project's spec and ticket plan before its builds run — does the spec hold against the code, are decisions missing, is each proposed build one capability, cut for a named reason, are the tickets and reviews right — as one reviewer of a plan review; publishes through `/jreview-report`. Dispatched by a plan's own Start review (its Ticket plan tab, before Approve). Not for general use.
+description: Review a jTicket plan's spec and ticket plan before its builds run, as one reviewer of a plan review, then publish through /jreview-report. Dispatched by a plan's Start review.
 argument-hint: "[PROJ-n]"
 disable-model-invocation: true
 ---

@@ -220,15 +220,11 @@ describe('the ticketplan:build prompt', () => {
     expect(PROMPT_KIND_META['ticketplan:build']).toMatchObject({ group: 'Plan', level: 'project', command: '/jplan-to-jtickets' })
     expect(TICKET_PROMPT_KINDS).not.toContain('ticketplan:build')
     const text = resolveTicketPlanPrompt(project, {})
-    expect(text.startsWith('/jplan-to-jtickets PROJ-1 — turn the plan PROJ-1 (Cart plan) into a ticket plan.')).toBe(true)
-    expect(text).toContain('GET http://localhost:43000/api/projects/PROJ-1/ticket-plan ')
-    expect(text).toContain('POST http://localhost:43000/api/projects/PROJ-1/ticket-plan/built')
-    expect(text).toContain('~/code/cart')
-    expect(text).toContain('Propose only')
-    expect(text).toContain('citing each decision doc it builds on')
-    expect(text).toContain('naming the decision docs it implements')
-    expect(text).toContain('names every Figure-out still open as work left out')
-    expect(text).not.toMatch(/[{}\n]/)
+    // Short enough to run /jplan-to-jtickets as a command; how the spec, the drafts and the report are written is the skill's.
+    expect(text).toBe(
+      '/jplan-to-jtickets PROJ-1 — turn the plan PROJ-1 (Cart plan) into a ticket plan, in ~/code/cart. ' +
+        'Propose only: create no build project and start nothing. Ask me one thing — which of its changes I class as high risk — and nothing else.',
+    )
   })
 
   it('resolves through the layers: project, then codebase, then the global default', () => {

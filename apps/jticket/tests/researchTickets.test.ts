@@ -65,7 +65,8 @@ describe('the research hand-off', () => {
     expect(kind).toBe('research')
     expect(layer).toBe('built-in')
     expect(text.startsWith('/jresearch TICK-42 ')).toBe(true)
-    expect(text).toMatch(/no branch, no worktree, no commits, no PR/)
+    expect(text).toMatch(/read-only in the main checkout/)
+    expect(text).not.toMatch(/worktree|\bPR\b/)
     expect(text).not.toMatch(/jimplement/)
     // No branch was cut, and none is named even when the ticket somehow has one.
     expect(resolve({ ticket: { ...ticket, branch: 'tick-42' } }).text).not.toMatch(/tick-42/)

@@ -1,6 +1,6 @@
 ---
 name: jmonitor-run
-description: Run one of a codebase's jTicket monitors — follow its recipe, read-only, and report what it found into the run's own project. Dispatched by a monitor's Run button as `/jmonitor-run MON-n PROJ-n`. Not for general use.
+description: Run one of a codebase's jTicket monitors — follow its recipe, read-only, and report what it found into the run's own project. Dispatched by a monitor's Run button as /jmonitor-run MON-n PROJ-n.
 argument-hint: "[MON-n PROJ-n]"
 disable-model-invocation: true
 ---

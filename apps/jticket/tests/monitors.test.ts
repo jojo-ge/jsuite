@@ -299,7 +299,9 @@ describe('the monitor hand-offs', () => {
   it('run names the monitor and the project its report goes to', () => {
     const text = resolveMonitorPrompt('monitor:run', { codebase, monitor, run: { key: 'PROJ-12', title: 'MON-3 Sentry errors · now' } }, {})
     expect(text).toMatch(/^\/jmonitor-run MON-3 PROJ-12 /)
-    expect(text).toContain('POST http://localhost:43000/api/projects/PROJ-12/monitor-run/report')
+    // Where the recipe is and where the report goes are /jmonitor-run's to say, from those two keys.
+    expect(text).toContain("project PROJ-12 is this run's record")
+    expect(text).not.toContain('/api/')
     expect(text).not.toMatch(/\{\w+\}/)
   })
 

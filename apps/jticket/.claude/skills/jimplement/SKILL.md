@@ -17,8 +17,14 @@ still open, questions to resolve — that's `/jplan`, not this. If there's no
 breakdown at all yet, that's `/to-jticket` in tickets mode first.
 
 Who runs it: a person typing `/jimplement [TICK-n]` (or a project key, or nothing),
-jTicket's herdr buttons, its auto loop and run plans. An orchestrator's subagent reads
-this file by path instead.
+jTicket's herdr buttons, its auto loop and run plans. An orchestrator's subagent, and a
+One session batch, read this file by path instead.
+
+**The hand-off is short on purpose.** jTicket types one line: the ticket, its branch, the
+kind of PR, and who dispatched it. Everything else is in this file and on the ticket —
+the acceptance criteria included, which you read in §3. If the line ends with
+"This hand-off continues: run `jt get /api/handoffs/…`", run that first: it is the rest
+of the same message.
 
 ## Connect first — always
 
@@ -83,6 +89,9 @@ jt set TICK-7 assignee=claude status=in_progress
 ## 3. Load the context
 
 - The ticket's `description` (what to build) and `acceptanceCriteria` (when it's done).
+  Read every criterion **verbatim** before the first edit: they are what the work is held
+  to and what the resolution proves, one by one (§5). A ticket that lists none is held to
+  its description — say in the resolution what you held it to.
 - The ticket's `comments` — the human leaves direction there before handing a ticket
   over. A comment can narrow, extend, or override the description; if a comment and the
   description conflict, the newer comment wins (raise it if that's ambiguous).
@@ -91,6 +100,12 @@ jt set TICK-7 assignee=claude status=in_progress
 - Any doc the description links. `/api/docs/DOC-n` is only the tracker record; the
   content lives in the shared document pool:
   `jt get /api/documents/$(jt get /api/docs/DOC-n | jq -r .documentKey)`.
+- **A slice report**, when the hand-off names one ("Read the slice report DOC-n before
+  you start"): `jt get /api/documents/DOC-n`. It is what the previous slice of this
+  project built, where, and the decisions it made — build on it.
+- **Project variables**, when the hand-off names them (`Project variables: name=value`):
+  the worktree guide's "Project variables" section (§4) says what each means for where
+  this project's branches and worktrees go. Follow it.
 
 ```bash
 jt show TICK-7 | jq '{title, description, acceptanceCriteria, blockedBy, comments}'
@@ -129,6 +144,9 @@ jt get "/api/repos/worktree?repo=$(jq -rn --arg r "$REPO" '$r|@uri')" \
   set up the way the repo's `CLAUDE.md`/`AGENTS.md` says. Tell the human the
   codebase has no guide (Codebase settings → Worktrees → Run kickoff).
 
+**To see the change running, never start, stop or restart the live app.** Run it from
+your worktree the way the guide says, or the repo's `CLAUDE.md` where the guide is silent.
+
 Tear down the way the guide says once the PR is open — unless the hand-off
 says otherwise. The PR holds the commits, so anything still uncommitted in the
 worktree is disposable: use the guide's forced form rather than leaving the
@@ -138,11 +156,10 @@ fails anyway, name the path in your report. Build only in the worktree.
 
 Standard `/implement` discipline, plus the project's own conventions — **before the
 first edit**, read the repo's `CLAUDE.md`/`AGENTS.md` (and the one nearest each path you
-will touch) and invoke whatever skills it names for the layers you're touching. The
-hand-off says so too, with the ticket's acceptance criteria verbatim and the recipe for
-the sandbox and the local PR. A hand-off that reached you as pasted text is this skill's
-invocation all the same: follow this file directly — don't call the Skill tool for
-`jimplement`.
+will touch) and invoke whatever skills it names for the layers you're touching. If you
+are reading this file by path because the hand-off reached you as pasted text, it is this
+skill's invocation all the same: follow this file directly — don't call the Skill tool
+for `jimplement`.
 
 - Use `/tdd` where possible, at pre-agreed seams.
 - Typecheck regularly; run single test files as you go.
@@ -155,14 +172,15 @@ invocation all the same: follow this file directly — don't call the Skill tool
   codebase's full pre-PR gate, **once**. Review almost always changes the tree, so a
   full run started before it is a run you repeat — and on a loaded machine each full run
   queues for minutes.
-- **A codebase that never runs a whole suite** (the hand-off says so — its
-  `verifyCeiling` is `light`): wherever this skill, the codebase's docs or the ticket's
+- **A codebase that never runs a whole suite** (the hand-off says so: "This codebase
+  never runs a whole test suite" — its `verifyCeiling` is `light`): wherever this skill, the codebase's docs or the ticket's
   criteria say the full gate or a full run, run lint, typecheck and the tests of the
   files you touched, filtered to them, the way the worktree guide says. No exceptions.
 - **Dispatched by jTicket's auto loop** (the hand-off says so): skip the full gate
   altogether, unless the ticket's acceptance criteria ask for a full run. The loop's
   merge sweep runs it once on the integration branch, where the tickets' work meets, and
   a red tip becomes a fix ticket there. Your checks are the ones your change needs.
+  This takes precedence over a codebase rule that asks for the full gate before every PR.
 - **A check that is running is never cut short.** Wait for it — in the foreground, or by
   ending your turn until its notification arrives. Never stop it, skip it, or tear down
   the worktree under it to close the ticket sooner; never file a ticket whose only job
@@ -171,7 +189,14 @@ invocation all the same: follow this file directly — don't call the Skill tool
 ### A failing test: the retry rule (Gate health)
 
 Any check — a whole run or a filtered one — that fails on a test is retried the same
-way, and the hand-off repeats this rule with the codebase's **known flakes**:
+way. The codebase's **known flakes** — the unsolved test issues Gate health lists — are
+one call away; look before you decide a failure is yours:
+
+```bash
+jt get "/api/gate-health?project=PROJ-2&figures=0" | jq '[.issues[] | {key, kind, file, test, status}]'
+```
+
+Knowing a test is flaky excuses nothing: rerun it as below, and report each sighting.
 
 1. **Rerun the failing test's file alone**, up to **three** times.
 2. **It passes on a rerun → a flake.** Report it, then carry on as if it had passed:
@@ -186,8 +211,7 @@ way, and the hand-off repeats this rule with the codebase's **known flakes**:
    counts.
 3. **Still failing after the third rerun → a real failure.** Fix it before you finish,
    whether or not your change caused it, and report no flake. If Gate health already
-   lists that test (a known flake in the hand-off, or `GET /api/gate-health?repo=`),
-   say it is fixed:
+   lists that test (the call above), say it is fixed:
    ```bash
    jt flake fixed TICK-7 GI-4 pr=PR-12          # or: jt flake fixed TICK-7 file=… test="…"
    ```
@@ -215,7 +239,11 @@ Only open a PR when the user asks for one — and note **which kind** they asked
 
 **A LOCAL PR** ("local PR", "PR in jticket", or the hand-off prompt says so) is jTicket's
 own review unit: ticket branch → integration branch, merged by jTicket with a squash —
-**everything stays on this machine — no push, no `gh`**. The prompt usually names the branch
+**everything stays on this machine — no push, no `gh`**. On a **PR review project** the
+hand-off calls the ticket "a PR review finding": the integration branch there is
+`jreview/pr-<n>`, the never-pushed local mirror of someone's pull request, so the fix is
+a local PR onto that mirror and the pull request itself is never touched. A finding
+ticket that still calls itself "a record, not work" predates local fixes — fix it. The prompt usually names the branch
 jTicket already cut (`on the existing branch tick/TICK-7-…`); work on that branch. If it
 doesn't, cut one first:
 
@@ -306,8 +334,8 @@ jt comment TICK-7 "AC 2 can't be met as written — the cart API has no totals e
 <decisions taken while building that a later ticket depends on; anything deferred>
 ```
 
-**Every acceptance criterion gets a proof in the resolution** — the hand-off lists them
-verbatim. Name the spec or check that proves each one. A spec proves a criterion only once
+**Every acceptance criterion gets a proof in the resolution** — each one quoted verbatim
+from the ticket. Name the spec or check that proves each one. A spec proves a criterion only once
 you have seen it fail without the code: remove the line it serves (or revert the
 change), run it, watch the case fail, and restore the line. A spec that still passes
 with its code removed proves nothing — fix it before you claim the criterion. A

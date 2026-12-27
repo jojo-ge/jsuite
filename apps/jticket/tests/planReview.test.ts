@@ -17,6 +17,7 @@ import { isRecordOnly } from '../app/utils/reviewFindings'
 import { isPlanReview, reviewTargetLabel, type Finding, type Review } from '../app/utils/reviewTypes'
 import { planFactOf, planReviewChangedAt, planReviewStateOf, planUnderReview } from '../server/utils/planReview'
 import { reviewerPrompt, triagePrompt } from '../server/utils/reviewHerdr'
+import { HANDOFF_TYPED_MAX } from '../app/utils/handoff'
 import { agreementTicketDescription, fileAgreementFindings } from '../server/utils/reviewTickets'
 import type { Project, Store, Ticket } from '../server/utils/store'
 
@@ -166,13 +167,12 @@ describe('the reviewer and consensus prompts', () => {
     const p = planReviewerPrompt(planReview(), 2, '/suite/jreview-report/SKILL.md')
     expect(p.startsWith('/jplan-review PROJ-1 ')).toBe(true)
     expect(p).not.toMatch(/\n/)
-    expect(p).toContain('GET http://localhost:43000/api/projects/PROJ-1/ticket-plan')
-    expect(p).toContain('labelled spec')
-    expect(p).toMatch(/read-only/)
-    expect(p).toMatch(/files the agreed findings on PROJ-1 as decision tickets/)
+    expect(p).toMatch(/read-only, and report only/)
     expect(p).not.toMatch(/git diff|fixed point|send.*back/i)
     expect(p).toContain('read /suite/jreview-report/SKILL.md and follow it with review=plan-cart reviewer=2 doc=jreview-plan-cart-r2')
-    expect(p).toMatch(/APPROVAL line/)
+    // How the plan is read, what a finding names and the verdict are the skill's: the hand-off is typed, and runs it.
+    expect(p).not.toContain('/api/')
+    expect(p.length).toBeLessThanOrEqual(HANDOFF_TYPED_MAX)
   })
 
   it('is what the engine dispatches for a plan review, and the consensus session is the usual one', () => {

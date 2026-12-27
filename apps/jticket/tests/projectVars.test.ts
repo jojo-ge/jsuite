@@ -200,8 +200,13 @@ describe('variables in a hand-off', () => {
     // The guide's address is in the note: told only "the worktree guide", sessions guessed the URL.
     expect(note).toContain('/api/repos/worktree?repo=')
 
+    // A hand-off that opens with a command is typed short, so its note is one clause: the skill reads the guide.
+    const short = projectVarsNote(p.vars, p.repo, true)
+    expect(short).toBe('Project variables: slot_environment=1, region="eu west" (the worktree guide says what each means).')
     const ticketText = resolveTicketPrompt({ ticket: ticket(), project: p, mode: 'standard', target: 'local', defaults: {} }).text
-    expect(ticketText.endsWith(note)).toBe(true)
+    expect(ticketText.endsWith(short)).toBe(true)
+    const own = resolveTicketPrompt({ ticket: ticket(), project: { ...p, prompts: { 'standard:local': 'build {key}' } }, mode: 'standard', target: 'local', defaults: {} }).text
+    expect(own.endsWith(note)).toBe(true)
     expect(resolveMergePrompt(p, ['PR-1'], {}).endsWith(note)).toBe(true)
     expect(resolveConnectPrompt(p, {}).endsWith(note)).toBe(true)
   })

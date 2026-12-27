@@ -1,6 +1,6 @@
 ---
 name: jplan
-description: Plan a huge chunk of work — more than one agent session can hold — as a shared map of Figure-out tickets in the local jTicket app (a plan-mode project), each a feature's worth of decisions grilled with the human in one sitting into a decision doc on the plan, until the way to the destination is clear. Invoked as "/jplan [destination]" with a loose idea to chart a map, or with a map's project key or name (and optionally a ticket) to work exactly one Figure-out ticket. Planning only — building is /jimplement.
+description: Plan work whose decisions are still open as a map of Figure-out tickets in a jTicket plan project. /jplan [destination] charts a map; /jplan PROJ-n [TICK-n] grills one Figure-out ticket into a decision doc. Planning only — building is /jimplement.
 disable-model-invocation: true
 argument-hint: "[destination]"
 ---
@@ -259,7 +259,13 @@ far**, which records the route actually walked — a scope boundary isn't a step
 
 ## Invocation
 
-Two modes. Either way, **never work more than one Figure-out ticket per session.**
+What this invocation was given — everything after `/jplan`, empty when nothing was:
+
+> $ARGUMENTS
+
+A loose idea charts a map; a map's project key or name (and optionally a ticket)
+works one Figure-out ticket. Either way, **never work more than one Figure-out
+ticket per session.**
 
 ### Chart the map
 

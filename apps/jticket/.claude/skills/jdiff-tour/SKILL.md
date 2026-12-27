@@ -1,6 +1,6 @@
 ---
 name: jdiff-tour
-description: Write the DETAIL guided tour of a diff for jTicket's Diff tab (20–40 stops that engage with the actual logic) and POST it back to jTicket. Use when "/jdiff-tour [args]" is invoked (the Diff tab's Build tour button dispatches it into herdr).
+description: Write the detail guided tour of a diff (20–40 stops) for jTicket's Diff tab and POST it back. Dispatched by the Diff tab's Build tour button.
 disable-model-invocation: true
 argument-hint: 'project=PROJ-n target={…} range=BASE...HEAD head=HEAD'
 ---

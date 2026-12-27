@@ -172,15 +172,14 @@ one.
 
    > You are implementing TICK-7. Your worktree is `<slot path>`, with branch
    > `<branch>` checked out — work only there, using absolute paths. Read
-   > `<jsuite root>/apps/jticket/.claude/skills/jimplement/SKILL.md` and follow
+   > `~/.claude/skills/jimplement/SKILL.md` and follow
    > it with this hand-off: `<prompt from the claim>`
    > Run your checks in the foreground and wait for each to finish: your turn
    > ending is your hand-back, so never report while a check is still running
    > or queued, and never start one in the background and stop.
 
-   Fill `<jsuite root>` with what `jsuite root` prints. jimplement is typed-only,
-   so a subagent cannot invoke it as a skill; reading the file gives it the
-   same steps.
+   jimplement is typed-only, so a subagent cannot invoke it as a skill; reading
+   the installed file gives it the same steps.
 
    It reports back, later, with its PR key, what it built, and anything left
    undone. A report that says a check is still running is not a report: send

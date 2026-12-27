@@ -1,6 +1,6 @@
 ---
 name: jrunplan
-description: Build a jTicket project's run plan — read the project, its docs, every open ticket and the code, weigh each ticket, propose splitting the project into stacked builds when it holds a second capability with a named reason to be its own build — never for size (the human accepts or declines through the question tool), ask the human the word answers a HITL ticket waits on and relabel it AFK, decide who runs what on which model and effort, and place merges, reviews and gates sparingly; save it through the run-plan API until it has no problems, then report back. Invoked as "/jrunplan [PROJ-n]" by the Run setup tab's Build button (one Fable 5.2 session at high effort). Not for general use.
+description: Build a jTicket project's run plan — who runs each ticket on which model and effort, and where merges, reviews and gates go. Dispatched by the Run setup tab's Build button.
 disable-model-invocation: true
 argument-hint: "[PROJ-n]"
 ---
@@ -79,12 +79,12 @@ changes a contract others build on, whether tests exist around it.
 
 | Weight | Looks like | Runs as |
 | --- | --- | --- |
-| light | a one-file fix, a doc, a rename, a copy change, a test gap | grouped under an orchestrator — Sonnet 5.6 or Haiku 5.5, `low`/`medium` |
-| medium | a feature inside one module, a bug with a clear repro | grouped under an orchestrator on Opus 5.6 `medium`/`high`, or its own agent |
-| heavy | a new module, a migration, a cross-cutting contract change, anything with design in it | its own agent — Opus 5.6 `high` (Fable 5.2 `high` only when it needs real judgment) |
+| light | a one-file fix, a doc, a rename, a copy change, a test gap | grouped under an orchestrator — `sonnet` or `haiku`, `low`/`medium` |
+| medium | a feature inside one module, a bug with a clear repro | grouped under an orchestrator on `opus` `medium`/`high`, or its own agent |
+| heavy | a new module, a migration, a cross-cutting contract change, anything with design in it | its own agent — `opus` `high` (`fable` `high` only when it needs real judgment) |
 
 Orchestrators pay off on **four or more related small or medium tickets**: one
-Fable 5.2 session shares worktree slots, runs them through subagents (2 at
+orchestrator session (the engine picks its model) shares worktree slots, runs them through subagents (2 at
 once) and spec-checks each. A heavy ticket alone gains nothing from one, and
 neither does a box of two or three: measured over a real run, every
 orchestrator that had one subagent going at a time cost more than the work it
@@ -205,7 +205,10 @@ A project that already sits after another build in a graph was cut when its
 plan was approved (`jt get /api/projects/$P/graph`): propose again only when
 it plainly holds two capabilities. When your hand-off says the graph's run is
 planning this build and nobody is at the keyboard, ask nothing and propose no
-split.
+split: the cut into builds was settled when the ticket plan was approved.
+Plan every open ticket as it stands. A HITL ticket goes in a step of its own,
+where the run waits for the human — its questions are not asked now (§4) —
+and a gate goes only where the tickets themselves call for a human to look.
 
 Done when the project holds exactly one capability's work.
 
@@ -397,7 +400,7 @@ and `kind`; the rest by kind:
 
 Models: `opus`, `sonnet`, `haiku`, `fable`. Efforts: `low`, `medium`,
 `high`, `xhigh`, `max`. `mode` follows the groups (any group → orchestrated).
-A step without `dispatch` runs on the run's default (Opus 5.6 high) — set it
+A step without `dispatch` runs on the run's default (`opus` `high`) — set it
 on every implement step instead, so the board says what you decided.
 
 ```bash

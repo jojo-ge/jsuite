@@ -70,8 +70,7 @@ const errText = (err: any): string => String(err?.statusMessage ?? err?.message 
  * The cut into builds was made when the ticket plan was approved.
  */
 export const GRAPH_RUN_PLAN_RIDER =
-  "This build is being planned by its graph's run, and nobody is at the keyboard: ask nothing and propose no split — the cut into builds was settled when the ticket plan was approved. " +
-  'Plan every open ticket as it stands. Put a HITL ticket in a step of its own (the run waits there for me); place a gate only where the tickets themselves call for a human to look.'
+  "Its graph's run is planning this build and nobody is at the keyboard: ask nothing and propose no split — plan every open ticket as it stands, a HITL ticket in a step of its own."
 
 // ── Facts ───────────────────────────────────────────────────────────────────
 

@@ -185,18 +185,12 @@ export const PLAN_FINDING_ACCEPTANCE = "The decision is made and written in this
 export function planReviewerPrompt(review: Pick<Review, 'key' | 'subject' | 'reviewers' | 'workdir' | 'project' | 'context'>, n: number, reportSkill: string): string {
   const r = review.reviewers.find((x) => x.n === n)!
   const plan = review.subject!.projectKey
-  const title = (review.subject!.title || plan).replace(/[\r\n]+/g, ' ')
-  const api = 'http://localhost:43000/api'
+  // Short: typed, it must run /jplan-review as a command (handoff.ts). How the
+  // plan is read, what a finding names and the verdict are the skill's.
   return [
-    `/jplan-review ${plan} — you are reviewer ${n} of the plan review ${review.key}: the jTicket plan project ${plan} ("${title}") and its ticket plan, before any of its builds run. Use the GLOBAL skill (~/.claude/skills/jplan-review).`,
-    `There is no diff and no branch: read the plan through jTicket with jt — the project (GET ${api}/projects/${plan}), its tickets with their resolutions, its docs (the spec is the one labelled spec; GET ${api}/docs?projectId=${plan}) and its ticket plan (GET ${api}/projects/${plan}/ticket-plan: the proposed builds and their notes, the draft tickets and blockers).`,
-    `Read the code the plan changes in this checkout (${review.workdir}) — read-only: it is the codebase's main checkout, so read files and run read-only git commands, nothing that writes.`,
-    ...(review.context?.brief
-      ? [`Read the review brief first: jTicket doc ${review.context.brief} (GET ${api}/docs/${review.context.brief}) — its focus areas are where to look hardest, not the only places to look.`]
-      : []),
-    `Report only — never edit the plan, its tickets or its docs, never file tickets, never change the code; jTicket files the agreed findings on ${plan} as decision tickets once the consensus session hands them back.`,
-    'Every finding names the build, ticket or decision it concerns. End with an approvability verdict — approve, approve-with-nits, request-changes or needs-discussion: whether the builds can run as planned — in the dump\'s APPROVAL line (the report skill says how).',
-    'Work unattended: do not stop to ask questions — where the plan is silent, say so as a finding.',
+    `/jplan-review ${plan} — you are reviewer ${n} of the plan review ${review.key}: the plan and its ticket plan, before any of its builds run, against the code in this checkout — read-only, and report only.`,
+    ...(review.context?.brief ? [`Read the review brief ${review.context.brief} first: where to look hardest, not the only places to look.`] : []),
+    'Work unattended: ask nothing — where the plan is silent, say so as a finding.',
     `When the review is complete, publish it: read ${reportSkill} and follow it with review=${review.key} reviewer=${n} doc=${r.docKey}.`,
   ].join(' ')
 }

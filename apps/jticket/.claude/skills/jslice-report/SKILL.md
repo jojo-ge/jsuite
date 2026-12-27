@@ -1,6 +1,6 @@
 ---
 name: jslice-report
-description: Write a run plan's slice report into jTicket — a facts-only record of what one slice of a project built, where it lives, the decisions it made and what the next slice must know — then report back to the auto loop, which waits on it before starting the next implement step. Invoked as `/jslice-report [PROJ-n] step=[n] from=[sha] to=[sha] previous=[DOC-m]` by jTicket's run plan before an implement step whose integration tip moved since the last report. Not for general use.
+description: Write a run plan's slice report — a facts-only record of what one slice built and decided, for the next implement step to read — and report back to the auto loop. Dispatched by jTicket's run plan.
 disable-model-invocation: true
 argument-hint: "[PROJ-n step=n from=sha to=sha previous=DOC-m]"
 ---
@@ -18,7 +18,10 @@ the loop waits on it.
 
 Arguments: the project key; `step=` the implement step about to start (its
 sessions are your readers); `from=` and `to=` the integration branch
-commits the slice spans; `previous=` the last slice report, if any.
+commits the slice spans; `previous=` the last slice report, if any. The
+hand-off then names the integration branch, the repo, and last the tickets
+the slice landed and the reviews it ran. If it ends with "This hand-off continues: run
+`jt get /api/handoffs/…`", run that first: it is the rest of the same message.
 
 ```bash
 P=PROJ-2
@@ -57,6 +60,11 @@ git -C <repo> log --oneline <from>..<to>
 git -C <repo> diff --stat <from>..<to>
 git -C <repo> diff <from>..<to> -- <the paths that matter>
 ```
+
+**Read the slice's code from git, never the working tree**: the checkout at
+the repo is usually on another branch. `git -C <repo> diff <from>..<to>` is
+what changed; `git -C <repo> show <integration branch>:<path>` is a file as
+it stands.
 
 Each ticket's `resolution` is where its implementer recorded what it did
 and decided — read every one. For each review the hand-off names:

@@ -1,6 +1,6 @@
 ---
 name: to-jticket
-description: Interface with jTicket — the local projects/tickets/docs tracker. Break a plan into tickets (to-tickets), author or update any project, ticket, doc or attachment, and query the board. Invoked as /to-jticket [tickets | TICK-n | PROJ-n | a request]. For writing a spec as a doc, and for which format each field takes, use to-jdoc.
+description: Drive jTicket, the local projects/tickets/docs tracker — break a plan into tickets, create or update any project or ticket, query the board. /to-jticket [tickets | TICK-n | PROJ-n | a request]. Specs and docs are /to-jdoc.
 argument-hint: "[tickets | TICK-n | PROJ-n | what to do]"
 disable-model-invocation: true
 ---
@@ -26,13 +26,18 @@ jt projects >/dev/null && echo up || echo down
 ```
 
 If it is **down**, tell the user and stop — do not write files as a fallback, and do
-not start the server yourself unless they ask. jTicket is part of the jSuite — from the
-`jsuite status`, then `jsuite start`.
+not start the server yourself unless they ask. jTicket is part of jSuite: `jsuite status`, then
+`jsuite start`.
 
 Read the response of every write: jTicket **silently drops** refs it cannot resolve
 (see [Gotchas](#gotchas)).
 
 ## 1. Pick the mode
+
+The request — everything after `/to-jticket`, empty when nothing was given (then
+work from the conversation):
+
+> $ARGUMENTS
 
 | The user asks for | Do this |
 | --- | --- |

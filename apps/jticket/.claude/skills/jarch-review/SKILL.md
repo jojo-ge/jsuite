@@ -1,6 +1,6 @@
 ---
 name: jarch-review
-description: The architectural & technical review of a diff — structure, boundaries, abstractions, data flow, coupling and technical debt — as the review engine's one reviewer on an architecture pass, whose `architecture` findings the auto loop fixes without a vote and whose `technical` findings are filed as advisory. Dispatched by jTicket's review engine into a herdr pane; publishes through `/jreview-report`. Not for general use.
+description: Review a diff's architecture and technical fit as the one reviewer of an architecture pass, then publish through /jreview-report. Dispatched by jTicket's review engine.
 argument-hint: "[review context]"
 disable-model-invocation: true
 ---
@@ -85,6 +85,6 @@ Dump the review in the `/jreview-report` shape with `SKILL: /jarch-review`,
 findings most severe first, `category: architecture` or
 `category: technical`, every finding with a concrete `scenario` (what goes
 wrong, or what later change it blocks) and a `fix` that names the target
-structure. Then run `/jreview-report` exactly as the hand-off says. Nothing
+structure. Then run `/jreview-report` exactly as the hand-off says (its `review=`, `reviewer=` and `doc=` values). Nothing
 found is a valid review — publish it all the same, or the loop waits on you
 forever.

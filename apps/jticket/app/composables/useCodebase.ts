@@ -70,7 +70,7 @@ export interface Codebase {
   // suite, ever (~/utils/runPlan.ts). The server always sends it.
   verifyCeiling: VerifyCeiling
   // Gate health's unsolved test issues here, most seen first — the hand-offs
-  // that run the checks name them (~/utils/prompts.ts gateHealthNote).
+  // that run the checks without /jimplement name them (~/utils/prompts.ts gateHealthNote); /jimplement reads the list itself.
   knownFlakes?: KnownFlake[]
 }
 

@@ -105,6 +105,7 @@ import { isFindingTicket, releasedFindingLabels, ticketFindingOf } from '../../a
 import { prReviewRunState } from '../../app/utils/prReview'
 import { gateHealthUrl, knownFlakesText, sweepFlakeRule, type KnownFlake } from '../../app/utils/gateIssues'
 import { GATE_HEALTH_API } from '../../app/utils/prompts'
+import { isCommandHandoff, runsSkill } from '../../app/utils/handoff'
 import { knownFlakesFor, recordSweepFlakes, type SweepFlakes } from './gateIssues'
 import type { SightingLoad } from '../../app/utils/gateIssues'
 
@@ -691,14 +692,16 @@ function loopSessionMeta(auto: AutoLoop): SessionMeta {
  * them — the text and env pins beside the app's QUEUE_POLICY, which holds how
  * the engine treats the kind. A Record, so a new kind can't be left out.
  *
- *   rider    appended to the hand-off of every ticket the run dispatches
+ *   rider    appended to the hand-off of every ticket the run dispatches —
+ *            given that hand-off, so it is one line after the skill's own
+ *            command and the rule in full after any other text
  *   nudge    the check-in typed into a session stopped with its ticket open
  *            (only read when the policy checks in)
  *   runner   the model and effort its sessions are pinned to, read when a
  *            session starts — null: what the run gives the ticket (runnerFor)
  */
 export const QUEUE_SESSIONS: Readonly<Record<QueueKind, {
-  rider: (ticketKey: string, projectKey: string) => string
+  rider: (ticketKey: string, projectKey: string, handoff?: string) => string
   nudge: (ticketKey: string, projectKey: string) => string
   runner: (() => { model: string; effort: string }) | null
 }>> = {
@@ -744,9 +747,10 @@ async function dispatchTickets(projectId: string, keys: string[]) {
       if (!ticket) return false
       // localPrPrompt answers the /jresearch hand-off on a research project and the plan's /jplan
       // hand-off — the grilling — on a plan; a queue run adds its kind's rider.
+      const handoff = localPrPrompt(store, project, ticket)
       prompt = auto.queue
-        ? `${localPrPrompt(store, project, ticket)} ${QUEUE_SESSIONS[auto.queue].rider(ticket.key, project.key)}`
-        : `${withSlice(auto, localPrPrompt(store, project, ticket))} ${autoTicketInstruction(ticket.key, project.key, verifyCeilingFor(store, project))}`
+        ? `${handoff} ${QUEUE_SESSIONS[auto.queue].rider(ticket.key, project.key, handoff)}`
+        : `${withSlice(auto, handoff)} ${autoTicketInstruction(ticket.key, project.key, verifyCeilingFor(store, project), handoff)}`
       auto.dispatched[key] = now()
       claimed = true
     })
@@ -963,8 +967,15 @@ function ticketChecks(ticketKey: string, ceiling: VerifyCeiling, verb: string): 
  * sweep's, once, on the integration tip (tipVerifyInstruction), so a ticket
  * runs only the checks its own change needs. One line — herdr submits the
  * prompt as typed input.
+ *
+ * After `handoff` that runs /jimplement it is one sentence: the skill's
+ * "Dispatched by jTicket's auto loop" rules say the rest, and a hand-off that
+ * long would reach the session as a paste, its skill not run (handoff.ts).
  */
-export function autoTicketInstruction(ticketKey: string, projectKey: string, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): string {
+export function autoTicketInstruction(ticketKey: string, projectKey: string, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT, handoff = ''): string {
+  if (runsSkill(handoff, 'jimplement')) {
+    return `Dispatched by jTicket's auto loop — nobody is watching this pane: finish with ${ticketKey} marked done, and ask nothing.`
+  }
   return (
     `This ticket was dispatched by jTicket's auto loop, which is waiting on it and has nobody watching this pane: ` +
     `finish with ${ticketKey} marked done, and never end your turn with a question for the human. If you can't complete it, record what's done and what's left in its resolution, ` +
@@ -994,8 +1005,13 @@ export function autoNudgePrompt(ticketKey: string, projectKey: string): string {
  * "nobody is watching, finish with the ticket done" as the loop's rider, in
  * research's terms — there is no PR and no check to run, the ticket ends with
  * its findings document, and a follow-up it files is not this run's. One line.
+ * After `handoff` that runs /jresearch it is one sentence: the skill's
+ * "Dispatched by a research run" rules say the rest.
  */
-export function researchTicketInstruction(ticketKey: string, projectKey: string): string {
+export function researchTicketInstruction(ticketKey: string, projectKey: string, handoff = ''): string {
+  if (runsSkill(handoff, 'jresearch')) {
+    return `Dispatched by ${projectKey}'s research run — nobody is watching this pane: finish with ${ticketKey} marked done, and ask nothing.`
+  }
   return (
     `This ticket was dispatched by ${projectKey}'s research run, which is waiting on it and has nobody watching this pane: ` +
     `finish with ${ticketKey} marked done, and never end your turn with a question for the human. ` +
@@ -1010,9 +1026,13 @@ export function researchTicketInstruction(ticketKey: string, projectKey: string)
  * Appended to every ticket a plan's Figure-out queue dispatches (Grill
  * Figure-outs): the human IS at this pane — it is a grilling — but the queue
  * waits on the ticket to start the next one, so it ends done, with its
- * decision doc recorded. One line.
+ * decision doc recorded. One line. After `handoff` that runs /jplan it is one
+ * sentence: the skill's "started by …'s Figure-out queue" rules say the rest.
  */
-export function figureOutTicketInstruction(ticketKey: string, projectKey: string): string {
+export function figureOutTicketInstruction(ticketKey: string, projectKey: string, handoff = ''): string {
+  if (runsSkill(handoff, 'jplan')) {
+    return `This ticket was started by ${projectKey}'s Figure-out queue, which starts the next once ${ticketKey} is done: I answer in this pane — ask with the AskUserQuestion tool.`
+  }
   return (
     `This ticket was started by ${projectKey}'s Figure-out queue, which grills the plan's Figure-out tickets one at a time and starts the next once ${ticketKey} is done. ` +
     `The human answers in this pane: grill them here, asking each question with the AskUserQuestion tool so herdr flags the pane. ` +
@@ -1251,7 +1271,7 @@ export function gateSweepPrompt(projectKey: string, branch: string, repo: string
  */
 export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): string {
   const light = check.level === 'light'
-  // Every hand-off names the codebase's known flakes; the sweep reruns them like any other failure.
+  // The sweep's hand-off names the codebase's known flakes; it reruns them like any other failure.
   const flakes = knownFlakesText(check.knownFlakes ?? [], check.repo ? gateHealthUrl(check.repo) : `${GATE_HEALTH_API}?project=${projectKey}`)
   const known = flakes ? `${flakes} ` : ''
   // Nothing merged is no reason to skip a re-run, or a gate sweep (which merges nothing by design).
@@ -1415,10 +1435,11 @@ async function dispatchReport(projectId: string) {
  * The sentence every hand-off of an implement step with a slice report to
  * read carries — '' when there is none.
  */
-export function sliceInstruction(auto: Pick<AutoLoop, 'lastSliceDoc' | 'phase' | 'plan'>): string {
-  return auto.lastSliceDoc && auto.phase === 'implementing' && auto.plan
-    ? `Before you start the work, read the slice report ${auto.lastSliceDoc} — GET http://localhost:43000/api/documents/${auto.lastSliceDoc} (jt: \`jt get /api/documents/${auto.lastSliceDoc}\`) — what the previous slice of this project built, where, and the decisions it made; build on it.`
-    : ''
+export function sliceInstruction(auto: Pick<AutoLoop, 'lastSliceDoc' | 'phase' | 'plan'>, compact = false): string {
+  if (!(auto.lastSliceDoc && auto.phase === 'implementing' && auto.plan)) return ''
+  // After a command, its skill says how the report is read and what it is for.
+  if (compact) return `Read the slice report ${auto.lastSliceDoc} before you start.`
+  return `Before you start the work, read the slice report ${auto.lastSliceDoc} — GET http://localhost:43000/api/documents/${auto.lastSliceDoc} (jt: \`jt get /api/documents/${auto.lastSliceDoc}\`) — what the previous slice of this project built, where, and the decisions it made; build on it.`
 }
 
 /**
@@ -1428,7 +1449,7 @@ export function sliceInstruction(auto: Pick<AutoLoop, 'lastSliceDoc' | 'phase' |
  * front, the session ran without its skill.
  */
 export function withSlice(auto: Pick<AutoLoop, 'lastSliceDoc' | 'phase' | 'plan'>, handoff: string): string {
-  const slice = sliceInstruction(auto)
+  const slice = sliceInstruction(auto, isCommandHandoff(handoff))
   return slice ? `${handoff} ${slice}` : handoff
 }
 

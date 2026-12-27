@@ -437,7 +437,7 @@ export async function cutTicketBranch(store: Store, ticket: Ticket, requested = 
 function codebasePromptsFor(store: Store, project: Project): NonNullable<CodebasePrompts> | null {
   const path = projectRepoPath(project)
   if (!path) return null
-  // The codebase's known flakes ride along: every hand-off that runs the checks names them (gateHealthNote).
+  // The codebase's known flakes ride along: a hand-off that runs the checks without /jimplement names them (gateHealthNote).
   const knownFlakes = knownFlakesFor(store, path)
   const repo = findKnownRepo(store, path)
   return repo ? { ...repo, knownFlakes } : knownFlakes.length ? { knownFlakes } : null

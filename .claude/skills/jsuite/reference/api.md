@@ -7,6 +7,35 @@ app: base URL `https://jticket.local` or `http://localhost:43000`. Nothing
 answers on 43001–43008, and the old `jexplain`/`jreview`/`jchart.local` names
 only redirect into jTicket.
 
+## Contents
+
+Each entry is a heading (or, under "routes by job", the bold label that opens a
+paragraph) — search for it to jump there.
+
+- jTicket — the `jt` CLI
+- jTicket — routes by job
+  - Core records · Backlog · Ids · Local PRs · Integration branch · Stacking ·
+    GitHub reads are cached · Diff tab · Tours ·
+    My GitHub roll-up and the TODO inbox · Graphs ·
+    Figure-out tickets and decision docs · Ticket plan · Send back ·
+    Analytics · Done and the retro · The retro backlog · Harness capture ·
+    Worktrees · Prompt kinds · Planning warning and Copy up ·
+    Project variables · One session (batch) · Reviews from a project ·
+    Share / sync
+- jTicket — auto mode (the jButton), `server/plugins/autoLoop.ts` + `server/utils/autoLoop.ts`
+- jTicket — run plans (Run setup tab)
+- PR review projects and the Reviews board
+- A plan's review of its own spec and ticket plan
+- Research projects
+- Deploys
+- Monitors
+- Notifications
+- Fleet
+- Gate health
+- Review engine (`/api/reviews`)
+- Documents and charts
+- Shared packages
+
 ## jTicket — the `jt` CLI
 
 `bin/jt` (repo root; `./jsuite setup` symlinks it to `~/.local/bin/jt`). Base
@@ -1391,5 +1420,18 @@ alias). Push with `j-chart`'s `chart.py`.
 - `@jsuite/data` — `appDataDir` / `appDataFile` resolve `.data/<app>/`.
 - `@jsuite/herdr` — `ensureHerdrWorkspace`, `acquirePackedPane`,
   `startClaudeIn`; imported by jTicket (`server/utils/herdr.ts` adds the
-  sandbox guards).
+  sandbox guards and cuts a long command hand-off).
+
+**Hand-off length** (`app/utils/handoff.ts`, `server/utils/handoffs.ts`): a
+hand-off is typed into a claude pane, and one that opens with a slash command
+runs that command only when it is short — typed as more than about 800
+characters, Claude Code collapses it into pasted text and the skill is never
+invoked. The built-in command hand-offs stay under `HANDOFF_TYPED_MAX` (700):
+they name the ticket, the branch and who dispatched it, and the skill carries
+the rules. A longer one (a ticket's own text, an override, a reviewer's brief,
+the global `/retro`) is cut at a sentence in `startClaudeIn`: the head is
+typed, ending "This hand-off continues: run `jt get /api/handoffs/<id>`", and
+`GET /api/handoffs/:id` → `{id, note, rest}` is the rest, kept 30 days under
+`.data/jticket/handoffs/` (404 when the typed message was the whole of it). A
+hand-off that opens with no command is typed whole.
 - `@jsuite/relay` — `wizard.sh` sync setup + local broadcast relay.

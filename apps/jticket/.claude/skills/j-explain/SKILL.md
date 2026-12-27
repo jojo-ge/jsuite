@@ -13,7 +13,7 @@ Use this when the user asks you to *explain* something and deserves better than 
 
 **You can make diagrams from right here.** A `chart` block takes inline Mermaid and the server turns it into a real, live Excalidraw canvas embedded in the article — no separate chart round-trip, no image files. Reach for one whenever the explanation has a *shape*: a request path, a state machine, a before/after architecture, who-calls-what. See the **chart** block below.
 
-Standing rules: always set a stable `key` so `--replace` keeps the URL; read notes back from the files, not a paste; a `chart` block with neither `mermaid` nor `chartKey` is **silently dropped**, so give every chart one or the other. Script: `~/.claude/skills/j-explain/scripts/explain.py` (installed by `./jsuite setup`; source at `$(jsuite root)/apps/jticket/.claude/skills/j-explain/scripts/explain.py`).
+Standing rules: always set a stable `key` so `--replace` keeps the URL; read notes back from the files, not a paste; a `chart` block with neither `mermaid` nor `chartKey` is **silently dropped**, so give every chart one or the other. Script: `${CLAUDE_SKILL_DIR}/scripts/explain.py` — `scripts/explain.py` beside this file (installed at `~/.claude/skills/j-explain/scripts/explain.py` by `./jsuite setup`, which is the path to use when you are reading this file rather than running it as a skill; source at `$(jsuite root)/apps/jticket/.claude/skills/j-explain/scripts/explain.py`).
 
 ## Workflow
 
@@ -21,7 +21,7 @@ Standing rules: always set a stable `key` so `--replace` keeps the URL; read not
 
 2. **Publish it.**
    ```
-   python3 ~/.claude/skills/j-explain/scripts/explain.py <payload.json>
+   python3 "${CLAUDE_SKILL_DIR}/scripts/explain.py" <payload.json>
    ```
    This creates the document, opens it in jTicket's reader (`https://jticket.local/e/<key>`), and prints that URL plus data file paths. Re-publish a revision with `--replace` (keep the same `key` in the payload): notes survive, and charts whose mermaid didn't change keep the user's hand edits.
 

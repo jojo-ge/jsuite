@@ -20,7 +20,7 @@ import {
   resolveMergePrompt,
   resolveTicketPrompt,
   implementBrief,
-  criteriaSentence,
+  LIGHT_CHECKS_NOTE,
   TICKET_PROMPT_KINDS,
   waitsOnHuman,
   ticketPromptVars,
@@ -87,7 +87,7 @@ const resolve = (over: {
   mode?: Project['mode']
   target?: 'local' | 'master' | 'integration'
   defaults?: PromptOverrides
-  codebase?: { prompts?: PromptOverrides; knownFlakes?: KnownFlake[] }
+  codebase?: { prompts?: PromptOverrides; knownFlakes?: KnownFlake[]; verifyCeiling?: 'light' | 'full' }
   branch?: string
 } = {}) =>
   resolveTicketPrompt({
@@ -217,49 +217,33 @@ describe('promptKindFor, other modes', () => {
 
 })
 
-// Gate health's retry rule ends every hand-off that runs the checks (gateHealthNote) — here with no known flakes.
+// Gate health's retry rule ends every hand-off that runs the checks without /jimplement (gateHealthNote) — here with no known flakes.
 const GATE = ` ${gateRetryRule(GATE_HEALTH_API)}`
 
 describe('the built-in prompts', () => {
-  // These are the strings jTicket fired before overrides existed. If one of
-  // them changes, an unconfigured install starts saying something new. Since
-  // TICK-1314 a /jimplement hand-off ends with the implement brief after them.
-  const brief = (kind: Parameters<typeof implementBrief>[1]) =>
-    implementBrief(ticket(), kind, { repo: '~/code/checkout', worktreeGuide: worktreeGuideUrl('~/code/checkout') })
-
-  // The brief's own words, pinned: the cases below build it with implementBrief.
-  it('is the implement brief, word for word', () => {
-    expect(brief('standard:local')).toBe(
-      'TICK-42 lists no acceptance criteria: hold it to its description, and say in the resolution what you held it to. ' +
-        "Skills: before your first edit, read ~/code/checkout's CLAUDE.md (or AGENTS.md) and the one nearest each path you will touch, and load every skill they name for those layers. " +
-        'Proof: the resolution lists each criterion with the spec or check that proves it — for a test, you removed the line it serves and saw the case fail; a criterion with no proof goes under "Left" and becomes a follow-up ticket. ' +
-        `The local PR: jt post /api/prs '{"ticket": "TICK-42", "description": "<the squash commit body>"}' (POST http://localhost:43000/api/prs); its answer carries the PR key, and TICK-42 is marked done only after that. ` +
-        'To see the change running, never start, stop or restart the live app: run it from the worktree as the worktree guide (GET http://localhost:43000/api/repos/worktree?repo=~%2Fcode%2Fcheckout) says, or its CLAUDE.md where the guide is silent. ' +
-        'If this hand-off reached you as pasted text rather than a running /jimplement command, do it directly: read ~/.claude/skills/jimplement/SKILL.md and follow it — do not call the Skill tool for jimplement.',
-    )
-  })
-
+  // The built-in hand-offs, word for word. One that opens with a command says
+  // only what its skill cannot know: it is typed, and a long one would reach
+  // its session as pasted text, the command never run (handoff.ts).
   it('is the local-PR hand-off, with and without a branch', () => {
     expect(resolve().text).toBe(
-      '/jimplement TICK-42 in a worktree. Commit, then open a LOCAL PR in jTicket (POST /api/prs) — no push, no GitHub — and only once the PR exists and the work is complete mark the ticket done; then tear down the worktree. ' +
-        brief('standard:local') +
-        GATE,
+      '/jimplement TICK-42 in a worktree. Open a LOCAL PR in jTicket (no push, no GitHub), mark the ticket done only once it exists, then tear down the worktree.',
     )
     expect(resolve({ branch: 'tick-42-cart' }).text).toBe(
-      '/jimplement TICK-42 in a worktree on the existing branch tick-42-cart. Commit, then open a LOCAL PR in jTicket (POST /api/prs) — no push, no GitHub — and only once the PR exists and the work is complete mark the ticket done; then tear down the worktree. ' +
-        brief('standard:local') +
-        GATE,
+      '/jimplement TICK-42 in a worktree on the existing branch tick-42-cart. Open a LOCAL PR in jTicket (no push, no GitHub), mark the ticket done only once it exists, then tear down the worktree.',
     )
   })
 
   it('is the master and integration hand-offs', () => {
-    expect(resolve({ target: 'master' }).text).toBe(
-      '/jimplement TICK-42 in a worktree. When done open a PR to master and tear down the worktree. ' + brief('standard:master') + GATE,
-    )
+    expect(resolve({ target: 'master' }).text).toBe('/jimplement TICK-42 in a worktree. When done open a PR to master and tear down the worktree.')
     expect(resolve({ target: 'integration' }).text).toBe(
-      '/jimplement TICK-42 in a worktree and open a PR to the integration branch. When done tear down the worktree. ' +
-        brief('standard:integration') +
-        GATE,
+      '/jimplement TICK-42 in a worktree and open a PR to the integration branch. When done tear down the worktree.',
+    )
+  })
+
+  it('is the PR review fix — a local PR onto the mirror of the pull request', () => {
+    expect(resolve({ mode: 'prreview', project: { integrationBranch: 'jreview/pr-7' } }).text).toBe(
+      "/jimplement TICK-42 in a worktree — a PR review finding, fixed locally on jreview/pr-7, the local mirror of the pull request's head. " +
+        'Open a LOCAL PR in jTicket onto it (no push, no GitHub), mark the ticket done only once it exists, then tear down the worktree.',
     )
   })
 
@@ -297,52 +281,40 @@ describe('the built-in prompts', () => {
     expect(resolveMergePrompt(project(), ['PR-3'], {})).toContain('/api/prs/<key>/merge')
   })
 
-  it('is the run plan build — a project-level hand-off that names the plan API', () => {
+  it('is the run plan build — a project-level hand-off, short enough to run /jrunplan', () => {
     const text = resolveBuildPlanPrompt(project(), {})
-    expect(text.startsWith("/jrunplan PROJ-1 — build PROJ-1 (Checkout)'s run plan.")).toBe(true)
-    expect(text).toContain('PUT http://localhost:43000/api/projects/PROJ-1/run-plan ')
-    expect(text).toContain('POST http://localhost:43000/api/projects/PROJ-1/run-plan/built')
-    expect(text).toContain('~/code/checkout')
-    expect(text).not.toContain('{')
+    expect(text).toBe(
+      "/jrunplan PROJ-1 — build PROJ-1 (Checkout)'s run plan, in ~/code/checkout. " +
+        'Nobody is watching this pane: ask only what the skill says you may, with the question tool — that is what flags it for me.',
+    )
     // A project override wins, like every other kind.
     expect(resolveBuildPlanPrompt({ ...project(), prompts: { 'runplan:build': 'plan {projectKey} with two orchestrators at most' } }, {})).toBe('plan PROJ-1 with two orchestrators at most')
   })
 })
 
-// TICK-1314: every /jimplement hand-off carries the ticket's criteria, the
-// skills step, the proof rule and the sandbox / PR / pasted-dispatch recipe.
+// A /jimplement hand-off used to end with a brief that repeated the skill —
+// criteria verbatim, the skills step, the proof rule, the PR recipe (TICK-1314)
+// — because a hand-off that long arrived as a paste and the skill often was
+// not loaded. Short, it runs the skill, and the brief is one fact at most.
 describe('the implement brief', () => {
-  const criteria = ['The cart survives a refresh.', 'An empty cart\n  stores nothing.']
-
-  it('lists the acceptance criteria verbatim, numbered, on one line', () => {
-    const { text } = resolve({ ticket: { acceptanceCriteria: criteria } })
-    expect(text).toContain("TICK-42's acceptance criteria, verbatim: (1) The cart survives a refresh. (2) An empty cart stores nothing.")
-    expect(text).not.toContain('\n')
-    expect(criteriaSentence('TICK-42', [])).toMatch(/^TICK-42 lists no acceptance criteria/)
-    expect(criteriaSentence('TICK-42', ['  ', ''])).toMatch(/lists no acceptance criteria/)
+  it('is empty, but for a codebase that never runs a whole suite', () => {
+    expect(implementBrief()).toBe('')
+    expect(implementBrief('full')).toBe('')
+    expect(implementBrief('light')).toBe(LIGHT_CHECKS_NOTE)
+    expect(LIGHT_CHECKS_NOTE).toBe('This codebase never runs a whole test suite.')
   })
 
-  it('names the step that maps the skills before the first edit', () => {
-    expect(resolve().text).toContain("Skills: before your first edit, read ~/code/checkout's CLAUDE.md (or AGENTS.md)")
-  })
-
-  it('asks for a proof per criterion, and a follow-up for one without', () => {
-    const { text } = resolve()
-    expect(text).toContain('the resolution lists each criterion with the spec or check that proves it')
-    expect(text).toContain('removed the line it serves and saw the case fail')
-    expect(text).toContain('goes under "Left" and becomes a follow-up ticket')
-  })
-
-  it('carries the run-it-from-the-worktree, local PR and pasted-dispatch recipe', () => {
-    const { text } = resolve()
-    expect(text).toContain('never start, stop or restart the live app')
-    expect(text).toContain(`jt post /api/prs '{"ticket": "TICK-42", "description": "<the squash commit body>"}'`)
-    expect(text).toContain('do not call the Skill tool for jimplement')
-    expect(text).toContain('GET http://localhost:43000/api/repos/worktree?repo=~%2Fcode%2Fcheckout')
-    // A review fix opens a local PR too; a GitHub-PR hand-off gets no local PR call.
-    expect(resolve({ mode: 'prreview' }).text).toContain('jt post /api/prs')
-    expect(resolve({ target: 'master' }).text).not.toContain('jt post /api/prs')
-    expect(resolve({ target: 'master' }).text).toContain('never start, stop or restart the live app')
+  it('repeats nothing the skill says: no criteria, no recipe, no retry rule, no known flakes', () => {
+    const flakes: KnownFlake[] = [{ key: 'GI-1', file: 'a.test.ts', test: 'x', seen: 3 }]
+    for (const target of ['local', 'master', 'integration'] as const) {
+      const { text } = resolve({ target, ticket: { acceptanceCriteria: ['The cart survives a refresh.'] }, codebase: { knownFlakes: flakes } })
+      expect(text.startsWith('/jimplement TICK-42')).toBe(true)
+      expect(text).not.toContain('acceptance criteria')
+      expect(text).not.toContain('The cart survives a refresh.')
+      expect(text).not.toContain('Gate health')
+      expect(text).not.toContain('Known flakes')
+      expect(text).not.toContain('\n')
+    }
   })
 
   // PROJ-114's review: jSuite's own tooling is jSuite's CLAUDE.md's to name, not every codebase's hand-off.
@@ -354,18 +326,20 @@ describe('the implement brief', () => {
   })
 
   it('follows /jimplement through every layer, and only /jimplement', () => {
+    const light = { verifyCeiling: 'light' as const }
     // An override that still runs /jimplement gets it; one that doesn't, or another kind, doesn't.
-    expect(resolve({ project: { prompts: { 'standard:local': '/jimplement {key} quickly' } } }).text).toContain('acceptance criteria')
-    expect(resolve({ ticket: { prompt: 'Skip the changelog.', promptMode: 'append' } }).text).toMatch(/Skip the changelog\. TICK-42 lists no acceptance criteria/)
-    expect(resolve({ defaults: { 'standard:local': 'go build {key}' } }).text).toBe(`go build TICK-42${GATE}`)
-    expect(resolve({ mode: 'plan' }).text).toBe('/jplan TICK-42')
-    expect(resolve({ ticket: { title: 'Figure out: retention', labels: ['hitl'] } }).text).not.toContain('acceptance criteria')
+    expect(resolve({ project: { prompts: { 'standard:local': '/jimplement {key} quickly' } }, codebase: light }).text).toBe(`/jimplement TICK-42 quickly ${LIGHT_CHECKS_NOTE}`)
+    expect(resolve({ ticket: { prompt: 'Skip the changelog.', promptMode: 'append' }, codebase: light }).text.endsWith(`Skip the changelog. ${LIGHT_CHECKS_NOTE}`)).toBe(true)
+    expect(resolve({ defaults: { 'standard:local': 'go build {key}' }, codebase: light }).text).toBe(`go build TICK-42${GATE}`)
+    // /jimplementor is another command.
+    expect(resolve({ defaults: { 'standard:local': '/jimplementor {key}' }, codebase: light }).text).toBe(`/jimplementor TICK-42${GATE}`)
+    expect(resolve({ mode: 'plan', codebase: light }).text).toBe('/jplan TICK-42')
   })
 
-  it('sits before the project variables note, which still ends the hand-off', () => {
+  it('sits before the project variables note, which still ends the hand-off — in its short form after a command', () => {
     const p = { vars: { slot_environment: '2' } } as Partial<Project>
-    const { text } = resolve({ project: p })
-    expect(text).toMatch(/do not call the Skill tool for jimplement\. Gate health: .* Project variables: slot_environment=2/)
+    const { text } = resolve({ project: p, codebase: { verifyCeiling: 'light' } })
+    expect(text.endsWith(`${LIGHT_CHECKS_NOTE} Project variables: slot_environment=2 (the worktree guide says what each means).`)).toBe(true)
   })
 })
 
@@ -423,13 +397,12 @@ describe('the layers', () => {
   })
 
   it('renders placeholders in the ticket\'s own text too', () => {
-    // The implement brief follows the ticket's own text on a /jimplement hand-off.
     expect(
       resolve({
         ticket: { prompt: 'Work in {repo} off {integrationBranch}.', promptMode: 'append' },
         branch: 'tick-42-cart',
-      }).text,
-    ).toContain('\n\nWork in ~/code/checkout off proj-1-integration. TICK-42 lists no acceptance criteria')
+      }).text.endsWith('\n\nWork in ~/code/checkout off proj-1-integration.'),
+    ).toBe(true)
   })
 
   it('lets a project override the merge sweep', () => {
@@ -562,32 +535,29 @@ describe('the batch prompt (the board\'s One session button)', () => {
 describe("Gate health's retry rule in the hand-offs", () => {
   const flakes: KnownFlake[] = Array.from({ length: 12 }, (_, i) => ({ key: `GI-${i + 1}`, file: `apps/web/tests/f${i}.test.ts`, test: `case ${i}`, seen: 12 - i }))
   const codebase = { knownFlakes: flakes }
+  const own = { project: { prompts: { 'standard:local': 'my own way {key}' } } }
 
-  it('ends every hand-off that runs the checks, built-in or overridden, with the slash command still first', () => {
-    for (const target of ['local', 'master', 'integration'] as const) {
-      const { text } = resolve({ target, codebase })
-      expect(text.startsWith('/jimplement TICK-42')).toBe(true)
-      expect(text).toContain(gateRetryRule(GATE_HEALTH_API))
-      expect(text).not.toContain('\n')
-    }
-    expect(resolve({ project: { prompts: { 'standard:local': 'my own way {key}' } }, codebase }).text).toContain('Gate health: a failing test is rerun')
+  it('ends a hand-off that runs the checks without /jimplement; a /jimplement one leaves the rule to the skill', () => {
+    expect(resolve({ ...own, codebase }).text).toContain(gateRetryRule(GATE_HEALTH_API))
     expect(resolve({ codebase: { prompts: { 'standard:local': 'codebase way {key}' }, knownFlakes: flakes } }).text).toContain('Known flakes here')
     // A PR review project's fix tickets run the checks too.
-    expect(resolve({ mode: 'prreview', codebase }).text).toContain('Gate health:')
+    expect(resolve({ mode: 'prreview', project: { prompts: { 'review:fix': 'fix {key}' } }, codebase }).text).toContain('Gate health:')
+    for (const target of ['local', 'master', 'integration'] as const) expect(resolve({ target, codebase }).text).not.toContain('Gate health')
+    expect(resolve({ mode: 'prreview', codebase }).text).not.toContain('Gate health')
   })
 
   it('names up to ten known flakes by key, file and test, most seen first, and where to read the rest', () => {
-    const { text } = resolve({ codebase })
+    const { text } = resolve({ ...own, codebase })
     expect(text).toContain('GI-1 apps/web/tests/f0.test.ts › case 0')
     expect(text).toContain('GI-10 apps/web/tests/f9.test.ts › case 9')
     expect(text).not.toContain('GI-11 ')
     expect(text).toContain('and 2 more (all of them: GET http://localhost:43000/api/gate-health?repo=~%2Fcode%2Fcheckout)')
-    expect(text).toBe(resolve({ codebase: {} }).text.replace(gateRetryRule(GATE_HEALTH_API), `${gateRetryRule(GATE_HEALTH_API)} ${knownFlakesText(flakes, 'http://localhost:43000/api/gate-health?repo=~%2Fcode%2Fcheckout')}`))
+    expect(text).toBe(resolve({ ...own, codebase: {} }).text.replace(gateRetryRule(GATE_HEALTH_API), `${gateRetryRule(GATE_HEALTH_API)} ${knownFlakesText(flakes, 'http://localhost:43000/api/gate-health?repo=~%2Fcode%2Fcheckout')}`))
   })
 
-  it('sits after the brief and before the project variables note', () => {
-    const { text } = resolve({ codebase, project: { vars: { slot_environment: '2' } } })
-    expect(text.indexOf('do not call the Skill tool')).toBeLessThan(text.indexOf('Gate health:'))
+  it('sits before the project variables note', () => {
+    const { text } = resolve({ codebase, project: { ...own.project, vars: { slot_environment: '2' } } })
+    expect(text.indexOf('my own way TICK-42')).toBeLessThan(text.indexOf('Gate health:'))
     expect(text.indexOf('Gate health:')).toBeLessThan(text.indexOf('Project variables:'))
   })
 
@@ -596,17 +566,20 @@ describe("Gate health's retry rule in the hand-offs", () => {
     expect(resolve({ mode: 'predeploy', codebase }).text).toBe('/jreproduce TICK-42')
     expect(resolve({ ticket: { title: 'Figure out: retention', labels: ['hitl'] }, codebase }).text).not.toContain('Gate health')
     expect(resolve({ ticket: { prompt: 'Just look at {key}.', promptMode: 'replace' }, codebase }).text).toBe('Just look at TICK-42.')
-    expect(resolve({ ticket: { prompt: '/jimplement {key} my way', promptMode: 'replace' }, codebase }).text).toContain('Gate health:')
+    expect(resolve({ ticket: { prompt: '/jimplement {key} my way', promptMode: 'replace' }, codebase }).text).toBe('/jimplement TICK-42 my way')
     expect(gateHealthNote('research', codebase, '~/x')).toBe('')
   })
 
   it('is said once in a batch, at its end, however many hand-offs carried it', () => {
-    const one = resolve({ codebase, ticket: { key: 'TICK-1' } }).text
-    const two = resolve({ codebase, ticket: { key: 'TICK-2' } }).text
+    const one = resolve({ ...own, codebase, ticket: { key: 'TICK-1' } }).text
+    const two = resolve({ ...own, codebase, ticket: { key: 'TICK-2' } }).text
     const text = resolveBatchPrompt(project(), [{ key: 'TICK-1', text: one }, { key: 'TICK-2', text: two }, { key: 'TICK-3', text: 'Grill me about TICK-3.' }], {}, codebase)
     expect(text.split('Gate health: a failing test').length - 1).toBe(1)
     expect(text.endsWith(gateHealthNote('standard:local', codebase, '~/code/checkout'))).toBe(true)
-    // No hand-off that runs the checks: no rule.
+    // No hand-off that carries the rule: none said — a /jimplement one sends the session to the skill file, which states it.
     expect(resolveBatchPrompt(project(), [{ key: 'TICK-3', text: 'Grill me about TICK-3.' }], {}, codebase)).not.toContain('Gate health')
+    const built = resolveBatchPrompt(project(), [{ key: 'TICK-1', text: resolve({ codebase, ticket: { key: 'TICK-1' } }).text }], {}, codebase)
+    expect(built).not.toContain('Gate health')
+    expect(built).toContain('read ~/.claude/skills/<that name>/SKILL.md and follow it for each such ticket')
   })
 })

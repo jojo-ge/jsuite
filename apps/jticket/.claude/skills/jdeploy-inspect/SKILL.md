@@ -1,6 +1,6 @@
 ---
 name: jdeploy-inspect
-description: Inspect one deploy that was marked as gone out — check what production is running, work the post-deploy tickets due for it, reading only, and report. Dispatched by jTicket as `/jdeploy-inspect DEP-n` when a deploy is marked deployed, or from the Deploys page. Not for general use.
+description: Inspect a deploy that went out — check what production runs and work its due post-deploy tickets, read-only — then report. Dispatched by jTicket as /jdeploy-inspect DEP-n.
 argument-hint: "[DEP-n]"
 disable-model-invocation: true
 ---

@@ -20,6 +20,7 @@
 import * as herdr from '@jsuite/herdr'
 import { assertDispatchAllowed, sessionClaudeArgs, sessionPrompt } from './sandbox'
 import { linkedWorkspace, linkWorkspace, noteDispatch } from './herdrBridge'
+import { typedHandoff } from './handoffs'
 
 export {
   HerdrError,
@@ -69,7 +70,11 @@ function sessionIdOf(args: string[] | undefined): string {
 }
 
 export async function startClaudeIn(paneId: string, name: string, prompt: string, opts: { args?: string[] } = {}) {
-  const agent = await herdr.startClaudeIn(paneId, name, sessionPrompt(prompt), { ...opts, args: [...(opts.args ?? []), ...sessionClaudeArgs()] })
+  // A hand-off that opens with a command and is too long to run as one is typed
+  // in part, the rest kept for the session to fetch (handoffs.ts) — here, the
+  // one door every dispatch goes through, so no caller can type a long one whole.
+  const typed = typedHandoff(sessionPrompt(prompt), sessionIdOf(opts.args))
+  const agent = await herdr.startClaudeIn(paneId, name, typed, { ...opts, args: [...(opts.args ?? []), ...sessionClaudeArgs()] })
   // The join key (DOC-92): which pane this session lives in, before any token lands.
   noteDispatch(sessionIdOf(opts.args), paneId)
   return agent

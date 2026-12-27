@@ -106,16 +106,29 @@ export function reviewerPrompt(review: Review, n: number, priorDocs: string[] = 
   // One line: herdr submits the prompt as typed input, and a newline would
   // submit it early. The slash command must be the first token — anywhere
   // else claude treats `/skill` as a permission grant and never runs it.
+  //
+  // Typed, a hand-off of more than a few hundred characters is cut, and the
+  // rest fetched by the session (app/utils/handoff.ts). So the contract comes
+  // first — the command, what is reviewed, that nobody answers, how to
+  // publish — and the context a review may carry follows, as what to read
+  // before starting.
+  //
+  // The codebase's own skill is named exactly like the global one, and a typed
+  // /code-review runs the global one (a personal skill wins over a project's).
+  // So that hand-off opens with no command: it sends the session to the file.
   const projectKey = review.consensus?.projectKey
   return [
     arch
-      ? '/jarch-review the architectural & technical review of this diff. Use the GLOBAL skill (~/.claude/skills/jarch-review) — not /code-review, and not any review skill this repo carries in its own .claude/skills.'
+      ? '/jarch-review the architectural & technical review of this diff — jTicket\'s own skill (~/.claude/skills/jarch-review), not /code-review and not a review skill this repo carries.'
       : review.agreement && own
-        ? `/${own.name} the diff below. Use THIS CODEBASE's own review skill — read ${own.path} and follow it (not a global skill of the same name); where it asks for something only a human can give, carry on without it.`
+        ? `Review the diff below with THIS CODEBASE's own ${own.name} skill: read ${own.path} and follow it (not a global skill of the same name); where it asks for something only a human can give, carry on without it.`
         : '/code-review the diff below. Use the GLOBAL skill (~/.claude/skills/code-review) — not any code-review skill this repo carries in its own .claude/skills.',
-    `HEAD in this checkout is ${review.branch}${review.pr ? ` (PR #${review.pr.number}, "${review.pr.title.replace(/[\r\n]+/g, ' ')}")` : ''}.`,
-    ...(projectKey ? [`The jTicket project is ${projectKey} (GET http://localhost:43000/api/projects/${projectKey}).`] : []),
-    `The fixed point is ${review.base} — review \`git diff ${review.base}...HEAD\`.`,
+    `HEAD in this checkout is ${review.branch}${review.pr ? ` (PR #${review.pr.number}, "${review.pr.title.replace(/[\r\n]+/g, ' ')}")` : ''}; the fixed point is ${review.base} — review \`git diff ${review.base}...HEAD\`.`,
+    'Work unattended: do not stop to ask questions — if no spec turns up, carry on without one and say so.',
+    `When the review is complete, publish it: read ${REPORT_SKILL} and follow it with review=${review.key} reviewer=${n} doc=${r.docKey}.`,
+    // After the contract, so it never pushes the publish sentence out of the typed part.
+    'For each finding you would rate critical or high, keep the evidence as you find it: the command you ran and what it printed, or the lines that take the scenario from its input to its outcome. The report asks for it.',
+    ...(projectKey ? [`Before you start: the jTicket project is ${projectKey} (GET http://localhost:43000/api/projects/${projectKey}).`] : []),
     ...(review.context?.docs?.length
       ? [`Read first: jTicket doc${review.context.docs.length > 1 ? 's' : ''} ${review.context.docs.join(', ')} (GET http://localhost:43000/api/docs/<key>) — the slice report: what this slice built, where, and the decisions behind it.`]
       : []),
@@ -153,9 +166,6 @@ export function reviewerPrompt(review: Review, n: number, priorDocs: string[] = 
             'pre-existing debt, unrelated refactors, style you would have chosen differently and nice-to-haves are not. Mark every finding `scope: in` or `scope: out`; out-of-scope findings are filed into the standing Pre-deploy or Post-deploy project of this codebase, never fixed in this run.',
         ]
       : []),
-    'Work unattended: do not stop to ask questions — if no spec turns up, carry on without one and say so.',
-    'For each finding you would rate critical or high, keep the evidence as you find it: the command you ran and what it printed, or the lines that take the scenario from its input to its outcome. The report asks for it.',
-    `When the review is complete, publish it: read ${REPORT_SKILL} and follow it with review=${review.key} reviewer=${n} doc=${r.docKey}.`,
   ].join(' ')
 }
 

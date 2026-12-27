@@ -17,7 +17,11 @@ setup`, else `bin/jt` in the jSuite checkout).
 
 ## 1. Find the item
 
-Its key is in what was pasted (`# PROJ-n: …`) or in what the user said. With neither,
+What this invocation was given (an item's key, a type, both or nothing):
+
+> $ARGUMENTS
+
+The item's key is there, in what was pasted (`# PROJ-n: …`) or in what the user said. With neither,
 list the open ones for this codebase and match by subject; ask only if two could be it:
 
 ```bash

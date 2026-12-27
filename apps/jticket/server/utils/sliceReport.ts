@@ -2,11 +2,9 @@
 // run plan's steps, so the next implement step's sessions can read what the
 // slice built and decided instead of reconstructing it from the diff. Pure
 // (no Nuxt, no store): the engine (autoLoop.ts) gathers the inputs; the
-// `jslice-report` skill carries the writing contract.
-import { SLICE_LABEL, SLICE_WORD_LIMIT } from '../../app/utils/autoLoop'
-
-const API = 'http://localhost:43000'
-
+// `jslice-report` skill carries the writing contract, how the slice is read
+// from git and how to report back — the hand-off is short enough to run as
+// that skill's command (app/utils/handoff.ts).
 export interface SliceReportInput {
   project: { key: string; title: string; repo: string; integrationBranch: string }
   /** The implement step (1-based) that reads this report. */
@@ -28,10 +26,9 @@ export function sliceReportPrompt({ project, step, from, tip, tickets, reviews, 
   const range = from && tip ? `${from.slice(0, 12)}..${tip.slice(0, 12)}` : `the commits since ${from.slice(0, 12) || 'the plan started'}`
   return [
     `/jslice-report ${project.key} step=${step} from=${from} to=${tip}${previousDoc ? ` previous=${previousDoc}` : ''}`,
-    `— jTicket's run plan is about to start implement step ${step} and waits on this: write the slice report for what landed on ${project.integrationBranch} in ${range}`,
-    `(tickets ${tickets.join(', ') || 'none recorded'}${reviews.length ? `; reviews ${reviews.join(', ')}` : ''}), in ${project.repo}.`,
-    `The checkout at ${project.repo} is usually on another branch, so read the slice's code from git, not the working tree: \`git -C ${project.repo} diff ${from && tip ? `${from.slice(0, 12)}..${tip.slice(0, 12)}` : project.integrationBranch}\` for what changed, \`git -C ${project.repo} show ${project.integrationBranch}:<path>\` for a file as it stands.`,
-    `Facts only, at most ${SLICE_WORD_LIMIT} words, labelled "${SLICE_LABEL}"; then POST ${API}/api/projects/${project.key}/auto/slice-report with {"doc": "<DOC key>"}.`,
+    `— jTicket's run plan waits on this before implement step ${step}: what landed on ${project.integrationBranch} in ${range}, in ${project.repo}.`,
     `Don't ask questions — nobody is watching this pane.`,
+    // Last: a long slice's list is the part a typed hand-off leaves for the session to fetch.
+    `The slice's tickets: ${tickets.join(', ') || 'none recorded'}${reviews.length ? `; its reviews: ${reviews.join(', ')}` : ''}.`,
   ].join(' ')
 }

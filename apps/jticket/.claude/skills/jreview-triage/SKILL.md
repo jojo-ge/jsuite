@@ -1,6 +1,6 @@
 ---
 name: jreview-triage
-description: Triage a review run — read every reviewer's report document, merge duplicate findings, publish a triage document, and POST the deduplicated findings back to jTicket's review engine. Invoked as `/jreview-triage [key]` by the session jTicket's review engine dispatches once all its reviewers have reported. Not for general use.
+description: Triage a review run — merge the reviewers' duplicate findings, publish a triage document and POST the deduplicated findings back to jTicket. Dispatched by jTicket's review engine as /jreview-triage KEY.
 argument-hint: "[KEY]"
 disable-model-invocation: true
 ---

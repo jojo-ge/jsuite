@@ -1,6 +1,6 @@
 ---
 name: jreproduce
-description: Reproduce one suspected bug — a jTicket ticket labelled `reproduce`, usually in a codebase's standing Pre-deploy project — in a throwaway worktree, as a failing test, and record the test, the failure and the verdict back on the ticket without fixing anything. Use when "/jreproduce [TICK-n]" is invoked (jTicket dispatches these into herdr from a `reproduce` ticket's card).
+description: Reproduce one suspected bug (a jTicket ticket labelled reproduce) as a failing test in a throwaway worktree and record the verdict on the ticket, fixing nothing. Invoked as /jreproduce TICK-n.
 disable-model-invocation: true
 argument-hint: "[TICK-n]"
 ---

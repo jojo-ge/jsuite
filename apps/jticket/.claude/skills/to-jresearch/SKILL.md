@@ -1,6 +1,6 @@
 ---
 name: to-jresearch
-description: Turn the topic this conversation has talked through into a jTicket research project — a brief, the operator's outcome instruction, and one research ticket per independent question — approved by the operator before anything is created. Invoked as /to-jresearch [what to research], or with a research project's key (PROJ-n) to fill one that already exists.
+description: Turn the topic this conversation talked through into a jTicket research project — a brief, an outcome instruction and one ticket per question — created only once the operator approves. /to-jresearch [topic], or a PROJ-n to fill an existing one.
 argument-hint: "[what to research | PROJ-n]"
 disable-model-invocation: true
 ---
@@ -42,6 +42,11 @@ jt get /api/repos | jq -r --arg r "$REPO" '.repos[] | select(.path == $r) | .pat
   `/to-jresearch` again.
 
 Done when `$REPO` is a path `/api/repos` lists.
+
+What this invocation was given — everything after `/to-jresearch`, empty when
+nothing was (then the topic is what this conversation talked through):
+
+> $ARGUMENTS
 
 **Given a `PROJ-n`**, the project already exists (promoted from the backlog, or made by
 Move on in a graph). Read it with `jt project PROJ-n`: its description is the brief so

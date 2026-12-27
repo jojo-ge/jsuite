@@ -19,7 +19,13 @@ function filesUnder(dir: string): string[] {
   })
 }
 
-const DOCS = ['CLAUDE.md', 'README.md', '.claude/skills/jsuite/SKILL.md', '.claude/skills/jsuite/reference/api.md']
+const DOCS = [
+  'CLAUDE.md',
+  'README.md',
+  '.claude/skills/jsuite/SKILL.md',
+  '.claude/skills/jsuite/reference/features.md',
+  '.claude/skills/jsuite/reference/api.md',
+]
 const SITE = filesUnder(join(ROOT, 'www'))
   .filter((f) => f.endsWith('.html'))
   .map((f) => relative(ROOT, f))

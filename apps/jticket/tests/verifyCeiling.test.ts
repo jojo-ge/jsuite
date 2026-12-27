@@ -184,8 +184,8 @@ describe('a /jimplement hand-off, by hand or by the loop', () => {
     }).text
 
   it('says no whole suite runs on a light-capped codebase, criteria included', () => {
-    expect(handoff('light')).toContain('this codebase never runs a whole test suite')
-    expect(handoff('light')).toContain("TICK-7's criteria say the full gate or a full run")
+    // One sentence: /jimplement's "never runs a whole suite" rule says what it means for criteria that ask for a full run.
+    expect(handoff('light')).toContain('This codebase never runs a whole test suite')
     expect(handoff('light')).not.toContain('\n')
   })
 

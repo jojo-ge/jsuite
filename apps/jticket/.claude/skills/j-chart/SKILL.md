@@ -1,6 +1,7 @@
 ---
 name: j-chart
 description: Draw a diagram in jTicket's chart editor as an editable canvas, then read back your redraw and per-shape notes.
+argument-hint: "[what to draw]"
 disable-model-invocation: true
 ---
 
@@ -17,19 +18,24 @@ Standing rules:
 - Mermaid is only the *starting layout*. Once imported the canvas is the
   source of truth; a re-import discards hand edits (notes survive).
 - Read the data files rather than waiting for a paste.
-- Script: `~/.claude/skills/j-chart/scripts/chart.py` (installed by
-  `./jsuite setup`; source at `$(jsuite root)/apps/jticket/.claude/skills/j-chart/scripts/chart.py`).
+- Script: `${CLAUDE_SKILL_DIR}/scripts/chart.py` — `scripts/chart.py` beside this
+  file (installed at `~/.claude/skills/j-chart/` by `./jsuite setup`; source at
+  `$(jsuite root)/apps/jticket/.claude/skills/j-chart/scripts/chart.py`).
   It talks to `https://jticket.local` (else `http://localhost:43000`);
   `$JTICKET_URL` overrides both, so a sandbox session pushes into the sandbox.
 
 ## Workflow
+
+What to draw, when the invocation said (else take it from the conversation):
+
+> $ARGUMENTS
 
 1. **Write the diagram.** Valid Mermaid (flowchart, sequence, class, state,
    ER, …) in a `.mmd` file in the scratchpad dir. One diagram per file.
 
 2. **Push it.**
    ```
-   python3 ~/.claude/skills/j-chart/scripts/chart.py <file.mmd> --title "Short Title"
+   python3 "${CLAUDE_SKILL_DIR}/scripts/chart.py" <file.mmd> --title "Short Title"
    ```
    Creates the chart, opens it in the browser, prints the URL and the two data
    file paths. The key is a slug of the title (or `--key slug`). Re-running

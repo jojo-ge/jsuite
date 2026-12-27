@@ -1,6 +1,6 @@
 ---
 name: jresearch
-description: Research one question from a jTicket research project — read-only, in the codebase's main checkout — and publish ONE findings document with its sources, recorded on the ticket; file follow-up research tickets for other subjects the findings depend on. Use when "/jresearch [TICK-n]" is invoked (jTicket dispatches these into herdr from a research project's board).
+description: Research one question from a jTicket research project — read-only, in the codebase's main checkout — and publish one findings document with its sources, recorded on the ticket; file follow-up research tickets for other subjects the findings depend on. Use when a hand-off or message begins with /jresearch TICK-n (jTicket dispatches these from a research project's board), or the user asks to work a research ticket.
 argument-hint: "[TICK-n]"
 ---
 
@@ -175,6 +175,23 @@ Nobody is watching the pane when jTicket dispatched you: never end with a
 question for the human. If the research could not be finished, the document
 says what is missing and the ticket is still marked done — its sources still
 hold for what it did find.
+
+**Dispatched by a research run** (the hand-off says so: "Dispatched by
+PROJ-n's research run"): the run waits on this ticket, so it ends `done`.
+
+- If the question can't be fully answered, publish what you found — what is
+  established and what is not — record it on the ticket and still mark it done.
+- Done is refused until the findings pass the sources check (§5): run the
+  check script first, fix what a refusal names, and mark it done again.
+- A follow-up ticket you file (§4) is **not** picked up by this run. It waits
+  for the operator, so never wait on it.
+- While a search, a fetch or a subagent you started is still running, wait for
+  it — ending your turn to wait for its notification is fine. The run checks
+  in with a stopped session every 10 minutes and leaves a waiting one alone;
+  it never closes the ticket of a session that is still there.
+
+If the hand-off ends with "This hand-off continues: run `jt get
+/api/handoffs/…`", run that first: it is the rest of the same message.
 
 ## Gotchas
 

@@ -1,6 +1,6 @@
 ---
 name: jmonitor-setup
-description: Set up a codebase's monitor in jTicket — work out how the codebase reaches a service it depends on (or what in its own code to check), prove the check once, and record the recipe every later run follows. Dispatched by jTicket's Monitors page as `/jmonitor-setup MON-n` or `/jmonitor-setup discover`. Not for general use.
+description: Set up a codebase's monitor in jTicket — find how to check a service or the code, prove the check once and record the recipe later runs follow. Dispatched by the Monitors page as /jmonitor-setup MON-n or /jmonitor-setup discover.
 argument-hint: "[MON-n | discover]"
 disable-model-invocation: true
 ---

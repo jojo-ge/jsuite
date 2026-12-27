@@ -1,6 +1,6 @@
 ---
 name: jplan-to-jtickets
-description: Turn a resolved jTicket plan project into a ticket plan — write the spec as a doc on the plan, draft the build tickets on it (each planned for a proposed build), and propose the graph's shape (one build per capability, each cut named with its reason — no review or plan-review nodes); then report back. Proposes only. Invoked as "/jplan-to-jtickets [PROJ-n]" by a plan project's Ticket plan button. Not for general use.
+description: Turn a resolved jTicket plan into a ticket plan — the spec, draft build tickets and a proposed graph of builds — and report back. Proposes only. Dispatched by a plan's Ticket plan button as /jplan-to-jtickets PROJ-n.
 disable-model-invocation: true
 argument-hint: "[PROJ-n]"
 ---
@@ -168,9 +168,9 @@ and stop if one comes back empty or `null` — a failed add leaves the nodes
 after it with an edge to nothing, which is dropped silently:
 
 ```bash
-add() { local id; id=$(jt post /api/graphs/$G/nodes "$1" | jq -r '.node.id // empty'); [ -n "$id" ] || { echo "add failed: $1" >&2; return 1; }; echo "$id"; }
-B1=$(add "$(jq -n --arg note "$B1_NOTE" --arg plan "$PLAN" '{mode:"standard", title:"Save a cart", note:$note, after:[$plan]}')")
-B2=$(add "$(jq -n --arg note "$B2_NOTE" --arg b "$B1" '{mode:"standard", title:"Move existing baskets into carts", note:$note, after:[$b], cut:{reason:"verify", why:"the basket migration must be checked on production data first"}}')")
+add() { local body id; body=$(cat); id=$(jt post /api/graphs/$G/nodes "$body" | jq -r '.node.id // empty'); [ -n "$id" ] || { echo "add failed: $body" >&2; return 1; }; echo "$id"; }   # the node's JSON on stdin
+B1=$(jq -n --arg note "$B1_NOTE" --arg plan "$PLAN" '{mode:"standard", title:"Save a cart", note:$note, after:[$plan]}' | add)
+B2=$(jq -n --arg note "$B2_NOTE" --arg b "$B1" '{mode:"standard", title:"Move existing baskets into carts", note:$note, after:[$b], cut:{reason:"verify", why:"the basket migration must be checked on production data first"}}' | add)
 ```
 
 `cut` is why this build is its own, recorded on its `after` edges: `reason`

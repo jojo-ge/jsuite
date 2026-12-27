@@ -9,6 +9,9 @@ native blocking relationship.
 A topic to break into research questions — a research project's tickets — goes to
 **`/to-jresearch`**: its tickets are standalone briefs, not vertical slices.
 
+Steps, in order: 1. Gather context · 2. Explore the codebase · 3. Draft vertical
+slices · 4. Quiz the user · 5. Publish (the import call) · 6. Verify and report.
+
 ## 1. Gather context
 
 Work from whatever is already in the conversation. If the user passes a reference — a
