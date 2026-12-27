@@ -56,6 +56,7 @@ where: <path:line>
 category: <kebab-slug: correctness, standards, spec, security, performance, test-coverage, …>
 scope: in | out   <only when the review prompt asked for scope — in = a defect in what the diff set out to do or a break; out = pre-existing debt, unrelated refactors, nice-to-haves>
 scenario: <concrete input/state → wrong outcome>
+evidence: <critical and high only — ran: <the command, and what it printed> | read: <path:line → path:line, the path that reaches the outcome> | none: <what would show it>>
 fix: <the suggested fix>
 quote: <optional — path:start-end, or "diff <path>", when showing the lines makes it clearer>
 
@@ -67,6 +68,26 @@ TAKEAWAYS
 ```
 
 List findings most severe first.
+
+### Severity
+
+Rate each finding by the outcome you can show, with this table. How alarming
+the code looks is no measure.
+
+| severity | when |
+| --- | --- |
+| critical | on a path that runs in production: data is lost, corrupted or exposed, a security boundary fails, or behaviour that works today breaks |
+| high | the work this diff set out to do gives a wrong outcome on a path a user or an operator takes in normal use, or a step that cannot be undone goes wrong |
+| medium | a wrong outcome that needs an unusual input or state, a criterion of the spec that is not met with no failure yet, or no test for behaviour that matters |
+| low | a nit: wording, a name, a comment, style, a cleanup the author may take or leave |
+
+A plan review rates by `/jplan-review`'s own table.
+
+A `critical` or `high` finding carries an `evidence:` line: what you ran, or
+the lines you read that take the scenario from its input to its outcome. A
+finding that the other reviewers miss goes to a prover, and your evidence is
+where the prover starts. If you have none yet, get it now. If you cannot,
+keep the severity, write `evidence: none`, and say what would show it.
 
 **A plan review** (`BASE: plan <PROJ-n>`): there is no diff. `where:` names the
 build, ticket, decision or spec section a finding concerns (or `path:line` when

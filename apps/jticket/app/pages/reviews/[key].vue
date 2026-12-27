@@ -7,7 +7,12 @@
 // over the /watch SSE; the review watcher on the server moves the review
 // along, never this page.
 import type { Explainer } from '@jsuite/documents/types'
-import { reviewTargetLabel, unticketedFindings, type Review, type Reviewer } from '~/utils/reviewTypes'
+import { reviewTargetLabel, unticketedFindings, type Review, type Reviewer, type UndecidedFate } from '~/utils/reviewTypes'
+import { fateLabel, undecidedSummary } from '~/utils/reviewFindings'
+
+// A finding that lost the vote, by what became of it: a ticket, a ticket that
+// waits for its proof, nothing (refuted), or a line here only.
+const FATE_COLOR: Record<UndecidedFate, 'success' | 'warning' | 'neutral'> = { proved: 'success', deferred: 'warning', refuted: 'neutral', recorded: 'neutral' }
 
 // /r/<key> is jReview's old path, so a redirect from jreview.local keeps working.
 definePageMeta({ alias: '/r/:key' })
@@ -359,6 +364,18 @@ const projectLink = computed(() =>
                 {{ review.findings.length }} distinct finding{{ review.findings.length === 1 ? '' : 's' }}.
                 <button type="button" class="text-primary hover:underline" @click="activeTab = 'triage'">Read the {{ review.agreement ? 'consensus' : 'triage' }} report</button>
               </p>
+              <div v-if="review.undecided?.length" class="mt-2 border-t border-default pt-2">
+                <p class="text-xs text-muted">Not raised by every reviewer: {{ undecidedSummary(review.undecided) }}.</p>
+                <ul class="mt-1 space-y-1.5">
+                  <li v-for="(u, i) in review.undecided" :key="i" class="text-xs">
+                    <UBadge :color="FATE_COLOR[u.fate]" variant="subtle" size="sm">{{ fateLabel(u.fate) }}</UBadge>
+                    <span class="ml-1 font-medium">[{{ u.severity }}] {{ u.title }}</span>
+                    <span class="text-muted"> · reviewer{{ u.reviewers.length === 1 ? '' : 's' }} {{ u.reviewers.join(', ') || '?' }}</span>
+                    <NuxtLink v-if="u.ticketKey" :to="`/tickets/${u.ticketKey}`" class="ml-1 font-mono text-primary hover:underline">{{ u.ticketKey }}</NuxtLink>
+                    <p v-if="u.note" class="mt-0.5 text-muted">{{ u.note }}</p>
+                  </li>
+                </ul>
+              </div>
               <p v-if="review.triage.status === 'failed'" class="text-xs text-error">{{ review.triage.error }}</p>
               <UButton
                 v-if="homeKey && review.status === 'triaging'"

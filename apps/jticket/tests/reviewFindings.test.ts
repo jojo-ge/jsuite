@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   architectureFindingKind,
+  filedUndecided,
   findingLabels,
   findingTicketKind,
   findingRecord,
@@ -8,15 +9,18 @@ import {
   findingsForTickets,
   isFindingTicket,
   isRecordOnly,
+  mergeUndecided,
+  parseUndecided,
   planFindingTickets,
   recordOnlyError,
   releasedFindingLabels,
   reviewProjectKey,
   reviewProjectProblem,
   titleSimilarity,
+  undecidedSummary,
   type FindingTicketRef,
 } from '../app/utils/reviewFindings'
-import type { Finding } from '../app/utils/reviewTypes'
+import { raisedByAll, type Finding, type UndecidedFinding } from '../app/utils/reviewTypes'
 
 // Every review belongs to a project and its findings are always tickets
 // (TICK-944). These are the rules; server/utils/reviewTickets.ts applies them
@@ -317,5 +321,89 @@ describe('Post to PR picks finding tickets', () => {
 
   it('posts nothing for no picks — the summary alone', () => {
     expect(findingsForTickets(review, [])).toEqual({ findings: [], missing: [] })
+  })
+})
+
+// A finding that not every reviewer raised is not dropped with no trace: the
+// consensus session hands back what became of each one, and the review keeps it.
+describe('findings that lost the vote', () => {
+  const sent = (over: Record<string, unknown> = {}) => ({
+    title: 'A rehearsal writes into the live Space',
+    severity: 'high',
+    category: 'Correctness',
+    file: 'docs/restore.md',
+    line: 128,
+    reviewers: [1],
+    fate: 'deferred',
+    note: 'The order lists path 3 for every restore; nobody ran it.',
+    ticketKey: 'TICK-77',
+    ...over,
+  })
+
+  it('keeps each entry with its fate, its reviewers and its ticket', () => {
+    expect(parseUndecided([sent()], 2)).toEqual([
+      {
+        title: 'A rehearsal writes into the live Space',
+        severity: 'high',
+        category: 'correctness',
+        file: 'docs/restore.md',
+        line: 128,
+        reviewers: [1],
+        fate: 'deferred',
+        note: 'The order lists path 3 for every restore; nobody ran it.',
+        ticketKey: 'TICK-77',
+      },
+    ])
+  })
+
+  it('leaves out an entry with no title, and reads anything but a list as none', () => {
+    expect(parseUndecided([sent({ title: ' ' }), null, 'x'], 2)).toEqual([])
+    expect(parseUndecided(undefined, 2)).toEqual([])
+    expect(parseUndecided({ title: 'x' }, 2)).toEqual([])
+  })
+
+  it('keeps a record whose words are wrong: an unknown fate is a record, an unknown severity is medium', () => {
+    const [u] = parseUndecided([sent({ fate: 'maybe', severity: 'urgent', line: 0, file: '', ticketKey: 'not a key', reviewers: [3, 1, 1, 0, 'x'] })], 2)
+    expect(u).toEqual({ title: 'A rehearsal writes into the live Space', severity: 'medium', category: 'correctness', reviewers: [1], fate: 'recorded', note: 'The order lists path 3 for every restore; nobody ran it.' })
+  })
+
+  it('the entry the server made for a filed finding wins over the one the session sent, and keeps its place', () => {
+    const a: UndecidedFinding = { title: 'Retry loop never backs off', severity: 'high', category: 'correctness', reviewers: [2], fate: 'proved', note: 'what the session said' }
+    const b: UndecidedFinding = { title: 'A stale comment', severity: 'medium', category: 'docs', reviewers: [1], fate: 'recorded', note: 'One reviewer, not a defect a user meets.' }
+    const filed: UndecidedFinding = { title: 'retry loop never backs off.', severity: 'high', category: 'correctness', reviewers: [2], fate: 'proved', note: 'Four requests in 40 ms against a stub.', ticketKey: 'TICK-41' }
+    const other: UndecidedFinding = { title: 'The guard has no Suspended case', severity: 'critical', category: 'correctness', reviewers: [3], fate: 'proved', note: 'The provider sends Suspended.', ticketKey: 'TICK-42' }
+
+    const merged = mergeUndecided([a, b], [filed, other])
+    expect(merged.map((u) => [u.title, u.ticketKey])).toEqual([
+      ['retry loop never backs off.', 'TICK-41'],
+      ['A stale comment', undefined],
+      ['The guard has no Suspended case', 'TICK-42'],
+    ])
+    expect(merged[0]!.note).toBe('Four requests in 40 ms against a stub.')
+    expect(mergeUndecided([], [])).toEqual([])
+  })
+
+  it('a filed finding that lost the vote is on record with its proof and its ticket', () => {
+    const f = { title: 'Retry loop never backs off', severity: 'high' as const, category: 'correctness', file: 'src/retry.ts', line: 42, reviewers: [2] }
+    expect(filedUndecided(f, 'proved', 'Four requests in 40 ms.', 'TICK-41')).toEqual({ ...f, fate: 'proved', note: 'Four requests in 40 ms.', ticketKey: 'TICK-41' })
+    // A plan finding names no file, and a project that is gone filed no ticket.
+    expect(filedUndecided({ title: 'TICK-9 contradicts DOC-3', severity: 'critical', category: 'decision' }, 'deferred', '')).toEqual({ title: 'TICK-9 contradicts DOC-3', severity: 'critical', category: 'decision', reviewers: [], fate: 'deferred', note: '' })
+  })
+
+  it('sums the fates up in one line', () => {
+    const fates = (...list: UndecidedFinding['fate'][]) => list.map((fate) => ({ fate }))
+    expect(undecidedSummary(fates('recorded', 'proved', 'recorded', 'refuted', 'deferred'))).toBe('1 proved · 1 kept for later · 1 refuted · 2 on record')
+    expect(undecidedSummary([])).toBe('')
+    expect(undecidedSummary(undefined)).toBe('')
+  })
+
+  it('a finding is agreed when every reviewer raised it; a check\'s finding needs no vote', () => {
+    const review = { reviewers: [{}, {}, {}] }
+    expect(raisedByAll(review, { reviewers: [1, 2, 3] })).toBe(true)
+    expect(raisedByAll(review, { reviewers: [3] })).toBe(false)
+    expect(raisedByAll(review, { reviewers: [] })).toBe(true)
+    // A caller that holds no reviewer slots cannot tell: it keeps the old reading.
+    expect(raisedByAll({}, { reviewers: [3] })).toBe(true)
+    expect(raisedByAll(null, { reviewers: [3] })).toBe(true)
   })
 })

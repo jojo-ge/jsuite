@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isRecordOnly, ticketFindingOf } from '../app/utils/reviewFindings'
+import { isRecordOnly, releasedFindingLabels, ticketFindingOf } from '../app/utils/reviewFindings'
 import type { Finding, Review } from '../app/utils/reviewTypes'
 import { fileAgreementFindings, fileConsensusFindings, fileTriageFindings, stampPosted, type ConsensusFinding } from '../server/utils/reviewTickets'
 import type { Project, Store } from '../server/utils/store'
@@ -162,6 +162,67 @@ describe('fileAgreementFindings', () => {
     fileAgreementFindings(s, s.projects[0]!, review('run-1', 1), [finding('f1', 'The payments suite fails', { reviewers: [], category: 'check', file: undefined, line: undefined })], T1, BASE)
     expect(s.tickets[0]!.description).toContain('a check raised this')
     expect(s.tickets[0]!.description).toContain('not pinned to a file')
+  })
+
+  // A finding that lost the vote reaches the human only after a prover
+  // settled it, and its ticket never claims that every reviewer raised it.
+  describe('a finding that not every reviewer raised', () => {
+    const three = (key: string) => ({ ...review(key, 1), reviewers: [1, 2, 3].map((n) => ({ n, docKey: `d${n}`, status: 'done' as const })) })
+
+    it('a proved one says who raised it and that a prover proved it, and carries review:proved', () => {
+      const s = store()
+      fileAgreementFindings(s, s.projects[0]!, three('run-1'), [finding('f1', 'Retry loop never backs off', { reviewers: [3] })], T1, BASE)
+      const t = s.tickets[0]!
+      expect(t.description).toContain('only reviewer 3 of 3 raised this, and a prover proved it')
+      expect(t.description).not.toContain('every reviewer')
+      expect(t.labels).toEqual(['afk', 'jreview', 'review:finding', 'severity:high', 'category:correctness', 'scope:in', 'verdict:confirmed', 'review:proved'])
+    })
+
+    it('one the prover could not settle says so, and is not marked proved', () => {
+      const s = store()
+      fileAgreementFindings(s, s.projects[0]!, three('run-1'), [finding('f1', 'Retry loop never backs off', { reviewers: [1, 3], verdict: 'plausible' })], T1, BASE)
+      const t = s.tickets[0]!
+      expect(t.description).toContain('only reviewers 1, 3 of 3 raised this, and a prover could neither prove nor refute it')
+      expect(t.labels).not.toContain('review:proved')
+      expect(t.labels).toContain('verdict:plausible')
+      // The human decides it: no agent takes it, and the jButton does not release it.
+      expect(t.labels[0]).toBe('hitl')
+      expect(t.finding).toMatchObject({ unsettled: true })
+      expect(releasedFindingLabels(t)).toBe(t.labels)
+    })
+
+    it('a plausible finding that every reviewer raised stays an agent\'s, as before', () => {
+      const s = store()
+      fileAgreementFindings(s, s.projects[0]!, three('run-1'), [finding('f1', 'Retry loop never backs off', { reviewers: [1, 2, 3], verdict: 'plausible' })], T1, BASE)
+      expect(s.tickets[0]!.labels[0]).toBe('afk')
+      expect(s.tickets[0]!.finding).not.toHaveProperty('unsettled')
+    })
+
+    it('a rerun whose prover proves it hands the ticket to an agent', () => {
+      const s = store()
+      fileAgreementFindings(s, s.projects[0]!, three('run-1'), [finding('f1', 'Retry loop never backs off', { reviewers: [3], verdict: 'plausible' })], T1, BASE)
+      fileAgreementFindings(s, s.projects[0]!, three('run-2'), [finding('f1', 'Retry loop never backs off', { reviewers: [3] })], T2, BASE)
+      expect(s.tickets).toHaveLength(1)
+      expect(s.tickets[0]!.labels[0]).toBe('afk')
+      expect(s.tickets[0]!.labels).toContain('review:proved')
+      expect(s.tickets[0]!.finding).not.toHaveProperty('unsettled')
+    })
+
+    it('a rerun in which every reviewer raises it drops review:proved from its ticket', () => {
+      const s = store()
+      fileAgreementFindings(s, s.projects[0]!, three('run-1'), [finding('f1', 'Retry loop never backs off', { reviewers: [3] })], T1, BASE)
+      fileAgreementFindings(s, s.projects[0]!, three('run-2'), [finding('f1', 'Retry loop never backs off', { reviewers: [1, 2, 3] })], T2, BASE)
+      expect(s.tickets).toHaveLength(1)
+      expect(s.tickets[0]!.labels).not.toContain('review:proved')
+      expect(s.tickets[0]!.description).toContain('every reviewer (1, 2, 3) raised this')
+    })
+
+    it('a finding every reviewer raised reads as before', () => {
+      const s = store()
+      fileAgreementFindings(s, s.projects[0]!, three('run-1'), [finding('f1', 'Retry loop never backs off', { reviewers: [1, 2, 3] })], T1, BASE)
+      expect(s.tickets[0]!.description).toContain('every reviewer (1, 2, 3) raised this')
+      expect(s.tickets[0]!.labels).not.toContain('review:proved')
+    })
   })
 })
 
@@ -346,6 +407,30 @@ describe('fileConsensusFindings', () => {
     const filing = fileConsensusFindings(s, s.projects[0]!, consensus('whole-1', 3), [agreed('f1', 'Retry loop never backs off', { ticketKey: 'TICK-99' })], T2, BASE)
     expect(filing.matched).toEqual([])
     expect(filing.created).toHaveLength(1)
+  })
+
+  // A high or critical finding that lost the vote and that a prover proved is
+  // the loop's work like an agreed one: same project, same frontier.
+  it('files a proved finding as an AFK fix ticket with review:proved, and keeps the proof on its record', () => {
+    const s = build()
+    const proved = agreed('f1', 'Retry loop never backs off', { reviewers: [2], proof: 'Four requests in 40 ms against a stub.', verdict: 'confirmed', verification: 'Four requests in 40 ms against a stub.' })
+    const filing = fileConsensusFindings(s, s.projects[0]!, consensus('slice-1', 1), [proved], T1, BASE)
+    const t = s.tickets[0]!
+    expect(filing.forLoop).toEqual([t.key])
+    expect(t).toMatchObject({ status: 'todo', type: 'bug' })
+    expect(t.labels).toEqual(['afk', 'jreview', 'review:finding', 'severity:high', 'category:correctness', 'review:proved', 'auto-loop:1'])
+    expect(t.finding).toMatchObject({ verdict: 'confirmed', verification: 'Four requests in 40 ms against a stub.' })
+  })
+
+  it('a later review in which every reviewer agrees takes review:proved off the open ticket; one that proves it again keeps it', () => {
+    const s = build()
+    const proof = { reviewers: [2], proof: 'Four requests in 40 ms.', verdict: 'confirmed' as const, verification: 'Four requests in 40 ms.' }
+    fileConsensusFindings(s, s.projects[0]!, consensus('slice-1', 1), [agreed('f1', 'Retry loop never backs off', proof)], T1, BASE)
+    fileConsensusFindings(s, s.projects[0]!, consensus('slice-2', 2), [agreed('f1', 'Retry loop never backs off', proof)], T2, BASE)
+    expect(s.tickets).toHaveLength(1)
+    expect(s.tickets[0]!.labels).toContain('review:proved')
+    fileConsensusFindings(s, s.projects[0]!, consensus('whole-1', 3), [agreed('f1', 'Retry loop never backs off')], T2, BASE)
+    expect(s.tickets[0]!.labels).not.toContain('review:proved')
   })
 })
 

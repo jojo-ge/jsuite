@@ -154,6 +154,7 @@ export function reviewerPrompt(review: Review, n: number, priorDocs: string[] = 
         ]
       : []),
     'Work unattended: do not stop to ask questions — if no spec turns up, carry on without one and say so.',
+    'For each finding you would rate critical or high, keep the evidence as you find it: the command you ran and what it printed, or the lines that take the scenario from its input to its outcome. The report asks for it.',
     `When the review is complete, publish it: read ${REPORT_SKILL} and follow it with review=${review.key} reviewer=${n} doc=${r.docKey}.`,
   ].join(' ')
 }

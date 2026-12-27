@@ -1,4 +1,5 @@
-import { APPROVAL_VERDICTS, SEVERITIES, reviewPath, type Finding, type ReviewAssessment, type Severity } from '../../../../app/utils/reviewTypes'
+import { APPROVAL_VERDICTS, SEVERITIES, raisedByAll, reviewPath, type Finding, type ReviewAssessment, type Severity } from '../../../../app/utils/reviewTypes'
+import { filedUndecided, mergeUndecided, parseUndecided, undecidedSummary } from '../../../../app/utils/reviewFindings'
 
 /**
  * The triage session's hand-back. Body: { findings: Finding[] } — or, from an
@@ -16,6 +17,13 @@ import { APPROVAL_VERDICTS, SEVERITIES, reviewPath, type Finding, type ReviewAss
  * finding tickets instead of duplicating them; a finding may name the ticket
  * it is (`ticketKey`, one of the project's open finding tickets) when the
  * session matched it by reading them. The response lists the tickets.
+ *
+ * An agreement review may hand back a finding that lost the vote: one whose
+ * `reviewers` are not every slot. A prover settled it first, so it carries a
+ * `verdict`: `confirmed` (proved) or `plausible` (neither proved nor refuted;
+ * the human decides). It is filed like the others, and its ticket says who
+ * raised it. `undecided` is the record of the rest, as in POST /consensus:
+ * fate `refuted` or `recorded`. The review keeps both in `review.undecided`.
  *
  * The only writer of `review.findings`, and the only thing that flips a
  * review to `triaged`. Validates wholesale: findings without a title are
@@ -103,6 +111,12 @@ export default defineEventHandler(async (event) => {
       // Unfiled (the project is gone): a session's ticket hint is not a ticket.
       if (!filed.tickets) for (const f of r.findings) delete f.ticketKey
       if (assessment) r.assessment = assessment
+      const unagreed = r.findings
+        .filter((f) => !raisedByAll(r, f))
+        .map((f) => filedUndecided(f, f.verdict === 'confirmed' ? 'proved' : 'deferred', f.verification ?? '', f.ticketKey))
+      const undecided = mergeUndecided(parseUndecided(body.undecided, slots), unagreed)
+      if (undecided.length) r.undecided = undecided
+      else delete r.undecided
       r.agreement.considered = count(body.considered)
       r.agreement.kept = count(body.kept) ?? findings.length
     } else {
@@ -127,5 +141,6 @@ export default defineEventHandler(async (event) => {
     findings: review.findings.length,
     path: reviewPath(review.key),
     ...(tickets ? { projectKey: review.project, tickets: { created: tickets.created, matched: tickets.matched, withdrawn: tickets.withdrawn } } : {}),
+    ...(review.undecided?.length ? { undecided: undecidedSummary(review.undecided) } : {}),
   }
 })

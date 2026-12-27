@@ -19,6 +19,7 @@ import {
   FINDING_LABEL,
   FINDING_KINDS,
   POSTED_LABEL,
+  PROVED_LABEL,
   findingLabels,
   findingRecord,
   findingReviews,
@@ -29,12 +30,12 @@ import {
   ticketFindingOf,
   type ConsensusFindingKind,
 } from '../../app/utils/reviewFindings'
-import { reviewPath, type Finding, type Review } from '../../app/utils/reviewTypes'
+import { raisedByAll, reviewPath, type Finding, type Review } from '../../app/utils/reviewTypes'
 import { PLAN_FINDING_ACCEPTANCE } from '../../app/utils/planReview'
 import { entityOwnership, sharedTicketKey } from './ownership'
 import { cleanLabels, isFinishedStatus, newId, nextKey, stampCompletion, type Project, type Store, type Ticket } from './store'
 
-type ReviewForTicket = Pick<Review, 'key' | 'title' | 'pr' | 'triage' | 'agreement'> & Partial<Pick<Review, 'subject'>>
+type ReviewForTicket = Pick<Review, 'key' | 'title' | 'pr' | 'triage' | 'agreement'> & Partial<Pick<Review, 'subject' | 'reviewers'>>
 
 /** A new ticket on `project`, minted the way /api/import mints one — a bug unless `type` says otherwise. */
 export function mintTicket(
@@ -90,6 +91,24 @@ export function triageTicketDescription(r: ReviewForTicket, f: Finding, base: st
   ].join('\n')
 }
 
+/**
+ * Who stands behind an agreement finding, for its ticket's footer: every
+ * reviewer, a check, or (a finding that lost the vote) the reviewers that
+ * raised it and what the prover made of it.
+ */
+export function raisedLine(r: ReviewForTicket, f: Finding): string {
+  if (!f.reviewers.length) return 'a check raised this'
+  if (raisedByAll(r, f)) return `every reviewer (${f.reviewers.join(', ')}) raised this`
+  const who = `only reviewer${f.reviewers.length === 1 ? '' : 's'} ${f.reviewers.join(', ')} of ${r.reviewers!.length} raised this`
+  return `${who}, and a prover ${f.verdict === 'confirmed' ? 'proved it' : 'could neither prove nor refute it'}`
+}
+
+/** A finding that not every reviewer raised and a prover proved. */
+const provedAlone = (r: ReviewForTicket, f: Finding) => !raisedByAll(r, f) && f.verdict === 'confirmed'
+
+/** A finding that not every reviewer raised and no prover proved: the human decides it, so its ticket is never an agent's. */
+export const findingUnsettled = (r: ReviewForTicket, f: Finding) => !raisedByAll(r, f) && f.verdict !== 'confirmed'
+
 /** How a PR finding's footer opens — the tickets filed while a PR review's were records open "A record, not work:" instead. */
 export const FINDING_FOOTER = 'A review finding:'
 
@@ -113,7 +132,7 @@ export function agreementTicketDescription(r: ReviewForTicket, f: Finding, base:
     ...(f.verification ? ['', `**Verification:** ${f.verification}`] : []),
     '',
     '---',
-    `${FINDING_FOOTER} ${f.reviewers.length ? `every reviewer (${f.reviewers.join(', ')}) raised this` : 'a check raised this'} in the review [${r.title}](${base}${reviewPath(r.key)})${r.agreement?.loop ? ` (run ${r.agreement.loop})` : ''} of ${pr} — see the [consensus report](${base}/e/${r.triage.docKey}). ` +
+    `${FINDING_FOOTER} ${raisedLine(r, f)} in the review [${r.title}](${base}${reviewPath(r.key)})${r.agreement?.loop ? ` (run ${r.agreement.loop})` : ''} of ${pr} — see the [consensus report](${base}/e/${r.triage.docKey}). ` +
       'Post it to the PR from the project\'s Review tab, fix it locally (the board, or the jButton — the fix lands on the project\'s local mirror of the PR head, which nothing pushes), or close it when it no longer stands.',
   ].join('\n')
 }
@@ -141,7 +160,7 @@ function planFindingDescription(r: ReviewForTicket, f: Finding, base: string): s
     ...(f.verification ? ['', `**Verification:** ${f.verification}`] : []),
     '',
     '---',
-    `${FINDING_FOOTER} ${f.reviewers.length ? `every reviewer (${f.reviewers.join(', ')}) raised this` : 'a check raised this'} in the review [${r.title}](${base}${reviewPath(r.key)})${r.agreement?.loop ? ` (run ${r.agreement.loop})` : ''} of [${plan}](${base}/projects/${plan})'s spec and ticket plan — see the [consensus report](${base}/e/${r.triage.docKey}). ` +
+    `${FINDING_FOOTER} ${raisedLine(r, f)} in the review [${r.title}](${base}${reviewPath(r.key)})${r.agreement?.loop ? ` (run ${r.agreement.loop})` : ''} of [${plan}](${base}/projects/${plan})'s spec and ticket plan — see the [consensus report](${base}/e/${r.triage.docKey}). ` +
       'Decide it on this plan (grill it, write the decision in the resolution), revise the spec and the ticket plan to match, then rerun the review from the Ticket plan tab — or close it when it no longer stands.',
   ].join('\n')
 }
@@ -184,7 +203,8 @@ export interface AgreementFiling {
  * File an agreement review's findings on its project: each becomes a
  * ticket carrying its scope, verdict, file and line (a HITL decision on a
  * plan reviewing itself; fixable locally on a PR review, where an in-scope
- * one is AFK; record-only on a retired plan review project) — or, when
+ * one is AFK, but one that lost the vote and that no prover proved is HITL;
+ * record-only on a retired plan review project) — or, when
  * the project already holds an open ticket for it (a rerun, a re-POST),
  * updates that ticket instead of filing a duplicate. Each finding may name
  * the ticket it is (`ticketKey`, the consensus session's own match).
@@ -199,6 +219,8 @@ export function fileAgreementFindings(store: Store, project: Project, review: Re
   // A retired plan review project's are records.
   const fixable = project.mode === 'prreview'
   const onPlan = project.mode === 'plan'
+  const proved = (f: Finding) => (provedAlone(review, f) ? [PROVED_LABEL] : [])
+  const unsettled = (f: Finding) => findingUnsettled(review, f)
   const byFinding = new Map<string, string>()
   const created: string[] = []
   const matched: string[] = []
@@ -210,7 +232,7 @@ export function fileAgreementFindings(store: Store, project: Project, review: Re
     }
     const ticket = byKey.get(plan.link.get(f.id) ?? '')
     if (!ticket) {
-      const fresh = mintTicket(store, project, { ...fields, ...(onPlan ? { type: 'decision' as const } : {}), labels: findingLabels(f, { recordOnly: true, fixable }), finding: findingRecord(review.key, f) }, ts)
+      const fresh = mintTicket(store, project, { ...fields, ...(onPlan ? { type: 'decision' as const } : {}), labels: [...findingLabels(f, { recordOnly: true, fixable: fixable && !unsettled(f) }), ...proved(f)], finding: findingRecord(review.key, { ...f, unsettled: unsettled(f) }) }, ts)
       byFinding.set(f.id, fresh.key)
       created.push(fresh.key)
       continue
@@ -224,8 +246,8 @@ export function fileAgreementFindings(store: Store, project: Project, review: Re
     // A plan's decision is the human's once filed — they may have reworded it
     // while settling it: a rerun refreshes its labels and finding record only.
     Object.assign(ticket, onPlan ? {} : fields, {
-      labels: cleanLabels(findingLabels(f, { recordOnly: true, fixable, keep: ticket.labels })),
-      finding: findingRecord(review.key, f, ticket.finding),
+      labels: cleanLabels([...findingLabels(f, { recordOnly: true, fixable: fixable && !unsettled(f), keep: ticket.labels.filter((l) => l !== PROVED_LABEL) }), ...proved(f)]),
+      finding: findingRecord(review.key, { ...f, unsettled: unsettled(f) }, ticket.finding),
       updatedAt: ts,
     })
     byFinding.set(f.id, ticket.key)
@@ -251,11 +273,17 @@ export function fileAgreementFindings(store: Store, project: Project, review: Re
  * (it stands on its own — the implementer reads nothing else). An
  * architecture pass's carry their `kind`: `mandatory` (AFK, the loop fixes it)
  * or `advisory` (HITL, the human's); a regular pass's carry none.
+ *
+ * A finding with a `proof` lost the vote and a prover proved it: `reviewers`
+ * are the slots that raised it, and its ticket carries PROVED_LABEL. It is
+ * the loop's work like an agreed one.
  */
 export type ConsensusFinding = Pick<Finding, 'id' | 'title' | 'severity' | 'category' | 'file' | 'line' | 'scope' | 'verdict' | 'verification' | 'ticketKey'> & {
   description: string
   acceptanceCriteria?: string[]
   kind?: Exclude<ConsensusFindingKind, 'finding'>
+  reviewers?: number[]
+  proof?: string
 }
 
 /**
@@ -264,10 +292,11 @@ export type ConsensusFinding = Pick<Finding, 'id' | 'title' | 'severity' | 'cate
  * architecture pass's mandatory one AFK `review:architecture`, its advisory
  * one HITL `review:advisory`.
  */
-export const consensusFindingLabels = (f: Pick<ConsensusFinding, 'severity' | 'category' | 'kind'>, loop?: number): string[] => [
+export const consensusFindingLabels = (f: Pick<ConsensusFinding, 'severity' | 'category' | 'kind' | 'proof'>, loop?: number): string[] => [
   ...(f.kind
     ? [FINDING_KINDS[f.kind].agency, 'jreview', FINDING_KINDS[f.kind].label, `severity:${f.severity}`, `category:${f.category}`]
     : findingLabels(f, { recordOnly: false })),
+  ...(f.proof ? [PROVED_LABEL] : []),
   ...(loop ? [`auto-loop:${loop}`] : []),
 ]
 
@@ -343,10 +372,11 @@ export function fileConsensusFindings(store: Store, project: Project, review: Co
     const kindLabel = FINDING_KINDS[f.kind ?? 'finding'].label
     ticket.finding = findingRecord(review.key, f, was)
     ticket.labels = cleanLabels([
-      ...ticket.labels.filter((l) => !/^(severity|category):/.test(l) && l !== kindLabel),
+      ...ticket.labels.filter((l) => !/^(severity|category):/.test(l) && l !== kindLabel && l !== PROVED_LABEL),
       kindLabel,
       `severity:${f.severity}`,
       `category:${f.category}`,
+      ...(f.proof ? [PROVED_LABEL] : []),
     ])
     if (again) {
       ticket.comments.push({

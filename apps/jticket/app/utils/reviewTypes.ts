@@ -39,6 +39,16 @@
 // (`verify`): before anything is filed or handed back, the consensus session
 // sends one skeptic per agreed finding to try to refute it against the code;
 // refuted findings are dropped, the rest carry the verdict.
+//
+// A finding that LOSES THE VOTE (not every reviewer raised it) is not always
+// dropped. Silence is not disagreement: the other reviewers may only have
+// missed it. A `high` or `critical` one goes to a PROVER, a subagent of the
+// consensus session that proves or refutes it against the code. A proved one
+// is filed like an agreed finding, with its proof and its fix. One the prover
+// could not settle is kept for later: a `reproduce` ticket in the codebase's
+// Pre-deploy project (a consensus review), or a finding the human reads (an
+// agreement review). A `medium` one stays on the review as a record. The
+// review keeps what became of each in `undecided` (UndecidedFinding).
 
 export const MAX_REVIEWERS = 4
 /** The reviewer count when the caller doesn't ask for one. */
@@ -210,6 +220,33 @@ export interface Finding {
   postedAt?: string
 }
 
+/**
+ * What became of a finding that lost the vote:
+ *   proved    a prover proved it: it is a ticket, with the proof and the fix
+ *   deferred  a prover could neither prove nor refute it: kept for later, as
+ *             a ticket that asks for the proof
+ *   refuted   a prover refuted it: dropped, with the evidence
+ *   recorded  nobody tried to prove it (a `medium`): a record, no ticket
+ */
+export type UndecidedFate = 'proved' | 'deferred' | 'refuted' | 'recorded'
+export const UNDECIDED_FATES: UndecidedFate[] = ['proved', 'deferred', 'refuted', 'recorded']
+
+/** A finding that not every reviewer raised, and what became of it. A `low` one is dropped with no record. */
+export interface UndecidedFinding {
+  title: string
+  severity: Severity
+  category: string
+  file?: string
+  line?: number
+  /** The reviewer slots that raised it: never all of them. */
+  reviewers: number[]
+  fate: UndecidedFate
+  /** One line: the prover's evidence, or why it stays a record. */
+  note: string
+  /** The ticket it became (proved), or the ticket that keeps it for later (deferred). */
+  ticketKey?: string
+}
+
 export interface ReviewTickets {
   projectKey: string
   ticketKeys: string[]
@@ -289,6 +326,8 @@ export interface Review {
   triage: Triage
   findings: Finding[]
   tickets: ReviewTickets | null
+  /** The findings that lost the vote and are on record, each with its fate. Set by the consensus session's hand-back. */
+  undecided?: UndecidedFinding[]
   consensus?: ReviewConsensus
   /** An agreement review — see ReviewAgreement. Always carries `project`. */
   agreement?: ReviewAgreement
@@ -378,6 +417,17 @@ export const reviewerSettled = (r: Reviewer) => r.status === 'done' || r.status 
 export function readyForTriage(review: Pick<Review, 'reviewers' | 'consensus' | 'agreement'>): boolean {
   if (review.consensus || review.agreement) return review.reviewers.every((r) => r.status === 'done')
   return review.reviewers.every(reviewerSettled) && review.reviewers.some((r) => r.status === 'done')
+}
+
+/**
+ * Whether every reviewer of the review raised the finding. A finding with no
+ * reviewer is a check's (an agreement review's `context.checks`), which needs
+ * no vote. Without the review's slots (an older caller), every finding counts
+ * as agreed.
+ */
+export function raisedByAll(review: { reviewers?: readonly unknown[] } | null | undefined, f: Pick<Finding, 'reviewers'>): boolean {
+  const slots = review?.reviewers?.length ?? 0
+  return !slots || !f.reviewers.length || f.reviewers.length >= slots
 }
 
 /** A review's page in jTicket (jReview's `/r/<key>` room moved here) — prefix JTICKET_PUBLIC for a link outside the app. */

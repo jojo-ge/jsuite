@@ -28,7 +28,8 @@
 // pool, which jTicket serves too — they open inline.
 import type { Project } from '~/composables/useTracker'
 import type { Explainer } from '@jsuite/documents/types'
-import { reviewTargetLabel, unticketedFindings, type Review, type ReviewMeta, type ReviewStatus } from '~/utils/reviewTypes'
+import { raisedByAll, reviewTargetLabel, unticketedFindings, type Review, type ReviewMeta, type ReviewStatus } from '~/utils/reviewTypes'
+import { undecidedSummary } from '~/utils/reviewFindings'
 import { planReviewRunState } from '~/utils/planReview'
 import { prReviewRunState, REVIEW_REVIEWER_ITEMS, REVIEW_REVIEWERS_DEFAULT } from '~/utils/prReview'
 
@@ -714,8 +715,8 @@ const severityCounts = computed(() => {
                   <template v-else-if="review.status === 'triaging'">
                     {{ review.consensus ? 'keeping what every reviewer raised' : review.agreement ? `keeping what every reviewer raised${review.verify ? ', verifying each finding' : ''}, judging approvability` : 'merging duplicate findings' }}<template v-if="review.triage.agent"> · herdr · <span class="font-mono">{{ review.triage.agent }}</span></template>
                   </template>
-                  <template v-else-if="review.consensus">{{ review.consensus.kept ?? review.tickets?.ticketKeys.length ?? 0 }} agreed<template v-if="review.consensus.considered !== undefined"> of {{ review.consensus.considered }}</template></template>
-                  <template v-else>{{ review.findings.length }} {{ review.agreement ? 'agreed' : 'distinct' }} finding{{ review.findings.length === 1 ? '' : 's' }}<template v-if="review.agreement?.considered !== undefined"> of {{ review.agreement.considered }}</template><template v-if="severityCounts"> · {{ severityCounts }}</template></template>
+                  <template v-else-if="review.consensus">{{ review.consensus.kept ?? review.tickets?.ticketKeys.length ?? 0 }} {{ review.undecided?.length ? 'kept' : 'agreed' }}<template v-if="review.consensus.considered !== undefined"> of {{ review.consensus.considered }}</template><template v-if="review.undecided?.length"> · not agreed: {{ undecidedSummary(review.undecided) }}</template></template>
+                  <template v-else>{{ review.findings.length }} {{ !review.agreement ? 'distinct' : review.findings.every((f) => raisedByAll(review, f)) ? 'agreed' : 'kept' }} finding{{ review.findings.length === 1 ? '' : 's' }}<template v-if="review.agreement?.considered !== undefined"> of {{ review.agreement.considered }}</template><template v-if="severityCounts"> · {{ severityCounts }}</template><template v-if="review.undecided?.length"> · not agreed: {{ undecidedSummary(review.undecided) }}</template></template>
                 </span>
                 <UButton
                   v-if="review.status === 'triaging'"

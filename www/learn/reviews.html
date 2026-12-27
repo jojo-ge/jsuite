@@ -44,7 +44,8 @@
     <h2>Why it exists</h2>
     <p>One reviewer is noisy, and you have to weigh every finding yourself. jTicket runs two
       to four reviewers side by side, each in its own herdr session, and a final session
-      keeps only the findings they agree on. Every review belongs to a project, and its
+      keeps the findings they agree on. A serious finding that only one reviewer raised is
+      not dropped: a prover proves or refutes it first. Every review belongs to a project, and its
       findings land as tickets on that project's board, so nothing gets lost in chat.</p>
   </section>
 
@@ -78,7 +79,8 @@
     <div class="skill-cards">
       <div class="skill-card">
         <h3>jreview-consensus</h3>
-        <p>Keeps only the findings every reviewer raised and verifies each one.</p>
+        <p>Keeps the findings every reviewer raised, and sends a high or critical one that
+          lost the vote to a prover.</p>
       </div>
       <div class="skill-card">
         <h3>jdiff-tour</h3>

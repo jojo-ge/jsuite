@@ -479,7 +479,9 @@ Where a codebase's cycle closes (`app/utils/deploys.ts`,
   (`mode: standard`) with `standing: 'predeploy' | 'postdeploy'`: never marked
   done, never retyped, off the type pages. The codebase's own audit files
   into them, and so does every out-of-scope finding a run's consensus review
-  agrees on — the filing session chooses which.
+  agrees on — the filing session chooses which. A `high` or `critical`
+  finding that only some reviewers raised, and that the review's prover could
+  neither prove nor refute, goes to Pre-deploy with `reproduce`.
 - **Reproduce tickets.** A ticket labelled `reproduce` hands off with
   `/jreproduce` (a failing test and a verdict, never a fix), cuts no branch
   and is never taken by a run. A bug it proves stays open as the fix ticket.
