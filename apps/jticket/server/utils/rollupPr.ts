@@ -8,7 +8,10 @@
 // and the auto loop, which ends every run that ends itself by pushing the
 // branch and opening the PR (shipRun). Nothing else in jTicket pushes.
 import type { Project, Store, Ticket } from './store'
-import { effectiveBase, rollupPrCreateArgs } from '../../app/utils/stacking'
+import { editPrBodyArgs, effectiveBase, rollupPrCreateArgs, rollupPrListArgs } from '../../app/utils/stacking'
+import { openHitlTickets, stillToWalkSection, withStillToWalk } from '../../app/utils/stillToWalk'
+import { isDraftTicket } from '../../app/utils/ticketPlan'
+import { branchSharers } from '../../app/utils/graphs'
 import { shipBlocker, shipsOnEnd, type RunEndReason, type RunShipped } from '../../app/utils/autoLoop'
 import { projectTypeNoun } from '../../app/utils/projectType'
 import { countRange } from './integrationSync'
@@ -21,15 +24,27 @@ export interface RollupPr {
   created: boolean
   branch: string
   base?: string
+  /** Why its Still to walk section couldn't be written: the push stands, the description is as it was. */
+  sectionError?: string
 }
 
 /** A project whose branch is never pushed and has no roll-up PR: a review's local mirror, a record-only project, research (no branch at all). */
 export const hasNoRollupPr = (mode: Project['mode']) => mode === 'prreview' || mode === 'planreview' || mode === 'monitor' || mode === 'research'
 
+/** The open HITL tickets behind the PR: the project's, and those of every build that shares its branch — their work lands in the same PR. */
+function landingHitlTickets(store: Store, project: Project): Ticket[] {
+  const sharers = new Set(branchSharers(store.projects, project))
+  const landing = new Set(store.projects.filter((p) => p.id === project.id || sharers.has(p.key)).map((p) => p.id))
+  return openHitlTickets(project.mode, store.tickets.filter((t) => !!t.projectId && landing.has(t.projectId) && !isDraftTicket(t)))
+}
+
 /**
  * Push the integration branch (so the PR reflects everything merged
  * locally), then open the roll-up PR via gh — or return the one already open,
- * so a repeat is safe. Throws: 409 for a project with no roll-up PR, a stacked
+ * so a repeat is safe. Either way its description lists the HITL tickets still
+ * open (the Still to walk section, app/utils/stillToWalk.ts), written again on
+ * every call; on a PR already open nothing else of the description changes.
+ * Throws: 409 for a project with no roll-up PR, a stacked
  * base that is gone from origin, or a branch with nothing ahead of its base
  * (`data.nothing` — the push still happened); 400 with no integration branch.
  */
@@ -52,9 +67,25 @@ export async function openRollupPr(store: Store, project: Project): Promise<Roll
   forgetRepoGithub(path)
 
   // Already open? Reuse it — the roll-up PR is singular by design.
-  const listed = await run('gh', ['pr', 'list', '--head', branch, '--json', 'number,url', '--limit', '1'], path)
-  const existing = (JSON.parse(listed) as { number: number; url: string }[])[0]
-  if (existing) return { ...existing, created: false, branch }
+  const listed = await run('gh', rollupPrListArgs(branch), path)
+  const existing = (JSON.parse(listed) as { number: number; url: string; body?: string }[])[0]
+  const section = stillToWalkSection(landingHitlTickets(store, project))
+  if (existing) {
+    const { number, url } = existing
+    const before = existing.body ?? ''
+    const body = withStillToWalk(before, section)
+    let sectionError = ''
+    if (body !== before) {
+      // The commits are on origin: a description that couldn't be written doesn't undo the push.
+      try {
+        await run('gh', editPrBodyArgs(number, body), path)
+        forgetRepoGithub(path)
+      } catch (err: any) {
+        sectionError = String(err?.statusMessage ?? err?.message ?? err).slice(0, 300)
+      }
+    }
+    return { number, url, created: false, branch, ...(sectionError ? { sectionError } : {}) }
+  }
 
   const ctx = await repoContext(path)
   const base = effectiveBase(project.integrationBase, ctx.defaultBranch)
@@ -73,12 +104,12 @@ export async function openRollupPr(store: Store, project: Project): Promise<Roll
     .filter((pr) => pr.projectId === project.id && pr.status === 'merged')
     .map((pr) => store.tickets.find((t) => t.id === pr.ticketId))
     .filter((t): t is Ticket => !!t)
-  const body = [
+  const body = withStillToWalk([
     `${project.key} — ${project.title}`,
     '',
     ...(base !== ctx.defaultBranch ? [`Stacked on \`${base}\`${upstream ? ` (${upstream.key} ${upstream.title})` : ''}: this PR shows only its own work.`, ''] : []),
     ...(mergedTickets.length ? ['Tickets landed via local PRs:', ...mergedTickets.map((t) => `- ${t.key} ${t.title}`)] : []),
-  ].join('\n')
+  ].join('\n'), section)
 
   const out = await run('gh', rollupPrCreateArgs({ branch, base, title: `${project.key} ${project.title}`, body }), path)
   forgetRepoGithub(path)
@@ -115,7 +146,7 @@ export async function shipRun(projectId: string, reason: RunEndReason): Promise<
   }
   try {
     const pr = await openRollupPr(store, project)
-    return { at, ok: true, branch: pr.branch, base: pr.base ?? '', url: pr.url, created: pr.created, why: '' }
+    return { at, ok: true, branch: pr.branch, base: pr.base ?? '', url: pr.url, created: pr.created, why: '', ...(pr.sectionError ? { sectionError: pr.sectionError } : {}) }
   } catch (err: any) {
     const why = String(err?.statusMessage ?? err?.message ?? err).slice(0, 300)
     // Pushed, with nothing to open a PR for (the run landed no commit): not a failure.

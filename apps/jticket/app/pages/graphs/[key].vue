@@ -37,6 +37,7 @@ import {
   type GraphView,
 } from '~/utils/graphs'
 import { projectTypeLabel } from '~/utils/projectType'
+import { hitlOpenLabel } from '~/utils/stillToWalk'
 import { prReviewVerdict } from '~/utils/prReview'
 import { planReviewVerdict } from '~/utils/planReview'
 import { verdictBadge } from '~/utils/prList'
@@ -433,6 +434,7 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
                     <span>{{ n.tickets.done }}/{{ n.tickets.total }} tickets</span>
                     <span v-if="n.tickets.inProgress" class="text-info">· {{ n.tickets.inProgress }} in progress</span>
                     <span v-else-if="n.running" class="text-info">· running</span>
+                    <span v-if="n.hitlOpen?.length" class="text-warning">· {{ hitlOpenLabel(n.hitlOpen) }}</span>
                   </template>
                   <span v-else>no project yet</span>
                   <span v-if="upstreamOf(n).length" class="text-dimmed">· after {{ upstreamOf(n).join(', ') }}</span>

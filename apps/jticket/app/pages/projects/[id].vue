@@ -444,6 +444,8 @@ async function removeProject() {
         <FigureOutRunStrip v-else-if="project.mode === 'plan'" :project="project" :tickets="projectTickets" :all-tickets="tickets" />
         <!-- Auto mode's loop — phase, what it's waiting on, the stop button -->
         <AutoLoopPanel v-else :project="project" :tickets="projectTickets" />
+        <!-- A build pushed with HITL tickets open: each one, still to walk -->
+        <StillToWalk :project="project" :tickets="projectTickets" />
 
         <!-- Pending pull approvals — the serving side's per-pull human gate -->
         <SyncPullRequests :project-id="project.id" class="mb-6" />

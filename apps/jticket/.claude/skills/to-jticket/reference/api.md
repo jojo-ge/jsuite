@@ -55,7 +55,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | GET | `/api/projects/:id/diff/file` | One file at a commit, highlighted (`?oid=<headOid>&path=`) → `{ lines }` |
 | GET / POST / DELETE | `/api/projects/:id/diff/tour` | A target's guided tour (same target params; POST body = the target) — read `{ key, tour, createdAt, headOid, job, failure }`, Build tour (one Opus `/jdiff-tour` session, no focus), cancel |
 | POST | `/api/projects/:id/diff/tour/artifact` · `…/complete` | The `/jdiff-tour` session hands back `{ ...target, artifact: { overview, stops } }`, then signs off `{ ...target, failures? }` |
-| POST | `/api/projects/:id/integration-pr` | Push + open (or find) the GitHub roll-up PR, integration branch → its base, via `gh` (the only remote write) |
+| POST | `/api/projects/:id/integration-pr` | Push + open (or find) the GitHub roll-up PR, integration branch → its base, via `gh` (the only remote write); its description's **Still to walk** section — the build's open HITL tickets — is written again on every call |
 | POST | `/api/projects/:id/auto` | The jButton: `{enabled, once?, tickets?, plan?, continue?, stopRequested?, retry?}` — auto mode / run plan on or off |
 | GET | `/api/projects/:id/auto/queue?orchestrator=n` | An orchestrated loop's phase as the orchestrator sees it (409 unless orchestrated) |
 | POST | `/api/projects/:id/auto/claim` | Orchestrator claims `{ticket, orchestrator?}` for a subagent; refused past the budget |

@@ -172,6 +172,13 @@ plan, a stop honoured; never a run turned off by hand, never a PR review
 project). `project.auto.shipped` says how it went. The Overview tab cuts or sets the
 integration branch and connects its worktree.
 
+**Still to walk** — a build can ship with a HITL ticket open, and its run's own
+notice doesn't name it. Its open HITL tickets show in three places: the roll-up PR's
+description (a **Still to walk** section, written again at every such push and from the tab's button;
+the rest of the description is left alone), the build's page once its run
+ended with a push, and the build's node in its graph. A review's
+`review:advisory` notes are in none of them.
+
 **Stacked builds** — `project.integrationBase` is the branch a build was cut
 from and its roll-up PR targets (`''` = the default branch, else another
 build's integration branch; at most one upstream). A stacked build shows only
@@ -374,8 +381,9 @@ at most one node; a **proposed** node has no project yet. A graph takes no
 new review or plan-review node (a save that adds one is a 400) — a build is
 reviewed whole by its own run's final review; an older graph's review nodes
 (G-2's) still load, draw and save. Each node shows its
-project's progress and outcome report, and each build its slice size
-(a fact; no size is flagged). **No
+project's progress and outcome report, and each build its open HITL tickets
+(how many, and their keys — also on the build's page and in its roll-up PR's
+**Still to walk** section) and its slice size (a fact; no size is flagged). **No
 hard gates**: before each node is a briefing over all its upstreams (tickets,
 running work, roll-up PRs and CI, each upstream build's final review — its
 verdict, open findings, and whether the branch moved since — the base) whose

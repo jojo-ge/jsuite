@@ -292,7 +292,7 @@ const shippedText = computed(() => {
   if (s.refused) return `The branch was not pushed: ${s.why}.`
   if (!s.ok) return `The branch was not pushed: ${s.why} — the Pull requests tab's roll-up PR button tries again.`
   if (!s.url) return `Pushed ${s.branch}; no pull request was opened (${s.why}).`
-  return s.created ? `Pushed ${s.branch} and opened its roll-up PR.` : `Pushed ${s.branch} to its open roll-up PR.`
+  return `${s.created ? `Pushed ${s.branch} and opened its roll-up PR.` : `Pushed ${s.branch} to its open roll-up PR.`}${s.sectionError ? ` Its Still to walk section was not written: ${s.sectionError}.` : ''}`
 })
 
 async function turnOffNow() {

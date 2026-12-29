@@ -806,6 +806,8 @@ export interface RunShipped {
   why: string
   /** The push was never tried: the tip's last merge report is not green (shipBlocker); `why` says so. Left out = it was tried. */
   refused?: boolean
+  /** Pushed, but the PR's Still to walk section couldn't be written: why. Left out = written, or already right. */
+  sectionError?: string
 }
 
 /**
@@ -819,7 +821,7 @@ export const shipsOnEnd = (reason: RunEndReason): boolean => reason !== 'turned-
 export function coerceShipped(raw: any): RunShipped | null {
   if (!raw || typeof raw !== 'object' || typeof raw.at !== 'string') return null
   const s = (v: unknown) => (typeof v === 'string' ? v : '')
-  return { at: raw.at, ok: raw.ok === true, branch: s(raw.branch), base: s(raw.base), url: s(raw.url), created: raw.created === true, why: s(raw.why), ...(raw.refused === true ? { refused: true } : {}) }
+  return { at: raw.at, ok: raw.ok === true, branch: s(raw.branch), base: s(raw.base), url: s(raw.url), created: raw.created === true, why: s(raw.why), ...(raw.refused === true ? { refused: true } : {}), ...(s(raw.sectionError) ? { sectionError: s(raw.sectionError) } : {}) }
 }
 
 /** The integration tip's last merge report, kept past its phase (`tipGate`) — and whether a sweep is out since. */

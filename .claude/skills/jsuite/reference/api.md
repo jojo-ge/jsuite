@@ -112,7 +112,10 @@ skips it) — it never fails the cut, and the answer's `connect` is
 picker; `POST /api/projects/:id/integration-pr` is the roll-up PR — pushes the
 branch, then opens or finds the integration → base PR via `gh` (409 when a
 stacked base is gone from origin: sync first, or when the branch has nothing
-ahead of its base). Every auto-mode run that ends itself makes the same call
+ahead of its base). Each call writes the PR description's **Still to walk**
+section again — the build's open HITL tickets, `review:advisory` ones left out;
+no section with none — and touches nothing else of it; a write that fails
+leaves the push standing and answers `sectionError`. Every auto-mode run that ends itself makes the same call
 as it ends (`shipRun`, `server/utils/rollupPr.ts`) — reasons `complete`,
 `stopped`, `plan-finished`; never `turned-off`, never a review project — and
 records it on `project.auto.shipped` = `{at, ok, branch, base, url, created,
@@ -189,7 +192,8 @@ its node back into a proposed one. `:id` takes the graph's id, its key (any
 case), a member project's key, or an old `G-PROJ-n`.
 - `GET /api/graphs?repo=` — newest first; each node with its project, ticket
   counts, `running`, `outcomeDoc`, `state` (`proposed` · `waiting` · `ready` ·
-  `entered` · `finished`) and `layer`. `GET /api/graphs/:id` adds each build
+  `entered` · `finished`), `layer` and, on a build, `hitlOpen` (the keys of its
+  open HITL tickets, `review:advisory` ones left out). `GET /api/graphs/:id` adds each build
   node's `slice` (`ok` with files/additions/deletions, `none`, or `unknown`
   while git is slow) and the briefing each node was entered with.
 - `POST /api/graphs {title, repo, description?, nodes?, edges?}` → 201

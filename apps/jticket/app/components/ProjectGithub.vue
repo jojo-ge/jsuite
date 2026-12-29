@@ -141,7 +141,8 @@ const prs = computed(() => data.value?.prs ?? [])
 
 // ── The roll-up PR — integration branch → default branch, on GitHub ──
 // POST /integration-pr pushes the branch, then opens the PR or finds the open
-// one, so the button is safe to re-click.
+// one, so the button is safe to re-click — and stays once the PR is open: each
+// call writes the PR's Still to walk section again.
 const rollupPr = computed(() => prs.value.find((pr) => pr.matchedBy.includes('integration')) ?? null)
 // A review project's branch is a local mirror of someone's PR head (with any
 // local fixes merged on top): never pushed, so there is no roll-up PR to open.
@@ -149,15 +150,17 @@ const isMirror = computed(() => isReviewProject(props.project))
 const openingRollup = ref(false)
 async function openRollupPr() {
   openingRollup.value = true
+  const wasOpen = !!rollupPr.value
   try {
-    const res = await $fetch<{ url: string; created: boolean }>(`/api/projects/${props.project.id}/integration-pr`, { method: 'POST' })
+    const res = await $fetch<{ url: string; created: boolean; sectionError?: string }>(`/api/projects/${props.project.id}/integration-pr`, { method: 'POST' })
     toast.add({
-      title: res.created ? 'Roll-up PR opened' : 'Roll-up PR already open',
+      title: res.created ? 'Roll-up PR opened' : 'Pushed to the open roll-up PR',
       description: res.url,
       color: 'success',
       icon: 'i-lucide-git-pull-request',
     })
-    if (res.url) window.open(res.url, '_blank')
+    if (res.sectionError) toast.add({ title: 'Its Still to walk section was not written', description: res.sectionError, color: 'warning', icon: 'i-lucide-triangle-alert' })
+    if (res.url && !wasOpen) window.open(res.url, '_blank')
   } catch (err: any) {
     toast.add({ title: 'Could not open the roll-up PR', description: errorText(err), color: 'error', icon: 'i-lucide-triangle-alert' })
   } finally {
@@ -400,6 +403,19 @@ async function createPr() {
           <span v-else class="text-xs text-muted">No integration branch yet — local PRs need one to land on.</span>
           <div v-if="!isMirror" class="ml-auto flex items-center gap-1">
             <template v-if="data.branch">
+              <UTooltip v-if="rollupPr" text="Push the integration branch to the roll-up PR, and write the HITL tickets still to walk in its description again">
+                <UButton
+                  icon="i-lucide-arrow-up-from-line"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  :disabled="!data.branch.local"
+                  :loading="openingRollup"
+                  @click="openRollupPr"
+                >
+                  Push to roll-up PR
+                </UButton>
+              </UTooltip>
               <UButton
                 v-if="rollupPr"
                 :to="rollupPr.githubUrl"

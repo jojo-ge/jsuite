@@ -726,7 +726,7 @@ async function mergeDownStep(graphId: string, nodeId: string, project: Project, 
     if (md.step === 'push') {
       try {
         const pr = await openRollupPr(loadStore(), project)
-        return finish(`${project.key} took ${md.from} in, passed the gate and was pushed${pr.url ? ` — ${pr.url}` : ''}`, true)
+        return finish(`${project.key} took ${md.from} in, passed the gate and was pushed${pr.url ? ` — ${pr.url}` : ''}${pr.sectionError ? ` (its PR's Still to walk section was not written: ${pr.sectionError})` : ''}`, true)
       } catch (err: any) {
         // Pushed, with nothing ahead of its base to open a PR for: not a failure.
         if (err?.data?.nothing === true) return finish(`${project.key} took ${md.from} in and was pushed`, true)

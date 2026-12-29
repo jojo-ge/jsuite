@@ -55,6 +55,7 @@ import { currentId, findByRef } from './ids'
 import { planFactOf } from './planReview'
 import { readFinalReview, storedFinalReview } from './finalReview'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
+import { openHitlTickets } from '../../app/utils/stillToWalk'
 import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'
 import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
@@ -133,7 +134,7 @@ export function graphView(store: Store, graph: Graph, opts: { slices?: Map<strin
       running: inProgress > 0 || !!p?.auto?.enabled || !!p?.researchOutcomes?.running,
       outcomeDoc: p ? (outcomeDocOf(store.docs, p.id)?.key ?? null) : null,
       ...(opts.slices && n.projectId && opts.slices.has(n.projectId) ? { slice: opts.slices.get(n.projectId) } : {}),
-      ...(p?.mode === 'standard' ? { sharedWith: branchSharers(store.projects, p) } : {}),
+      ...(p?.mode === 'standard' ? { sharedWith: branchSharers(store.projects, p), hitlOpen: openHitlTickets(p.mode, mine).map((t) => t.key) } : {}),
       ...(opts.records ? { enteredBriefing } : {}),
     }
   })
@@ -362,7 +363,7 @@ export async function projectFacts(store: Store, graph: Graph, project: Project,
       done: mine.length - open.length,
       open: open.length,
       inProgress: open.filter((t) => t.status === 'in_progress').map((t) => t.key),
-      hitlOpen: open.filter((t) => t.labels.includes('hitl')).map((t) => t.key),
+      hitlOpen: openHitlTickets(project.mode, open).map((t) => t.key),
     },
     auto: !!project.auto?.enabled,
     integrationBranch: project.integrationBranch,

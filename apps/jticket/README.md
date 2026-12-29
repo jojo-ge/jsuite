@@ -334,7 +334,10 @@ The loop, per ticket:
    (`POST /api/projects/:id/integration-pr`) pushes the integration branch to
    origin — the only remote write in the flow — and then opens, or finds, the
    one real GitHub PR, integration branch → its base (the default branch, or
-   the upstream build's integration branch when stacked), via `gh`.
+   the upstream build's integration branch when stacked), via `gh`. Each push
+   writes the PR description's *Still to walk* section again — the HITL tickets
+   still open — and leaves the rest of the description alone; once the PR is
+   open the button reads *Push to roll-up PR*.
 
 The project page's *Pull requests* tab shows both lists: **Local pull
 requests** (with per-PR commit fold-outs, merge/close buttons) above **On
