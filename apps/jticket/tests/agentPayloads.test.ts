@@ -8,6 +8,7 @@ import type { Doc, Project, Store, Ticket } from '../server/utils/store'
 
 let storeMod: typeof import('../server/utils/store')
 let createTicket: (event: unknown) => Promise<Ticket>
+let patchTicket: (event: unknown) => Promise<Ticket>
 let sliceReport: (event: unknown) => Promise<{ sliceDoc: string }>
 
 beforeAll(async () => {
@@ -34,6 +35,7 @@ beforeAll(async () => {
   vi.stubGlobal('advanceAutoLoop', async () => {})
   storeMod = await import('../server/utils/store')
   createTicket = (await import('../server/api/tickets/index.post')).default as unknown as typeof createTicket
+  patchTicket = (await import('../server/api/tickets/[id].patch')).default as unknown as typeof patchTicket
   sliceReport = (await import('../server/api/projects/[id]/auto/slice-report.post')).default as unknown as typeof sliceReport
 })
 afterAll(() => vi.unstubAllGlobals())
@@ -74,6 +76,24 @@ describe('POST /api/tickets', () => {
     await expect(post({ project: 'PROJ-9' })).rejects.toMatchObject({ statusCode: 400 })
     await expect(post({ project: 'PROJ-9', projectId: 'PROJ-1' })).rejects.toMatchObject({ statusCode: 400 })
     expect(storeMod.loadStore().tickets).toHaveLength(0)
+  })
+})
+
+describe('a ticket body whose list field is not an array', () => {
+  const fields = ['acceptanceCriteria', 'labels', 'blockedBy']
+
+  it.each(fields)('POST is a 400 naming %s, filing nothing', async (field) => {
+    for (const bad of ['x', null, { 0: 'x' }]) {
+      await expect(createTicket({ body: { title: 'T', [field]: bad } })).rejects.toMatchObject({ statusCode: 400, statusMessage: `${field} must be an array` })
+    }
+    expect(storeMod.loadStore().tickets).toHaveLength(0)
+  })
+
+  it.each(fields)('PATCH is the same 400 for %s, changing nothing', async (field) => {
+    const { key } = await createTicket({ body: { title: 'T', acceptanceCriteria: ['a'], labels: ['afk'] } })
+    await expect(patchTicket({ id: key, body: { title: 'New', [field]: 'x' } })).rejects.toMatchObject({ statusCode: 400, statusMessage: `${field} must be an array` })
+    expect(storeMod.loadStore().tickets[0]).toMatchObject({ title: 'T', acceptanceCriteria: ['a'], labels: ['afk'] })
+    expect(await patchTicket({ id: key, body: { title: 'New', [field]: [] } })).toMatchObject({ title: 'New' })
   })
 })
 

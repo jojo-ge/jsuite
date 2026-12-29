@@ -1,5 +1,6 @@
 import { backlogHoldsNothing } from '../../../app/utils/backlog'
 import { followUpPatchKind } from '../../../app/utils/researchTickets'
+import { ticketListProblem } from '../../../app/utils/ticketFields'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
@@ -18,6 +19,10 @@ export default defineEventHandler(async (event) => {
   if (frozen) throw createError({ statusCode: 409, statusMessage: frozen })
   const refused = peerWriteError(ticket, project?.share)
   if (refused) throw createError({ statusCode: 403, statusMessage: refused })
+
+  // Before any field is written: the loaded store is the live one.
+  const badList = ticketListProblem(body)
+  if (badList) throw createError({ statusCode: 400, statusMessage: badList })
 
   // What the ticket was before this write — the findings gate reads whether it is finishing.
   const before = { status: ticket.status, projectId: ticket.projectId }

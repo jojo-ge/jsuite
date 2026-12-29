@@ -336,7 +336,8 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
     proposed}` — free first, then idle, held last; an open project's slot
     variable reserves a slot; only a codebase with a fleet record has slots,
     else `slots.why`).
-  - `POST …/ready/adrs {files: [{doc, path, content}]}` — one ADR per decision
+  - `POST …/ready/adrs {files: [{doc, path, content}], register?: {path,
+    content}}` — one ADR per decision
     doc, each linking back to it (400 `data.problems` otherwise), committed in
     one commit onto every build that starts now without a checkout (a clean
     worktree holding it moves along; `server/utils/branchCommit.ts`), each
@@ -345,7 +346,9 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
     build); a retry commits nothing new onto a branch that carries them, and a
     decision an earlier round recorded on a build keeps the ADR that branch
     holds — path and content, whatever is sent (`reused` in the answer) — so a
-    reworded rerun commits no second set. 409
+    reworded rerun commits no second set. `register` is the codebase's ADR
+    index, whole, with a row added per ADR: it goes in the same commit in place
+    of the branch's copy, and is a 409 when it loses a line a branch holds. 409
     for a path already on any of those branches with other content (nothing
     committed anywhere); a failed commit or push is recorded on its build with
     why, and the others go ahead. → `{ok, adrs, builds: [{key, branch, ok,

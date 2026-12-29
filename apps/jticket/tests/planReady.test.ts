@@ -16,6 +16,7 @@ import {
   adrFilesProblems,
   adrsOf,
   adrPathProblem,
+  registerLostLine,
   amendProblem,
   coercePlanReady,
   cuttingNow,
@@ -255,6 +256,30 @@ describe('the ADRs', () => {
     expect(adrFilesProblems([adr('DOC-7', 'docs/adr/a.md')], decisions)).toEqual(['DOC-9 has no ADR'])
   })
 
+  it('take one register beside them, at a safe path of its own', () => {
+    const files = [adr('DOC-7', 'docs/adr/a.md'), adr('DOC-9', 'docs/adr/b.md')]
+    const withRegister = (path: string, content = '| a |') => adrFilesProblems(files, decisions, { path, content })
+    expect(withRegister('docs/adr/README.md')).toEqual([])
+    expect(withRegister('../README.md')).toEqual(['../README.md: no empty, . or .. segments'])
+    expect(withRegister('/etc/README.md')).toEqual(['/etc/README.md: give the path relative to the repo root'])
+    expect(withRegister('package.json')).toEqual(['package.json: the ADR register is a .md file'])
+    expect(withRegister('docs/adr/a.md')).toEqual(['docs/adr/a.md is used by an ADR and the register'])
+    expect(withRegister('docs/adr/README.md', ' ')).toEqual(['the ADR register is empty'])
+    // A second extra file has nowhere to go but `files`, where every file is a decision doc's.
+    expect(adrFilesProblems([...files, adr('', 'docs/README.md')], decisions, { path: 'docs/adr/README.md', content: '| a |' })).toEqual([
+      'docs/README.md names no decision doc — the one file beside the ADRs is the ADR register, sent as register',
+    ])
+  })
+
+  it('a register only adds lines: the first one lost or moved is named', () => {
+    const current = '# ADRs\n\n| # | Decision |\n|---|---|\n| 1 | One |\n| 2 | Two |\n\nEnd\n'
+    expect(registerLostLine(current, current.replace('| 2 | Two |\n', '| 2 | Two |\n| 3 | Three |\n'))).toBe('')
+    expect(registerLostLine(current, '# ADRs\n| #   | Decision |\n| --- | -------- |\n| 1   | One      |\n| 2   | Two      |\nEnd')).toBe('')
+    expect(registerLostLine(current, current.replace('| 1 | One |\n', ''))).toBe('| 1 | One |')
+    expect(registerLostLine(current, current.replace('| 1 | One |\n| 2 | Two |', '| 2 | Two |\n| 1 | One |'))).toBe('| 2 | Two |')
+    expect(registerLostLine('', '| 1 | One |')).toBe('')
+  })
+
   it('keep ADR paths inside the repo', () => {
     expect(adrPathProblem('docs/adr/0001-x.md')).toBe('')
     expect(adrPathProblem('/etc/x.md')).toContain('relative')
@@ -385,6 +410,9 @@ describe('the ticketplan:ready prompt', () => {
     expect(text).toContain('/ticket-plan/ready/adrs')
     // A 409 is never a reason to re-path an ADR a build already carries (TICK-1292).
     expect(text).toContain('never renumber or re-path an ADR to get past a 409')
+    expect(text).toContain('when the codebase keeps an ADR index')
+    expect(text).toContain('send it with one row per new ADR')
+    expect(text).toContain('with rows only added, at the place the index\'s own rule gives')
     expect(text).toContain('/ticket-plan/ready/slot')
     expect(text).toContain('/ticket-plan/ready/report')
     expect(text).toContain('AskUserQuestion')

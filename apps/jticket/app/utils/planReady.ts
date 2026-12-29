@@ -271,24 +271,34 @@ export interface AdrFile {
 
 export const ADR_CONTENT_MAX = 64_000
 
+/** The codebase's ADR index, sent whole beside the ADRs with a row added for each. */
+export interface RegisterFile {
+  path: string
+  content: string
+}
+
+/** An index holds a row for every ADR the codebase ever took, so it outgrows one ADR's limit. */
+export const REGISTER_CONTENT_MAX = 512_000
+
 /** A repo-relative path that stays inside the repo: no leading /, no `..`, no `.git`, a .md file. */
-export function adrPathProblem(path: string): string {
+export function adrPathProblem(path: string, what = 'an ADR'): string {
   const p = path.trim()
-  if (!p) return 'an ADR needs a path'
+  if (!p) return `${what} needs a path`
   if (p.startsWith('/') || p.includes('\\')) return `${p}: give the path relative to the repo root`
   const parts = p.split('/')
   if (parts.some((s) => !s || s === '.' || s === '..')) return `${p}: no empty, . or .. segments`
   if (parts.some((s) => s === '.git')) return `${p}: not inside .git`
-  if (!/\.md$/i.test(p)) return `${p}: an ADR is a .md file`
+  if (!/\.md$/i.test(p)) return `${p}: ${what} is a .md file`
   return ''
 }
 
 /**
  * Everything wrong with a set of ADRs for these decision docs — [] when it is
  * one ADR per decision doc, each linking back to its doc (its URL or its
- * DOC key in the text), at distinct, safe paths.
+ * DOC key in the text), at distinct, safe paths — and, when the codebase
+ * keeps one, its register at a safe path of its own.
  */
-export function adrFilesProblems(files: readonly AdrFile[], decisions: ReadonlyArray<{ docKey: string; url: string }>): string[] {
+export function adrFilesProblems(files: readonly AdrFile[], decisions: ReadonlyArray<{ docKey: string; url: string }>, register: RegisterFile | null = null): string[] {
   const problems: string[] = []
   const wanted = new Map(decisions.map((d) => [d.docKey.toUpperCase(), d]))
   const seenDoc = new Set<string>()
@@ -297,7 +307,7 @@ export function adrFilesProblems(files: readonly AdrFile[], decisions: ReadonlyA
     const doc = f.doc.trim().toUpperCase()
     const d = wanted.get(doc)
     if (!d) {
-      problems.push(`${f.doc || '(no doc)'} is not one of the plan's decision docs`)
+      problems.push(f.doc.trim() ? `${f.doc} is not one of the plan's decision docs` : `${f.path || '(no path)'} names no decision doc — the one file beside the ADRs is the ADR register, sent as register`)
       continue
     }
     if (seenDoc.has(doc)) problems.push(`${d.docKey} has more than one ADR`)
@@ -311,7 +321,33 @@ export function adrFilesProblems(files: readonly AdrFile[], decisions: ReadonlyA
     else if (!(d.url && f.content.includes(d.url)) && !f.content.toUpperCase().includes(d.docKey.toUpperCase())) problems.push(`${d.docKey}'s ADR doesn't link back to its doc (${d.url || d.docKey})`)
   }
   for (const d of decisions) if (!seenDoc.has(d.docKey.toUpperCase())) problems.push(`${d.docKey} has no ADR`)
+  if (register) {
+    const pathWhy = adrPathProblem(register.path, 'the ADR register')
+    if (pathWhy) problems.push(pathWhy)
+    else if (seenPath.has(register.path)) problems.push(`${register.path} is used by an ADR and the register`)
+    if (!register.content.trim()) problems.push('the ADR register is empty')
+    else if (register.content.length > REGISTER_CONTENT_MAX) problems.push(`the ADR register is over ${REGISTER_CONTENT_MAX} characters`)
+  }
   return problems
+}
+
+/**
+ * The first line of the register a branch holds that the sent one lost or
+ * moved ('' = it only adds lines). The sent file replaces the branch's, so
+ * one written from an older copy would drop rows without a word. Blank lines
+ * and spacing don't count: a table padded to its widest row re-pads them all.
+ */
+export function registerLostLine(current: string, sent: string): string {
+  const bare = (line: string) => line.replace(/\s+/g, '').replace(/-{3,}/g, '---')
+  const lines = (s: string) => s.split('\n').filter((l) => l.trim())
+  const next = lines(sent).map(bare)
+  let at = 0
+  for (const line of lines(current)) {
+    const found = next.indexOf(bare(line), at)
+    if (found < 0) return line.trim()
+    at = found + 1
+  }
+  return ''
 }
 
 // ── What the plan shows ─────────────────────────────────────────────────────
