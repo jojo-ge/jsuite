@@ -58,6 +58,16 @@ export function hitlHoldsRun(key: string, tickets: readonly HoldTicket[]): boole
   return !!holder && isOpen(holder) && holder.hitl && !holder.paused && afkBehind(key, tickets).length > 0
 }
 
+/**
+ * The rule asked from the other side: the open HITL tickets that hold the run
+ * and that this open ticket waits behind, by key — [] when none does. A run
+ * plan sets such a ticket aside (setAsideOf, autoLoop.ts).
+ */
+export function holdersOf(key: string, tickets: readonly HoldTicket[]): string[] {
+  const t = tickets.find((x) => x.key === key)
+  return t && isOpen(t) ? t.blockers.filter((b) => hitlHoldsRun(b, tickets)) : []
+}
+
 /** A page's tickets as the rule reads them: `mine` the project's own, `all` every ticket known, for the blockers. */
 export function holdTickets(
   mode: ProjectMode | null | undefined,

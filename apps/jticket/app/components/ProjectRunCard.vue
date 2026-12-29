@@ -211,6 +211,12 @@ async function act(what: 'continue' | 'retry') {
       <NuxtLink v-if="run.reviewKey" :to="`/reviews/${run.reviewKey}`" class="whitespace-nowrap text-primary hover:underline">Open the review room</NuxtLink>
     </p>
 
+    <!-- A run plan's set-aside work: the HITL ticket and what waits behind it -->
+    <p v-if="run.aside" class="flex items-start gap-1.5 text-xs text-muted" data-testid="run-aside">
+      <UIcon name="i-lucide-corner-down-right" class="mt-0.5 size-3.5 shrink-0" />
+      <span>{{ run.aside }}</span>
+    </p>
+
     <!-- In flight: the sessions out, the PRs landing, what is still queued -->
     <div v-if="run.inFlight.length || run.queued.length || run.prs.length || run.orchestratorsStopped" class="flex flex-wrap items-center gap-1.5">
       <button

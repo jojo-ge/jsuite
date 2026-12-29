@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { newAutoLoop, type AutoLoop, type PlanStepRecord } from '../app/utils/autoLoop'
 import { DEFAULT_DISPATCH, newPlanStep, type PlanStep, type RunPlan, type TicketPrediction } from '../app/utils/runPlan'
+import { asideView } from '../app/utils/setAside'
 import { minutesBetween, minutesText, planRunState, queueMinutes, runSetupView, type RunSetupInput, type RunSetupTicketInput } from '../app/utils/runSetupView'
 
 const AT = '2026-11-28T10:00:00.000Z'
@@ -51,7 +52,7 @@ describe('minutes', () => {
 
 describe('planRunState', () => {
   it('is nothing for a plan that never ran', () => {
-    expect(planRunState(null, five())).toEqual({ planRunning: false, loopRunning: false, resumeStart: null, canResume: false, cursor: -1, frozen: 0 })
+    expect(planRunState(null, five())).toEqual({ planRunning: false, loopRunning: false, resumeStart: null, canResume: false, pastLast: false, cursor: -1, frozen: 0 })
   })
   it('a running plan freezes the steps it has started — the one in progress too, once it left idle', () => {
     const p = five()
@@ -63,10 +64,10 @@ describe('planRunState', () => {
   })
   it('a stopped run continues where the plan still matches it', () => {
     const p = five()
-    const stopped: AutoLoop = { ...newAutoLoop(AT), resume: { plan: p, cursor: 2, planLog: [record(p.steps[0]!), record(p.steps[1]!)], checkpoints: {}, lastSliceDoc: '', ungated: [], stoppedAt: AT } }
+    const stopped: AutoLoop = { ...newAutoLoop(AT), resume: { plan: p, cursor: 2, planLog: [record(p.steps[0]!), record(p.steps[1]!)], checkpoints: {}, lastSliceDoc: '', ungated: [], aside: {}, stoppedAt: AT } }
     expect(planRunState(stopped, p)).toMatchObject({ planRunning: false, canResume: true, cursor: 2, frozen: 2 })
     // The whole plan ran: nothing to continue.
-    const whole: AutoLoop = { ...newAutoLoop(AT), resume: { plan: p, cursor: 5, planLog: p.steps.map((s) => record(s)), checkpoints: {}, lastSliceDoc: '', ungated: [], stoppedAt: AT } }
+    const whole: AutoLoop = { ...newAutoLoop(AT), resume: { plan: p, cursor: 5, planLog: p.steps.map((s) => record(s)), checkpoints: {}, lastSliceDoc: '', ungated: [], aside: {}, stoppedAt: AT } }
     expect(planRunState(whole, p)).toMatchObject({ canResume: false, cursor: -1, frozen: 0 })
   })
 })
@@ -223,7 +224,7 @@ describe('runSetupView — a run', () => {
 
   it('a stopped run shows what it finished and where it continues — with no clock', () => {
     const p = five()
-    const stopped: AutoLoop = { ...newAutoLoop(AT), resume: { plan: p, cursor: 2, planLog: [record(p.steps[0]!), record(p.steps[1]!, { skipped: 'no open PR' })], checkpoints: {}, lastSliceDoc: '', ungated: [], stoppedAt: AT } }
+    const stopped: AutoLoop = { ...newAutoLoop(AT), resume: { plan: p, cursor: 2, planLog: [record(p.steps[0]!), record(p.steps[1]!, { skipped: 'no open PR' })], checkpoints: {}, lastSliceDoc: '', ungated: [], aside: {}, stoppedAt: AT } }
     const v = view(p, [ticket('T-1', { status: 'done' }), ticket('T-2', { status: 'done' }), ticket('T-3', { status: 'in_progress', pickedUpAt: '2026-11-01T10:00:00.000Z' })], { auto: stopped })
     expect(v.steps.map((s) => s.state)).toEqual(['done', 'skipped', 'resume', 'todo', 'todo'])
     expect(v.steps[1]!.stateLabel).toBe('skipped — no open PR')
@@ -253,5 +254,73 @@ describe('the final review after the last step', () => {
   it('a final review after the jButton\'s loop is not this plan\'s', () => {
     const auto: AutoLoop = { ...newAutoLoop(AT), enabled: true, plan: null, phase: 'reviewing', final: { base: 'sha-base', after: 'loop', report: false, startedAt: AT } }
     expect(view(five(), fiveTickets(), { auto }).final).toMatchObject({ state: 'todo', stateLabel: '' })
+  })
+})
+
+describe('the work a plan set aside behind a HITL ticket (TICK-2079)', () => {
+  // implement(T-1) → merge → implement(T-2) → merge. T-2 waits for T-9, which waits for the HITL ticket T-8.
+  const p = () => plan({ kind: 'implement', tickets: ['T-1'] }, { kind: 'merge' }, { kind: 'implement', tickets: ['T-2'] }, { kind: 'merge' })
+  const tix = (h: 'todo' | 'done' = 'todo') => [ticket('T-1', { status: 'done' }), ticket('T-2', { blockers: h === 'todo' ? ['T-9', 'T-8'] : ['T-9'] }), ticket('T-8', { hitl: true, status: h }), ticket('T-9', { blockers: h === 'todo' ? ['T-8'] : [] })]
+  const hold = (h: 'todo' | 'done' = 'todo') => tix(h).map((t) => ({ key: t.key, status: t.status, hitl: t.hitl, blockers: t.blockers }))
+  const aside = { 'T-2': ['T-8'], 'T-9': ['T-8'] }
+  const log = (pl: RunPlan) => pl.steps.map((s, i) => record(s, i >= 2 ? { skipped: 'T-2 waits behind T-8 (HITL)', aside: i === 2 ? ['T-2'] : [] } : {}))
+
+  it('while the plan still has steps: the row after the last step names the HITL ticket and what waits behind it', () => {
+    const pl = p()
+    const auto = running(pl, { cursor: 3, phase: 'idle', aside, planLog: log(pl).slice(0, 3) })
+    const v = view(pl, tix(), { auto, aside: asideView(auto, hold()) })
+    expect(v.aside).toEqual({
+      state: 'steps',
+      stateLabel: 'after the last step',
+      title: 'Set aside · 2 tickets',
+      line: 'T-2, T-9 wait behind T-8 (HITL): the run does everything else first, and waits for it after its last step.',
+      tickets: ['T-2', 'T-9'],
+    })
+    // Held, but not recorded as set aside (a step still to come holds it): the row does not say it was.
+    const early = running(pl, { cursor: 1, phase: 'merging', planLog: log(pl).slice(0, 1) })
+    expect(view(pl, tix(), { auto: early, aside: asideView(early, hold()) }).aside).toMatchObject({ title: 'Behind a HITL ticket · 2 tickets', tickets: ['T-2', 'T-9'] })
+    // Its step reads skipped, and the ticket as set aside — not as work still to do there.
+    expect(v.steps[2]).toMatchObject({ state: 'skipped', stateLabel: 'skipped — T-2 waits behind T-8 (HITL)' })
+    expect(v.steps[2]!.tickets[0]).toMatchObject({ key: 'T-2', state: 'aside' })
+  })
+
+  it('past the last step: waiting on the HITL ticket, then running what the answer freed', () => {
+    const pl = p()
+    const waiting = running(pl, { cursor: 4, phase: 'idle', aside, planLog: log(pl), paused: { reason: 'waiting-human', detail: 'd', at: AT } })
+    const v = view(pl, tix(), { auto: waiting, aside: asideView(waiting, hold()), wait: { tickets: ['T-8'], only: true } })
+    expect(v.status).toBe('Running · after the last step · waiting on you')
+    expect(v.aside).toMatchObject({ state: 'waiting', stateLabel: 'waiting on you', line: 'T-2, T-9 wait behind T-8 (HITL): work it and the run takes them up.' })
+    expect(planRunState(waiting, pl)).toMatchObject({ pastLast: true, cursor: 4, frozen: 4 })
+
+    const round = running(pl, { cursor: 4, phase: 'fixing', strayRound: true, fixTickets: ['T-9'], takenUp: ['T-9'], aside, planLog: log(pl) })
+    const r = view(pl, tix('done'), { auto: round, aside: asideView(round, hold('done')) })
+    expect(r.status).toBe('Running · after the last step · taken up again')
+    expect(r.aside).toMatchObject({ state: 'running', line: 'After the last step: a round of its own over T-9, taken up again — run, then merged.' })
+  })
+
+  it('a run with nothing set aside has no such row, and past its last step says it is finishing up', () => {
+    const pl = p()
+    expect(view(pl, tix('done'), { auto: running(pl, { cursor: 1 }), aside: null }).aside).toBeNull()
+    expect(view(pl, tix('done'), { auto: running(pl, { cursor: 4, phase: 'idle', planLog: log(pl) }), aside: null }).status).toBe('Running · after the last step · finishing up')
+  })
+
+  it('a run stopped past its last step can be continued while it still holds set-aside tickets', () => {
+    const pl = p()
+    const stopped = (a: Record<string, string[]>): AutoLoop => ({ ...newAutoLoop(AT), resume: { plan: pl, cursor: 4, planLog: log(pl), checkpoints: {}, lastSliceDoc: '', ungated: [], aside: a, stoppedAt: AT } })
+    expect(planRunState(stopped(aside), pl)).toMatchObject({ canResume: true, pastLast: true, cursor: 4, frozen: 4 })
+    const v = view(pl, tix(), { auto: stopped(aside), aside: asideView(stopped(aside), hold()) })
+    expect(v.status).toBe('Stopped · every step is done — Continue plan finishes what was set aside')
+    expect(v.steps.map((s) => s.state)).toEqual(['done', 'done', 'skipped', 'skipped'])
+    expect(v.aside).toEqual({
+      state: 'stopped',
+      stateLabel: 'continues here',
+      title: 'Set aside · 2 tickets',
+      line: 'T-2, T-9 wait behind T-8 (HITL): Continue plan waits for the answer after the last step, then runs what it freed.',
+      tickets: ['T-2', 'T-9'],
+    })
+    // Answered while it was stopped.
+    expect(view(pl, tix('done'), { auto: stopped(aside), aside: asideView(stopped(aside), hold('done')) }).aside!.line).toBe('T-2, T-9 were set aside, and the answer is in: Continue plan takes them up after the last step.')
+    // Nothing set aside: the whole plan ran, and there is nothing to continue.
+    expect(planRunState(stopped({}), pl)).toMatchObject({ canResume: false, pastLast: false, cursor: -1 })
   })
 })

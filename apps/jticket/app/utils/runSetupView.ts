@@ -8,7 +8,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/runSetupView.test.ts. The tab owns the draft,
 // the modals and every button; nothing here changes anything.
-import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord, type SweepLevel } from './autoLoop'
+import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview, resumeHasWork, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord, type SweepLevel } from './autoLoop'
 import {
   MERGE_VERIFY_LABELS,
   mergeVerifyFloor,
@@ -31,6 +31,7 @@ import {
   type TicketPrediction,
 } from './runPlan'
 import { reviewRanges } from './runPlanGraph'
+import type { AsideView } from './setAside'
 
 // ── Where the run is in the plan ────────────────────────────────────────────
 
@@ -41,8 +42,10 @@ export interface PlanRunState {
   loopRunning: boolean
   /** A stopped run, matched against the plan as it is now (resumePlanRun); null when there is none. */
   resumeStart: PlanResumeStart | null
-  /** Continue has something to do: a stopped run, and a step left after where it got to. */
+  /** Continue has something to do: a stopped run, and a step left after where it got to — or, past its last step, tickets it set aside. */
   canResume: boolean
+  /** The run — walking, or stopped with something to continue — is past the plan's last step: what is left is the work it set aside. */
+  pastLast: boolean
   /** The step in progress (running), the step it would continue at (stopped), else -1. */
   cursor: number
   /** How many leading steps are settled: the run has started them, or Continue would skip them. */
@@ -54,16 +57,17 @@ export function planRunState(auto: AutoLoop | null | undefined, plan: RunPlan): 
   const loopRunning = !!auto?.enabled && !auto.plan
   const resume = (!auto?.enabled && auto?.resume) || null
   const resumeStart = resume ? resumePlanRun(resume, plan) : null
-  const canResume = !!resumeStart && resumeStart.cursor < plan.steps.length
+  const n = plan.steps.length
+  const canResume = !!resumeStart && resumeHasWork(resumeStart, plan)
   const cursor = planRunning ? auto!.cursor : canResume ? resumeStart!.cursor : -1
-  const frozen = planRunning ? auto!.cursor + (auto!.phase === 'idle' ? 0 : 1) : canResume ? resumeStart!.cursor : 0
-  return { planRunning, loopRunning, resumeStart, canResume, cursor, frozen }
+  const frozen = Math.min(n, planRunning ? auto!.cursor + (auto!.phase === 'idle' ? 0 : 1) : canResume ? resumeStart!.cursor : 0)
+  return { planRunning, loopRunning, resumeStart, canResume, pastLast: (planRunning || canResume) && cursor >= n, cursor, frozen }
 }
 
 // ── The view ────────────────────────────────────────────────────────────────
 
 export type RunSetupStepState = 'done' | 'skipped' | 'running' | 'paused' | 'you' | 'next' | 'resume' | 'todo'
-export type RunSetupTicketState = 'done' | 'running' | 'stalled' | 'queued' | 'you' | 'todo'
+export type RunSetupTicketState = 'done' | 'running' | 'stalled' | 'queued' | 'you' | 'aside' | 'todo'
 
 /** What the view needs to know about a ticket the plan names. */
 export interface RunSetupTicketInput {
@@ -152,8 +156,26 @@ export interface RunSetupFinal {
   archText: string
 }
 
+/**
+ * The work the run set aside behind a HITL ticket — not a step of the plan:
+ * the run goes past it, and takes it up after the last step once the answer
+ * is in (lastStretch). Null when nothing is set aside or held.
+ */
+export interface RunSetupAside {
+  /** `steps` — the plan still has steps to go; `waiting` on the HITL tickets; `running` a round of it; `next`; `stopped` — a stopped run Continue plan would finish it for. */
+  state: AsideView['state']
+  stateLabel: string
+  title: string
+  /** One sentence naming the HITL tickets and what waits behind them. */
+  line: string
+  /** The set-aside tickets still open. */
+  tickets: string[]
+}
+
 export interface RunSetupView {
   steps: RunSetupStep[]
+  /** After the last step, before the final review: the work set aside behind a HITL ticket. */
+  aside: RunSetupAside | null
   /** After the last step: the final review the engine runs. */
   final: RunSetupFinal | null
   /** As PlanRunState.cursor. */
@@ -184,6 +206,8 @@ export interface RunSetupInput {
   now: number
   /** The project's codebase's verifyCeiling — 'light' makes every merge light. Left out = 'full'. */
   ceiling?: VerifyCeiling
+  /** The plan run's set-aside work — running, or stopped with Continue plan to finish it — as every page says it (asideView). Left out = none. */
+  aside?: AsideView | null
 }
 
 /** A running step's state, by the phase the run is in. */
@@ -199,6 +223,14 @@ export const RUN_PHASE_WORDS: Record<string, string> = {
   'arch-merging': 'merging architectural fixes',
   gate: 'at the gate',
   idle: 'between steps',
+}
+
+/** The set-aside row's state, in a word or two. */
+export const ASIDE_STATE_WORDS: Record<Exclude<AsideView['state'], 'stopped'>, string> = {
+  steps: 'after the last step',
+  waiting: 'waiting on you',
+  running: 'taken up again',
+  next: 'next',
 }
 
 const finished = (status: RunSetupTicketInput['status'] | undefined) => status === 'done' || status === 'merged'
@@ -261,8 +293,10 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
   const { plan, tickets, problems, wait, runDefault, now } = input
   const auto = input.auto ?? null
   const run = planRunState(auto, plan)
-  const { planRunning, canResume, cursor } = run
+  const { planRunning, canResume, cursor, pastLast } = run
   const byKey = new Map(tickets.map((t) => [t.key, t]))
+  // What the run set aside: its own record while it runs, the stopped run's for Continue plan.
+  const asideRecord = planRunning ? auto!.aside : canResume ? run.resumeStart!.aside : {}
   const you = planRunning ? (wait?.tickets ?? []) : []
   const ranges = reviewRanges(plan)
   const iso = new Date(now).toISOString()
@@ -314,6 +348,7 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
       else if (here && you.includes(key)) tState = 'you'
       else if (active && auto!.phase === 'implementing') tState = auto!.watch[key]?.stoppedSince ? 'stalled' : auto!.dispatched[key] || ticket?.status === 'in_progress' ? 'running' : hitl ? 'todo' : 'queued'
       else if (ticket?.status === 'in_progress') tState = 'running'
+      else if (key in asideRecord) tState = 'aside'
       return {
         key,
         title: ticket?.title ?? '(unknown ticket)',
@@ -414,10 +449,23 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
   const n = steps.length
   const left = totals.estLeft ? ` · ≈${minutesText(totals.estLeft)} of ticket work left` : ''
   let status: string
-  if (planRunning) {
+  // ── the work set aside behind a HITL ticket: after the last step, before the final review
+  let aside: RunSetupAside | null = null
+  const a = (planRunning || canResume) && input.aside ? input.aside : null
+  if (a) {
+    const tix = a.left.length ? a.left : [...new Set(a.holders.flatMap((h) => h.behind))]
+    const stateLabel = a.state === 'stopped' ? (pastLast ? 'continues here' : 'after the last step') : ASIDE_STATE_WORDS[a.state]
+    aside = { state: a.state, stateLabel, title: `${a.left.length ? 'Set aside' : 'Behind a HITL ticket'} · ${tix.length} ticket${tix.length === 1 ? '' : 's'}`, line: a.text, tickets: tix }
+  }
+
+  if (planRunning && pastLast) {
+    const label = aside && aside.state !== 'steps' ? aside.stateLabel : auto!.phase === 'idle' ? 'finishing up' : (RUN_PHASE_WORDS[auto!.phase] ?? 'running')
+    status = `Running · after the last step · ${label}`
+  } else if (planRunning) {
     const label = steps[cursor]?.stateLabel
-    status = `Running · step ${Math.min(cursor + 1, n)} of ${n}${label ? ` · ${label}` : ''}${left}`
-  } else if (canResume) status = `Stopped · continues at step ${cursor + 1} of ${n}${left}`
+    status = `Running · step ${cursor + 1} of ${n}${label ? ` · ${label}` : ''}${left}`
+  } else if (canResume && pastLast) status = `Stopped · every step is done — Continue plan finishes what was set aside`
+  else if (canResume) status = `Stopped · continues at step ${cursor + 1} of ${n}${left}`
   else if (!n) status = 'No plan yet'
   else {
     const work = totals.estLeft ? ` · ≈${minutesText(totals.estLeft)} of ticket work${totals.done ? ' left' : ''}` : totals.estLeft === 0 ? ' · nothing left to run' : ''
@@ -439,6 +487,6 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
     : null
   if (finalRunning) status = `Running · final review${final?.stateLabel ? ` · ${final.stateLabel}` : ''}`
 
-  return { steps, final, cursor, totals, status }
+  return { steps, aside, final, cursor, totals, status }
 }
 

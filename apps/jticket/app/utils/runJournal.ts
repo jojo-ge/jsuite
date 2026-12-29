@@ -74,6 +74,19 @@ export type RunEventKind =
    * more fixing round, rather than ship with them still todo.
    */
   | 'strays-picked-up'
+  /**
+   * A run plan set tickets aside (auto.aside): each waits behind an open HITL
+   * ticket, so the run goes past it — `data.tickets`, also named in `detail`,
+   * and `data.behind`: ticket → what it waits behind ([] = the HITL ticket
+   * itself). A continued run says it again for what it carries over.
+   */
+  | 'tickets-set-aside'
+  /**
+   * A run plan, past its last step, took work up again (auto.takenUp, takeUp):
+   * set-aside tickets their answer freed, or an answered ticket whose PR lands
+   * first — `data.tickets`, also named in `detail` — in a round of their own.
+   */
+  | 'tickets-taken-up'
   | 'merge-dispatched'
   /** The sweep reported back; `data.unmerged` lists what it couldn't land. */
   | 'merge-reported'
@@ -169,6 +182,7 @@ function stepRecordData(r: PlanStepRecord): Record<string, unknown> {
     tickets: r.tickets,
     fixTickets: r.fixTickets,
     strays: r.strays ?? [],
+    aside: r.aside ?? [],
     prs: r.prs,
     reviewKey: r.reviewKey,
     archReviewKey: r.archReviewKey ?? null,
@@ -342,6 +356,11 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   if (stamped(b?.reviewKey, after.reviewKey)) ev('review-requested', { detail: after.reviewKey, data: { reviewKey: after.reviewKey, pass: 'consensus', ...finalTag } })
   const strays = added(b?.strays, after.strays)
   if (strays.length) ev('strays-picked-up', { detail: strays.join(', '), data: { tickets: strays, ...finalTag } })
+  // ── A run plan's work behind a HITL ticket: set aside, and taken up again after its last step. ──
+  const aside = added(Object.keys(b?.aside ?? {}), Object.keys(after.aside ?? {}))
+  if (aside.length) ev('tickets-set-aside', { detail: aside.join(', '), data: { tickets: aside, behind: Object.fromEntries(aside.map((k) => [k, after.aside[k]])) } })
+  const takenUp = added(b?.takenUp, after.takenUp ?? [])
+  if (takenUp.length) ev('tickets-taken-up', { detail: takenUp.join(', '), data: { tickets: takenUp } })
   const archFixes = added(b?.archTickets, after.archTickets)
   if (archFixes.length) ev('fix-tickets-filed', { detail: archFixes.join(', '), data: { tickets: archFixes, reviewKey: after.archReviewKey, pass: 'architecture', ...finalTag } })
   // A stray joining the fix list was filed by a session, not by the review: strays-picked-up names it.

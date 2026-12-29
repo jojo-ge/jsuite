@@ -39,7 +39,7 @@
 //
 // Returns the project's loop state. The loop itself is advanced by
 // server/plugins/autoLoop.ts; enabling nudges the first tick straight away.
-import { coerceOrchestration, resumePlanRun, type PlanResumeStart } from '../../../../app/utils/autoLoop'
+import { coerceOrchestration, resumeHasWork, resumePlanRun, type PlanResumeStart } from '../../../../app/utils/autoLoop'
 import { PLAN_STEP_LABELS } from '../../../../app/utils/runPlan'
 import { waitsOnHuman } from '../../../../app/utils/prompts'
 
@@ -87,7 +87,8 @@ export default defineEventHandler(async (event) => {
       const resume = project.auto?.resume
       if (!resume) throw createError({ statusCode: 409, statusMessage: `${project.key}'s plan has nothing to continue — Start plan runs it from the top` })
       resumeAt = resumePlanRun(resume, plan)
-      if (resumeAt.cursor >= plan.steps.length) {
+      // Every step ran, but work it set aside is still the run's: Continue plan goes on past the last step, taking it up or waiting for its answer.
+      if (!resumeHasWork(resumeAt, plan)) {
         throw createError({ statusCode: 409, statusMessage: `every step of ${project.key}'s plan already ran — Start plan runs it again from the top` })
       }
     }

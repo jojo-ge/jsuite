@@ -68,6 +68,8 @@ import {
   coerceVerifyCeiling,
 } from '~/utils/runPlan'
 import { SWEEP_LEVEL_LABELS } from '~/utils/autoLoop'
+import { holdTickets } from '~/utils/hitlHold'
+import { asideView } from '~/utils/setAside'
 import { minutesText, planRunState, runSetupView, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; allTickets: Ticket[] }>()
@@ -142,7 +144,12 @@ const locked = (i: number) => !editable.value || (planRunning.value && i < froze
 // The running step's HITL tickets: the engine waits on them and never starts
 // them, so the step says it is waiting on the human and launches them.
 const { wait: needsYou, rows: humanRows, rowOf: humanRow, unlaunched, herdrUp, herdrDown, launching, launch, focusTab, unpause } = useHitlLauncher(() => props.project, () => props.tickets)
-const needsYouAt = computed(() => (planRunning.value && needsYou.value ? auto.value!.cursor : -1))
+// Past the last step there is no step to stand at: the run waits there for the answer to what it set aside.
+const pastLast = computed(() => run.value.pastLast)
+const needsYouAt = computed(() => (planRunning.value && needsYou.value && !pastLast.value ? auto.value!.cursor : -1))
+const needsYouPast = computed(() => planRunning.value && pastLast.value && !!needsYou.value)
+// The plan's set-aside work, in the words the strip and the Running card use (asideView).
+const asideNow = computed(() => asideView(auto.value, holdTickets(props.project.mode, props.tickets, props.allTickets)))
 // The gate the run is standing at.
 const atGate = (i: number) => planRunning.value && auto.value!.cursor === i && auto.value!.phase === 'gate'
 
@@ -234,12 +241,12 @@ const viewTickets = computed<RunSetupTicketInput[]>(() =>
     return t ? [{ key: t.key, title: t.title, status: t.status, hitl: heldFromAgents(props.project.mode, t), pickedUpAt: t.pickedUpAt, completedAt: t.completedAt, blockers: openBlockers(t).map((b) => b.key) }] : []
   }),
 )
-const planView = computed(() => runSetupView({ plan: draft.value, auto: auto.value, tickets: viewTickets.value, problems: problems.value, wait: needsYou.value, runDefault: runDefault.value, now: clock.value, ceiling: ceiling.value }))
+const planView = computed(() => runSetupView({ plan: draft.value, auto: auto.value, tickets: viewTickets.value, problems: problems.value, wait: needsYou.value, runDefault: runDefault.value, now: clock.value, ceiling: ceiling.value, aside: asideNow.value }))
 
 // The step on the right: the one picked, else the one the run is in (or would
 // continue at), else the first. Picking nothing follows the run.
 const pickedId = ref('')
-const selected = computed<RunSetupStep | null>(() => planView.value.steps.find((s) => s.id === pickedId.value) ?? planView.value.steps[planView.value.cursor] ?? planView.value.steps[0] ?? null)
+const selected = computed<RunSetupStep | null>(() => planView.value.steps.find((s) => s.id === pickedId.value) ?? planView.value.steps[planView.value.cursor] ?? (pastLast.value ? planView.value.steps.at(-1) : planView.value.steps[0]) ?? null)
 const following = computed(() => !planView.value.steps.some((s) => s.id === pickedId.value))
 function showStep(i: number) {
   const s = planView.value.steps[i]
@@ -266,6 +273,7 @@ const TICKET_STATE: Record<RunSetupTicketState, { icon: string; tone: string; la
   stalled: { icon: 'i-lucide-alarm-clock', tone: 'text-warning', label: 'session stopped — the run checks in with it' },
   queued: { icon: 'i-lucide-list-ordered', tone: 'text-amber-600', label: 'queued' },
   you: { icon: 'i-lucide-hand', tone: 'text-warning', label: 'waiting on you' },
+  aside: { icon: 'i-lucide-corner-down-right', tone: 'text-warning', label: 'set aside — runs after the last step, once the HITL ticket it waits behind is answered' },
   todo: { icon: 'i-lucide-circle-dashed', tone: 'text-dimmed', label: 'to do' },
 }
 const MODEL_TONE: Record<PlanModel, string> = {
@@ -610,7 +618,14 @@ const startBlocker = computed(() => {
   if (problems.value.length) return 'Fix the problems on the steps first.'
   return ''
 })
-const resumeLabel = computed(() => (canResume.value ? `Continue plan · step ${resumeStart.value!.cursor + 1}` : 'Continue plan'))
+const resumeLabel = computed(() => (!canResume.value ? 'Continue plan' : pastLast.value ? 'Continue plan · set-aside work' : `Continue plan · step ${resumeStart.value!.cursor + 1}`))
+const resumeHint = computed(() =>
+  !canResume.value
+    ? ''
+    : pastLast.value
+      ? `Pick the plan up where the run stopped ${stoppedAgo.value}: every step stays done, and the run finishes what it set aside${planView.value.aside ? ` — ${planView.value.aside.tickets.join(', ')}` : ''}, then ends with the final review and the push; the plan locks until the run ends`
+      : `Pick the plan up where the run stopped ${stoppedAgo.value}: steps ${resumeStart.value!.cursor} and before stay done, step ${resumeStart.value!.cursor + 1} runs next; the plan locks until the run ends`,
+)
 const stoppedAgo = computed(() => (resume.value?.stoppedAt ? new Date(resume.value.stoppedAt).toLocaleString() : ''))
 async function start() {
   if (startBlocker.value) return
@@ -623,6 +638,11 @@ async function resumeRun() {
   if (startBlocker.value || !canResume.value) return
   const { cursor } = resumeStart.value!
   const left = draft.value.steps.length - cursor
+  if (pastLast.value) {
+    if (!window.confirm(`Continue ${props.project.key}'s plan past its last step? Every step stays done; the run finishes ${planView.value.aside?.tickets.join(', ') || 'what it set aside'} — waiting for the HITL ticket that holds it, when one still does — then ends with the final review and the push. Hand dispatch of AFK tickets is off while it runs.`)) return
+    await resumePlan(props.project).catch(() => {})
+    return
+  }
   if (!window.confirm(`Continue ${props.project.key}'s plan from step ${cursor + 1} — ${left} step${left === 1 ? '' : 's'} left? The steps before it stay done; its checkpoints carry over. Hand dispatch of AFK tickets is off while it runs.`)) return
   await resumePlan(props.project).catch(() => {})
 }
@@ -651,6 +671,19 @@ async function resumeRun() {
         <button v-if="needsYouAt >= 0" type="button" class="mt-2 flex w-full items-center gap-1.5 rounded-md border border-warning bg-warning/10 px-2 py-1 text-left text-xs font-medium" @click="showStep(needsYouAt)">
           <UIcon name="i-lucide-hand" class="size-3.5 shrink-0 text-warning" />Step {{ needsYouAt + 1 }} {{ needsYou!.only ? 'is waiting on you' : 'needs you' }}
         </button>
+        <!-- past the last step: the run waits for the answer to what it set aside, and launches from here -->
+        <div v-if="needsYouPast" class="mt-2 rounded-md border border-warning bg-warning/10 px-2 py-1.5" role="alert" data-testid="run-setup-aside-wait">
+          <p class="flex items-center gap-1.5 text-xs font-medium"><UIcon name="i-lucide-hand" class="size-3.5 shrink-0 text-warning" />Every step is done — the run {{ needsYou!.only ? 'is waiting on you' : 'needs you' }}</p>
+          <p v-if="planView.aside" class="mt-1 text-xs text-muted">{{ planView.aside.line }}</p>
+          <p v-if="herdrDown" class="mt-1 text-xs text-warning">herdr isn't running — start it to launch.</p>
+          <ul class="mt-1.5 flex flex-col gap-1">
+            <li v-for="r in humanRows" :key="r.ticket.key" class="flex items-center gap-1.5 text-xs">
+              <NuxtLink :to="`/tickets/${r.ticket.key}`" class="font-mono text-muted hover:underline">{{ r.ticket.key }}</NuxtLink>
+              <span class="min-w-0 flex-1 truncate">{{ r.ticket.title }}</span>
+              <HitlLaunchButton :row="r" :herdr-up="herdrUp" :launching="launching" @launch="launch([r.ticket.key])" @focus="focusTab(r.tab!)" @unpause="unpause(r.ticket)" />
+            </li>
+          </ul>
+        </div>
 
         <!-- running: the one way to edit is to stop -->
         <UTooltip v-if="planRunning" text="Stops the run now and unlocks the plan. To finish the step in progress first, use Stop after this step on the strip above.">
@@ -662,7 +695,7 @@ async function resumeRun() {
           <p class="mt-1.5 text-xs text-muted">since {{ new Date(project.runPlanBuild!.startedAt).toLocaleTimeString() }} · pane {{ project.runPlanBuild!.agent }}</p>
         </template>
         <template v-else>
-          <UTooltip v-if="canResume" :text="startBlocker || `Pick the plan up where the run stopped ${stoppedAgo}: steps ${resumeStart!.cursor} and before stay done, step ${resumeStart!.cursor + 1} runs next; the plan locks until the run ends`">
+          <UTooltip v-if="canResume" :text="startBlocker || resumeHint">
             <UButton block class="mt-3" icon="i-lucide-step-forward" color="success" size="sm" :loading="busy === 'resume'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="resumeRun">{{ resumeLabel }}</UButton>
           </UTooltip>
           <UTooltip v-else :text="startBlocker || 'Start the plan — the jButton turns on and walks it; the plan locks until the run ends, and the run ends by pushing the branch and opening its roll-up PR'">
@@ -704,6 +737,17 @@ async function resumeRun() {
             <UIcon v-if="s.problems.length && !locked(s.index)" name="i-lucide-triangle-alert" class="size-3.5 shrink-0 text-error" />
             <span class="shrink-0 text-[11px] tabular-nums text-dimmed">{{ rowTime(s) }}</span>
           </button>
+        </li>
+        <!-- the work set aside behind a HITL ticket: after the last step, before the final review -->
+        <li v-if="planView.aside" class="mt-1 border-t border-dashed border-default pt-1" data-testid="run-setup-aside">
+          <div class="flex w-full items-center gap-2 px-2 py-1.5 text-sm" :title="planView.aside.line">
+            <span class="w-4 shrink-0" />
+            <UIcon v-if="planView.aside.state === 'running'" name="i-lucide-loader-circle" class="size-3.5 shrink-0 animate-spin text-info" />
+            <UIcon v-else :name="planView.aside.state === 'waiting' ? 'i-lucide-hand' : 'i-lucide-corner-down-right'" class="size-3.5 shrink-0 text-warning" />
+            <span class="min-w-0 flex-1 truncate" :class="planView.aside.state === 'steps' ? 'text-muted' : 'font-medium'">{{ planView.aside.title }}</span>
+            <span class="shrink-0 text-[11px] text-dimmed">{{ planView.aside.stateLabel }}</span>
+          </div>
+          <p class="px-2 pb-1 pl-8 text-[11px] leading-snug text-dimmed">{{ planView.aside.line }}</p>
         </li>
         <!-- the engine's final review: after the last step, not a step of the plan -->
         <li v-if="planView.final" class="mt-1 border-t border-dashed border-default pt-1">
@@ -773,7 +817,7 @@ async function resumeRun() {
             <p class="flex flex-wrap items-center gap-2 text-xs text-muted">
               Step {{ selected.index + 1 }} of {{ planView.steps.length }}
               <span v-if="selected.stateLabel" class="flex items-center gap-1 font-medium" :class="STATE_TONE[selected.state].text"><span class="size-1.5 rounded-full" :class="STATE_TONE[selected.state].dot" />{{ selected.stateLabel }}</span>
-              <button v-if="!following && planView.cursor >= 0" type="button" class="underline decoration-dotted underline-offset-2 hover:text-default" @click="pickedId = ''">back to step {{ planView.cursor + 1 }}</button>
+              <button v-if="!following && planView.cursor >= 0 && planView.cursor < planView.steps.length" type="button" class="underline decoration-dotted underline-offset-2 hover:text-default" @click="pickedId = ''">back to step {{ planView.cursor + 1 }}</button>
             </p>
             <h2 class="mt-0.5 flex items-center gap-2 text-xl font-semibold"><UIcon :name="STEP_ICONS[selected.kind]" class="size-5 shrink-0 text-muted" />{{ selected.title }}</h2>
             <p class="mt-1 text-sm text-muted">{{ selected.line }}</p>

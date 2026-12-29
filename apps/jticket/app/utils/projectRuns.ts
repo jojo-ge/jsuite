@@ -34,6 +34,7 @@ import { PLAN_STEP_LABELS } from './runPlan'
 import { sortByOrder } from './projectOrder'
 import { coercePrReview } from './prReview'
 import { coercePlanReview } from './planReview'
+import { asideView, pastLastStepText } from './setAside'
 import { FIGURE_OUT_RUN_KIND, figureOutHeldText, figureOutRunSummary, figureOutRunView, figureOutStandingStillText } from './figureOutRun'
 import { lastResearchRun, researchRunEndText, researchRunSummary, researchRunView, researchStandingStillText, type ResearchRunEnded } from './researchRun'
 
@@ -119,6 +120,8 @@ export interface ProjectRun {
   reviewKey: string
   /** attention `follow-ups`: the tickets filed during the research run that ended ([] otherwise). */
   followUps: string[]
+  /** A run plan's set-aside work: the HITL tickets and what waits behind them, in one sentence (asideView). Left out = none. */
+  aside?: string
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
@@ -278,7 +281,11 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], 
   const byKey = new Map(tickets.map((t) => [t.key, t]))
 
   // What it waits on the human for: the HITL tickets that hold it.
-  const wait = humanWait(auto, holdTickets(project.mode, tickets, all))
+  const held = holdTickets(project.mode, tickets, all)
+  const wait = humanWait(auto, held)
+  // A run plan's set-aside work — and, past its last step, the round that takes it up or the wait for its answer.
+  const aside = asideView(auto, held)
+  const pastLastStep = !!plan && auto.cursor >= plan.steps.length
   const inFlight: RunTicket[] = []
   const queued: RunTicket[] = []
   const waiting: RunTicket[] = []
@@ -429,6 +436,8 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], 
   const sweep = auto.phase === 'merging' ? 'PR' : 'fix PR'
   const doing = (() => {
     if (auto.paused) return auto.paused.detail
+    // Past the last step, a round over what the plan set aside: the sentence names it.
+    if (aside?.state === 'running' && auto.phase === 'fixing') return aside.text
     switch (auto.phase) {
       case 'gate':
         return step?.note || 'Waiting for you to press Continue.'
@@ -456,7 +465,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], 
       case 'reporting':
         return auto.reportedAt ? `Outcome report ${auto.reportDoc} is in — finishing up.` : 'Every ticket is finished — writing the project\'s outcome report.'
       default:
-        return plan ? 'Between steps — starting the next one.' : 'Between loops — picking up the next frontier.'
+        return pastLastStep ? pastLastStepText(aside) : plan ? 'Between steps — starting the next one.' : 'Between loops — picking up the next frontier.'
     }
   })()
 
@@ -466,9 +475,10 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], 
     project,
     kind: ofPlan ? 'plan' : 'loop',
     kindLabel: ofPlan ? 'Run plan' : 'jButton',
-    where: auto.final ? 'Final review' : plan ? `Step ${Math.min(auto.cursor + 1, plan.steps.length)} of ${plan.steps.length}` : auto.plan ? '' : `Loop ${auto.loop}`,
+    where: auto.final ? 'Final review' : pastLastStep ? 'After the last step' : plan ? `Step ${auto.cursor + 1} of ${plan.steps.length}` : auto.plan ? '' : `Loop ${auto.loop}`,
     phase: auto.phase,
-    phaseLabel: RUN_PHASE_LABEL[auto.phase] ?? auto.phase,
+    // Past a plan's last step there is no step to be between: it waits for the answer, or works what it set aside.
+    phaseLabel: pastLastStep && auto.phase === 'idle' ? (auto.paused?.reason === 'waiting-human' ? 'Waiting for the answer' : 'Finishing up') : aside?.state === 'running' && auto.phase === 'fixing' ? 'Set-aside work' : (RUN_PHASE_LABEL[auto.phase] ?? auto.phase),
     doing,
     since: auto.phaseStartedAt,
     track,
@@ -482,6 +492,8 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], 
     stopRequested: auto.stopRequested,
     reviewKey: '',
     followUps: [],
+    // While it waits past the last step the pause says it (attention); a round over it is what the card is doing.
+    ...(aside && aside.state !== 'waiting' && aside.text !== doing ? { aside: aside.text } : {}),
   }
 }
 

@@ -310,8 +310,8 @@ running — **Unlock & stop** / **Stop after this step**). Steps: **implement**
 (each ticket its own `/jimplement` agent, Opus 5.6 high by default, or a
 Fable 5.2 `/jorchestrate` group with its own model/effort and budget;
 `GET …/auto/queue?orchestrator=n`, a solo ticket's claim is refused;
-which HITL tickets a step waits for is the HITL hold rule, in the jButton
-section above),
+which HITL tickets hold a run is the HITL hold rule, in the jButton
+section above; a plan goes past the step they hold — **Set aside**, below),
 **merge** (its tip check is `step.verify`: `full`, the codebase's whole
 gate, or `light` — lint, typecheck and the merged PRs' own tests, no whole
 suite; the merge a review reads and the plan's last merge are light
@@ -330,6 +330,35 @@ after the last step), **gate** (`{continue: true}`).
 Only the operator adds a gate: `/jrunplan` adds none and proposes none, and it
 leaves a hands-on HITL ticket out of the plan unless the ticket blocks AFK
 work, which puts it last with the tickets it blocks after it.
+**Set aside** — a plan goes past a step that waits for the operator, and
+finishes that work last (`setAsideOf`, `heldWork`, `lastStretch`, `takeUp` in
+`app/utils/autoLoop.ts`; `holdersOf` in `app/utils/hitlHold.ts`). An implement
+step whose open tickets all wait behind an open HITL ticket that holds the
+run (chains included), or are that ticket, ends with them set aside
+(`project.auto.aside`: ticket → the HITL tickets it waits behind; a ticket
+finished with nothing left to land is dropped from it); one ticket that can
+still start or is in work, a paused one, or one that also waits behind a
+paused ticket or another project's (`blockedElsewhere`) holds the step as
+before. The later steps go on — a merge lands
+the PRs that exist, a review reads what landed, the operator's gate holds — a
+later step's ticket that a set-aside ticket blocks is set aside too, and a
+step with nothing left to start is skipped with a reason naming the HITL
+ticket. Held AFK work no step still to come holds (left out of the plan, or
+filed before the run) is set aside between steps. An early answer stops
+nothing: the freed work waits for the end of the plan. Past the last step the
+run waits only while an open HITL ticket holds AFK work (pause
+`waiting-human`, the ticket's **Launch** button); after the answer it runs
+what was freed in rounds of their own (`auto.takenUp`; a light merge, the
+cursor unmoved), each PR merged before the ticket it blocks starts — a
+set-aside ticket already in progress is waited for, one paused by hand waits
+for Unpause, a PR a round cut short left open lands first — then ends as
+ever: final review, one green full sweep of the tip, the push. A run asked
+to stop turns off instead; `auto.resume.aside` keeps the tickets and
+**Continue plan**, offered past the last step while any are left, finishes
+them. Journal: `tickets-set-aside` (`data.behind`), `tickets-taken-up`. The
+strip, the tab (a **Set aside** row after the last step) and the Running card
+name the HITL ticket and what waits behind it (`asideView`,
+`app/utils/setAside.ts`).
 Before every implement step after the first, when the tip moved, a
 `/jslice-report` session writes a ≤300-word `slice` doc (`…/auto/slice-report`)
 that the step's agents read first. Strict ordering: open blockers must sit in

@@ -1,9 +1,11 @@
 // The one rule for a HITL ticket and a run (app/utils/hitlHold.ts), and what
 // the engine's pure half does with it. tests/hitlHoldRun.test.ts drives whole
 // runs over the real store.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { finishFinalReview, finishLoop, hitlStandstill, humanWait, newAutoLoop, planStep, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
-import { hitlHoldsRun, holdTickets, openBlockerKeys, ticketsBehind } from '../app/utils/hitlHold'
+import { advancePlan, finishFinalReview, finishLoop, hitlStandstill, humanWait, newAutoLoop, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
+import { hitlHoldsRun, holdersOf, holdTickets, openBlockerKeys, ticketsBehind } from '../app/utils/hitlHold'
 import { newPlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 
 const AT = '2026-12-30T10:00:00.000Z'
@@ -170,11 +172,11 @@ describe('a run plan\'s step', () => {
     expect(planStep(running(), world([done('T-1'), human('T-2')], { prs }))).toMatchObject({ kind: 'nextPlanStep' })
   })
 
-  it('waits for one that holds AFK work, in the step or after it', () => {
-    const tickets = [done('T-1'), human('T-2'), t('T-3', { blockers: ['T-2'] })]
+  it('names one that holds AFK work for the Launch button while the rest of the step still runs', () => {
+    const tickets = [t('T-1', { status: 'in_progress', frontier: false }), human('T-2'), t('T-3', { blockers: ['T-2'] })]
     expect(planStep(running(), world(tickets))).toMatchObject({ kind: 'wait', note: 'waiting on you for T-2 (HITL)' })
-    expect(humanWait(running(), tickets)).toEqual({ tickets: ['T-2'], only: true })
-    expect(hitlStandstill(running(), tickets)).toEqual(['T-2'])
+    expect(humanWait(running(), tickets)).toEqual({ tickets: ['T-2'], only: false })
+    expect(hitlStandstill(running(), tickets)).toEqual([])
   })
 
   it('still waits for a ticket paused by hand', () => {
@@ -184,7 +186,6 @@ describe('a run plan\'s step', () => {
   it('is skipped when all it has left is HITL tickets that hold nothing', () => {
     const idle = running({ phase: 'idle', tickets: [], dispatched: {} })
     expect(planStep(idle, world([done('T-1'), human('T-2')]))).toMatchObject({ kind: 'skipPlanStep', reason: expect.stringContaining('T-2 (HITL)') })
-    expect(planStep(idle, world([done('T-1'), human('T-2'), t('T-3', { blockers: ['T-2'] })]))).toMatchObject({ kind: 'enterPlanStep' })
   })
 
   it('never merges the PR of a HITL ticket still open', () => {
@@ -192,5 +193,232 @@ describe('a run plan\'s step', () => {
     const atMerge = running({ phase: 'idle', cursor: 1, tickets: [], dispatched: {} })
     expect(planStep(atMerge, world([done('T-1'), human('T-2', { status: 'in_progress' })], { prs }))).toMatchObject({ phase: 'merging', prs: ['PR-1'] })
     expect(planStep(atMerge, world([done('T-1'), human('T-2', { status: 'done' })], { prs }))).toMatchObject({ phase: 'merging', prs: ['PR-1', 'PR-2'] })
+  })
+})
+
+describe('a run plan goes past a step that waits for the operator (TICK-2079)', () => {
+  // B (T-2) waits for R (T-9), which waits for H (T-8): the example's chain. C (T-3) is independent.
+  const plan: RunPlan = { steps: [step('s1', 'implement', ['T-2']), step('s2', 'merge'), step('s3', 'implement', ['T-3']), step('s4', 'merge')] }
+  const H = human('T-8')
+  const R = t('T-9', { blockers: ['T-8'], blockedBy: ['T-8'] })
+  const B = t('T-2', { blockers: ['T-9', 'T-8'], blockedBy: ['T-9'] })
+  const at = (cursor: number, patch: Partial<AutoLoop> = {}) => loop({ plan, cursor, checkpoints: { start: 'sha-0' }, ...patch })
+  const inStep = (tickets: string[], patch: Partial<AutoLoop> = {}) => at(0, { phase: 'implementing', tickets, ...patch })
+  const aside = { 'T-2': ['T-8'], 'T-9': ['T-8'] }
+
+  it('asks the one rule which HITL tickets a ticket waits behind, chains included', () => {
+    expect(holdersOf('T-2', [H, R, B])).toEqual(['T-8'])
+    expect(holdersOf('T-9', [H, R, B])).toEqual(['T-8'])
+    expect(holdersOf('T-3', [H, R, B, t('T-3')])).toEqual([])
+    // Answered: nothing holds any more.
+    expect(holdersOf('T-2', [done('T-8'), R, B])).toEqual([])
+    // A HITL ticket that holds nothing is nobody's holder: its only ticket behind is paused by hand.
+    expect(holdersOf('T-9', [H, t('T-9', { hitl: true, paused: true, blockers: ['T-8'] })])).toEqual([])
+  })
+
+  it('a step whose open tickets all wait behind an open HITL ticket ends, and its tickets are set aside', () => {
+    const one = [H, R, B, t('T-3')]
+    expect(planStep(inStep(['T-2']), world(one))).toEqual({ kind: 'nextPlanStep', tip: 'sha-tip', aside: { 'T-2': ['T-8'] } })
+    // The HITL ticket itself, when the step holds it: set aside with the work behind it.
+    const withH: RunPlan = { steps: [step('s1', 'implement', ['T-8', 'T-9']), step('s2', 'merge')] }
+    expect(planStep(loop({ plan: withH, phase: 'implementing', tickets: ['T-8', 'T-9'], checkpoints: { start: 'sha-0' } }), world([H, R]))).toMatchObject({ kind: 'nextPlanStep', aside: { 'T-8': [], 'T-9': ['T-8'] } })
+    // …and a finished ticket's PR beside them still ends the step at once.
+    const prs = [{ key: 'PR-1', ticketKey: 'T-1', status: 'open' as const }]
+    expect(planStep(inStep(['T-1', 'T-2'], { dispatched: { 'T-1': AT } }), world([done('T-1'), ...one], { prs }))).toMatchObject({ kind: 'nextPlanStep', aside: { 'T-2': ['T-8'] } })
+  })
+
+  it('a step with one ticket that can still start, or is in work, does not end', () => {
+    const tickets = (third: AutoWorldTicket) => [H, R, B, third]
+    // Can still start: it goes out.
+    expect(planStep(inStep(['T-2', 'T-3']), world(tickets(t('T-3'))))).toEqual({ kind: 'dispatchTickets', keys: ['T-3'] })
+    // In work — its session out, or in progress by hand.
+    const working = t('T-3', { status: 'in_progress', frontier: false })
+    expect(planStep(inStep(['T-2', 'T-3'], { dispatched: { 'T-3': AT } }), world(tickets(working))).kind).toBe('wait')
+    expect(planStep(inStep(['T-2', 'T-3']), world(tickets(working))).kind).toBe('wait')
+    // Blocked by something that is no HITL ticket, or paused by hand: the step waits as before.
+    expect(planStep(inStep(['T-2', 'T-3']), world(tickets(t('T-3', { blockers: ['X-1'], frontier: false })))).kind).toBe('wait')
+    expect(planStep(inStep(['T-2', 'T-3']), world(tickets(t('T-3', { hitl: true, paused: true })))).kind).toBe('wait')
+    expect(setAsideOf(inStep(['T-2', 'T-3']), world(tickets(working)), ['T-2', 'T-3'])).toEqual({ 'T-2': ['T-8'] })
+    // Also behind another project's ticket, or a paused one: the answer alone would not free it, so it holds its step as before.
+    const elsewhere = t('T-3', { blockers: ['T-8', 'X-1'], frontier: false })
+    expect(planStep(inStep(['T-3']), world([H, elsewhere])).kind).toBe('wait')
+    expect(setAsideOf(inStep(['T-3']), world([H, elsewhere]), ['T-3'])).toEqual({})
+    const behindPaused = [H, t('T-5', { hitl: true, paused: true }), t('T-3', { blockers: ['T-8', 'T-5'], frontier: false })]
+    expect(setAsideOf(inStep(['T-3']), world(behindPaused), ['T-3'])).toEqual({})
+    // …and such a ticket outside the plan is not recorded between steps either.
+    expect(planStep(at(0, { plan: { steps: [step('s1', 'implement', ['T-1']), step('s2', 'merge')] } }), world([H, t('T-1'), elsewhere])).kind).toBe('enterPlanStep')
+    // In work when the HITL ticket was filed in front of it: its session is still out, and the step waits for it.
+    const caught = t('T-3', { status: 'in_progress', frontier: false, blockers: ['T-8'] })
+    expect(planStep(inStep(['T-2', 'T-3'], { dispatched: { 'T-3': AT } }), world(tickets(caught))).kind).toBe('wait')
+    expect(setAsideOf(inStep(['T-2', 'T-3'], { dispatched: { 'T-3': AT } }), world(tickets({ ...caught, status: 'todo' })), ['T-3'])).toEqual({})
+  })
+
+  it('skips a step with nothing left to start, and the reason names the HITL ticket', () => {
+    const skip = planStep(at(0, { aside: { 'T-9': ['T-8'] } }), world([H, R, B, t('T-3')]))
+    expect(skip).toMatchObject({ kind: 'skipPlanStep', aside: { 'T-2': ['T-8'] } })
+    expect((skip as { reason: string }).reason).toBe('T-2 waits behind T-8 (HITL) — set aside; the run takes it up after its last step')
+    // The record of the step keeps what it set aside, and the run carries it.
+    const next = advancePlan(at(0, { aside: { 'T-9': ['T-8'] } }), AT, 'sha-tip', 'r', { 'T-2': ['T-8'] })
+    expect(next).toMatchObject({ cursor: 1, aside, planLog: [{ stepId: 's1', skipped: 'r', aside: ['T-2'] }] })
+    // A HITL ticket of the step that holds work elsewhere is set aside too; one that holds nothing is passed as before.
+    const own: RunPlan = { steps: [step('s1', 'implement', ['T-8', 'T-7']), step('s2', 'merge')] }
+    const skipOwn = planStep(loop({ plan: own, checkpoints: { start: 'sha-0' }, aside: { 'T-9': ['T-8'] } }), world([H, R, human('T-7')]))
+    expect(skipOwn).toMatchObject({ kind: 'skipPlanStep', aside: { 'T-8': [] }, reason: expect.stringContaining('T-8 (HITL) holds work that waits for you') })
+  })
+
+  it('sets a later step\'s ticket aside too when a set-aside ticket blocks it — also once the answer is in', () => {
+    const L = (blockers: string[]) => t('T-3', { blockers, blockedBy: ['T-2'], frontier: false })
+    // The HITL ticket still open: the chain reaches it.
+    expect(planStep(at(2, { aside }), world([H, R, B, L(['T-2', 'T-9', 'T-8'])]))).toMatchObject({ kind: 'skipPlanStep', aside: { 'T-3': ['T-8'] }, reason: expect.stringContaining('T-3 waits behind T-8 (HITL)') })
+    // Answered early: the work it freed still waits for the end of the plan, so what it blocks does too.
+    const freed = [done('T-8'), t('T-9'), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'], frontier: false }), L(['T-2', 'T-9'])]
+    // …and the reason names the ticket set aside before it, not the HITL ticket that is answered.
+    expect(planStep(at(2, { aside }), world(freed))).toMatchObject({ kind: 'skipPlanStep', aside: { 'T-3': ['T-2'] }, reason: 'T-3 waits behind T-2, set aside before it — set aside; the run takes it up after its last step' })
+    // …while a ticket of a step still to come that the early answer freed just runs there.
+    expect(planStep(at(0), world([done('T-8'), done('T-9'), t('T-2'), t('T-3')]))).toMatchObject({ kind: 'enterPlanStep', tickets: ['T-2'] })
+  })
+
+  it('between steps, sets aside held work that no step still to come holds — left out of the plan, or filed before the run', () => {
+    const X = t('T-20', { blockers: ['T-8'], blockedBy: ['T-8'], createdAt: '2026-01-01T00:00:00.000Z' })
+    expect(planStep(at(2), world([H, R, B, X, t('T-3')]))).toEqual({ kind: 'setAside', tickets: { 'T-2': ['T-8'], 'T-9': ['T-8'], 'T-20': ['T-8'] } })
+    // B's step is still to come: B is its step's to set aside.
+    expect(planStep(at(0), world([H, R, B, X, t('T-3')]))).toEqual({ kind: 'setAside', tickets: { 'T-9': ['T-8'], 'T-20': ['T-8'] } })
+    // Recorded once.
+    expect(planStep(at(2, { aside: { ...aside, 'T-20': ['T-8'] } }), world([H, R, B, X, t('T-3')])).kind).toBe('enterSlice')
+    // Never a stray: the run takes it up as set-aside work.
+    const filed = { ...R, createdAt: AT, blockers: [], frontier: true }
+    expect(strayTickets(at(4), { tickets: [filed] })).toEqual(['T-9'])
+    expect(strayTickets(at(4, { aside }), { tickets: [filed] })).toEqual([])
+  })
+
+  describe('past the last step', () => {
+    const end = (patch: Partial<AutoLoop> = {}) => at(4, { aside, ...patch })
+    const waiting = (tickets: AutoWorldTicket[]) => {
+      const pause = planStep(end(), world(tickets))
+      if (pause.kind !== 'pause') throw new Error(pause.kind)
+      return end({ paused: { reason: pause.reason, detail: pause.detail, at: AT } })
+    }
+
+    it('waits on the HITL ticket that holds AFK work, and names it and what waits behind it', () => {
+      const tickets = [H, R, B, done('T-3')]
+      expect(planStep(end(), world(tickets))).toEqual({ kind: 'pause', reason: 'waiting-human', detail: 'every step of the plan is done: T-2, T-9 wait behind T-8 (HITL) — work it and the run takes them up' })
+      expect(planStep(waiting(tickets), world(tickets))).toMatchObject({ kind: 'wait', pending: ['T-8'] })
+      expect(humanWait(waiting(tickets), tickets)).toEqual({ tickets: ['T-8'], only: true })
+      expect(hitlStandstill(waiting(tickets), tickets)).toEqual(['T-8'])
+    })
+
+    it('waits only while one does: with none, the build ends as before', () => {
+      // A HITL ticket that holds nothing: the final review.
+      expect(planStep(at(4), world([human('T-8'), done('T-3')]))).toMatchObject({ kind: 'enterFinalReview' })
+      // Nothing open at all: what was set aside is settled and dropped from the record, then the build ends.
+      const allDone = world([done('T-8'), done('T-9'), done('T-2'), done('T-3')])
+      expect(planStep(end(), allDone)).toEqual({ kind: 'setAside', tickets: {}, settled: ['T-2', 'T-9'] })
+      expect(withAside(aside, {}, ['T-2', 'T-9'])).toEqual({})
+      expect(planStep(end({ aside: {} }), allDone)).toMatchObject({ kind: 'enterFinalReview', report: true })
+      // With nothing left of it, a run stopped here has nothing to continue.
+      expect(planResumePoint(end({ aside: {} }), AT)).toBeNull()
+    })
+
+    it('after the answer, runs what it freed in a round of its own — and what that round\'s merge frees in the next', () => {
+      const freed = [done('T-8'), t('T-9'), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'], frontier: false }), done('T-3')]
+      expect(planStep(waiting([H, R, B, done('T-3')]), world(freed))).toEqual({ kind: 'takeUp', tickets: ['T-9'] })
+      const round = takeUp(waiting([H, R, B, done('T-3')]), ['T-9'], AT)
+      expect(round).toMatchObject({ phase: 'fixing', fixTickets: ['T-9'], strayRound: true, paused: null, takenUp: ['T-9'], cursor: 4 })
+      expect(planStep(round, world(freed))).toEqual({ kind: 'dispatchTickets', keys: ['T-9'] })
+      // R done, its PR still open: it lands before B starts.
+      const prs = [{ key: 'PR-9', ticketKey: 'T-9', status: 'open' as const }]
+      const rDone = [done('T-8'), done('T-9'), t('T-2', { blockedBy: ['T-9'] }), done('T-3')]
+      expect(planStep(end({ takenUp: ['T-9'] }), world(rDone, { prs }))).toEqual({ kind: 'takeUp', tickets: ['T-9'] })
+      // Merged: R is settled, and B — free now — is the next round.
+      const merged = world(rDone, { prs: [{ ...prs[0]!, status: 'merged' }] })
+      expect(planStep(end({ takenUp: ['T-9'] }), merged)).toEqual({ kind: 'setAside', tickets: {}, settled: ['T-9'] })
+      expect(planStep(end({ aside: { 'T-2': ['T-8'] }, takenUp: ['T-9'] }), merged)).toEqual({ kind: 'takeUp', tickets: ['T-2'] })
+    })
+
+    it('lands the PR of a HITL ticket answered with code before the work behind it starts', () => {
+      const prs = [{ key: 'PR-8', ticketKey: 'T-8', status: 'open' as const }]
+      const answered = [done('T-8', { hitl: true }), t('T-9', { blockedBy: ['T-8'] }), B, done('T-3')]
+      expect(planStep(end(), world(answered, { prs }))).toEqual({ kind: 'takeUp', tickets: ['T-8'] })
+    })
+
+    it('a run asked to stop does not wait or take work up: it turns off, and Continue plan still has what was set aside', () => {
+      const tickets = [H, R, B, done('T-3')]
+      expect(planStep(end({ stopRequested: true }), world(tickets))).toEqual({ kind: 'turnOff' })
+      const resume = planResumePoint(waiting(tickets), AT)!
+      expect(resume).toMatchObject({ cursor: 4, aside })
+      const log = plan.steps.map((s) => ({ stepId: s.id, kind: s.kind, tickets: [], fixTickets: [], prs: [], reviewKey: null, skipped: '', startedAt: AT, endedAt: AT }))
+      expect(resumePlanRun({ ...resume, planLog: log }, plan)).toMatchObject({ cursor: 4, aside })
+      // With nothing set aside, past the last step there is nothing to continue.
+      expect(planResumePoint(at(4), AT)).toBeNull()
+      expect(resumeHasWork({ cursor: 4, aside }, plan)).toBe(true)
+      expect(resumeHasWork({ cursor: 4, aside: {} }, plan)).toBe(false)
+      expect(resumeHasWork({ cursor: 3, aside: {} }, plan)).toBe(true)
+    })
+
+    it('lands the PR of a taken-up ticket a round cut short left open, though nothing waits behind it', () => {
+      // B was taken up, the run was stopped mid-round, and its session finished with the PR open.
+      const prs = [{ key: 'PR-2', ticketKey: 'T-2', status: 'open' as const }]
+      const tickets = [done('T-8'), done('T-9'), done('T-2'), done('T-3')]
+      expect(planStep(end({ aside: { 'T-2': ['T-8'] }, takenUp: ['T-9', 'T-2'] }), world(tickets, { prs }))).toEqual({ kind: 'takeUp', tickets: ['T-2'] })
+      // …also once the record no longer holds it.
+      expect(planStep(end({ aside: {}, takenUp: ['T-9', 'T-2'] }), world(tickets, { prs }))).toEqual({ kind: 'takeUp', tickets: ['T-2'] })
+      // Landed: the build ends.
+      expect(planStep(end({ aside: {}, takenUp: ['T-9', 'T-2'] }), world(tickets, { prs: [{ ...prs[0]!, status: 'merged' }] }))).toMatchObject({ kind: 'enterFinalReview' })
+    })
+
+    it('waits for a set-aside ticket that is already in progress, and never dispatches it twice', () => {
+      // Continue plan while the session of the earlier run still works R.
+      const tickets = [done('T-8'), t('T-9', { status: 'in_progress', frontier: false }), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'], frontier: false }), done('T-3')]
+      expect(planStep(end(), world(tickets))).toMatchObject({ kind: 'wait', pending: ['T-9'], note: 'T-9 is in progress — set aside earlier, and the run waits for it' })
+    })
+
+    it('waits for Unpause on a set-aside ticket paused by hand, as a step does', () => {
+      const tickets = [done('T-8'), done('T-9'), t('T-2', { hitl: true, paused: true }), done('T-3')]
+      expect(planStep(end({ aside: { 'T-2': ['T-8'] } }), world(tickets))).toEqual({ kind: 'pause', reason: 'waiting-human', detail: 'every step of the plan is done: T-2, set aside earlier, is paused by hand — unpause and the run takes it up' })
+    })
+
+    it('runs an AFK ticket a set-aside ticket waits behind that nobody else would — the HITL ticket handed to agents after all', () => {
+      // H loses its HITL tag: it holds nothing by the rule any more, and no step names it.
+      const tickets = [t('T-8', { createdAt: '2026-01-01T00:00:00.000Z' }), R, B, done('T-3')]
+      expect(planStep(end(), world(tickets))).toEqual({ kind: 'takeUp', tickets: ['T-8'] })
+    })
+
+    it('with two HITL tickets, runs what the answered one freed and then waits for the other', () => {
+      const other = [human('T-7'), t('T-6', { blockers: ['T-7'], blockedBy: ['T-7'], frontier: false })]
+      const both = { ...aside, 'T-6': ['T-7'] }
+      const freed = [done('T-8'), t('T-9'), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'], frontier: false }), done('T-3'), ...other]
+      expect(planStep(end({ aside: both }), world(freed))).toEqual({ kind: 'takeUp', tickets: ['T-9'] })
+      const rest = [done('T-8'), done('T-9'), done('T-2'), done('T-3'), ...other]
+      expect(planStep(end({ aside: { 'T-6': ['T-7'] } }), world(rest))).toMatchObject({ kind: 'pause', reason: 'waiting-human', detail: 'every step of the plan is done: T-6 waits behind T-7 (HITL) — work it and the run takes it up' })
+    })
+
+    it('runs a taken-up ticket as its step said', () => {
+      const own: RunPlan = { steps: [{ ...step('s1', 'implement', ['T-2']), runners: { 'T-2': { model: 'sonnet', effort: 'low' } } }] }
+      const round = takeUp(loop({ plan: own, cursor: 1, aside }), ['T-2', 'T-9'], AT)
+      expect(runnerFor(round, 'T-2')).toEqual({ model: 'sonnet', effort: 'low' })
+      expect(runnerFor(round, 'T-9')).toEqual({ model: round.orchestration.model, effort: round.orchestration.effort })
+    })
+  })
+})
+
+describe('the docs say how a plan goes past a step that waits for the operator (TICK-2079)', () => {
+  const root = join(__dirname, '../../..')
+  const row = readFileSync(join(root, 'CLAUDE.md'), 'utf8').split('\n').find((r) => r.includes('| **Run setup** tab |'))
+  const section = readFileSync(join(root, '.claude/skills/jsuite/reference/features.md'), 'utf8').split(/^## /m).find((x) => x.includes('**Run setup / run plans**'))
+
+  it.each([
+    ['CLAUDE.md, the Run setup row', row],
+    ["the jsuite skill's reference, Run setup / run plans", section],
+  ])('%s', (_name, text) => {
+    const said = text?.replace(/\*\*/g, '').replace(/\s+/g, ' ') ?? ''
+    // The step ends with its tickets set aside; the later steps go on; the run waits last, then takes the work up.
+    expect(said).toMatch(/goes past a step that waits for the operator, and finishes that work last/i)
+    expect(said).toMatch(/open tickets all wait behind an open HITL ticket/)
+    expect(said).toMatch(/skipped with a reason naming the HITL ticket/)
+    expect(said).toMatch(/Past the last step the run waits only while an open HITL ticket holds AFK work/i)
+    expect(said).toMatch(/left out of the plan|the plan left out/)
+    expect(said).toMatch(/Continue plan/)
+    // …and where it is kept, said and shown.
+    for (const name of ['setAsideOf', 'lastStretch', 'takeUp', 'holdersOf', 'auto.aside', 'tickets-set-aside', 'tickets-taken-up', 'asideView']) expect(said).toContain(name)
   })
 })

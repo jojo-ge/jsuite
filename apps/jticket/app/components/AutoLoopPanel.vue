@@ -9,10 +9,12 @@ import type { LocalPr, Project, Ticket } from '~/composables/useTracker'
 import { localStamp } from '~/composables/useTracker'
 import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, pauseClearsItself, pauseTitle, reviewFixes, type AutoLoop } from '~/utils/autoLoop'
 import { outcomeDocOf } from '~/utils/graphs'
+import { holdTickets } from '~/utils/hitlHold'
 import { PLAN_MODELS, PLAN_STEP_LABELS, runnerLabel, soloTickets, stepShape } from '~/utils/runPlan'
+import { asideView, pastLastStepText } from '~/utils/setAside'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()
-const { prs, docs } = useTracker()
+const { prs, docs, tickets: allTickets } = useTracker()
 const { busy, requestStop, retry, turnOff, continueGate } = useAutoLoop()
 
 const auto = computed<AutoLoop | null>(() => props.project.auto ?? null)
@@ -47,7 +49,11 @@ const phases = computed(() => {
 const phaseIndex = computed(() =>
   plan.value ? auto.value!.cursor : phases.value.findIndex((p) => p.phase === auto.value?.phase),
 )
-const planStepNo = computed(() => (plan.value ? `Step ${auto.value!.cursor + 1}` : ''))
+// Past its last step a plan has no step in progress: it takes up what it set aside, or waits for the answer (lastStretch).
+const pastLastStep = computed(() => !!plan.value && auto.value!.cursor >= plan.value.steps.length)
+const planStepNo = computed(() => (!plan.value ? '' : pastLastStep.value ? 'After the last step' : `Step ${auto.value!.cursor + 1}`))
+// What the plan set aside behind a HITL ticket, in the words the Run setup tab and the Running card use (asideView).
+const aside = computed(() => asideView(auto.value, holdTickets(props.project.mode, props.tickets, allTickets.value)))
 const reviewStep = computed(() => {
   const s = plan.value?.steps[auto.value!.cursor]
   return s?.kind === 'review' ? s : null
@@ -135,6 +141,10 @@ const phaseText = computed(() => {
   const findings = reviewFixes(a, a.fixTickets).length
   const strays = a.fixTickets.filter((k) => a.strays.includes(k))
   const strayText = strays.length ? ` — with ${strays.join(', ')}, filed while the run went on` : ''
+  // …or the work the plan set aside behind a HITL ticket, taken up again after its last step (takeUp): asideView's sentence.
+  if (a.phase === 'fixing' && a.strayRound && aside.value?.state === 'running') {
+    return `${aside.value.text}${strays.length ? ` With ${strays.join(', ')}, filed into the project while it ran.` : ''}`
+  }
   if (a.phase === 'fixing' && a.strayRound) return `Before the run ends: fixing ${strays.join(', ')}, filed into the project while it ran; then a merge sweep.`
   // The final review: the whole branch against its base, before the run ends and pushes.
   if (a.final) {
@@ -162,7 +172,7 @@ const phaseText = computed(() => {
     const n = a.tickets.length
     switch (a.phase) {
       case 'idle':
-        return 'Between steps — starting the next one.'
+        return pastLastStep.value ? pastLastStepText(aside.value) : 'Between steps — starting the next one.'
       case 'implementing': {
         const q = soloQueue.value
         return `${planStepNo.value}: implementing ${n} ticket${n === 1 ? '' : 's'}, each as its own agent${q && (q.waiting.length || n > q.slots) ? ` — ${queueText(q)}` : ''}${a.lastSliceDoc ? ` — every session read ${a.lastSliceDoc} first` : ''}.`
@@ -224,7 +234,7 @@ const needsYouTitle = computed(() => {
   const hitl = humanRows.value.filter((r) => !r.pausedOnly).length
   const paused = humanRows.value.length - hitl
   const what = [hitl ? `${hitl} HITL ticket${hitl === 1 ? '' : 's'}` : '', paused ? `${paused} paused ticket${paused === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')
-  const where = auto.value?.final ? 'The final review' : plan.value ? planStepNo.value : `Loop ${auto.value?.loop ?? ''}`.trim()
+  const where = auto.value?.final ? 'The final review' : pastLastStep.value ? 'The run, past its last step,' : plan.value ? planStepNo.value : `Loop ${auto.value?.loop ?? ''}`.trim()
   return w.only ? `${where} is waiting on you — ${what}` : `${where} needs you — ${what}`
 })
 const needsYouText = computed(() => {
@@ -316,7 +326,8 @@ async function turnOffNow() {
         <UIcon name="i-lucide-infinity" class="size-4" :class="needsYou ? 'text-warning' : 'text-success'" />
         <h2 class="text-sm font-semibold">
           <template v-if="auto.final">Final review</template>
-          <template v-else-if="plan">Run plan · step {{ Math.min(auto.cursor + 1, plan.steps.length) }} of {{ plan.steps.length }}</template>
+          <template v-else-if="plan && pastLastStep">Run plan · after its last step</template>
+          <template v-else-if="plan">Run plan · step {{ auto.cursor + 1 }} of {{ plan.steps.length }}</template>
           <template v-else>Loop {{ auto.loop }}</template>
         </h2>
         <UBadge v-if="auto.paused" color="warning" variant="subtle" size="sm">
@@ -373,7 +384,7 @@ async function turnOffNow() {
             :text="plan ? 'Auto mode turns off once the step in progress is finished; the rest of the plan stays in Run setup.' : 'Auto mode turns off once this loop\'s fixes are merged (or after the outcome report, if this loop finishes the project).'"
           >
             <UBadge color="warning" variant="subtle" icon="i-lucide-octagon-pause">
-              {{ plan ? `Stopping after step ${auto.cursor + 1}` : `Stopping after loop ${auto.loop}` }}
+              {{ pastLastStep ? 'Stopping' : plan ? `Stopping after step ${auto.cursor + 1}` : `Stopping after loop ${auto.loop}` }}
             </UBadge>
           </UTooltip>
           <UButton size="xs" color="neutral" variant="soft" :loading="busy === 'stop'" @click="requestStop(project, false).catch(() => {})">
@@ -440,6 +451,12 @@ async function turnOffNow() {
         This {{ plan ? 'step' : 'loop' }}'s review
       </NuxtLink>
     </div>
+
+    <!-- A run plan's set-aside work: the HITL ticket and what waits behind it (the wait itself is the banner below) -->
+    <p v-if="aside && aside.state !== 'running' && !waitsBetweenLoops" class="mt-2 flex items-start gap-1.5 text-xs text-muted" data-testid="auto-aside">
+      <UIcon name="i-lucide-corner-down-right" class="mt-0.5 size-3.5 shrink-0" />
+      <span>{{ aside.text }}</span>
+    </p>
 
     <!-- The run is waiting on the human's own tickets: say so loudly, and launch them from here -->
     <div v-if="needsYou" class="mt-3 rounded-md border border-warning bg-warning/10 px-3 py-2.5" role="alert">

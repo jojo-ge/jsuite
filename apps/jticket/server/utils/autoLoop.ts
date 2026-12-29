@@ -43,6 +43,8 @@ import {
   type QueueKind,
   finishLoop,
   pickUpStrays,
+  takeUp,
+  withAside,
   humanWait,
   hitlStandstill,
   hitlWaitAfter,
@@ -479,7 +481,23 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
 
     case 'skipPlanStep':
       updateAuto(projectId, (auto) => {
-        Object.assign(auto, advancePlan(auto, at, step.tip, step.reason))
+        Object.assign(auto, advancePlan(auto, at, step.tip, step.reason, step.aside))
+      })
+      return
+
+    case 'setAside':
+      // Work that waits behind an open HITL ticket, in no step still to come:
+      // the run's to take up after its last step (heldWork) — and set-aside
+      // tickets since finished are dropped (`settled`). Nothing else moves.
+      updateAuto(projectId, (auto) => {
+        auto.aside = withAside(auto.aside, step.tickets, step.settled)
+      })
+      return
+
+    case 'takeUp':
+      // Past the last step: a round of its own over what an answer freed.
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, takeUp(auto, step.tickets, at))
       })
       return
 
@@ -491,7 +509,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
 
     case 'nextPlanStep':
       updateAuto(projectId, (auto) => {
-        Object.assign(auto, advancePlan(auto, at, step.tip))
+        Object.assign(auto, advancePlan(auto, at, step.tip, '', step.aside))
       })
       return
 
@@ -2364,7 +2382,7 @@ export function setAutoMode(
     // way the resume point is spent: this run leaves its own when it stops.
     if (patch.plan) auto = { ...auto, once: false, only: [], plan: structuredClone(patch.plan), cursor: 0, resume: null }
     if (patch.plan && patch.resumeAt) {
-      auto = { ...auto, cursor: patch.resumeAt.cursor, planLog: [...patch.resumeAt.planLog], checkpoints: { ...patch.resumeAt.checkpoints }, lastSliceDoc: patch.resumeAt.lastSliceDoc, ungated: [...(patch.resumeAt.ungated ?? [])] }
+      auto = { ...auto, cursor: patch.resumeAt.cursor, planLog: [...patch.resumeAt.planLog], checkpoints: { ...patch.resumeAt.checkpoints }, lastSliceDoc: patch.resumeAt.lastSliceDoc, ungated: [...(patch.resumeAt.ungated ?? [])], aside: { ...(patch.resumeAt.aside ?? {}) } }
     }
     // How this run dispatches — fixed while it runs, remembered for the next.
     if (patch.orchestration) auto.orchestration = coerceOrchestration(patch.orchestration) ?? auto.orchestration

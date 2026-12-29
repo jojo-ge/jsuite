@@ -17,6 +17,8 @@ const sim = {
   tip: 0,
   /** What a ticket's session does beside its own work, by ticket. */
   sessions: {} as Record<string, (store: Store) => void>,
+  /** Tickets whose session is still working when dispatch returns: in progress, no PR yet, until `sessionEnds`. */
+  slow: new Set<string>(),
   /** The findings each review files, in the order the reviews are asked for — none left = it files nothing. */
   reviews: [] as string[][],
   asked: new Map<string, string[]>(),
@@ -73,12 +75,8 @@ beforeAll(async () => {
   vi.stubGlobal('dispatchTicketSession', async (_store: Store, { key }: Ticket, prompt: string) => {
     sim.log.push(`start ${key}`)
     sim.prompts[key] = prompt
-    edit((store) => {
-      const t = store.tickets.find((x) => x.key === key)!
-      t.status = 'done'
-      sim.sessions[key]?.(store)
-      store.prs.push({ id: `pr-${key}`, key: `PR-${store.prs.length + 1}`, ticketId: t.id, projectId: t.projectId, status: 'open' } as Store['prs'][number])
-    })
+    if (sim.slow.has(key)) edit((store) => void (store.tickets.find((x) => x.key === key)!.status = 'in_progress'))
+    else sessionEnds(key)
     return { agent: 'a-1' }
   })
   // The run's end: what it would push, and whether the tip's gate lets it.
@@ -88,14 +86,40 @@ beforeAll(async () => {
   })
   for (const [k, v] of Object.entries(await import('../server/utils/models'))) vi.stubGlobal(k, v)
   engine = await import('../server/utils/autoLoop')
+  // The jButton's route (auto.post.ts), for Continue plan: the ticks are the test's own.
+  vi.stubGlobal('defineEventHandler', (h: unknown) => h)
+  vi.stubGlobal('getRouterParam', (event: { id: string }) => event.id)
+  vi.stubGlobal('readBody', async (event: { body: unknown }) => event.body)
+  vi.stubGlobal('findByRef', (await import('../server/utils/ids')).findByRef)
+  for (const k of ['autoModeBlocker', 'runPlanProblems', 'releaseReviewFindings', 'reviewInFor', 'setAutoMode'] as const) vi.stubGlobal(k, engine[k])
+  vi.stubGlobal('advanceAutoLoop', async () => {})
   journal = await import('../server/utils/runJournal')
   return () => vi.useRealTimers()
 })
 
 beforeEach(() => {
-  Object.assign(sim, { tip: 0, sessions: {}, reviews: [], asked: new Map(), log: [], prompts: {} })
+  Object.assign(sim, { tip: 0, sessions: {}, slow: new Set(), reviews: [], asked: new Map(), log: [], prompts: {} })
   vi.setSystemTime(T0)
 })
+
+/** A ticket's session ends: the work done, its PR open. */
+function sessionEnds(key: string) {
+  edit((store) => {
+    const t = store.tickets.find((x) => x.key === key)!
+    t.status = 'done'
+    sim.sessions[key]?.(store)
+    store.prs.push({ id: `pr-${key}`, key: `PR-${store.prs.length + 1}`, ticketId: t.id, projectId: t.projectId, status: 'open' } as Store['prs'][number])
+  })
+}
+
+/** **Continue plan**, as the Run setup tab presses it: the route's own checks, then the run picked up where it stopped. */
+async function continuePlan(id: string): Promise<AutoLoop> {
+  const handler = (await import('../server/api/projects/[id]/auto.post')).default as unknown as (event: unknown) => Promise<AutoLoop>
+  const auto = await handler({ id, body: { enabled: true, plan: true, resume: true } })
+  // No fleet here: the run does not wait for a slot.
+  edit((s) => void (s.projects[0]!.auto!.slotGate = null))
+  return auto
+}
 
 function edit(fn: (store: Store) => void) {
   const store = storeMod.loadStore() as Store
@@ -120,7 +144,7 @@ function seed(plan: RunPlan | null, tickets: () => Ticket[]): string {
     store.tickets = tickets()
     store.prs = []
     store.docs = []
-    store.projects = [{ id: projectId, key: 'PROJ-9', title: 'Build', description: '', mode: 'standard', repo: '/tmp', integrationBranch: 'proj/PROJ-9', integrationBase: '', share: null, prompts: {}, vars: {}, createdAt: AT, updatedAt: AT, auto: { ...newAutoLoop(AT), enabled: true, plan } } as unknown as Project]
+    store.projects = [{ id: projectId, key: 'PROJ-9', title: 'Build', description: '', mode: 'standard', repo: '/tmp', integrationBranch: 'proj/PROJ-9', integrationBase: '', share: null, prompts: {}, vars: {}, createdAt: AT, updatedAt: AT, runPlan: plan, auto: { ...newAutoLoop(AT), enabled: true, plan } } as unknown as Project]
   })
   return projectId
 }
@@ -166,7 +190,7 @@ async function walk(id: string): Promise<AutoLoop> {
     vi.setSystemTime(T0 + ++clock * 5_000)
     await engine.advanceAutoLoop(id)
     const a = auto(id)
-    if (!a.enabled || a.hitlWait) return a
+    if (!a.enabled || a.hitlWait || (a.phase === 'gate' && !a.gatePassed)) return a
     if (a.paused && a.paused.reason !== 'waiting-human') throw new Error(`paused: ${a.paused.reason} — ${a.paused.detail}`)
     await answer(id)
   }
@@ -322,5 +346,171 @@ describe('the jButton\'s loop with AFK work behind a HITL ticket', () => {
     await engine.advanceAutoLoop(id)
     await walk(id)
     expect(sim.log[0]).toBe(`start ${carry}`)
+  })
+})
+
+describe('a run plan goes past a step that waits for the operator, and finishes that work last (TICK-2079)', () => {
+  // The example: A (T-1), B (T-2, blocked by A), C (T-3, independent). A's session needs an answer: it files
+  // H (T-8, HITL) and R (T-9, what is left of A, behind H), adds R as a blocker of B, and marks A done.
+  const asks = (s: Store) => {
+    s.tickets.push(hitl('T-8', { createdAt: DURING }), { ...behind('T-9', 'T-8'), createdAt: DURING })
+    s.tickets.find((t) => t.key === 'T-2')!.blockedBy.push('id-T-9')
+  }
+  const example = (...more: PlanStep[]): RunPlan => ({ steps: [implement('T-1'), merge(), implement('T-2'), merge(), ...more, implement('T-3'), merge()] })
+  const abc = () => [ticket('T-1'), behind('T-2', 'T-1'), ticket('T-3')]
+  const events = (id: string, kind: string) => journal.readJournal().filter((l) => l.projectId === id && l.kind === kind)
+  const work = () => sim.log.filter((l) => l !== 'review')
+  /** The operator answers in words: the ticket is done, with no code. */
+  const answerH = async (id: string) => {
+    finish('T-8')
+    await engine.advanceAutoLoop(id)
+  }
+
+  it('the example: C runs and merges while H is open, the run waits on H with its Launch button, then runs R, merges it, and runs B', async () => {
+    sim.sessions['T-1'] = asks
+    const id = seed(example(), abc)
+    const waiting = await walk(id)
+    // Every step is done; B and R wait; H is still open.
+    expect(waiting).toMatchObject({ enabled: true, phase: 'idle', cursor: 6, paused: { reason: 'waiting-human' }, hitlWait: { tickets: ['T-8'] }, aside: { 'T-2': ['T-8'], 'T-9': ['T-8'] } })
+    expect(sim.log).toEqual(['start T-1', 'merge T-1', 'start T-3', 'merge T-3'])
+    expect(statusOf('T-8')).toBe('todo')
+    expect(waiting.paused!.detail).toBe('every step of the plan is done: T-2, T-9 wait behind T-8 (HITL) — work it and the run takes them up')
+    // B's step was skipped, and the reason names the HITL ticket.
+    expect(waiting.planLog[2]).toMatchObject({ kind: 'implement', aside: ['T-2'], skipped: 'T-2 waits behind T-8 (HITL) — set aside; the run takes it up after its last step' })
+    expect(waitsOn(id)).toEqual({ tickets: ['T-8'], only: true })
+    // The Launch button starts H on the run's own hand-off; here it is answered with code.
+    sim.log.length = 0
+    expect(await engine.launchHumanTickets(id, ['T-8'])).toMatchObject({ launched: [{ ticket: 'T-8' }], failed: [] })
+    await engine.advanceAutoLoop(id)
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete', hitl: [] } })
+    // H's own PR lands, then R runs and merges before B starts; the final review reads the branch that holds it all,
+    // and the push needs one green full sweep of that tip ('ship' is what shipBlocker lets through).
+    expect(work()).toEqual(['start T-8', 'merge T-8', 'start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
+    expect(auto(id).tipGate).toMatchObject({ status: 'green', scope: 'full', tip: tipSha() })
+    // The journal: what was set aside, behind what, and what was taken up again.
+    expect(events(id, 'tickets-set-aside').flatMap((e) => e.data!.tickets)).toEqual(expect.arrayContaining(['T-2', 'T-9']))
+    expect(events(id, 'tickets-set-aside').map((e) => e.data!.behind)).toContainEqual({ 'T-2': ['T-8'] })
+    expect(events(id, 'tickets-taken-up').map((e) => e.data!.tickets)).toEqual([['T-8'], ['T-9'], ['T-2']])
+    // The plan's record keeps both.
+    expect(auto(id).history.find((r) => r.plan)).toMatchObject({ takenUp: ['T-8', 'T-9', 'T-2'], plan: expect.arrayContaining([expect.objectContaining({ aside: ['T-2'] })]) })
+    // Nothing of it is left: the finished run has nothing to continue.
+    expect(auto(id).resume).toBeNull()
+  })
+
+  it('a review step between reads what landed and does not wait for the work set aside; a gate the operator added holds', async () => {
+    sim.sessions['T-1'] = asks
+    const id = seed(example(step('review'), step('gate')), abc)
+    // It stands at the gate — past B's step and the review, with H still open and B not started.
+    expect(await walk(id)).toMatchObject({ enabled: true, phase: 'gate', cursor: 5, hitlWait: null })
+    expect(sim.log).toEqual(['start T-1', 'merge T-1', 'review'])
+    expect(auto(id).planLog.map((r) => [r.kind, !!r.skipped])).toEqual([['implement', false], ['merge', false], ['implement', true], ['merge', true], ['review', false]])
+    // Continue: C runs and merges, then the run waits on H.
+    edit((s) => void engine.setAutoMode(s, s.projects[0]!, { continueGate: true }))
+    expect(await walk(id)).toMatchObject({ enabled: true, cursor: 8, hitlWait: { tickets: ['T-8'] } })
+    expect(sim.log).toEqual(['start T-1', 'merge T-1', 'review', 'start T-3', 'merge T-3'])
+  })
+
+  it('a later step\'s ticket that a set-aside ticket blocks is set aside too, and runs last in its turn', async () => {
+    sim.sessions['T-1'] = asks
+    // T-4 waits for B. The answer comes early — in words, while C runs — and stops nothing.
+    sim.sessions['T-3'] = (s) => void (s.tickets.find((t) => t.key === 'T-8')!.status = 'done')
+    const id = seed({ steps: [...example().steps, implement('T-4'), merge()] }, () => [...abc(), behind('T-4', 'T-2')])
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work()).toEqual(['start T-1', 'merge T-1', 'start T-3', 'merge T-3', 'start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'start T-4', 'merge T-4', 'final review', 'final review', 'outcome report', 'ship'])
+    expect(auto(id).history.find((r) => r.plan)!.plan!.find((r) => r.aside?.includes('T-4'))).toMatchObject({ skipped: 'T-4 waits behind T-2, set aside before it — set aside; the run takes it up after its last step' })
+  })
+
+  it.each([
+    { name: 'that the plan left out, filed while the run was on', createdAt: DURING },
+    { name: 'filed before the run', createdAt: '2026-12-01T00:00:00.000Z' },
+  ])('after the answer the run also runs an AFK ticket $name, when the HITL ticket held it', async ({ createdAt }) => {
+    // The plan holds only T-1. H and the ticket behind it are in no step.
+    const id = seed({ steps: [implement('T-1'), merge()] }, () => [ticket('T-1'), hitl('T-8'), { ...behind('T-20', 'T-8'), createdAt }])
+    expect(await walk(id)).toMatchObject({ enabled: true, cursor: 2, hitlWait: { tickets: ['T-8'] }, aside: { 'T-20': ['T-8'] } })
+    expect(sim.log).toEqual(['start T-1', 'merge T-1'])
+    await answerH(id)
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete', hitl: [] } })
+    expect(work()).toEqual(['start T-1', 'merge T-1', 'start T-20', 'merge T-20', 'final review', 'final review', 'outcome report', 'ship'])
+  })
+
+  it('past the last step it waits only while a HITL ticket holds AFK work', async () => {
+    // H holds nothing: the plan ends past it, reviewed and pushed.
+    const id = seed({ steps: [implement('T-1'), merge()] }, () => [ticket('T-1'), hitl('T-8')])
+    expect(await walk(id)).toMatchObject({ enabled: false, hitlWait: null, ended: { reason: 'plan-finished', hitl: ['T-8'] } })
+    expect(events(id, 'tickets-set-aside')).toEqual([])
+  })
+
+  it.each([
+    { how: 'turned off (Unlock & stop)', stop: (s: Store) => void engine.setAutoMode(s, s.projects[0]!, { enabled: false }), reason: 'turned-off' },
+    { how: 'asked to stop', stop: (s: Store) => void engine.setAutoMode(s, s.projects[0]!, { stopRequested: true }), reason: 'stopped' },
+  ])('a run $how during the wait and continued with Continue plan still has the tickets set aside, and finishes them', async ({ stop, reason }) => {
+    sim.sessions['T-1'] = asks
+    const plan = example()
+    const id = seed(plan, abc)
+    await walk(id)
+    edit(stop)
+    // A stop asked for takes effect once the tip it ends on has had its full gate.
+    const stopped = await walk(id)
+    expect(stopped).toMatchObject({ enabled: false, ended: { reason }, resume: { cursor: 6, aside: { 'T-2': ['T-8'], 'T-9': ['T-8'] } } })
+    expect(statusOf('T-2')).toBe('todo')
+    // Continue plan, through its route: the saved plan, picked up where the run stopped — past its last step.
+    sim.log.length = 0
+    expect(await continuePlan(id)).toMatchObject({ enabled: true, cursor: 6, aside: { 'T-2': ['T-8'], 'T-9': ['T-8'] } })
+    expect(await walk(id)).toMatchObject({ enabled: true, cursor: 6, hitlWait: { tickets: ['T-8'] } })
+    expect(sim.log).toEqual([])
+    await answerH(id)
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work()).toEqual(['start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
+    // The run finished what it set aside: nothing is left to continue.
+    await expect(continuePlan(id)).rejects.toMatchObject({ statusCode: 409 })
+  })
+
+  it('refuses Continue plan for a run stopped past its last step with nothing set aside', async () => {
+    const plan: RunPlan = { steps: [implement('T-1'), merge()] }
+    const id = seed(plan, () => [ticket('T-1')])
+    const ended = await walk(id)
+    expect(ended).toMatchObject({ enabled: false, resume: null })
+    // A resume point past the last step that holds no set-aside work (one an older run left) continues nothing.
+    const planLog = ended.history.find((r) => r.plan)!.plan!
+    edit((s) => void (s.projects[0]!.auto!.resume = { plan, cursor: 2, planLog, checkpoints: {}, lastSliceDoc: '', ungated: [], aside: {}, stoppedAt: AT }))
+    await expect(continuePlan(id)).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringContaining('already ran') })
+  })
+
+  it('turned off in the middle of a round over set-aside work: Continue plan waits for the session still out, lands its PR, and runs the rest', async () => {
+    sim.sessions['T-1'] = asks
+    // R's session is still working when the run is turned off; it finishes, with its PR open, only after Continue plan.
+    sim.slow.add('T-9')
+    const plan = example()
+    const id = seed(plan, abc)
+    await walk(id)
+    await answerH(id)
+    for (let n = 0; n < 3 && statusOf('T-9') !== 'in_progress'; n++) await engine.advanceAutoLoop(id)
+    expect(statusOf('T-9')).toBe('in_progress')
+    edit((s) => void engine.setAutoMode(s, s.projects[0]!, { enabled: false }))
+    await engine.advanceAutoLoop(id)
+    expect(auto(id)).toMatchObject({ enabled: false, resume: { cursor: 6, aside: { 'T-2': ['T-8'], 'T-9': ['T-8'] } } })
+    sim.log.length = 0
+    await continuePlan(id)
+    // It waits for the session — no second one, and no end of the run.
+    for (let n = 0; n < 4; n++) await engine.advanceAutoLoop(id)
+    expect(auto(id)).toMatchObject({ enabled: true, cursor: 6, phase: 'idle' })
+    expect(sim.log).toEqual([])
+    sessionEnds('T-9')
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work()).toEqual(['merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
+  })
+
+  it('answered while the run was stopped: Continue plan takes the set-aside tickets up, though nothing holds them any more', async () => {
+    sim.sessions['T-1'] = asks
+    const plan = example()
+    const id = seed(plan, abc)
+    await walk(id)
+    edit((s) => void engine.setAutoMode(s, s.projects[0]!, { enabled: false }))
+    await engine.advanceAutoLoop(id)
+    finish('T-8')
+    sim.log.length = 0
+    await continuePlan(id)
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work()).toEqual(['start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
   })
 })

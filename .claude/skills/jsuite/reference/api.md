@@ -619,12 +619,15 @@ plan?, continue?}`:
   ticket (done/merged) in a step is not a problem — the engine skips it.
 - `plan: true, resume: true` — **Continue plan**: pick the plan up where the
   last run stopped (`project.auto.resume`: the plan it walked, `cursor`,
-  `planLog`, `checkpoints`, `lastSliceDoc`; left by Unlock & stop / Stop after
+  `planLog`, `checkpoints`, `lastSliceDoc`, `aside` — the tickets it had set
+  aside behind a HITL ticket; left by Unlock & stop / Stop after
   this step, cleared when a plan runs to its end). The saved plan's steps are
   matched to the stopped run's by id and content (`resumePlanRun`): the leading
   run of unchanged finished steps stay done, the run continues at the next;
-  only the steps from there on are validated (`frozen`). 409 with nothing to
-  continue, or when every step already ran.
+  only the steps from there on are validated (`frozen`). A run stopped past
+  its last step with set-aside work left continues there: it waits for the
+  answer, runs what it frees, and ends (`resumeHasWork`). 409 with nothing to
+  continue, or when every step already ran and nothing was set aside.
 - `continue: true` — pass the gate step in progress (409 when auto is off).
 - `enabled: false` — stop; "Stop at the end of next loop" sets `stopRequested`.
 
@@ -735,7 +738,14 @@ paused): it is picked up as fixing work (`pickUpStrays`, named in
 `auto.strays`, journal `strays-picked-up`) at the end of each fixing round,
 before a loop or final review ends, and before a run plan ends — there as a
 strays round between steps (`auto.strayRound`) whose merge (light, unless a stop was asked) returns
-the run between steps, cursor unmoved. Queue runs have none. After every
+the run between steps, cursor unmoved. Queue runs have none. A run plan's
+**set-aside** tickets are not strays: an implement step whose open tickets all
+wait behind an open HITL ticket ends with them in `auto.aside` (ticket → the
+HITL tickets it waits behind; dropped once finished and landed), the plan goes
+on, and past its last step the run waits on that ticket (pause
+`waiting-human`), then runs what the answer frees in rounds of their own
+(`auto.takenUp`, the strays round's shape) before the final review — journal
+`tickets-set-aside`, `tickets-taken-up`. After every
 phase-ending step `panesToClean` closes done tickets' panes and the loop's
 merge/report panes — never a working/blocked agent, an open ticket's pane, or
 an unlabelled pane. A review's tabs (`review

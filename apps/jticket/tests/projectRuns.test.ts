@@ -354,6 +354,42 @@ describe('projectRun — a run plan', () => {
     expect(projectRun(project({ auto: { ...at, gatePassed: true } }), [], [])!.attention).toBeNull()
   })
 
+  describe('work set aside behind a HITL ticket (TICK-2079)', () => {
+    // T-2 waits for T-9, which waits for the HITL ticket T-8; T-3 is another step's and independent.
+    const two = { steps: [newPlanStep({ steps: [] }, 'implement', { id: 's1', tickets: ['T-2'] }), newPlanStep({ steps: [] }, 'merge', { id: 's2' }), newPlanStep({ steps: [] }, 'implement', { id: 's3', tickets: ['T-3'] }), newPlanStep({ steps: [] }, 'merge', { id: 's4' })] }
+    const board = (h: Ticket['status'] = 'todo') => [ticket('T-8', { labels: ['hitl'], status: h }), ticket('T-9', { blockedBy: ['t-8'] }), ticket('T-2', { blockedBy: ['t-9'] }), ticket('T-3', { status: 'in_progress' })]
+    const aside = { 'T-2': ['T-8'], 'T-9': ['T-8'] }
+
+    it('while later steps run, the card names the HITL ticket and the tickets that wait behind it — and asks for nobody', () => {
+      const run = projectRun(project({ auto: auto({ plan: two, cursor: 2, phase: 'implementing', tickets: ['T-3'], dispatched: { 'T-3': AT }, aside }) }), board(), [])!
+      expect(run.aside).toBe('T-2, T-9 wait behind T-8 (HITL): the run does everything else first, and waits for it after its last step.')
+      expect(run).toMatchObject({ where: 'Step 3 of 4', needsYou: false, attention: null })
+    })
+
+    it('past the last step it waits on you, with the HITL ticket\'s launch', () => {
+      const detail = 'every step of the plan is done: T-2, T-9 wait behind T-8 (HITL) — work it and the run takes them up'
+      const waiting = auto({ plan: two, cursor: 4, phase: 'idle', aside, paused: { reason: 'waiting-human', detail, at: AT } })
+      const run = projectRun(project({ auto: waiting }), board().slice(0, 3), [])!
+      expect(run).toMatchObject({ where: 'After the last step', needsYou: true, doing: detail })
+      expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', detail, blocking: true })
+      expect(run.waiting.map((w) => w.ticket.key)).toEqual(['T-8'])
+      // The pause already says it: no second sentence.
+      expect(run.aside).toBeUndefined()
+      expect(run.track.every((s) => s.state === 'done')).toBe(true)
+    })
+
+    it('after the answer, the card says which set-aside tickets the round is running', () => {
+      const round = auto({ plan: two, cursor: 4, phase: 'fixing', strayRound: true, fixTickets: ['T-9'], takenUp: ['T-9'], dispatched: { 'T-9': AT }, aside })
+      const run = projectRun(project({ auto: round }), [ticket('T-8', { labels: ['hitl'], status: 'done' }), ticket('T-9', { status: 'in_progress' }), ticket('T-2', { blockedBy: ['t-9'] })], [])!
+      expect(run).toMatchObject({ where: 'After the last step', doing: 'After the last step: a round of its own over T-9, taken up again — run, then merged.', needsYou: false })
+      expect(run.aside).toBeUndefined()
+    })
+
+    it('a run with nothing set aside carries no such sentence', () => {
+      expect(projectRun(project({ auto: auto({ plan: two, cursor: 2, phase: 'implementing', tickets: ['T-3'] }) }), [ticket('T-3', { status: 'in_progress' })], [])!.aside).toBeUndefined()
+    })
+  })
+
   it('shows the outcome report as the one last phase, without the plan\'s steps', () => {
     const run = projectRun(project({ auto: auto({ phase: 'reporting', plan: steps, cursor: 3 }) }), [], [])!
     expect(run).toMatchObject({ kind: 'plan', kindLabel: 'Run plan', where: '' })
