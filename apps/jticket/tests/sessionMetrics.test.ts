@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { TranscriptBuilder, T } from './fixtures/transcript'
-import { findTranscriptPath, parseTranscript, readTranscript, cwdSlug } from '../server/utils/transcripts'
+import { findTranscriptPath, parseTranscript, readTranscript, cwdSlug, RESULT_GAP } from '../server/utils/transcripts'
 import { classifyVerification, commandFamilies, compileRules, parseRunnerOutput, DEFAULT_VERIFICATION_RULES } from '../server/utils/verification'
 import { bashWrites, classifySubagent, concurrencyOf, metricsOf, sessionReport } from '../server/utils/sessionMetrics'
 import { DEFAULT_PRICES, priceFor, priceUsage } from '../server/utils/pricing'
@@ -224,6 +224,28 @@ describe('verification', () => {
     expect(call('pnpm typecheck | tail -3; tail -5 old.log', VITEST_OK)).toMatchObject({ passed: null, files: null })
   })
 
+  it("reads a lone Tests line, which says a gate failed but never that it passed", () => {
+    const GREP = './tnt test-unit a.test.ts 2>&1 | grep "Tests "'
+    expect(call(GREP, 'Tests  1 failed | 28 passed (29)')).toMatchObject({ runner: 'vitest', passed: false, failed: 1, tests: 29, files: null })
+    // `… | tail -3` starts below the Test Files line; `grep -n` numbers it.
+    expect(call('pnpm test 2>&1 | tail -3', '      Tests  2 failed | 10 passed (12)\n   Start at  10:00:01\n   Duration  3.10s')).toMatchObject({ passed: false, failed: 2, tests: 12, reportedMs: 3100 })
+    expect(call('pnpm test 2>&1 | grep -nE "Tests |Files "', '41: Test Files  1 failed | 2 passed (3)\n42:      Tests  2 failed | 10 passed (12)')).toMatchObject({ passed: false, failed: 2, files: 3, tests: 12 })
+    // Sorted, it stands above the Test Files line it belongs to: still one summary.
+    expect(call('pnpm test > a.log 2>&1; grep -E "Tests |Files " a.log | sort -u', '      Tests  12 passed (12)\n Test Files  3 passed (3)')).toMatchObject({ passed: true, failed: 0, files: 3 })
+    // A file that failed to load fails the run with every test green.
+    expect(call(GREP, '      Tests  28 passed (28)')).toMatchObject({ passed: null, failed: null, tests: 28 })
+    expect(call('./tnt test-unit > u.log 2>&1; echo "unit $?"; grep "Tests " u.log', 'unit 0\n      Tests  28 passed (28)')).toMatchObject({ passed: true, tests: 28 })
+    // One of two may be another log's; a title that quotes one is no summary.
+    expect(call('./tnt test-unit a.test.ts 2>&1 | grep "Tests "; grep "Tests " base.log', '      Tests  28 passed (28)\n      Tests  3 failed | 25 passed (28)')).toMatchObject({ passed: null, failed: null })
+    expect(call('./tnt test-unit | grep -i tests', ' ✓ reads Tests  1 failed | 28 passed (29) as red\n      Tests  30 passed (30)')).toMatchObject({ passed: null, tests: 30 })
+    // Each gate's own line, one after another.
+    const two = classifyVerification({ id: 'x', name: 'Bash', input: { command: './tnt test-unit | grep "Tests "; ./tnt test-fe | grep "Tests "' }, at: T(0), resultAt: T(10), durationMs: 10_000, isError: false, resultText: '      Tests  28 passed (28)\n      Tests  1 failed | 3 passed (4)', background: false, agentId: '' }, rules)
+    expect(two.map((r) => [r.passed, r.tests, r.failed])).toEqual([[null, 28, null], [false, 4, 1]])
+    // Playwright's summary, after a vitest one, is not read off vitest's Tests line.
+    const mixed = classifyVerification({ id: 'x', name: 'Bash', input: { command: './tnt test-unit | tail -5; ./tnt test-e2e a.spec.ts | tail -9' }, at: T(0), resultAt: T(10), durationMs: 10_000, isError: false, resultText: `${VITEST_OK}Running 11 tests using 2 workers\n  11 passed (40.9s)`, background: false, agentId: '' }, rules)
+    expect(mixed.map((r) => [r.runner, r.passed, r.tests])).toEqual([['vitest', true, 12], ['playwright', true, 11]])
+  })
+
   it("takes a cut call for a lone gate's timeout only when nothing after it could have been running", () => {
     const CUT = 'Command timed out after 2m 0.0s'
     expect(call('./tnt check > c.log; echo "check $?"', CUT, { isError: true })).toMatchObject({ passed: false, timedOut: true })
@@ -231,6 +253,8 @@ describe('verification', () => {
     // The harness cut what came after the gate.
     expect(call('./tnt check > c.log; echo "check $?"; ./deploy.sh', `check 1\n${CUT}`, { isError: true })).toMatchObject({ passed: false, timedOut: false })
     expect(call('timeout 60 ./tnt check', 'Exit code 124', { isError: true })).toMatchObject({ passed: false, timedOut: true })
+    // A gate that only prints the words was not cut.
+    expect(call('./tnt check', ' ✓ says "Command timed out after 2m"')).toMatchObject({ passed: true, timedOut: false })
   })
 
   it('never counts a commit as a run, however slow or whatever its hook printed', () => {
@@ -405,6 +429,71 @@ describe('verificationRunsOf', () => {
         .result(T(170), 'ck', 'all green'),
     )
     expect(v.runs.map((r) => [r.category, r.runner, r.scope, r.wallMs])).toEqual([['test', 'vitest', 'filtered', 30_000], ['guards', 'bin/check', 'whole', 120_000]])
+  })
+
+  describe('an output longer than the cap', () => {
+    const LONG = Array.from({ length: 900 }, (_, i) => `  ✓ guard ${i} holds in every file it reads`).join('\n')
+    const callOf = (command: string, output: string, name = 'Bash') =>
+      parseTranscript(
+        new TranscriptBuilder('long')
+          .prompt(T(0), 'Implement TICK-7')
+          .assistant(T(10), { tools: [{ id: 'ck', name, input: { command } }] })
+          .result(T(40), 'ck', output)
+          .text(),
+        { id: 'long', path: '' },
+      ).toolCalls[0]!
+    const run = (command: string, output: string) => classifyOne(callOf(command, output))
+
+    it('keeps its end, where the exit and the summary are', () => {
+      expect(LONG.length).toBeGreaterThan(30_000)
+      expect(run('./tnt check 2>&1; echo "check $?"', `${LONG}\ncheck 1`)).toMatchObject({ passed: false })
+      expect(run('./tnt check 2>&1; echo "check $?"', `${LONG}\ncheck 0`)).toMatchObject({ passed: true })
+      expect(run('./tnt test-unit 2>&1 | cat', LONG + VITEST_FAIL)).toMatchObject({ passed: false, failed: 2, tests: 12 })
+      expect(run('./tnt test-unit', LONG + VITEST_OK)).toMatchObject({ passed: true, tests: 12 })
+    })
+
+    it('reads a coloured summary, as a runner in a container prints it', () => {
+      const ESC = '\u001b['
+      const red = `${ESC}2m      Tests ${ESC}22m ${ESC}1m${ESC}31m1 failed${ESC}39m${ESC}22m${ESC}2m | ${ESC}22m${ESC}1m${ESC}32m28 passed${ESC}39m${ESC}22m${ESC}90m (29)${ESC}39m`
+      expect(run('./tnt test-unit a.test.ts 2>&1 | grep "Tests "', red)).toMatchObject({ passed: false, failed: 1, tests: 29 })
+    })
+
+    it('keeps whole lines of its start and its end, and only the start of any other tool’s', () => {
+      const kept = callOf('./tnt check', `first line\n${LONG}\nlast line`).resultText
+      expect(kept.length).toBeLessThan(12_200)
+      const [head, tail] = kept.split(RESULT_GAP).map((t) => t.trim().split('\n'))
+      expect([head![0], tail!.at(-1)]).toEqual(['first line', 'last line'])
+      for (const line of [...head!.slice(1), ...tail!.slice(0, -1)]) expect(LONG.split('\n').map((l) => l.trim())).toContain(line.trim())
+      expect(callOf('./tnt check', LONG.slice(0, 11_000)).resultText).toBe(LONG.slice(0, 11_000))
+      expect(callOf('', LONG, 'Read').resultText).toBe(LONG.slice(0, 6000))
+      // One line has no whole lines to keep.
+      expect(callOf('curl localhost:43000/api/x', `{"statusCode":404,${'x'.repeat(13_000)}}\n`).resultText).toMatch(/^{"statusCode":404,x+\n\n\[…[^\n]+\n\nx+}\n$/)
+    })
+
+    it('takes no green for the whole when a red may be in the part left out', () => {
+      const each = 'for s in a b c; do ./tnt test-unit $s; echo "unit $?"; done'
+      expect(run(each, `unit 0\n${LONG}\nunit 0`)).toMatchObject({ passed: null })
+      expect(run(each, `unit 0\n${LONG}\nunit 1`)).toMatchObject({ passed: false })
+      expect(run(each, 'unit 0\nunit 0\nunit 0')).toMatchObject({ passed: true })
+      // A check prints a summary for each suite it runs.
+      expect(run('./tnt check 2>&1 | cat', VITEST_OK + LONG + VITEST_OK)).toMatchObject({ passed: null })
+      expect(run('./tnt check 2>&1 | cat', VITEST_OK + LONG + VITEST_FAIL)).toMatchObject({ passed: false, failed: 2 })
+      expect(run('./tnt check', VITEST_OK + LONG + VITEST_OK)).toMatchObject({ passed: true, tests: 12 })
+      expect(run('pnpm test 2>&1 | cat', LONG + VITEST_OK)).toMatchObject({ passed: null, failed: null })
+      // Playwright names its failures between their count and its last line.
+      const e2e = `Running 120 tests using 2 workers\n${LONG.slice(0, 7000)}\n  80 failed\n${LONG}\n  40 passed (3.0m)`
+      expect(run('npx playwright test 2>&1 | tee e2e.log', e2e)).toMatchObject({ passed: null, failed: null })
+      expect(run('npx playwright test > e2e.log 2>&1; echo "e2e $?"; cat e2e.log', `e2e 1\n${e2e}`)).toMatchObject({ passed: false, failed: null })
+      // Two gates in a loop: their second round's reds are left out.
+      const both = classifyVerification(callOf('for s in a b; do ./tnt test-unit $s | cat; ./tnt test-fe $s | cat; done', `${VITEST_OK}${LONG}${VITEST_OK}`))
+      expect(both.map((r) => r.passed)).toEqual([null, null])
+    })
+
+    it('blames no file for a lint problem whose own header was left out', () => {
+      const problem = "  4:10  error  'x' is never used  no-unused-vars"
+      const file = `src/a.ts\n${Array.from({ length: 900 }, () => "  1:1  warning  Unexpected console statement  no-console").join('\n')}`
+      expect(run('./tnt lint 2>&1; echo "lint $?"', `${file}\n${problem}\nlint 1`)!.causes).toMatchObject([{ id: 'no-unused-vars', file: '' }])
+    })
   })
 
   it('times a background run from its launch to its notice, and reads its outcome off the exit there', () => {

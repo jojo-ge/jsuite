@@ -19,6 +19,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
+import { ANSI } from '../../app/utils/gateCauses'
 
 /** Where claude keeps transcripts. CLAUDE_PROJECTS_DIR overrides it (tests, another home). */
 export function claudeProjectsDir(): string {
@@ -37,7 +38,7 @@ export interface TranscriptToolCall {
   /** resultAt − at, in ms; null without a result. For a background Bash call, launch → its task notification; null when none came. */
   durationMs: number | null
   isError: boolean
-  /** The first part of the result text (stdout + stderr for Bash) — enough for a runner's summary line. */
+  /** The first part of the result text. A Bash call's (stdout + stderr) keeps its end too, where a runner's summary and an echoed exit are: a long one has its middle left out (`RESULT_GAP`). Without its colours. */
   resultText: string
   /** A Bash call that returned immediately and finished later (its true end is the task notification). */
   background: boolean
@@ -118,6 +119,8 @@ export interface TranscriptSubagent extends TranscriptSession {
 }
 
 const RESULT_TEXT_MAX = 6000
+/** The line that stands in a Bash call's `resultText` for the middle of a long output. */
+export const RESULT_GAP = '[… the middle of this output is left out …]'
 const PROMPT_MAX = 600
 
 // ── Locating ────────────────────────────────────────────────────────────────
@@ -363,7 +366,7 @@ export function parseTranscript(text: string, meta: { id: string; path: string }
           call.resultAt = ts
           call.durationMs = ms(call.at, ts)
           call.isError = block.is_error === true
-          call.resultText = bodyText.slice(0, RESULT_TEXT_MAX)
+          call.resultText = call.name === 'Bash' ? endsOf(bodyText) : bodyText.slice(0, RESULT_TEXT_MAX)
           const tur = ev.toolUseResult
           const taskId = call.name === 'Bash' ? backgroundTaskOf(bodyText, tur) : null
           if (taskId !== null) {
@@ -527,6 +530,21 @@ function resultTextOf(content: unknown, toolUseResult: unknown): string {
     if (full.trim().length > parts.join('\n').length) return full
   }
   return parts.join('\n')
+}
+
+/**
+ * An output without its colours: its first and last `RESULT_TEXT_MAX` characters,
+ * in whole lines where it has any, as half a line could be read as another one.
+ * The blank lines around the gap end what stood before it (`gateCausesOf` drops
+ * ESLint's file there).
+ */
+function endsOf(output: string): string {
+  const text = output.replace(ANSI, '')
+  if (text.length <= 2 * RESULT_TEXT_MAX) return text
+  const head = text.slice(0, RESULT_TEXT_MAX)
+  const tail = text.slice(-RESULT_TEXT_MAX)
+  const lines = (cut: string, whole: string) => (cut.trim() ? cut : whole)
+  return `${lines(head.slice(0, Math.max(head.lastIndexOf('\n'), 0)), head)}\n\n${RESULT_GAP}\n\n${lines(tail.slice(tail.indexOf('\n') + 1), tail)}`
 }
 
 function ms(from: string, to: string): number | null {

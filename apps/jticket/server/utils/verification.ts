@@ -28,6 +28,8 @@
 // it (`readOutcomes`): the exit it echoes (`echo "check $?"`), the line's own
 // exit when that is the gate's, or the runner's summary. After `./tnt check >
 // c.log; echo done` or `./tnt check | tail`, the exit is the echo's, or the tail's.
+// A green summary says nothing where a red one may be missing: beside the part of a
+// long output that wasn't kept, or when it is Vitest's Tests line alone.
 //
 // A codebase's runner wrapper (`./tnt check`, `tnt test-be`, `./jsuite x`)
 // runs `bin/<name>`, so it is matched as that script too.
@@ -35,7 +37,7 @@
 // Rules are data (regex sources), so a codebase can add its own in Codebase
 // settings; the defaults cover the usual runners. Everything here is a
 // heuristic over command text — reported as such, never as fact.
-import type { TranscriptToolCall } from './transcripts'
+import { RESULT_GAP, type TranscriptToolCall } from './transcripts'
 import { gateCausesOf, type GateCause } from '../../app/utils/gateCauses'
 
 export type VerificationCategory = 'test' | 'e2e' | 'lint' | 'typecheck' | 'guards' | 'build'
@@ -147,8 +149,8 @@ export function namesTarget(ranText: string): boolean {
   return false
 }
 
-/** The harness cut the call short. */
-const CALL_TIMED_OUT = /Command timed out after/
+/** The harness cut the call short: it says so on a line of its own. */
+const CALL_TIMED_OUT = /^Command timed out after/m
 /** What a gate printed says it ran out of time; the harness's own line is about the call. */
 const saysTimedOut = (output: string) => /\btimed out\b.*\b(after|ms|s)\b|exit code 124\b/i.test(output.replace(/Command timed out after[^\n]*/g, ''))
 /** What the harness puts before the output of a call that failed. */
@@ -713,7 +715,8 @@ function readOutcomes(launch: Launch, output: string, code: number | 'cut' | nul
   }
   const { echoed, last } = traceExits(parts, gates)
   const sideBySide = parts.some((p) => p.then === '&')
-  const repeats = parts.some((p) => /^(?:for|while|until)\s|^[\w-]+\s*\(\)/.test(p.text))
+  const repeats = mayRepeat(parts)
+  const gap = output.includes(RESULT_GAP)
   const foreign = new Set(traceExits(readBy, []).echoed.map((e) => e.pattern))
   for (const pattern of new Set(echoed.map((e) => e.pattern))) {
     if (foreign.has(pattern)) continue
@@ -722,7 +725,13 @@ function readOutcomes(launch: Launch, output: string, code: number | 'cut' | nul
     // One echo in a loop prints a line each time round. Otherwise, with a line more or less, or jobs that say the same, they can't be told apart.
     const loop = repeats && echoes.length === 1 && /[A-Za-z]/.test(pattern.replace(/\\[td]/g, ''))
     if (!loop && (shown.length !== echoes.length || (sideBySide && echoes.length > 1))) continue
-    shown.forEach((line, i) => (loop ? echoes[0]! : echoes[i]!).exits.forEach((exit, n) => settle(exit, parseInt(line[n + 1]!, 10))))
+    shown.forEach((line, i) =>
+      (loop ? echoes[0]! : echoes[i]!).exits.forEach((exit, n) => {
+        const status = parseInt(line[n + 1]!, 10)
+        // A round that failed may be in the part left out.
+        if (status || !loop || !gap) settle(exit, status)
+      }),
+    )
   }
   if (code === 'cut') {
     // The last gate was running when every gate before it is known to have ended, and nothing after it could have been.
@@ -741,23 +750,28 @@ function readOutcomes(launch: Launch, output: string, code: number | 'cut' | nul
       const printers = printed.map((i) => runs[i]!).filter((r) => categories.includes(r.category))
       // A check may run several suites, or none: with another gate's beside it, its summaries can't be told from that one's.
       if (found.length !== printers.length || (new Set(printers).size > 1 && printers.some((r) => r.category === 'guards'))) continue
-      printers.forEach((run, i) => takeSummary(run, found[i]!.summary, exits.has(run)))
+      printers.forEach((run, i) => takeSummary(run, found[i]!.summary, exits.has(run), gap))
     }
   }
   takeCauses(runs, output)
 }
 
+/** Whether a line may run a command more than once: in a loop, or a function. */
+const mayRepeat = (parts: ShellPart[]) => parts.some((p) => /^(?:for|while|until)\s|^[\w-]+\s*\(\)/.test(p.text))
+
 /** Fill in what an output that is one gate's alone says of it: the exit its log ends on (`[exit 1]`), and its summaries. */
-function readOwnOutput({ exits }: Launch, run: VerificationRun, output: string) {
+function readOwnOutput({ parts, exits }: Launch, run: VerificationRun, output: string) {
   const marked = [...output.matchAll(/\[exit (\d+)\]/g)].at(-1)
   if (marked && !exits.has(run)) {
     run.passed = marked[1] === '0'
     exits.add(run)
   }
   // A check prints one for each suite it runs, and one red is enough.
-  const own = runnerSummaries(output).filter((x) => PRINTED_BY[x.kind].includes(run.category))
+  const all = runnerSummaries(output).filter((x) => PRINTED_BY[x.kind].includes(run.category))
+  // Two Tests lines from a gate that ran once: one may be another log's (`…; grep "Tests " base.log`).
+  const own = all.filter((x) => x.lone).length > 1 && !mayRepeat(parts) ? all.filter((x) => !x.lone) : all
   const shown = own.find((x) => x.summary.failed) ?? own.find((x) => x.kind === 'tests') ?? own[0]
-  if (shown) takeSummary(run, shown.summary, exits.has(run))
+  if (shown) takeSummary(run, shown.summary, exits.has(run), output.includes(RESULT_GAP))
   if (run.passed === false && saysTimedOut(output)) run.timedOut = true
 }
 
@@ -791,9 +805,12 @@ function printedBy(parts: ShellPart[], gates: Gate[], files: string[][]): number
   })
 }
 
-/** A run's own summary. Its exit stands where it is known, and a red summary under a green one is somebody else's; with no exit, one red summary is enough. */
-function takeSummary(run: VerificationRun, summary: RunnerSummary, exitKnown: boolean) {
+/** A run's own summary. Its exit stands where it is known, and a red summary under a green one is somebody else's; with no exit, one red summary is enough. Beside a `gap`, where a red one may have stood, a green one counts only for a run known to have passed. */
+function takeSummary(run: VerificationRun, summary: RunnerSummary, exitKnown: boolean, gap: boolean) {
   if (summary.failed ? exitKnown && run.passed : run.failed) return
+  if (gap && !summary.failed && !(exitKnown && run.passed)) return
+  // A Tests line alone adds nothing to a summary already read.
+  if (summary.failed === null && run.failed !== null) return
   run.runner = summary.runner || run.runner
   run.files = summary.files
   run.tests = summary.tests
@@ -955,6 +972,13 @@ interface RunnerSummary {
   durationMs: number | null
 }
 
+/** Vitest's count of tests: a line of its own, after no more than what `grep -n`, `uniq -c` or a container's name puts before it. */
+const VITEST_TESTS = /^(?:\S*[:|-]|[ \t]*\d+|[\w-]+[ \t]+\|)?[ \t]*Tests[ \t]+(\d+ (?:failed|passed|skipped|todo|expected fail)\b[^\n(]*)\((\d+)\)/m
+const vitestDuration = (out: string) => {
+  const m = /Duration\s+([\d.]+)(ms|s|m)\b/.exec(out)
+  return m ? toMs(m[1]!, m[2]!) : null
+}
+
 const toMs = (v: string, unit: string) => {
   const x = parseFloat(v)
   if (!Number.isFinite(x)) return null
@@ -969,16 +993,15 @@ export function parseRunnerOutput(out: string): RunnerSummary {
   let m = /Test Files\s+([^\n(]*)\((\d+)\)/.exec(out)
   if (m) {
     const files = parseInt(m[2]!, 10)
-    const tm = /\n\s*Tests\s+([^\n(]*)\((\d+)\)/.exec(out)
+    const tm = VITEST_TESTS.exec(out)
     const failedFiles = /(\d+) failed/.exec(m[1]!)
     const failedTests = tm ? /(\d+) failed/.exec(tm[1]!) : null
-    const dm = /Duration\s+([\d.]+)(ms|s|m)\b/.exec(out)
     return {
       runner: 'vitest',
       files,
       tests: tm ? parseInt(tm[2]!, 10) : null,
       failed: failedTests ? parseInt(failedTests[1]!, 10) : failedFiles ? parseInt(failedFiles[1]!, 10) : 0,
-      durationMs: dm ? toMs(dm[1]!, dm[2]!) : null,
+      durationMs: vitestDuration(out),
     }
   }
   // Jest:  Test Suites: 1 failed, 3 passed, 4 total   /   Tests: … total   /   Time: 1.2 s
@@ -1015,8 +1038,15 @@ export function parseRunnerOutput(out: string): RunnerSummary {
   return none
 }
 
+interface SummaryLine {
+  kind: keyof typeof PRINTED_BY
+  re: RegExp
+  /** The summary ends at this line. */
+  upTo?: boolean
+}
+
 /** Where each runner's summary starts — or, for one whose counts come before its last line (`upTo`), ends — and what kind of gate prints it. */
-const SUMMARY_LINES: { kind: keyof typeof PRINTED_BY; re: RegExp; upTo?: boolean }[] = [
+const SUMMARY_LINES: SummaryLine[] = [
   { kind: 'tests', re: /Test Files\s+[^\n(]*\(\d+\)/g },
   { kind: 'tests', re: /Test Suites:[^\n]*\d+ total/g },
   { kind: 'tests', re: /\d+ passed \([\d.]+(?:ms|s|m)\)/g, upTo: true },
@@ -1025,12 +1055,24 @@ const SUMMARY_LINES: { kind: keyof typeof PRINTED_BY; re: RegExp; upTo?: boolean
   { kind: 'types', re: /Found \d+ errors?/g },
 ]
 
-/** Every runner summary in an output that several gates may have written to, in order. */
-function runnerSummaries(output: string): { kind: keyof typeof PRINTED_BY; summary: RunnerSummary }[] {
-  const marks = SUMMARY_LINES.flatMap(({ kind, re, upTo }) => [...output.matchAll(re)].map((m) => ({ kind, upTo, from: m.index, to: m.index + m[0].length }))).sort((a, b) => a.from - b.from)
-  return marks.flatMap(({ kind, upTo, from, to }, i) => {
-    const summary = parseRunnerOutput(upTo ? output.slice(marks[i - 1]?.to ?? 0, to) : output.slice(from, marks[i + 1]?.from))
-    return summary.runner ? [{ kind, summary }] : []
+/** Vitest's Tests line is a summary of its own only in an output with no Test Files line: `… | sort -u` prints it above the one it belongs to. */
+const LONE_TESTS_LINE: SummaryLine = { kind: 'tests', re: new RegExp(VITEST_TESTS, 'gm') }
+
+/** What that line says alone (`… | grep "Tests "`, a short `tail`). A red one says the run failed; a green one doesn't say it passed (`failed: null`): a file that failed to load has no tests to count. */
+function parseTestsLine(out: string): RunnerSummary {
+  const m = VITEST_TESTS.exec(out)!
+  const failed = /(\d+) failed/.exec(m[1]!)
+  return { runner: 'vitest', files: null, tests: parseInt(m[2]!, 10), failed: failed ? parseInt(failed[1]!, 10) : null, durationMs: vitestDuration(out) }
+}
+
+/** Every runner summary in an output that several gates may have written to, in order (`lone`: a Tests line alone). */
+function runnerSummaries(output: string): { kind: keyof typeof PRINTED_BY; summary: RunnerSummary; lone: boolean }[] {
+  const lines = /Test Files\s/.test(output) ? SUMMARY_LINES : [...SUMMARY_LINES, LONE_TESTS_LINE]
+  const marks = lines.flatMap((line) => [...output.matchAll(line.re)].map((m) => ({ line, from: m.index, to: m.index + m[0].length }))).sort((a, b) => a.from - b.from)
+  return marks.flatMap(({ line, from, to }, i) => {
+    const lone = line === LONE_TESTS_LINE
+    const summary = (lone ? parseTestsLine : parseRunnerOutput)(line.upTo ? output.slice(marks[i - 1]?.to ?? 0, to) : output.slice(from, marks[i + 1]?.from))
+    return summary.runner ? [{ kind: line.kind, summary, lone }] : []
   })
 }
 
