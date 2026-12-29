@@ -251,10 +251,13 @@ export function metricsOf(t: TranscriptSession, opts: MetricsOptions): SessionMe
   const compiled = compileRules(opts.rules ?? DEFAULT_VERIFICATION_RULES)
   const { runs } = verificationRunsOf(t.toolCalls, compiled)
   // Each run's count of edits before it: Gate health's wasted-run rule asks whether anything was edited between two runs.
+  // Counted at the call, as a run that shares its call's time only has an estimated start.
   const writes = t.toolCalls.filter(isWrite).map((c) => c.at).sort()
+  const calledAt = new Map(t.toolCalls.map((c) => [c.id, c.at]))
   for (const r of runs) {
+    const at = calledAt.get(r.toolUseId) ?? r.at
     let n = 0
-    while (n < writes.length && writes[n]! < r.at) n++
+    while (n < writes.length && writes[n]! < at) n++
     r.editsBefore = n
   }
   let firstToolAt = ''

@@ -17,12 +17,14 @@ import { GATES, gateFingerprint, noteEvent, type DerivedKind, type Gate, type Ga
 
 /** One gate run, as Gate health reads it. */
 export interface GateRun {
-  /** `<session id>/<tool use id>` — unique. */
+  /** `<session id>/<tool use id>`, with `#n` for one of several gates a call ran — unique. */
   id: string
   sessionId: string
   at: string
   endAt: string
   wallMs: number | null
+  /** The nth of the gates one call ran: `at`, `endAt` and `wallMs` are an even share of its time, not a measurement. */
+  share?: { n: number; of: number }
   gate: Gate
   scope: 'whole' | 'filtered' | 'unknown'
   command: string
@@ -191,6 +193,7 @@ export interface GateStats {
   unknown: number
   /** failed ÷ (passed + failed); null with no run that said. */
   redRate: number | null
+  /** Typical and slow, over the runs timed on their own: a share of a several-gate call's time says nothing of how long the gate takes. */
   medianMs: number | null
   p90Ms: number | null
   whole: number
@@ -214,7 +217,7 @@ export function gateStats(runs: readonly GateRun[], sweeps: readonly SweepCheck[
     const mine = runs.filter((r) => r.gate === gate)
     const passed = mine.filter((r) => r.passed === true).length
     const failed = mine.filter((r) => r.passed === false).length
-    const durations = durationStats(mine.map((r) => r.wallMs).filter((x): x is number => x !== null && x >= 0))
+    const durations = durationStats(mine.filter((r) => !r.share).map((r) => r.wallMs).filter((x): x is number => x !== null && x >= 0))
     const total = mine.reduce((n, r) => n + (r.wallMs ?? 0), 0)
     const tickets = new Set(mine.map((r) => r.ticketKey).filter(Boolean)).size
     const w = wasted.filter((x) => x.run.gate === gate)
@@ -318,23 +321,36 @@ export function collapseLockRuns<L extends LockRunLike>(locks: readonly L[]): L[
   return out
 }
 
+/** Does a gate's command run the script a lock run names? `./tnt check --scoped` runs `check`. */
+const namesScript = (command: string, lockCommand: string) => {
+  const script = (lockCommand.trim().split(/\s+/)[0] ?? '').replace(/^.*\//, '').replace(/\.[cm]?[jt]s$/, '')
+  return !!script && command.split(/[\s/]+/).some((w) => w.replace(/\.[cm]?[jt]s$/, '') === script)
+}
+
 /**
  * Which lock run each agent run held: the lock runs in the same directory tree
  * whose time (asked → let go) overlaps the run's, the nearest start winning;
- * each lock run is matched once, the closest pairs first. Returns
- * run id → lock run.
+ * each lock run is matched once, the closest pairs first. Which of the gates
+ * of one call held a lock its share of the time can't say: any that the lock's
+ * command names, at any time in the call. Returns run id → lock run.
  */
-export function matchLockRuns<R extends Pick<GateRun, 'id' | 'at' | 'endAt' | 'cwd'>, L extends LockRunLike>(runs: readonly R[], locks: readonly L[]): Map<string, L> {
+export function matchLockRuns<R extends Pick<GateRun, 'id' | 'at' | 'endAt' | 'cwd'> & Partial<Pick<GateRun, 'share' | 'command'>>, L extends LockRunLike>(runs: readonly R[], locks: readonly L[]): Map<string, L> {
   const pairs: Array<{ run: R; lock: L; gap: number }> = []
   for (const run of runs) {
-    const a0 = Date.parse(run.at)
-    const a1 = Date.parse(run.endAt || run.at)
+    let a0 = Date.parse(run.at)
+    let a1 = Date.parse(run.endAt || run.at)
+    if (run.share) {
+      const each = a1 - a0
+      a0 -= (run.share.n - 1) * each
+      a1 = a0 + run.share.of * each
+    }
     if (!Number.isFinite(a0)) continue
     for (const lock of locks) {
       const b0 = Date.parse(lock.queuedAt)
       const b1 = Date.parse(lock.endedAt)
       if (!Number.isFinite(b0) || !Number.isFinite(b1)) continue
       if (!sameTree(run.cwd, lock.dir) || !overlaps(a0, a1 + LOCK_MATCH_SLACK_MS, b0, b1)) continue
+      if (run.share && !namesScript(run.command ?? '', lock.command)) continue
       pairs.push({ run, lock, gap: Math.abs(b0 - a0) })
     }
   }
@@ -363,6 +379,8 @@ export interface RecentGateRun {
   outcome: 'passed' | 'failed' | 'unknown'
   failed: number | null
   wallMs: number | null
+  /** `wallMs` is an even share of a call that ran several gates. */
+  shared: boolean
   lock: { name: string; waitMs: number; heldMs: number | null } | null
   /** Why a lock run has no outcome. */
   note: string
@@ -390,6 +408,7 @@ export function recentGateRuns(runs: readonly GateRun[], allLocks: readonly Lock
       outcome: r.passed === true ? 'passed' : r.passed === false ? 'failed' : 'unknown',
       failed: r.failed,
       wallMs: r.wallMs,
+      shared: !!r.share,
       lock: l ? { name: l.lockName, waitMs: l.waitMs, heldMs: l.heldMs } : null,
       note: '',
     }
@@ -409,6 +428,7 @@ export function recentGateRuns(runs: readonly GateRun[], allLocks: readonly Lock
       outcome: 'unknown',
       failed: null,
       wallMs: l.heldMs,
+      shared: false,
       lock: { name: l.lockName, waitMs: l.waitMs, heldMs: l.heldMs },
       note: 'Not an agent’s run that jTicket could read — no gate run of its sessions matches it in time and directory (a suite run by hand, or a command this codebase’s verification rules don’t classify), so there is no outcome to read.',
     }))

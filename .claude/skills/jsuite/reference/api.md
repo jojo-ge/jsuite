@@ -1316,7 +1316,10 @@ a dismissed one gains sightings and stays dismissed. **Load reading**
   thresholds}`. Runs are the verification runs of the codebase's ledgered
   sessions (transcript first, the digest once it is gone; the codebase's
   verification rules decide the gate); a whole or filtered run is the
-  classifier's word. **Wasted**: the same command again after a pass with
+  classifier's word. One command that runs several gates is a run per gate:
+  `shared: true`, `wallMs` an even share of the command's time (left out of
+  `medianMs` and `p90Ms`), `outcome: unknown` unless the line shows that
+  gate's own exit or summary. **Wasted**: the same command again after a pass with
   no edit between, or a whole test/e2e suite in an auto run's ticket
   session the codebase doesn't require (`requiredInAuto`) — never a rerun
   after a failure. **Late catches**: merge sweeps

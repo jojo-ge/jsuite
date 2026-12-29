@@ -22,6 +22,7 @@ export interface VerificationRun {
   toolUseId: string
   at: string
   wallMs: number | null
+  share?: { n: number; of: number }
   category: VerificationCategory
   rule: string
   runner: string

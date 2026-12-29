@@ -64,11 +64,12 @@ const WHO: Record<string, GateRun['who']> = { implement: 'ticket', research: 'ti
 function toGateRun(r: VerificationRun, sessionId: string, row: SessionRecord, who: GateRun['who'], ticketKey: string, required: ReadonlySet<string>): GateRun {
   const endAt = r.wallMs !== null ? new Date(Date.parse(r.at) + r.wallMs).toISOString() : r.at
   return {
-    id: `${sessionId}/${r.toolUseId}`,
+    id: `${sessionId}/${r.toolUseId}${r.share ? `#${r.share.n}` : ''}`,
     sessionId,
     at: r.at,
     endAt,
     wallMs: r.wallMs,
+    ...(r.share ? { share: r.share } : {}),
     gate: r.category as Gate,
     scope: r.scope,
     command: r.command,

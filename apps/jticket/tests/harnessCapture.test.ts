@@ -209,6 +209,19 @@ describe('capture', () => {
     expect(await wasted(tntRepo({ requiredInAuto: ['bin/test-unit.ts'] }))).toEqual([['./tnt test-be', 'whole-in-auto']])
   })
 
+  it('Gate health reads a line of several gates as a run of each, under an id of its own', async () => {
+    new TranscriptBuilder('several-1', '/tnt')
+      .prompt(later(1), '/jimplement TICK-1 in a worktree')
+      .assistant(later(2), { tools: [{ id: 'g', name: 'Bash', input: { command: './tnt test-unit > a.log 2>&1; ./tnt check --scoped > b.log 2>&1' } }] })
+      .result(later(4), 'g', '')
+      .write(join(dir, '-elsewhere'))
+    const row = sessionRow({ id: 'several-1', role: 'implement', ticketKey: 'TICK-1', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/tnt', cwd: '/tnt', loop: 1, dispatchedAt: later(1) })
+    const { runs } = await gateRunsFor({ repos: [tntRepo()] }, '/tnt', later(0), later(60), [row])
+    expect(runs.map((r) => [r.id, r.gate, r.share?.of, r.passed])).toEqual([['several-1/g#1', 'test', 2, null], ['several-1/g#2', 'guards', 2, true]])
+    // The whole suite in an auto run is seen, though a check follows it.
+    expect(wastedRuns(runs).map((w) => [w.run.gate, w.reason])).toEqual([['test', 'whole-in-auto']])
+  })
+
   it('keeps the required commands that run something, once each', () => {
     expect(cleanRequiredCommands([' ./tnt test-unit ', 'bin/test-unit.ts', 'pnpm test', 'git status', '', 7])).toEqual(['./tnt test-unit', 'pnpm test'])
     expect(cleanRequiredCommands('./tnt test-unit')).toEqual([])

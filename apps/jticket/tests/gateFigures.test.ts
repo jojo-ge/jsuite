@@ -123,6 +123,12 @@ describe('a row per gate', () => {
     expect(gateStats(runs).find((g) => g.gate === 'build')).toMatchObject({ runs: 0, redRate: null, medianMs: null })
   })
 
+  it("adds a shared duration to the minutes, and leaves it out of how long the gate takes", () => {
+    const runs = [run({ wallMs: 60_000 }), run({ wallMs: 600_000, share: { n: 1, of: 2 } })]
+    expect(gateStats(runs).find((g) => g.gate === 'test')).toMatchObject({ runs: 2, totalMinutes: 11, medianMs: 60_000, p90Ms: 60_000 })
+    expect(recentGateRuns(runs, []).map((r) => [r.wallMs, r.shared])).toEqual(expect.arrayContaining([[60_000, false], [600_000, true]]))
+  })
+
   it('carries each gate\'s top causes: cause, failures, sessions, example, last seen', () => {
     const cause = (id: string) => ({ kind: 'lint-rule' as const, id, file: 'a.ts', excerpt: `fired ${id}` })
     const runs = [
@@ -145,6 +151,15 @@ describe('the lock history beside the runs', () => {
     const near = lock({ queuedAt: T(1), endedAt: T(5) })
     const far = lock({ pid: 2, queuedAt: T(-10), endedAt: T(2) })
     expect(matchLockRuns([r], [far, near]).get(r.id)).toBe(near)
+  })
+
+  it('gives a lock to the gate of a several-gate call that it names', () => {
+    // Two gates of one call: the lock is the one's it names, whichever share of the time it falls in.
+    const lint = run({ at: T(0), wallMs: 300_000, gate: 'lint', command: 'pnpm lint', share: { n: 1, of: 2 } })
+    const check = run({ at: T(5), wallMs: 300_000, gate: 'guards', command: './tnt check --scoped > c.log 2>&1', share: { n: 2, of: 2 } })
+    const held = lock({ queuedAt: T(1), endedAt: T(3), command: 'check --scoped' })
+    expect([...matchLockRuns([lint, check], [held]).keys()]).toEqual([check.id])
+    expect(matchLockRuns([lint, check], [{ ...held, command: 'wt-sync' }]).size).toBe(0)
   })
 
   it('matches nothing without overlap, or in another tree', () => {

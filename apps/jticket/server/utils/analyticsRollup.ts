@@ -149,7 +149,7 @@ export interface ConcurrencyView {
   points: ConcurrencyPoint[]
   bucketMs: number
   peak: number
-  /** Median wall time of heavy runs that overlapped another, versus those that ran alone. */
+  /** Median wall time of heavy runs that overlapped another, versus those that ran alone; a run that only shares its call's time was not timed, and is left out. */
   inflation: { overlappedMs: number | null; aloneMs: number | null; overlapped: number; alone: number }
   /** Share of heavy-run time during which another heavy run was also going. */
   overlapShare: number | null
@@ -163,7 +163,7 @@ export interface ConcurrencyView {
  */
 export function concurrencyView(runs: HeavyRun[], buckets = 120): ConcurrencyView {
   const iv = runs
-    .map((r) => ({ a: Date.parse(r.at), b: Date.parse(r.endAt), whole: r.scope === 'whole', ms: r.wallMs ?? 0 }))
+    .map((r) => ({ a: Date.parse(r.at), b: Date.parse(r.endAt), whole: r.scope === 'whole', ms: r.wallMs ?? 0, timed: !r.share }))
     .filter((x) => Number.isFinite(x.a) && Number.isFinite(x.b) && x.b >= x.a)
   if (!iv.length) return { points: [], bucketMs: 0, peak: 0, inflation: { overlappedMs: null, aloneMs: null, overlapped: 0, alone: 0 }, overlapShare: null }
   const start = Math.min(...iv.map((x) => x.a))
@@ -202,7 +202,7 @@ export function concurrencyView(runs: HeavyRun[], buckets = 120): ConcurrencyVie
   let totalMs = 0
   for (const x of iv) {
     const others = iv.filter((y) => y !== x && y.a < x.b && y.b > x.a)
-    ;(others.length ? overlapped : alone).push(x.ms)
+    if (x.timed) (others.length ? overlapped : alone).push(x.ms)
     totalMs += x.b - x.a
     // Time within x during which at least one other run was going.
     const pieces = others.map((y) => [Math.max(x.a, y.a), Math.min(x.b, y.b)] as [number, number]).sort((p, q) => p[0] - q[0])

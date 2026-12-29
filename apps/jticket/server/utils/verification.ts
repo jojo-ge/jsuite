@@ -9,7 +9,7 @@
 // flag means a filtered run; a bare `pnpm test` means the whole suite.
 //
 // A command is a run only when it INVOKES a runner: the compound line is cut
-// into segments (`&&`, `||`, `;`, `|`, newlines), each segment is reduced to
+// into segments (`&&`, `||`, `;`, `|`, `&`, newlines), each segment is reduced to
 // what it actually executes (shell keywords, env assignments, `sudo`/`timeout`
 // wrappers, `docker … exec <service>` and `sh -c "…"` peeled off), and a rule
 // has to match there — at the program word, not somewhere in its arguments.
@@ -19,6 +19,11 @@
 // waits on a run (`until grep -q … sweep.log; do sleep 10; done`, `while pgrep
 // -f bin/check`) is not a run of its own: its wait is added to the run it
 // waits on (`verificationRunsOf`).
+//
+// A line that runs several gates (`./tnt test-unit > a.log; ./tnt check`) is
+// one run per gate. The transcript times the call, not its parts, so they
+// share its time evenly and say so (`share`); each has an outcome only where
+// the line shows it (`readOutcomes`).
 //
 // A codebase's runner wrapper (`./tnt check`, `tnt test-be`, `./jsuite x`)
 // runs `bin/<name>`, so it is matched as that script too.
@@ -49,8 +54,10 @@ export type VerificationScope = 'whole' | 'filtered' | 'unknown'
 export interface VerificationRun {
   toolUseId: string
   at: string
-  /** Wall time the run took (call → result; for a background run, launch → its notice); null when neither landed. */
+  /** Wall time the run took (call → result; for a background run, launch → its notice); null when neither landed. With `share`, an even part of that. */
   wallMs: number | null
+  /** Set when the call ran several gates: this is the nth of them, and its `at` and `wallMs` are an even share of the call's time (with the wait loops on it, `waitedMs`), not a measurement. */
+  share?: { n: number; of: number }
   category: VerificationCategory
   rule: string
   /** Which runner the output or command looked like ('' when unknown). */
@@ -136,6 +143,8 @@ export function namesTarget(ranText: string): boolean {
   return false
 }
 
+/** The harness cut the call short. */
+const CALL_TIMED_OUT = /Command timed out after/
 const TIMEOUT_TEXT = /Command timed out after|\btimed out\b.*\b(after|ms|s)\b|exit code 124\b/i
 
 /** Strip `cd x && ` / `cd x; ` prefixes and env assignments so rules see the verb. */
@@ -423,23 +432,73 @@ function invokes(c: CompiledRule, inv: Invocation): boolean {
   return fires(inv.blank, inv.head) || (!!inv.script && fires(inv.script, inv.family.length))
 }
 
-/**
- * Classify one tool call. Returns null for anything that isn't a Bash call
- * invoking a known runner.
- */
-export function classifyVerification(call: TranscriptToolCall, compiled = compileRules(DEFAULT_VERIFICATION_RULES)): VerificationRun | null {
+/** A gate a line runs: its rule, the command that runs it, and which of the line's parts (`splitShell`) that is. */
+interface Gate {
+  rule: VerificationRule
+  inv: Invocation
+  part: number
+}
+
+/** The gates a line runs, in order. For each command, rule order decides (the specific sit above the general). */
+function gatesOf(parts: ShellPart[], compiled: CompiledRule[]): Gate[] {
+  return parts.flatMap(({ text }, part) =>
+    invocationsOf(text)
+      .filter((inv) => !/\s--help(\s|$)/.test(inv.blank))
+      .flatMap((inv) => {
+        const hit = compiled.find((c) => invokes(c, inv))
+        return hit ? [{ rule: hit.rule, inv, part }] : []
+      }),
+  )
+}
+
+/** One tool call's runs: one per gate its line runs, in order; [] for anything that isn't a Bash call invoking a known runner. */
+export function classifyVerification(call: TranscriptToolCall, compiled = compileRules(DEFAULT_VERIFICATION_RULES)): VerificationRun[] {
+  return launchOf(call, compiled)?.runs ?? []
+}
+
+/** A call that ran gates, kept for the wait loops that come after it. */
+interface Launch {
+  call: TranscriptToolCall
+  parts: ShellPart[]
+  gates: Gate[]
+  /** One per gate, in the same order. */
+  runs: VerificationRun[]
+  /** The files each gate writes its output to, in the same order. */
+  files: string[][]
+}
+
+function launchOf(call: TranscriptToolCall, compiled: CompiledRule[]): Launch | null {
   if (call.name !== 'Bash') return null
   const command = typeof call.input.command === 'string' ? call.input.command : ''
-  if (!command) return null
-  if (isWaitLoop(command)) return null
+  if (!command || isWaitLoop(command)) return null
+  const parts = splitShell(command)
+  const gates = gatesOf(parts, compiled)
+  if (!gates.length) return null
+  const files = filesOf(parts, gates)
+  if (gates.length === 1) return { call, parts, gates, files, runs: [runOf(call, command, gates[0]!.rule, gates[0]!.inv)] }
 
-  // Rule order decides (the specific sit above the general); within a rule, the first command that invokes it.
-  const invocations = commandInvocations(command).filter((i) => !/\s--help(\s|$)/.test(i.blank))
-  for (const c of compiled) {
-    const inv = invocations.find((i) => invokes(c, i))
-    if (inv) return runOf(call, command, c.rule, inv)
-  }
-  return null
+  // The call's result is the whole line's, so each run starts from the command alone…
+  const silent = { ...call, resultText: '', resultAt: '', isError: false, exitCode: null }
+  const runs = gates.map((g, i) => {
+    // Gates inside one `sh -c "…"` share a part: there the command is the gate's own.
+    const alone = gates.filter((x) => x.part === g.part).length === 1
+    return { ...runOf(silent, command, g.rule, alone ? g.inv : { ...g.inv, segment: g.inv.text }), share: { n: i + 1, of: gates.length } }
+  })
+  const launch = { call, parts, gates, files, runs }
+  shareTime(launch, call.durationMs)
+  // …and takes from the output and the exit what is shown to be its own.
+  const code = call.background ? (call.exitCode ?? null) : CALL_TIMED_OUT.test(call.resultText) ? 'cut' : call.resultAt ? Number(call.isError) : null
+  readOutcomes(launch, call.resultText, code, printedBy(parts, gates, files))
+  return launch
+}
+
+/** Split a call's time evenly between its gates, one after another: together they are the call's, whatever each really took. */
+function shareTime({ call, runs }: Launch, total: number | null) {
+  const each = total === null ? 0 : Math.floor(total / runs.length)
+  runs.forEach((run, i) => {
+    run.at = total === null ? call.at : new Date(Date.parse(call.at) + i * each).toISOString()
+    run.wallMs = total === null ? null : i === runs.length - 1 ? total - i * each : each
+  })
 }
 
 function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule, ran: Invocation | null): VerificationRun {
@@ -460,7 +519,7 @@ function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule
 
   let scope: VerificationScope = FILTER_FLAGS.test(ranText) || PATH_ARG.test(ranText) || namesTarget(ranText) ? 'filtered' : 'whole'
   // The output outranks the command: a "whole" run that touched one file was filtered.
-  if (scope === 'whole' && summary.files !== null && summary.files <= 1 && (rule.category === 'test' || rule.category === 'e2e')) scope = 'filtered'
+  if (scope === 'whole' && ranOneFile(rule.category, summary)) scope = 'filtered'
 
   const finalPassed = errored && passed === null ? false : passed
   return {
@@ -485,6 +544,8 @@ function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule
   }
 }
 
+const ranOneFile = (category: VerificationCategory, summary: RunnerSummary) => summary.files !== null && summary.files <= 1 && (category === 'test' || category === 'e2e')
+
 /**
  * Whether a line's exit is its run's: nothing after the run but `&&`, or the
  * line hands it on (`rc=$?; …; exit $rc`). After `./tnt check > log; echo
@@ -495,6 +556,243 @@ function exitIsRunsOwn(command: string, segment: string): boolean {
   if (/^exit\s+"?\$/.test(parts.at(-1)?.text ?? '')) return true
   const at = parts.findLastIndex((p) => p.text === segment)
   return parts.slice(Math.max(at, 0), -1).every((p) => p.then === '&&')
+}
+
+// ── What a line of several gates shows of each ──────────────────────────────
+
+/** Whose exit a status (`$?`) is: 0 says every gate in it passed; anything else that one failed — its one gate, when nothing else in the chain could have (`clean`). */
+interface Exit {
+  gates: number[]
+  clean: boolean
+}
+const NO_GATE: Exit = { gates: [], clean: true }
+const UNKNOWN_EXIT: Exit = { gates: [], clean: false }
+
+/** An `echo "unit $?"`: what its line of output looks like (a group per status it prints), and whose exits those are. */
+interface EchoedExit {
+  pattern: string
+  exits: Exit[]
+}
+
+/** Commands whose own failure isn't a reason for a chain's red exit. */
+const QUIET_COMMANDS = new Set(['cd', 'echo', 'printf', 'export', 'source', '.', 'mkdir', 'true', ':', 'sleep'])
+
+/**
+ * Follow `$?` through a line: which gates' exits it prints, and whose exit
+ * the line's own is. Knows `&&` chains, pipes (the last command's exit),
+ * `rc=$?`, a job's `p=$!` … `wait $p`, `exit $rc` and `sh -c "…"`. Whatever
+ * may not have run, or may have ended the line early, is unknown.
+ */
+function traceExits(parts: ShellPart[], gates: Gate[]): { echoed: EchoedExit[]; last: Exit } {
+  const echoed: EchoedExit[] = []
+  const vars = new Map<string, Exit>()
+  const jobs = new Map<string, Exit>()
+  /** The groups still open; true for one that may not run (`a && (…`, a function's body). */
+  const groups: boolean[] = []
+  let status = NO_GATE
+  let job = UNKNOWN_EXIT
+  /** The line may end before its last command: an `exit` on the way, or `set -e`. */
+  let mayStop = false
+  let prev = ''
+  // What the chain before a pipeline already holds.
+  let base = NO_GATE
+  const named = (word: string) => /^\$\{?(\w+)\}?$/.exec(word)?.[1] ?? ''
+  const valueOf = (word: string): Exit | null => (/^\$(?:\?|\{\?\})$/.test(word) ? status : vars.get(named(word)) ?? null)
+
+  parts.forEach(({ text, then }, part) => {
+    const mine = gates.flatMap((g, i) => (g.part === part ? [i] : []))
+    const chained = prev === '&&' || prev === '||'
+    // `(cmd`, `{ cmd`, `do cmd` … `cmd)`: the group is not the command's.
+    const opened = /^(?:(?:do|then|else)\s+|[\w-]+\s*\(\)\s*(?=\{)|[{(]\s*)+/.exec(text)?.[0] ?? ''
+    const closed = /(?:\s*\)|(?:^|\s+)\}(?:\s*\d*>.*)?)+$/.exec(text.slice(opened.length))?.[0] ?? ''
+    const words = shellWords(text.slice(opened.length, text.length - closed.length))
+    const opens = opened.replace(/\(\)/g, '').replace(/[^{(]/g, '').length
+    const closes = closed.replace(/>.*/, '').replace(/[^})]/g, '').length
+    for (let i = closes; i < opens; i++) groups.push(chained || /\(\)/.test(opened))
+
+    if (/^(?:local|export|declare|typeset)$/.test(words[0] ?? '')) words.shift()
+    const first = words[0] ?? ''
+    const sets = words.map((w) => /^([A-Za-z_]\w*)=(.*)$/.exec(w))
+    let own: Exit = QUIET_COMMANDS.has(first) ? NO_GATE : UNKNOWN_EXIT
+    if (mine.length) {
+      // A gate that is a condition doesn't hand its exit on.
+      own = /^(?:if|elif|while|until|!)$/.test(first) ? UNKNOWN_EXIT : exitInside(words, gates, mine)
+    } else if (!first) {
+      // Only a group's closer: its exit is that of what it closes.
+      own = status
+    } else if (sets.every(Boolean)) {
+      for (const [, name, value] of sets as RegExpExecArray[]) {
+        // `a || rc=$?` sets it only when `a` failed.
+        vars.set(name!, (!chained && valueOf(unquote(value!))) || UNKNOWN_EXIT)
+        if (value === '$!') jobs.set(name!, job)
+      }
+      own = NO_GATE
+    } else if (first === 'echo') {
+      const line = echoedExit(words.slice(1), valueOf)
+      if (line) echoed.push(line)
+    } else if (first === 'wait') {
+      const target = unquote(words.at(-1)!)
+      own = words.length === 1 ? NO_GATE : target === '$!' ? job : jobs.get(named(target)) ?? UNKNOWN_EXIT
+    } else if (first === 'exit') {
+      own = words[1] ? valueOf(unquote(words[1])) ?? UNKNOWN_EXIT : status
+      if (part < parts.length - 1) mayStop = true
+    } else if (first === 'set') {
+      if (/^-\w*e/.test(words[1] ?? '')) mayStop = true
+      own = NO_GATE
+    } else if (/^(?:fi|esac|done)$/.test(first)) {
+      // What was set in there may not have been, or only the last time round.
+      vars.clear()
+    }
+
+    if (prev !== '|') base = prev === '&&' ? status : NO_GATE
+    if (then !== '|') {
+      let held = prev === '||' ? UNKNOWN_EXIT : { gates: [...base.gates, ...own.gates], clean: base.clean && own.clean }
+      for (let i = opens; i < closes; i++) if (groups.pop()) held = UNKNOWN_EXIT
+      if (then === '&') job = held
+      status = then === '&' ? NO_GATE : held
+    }
+    prev = then
+  })
+  return { echoed, last: mayStop ? { ...status, clean: false } : status }
+}
+
+/** Whose exit a command that runs gates has: its one gate's, or for `sh -c "…"` that of the string's last command. */
+function exitInside(words: string[], gates: Gate[], mine: number[]): Exit {
+  const shell = words.findIndex((w) => SHELLS.has(w))
+  const flag = shell < 0 ? -1 : words.findIndex((w, i) => i > shell && /^-[a-z]*c$/.test(w))
+  if (flag < 0 || words[flag + 1] === undefined) return mine.length === 1 ? { gates: mine, clean: true } : UNKNOWN_EXIT
+  const inner = splitShell(unquote(words[flag + 1]!))
+  const { last } = traceExits(inner, mine.map((i) => ({ ...gates[i]!, part: inner.findIndex((p) => invocationsOf(p.text).some((x) => x.text === gates[i]!.inv.text)) })))
+  return { ...last, gates: last.gates.map((i) => mine[i]!) }
+}
+
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** The line an `echo` prints, as a pattern; null when it names no status, or has no word of its own to be told by. */
+function echoedExit(args: string[], valueOf: (word: string) => Exit | null): EchoedExit | null {
+  const exits: Exit[] = []
+  let literal = ''
+  let open = false
+  const words: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!
+    if (REDIRECT.test(w)) {
+      if (/^(?:\d*|&)(?:>>?|<)$/.test(w)) i++
+      continue
+    }
+    if (!words.length && /^-[neE]+$/.test(w)) continue
+    if (/^'.*'$/.test(w)) {
+      words.push(escapeRe(unquote(w)))
+      literal += unquote(w)
+      continue
+    }
+    const said = /^".*"$/.test(w) ? unquote(w) : w.replace(/["']/g, '')
+    let out = ''
+    let at = 0
+    for (const m of said.matchAll(/\$\?|\$\{[^}]*\}|\$\([^)]*\)?|\$\w+|`[^`]*`/g)) {
+      const before = said.slice(at, m.index)
+      literal += before
+      out += escapeRe(before)
+      const exit = valueOf(m[0])
+      if (exit) exits.push(exit)
+      else open = true
+      out += exit ? String.raw`(\d{1,3})` : '.*?'
+      at = m.index + m[0].length
+    }
+    literal += said.slice(at)
+    words.push(out + escapeRe(said.slice(at)))
+  }
+  // `echo "$f $?"` has no word of its own to be told by.
+  if (!exits.length || (open && !/[A-Za-z]/.test(literal))) return null
+  return { pattern: words.join(' ').replace(/ +/g, '[ \\t]+'), exits }
+}
+
+/** Which gates can print what: a codebase's check may run any of the others. */
+const PRINTED_BY: Record<'tests' | 'lint' | 'types', VerificationCategory[]> = {
+  tests: ['test', 'e2e', 'guards'],
+  lint: ['lint', 'guards'],
+  types: ['typecheck', 'build', 'guards'],
+}
+const CAUSE_OF = { 'test-file': 'tests', 'lint-rule': 'lint', 'type-error': 'types' } as const
+
+/**
+ * Fill in what some output shows of the runs of a several-gate line: the exits
+ * it echoes (`echo "unit $?"`), the line's own exit (`code`; null = unknown),
+ * and runners' summaries, when there is one for each time a gate that prints
+ * that kind was printed (`printed`, in order). A run none of it speaks for
+ * keeps `passed: null`.
+ */
+function readOutcomes({ parts, gates, runs }: Launch, output: string, code: number | 'cut' | null, printed: number[]) {
+  const settle = (exit: Exit, status: number) => {
+    if (status === 0) for (const g of exit.gates) runs[g]!.passed ??= true
+    else if (exit.clean && exit.gates.length === 1) {
+      const run = runs[exit.gates[0]!]!
+      run.passed = false
+      if (status === 124) run.timedOut = true
+    }
+  }
+  const { echoed, last } = traceExits(parts, gates)
+  const sideBySide = parts.some((p) => p.then === '&')
+  const repeats = parts.some((p) => /^(?:for|while|until)\s|^[\w-]+\s*\(\)/.test(p.text))
+  for (const pattern of new Set(echoed.map((e) => e.pattern))) {
+    const echoes = echoed.filter((e) => e.pattern === pattern)
+    const shown = [...output.matchAll(new RegExp(`^${pattern}[ \\t]*$`, 'gm'))]
+    // One echo in a loop prints a line each time round. Otherwise, with a line more or less, or jobs that say the same, they can't be told apart.
+    const loop = repeats && echoes.length === 1 && /[A-Za-z]/.test(pattern.replace(/\\[td]/g, ''))
+    if (!loop && (shown.length !== echoes.length || (sideBySide && echoes.length > 1))) continue
+    shown.forEach((line, i) => (loop ? echoes[0]! : echoes[i]!).exits.forEach((exit, n) => settle(exit, parseInt(line[n + 1]!, 10))))
+  }
+  if (code === 'cut') {
+    // The last gate was running when every gate before it is known to have ended, and nothing after it could have been.
+    const cut = runs.at(-1)!
+    const after = parts.slice(gates.at(-1)!.part + 1)
+    const lastToRun = !sideBySide && after.every((p) => !/^sleep\b/.test(p.text) && !invocationsOf(p.text).length)
+    if (lastToRun && runs.every((r) => (r === cut) === (r.passed === null))) Object.assign(cut, { passed: false, timedOut: true })
+  } else if (code !== null) settle(last, code)
+
+  const summaries = runnerSummaries(output)
+  for (const [kind, categories] of Object.entries(PRINTED_BY)) {
+    const found = summaries.filter((x) => x.kind === kind)
+    const printers = printed.map((i) => runs[i]!).filter((r) => categories.includes(r.category))
+    // A check may run several suites, or none: with another gate's beside it, its summaries can't be told from that one's.
+    if (found.length !== printers.length || (new Set(printers).size > 1 && printers.some((r) => r.category === 'guards'))) continue
+    printers.forEach((run, i) => takeSummary(run, found[i]!.summary))
+  }
+  for (const cause of gateCausesOf(output)) {
+    const suspects = runs.filter((r) => r.passed !== true && PRINTED_BY[CAUSE_OF[cause.kind]].includes(r.category))
+    if (suspects.length === 1 && suspects[0]!.passed === false) (suspects[0]!.causes ??= []).push(cause)
+  }
+}
+
+/** Commands that name a file without printing it. */
+const SILENT_READERS = /^(?:(?:do|then|else)\s+|[{(]\s*)*(?:echo|printf|tee|rm|touch|until|while|if|!|\[|test)(?:\s|$)|\bgrep\s+(?:-\w+\s+)*-\w*[qc]/
+
+/**
+ * Which gates' output a line prints, in order, by index: each gate that
+ * doesn't send it to a file, and each gate's log where a later command reads
+ * it. [] when jobs run side by side, whose output comes in any order.
+ */
+function printedBy(parts: ShellPart[], gates: Gate[], files: string[][]): number[] {
+  if (parts.some((p) => p.then === '&')) return []
+  return parts.flatMap(({ text, then }, part) => {
+    const mine = gates.flatMap((g, i) => (g.part === part ? [i] : []))
+    if (mine.length) return mine.filter(() => !shellWords(text).some((w) => /^[1&]?>>?(?!&)/.test(w)) && !(then === '|' && /^tee\s[^|]*>/.test(parts[part + 1]?.text ?? '')))
+    if (SILENT_READERS.test(text)) return []
+    const written = new Set(outputFiles([text]))
+    return shellWords(text).map((w) => baseName(unquote(w)).replace(/\)+$/, '')).filter((w) => !written.has(w)).flatMap((w) => files.flatMap((fs, i) => (fs.includes(w) ? [i] : [])))
+  })
+}
+
+/** A run's own summary. Its exit stands where the two differ; a red summary under a green exit is somebody else's. */
+function takeSummary(run: VerificationRun, summary: RunnerSummary) {
+  if (run.passed === true && summary.failed) return
+  run.runner = summary.runner || run.runner
+  run.files = summary.files
+  run.tests = summary.tests
+  run.failed = summary.failed
+  run.reportedMs = summary.durationMs
+  if (summary.failed !== null) run.passed ??= summary.failed === 0
+  if (run.scope === 'whole' && ranOneFile(run.category, summary)) run.scope = 'filtered'
 }
 
 // ── Wait loops ──────────────────────────────────────────────────────────────
@@ -508,11 +806,10 @@ export function isWaitLoop(command: string): boolean {
 const LOG_WORD = /^[\w@./~$-]*[\w-]\.(?:log|out|txt|output)$/
 const baseName = (p: string) => p.replace(/^.*\//, '')
 
-/** The files a run writes its output to: its redirects and `tee`s, and the output file a background call was given. */
-function outputFiles(call: TranscriptToolCall): string[] {
-  const command = typeof call.input.command === 'string' ? call.input.command : ''
+/** The files shell segments write their output to: redirects and `tee`s. */
+function outputFiles(segments: string[]): string[] {
   const out: string[] = []
-  for (const seg of shellSegments(command)) {
+  for (const seg of segments) {
     const words = shellWords(seg).map(unquote)
     for (let i = 0; i < words.length; i++) {
       const w = words[i]!
@@ -525,10 +822,21 @@ function outputFiles(call: TranscriptToolCall): string[] {
       }
     }
   }
-  const bg = /Output is being written to:\s*(\S+)/.exec(call.resultText)
-  if (bg) out.push(bg[1]!)
-  return out.filter((f) => f && f !== '/dev/null').map(baseName)
+  return out.filter((f) => f && f !== '/dev/null').map((f) => baseName(f).replace(/\)+$/, ''))
 }
+
+/** The files each gate of a line writes: for one of several, its own part's and the pipeline's it feeds. */
+function filesOf(parts: ShellPart[], gates: Gate[]): string[][] {
+  if (gates.length === 1) return [outputFiles(parts.map((p) => p.text))]
+  return gates.map(({ part }) => {
+    let end = part
+    while (parts[end]!.then === '|' && end < parts.length - 1) end++
+    return outputFiles(parts.slice(part, end + 1).map((p) => p.text))
+  })
+}
+
+/** The file a background call's own output goes to ('' when it has none). */
+const taskFile = (call: TranscriptToolCall) => baseName(/Output is being written to:\s*(\S+)/.exec(call.resultText)?.[1] ?? '')
 
 /** What a wait loop polls: the log files it reads, and the commands its `pgrep -f` / `ps | grep` patterns name. */
 function waitTargets(command: string): { files: string[]; patterns: string[] } {
@@ -558,26 +866,30 @@ function waitTargets(command: string): { files: string[]; patterns: string[] } {
  * a backgrounded run never printed (counts, pass/fail). `folded` holds the
  * wait loops' call ids.
  */
-export function verificationRunsOf(calls: TranscriptToolCall[], compiled = compileRules(DEFAULT_VERIFICATION_RULES)): { runs: VerificationRun[]; byCall: Map<string, VerificationRun>; folded: Set<string> } {
+export function verificationRunsOf(calls: TranscriptToolCall[], compiled = compileRules(DEFAULT_VERIFICATION_RULES)): { runs: VerificationRun[]; byCall: Map<string, VerificationRun[]>; folded: Set<string> } {
   const runs: VerificationRun[] = []
-  const byCall = new Map<string, VerificationRun>()
+  const byCall = new Map<string, VerificationRun[]>()
   const folded = new Set<string>()
-  const written: { run: VerificationRun; files: string[] }[] = []
+  // Every run so far, by the call that launched it (a run made from its wait loop has no gates of its own to read).
+  const launches: { launch: Launch; task: string }[] = []
   for (const call of calls) {
     if (call.name !== 'Bash') continue
     const command = typeof call.input.command === 'string' ? call.input.command : ''
     if (!command) continue
     if (!isWaitLoop(command)) {
-      const run = classifyVerification(call, compiled)
-      if (run) {
-        runs.push(run)
-        byCall.set(call.id, run)
-        written.push({ run, files: outputFiles(call) })
+      const launch = launchOf(call, compiled)
+      if (launch) {
+        runs.push(...launch.runs)
+        byCall.set(call.id, launch.runs)
+        launches.push({ launch, task: taskFile(call) })
       }
       continue
     }
     const { files, patterns } = waitTargets(command)
-    let target = [...written].reverse().find((w) => w.files.some((f) => files.includes(f)))?.run
+    const polled = launches.findLast((l) => (l.task && files.includes(l.task)) || l.launch.files.some((fs) => fs.some((f) => files.includes(f))))
+    // The gates of the line whose logs the loop reads: none of them when it reads the call's own output, which is every gate's.
+    const read = polled ? polled.launch.runs.filter((_, i) => polled.launch.files[i]!.some((f) => files.includes(f))) : []
+    let target = read.at(-1) ?? polled?.launch.runs.at(-1)
     let named: { rule: VerificationRule; inv: Invocation } | null = null
     if (!target) {
       for (const pat of patterns) {
@@ -592,23 +904,31 @@ export function verificationRunsOf(calls: TranscriptToolCall[], compiled = compi
     }
     if (target) {
       const w = call.durationMs ?? 0
+      const { launch } = launches.find((l) => l.launch.runs.includes(target!))!
+      const several = launch.runs.length > 1
       target.waitedMs += w
       // A background run's time already spans the wait, up to its notice; without one it ran at least until the loop let go.
-      if (target.background) target.wallMs = Math.max(target.wallMs ?? 0, Date.parse(call.resultAt) - Date.parse(target.at) || 0)
-      else target.wallMs = (target.wallMs ?? 0) + w
-      absorbOutput(target, call)
+      if (!target.background) target.wallMs = (target.wallMs ?? 0) + w
+      else if (!several || launch.call.durationMs === null) shareTime(launch, Math.max(spanOf(launch), Date.parse(call.resultAt) - Date.parse(launch.call.at) || 0))
+      // The call's own output holds what its line printed; otherwise it is the logs the loop's line reads.
+      if (several) readOutcomes(launch, call.resultText, null, polled && files.includes(polled.task) ? printedBy(launch.parts, launch.gates, launch.files) : printedBy(splitShell(command), [], launch.files))
+      if (!several || (read.length === 1 && target.passed === null)) absorbOutput(target, call)
       folded.add(call.id)
-      byCall.set(call.id, target)
+      byCall.set(call.id, [target])
     } else if (named) {
       const run = runOf(call, named.inv.text, named.rule, named.inv)
       run.waitedMs = call.durationMs ?? 0
       runs.push(run)
+      launches.push({ launch: { call, parts: [], gates: [], files: [], runs: [run] }, task: '' })
       folded.add(call.id)
-      byCall.set(call.id, run)
+      byCall.set(call.id, [run])
     }
   }
   return { runs, byCall, folded }
 }
+
+/** The time a launch's runs have between them so far. */
+const spanOf = ({ runs }: Launch) => runs.reduce((n, r) => n + (r.wallMs ?? 0), 0)
 
 /** A wait loop that tails the log hands back the runner's summary the backgrounded launch never saw. */
 function absorbOutput(run: VerificationRun, loop: TranscriptToolCall) {
@@ -699,6 +1019,25 @@ export function parseRunnerOutput(out: string): RunnerSummary {
   return none
 }
 
+/** Where each runner's summary starts — or, for one whose counts come before its last line (`upTo`), ends — and what kind of gate prints it. */
+const SUMMARY_LINES: { kind: keyof typeof PRINTED_BY; re: RegExp; upTo?: boolean }[] = [
+  { kind: 'tests', re: /Test Files\s+[^\n(]*\(\d+\)/g },
+  { kind: 'tests', re: /Test Suites:[^\n]*\d+ total/g },
+  { kind: 'tests', re: /\d+ passed \([\d.]+(?:ms|s|m)\)/g, upTo: true },
+  { kind: 'tests', re: /=+\s*[^\n=]*?\b(?:passed|failed|errors?)\b[^\n=]*?\s+in\s+[\d.]+s/g, upTo: true },
+  { kind: 'lint', re: /✖ \d+ problems? \(\d+ errors?/g },
+  { kind: 'types', re: /Found \d+ errors?/g },
+]
+
+/** Every runner summary in an output that several gates may have written to, in order. */
+function runnerSummaries(output: string): { kind: keyof typeof PRINTED_BY; summary: RunnerSummary }[] {
+  const marks = SUMMARY_LINES.flatMap(({ kind, re, upTo }) => [...output.matchAll(re)].map((m) => ({ kind, upTo, from: m.index, to: m.index + m[0].length }))).sort((a, b) => a.from - b.from)
+  return marks.flatMap(({ kind, upTo, from, to }, i) => {
+    const summary = parseRunnerOutput(upTo ? output.slice(marks[i - 1]?.to ?? 0, to) : output.slice(from, marks[i + 1]?.from))
+    return summary.runner ? [{ kind, summary }] : []
+  })
+}
+
 function runnerFromCommand(verb: string): string {
   const m = /\b(vitest|jest|pytest|playwright|cypress|eslint|biome|ruff|prettier|tsc|vue-tsc|mypy|pyright|cargo|go)\b/.exec(verb)
   if (m) return m[1]!
@@ -708,19 +1047,24 @@ function runnerFromCommand(verb: string): string {
   return script ? script[1]! : ''
 }
 
-/** Split a shell line at `&&`, `||`, `;`, `|` and newlines outside quotes (a `;` inside a sed script or a `-c "…"` string stays put). */
+/** Split a shell line at `&&`, `||`, `;`, `|`, `&` and newlines outside quotes (a `;` inside a sed script or a `-c "…"` string stays put). */
 export function shellSegments(command: string): string[] {
   return splitShell(command).map((p) => p.text)
 }
 
-/** The segments, each with the operator that follows it ('' after the last). */
-function splitShell(command: string): { text: string; then: string }[] {
+/** A segment, with the operator that follows it ('' after the last). */
+interface ShellPart {
+  text: string
+  then: string
+}
+
+function splitShell(command: string): ShellPart[] {
   // Heredoc bodies are data, not commands: cut each one (from its `<<WORD`
   // line's end to the terminator line) and join backslash-newline continuations.
   command = command
     .replace(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, (m) => m.slice(0, m.indexOf('\n')))
     .replace(/\\\r?\n/g, ' ')
-  const out: { text: string; then: string }[] = []
+  const out: ShellPart[] = []
   let cur = ''
   let q: '"' | "'" | '' = ''
   for (let i = 0; i < command.length; i++) {
@@ -740,7 +1084,8 @@ function splitShell(command: string): { text: string; then: string }[] {
       out.push({ text: cur, then: ch + ch })
       cur = ''
       i++
-    } else if (ch === ';' || ch === '|' || ch === '\n') {
+      // A `&` alone sends what is before it to the background; in `2>&1`, `&>f` and `<&3` it is the redirect's.
+    } else if (ch === ';' || ch === '|' || ch === '\n' || (ch === '&' && !/[<>]/.test(command[i - 1] ?? '') && command[i + 1] !== '>')) {
       out.push({ text: cur, then: ch })
       cur = ''
     } else cur += ch
@@ -757,10 +1102,12 @@ function splitShell(command: string): { text: string; then: string }[] {
  */
 export function focusCommand(command: string, runner = ''): string {
   const segments = shellSegments(command)
-    .map((seg) => seg.replace(/^(?:do|then|else|\{)\s+/, '').replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, '').trim())
+    .map((seg) => seg.replace(/^(?:(?:do|then|else|\{)\s+|\(+\s*)/, '').replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, '').trim())
+    // `cmd)`: the closer of a group that was opened before it.
+    .map((seg) => (seg.split(')').length > seg.split('(').length ? seg.replace(/\s*\)$/, '') : seg))
     .filter((seg) => seg && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(seg) && !/^cd\s/.test(seg) && !/^(?:export|set|true|rm|mkdir|sleep|echo|cat|ls|tail|head|grep|sed|awk|wait|kill|pkill|test|\[)\b/.test(seg))
   if (!segments.length) return command.replace(/\s+/g, ' ').trim().slice(0, 120)
-  const named = runner ? segments.find((seg) => new RegExp(`\\b${runner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(seg)) : undefined
+  const named = runner ? segments.find((seg) => new RegExp(`\\b${escapeRe(runner)}\\b`, 'i').test(seg)) : undefined
   const toolish = named ?? segments.find((seg) => /\b(?:vitest|jest|mocha|pytest|playwright|cypress|eslint|biome|ruff|tsc|vue-tsc|nuxi|mypy|pyright|cargo|go|make|npm|pnpm|yarn|bun|npx|docker|python3?|node|rake|bundle|gradle|mvn)\b/.test(seg))
   const pick = toolish ?? segments.reduce((a, b) => (b.length > a.length ? b : a))
   return pick.slice(0, 120)

@@ -222,7 +222,7 @@ export function frictionOf(t: TranscriptSession, rules: VerificationRule[] = DEF
   const { byCall } = verificationRunsOf(t.toolCalls, compiled)
   for (const call of t.toolCalls) {
     if (!call.resultAt && !call.background) unfinishedCalls++
-    const verification = byCall.get(call.id) ?? null
+    const verification = byCall.has(call.id)
     if (EDIT_TOOLS.has(call.name)) edited = true
     if (call.name === 'Read') {
       readCalls++

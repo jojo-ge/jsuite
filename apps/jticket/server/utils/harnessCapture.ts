@@ -55,7 +55,7 @@ const runFile = (runId: string) => appDataFile('jticket', 'harness', 'runs', `${
 // ── Session digests ─────────────────────────────────────────────────────────
 
 /** Bumped when what a digest holds changes — an older digest is frozen again while its transcript is still there. */
-export const DIGEST_VERSION = 5
+export const DIGEST_VERSION = 6
 
 export interface SessionDigest {
   version: number

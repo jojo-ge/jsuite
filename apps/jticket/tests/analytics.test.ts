@@ -175,6 +175,8 @@ describe('rollup helpers', () => {
     expect(v.inflation).toEqual({ overlappedMs: 100_000, aloneMs: 30_000, overlapped: 2, alone: 1 })
     expect(v.overlapShare).toBeCloseTo(100 / 230, 6)
     expect(concurrencyView([]).points).toEqual([])
+    // A share of a several-gate call's time is not how long a run took.
+    expect(concurrencyView([run(1000, 30), { ...run(2000, 500), share: { n: 1, of: 2 } }]).inflation).toMatchObject({ aloneMs: 30_000, alone: 1 })
     // Many short runs that never overlap all land in one long bucket: the
     // bucket's figure is the true peak in flight (1), not how many touched it.
     const serial = Array.from({ length: 40 }, (_, i) => run(i * 5, 2))
