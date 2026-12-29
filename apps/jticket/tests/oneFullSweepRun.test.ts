@@ -29,6 +29,8 @@ const sim = {
   asked: new Map<string, Array<{ key: string; file?: string }>>(),
   /** Sweeps (by number, from 1) that report red, with the fix ticket they file. */
   red: {} as Record<number, string>,
+  /** Full sweeps report `skipped`: the codebase's gate can't run here. */
+  noGate: false,
   /** Called before each tick. */
   before: null as null | ((id: string) => void),
   sweeps: [] as Sweep[],
@@ -95,7 +97,7 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
-  Object.assign(sim, { tip: 0, base: 'sha-base', reviews: [], asked: new Map(), red: {}, before: null, sweeps: [], shipped: [] })
+  Object.assign(sim, { tip: 0, base: 'sha-base', reviews: [], asked: new Map(), red: {}, noGate: false, before: null, sweeps: [], shipped: [] })
   vi.setSystemTime(T0)
 })
 
@@ -153,7 +155,8 @@ async function answer(id: string) {
     if (prs.length) sim.tip += 1
     sim.sweeps.push({ level: a.mergeVerify, phase: a.phase, gate: a.gateSweep, prs, tip: tipSha() })
     edit((store) => {
-      const verify = red ? { status: 'red', summary: 'be: 1 failed', tickets: [red], failed: ['be'] } : { status: 'green', summary: 'ok' }
+      const ran = red ? { status: 'red', summary: 'be: 1 failed', tickets: [red], failed: ['be'] } : { status: 'green', summary: 'ok' }
+      const verify = sim.noGate && a.mergeVerify === 'full' ? { status: 'skipped', summary: 'docker down' } : ran
       engine.recordMergeReport(store.projects[0]!, { unmerged: [], verify }, tipSha())
     })
   } else if (job === 'slice report') {
@@ -353,5 +356,57 @@ describe('a plain loop round', () => {
     sim.red = { 1: 'T-20' }
     expect(await walk(seed(null, ['T-1']))).toEqual(['light', 'full'])
     expectOneFullSweepOnTheShippedTip()
+  })
+})
+
+describe('a plain loop whose gate sweep cannot run its check', () => {
+  beforeEach(() => void (sim.noGate = true))
+  const gateSweeps = () => sim.sweeps.filter((s) => s.gate)
+
+  /** The run turned itself off, its push refused for want of a full gate. */
+  function expectEndedUnshipped(id: string) {
+    expect(auto(id)).toMatchObject({ enabled: false, paused: null })
+    expect(sim.shipped).toEqual([{ tip: tipSha(), blocker: expect.any(String) }])
+  }
+
+  it('a one-loop run sends it once, then ends with its push refused', async () => {
+    const id = seed(null, ['T-1'], { once: true })
+    expect(await walk(id)).toEqual(['light', 'full'])
+    expect(gateSweeps()).toHaveLength(1)
+    expectEndedUnshipped(id)
+  })
+
+  it('a build whose base does not resolve does the same', async () => {
+    sim.base = null
+    const id = seed(null, ['T-1'])
+    expect(await walk(id)).toEqual(['light', 'full'])
+    expect(gateSweeps()).toHaveLength(1)
+    expectEndedUnshipped(id)
+  })
+
+  it('the jButton pressed again after a refused push tries the gate once more, and ends', async () => {
+    const id = seed(null, ['T-1'])
+    // The loop's own gate sweep, then the final review's at its end.
+    expect(await walk(id)).toEqual(['light', 'full', 'full'])
+    expectEndedUnshipped(id)
+    Object.assign(sim, { sweeps: [], shipped: [] })
+    offThenJButton(id)
+    expect(await walk(id)).toEqual(['full'])
+    expect(gateSweeps()).toHaveLength(1)
+    expectEndedUnshipped(id)
+  })
+
+  it('a later loop of the run that merges work gets a gate sweep of its own', async () => {
+    sim.base = null
+    const id = seed(null, ['T-1'])
+    // Filed between the loops; by then the gate can run again.
+    sim.before = () => {
+      if (sim.sweeps.length !== 2 || auto(id).phase !== 'idle' || !sim.noGate) return
+      sim.noGate = false
+      edit((store) => void store.tickets.push(ticket('T-2')))
+    }
+    expect(await walk(id)).toEqual(['light', 'full', 'light', 'full'])
+    expect(gateSweeps()).toHaveLength(2)
+    expect(sim.shipped).toEqual([{ tip: sim.sweeps.at(-1)!.tip, blocker: null }])
   })
 })

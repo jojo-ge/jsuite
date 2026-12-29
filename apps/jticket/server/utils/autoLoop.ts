@@ -509,6 +509,8 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
           stopRequested: auto.stopRequested || auto.once,
           once: false,
           only: [],
+          // This loop lands work of its own: its tip may owe a gate sweep again.
+          endSweep: false,
           fixTickets: [],
           dispatched: {},
           agents: {},

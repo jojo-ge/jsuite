@@ -660,9 +660,14 @@ export interface AutoLoop {
    * from there. Every "next step" after it (the sweep, or a red tip's fixes)
    * goes back between steps without moving the cursor (`gateSwept`), where
    * the run ends; owesGateSweep is false from then on, so it never goes out
-   * twice — even when its check could not run. Never cleared within a run.
+   * twice — even when its check could not run. Cleared within
+   * a plan's run only when the stop is taken back (gateSwept).
    * A plain loop or a final review ending on an owed tip sets it the same way
-   * (loopOwesGate); the next loop starts without it.
+   * (loopOwesGate); it outlives the loop (finishLoop), so idle doesn't send
+   * the sweep again, until a loop starts new work ('startLoop') or a final
+   * review begins: each may land work, and runs the gate it owes at its own
+   * end — on an unmoved tip too, so a gate that can't run is tried once by the
+   * loop and once more by the final review.
    */
   endSweep: boolean
   /** The integration tip's last merge report — what the push at the run's end reads (shipBlocker). The branch's, not the run's: every later run carries it. */
@@ -3128,6 +3133,9 @@ export function retryStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets'> & {
  * Close the loop in progress into history and set up the next one. A stop
  * request carries over into 'idle', which honours it — unless the loop just
  * finished the project, in which case the outcome report runs first.
+ * `endSweep` carries over too: a gate sweep that could not run its check
+ * leaves the tip still owed one, and idle would send it out again, loop after
+ * empty loop.
  */
 export function finishLoop(state: AutoLoop, at: string): AutoLoop {
   const record: AutoLoopRecord = {
@@ -3143,7 +3151,7 @@ export function finishLoop(state: AutoLoop, at: string): AutoLoop {
     endedAt: at,
   }
   const history = [...state.history, record].slice(-AUTO_HISTORY_CAP)
-  return { ...newAutoLoop(at, { ...state, history }), enabled: true, stopRequested: state.stopRequested }
+  return { ...newAutoLoop(at, { ...state, history }), enabled: true, stopRequested: state.stopRequested, endSweep: state.endSweep }
 }
 
 /** What's still outstanding in the current phase, for the page's chips. */
