@@ -17,6 +17,7 @@
 //   }]
 // }
 import { backlogHoldsNothing } from '../../app/utils/backlog'
+import { importTicketsProblem } from '../../app/utils/ticketFields'
 
 interface ImportProject {
   title: string
@@ -61,6 +62,8 @@ export default defineEventHandler(async (event) => {
     if (chosen.problem !== undefined) throw createError({ statusCode: 400, statusMessage: `project "${p.title.trim()}": ${chosen.problem}` })
     modes.set(p, chosen.mode)
   }
+  const badTicket = importTicketsProblem(body?.tickets)
+  if (badTicket) throw createError({ statusCode: 400, statusMessage: badTicket })
   const store = loadStore()
   const ts = now()
 

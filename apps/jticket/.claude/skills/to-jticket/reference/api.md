@@ -640,6 +640,8 @@ that resolves references by **title**, which is what makes it usable before any 
 
 - Every project entry names its `mode`, as `POST /api/projects` does: one with no mode
   or an unknown one refuses the whole import (400) and creates nothing.
+- So does a ticket whose `acceptanceCriteria`, `labels` or `blockedBy` is not an array:
+  the 400 names the ticket and the field.
 - Both arrays are optional. Order within the call does not matter: projects are
   created, then tickets, then `blockedBy` edges are wired in a second pass — so a
   ticket may block-reference one declared later in the same array.

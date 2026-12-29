@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join } from 'node:path'
 import type { DocNotes, Explainer } from '@jsuite/documents/store'
+import { importTicketsProblem } from '../../../app/utils/ticketFields'
 
 // Import a bundle produced by GET /api/projects/:id/export. Always creates a
 // new project — fresh ids and keys minted on this tracker, titles, statuses,
@@ -13,6 +14,9 @@ export default defineEventHandler(async (event) => {
   if (bundle?.format !== BUNDLE_FORMAT || !bundle.project?.title?.trim()) {
     throw createError({ statusCode: 400, statusMessage: 'not a jticket project bundle' })
   }
+  // Before the repo is remembered and any attachment or chart is written: a refused bundle leaves nothing.
+  const badTicket = importTicketsProblem(bundle.tickets)
+  if (badTicket) throw createError({ statusCode: 400, statusMessage: badTicket })
   const store = loadStore()
   const ts = now()
 
