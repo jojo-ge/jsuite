@@ -443,10 +443,10 @@ describe('POST /api/projects/:id/worktree', () => {
   })
 
   it('leaves the variable as it is for a link outside every environment, in no slot, or in the slot it names', async () => {
-    seed({ vars: { slot_environment: '1' } })
-    for (const path of ['/elsewhere/wt', '/r/.worktrees/mine', '/r/.worktrees/slot-1']) {
+    seed({ vars: { slot_environment: '2' } })
+    for (const path of ['/elsewhere/wt', '/r/.worktrees/mine', '/r/.worktrees/slot-2']) {
       expect((await post(path)).slot).toBeNull()
-      expect(varsNow()).toEqual({ slot_environment: '1' })
+      expect(varsNow()).toEqual({ slot_environment: '2' })
     }
   })
 })
