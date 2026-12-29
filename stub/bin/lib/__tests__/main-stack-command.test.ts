@@ -5,15 +5,14 @@
 import type { CommandResult } from './command-fixtures.js'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
-import { claimBlock, killCommands, releaseBlocks, runCommand } from './command-fixtures.js'
+import { useCommandFixtures } from './command-fixtures.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
-const scratch: string[] = []
+const { claimBlock, runCommand, scratchDir } = useCommandFixtures()
 const servers: http.Server[] = []
 
 interface Repo { dir: string, base: number, log: string, envLog: string, fakes: string }
@@ -35,8 +34,7 @@ interface FakeDocker {
 
 async function repoWith(docker: FakeDocker, { portBase, files = {} }: { portBase?: number, files?: Record<string, string> } = {}): Promise<Repo> {
   const base = portBase ?? await claimBlock()
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'main-stack-')))
-  scratch.push(dir)
+  const dir = scratchDir('main-stack-')
   fs.cpSync(path.join(root, 'bin'), path.join(dir, 'bin'), { recursive: true, filter: src => !src.includes('__tests__') })
   for (const f of ['package.json', COMPOSE_FILE, CADDYFILE, '.env.example'])
     fs.copyFileSync(path.join(root, f), path.join(dir, f))
@@ -95,12 +93,13 @@ async function pageOnAClaimedBase(building = 0): Promise<number> {
   return base
 }
 
+// Runs before the fixtures' release, so a command cut short may still be
+// asking for the page: its connection is closed with the server.
 afterEach(async () => {
-  await killCommands()
-  for (const dir of scratch.splice(0))
-    fs.rmSync(dir, { recursive: true, force: true })
-  await Promise.all(servers.splice(0).map(s => new Promise(resolve => s.close(resolve))))
-  await releaseBlocks()
+  await Promise.all(servers.splice(0).map(server => new Promise((resolve) => {
+    server.close(resolve)
+    server.closeAllConnections()
+  })))
 })
 
 describe('run', () => {

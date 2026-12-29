@@ -3,11 +3,9 @@
 import type { Repo } from './wt-command-fixtures.js'
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { git, lines } from './command-fixtures.js'
-import { cleanUp, cmd, created, repoWith } from './wt-command-fixtures.js'
-
-afterEach(cleanUp)
+import { cmd, created, repoWith } from './wt-command-fixtures.js'
 
 // A worktree put under `.worktrees/` by hand sits where a sandbox does and is
 // none: wt-create did not make it, so its `.env` (it has none here) does not

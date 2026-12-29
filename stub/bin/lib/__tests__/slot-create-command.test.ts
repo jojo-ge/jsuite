@@ -1,12 +1,10 @@
 // `slot create` (slot-command-fixtures.ts).
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { parseEnv } from '../env-text.js'
 import { git, lines } from './command-fixtures.js'
-import { INSTALL, cleanUp, created, page, repoWith, slot } from './slot-command-fixtures.js'
-
-afterEach(cleanUp)
+import { INSTALL, created, page, repoWith, slot } from './slot-command-fixtures.js'
 
 describe('slot create', () => {
   it('makes slot n a worktree with its own compose project on base + 10n, migrates, seeds and serves it', async () => {

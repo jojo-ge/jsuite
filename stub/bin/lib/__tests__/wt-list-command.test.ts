@@ -2,11 +2,9 @@
 import type { Repo } from './wt-command-fixtures.js'
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { git, lines } from './command-fixtures.js'
-import { cleanUp, cmd, repoWith, sandboxMade } from './wt-command-fixtures.js'
-
-afterEach(cleanUp)
+import { cmd, repoWith, sandboxMade } from './wt-command-fixtures.js'
 
 describe('wt-list and wt-nuke', () => {
   // Docker holds this app's sandboxes, another app's whose name starts the

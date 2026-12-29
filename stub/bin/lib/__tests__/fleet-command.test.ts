@@ -4,28 +4,19 @@
 // logs the arguments it was run with and exits as the case asks, or the real
 // runner, so a destroy meets `slot`'s own refusal. git is real.
 import type { CommandResult } from './command-fixtures.js'
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { SLOT_COMPOSE_FILE } from '../slot.js'
 import { COMPOSE_FILE } from '../stack.js'
 import { SANDBOX_ENV_MARK } from '../wt.js'
-import { killCommands, runCommand } from './command-fixtures.js'
+import { git, lines, useCommandFixtures } from './command-fixtures.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
-const scratch: string[] = []
+const { runCommand, scratchDir } = useCommandFixtures()
 
 interface Repo { dir: string, runs: string, docker: string, fakes: string }
-
-function git(cwd: string, ...args: string[]): string {
-  const result = spawnSync('git', ['-c', 'user.name=spec', '-c', 'user.email=spec@example.com', ...args], { cwd, encoding: 'utf8' })
-  if (result.status !== 0)
-    throw new Error(`git ${args.join(' ')}: ${result.stderr}`)
-  return result.stdout.trim()
-}
 
 /**
  * A scratch app named brain. `running` lists the main stack's running
@@ -33,8 +24,7 @@ function git(cwd: string, ...args: string[]): string {
  * `real`, the stub's own runner.
  */
 function repoWith({ running = [] as string[], runner = 'fake' as 'fake' | 'real', exit = 0 } = {}): Repo {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-command-')))
-  scratch.push(dir)
+  const dir = scratchDir('fleet-command-')
   fs.cpSync(path.join(root, 'bin'), path.join(dir, 'bin'), { recursive: true, filter: src => !src.includes('__tests__') })
   for (const f of ['package.json', COMPOSE_FILE, SLOT_COMPOSE_FILE, '.env.example'])
     fs.copyFileSync(path.join(root, f), path.join(dir, f))
@@ -74,22 +64,12 @@ function fleet(repo: Repo, args: string[]): Promise<CommandResult> {
   })
 }
 
-function lines(file: string): string[] {
-  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean) : []
-}
-
 /** Slot n as a plain worktree on `branch`: made, with no stack and no dev server. */
 function slotMade(repo: Repo, n: number, branch = 'feature'): string {
   const dir = path.join(repo.dir, '.worktrees', `slot-${n}`)
   git(repo.dir, 'worktree', 'add', '-q', dir, branch)
   return dir
 }
-
-afterEach(async () => {
-  await killCommands()
-  for (const dir of scratch.splice(0))
-    fs.rmSync(dir, { recursive: true, force: true })
-})
 
 describe('fleet run', () => {
   it('prints and runs exactly one `./<app> slot …` command, and exits with its status', async () => {

@@ -2,11 +2,9 @@
 import type { Repo } from './wt-command-fixtures.js'
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { git, lines } from './command-fixtures.js'
-import { cleanUp, cmd, composeOf, mirrorWith, repoWith, sandboxMade } from './wt-command-fixtures.js'
-
-afterEach(cleanUp)
+import { cmd, composeOf, mirrorWith, repoWith, sandboxMade } from './wt-command-fixtures.js'
 
 describe('wt-merged', () => {
   // `integ` is the base. Merged into it: t1 by a squash, t2 (a sandbox cut in

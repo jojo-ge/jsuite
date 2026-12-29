@@ -1,11 +1,9 @@
 // `slot sync`, `migrate`, `seed` and `switch` (slot-command-fixtures.ts).
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { git, lines } from './command-fixtures.js'
-import { INSTALL, cleanUp, created, devPid, pids, repoWith, slot } from './slot-command-fixtures.js'
-
-afterEach(cleanUp)
+import { INSTALL, created, repoWith, slot } from './slot-command-fixtures.js'
 
 describe('sync, migrate, seed and switch', () => {
   it('syncs both installs, the dev server stopped and started round it', async () => {
@@ -15,7 +13,6 @@ describe('sync, migrate, seed and switch', () => {
     fs.rmSync(repo.docker)
     fs.rmSync(repo.pnpm)
     expect((await slot(repo, ['sync', '1'])).status).toBe(0)
-    pids.push(devPid(repo, 1)!)
     expect(lines(repo.pnpm)).toEqual([`${INSTALL} (in ${dir})`, `dev --port ${repo.base + 10} (in ${dir})`])
     expect(lines(repo.docker).filter(l => !l.startsWith('  '))).toEqual(['info --format {{.OperatingSystem}}', `${compose} up -d --build --force-recreate --renew-anon-volumes --wait app`])
   }, 40_000)
@@ -44,7 +41,6 @@ describe('sync, migrate, seed and switch', () => {
     git(repo.dir, 'commit', '-q', '-am', 'lockfile moves')
     git(repo.dir, 'switch', '-q', 'main')
     expect((await slot(repo, ['switch', '1', 'moved'])).status).toBe(0)
-    pids.push(devPid(repo, 1)!)
     expect(git(dir, 'branch', '--show-current')).toBe('moved')
     expect(lines(repo.pnpm)[0]).toBe(`${INSTALL} (in ${dir})`)
   }, 40_000)

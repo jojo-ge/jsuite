@@ -2,11 +2,9 @@
 // (slot-command-fixtures.ts).
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { git, lines, listening } from './command-fixtures.js'
-import { bin, cleanUp, created, devPid, pids, repoWith, slot } from './slot-command-fixtures.js'
-
-afterEach(cleanUp)
+import { bin, created, devPid, repoWith, slot } from './slot-command-fixtures.js'
 
 describe('the dev server and the stack', () => {
   it('stops, starts and restarts the dev server on the host', async () => {
@@ -20,12 +18,10 @@ describe('the dev server and the stack', () => {
     expect(devPid(repo, 1)).toBeNull()
 
     expect((await slot(repo, ['dev-start', '1'])).status).toBe(0)
-    pids.push(devPid(repo, 1)!)
     expect(await listening(port)).toBe(true)
 
     const before = devPid(repo, 1)
     expect((await slot(repo, ['dev-restart', '1'])).status).toBe(0)
-    pids.push(devPid(repo, 1)!)
     expect(devPid(repo, 1)).not.toBe(before)
     expect(devPid(repo, 1)).not.toBe(first)
     expect(await listening(port)).toBe(true)
@@ -43,7 +39,6 @@ describe('the dev server and the stack', () => {
 
     fs.rmSync(repo.docker)
     expect((await slot(repo, ['up', '1'])).status).toBe(0)
-    pids.push(devPid(repo, 1)!)
     expect(await listening(repo.base + 10)).toBe(true)
     expect(lines(repo.docker).filter(l => !l.startsWith('  '))).toEqual(['info --format {{.OperatingSystem}}', `${compose} up -d --wait`])
   }, 40_000)

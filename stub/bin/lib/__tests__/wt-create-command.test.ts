@@ -1,12 +1,10 @@
 // `wt-create` (wt-command-fixtures.ts).
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { parseEnv } from '../env-text.js'
 import { git, lines } from './command-fixtures.js'
-import { cleanUp, cmd, composeOf, created, repoWith } from './wt-command-fixtures.js'
-
-afterEach(cleanUp)
+import { cmd, composeOf, created, repoWith } from './wt-command-fixtures.js'
 
 describe('wt-create', () => {
   it('makes a worktree with a sleeping app container and its own test database under <app>-wt-<slug>', async () => {

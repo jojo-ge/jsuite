@@ -1,11 +1,9 @@
 // `slot` on a Docker that is not OrbStack (slot-command-fixtures.ts).
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { lines } from './command-fixtures.js'
-import { cleanUp, repoWith, slot } from './slot-command-fixtures.js'
-
-afterEach(cleanUp)
+import { repoWith, slot } from './slot-command-fixtures.js'
 
 describe('when Docker is not OrbStack', () => {
   it.each([['create', '1'], ['up', '1'], ['dev-start', '1'], ['sync', '1'], ['migrate', '1'], ['seed', '1'], ['switch', '1', 'feature']])('slot %s refuses with one line and starts nothing', async (...args) => {

@@ -9,7 +9,6 @@
 // agent: no terminal.
 import type { CommandResult } from './command-fixtures.js'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -17,16 +16,15 @@ import { expect } from 'vitest'
 import { SLOT_COMPOSE_FILE } from '../slot.js'
 import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
 import { SANDBOX_ENV_MARK, WT_COMPOSE_FILE } from '../wt.js'
-import { childEnv, claimBlock, git, killCommands, releaseBlocks, runCommand } from './command-fixtures.js'
+import { childEnv, git, useCommandFixtures } from './command-fixtures.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
-const scratch: string[] = []
+const { claimBlock, runCommand, scratchDir } = useCommandFixtures()
 
 export interface Repo { dir: string, docker: string, pnpm: string, fakes: string, ps: string, volumes: string }
 
 export async function repoWith({ ps = [] as string[], volumes = [] as string[] } = {}): Promise<Repo> {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-command-')))
-  scratch.push(dir)
+  const dir = scratchDir('wt-command-')
   fs.cpSync(path.join(root, 'bin'), path.join(dir, 'bin'), { recursive: true, filter: src => !src.includes('__tests__') })
   for (const f of ['package.json', COMPOSE_FILE, SLOT_COMPOSE_FILE, WT_COMPOSE_FILE, CADDYFILE, '.env.example', 'pnpm-lock.yaml'])
     fs.copyFileSync(path.join(root, f), path.join(dir, f))
@@ -104,12 +102,4 @@ export function mirrorWith(home: string, slug: string): string {
   fs.writeFileSync(path.join(mirror, 'node_modules', '.pnpm', 'lock.yaml'), 'installed')
   fs.writeFileSync(path.join(mirror, 'package.json'), '{}')
   return mirror
-}
-
-/** The clean-up after each case: every spec here hands it to its own `afterEach`. */
-export async function cleanUp(): Promise<void> {
-  await killCommands()
-  for (const dir of scratch.splice(0))
-    fs.rmSync(dir, { recursive: true, force: true })
-  await releaseBlocks()
 }

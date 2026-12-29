@@ -2,11 +2,9 @@
 // (wt-command-fixtures.ts).
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { git, lines } from './command-fixtures.js'
-import { cleanUp, cmd, composeOf, created, mirrorWith, repoWith } from './wt-command-fixtures.js'
-
-afterEach(cleanUp)
+import { cmd, composeOf, created, mirrorWith, repoWith } from './wt-command-fixtures.js'
 
 describe('slot destroy-sandbox', () => {
   it('removes a sandbox with uncommitted work only with --force, and keeps its branch', async () => {

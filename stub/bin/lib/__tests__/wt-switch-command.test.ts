@@ -2,11 +2,9 @@
 // (wt-command-fixtures.ts).
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { git, lines } from './command-fixtures.js'
-import { cleanUp, cmd, composeOf, created, repoWith } from './wt-command-fixtures.js'
-
-afterEach(cleanUp)
+import { cmd, composeOf, created, repoWith } from './wt-command-fixtures.js'
 
 describe('a pooled sandbox', () => {
   it('is made detached under a name, and switched from branch to branch', async () => {

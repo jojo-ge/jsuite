@@ -6,25 +6,21 @@
 // that port, as `nuxt dev` would. git is real: the slot is a real worktree.
 import type { CommandResult } from './command-fixtures.js'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { expect } from 'vitest'
 import { SLOT_COMPOSE_FILE } from '../slot.js'
 import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
-import { childEnv, claimBlock, fakeDevServer, git, killCommands, killDevServers, killGroup, releaseBlocks, runCommand } from './command-fixtures.js'
+import { childEnv, fakeDevServer, git, useCommandFixtures } from './command-fixtures.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
-const scratch: string[] = []
-/** The dev servers a case started, for the clean-up. */
-export const pids: number[] = []
+const { claimBlock, runCommand, scratchDir } = useCommandFixtures()
 
 export interface Repo { dir: string, base: number, docker: string, pnpm: string, fakes: string }
 
 export async function repoWith({ os: dockerOs = 'OrbStack', psLines = [] as string[] } = {}): Promise<Repo> {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'slot-command-')))
-  scratch.push(dir)
+  const dir = scratchDir('slot-command-')
   const base = await claimBlock()
   fs.cpSync(path.join(root, 'bin'), path.join(dir, 'bin'), { recursive: true, filter: src => !src.includes('__tests__') })
   for (const f of ['package.json', COMPOSE_FILE, SLOT_COMPOSE_FILE, CADDYFILE, '.env.example', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'])
@@ -91,25 +87,9 @@ export async function page(port: number): Promise<string> {
   return (await fetch(`http://localhost:${port}`)).text()
 }
 
-/** Slot 1, made with `create`, its dev server's pid kept for the clean-up. */
+/** Slot 1, made with `create`. */
 export async function created(repo: Repo, args: string[] = ['1']): Promise<string> {
   const result = await slot(repo, ['create', ...args])
   expect(result.status, result.stderr).toBe(0)
-  const pid = devPid(repo, 1)
-  if (pid)
-    pids.push(pid)
   return path.join(repo.dir, '.worktrees', 'slot-1')
-}
-
-/** The clean-up after each case: every spec here hands it to its own `afterEach`. */
-export async function cleanUp(): Promise<void> {
-  await killCommands()
-  for (const pid of pids.splice(0))
-    killGroup(pid)
-  for (const dir of scratch.splice(0)) {
-    // Before the folder goes: a case cut short started one it never read the pid of.
-    killDevServers(dir)
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-  await releaseBlocks()
 }
