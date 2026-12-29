@@ -715,7 +715,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       return unstickTicket(projectId, step.key, step.silentSince)
 
     case 'dispatchOrchestrators':
-      return dispatchOrchestrators(projectId, step.shares)
+      return dispatchOrchestrators(projectId, step.shares, step.later)
 
     case 'dispatchOrchestrator':
       return dispatchOrchestrator(projectId, step.index)
@@ -1987,14 +1987,15 @@ export function orchestratedTicketInstruction(ticketKey: string, projectKey: str
  * A fresh phase's orchestrators: one slot per share, made all at once so the
  * shares are fixed before any session starts, then dispatched one after
  * another (pane packing reads the tab's layout, so parallel splits would race).
+ * A slot in `later` has no ticket to claim yet: a later tick dispatches it.
  */
-async function dispatchOrchestrators(projectId: string, shares: string[][]) {
+async function dispatchOrchestrators(projectId: string, shares: string[][], later: number[] = []) {
   const state = updateAuto(projectId, (auto) => {
     if (!auto.enabled || auto.paused || auto.orchestrators.length) return false
     auto.orchestrators = shares.map((tickets) => newOrchestrator(0, tickets))
   })
   if (!state?.enabled) return
-  for (let i = 0; i < shares.length; i++) await dispatchOrchestrator(projectId, i)
+  for (let i = 0; i < shares.length; i++) if (!later.includes(i)) await dispatchOrchestrator(projectId, i)
 }
 
 /** Hand slot `index` a fresh session for its share — the first run, or a replacement after a restart. */

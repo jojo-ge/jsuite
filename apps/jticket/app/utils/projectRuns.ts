@@ -432,6 +432,8 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], 
     }
   }
 
+  // Only those with a session: a slot whose tickets all wait for the human has none yet.
+  const orchestrators = auto.orchestrators.filter((o) => o.dispatchedAt).length
   const orchestratorsStopped = auto.orchestrators.filter((o) => o.watch.stoppedSince).length
   const sweep = auto.phase === 'merging' ? 'PR' : 'fix PR'
   const doing = (() => {
@@ -447,7 +449,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], 
         const what = plural(pending.tickets.length, auto.phase === 'implementing' ? 'ticket' : 'finding')
         if (!inFlight.length && !queued.length && !waiting.length) return `Every one of its ${what} is finished — looking for the PRs to merge.`
         const parts = [`${inFlight.length} running`, queued.length ? `${queued.length} queued` : '', waiting.length ? `${waiting.length} waiting on you` : ''].filter(Boolean)
-        return `${parts.join(', ')} of ${what}${auto.orchestrators.length ? `, through ${plural(auto.orchestrators.length, 'orchestrator')}` : ''}.`
+        return `${parts.join(', ')} of ${what}${orchestrators ? `, through ${plural(orchestrators, 'orchestrator')}` : ''}.`
       }
       case 'merging':
       case 'merging-fixes':

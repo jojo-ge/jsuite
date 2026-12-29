@@ -361,6 +361,79 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
     })
   })
 
+  describe('an orchestrator\'s ticket behind an open HITL ticket (TICK-2148)', () => {
+    // T-2 waits behind H; T-3 runs as its own agent, so the step goes on.
+    const own = ['T-2', 'T-4', 'T-5', 'T-6']
+    const group: RunPlan = { steps: [{ ...step('s1', 'implement', [...own, 'T-3']), groups: [own] }, step('s2', 'merge')] }
+    const held = t('T-2', { blockers: ['T-8'], blockedBy: ['T-8'] })
+    const working = t('T-3', { status: 'in_progress', frontier: false })
+    const rest = [done('T-4'), done('T-5'), done('T-6'), working]
+    const base = { plan: group, phase: 'implementing' as const, tickets: [...own, 'T-3'], dispatched: { 'T-3': AT } }
+    const long = { stoppedSince: '2026-12-30T08:00:00.000Z', nudgedAt: '' }
+    const out = (patch: Partial<AutoLoop['orchestrators'][number]> = {}) => [{ tickets: own, dispatchedAt: AT, agent: 'o', paneId: 'p', runs: 1, watch: { stoppedSince: '', nudgedAt: '' }, ...patch }]
+
+    it('starts, checks in with, replaces and pauses on none while every open ticket of its group waits so', () => {
+      const tickets = [H, held, ...rest]
+      const wait = { kind: 'wait', note: 'T-2 waits behind T-8 — set aside when the step ends' }
+      expect(planStep(loop(base), world(tickets))).toMatchObject(wait)
+      expect(planStep(loop({ ...base, orchestrators: out() }), world(tickets, { orchestrators: { 0: 'stopped' } }))).toMatchObject(wait)
+      expect(planStep(loop({ ...base, orchestrators: out({ watch: long }) }), world(tickets, { orchestrators: { 0: 'stopped' } }))).toMatchObject(wait)
+      expect(planStep(loop({ ...base, orchestrators: out({ watch: long }) }), world(tickets, { orchestrators: { 0: 'gone' } }))).toMatchObject(wait)
+      // Three went away before: not a fourth, and no `orchestrator-failed`.
+      expect(planStep(loop({ ...base, orchestrators: out({ dispatchedAt: '', runs: 3 }) }), world(tickets))).toMatchObject(wait)
+    })
+
+    it('nor when the ticket also waits behind one the answer cannot free, which the step does not set aside', () => {
+      const both = t('T-2', { blockers: ['T-8', 'X-1'], blockedBy: ['T-8', 'X-1'] })
+      const tickets = [H, both, ...rest]
+      expect(setAsideOf(at(0), world(tickets), ['T-2'])).toEqual({})
+      expect(planStep(loop(base), world(tickets))).toMatchObject({ kind: 'wait', note: 'T-2 waits behind T-8' })
+    })
+
+    it('runs it once the answer is in — after its code landed, when it has any', () => {
+      const answered = [done('T-8', { hitl: true }), t('T-2', { blockedBy: ['T-8'] }), ...rest]
+      const pr = (status: 'open' | 'merged') => ({ prs: [{ key: 'PR-8', ticketKey: 'T-8', status }] })
+      expect(planStep(loop(base), world(answered, pr('open'))).kind).toBe('wait')
+      for (const landed of [{}, pr('merged')]) {
+        expect(planStep(loop(base), world(answered, landed))).toMatchObject({ kind: 'dispatchOrchestrators', shares: [['T-2']] })
+        // The orchestrator that finished the rest is checked in with for it, or replaced when gone.
+        expect(planStep(loop({ ...base, orchestrators: out({ watch: long }) }), world(answered, { ...landed, orchestrators: { 0: 'stopped' } }))).toEqual({ kind: 'nudgeOrchestrator', index: 0 })
+        expect(planStep(loop({ ...base, orchestrators: out({ watch: long }) }), world(answered, { ...landed, orchestrators: { 0: 'gone' } }))).toMatchObject({ kind: 'restartOrchestrator', index: 0 })
+      }
+    })
+
+    it('watches the orchestrator as before while its group has other work', () => {
+      const tickets = [H, held, t('T-4', { status: 'in_progress', frontier: false }), done('T-5'), done('T-6'), working]
+      const state = loop({ ...base, dispatched: { 'T-3': AT, 'T-4': AT }, orchestrators: out({ watch: long }) })
+      expect(planStep(state, world(tickets, { orchestrators: { 0: 'stopped' } }))).toEqual({ kind: 'nudgeOrchestrator', index: 0 })
+    })
+
+    it('watches it for a ticket in flight that a HITL ticket came to block', () => {
+      const state = loop({ ...base, dispatched: { 'T-3': AT, 'T-2': AT }, orchestrators: out({ watch: long }) })
+      expect(planStep(state, world([H, { ...held, status: 'in_progress' }, ...rest], { orchestrators: { 0: 'stopped' } }))).toEqual({ kind: 'nudgeOrchestrator', index: 0 })
+    })
+
+    it('starts none for a ticket behind one set aside earlier, the answer already in', () => {
+      const tickets = [done('T-8'), t('T-9'), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'] }), ...rest]
+      expect(planStep(loop({ ...base, aside: { 'T-9': ['T-8'] } }), world(tickets))).toMatchObject({ kind: 'wait', note: 'T-2 waits behind T-9 — set aside when the step ends' })
+    })
+
+    it('keeps the ticket in its own group\'s share, and starts no session for a group that only waits', () => {
+      const two = ['T-12', 'T-13', 'T-14', 'T-15']
+      const plan: RunPlan = { steps: [{ ...step('s1', 'implement', [...own, ...two]), groups: [own, two] }, step('s2', 'merge')] }
+      const state = { plan, phase: 'implementing' as const, tickets: [...own, ...two] }
+      const behindH = (k: string) => t(k, { blockers: ['T-8'], blockedBy: ['T-8'] })
+      const free = own.map((k) => t(k))
+      // One of the second group waits: its share still names it.
+      expect(planStep(loop(state), world([H, ...free, behindH('T-12'), t('T-13'), t('T-14'), t('T-15')]))).toEqual({ kind: 'dispatchOrchestrators', shares: [own, two] })
+      // All of it waits: its slot is made, and its session starts once one is free.
+      expect(planStep(loop(state), world([H, ...free, ...two.map(behindH)]))).toEqual({ kind: 'dispatchOrchestrators', shares: [own, two], later: [1] })
+      const made = [out()[0]!, { ...out()[0]!, tickets: two, dispatchedAt: '', runs: 0 }]
+      expect(planStep(loop({ ...state, orchestrators: made }), world([H, ...free, ...two.map(behindH)], { orchestrators: { 0: 'working' } })).kind).toBe('wait')
+      expect(planStep(loop({ ...state, orchestrators: made }), world([done('T-8'), ...free, ...two.map((k) => t(k))], { orchestrators: { 0: 'working' } }))).toEqual({ kind: 'dispatchOrchestrator', index: 1 })
+    })
+  })
+
   describe('past the last step', () => {
     const end = (patch: Partial<AutoLoop> = {}) => at(4, { aside, ...patch })
     const waiting = (tickets: AutoWorldTicket[]) => {

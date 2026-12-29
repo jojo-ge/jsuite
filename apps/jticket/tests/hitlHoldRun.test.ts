@@ -736,6 +736,24 @@ describe('a HITL ticket answered with code while the run works: its PR lands bef
     expect(states()['T-2']).toBe('waiting')
   })
 
+  it('a group that only waits gets its orchestrator once the answer frees it, not before', async () => {
+    const one = ['T-2', 'T-4', 'T-5', 'T-6']
+    const two = ['T-12', 'T-13', 'T-14', 'T-15']
+    const plan: RunPlan = { steps: [step('implement', { tickets: [...one, ...two], groups: [one, two] }), merge()] }
+    const id = seed(plan, () => [hitl('T-8'), ...one.map((k) => ticket(k)), ...two.map((k) => behind(k, 'T-8'))])
+    edit((s) => void Object.assign(s.projects[0]!.auto!, { phase: 'implementing', tickets: [...one, ...two] }))
+    const ticks = async (n: number) => {
+      while (n--) {
+        vi.setSystemTime(T0 + ++clock * 5_000)
+        await engine.advanceAutoLoop(id)
+      }
+      return auto(id).orchestrators.map((o) => ({ tickets: o.tickets, runs: o.runs }))
+    }
+    expect(await ticks(4)).toEqual([{ tickets: one, runs: 1 }, { tickets: two, runs: 0 }])
+    finish('T-8')
+    expect(await ticks(2)).toEqual([{ tickets: one, runs: 1 }, { tickets: two, runs: 1 }])
+  })
+
   it('a stray behind it, filed while the outcome report is written', async () => {
     sim.meanwhile = once((job) => {
       if (job !== 'outcome report') return false

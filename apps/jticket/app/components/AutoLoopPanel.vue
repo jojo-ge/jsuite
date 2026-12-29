@@ -131,11 +131,11 @@ const phaseText = computed(() => {
     const at = plan.value ? `${planStepNo.value}: ` : ''
     const q = soloQueue.value
     const beside = solo ? ` ${solo} other${solo === 1 ? '' : 's'} run as their own agents beside it${q ? ` — ${queueText(q)}` : ''}.` : ''
-    const count = Math.max(1, a.orchestrators.length)
+    // A slot with no session yet counts for nothing: its tickets wait for the human, or it is about to be dispatched.
     const started = a.orchestrators.filter((x) => x.dispatchedAt).length
     if (!started) return `${at}Starting ${o.orchestrators > 1 ? `${o.orchestrators} Fable 5.2 orchestrators` : 'a Fable 5.2 orchestrator'} for ${what}.${beside}`
-    const who = count > 1 ? `${count} Fable 5.2 orchestrators are` : 'A Fable 5.2 orchestrator is'
-    const cap = count > 1 ? `${flying.value.length} of ${o.budget * count} in flight (${o.budget} each)` : `${flying.value.length} of ${o.budget} in flight`
+    const who = started > 1 ? `${started} Fable 5.2 orchestrators are` : 'A Fable 5.2 orchestrator is'
+    const cap = started > 1 ? `${flying.value.length} of ${o.budget * started} in flight (${o.budget} each)` : `${flying.value.length} of ${o.budget} in flight`
     return `${at}${who} working ${what} through ${model} subagents at ${o.effort} effort — ${cap}, each spec-checked before it's done.${beside}`
   }
   // Strays: AFK tickets filed into the project while the run went on, picked up as fixing work (strayTickets).

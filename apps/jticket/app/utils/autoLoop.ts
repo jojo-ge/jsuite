@@ -1818,9 +1818,9 @@ export type AutoStep =
   /** Working, and silent for WORK_SILENT_MS: interrupt it and tell it to continue. */
   | { kind: 'unstick'; key: string; silentSince: string }
   | { kind: 'forceClose'; key: string; reason: string }
-  /** A fresh phase: make its orchestrator slots, one per share, and dispatch each. */
-  | { kind: 'dispatchOrchestrators'; shares: string[][] }
-  /** A replaced slot gets a fresh session with the same share. */
+  /** A fresh phase: make its orchestrator slots, one per share, and dispatch each — but the slots in `later`, whose tickets can't be claimed yet (dispatchOrchestrator, once one can). */
+  | { kind: 'dispatchOrchestrators'; shares: string[][]; later?: number[] }
+  /** A replaced slot gets a fresh session with the same share — or one made without a session gets its first. */
   | { kind: 'dispatchOrchestrator'; index: number }
   | { kind: 'watchOrchestrator'; index: number; stoppedSince: string }
   | { kind: 'nudgeOrchestrator'; index: number }
@@ -1967,8 +1967,11 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       const stepEnd: AutoStep = allAside ? { kind: 'nextPlanStep', tip: world.tip ?? '', aside } : nextStep
       // An orchestrator is started, watched and replaced only for tickets it may claim (claimVerdict refuses an unlanded one).
       const claimable = orch.filter((k) => !unlanded.includes(k))
-      if (claimable.length && !allAside) {
-        const step = orchestratorStep(state, world, claimable)
+      // …nor for one that waits behind an open HITL ticket (heldInStep).
+      const behindHuman = claimable.filter((k) => heldInStep(state, world, aside, k).length)
+      const startable = claimable.filter((k) => !behindHuman.includes(k))
+      if (startable.length && !allAside) {
+        const step = orchestratorStep(state, world, startable, orch)
         if (step) return step
       }
       const watched = watchStep(state, world, pending.filter((k) => !orch.includes(k)))
@@ -1986,6 +1989,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
           queued.length ? `${queued.join(', ')} queued — ${queued.length === 1 ? 'starts' : 'start'} as a session frees` : '',
           held.length ? `${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} blocked or claimed — dispatched once free` : '',
           ...unlanded.filter((k) => !held.includes(k)).map((k) => `${k} waits for the pull request of ${unlandedInStep(state, world, k).join(', ')} to land — set aside when the step ends`),
+          ...behindHuman.map((k) => `${k} waits behind ${heldInStep(state, world, aside, k).join(', ')}${k in aside ? ' — set aside when the step ends' : ''}`),
           holds.size ? fileHoldNote(holds) : '',
         ].filter(Boolean).join('; ')
         return { kind: 'wait', pending, ...(note ? { note } : {}) }
@@ -2832,6 +2836,19 @@ export function unlandedInStep(state: Pick<AutoLoop, 'plan' | 'phase'>, world: P
   return state.plan && state.phase === 'implementing' ? blockersToLand(world, key) : []
 }
 
+/**
+ * In a run plan's implement step, what an orchestrator's ticket nobody has
+ * claimed waits behind because of the human: what it is set aside behind
+ * (`aside`, setAsideOf's answer for the step), else the open HITL tickets that
+ * hold it (holdersOf) — it waits behind something else too, so the step does
+ * not set it aside. No orchestrator is started or watched for it. [] in any
+ * other phase.
+ */
+function heldInStep(state: Pick<AutoLoop, 'plan' | 'phase' | 'dispatched'>, world: Pick<AutoWorld, 'tickets'>, aside: AsideRecord, key: string): string[] {
+  if (!state.plan || state.phase !== 'implementing' || state.dispatched[key]) return []
+  return aside[key] ?? holdersOf(key, world.tickets)
+}
+
 /** Why a step was skipped with its tickets set aside — it names the HITL ticket. */
 function setAsideReason(aside: AsideRecord, tickets: readonly AutoWorldTicket[]): string {
   const keys = Object.keys(aside).sort(byKey)
@@ -3439,18 +3456,26 @@ function checkInDue(w: AutoWatch, stoppedFor: number, now: number): boolean {
 }
 
 /**
- * Orchestrated mode's step while the phase has open AFK tickets (`pending`):
+ * Orchestrated mode's step while the phase has AFK tickets an orchestrator may
+ * claim, or has claimed (`startable`):
  * a fresh phase gets its orchestrators (the tickets shared out between as
  * many as the setting says, never more than there are tickets); then each
  * slot with tickets still open is watched the way watchStep watches a
  * ticket's session — stopped → noted → checked in with (again every
  * STALL_NUDGE_MS); gone → replaced.
  * The first slot that needs something is the tick's step.
+ * The shares are cut from every open AFK ticket of the orchestrators (`open`),
+ * so one that can be claimed only later is still its own group's; a slot with
+ * none to claim yet is made without a session (`later`).
  */
-export function orchestratorStep(state: AutoLoop, world: AutoWorld, pending: string[]): AutoStep | null {
-  if (!state.orchestrators.length) return { kind: 'dispatchOrchestrators', shares: phaseShares(state, pending) }
+export function orchestratorStep(state: AutoLoop, world: AutoWorld, startable: string[], open: string[]): AutoStep | null {
+  if (!state.orchestrators.length) {
+    const shares = phaseShares(state, open)
+    const later = shares.flatMap((share, i) => (share.some((k) => startable.includes(k)) ? [] : [i]))
+    return { kind: 'dispatchOrchestrators', shares, ...(later.length ? { later } : {}) }
+  }
   for (const [index, o] of state.orchestrators.entries()) {
-    const mine = slotTickets(state, index, pending)
+    const mine = slotTickets(state, index, startable)
     if (!mine.length) continue
     const step = slotStep(o, index, world, mine, state.orchestrators.length)
     if (step) return step

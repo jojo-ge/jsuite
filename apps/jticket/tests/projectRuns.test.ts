@@ -329,6 +329,12 @@ describe('projectRun — the jButton loop', () => {
     expect(run.stopRequested).toBe(true)
     expect(run.orchestratorsStopped).toBe(1)
   })
+
+  it('counts only the orchestrators with a session: a group that waits for the human has none yet', () => {
+    const out = { tickets: ['T-1'], dispatchedAt: AT, agent: 'orch-1', paneId: 'p', runs: 1, watch: { stoppedSince: '', nudgedAt: '' } }
+    const run = projectRun(project({ auto: auto({ ...implementing, orchestrators: [out, { ...out, dispatchedAt: '', agent: '', paneId: '', runs: 0 }] }) }), tickets, [])!
+    expect(run.doing).toContain('through 1 orchestrator.')
+  })
 })
 
 describe('projectRun — a run plan', () => {
