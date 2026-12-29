@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { advancePlan, claimVerdict, finishFinalReview, finishLoop, heldAtResume, hitlStandstill, humanWait, newAutoLoop, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
-import { hitlHoldsRun, holdersOf, holdTickets, openBlockerKeys, ticketsBehind } from '../app/utils/hitlHold'
+import { behindHolders, hitlHoldsRun, holdersNow, holdersOf, holdTickets, openBlockerKeys, ticketsBehind } from '../app/utils/hitlHold'
 import { newPlanStep, planProblems, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 
 const AT = '2026-12-30T10:00:00.000Z'
@@ -38,6 +38,14 @@ describe('hitlHoldsRun — does this open HITL ticket hold the run?', () => {
     expect(hitlHoldsRun('H', [behind])).toBe(false)
     expect(hitlHoldsRun('H', [human('H', { paused: true }), behind])).toBe(false)
     expect(hitlHoldsRun('H', [human('H'), t('A', { hitl: true, paused: true, blockers: ['H'] })])).toBe(false)
+  })
+
+  it('names the holders that can be answered now, and the AFK work behind them, in key order', () => {
+    const tickets = [t('T-10', { blockers: ['T-8', 'T-7'] }), t('T-9', { blockers: ['T-7'] }), human('T-8', { blockers: ['T-7'] }), human('T-7'), human('T-6')]
+    expect(holdersNow(tickets)).toEqual(['T-7'])
+    expect(behindHolders(['T-7', 'T-8'], tickets)).toEqual(['T-9', 'T-10'])
+    // Work paused by hand is not work an answer sets going.
+    expect(behindHolders(['T-7'], [human('T-7'), t('T-9', { paused: true, blockers: ['T-7'] })])).toEqual([])
   })
 
   it('reads a chain off the store, through another project\'s ticket, ending at a finished one or a cycle', () => {

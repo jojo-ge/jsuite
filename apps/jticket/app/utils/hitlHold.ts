@@ -7,6 +7,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/hitlHold.test.ts.
 import type { ProjectMode, TicketStatus } from '../composables/useTracker'
+import { keyNumber } from './projectOrder'
 import { heldFromAgents } from './prompts'
 
 /** A ticket as the rule reads it. */
@@ -22,6 +23,7 @@ export interface HoldTicket {
 }
 
 const isOpen = (t: { status: string }) => t.status !== 'done' && t.status !== 'merged'
+const inKeyOrder = (keys: Iterable<string>) => [...new Set(keys)].sort((a, b) => keyNumber(a) - keyNumber(b) || a.localeCompare(b))
 
 /**
  * The keys of every open ticket this one waits behind: its open blockers and,
@@ -56,6 +58,16 @@ export function afkBehind<T extends HoldTicket>(key: string, tickets: readonly T
 export function hitlHoldsRun(key: string, tickets: readonly HoldTicket[]): boolean {
   const holder = tickets.find((t) => t.key === key)
   return !!holder && isOpen(holder) && holder.hitl && !holder.paused && afkBehind(key, tickets).length > 0
+}
+
+/** The HITL tickets that hold the run and can be answered now — nothing open blocks them — in key order. */
+export function holdersNow(tickets: readonly HoldTicket[]): string[] {
+  return inKeyOrder(tickets.filter((t) => !t.blockers.length && hitlHoldsRun(t.key, tickets)).map((t) => t.key))
+}
+
+/** The AFK tickets that wait behind any of these HITL tickets, in key order. */
+export function behindHolders(holders: readonly string[], tickets: readonly HoldTicket[]): string[] {
+  return inKeyOrder(holders.flatMap((k) => afkBehind(k, tickets).map((t) => t.key)))
 }
 
 /**

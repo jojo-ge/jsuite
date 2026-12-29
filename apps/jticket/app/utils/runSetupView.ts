@@ -180,7 +180,7 @@ export interface RunSetupAside {
   state: AsideView['state']
   stateLabel: string
   title: string
-  /** One sentence naming the HITL tickets and what waits behind them. */
+  /** The HITL tickets and what waits behind them, in words (AsideView.text). */
   line: string
   /** The set-aside tickets still open. */
   tickets: string[]
@@ -479,7 +479,7 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
   let aside: RunSetupAside | null = null
   const a = (planRunning || canResume) && input.aside ? input.aside : null
   if (a) {
-    const tix = a.left.length ? a.left : [...new Set(a.holders.flatMap((h) => h.behind))]
+    const tix = a.left.length ? a.left : a.held
     const stateLabel = a.state === 'stopped' ? (pastLast ? 'continues here' : 'after the last step') : ASIDE_STATE_WORDS[a.state]
     aside = { state: a.state, stateLabel, title: `${a.left.length ? 'Set aside' : 'Behind a HITL ticket'} · ${tix.length} ticket${tix.length === 1 ? '' : 's'}`, line: a.text, tickets: tix }
   }

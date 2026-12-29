@@ -281,6 +281,9 @@ describe('the work a plan set aside behind a HITL ticket (TICK-2079)', () => {
     // Held, but not recorded as set aside (a step still to come holds it): the row does not say it was.
     const early = running(pl, { cursor: 1, phase: 'merging', planLog: log(pl).slice(0, 1) })
     expect(view(pl, tix(), { auto: early, aside: asideView(early, hold()) }).aside).toMatchObject({ title: 'Behind a HITL ticket · 2 tickets', tickets: ['T-2', 'T-9'] })
+    // Counted too while other work still blocks the HITL ticket itself.
+    const later = hold().map((t) => (t.key === 'T-8' ? { ...t, blockers: ['T-5'] } : t))
+    expect(view(pl, tix(), { auto: early, aside: asideView(early, later) }).aside).toMatchObject({ title: 'Behind a HITL ticket · 2 tickets', tickets: ['T-2', 'T-9'] })
     // Its step reads skipped, and the ticket as set aside — not as work still to do there.
     expect(v.steps[2]).toMatchObject({ state: 'skipped', stateLabel: 'skipped — T-2 waits behind T-8 (HITL)' })
     expect(v.steps[2]!.tickets[0]).toMatchObject({ key: 'T-2', state: 'aside' })

@@ -120,7 +120,7 @@ export interface ProjectRun {
   reviewKey: string
   /** attention `follow-ups`: the tickets filed during the research run that ended ([] otherwise). */
   followUps: string[]
-  /** A run plan's set-aside work: the HITL tickets and what waits behind them, in one sentence (asideView). Left out = none. */
+  /** A run plan's set-aside work: the HITL tickets and what waits behind them, in words (asideView). Left out = none. */
   aside?: string
 }
 

@@ -253,7 +253,7 @@
 // The state lives on the project (project.auto in jticket.json), so the loop
 // survives a restart and every change reaches the page over /api/stream.
 
-import { hitlHoldsRun, holdersOf, ticketsBehind, type HoldTicket } from './hitlHold'
+import { behindHolders, hitlHoldsRun, holdersNow, holdersOf, type HoldTicket } from './hitlHold'
 import { normalizeFindingPath } from './reviewFindings'
 import { coerceSlotGate, type SlotGateState } from './slotGate'
 import {
@@ -2159,11 +2159,6 @@ function waitedOn(open: readonly string[], tickets: readonly HoldTicket[]): stri
   })
 }
 
-/** The HITL tickets that hold the run and can be answered now — nothing open blocks them — in key order. */
-function holdersNow(tickets: readonly HoldTicket[]): string[] {
-  return tickets.filter((t) => !t.blockers.length && hitlHoldsRun(t.key, tickets)).map((t) => t.key).sort(byKey)
-}
-
 /**
  * Where a run would end — its final review over, its outcome report in — is
  * there AFK work left behind a HITL ticket? Then it goes on between loops
@@ -2180,11 +2175,6 @@ function heldAtEnd(state: AutoLoop, world: AutoWorld): boolean {
 function idleWaitDetail(state: AutoLoop, world: AutoWorld, open: AutoWorldTicket[]): string {
   // Cut to what a pause keeps: compared whole on the next tick, a longer one would never read as unchanged.
   return idleWait(state, world, open).slice(0, PAUSE_DETAIL_MAX)
-}
-
-/** The AFK tickets that wait behind any of these HITL tickets, in key order. */
-function behindHolders(holders: readonly string[], tickets: readonly AutoWorldTicket[]): string[] {
-  return [...new Set(holders.flatMap((k) => ticketsBehind(k, tickets).filter((t) => !t.hitl).map((t) => t.key)))].sort(byKey)
 }
 
 function idleWait(state: AutoLoop, world: AutoWorld, open: AutoWorldTicket[]): string {

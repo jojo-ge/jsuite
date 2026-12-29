@@ -1,7 +1,7 @@
 // What a run plan has set aside, as the strip, the Run setup tab and the
 // Running card say it (app/utils/setAside.ts).
 import { describe, expect, it } from 'vitest'
-import { newAutoLoop, type AutoLoop } from '../app/utils/autoLoop'
+import { humanWait, newAutoLoop, type AutoLoop } from '../app/utils/autoLoop'
 import type { HoldTicket } from '../app/utils/hitlHold'
 import { newPlanStep, type RunPlan } from '../app/utils/runPlan'
 import { asideView, pastLastStepText } from '../app/utils/setAside'
@@ -32,6 +32,7 @@ describe('asideView', () => {
   it('names the HITL ticket and the tickets that wait behind it while the plan still has steps', () => {
     expect(asideView(run({ aside }), held)).toEqual({
       holders: [{ key: 'T-8', behind: ['T-2', 'T-9'] }],
+      held: ['T-2', 'T-9'],
       left: ['T-2', 'T-9'],
       running: [],
       state: 'steps',
@@ -69,6 +70,7 @@ describe('asideView', () => {
     const stopped: AutoLoop = { ...newAutoLoop(AT), resume }
     expect(asideView(stopped, held)).toEqual({
       holders: [{ key: 'T-8', behind: ['T-2', 'T-9'] }],
+      held: ['T-2', 'T-9'],
       left: ['T-2', 'T-9'],
       running: [],
       state: 'stopped',
@@ -79,5 +81,48 @@ describe('asideView', () => {
     expect(asideView(stopped, [...held, t('T-7', { hitl: true }), t('T-6', { blockers: ['T-7'] })])!.holders).toEqual([{ key: 'T-8', behind: ['T-2', 'T-9'] }])
     // Everything it set aside is finished: nothing to say.
     expect(asideView(stopped, held.map((x) => ({ ...x, status: 'done' as const })))).toBeNull()
+  })
+  // The HITL ticket T-7 blocks the HITL ticket T-8, which blocks T-2.
+  const chain = [t('T-7', { hitl: true }), t('T-8', { hitl: true, blockers: ['T-7'] }), t('T-2', { blockers: ['T-8', 'T-7'] })]
+  const waiting = { cursor: 2, paused: { reason: 'waiting-human' as const, detail: '', at: AT } }
+
+  it('of a chain of HITL tickets names only the one that can be worked now, as the pause and the Launch button do', () => {
+    const auto = run({ aside: { 'T-2': ['T-8', 'T-7'] }, ...waiting })
+    const v = asideView(auto, chain)!
+    expect(v.text).toBe('T-2 waits behind T-7 (HITL): work it and the run takes it up.')
+    expect(v.holders).toEqual([{ key: 'T-7', behind: ['T-2'] }])
+    expect(v.holders.map((h) => h.key)).toEqual(humanWait(auto, chain)!.tickets)
+    // Answered, the next one is named.
+    const next = [t('T-7', { hitl: true, status: 'done' }), t('T-8', { hitl: true }), t('T-2', { blockers: ['T-8'] })]
+    expect(asideView(auto, next)!.text).toBe('T-2 waits behind T-8 (HITL): work it and the run takes it up.')
+    // A stopped run says it the same way.
+    const stopped: AutoLoop = { ...newAutoLoop(AT), resume: { ...resume, aside: { 'T-2': ['T-8', 'T-7'] } } }
+    expect(asideView(stopped, chain)!.text).toBe('T-2 waits behind T-7 (HITL): Continue plan waits for the answer after the last step, then runs what it freed.')
+  })
+
+  it('work behind a HITL ticket that other work still blocks is not called answered, nor the HITL ticket ready to work', () => {
+    // T-5 is AFK work (or another project's ticket): T-8 can't be launched before it is finished.
+    const blocked = [t('T-5'), t('T-8', { hitl: true, blockers: ['T-5'] }), t('T-2', { blockers: ['T-8', 'T-5'] })]
+    const mine = { 'T-2': ['T-8'] }
+    const text = 'T-2 waits behind T-8 (HITL), which can\'t be worked yet: T-5 is still open.'
+    expect(asideView(run({ aside: mine }), blocked)).toMatchObject({ holders: [], held: ['T-2'], left: ['T-2'], text })
+    expect(asideView({ ...newAutoLoop(AT), resume: { ...resume, aside: mine } }, blocked)).toMatchObject({ holders: [], held: ['T-2'], text })
+    // Not recorded as set aside yet, it is named all the same.
+    expect(asideView(run(), blocked)).toMatchObject({ holders: [], held: ['T-2'], left: [], text })
+    // Beside a HITL ticket that can be worked, each is said for what it is.
+    const both = [...blocked, t('T-6', { hitl: true }), t('T-3', { blockers: ['T-6'] })]
+    expect(asideView(run({ aside: { ...mine, 'T-3': ['T-6'] }, ...waiting }), both)!.text).toBe(`T-3 waits behind T-6 (HITL): work it and the run takes it up. ${text}`)
+  })
+
+  it('says of a set-aside ticket behind nothing whether the run waits for it, as the engine does', () => {
+    const paused = [t('T-2', { hitl: true, paused: true })]
+    const mine = { 'T-2': ['T-8'] }
+    expect(asideView(run({ aside: mine }), paused)!.text).toBe('T-2 was set aside, and is paused by hand: unpause it and the run takes it up after its last step.')
+    expect(asideView(run({ aside: mine, ...waiting }), paused)!.text).toBe('T-2 was set aside, and is paused by hand: unpause it and the run takes it up.')
+    // A HITL ticket with no work left behind it: the run goes past it, and never says it waits.
+    const past = [t('T-8', { hitl: true }), t('T-2', { status: 'done', blockers: ['T-8'] })]
+    const text = 'T-8 (HITL) was set aside, and no work waits behind it: the run ends without it.'
+    expect(asideView(run({ aside: { 'T-8': [] }, cursor: 2 }), past)!.text).toBe(text)
+    expect(asideView({ ...newAutoLoop(AT), resume: { ...resume, aside: { 'T-8': [] } } }, past)!.text).toBe(text)
   })
 })

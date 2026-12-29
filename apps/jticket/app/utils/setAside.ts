@@ -5,12 +5,14 @@
 // asks the one rule (hitlHold.ts) which HITL tickets hold work right now.
 //
 // Pure: no Nuxt, no I/O — tests/setAside.test.ts.
-import { byTicketKey, type AutoLoop } from './autoLoop'
-import { hitlHoldsRun, ticketsBehind, type HoldTicket } from './hitlHold'
+import { byTicketKey, isTicketFinished, type AutoLoop } from './autoLoop'
+import { behindHolders, hitlHoldsRun, holdersNow, holdersOf, type HoldTicket } from './hitlHold'
 
 export interface AsideView {
-  /** The open HITL tickets that hold AFK work, each with the AFK tickets that wait behind it — in key order. */
+  /** The HITL tickets that hold AFK work and can be worked now (holdersNow), each with the AFK tickets that wait behind it — in key order. */
   holders: Array<{ key: string; behind: string[] }>
+  /** The open AFK tickets that wait behind a HITL ticket, one that can't be worked yet too — of a stopped run, only those it set aside. */
+  held: string[]
   /** The set-aside tickets still open: the run takes them up after its last step. */
   left: string[]
   /** The round the run is in now (takeUp): the tickets it took up again — set-aside work, or an answered ticket whose PR lands first. */
@@ -20,12 +22,61 @@ export interface AsideView {
    * `steps` while the plan still has a step to go; `stopped` — the run is off, and Continue plan would finish this work.
    */
   state: 'steps' | 'waiting' | 'running' | 'next' | 'stopped'
-  /** One sentence naming the HITL tickets and what waits behind them. */
+  /** What waits behind which HITL ticket, and what the run does once it can be answered: a sentence, or a few. */
   text: string
 }
 
 const list = (keys: readonly string[]) => keys.join(', ')
 const s = (n: number, one: string, many: string) => (n === 1 ? one : many)
+const it = (n: number) => s(n, 'it', 'them')
+
+/** The set-aside tickets still open, in key order. */
+function stillOpen(aside: Record<string, string[]>, tickets: readonly HoldTicket[]): string[] {
+  return Object.keys(aside)
+    .filter((k) => !isTicketFinished(tickets.find((t) => t.key === k)))
+    .sort(byTicketKey)
+}
+
+/** What each view says in its own words: about the work that waits on `holders`, the work whose answer is in, and the work paused by hand. */
+interface AsideWords {
+  /** The round the run is in now: said first, and instead of what was freed — the round is that work. */
+  round?: string
+  waits: (holders: number, behind: number) => string
+  freed: (n: number) => string
+  paused: (n: number) => string
+}
+
+/** Who holds what, and the sentences that say it — the same for a run that is on and a stopped one. `ours` narrows the held work to what is the run's. */
+function readHolds(left: readonly string[], tickets: readonly HoldTicket[], words: AsideWords, ours: (key: string) => boolean = () => true) {
+  const holders = holdersNow(tickets)
+    .map((key) => ({ key, behind: behindHolders([key], tickets).filter(ours) }))
+    .filter((h) => h.behind.length)
+  const behind = [...new Set(holders.flatMap((h) => h.behind))].sort(byTicketKey)
+  const held = behindHolders(tickets.filter((t) => hitlHoldsRun(t.key, tickets)).map((t) => t.key), tickets).filter(ours)
+  // Behind only HITL tickets that other open work still blocks: nobody can work those yet.
+  const later = held.filter((k) => !behind.includes(k))
+  // The work no open HITL ticket holds any more: its answer is in.
+  const freed = left.filter((k) => !held.includes(k) && !tickets.find((t) => t.key === k)!.hitl)
+
+  const sentences: string[] = words.round ? [words.round] : []
+  if (holders.length) sentences.push(`${list(behind)} ${s(behind.length, 'waits', 'wait')} behind ${list(holders.map((h) => h.key))} (HITL): ${words.waits(holders.length, behind.length)}`)
+  if (later.length) {
+    const notYet = [...new Set(later.flatMap((k) => holdersOf(k, tickets)))].sort(byTicketKey)
+    const openFirst = [...new Set(notYet.flatMap((k) => tickets.find((t) => t.key === k)!.blockers))].filter((k) => !notYet.includes(k)).sort(byTicketKey)
+    sentences.push(`${list(later)} ${s(later.length, 'waits', 'wait')} behind ${list(notYet)} (HITL), which can't be worked yet${openFirst.length ? `: ${list(openFirst)} ${s(openFirst.length, 'is', 'are')} still open` : ''}`)
+  }
+  if (!words.round && freed.length) sentences.push(`${list(freed)} ${s(freed.length, 'was', 'were')} set aside, and the answer is in: ${words.freed(freed.length)}`)
+  if (!sentences.length && left.length) {
+    // Nothing waits behind a HITL ticket any more: Unpause is a paused one's way on, and the run waits for nothing else (lastStretch).
+    const paused = left.filter((k) => tickets.find((t) => t.key === k)!.paused)
+    sentences.push(
+      paused.length
+        ? `${list(paused)} ${s(paused.length, 'was', 'were')} set aside, and ${s(paused.length, 'is', 'are')} paused by hand: ${words.paused(paused.length)}`
+        : `${list(left)} (HITL) ${s(left.length, 'was', 'were')} set aside, and no work waits behind ${it(left.length)}: the run ends without ${it(left.length)}`,
+    )
+  }
+  return { holders, held, sentences }
+}
 
 /**
  * A plan run's set-aside work, or null when it has none: nothing set aside
@@ -36,65 +87,40 @@ const s = (n: number, one: string, many: string) => (n === 1 ? one : many)
  */
 export function asideView(auto: AutoLoop | null | undefined, tickets: readonly HoldTicket[]): AsideView | null {
   if (!auto) return null
-  if (!auto.enabled) return auto.resume && Object.keys(auto.resume.aside).length ? stoppedView(auto.resume.aside, tickets) : null
+  if (!auto.enabled) return auto.resume ? stoppedView(auto.resume.aside, tickets) : null
   if (!auto.plan) return null
-  const byKey = new Map(tickets.map((t) => [t.key, t]))
-  const open = (k: string) => {
-    const t = byKey.get(k)
-    return !!t && t.status !== 'done' && t.status !== 'merged'
-  }
-  const left = Object.keys(auto.aside).filter(open).sort(byTicketKey)
-  const holders = tickets
-    .filter((t) => hitlHoldsRun(t.key, tickets))
-    .map((t) => ({ key: t.key, behind: ticketsBehind(t.key, tickets).filter((b) => !b.hitl).map((b) => b.key).sort(byTicketKey) }))
-    .sort((a, b) => byTicketKey(a.key, b.key))
-  if (!left.length && !holders.length) return null
-
   const past = auto.cursor >= auto.plan.steps.length
   const running = past && auto.strayRound ? auto.fixTickets.filter((k) => auto.takenUp.includes(k)).sort(byTicketKey) : []
   const state: AsideView['state'] = !past ? 'steps' : running.length ? 'running' : auto.paused?.reason === 'waiting-human' ? 'waiting' : 'next'
 
-  const behind = [...new Set(holders.flatMap((h) => h.behind))].sort(byTicketKey)
-  const names = list(holders.map((h) => h.key))
-  // The work no open HITL ticket holds any more: its answer is in.
-  const freed = left.filter((k) => !behind.includes(k) && !byKey.get(k)!.hitl)
-  const sentences: string[] = []
-  if (running.length) sentences.push(`After the last step: a round of its own over ${list(running)}, taken up again — run, then merged`)
-  if (holders.length) {
-    const then =
+  const left = stillOpen(auto.aside, tickets)
+  const { holders, held, sentences } = readHolds(left, tickets, {
+    ...(running.length ? { round: `After the last step: a round of its own over ${list(running)}, taken up again — run, then merged` } : {}),
+    waits: (n, behind) =>
       state === 'steps'
-        ? `the run does everything else first, and waits for ${s(holders.length, 'it', 'them')} after its last step`
+        ? `the run does everything else first, and waits for ${it(n)} after its last step`
         : state === 'running'
-          ? `the run waits for ${s(holders.length, 'it', 'them')} once this round is merged`
-          : `work ${s(holders.length, 'it', 'them')} and the run takes ${s(behind.length, 'it', 'them')} up`
-    sentences.push(`${list(behind)} ${s(behind.length, 'waits', 'wait')} behind ${names} (HITL): ${then}`)
-  }
-  if (!running.length && freed.length) {
-    sentences.push(`${list(freed)} ${s(freed.length, 'was', 'were')} set aside, and the answer is in: the run takes ${s(freed.length, 'it', 'them')} up ${state === 'steps' ? 'after its last step' : 'next'}`)
-  }
-  return { holders, left, running, state, text: `${sentences.join('. ')}.` }
+          ? `the run waits for ${it(n)} once this round is merged`
+          : `work ${it(n)} and the run takes ${it(behind)} up`,
+    freed: (n) => `the run takes ${it(n)} up ${state === 'steps' ? 'after its last step' : 'next'}`,
+    paused: (n) => `unpause ${it(n)} and the run takes ${it(n)} up${state === 'steps' ? ' after its last step' : ''}`,
+  })
+  if (!left.length && !held.length) return null
+  return { holders, held, left, running, state, text: `${sentences.join('. ')}.` }
 }
 
 /** A stopped run's set-aside tickets still open, and what Continue plan would do about them. */
 function stoppedView(aside: Record<string, string[]>, tickets: readonly HoldTicket[]): AsideView | null {
-  const byKey = new Map(tickets.map((t) => [t.key, t]))
-  const left = Object.keys(aside)
-    .filter((k) => byKey.has(k) && byKey.get(k)!.status !== 'done' && byKey.get(k)!.status !== 'merged')
-    .sort(byTicketKey)
+  const left = stillOpen(aside, tickets)
   if (!left.length) return null
-  // Only the HITL tickets that hold this run's own set-aside work: the run is off, so nothing else is its to wait for.
-  const holders = tickets
-    .filter((t) => hitlHoldsRun(t.key, tickets))
-    .map((t) => ({ key: t.key, behind: ticketsBehind(t.key, tickets).filter((b) => !b.hitl && left.includes(b.key)).map((b) => b.key).sort(byTicketKey) }))
-    .filter((h) => h.behind.length)
-    .sort((a, b) => byTicketKey(a.key, b.key))
-  const behind = [...new Set(holders.flatMap((h) => h.behind))].sort(byTicketKey)
-  const freed = left.filter((k) => !behind.includes(k) && !byKey.get(k)!.hitl)
-  const sentences: string[] = []
-  if (holders.length) sentences.push(`${list(behind)} ${s(behind.length, 'waits', 'wait')} behind ${list(holders.map((h) => h.key))} (HITL): Continue plan waits for the answer after the last step, then runs what it freed`)
-  if (freed.length) sentences.push(`${list(freed)} ${s(freed.length, 'was', 'were')} set aside, and the answer is in: Continue plan takes ${s(freed.length, 'it', 'them')} up after the last step`)
-  if (!sentences.length) sentences.push(`${list(left)} ${s(left.length, 'was', 'were')} set aside: Continue plan waits for ${s(left.length, 'it', 'them')} after the last step`)
-  return { holders, left, running: [], state: 'stopped', text: `${sentences.join('. ')}.` }
+  const words: AsideWords = {
+    waits: () => 'Continue plan waits for the answer after the last step, then runs what it freed',
+    freed: (n) => `Continue plan takes ${it(n)} up after the last step`,
+    paused: (n) => `unpause ${it(n)} and Continue plan takes ${it(n)} up after the last step`,
+  }
+  // Only what holds this run's own set-aside work: the run is off, so nothing else is its to wait for.
+  const { holders, held, sentences } = readHolds(left, tickets, words, (k) => left.includes(k))
+  return { holders, held, left, running: [], state: 'stopped', text: `${sentences.join('. ')}.` }
 }
 
 /** A run plan past its last step, nothing in flight: what it is doing, for the strip and the Running card. */
