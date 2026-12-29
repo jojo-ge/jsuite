@@ -36,10 +36,10 @@ export default defineEventHandler(async (event) => {
   const settled = await settledConnect(store, project, project.auto?.slotGate?.by)
   if (settled.refusal) throw createError({ statusCode: 409, statusMessage: settled.refusal })
 
-  const live = await tellConnectSession(project, repoSlotVar(store, project.repo), settled.text)
-  if (live?.why) throw createError({ statusCode: 409, statusMessage: live.why })
-  if (live) return { agent: live.agent, project: project.key, told: true as const }
-
   // 'PROJ-n · worktree' tab, locked and logged like every other project session.
-  return dispatchProjectSession(project, 'worktree', settled.text ? `${prompt} ${settled.text}` : prompt, { agent: `worktree-${project.key}`, model: CONNECT_MODEL })
+  const res = await connectOnce(project, repoSlotVar(store, project.repo), settled.text, () =>
+    dispatchProjectSession(project, 'worktree', settled.text ? `${prompt} ${settled.text}` : prompt, { agent: `worktree-${project.key}`, model: CONNECT_MODEL }))
+  if (!res.live) return res.started
+  if (res.live.why) throw createError({ statusCode: 409, statusMessage: res.live.why })
+  return { agent: res.live.agent, project: project.key, told: true as const }
 })

@@ -104,8 +104,8 @@ describe('setSlotVar — a named slot into a project\'s variables', () => {
   const choice = (): SlotChoice => ({
     slotVar: 'slot_environment',
     slots: [
-      { value: '1', env: 'slot-1', name: 'slot 1', state: 'free', why: '', heldBy: [] },
-      { value: '2', env: 'slot-2', name: 'slot 2', state: 'idle', why: '', heldBy: [] },
+      { value: '1', env: 'slot-1', name: 'slot 1', state: 'free', why: '', heldBy: [], block: '', dirty: 0, holder: '' },
+      { value: '2', env: 'slot-2', name: 'slot 2', state: 'idle', why: '', heldBy: [], block: '', dirty: 0, holder: '' },
     ],
     proposed: null,
   })

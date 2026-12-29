@@ -131,6 +131,7 @@ let agents: Map<string, string> | null = new Map()
 /** What `git worktree list` says — the link the connect posts counts only while git agrees with it. */
 let worktrees: Array<{ path: string; branch: string }> = []
 const connectAfterCut = vi.fn()
+const tellSettledSlot = vi.fn()
 
 beforeAll(async () => {
   storeMod = await import('../server/utils/store')
@@ -144,6 +145,7 @@ beforeAll(async () => {
   vi.stubGlobal('herdrAgents', async () => agents)
   vi.stubGlobal('listWorktrees', async () => worktrees)
   vi.stubGlobal('connectAfterCut', connectAfterCut)
+  vi.stubGlobal('tellSettledSlot', tellSettledSlot)
   gate = await import('../server/utils/slotGate')
 })
 afterAll(() => vi.unstubAllGlobals())
@@ -172,6 +174,7 @@ beforeEach(() => {
   fleetEnvs = [env({ project: { key: 'PROJ-76' } as FleetEnvView['project'] })]
   agents = new Map()
   worktrees = []
+  tellSettledSlot.mockReset().mockResolvedValue({ agent: 'worktree-proj-7', why: '' })
   connectAfterCut.mockReset().mockResolvedValue({ dispatched: true, why: '', agent: 'worktree-proj-7' })
 })
 
@@ -204,6 +207,35 @@ describe('holdForSlot', () => {
     expect(await gate.holdForSlot(p.id)).toBe(true)
     expect(connectAfterCut).not.toHaveBeenCalled()
     expect(autoOf(p.id).slotGate?.connect?.agent).toBe('worktree-proj-7')
+  })
+
+  it('tells a session it didn’t send there the slot, once — and one that is asking only after its question', async () => {
+    agents = new Map([['worktree-proj-7', 'blocked']])
+    const p = seed()
+    await gate.holdForSlot(p.id)
+    expect(tellSettledSlot).not.toHaveBeenCalled()
+    agents = new Map([['worktree-proj-7', 'working']])
+    await gate.holdForSlot(p.id)
+    await gate.holdForSlot(p.id)
+    expect(tellSettledSlot).toHaveBeenCalledOnce()
+    expect(autoOf(p.id).slotGate?.connect).toMatchObject({ agent: 'worktree-proj-7', sent: '2' })
+  })
+
+  it('tells the session it started itself nothing more', async () => {
+    const p = seed()
+    await gate.holdForSlot(p.id)
+    agents = new Map([['worktree-proj-7', 'working']])
+    await gate.holdForSlot(p.id)
+    expect(tellSettledSlot).not.toHaveBeenCalled()
+  })
+
+  it('refuses nothing on a late report about a slot the run has moved on from', async () => {
+    const p = seed()
+    await gate.holdForSlot(p.id)
+    expect(gate.slotBlocked(p.id, 'slot 1 is dirty', '1')).toBe(true)
+    expect(autoOf(p.id).slotGate?.refused).toBeUndefined()
+    gate.slotBlocked(p.id, 'slot 2 is dirty', '2')
+    expect(autoOf(p.id).slotGate?.refused).toEqual([{ value: '2', why: 'slot 2 is dirty' }])
   })
 
   it('lets the run start once the slot holds the branch: the gate and its pause come off', async () => {

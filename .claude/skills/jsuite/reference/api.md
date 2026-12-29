@@ -544,7 +544,7 @@ itself — when a build's run starts with none, or after its last run shipped
 /api/projects/:id/integration-branch {…, slot?}` sets one with the cut; `POST
 /api/projects/:id/worktree {path, notes?, author?}` records the link and the
 slot really used (the answer's `slot`: `{slotVar, was, value, note}` when that
-changed the variable, else null), or `{blocked: "why"}` when the session can't connect it;
+changed the variable, else null), or `{blocked: "why", slot?}` when the session can't connect it;
 `PUT /api/fleet/reserve?repo= {env, reserved, why?}` keeps an environment out
 of every choice.
 

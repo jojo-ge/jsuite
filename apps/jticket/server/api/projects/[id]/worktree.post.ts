@@ -10,13 +10,14 @@
 // the variable said: what the project says is where its branch is. When that
 // changed it, the answer's `slot` says so: { slotVar, was, value, note }.
 //
-// Body { blocked: "<one sentence>" } instead: the session can't connect it —
-// uncommitted changes in the slot, say. A run waiting on it settles another
+// Body { blocked: "<one sentence>", slot? } instead: the session can't connect
+// it — uncommitted changes in the slot, say. `slot` is the one it was sent to:
+// a late report on a slot the run has moved on from refuses nothing. A run waiting on it settles another
 // slot (or tells the operator, for a slot set by hand); with no run waiting,
 // the operator is told.
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
-  const body = await readBody<{ path?: string; notes?: string; author?: string; blocked?: string }>(event)
+  const body = await readBody<{ path?: string; notes?: string; author?: string; blocked?: string; slot?: string }>(event)
   const store = loadStore()
   const project = findByRef(store.projects, id)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
@@ -26,7 +27,7 @@ export default defineEventHandler(async (event) => {
   if (!branch) throw createError({ statusCode: 400, statusMessage: `${project.key} has no integration branch` })
   const blocked = String(body?.blocked ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
   if (blocked) {
-    const waiting = slotBlocked(project.id, blocked)
+    const waiting = slotBlocked(project.id, blocked, String(body?.slot ?? '').trim())
     if (waiting) void advanceAutoLoop(project.id)
     else notifyNow([{ category: 'waiting', title: `${project.key} wasn't connected`, subtitle: project.title, body: blocked, group: `project-${project.key}`, attention: true, click: { path: `/projects/${project.key}` } }])
     return { blocked, state: 'blocked' as const }

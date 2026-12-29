@@ -20,7 +20,7 @@ import { guideSlotVar, slotNames } from '../../app/utils/fleetSlots'
 import { connectAgentName, settledSlotText, slotHandover, type SlotSettler } from '../../app/utils/slotGate'
 import { cutConnectPlan, hasProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
 import { isRecordOnlyMode } from '../../app/utils/reviewFindings'
-import { tellConnectSession } from './connectLive'
+import { connectOnce, tellConnectSession, type ToldConnect } from './connectLive'
 import { runningGraphOf } from './graphLease'
 import { readSlots, repoSlotVar } from './slotReads'
 import type { Project, Store } from './store'
@@ -99,19 +99,23 @@ export async function connectAfterCut(store: Store, project: Project, asked: boo
   if (asked === undefined && project.mode === 'standard' && slotVar && repo?.fleet && !(project.vars?.[slotVar] ?? '').trim()) return { dispatched: false, why: '', agent: null }
   const settled = await settledConnect(store, project, by)
   if (settled.refusal) return { dispatched: false, why: settled.refusal, agent: null }
-  const live = await tellConnectSession(project, slotVar, settled.text)
-  if (live) return live.why ? { dispatched: false, ...live } : { dispatched: true, ...live, told: true }
-
   try {
-    const res = await dispatchProjectSession(project, 'worktree', connectWorktreePrompt(store, project, settled.text), {
+    const res = await connectOnce(project, slotVar, settled.text, () => dispatchProjectSession(project, 'worktree', connectWorktreePrompt(store, project, settled.text), {
       agent: connectAgentName(project.key),
       model: CONNECT_MODEL,
-    })
-    return { dispatched: true, why: '', agent: res.agent }
+    }))
+    if (res.live) return res.live.why ? { dispatched: false, ...res.live } : { dispatched: true, ...res.live, told: true }
+    return { dispatched: true, why: '', agent: res.started.agent }
   } catch (err: any) {
     const text = String(err?.statusMessage || err?.message || err).trim().slice(0, 300)
     return { dispatched: false, why: `the connect session could not start: ${text}`, agent: null }
   }
+}
+
+/** Send a connect session that is out the slot a waiting run has settled on since (server/utils/slotGate.ts). null = none is out, or the slot can't be switched now. */
+export async function tellSettledSlot(store: Store, project: Project, by?: SlotSettler): Promise<ToldConnect | null> {
+  const settled = await settledConnect(store, project, by)
+  return settled.refusal ? null : tellConnectSession(project, repoSlotVar(store, project.repo), settled.text)
 }
 
 /**
@@ -141,7 +145,7 @@ export async function connectOnSlotChange(store: Store, project: Project, before
     const fresh = later.projects.find((p) => p.id === project.id)
     if (fresh?.auto?.slotGate?.connect?.at === claim.at) {
       const agent = answer.agent ?? claim.agent
-      fresh.auto.slotGate = { ...fresh.auto.slotGate, connect: { ...claim, agent, why: answer.dispatched ? '' : answer.why || 'the connect session was not started' }, spent: spent.filter((a) => a !== agent) }
+      fresh.auto.slotGate = { ...fresh.auto.slotGate, connect: { ...claim, agent, ...(answer.dispatched ? { sent: fresh.auto.slotGate.settled } : {}), why: answer.dispatched ? '' : answer.why || 'the connect session was not started' }, spent: spent.filter((a) => a !== agent) }
       saveStore(later)
     }
     return answer

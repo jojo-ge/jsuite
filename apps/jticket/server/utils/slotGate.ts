@@ -11,7 +11,7 @@
 // Holding pauses the run with reason 'waiting-slot' (the strip, Running and
 // the notifier read it off the pause), makes sure a connect session is out —
 // one already out is waited on, else the gate starts one through the cut's
-// own connectAfterCut, once per run, and never into a slot whose holder's run
+// own connectAfterCut (which tells one that has stopped, rather than start a second), once per run, and never into a slot whose holder's run
 // is on — and reads the fleet again while it holds (at most every
 // HELD_FLEET_MS), so the run starts once the slot holds the branch. The connect
 // session's POST /api/projects/:id/worktree records the link the gate also
@@ -21,7 +21,7 @@
 import { liveLinks, samePath } from '../../app/utils/fleet'
 import { guideSlotVar, slotNames, slotsTaken } from '../../app/utils/fleetSlots'
 import { graphUrl } from '../../app/utils/graphs'
-import { connectAgentName, connectSessionsOut, environmentAt, refuseSlot, slotConnectAction, slotGateVerdict, slotWaitDetail, type SlotConnect, type SlotGateState } from '../../app/utils/slotGate'
+import { agentStopped, connectAgentName, connectSessionsOut, environmentAt, refuseSlot, slotConnectAction, slotGateVerdict, slotWaitDetail, type SlotConnect, type SlotGateState } from '../../app/utils/slotGate'
 import { findByRef } from './ids'
 import { projectRepoPath } from './codebases'
 import { setSlotVar } from './fleetSlots'
@@ -92,10 +92,13 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
   if (read.why) return 'go'
   if (!value && !inGraph) {
     const at = (await listWorktrees(path)).find((w) => w.branch === branch)?.path
-    const home = at ? environmentAt(read.environments, at) : null
-    // A worktree inside the main checkout's directory is in no slot; the main checkout itself is nowhere to stay.
-    const stays = !home || (!samePath(home.dir, at!) && !read.choose(loadStore())?.slots.some((s) => s.env === home.id))
-    if (at && stays) return 'pass'
+    if (at) {
+      // A worktree inside the main checkout's directory is in no slot, so it stays; the main checkout itself is nowhere to stay.
+      const home = environmentAt(read.environments, at)
+      const inSlot = !!home && !!read.choose(loadStore())?.slots.some((s) => s.env === home.id)
+      const inMain = !!home && samePath(home.dir, at)
+      if (!inSlot && !inMain) return 'pass'
+    }
   }
 
   // Picked and saved in one go, on the store as it is now: two runs starting together never take the same slot.
@@ -193,24 +196,31 @@ export async function holdForSlot(projectId: string): Promise<boolean> {
     }
     // Make sure a connect session is out — started at most once for each slot.
     const byName = await herdrAgents()
-    const working = (name: string) => !!gate.connect || !['idle', 'done'].includes(byName?.get(name) ?? '')
+    const working = (name: string) => !!gate.connect || !agentStopped(byName?.get(name))
     const out = byName ? connectSessionsOut(project.key, byName.keys()).filter((a) => !gate.spent?.includes(a) && working(a)) : null
     const action = slotConnectAction(gate.connect, out)
     let connect: SlotConnect | null = gate.connect
     let status = ''
     if (action.kind === 'out') {
-      connect = { agent: action.agent, at: connect?.at || now(), why: '' }
+      connect = { agent: action.agent, at: connect?.at || now(), why: '', ...(connect?.sent ? { sent: connect.sent } : {}) }
       status = byName?.get(action.agent) ?? ''
+      // It was sent to another slot, or to none: tell it this one, once — after its question, when it is asking one.
+      if (connect.sent !== value && status !== 'blocked') {
+        connect = { ...connect, sent: value }
+        writeGate(projectId, (g) => ({ ...g, connect }))
+        const told = await tellSettledSlot(loadStore(), project, gate.by)
+        if (told?.why) console.error(`[jticket] ${told.why}`)
+      }
     } else if (action.kind === 'dispatch') {
       // Claim, then act: recorded before the dispatch, so a second tick — or a restart — never starts a second one.
-      connect = { agent: connectAgentName(project.key).toLowerCase(), at: now(), why: '' }
+      connect = { agent: connectAgentName(project.key).toLowerCase(), at: now(), why: '', sent: value }
       writeHold(projectId, connect, slotWaitDetail(verdict.reason, branch, connect, { starting: true }))
       const answer = await connectAfterCut(loadStore(), project, true, gate.by)
-      connect = answer.dispatched ? { ...connect, agent: answer.agent ?? connect.agent } : { ...connect, why: answer.why || 'the connect session was not started' }
+      connect = answer.dispatched ? { ...connect, agent: answer.agent ?? connect.agent } : { agent: answer.agent ?? connect.agent, at: connect.at, why: answer.why || 'the connect session was not started' }
       // A name herdr hands out again is this session's now.
       if (answer.dispatched) writeGate(projectId, (g) => ({ ...g, spent: (g.spent ?? []).filter((a) => a !== connect!.agent) }))
     }
-    const idle = ['idle', 'done'].includes(status) && Date.now() - Date.parse(connect?.at || now()) > CONNECT_IDLE_MS
+    const idle = agentStopped(status) && Date.now() - Date.parse(connect?.at || now()) > CONNECT_IDLE_MS
     const gone = action.kind === 'gone' || idle
     writeHold(projectId, connect, slotWaitDetail(verdict.reason, branch, connect, { gone, status }), !!connect?.why || gone || status === 'blocked')
     return true
@@ -248,13 +258,15 @@ function writeHold(projectId: string, connect: SlotConnect | null, detail: strin
   saveStore(store)
 }
 
-/** The connect session says it can't: the slot is refused, and the run settles another — or tells the operator, when it was set by hand. True = a run was waiting on it. */
-export function slotBlocked(projectId: string, why: string): boolean {
+/** The connect session says it can't: the slot is refused (unless it names one, `slot`, the run has moved on from), and the run settles another — or tells the operator, when it was set by hand. True = a run was waiting on it. */
+export function slotBlocked(projectId: string, why: string, slot = ''): boolean {
   const store = loadStore()
   const project = findByRef(store.projects, projectId)
   const auto = project?.auto
   if (!project || !auto?.enabled || !auto.slotGate) return false
-  auto.slotGate = refuseSlot(auto.slotGate, auto.slotGate.settled || (project.vars?.[repoSlotVar(store, project.repo)] ?? '').trim(), why)
+  const settled = auto.slotGate.settled || (project.vars?.[repoSlotVar(store, project.repo)] ?? '').trim()
+  if (slot && settled && slot !== settled) return true
+  auto.slotGate = refuseSlot(auto.slotGate, settled, why)
   project.updatedAt = now()
   saveStore(store)
   return true

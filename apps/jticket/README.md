@@ -590,7 +590,8 @@ it asks the codebase, and keeps the answer as the codebase's **worktree guide**
    project's GitHub panel shows **Connect worktree**: it fires
    `worktree:connect`, whose agent checks the branch out the guide's way (or
    adopts the worktree it's already in), sets it up and `POST`s the link to
-   `/api/projects/:id/worktree`. "Linked" is re-checked against
+   `/api/projects/:id/worktree`. With a connect session already out, that one
+   is sent the slot instead of a second being started. "Linked" is re-checked against
    `git worktree list` on every read, and the row refreshes itself when the
    agent writes. Keep that worktree clean — local PR merges reset it to each
    squash commit and refuse while it's dirty.

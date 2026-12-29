@@ -40,6 +40,8 @@ export interface SlotConnect {
   at: string
   /** Why it could not start ('' = it did). */
   why: string
+  /** The slot this run sent it to, by value; not set = it was out already, on whatever it was told then. */
+  sent?: string
 }
 
 /** A run still to pass its slot check (`auto.slotGate`); null = passed, or a run that never had one. */
@@ -74,7 +76,7 @@ export function coerceSlotGate(raw: any): SlotGateState | null {
   const c = raw.connect
   const str = (v: unknown) => (typeof v === 'string' ? v : '')
   return {
-    connect: c && typeof c === 'object' ? { agent: str(c.agent), at: str(c.at), why: str(c.why) } : null,
+    connect: c && typeof c === 'object' ? { agent: str(c.agent), at: str(c.at), why: str(c.why), ...(str(c.sent) ? { sent: str(c.sent) } : {}) } : null,
     ...(str(raw.settled) ? { settled: str(raw.settled) } : {}),
     ...(['hand', 'jticket', 'graph'].includes(raw.by) ? { by: raw.by as SlotSettler } : {}),
     ...(raw.released === true ? { released: true } : {}),
@@ -156,6 +158,18 @@ export function slotHolding(env: Pick<FleetEnvView, 'id' | 'name' | 'exists' | '
 export function connectSessionsOut(projectKey: string, agentNames: Iterable<string>): string[] {
   const base = connectAgentName(projectKey).toLowerCase()
   return [...agentNames].filter((n) => n.toLowerCase() === base || new RegExp(`^${base}-\\d+$`).test(n.toLowerCase()))
+}
+
+/** Has a session stopped, by herdr's word for it? One that is asking hasn't: it waits on the operator. */
+export const agentStopped = (status: string | undefined): boolean => status === 'idle' || status === 'done'
+
+/** The connect session to tell about a slot, of those herdr lists (name → status): one at work, else the last started. null = none is out. */
+export function connectSessionToTell(projectKey: string, byName: ReadonlyMap<string, string>): { agent: string; asking: boolean; stopped: boolean } | null {
+  const out = connectSessionsOut(projectKey, byName.keys())
+  const agent = out.find((a) => !agentStopped(byName.get(a))) ?? out.at(-1)
+  if (!agent) return null
+  const status = byName.get(agent)
+  return { agent, asking: status === 'blocked', stopped: agentStopped(status) }
 }
 
 export type SlotConnectAction =
@@ -240,7 +254,7 @@ export function settledSlotText(s: SettledSlot): string {
     `The slot is settled, and this overrides the guide and everything above on choosing one or asking me: ${s.by} ${s.name} (${s.slotVar} = ${s.value}) for ${s.projectKey}. Switch it to ${s.branch}, in that slot and no other.`,
     s.holds,
     `Don't ask which slot to use or whether to switch it. If ${s.branch} is checked out in another worktree with nothing uncommitted, free it there first (git switch --detach).`,
-    `Never discard, stash or commit changes you find: if the slot has uncommitted changes, or anything else stops you, ask nothing — POST ${url} with JSON {"blocked": "<one sentence: what stops it>"} and stop; jTicket takes it from there.`,
+    `Never discard, stash or commit changes you find: if the slot has uncommitted changes, or anything else stops you, ask nothing — POST ${url} with JSON {"blocked": "<one sentence: what stops it>", "slot": "${s.value}"} and stop; jTicket takes it from there.`,
   ].filter(Boolean).join(' ')
 }
 
@@ -250,10 +264,12 @@ export function settledSlotText(s: SettledSlot): string {
  * when jTicket can't read the slot.
  */
 export function connectUpdateText(s: { projectKey: string; branch: string; slotVar: string; value: string; settled: string; api?: string }): string {
+  const api = s.api ?? 'http://localhost:43000'
   const slot = s.slotVar && s.value ? `, with ${s.slotVar} = ${s.value} now` : ''
   return [
     `jTicket was asked again to connect ${s.projectKey}'s ${s.branch}${slot}. You are its connect session, so no second one was started.`,
-    `Let any switch or set-up you have running finish first. If ${s.branch} is connected there already, only record the link; else connect it there and record the link as before (POST ${s.api ?? 'http://localhost:43000'}/api/projects/${s.projectKey}/worktree).`,
+    `Let any switch or set-up you have running finish first. If ${s.branch} is connected there already, only record the link; else connect it there and record the link as before (POST ${api}/api/projects/${s.projectKey}/worktree).`,
+    slot && `Check first that this still holds: when vars.${s.slotVar} of GET ${api}/api/projects/${s.projectKey} isn't ${s.value} any more, the link you recorded last has changed it and a run may be on there — leave the branch where it is and stop.`,
     s.settled,
   ].filter(Boolean).join(' ')
 }

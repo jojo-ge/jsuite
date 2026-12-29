@@ -113,9 +113,27 @@ describe('a connect session already out', () => {
 
   it('asking the operator is typed nothing, and no second one is started: the answer says where to look', async () => {
     agents = new Map([['worktree-proj-7', 'blocked']])
-    expect(await cutNow()).toEqual({ dispatched: false, agent: 'worktree-proj-7', why: expect.stringContaining('is asking you something') })
+    expect(await cutNow()).toEqual({ dispatched: false, agent: 'worktree-proj-7', why: expect.stringContaining("hasn't been told slot_environment = 2") })
     expect(submitPrompt).not.toHaveBeenCalled()
     expect(dispatchProjectSession).not.toHaveBeenCalled()
+  })
+
+  it('is found by whoever asks second, though the first is still starting it', async () => {
+    let up = () => {}
+    dispatchProjectSession.mockImplementation(() => new Promise((resolve) => {
+      up = () => { agents = new Map([['worktree-proj-7', 'working']]); resolve({ agent: 'worktree-proj-7' }) }
+    }))
+    const both = Promise.all([cutNow(), cutNow()])
+    await vi.waitFor(() => expect(dispatchProjectSession).toHaveBeenCalled())
+    up()
+    expect((await both).map((a) => !!a.told)).toEqual([false, true])
+    expect(dispatchProjectSession).toHaveBeenCalledOnce()
+  })
+
+  it('is told to stop when its own last link has moved the slot on since', async () => {
+    agents = new Map([['worktree-proj-7', 'working']])
+    await cutNow()
+    expect(submitPrompt.mock.calls[0]![1]).toContain("isn't 2 any more")
   })
 
   it('that can’t be told is only replaced once it has stopped', async () => {
@@ -133,7 +151,7 @@ describe('a connect session already out', () => {
     vi.stubGlobal('resolveRepoDir', (r: string) => r)
     vi.stubGlobal('settledConnect', cut.settledConnect)
     vi.stubGlobal('repoSlotVar', reads.repoSlotVar)
-    vi.stubGlobal('tellConnectSession', live.tellConnectSession)
+    vi.stubGlobal('connectOnce', live.connectOnce)
     const handler = (await import('../server/api/projects/[id]/herdr-worktree.post')).default as unknown as (event: unknown) => Promise<unknown>
     const press = () => handler({ id: 'PROJ-7', body: { prompt: 'connect it' } })
     seed({ vars: { slot_environment: '2' } })
