@@ -13,6 +13,8 @@
 //    it, or worktrees made inside it, don't stand in the way (they saw it in
 //    the picker). Uncommitted changes always do — nothing is thrown away: the
 //    run moves to another slot and says so.
+//  - A build whose own branch is in a slot already stays there: nothing is
+//    switched, so what is uncommitted or made inside it is the build's own.
 //
 // Pure — tests/graphSlots.test.ts. The server half is server/utils/graphRun.ts.
 import { type SlotCandidate, type SlotChoice, slotsTaken } from './fleetSlots'
@@ -65,6 +67,8 @@ export type RunSlotPick =
 
 export interface RunSlotInput {
   slots: GraphRunSlots
+  /** The build asking, by key: a slot that holds its branch is where it goes on. */
+  build?: string
   /** The slots now, read for this graph: its own leases and idle builds' claims already left out. */
   choice: SlotChoice
   /** The values its running (or starting) builds use. */
@@ -77,6 +81,10 @@ export interface RunSlotInput {
   refused?: ReadonlyArray<{ value: string; why: string }>
 }
 
+/** Is the build's own branch in this slot, with nothing in the way but what it left there itself? */
+const holdsOwnBranch = (c: SlotCandidate, input: RunSlotInput): boolean =>
+  !!input.build && c.holder === input.build && ['', 'dirty', 'sandboxes'].includes(c.block)
+
 /** Can the run move a build into this slot? 'yes', 'wait' (someone's run ends first) or 'no' (it must go elsewhere). */
 function usable(c: SlotCandidate | undefined, input: RunSlotInput): { ok: 'yes' | 'wait' | 'no'; why: string } {
   if (!c) return { ok: 'no', why: "it is not in the codebase's fleet any more" }
@@ -84,6 +92,7 @@ function usable(c: SlotCandidate | undefined, input: RunSlotInput): { ok: 'yes' 
   if (refused) return { ok: 'no', why: refused.why }
   if (c.block === 'reserved') return { ok: 'no', why: c.why }
   if (c.block === 'run' || c.block === 'graph') return { ok: 'wait', why: c.why }
+  if (holdsOwnBranch(c, input)) return { ok: 'yes', why: c.why }
   if (c.dirty) return { ok: 'no', why: `${c.dirty} file${c.dirty === 1 ? '' : 's'} with uncommitted changes in it` }
   const picked = input.slots.picked.includes(c.value)
   if (!c.block || picked || (c.block === 'sandboxes' && input.own.includes(c.holder))) return { ok: 'yes', why: c.why }
@@ -98,15 +107,19 @@ export function pickRunSlot(input: RunSlotInput): RunSlotPick {
     kind: 'take',
     value: c.value,
     name: c.name,
-    why: c.why,
+    why: holdsOwnBranch(c, input) ? 'its branch is there' : c.why,
     moved,
     slots: { ...next, picked: next.picked.filter((v) => v !== c.value) },
   })
-  // Another slot, never one the run holds or was refused.
-  const other = () => choice.slots.find((s) => !s.block && !slotsKept(slots).includes(s.value) && !using.includes(s.value) && !input.refused?.some((r) => r.value === s.value))
+  // Another slot, never one the run holds or was refused: where the build's branch is, else the first to be had.
+  const other = () => {
+    const open = choice.slots.filter((s) => !slotsKept(slots).includes(s.value) && !using.includes(s.value) && !input.refused?.some((r) => r.value === s.value))
+    return open.find((s) => holdsOwnBranch(s, input)) ?? open.find((s) => !s.block)
+  }
 
   const kept = slotsKept(slots)
-  const idle = [...new Set([input.upstream, ...kept])].filter((v) => kept.includes(v) && !using.includes(v))
+  const own = choice.slots.find((s) => holdsOwnBranch(s, input))?.value ?? ''
+  const idle = [...new Set([own, input.upstream, ...kept])].filter((v) => kept.includes(v) && !using.includes(v))
   let waitWhy = ''
   let bad: { value: string; name: string; why: string } | null = null
   for (const v of idle) {

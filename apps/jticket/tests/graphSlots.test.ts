@@ -48,6 +48,20 @@ describe('which slot a build of the run gets', () => {
     expect(pick([dirty, slot('2', 'claim')]).kind).toBe('stuck')
     expect(pick([slot('1'), slot('2')], { refused: [{ value: '1', why: 'a merge is half done in it' }] })).toMatchObject({ value: '2', moved: 'slot 1: a merge is half done in it' })
   })
+  it('leaves a build where its own branch already is: what is uncommitted or made in there is its own', () => {
+    const mine = (block: SlotBlock, dirty = 0) => slot('1', block, { dirty, holder: 'PROJ-B' })
+    expect(pick([mine('dirty', 2), slot('2')], { build: 'PROJ-B' })).toMatchObject({ kind: 'take', value: '1', moved: '', slots: { primary: '1' } })
+    expect(pick([mine('sandboxes'), slot('2')], { build: 'PROJ-B' })).toMatchObject({ value: '1', moved: '' })
+    // Before the slot of the build before it, and before another that is free.
+    const both = { ...newGraphRunSlots('2'), extra: '1' }
+    expect(pick([slot('2'), mine('dirty', 2)], { slots: both, build: 'PROJ-B', upstream: '2' })).toMatchObject({ value: '1' })
+    expect(pick([slot('2'), slot('3'), mine('dirty', 2)], { slots: newGraphRunSlots('2'), using: ['2'], build: 'PROJ-B' })).toMatchObject({ value: '1', slots: { primary: '2', extra: '1' } })
+    // Another build's changes are still left alone, and so is a slot that is reserved, refused or in use.
+    expect(pick([mine('dirty', 2), slot('2')], { build: 'PROJ-C' })).toMatchObject({ value: '2' })
+    expect(pick([mine('reserved'), slot('2')], { build: 'PROJ-B' })).toMatchObject({ value: '2' })
+    expect(pick([mine('dirty', 2), slot('2')], { build: 'PROJ-B', refused: [{ value: '1', why: 'no' }] })).toMatchObject({ value: '2' })
+    expect(pick([mine('dirty', 2), slot('2')], { build: 'PROJ-B', using: ['1'] })).toMatchObject({ value: '2' })
+  })
   it('with no slot chosen takes the first that is free, and waits when there is none', () => {
     const none = newGraphRunSlots()
     expect(pick([slot('1', 'claim'), slot('2')], { slots: none })).toMatchObject({ value: '2', slots: { primary: '2' } })
@@ -175,6 +189,25 @@ describe('a graph run and its slots', () => {
     await start({ slot: '1' })
     expect(proj('a').vars!.slot_environment).toBe('2')
     expect(told.mock.calls[0]![0][0]).toMatchObject({ title: 'G-1 moved to slot 2' })
+  })
+
+  it('goes on in the slot its branch is in when it is stopped and started again, uncommitted changes and all', async () => {
+    seed({ a: { vars: { slot_environment: '1' } } })
+    ship('a')
+    const store = storeMod.loadStore()
+    // A run stored before runs kept slots, b stopped by hand and started again.
+    store.graphs[0]!.run = { ...(await import('../app/utils/graphRun')).newGraphRun('t', 'loop') }
+    const b = store.projects.find((p) => p.id === 'p-b')!
+    b.vars = { slot_environment: '1' }
+    b.auto = { ...newAutoLoop(storeMod.now()), enabled: true, slotGate: { connect: null } }
+    storeMod.saveStore(store)
+    fleet = [env('1', { dirty: 2, branch: 'proj/b', project: { key: 'PROJ-B', title: 'b', done: false } }), env('2')]
+    const { readSlots } = await import('../server/utils/slotReads')
+    const { takeGraphSlot } = await import('../server/utils/graphLease')
+    const read = await readSlots(REPO)
+    const now = storeMod.loadStore()
+    expect(takeGraphSlot(now, now.graphs[0]!, 'b', read)).toMatchObject({ kind: 'take', value: '1', moved: '' })
+    expect(now.projects.find((p) => p.id === 'p-b')!.vars).toEqual({ slot_environment: '1' })
   })
 
   it('is held when its slot can\'t be used and no other can, until the operator picks one', async () => {
