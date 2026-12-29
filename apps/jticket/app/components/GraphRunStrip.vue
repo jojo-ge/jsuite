@@ -22,7 +22,7 @@ interface RunView {
   run: GraphRun | null
   nodes: GraphRunNodeView[]
   summary: GraphRunSummary
-  plannedStops: Array<{ nodeId: string; name: string; reason: 'verify' | 'risk'; why: string }>
+  plannedStops: Array<{ nodeId: string; name: string; reason: 'verify' | 'risk' | 'hitl' | 'upstream-open'; why: string }>
   blocked: string
   slotVar: string
   forks: boolean
@@ -69,7 +69,8 @@ const PLANNERS = [
 const toStart = computed(() => (view.value?.nodes ?? []).filter((n) => n.state !== 'shipped'))
 const first = computed(() => toStart.value.filter((n) => n.state === 'starting' || n.state === 'held'))
 const queuedCount = computed(() => toStart.value.filter((n) => n.state === 'queued').length)
-const plannedStops = computed(() => view.value?.plannedStops ?? [])
+const cutStops = computed(() => (view.value?.plannedStops ?? []).filter((s) => s.reason === 'verify' || s.reason === 'risk'))
+const ticketStops = computed(() => (view.value?.plannedStops ?? []).filter((s) => s.reason === 'hitl' || s.reason === 'upstream-open'))
 // ── The run's slots: read from the fleet when a modal that asks for one opens ──
 const slotsView = ref<SlotsView | null>(null)
 const slotsLoading = ref(false)
@@ -248,12 +249,16 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
           </p>
           <ul class="list-disc space-y-1 pl-5 text-muted">
             <li><strong class="text-default">{{ toStart.length }}</strong> build{{ toStart.length === 1 ? '' : 's' }} to go<template v-if="first.length">, starting with {{ first.map(nameOf).join(', ') }}</template><template v-if="queuedCount">; {{ queuedCount }} more wait{{ queuedCount === 1 ? 's' : '' }} its turn, two running at most</template>.</li>
-            <li v-for="s in plannedStops" :key="s.nodeId">
+            <li v-for="s in cutStops" :key="s.nodeId">
               It stops before <strong class="text-default">{{ s.name }}</strong> until you continue —
               {{ s.reason === 'verify' ? 'production verifies the build before it first' : 'the build before it is a high-risk step, checked first' }}<template v-if="s.why">: {{ s.why }}</template>.
             </li>
-            <li v-if="!plannedStops.length">No cut in this graph is marked as a stop: the run goes from the first build to the last.</li>
-            <li>It also stops when a build ends without a push, or leaves a ticket open that a later build's ticket is blocked by. Any other ticket left open is told to you, and the run carries on.</li>
+            <li v-for="s in ticketStops" :key="`${s.nodeId}-${s.why}`" data-testid="graph-run-ticket-stop">
+              It stops before <strong class="text-default">{{ s.name }}</strong> if this still holds by then: {{ s.why }}.
+            </li>
+            <li v-if="!cutStops.length">No cut in this graph is marked as a stop.</li>
+            <li data-testid="graph-run-stop-rule">It also stops when a build ends without a push, leaves an AFK ticket open, or leaves a HITL ticket open that an AFK ticket of a later build is blocked by.</li>
+            <li>Any other open HITL ticket doesn't stop it: you are told (a review's advisory notes aside), and later builds stack on work nobody has walked. A fix you make then is merged down into them.</li>
           </ul>
           <template v-if="view.slotVar">
             <p v-if="slotsLoading" class="flex items-center gap-2 text-muted"><UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" /> Reading the slots…</p>

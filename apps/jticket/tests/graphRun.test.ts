@@ -108,14 +108,9 @@ describe('where the run stops', () => {
     const g = chain(run(), [['plan', 'a'], ['a', 'b', 'verify'], ['b', 'c']])
     expect(stateOf(g, facts(fact('a', { auto: { enabled: true, paused: '', pausedDetail: '', waitingOnYou: false } }), fact('b'), fact('c'))).b).toBe('waiting')
   })
-  it('goes on past a build that shipped with tickets still open, and stops only when one of the next build\'s is blocked by them', () => {
-    const g = chain()
+  it('says what a shipped build left open — which tickets stop the run is tests/graphHitl.test.ts', () => {
     const left = shipped('a', undefined, { tickets: { total: 4, open: ['TICK-9'], afkOpen: 0 } })
-    expect(viewOf(g, facts(left, fact('b'), fact('c')), 'b').state).toBe('starting')
-    expect(viewOf(g, facts(left, fact('b'), fact('c')), 'a').why).toContain('still open: TICK-9')
-    const v = viewOf(g, facts(left, fact('b', { blockedBy: ['TICK-9'] }), fact('c')), 'b')
-    expect(v).toMatchObject({ state: 'stopped', action: 'continue' })
-    expect(v.stops).toEqual([{ kind: 'upstream-open', detail: 'tickets of PROJ-B are blocked by TICK-9, still open on a build before it' }])
+    expect(viewOf(chain(), facts(left, fact('b'), fact('c')), 'a').why).toContain('still open: TICK-9')
   })
   it('stops when the build before it ended without a push, naming why — and that build itself asks for Retry', () => {
     const g = chain(run())

@@ -2,8 +2,8 @@
 // Decision 1). An open HITL ticket holds a run only while an open AFK ticket
 // is blocked by it, directly or through other tickets. Held by nothing, the
 // run goes on past it: it ends, pushes, and the ticket stays open for the
-// human. The jButton's loop, a run plan's steps and the pages all ask here;
-// nobody repeats the test.
+// human. The jButton's loop, a run plan's steps, a graph's run (between its
+// builds: graphRun.ts) and the pages all ask here; nobody repeats the test.
 //
 // Pure: no Nuxt, no I/O — tests/hitlHold.test.ts.
 import type { ProjectMode, TicketStatus } from '../composables/useTracker'
@@ -47,13 +47,15 @@ export function ticketsBehind<T extends Pick<HoldTicket, 'key' | 'status' | 'blo
   return tickets.filter((t) => t.key !== key && isOpen(t) && t.blockers.includes(key))
 }
 
-/**
- * Does this open HITL ticket hold the run? Only while an open AFK ticket waits
- * behind it — one paused by hand isn't work the answer would set going.
- */
+/** The open AFK tickets that wait behind `key` — one paused by hand isn't work its end would set going. */
+export function afkBehind<T extends HoldTicket>(key: string, tickets: readonly T[]): T[] {
+  return ticketsBehind(key, tickets).filter((t) => !t.hitl && !t.paused)
+}
+
+/** Does this open HITL ticket hold the run? Only while an open AFK ticket waits behind it. */
 export function hitlHoldsRun(key: string, tickets: readonly HoldTicket[]): boolean {
   const holder = tickets.find((t) => t.key === key)
-  return !!holder && isOpen(holder) && holder.hitl && !holder.paused && ticketsBehind(key, tickets).some((t) => !t.hitl && !t.paused)
+  return !!holder && isOpen(holder) && holder.hitl && !holder.paused && afkBehind(key, tickets).length > 0
 }
 
 /** A page's tickets as the rule reads them: `mine` the project's own, `all` every ticket known, for the blockers. */

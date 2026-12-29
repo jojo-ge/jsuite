@@ -12,10 +12,13 @@
 //    whose reason is `verify` (production must verify the build before) or
 //    `risk` (the build before is a step in a high-risk change) — edgeStops in
 //    graphs.ts; an upstream whose run ended without a push (a tip that isn't
-//    green among them); a ticket a build before it left open that one of this
-//    build's own tickets is blocked by. Any other ticket left open is told,
-//    once, and the run carries on. Continue passes a stop; a build whose own run is paused or
-//    waiting on a HITL ticket is that build's to answer, on its own page.
+//    green among them); an AFK ticket the build before left open; a HITL
+//    ticket it left open that holds AFK work of a later build — the rule a
+//    build's own run goes by (hitlHoldsRun, hitlHold.ts), asked here over the
+//    builds still to come. Any other HITL ticket left open is told, once, a
+//    review's advisory notes aside, and the run carries on (openTicketStops). Continue passes a stop; a build
+//    whose own run is paused or waiting on a HITL ticket is that build's to
+//    answer, on its own page.
 //  - The slot is the graph's, not each build's: one, picked in the Run graph
 //    modal and kept until the run ends, and a second only while two builds
 //    have work side by side (graphSlots.ts). At most two builds of a graph run
@@ -39,6 +42,7 @@
 // the steps, the tick) is server/utils/graphRun.ts.
 import { coerceGraphRunSlots, graphBuildsMax, type GraphRunSlots, type SecondSlot } from './graphSlots'
 import { CUT_REASON_LABEL, edgeStops, graphLayers, upstreamIds, downstreamIds, type Graph, type GraphNode } from './graphs'
+import { afkBehind, hitlHoldsRun, type HoldTicket } from './hitlHold'
 
 // ── The stored shape (graph.run) ────────────────────────────────────────────
 
@@ -209,6 +213,17 @@ export function runNodeOf(run: GraphRun, nodeId: string): GraphRunNode {
 
 // ── What the run reads about each build ─────────────────────────────────────
 
+/**
+ * An open ticket as the stops read it: whether it is the human's to work
+ * (waitsOnHuman) and what it waits behind. `paused` is never set, unlike a
+ * build's own run, which waits for Unpause: between builds a pause changes
+ * nothing, and neither does a review's `review:advisory`.
+ */
+export type GraphHoldTicket = HoldTicket & {
+  /** Its project's key. */
+  project: string
+}
+
 /** One build node's project as the run reads it, already fetched. */
 export interface RunBuildFact {
   nodeId: string
@@ -221,7 +236,7 @@ export interface RunBuildFact {
   done: boolean
   tickets: {
     total: number
-    /** Open tickets, advisory ones left out — what a stop names. */
+    /** Open tickets, advisory ones left out — what the operator is told is still open. */
     open: string[]
     /** Open tickets an agent would take (not HITL, not paused). */
     afkOpen: number
@@ -236,8 +251,10 @@ export interface RunBuildFact {
     /** Waiting for its slot, and only the operator can help. */
     slotStuck?: boolean
   }
-  /** Tickets other builds of the graph left open that open tickets of this one are blocked by. */
-  blockedBy?: string[]
+  /** Its own open tickets, as the stops read them. */
+  openTickets?: GraphHoldTicket[]
+  /** The open tickets of the graph's other projects that its own open tickets wait behind. */
+  waitsBehind?: GraphHoldTicket[]
   /** How its last run's push went; null = no run of it ended itself since it was last started or turned off. */
   shipped: { at: string; ok: boolean; why: string; url: string } | null
   /** Why its last run ended ('' = it never ran, or is on). */
@@ -284,7 +301,8 @@ export const GRAPH_RUN_STATE_LABEL: Record<GraphRunNodeState, string> = {
 
 /** A reason the run stands before a build until the operator continues. */
 export interface GraphRunStop {
-  kind: 'verify' | 'risk' | 'upstream-unshipped' | 'upstream-open'
+  /** upstream-open = an AFK ticket left open; hitl = a HITL ticket left open that later AFK work is blocked by. */
+  kind: 'verify' | 'risk' | 'upstream-unshipped' | 'upstream-open' | 'hitl'
   detail: string
 }
 
@@ -345,6 +363,12 @@ export function upstreamBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: st
 export function downstreamBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): GraphNode[] {
   const ids = new Set(downstreamIds(graph, nodeId))
   return graph.nodes.filter((n) => ids.has(n.id) && n.mode === 'standard')
+}
+
+/** The build a node comes after: the one it stacks on, else the first that leads into it. */
+export function buildBefore(graph: Pick<Graph, 'nodes' | 'edges'>, node: Pick<GraphNode, 'id' | 'stackOn'>): GraphNode | null {
+  const ups = upstreamBuilds(graph, node.id)
+  return ups.find((u) => u.id === node.stackOn) ?? ups[0] ?? null
 }
 
 /** Has the run begun on this build — given it its slot, or sent for its plan — without its own run being on yet? It keeps its place and its slot. */
@@ -411,6 +435,37 @@ export function replacedSlotsText(own: readonly OwnSlotBuild[], pick: { slot: st
   ].filter(Boolean).join(' ')
 }
 
+const namesOf = (tickets: readonly GraphHoldTicket[]) => tickets.map((t) => `${t.key} of ${t.project}`).join(', ')
+const isAre = (tickets: readonly unknown[]) => (tickets.length === 1 ? 'is' : 'are')
+
+/**
+ * The open tickets that stop the run before a build. Of the build before it:
+ * every AFK ticket left open, and a HITL one that holds the run by the one rule
+ * (hitlHoldsRun) — AFK work of this build, or of one below it still to ship, is
+ * blocked by it. Of any other project of the graph: one that this build's own
+ * AFK work is blocked by, so a build further down doesn't start on an answer
+ * it still needs because the stop above it was continued.
+ */
+export function openTicketStops(graph: Pick<Graph, 'nodes' | 'edges'>, node: GraphNode, facts: ReadonlyMap<string, RunBuildFact>): GraphRunStop[] {
+  const up = buildBefore(graph, node)
+  const left = (up && facts.get(up.id)?.openTickets) || []
+  const toCome = (n: GraphNode) => { const f = facts.get(n.id); return (f && !factShipped(f) && f.openTickets) || [] }
+  const mine = toCome(node)
+  const later = [...mine, ...buildsBelow(graph, node.id).flatMap(toCome)]
+  const stops: GraphRunStop[] = []
+
+  const afk = left.filter((t) => !t.hitl)
+  if (afk.length) stops.push({ kind: 'upstream-open', detail: `${namesOf(afk)} ${isAre(afk)} still open — AFK work the build before left` })
+  const elsewhere = (facts.get(node.id)?.waitsBehind ?? []).filter((t) => !left.some((l) => l.key === t.key))
+  const blockedBy = (holder: GraphHoldTicket, behind: readonly GraphHoldTicket[]) => {
+    const held = afkBehind(holder.key, behind)
+    stops.push({ kind: holder.hitl ? 'hitl' : 'upstream-open', detail: `${namesOf(held)} ${isAre(held)} blocked by ${namesOf([holder])}, ${holder.hitl ? 'a HITL ticket' : 'an AFK ticket'} still open` })
+  }
+  for (const t of left) if (hitlHoldsRun(t.key, [t, ...later])) blockedBy(t, later)
+  for (const t of elsewhere) if (t.hitl ? hitlHoldsRun(t.key, [t, ...mine]) : afkBehind(t.key, mine).length) blockedBy(t, mine)
+  return stops
+}
+
 const nameOf = (f: RunBuildFact | undefined, node: GraphNode) => (f?.key ? f.key : node.title || 'a proposed build')
 
 /**
@@ -435,7 +490,7 @@ export function graphRunNodes(
     const f = facts.get(node.id)
     const rn = run?.nodes[node.id] ?? newGraphRunNode()
     const ups = upstreamBuilds(graph, node.id)
-    const up = ups.find((u) => u.id === node.stackOn) ?? ups[0] ?? null
+    const up = buildBefore(graph, node)
     const upFact = up ? facts.get(up.id) : undefined
     const view = (state: GraphRunNodeState, why: string, more: Partial<GraphRunNodeView> = {}): GraphRunNodeView => ({
       nodeId: node.id,
@@ -491,7 +546,7 @@ export function graphRunNodes(
         stops.push({ kind: edge.reason as 'verify' | 'risk', detail: `${CUT_REASON_LABEL[edge.reason as 'verify' | 'risk']}: ${edge.why || (edge.reason === 'verify' ? `production must verify ${upName} before this goes on` : `${upName} is a step in a high-risk change — check it before this goes on`)}` })
       }
     }
-    if (f?.blockedBy?.length) stops.push({ kind: 'upstream-open', detail: `tickets of ${nameOf(f, node)} are blocked by ${f.blockedBy.join(', ')}, still open on a build before it` })
+    stops.push(...openTicketStops(graph, node, facts))
     if (stops.length && !run?.passed[node.id]) {
       set(view('stopped', stops.map((s) => s.detail).join(' · '), { needsYou: true, action: 'continue', stops }))
       continue
@@ -654,7 +709,8 @@ export interface GraphRunTelling {
  * drops out of the record, so the next standstill on it is told again.
  *
  * And, once the run goes on to a build after it, a build that shipped with
- * tickets still open (`leftovers`: nodeId → their keys): told, not asked.
+ * tickets still open (`leftovers`: nodeId → their keys): told, not asked. It
+ * doesn't say that nothing waits on them: the other side of a fork may.
  */
 export function graphRunTellings(graphKey: string, nodes: readonly GraphRunNodeView[], told: Readonly<Record<string, string>>, leftovers: ReadonlyMap<string, readonly string[]> = new Map()): { tell: GraphRunTelling[]; told: Record<string, string> } {
   const next: Record<string, string> = {}
@@ -663,12 +719,13 @@ export function graphRunTellings(graphKey: string, nodes: readonly GraphRunNodeV
     const open = n.state === 'shipped' ? (leftovers.get(n.nodeId) ?? []) : []
     if (open.length) {
       const signature = `open: ${open.join(', ')}`
+      const after = nodes.filter((d) => d.upstream === n.nodeId && ['starting', 'queued', 'running'].includes(d.state))
       // Kept once told; told when the run is going on past it.
       if (told[n.nodeId] === signature) next[n.nodeId] = signature
-      else if (nodes.some((d) => d.upstream === n.nodeId && ['starting', 'queued', 'running'].includes(d.state))) {
+      else if (after.length) {
         next[n.nodeId] = signature
         const name = n.projectKey ?? n.title
-        tell.push({ nodeId: n.nodeId, signature, title: `${name} shipped with ${open.length === 1 ? 'a ticket' : `${open.length} tickets`} open`, body: `${open.join(', ')} — nothing after it is blocked by ${open.length === 1 ? 'it' : 'them'}, so ${graphKey} carries on.`, fyi: true })
+        tell.push({ nodeId: n.nodeId, signature, title: `${name} shipped with ${open.length === 1 ? 'a ticket' : `${open.length} tickets`} open`, body: `${open.join(', ')} — ${graphKey} carries on with ${after.map((d) => d.projectKey ?? d.title).join(', ')}.`, fyi: true })
       }
       continue
     }

@@ -224,7 +224,11 @@ case), a member project's key, or an old `G-PROJ-n`.
   step, action: 'continue' | 'retry' | null, needsYou, mergeDown}` with `state`
   one of `shipped`, `running`, `starting`, `waiting`, `stopped`, `held`,
   `unshipped`, `queued` (two builds are running, or no slot is free yet: it
-  starts by itself). `POST /api/graphs/:id/run` takes one of: `{planner?:
+  starts by itself). `stops` is `[{kind, detail}]`, `kind` one of `verify`,
+  `risk`, `upstream-unshipped`, `upstream-open` (an AFK ticket left open),
+  `hitl` (a HITL ticket left open that later AFK work is blocked by);
+  `plannedStops` is `[{nodeId, name, reason, why}]`, the
+  ones known before the run starts (`reason` one of those kinds but `upstream-unshipped`). `POST /api/graphs/:id/run` takes one of: `{planner?:
   'runplan' | 'loop', slot?, second?: 'auto' | 'none' | <slot>}` (start; 409
   with why), `{slot, second}` on a run that is on (from the next build on),
   `{stop: true}`, `{continue: nodeId, slot?}` (409 unless that build is

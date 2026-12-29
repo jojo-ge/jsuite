@@ -738,10 +738,11 @@ ticket facts and make no graph.
   by hand between builds: Move on, cut or sync the branch from the upstream,
   put the build in the graph's slot, have one `/jrunplan` session write the
   run plan, start it. It stops (**Continue**) before a build cut for `verify`
-  or `risk`, when the build before it ended without a push, and when one of
-  the build's own tickets is blocked by a ticket a build before it left open;
-  any other ticket left open, advisory review notes aside, is told to you and
-  the run carries on. A step that fails holds that build (**Retry**).
+  or `risk`, when the build before it ended without a push or left an AFK
+  ticket open, and when that build left a HITL ticket open that an AFK ticket
+  of a later build is blocked by (`hitlHoldsRun`, `app/utils/hitlHold.ts`, asked
+  by `openTicketStops`); any other HITL ticket left open, advisory review notes
+  aside, is told to you and the run carries on. A step that fails holds that build (**Retry**).
   **The graph keeps its slot** (`graph.run.slots`; `app/utils/graphSlots.ts`,
   `server/utils/graphLease.ts`): picked in the Run graph modal, used by build
   after build, through the stops too, and let go when the run ends or is

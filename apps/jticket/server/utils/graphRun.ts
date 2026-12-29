@@ -30,14 +30,17 @@ import {
   logGraphRun,
   mergeDownsOwed,
   newGraphRun,
+  openTicketStops,
   ownSlotBuilds,
   runNodeOf,
   upstreamBuilds,
+  type GraphHoldTicket,
   type GraphRun,
   type GraphRunHoldReason,
   type GraphRunNode,
   type GraphRunNodeView,
   type GraphRunStep,
+  type GraphRunStop,
   type GraphRunSummary,
   type OwnSlotBuild,
   type RunBuildFact,
@@ -49,7 +52,8 @@ import { notifyNow } from './notify'
 import { MERGE_STALL_MS, newAutoLoop, shipBlocker, sweepOutGate } from '../../app/utils/autoLoop'
 import { guideSlotVar, unknownSlotProblem, findSlot, uncommittedFiles, type SlotCandidate } from '../../app/utils/fleetSlots'
 import { newGraphRunSlots, releaseExtra, repickSlot, type GraphRunSlots } from '../../app/utils/graphSlots'
-import { heldFromAgents } from '../../app/utils/prompts'
+import { openBlockerKeys } from '../../app/utils/hitlHold'
+import { heldFromAgents, waitsOnHuman } from '../../app/utils/prompts'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { advanceAutoLoop, autoModeBlocker, herdrAgents, integrationTip, mergeReportInstruction, runPlanProblems, setAutoMode } from './autoLoop'
 import { enterGraphNode, findGraph, findGraphNode, guideOf, projectOfNode } from './graphs'
@@ -65,7 +69,7 @@ import { graphRunsWithoutSlot, graphSlotsInUse, placeInSlot, takeGraphSlot } fro
 import { tellSlotMove } from './slotGate'
 import { readSlots } from './slotReads'
 import { knownFlakesFor } from './gateIssues'
-import { isFinishedStatus, loadStore, now, saveStore, type Project, type Store } from './store'
+import { isFinishedStatus, loadStore, now, saveStore, type Project, type Store, type Ticket } from './store'
 
 const errText = (err: any): string => String(err?.statusMessage ?? err?.message ?? err).replace(/\s+/g, ' ').trim().slice(0, 400)
 
@@ -87,8 +91,11 @@ export const graphSlotVar = (store: Store, graph: Graph): string => guideSlotVar
 export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildFact> {
   const slotVar = graphSlotVar(store, graph)
   const facts = new Map<string, RunBuildFact>()
-  const members = new Set(graph.nodes.map((n) => n.projectId).filter(Boolean))
+  const members = new Map(graph.nodes.flatMap((n) => projectOfNode(store, n) ?? []).map((p) => [p.id, p]))
   const byId = new Map(store.tickets.map((t) => [t.id, t]))
+  // `paused` is left out on purpose (GraphHoldTicket).
+  const holdTicket = (p: Project, t: Ticket): GraphHoldTicket => ({ key: t.key, project: p.key, status: t.status, hitl: waitsOnHuman(p.mode, t), blockers: openBlockerKeys(t, byId) })
+  const memberTickets = new Map(store.tickets.filter((t) => members.has(t.projectId ?? '')).map((t) => [t.key, t]))
   for (const node of buildNodesInOrder(graph)) {
     const p = projectOfNode(store, node)
     if (!p) {
@@ -97,6 +104,7 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
     }
     const mine = store.tickets.filter((t) => t.projectId === p.id && !isDraftTicket(t))
     const open = mine.filter((t) => !isFinishedStatus(t.status))
+    const openTickets = open.map((t) => holdTicket(p, t))
     const plan = p.runPlan
     const planReady = !!plan?.steps.some((s) => s.kind === 'implement') && runPlanProblems(store, p, plan).length === 0
     const auto = p.auto
@@ -108,7 +116,7 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
       done: !!p.doneAt,
       tickets: {
         total: mine.length,
-        // A review's advisory note (review:advisory) is for the human to read, never work a run waits on.
+        // A review's advisory note (review:advisory) is for the human to read: not in what they are told is open.
         open: open.filter((t) => !t.labels.includes(ADVISORY_LABEL)).map((t) => t.key),
         afkOpen: open.filter((t) => !heldFromAgents(p.mode, t)).length,
       },
@@ -119,8 +127,13 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
         waitingOnYou: !!auto?.enabled && (!!auto.hitlWait || (auto.phase === 'gate' && !auto.gatePassed)),
         slotStuck: !!auto?.enabled && auto.paused?.reason === 'waiting-slot' && !!auto.slotGate?.stuck,
       },
-      // What another build of the graph left open that this one's own work waits on.
-      blockedBy: [...new Set(open.flatMap((t) => t.blockedBy).map((id) => byId.get(id)).filter((t) => !!t && t.projectId !== p.id && members.has(t.projectId) && !isFinishedStatus(t.status)).map((t) => t!.key))],
+      openTickets,
+      // What another project of the graph left open that this one's own work waits on.
+      waitsBehind: [...new Set(openTickets.flatMap((t) => t.blockers))].flatMap((key) => {
+        const t = memberTickets.get(key)
+        const owner = t && members.get(t.projectId ?? '')
+        return t && owner && owner.id !== p.id ? [holdTicket(owner, t)] : []
+      }),
       shipped: auto?.shipped ? { at: auto.shipped.at, ok: auto.shipped.ok, why: auto.shipped.why, url: auto.shipped.url } : null,
       ended: !auto?.enabled ? (auto?.ended?.reason ?? '') : '',
       branch: p.integrationBranch.trim(),
@@ -140,8 +153,14 @@ export interface GraphRunView {
   run: GraphRun | null
   nodes: GraphRunNodeView[]
   summary: GraphRunSummary
-  /** The cuts the run stops on, for builds still to ship — what the Start confirmation names before anything runs. */
-  plannedStops: Array<{ nodeId: string; name: string; reason: 'verify' | 'risk'; why: string }>
+  /**
+   * Where the run stops, for builds still to ship, as far as it can be known
+   * before anything runs — what the Start confirmation names: the cuts it stops
+   * on, the open HITL tickets that hold later work (`hitl`), and what an AFK
+   * ticket already stops (`upstream-open`: its build has shipped, or is none).
+   * `why` names the tickets, which stop it only if still open by then.
+   */
+  plannedStops: Array<{ nodeId: string; name: string; reason: Exclude<GraphRunStop['kind'], 'upstream-unshipped'>; why: string }>
   /** Why Start is refused ('' = it would start). */
   blocked: string
   /** The codebase's slot variable ('' = it has no slots). */
@@ -154,17 +173,27 @@ export function graphRunView(store: Store, graph: Graph): GraphRunView {
   const slotVar = graphSlotVar(store, graph)
   const facts = runBuildFacts(store, graph)
   const nodes = graphRunNodes(graph, graph.run, facts, { slotVar })
+  const toStart = nodes.filter((n) => n.state !== 'shipped' && n.state !== 'running')
   return {
     graph: { id: graph.id, key: graph.key, title: graph.title },
     on: !!graph.run?.enabled,
     run: graph.run,
     nodes,
     summary: graphRunSummary(nodes),
-    plannedStops: graph.edges
-      .filter((e) => edgeStops(e))
-      .map((e) => ({ e, n: nodes.find((n) => n.nodeId === e.to) }))
-      .filter((x): x is { e: (typeof graph.edges)[number]; n: GraphRunNodeView } => !!x.n && x.n.state !== 'shipped' && x.n.state !== 'running')
-      .map(({ e, n }) => ({ nodeId: n.nodeId, name: n.projectKey ?? n.title, reason: e.reason as 'verify' | 'risk', why: e.why })),
+    plannedStops: [
+      ...graph.edges
+        .filter((e) => edgeStops(e))
+        .map((e) => ({ e, n: toStart.find((n) => n.nodeId === e.to) }))
+        .filter((x): x is { e: (typeof graph.edges)[number]; n: GraphRunNodeView } => !!x.n)
+        .map(({ e, n }) => ({ nodeId: n.nodeId, name: n.projectKey ?? n.title, reason: e.reason as 'verify' | 'risk', why: e.why })),
+      // Not a build two builds lead into: the run never starts it.
+      ...toStart
+        .filter((n) => upstreamBuilds(graph, n.nodeId).length < 2)
+        .flatMap((n) => openTicketStops(graph, graph.nodes.find((x) => x.id === n.nodeId)!, facts)
+          // AFK work still to be done by a run is no stop yet.
+          .filter((s) => s.kind === 'hitl' || n.state === 'stopped')
+          .map((s) => ({ nodeId: n.nodeId, name: n.projectKey ?? n.title, reason: s.kind as 'hitl' | 'upstream-open', why: s.detail }))),
+    ],
     blocked: graphRunBlocker(graph, nodes),
     slotVar,
     forks: graphForks(graph, facts),
