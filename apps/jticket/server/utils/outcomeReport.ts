@@ -18,10 +18,12 @@ export interface OutcomeReportInput {
   sliceDocs?: string[]
   /** Why the run's end won't push the branch (shipBlocker) — null when the tip's last merge check is green. */
   tipNotGreen?: string | null
+  /** The job's id (its dispatch time), echoed in its report so a replaced session's is never taken for it. */
+  job?: string
 }
 
 /** One line — herdr submits the prompt as typed input. */
-export function outcomeReportPrompt({ project, existingDoc, merged, sliceDocs = [], tipNotGreen = null }: OutcomeReportInput): string {
+export function outcomeReportPrompt({ project, existingDoc, merged, sliceDocs = [], tipNotGreen = null, job = '' }: OutcomeReportInput): string {
   const { key, title } = project
   const shown = merged.slice(-COMMIT_CAP)
   const commits = merged.length
@@ -45,6 +47,6 @@ export function outcomeReportPrompt({ project, existingDoc, merged, sliceDocs = 
       ? [`The branch is not ready to ship: ${tipNotGreen}, so the run will not push ${project.integrationBranch}. Say so plainly near the top of the report — what failed and what is still open — so whoever ships it anyway knows what they are shipping.`]
       : []),
     `Publish it as a jTicket doc in the block-document format (the /to-jdoc skill has the block shapes). ${publish}`,
-    `Then report back to the auto loop, which waits on this before it finishes: POST ${API}/api/projects/${key}/auto/outcome-report with JSON {"doc": "<the doc's DOC key>"}.`,
+    `Then report back to the auto loop, which waits on this before it finishes: POST ${API}/api/projects/${key}/auto/outcome-report with JSON {"doc": "<the doc's DOC key>"${job ? `, "job": "${job}"} — "job" is this session's id, exactly as given` : '}'}.`,
   ].join(' ')
 }

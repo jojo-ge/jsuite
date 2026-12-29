@@ -209,7 +209,7 @@ describe('the built-in command hand-offs fit the typed budget', () => {
     fits('runplan:build', resolveBuildPlanPrompt(project as never, {}))
     fits("runplan:build under a graph's run", `${resolveBuildPlanPrompt(project as never, {})} ${GRAPH_RUN_PLAN_RIDER}`)
     fits('ticketplan:build', resolveTicketPlanPrompt(project as never, {}))
-    fits('a slice report', sliceReportPrompt({ project, step: 12, from: SHA_A, tip: SHA_B, tickets: ['TICK-12345', 'TICK-12346', 'TICK-12347', 'TICK-12348'], reviews: ['proj-1234-loop-3'], previousDoc: 'DOC-1233' } as never))
+    fits('a slice report', sliceReportPrompt({ project, step: 12, from: SHA_A, tip: SHA_B, tickets: ['TICK-12345', 'TICK-12346', 'TICK-12347', 'TICK-12348'], reviews: ['proj-1234-loop-3'], previousDoc: 'DOC-1233', job: '2026-12-30T01:23:45.678Z' } as never))
     const review = { key: 'plan-proj-1234-2026-12-27-1', subject: { kind: 'plan', projectKey: project.key, title: project.title }, reviewers: [{ n: 3, docKey: 'jreview-plan-proj-1234-2026-12-27-1-r3' }], workdir: '/Users/someone/code/some-company/the-monorepo', project: project.key, context: { brief: 'DOC-1234' } }
     fits('a plan reviewer', planReviewerPrompt(review as never, 3, '/Users/someone/code/jsuite/apps/jticket/.claude/skills/jreview-report/SKILL.md'))
     fits('a tour', tourPrompt(project.key, { head: branch, base: project.integrationBranch } as never, SHA_A, SHA_B))

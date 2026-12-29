@@ -446,7 +446,8 @@ export function prCoordinates(url: string): { owner: string; repo: string; numbe
  * Whether a herdr tab label is one of this review's: its reviewer tabs
  * ('review K', overflow 'review K · 2') or its triage tab ('triage K'). The
  * trailing space keeps review 'foo' off 'review foo-2'. The review watcher's
- * sweep is the only thing that closes these tabs.
+ * sweep closes these tabs; the auto loop closes only the pane of a dead
+ * session it is about to replace (closeReviewSessionPane).
  */
 export function isReviewTab(label: string, key: string): boolean {
   return [`review ${key}`, `triage ${key}`].some((base) => label === base || label.startsWith(`${base} `))

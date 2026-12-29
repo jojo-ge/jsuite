@@ -312,10 +312,11 @@ group — fewer is a `problems` entry, and a group that has shrunk under 4 by
 step time runs as own agents. A step may hold more tickets
 than that: its ticket list is a **queue** in the builder's order, and the
 engine starts the next own-agent ticket as a session frees. A review's fix
-tickets go out 3 at a time; a merge sweep, review or report that goes
-silent (45 min; reviews and sweeps 90) pauses the run — Retry step re-runs
-it; a sweep's report that landed during the pause is applied instead, and
-with none the sweep runs again even when its PRs all landed.
+tickets go out 3 at a time; a merge sweep, review or report whose
+session died (for a report, also stopped) is dispatched again once by itself; a
+second death, or silence (reports 10 min; reviews and sweeps 90), pauses the
+run. A merge, slice or outcome report that lands during that pause resumes it;
+Retry step re-runs the job — a sweep even when its PRs all landed.
 
 ## Run research
 

@@ -18,6 +18,7 @@ import { isPlanReview, isReviewTab, reviewPath, votes, type Review } from '../..
 import { planReviewerPrompt } from '../../app/utils/planReview'
 import { JTICKET_PUBLIC } from './sandbox'
 import { loadStore } from './store'
+import type { ReviewSession } from './reviewWatch'
 import { newSessionId, recordSession, sessionRow, type SessionRole } from './sessions'
 
 // The publish step reviewers read by path (jreview-report is typed-only, so it cannot be invoked mid-task).
@@ -301,6 +302,28 @@ export async function dispatchTriage(key: string): Promise<void> {
       Object.assign(fresh.triage, { status: 'failed', error })
     }).catch(() => {})
   }
+}
+
+/**
+ * Close the pane of one of the review's sessions that is gone (claude exited,
+ * its shell left behind), before a fresh one takes its slot. Only a pane still
+ * in this review's own tabs, and never one with an agent working or blocked in it. A triage
+ * session's pane isn't recorded: its tab is its own. Best-effort.
+ */
+export async function closeReviewSessionPane(key: string, session: ReviewSession): Promise<void> {
+  try {
+    const [tabList, paneList] = await Promise.all([herdrJson<any>(['tab', 'list']), herdrJson<any>(['pane', 'list'])])
+    const tabLabel = new Map<string, string>((tabList?.result?.tabs ?? []).map((t: any) => [t.tab_id, String(t.label ?? '')]))
+    let closed = 0
+    for (const p of paneList?.result?.panes ?? []) {
+      const tab = tabLabel.get(p.tab_id) ?? ''
+      const mine = session.n === null ? tab === `triage ${key}` : p.pane_id === session.paneId && isReviewTab(tab, key)
+      if (!mine || p.agent_status === 'working' || p.agent_status === 'blocked') continue
+      await herdrJson(['pane', 'close', p.pane_id])
+      closed++
+    }
+    if (closed) invalidateHerdrState()
+  } catch { /* already gone, or herdr refused */ }
 }
 
 /**

@@ -606,9 +606,11 @@ full|light|failed` — only a run plan's sweeps can be narrower than full, see
 run plans below; a PR it couldn't land pauses the loop;
 a red tip's fix tickets, labelled `auto-loop:tip-red`, are fixed before the
 run builds on the tip — at most `TIP_FIX_ROUNDS_MAX` = 2 rounds, then the
-pause `tip-red`; a sweep silent past `MERGE_STALL_MS` pauses `phase-stalled`,
-and Retry step applies a report that landed meanwhile, or sweeps again even
-over PRs that all landed — the step never finishes without a report) →
+pause `tip-red`; a sweep whose session is gone is sent out again once by
+itself (`jobStep`, journal `job-retried`); one silent past `MERGE_STALL_MS`, or
+gone twice, pauses `phase-stalled`: its report landing after all resumes the
+run, and Retry step sweeps again even over PRs that all landed — the step never
+finishes without a report) →
 2-reviewer consensus review on Opus 5.6 high (`reviewers: 2, consensus:
 {projectKey, loop}`; `AUTO_REVIEW_RUNNER`) → implement (3 at once) + merge the
 agreed findings → next loop.
@@ -648,7 +650,8 @@ facts).
 
 With no open
 ticket left, a last Opus 5.6 session writes the ≤500-word `outcome`-labelled
-doc and reports back via `POST …/auto/outcome-report {doc}`; then auto turns off.
+doc and reports back via `POST …/auto/outcome-report {doc, job?}` (`job` = the id its hand-off gave it; a
+replaced session's is a 409); then auto turns off.
 
 Orchestrator endpoints: `GET …/auto/queue?orchestrator=n` (409 unless an
 orchestrated loop is running; `n` is 1-based; other orchestrators' tickets read
@@ -733,7 +736,7 @@ Slice reports: before every implement step after the plan's first, when the
 tip moved since the last one, the engine enters `slice-reporting` — one
 Opus 5.6 medium `/jslice-report` session (`server/utils/sliceReport.ts`)
 writes a facts-only ≤300-word `slice`-labelled doc and reports back via
-`POST …/auto/slice-report {doc}` (409 when none is awaited; a doc with no project is linked to this one, another project's is a 400; the doc gets `slice` and `slice:step-<n>`); every hand-off,
+`POST …/auto/slice-report {doc, job?}` (409 when none is awaited, or `job` — the id the hand-off gave — is a replaced session's; a doc with no project is linked to this one, another project's is a 400; the doc gets `slice` and `slice:step-<n>`); every hand-off,
 claim prompt and review of that step opens with "read DOC-n first"
 (`auto.lastSliceDoc`, recorded on the step as `sliceDoc`); the outcome report
 synthesises the slice docs.

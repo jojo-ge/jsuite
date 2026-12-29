@@ -69,12 +69,12 @@ function stall(state: AutoLoop): AutoLoop {
   return { ...state, paused: { reason: 'phase-stalled', detail: (step as any).detail, at: iso(91) } }
 }
 
-describe('a merge report that lands during a stall pause is applied on resume', () => {
-  it('is recorded while the run stands paused, and survives Retry step', () => {
+describe('a merge report that lands during a stall pause resumes the run', () => {
+  it('clears the pause as it is recorded, and survives a Retry step pressed all the same', () => {
     const paused = stall(sweeping())
     clock = iso(99)
     const reported = recordMergeReport(project(paused), { unmerged: [], verify: { status: 'red', summary: 'unit: 2 failed', tickets: ['T-9'] } }, 'sha-merged')
-    expect(reported).toMatchObject({ paused: { reason: 'phase-stalled' }, mergeReportedAt: iso(99), mergeReport: { verify: { status: 'red', tickets: ['T-9'] } } })
+    expect(reported).toMatchObject({ paused: null, mergeReportedAt: iso(99), mergeReport: { verify: { status: 'red', tickets: ['T-9'] } } })
 
     const resumed = retryStep(reported, { tickets: [fixTicket] }, iso(220))
     expect(resumed).toMatchObject({ paused: null, mergeDispatchedAt: AT, mergeReportedAt: iso(99), resweep: false })
@@ -84,22 +84,21 @@ describe('a merge report that lands during a stall pause is applied on resume', 
   it('a red one starts a fix round — the step is not finished', () => {
     clock = iso(99)
     const reported = recordMergeReport(project(stall(sweeping())), { unmerged: [], verify: { status: 'red', summary: 'unit: 2 failed', tickets: ['T-9'] } }, 'sha-merged')
-    const resumed = retryStep(reported, { tickets: [fixTicket] }, iso(220))
-    expect(planStep(resumed, world({ prs: merged, tickets: [fixTicket], now: min(221) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    expect(planStep(reported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
     // A plain loop's merge of a review's fixes goes back into its fix phase the same way.
     const plain = loop({ phase: 'merging-fixes', prs: ['PR-478'], mergeDispatchedAt: AT })
     const plainReported = recordMergeReport(project(stall(plain)), { unmerged: [], verify: { status: 'red', summary: 'e2e', tickets: ['T-9'] } }, 'sha-merged')
-    expect(planStep(retryStep(plainReported, { tickets: [fixTicket] }, iso(220)), world({ prs: merged, tickets: [fixTicket], now: min(221) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    expect(planStep(plainReported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
   })
 
   it('a green one finishes the step as it would have on time; one with a PR left pauses as merge-incomplete', () => {
     clock = iso(99)
     const green = recordMergeReport(project(stall(sweeping())), { unmerged: [], verify: { status: 'green', summary: 'gate', tickets: [] } }, 'sha-merged')
-    expect(planStep(retryStep(green, { tickets: [] }, iso(220)), world({ prs: merged, now: min(221) }))).toMatchObject({ kind: 'nextPlanStep' })
+    expect(planStep(green, world({ prs: merged, now: min(99) }))).toMatchObject({ kind: 'nextPlanStep' })
 
     const stuck = recordMergeReport(project(stall(sweeping())), { unmerged: [{ pr: 'PR-479', reason: 'conflict' }], verify: { status: 'green', summary: 'gate', tickets: [] } }, 'sha-merged')
     const prs: AutoWorldPr[] = [merged[0]!, { key: 'PR-479', ticketKey: 'T-2', status: 'conflicted' }]
-    expect(planStep(retryStep(stuck, { tickets: [] }, iso(220)), world({ prs, now: min(221) }))).toMatchObject({ kind: 'pause', reason: 'merge-incomplete' })
+    expect(planStep(stuck, world({ prs, now: min(99) }))).toMatchObject({ kind: 'pause', reason: 'merge-incomplete' })
   })
 
   it('a report already in when the pause came is a merge-incomplete or tip-red pause: Retry step still clears it', () => {
@@ -304,10 +303,9 @@ describe('the run does not ship while the tip\'s last merge report is not green'
 // the old, so two full gates could run on one branch at once, and whichever
 // report landed first was taken as the new sweep's.
 describe('a re-dispatched sweep and the silent one it replaces', () => {
-  it('the old sweep: closed when stopped, flagged to the new one while working, left alone when gone or unknown', () => {
-    for (const status of ['idle', 'done', 'blocked']) expect(replacedSweepAction(status)).toBe('close')
+  it('the old sweep: closed when stopped or gone, flagged to the new one while working, left alone when unknown', () => {
+    for (const status of ['idle', 'done', 'blocked', 'gone']) expect(replacedSweepAction(status)).toBe('close')
     expect(replacedSweepAction('working')).toBe('warn')
-    expect(replacedSweepAction('gone')).toBe('none')
     expect(replacedSweepAction(undefined)).toBe('none')
     expect(replacedSweepAction(null)).toBe('none')
   })

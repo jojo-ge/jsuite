@@ -82,6 +82,10 @@ import {
   mergeReset,
   recordTickets,
   replacedSweepAction,
+  awaitedAgent,
+  awaitedJob,
+  jobWatchOf,
+  retryJob,
 } from '../../app/utils/autoLoop'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { isReproduction } from '../../app/utils/deploys'
@@ -94,7 +98,9 @@ import { integrationDiffBase } from './integrationBase'
 import { resolveRepoDir } from './github'
 import { commitOid } from './integrationSync'
 import { readReview, reviewHead, sanitizeReviewKey } from './reviewStore'
-import { createReview, type CreateReviewInput } from './reviewActions'
+import { createReview, retryReviewer, retryTriage, type CreateReviewInput } from './reviewActions'
+import { closeReviewSessionPane } from './reviewHerdr'
+import { deadReviewSessions, reviewSessionsSeen } from './reviewWatch'
 import type { SessionMeta } from './herdrDispatch'
 import { outcomeReportPrompt } from './outcomeReport'
 import { sliceReportPrompt } from './sliceReport'
@@ -172,10 +178,24 @@ export async function integrationBaseSha(store: Store, project: Project): Promis
   }
 }
 
+/** The key of the review the phase waits on when its findings are in — what Retry step must apply, not throw away (retryStep). */
+export async function reviewInFor(project: Project | undefined): Promise<string | null> {
+  const key = project?.auto?.enabled ? project.auto.reviewKey : null
+  const seen = await reviewState(key)
+  return seen && seen !== 'missing' && seen.status === 'ticketed' ? key : null
+}
+
 async function reviewState(key: string | null): Promise<AutoWorld['review']> {
   if (!key) return null
   const review = await readReview(sanitizeReviewKey(key))
   return review ? { status: review.status, ticketKeys: review.tickets?.ticketKeys ?? [] } : 'missing'
+}
+
+/** An agent's herdr status as the watchdog reads it — undefined status = herdr lists no such agent; undefined back = a status it says nothing of. */
+function agentSeen(status: string | undefined): AutoAgentSeen | undefined {
+  if (status === undefined) return 'gone'
+  if (status === 'working') return 'working'
+  return status === 'idle' || status === 'done' || status === 'blocked' ? 'stopped' : undefined
 }
 
 /**
@@ -198,9 +218,8 @@ async function agentsSeen(auto: AutoLoop, store: Store, project: Project): Promi
   const seen: Record<string, AutoAgentSeen> = {}
   for (const k of keys) {
     const agent = resolveAgent(k, auto.agents[k], byName)
-    if (agent === 'gone') seen[k] = 'gone'
-    else if (agent?.status === 'working') seen[k] = 'working'
-    else if (agent?.status === 'idle' || agent?.status === 'done' || agent?.status === 'blocked') seen[k] = 'stopped'
+    const status = agent === 'gone' ? 'gone' : agent ? agentSeen(agent.status) : undefined
+    if (status) seen[k] = status
   }
   return seen
 }
@@ -224,12 +243,27 @@ async function orchestratorsSeen(auto: AutoLoop): Promise<Record<number, AutoAge
       continue
     }
     if (!byName) continue
-    const status = byName.get(o.agent)
-    if (status === undefined) seen[i] = 'gone'
-    else if (status === 'working') seen[i] = 'working'
-    else if (status === 'idle' || status === 'done' || status === 'blocked') seen[i] = 'stopped'
+    const status = agentSeen(byName.get(o.agent))
+    if (status) seen[i] = status
   }
   return seen
+}
+
+/**
+ * herdr's view of the one session the phase waits on (awaitedJob) — for a
+ * review, of the sessions it still needs a report from. undefined = unknown:
+ * nothing out, never recorded (a restart mid-dispatch), or herdr down.
+ */
+async function jobSeen(auto: AutoLoop): Promise<AutoAgentSeen | undefined> {
+  if (auto.paused || !awaitedJob(auto)) return undefined
+  if (auto.phase === 'reviewing' || auto.phase === 'arch-reviewing') {
+    const review = await readReview(sanitizeReviewKey(auto.reviewKey!))
+    const byName = review ? await herdrAgents() : null
+    return review && byName ? reviewSessionsSeen(review, byName) : undefined
+  }
+  const agent = awaitedAgent(auto)
+  const byName = agent ? await herdrAgents() : null
+  return byName ? agentSeen(byName.get(agent)) : undefined
 }
 
 /** herdr's named agents → status; null when herdr can't be asked. */
@@ -313,6 +347,7 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     const review = p0.auto.phase === 'reviewing' || p0.auto.phase === 'arch-reviewing' ? await reviewState(p0.auto.reviewKey) : null
     const agents = await agentsSeen(p0.auto, before, p0)
     const orchestrators = await orchestratorsSeen(p0.auto)
+    const job = await jobSeen(p0.auto)
     // Only a finished build about to end needs its base: a few git reads, not
     // some every tick. Left undefined, a build that finishes between the two
     // store reads waits one tick for it (finalReviewStep) rather than end unreviewed.
@@ -322,7 +357,7 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     const store = loadStore()
     const project = findProject(store, projectId)
     if (!project?.auto?.enabled) return null
-    const step = planStep(project.auto, { ...storeWorld(store, project), tip, base, review, now: Date.now(), agents, orchestrators, reviewProject, verifyCeiling: verifyCeilingFor(store, project) })
+    const step = planStep(project.auto, { ...storeWorld(store, project), tip, base, review, now: Date.now(), agents, orchestrators, job, reviewProject, verifyCeiling: verifyCeilingFor(store, project) })
     await apply(project.id, step)
     // Only a tick that moved nothing can leave the run standing still on the human — or end a standstill already recorded.
     if (step.kind === 'wait' || step.kind === 'pause' || project.auto.hitlWait) recordHitlWait(project.id)
@@ -601,6 +636,8 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
         auto.phaseStartedAt = at
         auto.paused = null
         auto.reportDispatchedAt = ''
+        auto.reportAgent = ''
+        auto.reportPane = ''
         auto.reportedAt = ''
         auto.reportDoc = ''
       })
@@ -638,6 +675,16 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
 
     case 'restartOrchestrator':
       return restartOrchestrator(projectId, step.index, step.reason)
+
+    case 'watchJob':
+      updateAuto(projectId, (auto) => {
+        if (!awaitedJob(auto)) return false
+        auto.jobWatch = { ...jobWatchOf(auto), deadSince: step.deadSince }
+      })
+      return
+
+    case 'retryJob':
+      return retryDeadJob(projectId, step.why)
 
     case 'forceClose': {
       // A queue that holds its gone sessions' tickets (a Figure-out queue) never closes one the human didn't finish.
@@ -880,7 +927,7 @@ async function dispatchMerge(projectId: string, prs: string[]) {
   const before = findProject(loadStore(), projectId)
   if (!before?.auto?.enabled || before.auto.paused || before.auto.mergeDispatchedAt) return
   // Retry after a sweep went silent: the one this replaces may still be running its gate on the branch.
-  const earlier = before.auto.resweep ? await settleReplacedSweep(before.auto) : ''
+  const earlier = before.auto.resweep ? await settleReplacedSweep(before.key, before.auto) : ''
   // The tip it goes out from (git, so read before the write): a sweep that never reports holds only a tip it may have moved.
   const from = (await integrationTip(before)) ?? ''
   let prompt = ''
@@ -924,22 +971,73 @@ async function dispatchMerge(projectId: string, prs: string[]) {
 }
 
 /**
+ * jobStep's retry. A sweep's or report's dispatch is cleared and the next tick
+ * sends it out again (which closes the dead session's pane first); a review
+ * keeps going, only its dead sessions replaced — each one's pane closed, then
+ * a fresh session on the same slot.
+ */
+async function retryDeadJob(projectId: string, why: string) {
+  const before = findProject(loadStore(), projectId)?.auto
+  const job = before && awaitedJob(before)
+  if (!before || !job) return
+  const key = job === 'review' ? sanitizeReviewKey(before.reviewKey!) : ''
+  const review = key ? await readReview(key) : null
+  const byName = review ? await herdrAgents() : null
+  const dead = review && byName ? deadReviewSessions(review, byName) : []
+  // Back since the tick looked (a retry pressed in the review room, a report that landed): nothing to replace, and nothing spent.
+  if (key && !dead.length) return
+  let retried = false as boolean
+  updateAuto(projectId, (auto) => {
+    // Its report landed, the human pressed Retry or turned the run off while herdr was read: not this job's any more.
+    if (!auto.enabled || auto.paused || awaitedJob(auto) !== job || auto.phaseStartedAt !== before.phaseStartedAt) return false
+    Object.assign(auto, retryJob(auto, why, now()))
+    retried = true
+  })
+  if (!retried) return
+  for (const s of dead) {
+    try {
+      await closeReviewSessionPane(key, s)
+      await (s.n === null ? retryTriage(key) : retryReviewer(key, s.n))
+    } catch (err) {
+      console.error(`[jticket] auto loop could not re-dispatch ${s.n === null ? 'the consensus session' : `reviewer ${s.n}`} of review ${key}:`, errText(err))
+    }
+  }
+  // One that didn't start leaves nobody to report, and nothing left to watch die: said now, not by the clock.
+  const after = dead.length ? await readReview(key) : null
+  const failed = dead.map((s) => (s.n === null ? after?.triage : after?.reviewers.find((r) => r.n === s.n))).find((s) => s?.status === 'failed')
+  if (failed) pause(projectId, 'review-failed', `review ${key}: a session died and its replacement did not start${failed.error ? ` (${failed.error})` : ''} — Retry step asks for a new review`)
+}
+
+/**
+ * Close the pane an earlier session of the loop's `job` ran in, before the one
+ * that replaces it goes out — so a session given up on can't report as well.
+ * Only a pane still carrying the label its dispatch gave it, and never one
+ * with an agent working in it (someone resumed claude there). Best-effort:
+ * never holds the dispatch, and the old session's report is refused by its id.
+ */
+async function closeJobPane(projectKey: string, job: string, paneId: string): Promise<void> {
+  if (!paneId) return
+  try {
+    const list = await herdrJson<any>(['pane', 'list'])
+    const pane = (list?.result?.panes ?? []).find((p: any) => p.pane_id === paneId)
+    if (pane?.label !== `${projectKey} · ${job}` || pane.agent_status === 'working') return
+    await herdrJson(['pane', 'close', paneId])
+    invalidateHerdrState()
+  } catch { /* already gone, or herdr refused */ }
+}
+
+/**
  * Before a re-sweep goes out, the silent sweep it replaces (replacedSweepAction):
- * stopped → its pane is closed; still working → left alone, and its agent's
+ * stopped or gone → its pane is closed; still working → left alone, and its agent's
  * name returned for the new sweep's hand-off. '' = nothing out there, or
  * herdr can't be asked. Best-effort: never holds the dispatch.
  */
-async function settleReplacedSweep(auto: AutoLoop): Promise<string> {
+async function settleReplacedSweep(projectKey: string, auto: AutoLoop): Promise<string> {
   if (!auto.mergeAgent) return ''
   const byName = await herdrAgents()
   const action = replacedSweepAction(byName ? (byName.get(auto.mergeAgent) ?? 'gone') : null)
   if (action === 'warn') return auto.mergeAgent
-  if (action === 'close' && auto.mergePane) {
-    try {
-      await herdrJson(['pane', 'close', auto.mergePane])
-      invalidateHerdrState()
-    } catch { /* already gone, or herdr refused */ }
-  }
+  if (action === 'close') await closeJobPane(projectKey, 'merge', auto.mergePane)
   return ''
 }
 
@@ -1317,8 +1415,8 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
 /**
  * The sweep's "I'm finished" (POST /api/projects/:id/auto/merge-report).
  * Throws 409 when no sweep is waiting on a report; a repeat report is a no-op.
- * A report that lands while the run stands paused for a stalled sweep is
- * recorded all the same: Retry step applies it (retryStep). `tip` is the
+ * A report that lands while the run stands paused for that stalled sweep
+ * clears the pause (resumeStalled): the next tick applies it. `tip` is the
  * integration tip as the report came in — what its check was made on, kept
  * as the tip's gate for the push at the run's end (shipBlocker).
  */
@@ -1355,8 +1453,25 @@ export function recordMergeReport(project: Project, raw: unknown, tip: string | 
   auto.ungated = ungatedAfter(auto, level, auto.mergeReport, ceiling)
   auto.tipGate = tipGateAfter(auto.tipGate, auto.mergeReport, tip, auto.mergeReportedAt)
   auto.resweep = false
+  resumeStalled(auto)
   project.updatedAt = auto.mergeReportedAt
   return auto
+}
+
+/** The report a run stood paused on ('phase-stalled') has landed after all: the pause clears, and the next tick moves on. Any other pause is the human's. */
+function resumeStalled(auto: AutoLoop): void {
+  if (auto.paused?.reason === 'phase-stalled') auto.paused = null
+}
+
+/**
+ * A slice or outcome report from a session the loop gave up on and replaced:
+ * refused, like a replaced sweep's (`sweep`). `job` is the id the hand-off
+ * gave it — the dispatch time; a report with none is taken as the one out now's.
+ */
+function refuseReplacedReport(raw: any, dispatchedAt: string, what: string, projectKey: string): void {
+  const said = typeof raw?.job === 'string' ? raw.job.trim() : ''
+  if (!said || said === dispatchedAt) return
+  throw createError({ statusCode: 409, statusMessage: `this ${what} is from a session that was replaced (it went out at ${said}); the one out now went out at ${dispatchedAt}, and its report is the one ${projectKey}'s loop waits for — stop here` })
 }
 
 /**
@@ -1401,11 +1516,17 @@ async function dispatchReport(projectId: string) {
   // The tip the run's end would push (git, so read before the write).
   const p0 = findProject(loadStore(), projectId)
   const tip = p0 ? await integrationTip(p0) : null
+  // A session this one replaces (jobStep, Retry step) is closed first.
+  if (p0?.auto?.reportPane && !p0.auto.reportDispatchedAt) await closeJobPane(p0.key, 'outcome report', p0.auto.reportPane)
+  let id = ''
   const state = updateAuto(projectId, (auto, store, p) => {
     if (!auto.enabled || auto.paused || auto.reportDispatchedAt) return false
+    // The dispatch time is the job's id, as a sweep's is.
+    id = now()
     const ticketOf = new Map(store.tickets.map((t) => [t.id, t]))
     prompt = outcomeReportPrompt({
       project: p,
+      job: id,
       // A tip that isn't green won't be pushed: the report says so, for whoever ships it anyway.
       tipNotGreen: shipBlocker(auto.tipGate, tip, verifyCeilingFor(store, p)),
       existingDoc: outcomeDocOf(store.docs, p.id)?.key ?? null,
@@ -1416,11 +1537,19 @@ async function dispatchReport(projectId: string) {
         .map((pr) => ({ pr: pr.key, sha: pr.mergeCommit, title: pr.title || ticketOf.get(pr.ticketId)?.title || '' })),
     })
     project = p
-    auto.reportDispatchedAt = now()
+    auto.reportDispatchedAt = id
+    auto.reportAgent = ''
+    auto.reportPane = ''
   })
-  if (!state?.enabled || !project) return
+  if (!state?.enabled || !project || !id) return
   try {
-    await dispatchProjectSession(project, 'outcome report', prompt, { model: REPORT_MODEL, session: loopSessionMeta(state) })
+    const res = await dispatchProjectSession(project, 'outcome report', prompt, { model: REPORT_MODEL, session: loopSessionMeta(state) })
+    // Who it runs as, for the watchdog (jobStep) — only while it is still the one out.
+    updateAuto(projectId, (auto) => {
+      if (auto.reportDispatchedAt !== id) return false
+      auto.reportAgent = res.agent ?? ''
+      auto.reportPane = res.paneId ?? ''
+    })
   } catch (err) {
     updateAuto(projectId, (auto) => {
       auto.reportDispatchedAt = ''
@@ -1461,14 +1590,21 @@ export function withSlice(auto: Pick<AutoLoop, 'lastSliceDoc' | 'phase' | 'plan'
 async function dispatchSlice(projectId: string) {
   let prompt = ''
   let project = undefined as Project | undefined
+  // A session this one replaces (jobStep, Retry step) is closed first.
+  const p0 = findProject(loadStore(), projectId)
+  if (p0?.auto?.slicePane && !p0.auto.sliceDispatchedAt) await closeJobPane(p0.key, 'slice report', p0.auto.slicePane)
+  let id = ''
   const state = updateAuto(projectId, (auto, store, p) => {
     if (!auto.enabled || auto.paused || auto.sliceDispatchedAt || auto.phase !== 'slice-reporting') return false
     // The slice: every step the plan has run since the last report.
     const since = auto.planLog.filter((r) => !auto.lastSliceDoc || r.endedAt > sliceReportedAt(auto, store))
     const tickets = [...new Set(since.flatMap(recordTickets))]
     const reviews = [...new Set(since.flatMap((r) => [r.reviewKey, r.archReviewKey ?? null]).filter((k): k is string => !!k))]
+    // The dispatch time is the job's id, as a sweep's is.
+    id = now()
     prompt = sliceReportPrompt({
       project: p,
+      job: id,
       step: auto.cursor + 1,
       from: auto.sliceFrom,
       tip: auto.checkpoints.start ? latestCheckpoint(auto) : '',
@@ -1477,11 +1613,19 @@ async function dispatchSlice(projectId: string) {
       previousDoc: auto.lastSliceDoc || null,
     })
     project = p
-    auto.sliceDispatchedAt = now()
+    auto.sliceDispatchedAt = id
+    auto.sliceAgent = ''
+    auto.slicePane = ''
   })
-  if (!state?.enabled || !project) return
+  if (!state?.enabled || !project || !id) return
   try {
-    await dispatchProjectSession(project, 'slice report', prompt, { model: SLICE_MODEL, effort: SLICE_EFFORT, session: loopSessionMeta(state) })
+    const res = await dispatchProjectSession(project, 'slice report', prompt, { model: SLICE_MODEL, effort: SLICE_EFFORT, session: loopSessionMeta(state) })
+    // Who it runs as, for the watchdog (jobStep) — only while it is still the one out.
+    updateAuto(projectId, (auto) => {
+      if (auto.sliceDispatchedAt !== id) return false
+      auto.sliceAgent = res.agent ?? ''
+      auto.slicePane = res.paneId ?? ''
+    })
   } catch (err) {
     updateAuto(projectId, (auto) => {
       auto.sliceDispatchedAt = ''
@@ -1503,16 +1647,18 @@ function latestCheckpoint(auto: AutoLoop): string {
 
 /**
  * The slice report session's "I'm finished" (POST
- * /api/projects/:id/auto/slice-report, body {doc}). The doc is one of the
+ * /api/projects/:id/auto/slice-report, body {doc, job?}). The doc is one of the
  * project's, or one with no project (linked to it here); it gets the 'slice'
  * and 'slice:step-<n>' labels. 400 for another project's doc, 409 when no
- * report is being waited on; a repeat report is a no-op.
+ * report is being waited on or it is a replaced session's; a repeat report is
+ * a no-op. It clears the pause of a run that gave up waiting for it.
  */
 export function recordSliceReport(store: Store, project: Project, raw: any): AutoLoop {
   const auto = project.auto
   if (!auto?.enabled || auto.phase !== 'slice-reporting' || !auto.sliceDispatchedAt) {
     throw createError({ statusCode: 409, statusMessage: `no slice report is being waited on for ${project.key}` })
   }
+  refuseReplacedReport(raw, auto.sliceDispatchedAt, 'slice report', project.key)
   if (auto.slicedAt) return auto
   const ref = typeof raw?.doc === 'string' ? raw.doc.trim() : ''
   const doc = findByRef(store.docs, ref)
@@ -1529,21 +1675,24 @@ export function recordSliceReport(store: Store, project: Project, raw: any): Aut
   doc.updatedAt = at
   auto.slicedAt = at
   auto.sliceDoc = doc.key
+  resumeStalled(auto)
   project.updatedAt = at
   return auto
 }
 
 /**
  * The outcome report session's "I'm finished" (POST
- * /api/projects/:id/auto/outcome-report, body {doc}). The doc must be one of
+ * /api/projects/:id/auto/outcome-report, body {doc, job?}). The doc must be one of
  * the project's; it becomes the project's one 'outcome'-labelled doc. Throws
- * 409 when no report is being waited on; a repeat report is a no-op.
+ * 409 when no report is being waited on or it is a replaced session's; a
+ * repeat report is a no-op. It clears the pause of a run that gave up waiting.
  */
 export function recordOutcomeReport(store: Store, project: Project, raw: any): AutoLoop {
   const auto = project.auto
   if (!auto?.enabled || auto.phase !== 'reporting' || !auto.reportDispatchedAt) {
     throw createError({ statusCode: 409, statusMessage: `no auto-loop outcome report is being waited on for ${project.key}` })
   }
+  refuseReplacedReport(raw, auto.reportDispatchedAt, 'outcome report', project.key)
   if (auto.reportedAt) return auto
   const ref = typeof raw?.doc === 'string' ? raw.doc.trim() : ''
   const doc = findByRef(store.docs, ref)
@@ -1561,6 +1710,7 @@ export function recordOutcomeReport(store: Store, project: Project, raw: any): A
   doc.updatedAt = at
   auto.reportedAt = at
   auto.reportDoc = doc.key
+  resumeStalled(auto)
   project.updatedAt = at
   return auto
 }
@@ -2098,6 +2248,8 @@ export function setAutoMode(
     enabled?: boolean
     stopRequested?: boolean
     retry?: boolean
+    /** With retry — the phase's review, when its findings are already in (reviewInFor). */
+    reviewIn?: string | null
     once?: boolean
     only?: string[]
     orchestration?: AutoOrchestration
@@ -2136,7 +2288,7 @@ export function setAutoMode(
   if (typeof patch.stopRequested === 'boolean' && auto.enabled) auto = { ...auto, stopRequested: patch.stopRequested }
   // Retry on a run held for its slot is Start anyway: the gate is passed by hand (TICK-1308).
   if (patch.retry && auto.enabled && auto.paused?.reason === 'waiting-slot') auto = { ...auto, slotGate: null, paused: null }
-  else if (patch.retry && auto.enabled) auto = retryStep(auto, storeWorld(store, project))
+  else if (patch.retry && auto.enabled) auto = retryStep(auto, { ...storeWorld(store, project), reviewIn: patch.reviewIn })
   project.auto = auto
   project.updatedAt = at
   return auto

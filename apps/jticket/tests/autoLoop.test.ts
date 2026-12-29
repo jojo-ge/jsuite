@@ -22,6 +22,7 @@ import {
   newOrchestrator,
   planStep,
   retryStep,
+  JOB_STALL_MS,
   STALL_NUDGE_MS,
   TIP_FIX_ROUNDS_MAX,
   type AutoLoop,
@@ -314,15 +315,16 @@ describe('phaseStall — the watchdog for phases that wait on one session', () =
     expect(planStep(arch, pending(91))).toMatchObject({ kind: 'pause', reason: 'phase-stalled' })
     expect(retryStep({ ...arch, paused: { reason: 'phase-stalled', detail: 'x', at: AT } }, { tickets: [] })).toMatchObject({ paused: null, reviewRequestedAt: '', reviewKey: null, archReviewKey: null })
     // arch-merging retries like the other merges.
-    expect(retryStep(loop({ phase: 'arch-merging', mergeDispatchedAt: AT, mergeReportedAt: AT }), { tickets: [] })).toMatchObject({ mergeDispatchedAt: '', mergeReportedAt: '' })
+    expect(retryStep(loop({ phase: 'arch-merging', mergeDispatchedAt: AT, mergeReportedAt: AT, paused: { reason: 'merge-incomplete', detail: 'x', at: AT } }), { tickets: [] })).toMatchObject({ mergeDispatchedAt: '', mergeReportedAt: '' })
   })
 
   it('pauses a slice or outcome report session silent past JOB_STALL_MS; nothing dispatched means no clock', () => {
     const slice = loop({ phase: 'slice-reporting', sliceDispatchedAt: AT, sliceFrom: 'sha-0' })
+    expect(JOB_STALL_MS).toBe(10 * min)
     expect(planStep(slice, world({ now: at(10) })).kind).toBe('wait')
-    expect(planStep(slice, world({ now: at(46) }))).toMatchObject({ kind: 'pause', reason: 'phase-stalled' })
+    expect(planStep(slice, world({ now: at(11) }))).toMatchObject({ kind: 'pause', reason: 'phase-stalled' })
     expect(retryStep({ ...slice, paused: { reason: 'phase-stalled', detail: 'x', at: AT } }, { tickets: [] })).toMatchObject({ sliceDispatchedAt: '', slicedAt: '' })
-    expect(planStep(loop({ phase: 'reporting', reportDispatchedAt: AT }), world({ now: at(46) }))).toMatchObject({ kind: 'pause', reason: 'phase-stalled' })
+    expect(planStep(loop({ phase: 'reporting', reportDispatchedAt: AT }), world({ now: at(11) }))).toMatchObject({ kind: 'pause', reason: 'phase-stalled' })
     expect(planStep(loop({ phase: 'reporting' }), world({ now: at(500) }))).toEqual({ kind: 'dispatchReport' })
   })
 })

@@ -57,6 +57,8 @@ export default defineEventHandler(async (event) => {
       resume?: unknown
       continue?: unknown
     }>(event)) ?? {}
+  // Read before the synchronous load → save: a verdict that landed while the run stood paused is applied, not asked for again.
+  const reviewIn = body.retry === true ? await reviewInFor(findByRef(loadStore().projects, id)) : null
   const store = loadStore()
   const project = findByRef(store.projects, id)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
@@ -124,6 +126,7 @@ export default defineEventHandler(async (event) => {
     enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
     stopRequested: typeof body.stopRequested === 'boolean' ? body.stopRequested : undefined,
     retry: body.retry === true,
+    reviewIn,
     once: enabling && body.once === true,
     only,
     orchestration: enabling ? (coerceOrchestration(body.orchestration) ?? undefined) : undefined,

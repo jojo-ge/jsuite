@@ -10,7 +10,7 @@
 // rule, and an engine change can't forget to log.
 //
 // Pure: two states in, events out. See tests/runJournal.test.ts.
-import { SWEEP_LEVEL_LABELS, reviewFixes, type AutoLoop, type AutoOrchestrator, type PlanStepRecord } from './autoLoop'
+import { SWEEP_LEVEL_LABELS, awaitedAgent, awaitedJob, reviewFixes, type AutoLoop, type AutoOrchestrator, type PlanStepRecord } from './autoLoop'
 import { groupRunnerOf, runnerOf, type RunPlan, type Runner, type TicketPrediction } from './runPlan'
 
 export type RunEventKind =
@@ -42,8 +42,18 @@ export type RunEventKind =
   /** A fresh orchestrator took over a slot whose session stalled or died. */
   | 'orchestrator-replaced'
   | 'orchestrator-nudged'
+  /**
+   * The session a merge, review or report phase waited on died with nothing
+   * reported, and the loop dispatched it again by itself (jobStep) — `data.job`
+   * names it, `data.why` how it was seen dead, `data.agent` who it ran as.
+   */
+  | 'job-retried'
   | 'paused'
-  /** A pause cleared (Retry step, or the HITL ticket it waited on closed); `data.ms` = how long it stood. */
+  /**
+   * A pause cleared (Retry step, or the HITL ticket it waited on closed);
+   * `data.ms` = how long it stood. `data.lateReport` = the job whose report
+   * landed after the run had given up on it, and cleared the pause itself.
+   */
   | 'resumed'
   | 'gate-passed'
   /**
@@ -283,12 +293,24 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
     if (stamped(was?.watch.nudgedAt, o.watch.nudgedAt)) ev('orchestrator-nudged', { orchestrator: i + 1, data: { tickets: o.tickets } })
   })
 
+  // ── The one session a phase waits on, dispatched again. ──
+  const retry = after.jobWatch
+  if (b && retry && stamped(b.jobWatch?.retriedAt, retry.retriedAt)) {
+    const job = awaitedJob(b) ?? ''
+    ev('job-retried', { detail: `${job}: ${retry.why}`, data: { job, why: retry.why, agent: awaitedAgent(b), ...(job === 'review' ? { reviewKey: b.reviewKey } : {}) } })
+  }
+
   // ── Pauses. ──
   const wasPaused = b?.paused ?? null
   if (after.paused && (wasPaused?.reason !== after.paused.reason || wasPaused.detail !== after.paused.detail)) {
     ev('paused', { detail: after.paused.detail, data: { reason: after.paused.reason } })
   }
-  if (wasPaused && !after.paused) ev('resumed', { detail: wasPaused.reason, data: { reason: wasPaused.reason, ms: msBetween(wasPaused.at, at) } })
+  if (b && wasPaused && !after.paused) {
+    // The stalled job's report is stamped in the very save that cleared the pause: it did it, not Retry step.
+    const reported = stamped(b.mergeReportedAt, after.mergeReportedAt) || stamped(b.slicedAt, after.slicedAt) || stamped(b.reportedAt, after.reportedAt)
+    const late = wasPaused.reason === 'phase-stalled' && reported ? awaitedJob(b) : null
+    ev('resumed', { detail: late ? `${wasPaused.reason} — cleared by the late ${late}` : wasPaused.reason, data: { reason: wasPaused.reason, ms: msBetween(wasPaused.at, at), ...(late ? { lateReport: late } : {}) } })
+  }
   if (b && !b.gatePassed && after.gatePassed) ev('gate-passed', { data: { ms: msBetween(after.phaseStartedAt, at) } })
   // ── Standing still on the human's tickets. ──
   const wasWaiting = b?.hitlWait ?? null

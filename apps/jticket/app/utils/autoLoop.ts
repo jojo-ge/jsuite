@@ -68,13 +68,16 @@
 // the rest filed as a carryover ticket, so nothing is lost and the loop moves
 // on. Hand-dispatched tickets are never watched — only the loop's own. The
 // phases that wait on one session instead
-// (a merge sweep, a review, a slice or outcome report) have phaseStall:
-// silent past JOB_STALL_MS / REVIEW_STALL_MS → the loop pauses
-// ('phase-stalled') and Retry step runs it again — a lost session costs
-// minutes, not a night. A sweep is only ever late, never skipped: a report
-// that lands while the run stands paused is applied on Retry as if it came on
-// time, and with none Retry sweeps again — even when every PR has landed,
-// since the tip check is what it never reported (`resweep`).
+// (a merge sweep, a review, a slice or outcome report) have jobStep: the
+// session seen dead for AGENT_GONE_MS with nothing reported → its pane is
+// closed and it is dispatched again, once; dead a second time → the loop
+// pauses ('phase-stalled'). Dead is gone, or — for the two short reports —
+// stopped too: a stopped sweep or reviewer often waits on its own background
+// run. Behind it stands phaseStall, on the clock alone: silent past
+// JOB_STALL_MS / MERGE_STALL_MS / REVIEW_STALL_MS → the same pause. A merge,
+// slice or outcome report that lands during that pause clears it and is applied as if it came on
+// time; with none, Retry step runs the job again — a sweep even when every PR
+// has landed, since the tip check is what it never reported (`resweep`).
 //
 // The tip check: tickets run only the checks their own change needs; the
 // codebase's full gate runs once per merge sweep, on the merged integration
@@ -308,7 +311,7 @@ export type AutoPauseReason =
   | 'no-branch'
   /** ORCHESTRATOR_MAX_RUNS orchestrators in a row went away with tickets open — Retry step starts a fresh one. */
   | 'orchestrator-failed'
-  /** A merge sweep, review, slice or outcome report went silent past its stall limit (phaseStall) — Retry step runs it again (a sweep that reported meanwhile is applied instead). */
+  /** A merge sweep, review, slice or outcome report went silent past its stall limit (phaseStall), or its session died twice (jobStep) — a merge, slice or outcome report landing late clears it; Retry step runs the job again. */
   | 'phase-stalled'
   /** The merge sweep found the integration tip red and the run's fix rounds are spent (or it filed no fix ticket) — Retry step carries on from the tip as it is. */
   | 'tip-red'
@@ -678,13 +681,20 @@ export interface AutoLoop {
   archTickets: string[]
   /** Run plan: the slice report in progress — the tip it covers from, when its session was dispatched, when it reported back, and the doc. */
   sliceFrom: string
+  /** (Also the job's id, which its report echoes as `job` — like the sweep's.) */
   sliceDispatchedAt: string
+  /** The herdr agent and pane it runs in ('' = none, or not recorded). Kept through a retry, so the dispatch that replaces it closes the pane first. */
+  sliceAgent: string
+  slicePane: string
   slicedAt: string
   sliceDoc: string
   /** Run plan: the latest slice report (DOC-n) — what the next implement step's sessions read first. */
   lastSliceDoc: string
-  /** When the outcome report session was handed to herdr ('' = not yet). */
+  /** When the outcome report session was handed to herdr ('' = not yet). Also the job's id, which its report echoes (`job`). */
   reportDispatchedAt: string
+  /** The herdr agent and pane it runs in — kept through a retry, like sliceAgent. */
+  reportAgent: string
+  reportPane: string
   /** When it reported back with its doc ('' = not yet) — the reporting phase waits on it. */
   reportedAt: string
   /** The outcome report doc it wrote (DOC-n), once reported. */
@@ -732,6 +742,20 @@ export interface AutoLoop {
    * again within the run.
    */
   slotGate: SlotGateState | null
+  /** The watchdog's view of the one session a merge, review or report phase waits on (jobStep); null = never seen dead. */
+  jobWatch: JobWatch | null
+}
+
+/** What jobStep has seen of the session the phase in progress waits on. Read through jobWatchOf. */
+export interface JobWatch {
+  /** The `phaseStartedAt` it belongs to: a new phase, or Retry step, starts from nothing. */
+  phaseAt: string
+  /** Since when the session has been seen dead with nothing reported ('' = alive). */
+  deadSince: string
+  /** When the loop dispatched it again by itself ('' = not yet) — it does so once. */
+  retriedAt: string
+  /** What the retry was for — the journal's `job-retried` names it. */
+  why: string
 }
 
 export interface HitlWait {
@@ -935,13 +959,13 @@ export const NO_PR_RECHECK_MS = 20_000
  * it stays stopped. A stopped session is never closed for — only a gone one.
  */
 export const STALL_NUDGE_MS = 10 * 60_000
-/** Its session gone (pane closed, claude exited) this long → the loop closes the ticket. */
+/** Its session gone (pane closed, claude exited) this long → the loop closes the ticket — or, a job's session, dispatches it again (jobStep). */
 export const AGENT_GONE_MS = 60_000
 
 /** A fixing phase's own-agent sessions at once — a review's fixes go out in waves of this many. */
 export const FIX_SESSIONS_MAX = 3
-/** A slice report or outcome report silent this long after its dispatch → the loop pauses (phaseStall). */
-export const JOB_STALL_MS = 45 * 60_000
+/** A slice report or outcome report silent this long after its dispatch → the loop pauses (phaseStall). The slowest seen took 3 minutes; a dead one is retried long before this (jobStep). */
+export const JOB_STALL_MS = 10 * 60_000
 /** A merge sweep silent this long → the loop pauses: longer than the other jobs, since it ends with the codebase's full gate on the tip. */
 export const MERGE_STALL_MS = 90 * 60_000
 /** A review with no verdict this long after it was asked for → the loop pauses (phaseStall). */
@@ -975,18 +999,18 @@ export function mergeReset(prs: string[] = [], gateSweep = false): MergeState {
 }
 
 /**
- * Retry step re-sends a sweep that went silent (`resweep`), and the one it
+ * Retry step (or jobStep) re-sends a sweep that went silent (`resweep`), and the one it
  * replaces may still be alive — usually its full gate is still queued. Two
  * gates on one branch at once is what this keeps from happening unnoticed:
- * the old sweep's session stopped (idle, done, blocked) → its pane is closed;
- * still working → it is left alone and the new sweep is told it is there, so
- * it doesn't start a second gate beside it; gone, or herdr can't be asked
- * (null) → nothing to do. Its report can't be taken for the new sweep's
+ * the old sweep's session stopped (idle, done, blocked) or gone → its pane, if
+ * it is still there, is closed; still working → it is left alone and the new
+ * sweep is told it is there, so it doesn't start a second gate beside it;
+ * herdr can't be asked (null) → nothing to do. Its report can't be taken for the new sweep's
  * either way: each report echoes its sweep's id (recordMergeReport).
  */
 export function replacedSweepAction(status: string | undefined | null): 'close' | 'warn' | 'none' {
   if (status === 'working') return 'warn'
-  if (status === 'idle' || status === 'done' || status === 'blocked') return 'close'
+  if (status === 'idle' || status === 'done' || status === 'blocked' || status === 'gone') return 'close'
   return 'none'
 }
 
@@ -1041,11 +1065,15 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     archTickets: [],
     sliceFrom: '',
     sliceDispatchedAt: '',
+    sliceAgent: '',
+    slicePane: '',
     slicedAt: '',
     sliceDoc: '',
     // Carried step to step by advancePlan (which spreads the state), never run to run.
     lastSliceDoc: '',
     reportDispatchedAt: '',
+    reportAgent: '',
+    reportPane: '',
     reportedAt: '',
     reportDoc: '',
     plan: null,
@@ -1065,6 +1093,7 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     shipped: null,
     hitlWait: null,
     slotGate: null,
+    jobWatch: null,
   }
 }
 
@@ -1230,10 +1259,14 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     archTickets: strs(raw.archTickets),
     sliceFrom: str(raw.sliceFrom),
     sliceDispatchedAt: str(raw.sliceDispatchedAt),
+    sliceAgent: str(raw.sliceAgent),
+    slicePane: str(raw.slicePane),
     slicedAt: str(raw.slicedAt),
     sliceDoc: str(raw.sliceDoc),
     lastSliceDoc: str(raw.lastSliceDoc),
     reportDispatchedAt: str(raw.reportDispatchedAt),
+    reportAgent: str(raw.reportAgent),
+    reportPane: str(raw.reportPane),
     reportedAt: str(raw.reportedAt),
     reportDoc: str(raw.reportDoc),
     plan: coerceRunPlan(raw.plan),
@@ -1250,6 +1283,7 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     shipped: coerceShipped(raw.shipped),
     hitlWait: coerceHitlWait(raw.hitlWait),
     slotGate: coerceSlotGate(raw.slotGate),
+    jobWatch: coerceJobWatch(raw.jobWatch),
   }
 }
 
@@ -1270,6 +1304,11 @@ function coerceHistoryRecord(raw: Record<string, any>): AutoLoopRecord {
   const { research: _research, figureOut: _figureOut, queue: _queue, ...rest } = raw
   const queue = coerceQueueKind(raw)
   return { ...rest, ...(queue ? { queue } : {}) } as AutoLoopRecord
+}
+
+function coerceJobWatch(raw: any): JobWatch | null {
+  if (!raw || typeof raw !== 'object' || !str(raw.phaseAt)) return null
+  return { phaseAt: str(raw.phaseAt), deadSince: str(raw.deadSince), retriedAt: str(raw.retriedAt), why: str(raw.why) }
 }
 
 function coerceWatch(raw: any): Record<string, AutoWatch> {
@@ -1466,6 +1505,12 @@ export interface AutoWorld {
   /** Orchestrated mode: herdr's view of each dispatched orchestrator, by slot — a slot missing = unknown, left alone. */
   orchestrators?: Record<number, AutoAgentSeen>
   /**
+   * herdr's view of the one session the phase waits on (awaitedJob) — a
+   * review's is 'gone' when any session it still needs is. Left out = unknown
+   * (herdr down, never recorded), left alone.
+   */
+  job?: AutoAgentSeen
+  /**
    * A PR review project: the loop fixes its findings on the local mirror of
    * the PR head. With nothing AFK left on the frontier it is finished (its
    * HITL tickets are findings for the human to read, not work to wait for),
@@ -1522,6 +1567,10 @@ export type AutoStep =
   | { kind: 'watchOrchestrator'; index: number; stoppedSince: string }
   | { kind: 'nudgeOrchestrator'; index: number }
   | { kind: 'restartOrchestrator'; index: number; reason: string }
+  /** The session a merge, review or report phase waits on was seen dead — or ('') alive again. */
+  | { kind: 'watchJob'; deadSince: string }
+  /** It stayed dead with nothing reported: close its pane and dispatch it again (retryJob), once per phase. */
+  | { kind: 'retryJob'; why: string }
   | { kind: 'enterPlanStep'; phase: 'implementing' | 'merging' | 'reviewing' | 'arch-reviewing' | 'gate'; tickets: string[]; prs: string[]; baseSha: string; tip: string }
   | { kind: 'skipPlanStep'; reason: string; tip: string }
   /** Run plan: write the slice report (from…tip) before the implement step at the cursor. */
@@ -1555,8 +1604,11 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // A queue run is one implementing phase with its own ending — and its own reading of a pause.
   if (state.queue) return QUEUE_POLICY[state.queue].step(state, world)
   if (state.paused && state.paused.reason !== 'waiting-human') return { kind: 'wait', pending: [], note: state.paused.detail }
-  // A phase that is waiting on one session (sweep, review, report) and has
-  // heard nothing for too long pauses, so a lost session costs minutes, not a night.
+  // A phase that is waiting on one session (sweep, review, report) runs it
+  // again, once, when that session is dead…
+  const job = jobStep(state, world)
+  if (job) return job
+  // …and pauses when it has heard nothing for too long, so a lost session costs minutes, not a night.
   const stalled = phaseStall(state, world.now)
   if (stalled) return stalled
 
@@ -2126,11 +2178,89 @@ export function finishFinalReview(state: AutoLoop, tip: string, at: string, head
   return then === 'report' ? { ...next, enabled: true, ended: null, phase: 'reporting', phaseStartedAt: at } : { ...next, enabled: false, ended: { reason: then, at } }
 }
 
+/** The jobs a phase waits on one session for, as the pause, the journal and the notes name them. */
+export type AwaitedJob = 'merge sweep' | 'review' | 'slice report' | 'outcome report'
+
+/** The one job the phase in progress waits on — null when nothing is out, or its report is in. */
+export function awaitedJob(state: AutoLoop): AwaitedJob | null {
+  switch (state.phase) {
+    case 'merging':
+    case 'merging-fixes':
+    case 'arch-merging':
+      return state.mergeDispatchedAt && !state.mergeReportedAt ? 'merge sweep' : null
+    case 'reviewing':
+    case 'arch-reviewing':
+      return state.reviewRequestedAt && state.reviewKey ? 'review' : null
+    case 'slice-reporting':
+      return state.sliceDispatchedAt && !state.slicedAt ? 'slice report' : null
+    case 'reporting':
+      return state.reportDispatchedAt && !state.reportedAt ? 'outcome report' : null
+    default:
+      return null
+  }
+}
+
+/** The herdr agent that job runs as ('' = not recorded, or a review, whose sessions are the review store's). */
+export function awaitedAgent(state: AutoLoop): string {
+  const job = awaitedJob(state)
+  return job === 'merge sweep' ? state.mergeAgent : job === 'slice report' ? state.sliceAgent : job === 'outcome report' ? state.reportAgent : ''
+}
+
+/** The watch on the job of the phase in progress — blank when the one stored is an earlier phase's. */
+export function jobWatchOf(state: Pick<AutoLoop, 'jobWatch' | 'phaseStartedAt'>): JobWatch {
+  return state.jobWatch?.phaseAt === state.phaseStartedAt ? state.jobWatch : { phaseAt: state.phaseStartedAt, deadSince: '', retriedAt: '', why: '' }
+}
+
 /**
- * The watchdog for the phases that wait on a single session rather than on
+ * The watchdog's step for the session a phase waits on, or null when it is
+ * alive, unknown, or there is none. Dead AGENT_GONE_MS with nothing reported →
+ * dispatched again, once; the second time → the pause a human clears. Gone is
+ * dead for every job. Stopped is dead only for a slice or outcome report,
+ * which takes a minute or two and ends by reporting: a stopped sweep or
+ * reviewer is often waiting on a run of its own, and has phaseStall's clock.
+ */
+export function jobStep(state: AutoLoop, world: Pick<AutoWorld, 'job' | 'now'>): AutoStep | null {
+  const job = awaitedJob(state)
+  if (!job) return null
+  const w = jobWatchOf(state)
+  // Unknown is not dead: a session seen dead before herdr went quiet is seen afresh after.
+  if (!world.job) return w.deadSince ? { kind: 'watchJob', deadSince: '' } : null
+  const report = state.phase === 'slice-reporting' || state.phase === 'reporting'
+  if (world.job !== 'gone' && !(report && world.job === 'stopped')) return w.deadSince ? { kind: 'watchJob', deadSince: '' } : null
+  if (!w.deadSince) return { kind: 'watchJob', deadSince: new Date(world.now).toISOString() }
+  const why = world.job === 'gone' ? 'its herdr session is gone (pane closed or claude exited)' : 'its session stopped without reporting back'
+  // Held here rather than let the clock pause a run that is about to recover (a Mac back from sleep).
+  if (world.now - Date.parse(w.deadSince) < AGENT_GONE_MS) return { kind: 'wait', pending: [], note: `the ${job} has not reported back and ${why}` }
+  if (w.retriedAt) return { kind: 'pause', reason: 'phase-stalled', detail: `the ${job} was dispatched again and failed a second time: ${why} — Retry step runs it again` }
+  return { kind: 'retryJob', why }
+}
+
+/**
+ * The job goes out again (jobStep): its dispatch is cleared, so the next tick
+ * hands it to a fresh session, and the phase's clock restarts. A review keeps
+ * its key — only its dead sessions are replaced, the reports already in stand.
+ */
+export function retryJob(state: AutoLoop, why: string, at: string): AutoLoop {
+  return { ...clearJobDispatch(state), phaseStartedAt: at, jobWatch: { phaseAt: at, deadSince: '', retriedAt: at, why } }
+}
+
+/** The phase's sweep or report, as if never sent out — unless a report's is in: it landed, and is kept. Who the old session ran as stays, for the dispatch that replaces it. */
+function clearJobDispatch(state: AutoLoop): AutoLoop {
+  if (isMergePhase(state.phase)) {
+    // A sweep that was out and never reported owes its tip check: it runs again even over PRs that all landed.
+    return { ...state, resweep: state.resweep || (!!state.mergeDispatchedAt && !state.mergeReportedAt), mergeDispatchedAt: '', mergeReportedAt: '', mergeReport: null }
+  }
+  if (state.phase === 'slice-reporting' && !state.slicedAt) return { ...state, sliceDispatchedAt: '', sliceDoc: '' }
+  if (state.phase === 'reporting' && !state.reportedAt) return { ...state, reportDispatchedAt: '', reportDoc: '' }
+  return state
+}
+
+/**
+ * The clock behind jobStep, for the phases that wait on a single session rather than on
  * tickets: a merge sweep, slice report or outcome report that was dispatched
  * and hasn't reported back in JOB_STALL_MS (a sweep: MERGE_STALL_MS), or a review asked for
  * REVIEW_STALL_MS ago with no verdict, pauses the loop with the phase named.
+ * The report landing after all clears the pause (the server's record*Report);
  * Retry step clears the dispatch and the clock (retryStep) and runs it again.
  * The ticket phases have the ticket watchdog; idle and gate don't wait on anything.
  */
@@ -2145,7 +2275,7 @@ export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
     case 'merging-fixes':
     case 'arch-merging':
       return state.mergeDispatchedAt && !state.mergeReportedAt && age > MERGE_STALL_MS
-        ? pause(`the merge sweep was dispatched ${mins} ago and has not reported back — Retry step applies its report if one lands meanwhile, or sweeps again`)
+        ? pause(`the merge sweep was dispatched ${mins} ago and has not reported back — its report still resumes the run if it lands; Retry step sweeps again`)
         : null
     case 'reviewing':
     case 'arch-reviewing':
@@ -2154,11 +2284,11 @@ export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
         : null
     case 'slice-reporting':
       return state.sliceDispatchedAt && !state.slicedAt && age > JOB_STALL_MS
-        ? pause(`the slice report session was dispatched ${mins} ago and has not reported back — Retry step dispatches it again`)
+        ? pause(`the slice report session was dispatched ${mins} ago and has not reported back — its report still resumes the run if it lands; Retry step dispatches it again`)
         : null
     case 'reporting':
       return state.reportDispatchedAt && !state.reportedAt && age > JOB_STALL_MS
-        ? pause(`the outcome report session was dispatched ${mins} ago and has not reported back — Retry step dispatches it again`)
+        ? pause(`the outcome report session was dispatched ${mins} ago and has not reported back — its report still resumes the run if it lands; Retry step dispatches it again`)
         : null
     default:
       return null
@@ -2252,6 +2382,8 @@ export function enterSlice(state: AutoLoop, step: Extract<AutoStep, { kind: 'ent
     paused: null,
     sliceFrom: step.from,
     sliceDispatchedAt: '',
+    sliceAgent: '',
+    slicePane: '',
     slicedAt: '',
     sliceDoc: '',
     checkpoints: state.checkpoints.start ? state.checkpoints : { ...state.checkpoints, start: step.tip },
@@ -2267,6 +2399,8 @@ export function finishSlice(state: AutoLoop, tip: string, at: string): AutoLoop 
     lastSliceDoc: state.sliceDoc || state.lastSliceDoc,
     sliceFrom: '',
     sliceDispatchedAt: '',
+    sliceAgent: '',
+    slicePane: '',
     slicedAt: '',
     sliceDoc: '',
     checkpoints: { ...state.checkpoints, slice: tip },
@@ -2450,6 +2584,8 @@ export function stepFields(s: AutoLoop): Partial<AutoLoop> {
     archTickets: s.archTickets,
     sliceFrom: s.sliceFrom,
     sliceDispatchedAt: s.sliceDispatchedAt,
+    sliceAgent: s.sliceAgent,
+    slicePane: s.slicePane,
     slicedAt: s.slicedAt,
     sliceDoc: s.sliceDoc,
   }
@@ -2800,16 +2936,18 @@ export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<Aut
 /**
  * Retry step: clear a pause and let the current step run again. Tickets the
  * loop dispatched that nobody ever claimed (still todo, unassigned) are handed
- * to herdr again; a sweep or review that never got going is re-asked. A sweep
- * paused for going silent is the exception twice over: a report it sent while
- * the run stood paused is kept and applied as if it came on time (red: its
- * fix tickets are worked), and with none it is swept again even when every PR
- * has landed (`resweep`) — the step never finishes on a sweep that didn't
- * report.
+ * to herdr again; a sweep, review or report that never got going is re-asked.
+ * A report that has landed is kept and applied as if it came on time — a
+ * review's verdict (`reviewIn`: the key of a review whose findings are filed),
+ * and a sweep's too (red: its fix tickets are worked), unless the run stands
+ * paused on what it said. A sweep with none is swept again even when every PR
+ * has landed (`resweep`) — the step never finishes on a sweep that didn't report.
  */
-export function retryStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, at = new Date().toISOString()): AutoLoop {
+export function retryStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets'> & { reviewIn?: string | null }, at = new Date().toISOString()): AutoLoop {
   // The phase's clock restarts with it, or the stall watchdog would pause it again at once.
-  const next: AutoLoop = { ...state, paused: null, phaseStartedAt: at, dispatched: { ...state.dispatched }, agents: { ...state.agents }, watch: { ...state.watch } }
+  // A sweep's report that is in is applied — unless the pause is about what it said (PRs left, a red tip): then it sweeps again.
+  const landed = isMergePhase(state.phase) && !!state.mergeReportedAt && (!state.paused || state.paused.reason === 'phase-stalled')
+  const next: AutoLoop = { ...(landed ? state : clearJobDispatch(state)), paused: null, phaseStartedAt: at, dispatched: { ...state.dispatched }, agents: { ...state.agents }, watch: { ...state.watch } }
   const keys = phaseTickets(state)
   // Orchestrated: a slot with no session left gets a fresh one, and the
   // tickets its last session had in flight go back to be claimed again.
@@ -2825,27 +2963,10 @@ export function retryStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, at
     delete next.watch[k]
   }
   if (keys.length) next.orchestrators = state.orchestrators.map((o) => ({ ...o, runs: 0 }))
-  if (isMergePhase(state.phase) && !(state.paused?.reason === 'phase-stalled' && state.mergeReportedAt)) {
-    // A sweep that was out and never reported owes its tip check: it runs again even over PRs that all landed.
-    next.resweep = state.resweep || (!!state.mergeDispatchedAt && !state.mergeReportedAt)
-    next.mergeDispatchedAt = ''
-    next.mergeReportedAt = ''
-    next.mergeReport = null
-  }
-  if (state.phase === 'reviewing' || state.phase === 'arch-reviewing') {
+  if ((state.phase === 'reviewing' || state.phase === 'arch-reviewing') && !(state.reviewKey && world.reviewIn === state.reviewKey)) {
     next.reviewRequestedAt = ''
     next.reviewKey = null
     if (state.phase === 'arch-reviewing') next.archReviewKey = null
-  }
-  if (state.phase === 'slice-reporting') {
-    next.sliceDispatchedAt = ''
-    next.slicedAt = ''
-    next.sliceDoc = ''
-  }
-  if (state.phase === 'reporting') {
-    next.reportDispatchedAt = ''
-    next.reportedAt = ''
-    next.reportDoc = ''
   }
   return next
 }

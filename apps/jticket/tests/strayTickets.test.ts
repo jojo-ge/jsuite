@@ -211,7 +211,7 @@ describe('a stray filed while the outcome report is written', () => {
   const w = world({ tickets: [done('T-1'), filed('T-8')] })
 
   it('waits for the report, then is picked up before the run ships', () => {
-    expect(planStep(reporting, w)).toMatchObject({ kind: 'wait' })
+    expect(planStep(reporting, { ...w, now: Date.parse(iso(105)) })).toMatchObject({ kind: 'wait' })
     const reported = { ...reporting, reportedAt: iso(115) }
     expect(planStep(reported, w)).toEqual({ kind: 'pickUpStrays', tickets: ['T-8'] })
     expect(planStep(reported, world({ tickets: [done('T-1')] }))).toEqual({ kind: 'complete' })

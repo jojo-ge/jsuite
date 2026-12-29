@@ -19,13 +19,15 @@ export interface SliceReportInput {
   reviews: string[]
   /** The previous slice report (DOC-n), for the chain. */
   previousDoc: string | null
+  /** The job's id (its dispatch time), echoed in its report so a replaced session's is never taken for it. */
+  job?: string
 }
 
 /** One line — herdr submits the prompt as typed input. */
-export function sliceReportPrompt({ project, step, from, tip, tickets, reviews, previousDoc }: SliceReportInput): string {
+export function sliceReportPrompt({ project, step, from, tip, tickets, reviews, previousDoc, job = '' }: SliceReportInput): string {
   const range = from && tip ? `${from.slice(0, 12)}..${tip.slice(0, 12)}` : `the commits since ${from.slice(0, 12) || 'the plan started'}`
   return [
-    `/jslice-report ${project.key} step=${step} from=${from} to=${tip}${previousDoc ? ` previous=${previousDoc}` : ''}`,
+    `/jslice-report ${project.key} step=${step} from=${from} to=${tip}${previousDoc ? ` previous=${previousDoc}` : ''}${job ? ` job=${job}` : ''}`,
     `— jTicket's run plan waits on this before implement step ${step}: what landed on ${project.integrationBranch} in ${range}, in ${project.repo}.`,
     `Don't ask questions — nobody is watching this pane.`,
     // Last: a long slice's list is the part a typed hand-off leaves for the session to fetch.

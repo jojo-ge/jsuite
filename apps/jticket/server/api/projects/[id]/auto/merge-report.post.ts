@@ -1,6 +1,7 @@
 // The auto loop's merge sweep reporting that it's finished. The loop's merge
 // phase waits on this, not on PR statuses: once it lands, the loop moves on
-// if every PR merged, or pauses with the reasons if any didn't.
+// if every PR merged, or pauses with the reasons if any didn't. A run paused
+// for waiting on it too long goes on by itself.
 //
 // Body: { sweep?, unmerged?: [{ pr: string, reason: string }],   // [] = all landed
 //         verify?: {status, summary, tickets, failed,
