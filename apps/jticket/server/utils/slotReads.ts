@@ -1,0 +1,118 @@
+// A codebase's slots as they are now, for whoever is choosing one: the fleet
+// read once, the facts about its projects and graph runs taken off the store,
+// and the rules of app/utils/fleetSlots.ts over both.
+//
+// The fleet read takes seconds and runs the codebase's own command; the store
+// moves meanwhile. So readSlots answers `choose`, to be called on the store the
+// caller is about to write, in the same breath: two runs starting together
+// then never take the same slot.
+import { execFile } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+import { guideSlotVar, slotCandidates, slotValuesFor, type MainCheckout, type SlotChoice, type SlotLease, type SlotOptions, type SlotProject } from '../../app/utils/fleetSlots'
+import { slotsKept } from '../../app/utils/graphSlots'
+import type { FleetEnvView } from '../../app/utils/fleet'
+import { expandHome } from './github'
+import { findKnownRepo, loadStore, type Store } from './store'
+
+/** How long whoever asks waits on the fleet's state command. */
+const FLEET_WAIT_MS = 20_000
+
+/** A codebase's projects as the slot rules read them. */
+export function slotProjects(store: Pick<Store, 'projects'> & Partial<Pick<Store, 'tickets'>>, repo: string): SlotProject[] {
+  const working = new Set((store.tickets ?? []).filter((t) => t.status === 'in_progress').map((t) => t.projectId))
+  return store.projects
+    .filter((p) => p.repo === repo)
+    .map((p) => ({
+      key: p.key,
+      done: !!p.doneAt,
+      vars: p.vars ?? null,
+      running: !!p.auto?.enabled && !p.auto.queue,
+      shipped: !p.auto?.enabled && !!p.auto?.shipped?.ok,
+      working: working.has(p.id),
+    }))
+}
+
+/** The slots the codebase's graph runs keep. */
+export const slotLeases = (store: Pick<Store, 'graphs'>, repo: string): SlotLease[] =>
+  (store.graphs ?? [])
+    .filter((g) => g.repo === repo && g.run?.enabled)
+    .flatMap((g) => slotsKept(g.run!.slots).map((value) => ({ graph: g.key, value })))
+
+/** The variable a codebase's worktree guide reads a slot from ('' = it has no slots). */
+export function repoSlotVar(store: Pick<Store, 'repos'>, repo: string): string {
+  const path = repo ? expandHome(repo) : ''
+  return path ? guideSlotVar(findKnownRepo(store as Store, path)?.worktreeGuide?.body) : ''
+}
+
+/** A path's real path; the path as given when it can't be resolved (or is ''). */
+export function realOr(path: string): string {
+  if (!path) return path
+  try { return realpathSync(path) } catch { return path }
+}
+
+/** The codebase's main checkout — its root (as given and real) and default branch — which is never a slot. */
+export function mainCheckoutOf(store: Store, repo: string): MainCheckout {
+  let dir = ''
+  try { dir = resolveRepoDir(repo) } catch { return {} }
+  return { dirs: [...new Set([dir, realOr(dir)])], branch: findKnownRepo(store, expandHome(repo))?.defaultBranch ?? '' }
+}
+
+const git = (dir: string, args: string[]): Promise<boolean> =>
+  new Promise((resolve) => execFile('git', ['--no-optional-locks', '-C', dir, ...args], { timeout: 5_000 }, (err) => resolve(!err)))
+
+/** Which of the branches nothing owns are already in the default branch — so a slot holding one can be had. */
+export async function landedBranches(dir: string, environments: readonly FleetEnvView[], defaultBranch: string): Promise<(branch: string) => boolean> {
+  const base = defaultBranch.trim()
+  const names = [...new Set(environments.filter((e) => e.exists && e.branch && !e.project && !e.ticket).map((e) => e.branch))]
+  const landed = new Set<string>(base ? [base] : [])
+  await Promise.all(names.filter((b) => b !== base && !b.startsWith('-')).map(async (b) => {
+    if (!base) return
+    for (const into of [`refs/remotes/origin/${base}`, `refs/heads/${base}`]) {
+      if (await git(dir, ['merge-base', '--is-ancestor', `refs/heads/${b}`, into])) return void landed.add(b)
+    }
+  }))
+  return (b) => landed.has(b)
+}
+
+export interface SlotsRead {
+  /** '' = the codebase's guide names no slot variable. */
+  slotVar: string
+  /** Why there are no slots to choose from ('' = there are). */
+  why: string
+  /** The fleet's environments, [] when it couldn't be read. */
+  environments: FleetEnvView[]
+  /** The slots over this store, for a build or a graph. null when there are none. */
+  choose: (store: Store, opts?: Pick<SlotOptions, 'exclude' | 'own' | 'graph'>) => SlotChoice | null
+}
+
+/** Read a codebase's slots. Never throws. */
+export async function readSlots(repo: string, maxAgeMs = 1_500): Promise<SlotsRead> {
+  const store = loadStore()
+  const slotVar = repoSlotVar(store, repo)
+  const none = (why: string, environments: FleetEnvView[] = []): SlotsRead => ({ slotVar, why, environments, choose: () => null })
+  if (!slotVar) return none("the codebase's worktree guide names no slot variable")
+  try {
+    const dir = resolveRepoDir(repo)
+    const fleet = await Promise.race([getFleet(dir, maxAgeMs), new Promise<null>((r) => setTimeout(() => r(null), FLEET_WAIT_MS).unref?.())])
+    if (!fleet) return none("the fleet didn't answer in time")
+    if (fleet.source !== 'contract') return none(fleet.error ? `the codebase's fleet record can't be read: ${fleet.error}` : 'the codebase has no fleet record, so jTicket knows none of its slots')
+    const main = mainCheckoutOf(store, repo)
+    const environments = fleet.environments.map((e) => ({ ...e, dir: realOr(e.dir) }))
+    const allowed = slotValuesFor(environments, slotVar, main)
+    if (!allowed.length) return none("none of the fleet's environments is a slot", environments)
+    const landed = await landedBranches(dir, environments, main.branch ?? '')
+    return {
+      slotVar,
+      why: '',
+      environments,
+      choose: (s, opts = {}) => {
+        // The marks as they are now, not as they were when the fleet was read.
+        const marks = findKnownRepo(s, expandHome(repo))?.reservedSlots ?? []
+        const envs = environments.map((e) => ({ ...e, reserved: marks.find((m) => m.env === e.id) ?? null }))
+        return slotCandidates(envs, slotProjects(s, repo), slotVar, { allowed, leases: slotLeases(s, repo), landed, ...opts })
+      },
+    }
+  } catch (err: any) {
+    return none(`the fleet could not be read: ${String(err?.statusMessage ?? err?.message ?? err).slice(0, 200)}`)
+  }
+}

@@ -184,7 +184,7 @@ retargeted); a conflict answers `ok: false` with nothing moved.
 
 **The request:** per-project settings an agent must know — which environment/slot a project's integration branch lives in
 
-**Use:** **project variables**: free-form name → value on the project (`vars`, e.g. `{"slot_environment": "1"}`) — the create/edit modal's **Variables** section, `POST /api/projects {…, vars}`, `PATCH /api/projects/:id {vars}` (per name; `''` drops one). jTicket gives them no meaning: `{name}` renders in any hand-off template and every hand-off of the project ends by naming them; the codebase's worktree guide says what each means. Cutting the integration branch (`POST …/integration-branch {connect?}`) also dispatches the connect session that checks it out where the guide and the variables say — by default only for a project with variables
+**Use:** **project variables**: free-form name → value on the project (`vars`, e.g. `{"slot_environment": "1"}`) — the create/edit modal's **Variables** section, `POST /api/projects {…, vars}`, `PATCH /api/projects/:id {vars}` (per name; `''` drops one). jTicket gives them no meaning: `{name}` renders in any hand-off template and every hand-off of the project ends by naming them; the codebase's worktree guide says what each means. Cutting the integration branch (`POST …/integration-branch {connect?}`) also dispatches the connect session that checks it out where the guide and the variables say. A build with no slot set takes one when its run starts — a free slot, else an idle one — and lets it go when it ships; with every slot taken the run waits and starts by itself. Setting the variable by hand still works; **Reserve** on the Fleet page keeps a slot out of it
 
 ## TODO inbox
 
@@ -339,7 +339,7 @@ with none the sweep runs again even when its PRs all landed.
 
 **The request:** run a whole graph hands-off — each build started when the one before it has shipped; where it stops; a fix that must go into the builds below
 
-**Use:** the graph page's **Run graph** (`POST /api/graphs/:id/run` — `{}` or `{planner: 'runplan' | 'loop'}` starts, `{stop: true}`, `{continue: nodeId}` past a stop, `{retry: nodeId}` on a hold, `{mergeDown: nodeId}`; `GET` reads it): each build is entered, cut or synced from its upstream, given the upstream's slot, planned by one `/jrunplan` session and started, then runs as its own run — final review, push, stacked PR; nothing merges to the default branch. It stops before a `verify` or `risk` cut, after a build that ended without a push, or one that left non-advisory tickets open. A fork takes a free or idle slot or is left unstarted; a build with two upstream builds is never started. Merge-down: a build that ships again is merged into every build below, each gated in full and pushed once green. See reference/api.md → Graph runs
+**Use:** the graph page's **Run graph** (`POST /api/graphs/:id/run` — `{planner?: 'runplan' | 'loop', slot?, second?}` starts, `{stop: true}`, `{continue: nodeId}` past a stop, `{retry: nodeId}` on a hold, `{mergeDown: nodeId}`; `GET` reads it): each build is entered, cut or synced from its upstream, given the run's slot (picked in the Run graph modal, kept from the first build to the last), planned by one `/jrunplan` session and started, then runs as its own run — final review, push, stacked PR; nothing merges to the default branch. It stops before a `verify` or `risk` cut, after a build that ended without a push, or when one of a build's tickets is blocked by one left open before it; other tickets left open are only told. At most two builds run at once, the second in a second slot taken only while it is needed; one with no slot yet waits and starts by itself; a build with two upstream builds is never started. Merge-down: a build that ships again is merged into every build below, each gated in full and pushed once green. See reference/api.md → Graph runs
 
 ## Decision register
 
@@ -383,7 +383,7 @@ its node is entered. Machine-local; cross-project blockers make no graph.
 
 **The request:** turn a finished plan into build tickets and a proposed graph; ready the builds to start
 
-**Use:** a Plan project's **Ticket plan** tab: **Draft ticket plan** dispatches `jplan-to-jtickets` (spec doc citing the plan's decision docs, draft tickets with `plannedFor` each naming the decision docs it implements, proposed build nodes only — one per capability, each cut recorded with its reason (`depends`, `improvement`, `verify`, `risk`) after asking the operator which changes are high risk, no Review or Plan review node; a Figure-out still open is left out and named in the report back); the plan's own review (the plan review row) runs before **Approve**, which warns — never refuses — when it is missing, out or stale, then makes the build projects, moves the drafts in and readies them — branches cut, an ADR per decision doc on each build that starts now, a slot asked for each build that can start now (`POST /api/projects/:id/ticket-plan/approve`; `…/ticket-plan/ready`)
+**Use:** a Plan project's **Ticket plan** tab: **Draft ticket plan** dispatches `jplan-to-jtickets` (spec doc citing the plan's decision docs, draft tickets with `plannedFor` each naming the decision docs it implements, proposed build nodes only — one per capability, each cut recorded with its reason (`depends`, `improvement`, `verify`, `risk`) after asking the operator which changes are high risk, no Review or Plan review node; a Figure-out still open is left out and named in the report back); the plan's own review (the plan review row) runs before **Approve**, which warns — never refuses — when it is missing, out or stale, then makes the build projects, moves the drafts in and readies them — branches cut, an ADR per decision doc on each build that starts now; each takes its slot when its run starts (`POST /api/projects/:id/ticket-plan/approve`; `…/ticket-plan/ready`)
 
 **Ticket plan** (Plan projects' tab) — **Draft ticket plan** runs one Fable
 5.2 `/jplan-to-jtickets` session: the spec as a doc, draft build tickets on
@@ -392,8 +392,8 @@ frontier), and the proposed builds — builds only, no review nodes — in the
 plan's graph. The plan then reviews its own spec and ticket plan (below).
 **Approve** warns, never refuses, when that review is missing, out or
 stale; it creates the build projects and moves the drafts in, then readies
-them (branches cut, ADRs committed, a slot asked for each build that can
-start now); it starts no build and enters nothing.
+them (branches cut, ADRs committed; each build takes its slot when its run
+starts); it starts no build and enters nothing.
 
 ## Research projects
 

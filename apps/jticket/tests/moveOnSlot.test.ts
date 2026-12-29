@@ -89,7 +89,7 @@ describe('moveOnSlot — the proposal the briefing shows', () => {
     // main is idle too, but it isn't a slot.
     expect(s.proposed).toMatchObject({ value: '2', state: 'idle', why: 'idle: PROJ-90 is done' })
     expect(s.slots.map((x) => [x.value, x.state, x.heldBy])).toEqual([['2', 'idle', []], ['1', 'held', ['PROJ-97']]])
-    expect(s.summary).toBe('Proposed slot: slot 2 (idle: PROJ-90 is done) — Move on sets slot_environment = 2. Held: slot 1 held by PROJ-97.')
+    expect(s.summary).toBe('Its run takes a slot when it starts — slot 2 now (idle: PROJ-90 is done). Pick one here only to keep it for this build. Taken: slot 1: held by PROJ-97: it holds its branch.')
   })
 
   it("never proposes a slot an open project's variable names; with none free or idle it says who holds which", () => {
@@ -100,7 +100,7 @@ describe('moveOnSlot — the proposal the briefing shows', () => {
       build: null,
     })!
     expect(s.proposed).toBeNull()
-    expect(s.summary).toBe('No slot is free or idle — slot 1 held by PROJ-97; slot 2 held by PROJ-93. Move on goes ahead without one, or with a held slot picked deliberately.')
+    expect(s.summary).toBe('No slot is free or idle now — slot 1: held by PROJ-97 (slot_environment = 1); slot 2: held by PROJ-93 (slot_environment = 2). Its run waits for one and starts by itself.')
   })
 
   it("doesn't count the build's own reservation against it", () => {
@@ -204,7 +204,7 @@ describe('the briefing before a build with no slot', () => {
     const b = await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')
     expect(b.slot).toMatchObject({ slotVar: 'slot_environment', proposed: { value: '1', state: 'free' } })
     expect(b.slot!.slots.find((s) => s.value === '2')).toMatchObject({ state: 'held', heldBy: ['PROJ-1'] })
-    expect(b.flags.find((f) => f.message.startsWith('Proposed slot'))?.message).toContain('Held: slot 2 held by PROJ-1')
+    expect(b.flags.find((f) => f.message.startsWith('Its run takes a slot'))?.message).toContain('Taken: slot 2: held by PROJ-1')
   })
 
   it('proposes nothing in a codebase with no slot variable or no fleet record, and never reads the fleet without one', async () => {
@@ -285,12 +285,12 @@ describe('Move on sets the slot the human confirms', () => {
     expect(projectByKey('PROJ-2').vars).toEqual({ slot_environment: '2' })
   })
 
-  it('sets none on "No slot yet"', async () => {
+  it('sets none on Automatic', async () => {
     seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [UP, LATER] })
     const res = await graphs.enterGraphNode('G-1', 'b', { slot: '' })
     expect(res.slot).toBeNull()
     expect(projectByKey('PROJ-2').vars).toEqual({})
-    expect(res.flags.map((f) => f.message)).toContain('PROJ-2 has no slot yet — set slot_environment on it when it needs one.')
+    expect(res.flags.map((f) => f.message)).toContain('PROJ-2 takes a slot when its run starts.')
   })
 
   it('with no free or idle slot still succeeds, the briefing saying which slots are held by whom', async () => {
@@ -298,7 +298,7 @@ describe('Move on sets the slot the human confirms', () => {
     seed({ guide: GUIDE, nodes: [node('a', 'standard', 'p1'), node('b', 'standard', 'p2')], projects: [{ ...UP, vars: { slot_environment: '1' } }, { id: 'p3', key: 'PROJ-3', vars: { slot_environment: '2' } }, LATER] })
     const res = await graphs.enterGraphNode('G-1', 'b', { slot: '' })
     expect(res.briefing.slot?.proposed).toBeNull()
-    expect(res.briefing.flags.map((f) => f.message)).toContain('No slot is free or idle — slot 1 held by PROJ-1; slot 2 held by PROJ-3. Move on goes ahead without one, or with a held slot picked deliberately.')
+    expect(res.briefing.flags.map((f) => f.message)).toContain('No slot is free or idle now — slot 1: held by PROJ-1 (slot_environment = 1); slot 2: held by PROJ-3 (slot_environment = 2). Its run waits for one and starts by itself.')
     expect(storeMod.loadStore().graphs[0]!.nodes.find((n) => n.id === 'b')!.enteredAt).toBeTruthy()
   })
 

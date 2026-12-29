@@ -251,6 +251,7 @@ export async function readFleet(store: Store, repoPath: string): Promise<FleetSn
     })),
     tickets: tickets.map((t) => ({ key: t.key, title: t.title, status: t.status, branch: t.branch, projectKey: keyById.get(t.projectId ?? '') ?? '' })),
     links: await currentLinks(repoPath, repo?.worktreeLinks ?? []),
+    reserved: repo?.reservedSlots ?? [],
   })
   return {
     repo: repoPath,

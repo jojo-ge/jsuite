@@ -58,8 +58,9 @@ import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'
 import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
-import { guideSlotVar, moveOnSlot, type MainCheckout, type MoveOnSlot } from '../../app/utils/fleetSlots'
-import { setSlotVar, slotProjects, type AssignedSlot } from './fleetSlots'
+import { guideSlotVar, moveOnSlot, type MoveOnSlot } from '../../app/utils/fleetSlots'
+import { setSlotVar, type AssignedSlot } from './fleetSlots'
+import { landedBranches, mainCheckoutOf, realOr, slotLeases, slotProjects } from './slotReads'
 import { connectChosenSlot, type CutConnectAnswer } from './cutConnect'
 import { expandHome } from './github'
 
@@ -441,20 +442,8 @@ export async function buildSlot(store: Store, graph: Graph, node: GraphNode): Pr
   if (!fleet) return null
   // Each environment by its real path too, so a symlinked dir still reads as the main checkout.
   const environments = fleet.environments.map((e) => ({ ...e, dir: realOr(e.dir) }))
-  return moveOnSlot({ guide, fleet: { ...fleet, environments }, projects: slotProjects(store, graph.repo), build: project, main: mainCheckoutOf(store, graph.repo) })
-}
-
-/** A path's real path; the path as given when it can't be resolved (or is ''). */
-function realOr(path: string): string {
-  if (!path) return path
-  try { return realpathSync(path) } catch { return path }
-}
-
-/** The codebase's main checkout — its root (as given and real) and default branch — which Move on never proposes as a slot. */
-function mainCheckoutOf(store: Store, repo: string): MainCheckout {
-  let dir = ''
-  try { dir = resolveRepoDir(repo) } catch { return {} }
-  return { dirs: [...new Set([dir, realOr(dir)])], branch: findKnownRepo(store, expandHome(repo))?.defaultBranch ?? '' }
+  const main = mainCheckoutOf(store, graph.repo)
+  return moveOnSlot({ guide, fleet: { ...fleet, environments }, projects: slotProjects(store, graph.repo), build: project, main, leases: slotLeases(store, graph.repo), landed: await landedBranches(main.dirs?.[0] ?? '', environments, main.branch ?? '') })
 }
 
 /** How long a briefing waits on the fleet's state command for a slot proposal. */
@@ -636,7 +625,7 @@ function enterSlot(store: Store, graph: Graph, project: Project, briefing: Brief
     return null
   }
   if (!value) {
-    flag('info', `${project.key} has no slot yet — set ${offer.slotVar} on it when it needs one.`)
+    flag('info', `${project.key} takes a slot when its run starts.`)
     return null
   }
   const { slot, problem } = setSlotVar(project, offer, value)

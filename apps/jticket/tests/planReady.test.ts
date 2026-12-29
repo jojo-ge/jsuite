@@ -105,6 +105,34 @@ describe('slotCandidates — free, idle or held (TICK-1230)', () => {
     expect(slotCandidates([env('slot-1', { branch: 'tick/TICK-5', ticket: t('merged', true) })], [], 'v').slots[0]).toMatchObject({ state: 'idle', why: 'idle: TICK-5 is merged' })
   })
 
+  it('lets go of a slot when its project ships, and holds it again once work is back on it', () => {
+    const fleet = [env('slot-1', { branch: 'proj/PROJ-9-x', project: { key: 'PROJ-9', title: 'x', done: false } })]
+    const of = (over: Partial<SlotProject>) => slotCandidates(fleet, [{ ...proj('PROJ-9', '1'), ...over }], 'v').slots[0]!
+    expect(of({ shipped: true })).toMatchObject({ state: 'idle', why: 'idle: PROJ-9 has shipped', block: '' })
+    expect(of({})).toMatchObject({ state: 'held', block: 'claim', heldBy: ['PROJ-9'] })
+    expect(of({ shipped: true, working: true })).toMatchObject({ state: 'held', block: 'claim' })
+    expect(of({ running: true })).toMatchObject({ state: 'held', block: 'run' })
+  })
+
+  it('never offers a slot with something in it that would be lost or trodden on', () => {
+    const one = (over: Partial<FleetEnvView>, opts = {}) => slotCandidates([env('slot-1', over)], [], 'v', opts).slots[0]!
+    expect(one({ branch: 'master', dirty: 2 })).toMatchObject({ state: 'held', block: 'dirty', dirty: 2 })
+    const child = (finished: boolean) => env('slot-1/wt', { ticket: { key: 'TICK-5', title: 't', status: finished ? 'merged' : 'todo', finished, projectKey: 'PROJ-1' } })
+    expect(one({ children: [child(false)] })).toMatchObject({ state: 'held', block: 'sandboxes', heldBy: ['TICK-5'] })
+    expect(one({ children: [child(true)] }).state).toBe('idle')
+    // A branch nothing in jTicket owns: only one already in the default branch may be switched away from.
+    expect(one({ branch: 'metrics' }, { landed: () => false })).toMatchObject({ state: 'held', block: 'branch' })
+    expect(one({ branch: 'metrics' }, { landed: () => true }).state).toBe('idle')
+  })
+
+  it('never offers a reserved slot, nor lets one be picked; a graph run keeps its own from everyone else', () => {
+    const fleet = [env('slot-1', { reserved: { why: 'metrics' } }), env('slot-2'), env('slot-3')]
+    const choice = slotCandidates(fleet, [], 'v', { leases: [{ graph: 'G-1', value: '2' }] })
+    expect(choice.slots.map((s) => [s.value, s.state, s.block])).toEqual([['3', 'idle', ''], ['2', 'held', 'graph'], ['1', 'reserved', 'reserved']])
+    expect(unknownSlotProblem(choice, '1')).toContain('reserved: metrics')
+    expect(slotCandidates(fleet, [], 'v', { leases: [{ graph: 'G-1', value: '2' }], graph: 'G-1' }).proposed?.value).toBe('2')
+  })
+
   it('offers only the values the worktree guide accepts, and proposes none when nothing is free or idle', () => {
     const fleet = [env('main', { branch: 'master' }), env('slot-1', { project: { key: 'PROJ-1', title: '', done: false }, branch: 'b' })]
     const choice = slotCandidates(fleet, [], 'slot_environment', { allowed: ['1', '2'] })
@@ -286,7 +314,7 @@ describe('readyIssues — which build, and why', () => {
   const record = (over: Partial<PlanReady> = {}): PlanReady => ({ startedAt: 'T', finishedAt: null, session: null, cuttingSince: null, sessionWhy: '', builds: [], adrs: [], sources: [], amended: [], summary: '', ...over })
   const source = (key: string, docKey = 'DOC-5') => ({ ticketId: `id-${key}`, ticketKey: key, buildKey: 'PROJ-4', copyKey: `C-${key}`, docKey })
 
-  it('names each build left without a branch, a slot or a connect, and the rest are not flagged', () => {
+  it('names each build left without a branch or a connect — never one with no slot, which it takes when its run starts', () => {
     const issues = readyIssues(
       record({
         finishedAt: 'T2',
@@ -303,7 +331,6 @@ describe('readyIssues — which build, and why', () => {
       }),
     )
     expect(issues).toEqual([
-      { key: 'B1', message: 'no slot: no slot free — slots 1 and 2 held by PROJ-a, PROJ-b' },
       { key: 'B2', message: 'worktree not connected: the codebase has no worktree guide yet' },
       { key: 'B3', message: 'branch not cut: its upstream B1 has no integration branch to stack on' },
       { key: 'B1', message: 'ADRs: the push to origin failed: offline' },
@@ -322,10 +349,9 @@ describe('readyIssues — which build, and why', () => {
     expect(mergeAdrs(r.adrs, [], adrBuilds(r.builds))).toEqual([kept])
   })
 
-  it('says when the session never started, or finished without asking for a slot or committing ADRs', () => {
+  it('says when the session never started, or finished without committing ADRs', () => {
     expect(readyIssues(record({ sessionWhy: 'herdr is down', builds: [row('B1')] }))).toEqual([{ key: '', message: 'No readying session: herdr is down' }])
     expect(readyIssues(record({ finishedAt: 'T2', builds: [row('B1')] }))).toEqual([
-      { key: 'B1', message: 'no slot was asked for' },
       { key: '', message: 'no ADRs were committed' },
     ])
   })
@@ -379,19 +405,17 @@ describe('the ticketplan:ready prompt', () => {
     expect(PROMPT_KIND_META['ticketplan:ready']).toMatchObject({ group: 'Plan', level: 'project' })
   })
 
-  it('points the session at the readying endpoints and asks for the slot last', () => {
+  it('points the session at the readying endpoints and has it ask nothing', () => {
     const text = resolvePlanReadyPrompt({ key: 'PROJ-1', title: 'Cart plan', repo: '~/code/cart', integrationBranch: '', prompts: {} } as never, {})
     expect(text).toContain('/api/projects/PROJ-1/ticket-plan/ready')
     expect(text).toContain('/ticket-plan/ready/adrs')
     // A 409 is never a reason to re-path an ADR a build already carries (TICK-1292).
     expect(text).toContain('never renumber or re-path an ADR to get past a 409')
-    expect(text).toContain('/ticket-plan/ready/slot')
+    expect(text).not.toContain('/ticket-plan/ready/slot')
+    expect(text).toContain('each build takes one when its run starts')
     expect(text).toContain('/ticket-plan/ready/report')
-    expect(text).toContain('AskUserQuestion')
-    expect(text.indexOf('/ready/adrs')).toBeLessThan(text.indexOf('AskUserQuestion'))
-    // The build tickets the plan was copied up from are amended before the slot questions, which stay last.
+    expect(text).not.toContain('AskUserQuestion')
     expect(text).toContain('/ticket-plan/ready/amend')
-    expect(text.indexOf('/ready/amend')).toBeLessThan(text.indexOf('AskUserQuestion'))
     expect(resolvePlanReadyPrompt({ key: 'PROJ-1', title: 'T', repo: '/r', integrationBranch: '', prompts: { 'ticketplan:ready': 'ready {projectKey}' } } as never, {})).toBe('ready PROJ-1')
   })
 })

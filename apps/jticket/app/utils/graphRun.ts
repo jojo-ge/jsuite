@@ -12,14 +12,15 @@
 //    whose reason is `verify` (production must verify the build before) or
 //    `risk` (the build before is a step in a high-risk change) — edgeStops in
 //    graphs.ts; an upstream whose run ended without a push (a tip that isn't
-//    green among them); an upstream left with open tickets that aren't
-//    advisory. Continue passes a stop; a build whose own run is paused or
+//    green among them); a ticket a build before it left open that one of this
+//    build's own tickets is blocked by. Any other ticket left open is told,
+//    once, and the run carries on. Continue passes a stop; a build whose own run is paused or
 //    waiting on a HITL ticket is that build's to answer, on its own page.
-//  - One slot for the whole graph: a build takes over the slot of the build it
-//    stacks on. Where the graph forks, the first build after the fork keeps
-//    that slot and every other takes another free or idle one — and when none
-//    is free, that fork is NOT started and not waited on: the main line
-//    carries on (Retry starts it later).
+//  - The slot is the graph's, not each build's: one, picked in the Run graph
+//    modal and kept until the run ends, and a second only while two builds
+//    have work side by side (graphSlots.ts). At most two builds of a graph run
+//    at once; the next one, and one with no slot to go into, waits its turn
+//    and starts by itself.
 //  - No joins: a build stacks on exactly one upstream build. One with two
 //    builds leading into it is never started by the run.
 //  - A fix lands where it was reviewed. When a build ships again after the
@@ -36,6 +37,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/graphRun.test.ts. The server half (the facts,
 // the steps, the tick) is server/utils/graphRun.ts.
+import { coerceGraphRunSlots, graphBuildsMax, type GraphRunSlots } from './graphSlots'
 import { CUT_REASON_LABEL, edgeStops, graphLayers, upstreamIds, downstreamIds, type Graph, type GraphNode } from './graphs'
 
 // ── The stored shape (graph.run) ────────────────────────────────────────────
@@ -51,7 +53,7 @@ export type GraphRunHoldReason =
   | 'branch'
   /** Taking the upstream in conflicted, or the branch's worktree is dirty. */
   | 'sync'
-  /** The codebase has slots and none is free for the main line. */
+  /** The run's slot can't be used and no other can: the operator picks one. */
   | 'no-slot'
   /** The run-plan session ended without a plan that runs. */
   | 'plan'
@@ -88,15 +90,15 @@ export interface GraphRunNode {
   /** When its branch last took its upstream in through the run ('' = never), and from which branch. */
   syncedAt: string
   syncedFrom: string
-  /** The slot the run gave it — handed down from the build it stacks on, or taken from the fleet; null = none given (it had one, or the codebase has no slots). */
-  slot: { slotVar: string; value: string; from: 'upstream' | 'fleet' } | null
-  /** The slot question was settled for this start (given, already set, or the codebase has none). */
+  /** The slot of the run's it was given (graph.run.slots); null = none (the codebase has none jTicket can read). */
+  slot: { slotVar: string; value: string } | null
+  /** The slot question was settled for this start: it has one, or the codebase has none. */
   slotChecked: boolean
   /** The `/jrunplan` session the run sent to plan it. */
   planning: { agent: string; since: string } | null
   hold: GraphRunHold | null
-  /** A fork left unstarted because no slot was free: not waited on. */
-  skipped: { why: string; at: string } | null
+  /** No slot for it yet: asked for again every tick, and it starts by itself. */
+  waiting: { why: string; at: string } | null
   mergeDown: GraphRunMergeDown | null
   /** When a merge-down last pushed this build ('' = never) — what the builds below it read to know it moved. */
   mergedDownAt: string
@@ -114,6 +116,8 @@ export interface GraphRun {
   enabled: boolean
   startedAt: string
   planner: GraphRunPlanner
+  /** The slots the run keeps; null = the codebase has none, or a run stored before it had any. */
+  slots: GraphRunSlots | null
   /** The stops the operator continued past: nodeId → when. */
   passed: Record<string, string>
   nodes: Record<string, GraphRunNode>
@@ -136,7 +140,7 @@ export const newGraphRunNode = (): GraphRunNode => ({
   slotChecked: false,
   planning: null,
   hold: null,
-  skipped: null,
+  waiting: null,
   mergeDown: null,
   mergedDownAt: '',
 })
@@ -148,11 +152,11 @@ export function coerceGraphRunNode(raw: any): GraphRunNode {
     startedAt: str(raw.startedAt),
     syncedAt: str(raw.syncedAt),
     syncedFrom: str(raw.syncedFrom),
-    slot: raw.slot && typeof raw.slot === 'object' && str(raw.slot.value) ? { slotVar: str(raw.slot.slotVar), value: str(raw.slot.value), from: raw.slot.from === 'fleet' ? 'fleet' : 'upstream' } : null,
+    slot: raw.slot && typeof raw.slot === 'object' && str(raw.slot.value) ? { slotVar: str(raw.slot.slotVar), value: str(raw.slot.value) } : null,
     slotChecked: raw.slotChecked === true,
     planning: raw.planning && typeof raw.planning === 'object' ? { agent: str(raw.planning.agent), since: str(raw.planning.since) } : null,
     hold: raw.hold && typeof raw.hold === 'object' && str(raw.hold.reason) ? { reason: raw.hold.reason, detail: str(raw.hold.detail), at: str(raw.hold.at) } : null,
-    skipped: raw.skipped && typeof raw.skipped === 'object' ? { why: str(raw.skipped.why), at: str(raw.skipped.at) } : null,
+    waiting: raw.waiting && typeof raw.waiting === 'object' ? { why: str(raw.waiting.why), at: str(raw.waiting.at) } : null,
     mergeDown:
       raw.mergeDown && typeof raw.mergeDown === 'object'
         ? { from: str(raw.mergeDown.from), at: str(raw.mergeDown.at), step: (['check', 'checking', 'push'] as const).find((x) => x === raw.mergeDown.step) ?? 'owed', sweep: str(raw.mergeDown.sweep) }
@@ -172,6 +176,7 @@ export function coerceGraphRun(raw: any): GraphRun | null {
     enabled: raw.enabled === true,
     startedAt: str(raw.startedAt),
     planner: raw.planner === 'loop' ? 'loop' : 'runplan',
+    slots: coerceGraphRunSlots(raw.slots),
     passed,
     nodes,
     ended: raw.ended && typeof raw.ended === 'object' && str(raw.ended.at) ? { reason: raw.ended.reason === 'complete' ? 'complete' : 'stopped', at: str(raw.ended.at) } : null,
@@ -183,12 +188,12 @@ export function coerceGraphRun(raw: any): GraphRun | null {
 }
 
 /** A fresh run, on. What an earlier run did for each build is kept only where it still means something: its merge-downs. */
-export function newGraphRun(at: string, planner: GraphRunPlanner, prev: GraphRun | null = null): GraphRun {
+export function newGraphRun(at: string, planner: GraphRunPlanner, prev: GraphRun | null = null, slots: GraphRunSlots | null = null): GraphRun {
   const nodes: Record<string, GraphRunNode> = {}
   for (const [id, n] of Object.entries(prev?.nodes ?? {})) {
     if (n.mergeDown || n.mergedDownAt) nodes[id] = { ...newGraphRunNode(), mergeDown: n.mergeDown, mergedDownAt: n.mergedDownAt }
   }
-  return { enabled: true, startedAt: at, planner, passed: {}, nodes, ended: null, told: {}, log: (prev?.log ?? []).slice(-GRAPH_RUN_LOG_CAP) }
+  return { enabled: true, startedAt: at, planner, slots, passed: {}, nodes, ended: null, told: {}, log: (prev?.log ?? []).slice(-GRAPH_RUN_LOG_CAP) }
 }
 
 /** Append one event to the run's log (mutates). */
@@ -228,7 +233,11 @@ export interface RunBuildFact {
     pausedDetail: string
     /** Standing still on HITL tickets or at a gate. */
     waitingOnYou: boolean
+    /** Waiting for its slot, and only the operator can help. */
+    slotStuck?: boolean
   }
+  /** Tickets other builds of the graph left open that open tickets of this one are blocked by. */
+  blockedBy?: string[]
   /** How its last run's push went; null = no run of it ended itself since it was last started or turned off. */
   shipped: { at: string; ok: boolean; why: string; url: string } | null
   /** Why its last run ended ('' = it never ran, or is on). */
@@ -259,8 +268,8 @@ export type GraphRunNodeState =
   | 'held'
   /** Its run ended without a push. */
   | 'unshipped'
-  /** A fork with no free slot: not started, not waited on. */
-  | 'skipped'
+  /** Ready, but two builds are running or no slot is free: it starts by itself. */
+  | 'queued'
 
 export const GRAPH_RUN_STATE_LABEL: Record<GraphRunNodeState, string> = {
   shipped: 'Shipped',
@@ -270,7 +279,7 @@ export const GRAPH_RUN_STATE_LABEL: Record<GraphRunNodeState, string> = {
   stopped: 'Stopped — continue?',
   held: 'Held',
   unshipped: 'Ended, not pushed',
-  skipped: 'Not started',
+  queued: 'Waiting its turn',
 }
 
 /** A reason the run stands before a build until the operator continues. */
@@ -284,7 +293,8 @@ export type GraphRunStep =
   | { kind: 'enter'; stackOn: string | null }
   | { kind: 'cut'; base: string }
   | { kind: 'sync' }
-  | { kind: 'slot'; inherit: string; mainLine: boolean }
+  /** `upstream` = the slot of the build before it ('' = none), taken over when nothing runs in it. */
+  | { kind: 'slot'; upstream: string }
   | { kind: 'plan' }
   | { kind: 'wait-plan' }
   | { kind: 'start'; plan: boolean }
@@ -306,8 +316,6 @@ export interface GraphRunNodeView {
   step: GraphRunStep | null
   /** The upstream build it stacks on (node id), or null. */
   upstream: string | null
-  /** Keeps its upstream's slot (the first build after it); false = a fork, which needs a slot of its own. */
-  mainLine: boolean
   /** A merge-down in flight, in words ('' = none). */
   mergeDown: string
 }
@@ -339,16 +347,15 @@ export function downstreamBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: 
   return graph.nodes.filter((n) => ids.has(n.id) && n.mode === 'standard')
 }
 
-/**
- * Does this build keep the slot of the build before it? The first build after
- * an upstream does (the main line); every other build after that upstream is a
- * fork and needs a slot of its own. With no build before it, the graph's first
- * such build is the main line and any other is a fork.
- */
-export function isMainLine(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): boolean {
-  const ups = upstreamBuilds(graph, nodeId)
-  if (!ups.length) return buildNodesInOrder(graph).find((n) => !upstreamBuilds(graph, n.id).length)?.id === nodeId
-  return downstreamBuilds(graph, ups[0]!.id)[0]?.id === nodeId
+/** Has the run begun on this build — given it its slot, or sent for its plan — without its own run being on yet? It keeps its place and its slot. */
+export const runBegan = (rn: GraphRunNode | undefined, f: RunBuildFact | undefined): boolean =>
+  !!rn && !!f && !f.auto.enabled && !factShipped(f) && !rn.startedAt && !rn.hold && (rn.slotChecked || !!rn.planning)
+
+/** Could two builds still to ship ever be ready at once — neither coming after the other? What a second slot is for. */
+export function graphForks(graph: Pick<Graph, 'nodes' | 'edges'>, facts: ReadonlyMap<string, RunBuildFact>): boolean {
+  const left = buildNodesInOrder(graph).filter((n) => { const f = facts.get(n.id); return !f || !factShipped(f) })
+  const below = new Map(left.map((n) => [n.id, new Set(buildsBelow(graph, n.id).map((b) => b.id))]))
+  return left.some((a, i) => left.slice(i + 1).some((b) => !below.get(a.id)!.has(b.id) && !below.get(b.id)!.has(a.id)))
 }
 
 const nameOf = (f: RunBuildFact | undefined, node: GraphNode) => (f?.key ? f.key : node.title || 'a proposed build')
@@ -368,13 +375,15 @@ export function graphRunNodes(
   const planner = run?.planner ?? 'runplan'
   const slotVar = (opts.slotVar ?? '').trim()
   const out = new Map<string, GraphRunNodeView>()
+  const max = graphBuildsMax(run?.slots, !!slotVar)
+  const begun = (nodeId: string) => runBegan(run?.nodes[nodeId], facts.get(nodeId))
+  let places = max - buildNodesInOrder(graph).filter((n) => facts.get(n.id)?.auto.enabled || begun(n.id)).length
   for (const node of buildNodesInOrder(graph)) {
     const f = facts.get(node.id)
     const rn = run?.nodes[node.id] ?? newGraphRunNode()
     const ups = upstreamBuilds(graph, node.id)
     const up = ups.find((u) => u.id === node.stackOn) ?? ups[0] ?? null
     const upFact = up ? facts.get(up.id) : undefined
-    const mainLine = isMainLine(graph, node.id)
     const view = (state: GraphRunNodeState, why: string, more: Partial<GraphRunNodeView> = {}): GraphRunNodeView => ({
       nodeId: node.id,
       projectKey: f?.key || null,
@@ -386,7 +395,6 @@ export function graphRunNodes(
       stops: [],
       step: null,
       upstream: up?.id ?? null,
-      mainLine,
       mergeDown: rn.mergeDown ? MERGE_DOWN_WORDS[rn.mergeDown.step](rn.mergeDown.from) : '',
       ...more,
     })
@@ -395,11 +403,11 @@ export function graphRunNodes(
     if (f && factShipped(f)) {
       if (rn.hold && MERGE_DOWN_HOLDS.includes(rn.hold.reason)) set(view('held', rn.hold.detail, { needsYou: true, action: 'retry' }))
       else if (rn.hold && rn.mergeDown) set(view('held', rn.hold.detail, { needsYou: true, action: 'retry' }))
-      else set(view('shipped', f.done && !f.shipped?.ok ? 'marked done' : f.shipped?.url ? `pushed — ${f.shipped.url}` : 'pushed'))
+      else set(view('shipped', `${f.done && !f.shipped?.ok ? 'marked done' : f.shipped?.url ? `pushed — ${f.shipped.url}` : 'pushed'}${f.tickets.open.length ? ` · still open: ${f.tickets.open.join(', ')}` : ''}`))
       continue
     }
     if (f?.auto.enabled) {
-      const paused = f.auto.paused && f.auto.paused !== 'waiting-slot'
+      const paused = f.auto.paused && (f.auto.paused !== 'waiting-slot' || f.auto.slotStuck)
       const why = f.auto.paused ? f.auto.pausedDetail || `paused: ${f.auto.paused}` : f.auto.waitingOnYou ? 'its run is waiting on you' : 'its run is on'
       set(view('running', why, { needsYou: !!paused || f.auto.waitingOnYou }))
       continue
@@ -429,19 +437,24 @@ export function graphRunNodes(
       if (edge && edgeStops(edge)) {
         stops.push({ kind: edge.reason as 'verify' | 'risk', detail: `${CUT_REASON_LABEL[edge.reason as 'verify' | 'risk']}: ${edge.why || (edge.reason === 'verify' ? `production must verify ${upName} before this goes on` : `${upName} is a step in a high-risk change — check it before this goes on`)}` })
       }
-      if (upFact?.tickets.open.length) stops.push({ kind: 'upstream-open', detail: `${upName} still has ${upFact.tickets.open.length === 1 ? 'a ticket' : `${upFact.tickets.open.length} tickets`} open: ${upFact.tickets.open.join(', ')}` })
     }
+    if (f?.blockedBy?.length) stops.push({ kind: 'upstream-open', detail: `tickets of ${nameOf(f, node)} are blocked by ${f.blockedBy.join(', ')}, still open on a build before it` })
     if (stops.length && !run?.passed[node.id]) {
       set(view('stopped', stops.map((s) => s.detail).join(' · '), { needsYou: true, action: 'continue', stops }))
-      continue
-    }
-    if (rn.skipped) {
-      set(view('skipped', rn.skipped.why, { action: 'retry', stops }))
       continue
     }
     if (rn.hold) {
       set(view('held', rn.hold.detail, { needsYou: true, action: 'retry', stops }))
       continue
+    }
+
+    // Two builds at once: the rest wait their turn, in the order work flows. One the run has begun on keeps its place.
+    if (!begun(node.id)) {
+      if (places <= 0) {
+        set(view('queued', max === 1 ? 'one build runs at a time — it starts when the one running has shipped' : `${max} builds of the graph are running — it starts when one has shipped`, { stops }))
+        continue
+      }
+      places--
     }
 
     // Starting: the next step, in the order the operator did them by hand.
@@ -450,7 +463,7 @@ export function graphRunNodes(
     else if (!f.tickets.total) step = { kind: 'hold', reason: 'no-tickets', detail: `${f.key} has no tickets — nothing to run` }
     else if (!f.branch) step = up && !upFact?.branch ? { kind: 'hold', reason: 'branch', detail: `${nameOf(upFact, up)} has no integration branch to cut ${f.key}'s from` } : { kind: 'cut', base: upFact?.branch ?? '' }
     else if (up && !rn.syncedAt) step = { kind: 'sync' }
-    else if (slotVar && !f.slot && !rn.slotChecked) step = { kind: 'slot', inherit: mainLine ? (upFact?.slot ?? '') : '', mainLine }
+    else if (slotVar && !rn.slotChecked) step = { kind: 'slot', upstream: upFact?.slot ?? '' }
     else if (planner === 'runplan' && f.tickets.afkOpen > 0 && !f.planReady) {
       if (f.planBuilding) step = { kind: 'wait-plan' }
       else if (rn.planning) step = { kind: 'hold', reason: 'plan', detail: `the run-plan session for ${f.key} ended without a plan that runs — Retry sends another, or write the plan in its Run setup tab` }
@@ -458,6 +471,7 @@ export function graphRunNodes(
     } else step = { kind: 'start', plan: planner === 'runplan' && f.planReady && f.tickets.afkOpen > 0 }
 
     if (step.kind === 'hold') set(view('held', step.detail, { needsYou: true, action: 'retry', stops, step }))
+    else if (step.kind === 'slot' && rn.waiting) set(view('queued', `waiting for a slot — ${rn.waiting.why}`, { stops, step }))
     else set(view('starting', STEP_WORDS[step.kind], { stops, step }))
   }
   return [...out.values()]
@@ -575,6 +589,8 @@ export interface GraphRunTelling {
   signature: string
   title: string
   body: string
+  /** Something to know, not something to answer: the run carries on. */
+  fyi?: boolean
 }
 
 /**
@@ -583,11 +599,26 @@ export interface GraphRunTelling {
  * a push. A build whose own run is paused or waiting on a HITL ticket is told
  * by that run's own notifications, not here. A build no longer standing still
  * drops out of the record, so the next standstill on it is told again.
+ *
+ * And, once the run goes on to a build after it, a build that shipped with
+ * tickets still open (`leftovers`: nodeId → their keys): told, not asked.
  */
-export function graphRunTellings(graphKey: string, nodes: readonly GraphRunNodeView[], told: Readonly<Record<string, string>>): { tell: GraphRunTelling[]; told: Record<string, string> } {
+export function graphRunTellings(graphKey: string, nodes: readonly GraphRunNodeView[], told: Readonly<Record<string, string>>, leftovers: ReadonlyMap<string, readonly string[]> = new Map()): { tell: GraphRunTelling[]; told: Record<string, string> } {
   const next: Record<string, string> = {}
   const tell: GraphRunTelling[] = []
   for (const n of nodes) {
+    const open = n.state === 'shipped' ? (leftovers.get(n.nodeId) ?? []) : []
+    if (open.length) {
+      const signature = `open: ${open.join(', ')}`
+      // Kept once told; told when the run is going on past it.
+      if (told[n.nodeId] === signature) next[n.nodeId] = signature
+      else if (nodes.some((d) => d.upstream === n.nodeId && ['starting', 'queued', 'running'].includes(d.state))) {
+        next[n.nodeId] = signature
+        const name = n.projectKey ?? n.title
+        tell.push({ nodeId: n.nodeId, signature, title: `${name} shipped with ${open.length === 1 ? 'a ticket' : `${open.length} tickets`} open`, body: `${open.join(', ')} — nothing after it is blocked by ${open.length === 1 ? 'it' : 'them'}, so ${graphKey} carries on.`, fyi: true })
+      }
+      continue
+    }
     if (!n.needsYou || !['stopped', 'held', 'unshipped'].includes(n.state)) continue
     const signature = `${n.state}: ${n.why}`
     next[n.nodeId] = signature

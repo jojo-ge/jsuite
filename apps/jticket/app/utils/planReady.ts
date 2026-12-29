@@ -11,11 +11,9 @@
 //    doc — the server commits the same ADRs onto every build that starts now
 //    (each with no build of the plan upstream of it) and pushes each branch,
 //    so the stacked builds take them in when they sync from upstream —
-//    then, as its last question, asks the human for a slot for each build
-//    that can start now (TICK-1230: proposing a free slot, else an idle one,
-//    app/utils/fleetSlots.ts), sets it as the project variable the worktree
-//    guide names and connects the worktree through the cut-and-connect path.
-//    Before the slots it amends the plan's **sources** — each build ticket
+//    and asks nothing: a build takes its slot when its run starts
+//    (app/utils/fleetSlots.ts). One can still be set through POST …/ready/slot.
+//    Then it amends the plan's **sources** — each build ticket
 //    still open that one of the plan's tickets was copied up from
 //    (planCopySources, app/utils/planningWork.ts): a comment with the decision
 //    doc that covers it, the description rewritten where the decision changes
@@ -44,7 +42,7 @@ export interface ReadyBuild {
   cut: ReadyCut
   /** Why the cut failed or was skipped; '' otherwise. */
   cutWhy: string
-  /** The slot the human picked (value '' = none), with why — null = not asked yet. */
+  /** A slot set for it by hand (value '' = none), with why — null = none: its run takes one when it starts. */
   slot: { value: string; why: string; at: string } | null
   /** The cut-and-connect path's answer once the slot was set — null = not tried. */
   connect: { dispatched: boolean; why: string } | null
@@ -324,8 +322,7 @@ export interface ReadyIssue {
 
 /**
  * What did not get readied, build by build, with why: a cut that failed or
- * was skipped, a build that starts now left with no slot or no worktree
- * connect, the ADRs not committed or not pushed, and no session started.
+ * was skipped, a worktree connect that failed, the ADRs not committed or not pushed, and no session started.
  */
 export function readyIssues(r: PlanReady): ReadyIssue[] {
   const out: ReadyIssue[] = []
@@ -334,9 +331,7 @@ export function readyIssues(r: PlanReady): ReadyIssue[] {
     if (b.cut === 'failed') out.push({ key: b.key, message: `branch not cut: ${b.cutWhy}` })
     else if (b.cut === 'skipped') out.push({ key: b.key, message: `branch not cut: ${b.cutWhy || 'skipped'}` })
     if (!b.startsNow) continue
-    if (b.slot && !b.slot.value) out.push({ key: b.key, message: `no slot: ${b.slot.why || 'none picked'}` })
     if (b.connect && !b.connect.dispatched) out.push({ key: b.key, message: `worktree not connected: ${b.connect.why}` })
-    if (r.finishedAt && !b.slot && b.branch) out.push({ key: b.key, message: 'no slot was asked for' })
   }
   const targets = adrBuilds(r.builds)
   const records = targets.map((b) => adrsOf(r, b.key))

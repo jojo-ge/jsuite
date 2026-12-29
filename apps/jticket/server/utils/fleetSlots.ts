@@ -10,15 +10,10 @@
 // connects a branch already cut itself (TICK-1307). Both set it through
 // setSlotVar, the one rule for putting a named slot into a project's
 // variables, and connect through connectChosenSlot (refused while the run is on).
-import { findSlot, slotCandidates, unknownSlotProblem, type SlotChoice, type SlotProject } from '../../app/utils/fleetSlots'
+import { findSlot, slotCandidates, unknownSlotProblem, type SlotChoice } from '../../app/utils/fleetSlots'
 import { mergeProjectVars, projectVarKeyProblem } from '../../app/utils/projectVars'
 import type { Project, Store } from './store'
 import { connectChosenSlot } from './cutConnect'
-
-/** A codebase's projects as the slot rules read them: each one's key, whether it is done, and its variables — the reservations. */
-export function slotProjects(store: Pick<Store, 'projects'>, repo: string): SlotProject[] {
-  return store.projects.filter((p) => p.repo === repo).map((p) => ({ key: p.key, done: !!p.doneAt, vars: p.vars ?? null }))
-}
 
 export interface AssignedSlot {
   /** The variable set, and the value stored in it ('1', not 'slot-1'). */
@@ -41,7 +36,8 @@ export function setSlotVar(
   value: string,
 ): { slot: AssignedSlot; problem: '' } | { slot: null; problem: string } {
   const pick = findSlot(choice, value)
-  if (!pick) return { slot: null, problem: unknownSlotProblem(choice, value) || 'no slot named' }
+  const problem = unknownSlotProblem(choice, value)
+  if (!pick || problem) return { slot: null, problem: problem || 'no slot named' }
   const merged = mergeProjectVars(project.vars, { [choice.slotVar]: pick.value })
   if (merged.problems.length) return { slot: null, problem: merged.problems[0]! }
   project.vars = merged.vars
