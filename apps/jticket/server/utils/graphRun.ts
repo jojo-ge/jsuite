@@ -262,7 +262,7 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
     const using = graphSlotsInUse(store, graph, graphSlotVar(store, graph))
     let slots = run.slots ?? newGraphRunSlots()
     if (second) slots = { ...slots, second, picked: second === 'auto' || second === 'none' ? slots.picked : [...new Set([...slots.picked, second])] }
-    if (slot) slots = repickSlot(slots, slot, using)
+    if (slot) slots = repickSlot(slots, slot, using, at)
     run.slots = slots
     // Builds of it waiting at their own slot check settle again, with the new pick.
     for (const n of buildNodesInOrder(graph)) {

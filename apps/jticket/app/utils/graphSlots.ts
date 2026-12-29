@@ -13,6 +13,9 @@
 //    it, or worktrees made inside it, don't stand in the way (they saw it in
 //    the picker). Uncommitted changes always do — nothing is thrown away: the
 //    run moves to another slot and says so.
+//  - A slot another graph's run keeps may be picked too: the run that kept it
+//    first has it, and the one that picked it waits until it is let go of
+//    (slotHolders). Two runs holding one slot would wait on each other.
 //  - A build whose own branch is in a slot already stays there: nothing is
 //    switched, so what is uncommitted or made inside it is the build's own.
 //  - A build moved to another slot under the run — by the operator, or by the
@@ -20,7 +23,7 @@
 //
 // Pure — tests/graphSlots.test.ts. The server half is server/utils/graphLease.ts
 // (who is in which slot) and graphRun.ts (the run).
-import { type SlotCandidate, type SlotChoice, slotsTaken } from './fleetSlots'
+import { type SlotCandidate, type SlotChoice, type SlotLease, slotsTaken } from './fleetSlots'
 
 /** What the run may use when two builds are ready at once: any slot that is free, none, or the one named. */
 export type SecondSlot = 'auto' | 'none' | (string & {})
@@ -33,6 +36,8 @@ export interface GraphRunSlots {
   extra: string
   /** Slots the operator picked by hand that the run hasn't moved into yet: the pick covers whose branch is in them. */
   picked: string[]
+  /** When a run already on came to keep a slot another may have kept before it — changed to it by hand — by value. One without a time counts from the run's start (slotHolders). */
+  pickedAt: Record<string, string>
 }
 
 export const newGraphRunSlots = (primary = '', second: SecondSlot = 'auto'): GraphRunSlots => ({
@@ -40,6 +45,7 @@ export const newGraphRunSlots = (primary = '', second: SecondSlot = 'auto'): Gra
   second,
   extra: '',
   picked: [primary, second].filter((v) => !!v && v !== 'auto' && v !== 'none'),
+  pickedAt: {},
 })
 
 export function coerceGraphRunSlots(raw: any): GraphRunSlots | null {
@@ -50,11 +56,31 @@ export function coerceGraphRunSlots(raw: any): GraphRunSlots | null {
     second: str(raw.second) || 'auto',
     extra: str(raw.extra),
     picked: Array.isArray(raw.picked) ? raw.picked.filter((v: unknown): v is string => typeof v === 'string' && !!v) : [],
+    pickedAt: raw.pickedAt && typeof raw.pickedAt === 'object' ? Object.fromEntries(Object.entries(raw.pickedAt).filter((e): e is [string, string] => typeof e[1] === 'string')) : {},
   }
 }
 
-/** The slots a run holds now, by value. */
+/** The slots a run keeps now, by value. */
 export const slotsKept = (slots: GraphRunSlots | null | undefined): string[] => [slots?.primary ?? '', slots?.extra ?? ''].filter(Boolean)
+
+/**
+ * Who has each slot the runs keep: one run a slot, the one that kept it first.
+ * A run that picked a slot another had already is left out until that one lets
+ * go of it. The run's start stands for a slot with no time of its own: a run
+ * only ever takes a slot by itself when no other keeps it, so whoever keeps it
+ * beside it came later.
+ */
+export function slotHolders(runs: ReadonlyArray<{ graph: string; startedAt: string; slots: GraphRunSlots | null }>): SlotLease[] {
+  const first = new Map<string, { graph: string; since: string }>()
+  for (const { graph, startedAt, slots } of runs) {
+    for (const value of slotsKept(slots)) {
+      const since = slots!.pickedAt[value] ?? startedAt
+      const has = first.get(value)
+      if (!has || since < has.since) first.set(value, { graph, since })
+    }
+  }
+  return [...first].map(([value, { graph }]) => ({ graph, value }))
+}
 
 /** How many builds of one graph run at once. */
 export const GRAPH_BUILDS_MAX = 2
@@ -185,10 +211,11 @@ export function moveLease(slots: GraphRunSlots, from: string, to: string, using:
   return s
 }
 
-/** The run's record after the operator picks another slot for it, by hand: in place of the one that isn't in use. */
-export function repickSlot(slots: GraphRunSlots, value: string, using: readonly string[]): GraphRunSlots {
+/** The run's record after the operator picks another slot for it, by hand at `at`: in place of the one that isn't in use. */
+export function repickSlot(slots: GraphRunSlots, value: string, using: readonly string[], at: string): GraphRunSlots {
   const picked = [...new Set([...slots.picked, value])]
   if (slotsKept(slots).includes(value)) return { ...slots, picked }
-  if (slots.primary && using.includes(slots.primary)) return { ...slots, extra: value, picked }
-  return { ...slots, primary: value, picked }
+  const next = { ...slots, picked, pickedAt: { ...slots.pickedAt, [value]: at } }
+  if (slots.primary && using.includes(slots.primary)) return { ...next, extra: value }
+  return { ...next, primary: value }
 }

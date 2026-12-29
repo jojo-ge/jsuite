@@ -9,7 +9,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { newAutoLoop } from '../app/utils/autoLoop'
 import type { FleetEnvView } from '../app/utils/fleet'
 import type { SlotBlock, SlotCandidate } from '../app/utils/fleetSlots'
-import { coerceGraphRunSlots, graphBuildsMax, moveLease, newGraphRunSlots, pickRunSlot, releaseExtra, repickSlot, type RunSlotInput } from '../app/utils/graphSlots'
+import { coerceGraphRunSlots, graphBuildsMax, moveLease, newGraphRunSlots, pickRunSlot, releaseExtra, repickSlot, slotHolders, type RunSlotInput } from '../app/utils/graphSlots'
+import { newGraphRun } from '../app/utils/graphRun'
 import type { Graph, GraphNode } from '../app/utils/graphs'
 import type { Project, Ticket } from '../server/utils/store'
 
@@ -78,12 +79,21 @@ describe("the run's record", () => {
     expect(releaseExtra(s, [], 1).extra).toBe('')
   })
   it('puts a new pick in place of the slot not in use', () => {
-    expect(repickSlot(newGraphRunSlots('1'), '2', [])).toMatchObject({ primary: '2', extra: '' })
-    expect(repickSlot(newGraphRunSlots('1'), '2', ['1'])).toMatchObject({ primary: '1', extra: '2' })
+    expect(repickSlot(newGraphRunSlots('1'), '2', [], 't')).toMatchObject({ primary: '2', extra: '' })
+    expect(repickSlot(newGraphRunSlots('1'), '2', ['1'], 't')).toMatchObject({ primary: '1', extra: '2' })
+  })
+  it('gives a slot two runs keep to the one that kept it first, whichever is listed or started first', () => {
+    const of = (graph: string, startedAt: string, slots = newGraphRunSlots('3')) => ({ graph, startedAt, slots })
+    expect(slotHolders([of('G-1', '2'), of('G-2', '1'), of('G-3', '3', { ...newGraphRunSlots('4'), extra: '3' })])).toEqual([{ graph: 'G-2', value: '3' }, { graph: 'G-3', value: '4' }])
+    // Started before G-2, but changed to the slot after it — and again behind it once it has given it up and picked it anew.
+    const late = repickSlot(newGraphRunSlots('1'), '3', [], '5')
+    expect(slotHolders([of('G-1', '1', late), of('G-2', '4')])).toEqual([{ graph: 'G-2', value: '3' }])
+    expect(slotHolders([of('G-1', '1', late), of('G-2', '6')])).toEqual([{ graph: 'G-1', value: '3' }])
+    expect(slotHolders([of('G-1', '1', repickSlot(repickSlot(late, '1', [], '7'), '3', [], '8')), of('G-2', '6')])).toEqual([{ graph: 'G-2', value: '3' }])
   })
   it('follows a build that is moved: the slot it left is let go of, unless another build is in it', () => {
     const one = newGraphRunSlots('1')
-    expect(moveLease({ ...one, picked: ['3'] }, '1', '3', [])).toEqual({ primary: '3', second: 'auto', extra: '', picked: [] })
+    expect(moveLease({ ...one, picked: ['3'] }, '1', '3', [])).toEqual({ primary: '3', second: 'auto', extra: '', picked: [], pickedAt: {} })
     const both = { ...one, extra: '2' }
     expect(moveLease(both, '2', '3', ['1'])).toMatchObject({ primary: '1', extra: '3' })
     expect(moveLease(both, '1', '3', ['2'])).toMatchObject({ primary: '3', extra: '2' })
@@ -103,7 +113,8 @@ describe("the run's record", () => {
   })
   it('loads what was stored, and allows two builds at once — one with no second slot', () => {
     expect(coerceGraphRunSlots(null)).toBeNull()
-    expect(coerceGraphRunSlots({ primary: '1', picked: ['1', 3] })).toEqual({ primary: '1', second: 'auto', extra: '', picked: ['1'] })
+    expect(coerceGraphRunSlots({ primary: '1', picked: ['1', 3] })).toEqual({ primary: '1', second: 'auto', extra: '', picked: ['1'], pickedAt: {} })
+    expect(coerceGraphRunSlots({ primary: '1', pickedAt: { 1: 't', 2: 3 } })?.pickedAt).toEqual({ 1: 't' })
     expect([graphBuildsMax(null, false), graphBuildsMax(newGraphRunSlots('1'), true), graphBuildsMax(newGraphRunSlots('1', 'none'), true)]).toEqual([2, 2, 1])
   })
 })
@@ -151,8 +162,8 @@ function seed(over: Record<string, Partial<Project>> = {}) {
   storeMod.saveStore(store)
 }
 const proj = (id: string) => storeMod.loadStore().projects.find((p) => p.id === `p-${id}`)!
-const run = () => storeMod.loadStore().graphs[0]!.run!
-const tick = async (n = 6) => { for (let i = 0; i < n; i++) await graphRun.advanceGraphRun('g') }
+const run = (graph = 'g') => storeMod.loadStore().graphs.find((g) => g.id === graph)!.run!
+const tick = async (n = 6, graph = 'g') => { for (let i = 0; i < n; i++) await graphRun.advanceGraphRun(graph) }
 /** End a build's run as a shipped one. */
 function ship(id: string) {
   const store = storeMod.loadStore()
@@ -162,6 +173,27 @@ function ship(id: string) {
   storeMod.saveStore(store)
 }
 const start = async (body: object) => { graphRun.postGraphRun('G-1', await graphRun.namedRunSlots('G-1', { planner: 'loop', ...body })); await new Promise((r) => setTimeout(r, 20)); await tick() }
+
+const change = async (graph: string, slot: string) => { graphRun.postGraphRun(graph, await graphRun.namedRunSlots(graph, { slot })); await new Promise((r) => setTimeout(r, 20)) }
+/** Beside it G-2, d then e: its run keeps slot 3 since before G-1's was started, d has shipped and e is next. */
+function seedOther() {
+  const store = storeMod.loadStore()
+  const [p, t, g] = [store.projects[0]!, store.tickets[0]!, store.graphs[0]!]
+  for (const id of ['d', 'e']) {
+    store.projects.push({ ...p, id: `p-${id}`, key: `PROJ-${id.toUpperCase()}`, title: id, integrationBranch: `proj/${id}`, vars: {} })
+    store.tickets.push({ ...t, id: `t-${id}`, key: `TICK-${id}`, title: id, projectId: `p-${id}` })
+  }
+  store.graphs.push({ ...g, id: 'g2', key: 'G-2', title: 'Other', nodes: ['d', 'e'].map(node), edges: [{ from: 'd', to: 'e', reason: '', why: '' }], run: newGraphRun('2026-02-01T00:00:00.000Z', 'loop', null, newGraphRunSlots('3', 'none')) })
+  storeMod.saveStore(store)
+  ship('d')
+}
+/** G-1 is on in slot 1 since before G-2's run and is changed to G-2's slot — still behind it: what counts is when the slot was picked. */
+async function changeToTaken() {
+  const store = storeMod.loadStore()
+  store.graphs[0]!.run = newGraphRun('2026-01-01T00:00:00.000Z', 'loop', null, newGraphRunSlots('1', 'none'))
+  storeMod.saveStore(store)
+  await change('G-1', '3')
+}
 
 beforeEach(() => {
   told.mockClear()
@@ -299,6 +331,83 @@ describe('a graph run and its slots', () => {
     await new Promise((r) => setTimeout(r, 20))
     await tick()
     expect(proj('a')).toMatchObject({ vars: { slot_environment: '2' }, auto: { enabled: true } })
+  })
+
+  it('waits for a slot another graph\'s run keeps, which goes on there first, and starts in it by itself once that run has ended', async () => {
+    seed()
+    seedOther()
+    await start({ slot: '3' })
+    // Asked first, with the slot idle between G-2's builds: it still waits.
+    expect(proj('a').auto).toBeNull()
+    expect(run().nodes.a!.waiting?.why).toBe("slot 3: held by G-2's run")
+
+    await tick(6, 'g2')
+    expect(proj('e')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true } })
+    await tick()
+    expect(proj('a').auto).toBeNull()
+
+    ship('e')
+    await tick(6, 'g2')
+    expect(run('g2').ended?.reason).toBe('complete')
+    await tick()
+    expect(proj('a')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true } })
+    expect(told.mock.calls.flatMap((c) => c[0]).filter((n) => n.attention)).toEqual([])
+  })
+
+  it('waits the same when it is changed to that slot, and starts there once the other run is changed to another', async () => {
+    seed()
+    seedOther()
+    await changeToTaken()
+    await tick()
+    expect(run().nodes.a!.waiting?.why).toBe("slot 3: held by G-2's run")
+    expect(proj('a').auto).toBeNull()
+
+    await change('G-2', '2')
+    await tick()
+    expect(proj('a')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true } })
+    await tick(6, 'g2')
+    expect(proj('e')).toMatchObject({ vars: { slot_environment: '2' }, auto: { enabled: true } })
+  })
+
+  it('leaves the slot to the run that keeps it when another is changed to it', async () => {
+    seed()
+    seedOther()
+    await changeToTaken()
+    await tick()
+    await tick(6, 'g2')
+    expect(proj('e')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true } })
+    expect(proj('a').auto).toBeNull()
+  })
+
+  it('is not held up by a late fix on a build that shipped from the slot, which waits for one itself', async () => {
+    seed({ a: { vars: { slot_environment: '3' } } })
+    seedOther()
+    ship('a')
+    const store = storeMod.loadStore()
+    store.graphs[0]!.run = newGraphRun('2026-03-01T00:00:00.000Z', 'loop', null, newGraphRunSlots('3', 'none'))
+    const a = store.projects.find((p) => p.id === 'p-a')!
+    a.auto = { ...newAutoLoop(storeMod.now()), enabled: true, slotGate: { connect: null, released: true } }
+    storeMod.saveStore(store)
+    const { readSlots } = await import('../server/utils/slotReads')
+    const { takeGraphSlot } = await import('../server/utils/graphLease')
+    const read = await readSlots(REPO)
+    const at = storeMod.loadStore()
+    expect(takeGraphSlot(at, at.graphs[0]!, 'a', read)).toEqual({ kind: 'wait', why: "slot 3: held by G-2's run" })
+    await tick(6, 'g2')
+    expect(proj('e')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true } })
+  })
+
+  it('has a run stored before runs kept slots go behind the one that keeps the slot already', async () => {
+    seed({ a: { vars: { slot_environment: '3' } } })
+    seedOther()
+    ship('a')
+    const store = storeMod.loadStore()
+    store.graphs[0]!.run = newGraphRun('2026-01-01T00:00:00.000Z', 'loop')
+    storeMod.saveStore(store)
+    await tick()
+    expect(run().slots?.primary).toBe('3')
+    await tick(6, 'g2')
+    expect(proj('e')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true } })
   })
 
   it('refuses a slot that names nothing, a reserved one, and the same one twice', async () => {

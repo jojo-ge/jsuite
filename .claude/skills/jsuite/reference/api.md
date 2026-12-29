@@ -228,7 +228,9 @@ case), a member project's key, or an old `G-PROJ-n`.
   `{mergeDown: nodeId}` (every build below takes it in, is gated in full and
   pushed once green; works with the run off). Any other field is a 400.
   A slot is named by value, environment id or name; an unknown or reserved one
-  is a 400. `GET /api/graphs/:id/slots` → `{slotVar, why, slots, proposed,
+  is a 400. One another graph's run keeps may be named: the run that kept it
+  first goes on there, and this one starts in it once that one lets go of it.
+  `GET /api/graphs/:id/slots` → `{slotVar, why, slots, proposed,
   forks, chosen, lost}` — what the modal's pickers show: `chosen` what a run
   that is on keeps, `lost` why its slot can't be used now.
   `GET /api/graph-runs?repo=` lists the graphs whose run is on or merging down.

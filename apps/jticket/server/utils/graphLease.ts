@@ -163,7 +163,9 @@ export function takeGraphSlot(store: Store, graph: Graph, nodeId: string, read: 
   const upstream = (own.find((p) => p.id === up?.projectId)?.vars?.[read.slotVar] ?? '').trim()
   const using = graphSlotsInUse(store, graph, read.slotVar, nodeId)
   // A run stored before runs kept slots carries on in the one its builds are using: nobody picked it, so it covers nothing.
-  const slots = run.slots ?? { ...newGraphRunSlots(upstream || using[0] || ''), picked: [] }
+  // It keeps it from now on: a run that kept it already has it first.
+  const adopted = upstream || using[0] || ''
+  const slots = run.slots ?? { ...newGraphRunSlots(adopted), picked: [], pickedAt: adopted ? { [adopted]: now() } : {} }
   const pick = pickRunSlot({ slots, build: me.key, choice, using, upstream, own: own.map((p) => p.key), refused })
   if (pick.kind !== 'take') {
     run.slots = slots

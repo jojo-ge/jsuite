@@ -11,13 +11,20 @@
 import { execFile } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { findSlot, guideSlotVar, noSlotsWhy, slotCandidates, slotValuesFor, type MainCheckout, type SlotChoice, type SlotLease, type SlotOptions, type SlotProject } from '../../app/utils/fleetSlots'
-import { slotsKept } from '../../app/utils/graphSlots'
+import { slotHolders } from '../../app/utils/graphSlots'
 import type { FleetEnvView } from '../../app/utils/fleet'
 import { expandHome } from './github'
 import { findKnownRepo, loadStore, type Project, type Store } from './store'
 
 /** How long whoever asks waits on the fleet's state command. */
 const FLEET_WAIT_MS = 20_000
+
+/**
+ * Its run is on but has no slot yet, and the last one let go of the slot its
+ * variable still names: until the check settles one, it claims none. Counted
+ * as running there it would hold up the very run it waits for.
+ */
+const slotless = (p: Project): boolean => !!p.auto?.enabled && !!p.auto.slotGate?.released && !p.auto.slotGate.settled
 
 /** A codebase's projects as the slot rules read them. */
 function slotProjects(store: Pick<Store, 'projects'> & Partial<Pick<Store, 'tickets'>>, repo: string): SlotProject[] {
@@ -28,17 +35,19 @@ function slotProjects(store: Pick<Store, 'projects'> & Partial<Pick<Store, 'tick
       key: p.key,
       done: !!p.doneAt,
       vars: p.vars ?? null,
-      running: !!p.auto?.enabled && !p.auto.queue,
-      shipped: !p.auto?.enabled && !!p.auto?.shipped?.ok,
+      running: !!p.auto?.enabled && !p.auto.queue && !slotless(p),
+      shipped: slotless(p) || (!p.auto?.enabled && !!p.auto?.shipped?.ok),
       working: working.has(p.id),
     }))
 }
 
-/** The slots the codebase's graph runs keep. */
+/** The slots the codebase's graph runs keep, each with the one run that has it. */
 export const slotLeases = (store: Pick<Store, 'graphs'>, repo: string): SlotLease[] =>
-  (store.graphs ?? [])
-    .filter((g) => g.repo === repo && g.run?.enabled)
-    .flatMap((g) => slotsKept(g.run!.slots).map((value) => ({ graph: g.key, value })))
+  slotHolders(
+    (store.graphs ?? [])
+      .filter((g) => g.repo === repo && g.run?.enabled)
+      .map((g) => ({ graph: g.key, startedAt: g.run!.startedAt, slots: g.run!.slots })),
+  )
 
 /** The variable a codebase's worktree guide reads a slot from ('' = it has no slots). */
 export function repoSlotVar(store: Pick<Store, 'repos'>, repo: string): string {
