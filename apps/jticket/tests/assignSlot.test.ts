@@ -56,9 +56,18 @@ function seed(over: Partial<Project> = {}): Project {
   storeMod.saveStore(store)
   return p
 }
+const setGuide = (body: string | null) => {
+  const store = storeMod.loadStore()
+  store.repos = [{
+    path: '/tmp/shop', slug: '', defaultBranch: 'master', lastUsedAt: storeMod.now(), prompts: {}, worktreeLinks: [], fleet: null, verificationRules: [],
+    worktreeGuide: body === null ? null : { body, root: '', sources: [], verified: true, author: '', updatedAt: storeMod.now() },
+  } as never]
+  storeMod.saveStore(store)
+}
 const fresh = (id: string) => (storeMod.loadStore() as Store).projects.find((p) => p.id === id)!
 
 beforeEach(() => {
+  setGuide('# shop\n\n## Project variables\n\n| `slot_environment` | `1` or `2` |\n')
   fleet = { source: 'contract', environments: [env('main'), env('slot-1', { exists: false }), env('slot-2')] }
   connectChosenSlot.mockReset().mockResolvedValue({ dispatched: true, why: '', agent: 'worktree-PROJ-7' })
 })
@@ -95,6 +104,28 @@ describe('assignSlot — a slot set on any project, no readying record', () => {
     await expect(slots.assignSlot({ id: 'gone', key: 'PROJ-8', repo: '/tmp/shop' }, { slotVar: 'slot_environment', value: '1', connect: true })).rejects.toMatchObject({ statusCode: 409, statusMessage: 'PROJ-8 is gone' })
     expect(fresh(p.id).vars).toEqual({ region: 'eu' })
     expect(connectChosenSlot).not.toHaveBeenCalled()
+  })
+})
+
+describe('assignSlot — only a slot readSlots offers', () => {
+  it('refuses the main checkout, however it is named, and says which slots there are — setting nothing', async () => {
+    const p = seed()
+    for (const value of ['main', 'Main checkout']) {
+      fleet = { source: 'contract', environments: [env('main', { name: 'Main checkout', branch: 'master' }), env('slot-1')] }
+      await expect(slots.assignSlot(p, { slotVar: 'slot_environment', value, connect: true })).rejects.toMatchObject({ statusCode: 400, statusMessage: expect.stringContaining('its slots are 1') })
+    }
+    fleet = { source: 'contract', environments: [env('main', { kind: '', dir: '/tmp/shop' })] }
+    await expect(slots.assignSlot(p, { slotVar: 'slot_environment', value: 'main', connect: true })).rejects.toMatchObject({ statusCode: 409, statusMessage: 'the fleet holds only the main checkout, which is never a slot' })
+    expect(fresh(p.id).vars).toEqual({ region: 'eu' })
+    expect(connectChosenSlot).not.toHaveBeenCalled()
+  })
+
+  it('refuses a variable the worktree guide does not read the slot from, and any in a codebase whose guide names none', async () => {
+    const p = seed()
+    await expect(slots.assignSlot(p, { slotVar: 'region', value: '1', connect: true })).rejects.toMatchObject({ statusCode: 400, statusMessage: 'the worktree guide reads the slot from slot_environment, not region' })
+    setGuide(null)
+    await expect(slots.assignSlot(p, { slotVar: 'slot_environment', value: '1', connect: true })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringContaining('names no slot variable') })
+    expect(fresh(p.id).vars).toEqual({ region: 'eu' })
   })
 })
 

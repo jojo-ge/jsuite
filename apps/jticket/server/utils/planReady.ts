@@ -1,6 +1,6 @@
 // A plan's last step on the server: ready its approved builds so each can
 // start the moment the plan is done. The rules and the record's shape are
-// app/utils/planReady.ts; the slot reading is app/utils/fleetSlots.ts.
+// app/utils/planReady.ts.
 //
 // startPlanReadying (Approve calls it; POST …/ticket-plan/ready reruns it)
 // cuts every approved build's integration branch, upstream first — the first
@@ -41,7 +41,6 @@ import { graphOfProject } from '../../app/utils/graphs'
 import { planDecisionRows } from '../../app/utils/decisionDocs'
 import { planCopySources, type PlanCopySource } from '../../app/utils/planningWork'
 import { projectTypeNoun } from '../../app/utils/projectType'
-import { projectVarKeyProblem } from '../../app/utils/projectVars'
 import {
   adrBuilds,
   adrFilesProblems,
@@ -65,10 +64,8 @@ import {
   type ReadySource,
   type ReadyIssue,
 } from '../../app/utils/planReady'
-import { slotCandidates, type SlotChoice } from '../../app/utils/fleetSlots'
 import { applyCut, cutIntegrationBranch } from './integrationCut'
 import { assignSlot } from './fleetSlots'
-import { slotLeases, slotProjects } from './slotReads'
 import { amendCopySource } from './planningCopy'
 import { branchFile, branchFileClashes, commitFilesOnBranch, pushBranch } from './branchCommit'
 import { findByRef } from './ids'
@@ -117,50 +114,18 @@ export interface PlanReadyView {
   adrBuilds: Array<{ key: string; branch: string }>
   /** The build tickets still open the plan was copied up from, each with its copy and decision doc — to amend. */
   sources: PlanCopySource[]
-  /**
-   * The slots for each build that starts now, by its key — only when asked
-   * with `slotVar`. `why` says why there are none to offer ('' = read).
-   */
-  slots: { slotVar: string; why: string; builds: Record<string, SlotChoice> } | null
   issues: ReadyIssue[]
 }
 
-/** GET …/ticket-plan/ready[?slotVar=&slots=1,2] — the record, the ADRs to write, and (asked) the slots to offer. */
-export async function planReadyOf(store: Store, plan: Project, opts: { slotVar?: string; slots?: string[] } = {}): Promise<PlanReadyView> {
+/** GET …/ticket-plan/ready — the record, the ADRs to write and the build tickets to amend. */
+export function planReadyOf(store: Store, plan: Project): PlanReadyView {
   const ready = plan.ticketPlanReady ?? null
-  let slots: PlanReadyView['slots'] = null
-  const slotVar = (opts.slotVar ?? '').trim()
-  if (slotVar && ready) {
-    const starting = ready.builds.filter((b) => b.startsNow)
-    slots = { slotVar, why: '', builds: {} }
-    const varProblem = projectVarKeyProblem(slotVar)
-    if (varProblem) slots.why = varProblem
-    else {
-      try {
-        const fleet = await getFleet(resolveRepoDir(plan.repo))
-        if (fleet.source !== 'contract') slots.why = fleet.error ? `the codebase's fleet record can't be read: ${fleet.error}` : 'the codebase has no fleet record, so jTicket knows none of its slots'
-        else {
-          const projects = slotProjects(store, plan.repo)
-          // One round of questions: what one build is proposed is held for the next, so no two are proposed the same slot.
-          const pending: Array<{ key: string; value: string }> = []
-          for (const b of starting) {
-            const choice = slotCandidates(fleet.environments, projects, slotVar, { allowed: opts.slots, exclude: b.key, pending, leases: slotLeases(store, plan.repo) })
-            slots.builds[b.key] = choice
-            if (choice.proposed) pending.push({ key: b.key, value: choice.proposed.value })
-          }
-        }
-      } catch (err) {
-        slots.why = `the fleet could not be read: ${errText(err)}`
-      }
-    }
-  }
   return {
     plan: { id: plan.id, key: plan.key, title: plan.title, repo: plan.repo },
     ready,
     decisions: decisionDocs(store, plan),
     adrBuilds: ready ? adrBuilds(ready.builds).map((b) => ({ key: b.key, branch: b.branch })) : [],
     sources: planSources(store, plan),
-    slots,
     issues: ready ? readyIssues(ready) : [],
   }
 }

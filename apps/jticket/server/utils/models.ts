@@ -41,7 +41,7 @@ export const RUNPLAN_EFFORT = process.env.JTICKET_RUNPLAN_EFFORT?.trim() || 'hig
 export const TICKETPLAN_MODEL = process.env.JTICKET_TICKETPLAN_MODEL?.trim() || 'claude-fable-5-2'
 export const TICKETPLAN_EFFORT = process.env.JTICKET_TICKETPLAN_EFFORT?.trim() || 'high'
 
-/** A plan's readying session after Approve — Opus 5.6 at medium effort: it writes an ADR per decision doc and asks the slot question; the git is jTicket's. */
+/** A plan's readying session after Approve — Opus 5.6 at medium effort: it writes an ADR per decision doc and amends the build tickets; the git is jTicket's. */
 export const PLANREADY_MODEL = process.env.JTICKET_PLANREADY_MODEL?.trim() || 'claude-opus-5-6'
 export const PLANREADY_EFFORT = process.env.JTICKET_PLANREADY_EFFORT?.trim() || 'medium'
 

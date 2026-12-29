@@ -256,7 +256,7 @@ describe('a slot that is free to take', () => {
       links: [],
     })
   const proj = (over: Partial<SlotProject> = {}): SlotProject => ({ key: 'PROJ-1', done: false, vars: { slot_environment: '1' }, ...over })
-  const choose = (envs: ReturnType<typeof slot>, p: SlotProject, landed?: (b: string) => boolean) => slotCandidates(envs, [p], 'slot_environment', { landed })
+  const choose = (envs: ReturnType<typeof slot>, p: SlotProject, landed: (b: string) => boolean = () => true) => slotCandidates(envs, [p], 'slot_environment', { landed })
 
   it('is one whose project shipped, though nobody marked it done: the reason is named, and the fleet still shows whose it was', () => {
     const envs = slot()

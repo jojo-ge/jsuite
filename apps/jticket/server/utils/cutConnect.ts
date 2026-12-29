@@ -16,13 +16,13 @@
 // (server/utils/graphs.ts), the plan's readying step (assignSlot) — dispatches
 // the same session, which reads the variables and the guide and decides; a
 // branch checked out elsewhere doesn't skip it (cutConnectPlan).
-import { guideSlotVar, slotNames } from '../../app/utils/fleetSlots'
+import { guideSlotVar, isMainCheckout, slotNames } from '../../app/utils/fleetSlots'
 import { connectAgentName, settledSlotText, slotHandover, type SlotSettler } from '../../app/utils/slotGate'
 import { cutConnectPlan, hasProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
 import { isRecordOnlyMode } from '../../app/utils/reviewFindings'
 import { connectOnce, tellConnectSession, type ToldConnect } from './connectLive'
 import { runningGraphOf } from './graphLease'
-import { readSlots, repoSlotVar } from './slotReads'
+import { mainCheckoutOf, readSlots, repoSlotVar } from './slotReads'
 import type { Project, Store } from './store'
 
 export interface CutConnectAnswer {
@@ -52,6 +52,8 @@ export async function settledConnect(store: Store, project: Project, by: SlotSet
   const name = env.name || env.id
   const holder = store.projects.find((p) => p.key === env.project?.key)
   if (env.branch !== branch) {
+    // Set by hand in the Variables editor, which takes any value: the main checkout is never switched to a build's branch.
+    if (isMainCheckout(env, mainCheckoutOf(store, project.repo))) return { text: '', refusal: `${name} is the main checkout, which is never a slot` }
     if (env.reserved) return { text: '', refusal: `${name} is reserved on the Fleet page` }
     if (holder && holder.id !== project.id && holder.auto?.enabled) return { text: '', refusal: `${name} holds ${holder.key}'s branch and its run is on` }
     if (env.dirty) return { text: '', refusal: `${name} has ${env.dirty} file${env.dirty === 1 ? '' : 's'} with uncommitted changes, and nothing is switched over them` }

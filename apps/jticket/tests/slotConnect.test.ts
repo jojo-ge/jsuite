@@ -175,6 +175,25 @@ describe('connectOnSlotChange — the Variables editor', () => {
     expect(dispatchProjectSession).toHaveBeenCalledTimes(2)
   })
 
+  it('never sends a session to put the branch in the main checkout, whatever the variable was set to', async () => {
+    const at = (id: string, kind: string) => ({ id, name: id, kind, exists: true, dir: `/r/${id}`, branch: 'master', project: null, ticket: null, flags: [], children: [] })
+    vi.stubGlobal('resolveRepoDir', (r: string) => r)
+    vi.stubGlobal('getFleet', async () => ({ source: 'contract', environments }))
+    const main = { ...at('main', 'main'), dir: REPO }
+    const p = seed({ vars: { slot_environment: 'main' } })
+    // With a slot beside it, and in a fleet none of whose environments is a slot.
+    let environments = [main, at('slot-1', 'slot')]
+    expect(await cut.connectOnSlotChange(storeMod.loadStore(), p, {})).toEqual({ dispatched: false, why: 'main is the main checkout, which is never a slot', agent: null })
+    environments = [main]
+    expect(await cut.connectOnSlotChange(storeMod.loadStore(), p, {})).toMatchObject({ dispatched: false, why: expect.stringContaining('main checkout') })
+    expect(dispatchProjectSession).not.toHaveBeenCalled()
+    // Another environment set by hand still connects.
+    environments = [main, at('slot-1', 'slot')]
+    const q = seed({ vars: { slot_environment: '1' } })
+    expect(await cut.connectOnSlotChange(storeMod.loadStore(), q, {})).toMatchObject({ dispatched: true })
+    vi.stubGlobal('getFleet', undefined)
+  })
+
   it('connects nothing when the slot is unchanged or another variable changed, or the branch is not cut', async () => {
     const p = seed({ vars: { slot_environment: '2', region: 'eu' } })
     expect(await cut.connectOnSlotChange(storeMod.loadStore(), p, { slot_environment: '2' })).toBeNull()

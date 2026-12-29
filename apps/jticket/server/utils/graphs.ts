@@ -60,7 +60,7 @@ import { createResearchProject } from './research'
 import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
 import { guideSlotVar, moveOnSlot, type MoveOnSlot } from '../../app/utils/fleetSlots'
 import { setSlotVar, type AssignedSlot } from './fleetSlots'
-import { landedBranches, mainCheckoutOf, realOr, slotLeases, slotProjects } from './slotReads'
+import { readSlots, repoSlotVar } from './slotReads'
 import { connectChosenSlot, type CutConnectAnswer } from './cutConnect'
 import { expandHome } from './github'
 
@@ -427,23 +427,18 @@ export function guideOf(store: Store, graph: Graph): string {
 }
 
 /**
- * The slot Move on proposes for a build node (moveOnSlot): read only when the
+ * The slot Move on proposes for a build node (readSlots, worded by moveOnSlot): read only when the
  * codebase's worktree guide names a slot variable the build hasn't set, so a
  * codebase with no slots never runs its fleet command here. A fleet that
  * can't be read, or hasn't answered in SLOT_WAIT_MS, proposes nothing.
  */
 export async function buildSlot(store: Store, graph: Graph, node: GraphNode): Promise<MoveOnSlot | null> {
-  const guide = guideOf(store, graph)
   const project = projectOfNode(store, node) ?? null
-  const slotVar = guideSlotVar(guide)
-  if (!slotVar || !graph.repo || (project?.vars?.[slotVar] ?? '').trim()) return null
-  // resolveRepoDir throws for a codebase that's gone: inside the async, so it reads as no fleet.
-  const fleet = await within((async () => getFleet(resolveRepoDir(graph.repo)))().catch(() => null), SLOT_WAIT_MS, null)
-  if (!fleet) return null
-  // Each environment by its real path too, so a symlinked dir still reads as the main checkout.
-  const environments = fleet.environments.map((e) => ({ ...e, dir: realOr(e.dir) }))
-  const main = mainCheckoutOf(store, graph.repo)
-  return moveOnSlot({ guide, fleet: { ...fleet, environments }, projects: slotProjects(store, graph.repo), build: project, main, leases: slotLeases(store, graph.repo), landed: await landedBranches(main.dirs?.[0] ?? '', environments, main.branch ?? '') })
+  const slotVar = repoSlotVar(store, graph.repo)
+  if (!slotVar || (project?.vars?.[slotVar] ?? '').trim()) return null
+  const read = await readSlots(graph.repo, undefined, SLOT_WAIT_MS)
+  // Environments read, yet no choice: none of them is a slot, and `why` says so. No environments: no fleet to speak of.
+  return moveOnSlot(slotVar, read.choose(store, { exclude: project?.key }), read.environments.length ? read.why : '')
 }
 
 /** How long a briefing waits on the fleet's state command for a slot proposal. */

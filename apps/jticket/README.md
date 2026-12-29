@@ -754,10 +754,9 @@ ticket facts and make no graph.
   cut — later ones stacked on their upstream — and one `ticketplan:ready`
   session writes an ADR per decision doc (jTicket commits them onto every
   build that starts now and pushes each, recording each commit and push, so
-  stacked builds take them in when they sync from upstream), then, as its last question, asks for a slot for each build
-  that can start now (a free slot proposed, else an idle one —
-  `app/utils/fleetSlots.ts`), sets it as the project variable and connects the
-  worktree. The tab shows what was readied and, build by build, what wasn't
+  stacked builds take them in when they sync from upstream) and amends the build tickets the plan was copied up from. It asks
+  nothing: each build takes its slot when its run starts
+  (`server/utils/slotGate.ts`). The tab shows what was readied and, build by build, what wasn't
   and why.
 - **Plan review.** A plan reviews its own spec and ticket plan before
   Approve: the Ticket plan tab's **Start review** (also on its Review tab;

@@ -1,6 +1,8 @@
 // A codebase's slots as they are now, for whoever is choosing one: the fleet
 // read once, the facts about its projects and graph runs taken off the store,
-// and the rules of app/utils/fleetSlots.ts over both.
+// and the rules of app/utils/fleetSlots.ts over both. readSlots is the only
+// caller of slotCandidates (tests/slotReads.test.ts holds the server to it), so
+// a new slot rule reaches every asker from here.
 //
 // The fleet read takes seconds and runs the codebase's own command; the store
 // moves meanwhile. So readSlots answers `choose`, to be called on the store the
@@ -8,7 +10,7 @@
 // then never take the same slot.
 import { execFile } from 'node:child_process'
 import { realpathSync } from 'node:fs'
-import { guideSlotVar, slotCandidates, slotValuesFor, type MainCheckout, type SlotChoice, type SlotLease, type SlotOptions, type SlotProject } from '../../app/utils/fleetSlots'
+import { guideSlotVar, noSlotsWhy, slotCandidates, slotValuesFor, type MainCheckout, type SlotChoice, type SlotLease, type SlotOptions, type SlotProject } from '../../app/utils/fleetSlots'
 import { slotsKept } from '../../app/utils/graphSlots'
 import type { FleetEnvView } from '../../app/utils/fleet'
 import { expandHome } from './github'
@@ -18,7 +20,7 @@ import { findKnownRepo, loadStore, type Store } from './store'
 const FLEET_WAIT_MS = 20_000
 
 /** A codebase's projects as the slot rules read them. */
-export function slotProjects(store: Pick<Store, 'projects'> & Partial<Pick<Store, 'tickets'>>, repo: string): SlotProject[] {
+function slotProjects(store: Pick<Store, 'projects'> & Partial<Pick<Store, 'tickets'>>, repo: string): SlotProject[] {
   const working = new Set((store.tickets ?? []).filter((t) => t.status === 'in_progress').map((t) => t.projectId))
   return store.projects
     .filter((p) => p.repo === repo)
@@ -33,7 +35,7 @@ export function slotProjects(store: Pick<Store, 'projects'> & Partial<Pick<Store
 }
 
 /** The slots the codebase's graph runs keep. */
-export const slotLeases = (store: Pick<Store, 'graphs'>, repo: string): SlotLease[] =>
+const slotLeases = (store: Pick<Store, 'graphs'>, repo: string): SlotLease[] =>
   (store.graphs ?? [])
     .filter((g) => g.repo === repo && g.run?.enabled)
     .flatMap((g) => slotsKept(g.run!.slots).map((value) => ({ graph: g.key, value })))
@@ -87,21 +89,21 @@ export interface SlotsRead {
   choose: (store: Store, opts?: Pick<SlotOptions, 'exclude' | 'own' | 'graph'>) => SlotChoice | null
 }
 
-/** Read a codebase's slots. Never throws. */
-export async function readSlots(repo: string, maxAgeMs = 1_500): Promise<SlotsRead> {
+/** Read a codebase's slots, waiting on its fleet for `waitMs` at most. Never throws. */
+export async function readSlots(repo: string, maxAgeMs = 1_500, waitMs = FLEET_WAIT_MS): Promise<SlotsRead> {
   const store = loadStore()
   const slotVar = repoSlotVar(store, repo)
   const none = (why: string, environments: FleetEnvView[] = []): SlotsRead => ({ slotVar, why, environments, landed: () => false, choose: () => null })
   if (!slotVar) return none("the codebase's worktree guide names no slot variable")
   try {
     const dir = resolveRepoDir(repo)
-    const fleet = await Promise.race([getFleet(dir, maxAgeMs), new Promise<null>((r) => setTimeout(() => r(null), FLEET_WAIT_MS).unref?.())])
+    const fleet = await Promise.race([getFleet(dir, maxAgeMs), new Promise<null>((r) => setTimeout(() => r(null), waitMs).unref?.())])
     if (!fleet) return none("the fleet didn't answer in time")
     if (fleet.source !== 'contract') return none(fleet.error ? `the codebase's fleet record can't be read: ${fleet.error}` : 'the codebase has no fleet record, so jTicket knows none of its slots')
     const main = mainCheckoutOf(store, repo)
     const environments = fleet.environments.map((e) => ({ ...e, dir: realOr(e.dir) }))
     const allowed = slotValuesFor(environments, slotVar, main)
-    if (!allowed.length) return none("none of the fleet's environments is a slot", environments)
+    if (!allowed.length) return none(noSlotsWhy(environments, slotVar, main), environments)
     const landed = await landedBranches(dir, environments, main.branch ?? '')
     return {
       slotVar,

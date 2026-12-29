@@ -257,8 +257,9 @@ case), a member project's key, or an old `G-PROJ-n`.
   codebase's slot variable — the first backticked name with "slot" in the
   worktree guide's Project variables section (`guideSlotVar`) — in a codebase
   with a fleet record, `slot` = `{slotVar, proposed, slots, summary}`
-  (`moveOnSlot`, `app/utils/fleetSlots.ts`): the root environments whose kind
-  the variable is named after (else all), each `free`/`idle`/`held`/`reserved`
+  (`readSlots`, `server/utils/slotReads.ts` — the one slot read — worded by
+  `moveOnSlot`): the root environments whose kind the variable is named after
+  (a fleet with no kinds: all but the main checkout, which is never a slot), each `free`/`idle`/`held`/`reserved`
   with `why`, `heldBy` and `block` (`run`, `graph`, `claim`, `branch`,
   `sandboxes`, `dirty`, `reserved`), `proposed` the first free else idle one (`null` = none),
   and `summary` repeated as an info flag; `null` for any other node or a
@@ -337,13 +338,10 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
   skipped with why. Then one Opus 5.6 medium session (prompt kind
   `ticketplan:ready`, overridable; `JTICKET_PLANREADY_MODEL`/`_EFFORT`; ledger
   role `plan-ready`) does the rest through:
-  - `GET …/ready[?slotVar=&slots=1,2]` → `{plan, ready, decisions, adrBuilds,
-    slots, issues}` — the record, the decision docs, the builds the ADRs go on;
-    with `slotVar`, `slots.builds[KEY]` = the slots for each build that starts
-    now (`{slots: [{env, value, state: free|idle|held|reserved, why, heldBy}],
-    proposed}` — free first, then idle, held last; an open project's slot
-    variable holds a slot until that project ships; only a codebase with a fleet record has slots,
-    else `slots.why`).
+  - `GET …/ready` → `{plan, ready, decisions, adrBuilds, sources, issues}` —
+    the record, the decision docs, the builds the ADRs go on, the build tickets
+    to amend, and what did not get readied. It lists no slots: those a build
+    could be given are `GET /api/projects/:id/slot`.
   - `POST …/ready/adrs {files: [{doc, path, content}], register?: {path,
     content}}` — one ADR per decision
     doc, each linking back to it (400 `data.problems` otherwise), committed in
@@ -364,7 +362,9 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
   - `POST …/ready/slot {project, slotVar, value, why?}` — set one by hand
     for a build that starts now (the session asks nothing: a build with no slot
     takes one when its run starts): stored as the value
-    the guide reads (`1`, however it was named), then connected through the
+    the guide reads (`1`, however it was named; `slotVar` must be the variable the
+    guide names, and the value one of its slots — never the main checkout; 400 otherwise, 409 when the
+    codebase has no slots), then connected through the
     cut-and-connect path (`connectAfterCut`); `value: ""` = no slot yet, why
     recorded, nothing set or connected. 409 for a stacked build.
   - `POST …/ready/amend {ticket, comment, description?, acceptanceCriteria?}`

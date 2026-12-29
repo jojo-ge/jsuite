@@ -29,7 +29,7 @@ export type SessionRole =
   | 'outcome-report'
   | 'runplan-build'
   | 'ticketplan-build' // a plan project's /jplan-to-jtickets (the Ticket plan button)
-  | 'plan-ready' // a plan's readying session after Approve: ADRs and slots (planReady.ts)
+  | 'plan-ready' // a plan's readying session after Approve: ADRs and source amends (planReady.ts)
   | 'pr-assess' // a PR review project's /jreview-assess — retired; older ledger rows still carry it
   | 'worktree' // the codebase's worktree kickoff / connect
   | 'tour' // the Diff tab's Build tour (/jdiff-tour)

@@ -1,6 +1,7 @@
 // A codebase's slots: which of its long-lived environments a build can be
 // given, read from the fleet (GET /api/fleet) and what jTicket knows of the
-// projects. Pure — the server reads the facts in server/utils/slotReads.ts.
+// projects. Pure — server/utils/slotReads.ts (readSlots) reads the facts, and is
+// the one place that chooses from them: every asker takes its choice from there.
 // Who asks: a run about to start (server/utils/slotGate.ts takes a slot for a
 // build that has none), a graph's run (its one or two slots, app/utils/
 // graphSlots.ts), the pickers (Run graph, the integration-branch card, Move
@@ -100,13 +101,11 @@ export interface SlotOptions {
   exclude?: string
   /** Projects whose claims don't count either: the builds of the graph being asked for that aren't running. */
   own?: readonly string[]
-  /** Slots already proposed to other builds in the same round of questions — held, so two builds are never proposed the same one. */
-  pending?: ReadonlyArray<{ key: string; value: string }>
   /** The slots graph runs keep; `graph` is the one asking, whose own don't count. */
   leases?: readonly SlotLease[]
   graph?: string
-  /** Is this unowned branch already in the default branch? Left out, every unowned branch reads as idle. */
-  landed?: (branch: string) => boolean
+  /** Is this unowned branch already in the default branch? One that isn't holds its slot. */
+  landed: (branch: string) => boolean
 }
 
 /** An environment's kind, trimmed ('' = it names none). */
@@ -146,7 +145,7 @@ export function slotCandidates(
   environments: readonly FleetEnvView[],
   projects: readonly SlotProject[],
   slotVar: string,
-  opts: SlotOptions = {},
+  opts: SlotOptions,
 ): SlotChoice {
   const name = slotVar.trim()
   const allowed = (opts.allowed ?? []).map((v) => v.trim()).filter(Boolean)
@@ -185,11 +184,6 @@ export function slotCandidates(
       else held('claim', `held by ${keys.join(', ')} (${name} = ${value})`, keys)
       continue
     }
-    const proposedTo = (opts.pending ?? []).filter((p) => p.key !== opts.exclude && slotNames(env, p.value)).map((p) => p.key)
-    if (proposedTo.length) {
-      held('claim', `proposed to ${proposedTo.join(', ')} in the same questions`, proposedTo)
-      continue
-    }
     if (!env.exists) idle('free: nothing is in it yet')
     else if (env.project && !env.project.done && !letGo(env.project.key)) {
       const key = env.project.key
@@ -200,9 +194,9 @@ export function slotCandidates(
       idle(env.project.done ? `idle: ${env.project.key} is done` : p && slotReleased(p) ? `idle: ${env.project.key} has shipped` : `idle: it holds ${env.project.key}'s branch`)
     } else if (env.ticket && !env.ticket.finished) held('claim', `held by ${env.ticket.key}: it holds its branch`, [env.ticket.key])
     else if (env.ticket) idle(`idle: ${env.ticket.key} is ${env.ticket.status}`)
-    else if (env.branch && env.branch !== 'detached' && opts.landed && !opts.landed(env.branch)) held('branch', `it holds ${env.branch}, which no project owns and isn't in the default branch`)
-    else if (env.branch && env.branch !== 'detached' && opts.landed) idle(`idle: ${env.branch} is already in the default branch`)
-    else idle(env.branch ? `idle: no open work owns ${env.branch}` : 'idle: no branch checked out')
+    else if (!env.branch || env.branch === 'detached') idle('idle: no branch checked out')
+    else if (opts.landed(env.branch)) idle(`idle: ${env.branch} is already in the default branch`)
+    else held('branch', `it holds ${env.branch}, which no project owns and isn't in the default branch`)
   }
   const order: Record<SlotState, number> = { free: 0, idle: 1, held: 2, reserved: 3 }
   const sorted = slots.map((s, i) => ({ s, i })).sort((a, b) => order[a.s.state] - order[b.s.state] || a.i - b.i).map((x) => x.s)
@@ -216,7 +210,7 @@ export const slotsTaken = (choice: Pick<SlotChoice, 'slots'>): string => choice.
 // A build takes its slot when its run starts; Move on can set one earlier.
 // jTicket has no session to ask the worktree guide there, so it reads the two
 // things itself: the slot variable the guide names, and which of the fleet's
-// environments are slots.
+// environments are slots. The briefing's words for what was read are moveOnSlot.
 
 const VAR_NAME = /^[A-Za-z_]\w*$/
 
@@ -260,7 +254,7 @@ export interface MainCheckout {
 }
 
 /** Is this environment the repo's main checkout — its root directory? */
-function isMainCheckout(env: Pick<FleetEnvView, 'dir'>, main: MainCheckout = {}): boolean {
+export function isMainCheckout(env: Pick<FleetEnvView, 'dir'>, main: MainCheckout = {}): boolean {
   const dir = (env.dir || '').trim()
   return (main.dirs ?? []).some((d) => samePath(dir, d.trim()))
 }
@@ -301,45 +295,25 @@ export interface MoveOnSlot {
 }
 
 /**
- * The slot to propose when moving on into a build (TICK-1230's rule, through
- * slotCandidates). null — nothing to propose — when the codebase has no slots
- * (its guide names no slot variable, it has no fleet record, or the fleet
- * lists no environment) or the build already has its slot variable set. A
- * fleet whose environments can't be told to be slots (slotValuesFor) answers
- * no slots and no proposal, its summary saying why.
+ * Why none of the fleet's environments is a slot for `slotVar` (slotValuesFor
+ * answered none), as a clause: "the fleet holds only the main checkout, …".
  */
-export function moveOnSlot(input: {
-  /** The worktree guide's body ('' / null = no guide). */
-  guide: string | null | undefined
-  /** The fleet as read; null or anything but a contract read = no fleet record. */
-  fleet: { source: string; environments: readonly FleetEnvView[] } | null
-  /** The codebase's projects, for the reservations their slot variables make. */
-  projects: readonly SlotProject[]
-  /** The build moved on into: its key (reserves nothing against itself) and its variables; null = still proposed. */
-  build: { key: string; vars?: Record<string, string> | null } | null
-  /** The repo's main checkout, which is never proposed as a slot. */
-  main?: MainCheckout
-  /** Graph runs' slots, and which unowned branches have landed (SlotOptions). */
-  leases?: readonly SlotLease[]
-  landed?: (branch: string) => boolean
-}): MoveOnSlot | null {
-  const slotVar = guideSlotVar(input.guide)
-  if (!slotVar || !input.fleet || input.fleet.source !== 'contract') return null
-  if ((input.build?.vars?.[slotVar] ?? '').trim()) return null
-  const allowed = slotValuesFor(input.fleet.environments, slotVar, input.main)
-  if (!allowed.length) {
-    if (!input.fleet.environments.length) return null
-    // There are environments, but none can be told to be a slot: say so, propose nothing.
-    const kinds = [...new Set(input.fleet.environments.map(envKind).filter(Boolean))]
-    const branch = (input.main?.branch ?? '').trim()
-    const summary = kinds.length
-      ? `No slot proposed: none of the fleet's environment kinds (${kinds.join(', ')}) is named in ${slotVar}, so jTicket can't tell its slots from the main checkout. Move on goes ahead without one; set ${slotVar} by hand.`
-      : input.fleet.environments.every((e) => isMainCheckout(e, input.main))
-        ? `No slot proposed: the fleet holds only the main checkout, which is never a slot. Move on goes ahead without one; set ${slotVar} by hand.`
-        : `No slot proposed: the fleet names no kinds, and every environment other than the repo's root holds ${branch || 'the default branch'} — jTicket takes none on the default branch for a slot, as it may be the main checkout. Move on goes ahead without one; set ${slotVar} by hand.`
-    return { slotVar, proposed: null, slots: [], summary }
-  }
-  const choice = slotCandidates(input.fleet.environments, input.projects, slotVar, { allowed, exclude: input.build?.key, leases: input.leases, landed: input.landed })
+export function noSlotsWhy(environments: readonly FleetEnvView[], slotVar: string, main: MainCheckout = {}): string {
+  if (!environments.length) return 'the fleet lists no environment'
+  const kinds = [...new Set(environments.map(envKind).filter(Boolean))]
+  if (kinds.length) return `none of the fleet's environment kinds (${kinds.join(', ')}) is named in ${slotVar}, so jTicket can't tell its slots from the main checkout`
+  if (environments.every((e) => isMainCheckout(e, main))) return 'the fleet holds only the main checkout, which is never a slot'
+  return `the fleet names no kinds, and every environment other than the repo's root holds ${(main.branch ?? '').trim() || 'the default branch'} — jTicket takes none on the default branch for a slot, as it may be the main checkout`
+}
+
+/**
+ * The briefing's words for the slots readSlots chose from, before a build that
+ * has none. `none` is why the fleet's environments hold no slot (noSlotsWhy);
+ * with no choice and no such reason — a codebase with no slots at all — there
+ * is nothing to say: null.
+ */
+export function moveOnSlot(slotVar: string, choice: SlotChoice | null, none = ''): MoveOnSlot | null {
+  if (!choice) return none ? { slotVar, proposed: null, slots: [], summary: `No slot proposed: ${none}. Move on goes ahead without one; set ${slotVar} by hand.` } : null
   if (!choice.slots.length) return null
   const taken = slotsTaken(choice)
   const summary = choice.proposed

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { createError } from 'h3'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FleetEnvView } from '../app/utils/fleet'
-import { guideSlotVar, moveOnSlot, slotValuesFor, type SlotProject } from '../app/utils/fleetSlots'
+import { guideSlotVar, moveOnSlot, noSlotsWhy, slotCandidates, slotValuesFor, type SlotProject } from '../app/utils/fleetSlots'
 import type { Graph, GraphNode } from '../app/utils/graphs'
 import type { Project } from '../server/utils/store'
 
@@ -71,20 +71,16 @@ describe('slotValuesFor — which environments are slots', () => {
   })
 })
 
-describe('moveOnSlot — the proposal the briefing shows', () => {
-  const fleet = (environments: FleetEnvView[]) => ({ source: 'contract', environments })
+describe('moveOnSlot — the briefing\'s words for the slots chosen', () => {
+  const choose = (envs: FleetEnvView[], projects: SlotProject[] = []) =>
+    slotCandidates(envs, projects, 'slot_environment', { allowed: slotValuesFor(envs, 'slot_environment'), landed: () => true })
 
-  it('proposes the first free slot, else the first idle one, with why — and lists the held ones with who holds them', () => {
-    const s = moveOnSlot({
-      guide: GUIDE,
-      fleet: fleet([
-        env('main', { project: { key: 'PROJ-78', title: 'x', done: true } as never }),
-        env('slot-1', { branch: 'proj/PROJ-97-x', project: { key: 'PROJ-97', title: 'x', done: false } as never }),
-        env('slot-2', { branch: 'proj/PROJ-90-y', project: { key: 'PROJ-90', title: 'y', done: true } as never }),
-      ]),
-      projects: [],
-      build: { key: 'PROJ-100', vars: {} },
-    })!
+  it('names the slot its run would take now, with why, and the ones taken with who holds them', () => {
+    const s = moveOnSlot('slot_environment', choose([
+      env('main', { project: { key: 'PROJ-78', title: 'x', done: true } as never }),
+      env('slot-1', { branch: 'proj/PROJ-97-x', project: { key: 'PROJ-97', title: 'x', done: false } as never }),
+      env('slot-2', { branch: 'proj/PROJ-90-y', project: { key: 'PROJ-90', title: 'y', done: true } as never }),
+    ]))!
     expect(s.slotVar).toBe('slot_environment')
     // main is idle too, but it isn't a slot.
     expect(s.proposed).toMatchObject({ value: '2', state: 'idle', why: 'idle: PROJ-90 is done' })
@@ -92,53 +88,30 @@ describe('moveOnSlot — the proposal the briefing shows', () => {
     expect(s.summary).toBe('Its run takes a slot when it starts — slot 2 now (idle: PROJ-90 is done). Pick one here only to keep it for this build. Taken: slot 1: held by PROJ-97: it holds its branch.')
   })
 
-  it("never proposes a slot an open project's variable names; with none free or idle it says who holds which", () => {
-    const s = moveOnSlot({
-      guide: GUIDE,
-      fleet: fleet([env('slot-1', { exists: false }), env('slot-2', { branch: 'master' })]),
-      projects: [proj('PROJ-97', '1'), proj('PROJ-93', '2'), proj('PROJ-75', '2', true)],
-      build: null,
-    })!
+  it('with none free or idle says who holds which', () => {
+    const s = moveOnSlot('slot_environment', choose([env('slot-1', { exists: false }), env('slot-2', { branch: 'master' })], [proj('PROJ-97', '1'), proj('PROJ-93', '2'), proj('PROJ-75', '2', true)]))!
     expect(s.proposed).toBeNull()
     expect(s.summary).toBe('No slot is free or idle now — slot 1: held by PROJ-97 (slot_environment = 1); slot 2: held by PROJ-93 (slot_environment = 2). Its run waits for one and starts by itself.')
   })
 
-  it("doesn't count the build's own reservation against it", () => {
-    const s = moveOnSlot({ guide: GUIDE, fleet: fleet([env('slot-1', { exists: false })]), projects: [proj('PROJ-100', '')], build: { key: 'PROJ-100', vars: {} } })
-    expect(s?.proposed?.value).toBe('1')
+  it('says why when none of the environments is a slot, and nothing in a codebase with no slots', () => {
+    expect(moveOnSlot('slot_environment', null, 'the fleet holds only the main checkout, which is never a slot')).toEqual({
+      slotVar: 'slot_environment', proposed: null, slots: [],
+      summary: 'No slot proposed: the fleet holds only the main checkout, which is never a slot. Move on goes ahead without one; set slot_environment by hand.',
+    })
+    expect(moveOnSlot('slot_environment', null)).toBeNull()
   })
+})
 
-  it('never proposes the main checkout: kinds that the variable does not name propose nothing, and say why (TICK-1291)', () => {
-    const s = moveOnSlot({
-      guide: GUIDE,
-      fleet: fleet([env('main', { kind: 'primary', branch: 'master', dir: '/r/shop' }), env('two', { kind: 'box', exists: false })]),
-      projects: [],
-      build: { key: 'PROJ-100', vars: {} },
-      main: { dirs: ['/r/shop'], branch: 'master' },
-    })!
-    expect(s.proposed).toBeNull()
-    expect(s.slots).toEqual([])
-    expect(s.summary).toBe("No slot proposed: none of the fleet's environment kinds (primary, box) is named in slot_environment, so jTicket can't tell its slots from the main checkout. Move on goes ahead without one; set slot_environment by hand.")
-  })
+describe('noSlotsWhy — why no environment is a slot (TICK-1291)', () => {
+  const main = { dirs: ['/r/shop'], branch: 'master' }
 
-  it('in a fleet with no kinds, proposes another environment over the idle main checkout — and nothing when only the main checkout is left', () => {
-    const main = env('main', { kind: '', branch: 'master', dir: '/r/shop' })
-    const s = moveOnSlot({ guide: GUIDE, fleet: fleet([main, env('box-1', { kind: '', branch: 'proj/PROJ-9-x' })]), projects: [], build: null, main: { dirs: ['/r/shop'], branch: 'master' } })!
-    expect(s.proposed).toMatchObject({ env: 'box-1', state: 'idle' })
-    expect(s.slots.map((x) => x.env)).toEqual(['box-1'])
-    const only = moveOnSlot({ guide: GUIDE, fleet: fleet([main]), projects: [], build: null, main: { dirs: ['/r/shop'] } })!
-    expect(only.proposed).toBeNull()
-    expect(only.summary).toBe('No slot proposed: the fleet holds only the main checkout, which is never a slot. Move on goes ahead without one; set slot_environment by hand.')
-  })
-
-  it('proposes nothing in a codebase with no slots, or for a build that has its slot already', () => {
-    const f = fleet([env('slot-1', { exists: false })])
-    expect(moveOnSlot({ guide: '', fleet: f, projects: [], build: null })).toBeNull()
-    expect(moveOnSlot({ guide: 'No variables here.', fleet: f, projects: [], build: null })).toBeNull()
-    expect(moveOnSlot({ guide: GUIDE, fleet: null, projects: [], build: null })).toBeNull()
-    expect(moveOnSlot({ guide: GUIDE, fleet: { source: 'introspected', environments: [env('slot-1')] }, projects: [], build: null })).toBeNull()
-    expect(moveOnSlot({ guide: GUIDE, fleet: fleet([]), projects: [], build: null })).toBeNull()
-    expect(moveOnSlot({ guide: GUIDE, fleet: f, projects: [], build: { key: 'PROJ-100', vars: { slot_environment: '2' } } })).toBeNull()
+  it('names the kinds the variable does not, a fleet of only the main checkout, and one all on the default branch', () => {
+    expect(noSlotsWhy([env('main', { kind: 'primary', dir: '/r/shop' }), env('two', { kind: 'box' })], 'slot_environment', main))
+      .toBe("none of the fleet's environment kinds (primary, box) is named in slot_environment, so jTicket can't tell its slots from the main checkout")
+    expect(noSlotsWhy([env('main', { kind: '', dir: '/r/shop' })], 'slot_environment', main)).toBe('the fleet holds only the main checkout, which is never a slot')
+    expect(noSlotsWhy([env('main', { kind: '', dir: '/r/shop' }), env('b', { kind: '', branch: 'master' })], 'slot_environment', main)).toContain("every environment other than the repo's root holds master")
+    expect(noSlotsWhy([], 'slot_environment', main)).toBe('the fleet lists no environment')
   })
 })
 
@@ -232,6 +205,23 @@ describe('the briefing before a build with no slot', () => {
     fleetNow = { source: 'contract', environments: [env('main', { kind: '', dir: link }), env('box', { kind: '', dir: '/elsewhere/box', exists: false })] }
     const d = await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')
     expect(d.slot!.slots.map((s) => s.env)).toEqual(['box'])
+  })
+
+  it('says why when the kinds are not named in the variable, and nothing for a fleet that lists none or a build that has its slot', async () => {
+    const nodes = [node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', 'p2')]
+    const briefed = async () => (await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')).slot
+    seed({ guide: GUIDE, nodes, projects: [UP, LATER] })
+    fleetNow = { source: 'contract', environments: [env('main', { kind: 'primary', dir: REPO }), env('two', { kind: 'box', exists: false })] }
+    expect(await briefed()).toEqual({
+      slotVar: 'slot_environment', proposed: null, slots: [],
+      summary: "No slot proposed: none of the fleet's environment kinds (primary, box) is named in slot_environment, so jTicket can't tell its slots from the main checkout. Move on goes ahead without one; set slot_environment by hand.",
+    })
+    fleetNow = { source: 'contract', environments: [] }
+    expect(await briefed()).toBeNull()
+    getFleet.mockClear()
+    seed({ guide: GUIDE, nodes, projects: [UP, { ...LATER, vars: { slot_environment: '1' } }] })
+    expect(await briefed()).toBeNull()
+    expect(getFleet).not.toHaveBeenCalled()
   })
 
   it('proposes nothing before a plan node', async () => {

@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { findSlot, slotCandidates, slotValueOf, unknownSlotProblem, type SlotProject } from '../app/utils/fleetSlots'
+import { findSlot, slotCandidates, slotValueOf, unknownSlotProblem, type SlotOptions, type SlotProject } from '../app/utils/fleetSlots'
 import type { FleetEnvView } from '../app/utils/fleet'
 import {
   adrBuilds,
@@ -64,6 +64,9 @@ const env = (id: string, over: Partial<FleetEnvView> = {}): FleetEnvView => ({
 })
 const proj = (key: string, slot: string | null, done = false): SlotProject => ({ key, done, vars: slot === null ? {} : { slot_environment: slot } })
 
+/** slotCandidates, every unowned branch landed unless a case says otherwise. */
+const choose = (envs: FleetEnvView[], projects: SlotProject[], slotVar: string, opts: Partial<SlotOptions> = {}) => slotCandidates(envs, projects, slotVar, { landed: () => true, ...opts })
+
 describe('slotCandidates — free, idle or held (TICK-1230)', () => {
   it('reads a slot variable value off the environment id', () => {
     expect(slotValueOf({ id: 'slot-1', kind: 'slot' })).toBe('1')
@@ -78,7 +81,7 @@ describe('slotCandidates — free, idle or held (TICK-1230)', () => {
       env('slot-2', { exists: false, status: 'free' }),
       env('slot-3', { branch: 'proj/PROJ-90-y', project: { key: 'PROJ-90', title: 'y', done: false } }),
     ]
-    const choice = slotCandidates(fleet, [], 'slot_environment')
+    const choice = choose(fleet, [], 'slot_environment')
     expect(choice.proposed?.env).toBe('slot-2')
     expect(choice.slots.map((s) => [s.value, s.state])).toEqual([
       ['2', 'free'],
@@ -92,23 +95,23 @@ describe('slotCandidates — free, idle or held (TICK-1230)', () => {
 
   it('treats an open project\'s slot variable as a reservation, whatever the environment shows', () => {
     const fleet = [env('slot-1', { branch: 'master' }), env('slot-2', { branch: 'master' })]
-    const choice = slotCandidates(fleet, [proj('PROJ-97', '1'), proj('PROJ-75', '2', true)], 'slot_environment')
+    const choice = choose(fleet, [proj('PROJ-97', '1'), proj('PROJ-75', '2', true)], 'slot_environment')
     expect(choice.slots.find((s) => s.value === '1')).toMatchObject({ state: 'held', heldBy: ['PROJ-97'] })
     // A done project reserves nothing.
     expect(choice.proposed?.value).toBe('2')
     // The build being asked for doesn't reserve against itself.
-    expect(slotCandidates(fleet, [proj('PROJ-97', '1')], 'slot_environment', { exclude: 'PROJ-97' }).proposed?.value).toBe('1')
+    expect(choose(fleet, [proj('PROJ-97', '1')], 'slot_environment', { exclude: 'PROJ-97' }).proposed?.value).toBe('1')
   })
 
   it('holds a slot whose branch is an open ticket\'s, and idles one whose ticket is finished', () => {
     const t = (status: string, finished: boolean) => ({ key: 'TICK-5', title: 't', status, finished, projectKey: 'PROJ-1' })
-    expect(slotCandidates([env('slot-1', { branch: 'tick/TICK-5', ticket: t('in_progress', false) })], [], 'v').slots[0]!.state).toBe('held')
-    expect(slotCandidates([env('slot-1', { branch: 'tick/TICK-5', ticket: t('merged', true) })], [], 'v').slots[0]).toMatchObject({ state: 'idle', why: 'idle: TICK-5 is merged' })
+    expect(choose([env('slot-1', { branch: 'tick/TICK-5', ticket: t('in_progress', false) })], [], 'v').slots[0]!.state).toBe('held')
+    expect(choose([env('slot-1', { branch: 'tick/TICK-5', ticket: t('merged', true) })], [], 'v').slots[0]).toMatchObject({ state: 'idle', why: 'idle: TICK-5 is merged' })
   })
 
   it('lets go of a slot when its project ships, and holds it again once work is back on it', () => {
     const fleet = [env('slot-1', { branch: 'proj/PROJ-9-x', project: { key: 'PROJ-9', title: 'x', done: false } })]
-    const of = (over: Partial<SlotProject>) => slotCandidates(fleet, [{ ...proj('PROJ-9', '1'), ...over }], 'v').slots[0]!
+    const of = (over: Partial<SlotProject>) => choose(fleet, [{ ...proj('PROJ-9', '1'), ...over }], 'v').slots[0]!
     expect(of({ shipped: true })).toMatchObject({ state: 'idle', why: 'idle: PROJ-9 has shipped', block: '' })
     expect(of({})).toMatchObject({ state: 'held', block: 'claim', heldBy: ['PROJ-9'] })
     expect(of({ shipped: true, working: true })).toMatchObject({ state: 'held', block: 'claim' })
@@ -116,7 +119,7 @@ describe('slotCandidates — free, idle or held (TICK-1230)', () => {
   })
 
   it('never offers a slot with something in it that would be lost or trodden on', () => {
-    const one = (over: Partial<FleetEnvView>, opts = {}) => slotCandidates([env('slot-1', over)], [], 'v', opts).slots[0]!
+    const one = (over: Partial<FleetEnvView>, opts = {}) => choose([env('slot-1', over)], [], 'v', opts).slots[0]!
     expect(one({ branch: 'master', dirty: 2 })).toMatchObject({ state: 'held', block: 'dirty', dirty: 2 })
     const child = (finished: boolean) => env('slot-1/wt', { ticket: { key: 'TICK-5', title: 't', status: finished ? 'merged' : 'todo', finished, projectKey: 'PROJ-1' } })
     expect(one({ children: [child(false)] })).toMatchObject({ state: 'held', block: 'sandboxes', heldBy: ['TICK-5'] })
@@ -128,32 +131,21 @@ describe('slotCandidates — free, idle or held (TICK-1230)', () => {
 
   it('never offers a reserved slot, nor lets one be picked; a graph run keeps its own from everyone else', () => {
     const fleet = [env('slot-1', { reserved: { why: 'metrics' } }), env('slot-2'), env('slot-3')]
-    const choice = slotCandidates(fleet, [], 'v', { leases: [{ graph: 'G-1', value: '2' }] })
+    const choice = choose(fleet, [], 'v', { leases: [{ graph: 'G-1', value: '2' }] })
     expect(choice.slots.map((s) => [s.value, s.state, s.block])).toEqual([['3', 'idle', ''], ['2', 'held', 'graph'], ['1', 'reserved', 'reserved']])
     expect(unknownSlotProblem(choice, '1')).toContain('reserved: metrics')
-    expect(slotCandidates(fleet, [], 'v', { leases: [{ graph: 'G-1', value: '2' }], graph: 'G-1' }).proposed?.value).toBe('2')
+    expect(choose(fleet, [], 'v', { leases: [{ graph: 'G-1', value: '2' }], graph: 'G-1' }).proposed?.value).toBe('2')
   })
 
   it('offers only the values the worktree guide accepts, and proposes none when nothing is free or idle', () => {
     const fleet = [env('main', { branch: 'master' }), env('slot-1', { project: { key: 'PROJ-1', title: '', done: false }, branch: 'b' })]
-    const choice = slotCandidates(fleet, [], 'slot_environment', { allowed: ['1', '2'] })
+    const choice = choose(fleet, [], 'slot_environment', { allowed: ['1', '2'] })
     expect(choice.slots.map((s) => s.env)).toEqual(['slot-1'])
     expect(choice.proposed).toBeNull()
   })
 
-  it('never proposes two builds asked in the same round the same slot', () => {
-    const fleet = [env('slot-1', { exists: false }), env('slot-2', { exists: false })]
-    const first = slotCandidates(fleet, [], 'v', { exclude: 'B1' })
-    expect(first.proposed?.value).toBe('1')
-    const second = slotCandidates(fleet, [], 'v', { exclude: 'B2', pending: [{ key: 'B1', value: '1' }] })
-    expect(second.proposed?.value).toBe('2')
-    expect(second.slots.find((s) => s.value === '1')).toMatchObject({ state: 'held', heldBy: ['B1'], why: 'proposed to B1 in the same questions' })
-    // A build's own proposal doesn't hold against itself.
-    expect(slotCandidates(fleet, [], 'v', { exclude: 'B1', pending: [{ key: 'B1', value: '1' }] }).proposed?.value).toBe('1')
-  })
-
   it('knows a slot by value, id or name — and says which slots there are when it doesn\'t', () => {
-    const choice = slotCandidates([env('slot-1'), env('slot-2')], [], 'v')
+    const choice = choose([env('slot-1'), env('slot-2')], [], 'v')
     expect(unknownSlotProblem(choice, '1')).toBe('')
     expect(unknownSlotProblem(choice, 'slot-2')).toBe('')
     expect(unknownSlotProblem(choice, '')).toBe('')
