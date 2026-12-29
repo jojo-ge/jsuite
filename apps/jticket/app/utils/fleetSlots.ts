@@ -291,7 +291,7 @@ export function slotValuesFor(environments: readonly FleetEnvView[], slotVar: st
 export interface MoveOnSlot {
   /** The variable Move on sets. */
   slotVar: string
-  /** The first free slot, else the first idle one; null = none is free or idle. */
+  /** The slot its run would take: the first free one, else the first idle one — or the one its graph's run would give it, when that is on (moveOnRunSlot). null = none now. */
   proposed: SlotCandidate | null
   /** Every slot: free, idle, then held — with who holds each. */
   slots: SlotCandidate[]

@@ -31,7 +31,7 @@
 //
 // Pure — tests/graphSlots.test.ts. The server half is server/utils/graphLease.ts
 // (who is in which slot) and graphRun.ts (the run).
-import { type SlotCandidate, type SlotChoice, type SlotLease, slotsTaken, uncommittedFiles } from './fleetSlots'
+import { type MoveOnSlot, type SlotCandidate, type SlotChoice, type SlotLease, slotsTaken, uncommittedFiles } from './fleetSlots'
 
 /** What the run may use when two builds are ready at once: any slot that is free, none, or the one named. */
 export type SecondSlot = 'auto' | 'none' | (string & {})
@@ -102,6 +102,12 @@ export type RunSlotPick =
   /** The run's slot can't be used and no other can: the operator picks. */
   | { kind: 'stuck'; why: string }
 
+/** A slot a connect session reported it can't use, with why. */
+export interface RefusedSlot {
+  value: string
+  why: string
+}
+
 export interface RunSlotInput {
   slots: GraphRunSlots
   /** The build asking, by key: a slot that holds its branch is where it goes on. */
@@ -114,8 +120,7 @@ export interface RunSlotInput {
   upstream: string
   /** The keys of the graph's own builds: what one of them left in a slot is the graph's to move. */
   own: readonly string[]
-  /** Slots a connect session reported it can't use, with why. */
-  refused?: ReadonlyArray<{ value: string; why: string }>
+  refused?: readonly RefusedSlot[]
 }
 
 /** Is the build's own branch in this slot, with nothing in the way but what it left there itself? */
@@ -198,6 +203,23 @@ export function pickRunSlot(input: RunSlotInput): RunSlotPick {
   }
   const c = other()
   return c ? take(c, { ...slots, extra: c.value }) : { kind: 'wait', why: `the run's slot is in use, and every other is taken — ${slotsTaken(choice)}` }
+}
+
+/**
+ * moveOnSlot's words before a build of a graph whose run is on: the slot that
+ * run would give it (`pick`), or why there is none for it yet. `choice` is
+ * every slot as it is now — the one named may still be in use by the build
+ * before this one.
+ */
+export function moveOnRunSlot(graph: string, choice: SlotChoice, pick: RunSlotPick): MoveOnSlot {
+  const proposed = pick.kind === 'take' ? (choice.slots.find((s) => s.value === pick.value) ?? null) : null
+  const taken = slotsTaken({ slots: choice.slots.filter((s) => s !== proposed) })
+  const summary = pick.kind === 'take'
+    ? `${graph}'s run gives it a slot when it starts — ${pick.name}, as things stand${pick.moved ? `, instead of ${pick.moved}` : ''}.${taken ? ` Taken: ${taken}.` : ''}`
+    : pick.kind === 'wait'
+      ? `${graph}'s run has no slot for it now — ${pick.why}. It waits for one.`
+      : `${graph}'s run has no slot for it — ${pick.why}. Pick another on ${graph}'s page, or clear that one.`
+  return { slotVar: choice.slotVar, proposed, slots: choice.slots, summary }
 }
 
 /** The run's record once a second slot nothing runs in, and nothing waits for, is given back — one it moved out of whatever waits. `waiting` = builds starting that have no slot yet. */

@@ -701,7 +701,7 @@ ticket facts and make no graph.
   the briefing on the node. Before a build with no slot, in a codebase with
   slots (a fleet record and a slot variable named in its worktree guide), the
   briefing says the build takes one when its run starts, and which that would
-  be now — while the graph's own run is on, it takes the graph's slot instead
+  be now — while the graph's own run is on, the one that run would give it
   (Graph run, below). **Automatic** is the default: Move on sets nothing.
   Picking a slot there only keeps it for this build — Move on sets it as the codebase's slot
   variable and, when the build's branch is cut already, connects it there; a

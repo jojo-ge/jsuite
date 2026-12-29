@@ -58,7 +58,8 @@ import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/ut
 import { createResearchProject } from './research'
 import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
 import { guideSlotVar, moveOnSlot, type MoveOnSlot } from '../../app/utils/fleetSlots'
-import { setSlotVar, type AssignedSlot } from './graphLease'
+import { moveOnRunSlot } from '../../app/utils/graphSlots'
+import { nextGraphSlot, setSlotVar, type AssignedSlot } from './graphLease'
 import { readSlots, repoSlotVar } from './slotReads'
 import { connectChosenSlot, type CutConnectAnswer } from './cutConnect'
 import { expandHome } from './github'
@@ -427,8 +428,8 @@ export function guideOf(store: Store, graph: Graph): string {
 
 /**
  * What a briefing says about a build node's slot: the one its run would
- * take now (while the graph's own run is on it takes the graph's slot instead,
- * graphLease.ts), and the slots Move on can keep for it instead (readSlots,
+ * take now — while the graph's own run is on, the one that run would give it
+ * (nextGraphSlot, graphLease.ts) — and the slots Move on can keep for it instead (readSlots,
  * worded by moveOnSlot). Read only when the codebase's worktree guide names a
  * slot variable the build hasn't set, so a codebase with no slots never runs
  * its fleet command here. A fleet that can't be read, or hasn't answered in
@@ -439,6 +440,8 @@ export async function buildSlot(store: Store, graph: Graph, node: GraphNode): Pr
   const slotVar = repoSlotVar(store, graph.repo)
   if (!slotVar || (project?.vars?.[slotVar] ?? '').trim()) return null
   const read = await readSlots(graph.repo, undefined, SLOT_WAIT_MS)
+  const next = nextGraphSlot(store, graph, node, read)
+  if (next) return moveOnRunSlot(graph.key, next.current, next.pick)
   // Environments read, yet no choice: none of them is a slot, and `why` says so. No environments: no fleet to speak of.
   return moveOnSlot(slotVar, read.choose(store, { exclude: project?.key }), read.environments.length ? read.why : '')
 }

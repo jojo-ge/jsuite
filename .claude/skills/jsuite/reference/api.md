@@ -263,7 +263,7 @@ case), a member project's key, or an old `G-PROJ-n`.
   `moveOnSlot`): the root environments whose kind the variable is named after
   (a fleet with no kinds: all but the main checkout, which is never a slot), each `free`/`idle`/`held`/`reserved`
   with `why`, `heldBy` and `block` (`run`, `graph`, `claim`, `branch`,
-  `sandboxes`, `dirty`, `reserved`), `proposed` the first free else idle one (`null` = none),
+  `sandboxes`, `dirty`, `reserved`), `proposed` the first free else idle one — while the graph's own run is on, the one that run would give the build — (`null` = none),
   and `summary` repeated as an info flag; `null` for any other node or a
   codebase with no slots.
 - `POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?, slot?}` — **Move on**:

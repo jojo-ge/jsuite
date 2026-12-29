@@ -10,7 +10,7 @@ import { newAutoLoop } from '../app/utils/autoLoop'
 import type { FleetEnvView } from '../app/utils/fleet'
 import type { SlotBlock, SlotCandidate } from '../app/utils/fleetSlots'
 import { coerceGraphRunSlots, graphBuildsMax, moveLease, newGraphRunSlots, pickRunSlot, releaseExtra, repickSlot, slotHolders, type RunSlotInput } from '../app/utils/graphSlots'
-import { newGraphRun } from '../app/utils/graphRun'
+import { newGraphRun, newGraphRunNode } from '../app/utils/graphRun'
 import type { Graph, GraphNode } from '../app/utils/graphs'
 import type { Project, Ticket } from '../server/utils/store'
 
@@ -352,6 +352,190 @@ describe('a graph run and its slots', () => {
     expect(slots.map((s) => [s.value, s.block])).toEqual([['1', ''], ['2', ''], ['3', 'graph']])
     await tick()
     expect(proj('b')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true, slotGate: { settled: '3' } } })
+  })
+
+  describe("the briefing before a build while the graph's run is on (TICK-2123)", () => {
+    const briefed = async (id: string) => {
+      const { graphBriefing } = await import('../server/utils/graphs')
+      const store = storeMod.loadStore()
+      const before = JSON.stringify(store.graphs[0])
+      const { slot, flags } = await graphBriefing(store, store.graphs[0]!, id)
+      // Asking changes nothing.
+      expect(JSON.stringify(store.graphs[0])).toBe(before)
+      expect(flags.map((f) => f.message)).toContain(slot!.summary)
+      return slot!
+    }
+    /** a, then b, then c. */
+    const chain = () => {
+      const store = storeMod.loadStore()
+      store.graphs[0]!.edges = [{ from: 'a', to: 'b', reason: '', why: '' }, { from: 'b', to: 'c', reason: '', why: '' }]
+      storeMod.saveStore(store)
+    }
+
+    it('names the slot the run keeps, which the run then gives the build', async () => {
+      seed()
+      chain()
+      await start({ slot: '2' })
+      ship('a')
+      const slot = await briefed('b')
+      expect(slot.proposed).toMatchObject({ value: '2', state: 'idle' })
+      expect(slot.summary).toBe("G-1's run gives it a slot when it starts — slot 2, as things stand.")
+      await tick()
+      expect(proj('b').vars!.slot_environment).toBe('2')
+    })
+
+    it('names it while a build before it is still running there, uncommitted work and all — never a second slot', async () => {
+      seed()
+      chain()
+      await start({ slot: '2' })
+      fleet = [env('1'), env('2', { dirty: 3, branch: 'proj/a', project: { key: 'PROJ-A', title: 'a', done: false } as never }), env('3')]
+      for (const id of ['b', 'c']) {
+        const slot = await briefed(id)
+        // Still listed as it is now: held.
+        expect(slot.proposed).toMatchObject({ value: '2', block: 'run', heldBy: ['PROJ-A'] })
+        expect(slot.summary).not.toContain('Taken')
+      }
+      fleet = [env('1'), env('2'), env('3')]
+      ship('a')
+      await tick()
+      expect(proj('b').vars!.slot_environment).toBe('2')
+    })
+
+    it('names the second slot for the other build of a fork, while the first runs in the run\'s own', async () => {
+      seed()
+      await start({ slot: '2' })
+      ship('a')
+      const store = storeMod.loadStore()
+      const b = store.projects.find((p) => p.id === 'p-b')!
+      b.vars = { slot_environment: '2' }
+      b.auto = { ...newAutoLoop(storeMod.now()), enabled: true, slotGate: { connect: null, settled: '2' } }
+      storeMod.saveStore(store)
+      expect((await briefed('c')).proposed).toMatchObject({ value: '1' })
+      await tick()
+      expect(proj('c').vars!.slot_environment).toBe('1')
+    })
+
+    it('names the slot it goes to when the run\'s own can\'t be used, with why, and none while it waits or is stuck', async () => {
+      seed()
+      chain()
+      await start({ slot: '2' })
+      ship('a')
+      fleet = [env('1'), env('2', { dirty: 1 })]
+      const moved = await briefed('b')
+      expect(moved.proposed).toMatchObject({ value: '1' })
+      expect(moved.summary).toBe("G-1's run gives it a slot when it starts — slot 1, as things stand, instead of slot 2: 1 file with uncommitted changes in it. Taken: slot 2: 1 file with uncommitted changes in it.")
+      fleet = [env('2', { dirty: 1 })]
+      const stuck = await briefed('b')
+      expect(stuck.proposed).toBeNull()
+      expect(stuck.summary).toContain("Pick another on G-1's page")
+
+      fleet = [env('1'), env('2'), env('3')]
+      seedOther()
+      await change('G-1', '3')
+      const waits = await briefed('b')
+      expect(waits.proposed).toBeNull()
+      expect(waits.summary).toBe("G-1's run has no slot for it now — slot 3: held by G-2's run. It waits for one.")
+    })
+
+    /** What the briefing names for each build now, then what the run gives it once `then` has happened. */
+    const agree = async (ids: string[], then: () => void) => {
+      const said: Record<string, string | undefined> = {}
+      for (const id of ids) said[id] = (await briefed(id)).proposed?.value
+      then()
+      await tick()
+      expect(said).toEqual(Object.fromEntries(ids.map((id) => [id, proj(id).vars!.slot_environment])))
+      return said
+    }
+    const reshape = (change: (graph: Graph, store: ReturnType<typeof storeMod.loadStore>) => void) => {
+      const store = storeMod.loadStore()
+      change(store.graphs[0]!, store)
+      storeMod.saveStore(store)
+    }
+    const edge = (from: string, to: string) => ({ from, to, reason: '' as const, why: '' })
+
+    it('names each build of a fork its own slot, while the one before them runs and once it has shipped', async () => {
+      seed()
+      await start({ slot: '2' })
+      expect((await briefed('b')).proposed?.value).toBe('2')
+      expect((await briefed('c')).proposed?.value).toBe('1')
+      ship('a')
+      expect(await agree(['b', 'c'], () => {})).toEqual({ b: '2', c: '1' })
+    })
+
+    it('names the run\'s one slot for both builds of a fork when it may have no second', async () => {
+      seed()
+      await start({ slot: '2', second: 'none' })
+      expect((await briefed('c')).proposed?.value).toBe('2')
+      ship('a')
+      await tick()
+      expect(await agree(['c'], () => ship('b'))).toEqual({ c: '2' })
+    })
+
+    it('counts only the builds of a fork the run can start before it: not one behind a cut that stops, held, or with no tickets', async () => {
+      for (const change of [
+        (g: Graph) => { g.edges[0]!.reason = 'verify' },
+        (g: Graph) => { g.run!.nodes.b = { ...newGraphRunNode(), hold: { reason: 'sync', detail: 'x', at: 't' } } },
+        (_: Graph, store: ReturnType<typeof storeMod.loadStore>) => { store.tickets = store.tickets.filter((t) => t.projectId !== 'p-b') },
+      ]) {
+        seed()
+        await start({ slot: '2' })
+        reshape(change)
+        expect((await briefed('c')).proposed?.value).toBe('2')
+      }
+    })
+
+    it('reads a second slot as given back before the build after it starts', async () => {
+      seed()
+      reshape((g, store) => {
+        store.projects.push({ ...store.projects[0]!, id: 'p-d', key: 'PROJ-D', title: 'd', integrationBranch: 'proj/d' })
+        store.tickets.push({ ...store.tickets[0]!, id: 't-d', key: 'TICK-4', title: 'd', projectId: 'p-d' })
+        g.nodes.push(node('d'))
+        g.edges = [edge('a', 'b'), edge('a', 'c'), edge('c', 'd')]
+      })
+      await start({ slot: '2' })
+      ship('a')
+      await tick()
+      ship('b')
+      expect(run().slots).toMatchObject({ primary: '2', extra: '1' })
+      expect(await agree(['d'], () => ship('c'))).toEqual({ d: '2' })
+    })
+
+    it('waits only for builds directly before it: one behind a plan starts beside the build before the plan', async () => {
+      seed()
+      reshape((g) => {
+        g.nodes = [node('a'), { ...node('pl'), mode: 'plan', projectId: null }, node('b')]
+        g.edges = [edge('a', 'pl'), edge('pl', 'b')]
+        g.run = newGraphRun('2026-01-01T00:00:00.000Z', 'loop', null, newGraphRunSlots('2'))
+      })
+      expect(await agree(['a', 'b'], () => {})).toEqual({ a: '2', b: '1' })
+    })
+
+    it.each([
+      ['one of its tickets\' branches', { branch: 'tick/1', ticket: { key: 'TICK-1', title: '', status: 'in_progress', finished: false, projectKey: 'PROJ-A' } }],
+      ['a branch nothing owns', { branch: 'scratch' }],
+    ])('keeps naming the slot the build before it runs in with %s checked out there', async (_, over) => {
+      seed()
+      chain()
+      await start({ slot: '2' })
+      fleet = [env('1'), env('2', over as never), env('3')]
+      expect(await agree(['b'], () => { ship('a'); fleet = [env('1'), env('2'), env('3')] })).toEqual({ b: '2' })
+    })
+
+    it('names it for a proposed build, and goes back to the first free one when the run is off', async () => {
+      seed()
+      chain()
+      await start({ slot: '2' })
+      ship('a')
+      const store = storeMod.loadStore()
+      store.graphs[0]!.nodes[1]!.projectId = null
+      storeMod.saveStore(store)
+      expect((await briefed('b')).proposed).toMatchObject({ value: '2' })
+      store.graphs[0]!.run!.enabled = false
+      storeMod.saveStore(store)
+      const off = await briefed('b')
+      expect(off.proposed).toMatchObject({ value: '1' })
+      expect(off.summary).toMatch(/^Its run takes a slot when it starts — slot 1 now/)
+    })
   })
 
   const place = async (id: string, value: string) => {

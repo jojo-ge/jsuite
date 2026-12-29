@@ -14,14 +14,15 @@
 // starting its slot (server/utils/graphRun.ts), and a build's run started
 // by hand while the graph's is on — a late fix on one that shipped — at its
 // slot check (server/utils/slotGate.ts). Both go through the same two slots.
+// nextGraphSlot answers the same question for a briefing, and changes nothing.
 //
 // Nothing here reads the fleet, connects or saves: the caller read the slots
 // first (readSlots) and holds the store it is about to write. It must not
 // import the connect path (cutConnect.ts imports this).
-import { findSlot, unknownSlotProblem, type SlotChoice } from '../../app/utils/fleetSlots'
+import { findSlot, unknownSlotProblem, type SlotCandidate, type SlotChoice } from '../../app/utils/fleetSlots'
 import { buildNodesInOrder, downstreamBuilds, logGraphRun, runNodeOf, upstreamBuilds, type GraphRunNode } from '../../app/utils/graphRun'
-import type { Graph, GraphNode } from '../../app/utils/graphs'
-import { moveLease, newGraphRunSlots, pickRunSlot, slotsKept, type GraphRunSlots, type RunSlotPick } from '../../app/utils/graphSlots'
+import { edgeStops, type Graph, type GraphNode } from '../../app/utils/graphs'
+import { graphBuildsMax, moveLease, newGraphRunSlots, pickRunSlot, releaseExtra, slotsKept, type GraphRunSlots, type RefusedSlot, type RunSlotPick } from '../../app/utils/graphSlots'
 import { mergeProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
 import { connectSessionToTell, refusedSlots, type SlotSettler } from '../../app/utils/slotGate'
 import { repoSlotVar, slotLeases, type SlotsRead } from './slotReads'
@@ -49,8 +50,8 @@ export function runningGraphOf(store: Store, project: Pick<Project, 'id' | 'mode
 const promised = (rn: GraphRunNode | undefined, p: Project): string =>
   rn?.slot && rn.slotChecked && !rn.startedAt && !rn.hold && !p.doneAt && !p.auto?.shipped?.ok ? rn.slot.value : ''
 
-/** The slots the graph's builds are in now, by value: a run that is on (its own slot settled), or one about to be. `except` = nodes left out. */
-export function graphSlotsInUse(store: Store, graph: Graph, slotVar: string, ...except: string[]): string[] {
+/** The slots the graph's builds are in now, by value: a run that is on (its own slot settled), or one about to be. `except` = the nodes left out. */
+export function graphSlotsInUse(store: Store, graph: Graph, slotVar: string, except: readonly string[] = []): string[] {
   return buildsOf(store, graph)
     .filter(({ node }) => !except.includes(node.id))
     .map(({ node, project }) => {
@@ -103,7 +104,7 @@ export function placeInSlot(store: Store, project: Project, slot: AssignedSlot, 
   runNodeOf(run, hit.node.id).slot = { slotVar, value }
   if (slotLeases(store, project.repo).some((l) => l.graph !== hit.graph.key && l.value === value)) return
   const before = run.slots ?? { ...newGraphRunSlots(), picked: [] }
-  run.slots = moveLease(before, was, value, graphSlotsInUse(store, hit.graph, slotVar, hit.node.id))
+  run.slots = moveLease(before, was, value, graphSlotsInUse(store, hit.graph, slotVar, [hit.node.id]))
   if (slotsKept(run.slots).join() !== slotsKept(before).join()) logGraphRun(run, now(), hit.node.id, 'slots', `${project.key} moved to slot ${value}${was ? ` from ${was}` : ''} — the run goes on there`)
 }
 
@@ -156,6 +157,67 @@ export function setProjectVars(store: Store, project: Project, vars: ProjectVars
 export const graphRunsWithoutSlot = (store: Store, graph: Graph): number =>
   buildsOf(store, graph).filter(({ project }) => project.auto?.enabled && project.auto.slotGate && !project.auto.slotGate.settled).length
 
+/** What there is to pick from for a build of the graph, and the run's record and the slots in use to pick over. */
+interface RunSlotsRead {
+  choice: SlotChoice
+  slots: GraphRunSlots
+  using: string[]
+  /** The builds after this one whose promised slot is not counted in `using`. */
+  later: string[]
+}
+
+/**
+ * Read the graph's slots for one of its builds; changes nothing. `over` = nodes
+ * to read as shipped, though they aren't yet. `agents` = herdr's, by name
+ * (null = it can't be asked). null = jTicket can't read the slots.
+ */
+function readRunSlots(
+  store: Store,
+  graph: Graph,
+  nodeId: string,
+  read: SlotsRead,
+  { over = [], agents = null }: { over?: readonly string[]; agents?: ReadonlyMap<string, string> | null } = {},
+): RunSlotsRead | null {
+  const run = graph.run
+  if (!run) return null
+  const builds = buildsOf(store, graph)
+  const idle = builds.filter((b) => !b.project.auto?.enabled || over.includes(b.node.id)).map((b) => b.project.key)
+  const choice = read.choose(store, { graph: graph.key, exclude: builds.find((b) => b.node.id === nodeId)?.project.key, own: idle })
+  if (!choice?.slots.length) return null
+  // A build right after this one starts only once this one has shipped: the slot promised to it is free until then.
+  // Counted as in use, a late fix here would wait for that build, and that build for the late fix.
+  // One whose connect session is at work — started by hand and turned off again — still has it: the slot is about to be switched.
+  const connecting = (p: Project) => connectSessionToTell(p.key, agents ?? new Map())?.stopped === false
+  const after = new Set(downstreamBuilds(graph, nodeId).map((n) => n.id))
+  const later = builds.filter((b) => after.has(b.node.id) && !b.project.auto?.enabled && !connecting(b.project)).map((b) => b.node.id)
+  const using = graphSlotsInUse(store, graph, read.slotVar, [nodeId, ...over, ...later])
+  // A run stored before runs kept slots carries on in the one its builds are using: nobody picked it, so it covers nothing.
+  // It keeps it from now on: a run that kept it already has it first.
+  const adopted = upstreamSlot(store, graph, nodeId, read.slotVar) || using[0] || ''
+  const slots = run.slots ?? { ...newGraphRunSlots(adopted), picked: [], pickedAt: adopted ? { [adopted]: now() } : {} }
+  return { choice, slots, using, later }
+}
+
+/** The slot of the build a build comes after ('' = none). */
+function upstreamSlot(store: Store, graph: Graph, nodeId: string, slotVar: string): string {
+  const ups = upstreamBuilds(graph, nodeId)
+  const stackOn = graph.nodes.find((n) => n.id === nodeId)?.stackOn
+  const up = ups.find((u) => u.id === stackOn) ?? ups[0]
+  return (store.projects.find((p) => p.id === up?.projectId)?.vars?.[slotVar] ?? '').trim()
+}
+
+/** The one of the run's slots a build of the graph gets out of what was read; changes nothing. The build may be proposed, with no project yet. */
+function pickFor(store: Store, graph: Graph, nodeId: string, slotVar: string, from: RunSlotsRead, refused: readonly RefusedSlot[] = []): RunSlotPick {
+  const builds = buildsOf(store, graph)
+  return pickRunSlot({
+    ...from,
+    build: builds.find((b) => b.node.id === nodeId)?.project.key,
+    upstream: upstreamSlot(store, graph, nodeId, slotVar),
+    own: builds.map((b) => b.project.key),
+    refused,
+  })
+}
+
 /**
  * Give a build of the graph one of the run's slots: picked, and the build put
  * in it (placeInSlot; mutates `store`, the caller saves). null = jTicket can't
@@ -167,36 +229,106 @@ export function takeGraphSlot(
   graph: Graph,
   nodeId: string,
   read: SlotsRead,
-  { refused = [], agents = null }: { refused?: ReadonlyArray<{ value: string; why: string }>; agents?: ReadonlyMap<string, string> | null } = {},
+  { refused = [], agents = null }: { refused?: readonly RefusedSlot[]; agents?: ReadonlyMap<string, string> | null } = {},
 ): RunSlotPick | null {
-  const run = graph.run
-  const builds = buildsOf(store, graph)
-  const me = builds.find((b) => b.node.id === nodeId)?.project
-  if (!run || !me) return null
-  const own = builds.map((b) => b.project)
-  const choice = read.choose(store, { graph: graph.key, exclude: me.key, own: own.filter((p) => !p.auto?.enabled).map((p) => p.key) })
-  if (!choice?.slots.length) return null
-
-  const node = graph.nodes.find((n) => n.id === nodeId)!
-  const ups = upstreamBuilds(graph, nodeId)
-  const up = ups.find((u) => u.id === node.stackOn) ?? ups[0]
-  const upstream = (own.find((p) => p.id === up?.projectId)?.vars?.[read.slotVar] ?? '').trim()
-  // A build right after this one starts only once this one has shipped: the slot promised to it is free until then.
-  // Counted as in use, a late fix here would wait for that build, and that build for the late fix.
-  // One whose connect session is at work — started by hand and turned off again — still has it: the slot is about to be switched.
-  const connecting = (p: Project) => connectSessionToTell(p.key, agents ?? new Map())?.stopped === false
-  const after = new Set(downstreamBuilds(graph, nodeId).map((n) => n.id))
-  const later = builds.filter((b) => after.has(b.node.id) && !b.project.auto?.enabled && !connecting(b.project)).map((b) => b.node.id)
-  const using = graphSlotsInUse(store, graph, read.slotVar, nodeId, ...later)
-  // A run stored before runs kept slots carries on in the one its builds are using: nobody picked it, so it covers nothing.
-  // It keeps it from now on: a run that kept it already has it first.
-  const adopted = upstream || using[0] || ''
-  const slots = run.slots ?? { ...newGraphRunSlots(adopted), picked: [], pickedAt: adopted ? { [adopted]: now() } : {} }
-  const pick = pickRunSlot({ slots, build: me.key, choice, using, upstream, own: own.map((p) => p.key), refused })
+  const me = buildsOf(store, graph).find((b) => b.node.id === nodeId)?.project
+  const from = me ? readRunSlots(store, graph, nodeId, read, { agents }) : null
+  if (!me || !from) return null
+  const pick = pickFor(store, graph, nodeId, read.slotVar, from, refused)
   if (pick.kind !== 'take') {
-    run.slots = slots
+    graph.run!.slots = from.slots
     return pick
   }
-  const { slot, problem } = setSlotVar(store, me, choice, pick.value, { by: 'graph', lease: pick.slots })
+  const { slot, problem } = setSlotVar(store, me, from.choice, pick.value, { by: 'graph', lease: pick.slots })
   return slot ? pick : { kind: 'stuck', why: problem }
+}
+
+// ── The slot a build would be given, for its briefing ───────────────────────
+
+/** As factShipped (app/utils/graphRun.ts) reads it: nothing after the build waits for it any more. */
+const hasShipped = (p: Project | undefined): boolean => !!p && (!!p.doneAt || (!p.auto?.enabled && !!p.auto?.shipped?.ok))
+
+/** The builds the run has still to ship before it starts this one: those directly before it, and what they wait for in turn. */
+function waitsFor(store: Store, graph: Graph, nodeId: string): string[] {
+  const out = new Set<string>()
+  const walk = (id: string) => {
+    for (const up of upstreamBuilds(graph, id)) {
+      if (out.has(up.id) || hasShipped(store.projects.find((p) => p.id === up.projectId))) continue
+      out.add(up.id)
+      walk(up.id)
+    }
+  }
+  walk(nodeId)
+  return [...out]
+}
+
+/** The builds the run starts before this one once `over` have shipped: ready by then too, and earlier in the order it goes through them. */
+function startedFirst(store: Store, graph: Graph, nodeId: string, over: readonly string[]): string[] {
+  const run = graph.run!
+  const order = buildNodesInOrder(graph)
+  return order
+    .slice(0, order.findIndex((n) => n.id === nodeId))
+    .filter((n) => {
+      const p = store.projects.find((x) => x.id === n.projectId)
+      const rn = run.nodes[n.id]
+      if (!p || over.includes(n.id) || hasShipped(p) || p.auto?.enabled || promised(rn, p) || rn?.startedAt || rn?.hold) return false
+      const stops = !run.passed[n.id] && graph.edges.some((e) => e.to === n.id && edgeStops(e))
+      return !stops
+        && upstreamBuilds(graph, n.id).length < 2
+        && store.tickets.some((t) => t.projectId === p.id)
+        && waitsFor(store, graph, n.id).every((id) => over.includes(id))
+    })
+    .map((n) => n.id)
+}
+
+/**
+ * The slot the graph's run would give a build that has none, for its briefing;
+ * changes nothing. It goes through what the run does until then, as things
+ * stand: the builds this one waits for ship, a second slot nobody needs is
+ * given back, and the builds started before this one take theirs. A build
+ * whose own run is on already (started by hand) gets what is to be had now.
+ * `current` is every slot as it is now, whatever was read as shipped.
+ */
+export function nextGraphSlot(store: Store, graph: Graph, node: GraphNode, read: SlotsRead): { current: SlotChoice; pick: RunSlotPick } | null {
+  if (!graph.run?.enabled) return null
+  const project = store.projects.find((p) => p.id === node.projectId)
+  const byHand = project?.auto?.enabled ? project.auto : null
+  const over = byHand ? [] : waitsFor(store, graph, node.id)
+  const max = graphBuildsMax(graph.run.slots, true)
+  const running = buildsOf(store, graph)
+    .filter(({ node: n, project: p }) => n.id !== node.id && !over.includes(n.id) && (p.auto?.enabled || promised(graph.run!.nodes[n.id], p)))
+    .map(({ node: n }) => n.id)
+  // One build at a time: it starts when the one running has shipped, wherever that sits in the graph.
+  if (!byHand && max === 1) over.push(...running.splice(0))
+  const from = readRunSlots(store, graph, node.id, read, { over })
+  const current = read.choose(store, { graph: graph.key, exclude: project?.key })
+  if (!from || !current) return null
+  if (byHand) return { current, pick: pickFor(store, graph, node.id, read.slotVar, from, byHand.slotGate?.refused) }
+
+  from.choice.slots = asLeft(store, graph, read.slotVar, from, node.id, over)
+  // Those there is a place for beside this one; with none, one of them ships first and hands its slot on.
+  const first = startedFirst(store, graph, node.id, over).slice(0, Math.max(0, max - running.length - 1))
+  let { slots, using } = from
+  slots = releaseExtra(slots, graphSlotsInUse(store, graph, read.slotVar, [node.id, ...over]), first.length + 1 + graphRunsWithoutSlot(store, graph))
+  for (const id of first) {
+    const pick = pickFor(store, graph, id, read.slotVar, { ...from, slots, using })
+    if (pick.kind === 'take') [slots, using] = [pick.slots, [...using, pick.value]]
+  }
+  return { current, pick: pickFor(store, graph, node.id, read.slotVar, { ...from, slots, using }) }
+}
+
+/**
+ * The slots once the builds in `over` have shipped: what one of them, still
+ * running, has in its slot — uncommitted changes, a ticket's branch or one
+ * nothing owns, its tickets' worktrees — is its work in hand, gone by then.
+ */
+function asLeft(store: Store, graph: Graph, slotVar: string, from: RunSlotsRead, nodeId: string, over: readonly string[]): SlotCandidate[] {
+  const left = graphSlotsInUse(store, graph, slotVar, [nodeId, ...from.later]).filter((v) => !from.using.includes(v))
+  const projects = new Set(graph.nodes.filter((n) => over.includes(n.id)).map((n) => n.projectId))
+  const theirs = (key: string) => store.tickets.some((t) => t.key === key && projects.has(t.projectId))
+  return from.choice.slots.map((s) => {
+    if (!left.includes(s.value)) return s
+    const inHand = s.block === 'dirty' || s.block === 'branch' || ((s.block === 'claim' || s.block === 'sandboxes') && s.heldBy.every(theirs))
+    return inHand ? { ...s, state: 'idle', why: 'idle once the build in it has shipped', heldBy: [], block: '', dirty: 0 } : { ...s, dirty: 0 }
+  })
 }
