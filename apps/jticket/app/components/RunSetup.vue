@@ -69,7 +69,7 @@ import {
 import { SWEEP_LEVEL_LABELS } from '~/utils/autoLoop'
 import { holdTickets } from '~/utils/hitlHold'
 import { asideView } from '~/utils/setAside'
-import { asideTicketText, minutesText, planRunState, runSetupView, setupProblems, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
+import { asideTicketText, minutesText, planRunState, runHolds, runSetupView, setupProblems, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; allTickets: Ticket[] }>()
 // The codebase's cap on every check (Codebase settings → Verification): 'light' makes every merge light.
@@ -219,6 +219,7 @@ const planTickets = computed<PlanTicket[]>(() => {
   }))
 })
 const problems = computed(() => setupProblems(draft.value, run.value, planTickets.value, ruleTickets.value))
+const runHeld = computed(() => runHolds(auto.value, run.value, ruleTickets.value))
 const problemsOf = (id: string) => problems.value.filter((p) => p.stepId === id)
 const problemsForTicket = (key: string) => problems.value.filter((p) => p.message.startsWith(`${key} `))
 const planWide = computed(() => problems.value.filter((p) => !p.stepId))
@@ -803,6 +804,7 @@ async function resumeRun() {
           :slice-docs="graphSliceDocs"
           :final-state="graphFinalState"
           :ceiling="ceiling"
+          :held="runHeld"
           :editable="editable"
           @edit="editAt"
           @open="openKey"

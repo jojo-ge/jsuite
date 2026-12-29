@@ -5,15 +5,16 @@
 // asks the one rule (hitlHold.ts) which HITL tickets hold work right now.
 //
 // Pure: no Nuxt, no I/O — tests/setAside.test.ts.
-import { byTicketKey, isTicketFinished, type AutoLoop } from './autoLoop'
+import { byTicketKey, isTicketFinished, type AutoLoop, type PlanResume } from './autoLoop'
 import { behindHolders, hitlHoldsRun, holdersNow, holdersOf, type HoldTicket } from './hitlHold'
+import { ticketSteps, type RunPlan } from './runPlan'
 
 export interface AsideView {
   /** The HITL tickets that hold AFK work and can be worked now (holdersNow), each with the AFK tickets that wait behind it — in key order. */
   holders: Array<{ key: string; behind: string[] }>
   /** The open AFK tickets that wait behind a HITL ticket, one that can't be worked yet too — of a stopped run, only those it set aside. */
   held: string[]
-  /** The set-aside tickets still open: the run takes them up after its last step. */
+  /** The set-aside tickets still open that the run takes up after its last step — not one its own step will run (runsInItsStep). */
   left: string[]
   /** The round the run is in now (takeUp): the tickets it took up again — set-aside work, or an answered ticket whose PR lands first. */
   running: string[]
@@ -79,6 +80,17 @@ function readHolds(left: readonly string[], tickets: readonly HoldTicket[], word
 }
 
 /**
+ * Recorded as set aside only because its step comes too late for a ticket it
+ * blocks (heldWork), and with its answer in: that step runs it, so it is not
+ * work for after the last one. A ticket still behind a HITL ticket, or behind
+ * other set-aside work, is.
+ */
+function runsInItsStep(key: string, at: { plan: RunPlan; cursor: number; aside: Record<string, string[]> }, tickets: readonly HoldTicket[]): boolean {
+  const t = tickets.find((x) => x.key === key)
+  return !!t && !t.hitl && ticketSteps(at.plan, at.cursor).has(key) && !t.blockers.some((b) => b in at.aside || hitlHoldsRun(b, tickets))
+}
+
+/**
  * A plan run's set-aside work, or null when it has none: nothing set aside
  * that is still open, and no HITL ticket holding work the run would wait for.
  * A stopped run that set work aside reads as `stopped` — what Continue plan
@@ -87,13 +99,14 @@ function readHolds(left: readonly string[], tickets: readonly HoldTicket[], word
  */
 export function asideView(auto: AutoLoop | null | undefined, tickets: readonly HoldTicket[]): AsideView | null {
   if (!auto) return null
-  if (!auto.enabled) return auto.resume ? stoppedView(auto.resume.aside, tickets) : null
-  if (!auto.plan) return null
-  const past = auto.cursor >= auto.plan.steps.length
+  if (!auto.enabled) return auto.resume ? stoppedView(auto.resume, tickets) : null
+  const plan = auto.plan
+  if (!plan) return null
+  const past = auto.cursor >= plan.steps.length
   const running = past && auto.strayRound ? auto.fixTickets.filter((k) => auto.takenUp.includes(k)).sort(byTicketKey) : []
   const state: AsideView['state'] = !past ? 'steps' : running.length ? 'running' : auto.paused?.reason === 'waiting-human' ? 'waiting' : 'next'
 
-  const left = stillOpen(auto.aside, tickets)
+  const left = stillOpen(auto.aside, tickets).filter((k) => !runsInItsStep(k, { plan, cursor: auto.cursor, aside: auto.aside }, tickets))
   const { holders, held, sentences } = readHolds(left, tickets, {
     ...(running.length ? { round: `After the last step: a round of its own over ${list(running)}, taken up again — run, then merged` } : {}),
     waits: (n, behind) =>
@@ -110,8 +123,8 @@ export function asideView(auto: AutoLoop | null | undefined, tickets: readonly H
 }
 
 /** A stopped run's set-aside tickets still open, and what Continue plan would do about them. */
-function stoppedView(aside: Record<string, string[]>, tickets: readonly HoldTicket[]): AsideView | null {
-  const left = stillOpen(aside, tickets)
+function stoppedView(resume: PlanResume, tickets: readonly HoldTicket[]): AsideView | null {
+  const left = stillOpen(resume.aside, tickets).filter((k) => !runsInItsStep(k, resume, tickets))
   if (!left.length) return null
   const words: AsideWords = {
     waits: () => 'Continue plan waits for the answer after the last step, then runs what it freed',

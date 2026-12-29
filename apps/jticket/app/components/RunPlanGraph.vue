@@ -35,10 +35,12 @@ const props = defineProps<{
   editable: boolean
   /** The codebase's verifyCeiling — 'light' draws every merge light. */
   ceiling?: VerifyCeiling
+  /** The open work the run holds (runHolds): a ticket it blocks is in no wrong order. */
+  held?: string[]
 }>()
 const emit = defineEmits<{ edit: [index: number]; open: [key: string] }>()
 
-const layout = computed(() => layoutRunPlan(props.plan, props.info, props.runDefault, props.ceiling))
+const layout = computed(() => layoutRunPlan(props.plan, props.info, props.runDefault, props.ceiling, props.held))
 
 // Blocker edges: a long plan has dozens, so by default only the wrong-order
 // ones draw; hovering a card shows what it waits on and what waits on it.

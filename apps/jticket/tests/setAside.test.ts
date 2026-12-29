@@ -44,6 +44,21 @@ describe('asideView', () => {
     expect(early.text).not.toContain('set aside')
   })
 
+  it('does not call a ticket its own step will run work for after the last step (TICK-2147)', () => {
+    // T-4 is recorded because its step comes too late for T-2, which it blocks.
+    const late: RunPlan = { steps: [...plan.steps, newPlanStep({ steps: [] }, 'implement', { id: 's3', tickets: ['T-4'] })] }
+    const world = (h: 'todo' | 'done') => [t('T-8', { hitl: true, status: h }), t('T-4', { blockers: h === 'todo' ? ['T-8'] : [] }), t('T-2', { blockers: h === 'todo' ? ['T-4', 'T-8'] : ['T-4'] })]
+    const record = { 'T-4': ['T-8'] }
+    const off = (a: Record<string, string[]>): AutoLoop => ({ ...newAutoLoop(AT), resume: { ...resume, plan: late, cursor: 0, aside: a } })
+    expect(asideView(run({ plan: late, aside: record }), world('todo'))).toMatchObject({ left: ['T-4'], holders: [{ key: 'T-8', behind: ['T-2', 'T-4'] }] })
+    expect(asideView(off(record), world('todo'))).toMatchObject({ left: ['T-4'] })
+    // Answered: its step runs it, and only T-2 is left for after the last one.
+    expect(asideView(run({ plan: late, aside: record }), world('done'))).toBeNull()
+    expect(asideView(off(record), world('done'))).toBeNull()
+    const both = { ...record, 'T-2': ['T-4'] }
+    expect(asideView(run({ plan: late, cursor: 1, aside: both }), world('done'))).toMatchObject({ left: ['T-2'], text: expect.stringMatching(/^T-2 was set aside/) })
+  })
+
   it('past the last step with nothing in flight, says what the run is finishing', () => {
     expect(pastLastStepText(asideView(run({ aside, cursor: 2 }), held))).toBe('Every step is done — finishing what was set aside, then the final review and the push.')
     // A plan that set nothing aside is only ending.

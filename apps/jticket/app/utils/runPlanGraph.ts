@@ -21,7 +21,8 @@
 //
 // Between cards, a BLOCKER edge joins a ticket to one it waits on in an
 // earlier column; `ok` is false when the order is wrong (same or later step,
-// or no merge between) — planProblems says the same in words.
+// or no merge between) — planProblems says the same in words, and like it takes
+// a blocker the run already holds (`held`) wherever the plan has it.
 //
 // Pure: no Nuxt, no I/O — tests/runPlanGraph.test.ts. Running state (done /
 // running / next) is the component's overlay, not the layout's business.
@@ -29,6 +30,7 @@ import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview } from './autoLoop'
 import {
   PLAN_START,
   groupRunnerOf,
+  mergeBetween,
   mergeVerifyOf,
   runnerLabel,
   runnerOf,
@@ -212,10 +214,11 @@ const summaryOf = (s: PlanStep, fallback: PlanDispatch, verify: MergeVerify | nu
 /**
  * Lay the plan out. `info` is every ticket the plan (or a blocker) can name;
  * a key the plan names but `info` lacks is drawn as unknown. `fallback` is
- * the run's dispatch, for steps without one. The drawing is as wide as the
+ * the run's dispatch, for steps without one; `held` the open work the run
+ * holds (runHolds), which is never drawn as out of order. The drawing is as wide as the
  * pipeline needs — the component scrolls it.
  */
-export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInfo>, fallback: PlanDispatch, ceiling: VerifyCeiling = 'full'): RunPlanGraphLayout {
+export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInfo>, fallback: PlanDispatch, ceiling: VerifyCeiling = 'full', held: readonly string[] = []): RunPlanGraphLayout {
   const { pad, nodeH } = GRAPH
   const arcs = reviewRanges(plan)
   const lanes = assignLanes(arcs)
@@ -311,13 +314,12 @@ export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInf
   }
 
   const placed = new Map(tickets.map((t) => [t.key, t]))
-  const mergeBetween = (from: number, to: number) => plan.steps.slice(from + 1, to).some((s) => s.kind === 'merge')
   const blockers: GraphBlockerEdge[] = []
   for (const t of tickets) {
     for (const b of info[t.key]?.blockedBy ?? []) {
       const from = placed.get(b)
       if (!from || from.key === t.key) continue
-      const ok = from.step < t.step && mergeBetween(from.step, t.step)
+      const ok = held.includes(b) || (from.step < t.step && mergeBetween(plan, from.step, t.step))
       // Leaves the blocker's right edge, lands on the blocked card's left — or, in the same column, its top.
       const same = from.step === t.step
       blockers.push({

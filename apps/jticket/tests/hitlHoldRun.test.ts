@@ -521,13 +521,13 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     expect(work()).toEqual(['start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
   })
 
-  it('the same for a run turned off mid-step, before it recorded anything as set aside (TICK-2143)', async () => {
+  it('the same for a run turned off mid-step: turning it off records what waits for the operator (TICK-2143)', async () => {
     sim.sessions['T-1'] = (s) => {
       asks(s)
       engine.setAutoMode(s, s.projects[0]!, { enabled: false })
     }
     const id = seed(example(), abc)
-    expect(await walk(id)).toMatchObject({ enabled: false, resume: { cursor: 0, aside: {} } })
+    expect((await walk(id)).resume).toMatchObject({ cursor: 0, aside: { 'T-9': ['T-8'] } })
     expect(tabProblems()).toEqual([])
     sim.log.length = 0
     await continuePlan(id)
@@ -566,6 +566,121 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     })
     expect(tabProblems().map((p) => p.message)).toEqual([expect.stringContaining('T-3 is blocked by T-30, which is open and not in the plan')])
     await expect(continuePlan(id)).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringContaining('T-3 is blocked by T-30') })
+  })
+
+  describe('the held blocker sits in a step still to come (TICK-2147)', () => {
+    // A's session files H (T-8) and makes the planned C (T-4) wait on it, and the planned B (T-2) on C. The run stops before both.
+    const files = (s: Store) => {
+      s.tickets.push(hitl('T-8', { createdAt: DURING }))
+      s.tickets.find((t) => t.key === 'T-4')!.blockedBy.push('id-T-8')
+      s.tickets.find((t) => t.key === 'T-2')!.blockedBy.push('id-T-4')
+    }
+    const layouts: Array<{ layout: string; steps: () => PlanStep[]; refusal: string }> = [
+      { layout: 'in a later step', steps: () => [implement('T-2'), merge(), implement('T-4'), merge()], refusal: 'runs later' },
+      { layout: 'in the same step', steps: () => [implement('T-2', 'T-4'), merge()], refusal: 'runs in the same step' },
+      { layout: 'in an earlier step with no merge between', steps: () => [implement('T-4'), implement('T-2'), merge()], refusal: 'put a merge step between them' },
+    ]
+    const stops = {
+      'asked to stop': (s: Store) => void engine.setAutoMode(s, s.projects[0]!, { stopRequested: true }),
+      'turned off mid-step': (s: Store) => void engine.setAutoMode(s, s.projects[0]!, { enabled: false }),
+    }
+    const tickets = () => [ticket('T-1'), ticket('T-2'), ticket('T-3'), ticket('T-4')]
+    /** [A] merge [T-3] merge, then the layout — stopped while A's session works. */
+    async function stopped(steps: PlanStep[], how: keyof typeof stops, atWork = files): Promise<string> {
+      sim.sessions['T-1'] = (s) => {
+        atWork(s)
+        stops[how](s)
+      }
+      const id = seed({ steps: [implement('T-1'), merge(), implement('T-3'), merge(), ...steps] }, tickets)
+      expect(await walk(id)).toMatchObject({ enabled: false })
+      expect([statusOf('T-2'), statusOf('T-3'), statusOf('T-4')]).toEqual(['todo', 'todo', 'todo'])
+      sim.log.length = 0
+      return id
+    }
+    /** C ran once and its PR landed before B started, and the build shipped with nothing left over. */
+    const inOrder = (id: string) => {
+      expect(work().filter((l) => /T-[24]$/.test(l))).toEqual(['start T-4', 'merge T-4', 'start T-2', 'merge T-2'])
+      expect(sim.log.at(-1)).toBe('ship')
+      expect(auto(id)).toMatchObject({ enabled: false, resume: null, ended: { reason: 'complete', hitl: [] } })
+    }
+    const cases = layouts.flatMap((l) => (Object.keys(stops) as Array<keyof typeof stops>).map((how) => ({ ...l, how })))
+
+    it.each(cases)('$layout, a run $how, H still open: Continue plan goes on, waits last, and then runs C before B', async ({ steps, how }) => {
+      const id = await stopped(steps(), how)
+      expect(tabProblems()).toEqual([])
+      expect(await continuePlan(id)).toMatchObject({ enabled: true, aside: { 'T-4': ['T-8'] } })
+      expect(await walk(id)).toMatchObject({ enabled: true, phase: 'idle', hitlWait: { tickets: ['T-8'] }, aside: { 'T-2': ['T-8'], 'T-4': ['T-8'] } })
+      expect(work().filter((l) => l.startsWith('start'))).toEqual(['start T-3'])
+      await answerH(id)
+      await walk(id)
+      inOrder(id)
+    })
+
+    it.each(cases)('$layout, a run $how, H answered after Continue plan and before B\'s step', async ({ steps, how }) => {
+      const id = await stopped(steps(), how)
+      await continuePlan(id)
+      sim.sessions['T-3'] = (s) => void (s.tickets.find((t) => t.key === 'T-8')!.status = 'done')
+      await walk(id)
+      expect(sim.log.indexOf('start T-3')).toBeLessThan(sim.log.indexOf('start T-4'))
+      inOrder(id)
+    })
+
+    it.each(cases)('$layout, a run $how, H answered while the run was stopped', async ({ steps, how }) => {
+      const id = await stopped(steps(), how)
+      finish('T-8')
+      expect(tabProblems()).toEqual([])
+      await continuePlan(id)
+      await walk(id)
+      inOrder(id)
+    })
+
+    it.each(layouts)('$layout, H and the blockers filed while the run was stopped, and H answered before the first tick', async ({ steps }) => {
+      const id = await stopped(steps(), 'asked to stop', () => {})
+      edit(files)
+      expect(tabProblems()).toEqual([])
+      expect(await continuePlan(id)).toMatchObject({ aside: { 'T-4': ['T-8'] } })
+      finish('T-8')
+      await walk(id)
+      inOrder(id)
+    })
+
+    it.each(layouts)('$layout, H answered with code before B\'s step: its PR lands first, then C\'s, then B starts', async ({ steps }) => {
+      const id = await stopped(steps(), 'asked to stop')
+      await continuePlan(id)
+      sim.sessions['T-3'] = (s) => {
+        s.tickets.find((t) => t.key === 'T-8')!.status = 'done'
+        s.prs.push({ id: 'pr-T-8', key: 'PR-90', ticketId: 'id-T-8', projectId, status: 'open' } as Store['prs'][number])
+      }
+      await walk(id)
+      expect(sim.log.indexOf('merge T-8')).toBeGreaterThan(-1)
+      expect(sim.log.indexOf('merge T-8')).toBeLessThan(sim.log.indexOf('start T-4'))
+      inOrder(id)
+    })
+
+    it.each(layouts)('$layout, held by no HITL ticket: still refused', async ({ steps, refusal }) => {
+      const id = await stopped(steps(), 'asked to stop', (s) => void s.tickets.find((t) => t.key === 'T-2')!.blockedBy.push('id-T-4'))
+      expect(tabProblems().map((p) => p.message)).toEqual([expect.stringContaining(refusal)])
+      await expect(continuePlan(id)).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringContaining(refusal) })
+    })
+
+    it('the HITL ticket itself in a later step than the ticket it blocks, handed to agents after Continue plan', async () => {
+      sim.sessions['T-1'] = (s) => stops['turned off mid-step'](s)
+      const id = seed({ steps: [implement('T-1'), merge(), implement('T-3'), merge(), implement('T-2'), merge(), implement('T-4'), merge()] }, () => [ticket('T-1'), behind('T-2', 'T-4'), ticket('T-3'), hitl('T-4')])
+      await walk(id)
+      sim.log.length = 0
+      expect(await continuePlan(id)).toMatchObject({ aside: { 'T-4': [] } })
+      edit((s) => void (s.tickets.find((t) => t.key === 'T-4')!.labels = ['afk']))
+      await walk(id)
+      inOrder(id)
+    })
+
+    it('a run that was never stopped does not stand at B\'s step either, when H is answered before it', async () => {
+      sim.sessions['T-1'] = files
+      sim.sessions['T-3'] = (s) => void (s.tickets.find((t) => t.key === 'T-8')!.status = 'done')
+      const id = seed({ steps: [implement('T-1'), merge(), implement('T-3'), merge(), ...layouts[0]!.steps()] }, tickets)
+      await walk(id)
+      inOrder(id)
+    })
   })
 
   it('refuses Continue plan for a run stopped past its last step with nothing set aside', async () => {

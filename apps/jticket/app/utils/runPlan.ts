@@ -629,7 +629,8 @@ const finished = (s: PlanTicket['status'] | undefined) => s === 'done' || s === 
  * running — or, continuing a stopped plan, the steps it finished) aren't
  * re-checked at all. `held` (continuing only: heldAtResume, autoLoop.ts) is
  * the open work the continued run already holds: a ticket it blocks is set
- * aside with it, so it is no problem that no step still to come runs it.
+ * aside behind it and starts only once it has landed, so it is no problem that
+ * no step still to come runs it, or that one runs it too late.
  */
 export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { frozen?: number; held?: readonly string[] } = {}): PlanProblem[] {
   const problems: PlanProblem[] = []
@@ -647,7 +648,6 @@ export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { froze
       } else placedAt.set(k, i)
     }
   })
-  const mergeBetween = (from: number, to: number) => plan.steps.slice(from + 1, to).some((s) => s.kind === 'merge')
 
   plan.steps.forEach((s, i) => {
     const at = `Step ${i + 1}`
@@ -678,14 +678,14 @@ export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { froze
         for (const b of t.blockedBy) {
           const blocker = byKey.get(b)
           if (!blocker || finished(blocker.status)) continue
+          // Held by the continued run: `k` is set aside behind it, wherever the plan runs it.
+          if (opts.held?.includes(b)) continue
           const j = placedAt.get(b)
-          // Held by the continued run, and in no step still to come: `k` is set aside behind it. In one, the order still counts.
-          if ((j === undefined || j < frozen) && opts.held?.includes(b)) continue
           if (j === undefined) {
             problems.push({ stepId: s.id, message: `${k} is blocked by ${b}, which is open and not in the plan — add ${b} to an earlier step, or take ${k} out.` })
           } else if (j >= i) {
             problems.push({ stepId: s.id, message: `${k} is blocked by ${b}, which runs ${j === i ? 'in the same step' : 'later'} — move ${b} to an earlier step.` })
-          } else if (!mergeBetween(j, i)) {
+          } else if (!mergeBetween(plan, j, i)) {
             problems.push({ stepId: s.id, message: `${k} builds on ${b} (step ${j + 1}) — put a merge step between them so ${b}'s work is on the integration branch first.` })
           }
         }
@@ -697,6 +697,20 @@ export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { froze
     }
   })
   return problems
+}
+
+/** A merge step sits between steps `from` and `to`: what `from` did is on the integration branch when `to` starts. */
+export function mergeBetween(plan: RunPlan, from: number, to: number): boolean {
+  return plan.steps.slice(from + 1, to).some((s) => s.kind === 'merge')
+}
+
+/** The tickets of the plan's implement steps from step `from` on — ticket → its step. */
+export function ticketSteps(plan: RunPlan, from = 0): Map<string, number> {
+  const at = new Map<string, number>()
+  plan.steps.forEach((s, i) => {
+    if (s.kind === 'implement' && i >= from) for (const k of s.tickets) if (!at.has(k)) at.set(k, i)
+  })
+  return at
 }
 
 /** Steps that may be a review's base: every step before it (their end is the checkpoint). */

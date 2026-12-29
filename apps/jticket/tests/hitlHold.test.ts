@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { advancePlan, claimVerdict, finishFinalReview, finishLoop, heldAtResume, hitlStandstill, humanWait, newAutoLoop, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
+import { advancePlan, claimVerdict, finishFinalReview, finishLoop, heldAtResume, heldWork, hitlStandstill, humanWait, newAutoLoop, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
 import { behindHolders, hitlHoldsRun, holdersNow, holdersOf, holdTickets, openBlockerKeys, ticketsBehind } from '../app/utils/hitlHold'
 import { newPlanStep, planProblems, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 
@@ -564,7 +564,7 @@ describe('Continue plan\'s check — the work the continued run holds (TICK-2143
     expect(heldAtResume({}, [human('H'), r, t('W', { status: 'in_progress', blockers: ['H'] })])).toEqual(['H', 'R'])
   })
 
-  it('takes a held blocker that no step still to come runs; one in such a step still counts for the order', () => {
+  it('takes a held blocker wherever the plan has it: in no step, in a finished one, or in one still to come', () => {
     const tickets = [{ key: 'R', status: 'todo' as const, blockedBy: [] }, { key: 'B', status: 'todo' as const, blockedBy: ['R'] }]
     const out: RunPlan = { steps: [step('s1', 'implement', ['A']), step('s2', 'implement', ['B'])] }
     expect(planProblems(out, tickets, { frozen: 1 })).toHaveLength(1)
@@ -572,9 +572,27 @@ describe('Continue plan\'s check — the work the continued run holds (TICK-2143
     // In a finished step, with no merge between: the run takes it up last, and B after it.
     const ran: RunPlan = { steps: [step('s1', 'implement', ['R']), step('s2', 'implement', ['B'])] }
     expect(planProblems(ran, tickets, { frozen: 1, held: ['R'] })).toEqual([])
-    // Placed in a step the run still walks: it may run there, so the order is checked as ever.
-    expect(planProblems(ran, tickets, { held: ['R'] })[0]!.message).toContain('merge step between')
-    expect(planProblems({ steps: [step('s1', 'implement', ['R', 'B'])] }, tickets, { held: ['R'] })[0]!.message).toContain('same step')
+    // In a step the run still walks: B is set aside behind it, whatever their order (TICK-2147) — held, or the order counts as ever.
+    const late: RunPlan = { steps: [step('s1', 'implement', ['B']), step('s2', 'merge'), step('s3', 'implement', ['R'])] }
+    const same: RunPlan = { steps: [step('s1', 'implement', ['R', 'B'])] }
+    for (const [p, refusal] of [[ran, 'merge step between'], [same, 'same step'], [late, 'runs later']] as const) {
+      expect(planProblems(p, tickets, { held: ['R'] })).toEqual([])
+      expect(planProblems(p, tickets)[0]!.message).toContain(refusal)
+    }
+  })
+
+  it('records held work of a step still to come only when that step is too late for a ticket it blocks (TICK-2147)', () => {
+    const b = t('B', { blockers: ['R', 'H'], blockedBy: ['R'] })
+    const recorded = (steps: RunPlan['steps'], tickets = [human('H'), r, b]) => heldWork({ plan: { steps }, cursor: 0, aside: {} }, { tickets })
+    const [inR, inB, m] = [step('r', 'implement', ['R']), step('b', 'implement', ['B']), step('m', 'merge')]
+    expect(recorded([inB, m, inR])).toEqual({ R: ['H'] })
+    expect(recorded([step('rb', 'implement', ['R', 'B'])])).toEqual({ R: ['H'] })
+    expect(recorded([inR, inB])).toEqual({ R: ['H'] })
+    // In time: its own step sets it aside, or runs it when the answer is early.
+    expect(recorded([inR, m, inB])).toEqual({})
+    // What it blocks is finished, or its answer is in already: nothing to hold.
+    expect(recorded([inB, m, inR], [human('H'), r, done('B', { blockedBy: ['R'] })])).toEqual({})
+    expect(recorded([inB, m, inR], [done('H'), t('R'), t('B', { blockers: ['R'], blockedBy: ['R'] })])).toEqual({})
   })
 })
 

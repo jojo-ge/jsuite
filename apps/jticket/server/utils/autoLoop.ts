@@ -490,9 +490,10 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       return
 
     case 'setAside':
-      // Work that waits behind an open HITL ticket, in no step still to come:
-      // the run's to take up after its last step (heldWork) — and set-aside
-      // tickets since finished are dropped (`settled`). Nothing else moves.
+      // Work that waits behind an open HITL ticket, in no step still to come or
+      // in one too late for what it blocks: the run's to finish (heldWork) —
+      // and set-aside tickets since finished are dropped (`settled`). Nothing
+      // else moves.
       updateAuto(projectId, (auto) => {
         auto.aside = withAside(auto.aside, step.tickets, step.settled)
       })
@@ -2361,6 +2362,11 @@ export function releaseReviewFindings(store: Store, project: Project): string[] 
   return released
 }
 
+/** What a plan run has set aside, with what waits for the operator as the board stands now (heldWork). */
+function withHeldWork(store: Store, project: Project, auto: AutoLoop): AsideRecord {
+  return withAside(auto.aside, heldWork(auto, storeWorld(store, project)))
+}
+
 export function setAutoMode(
   store: Store,
   project: Project,
@@ -2396,7 +2402,7 @@ export function setAutoMode(
     if (patch.plan && patch.resumeAt) {
       auto = { ...auto, cursor: patch.resumeAt.cursor, planLog: [...patch.resumeAt.planLog], checkpoints: { ...patch.resumeAt.checkpoints }, lastSliceDoc: patch.resumeAt.lastSliceDoc, ungated: [...(patch.resumeAt.ungated ?? [])], aside: { ...(patch.resumeAt.aside ?? {}) } }
       // The work the plan's check took as held (heldAtResume) is the run's from here, whenever the answer comes.
-      auto.aside = withAside(auto.aside, heldWork(auto, storeWorld(store, project)))
+      auto.aside = withHeldWork(store, project, auto)
     }
     // How this run dispatches — fixed while it runs, remembered for the next.
     if (patch.orchestration) auto.orchestration = coerceOrchestration(patch.orchestration) ?? auto.orchestration
@@ -2406,6 +2412,8 @@ export function setAutoMode(
     // no loop to answer to they'd keep a Fable session going for nothing.
     void closeOrchestratorPanes(orchestratorPanes(auto))
     dropRefusedSlot(store, project)
+    // What waits for the operator now goes into the resume point: the answer may come while the run is off.
+    if (auto.plan) auto = { ...auto, aside: withHeldWork(store, project, auto) }
     auto = { ...newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at, hitl: hitlLeftOpen(store, project) } }
   }
   if (patch.continueGate && auto.enabled && auto.phase === 'gate') auto = { ...auto, gatePassed: true }

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { newAutoLoop, type AutoLoop, type PlanStepRecord } from '../app/utils/autoLoop'
 import { DEFAULT_DISPATCH, newPlanStep, type PlanStep, type RunPlan, type TicketPrediction } from '../app/utils/runPlan'
 import { asideView } from '../app/utils/setAside'
-import { asideTicketText, minutesBetween, minutesText, planRunState, queueMinutes, runSetupView, type RunSetupInput, type RunSetupTicketInput } from '../app/utils/runSetupView'
+import { asideTicketText, minutesBetween, minutesText, planRunState, runHolds, queueMinutes, runSetupView, type RunSetupInput, type RunSetupTicketInput } from '../app/utils/runSetupView'
 
 const AT = '2026-11-28T10:00:00.000Z'
 const NOW = new Date('2026-11-28T10:30:00.000Z').getTime()
@@ -293,7 +293,7 @@ describe('the work a plan set aside behind a HITL ticket (TICK-2079)', () => {
     // One step holds both: the HITL ticket T-8 and T-9, which it blocks.
     const pl = plan({ kind: 'implement', tickets: ['T-8', 'T-9'] }, { kind: 'merge' })
     const auto = running(pl, { cursor: 1, phase: 'idle', aside: { 'T-8': [], 'T-9': ['T-8'] }, planLog: [record(pl.steps[0]!)] })
-    const [human, afk] = view(pl, tix(), { auto }).steps[0]!.tickets
+    const [human, afk] = view(pl, tix(), { auto, aside: asideView(auto, hold()) }).steps[0]!.tickets
     expect([human, afk]).toMatchObject([{ key: 'T-8', state: 'aside', hitl: true }, { key: 'T-9', state: 'aside', hitl: false }])
     expect(asideTicketText(human!)).toBe('set aside — yours to work: after its last step the run waits on it while AFK work is blocked by it')
     expect(asideTicketText(afk!)).toBe('set aside — runs after the last step, once what it waits behind is done')
@@ -303,6 +303,19 @@ describe('the work a plan set aside behind a HITL ticket (TICK-2079)', () => {
     const tab = readFileSync(join(__dirname, '../app/components/RunSetup.vue'), 'utf8')
     expect(tab.match(/ticketStateText\(t\)/g)).toHaveLength(2)
     expect(tab).toContain("t.state === 'aside' ? asideTicketText(t, pausedOnly(t.key))")
+  })
+
+  it('a recorded ticket whose own step will run it, its answer in, reads as that step\'s work (TICK-2147)', () => {
+    // T-9 comes too late for T-2, which it blocks: recorded, though a step still to come runs it.
+    const pl = plan({ kind: 'implement', tickets: ['T-2'] }, { kind: 'merge' }, { kind: 'implement', tickets: ['T-9'] })
+    const auto = running(pl, { cursor: 0, phase: 'idle', aside: { 'T-9': ['T-8'] } })
+    const at = (h: 'todo' | 'done') => view(pl, tix(h), { auto, aside: asideView(auto, hold(h)) })
+    expect(at('todo').steps[2]!.tickets[0]).toMatchObject({ key: 'T-9', state: 'aside' })
+    expect(at('done').steps[2]!.tickets[0]).toMatchObject({ key: 'T-9', state: 'todo' })
+    expect(at('done').aside).toBeNull()
+    // What the graph draws in no wrong order: the work the run holds, walking or stopped.
+    expect(runHolds(auto, planRunState(auto, pl), hold('done'))).toEqual(['T-9'])
+    expect(runHolds(null, planRunState(null, pl), hold())).toEqual([])
   })
 
   it('past the last step: waiting on the HITL ticket, then running what the answer freed', () => {

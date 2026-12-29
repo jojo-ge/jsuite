@@ -111,6 +111,13 @@ describe('layoutRunPlan — a horizontal pipeline', () => {
     expect(two.tickets.filter((t) => t.group === null).every((t) => t.queued)).toBe(true)
   })
 
+  it('draws no wrong order for a blocker the run already holds (TICK-2147)', () => {
+    const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge'), s('s3', 'implement', { tickets: ['T-2'] }))
+    const tickets = info(['T-1', 'T-2'], { 'T-1': { blockedBy: ['T-2'] } })
+    expect(layoutRunPlan(p, tickets, run).blockers).toMatchObject([{ from: 'T-2', to: 'T-1', ok: false }])
+    expect(layoutRunPlan(p, tickets, run, 'full', ['T-2']).blockers).toMatchObject([{ from: 'T-2', to: 'T-1', ok: true }])
+  })
+
   it('a ticket the project lacks is drawn as unknown', () => {
     const l = layoutRunPlan(plan(s('s1', 'implement', { tickets: ['T-9'] })), {}, run)
     expect(l.tickets[0]).toMatchObject({ key: 'T-9', unknown: true, title: '(unknown ticket)' })

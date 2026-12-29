@@ -625,12 +625,14 @@ plan?, continue?}`:
   matched to the stopped run's by id and content (`resumePlanRun`): the leading
   run of unchanged finished steps stay done, the run continues at the next;
   only the steps from there on are validated (`frozen`), and an open blocker
-  in `aside`, or that is or waits behind an open HITL ticket, is not a problem. A run stopped past
+  in `aside`, or that is or waits behind an open HITL ticket, is not a problem,
+  wherever the plan has it: the ticket it blocks starts once it has landed.
+  A run stopped past
   its last step with set-aside work left continues there: it waits for the
   answer, runs what it frees, and ends (`resumeHasWork`). 409 with nothing to
   continue, or when every step already ran and nothing was set aside.
 - `continue: true` — pass the gate step in progress (409 when auto is off).
-- `enabled: false` — stop; "Stop at the end of next loop" sets `stopRequested`.
+- `enabled: false` — stop, a plan's held work recorded in `resume.aside` first; "Stop at the end of next loop" sets `stopRequested`.
 
 Each loop: dispatch the AFK frontier on Opus 5.6 high, each ticket in its own
 session, at most 4 at once (`STEP_SESSIONS_MAX` — the rest queue in key order

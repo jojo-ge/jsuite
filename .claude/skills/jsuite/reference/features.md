@@ -349,8 +349,11 @@ the PRs that exist, a review reads what landed, the operator's gate holds — a
 later step's ticket that a set-aside ticket blocks is set aside too, and a
 step with nothing left to start is skipped with a reason naming the HITL
 ticket. Held AFK work no step still to come holds (left out of the plan, or
-filed before the run) is set aside between steps. An early answer stops
-nothing: the freed work waits for the end of the plan. Past the last step the
+filed before the run) is set aside between steps, and so is held work whose
+own step comes too late for a ticket it blocks (a later step, the same one, or
+no merge between): the ticket it blocks waits until it has landed. An early
+answer stops nothing: the freed work waits for the end of the plan, unless a
+step still to come holds it and runs it there. Past the last step the
 run waits only while an open HITL ticket holds AFK work (pause
 `waiting-human`, the ticket's **Launch** button); after the answer it runs
 what was freed in rounds of their own (`auto.takenUp`; a light merge, the
@@ -375,7 +378,9 @@ saved plan up at that step (matched by step id, so edits since are allowed
 for), keeps the finished steps' records and checkpoints, and validates only
 the steps from there on — finished tickets in a step are never a problem,
 they're skipped, nor is an open blocker the stopped run had set aside or one
-that is or waits behind an open HITL ticket (`heldAtResume`). **Build with Fable** = `POST …/run-plan/build` (`DELETE` cancels):
+that is or waits behind an open HITL ticket, wherever the plan has it
+(`heldAtResume`): the ticket it blocks starts once it has landed. Turning a
+run off records held work too, so the answer may come while it is off. **Build with Fable** = `POST …/run-plan/build` (`DELETE` cancels):
 one Fable 5.2 high `/jrunplan` session (prompt kind `runplan:build`) PUTs the
 plan until `problems` is `[]` and reports via `…/run-plan/built`. When the
 project holds a second capability with a named reason to be a build of its

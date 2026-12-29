@@ -78,6 +78,12 @@ export function setupProblems(plan: RunPlan, run: Pick<PlanRunState, 'frozen' | 
   return planProblems(plan, tickets, { frozen: run.frozen, held: run.canResume ? heldAtResume(run.resumeStart!.aside, ruleTickets) : [] })
 }
 
+/** The open work the run holds — walking the plan, or stopped with something to continue: a ticket it blocks waits behind it wherever the plan has it, so the graph draws no wrong order there. */
+export function runHolds(auto: AutoLoop | null | undefined, run: Pick<PlanRunState, 'planRunning' | 'canResume' | 'resumeStart'>, ruleTickets: readonly HoldTicket[]): string[] {
+  const aside = run.planRunning ? auto!.aside : run.canResume ? run.resumeStart!.aside : null
+  return aside ? heldAtResume(aside, ruleTickets) : []
+}
+
 // ── The view ────────────────────────────────────────────────────────────────
 
 export type RunSetupStepState = 'done' | 'skipped' | 'running' | 'paused' | 'you' | 'next' | 'resume' | 'todo'
@@ -321,8 +327,8 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
   const run = planRunState(auto, plan)
   const { planRunning, canResume, cursor, pastLast } = run
   const byKey = new Map(tickets.map((t) => [t.key, t]))
-  // What the run set aside: its own record while it runs, the stopped run's for Continue plan.
-  const asideRecord = planRunning ? auto!.aside : canResume ? run.resumeStart!.aside : {}
+  // What the run takes up after its last step: its own record while it runs, the stopped run's for Continue plan.
+  const setAside = planRunning || canResume ? (input.aside?.left ?? []) : []
   const you = planRunning ? (wait?.tickets ?? []) : []
   const ranges = reviewRanges(plan)
   const iso = new Date(now).toISOString()
@@ -374,7 +380,7 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
       else if (here && you.includes(key)) tState = 'you'
       else if (active && auto!.phase === 'implementing') tState = auto!.watch[key]?.stoppedSince ? 'stalled' : auto!.dispatched[key] || ticket?.status === 'in_progress' ? 'running' : hitl ? 'todo' : 'queued'
       else if (ticket?.status === 'in_progress') tState = 'running'
-      else if (key in asideRecord) tState = 'aside'
+      else if (setAside.includes(key)) tState = 'aside'
       return {
         key,
         title: ticket?.title ?? '(unknown ticket)',
