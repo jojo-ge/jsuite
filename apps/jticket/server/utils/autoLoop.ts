@@ -1465,7 +1465,7 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
   const owed = ungated.length
     ? `Earlier merges of this run landed ${ungated.join(', ')} with only a light check (or only the suites that had failed), so this is the first full run over ${ungated.length === 1 ? 'it' : 'them'} too: a failure may come from ${ungated.length === 1 ? 'that PR' : 'those PRs'}${check.gateSweep ? '' : ' as well as the ones you just merged'}. `
     : ''
-  const blame = check.gateSweep ? (ungated.length ? `the PRs (${ungated.join(', ')})` : 'the PRs this run merged') : ungated.length ? `the PRs (the ones you just merged, or ${ungated.join(', ')})` : 'the PRs you just merged'
+  const blame = check.gateSweep ? (ungated.length ? `the PRs (${ungated.join(', ')})` : 'the PRs merged since the last full gate') : ungated.length ? `the PRs (the ones you just merged, or ${ungated.join(', ')})` : 'the PRs you just merged'
   return (
     `${check.gateSweep ? 'Check the tip, once' : 'Then check the merged tip, once: after the last merge'}, run the codebase's full pre-PR gate on the integration branch — the way its docs and worktree guide say to (its verification sweep, or its check and test commands), in a worktree of that branch, never in a checkout that is on another branch. The tickets ran only the checks their own change needed, so this is the one full run: wait for it to finish, however long it queues. ${SWEEP_WAIT}` +
     owed +
@@ -1494,8 +1494,9 @@ export function recordMergeReport(project: Project, raw: unknown, tip: string | 
   const out = auto?.tipGate?.sweepOut ?? ''
   if (auto && !sweeping && out && (said ? said === out : !auto.enabled)) {
     const report = coerceMergeReport(raw) ?? { unmerged: [] }
-    if (report.verify) report.verify.scope = auto.tipGate!.sweepOutLevel || 'full'
-    auto.tipGate = tipGateAfter(auto.tipGate, report, tip, now())
+    const level = auto.tipGate!.sweepOutLevel || 'full'
+    if (report.verify) report.verify.scope = level
+    auto.tipGate = tipGateAfter(auto.tipGate, report, tip, now(), level)
     project.updatedAt = auto.tipGate.at
     return auto
   }
@@ -1514,7 +1515,7 @@ export function recordMergeReport(project: Project, raw: unknown, tip: string | 
   const level = auto.mergeVerify || 'full'
   if (auto.mergeReport.verify) auto.mergeReport.verify.scope = level
   auto.ungated = ungatedAfter(auto, level, auto.mergeReport, ceiling)
-  auto.tipGate = tipGateAfter(auto.tipGate, auto.mergeReport, tip, auto.mergeReportedAt)
+  auto.tipGate = tipGateAfter(auto.tipGate, auto.mergeReport, tip, auto.mergeReportedAt, level)
   auto.resweep = false
   resumeStalled(auto)
   project.updatedAt = auto.mergeReportedAt

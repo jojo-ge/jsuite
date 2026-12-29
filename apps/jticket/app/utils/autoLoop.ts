@@ -119,7 +119,9 @@
 // that ends between steps (a stop, or past its last step) on a tip still
 // owed the gate — once, from idle, without moving the cursor (`endSweep`) —
 // so every tip a plan ships had one full sweep, and the push reads that
-// (shipBlocker). When the review is the plan's last step, its gate waits for
+// (shipBlocker). The debt is the branch's: a run turned off before its full
+// sweep leaves it to the next one, whatever the tip has moved to since
+// (`tipGate.owed`). When the review is the plan's last step, its gate waits for
 // the run's end (gateWaitsForRunEnd): the final review starts first and
 // carries it, so its fix merge is the one full sweep — or, merging nothing, it
 // runs the gate sweep at its own end (loopOwesGate). A red light check is
@@ -830,6 +832,14 @@ export interface TipGate {
   summary: string
   /** Red: the suites or checks that failed — what a 'failed' sweep after the fix runs again. */
   failed: string[]
+  /**
+   * PRs landed on the branch under a light or failed-suites check, or none, and
+   * no full sweep has run since. The branch's debt, not this tip's: it stands when the
+   * tip moves outside a sweep (a sync, a commit or merge by hand) and from run
+   * to run, until a full sweep runs — what the next run reads once the one that
+   * landed them, and its `ungated`, is gone.
+   */
+  owed: boolean
   at: string
   /**
    * When a merge sweep went out that has not reported back ('' = none): it may
@@ -855,17 +865,25 @@ export function coerceTipGate(raw: any): TipGate | null {
   const status = raw.status === 'green' || raw.status === 'red' || raw.status === 'skipped' ? raw.status : 'none'
   const out = str(raw.sweepOut)
   const level = out && (raw.sweepOutLevel === 'light' || raw.sweepOutLevel === 'full' || raw.sweepOutLevel === 'failed') ? raw.sweepOutLevel : ''
-  return { tip: str(raw.tip), status, scope: coerceSweepLevel(raw.scope), summary: str(raw.summary), failed: strs(raw.failed), at: raw.at, sweepOut: out, sweepOutTip: out ? str(raw.sweepOutTip) : '', sweepOutLevel: level }
+  const scope = coerceSweepLevel(raw.scope)
+  // Stored before the debt was: a check narrower than full left one.
+  const owed = typeof raw.owed === 'boolean' ? raw.owed : scope !== 'full'
+  return { tip: str(raw.tip), status, scope, summary: str(raw.summary), failed: strs(raw.failed), owed, at: raw.at, sweepOut: out, sweepOutTip: out ? str(raw.sweepOutTip) : '', sweepOutLevel: level }
 }
 
 /**
  * A merge sweep went out at `at`, from the integration tip `tip` ('' = it
  * could not be read), asked to check at `level`: the tip's gate stands as it
- * was, marked unchecked until the sweep reports.
+ * was, marked unchecked until the sweep reports. One that never reported and
+ * moved the tip is forgotten here, but not what it landed: that is owed.
  */
 export function sweepOutGate(prev: TipGate | null, at: string, tip = '', level: SweepLevel | '' = ''): TipGate {
-  return { ...(prev ?? { tip: '', status: 'none', scope: 'full', summary: '', failed: [], at }), sweepOut: at, sweepOutTip: tip, sweepOutLevel: level }
+  const owed = !!prev?.owed || (!!prev?.sweepOut && !sweepOutUnmoved(prev, tip))
+  return { ...(prev ?? { tip: '', status: 'none', scope: 'full', summary: '', failed: [], at }), owed, sweepOut: at, sweepOutTip: tip, sweepOutLevel: level }
 }
+
+/** The sweep out is still on the tip it went out from: it has moved nothing. Unread, either way, is not known to be. */
+const sweepOutUnmoved = (gate: TipGate, tip: string | null) => !!gate.sweepOutTip && !!tip && gate.sweepOutTip === tip
 
 /** No sweep out: what a report leaves on the tip's gate. */
 const SWEEP_IN = { sweepOut: '', sweepOutTip: '', sweepOutLevel: '' } as const
@@ -875,12 +893,20 @@ const SWEEP_IN = { sweepOut: '', sweepOutTip: '', sweepOutLevel: '' } as const
  * made on. A sweep that ran no check (skipped, or none) on a tip already seen
  * green leaves it green — nothing landed since for it to check — and a green
  * narrower check on a tip a full sweep already passed leaves that full pass.
+ * `level` is what the sweep was asked to run, and settles what the branch owes
+ * (`owed`): a narrower one leaves it owing the full gate, a full one that ran
+ * (green or red) clears that, and a full one that could not run leaves it as it
+ * was, or owing when it moved the tip — what it landed had no gate at all. A
+ * codebase capped at light checks owes none: its readers say so (tipOwesGate,
+ * shipBlocker), not this.
  */
-export function tipGateAfter(prev: TipGate | null, report: AutoMergeReport, tip: string | null, at: string): TipGate {
+export function tipGateAfter(prev: TipGate | null, report: AutoMergeReport, tip: string | null, at: string, level: SweepLevel): TipGate {
   const v = report.verify
-  const next: TipGate = { tip: tip ?? '', status: v?.status ?? 'none', scope: v?.scope ?? 'full', summary: v?.summary ?? '', failed: v?.failed ?? [], at, ...SWEEP_IN }
+  const unchecked = !v || v.status === 'skipped'
+  const landed = !!prev?.sweepOutTip && !!tip && prev.sweepOutTip !== tip
+  const owed = level !== 'full' || (unchecked && (!!prev?.owed || landed))
+  const next: TipGate = { tip: tip ?? '', status: v?.status ?? 'none', scope: v?.scope ?? 'full', summary: v?.summary ?? '', failed: v?.failed ?? [], owed, at, ...SWEEP_IN }
   const sameTip = !!next.tip && prev?.tip === next.tip && prev.status === 'green'
-  const unchecked = next.status === 'skipped' || next.status === 'none'
   const narrower = next.status === 'green' && next.scope !== 'full' && prev?.scope === 'full'
   return sameTip && (unchecked || narrower) ? { ...prev!, ...SWEEP_IN } : next
 }
@@ -892,20 +918,22 @@ export function tipGateAfter(prev: TipGate | null, report: AutoMergeReport, tip:
  * light or failed-suites check only — so the roll-up PR would carry a tip
  * nobody saw pass the whole gate. null = push. A sweep that never reported
  * holds only a tip it may have moved: on the tip it went out from, the report
- * before it is read as usual (`sweepOutTip`). No sweep ever, or a report
- * made on another commit (the tip moved since by hand, or a sync), holds
- * nothing: there is no report of this tip's to be red.
+ * before it is read as usual (`sweepOutTip`). No sweep ever holds nothing. A
+ * report made on another commit (the tip moved since by hand, or a sync) says
+ * nothing of this tip, so it holds only for the full gate the branch still
+ * owes (`owed`): the PRs landed under a light check are in the moved tip too.
  */
 export function shipBlocker(gate: TipGate | null, tip: string | null, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): string | null {
   if (!gate) return null
   // A sweep still on the tip it went out from moved nothing: the report above stands for that tip.
-  const unmoved = !!gate.sweepOutTip && !!tip && gate.sweepOutTip === tip
-  if (gate.sweepOut && !unmoved) {
+  if (gate.sweepOut && !sweepOutUnmoved(gate, tip)) {
     return `a merge sweep went out at ${gate.sweepOut} and never reported its tip check, and the tip has moved since — the next merge sweep's report clears this, or the Pull requests tab pushes it anyway`
   }
   // A codebase capped at light checks has no fuller gate: green on any check it ran is its gate.
   if (gate.status === 'green' && (gate.scope === 'full' || ceiling === 'light')) return null
-  if (gate.tip && tip && gate.tip !== tip) return null
+  if (gate.tip && tip && gate.tip !== tip) {
+    return gate.owed && ceiling !== 'light' ? 'the integration branch holds PRs merged with no full gate run on it since (the tip has moved since its last merge check)' : null
+  }
   const said = gate.summary ? ` (${gate.summary})` : ''
   const what =
     gate.status === 'green'
@@ -1113,7 +1141,7 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     runStartedAt: prev?.enabled && prev.runStartedAt ? prev.runStartedAt : at,
     strays: prev?.enabled ? prev.strays : [],
     strayRound: false,
-    // Carried step to step like lastSliceDoc (not one of stepFields), never run to run.
+    // Carried step to step like lastSliceDoc (not one of stepFields), never run to run: that the gate is owed at all is the branch's (tipGate.owed).
     ungated: [],
     reviewRequestedAt: '',
     reviewKey: null,
@@ -1484,17 +1512,18 @@ type GateWorld = Pick<Partial<AutoWorld>, 'tip' | 'verifyCeiling'>
 
 /**
  * Whether the integration tip is still owed the full gate: PRs landed under a
- * light or failed-suites check with no full sweep since (`ungated`), or the
- * tip's own last check (`tipGate`) is a green one narrower than full. The
- * second is what a run turned off after its light merge leaves the next one:
- * `ungated` is the run's, the tip's gate is the branch's, and shipBlocker
- * would refuse the push for it. Never a tip a full sweep already passed, nor
+ * light or failed-suites check with no full sweep since — the run's own
+ * (`ungated`), or an earlier run's (`tipGate.owed`). The second is what a run
+ * turned off after its light merge leaves the next one, wherever the tip has
+ * moved meanwhile: `ungated` is the run's, the tip's gate is the branch's, and
+ * shipBlocker refuses the push for it. Never a tip a full sweep already passed, nor
  * in a codebase capped at light checks, which has no fuller gate to owe.
  */
 function tipOwesGate(state: Pick<AutoLoop, 'ungated' | 'tipGate'>, { tip, verifyCeiling }: GateWorld): boolean {
   if (verifyCeiling === 'light') return false
-  const passed = tip && state.tipGate?.tip === tip && state.tipGate.status === 'green' ? state.tipGate.scope : null
-  return passed !== 'full' && (state.ungated.length > 0 || passed !== null)
+  const gate = state.tipGate
+  const passed = !!tip && gate?.tip === tip && gate.status === 'green' && gate.scope === 'full'
+  return !passed && (state.ungated.length > 0 || !!gate?.owed)
 }
 
 /**
@@ -1765,8 +1794,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // …and a tip an earlier run left with only a light check has had its full gate (a review project never pushes).
       const owed: AutoStep | null = !world.reviewProject && loopOwesGate(state, world) ? { kind: 'gateSweep', end: true } : null
       if (!open.length) return finalReviewStep(state, world) ?? owed ?? (world.tickets.length && !world.reviewProject ? { kind: 'enterReport' } : { kind: 'complete' })
-      // Between loops: nothing is in flight, so a stop takes effect now.
-      if (state.stopRequested) return { kind: 'turnOff' }
+      // Between loops: nothing is in flight, so a stop takes effect now — on a tip that has had its full gate, as a plan's does (planIdleStep).
+      if (state.stopRequested) return owed ?? { kind: 'turnOff' }
       if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
       const picked = (t: AutoWorldTicket) => !state.only.length || state.only.includes(t.key)
       const afk = world.tickets.filter((t) => t.frontier && !t.hitl && picked(t)).map((t) => t.key).sort(byKey)

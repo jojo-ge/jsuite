@@ -252,8 +252,8 @@ AFK ticket) is reviewed whole first — the integration branch against its
 base (the slice base for a stacked build), architecture pass first, then 2
 reviewers; its AFK findings are fixed and merged, a HITL finding stays open
 and holds nothing — and only then does the run end and push (it pushes
-nothing while the tip's last merge report is not green, or a sweep never
-reported: `shipBlocker`, journal `ship-refused`). A one-loop
+nothing while the tip's last merge report is not green, a sweep never
+reported, or the branch owes a full gate (`tipGate.owed`): `shipBlocker`, journal `ship-refused`). A one-loop
 run, a run asked to stop and a PR review project end without it. Kept on
 `project.auto.finalReview`; `project.auto.final` is set while it runs.
 With nothing open left, a last Opus 5.6 session writes the ≤500-word

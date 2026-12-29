@@ -196,8 +196,9 @@ function expectOneFullSweepOnTheShippedTip() {
   expect(sim.shipped).toEqual([{ tip: full[0]!.tip, blocker: null }])
 }
 
-/** Turned off by hand where it is, then the jButton: a fresh run over the same branch. */
-function offThenJButton(id: string) {
+/** Turned off by hand where it is, then the jButton: a fresh run over the same branch — `moved`: its tip moved in between, outside a sweep. */
+function offThenJButton(id: string, { moved = false } = {}) {
+  if (moved) sim.tip += 1
   edit((store) => {
     const p = store.projects[0]!
     p.auto = { ...newAutoLoop(AT, { ...p.auto!, enabled: false }), enabled: true }
@@ -224,6 +225,39 @@ describe('a run turned off after its light merge leaves the gate to the next one
     expect(await walk(id)).toEqual(['light', 'full'])
     expect(sim.sweeps.at(-1)).toMatchObject({ gate: true, prs: [] })
     expectOneFullSweepOnTheShippedTip()
+  })
+
+  // TICK-2138: a sync, a commit or a PR merged by hand moves the tip off the one the light check was made on.
+  it('a plan turned off in its final review, and the tip moved since: the gate still runs before it ships', async () => {
+    const id = seed({ steps: [implement('T-1'), merge()] }, ['T-1'])
+    await walk(id, (a) => !!a.final)
+    offThenJButton(id, { moved: true })
+    expect(await walk(id)).toEqual(['light', 'full'])
+    expect(sim.sweeps.at(-1)!.tip).toBe('sha-2')
+    expectOneFullSweepOnTheShippedTip()
+  })
+
+  it('a plain loop turned off in its review, and the tip moved since: the same', async () => {
+    sim.base = null
+    const id = seed(null, ['T-1'])
+    await walk(id, (a) => a.phase === 'reviewing' && light())
+    offThenJButton(id, { moved: true })
+    expect(await walk(id)).toEqual(['light', 'full'])
+    expect(sim.sweeps.at(-1)).toMatchObject({ gate: true, prs: [], tip: 'sha-2' })
+    expectOneFullSweepOnTheShippedTip()
+  })
+
+  it('…and when that gate cannot run, it is tried once and the push is refused — again after the tip moves again', async () => {
+    sim.base = null
+    sim.noGate = true
+    const id = seed(null, ['T-1'])
+    await walk(id, (a) => a.phase === 'reviewing' && light())
+    offThenJButton(id, { moved: true })
+    expect(await walk(id)).toEqual(['light', 'full'])
+    expect(auto(id)).toMatchObject({ enabled: false, tipGate: { status: 'skipped', owed: true } })
+    expect(sim.shipped).toEqual([{ tip: 'sha-2', blocker: expect.stringContaining('skipped') }])
+    sim.tip += 1
+    expect(shipBlocker(auto(id).tipGate, tipSha())).toContain('no full gate run on it since')
   })
 })
 

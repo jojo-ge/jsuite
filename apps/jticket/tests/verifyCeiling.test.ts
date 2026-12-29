@@ -40,7 +40,7 @@ const report = (status: 'green' | 'red' | 'skipped', scope: 'full' | 'light' | '
   unmerged: [],
   verify: { status, scope, summary: '', tickets: [], failed: [] },
 })
-const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'green', scope: 'light', summary: '', failed: [], at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '', ...patch })
+const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'green', scope: 'light', summary: '', failed: [], owed: true, at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '', ...patch })
 
 let recordMergeReport: typeof import('../server/utils/autoLoop').recordMergeReport
 let autoTicketInstruction: typeof import('../server/utils/autoLoop').autoTicketInstruction

@@ -102,8 +102,8 @@ const phaseText = computed(() => {
   }
   if ((a.phase === 'merging' || a.phase === 'merging-fixes' || a.phase === 'arch-merging') && a.mergeDispatchedAt && !a.mergeReportedAt) {
     const n = a.prs.length
-    if (a.gateSweep && a.endSweep && !a.plan && !a.final) return "Gate sweep on Sonnet 5.6 high — the loop's merge ran only a light check and its review left nothing to merge, so the codebase's full gate runs once on the tip before the loop ends."
-    if (a.gateSweep && a.endSweep) return "Gate sweep on Sonnet 5.6 high — the run ends on a tip only a light check passed, so the codebase's full gate runs once on it before the run ships; the run ends when the sweep reports back."
+    if (a.gateSweep && a.endSweep && !a.plan && !a.final) return "Gate sweep on Sonnet 5.6 high — PRs landed on the branch with no full gate run since, and nothing is left to merge, so the codebase's full gate runs once on the tip before the loop ends."
+    if (a.gateSweep && a.endSweep) return "Gate sweep on Sonnet 5.6 high — the run ends on a branch with PRs landed and no full gate run since, so the codebase's full gate runs once on it before the run ships; the run ends when the sweep reports back."
     if (a.gateSweep) return "Gate sweep on Sonnet 5.6 high — the review filed nothing to fix, so the codebase's full gate runs once on the reviewed tip before the run ships; moves on when the sweep reports back."
     const check =
       a.mergeVerify === 'light'

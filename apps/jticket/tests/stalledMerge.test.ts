@@ -164,7 +164,7 @@ describe('a resume with no merge report reruns the merge step', () => {
 })
 
 describe('the run does not ship while the tip\'s last merge report is not green', () => {
-  const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '', ...patch })
+  const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], owed: false, at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '', ...patch })
 
   it('shipBlocker: red, skipped or no check on this tip holds the push; green, another tip or no report does not', () => {
     expect(shipBlocker(gate(), 'sha-tip')).toBe("the integration tip's last merge check is red (unit: 2 failed)")
@@ -185,7 +185,7 @@ describe('the run does not ship while the tip\'s last merge report is not green'
     expect(shipBlocker(out, 'sha-after-the-sweep-merged')).toBe(`a merge sweep went out at ${iso(5)} and never reported its tip check, and the tip has moved since — the next merge sweep's report clears this, or the Pull requests tab pushes it anyway`)
     expect(shipBlocker(sweepOutGate(null, iso(5)), null)).toContain('never reported')
     // Its report settles it.
-    const settled = tipGateAfter(out, { unmerged: [], verify: { status: 'green', scope: 'full', summary: 'gate', tickets: [], failed: [] } }, 'sha-after-the-sweep-merged', iso(50))
+    const settled = tipGateAfter(out, { unmerged: [], verify: { status: 'green', scope: 'full', summary: 'gate', tickets: [], failed: [] } }, 'sha-after-the-sweep-merged', iso(50), 'full')
     expect(settled.sweepOut).toBe('')
     expect(shipBlocker(settled, 'sha-after-the-sweep-merged')).toBeNull()
   })
@@ -232,17 +232,17 @@ describe('the run does not ship while the tip\'s last merge report is not green'
   it('a sweep that ran no check on a tip already seen green leaves it green; on a new tip, or after red, it holds', () => {
     const green = gate({ status: 'green', summary: 'gate' })
     const skipped = { unmerged: [], verify: { status: 'skipped' as const, scope: 'full' as const, summary: 'nothing merged', tickets: [], failed: [] } }
-    expect(tipGateAfter(green, skipped, 'sha-tip', iso(9))).toMatchObject({ status: 'green', summary: 'gate', sweepOut: '' })
-    expect(tipGateAfter(green, { unmerged: [] }, 'sha-tip', iso(9))).toMatchObject({ status: 'green' })
-    expect(tipGateAfter(green, skipped, 'sha-new', iso(9))).toMatchObject({ status: 'skipped', tip: 'sha-new' })
-    expect(tipGateAfter(gate(), skipped, 'sha-tip', iso(9))).toMatchObject({ status: 'skipped' })
-    expect(tipGateAfter(green, { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'e2e', tickets: ['T-9'], failed: ['e2e'] } }, 'sha-tip', iso(9))).toMatchObject({ status: 'red' })
+    expect(tipGateAfter(green, skipped, 'sha-tip', iso(9), 'full')).toMatchObject({ status: 'green', summary: 'gate', sweepOut: '' })
+    expect(tipGateAfter(green, { unmerged: [] }, 'sha-tip', iso(9), 'full')).toMatchObject({ status: 'green' })
+    expect(tipGateAfter(green, skipped, 'sha-new', iso(9), 'full')).toMatchObject({ status: 'skipped', tip: 'sha-new' })
+    expect(tipGateAfter(gate(), skipped, 'sha-tip', iso(9), 'full')).toMatchObject({ status: 'skipped' })
+    expect(tipGateAfter(green, { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'e2e', tickets: ['T-9'], failed: ['e2e'] } }, 'sha-tip', iso(9), 'full')).toMatchObject({ status: 'red' })
   })
 
   it('the merge report is kept as the tip\'s gate — past its phase, and into the next run', () => {
     clock = iso(10)
     const reported = recordMergeReport(project(sweeping()), { unmerged: [], verify: { status: 'red', summary: 'unit: 2 failed', tickets: ['T-9'] } }, 'sha-tip')
-    expect(reported.tipGate).toEqual({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], at: iso(10), sweepOut: '', sweepOutTip: '', sweepOutLevel: '' })
+    expect(reported.tipGate).toEqual({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], owed: false, at: iso(10), sweepOut: '', sweepOutTip: '', sweepOutLevel: '' })
     // A report with no tip check is no check.
     expect(recordMergeReport(project(sweeping()), { unmerged: [] }, 'sha-tip').tipGate).toMatchObject({ status: 'none' })
     // The next run on the same branch starts from it, and it survives the disk.
