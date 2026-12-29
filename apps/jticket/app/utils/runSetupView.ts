@@ -74,7 +74,7 @@ export interface RunSetupTicketInput {
   key: string
   title: string
   status: 'todo' | 'in_progress' | 'done' | 'merged'
-  /** HITL, or paused by hand: the run waits on it and never dispatches it. */
+  /** HITL, or paused by hand: never dispatched. A HITL one holds the run only while AFK work is blocked by it (hitlHold.ts); a paused one holds its step. */
   hitl: boolean
   pickedUpAt: string | null
   completedAt: string | null
@@ -223,6 +223,18 @@ export const RUN_PHASE_WORDS: Record<string, string> = {
   'arch-merging': 'merging architectural fixes',
   gate: 'at the gate',
   idle: 'between steps',
+}
+
+/**
+ * A set-aside ticket, as its line in the step says it. The HITL ticket is set
+ * aside with the work it holds, but the run never runs it: it waits on the human for it.
+ * `pausedOnly`: AFK work paused by hand since (`hitl` too, on this view) — Unpause is its way on.
+ */
+export function asideTicketText(t: Pick<RunSetupTicket, 'hitl'>, pausedOnly = false): string {
+  if (t.hitl && pausedOnly) return 'set aside — paused by hand: once unpaused and free, it runs after the last step'
+  return t.hitl
+    ? 'set aside — yours to work: after its last step the run waits on it while AFK work is blocked by it'
+    : 'set aside — runs after the last step, once what it waits behind is done'
 }
 
 /** The set-aside row's state, in a word or two. */

@@ -868,6 +868,17 @@ describe('planProblems — a closing review', () => {
 })
 
 describe('what a planning session does with HITL tickets and gates', () => {
+  it('/jrunplan and /jorchestrate say a HITL ticket holds a run only while AFK work is blocked by it', () => {
+    const skill = (name: string) => readFileSync(join(__dirname, `../.claude/skills/${name}/SKILL.md`), 'utf8').replace(/\s+/g, ' ')
+    const planning = skill('jrunplan')
+    expect(planning).toContain('The run waits on one only while AFK work is blocked by it: it sets the ticket and that work aside, does every other step, and waits after the last one')
+    expect(planning).toContain('One that blocks no AFK work holds nothing: the run ends with it still open')
+    expect(planning).not.toContain('a step holding one stands still')
+    const orchestrating = skill('jorchestrate')
+    expect(orchestrating).toContain('the run waits on a HITL ticket only while AFK work is blocked by it')
+    expect(orchestrating).not.toContain('the loop waits for them')
+  })
+
   // DOC-415, Decisions 1 and 7: the skill and the sentence a graph's run adds say the same.
   it('/jrunplan and a graph run\'s rider leave a hands-on HITL ticket out, and add no gate', () => {
     const skill = readFileSync(join(__dirname, '../.claude/skills/jrunplan/SKILL.md'), 'utf8').replace(/\s+/g, ' ')

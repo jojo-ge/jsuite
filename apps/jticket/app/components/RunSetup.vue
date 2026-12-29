@@ -70,7 +70,7 @@ import {
 import { SWEEP_LEVEL_LABELS } from '~/utils/autoLoop'
 import { holdTickets } from '~/utils/hitlHold'
 import { asideView } from '~/utils/setAside'
-import { minutesText, planRunState, runSetupView, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
+import { asideTicketText, minutesText, planRunState, runSetupView, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; allTickets: Ticket[] }>()
 // The codebase's cap on every check (Codebase settings → Verification): 'light' makes every merge light.
@@ -141,8 +141,8 @@ const canResume = computed(() => run.value.canResume)
 // re-checked either: Continue skips them, and their tickets have moved on.
 const frozen = computed(() => run.value.frozen)
 const locked = (i: number) => !editable.value || (planRunning.value && i < frozen.value)
-// The running step's HITL tickets: the engine waits on them and never starts
-// them, so the step says it is waiting on the human and launches them.
+// The HITL tickets that hold the run, and the running step's paused ones: the
+// engine waits on them and never starts them, so the step says it is waiting on the human and launches them.
 const { wait: needsYou, rows: humanRows, rowOf: humanRow, unlaunched, herdrUp, herdrDown, launching, launch, focusTab, unpause } = useHitlLauncher(() => props.project, () => props.tickets)
 // Past the last step there is no step to stand at: the run waits there for the answer to what it set aside.
 const pastLast = computed(() => run.value.pastLast)
@@ -273,9 +273,10 @@ const TICKET_STATE: Record<RunSetupTicketState, { icon: string; tone: string; la
   stalled: { icon: 'i-lucide-alarm-clock', tone: 'text-warning', label: 'session stopped — the run checks in with it' },
   queued: { icon: 'i-lucide-list-ordered', tone: 'text-amber-600', label: 'queued' },
   you: { icon: 'i-lucide-hand', tone: 'text-warning', label: 'waiting on you' },
-  aside: { icon: 'i-lucide-corner-down-right', tone: 'text-warning', label: 'set aside — runs after the last step, once the HITL ticket it waits behind is answered' },
+  aside: { icon: 'i-lucide-corner-down-right', tone: 'text-warning', label: 'set aside' },
   todo: { icon: 'i-lucide-circle-dashed', tone: 'text-dimmed', label: 'to do' },
 }
+const ticketStateText = (t: RunSetupTicket) => (t.state === 'aside' ? asideTicketText(t, pausedOnly(t.key)) : TICKET_STATE[t.state].label)
 const MODEL_TONE: Record<PlanModel, string> = {
   fable: 'bg-violet-500/15 text-violet-600 dark:text-violet-300',
   opus: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
@@ -873,13 +874,13 @@ async function resumeRun() {
           <ul class="mt-2 divide-y divide-default rounded-lg border border-default">
             <li v-for="t in sec.tickets" :key="t.key" class="flex gap-3 px-3 py-2.5" :class="t.waits && t.state === 'todo' && 'bg-elevated/30'">
               <span class="flex w-5 shrink-0 flex-col items-center gap-1 pt-0.5">
-                <UTooltip :text="TICKET_STATE[t.state].label"><UIcon :name="TICKET_STATE[t.state].icon" class="size-4" :class="[TICKET_STATE[t.state].tone, t.state === 'running' && 'animate-spin']" /></UTooltip>
+                <UTooltip :text="ticketStateText(t)"><UIcon :name="TICKET_STATE[t.state].icon" class="size-4" :class="[TICKET_STATE[t.state].tone, t.state === 'running' && 'animate-spin']" /></UTooltip>
                 <span v-if="sec.queue" class="text-[10px] tabular-nums" :class="t.waits ? 'text-amber-600' : 'text-dimmed'">{{ t.place }}</span>
               </span>
               <div class="min-w-0 flex-1">
                 <p class="text-sm"><NuxtLink :to="`/tickets/${t.key}`" class="mr-1.5 font-mono text-xs text-muted hover:underline">{{ t.key }}</NuxtLink><span class="font-medium" :class="t.state === 'done' && 'text-muted'">{{ t.title }}</span></p>
                 <p class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
-                  <span :class="TICKET_STATE[t.state].tone">{{ TICKET_STATE[t.state].label }}</span>
+                  <span :class="TICKET_STATE[t.state].tone">{{ ticketStateText(t) }}</span>
                   <span>· {{ ticketTime(t) }}</span>
                   <template v-if="t.prediction"><span>· {{ t.prediction.weight }}</span><span :class="RISK_TONE[t.prediction.risk]">· {{ t.prediction.risk }} risk</span></template>
                   <span v-if="t.waits && t.state !== 'done'" class="text-amber-600">· starts as a session frees</span>

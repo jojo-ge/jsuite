@@ -43,8 +43,9 @@ export interface ResearchPickTicket {
 /**
  * The set a run starts over: every open ticket that is this machine's to run,
  * in key order. HITL, paused, blocked and already-claimed tickets are in it —
- * the run waits for them the way a run plan's implement step does (a HITL one
- * is the operator's to launch, a blocked one starts once it is free) — so
+ * the run waits for every one of them, where a run plan sets a HITL ticket
+ * aside or goes past it (a HITL one is the operator's to launch, a paused one
+ * to unpause, a blocked one starts once it is free) — so
  * "every ticket open at that moment" is exactly what the run ends on.
  */
 export function researchRunPick(tickets: readonly ResearchPickTicket[]): string[] {

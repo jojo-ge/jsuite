@@ -15,8 +15,10 @@
 //               concurrency rule (STEP_SESSIONS_MAX below): the ticket list
 //               is a queue, and own-agent tickets past the free sessions
 //               start as earlier ones finish. A HITL ticket is never
-//               dispatched — the step waits for the human to finish it
-//               only while AFK work is blocked by it (hitlHold.ts)
+//               dispatched, and holds the run only while AFK work is
+//               blocked by it (hitlHold.ts): the run sets both aside, goes
+//               on, and after its last step waits for the human, then runs
+//               the AFK work (setAsideOf). A paused one holds its step
 //   merge       the merge sweep over every open PR the plan's tickets have so
 //               far; skipped when there's none. Its `verify` says how much the
 //               sweep checks on the merged tip: 'full' (the codebase's whole

@@ -21,7 +21,7 @@ import type { ProjectMode, TicketStatus } from '../composables/useTracker'
 export type NoticeCategory = 'started' | 'finished' | 'waiting' | 'claude' | 'run'
 
 export const NOTICE_CATEGORIES: ReadonlyArray<{ key: NoticeCategory; label: string; hint: string }> = [
-  { key: 'waiting', label: 'Waiting on you', hint: 'A run reaches a HITL ticket or a gate, or pauses on something only you can clear.' },
+  { key: 'waiting', label: 'Waiting on you', hint: 'A run waits on a HITL ticket or a gate, or pauses on something only you can clear.' },
   { key: 'claude', label: 'Claude asks a question', hint: 'A session in herdr stops to ask you something, or for a permission. A click takes you to its pane.' },
   { key: 'started', label: 'Ticket started', hint: 'A ticket is picked up — dispatched, claimed, or moved to in progress.' },
   { key: 'finished', label: 'Ticket finished', hint: 'A ticket is marked done.' },

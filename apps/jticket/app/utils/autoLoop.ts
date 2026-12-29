@@ -146,9 +146,9 @@
 //
 // Set aside (run plans): a plan does not stand at the step whose work waits
 // behind an open HITL ticket — it does everything else first and waits last.
-// `aside` is the record: ticket → the HITL tickets it waited behind ([] for
-// the HITL ticket itself). A ticket is set aside (setAsideOf) when it is AFK,
-// nobody is working it, and it waits behind an open HITL ticket by the one
+// `aside` is the record: ticket → what it waited behind, the HITL tickets or
+// the tickets set aside before it ([] for the HITL ticket itself). A ticket is
+// set aside (setAsideOf) when it is AFK, nobody is working it, and it waits behind an open HITL ticket by the one
 // rule, chains included (holdersOf) — or behind a ticket set aside before it,
 // even once that answer is in: the freed work runs only after the last step.
 // An implement step whose open tickets are all such ends there (nextPlanStep
@@ -195,9 +195,9 @@
 // `plan`, the run copies the project's Run setup plan into `plan` and walks it
 // step by step instead of looping — `cursor` is the step in progress. Each step
 // is one of the phases above with the human's parameters: implement is
-// 'implementing' over the step's tickets (HITL ones are waited on, never
-// dispatched; one not on the frontier yet waits) under the step's concurrency
-// rule — the step's ticket list is a queue, and own-agent tickets go out in
+// 'implementing' over the step's tickets (HITL ones are never dispatched, and
+// AFK ones behind them are set aside, above; one not on the frontier yet
+// waits) under the step's concurrency rule — the step's ticket list is a queue, and own-agent tickets go out in
 // that order only while fewer than `stepSoloSlots` of them are running
 // (`soloQueue`); the plain loop holds its implementing phase to the same
 // STEP_SESSIONS_MAX and its fixing phase to FIX_SESSIONS_MAX — merge is 'merging' over the
@@ -1324,10 +1324,11 @@ function coercePlanLog(raw: unknown): PlanStepRecord[] {
   return Array.isArray(raw) ? raw.filter((r: any) => r && typeof r === 'object' && typeof r.stepId === 'string') : []
 }
 /**
- * What a run plan set aside: ticket key → the HITL tickets it waited behind
- * when it was set aside ([] for a HITL ticket itself). Only tickets still
- * open, or finished with a PR still to land — the run drops the rest as it
- * goes (`settled`).
+ * What a run plan set aside: ticket key → what it waited behind when it was
+ * set aside (setAsideOf): the HITL tickets that held it, or, with their answer
+ * in, the AFK tickets set aside before it ([] for a HITL ticket itself). Only
+ * tickets still open, or finished with a PR still to land — the run drops the
+ * rest as it goes (`settled`).
  */
 export type AsideRecord = Record<string, string[]>
 
@@ -3523,7 +3524,8 @@ export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<Aut
   const t = world.tickets.find((x) => x.key === key)
   if (finished(t)) return no(409, `${key} is already finished`)
   if (state.dispatched[key]) return { ok: true, again: true }
-  if (t?.hitl) return no(409, `${key} is HITL — the human works it; the loop waits for them`)
+  if (t?.pausedAfk) return no(409, `${key} is paused by hand — not yours to claim until it is unpaused`)
+  if (t?.hitl) return no(409, `${key} is HITL — the human works it, so never claim it; the run waits on it only while AFK work is blocked by it`)
   const hold = fileHolds(state, world).get(key)
   if (hold) return no(409, `${key} changes ${hold.file}, as ${hold.holder} does — it goes out in the next fix round, once ${hold.holder} has merged; not yours this round`)
   if (state.plan && t && !t.frontier) return no(409, `${key} is blocked or claimed by someone else — claim it once it's free`, true)

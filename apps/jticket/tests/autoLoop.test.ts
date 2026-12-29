@@ -896,6 +896,12 @@ describe('orchestrated mode', () => {
     expect(claimVerdict(state, { tickets: open, prs: [] }, 'T-9')).toMatchObject({ ok: false, status: 404 })
     expect(claimVerdict(loop({ phase: 'implementing', tickets: ['T-1'] }), { tickets: open, prs: [] }, 'T-1')).toMatchObject({ ok: false, status: 409 })
     expect(claimVerdict(running({ phase: 'merging' }), { tickets: open, prs: [] }, 'T-2')).toMatchObject({ ok: false, status: 409 })
+    // The human's: refused by the hold rule's words, and one merely paused by its own.
+    const human = (patch: Partial<AutoWorldTicket>) => open.map((t) => (t.key === 'T-2' ? { ...t, hitl: true, ...patch } : t))
+    expect(claimVerdict(state, { tickets: human({}), prs: [] }, 'T-2')).toEqual({ ok: false, status: 409, wait: false, message: 'T-2 is HITL — the human works it, so never claim it; the run waits on it only while AFK work is blocked by it' })
+    expect(claimVerdict(state, { tickets: human({ paused: true, pausedAfk: true }), prs: [] }, 'T-2')).toEqual({ ok: false, status: 409, wait: false, message: 'T-2 is paused by hand — not yours to claim until it is unpaused' })
+    // HITL and paused both: still the human's once unpaused.
+    expect(claimVerdict(state, { tickets: human({ paused: true }), prs: [] }, 'T-2')).toMatchObject({ ok: false, message: expect.stringMatching(/^T-2 is HITL — /) })
   })
 
   it('the setting survives loops and restarts, and is coerced into range', () => {

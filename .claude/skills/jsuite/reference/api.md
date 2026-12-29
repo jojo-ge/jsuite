@@ -740,9 +740,9 @@ before a loop or final review ends, and before a run plan ends — there as a
 strays round between steps (`auto.strayRound`) whose merge (light, unless a stop was asked) returns
 the run between steps, cursor unmoved. Queue runs have none. A run plan's
 **set-aside** tickets are not strays: an implement step whose open tickets all
-wait behind an open HITL ticket ends with them in `auto.aside` (ticket → the
-HITL tickets it waits behind; dropped once finished and landed), the plan goes
-on, and past its last step the run waits on that ticket (pause
+wait behind an open HITL ticket ends with them in `auto.aside` (ticket → what it
+waits behind: the HITL tickets, or, once answered, the tickets set aside
+before it; dropped once finished and landed), the plan goes on, and past its last step the run waits on that ticket (pause
 `waiting-human`), then runs what the answer frees in rounds of their own
 (`auto.takenUp`, the strays round's shape) before the final review — journal
 `tickets-set-aside`, `tickets-taken-up`. After every

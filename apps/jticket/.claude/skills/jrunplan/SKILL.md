@@ -325,9 +325,11 @@ Done when the project holds exactly one capability's work.
   for routine work, `high` for a slice that changed contracts or concurrency.
   Turn on the architectural pass (`review.arch`) only after a slice that
   introduced or reshaped a module boundary.
-- **HITL tickets** are never dispatched: a step holding one stands still
-  until the human works it — runs have sat for hours that way, waiting on a
-  question nobody saw. So before you shape any step, settle each open HITL
+- **HITL tickets** are never dispatched. The run waits on one only while AFK
+  work is blocked by it: it sets the ticket and that work aside, does every
+  other step, and waits after the last one. One that blocks no AFK work holds
+  nothing: the run ends with it still open. Runs have sat for hours waiting on
+  a question nobody saw, so before you shape any step, settle each open HITL
   ticket (next paragraph): most only need the human's words, and you collect
   those now. Only a ticket that needs a **hands-on act** stays HITL — a
   manual test on a device, a login or a secret, a purchase, a call to a

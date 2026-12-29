@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { newAutoLoop, type AutoLoop, type PlanStepRecord } from '../app/utils/autoLoop'
 import { DEFAULT_DISPATCH, newPlanStep, type PlanStep, type RunPlan, type TicketPrediction } from '../app/utils/runPlan'
 import { asideView } from '../app/utils/setAside'
-import { minutesBetween, minutesText, planRunState, queueMinutes, runSetupView, type RunSetupInput, type RunSetupTicketInput } from '../app/utils/runSetupView'
+import { asideTicketText, minutesBetween, minutesText, planRunState, queueMinutes, runSetupView, type RunSetupInput, type RunSetupTicketInput } from '../app/utils/runSetupView'
 
 const AT = '2026-11-28T10:00:00.000Z'
 const NOW = new Date('2026-11-28T10:30:00.000Z').getTime()
@@ -282,6 +284,22 @@ describe('the work a plan set aside behind a HITL ticket (TICK-2079)', () => {
     // Its step reads skipped, and the ticket as set aside — not as work still to do there.
     expect(v.steps[2]).toMatchObject({ state: 'skipped', stateLabel: 'skipped — T-2 waits behind T-8 (HITL)' })
     expect(v.steps[2]!.tickets[0]).toMatchObject({ key: 'T-2', state: 'aside' })
+  })
+
+  it('says a set-aside HITL ticket is yours to work, and only the AFK work behind it runs after the last step', () => {
+    // One step holds both: the HITL ticket T-8 and T-9, which it blocks.
+    const pl = plan({ kind: 'implement', tickets: ['T-8', 'T-9'] }, { kind: 'merge' })
+    const auto = running(pl, { cursor: 1, phase: 'idle', aside: { 'T-8': [], 'T-9': ['T-8'] }, planLog: [record(pl.steps[0]!)] })
+    const [human, afk] = view(pl, tix(), { auto }).steps[0]!.tickets
+    expect([human, afk]).toMatchObject([{ key: 'T-8', state: 'aside', hitl: true }, { key: 'T-9', state: 'aside', hitl: false }])
+    expect(asideTicketText(human!)).toBe('set aside — yours to work: after its last step the run waits on it while AFK work is blocked by it')
+    expect(asideTicketText(afk!)).toBe('set aside — runs after the last step, once what it waits behind is done')
+    // AFK work paused by hand since it was set aside: Unpause, not an answer.
+    expect(asideTicketText({ hitl: true }, true)).toBe('set aside — paused by hand: once unpaused and free, it runs after the last step')
+    // The tab says it with these words, on the icon and in the line.
+    const tab = readFileSync(join(__dirname, '../app/components/RunSetup.vue'), 'utf8')
+    expect(tab.match(/ticketStateText\(t\)/g)).toHaveLength(2)
+    expect(tab).toContain("t.state === 'aside' ? asideTicketText(t, pausedOnly(t.key))")
   })
 
   it('past the last step: waiting on the HITL ticket, then running what the answer freed', () => {

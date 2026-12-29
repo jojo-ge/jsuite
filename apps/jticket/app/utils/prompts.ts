@@ -738,8 +738,9 @@ export function waitsOnHuman(mode: ProjectMode | null | undefined, ticket: { lab
 }
 
 /**
- * What a run never hands an agent and waits on instead: the human's work
- * (`waitsOnHuman`), or a ticket paused by hand until the label comes off.
+ * What a run never hands an agent: the human's work (`waitsOnHuman`), which a
+ * build's run waits on only while AFK work is blocked by it (hitlHold.ts), or
+ * a ticket paused by hand until the label comes off.
  */
 export function heldFromAgents(mode: ProjectMode | null | undefined, ticket: { labels?: readonly string[]; title?: string }): boolean {
   return waitsOnHuman(mode, ticket) || (ticket.labels ?? []).includes('paused')

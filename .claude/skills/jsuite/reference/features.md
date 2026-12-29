@@ -335,8 +335,8 @@ finishes that work last (`setAsideOf`, `heldWork`, `lastStretch`, `takeUp` in
 `app/utils/autoLoop.ts`; `holdersOf` in `app/utils/hitlHold.ts`). An implement
 step whose open tickets all wait behind an open HITL ticket that holds the
 run (chains included), or are that ticket, ends with them set aside
-(`project.auto.aside`: ticket → the HITL tickets it waits behind; a ticket
-finished with nothing left to land is dropped from it); one ticket that can
+(`project.auto.aside`: ticket → what it waits behind, the HITL tickets or,
+once answered, the tickets set aside before it; a ticket finished with nothing left to land is dropped from it); one ticket that can
 still start or is in work, a paused one, or one that also waits behind a
 paused ticket or another project's (`blockedElsewhere`) holds the step as
 before. The later steps go on — a merge lands

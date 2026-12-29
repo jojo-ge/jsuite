@@ -2193,8 +2193,10 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
       branch: t?.branch ?? '',
       // Which orchestrator it belongs to (1-based); null = it runs as its own agent.
       orchestrator: slot === null ? null : slot + 1,
-      // 'human' = HITL: not yours to claim; the loop waits for the human to
-      // finish it. 'solo' = the loop runs it as its own agent beside you.
+      // 'human' = HITL, or paused by hand: not yours to claim or wait on; the
+      // run waits on a HITL one only while AFK work is blocked by it, and on a
+      // paused one until it is unpaused.
+      // 'solo' = the loop runs it as its own agent beside you.
       // 'other' = another orchestrator's — not yours either. 'held' = a fix
       // that shares a file with an earlier one that hasn't merged: it goes out
       // in the next fix round, never this one — don't claim it or wait on it.
