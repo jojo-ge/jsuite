@@ -1,0 +1,169 @@
+// The slots a graph's run keeps (graph.run.slots): one, chosen by the operator
+// in the Run graph modal and kept from the first build to the last — and a
+// second, only while two builds have work to do side by side.
+//
+//  - A build takes the slot of the build before it when that one is not in
+//    use, else whichever of the run's slots is.
+//  - With both builds of a fork ready, the second claims another slot, when
+//    the operator allowed one; it is given back once nothing runs in it and
+//    nothing is waiting for it.
+//  - With no slot to be had, a build WAITS and starts by itself. The operator
+//    is needed only when the run's slot can't be used and no other can.
+//  - A slot the operator picked is theirs to give: an open project's branch in
+//    it, or worktrees made inside it, don't stand in the way (they saw it in
+//    the picker). Uncommitted changes always do — nothing is thrown away: the
+//    run moves to another slot and says so.
+//  - A build whose own branch is in a slot already stays there: nothing is
+//    switched, so what is uncommitted or made inside it is the build's own.
+//
+// Pure — tests/graphSlots.test.ts. The server half is server/utils/graphRun.ts.
+import { type SlotCandidate, type SlotChoice, slotsTaken } from './fleetSlots'
+
+/** What the run may use when two builds are ready at once: any slot that is free, none, or the one named. */
+export type SecondSlot = 'auto' | 'none' | (string & {})
+
+export interface GraphRunSlots {
+  /** The slot the run keeps, by value ('' = none taken yet: the first that comes free). */
+  primary: string
+  second: SecondSlot
+  /** The second slot, while the run holds one ('' = it doesn't). */
+  extra: string
+  /** Slots the operator picked by hand that the run hasn't moved into yet: the pick covers whose branch is in them. */
+  picked: string[]
+}
+
+export const newGraphRunSlots = (primary = '', second: SecondSlot = 'auto'): GraphRunSlots => ({
+  primary,
+  second,
+  extra: '',
+  picked: [primary, second].filter((v) => !!v && v !== 'auto' && v !== 'none'),
+})
+
+export function coerceGraphRunSlots(raw: any): GraphRunSlots | null {
+  if (!raw || typeof raw !== 'object') return null
+  const str = (v: unknown) => (typeof v === 'string' ? v : '')
+  return {
+    primary: str(raw.primary),
+    second: str(raw.second) || 'auto',
+    extra: str(raw.extra),
+    picked: Array.isArray(raw.picked) ? raw.picked.filter((v: unknown): v is string => typeof v === 'string' && !!v) : [],
+  }
+}
+
+/** The slots a run holds now, by value. */
+export const slotsKept = (slots: GraphRunSlots | null | undefined): string[] => [slots?.primary ?? '', slots?.extra ?? ''].filter(Boolean)
+
+/** How many builds of one graph run at once. */
+export const GRAPH_BUILDS_MAX = 2
+export const graphBuildsMax = (slots: GraphRunSlots | null | undefined, hasSlots: boolean): number => (hasSlots && slots?.second === 'none' ? 1 : GRAPH_BUILDS_MAX)
+
+export type RunSlotPick =
+  /** Take this one; `slots` is the run's record with it. `moved` says why it isn't the slot it would have been ('' = it is). */
+  | { kind: 'take'; value: string; name: string; why: string; moved: string; slots: GraphRunSlots }
+  /** None yet: the build waits and is asked for again. */
+  | { kind: 'wait'; why: string }
+  /** The run's slot can't be used and no other can: the operator picks. */
+  | { kind: 'stuck'; why: string }
+
+export interface RunSlotInput {
+  slots: GraphRunSlots
+  /** The build asking, by key: a slot that holds its branch is where it goes on. */
+  build?: string
+  /** The slots now, read for this graph: its own leases and idle builds' claims already left out. */
+  choice: SlotChoice
+  /** The values its running (or starting) builds use. */
+  using: readonly string[]
+  /** The slot of the build before this one ('' = none). */
+  upstream: string
+  /** The keys of the graph's own builds: what one of them left in a slot is the graph's to move. */
+  own: readonly string[]
+  /** Slots a connect session reported it can't use, with why. */
+  refused?: ReadonlyArray<{ value: string; why: string }>
+}
+
+/** Is the build's own branch in this slot, with nothing in the way but what it left there itself? */
+const holdsOwnBranch = (c: SlotCandidate, input: RunSlotInput): boolean =>
+  !!input.build && c.holder === input.build && ['', 'dirty', 'sandboxes'].includes(c.block)
+
+/** Can the run move a build into this slot? 'yes', 'wait' (someone's run ends first) or 'no' (it must go elsewhere). */
+function usable(c: SlotCandidate | undefined, input: RunSlotInput): { ok: 'yes' | 'wait' | 'no'; why: string } {
+  if (!c) return { ok: 'no', why: "it is not in the codebase's fleet any more" }
+  const refused = input.refused?.find((r) => r.value === c.value)
+  if (refused) return { ok: 'no', why: refused.why }
+  if (c.block === 'reserved') return { ok: 'no', why: c.why }
+  if (c.block === 'run' || c.block === 'graph') return { ok: 'wait', why: c.why }
+  if (holdsOwnBranch(c, input)) return { ok: 'yes', why: c.why }
+  if (c.dirty) return { ok: 'no', why: `${c.dirty} file${c.dirty === 1 ? '' : 's'} with uncommitted changes in it` }
+  const picked = input.slots.picked.includes(c.value)
+  if (!c.block || picked || (c.block === 'sandboxes' && input.own.includes(c.holder))) return { ok: 'yes', why: c.why }
+  return { ok: 'no', why: c.why }
+}
+
+/** The slot a build of the run gets now. Changes nothing: the answer carries the run's record as it would be. */
+export function pickRunSlot(input: RunSlotInput): RunSlotPick {
+  const { slots, choice, using } = input
+  const find = (v: string) => choice.slots.find((s) => s.value === v)
+  const take = (c: SlotCandidate, next: GraphRunSlots, moved = ''): RunSlotPick => ({
+    kind: 'take',
+    value: c.value,
+    name: c.name,
+    why: holdsOwnBranch(c, input) ? 'its branch is there' : c.why,
+    moved,
+    slots: { ...next, picked: next.picked.filter((v) => v !== c.value) },
+  })
+  // Another slot, never one the run holds or was refused: where the build's branch is, else the first to be had.
+  const other = () => {
+    const open = choice.slots.filter((s) => !slotsKept(slots).includes(s.value) && !using.includes(s.value) && !input.refused?.some((r) => r.value === s.value))
+    return open.find((s) => holdsOwnBranch(s, input)) ?? open.find((s) => !s.block)
+  }
+
+  const kept = slotsKept(slots)
+  const own = choice.slots.find((s) => holdsOwnBranch(s, input))?.value ?? ''
+  const idle = [...new Set([own, input.upstream, ...kept])].filter((v) => kept.includes(v) && !using.includes(v))
+  let waitWhy = ''
+  let bad: { value: string; name: string; why: string } | null = null
+  for (const v of idle) {
+    const c = find(v)
+    const u = usable(c, input)
+    if (u.ok === 'yes') return take(c!, slots)
+    if (u.ok === 'wait') waitWhy ||= `${c!.name}: ${u.why}`
+    else bad ??= { value: v, name: c?.name ?? `slot ${v}`, why: u.why }
+  }
+  if (bad) {
+    const c = other()
+    const moved = `${bad.name}: ${bad.why}`
+    if (c) return take(c, bad.value === slots.primary ? { ...slots, primary: c.value } : { ...slots, extra: c.value }, moved)
+    return { kind: 'stuck', why: `${moved} — and no other slot can be used (${slotsTaken(choice) || 'there is no other'})` }
+  }
+  if (waitWhy) return { kind: 'wait', why: waitWhy }
+
+  if (!slots.primary) {
+    const c = other()
+    return c ? take(c, { ...slots, primary: c.value }) : { kind: 'wait', why: `every slot is taken — ${slotsTaken(choice) || 'the codebase lists none'}` }
+  }
+  // The run's slots are in use: a second one, when it may have one and has none.
+  if (slots.extra || slots.second === 'none') return { kind: 'wait', why: `${kept.length === 1 ? "the run's slot is" : "both of the run's slots are"} in use` }
+  if (slots.second !== 'auto') {
+    const c = find(slots.second)
+    const u = usable(c, input)
+    if (u.ok === 'yes' && !using.includes(slots.second)) return take(c!, { ...slots, extra: slots.second })
+    return { kind: 'wait', why: `${c?.name ?? `slot ${slots.second}`}, picked as the second slot: ${u.why}` }
+  }
+  const c = other()
+  return c ? take(c, { ...slots, extra: c.value }) : { kind: 'wait', why: `the run's slot is in use, and every other is taken — ${slotsTaken(choice)}` }
+}
+
+/** The run's record once a second slot nothing runs in, and nothing waits for, is given back. `waiting` = builds starting that have no slot yet. */
+export function releaseExtra(slots: GraphRunSlots, using: readonly string[], waiting: number): GraphRunSlots {
+  if (!slots.extra || using.includes(slots.extra)) return slots
+  const spare = slots.primary && !using.includes(slots.primary) ? 1 : 0
+  return waiting > spare ? slots : { ...slots, extra: '' }
+}
+
+/** The run's record after the operator picks another slot for it, by hand: in place of the one that isn't in use. */
+export function repickSlot(slots: GraphRunSlots, value: string, using: readonly string[]): GraphRunSlots {
+  const picked = [...new Set([...slots.picked, value])]
+  if (slotsKept(slots).includes(value)) return { ...slots, picked }
+  if (slots.primary && using.includes(slots.primary)) return { ...slots, extra: value, picked }
+  return { ...slots, primary: value, picked }
+}

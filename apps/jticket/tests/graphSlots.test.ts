@@ -1,0 +1,248 @@
+// A graph run's slots: which one a build gets (app/utils/graphSlots.ts, pure),
+// then the run itself over the real store in the per-worker throwaway data
+// root — the fleet stubbed, no build's own run ever advanced.
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createError } from 'h3'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { newAutoLoop } from '../app/utils/autoLoop'
+import type { FleetEnvView } from '../app/utils/fleet'
+import type { SlotBlock, SlotCandidate } from '../app/utils/fleetSlots'
+import { coerceGraphRunSlots, graphBuildsMax, newGraphRunSlots, pickRunSlot, releaseExtra, repickSlot, type RunSlotInput } from '../app/utils/graphSlots'
+import type { Graph, GraphNode } from '../app/utils/graphs'
+import type { Project, Ticket } from '../server/utils/store'
+
+const slot = (value: string, block: SlotBlock = '', over: Partial<SlotCandidate> = {}): SlotCandidate => ({
+  env: `slot-${value}`, name: `slot ${value}`, value, state: block === 'reserved' ? 'reserved' : block ? 'held' : 'idle', why: block ? `taken (${block})` : 'idle', heldBy: [], block, dirty: 0, holder: '', ...over,
+})
+const pick = (slots: SlotCandidate[], over: Partial<RunSlotInput> = {}) =>
+  pickRunSlot({ slots: newGraphRunSlots('1'), choice: { slotVar: 'v', slots, proposed: null }, using: [], upstream: '', own: [], ...over })
+
+describe('which slot a build of the run gets', () => {
+  it('keeps the run in its own slot from build to build', () => {
+    expect(pick([slot('1'), slot('2')], { upstream: '1' })).toMatchObject({ kind: 'take', value: '1', moved: '' })
+  })
+  it('claims a second one only while the first is in use, and picks it by itself', () => {
+    expect(pick([slot('1', 'run'), slot('2', 'claim'), slot('3')], { using: ['1'] })).toMatchObject({ kind: 'take', value: '3', slots: { primary: '1', extra: '3' } })
+    const both = { ...newGraphRunSlots('1'), extra: '3' }
+    expect(pick([slot('1'), slot('2'), slot('3')], { slots: both, using: ['1', '3'] })).toEqual({ kind: 'wait', why: "both of the run's slots are in use" })
+    // The build after the one in the second slot goes on there.
+    expect(pick([slot('1'), slot('3')], { slots: both, using: ['1'], upstream: '3' })).toMatchObject({ value: '3' })
+  })
+  it('goes one at a time when told to, and waits for the second slot named', () => {
+    expect(pick([slot('1'), slot('2')], { slots: newGraphRunSlots('1', 'none'), using: ['1'] }).kind).toBe('wait')
+    const named = newGraphRunSlots('1', '2')
+    expect(pick([slot('1'), slot('2', 'run'), slot('3')], { slots: named, using: ['1'] }).kind).toBe('wait')
+    expect(pick([slot('1'), slot('2', 'claim'), slot('3')], { slots: named, using: ['1'] })).toMatchObject({ kind: 'take', value: '2', slots: { extra: '2' } })
+  })
+  it('takes over what the operator picked — whose branch is in it is theirs to decide — but waits for a run in it', () => {
+    expect(pick([slot('1', 'claim')])).toMatchObject({ kind: 'take', value: '1', slots: { picked: [] } })
+    expect(pick([slot('1', 'run'), slot('2')])).toEqual({ kind: 'wait', why: 'slot 1: taken (run)' })
+    // Nobody picked it: someone else's branch is not the run's to move.
+    expect(pick([slot('1', 'claim'), slot('2')], { slots: { ...newGraphRunSlots('1'), picked: [] } })).toMatchObject({ value: '2', slots: { primary: '2' } })
+  })
+  it('throws nothing away: a slot with uncommitted changes is left for another, saying why — and with no other, the operator picks', () => {
+    const dirty = slot('1', 'dirty', { dirty: 2 })
+    expect(pick([dirty, slot('2')])).toMatchObject({ kind: 'take', value: '2', moved: 'slot 1: 2 files with uncommitted changes in it', slots: { primary: '2' } })
+    expect(pick([dirty, slot('2', 'claim')]).kind).toBe('stuck')
+    expect(pick([slot('1'), slot('2')], { refused: [{ value: '1', why: 'a merge is half done in it' }] })).toMatchObject({ value: '2', moved: 'slot 1: a merge is half done in it' })
+  })
+  it('leaves a build where its own branch already is: what is uncommitted or made in there is its own', () => {
+    const mine = (block: SlotBlock, dirty = 0) => slot('1', block, { dirty, holder: 'PROJ-B' })
+    expect(pick([mine('dirty', 2), slot('2')], { build: 'PROJ-B' })).toMatchObject({ kind: 'take', value: '1', moved: '', slots: { primary: '1' } })
+    expect(pick([mine('sandboxes'), slot('2')], { build: 'PROJ-B' })).toMatchObject({ value: '1', moved: '' })
+    // Before the slot of the build before it, and before another that is free.
+    const both = { ...newGraphRunSlots('2'), extra: '1' }
+    expect(pick([slot('2'), mine('dirty', 2)], { slots: both, build: 'PROJ-B', upstream: '2' })).toMatchObject({ value: '1' })
+    expect(pick([slot('2'), slot('3'), mine('dirty', 2)], { slots: newGraphRunSlots('2'), using: ['2'], build: 'PROJ-B' })).toMatchObject({ value: '1', slots: { primary: '2', extra: '1' } })
+    // Another build's changes are still left alone, and so is a slot that is reserved, refused or in use.
+    expect(pick([mine('dirty', 2), slot('2')], { build: 'PROJ-C' })).toMatchObject({ value: '2' })
+    expect(pick([mine('reserved'), slot('2')], { build: 'PROJ-B' })).toMatchObject({ value: '2' })
+    expect(pick([mine('dirty', 2), slot('2')], { build: 'PROJ-B', refused: [{ value: '1', why: 'no' }] })).toMatchObject({ value: '2' })
+    expect(pick([mine('dirty', 2), slot('2')], { build: 'PROJ-B', using: ['1'] })).toMatchObject({ value: '2' })
+  })
+  it('with no slot chosen takes the first that is free, and waits when there is none', () => {
+    const none = newGraphRunSlots()
+    expect(pick([slot('1', 'claim'), slot('2')], { slots: none })).toMatchObject({ value: '2', slots: { primary: '2' } })
+    expect(pick([slot('1', 'claim'), slot('4', 'reserved')], { slots: none }).kind).toBe('wait')
+  })
+})
+
+describe("the run's record", () => {
+  it('gives the second slot back once nothing runs in it and nothing waits for it', () => {
+    const s = { ...newGraphRunSlots('1'), extra: '3' }
+    expect(releaseExtra(s, ['1', '3'], 0)).toBe(s)
+    expect(releaseExtra(s, ['1'], 1)).toBe(s)
+    expect(releaseExtra(s, ['1'], 0).extra).toBe('')
+    expect(releaseExtra(s, [], 1).extra).toBe('')
+  })
+  it('puts a new pick in place of the slot not in use', () => {
+    expect(repickSlot(newGraphRunSlots('1'), '2', [])).toMatchObject({ primary: '2', extra: '' })
+    expect(repickSlot(newGraphRunSlots('1'), '2', ['1'])).toMatchObject({ primary: '1', extra: '2' })
+  })
+  it('loads what was stored, and allows two builds at once — one with no second slot', () => {
+    expect(coerceGraphRunSlots(null)).toBeNull()
+    expect(coerceGraphRunSlots({ primary: '1', picked: ['1', 3] })).toEqual({ primary: '1', second: 'auto', extra: '', picked: ['1'] })
+    expect([graphBuildsMax(null, false), graphBuildsMax(newGraphRunSlots('1'), true), graphBuildsMax(newGraphRunSlots('1', 'none'), true)]).toEqual([2, 2, 1])
+  })
+})
+
+// ── The run on the server ────────────────────────────────────────────────────
+
+vi.mock('../server/utils/autoLoop', async (actual) => ({ ...(await actual<object>()), advanceAutoLoop: vi.fn(), autoModeBlocker: () => '' }))
+vi.mock('../server/utils/integrationBase', async (actual) => ({ ...(await actual<object>()), syncIntegrationBranch: vi.fn(async () => ({ ok: true, from: 'up', outcome: { ok: true, before: 'a', after: 'a' } })) }))
+const told = vi.fn()
+vi.mock('../server/utils/notify', async (actual) => ({ ...(await actual<object>()), notifyNow: (n: unknown[]) => n.length && told(n) }))
+
+const REPO = mkdtempSync(join(tmpdir(), 'shop-graph-slots-'))
+const GUIDE = '# shop\n\n## Project variables\n\n| `slot_environment` | `1` or `2` |\n'
+let fleet: FleetEnvView[] = []
+let storeMod: typeof import('../server/utils/store')
+let graphRun: typeof import('../server/utils/graphRun')
+
+beforeAll(async () => {
+  storeMod = await import('../server/utils/store')
+  vi.stubGlobal('createError', createError)
+  vi.stubGlobal('loadStore', storeMod.loadStore)
+  vi.stubGlobal('saveStore', storeMod.saveStore)
+  vi.stubGlobal('now', storeMod.now)
+  vi.stubGlobal('resolveRepoDir', (r: string) => r)
+  vi.stubGlobal('getFleet', async () => ({ source: 'contract', environments: fleet }))
+  graphRun = await import('../server/utils/graphRun')
+})
+afterAll(() => vi.unstubAllGlobals())
+
+const env = (n: string, over: Partial<FleetEnvView> = {}): FleetEnvView =>
+  ({ id: `slot-${n}`, name: `slot ${n}`, kind: 'slot', exists: true, dir: `/r/slot-${n}`, branch: 'master', project: null, ticket: null, flags: [], children: [], ...over }) as FleetEnvView
+const node = (id: string): GraphNode => ({ id, mode: 'standard', projectId: `p-${id}`, title: id, note: '', enteredAt: 't', enteredNote: '', enteredBriefing: null, stackOn: null })
+
+/** a, then b and c side by side. */
+function seed(over: Record<string, Partial<Project>> = {}) {
+  const store = storeMod.loadStore()
+  const ts = storeMod.now()
+  store.projects = ['a', 'b', 'c'].map((id) => ({
+    id: `p-${id}`, key: `PROJ-${id.toUpperCase()}`, title: id, description: '', mode: 'standard', repo: REPO, integrationBranch: `proj/${id}`, integrationBase: '',
+    share: null, prompts: {}, vars: {}, auto: null, createdAt: ts, updatedAt: ts, ...over[id],
+  }) as Project)
+  store.tickets = ['a', 'b', 'c'].map((id, i) => ({ id: `t-${id}`, key: `TICK-${i + 1}`, title: id, projectId: `p-${id}`, status: 'todo', type: 'task', agency: 'afk', labels: [], blockedBy: [], createdAt: ts, updatedAt: ts }) as unknown as Ticket)
+  store.repos = [{ path: REPO, slug: '', defaultBranch: 'master', lastUsedAt: ts, prompts: {}, worktreeLinks: [], fleet: null, verificationRules: [], worktreeGuide: { body: GUIDE, root: '', sources: [], verified: true, author: '', updatedAt: ts } } as never]
+  store.graphs = [{ id: 'g', key: 'G-1', title: 'Shop', description: '', repo: REPO, nodes: ['a', 'b', 'c'].map(node), edges: [{ from: 'a', to: 'b', reason: '', why: '' }, { from: 'a', to: 'c', reason: '', why: '' }], run: null, createdAt: ts, updatedAt: ts } as Graph]
+  storeMod.saveStore(store)
+}
+const proj = (id: string) => storeMod.loadStore().projects.find((p) => p.id === `p-${id}`)!
+const run = () => storeMod.loadStore().graphs[0]!.run!
+const tick = async (n = 6) => { for (let i = 0; i < n; i++) await graphRun.advanceGraphRun('g') }
+/** End a build's run as a shipped one. */
+function ship(id: string) {
+  const store = storeMod.loadStore()
+  const p = store.projects.find((x) => x.id === `p-${id}`)!
+  p.auto = { ...newAutoLoop(storeMod.now()), enabled: false, shipped: { at: storeMod.now(), ok: true, branch: p.integrationBranch, base: 'master', url: '', created: true, why: '' } as never }
+  for (const t of store.tickets) if (t.projectId === p.id) t.status = 'done'
+  storeMod.saveStore(store)
+}
+const start = async (body: object) => { graphRun.postGraphRun('G-1', await graphRun.namedRunSlots('G-1', { planner: 'loop', ...body })); await new Promise((r) => setTimeout(r, 20)); await tick() }
+
+beforeEach(() => {
+  told.mockClear()
+  fleet = [env('1'), env('2'), env('3')]
+})
+
+describe('a graph run and its slots', () => {
+  it('starts the first build in the slot picked, hands it on, takes a second for the fork and gives it back', async () => {
+    seed()
+    await start({ slot: 'slot-2' })
+    expect(proj('a')).toMatchObject({ vars: { slot_environment: '2' }, auto: { enabled: true, slotGate: { settled: '2', by: 'graph' } } })
+    expect(proj('b').auto).toBeNull()
+
+    ship('a')
+    await tick()
+    expect([proj('b').vars!.slot_environment, proj('c').vars!.slot_environment]).toEqual(['2', '1'])
+    expect(run().slots).toMatchObject({ primary: '2', extra: '1' })
+
+    ship('c')
+    await tick()
+    expect(run().slots).toMatchObject({ primary: '2', extra: '' })
+    ship('b')
+    await tick()
+    expect(run().ended?.reason).toBe('complete')
+  })
+
+  it('waits for a second slot and starts the fork by itself when one comes free, telling nobody', async () => {
+    seed()
+    fleet = [env('2'), env('1', { ticket: { key: 'TICK-99', title: '', status: 'in_progress', finished: false, projectKey: 'X' } })]
+    await start({ slot: '2' })
+    ship('a')
+    await tick()
+    expect(proj('b').auto?.enabled).toBe(true)
+    expect(proj('c').auto).toBeNull()
+    expect(run().nodes.c!.waiting?.why).toContain('every other is taken')
+    expect(told).not.toHaveBeenCalled()
+    fleet = [env('2'), env('1')]
+    await tick()
+    expect(proj('c')).toMatchObject({ vars: { slot_environment: '1' }, auto: { enabled: true } })
+  })
+
+  it('leaves a slot with uncommitted changes alone, goes to another and says so', async () => {
+    seed()
+    fleet = [env('1', { dirty: 1 }), env('2')]
+    await start({ slot: '1' })
+    expect(proj('a').vars!.slot_environment).toBe('2')
+    expect(told.mock.calls[0]![0][0]).toMatchObject({ title: 'G-1 moved to slot 2' })
+  })
+
+  it('goes on in the slot its branch is in when it is stopped and started again, uncommitted changes and all', async () => {
+    seed({ a: { vars: { slot_environment: '1' } } })
+    ship('a')
+    const store = storeMod.loadStore()
+    // A run stored before runs kept slots, b stopped by hand and started again.
+    store.graphs[0]!.run = { ...(await import('../app/utils/graphRun')).newGraphRun('t', 'loop') }
+    const b = store.projects.find((p) => p.id === 'p-b')!
+    b.vars = { slot_environment: '1' }
+    b.auto = { ...newAutoLoop(storeMod.now()), enabled: true, slotGate: { connect: null } }
+    storeMod.saveStore(store)
+    fleet = [env('1', { dirty: 2, branch: 'proj/b', project: { key: 'PROJ-B', title: 'b', done: false } }), env('2')]
+    const { readSlots } = await import('../server/utils/slotReads')
+    const { takeGraphSlot } = await import('../server/utils/graphLease')
+    const read = await readSlots(REPO)
+    const now = storeMod.loadStore()
+    expect(takeGraphSlot(now, now.graphs[0]!, 'b', read)).toMatchObject({ kind: 'take', value: '1', moved: '' })
+    expect(now.projects.find((p) => p.id === 'p-b')!.vars).toEqual({ slot_environment: '1' })
+  })
+
+  it('is held when its slot can\'t be used and no other can, until the operator picks one', async () => {
+    seed()
+    fleet = [env('1', { dirty: 1 })]
+    await start({ slot: '1' })
+    expect(run().nodes.a!.hold).toMatchObject({ reason: 'no-slot' })
+    fleet = [env('1', { dirty: 1 }), env('2')]
+    graphRun.postGraphRun('G-1', await graphRun.namedRunSlots('G-1', { retry: 'a', slot: '2' }))
+    await new Promise((r) => setTimeout(r, 20))
+    await tick()
+    expect(proj('a')).toMatchObject({ vars: { slot_environment: '2' }, auto: { enabled: true } })
+  })
+
+  it('refuses a slot that names nothing, a reserved one, and the same one twice', async () => {
+    seed()
+    const store = storeMod.loadStore()
+    store.repos[0]!.reservedSlots = [{ env: 'slot-3', why: 'metrics', at: '' }]
+    storeMod.saveStore(store)
+    await expect(graphRun.namedRunSlots('G-1', { slot: '9' })).rejects.toMatchObject({ statusCode: 400 })
+    await expect(graphRun.namedRunSlots('G-1', { slot: '3' })).rejects.toMatchObject({ statusMessage: expect.stringContaining('reserved: metrics') })
+    await expect(graphRun.namedRunSlots('G-1', { slot: '1', second: 'slot-1' })).rejects.toMatchObject({ statusCode: 400 })
+    expect(await graphRun.namedRunSlots('G-1', { slot: 'slot 1', second: 'none' })).toEqual({ slot: '1', second: 'none' })
+  })
+
+  it('lists the slots for the modal: a shipped build\'s as available, the run\'s own preselected, and a lost one named', async () => {
+    seed({ a: { vars: { slot_environment: '1' } } })
+    ship('a')
+    fleet = [env('1', { branch: 'proj/a', project: { key: 'PROJ-A', title: 'a', done: false } }), env('2')]
+    const v = await graphRun.graphSlotsView('G-1')
+    expect(v).toMatchObject({ slotVar: 'slot_environment', forks: true, chosen: null, proposed: { value: '1', why: 'idle: PROJ-A has shipped' } })
+    const store = storeMod.loadStore()
+    store.graphs[0]!.run = { ...(await import('../app/utils/graphRun')).newGraphRun('t', 'loop', null, { ...newGraphRunSlots('1'), picked: [] }) }
+    storeMod.saveStore(store)
+    fleet = [env('1', { ticket: { key: 'TICK-99', title: '', status: 'todo', finished: false, projectKey: 'X' } }), env('2')]
+    expect((await graphRun.graphSlotsView('G-1')).lost).toContain('slot 1: held by TICK-99')
+  })
+})

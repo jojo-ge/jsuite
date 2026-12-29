@@ -7,7 +7,9 @@
 // Refused (409) until the codebase has a worktree guide: the connect prompt's
 // whole job is to follow it. The kickoff lives on codebase settings.
 //
-// Body: { prompt: string }  (built by the client, same text the copy button copies)
+// Body: { prompt: string }  (built by the client, same text the copy button copies).
+// With a slot set on the project, the server adds that it is settled
+// (settledConnect) — or refuses (409) one that can't be switched now.
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const body = await readBody<{ prompt?: string }>(event)
@@ -28,6 +30,9 @@ export default defineEventHandler(async (event) => {
     })
   }
 
+  const settled = await settledConnect(store, project, project.auto?.slotGate?.by)
+  if (settled.refusal) throw createError({ statusCode: 409, statusMessage: settled.refusal })
+
   // 'PROJ-n · worktree' tab, locked and logged like every other project session.
-  return dispatchProjectSession(project, 'worktree', prompt, { agent: `worktree-${project.key}`, model: CONNECT_MODEL })
+  return dispatchProjectSession(project, 'worktree', settled.text ? `${prompt} ${settled.text}` : prompt, { agent: `worktree-${project.key}`, model: CONNECT_MODEL })
 })
