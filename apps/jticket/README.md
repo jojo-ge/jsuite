@@ -26,6 +26,10 @@ pnpm typecheck    # vue-tsc over the app and the server code it reaches; green i
 pnpm test         # the unit suite; several runs may go at once on one machine
 ```
 
+The gate is `./jsuite verify` at the repo root, which runs these two and the
+rest; `./jsuite verify --light [spec…]` is its light form (the root
+`CLAUDE.md`, Verification).
+
 `pnpm typecheck` runs the workspace root's `vue-tsc`, so it works from any
 worktree that has its `node_modules`, and generates `.nuxt` when there is none.
 It does not refresh one that is there: after adding an auto-imported file in a

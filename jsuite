@@ -6,6 +6,8 @@
 #   ./jsuite herdr [same flags]                      (just setup's herdr plugin + theme steps)
 #   ./jsuite skills [--dry-run] [--only <app dir>]   (just setup's skill links)
 #   ./jsuite sandbox [--port N] [--fresh] [--repos A:B] [--engines]
+#   ./jsuite verify [--light [spec…]] [--base <ref>] [--dry-run]
+#                     (bin/verify.mjs: the one gate, over the worktree it is called from)
 #   ./jsuite stub [new [<name>] [<flags>] | test [--keep] [--only <suites>]]
 #                     (bin/stub.mjs: ask, check, make an app from stub/ and start it; test that the stub still makes one;
 #                      `./jsuite stub` alone lists new's flags)
@@ -564,6 +566,19 @@ cmd_sandbox() {
   exec pnpm dev --port "$port"
 }
 
+# ----------------------------------------------------------------- verify --
+# The gate checks the checkout it is called from, with that checkout's own
+# bin/verify.mjs: `jsuite` on PATH is the main checkout's, and a sweep that
+# types it in a worktree means the worktree. Outside any jSuite checkout it is
+# this script's own.
+cmd_verify() {
+  local top
+  top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [[ -n "$top" && -f "$top/jsuite" && -d "$top/apps/jticket" ]] || top="$HERE"
+  [[ -f "$top/bin/verify.mjs" ]] || die "$top has no bin/verify.mjs — its branch is older than the gate; merge master into it"
+  exec node "$top/bin/verify.mjs" "$@"
+}
+
 case "${1:-start}" in
   start) cmd_start ;;
   stop) cmd_stop ;;
@@ -575,9 +590,10 @@ case "${1:-start}" in
   herdr) shift; cmd_herdr "$@" ;;
   sandbox) shift; cmd_sandbox "$@" ;;
   skills) shift; cmd_skills "$@" ;;
+  verify) shift; cmd_verify "$@" ;;
   # jStub's commands are plain node beside bin/jt; `./jsuite stub` alone lists them.
   stub) shift; exec node "$HERE/bin/stub.mjs" "$@" ;;
   # Where this checkout lives, for skills and scripts: `$(jsuite root)/.data/jchart`.
   root) echo "$HERE" ;;
-  *) die "usage: $0 {start|stop|restart|status|logs [app|edge]|open [app]|setup|herdr|skills|sandbox|stub|root}" ;;
+  *) die "usage: $0 {start|stop|restart|status|logs [app|edge]|open [app]|setup|herdr|skills|sandbox|verify|stub|root}" ;;
 esac

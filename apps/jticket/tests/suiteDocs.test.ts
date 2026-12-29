@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { COMPANION_SPECS } from '../../../bin/lib/companion-specs.mjs'
 
 // The suite's docs describe one app (TICK-951): the root CLAUDE.md and
 // README, the `jsuite` skill and the static site in www/. These checks keep
@@ -188,5 +189,29 @@ describe('the suite docs name only what exists', () => {
         throw new Error(`${file} links through the redirect-only host ${m[1]}.local`)
       }
     }
+  })
+})
+
+/** What CLAUDE.md's Verification section leaves out: the gate's two commands, and each path and spec of the companion table. */
+function missingFromVerification(claudeMd: string): string[] {
+  const section = claudeMd.match(/^## Verification\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? ''
+  const named = ['./jsuite verify', './jsuite verify --light', ...COMPANION_SPECS.flatMap((row) => [row.changedPrefix, row.spec])]
+  return [...new Set(named)].filter((name) => !new RegExp(`\`${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\`| \\[)`).test(section))
+}
+
+describe("CLAUDE.md's Verification section", () => {
+  const claudeMd = read('CLAUDE.md')
+
+  it('names the gate, its light form and the whole companion table', () => {
+    expect(missingFromVerification(claudeMd)).toEqual([])
+  })
+
+  it('is told apart from one that leaves the gate or a companion spec out', () => {
+    expect(missingFromVerification(claudeMd.replaceAll('`./jsuite verify`', '`pnpm test`'))).toEqual(['./jsuite verify'])
+    for (const spec of new Set(COMPANION_SPECS.map((row) => row.spec))) {
+      expect(missingFromVerification(claudeMd.replaceAll(`\`${spec}\``, 'a spec'))).toEqual([spec])
+    }
+    // Naming them elsewhere in the file doesn't count.
+    expect(missingFromVerification(claudeMd.replace('## Verification\n', '## Another section\n'))).toContain('./jsuite verify')
   })
 })

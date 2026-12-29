@@ -9,7 +9,10 @@ set -euo pipefail
 set -m # background jobs get their own process group, so we can kill the whole server tree
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-PORT=43990
+# The first free port from 43990: two gates may run at once on one machine.
+for PORT in $(seq 43990 43999); do
+  lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1 || break
+done
 BASE="http://localhost:$PORT"
 TMP="$(mktemp -d)"
 # 1x1 transparent PNG
@@ -41,7 +44,7 @@ fail() { echo "FAIL: $1"; exit 1; }
 ok() { echo "  ok: $1"; }
 
 if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-  fail "port $PORT already in use"
+  fail "ports 43990-43999 are all in use"
 fi
 
 # ── Seed store A: a doc with an image block + note attachments ────────────────

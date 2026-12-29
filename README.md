@@ -329,6 +329,10 @@ Always include the scheme: `https://jticket.local`.
                           # run THIS checkout's jTicket on a port from 43100, over a
                           # copy of the live .data, engines off, git/gh writes and
                           # herdr sessions refused outside --repos (for worktrees)
+./jsuite verify [--light [spec…]] [--base <ref>] [--dry-run]
+                          # the one gate, over the worktree it is called from: every
+                          # check, or (--light) the named specs, the companion specs of
+                          # the branch's changes and the typecheck (CLAUDE.md, Verification)
 ./jsuite stub new [<name>] [<flags>]
                           # jStub's wizard: ask the name, the folder, Nuxt UI and the
                           # port block, then make a new app from stub/ in its own repo,

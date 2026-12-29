@@ -12,6 +12,7 @@ local Nuxt app, **jTicket**, behind a Caddy edge. OrbStack resolves the
 ```sh
 jsuite start    # jTicket + Caddy edge
 jsuite status | stop | restart | logs [jticket|edge] | open | setup | sandbox | root
+jsuite verify   # jSuite's one gate, from a worktree (--light [spec…]: the light form)
 ```
 
 | URL | What |

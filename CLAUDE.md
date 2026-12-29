@@ -118,8 +118,8 @@ another.
   change touches** `stub/`, the wizard (its Nuxt UI option
   `bin/stub-nuxt-ui/` included), the test itself, `fleet.ts`,
   `fleetLocks.ts` or `fleetSlots.ts` under jTicket's `app/utils/`, or `fleet.ts`
-  or `worktrees.ts` under its `server/utils/`. jSuite has no
-  worktree guide, so this is where the rule lives. Any other change skips it.
+  or `worktrees.ts` under its `server/utils/`. `./jsuite verify` applies this
+  rule (`STUB_TEST_PATHS` in `bin/verify.mjs`). Any other change skips it.
   Its command at each check level (DOC-305). Every level makes an app with
   `jsuite stub new`, checks the rename, and has the wizard's own smoke test
   run the app's `verification-sweep` at the level — the whole gate at the full
@@ -186,7 +186,7 @@ another.
   | --- | --- | --- | --- |
   | a ticket's own checks | the ticket's session, before its PR | `jsuite stub test --only <the suites the change touches>` | the app's `verification-sweep --only <those suites>`, and `slots`, `fleet` and `jticket` when they are named |
   | light | a merge sweep whose merge is light | `jsuite stub test --only check,unit` | `verification-sweep --only unit,check` over the `app` container alone: no database suite, no Playwright spec |
-  | full gate | the merge sweep on the integration tip | `jsuite stub test` | the whole stack started, migrated and seeded, then `verification-sweep --all` on the default shape (the wizard's smoke test, before its commit), its pages checked, then `slots`, then `fleet`, then `jticket`; then the default app is removed and the **Nuxt UI shape** made (`--nuxt-ui`, installed frozen from `bin/stub-nuxt-ui/pnpm-lock.yaml`), its smoke test that shape's `check`, `fe` and `e2e` (TICK-1686). Only this level makes it |
+  | full gate | the merge sweep on the integration tip, through `./jsuite verify` | `jsuite stub test` | the whole stack started, migrated and seeded, then `verification-sweep --all` on the default shape (the wizard's smoke test, before its commit), its pages checked, then `slots`, then `fleet`, then `jticket`; then the default app is removed and the **Nuxt UI shape** made (`--nuxt-ui`, installed frozen from `bin/stub-nuxt-ui/pnpm-lock.yaml`), its smoke test that shape's `check`, `fe` and `e2e` (TICK-1686). Only this level makes it |
 
   **The light level starts the `app` container alone** (settled in TICK-1666).
   `check`, `unit` and `fe` only exec into it and need no database, so for
@@ -266,10 +266,46 @@ another.
   skills (the live versions), so skill edits on a branch aren't exercised
   until it merges.
 
+## Verification
+
+`./jsuite verify` is the one gate: a tip is green when its full form exits 0.
+Never put a set of checks together by hand in its place. Both forms check the worktree they
+are called from (its `node_modules` installed there: `pnpm install
+--frozen-lockfile`), run every step even after a red one, end in one summary
+that names each red step, and exit 1 when there is one (2 when nothing was
+checked). They refuse to run in the main checkout, which the live suite runs
+from.
+
+| Command | Who runs it | What it runs |
+| --- | --- | --- |
+| `./jsuite verify` | the full gate: a merge sweep on the integration tip | jTicket's `pnpm test`, the typecheck, the `packages/relay` tests, `node --test server/utils/ownership.test.ts`, `pnpm test:e2e`, `pnpm test:e2e:bundle-media`, and `./jsuite stub test` when the branch touches what calls for it ("The stub test" rule above) |
+| `./jsuite verify --light [spec…]` | a light merge, and a ticket's own checks | the named specs, the companion specs of the branch's changed files, the typecheck. It never runs the stub test: a `Note:` line says when that is still owed |
+
+`--dry-run` prints what either would run and why, and runs nothing. The
+branch's changes are everything since it left `master`, uncommitted and new
+files included. A ticket's own checks add `--base <the integration branch>`, or
+they also take in what the build's earlier tickets changed. Specs are named
+from the repo root, from `apps/jticket` or from where you stand.
+
+**Companion specs** read files far from the ones that turn them red, so a
+ticket's own specs miss them. The table is `bin/lib/companion-specs.mjs`; a new
+case is a row there and here (`suiteDocs.test.ts` fails while a path or spec of
+that table is not named here):
+
+| A change under | Also runs (in `apps/jticket`) |
+| --- | --- |
+| `stub/` | `tests/stubNew.test.ts` |
+| `CLAUDE.md`, `.claude/skills/`, `apps/jticket/.claude/skills/`, `www/`, `docs/`, `apps/jticket/server/api/` | `tests/suiteDocs.test.ts`, `tests/suiteWiring.test.ts` |
+
+**Host shell.** Commands run in zsh on macOS. There is no `timeout` (nor
+`gtimeout`): bound a command with its own flag or the tool's timeout. Quote
+globs and brackets (`--include='*.ts'`, `'app/pages/e/[key].vue'`): zsh fails
+the whole command on a pattern that matches no file.
+
 ## Layout
 
 ```
-jsuite            # launcher: start/stop/restart/status/logs/open/setup/sandbox/stub/root
+jsuite            # launcher: start/stop/restart/status/logs/open/setup/sandbox/verify/stub/root
                   # (setup also installs every jskill globally — SKILLS_MANIFEST)
 Caddyfile         # edge config — jticket.local, jsuite.local, and the redirect-only hosts
 www/              # static page at https://jsuite.local
@@ -278,6 +314,7 @@ apps/jticket/     # the app — and every skill but jsuite (apps/jticket/.claude
 packages/         # @jsuite/charting + @jsuite/documents (Nuxt layers), @jsuite/data (.data resolver), @jsuite/herdr (herdr dispatch adapter), @jsuite/relay (sync setup wizard + local broadcast relay)
 .data/<area>/     # ALL state, gitignored
 bin/jt            # the jTicket CLI
+bin/verify.mjs    # `jsuite verify`: the one gate (its companion table: bin/lib/companion-specs.mjs)
 bin/stub.mjs      # `jsuite stub`: make an app from stub/ (plain node, no jTicket import; bin/lib/stub.mjs)
 bin/stub-nuxt-ui/ # the wizard's Nuxt UI option: its marked lines, its own lockfile, how to refresh it
 stub/             # jStub: only what is copied into a made app, placeholder `stubapp`
