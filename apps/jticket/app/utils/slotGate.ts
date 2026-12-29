@@ -114,13 +114,21 @@ export function noSlotLeftDetail(
   }).join('; ') + tail
 }
 
+/** The connect sessions a gate is finished with once its own is too. */
+const spentWith = (gate: SlotGateState): string[] => [...new Set([...(gate.spent ?? []), ...(gate.connect?.agent ? [gate.connect.agent] : [])])]
+
 /** A slot that can't be used after all: noted, its connect session done with, and — unless it was set by hand — another one is settled next. */
 export function refuseSlot(gate: SlotGateState, value: string, why: string, at: string): SlotGateState {
   // The connect session that reported it stays listed in herdr: it is not one to wait on.
-  const spent = [...new Set([...(gate.spent ?? []), ...(gate.connect?.agent ? [gate.connect.agent] : [])])]
+  const spent = spentWith(gate)
   const refused = [...(gate.refused ?? []).filter((r) => r.value !== value), { value, why, at }]
   if (setByHand(gate)) return { ...gate, refused, spent, stuck: true, connect: { agent: gate.connect?.agent ?? '', at: gate.connect?.at ?? '', why } }
   return { ...gate, refused, spent, connect: null, settled: '', stuck: false }
+}
+
+/** The gate of a waiting run the operator has just chosen a slot for (placeInSlot settled it there): nothing it held for the old slot stands, and that slot's connect session is not one to wait on. `connect` = the session being started for the new one. */
+export function gateForChosenSlot(gate: SlotGateState, connect: SlotConnect | null = null): SlotGateState {
+  return { connect, settled: gate.settled, by: gate.by, spent: spentWith(gate) }
 }
 
 export function coerceSlotGate(raw: any): SlotGateState | null {

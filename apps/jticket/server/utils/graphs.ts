@@ -596,9 +596,12 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
   const branch = project.integrationBranch.trim()
   if (slot && branch) {
     connect = await connectChosenSlot(store, project)
-    flags.push(connect.dispatched
-      ? { level: 'info', nodeId: node.id, message: `${project.key}'s ${slot.slotVar} is now ${slot.value} — a connect session is checking ${branch} out there.` }
-      : { level: 'warning', nodeId: node.id, message: `${project.key}'s ${slot.slotVar} is now ${slot.value}, but ${branch} wasn't connected: ${connect.why || 'the connect session did not start'} — press Connect worktree on its Overview tab.` })
+    const set = `${project.key}'s ${slot.slotVar} is now ${slot.value}`
+    const tell = (level: BriefingFlag['level'], message: string) => flags.push({ level, nodeId: node.id, message })
+    if (connect.dispatched) tell('info', `${set} — a connect session is checking ${branch} out there.`)
+    // A run waiting for its slot connects by itself once it can: `why` says so, and there is nothing to press.
+    else if (connect.waits && project.auto?.enabled) tell(connect.waits === 'run' ? 'info' : 'warning', `${set}: ${connect.why}.`)
+    else tell('warning', `${set}, but ${branch} wasn't connected: ${connect.why || 'the connect session did not start'} — press Connect worktree on its Overview tab.`)
   }
   const view = graphView(store, graph)
   return { graph: view, node: view.nodes.find((n) => n.id === node.id)!, project, created: !!made?.created, briefing, slot, connect, flags }

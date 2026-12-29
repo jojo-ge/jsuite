@@ -14,6 +14,7 @@
 // in a named slot, and connect through connectChosenSlot (refused while the run is on).
 import { unknownSlotProblem } from '../../app/utils/fleetSlots'
 import { projectVarKeyProblem } from '../../app/utils/projectVars'
+import { gateForChosenSlot } from '../../app/utils/slotGate'
 import type { Project } from './store'
 import { connectChosenSlot } from './cutConnect'
 import { setSlotVar, type AssignedSlot } from './graphLease'
@@ -34,7 +35,8 @@ export interface SlotConnect {
  * worktree guide reads it. The fleet is read first; the store is loaded after it (the read runs the codebase's
  * command, and others save meanwhile), the variable merged into the
  * project's vars and saved before the connect. `connect` is null when not
- * asked; asked with no integration branch, it says so rather than dispatching.
+ * asked — a run waiting for its slot then connects there at its own next check;
+ * asked with no integration branch, it says so rather than dispatching.
  *
  * 400: no slotVar, a bad variable name, one the worktree guide doesn't read
  * the slot from, or a value that names no slot; 409: the codebase has no slots
@@ -69,6 +71,7 @@ export async function assignSlot(
   if (!project) throw createError({ statusCode: 409, statusMessage: `${target.key} is gone` })
   const { slot, problem } = setSlotVar(store, project, choice, value, { by: 'hand' })
   if (!slot) throw createError({ statusCode: 400, statusMessage: problem })
+  if (!opts.connect && project.auto?.enabled && project.auto.slotGate) project.auto.slotGate = gateForChosenSlot(project.auto.slotGate)
   saveStore(store)
 
   let connect: SlotConnect | null = null

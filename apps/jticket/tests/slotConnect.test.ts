@@ -10,10 +10,11 @@ import type { Project, Store } from '../server/utils/store'
 
 // Choosing a slot dispatches the connect session (TICK-1307): the Variables
 // editor's PATCH, through connectOnSlotChange, and connectAfterCut no longer
-// skipping a project with variables whose branch is checked out elsewhere.
+// skipping a project with variables whose branch is checked out elsewhere; and
+// what each path that sets a slot does to a run waiting for one (TICK-2129).
 // Over the real store in the per-worker throwaway data root; git's worktree
-// list and the herdr dispatch are stubbed. Move on is tests/moveOnSlot.test.ts,
-// the readying step's assignSlot tests/assignSlot.test.ts.
+// list and the herdr dispatch are stubbed. The rest of
+// Move on is tests/moveOnSlot.test.ts, of assignSlot tests/assignSlot.test.ts.
 
 const REPO = '/tmp/shop-slot-connect'
 const GUIDE = '# shop\n\n## 8. Project variables\n\n| `slot_environment` | `1` or `2` |\n'
@@ -246,7 +247,7 @@ describe('settledConnect — the slot holds another project’s branch', () => {
 
   it('is refused while that project’s run is on there', async () => {
     for (const slotGate of [null, { connect: null }, { connect: null, released: true, settled: '2' }]) {
-      expect(await settle({ enabled: true, slotGate })).toEqual({ text: '', refusal: "slot 2 holds PROJ-8's branch and its run is on", waits: true })
+      expect(await settle({ enabled: true, slotGate })).toEqual({ text: '', refusal: "slot 2 holds PROJ-8's branch and its run is on", waits: 'run' })
     }
   })
 
@@ -368,19 +369,19 @@ describe('PATCH /api/projects/:id {vars}', () => {
   })
 
   // TICK-2128: PROJ-7's run waits for a slot; the operator sets slot 2, where PROJ-8's run may be on.
-  const setSlot2 = async (holderOn: boolean) => {
+  const waitingRun = async <T>(holderOn: boolean, over: Partial<Project>, set: (p: Project) => Promise<T>) => {
     vi.stubGlobal('resolveRepoDir', (r: string) => r)
     vi.stubGlobal('connectAfterCut', cut.connectAfterCut)
     vi.stubGlobal('tellSettledSlot', cut.tellSettledSlot)
     fleet = { source: 'contract', environments: [{ id: 'slot-2', name: 'slot 2', kind: 'slot', exists: true, dir: '/r/slot-2', branch: 'proj/PROJ-8-x', dirty: 0, project: { key: 'PROJ-8', title: 'x', done: false }, ticket: null, flags: [], children: [] }] }
-    const p = seed({ auto: { ...newAutoLoop('t'), enabled: true, slotGate: { connect: null } } })
+    const p = seed({ auto: { ...newAutoLoop('t'), enabled: true, slotGate: { connect: null } }, ...over })
     const store = storeMod.loadStore()
     store.projects.push({ ...store.projects[0]!, id: 'p-8', key: 'PROJ-8', integrationBranch: 'proj/PROJ-8-x', auto: { ...newAutoLoop('t'), enabled: holderOn } })
     storeMod.saveStore(store)
-    const { connect } = await patch(p.key, { vars: { slot_environment: '2' } })
+    const answer = await set(p)
     const { holdForSlot } = await import('../server/utils/slotGate')
     return {
-      connect,
+      answer,
       tick: async () => {
         expect(await holdForSlot(p.id)).toBe(true)
         return storeMod.loadStore().projects[0]!.auto!
@@ -393,9 +394,11 @@ describe('PATCH /api/projects/:id {vars}', () => {
     }
   }
 
+  const setSlot2 = (holderOn: boolean) => waitingRun(holderOn, {}, (p) => patch(p.key, { vars: { slot_environment: '2' } }))
+
   it('connects a waiting run by itself once the run that was on in the slot it was set to ends', async () => {
-    const { connect, tick, endHolder } = await setSlot2(true)
-    expect(connect).toMatchObject({ dispatched: false, why: expect.stringContaining("PROJ-7's run waits for that one to end, then connects by itself") })
+    const { answer, tick, endHolder } = await setSlot2(true)
+    expect(answer.connect).toMatchObject({ dispatched: false, why: expect.stringContaining("PROJ-7's run waits for that one to end, then connects by itself") })
     const waiting = await tick()
     expect(waiting.paused!.detail).toContain("PROJ-8's run is on")
     expect(waiting.slotGate).toMatchObject({ settled: '2', by: 'hand', connect: null })
@@ -416,7 +419,7 @@ describe('PATCH /api/projects/:id {vars}', () => {
     dispatchProjectSession.mockRejectedValue(new Error('herdr is down'))
     // Set in a slot nobody's run is on in: the save tried it.
     const free = await setSlot2(false)
-    expect(free.connect).toMatchObject({ dispatched: false, why: expect.stringContaining('herdr is down') })
+    expect(free.answer.connect).toMatchObject({ dispatched: false, why: expect.stringContaining('herdr is down') })
     for (let i = 0; i < 2; i++) expect((await free.tick()).slotGate).toMatchObject({ stuck: true, connect: { why: expect.stringContaining('herdr is down') } })
     expect(dispatchProjectSession).toHaveBeenCalledOnce()
 
@@ -426,6 +429,82 @@ describe('PATCH /api/projects/:id {vars}', () => {
     busy.endHolder()
     for (let i = 0; i < 2; i++) expect((await busy.tick()).slotGate).toMatchObject({ stuck: true, connect: { why: expect.stringContaining('herdr is down') } })
     expect(dispatchProjectSession).toHaveBeenCalledOnce()
+  })
+
+  // TICK-2129: the gate still holds the connect that failed for slot 1 when slot 2 is chosen on another path.
+  const failedInSlot1 = (vars: Project['vars']): Partial<Project> => ({
+    vars,
+    auto: { ...newAutoLoop('t'), enabled: true, slotGate: { connect: { agent: 'worktree-proj-7', at: 't', why: 'slot 1 is half merged' }, settled: '1', by: 'hand', stuck: true } },
+  })
+  const connectsOnceHolderEnds = async ({ tick, endHolder }: { tick: () => Promise<NonNullable<Project['auto']>>; endHolder: () => void }) => {
+    const waiting = await tick()
+    expect(waiting.paused!.detail).toContain("PROJ-8's run is on")
+    expect(waiting.paused!.detail).not.toContain('half merged')
+    expect(waiting.slotGate).toMatchObject({ settled: '2', by: 'hand', connect: null, spent: ['worktree-proj-7'] })
+    expect(waiting.slotGate!.stuck).toBeFalsy()
+    expect(dispatchProjectSession).not.toHaveBeenCalled()
+    endHolder()
+    expect((await tick()).slotGate).toMatchObject({ settled: '2', connect: { sent: '2', why: '' } })
+    await tick()
+    expect(dispatchProjectSession).toHaveBeenCalledOnce()
+  }
+
+  it.each([true, false])('connects a waiting run given another slot through assignSlot, whatever its gate held for the old one (connect: %s)', async (connect) => {
+    const { assignSlot } = await import('../server/utils/fleetSlots')
+    const run = await waitingRun(true, failedInSlot1({ slot_environment: '1' }), (p) => assignSlot(p, { slotVar: 'slot_environment', value: '2', connect }))
+    if (connect) expect(run.answer.connect).toEqual({ dispatched: false, why: expect.stringContaining("PROJ-7's run waits for that one to end, then connects by itself") })
+    else expect(run.answer.connect).toBeNull()
+    await connectsOnceHolderEnds(run)
+  })
+
+  it('keeps on the gate the session assignSlot started, so the run’s own check starts no second one', async () => {
+    const { assignSlot } = await import('../server/utils/fleetSlots')
+    const run = await waitingRun(false, failedInSlot1({ slot_environment: '1' }), (p) => assignSlot(p, { slotVar: 'slot_environment', value: '2', connect: true }))
+    expect(run.answer.connect).toEqual({ dispatched: true, why: '' })
+    expect((await run.tick()).slotGate).toMatchObject({ settled: '2', connect: { sent: '2', why: '' } })
+    expect(dispatchProjectSession).toHaveBeenCalledOnce()
+  })
+
+  // Move on offers a slot only while the variable is unset: a run that found every slot taken, or one whose
+  // variable the operator has just cleared, its gate as it was until the next check.
+  const moveOn = async () => {
+    vi.stubGlobal('newId', storeMod.newId)
+    const { enterGraphNode } = await import('../server/utils/graphs')
+    inGraphRun({})
+    const store = storeMod.loadStore()
+    store.graphs[0]!.run = null
+    store.graphs[0]!.nodes[0]!.enteredAt = null
+    storeMod.saveStore(store)
+    const res = await enterGraphNode('G-1', 'a', { slot: '2' })
+    expect(res.slot).toEqual({ slotVar: 'slot_environment', value: '2' })
+    return res.flags.find((f) => f.message.includes('slot_environment is now 2'))!
+  }
+
+  it('connects a waiting run given another slot through Move on, whatever its gate held for the old one', async () => {
+    const run = await waitingRun(true, failedInSlot1({}), moveOn)
+    await connectsOnceHolderEnds(run)
+    expect(run.answer).toMatchObject({ level: 'info', message: expect.stringContaining('then connects by itself.') })
+    expect(run.answer.message).not.toContain('press Connect worktree')
+  })
+
+  it.each([['uncommitted changes', { dirty: 3 }], ['a reservation', { reserved: true }]])('connects a waiting run by itself once the slot it was given is cleared of %s, whichever path gave it', async (_what, inTheWay) => {
+    const { assignSlot } = await import('../server/utils/fleetSlots')
+    // One reserved can't be picked through assignSlot or Move on: it is reserved after the pick.
+    const paths: Array<(p: Project) => Promise<unknown>> = [(p) => patch(p.key, { vars: { slot_environment: '2' } })]
+    if ('dirty' in inTheWay) paths.push((p) => assignSlot(p, { slotVar: 'slot_environment', value: '2', connect: true }), moveOn)
+    for (const set of paths) {
+      dispatchProjectSession.mockClear()
+      const run = await waitingRun(false, {}, async (p) => {
+        Object.assign(fleet.environments[0]!, inTheWay)
+        return set(p)
+      })
+      expect(JSON.stringify(run.answer)).toContain("sort that out and PROJ-7's run connects by itself")
+      expect((await run.tick()).slotGate).toMatchObject({ settled: '2', connect: null, stuck: true })
+      expect(dispatchProjectSession).not.toHaveBeenCalled()
+      Object.assign(fleet.environments[0]!, { dirty: 0, reserved: false })
+      expect((await run.tick()).slotGate).toMatchObject({ settled: '2', connect: { sent: '2', why: '' } })
+      expect(dispatchProjectSession).toHaveBeenCalledOnce()
+    }
   })
 
   it('moves it for a build the run has given its slot and not started yet too, so it starts in the new one', async () => {

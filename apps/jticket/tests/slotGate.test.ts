@@ -299,6 +299,19 @@ describe('holdForSlot', () => {
     expect(autoOf(p.id).slotGate?.connect).toBeNull()
   })
 
+  it('blames nothing found wrong in the old slot on the one set by hand while it was reading the fleet', async () => {
+    const p = seed({ auto: { ...newAutoLoop('t'), enabled: true, slotGate: { connect: null, settled: '2', by: 'jticket' } } })
+    vi.stubGlobal('getFleet', async () => {
+      const later = storeMod.loadStore()
+      later.projects[0]!.auto!.slotGate = { connect: null, settled: '3', by: 'hand' }
+      storeMod.saveStore(later)
+      return { source: 'contract', environments: fleetEnvs.map((e) => ({ ...e, dirty: 1 })) }
+    })
+    expect(await gate.holdForSlot(p.id)).toBe(true)
+    vi.stubGlobal('getFleet', async () => ({ source: 'contract', environments: fleetEnvs }))
+    expect(autoOf(p.id).slotGate).toEqual({ connect: null, settled: '3', by: 'hand' })
+  })
+
   it('waits on a session still asking when it was to be told the slot, and tells it after its question', async () => {
     agents = new Map([['worktree-proj-7', 'blocked']])
     connectAfterCut.mockResolvedValue({ dispatched: false, why: 'worktree-proj-7 is asking you something', agent: 'worktree-proj-7' })

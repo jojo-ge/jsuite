@@ -216,6 +216,8 @@ export async function holdForSlot(projectId: string): Promise<boolean> {
     const dirty = typeof env.dirty === 'number' ? env.dirty : 0
     const why = env.reserved ? 'it is reserved on the Fleet page' : dirty ? `${uncommittedFiles(dirty)} in it` : ''
     if (why && !gate.connect) {
+      // Another slot chosen while this tick was reading the fleet: that one is not what is wrong here.
+      if (!gateStands(projectId, gate, gate.connect)) return true
       if (setByHand(gate)) writeHold(projectId, null, `${env.name || env.id}, set on ${project.key}, can't be switched to ${branch}: ${why}. Sort that out or set another ${slotVar}; the run starts by itself then.`, true)
       else writeGate(projectId, (g) => refuseSlot(g, value, why, now()))
       return true
@@ -248,7 +250,7 @@ export async function holdForSlot(projectId: string): Promise<boolean> {
       writeHold(projectId, connect, slotWaitDetail(verdict.reason, branch, connect, { starting: true }))
       const answer = await connectAfterCut(loadStore(), project, true, gate.by)
       const agent = answer.agent ?? claim.agent
-      // The holder's run came on since the check above: nothing was tried, so the claim comes off and a later tick starts one.
+      // Something came in the way since the check above: nothing was tried, so the claim comes off and a later tick starts one.
       if (answer.waits) connect = null
       else connect = answer.dispatched ? { ...claim, agent } : { agent, at: claim.at, why: answer.why || 'the connect session was not started' }
       // The session the answer names is the one to wait on now: a name herdr handed out again, or one still out that couldn't be told yet.
