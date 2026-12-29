@@ -113,7 +113,8 @@ export function joinMirror(mirror: HerdrMirror, ledger: Map<string, LedgerRow>, 
 /**
  * The claude session id a ticket's agent runs under, '' when unknown: what its
  * pane holds now, or, when no mirrored pane has that name (the bridge is down),
- * the last session dispatched for the ticket under it.
+ * the last session dispatched for the ticket under it. A session dispatched for
+ * no ticket (a merge sweep) is asked for with ''.
  */
 export function agentSession(agent: string, ticketKey: string, panes: JoinedPane[], ledger: Map<string, LedgerRow>): string {
   const pane = panes.find((p) => p.pane.name === agent)

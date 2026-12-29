@@ -1051,14 +1051,18 @@ async function closeJobPane(projectKey: string, job: string, paneId: string): Pr
 
 /**
  * Before a re-sweep goes out, the silent sweep it replaces (replacedSweepAction):
- * stopped or gone → its pane is closed; still working → left alone, and its agent's
- * name returned for the new sweep's hand-off. '' = nothing out there, or
- * herdr can't be asked. Best-effort: never holds the dispatch.
+ * stopped or gone → its pane is closed; still working, or its transcript says a
+ * background task of its own is → left alone, and its agent's name returned for
+ * the new sweep's hand-off. '' = nothing out there, or herdr can't be asked.
+ * Best-effort: never holds the dispatch.
  */
 async function settleReplacedSweep(projectKey: string, auto: AutoLoop): Promise<string> {
   if (!auto.mergeAgent) return ''
   const byName = await herdrAgents()
-  const action = replacedSweepAction(byName ? (byName.get(auto.mergeAgent) ?? 'gone') : null)
+  // A sweep is dispatched for no ticket.
+  const sessionId = agentSessionId(auto.mergeAgent, '')
+  const background = sessionId ? readPulse(sessionId)?.background : 0
+  const action = replacedSweepAction(byName ? (byName.get(auto.mergeAgent) ?? 'gone') : null, background)
   if (action === 'warn') return auto.mergeAgent
   if (action === 'close') await closeJobPane(projectKey, 'merge', auto.mergePane)
   return ''
@@ -1362,9 +1366,9 @@ export function mergeReportInstruction(projectKey: string, check: TipCheck = {})
   const again = check.resweep
     ? `An earlier sweep of these PRs went silent before it reported back, so this one runs again: a PR that is already merged is done — do not merge it again — and the tip check still has to run, even if you merge nothing. `
     : ''
-  // The silent sweep this replaces is still working: its gate may be running on this very branch.
+  // The silent sweep this replaces is still working, or waiting on its own background task: its gate may be running on this very branch.
   const beside = check.earlierSweep
-    ? `That earlier sweep's session (herdr agent ${check.earlierSweep}) is still working, so its gate may be running on this branch now: before you run the tip check, see whether a gate run on the integration branch is still going (its processes, the codebase's verification lock), and if one is, wait for it to finish rather than start a second one beside it — then run your own check on the tip as it is. `
+    ? `That earlier sweep's session (herdr agent ${check.earlierSweep}) is still working or waiting on a check it started, so its gate may be running on this branch now: before you run the tip check, see whether a gate run on the integration branch is still going (its processes, the codebase's verification lock), and if one is, wait for it to finish rather than start a second one beside it — then run your own check on the tip as it is. `
     : ''
   const id = check.sweep ? `"sweep": "${check.sweep}", ` : ''
   return (
@@ -1390,7 +1394,7 @@ export interface TipCheck {
   failedSummary?: string
   /** The sweep's id (its dispatch time), echoed in its report so a replaced sweep's report is told apart. */
   sweep?: string
-  /** A re-sweep: the herdr agent of the silent sweep it replaces, still working (settleReplacedSweep). */
+  /** A re-sweep: the herdr agent of the silent sweep it replaces, still working or waiting on its own background task (settleReplacedSweep). */
   earlierSweep?: string
   /** Gate health's unsolved test issues in the codebase (knownFlakesFor), named so the sweep knows them — and the codebase they are listed for. */
   knownFlakes?: readonly KnownFlake[]

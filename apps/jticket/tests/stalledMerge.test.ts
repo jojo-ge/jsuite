@@ -306,6 +306,10 @@ describe('a re-dispatched sweep and the silent one it replaces', () => {
   it('the old sweep: closed when stopped or gone, flagged to the new one while working, left alone when unknown', () => {
     for (const status of ['idle', 'done', 'blocked', 'gone']) expect(replacedSweepAction(status)).toBe('close')
     expect(replacedSweepAction('working')).toBe('warn')
+    // Stopped, but waiting on a background task of its own: its gate may be running.
+    for (const status of ['idle', 'done', 'blocked']) expect(replacedSweepAction(status, 1)).toBe('warn')
+    expect(replacedSweepAction('gone', 1)).toBe('close')
+    expect(replacedSweepAction(null, 1)).toBe('none')
     expect(replacedSweepAction(undefined)).toBe('none')
     expect(replacedSweepAction(null)).toBe('none')
   })

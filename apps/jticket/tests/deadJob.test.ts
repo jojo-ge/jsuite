@@ -1,3 +1,5 @@
+import { rmSync, utimesSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AGENT_GONE_MS,
@@ -15,6 +17,7 @@ import { journalEvents } from '../app/utils/runJournal'
 import { newPlanStep, type RunPlan } from '../app/utils/runPlan'
 import { deadReviewSessions, reviewSessionsSeen } from '../server/utils/reviewWatch'
 import type { Project, Store } from '../server/utils/store'
+import { TranscriptBuilder } from './fixtures/transcript'
 
 // The one session a merge, review or report phase waits on (TICK-1849). Seven
 // `phase-stalled` pauses held runs for 53.5 h in 30 days, every one on a
@@ -136,6 +139,7 @@ describe('a review\'s sessions', () => {
 
 // ── Through the tick ────────────────────────────────────────────────────────
 
+const PROJECTS = join(process.env.JSUITE_DATA_DIR ?? '/tmp', `claude-projects-dead-job-${process.pid}`)
 let storeMod: typeof import('../server/utils/store')
 let engine: typeof import('../server/utils/autoLoop')
 /** herdr: its agents (name → status), its panes, and everything asked of it, in order. */
@@ -152,6 +156,7 @@ async function dispatch(project: Project, job: string, prompt: string) {
 }
 
 beforeAll(async () => {
+  vi.stubEnv('CLAUDE_PROJECTS_DIR', PROJECTS)
   storeMod = await import('../server/utils/store')
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.stubGlobal('createError', (e: { statusCode: number; statusMessage: string }) => Object.assign(new Error(e.statusMessage), e))
@@ -172,7 +177,11 @@ beforeAll(async () => {
   vi.stubGlobal('entityOwnership', () => ({}))
   for (const [k, v] of Object.entries(await import('../server/utils/models'))) vi.stubGlobal(k, v)
   engine = await import('../server/utils/autoLoop')
-  return () => vi.useRealTimers()
+  return () => {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+    rmSync(PROJECTS, { recursive: true, force: true })
+  }
 })
 
 function seed(auto: AutoLoop): string {
@@ -249,6 +258,45 @@ describe('a dead session, through the loop', () => {
     herdr.agents.clear()
     await tick(id, 3100)
     expect(await tick(id, 3160)).toMatchObject({ step: 'pause' })
+  })
+
+  // TICK-2108: a sweep starts the gate in the background and ends its turn, so herdr may call it idle while the gate runs.
+  describe('Retry step, over a sweep that stopped', () => {
+    const waiting = (sessionId: string) =>
+      new TranscriptBuilder(sessionId)
+        .prompt(AT, 'Sweep.')
+        .assistant(iso(1), { tools: [{ id: 'tu1', name: 'Bash', input: { command: './tnt check', run_in_background: true } }] })
+        .result(iso(1), 'tu1', 'Command running in background with ID: b1.', { toolUseResult: { stdout: '', backgroundTaskId: 'b1' } })
+    let ledgers = 0
+    /** A run Retry step was pressed on, its old sweep `status` in herdr, dispatched as `sessionId` with this transcript (none = no file). */
+    async function retried(sessionId: string, status: string, transcript?: TranscriptBuilder) {
+      const { saveSessions, sessionRow, SESSIONS_FILE } = await import('../server/utils/sessions')
+      const id = seed(merging({ mergeDispatchedAt: '', resweep: true }))
+      saveSessions([sessionRow({ id: sessionId, role: 'merge', projectId: id, projectKey: 'PROJ-9', repo: '/tmp', cwd: '/tmp', agent: 'merge-proj-9', dispatchedAt: AT })])
+      // The ledger is re-read when its mtime moves; two saves can share one.
+      utimesSync(SESSIONS_FILE, new Date(sec(++ledgers)), new Date(sec(ledgers)))
+      transcript?.write(join(PROJECTS, '-tmp'))
+      if (status !== 'gone') herdr.agents.set('merge-proj-9', status)
+      herdr.panes = [{ pane_id: 'p-1', label: 'PROJ-9 · merge', agent_status: status }]
+      await tick(id, 6000)
+    }
+
+    it.each(['idle', 'done', 'blocked'])('%s with its background gate still running: the pane is left, and the new sweep is told', async (status) => {
+      const session = `sweep-waiting-${status}`
+      await retried(session, status, waiting(session))
+      expect(herdr.log).toEqual(['dispatch merge'])
+      expect(herdr.prompts[0]).toContain('(herdr agent merge-proj-9) is still working or waiting on a check it started')
+    })
+
+    it.each([
+      ['its background gate ended', 'sweep-ended', 'idle', waiting('sweep-ended').notification(iso(5), 'tu1', 'b1')],
+      ['no readable transcript', 'sweep-unread', 'idle', undefined],
+      ['gone, its task with it', 'sweep-gone', 'gone', waiting('sweep-gone')],
+    ])('%s: the pane is closed', async (_why, session, status, transcript) => {
+      await retried(session, status, transcript)
+      expect(herdr.log).toEqual(['pane close p-1', 'dispatch merge'])
+      expect(herdr.prompts[0]).not.toContain('herdr agent merge-proj-9')
+    })
   })
 
   it('a review keeps its key and has only its dead sessions replaced, each pane closed first', async () => {

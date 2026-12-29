@@ -1037,15 +1037,17 @@ export function mergeReset(prs: string[] = [], gateSweep = false): MergeState {
  * replaces may still be alive — usually its full gate is still queued. Two
  * gates on one branch at once is what this keeps from happening unnoticed:
  * the old sweep's session stopped (idle, done, blocked) or gone → its pane, if
- * it is still there, is closed; still working → it is left alone and the new
- * sweep is told it is there, so it doesn't start a second gate beside it;
+ * it is still there, is closed; still working, or stopped with a `background`
+ * task of its own running (a sweep starts its gate in the background and ends
+ * its turn) → it is left alone and the new sweep is told it is there, so it
+ * doesn't start a second gate beside it;
  * herdr can't be asked (null) → nothing to do. Its report can't be taken for the new sweep's
  * either way: each report echoes its sweep's id (recordMergeReport).
  */
-export function replacedSweepAction(status: string | undefined | null): 'close' | 'warn' | 'none' {
+export function replacedSweepAction(status: string | undefined | null, background = 0): 'close' | 'warn' | 'none' {
   if (status === 'working') return 'warn'
-  if (status === 'idle' || status === 'done' || status === 'blocked' || status === 'gone') return 'close'
-  return 'none'
+  if (status === 'idle' || status === 'done' || status === 'blocked') return background ? 'warn' : 'close'
+  return status === 'gone' ? 'close' : 'none'
 }
 
 export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
