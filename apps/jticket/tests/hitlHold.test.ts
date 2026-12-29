@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { advancePlan, finishFinalReview, finishLoop, heldAtResume, hitlStandstill, humanWait, newAutoLoop, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
+import { advancePlan, claimVerdict, finishFinalReview, finishLoop, heldAtResume, hitlStandstill, humanWait, newAutoLoop, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
 import { hitlHoldsRun, holdersOf, holdTickets, openBlockerKeys, ticketsBehind } from '../app/utils/hitlHold'
 import { newPlanStep, planProblems, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 
@@ -287,8 +287,70 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
     expect(planStep(at(2, { aside: { ...aside, 'T-20': ['T-8'] } }), world([H, R, B, X, t('T-3')])).kind).toBe('enterSlice')
     // Never a stray: the run takes it up as set-aside work.
     const filed = { ...R, createdAt: AT, blockers: [], frontier: true }
-    expect(strayTickets(at(4), { tickets: [filed] })).toEqual(['T-9'])
-    expect(strayTickets(at(4, { aside }), { tickets: [filed] })).toEqual([])
+    expect(strayTickets(at(4), { tickets: [filed], prs: [] })).toEqual(['T-9'])
+    expect(strayTickets(at(4, { aside }), { tickets: [filed], prs: [] })).toEqual([])
+  })
+
+  describe('a finished blocker whose PR is still to land (TICK-2141)', () => {
+    // H is answered with code; B, right behind it, reads as free — but the tip does not hold that code yet.
+    const answered = done('T-8', { hitl: true })
+    const free = t('T-2', { blockedBy: ['T-8'] })
+    const open = [{ key: 'PR-8', ticketKey: 'T-8', status: 'open' as const }]
+    const merged = [{ ...open[0]!, status: 'merged' as const }]
+
+    it('sets the ticket aside behind it, and skips a step with nothing else to start', () => {
+      expect(setAsideOf(at(0), world([answered, free], { prs: open }), ['T-2'])).toEqual({ 'T-2': ['T-8'] })
+      expect(setAsideOf(at(0), world([answered, free], { prs: merged }), ['T-2'])).toEqual({})
+      expect(planStep(at(0), world([answered, free, t('T-3')], { prs: open }))).toMatchObject({ kind: 'skipPlanStep', aside: { 'T-2': ['T-8'] }, reason: 'T-2 waits for the pull request of T-8 to land — set aside; the run takes it up after its last step' })
+      expect(planStep(at(0), world([answered, free, t('T-3')], { prs: merged }))).toMatchObject({ kind: 'enterPlanStep', tickets: ['T-2'] })
+    })
+
+    it('still holds the step for a ticket that also waits behind an open one no HITL ticket holds', () => {
+      const both = t('T-2', { blockedBy: ['T-8', 'T-4'], blockers: ['T-4'] })
+      expect(setAsideOf(at(0), world([answered, t('T-4', { status: 'in_progress', frontier: false }), both], { prs: open }), ['T-2'])).toEqual({})
+    })
+
+    it('neither starts nor counts it in its step while the others work, and ends the step without it', () => {
+      const working = t('T-3', { status: 'in_progress', frontier: false })
+      const wait = planStep(inStep(['T-3', 'T-2'], { dispatched: { 'T-3': AT } }), world([answered, free, working], { prs: open }))
+      expect(wait).toMatchObject({ kind: 'wait', note: 'T-2 waits for the pull request of T-8 to land — set aside when the step ends' })
+      const prs = [...open, { key: 'PR-3', ticketKey: 'T-3', status: 'open' as const }]
+      expect(planStep(inStep(['T-3', 'T-2'], { dispatched: { 'T-3': AT } }), world([answered, free, done('T-3')], { prs }))).toMatchObject({ kind: 'nextPlanStep', aside: { 'T-2': ['T-8'] } })
+    })
+
+    it('sets aside with it a ticket of the same step it blocks, in either order', () => {
+      const tickets = [answered, free, t('T-3', { blockers: ['T-2'], blockedBy: ['T-2'], frontier: false }), done('T-1')]
+      for (const keys of [['T-2', 'T-3'], ['T-3', 'T-2']]) expect(setAsideOf(at(0), world(tickets, { prs: open }), keys)).toEqual({ 'T-2': ['T-8'], 'T-3': ['T-2'] })
+      const both: RunPlan = { steps: [step('s1', 'implement', ['T-3', 'T-2']), step('s2', 'merge')] }
+      expect(planStep(loop({ plan: both, checkpoints: { start: 'sha-0' } }), world(tickets, { prs: open }))).toMatchObject({
+        kind: 'skipPlanStep',
+        reason: 'T-2, T-3 wait for the pull request of T-8 to land — set aside; the run takes them up after its last step',
+      })
+    })
+
+    it('starts, checks in with and replaces no orchestrator for it alone', () => {
+      const own = ['T-2', 'T-4', 'T-5', 'T-6']
+      const group: RunPlan = { steps: [{ ...step('s1', 'implement', [...own, 'T-3']), groups: [own] }, step('s2', 'merge')] }
+      const working = t('T-3', { status: 'in_progress', frontier: false })
+      const tickets = [answered, free, done('T-4'), done('T-5'), done('T-6'), working]
+      const base = { plan: group, phase: 'implementing' as const, tickets: [...own, 'T-3'], dispatched: { 'T-3': AT } }
+      const out = (watch = { stoppedSince: '', nudgedAt: '' }) => [{ tickets: own, dispatchedAt: AT, agent: 'o', paneId: 'p', runs: 1, watch }]
+      const long = { stoppedSince: '2026-12-30T08:00:00.000Z', nudgedAt: '' }
+      expect(planStep(loop(base), world(tickets, { prs: open })).kind).toBe('wait')
+      expect(planStep(loop({ ...base, orchestrators: out(long) }), world(tickets, { prs: open, orchestrators: { 0: 'stopped' } })).kind).toBe('wait')
+      expect(planStep(loop({ ...base, orchestrators: out(long) }), world(tickets, { prs: open, orchestrators: { 0: 'gone' } })).kind).toBe('wait')
+      // With its blocker landed it is the orchestrator's again.
+      expect(planStep(loop(base), world(tickets, { prs: merged }))).toMatchObject({ kind: 'dispatchOrchestrators', shares: [['T-2']] })
+    })
+
+    it('refuses an orchestrator\'s claim of it, and not as a wait', () => {
+      const group: RunPlan = { steps: [{ ...step('s1', 'implement', ['T-2', 'T-3', 'T-4', 'T-5']), groups: [['T-2', 'T-3', 'T-4', 'T-5']] }, step('s2', 'merge')] }
+      const state = loop({ plan: group, phase: 'implementing', tickets: ['T-2', 'T-3', 'T-4', 'T-5'] })
+      const tickets = [answered, free, t('T-3'), t('T-4'), t('T-5')]
+      expect(claimVerdict(state, { tickets, prs: open }, 'T-2')).toMatchObject({ ok: false, status: 409, wait: false, message: expect.stringContaining('the pull request of T-8') })
+      expect(claimVerdict(state, { tickets, prs: open }, 'T-3')).toMatchObject({ ok: true })
+      expect(claimVerdict(state, { tickets, prs: merged }, 'T-2')).toMatchObject({ ok: true })
+    })
   })
 
   describe('past the last step', () => {

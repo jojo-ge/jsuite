@@ -25,6 +25,8 @@ const sim = {
   /** The findings each review files, in the order the reviews are asked for — none left = it files nothing. */
   reviews: [] as string[][],
   asked: new Map<string, string[]>(),
+  /** What happens while the run waits on a job (awaitedJob), before that job answers. */
+  meanwhile: null as null | ((job: string, run: AutoLoop) => void),
   /** `start T-1`, `merge T-1`, `review`, `final review`, `outcome report`, `ship`. */
   log: [] as string[],
   /** The hand-off each ticket's session was sent. */
@@ -101,7 +103,7 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
-  Object.assign(sim, { tip: 0, sessions: {}, slow: new Set(), reviews: [], asked: new Map(), log: [], prompts: {} })
+  Object.assign(sim, { tip: 0, sessions: {}, slow: new Set(), reviews: [], asked: new Map(), meanwhile: null, log: [], prompts: {} })
   vi.setSystemTime(T0)
 })
 
@@ -159,6 +161,7 @@ const merge = () => step('merge')
 async function answer(id: string) {
   const a = auto(id)
   const job = awaitedJob(a)
+  if (job) sim.meanwhile?.(job, a)
   if (job === 'merge sweep') {
     const prs = [...a.prs]
     edit((store) => {
@@ -612,5 +615,135 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     await continuePlan(id)
     expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
     expect(work()).toEqual(['start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
+  })
+})
+
+describe('a HITL ticket answered with code while the run works: its PR lands before the ticket it blocks starts (TICK-2141)', () => {
+  // H is T-8, and T-2 is blocked by it. `answers` finishes H with its PR open.
+  const answers = () => {
+    sim.log.push('answer T-8')
+    sessionEnds('T-8')
+  }
+  const once = (when: (job: string, run: AutoLoop) => boolean) => (job: string, run: AutoLoop) => {
+    if (sim.log.includes('answer T-8') || !when(job, run)) return
+    answers()
+  }
+  const passGate = () => edit((s) => void engine.setAutoMode(s, s.projects[0]!, { continueGate: true }))
+  const tick = async (n: number) => {
+    for (; n > 0; n--) {
+      vi.setSystemTime(T0 + ++clock * 5_000)
+      await engine.advanceAutoLoop(projectId)
+    }
+  }
+  const landsFirst = (blocked: string) => {
+    expect(sim.log).toContain('merge T-8')
+    expect(sim.log).toContain(`start ${blocked}`)
+    expect(sim.log.indexOf('answer T-8')).toBeLessThan(sim.log.indexOf('merge T-8'))
+    expect(sim.log.indexOf('merge T-8')).toBeLessThan(sim.log.indexOf(`start ${blocked}`))
+    expect(sim.log.filter((l) => l === `start ${blocked}`)).toHaveLength(1)
+    expect(sim.log.at(-1)).toBe('ship')
+    expect([statusOf('T-8'), statusOf(blocked)]).toEqual(['merged', 'merged'])
+    expect(auto(projectId).ended!.hitl).toEqual([])
+  }
+  const tickets = (first: string) => () => [ticket(first), hitl('T-8'), behind('T-2', 'T-8')]
+
+  it('answered at a gate between its step and the step it blocks', async () => {
+    const id = seed({ steps: [implement('T-1'), merge(), implement('T-8'), merge(), step('gate'), implement('T-2'), merge()] }, tickets('T-1'))
+    expect(await walk(id)).toMatchObject({ phase: 'gate', aside: { 'T-8': [] } })
+    answers()
+    passGate()
+    expect(await walk(id)).toMatchObject({ enabled: false })
+    landsFirst('T-2')
+    expect(auto(id).history.find((r) => r.plan)!.plan!.find((r) => r.aside?.includes('T-2'))).toMatchObject({ skipped: expect.stringContaining('T-2 waits for the pull request of T-8 to land') })
+  })
+
+  it('answered during a review', async () => {
+    sim.meanwhile = once((job) => job === 'review')
+    const id = seed({ steps: [implement('T-1'), merge(), implement('T-8'), merge(), step('review'), implement('T-2'), merge()] }, tickets('T-1'))
+    expect(await walk(id)).toMatchObject({ enabled: false })
+    expect(sim.log.indexOf('answer T-8')).toBeLessThan(sim.log.indexOf('final review'))
+    landsFirst('T-2')
+  })
+
+  it('answered while a later step\'s merge sweep is out', async () => {
+    sim.meanwhile = once((job) => job === 'merge sweep' && statusOf('T-3') === 'done')
+    const id = seed({ steps: [implement('T-8'), merge(), implement('T-3'), merge(), implement('T-2'), merge()] }, tickets('T-3'))
+    expect(await walk(id)).toMatchObject({ enabled: false })
+    expect(sim.log.indexOf('answer T-8')).toBeLessThan(sim.log.indexOf('merge T-3'))
+    landsFirst('T-2')
+  })
+
+  it('answered while another ticket of the blocked one\'s own step runs', async () => {
+    sim.slow.add('T-3')
+    const id = seed({ steps: [implement('T-8'), merge(), implement('T-3', 'T-2'), merge()] }, tickets('T-3'))
+    for (let n = 0; n < 10 && statusOf('T-3') !== 'in_progress'; n++) await tick(1)
+    expect(statusOf('T-3')).toBe('in_progress')
+    answers()
+    await tick(3)
+    expect(sim.log).toEqual(['start T-3', 'answer T-8'])
+    sessionEnds('T-3')
+    expect(await walk(id)).toMatchObject({ enabled: false })
+    landsFirst('T-2')
+  })
+
+  it('held by no step of the plan, answered at a gate', async () => {
+    const id = seed({ steps: [implement('T-1'), merge(), step('gate'), implement('T-2'), merge()] }, tickets('T-1'))
+    expect(await walk(id)).toMatchObject({ phase: 'gate' })
+    answers()
+    passGate()
+    expect(await walk(id)).toMatchObject({ enabled: false })
+    landsFirst('T-2')
+  })
+
+  /** T-1's session files H and R (T-9), what is left of its work, behind H. */
+  const files = (s: Store) => void s.tickets.push(hitl('T-8', { createdAt: DURING }), { ...behind('T-9', 'T-8'), createdAt: DURING })
+
+  it.each([
+    { run: 'the jButton\'s loop, during its review', plan: null, by: 'T-1', during: 'review', reviews: [] },
+    { run: 'the jButton\'s loop, during its final review', plan: null, by: 'T-20', during: 'merge sweep', reviews: [[], [], ['T-20']] },
+    { run: 'a run plan, during its final review', plan: { steps: [implement('T-1'), merge()] }, by: 'T-20', during: 'merge sweep', reviews: [['T-20']] },
+  ] as Array<{ run: string; plan: RunPlan | null; by: string; during: string; reviews: string[][] }>)('a stray behind it, in $run', async ({ plan, by, during, reviews }) => {
+    sim.sessions[by] = files
+    sim.reviews = reviews.map((r) => [...r])
+    sim.meanwhile = once((job) => job === during && store().tickets.some((t) => t.key === 'T-8'))
+    const id = seed(plan, () => [ticket('T-1')])
+    expect(await walk(id)).toMatchObject({ enabled: false })
+    landsFirst('T-9')
+  })
+
+  it('a stray behind it, in a run plan, before the step that filed it is over', async () => {
+    sim.sessions['T-1'] = files
+    // The step's other session is still out when the answer comes: the run is never between steps with R held.
+    sim.sessions['T-3'] = (s) => {
+      sim.log.push('answer T-8')
+      s.tickets.find((t) => t.key === 'T-8')!.status = 'done'
+      s.prs.push({ id: 'pr-T-8', key: 'PR-90', ticketId: 'id-T-8', projectId, status: 'open' } as Store['prs'][number])
+    }
+    const id = seed({ steps: [implement('T-1', 'T-3'), merge()] }, () => [ticket('T-1'), ticket('T-3')])
+    expect(await walk(id)).toMatchObject({ enabled: false })
+    landsFirst('T-9')
+  })
+
+  it('an orchestrator\'s queue reads the blocked ticket as held', () => {
+    const own = ['T-2', 'T-4', 'T-5', 'T-6']
+    const plan: RunPlan = { steps: [step('implement', { tickets: own, groups: [own] }), merge()] }
+    const id = seed(plan, () => [hitl('T-8'), behind('T-2', 'T-8'), ...own.slice(1).map((k) => ticket(k))])
+    edit((s) => void Object.assign(s.projects[0]!.auto!, { phase: 'implementing', tickets: own }))
+    answers()
+    const states = () => Object.fromEntries(engine.orchestratorQueue(store(), store().projects.find((p) => p.id === id)!).tickets.map((t) => [t.key, t.state]))
+    expect(states()).toEqual({ 'T-2': 'held', 'T-4': 'waiting', 'T-5': 'waiting', 'T-6': 'waiting' })
+    edit((s) => void (s.prs[0]!.status = 'merged'))
+    expect(states()['T-2']).toBe('waiting')
+  })
+
+  it('a stray behind it, filed while the outcome report is written', async () => {
+    sim.meanwhile = once((job) => {
+      if (job !== 'outcome report') return false
+      edit(files)
+      return true
+    })
+    const id = seed(null, () => [ticket('T-1')])
+    expect(await walk(id)).toMatchObject({ enabled: false })
+    landsFirst('T-9')
   })
 })

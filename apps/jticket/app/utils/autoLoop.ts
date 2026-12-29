@@ -142,15 +142,20 @@
 // the end of every fixing round, before a loop or the final review ends, and
 // before a run plan ends — there in a strays round of its own (`strayRound`)
 // that, like the end-of-run gate sweep, returns between steps with the cursor
-// unmoved. So a run never ships with one still todo.
+// unmoved. So a run never ships with one still todo. One whose finished
+// blocker still has a PR to land (blockersToLand) waits for it: the round
+// lands that PR first (straysToLand), and the stray goes out in a later one.
 //
 // Set aside (run plans): a plan does not stand at the step whose work waits
 // behind an open HITL ticket — it does everything else first and waits last.
-// `aside` is the record: ticket → what it waited behind, the HITL tickets or
-// the tickets set aside before it ([] for the HITL ticket itself). A ticket is
-// set aside (setAsideOf) when it is AFK, nobody is working it, and it waits behind an open HITL ticket by the one
+// `aside` is the record: ticket → what it waited behind ([] for the HITL
+// ticket itself): the HITL tickets, the tickets set aside before it, or the
+// finished blockers whose PRs were still to land. A ticket is set aside
+// (setAsideOf) when it is AFK, nobody is working it, and it waits behind an open HITL ticket by the one
 // rule, chains included (holdersOf) — or behind a ticket set aside before it,
-// even once that answer is in: the freed work runs only after the last step.
+// even once that answer is in: the freed work runs only after the last step —
+// or behind a finished ticket whose PR has not landed (blockersToLand): its
+// branch would be cut from a tip without that code.
 // An implement step whose open tickets are all such ends there (nextPlanStep
 // with `aside`; one ticket that can still start, is in work, is paused or is
 // blocked by something else holds the step as before); a step with nothing
@@ -518,7 +523,7 @@ export interface PlanStepRecord {
   prs: string[]
   reviewKey: string | null
   forced?: string[]
-  /** An implement step's tickets the run set aside as it ended or skipped it — each waits behind an open HITL ticket (setAsideOf). Left out = none. */
+  /** An implement step's tickets the run set aside as it ended or skipped it — each waits behind an open HITL ticket, or for a finished blocker's PR to land (setAsideOf). Left out = none. */
   aside?: string[]
   /** How an implement step that ran dispatched its tickets. */
   dispatch?: PlanDispatch
@@ -566,7 +571,7 @@ export interface AutoLoopRecord {
   orchestrated?: boolean
   /** Set when this was a run plan, not a loop: what each of its steps did. */
   plan?: PlanStepRecord[]
-  /** A run plan: the tickets it took up again after its last step — set-aside work, and an answered ticket whose PR it landed first. Left out = none. (What each step set aside is on its own record, `plan[].aside`.) */
+  /** A run plan: the tickets it took up again after its last step — set-aside work, and an answered ticket whose PR it landed first. A loop or a final review: the finished tickets whose PRs it landed for a stray (pickUpStrays). Left out = none. (What each step set aside is on its own record, `plan[].aside`.) */
   takenUp?: string[]
   /** Set when this was a queue run — Run research, or a plan's Grill Figure-outs: `tickets` is the set it was started over. */
   queue?: QueueKind
@@ -741,8 +746,9 @@ export interface AutoLoop {
    * Run plan: the tickets set aside (DOC-420, Decision 1) — work that waits
    * behind an open HITL ticket, which the run goes past and takes up again
    * after its last step, once the answer is in. ticketKey → what it waited
-   * behind when it was set aside: the HITL tickets that held it, or the
-   * set-aside tickets that block it ([] for the HITL ticket itself). A step's
+   * behind when it was set aside: the HITL tickets that held it, the
+   * set-aside tickets that block it, or the finished blockers whose PRs were
+   * still to land ([] for the HITL ticket itself). A step's
    * tickets land here as the step ends or is skipped (setAsideOf); a ticket no
    * step still to come holds, as soon as the run is between steps and sees it
    * held (heldWork). The plan run's: carried step to step and into its resume
@@ -752,7 +758,8 @@ export interface AutoLoop {
   /**
    * Run plan: what the run took up again past its last step (takeUp) — the
    * set-aside tickets it ran, and an answered HITL ticket whose PR it landed
-   * first. The journal's `tickets-taken-up` is read off it.
+   * first. Any run: a finished ticket whose PR it landed before a stray that
+   * waited for it (pickUpStrays). The journal's `tickets-taken-up` is read off it.
    */
   takenUp: string[]
   /** The PRs light and failed-suites sweeps landed since the last full gate — the next full sweep is told about them (ungatedAfter). */
@@ -1213,7 +1220,7 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     runStartedAt: prev?.enabled && prev.runStartedAt ? prev.runStartedAt : at,
     strays: prev?.enabled ? prev.strays : [],
     strayRound: false,
-    // The plan run's: carried step to step (advancePlan spreads the state) and by its resume point, never past the plan's end.
+    // The plan run's: carried step to step (advancePlan spreads the state) and by its resume point, never past the plan's end. (A plain loop's `takenUp` is that loop's.)
     aside: {},
     takenUp: [],
     // Carried step to step like lastSliceDoc (not one of stepFields), never run to run: that the gate is owed at all is the branch's (tipGate.owed).
@@ -1792,8 +1799,11 @@ export type AutoStep =
    * same round, so its merge lands more than the tip's fixes (`tipRound`).
    */
   | { kind: 'enterFix'; tickets: string[]; tip?: boolean; withHeld?: boolean }
-  /** AFK tickets filed into the project during the run, outside its lists (strayTickets): one more fixing round over them (pickUpStrays). */
-  | { kind: 'pickUpStrays'; tickets: string[] }
+  /**
+   * AFK tickets filed into the project during the run, outside its lists (strayTickets): one more fixing round over them
+   * (pickUpStrays). `landing`: finished tickets whose PRs the round's merge lands, for the strays that wait for them (straysToLand).
+   */
+  | { kind: 'pickUpStrays'; tickets: string[]; landing?: string[] }
   | { kind: 'finishLoop' }
   /** A finished build: review the whole branch (base…tip) before the run ends. `report`: the outcome report follows it. */
   | { kind: 'enterFinalReview'; base: string; report: boolean }
@@ -1820,7 +1830,7 @@ export type AutoStep =
   /** It stayed dead with nothing reported: close its pane and dispatch it again (retryJob), once per phase. */
   | { kind: 'retryJob'; why: string }
   | { kind: 'enterPlanStep'; phase: 'implementing' | 'merging' | 'reviewing' | 'arch-reviewing' | 'gate'; tickets: string[]; prs: string[]; baseSha: string; tip: string }
-  /** `aside`: the step is skipped because all it has left waits behind an open HITL ticket — those tickets are set aside (setAsideOf). */
+  /** `aside`: the step is skipped because all it has left waits behind an open HITL ticket, or for a finished blocker's PR — those tickets are set aside (setAsideOf). */
   | { kind: 'skipPlanStep'; reason: string; tip: string; aside?: AsideRecord }
   /**
    * Run plan, between steps: work no step still to come holds waits behind an open HITL ticket — recorded as set aside
@@ -1875,14 +1885,14 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // …except after the end-of-run gate sweep or strays round, which belong to no step: back between steps, where the run ends.
   const nextStep: AutoStep = state.endSweep || state.strayRound ? { kind: 'gateSwept' } : { kind: 'nextPlanStep', tip: world.tip ?? '' }
   // AFK work filed into the project while the run went on, held by none of its lists (a fix session's follow-up): fixed before the round, loop or run ends.
-  const strays = strayTickets(state, world)
+  const strays = strayStep(state, world)
   // Where a loop would end and the next begin, the final review ends — and the run with it. Strays first.
   // Strays picked up after the outcome report was in: their merge is the run's last word, and it ends (and ships) there.
   // The tip never had the full gate — only light sweeps landed on it: one gate sweep first (loopOwesGate).
   // A session of that last stretch may have filed AFK work behind a HITL ticket: the run isn't over, 'idle' waits on it.
   const held = heldAtEnd(state, world)
-  const endLoop: AutoStep = strays.length
-    ? { kind: 'pickUpStrays', tickets: strays }
+  const endLoop: AutoStep = strays
+    ? strays
     : loopOwesGate(state, world)
       ? { kind: 'gateSweep', end: true }
       : state.final
@@ -1942,7 +1952,9 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // A run plan's ticket goes out once it's on the frontier — one still
       // blocked, or claimed by hand, waits its turn — and only while the
       // step has a session free for it (the plain loop runs them all at once).
-      const { ready: toDispatch, queued } = soloQueue(state, world, solo)
+      // …nor one whose finished blocker still has a PR to land: its branch would be cut without that code (unlandedInStep).
+      const unlanded = afk.filter((k) => !state.dispatched[k] && unlandedInStep(state, world, k).length)
+      const { ready: toDispatch, queued } = soloQueue(state, world, solo.filter((k) => !unlanded.includes(k)))
       if (toDispatch.length) return { kind: 'dispatchTickets', keys: toDispatch }
       // A run plan's step, all it still holds waiting behind an open HITL
       // ticket (or being that ticket): those are set aside and the step ends —
@@ -1953,8 +1965,10 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       const aside = plan && state.phase === 'implementing' ? setAsideOf(state, world, holding) : {}
       const allAside = holding.length > 0 && holding.every((k) => k in aside)
       const stepEnd: AutoStep = allAside ? { kind: 'nextPlanStep', tip: world.tip ?? '', aside } : nextStep
-      if (orch.length && !allAside) {
-        const step = orchestratorStep(state, world, orch)
+      // An orchestrator is started, watched and replaced only for tickets it may claim (claimVerdict refuses an unlanded one).
+      const claimable = orch.filter((k) => !unlanded.includes(k))
+      if (claimable.length && !allAside) {
+        const step = orchestratorStep(state, world, claimable)
         if (step) return step
       }
       const watched = watchStep(state, world, pending.filter((k) => !orch.includes(k)))
@@ -1971,12 +1985,13 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
           human.length ? `waiting on you for ${human.join(', ')} (HITL)` : '',
           queued.length ? `${queued.join(', ')} queued — ${queued.length === 1 ? 'starts' : 'start'} as a session frees` : '',
           held.length ? `${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} blocked or claimed — dispatched once free` : '',
+          ...unlanded.filter((k) => !held.includes(k)).map((k) => `${k} waits for the pull request of ${unlandedInStep(state, world, k).join(', ')} to land — set aside when the step ends`),
           holds.size ? fileHoldNote(holds) : '',
         ].filter(Boolean).join('; ')
         return { kind: 'wait', pending, ...(note ? { note } : {}) }
       }
       // The end of a fixing round: strays filed meanwhile go out in it before its merge.
-      if (state.phase !== 'implementing' && strays.length) return { kind: 'pickUpStrays', tickets: strays }
+      if (state.phase !== 'implementing' && strays) return strays
       const prs = world.prs
         .filter((p) => keys.includes(p.ticketKey) && sweepable(p, world.tickets))
         .map((p) => p.key)
@@ -2105,7 +2120,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // sweep) before the run ships. The report is in and stays as written;
       // with `reportedAt` kept, the strays round ends the run (endLoop), with
       // no second final review or report.
-      if (strays.length) return { kind: 'pickUpStrays', tickets: strays }
+      if (strays) return strays
       // …and one behind a HITL ticket is waited for between loops, like any other.
       return held ? { kind: 'finishLoop' } : { kind: 'complete' }
     }
@@ -2515,6 +2530,7 @@ export function finishFinalReview(state: AutoLoop, tip: string, at: string, head
     tickets: [],
     fixTickets,
     ...straysOf(strayFixes(state, state.fixTickets)),
+    ...(state.takenUp.length ? { takenUp: [...state.takenUp] } : {}),
     ...(state.forced.length ? { forced: state.forced } : {}),
     final: true,
     archReviewKey: state.archReviewKey,
@@ -2660,8 +2676,7 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // push owes the full gate: one gate sweep first (once — endSweep).
   const endRunSweep = (): AutoStep | null => (owesGateSweep(state, world) ? { kind: 'gateSweep', end: true } : null)
   // …and AFK tickets filed into the project while it ran, in no step, are fixed first (a strays round; its light merge leaves the gate to the run's end).
-  const strays = strayTickets(state, world)
-  const strayRound = (): AutoStep | null => (strays.length ? { kind: 'pickUpStrays', tickets: strays } : null)
+  const strayRound = (): AutoStep | null => strayStep(state, world)
   // Past the last step. A build with no open AFK ticket left is reviewed whole
   // before the plan's end — and that review carries a gate the tip still owes
   // (enterFinalReview), so its fix merge is the one full sweep, or, when it
@@ -2750,7 +2765,10 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
  *   the one rule's answer, chains included (holdersOf) — or, with that answer
  *   already in, behind a ticket set aside before it: that one runs only after
  *   the last step, so this one can't start before then either (it is recorded
- *   behind that ticket);
+ *   behind that ticket) — or, with nothing open in front of it any more, behind
+ *   a finished ticket whose PR is still to land (blockersToLand): started now
+ *   it would be built without that code. The next merge step or the last
+ *   stretch lands the PR, and the ticket runs after the last step;
  * - a HITL ticket that holds the run (hitlHoldsRun): the human's, waited for
  *   after the last step ([] — it waits behind nothing).
  * Never a ticket in work (dispatched, or in progress), which the step waits
@@ -2759,11 +2777,14 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
  * the answer alone would not free it, so it holds its step as before. A step
  * ends, or is skipped, once all it still holds is in here.
  */
-export function setAsideOf(state: Pick<AutoLoop, 'aside' | 'dispatched'>, world: Pick<AutoWorld, 'tickets'>, keys: readonly string[]): AsideRecord {
+export function setAsideOf(state: Pick<AutoLoop, 'aside' | 'dispatched'>, world: Pick<AutoWorld, 'tickets' | 'prs'>, keys: readonly string[]): AsideRecord {
   const out: AsideRecord = {}
-  for (const key of keys) {
+  // One set aside in this call sets aside what it blocks, whatever their order: go round until a pass adds none.
+  const pass = [...keys]
+  for (let i = 0; i < pass.length; i++) {
+    const key = pass[i]!
     const t = world.tickets.find((x) => x.key === key)
-    if (!t || finished(t) || t.paused) continue
+    if (!t || finished(t) || t.paused || key in out) continue
     if (t.hitl) {
       if (hitlHoldsRun(key, world.tickets)) out[key] = []
       continue
@@ -2771,10 +2792,14 @@ export function setAsideOf(state: Pick<AutoLoop, 'aside' | 'dispatched'>, world:
     if (state.dispatched[key] || t.status !== 'todo' || blockedElsewhere(t, world.tickets)) continue
     const holders = holdersOf(key, world.tickets)
     // …or, with the answer in, behind the set-aside tickets themselves: they run only after the last step.
-    const earlier = (keys: readonly string[] = []) => keys.filter((b) => b in state.aside && !finished(world.tickets.find((x) => x.key === b)))
+    const earlier = (keys: readonly string[] = []) => keys.filter((b) => (b in state.aside || b in out) && !finished(world.tickets.find((x) => x.key === b)))
     // Named by the ones it is blocked by directly, when any is; else by those further up its chain.
-    const behind = holders.length ? holders : earlier(t.blockedBy).length ? earlier(t.blockedBy) : earlier(t.blockers)
-    if (behind.length) out[key] = [...behind].sort(byKey)
+    const before = earlier(t.blockedBy).length ? earlier(t.blockedBy) : earlier(t.blockers)
+    // …or, with every blocker finished, behind the ones whose code has not landed. One still open holds the step as before.
+    const behind = holders.length ? holders : before.length ? before : t.blockers.length ? [] : blockersToLand(world, key)
+    if (!behind.length) continue
+    out[key] = [...behind].sort(byKey)
+    pass.push(...keys.filter((k) => !(k in out)))
   }
   return out
 }
@@ -2797,6 +2822,26 @@ function prOwed(world: Pick<AutoWorld, 'tickets' | 'prs'>, key: string): boolean
   return finished(world.tickets.find((t) => t.key === key)) && world.prs.some((p) => p.ticketKey === key && !landed(p))
 }
 
+/**
+ * The finished tickets this one is directly blocked by whose PRs are still to
+ * land. A ticket reads unblocked once its blockers are done, but its branch is
+ * cut from the integration branch, which does not hold their code yet: a run
+ * lands these first (setAsideOf, straysToLand, lastStretch).
+ */
+function blockersToLand(world: Pick<AutoWorld, 'tickets' | 'prs'>, key: string): string[] {
+  const t = world.tickets.find((x) => x.key === key)
+  return [...new Set(t?.blockedBy ?? [])].filter((b) => prOwed(world, b)).sort(byKey)
+}
+
+/**
+ * In a run plan's implement step, what a ticket can't start before
+ * (blockersToLand): nothing lands within the step, so it is neither dispatched
+ * nor claimable, and is set aside as the step ends. [] in any other phase.
+ */
+export function unlandedInStep(state: Pick<AutoLoop, 'plan' | 'phase'>, world: Pick<AutoWorld, 'tickets' | 'prs'>, key: string): string[] {
+  return state.plan && state.phase === 'implementing' ? blockersToLand(world, key) : []
+}
+
 /** Why a step was skipped with its tickets set aside — it names the HITL ticket. */
 function setAsideReason(aside: AsideRecord, tickets: readonly AutoWorldTicket[]): string {
   const keys = Object.keys(aside).sort(byKey)
@@ -2805,11 +2850,13 @@ function setAsideReason(aside: AsideRecord, tickets: readonly AutoWorldTicket[])
   // Only the human's own tickets, each holding work elsewhere.
   if (!work.length) return `${own.join(', ')} (HITL) ${own.length === 1 ? 'holds' : 'hold'} work that waits for you — set aside; the run waits for ${own.length === 1 ? 'it' : 'them'} after its last step`
   const behind = [...new Set(work.flatMap((k) => aside[k]!))].sort(byKey)
-  const hitl = behind.filter((k) => tickets.find((t) => t.key === k)?.hitl)
+  // Finished: only its PR is still to land.
+  const unlanded = behind.filter((k) => finished(tickets.find((t) => t.key === k)))
+  const hitl = behind.filter((k) => !unlanded.includes(k) && tickets.find((t) => t.key === k)?.hitl)
   // With the answer already in, what it waits behind is the work set aside before it.
-  const earlier = behind.filter((k) => !hitl.includes(k))
+  const earlier = behind.filter((k) => !hitl.includes(k) && !unlanded.includes(k) && !work.includes(k))
   const beside = own.filter((k) => !behind.includes(k))
-  const waits = [hitl.length ? `behind ${hitl.join(', ')} (HITL)` : '', earlier.length ? `behind ${earlier.join(', ')}, set aside before ${work.length === 1 ? 'it' : 'them'}` : ''].filter(Boolean).join(' and ')
+  const waits = [hitl.length ? `behind ${hitl.join(', ')} (HITL)` : '', earlier.length ? `behind ${earlier.join(', ')}, set aside before ${work.length === 1 ? 'it' : 'them'}` : '', unlanded.length ? `for the pull request of ${unlanded.join(', ')} to land` : ''].filter(Boolean).join(' and ')
   return `${work.join(', ')} ${work.length === 1 ? 'waits' : 'wait'} ${waits}${beside.length ? `, beside ${beside.join(', ')} (HITL)` : ''} — set aside; the run takes ${work.length === 1 ? 'it' : 'them'} up after its last step`
 }
 
@@ -2884,10 +2931,9 @@ function asideLeft(state: Pick<AutoLoop, 'aside'>, world: Pick<AutoWorld, 'ticke
 function lastStretch(state: AutoLoop, world: AutoWorld): AutoStep | null {
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
   const left = asideLeft(state, world)
-  const blockers = left.flatMap((k) => ticket(k)?.blockedBy ?? [])
   // Finished, its PR still open: an answered HITL ticket's, a blocker's, or a set-aside or taken-up ticket's own — a round cut short left it.
-  const owed = [...new Set([...blockers, ...Object.keys(state.aside), ...state.takenUp])].filter((k) => prOwed(world, k))
-  const landing = [...new Set([...answeredWithCode(world), ...owed])].sort(byKey)
+  const own = [...Object.keys(state.aside), ...state.takenUp].filter((k) => prOwed(world, k))
+  const landing = [...new Set([...answeredWithCode(world), ...left.flatMap((k) => blockersToLand(world, k)), ...own])].sort(byKey)
   if (landing.length) return { kind: 'takeUp', tickets: landing }
   // What can start now: the set-aside tickets on the frontier — and an AFK ticket one of them waits behind that
   // nobody else would run (the HITL ticket handed to agents after all, a blocker filed before the run).
@@ -3081,9 +3127,33 @@ export function gateSwept(state: AutoLoop, at: string): AutoLoop {
  * round, before a loop or a final review ends, and before a run plan ends
  * (planStep, planIdleStep); picked up as fixing work (pickUpStrays), in key
  * order. A queue run has none — its set is frozen by design — and a ticket
- * with no filing time is never one.
+ * with no filing time is never one. One whose finished blocker still has a PR
+ * to land is not picked up yet: that PR lands first (straysToLand).
  */
-export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>): string[] {
+export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets' | 'prs'>): string[] {
+  return strayCandidates(state, world).filter((k) => !blockersToLand(world, k).length)
+}
+
+/**
+ * The finished tickets whose PRs the run lands before the strays they blocked
+ * can go out (blockersToLand) — a HITL ticket a session filed, answered with
+ * code while the same loop or step still worked. Less the ones the fixing
+ * round in progress already holds: its merge lands them.
+ */
+export function straysToLand(state: AutoLoop, world: Pick<AutoWorld, 'tickets' | 'prs'>): string[] {
+  const inHand = phaseTickets(state)
+  return [...new Set(strayCandidates(state, world).flatMap((k) => blockersToLand(world, k)))].filter((k) => !inHand.includes(k)).sort(byKey)
+}
+
+/** The round the run's strays need now, or null: the ones that can start, and the PRs the others wait for. */
+function strayStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets' | 'prs'>): Extract<AutoStep, { kind: 'pickUpStrays' }> | null {
+  const tickets = strayTickets(state, world)
+  const landing = straysToLand(state, world)
+  return tickets.length || landing.length ? { kind: 'pickUpStrays', tickets, ...(landing.length ? { landing } : {}) } : null
+}
+
+/** The run's strays, whether or not they can start yet. */
+function strayCandidates(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>): string[] {
   if (state.queue) return []
   const since = Date.parse(state.runStartedAt)
   if (!Number.isFinite(since)) return []
@@ -3114,16 +3184,21 @@ export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>)
  * before; a run plan between steps, about to end, goes into a strays round
  * (`strayRound`) whose merge — light, unless a stop was asked — returns it
  * between steps with the cursor unmoved. Either way they are named in `strays`, which the
- * journal reads.
+ * journal reads. `landing` (straysToLand) are finished: they join the round
+ * only for its merge to land their PRs, and are named in `takenUp`, as an
+ * answered ticket is in the last stretch — unless a review or a red tip filed
+ * them, whose record keeps them as its findings.
  */
-export function pickUpStrays(state: AutoLoop, tickets: string[], at: string): AutoLoop {
+export function pickUpStrays(state: AutoLoop, tickets: string[], at: string, landing: readonly string[] = []): AutoLoop {
   const strays = [...new Set([...state.strays, ...tickets])]
-  const joined = [...new Set([...state.fixTickets, ...tickets])]
+  const joined = [...new Set([...state.fixTickets, ...tickets, ...landing])]
+  const filed = [...state.fixTickets, ...state.archTickets, ...state.tipTickets]
+  const takenUp = [...new Set([...state.takenUp, ...landing.filter((k) => !filed.includes(k))])]
   // Strays' PRs are no tip fix: the round's merge never runs just the failed suites (sweepVerify).
-  const reset = { prChecks: 0, prCheckAt: '', orchestrators: [], gateSweep: false, tipRound: false }
+  const reset = { prChecks: 0, prCheckAt: '', orchestrators: [], gateSweep: false, tipRound: false, takenUp }
   if (state.phase === 'fixing' || state.phase === 'arch-fixing') return { ...state, ...reset, fixTickets: joined, strays }
   if (state.phase === 'idle') {
-    return { ...state, ...stepFields(newAutoLoop(at, state)), ...reset, phase: 'fixing', phaseStartedAt: at, paused: null, fixTickets: [...tickets], strays, strayRound: !!state.plan }
+    return { ...state, ...stepFields(newAutoLoop(at, state)), ...reset, phase: 'fixing', phaseStartedAt: at, paused: null, fixTickets: [...new Set([...tickets, ...landing])], strays, strayRound: !!state.plan }
   }
   // Off a review or a merge sweep: its merge state is spent — the round's own merge starts from nothing.
   return { ...state, ...reset, ...mergeReset(), phase: 'fixing', phaseStartedAt: at, fixTickets: joined, strays }
@@ -3131,7 +3206,7 @@ export function pickUpStrays(state: AutoLoop, tickets: string[], at: string): Au
 
 /** Of a run's fix tickets, the ones a review (or a red tip) filed — strays are a session's, not findings. */
 export function reviewFixes(state: Pick<AutoLoop, 'strays'> & Partial<Pick<AutoLoop, 'takenUp'>>, keys: readonly string[]): string[] {
-  // Nor is set-aside work the run took up again: it was the plan's, not a review's.
+  // Nor is set-aside work the run took up again, or a finished ticket whose PR it landed for a stray: no review filed it.
   return keys.filter((k) => !(state.strays ?? []).includes(k) && !(state.takenUp ?? []).includes(k))
 }
 
@@ -3553,6 +3628,8 @@ export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<Aut
   const hold = fileHolds(state, world).get(key)
   if (hold) return no(409, `${key} changes ${hold.file}, as ${hold.holder} does — it goes out in the next fix round, once ${hold.holder} has merged; not yours this round`)
   if (state.plan && t && !t.frontier) return no(409, `${key} is blocked or claimed by someone else — claim it once it's free`, true)
+  const unlanded = unlandedInStep(state, world, key)
+  if (unlanded.length) return no(409, `${key} waits for the pull request of ${unlanded.join(', ')} to land, and nothing lands within this step — the run takes it up later; not yours this step`)
   const slot = slotOf(state, key)
   if (orchestrator !== undefined && orchestrator !== slot) {
     return no(409, `${key} is orchestrator ${slot + 1}'s, not orchestrator ${orchestrator + 1}'s — claim only tickets your queue lists as yours`)
@@ -3622,6 +3699,7 @@ export function finishLoop(state: AutoLoop, at: string): AutoLoop {
     ...straysOf(strayFixes(state, state.fixTickets)),
     ...(state.forced.length ? { forced: state.forced } : {}),
     ...(state.orchestration.mode === 'orchestrated' ? { orchestrated: true } : {}),
+    ...(state.takenUp.length ? { takenUp: [...state.takenUp] } : {}),
     reviewKey: state.reviewKey,
     startedAt: state.loopStartedAt,
     endedAt: at,

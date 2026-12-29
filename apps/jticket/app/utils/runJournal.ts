@@ -76,7 +76,7 @@ export type RunEventKind =
   | 'strays-picked-up'
   /**
    * A run plan set tickets aside (auto.aside): each waits behind an open HITL
-   * ticket, so the run goes past it — `data.tickets`, also named in `detail`,
+   * ticket, or for a finished blocker's PR to land, so the run goes past it — `data.tickets`, also named in `detail`,
    * and `data.behind`: ticket → what it waits behind ([] = the HITL ticket
    * itself). A continued run says it again for what it carries over.
    */
@@ -85,6 +85,8 @@ export type RunEventKind =
    * A run plan, past its last step, took work up again (auto.takenUp, takeUp):
    * set-aside tickets their answer freed, or an answered ticket whose PR lands
    * first — `data.tickets`, also named in `detail` — in a round of their own.
+   * Or any run took in a finished ticket whose PR it lands before a stray that
+   * waits for that code (pickUpStrays).
    */
   | 'tickets-taken-up'
   | 'merge-dispatched'

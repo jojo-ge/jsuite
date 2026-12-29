@@ -43,6 +43,7 @@ import {
   type QueueKind,
   finishLoop,
   pickUpStrays,
+  unlandedInStep,
   takeUp,
   withAside,
   humanWait,
@@ -651,9 +652,10 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
 
     case 'pickUpStrays':
       // AFK tickets filed into the project during the run, outside its lists:
-      // one more fixing round, so the run never ships with them still todo.
+      // one more fixing round, so the run never ships with them still todo —
+      // and the PRs some of them wait for, landed by that round's merge.
       updateAuto(projectId, (auto) => {
-        Object.assign(auto, pickUpStrays(auto, step.tickets, at))
+        Object.assign(auto, pickUpStrays(auto, step.tickets, at, step.landing))
       })
       return
 
@@ -2182,7 +2184,8 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
     throw createError({ statusCode: 400, statusMessage: `orchestrator must be 1…${count}` })
   }
   const orch = new Set(orchestratedKeys(auto, phaseTickets(auto)))
-  const holds = fileHolds(auto, storeWorld(store, project))
+  const world = storeWorld(store, project)
+  const holds = fileHolds(auto, world)
   const tickets = phaseTickets(auto).map((k) => {
     const t = store.tickets.find((x) => x.key === k && x.projectId === project.id)
     const status = t?.status ?? 'done'
@@ -2202,7 +2205,8 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
       // 'solo' = the loop runs it as its own agent beside you.
       // 'other' = another orchestrator's — not yours either. 'held' = a fix
       // that shares a file with an earlier one that hasn't merged: it goes out
-      // in the next fix round, never this one — don't claim it or wait on it.
+      // in the next fix round, never this one — or a run plan's ticket whose
+      // finished blocker has a PR still to land. Don't claim it or wait on it.
       state: done
         ? 'finished'
         : solo
@@ -2213,7 +2217,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
               ? 'in-flight'
               : t && heldFromAgents(project.mode, t)
                 ? 'human'
-                : holds.has(k)
+                : holds.has(k) || unlandedInStep(auto, world, k).length
                   ? 'held'
                   : 'waiting',
     }

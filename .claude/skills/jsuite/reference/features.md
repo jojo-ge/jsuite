@@ -297,8 +297,8 @@ With nothing open left, a last Opus 5.6 session writes the ≤500-word
 finishes the loop in progress. **Strays** — AFK tickets filed into the
 project during a run (a session's follow-up) that none of its lists holds —
 are picked up as fixing work at the end of each fixing round, before a loop
-or final review ends and before a run plan ends, so a run never ships with
-them todo (`strayTickets`, journal `strays-picked-up`). State `project.auto`.
+or final review ends and before a run plan ends — the PR of a finished blocker
+landed first (`straysToLand`) — so a run never ships with them todo (`strayTickets`, journal `strays-picked-up`). State `project.auto`.
 
 ## Run setup / run plans
 
@@ -337,10 +337,14 @@ finishes that work last (`setAsideOf`, `heldWork`, `lastStretch`, `takeUp` in
 step whose open tickets all wait behind an open HITL ticket that holds the
 run (chains included), or are that ticket, ends with them set aside
 (`project.auto.aside`: ticket → what it waits behind, the HITL tickets or,
-once answered, the tickets set aside before it; a ticket finished with nothing left to land is dropped from it); one ticket that can
+once answered, the tickets set aside before it, or a finished blocker whose PR
+has not landed; a ticket finished with nothing left to land is dropped from it); one ticket that can
 still start or is in work, a paused one, or one that also waits behind a
 paused ticket or another project's (`blockedElsewhere`) holds the step as
-before. The later steps go on — a merge lands
+before. A ticket whose blockers are all finished, but one's PR has not landed
+(`blockersToLand`: say a HITL ticket answered with code while the run went on), is
+set aside too — neither dispatched nor claimable in the step, since its branch
+would lack that code; the next merge step or the last stretch lands the PR first. The later steps go on — a merge lands
 the PRs that exist, a review reads what landed, the operator's gate holds — a
 later step's ticket that a set-aside ticket blocks is set aside too, and a
 step with nothing left to start is skipped with a reason naming the HITL

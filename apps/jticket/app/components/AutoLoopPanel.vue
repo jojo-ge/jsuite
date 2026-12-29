@@ -141,12 +141,15 @@ const phaseText = computed(() => {
   // Strays: AFK tickets filed into the project while the run went on, picked up as fixing work (strayTickets).
   const findings = reviewFixes(a, a.fixTickets).length
   const strays = a.fixTickets.filter((k) => a.strays.includes(k))
-  const strayText = strays.length ? ` — with ${strays.join(', ')}, filed while the run went on` : ''
+  // …and finished tickets the round only lands: a stray waits for their code (straysToLand), or an earlier round was cut short.
+  const landing = a.fixTickets.filter((k) => a.takenUp.includes(k))
+  const landingText = landing.length ? `landing the pull request of ${landing.join(', ')} first` : ''
+  const strayText = `${strays.length ? ` — with ${strays.join(', ')}, filed while the run went on` : ''}${landingText ? ` — ${landingText}` : ''}`
   // …or the work the plan set aside behind a HITL ticket, taken up again after its last step (takeUp): asideView's sentence.
   if (a.phase === 'fixing' && a.strayRound && aside.value?.state === 'running') {
     return `${aside.value.text}${strays.length ? ` With ${strays.join(', ')}, filed into the project while it ran.` : ''}`
   }
-  if (a.phase === 'fixing' && a.strayRound) return `Before the run ends: fixing ${strays.join(', ')}, filed into the project while it ran; then a merge sweep.`
+  if (a.phase === 'fixing' && a.strayRound) return `Before the run ends: ${[strays.length ? `fixing ${strays.join(', ')}, filed into the project while it ran` : '', landingText].filter(Boolean).join('; ')}; then a merge sweep.`
   // The final review: the whole branch against its base, before the run ends and pushes.
   if (a.final) {
     const n = findings

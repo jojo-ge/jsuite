@@ -129,8 +129,9 @@ it: it is the human's to work or unpause, and the run waits on a HITL ticket
 only while AFK work is blocked by it), `solo` (the loop runs it as its own
 agent beside you — not yours; never claim it or wait on it), `other` (another
 orchestrator's — not yours either), `held` (a fix that shares a file with an earlier fix that hasn't
-merged — the loop sends it out in its next fix round, after that merge; never
-claim it or wait on it), or `finished`.
+merged — the loop sends it out in its next fix round, after that merge — or a
+ticket whose finished blocker has a pull request still to land, which the run
+takes up after this step; never claim it or wait on it), or `finished`.
 
 For each ticket not finished, read what you need to order them:
 
@@ -280,7 +281,7 @@ above. Still no pairing: each lane's next step depends on its own report only.
 
 You are finished when the queue shows every ticket you can claim `finished`
 (`human` ones are the human's, `solo` ones the loop's own agents', `other`
-ones another orchestrator's, `held` ones the next fix round's — not yours to wait on) and no lane has a subagent
+ones another orchestrator's, `held` ones a later round's — not yours to wait on) and no lane has a subagent
 running:
 
 ```bash

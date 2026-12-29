@@ -739,11 +739,15 @@ paused): it is picked up as fixing work (`pickUpStrays`, named in
 `auto.strays`, journal `strays-picked-up`) at the end of each fixing round,
 before a loop or final review ends, and before a run plan ends — there as a
 strays round between steps (`auto.strayRound`) whose merge (light, unless a stop was asked) returns
-the run between steps, cursor unmoved. Queue runs have none. A run plan's
+the run between steps, cursor unmoved. One whose finished blocker's PR has not
+landed waits: the round lands that PR first (`straysToLand`, named in
+`auto.takenUp`), and the stray goes out in a later one. Queue runs have none. A run plan's
 **set-aside** tickets are not strays: an implement step whose open tickets all
 wait behind an open HITL ticket ends with them in `auto.aside` (ticket → what it
 waits behind: the HITL tickets, or, once answered, the tickets set aside
-before it; dropped once finished and landed), the plan goes on, and past its last step the run waits on that ticket (pause
+before it; dropped once finished and landed; a ticket whose finished blocker's
+PR has not landed yet is set aside the same way, behind that blocker), the plan
+goes on, and past its last step the run waits on that ticket (pause
 `waiting-human`), then runs what the answer frees in rounds of their own
 (`auto.takenUp`, the strays round's shape) before the final review — journal
 `tickets-set-aside`, `tickets-taken-up`. After every
