@@ -9,7 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
-import { useCommandFixtures } from './command-fixtures.js'
+import { lines, useCommandFixtures } from './command-fixtures.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
 const { claimBlock, runCommand, scratchDir } = useCommandFixtures()
@@ -72,9 +72,7 @@ function run(repo: Repo, command: string, args: string[] = [], env: Record<strin
   })
 }
 
-function calls(repo: Repo): string[] {
-  return fs.existsSync(repo.log) ? fs.readFileSync(repo.log, 'utf8').trim().split('\n').filter(Boolean) : []
-}
+const calls = (repo: Repo) => lines(repo.log)
 
 /** An HTTP server on the app's port of a block claimed for the case: the page `up` waits for. */
 async function pageOnAClaimedBase(building = 0): Promise<number> {
@@ -242,9 +240,9 @@ describe('a bad app.json', () => {
         const result = await run(repo, command, [...args])
         expect(result.status).toBe(1)
         expect(result.stdout).toBe('')
-        const lines = result.stderr.trim().split('\n')
-        expect(lines).toEqual([expect.stringMatching(new RegExp(`^${refusedAs}: `))])
-        expect(lines[0]).toMatch(why)
+        const refusal = result.stderr.trim().split('\n')
+        expect(refusal).toEqual([expect.stringMatching(new RegExp(`^${refusedAs}: `))])
+        expect(refusal[0]).toMatch(why)
         expect(calls(repo)).toEqual([])
       })
     }
