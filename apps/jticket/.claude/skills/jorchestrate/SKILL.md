@@ -10,10 +10,9 @@ argument-hint: "[PROJ-n orchestrator=N …]"
 jTicket's auto loop, in orchestrated mode, hands this session one phase's
 tickets (implementing or fixing). You are the **orchestrator**: you run
 implementer subagents, you gate each ticket on a **spec check**, and you mark
-tickets done. You write no ticket code yourself. The loop is waiting on you,
-so decide rather than ask: record each open question as a follow-up **HITL
-ticket** in the project (the question, the ticket it came from, the options
-you saw) and carry on with your best call.
+tickets done. You write no ticket code yourself. The loop is waiting on you
+and nobody is at the pane, so you ask nothing: "Decide, record, do not ask"
+below says what you do instead.
 
 Three rules hold for the whole run:
 
@@ -62,6 +61,45 @@ Several orchestrators may run this phase side by side, each with its own
 share of the tickets. Your hand-off says which you are (`orchestrator N of
 M`) — pass `orchestrator=$N` to `jt queue` and every `jt claim`, and work only
 the tickets the queue lists as yours.
+
+## Decide, record, do not ask
+
+This holds for you and for every subagent you launch. At a choice that the
+ticket and its decision docs do not settle, take the option you would
+recommend, at once. Product direction is included: what a feature does or is
+called. Record it as a comment on the ticket it is about, and put the same
+lines in that ticket's pull request's description (`jt patch /api/prs/PR-n`):
+
+```bash
+jt comment TICK-7 "**Decided during the run:** <the choice>. Why: <the reason>."
+```
+
+**Three kinds of choice are never yours or a subagent's:**
+
+1. **Hard to undo** — it deletes or overwrites data, changes production, or
+   cannot be put back with a revert.
+2. **Money, accounts, secrets** — a purchase, a login, a credential, or
+   anything sent or published outside this Mac under the operator's name.
+3. **Facts only the operator knows** — company details, legal text, contact
+   addresses, real names.
+
+For any of the three, file a HITL ticket in the project with the question and
+your recommendation (`"type": "decision", "labels": ["hitl",
+"review:question"]`), then do the rest of the work. File no other question
+this way.
+
+**When a part of a ticket cannot go on without that answer**, the ticket is
+closed out, in this order (`/jimplement` §5 has the commands):
+
+1. What is left becomes a new AFK ticket in the project, blocked by the HITL
+   ticket.
+2. That new ticket is added as a blocker to each open ticket that the closed
+   one blocks.
+3. The pull request of the work that is done is opened, if there is any, and
+   the ticket is marked done.
+
+The implementer does all of it but the last mark, which is yours. Its report
+names the new ticket: check that both blockers are set.
 
 ## 1. Read the queue and every ticket
 
@@ -202,7 +240,8 @@ other lane; if its report has not arrived, it is still working.
 > — the newer comment wins where one contradicts the description. Report:
 > (a) acceptance criteria missing or partial; (b) behaviour in the diff nobody
 > asked for; (c) criteria that look implemented but wrongly. Quote the
-> criterion for each finding. End with one line: `VERDICT: PASS` or
+> criterion for each finding. <Only when part of the ticket was closed out:
+> "These criteria moved to TICK-13; leave them out: …"> End with one line: `VERDICT: PASS` or
 > `VERDICT: FAIL`. Under 300 words.
 
 The lane stays claimed through the review (the budget counts it), so nothing
@@ -222,7 +261,8 @@ else is launched for this lane yet.
   failed fix rounds, stop retrying: write what's done and what's left into the
   ticket's resolution, file the remainder as a new AFK ticket in the project,
   release the slot, and mark it done.
-- **No code change needed** (already fixed, invalid) — the implementer
+- **No code change needed** (already fixed, invalid, or closed out with nothing
+  done yet) — the implementer
   recorded why in the resolution; there's no PR to check. Release the slot and
   mark it done.
 

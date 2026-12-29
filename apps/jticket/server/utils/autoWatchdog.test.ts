@@ -23,7 +23,7 @@ describe('auto loop hand-off lines', () => {
 
   it('says it in one sentence after /jimplement, whose skill says the rest', () => {
     const line = mod.autoTicketInstruction('TICK-7', 'PROJ-2', 'full', '/jimplement TICK-7 in a worktree.')
-    expect(line).toBe("Dispatched by jTicket's auto loop — nobody is watching this pane: finish with TICK-7 marked done, and ask nothing.")
+    expect(line).toBe("Dispatched by jTicket's auto loop, nobody watching: decide, record, do not ask; finish with TICK-7 marked done.")
     // Any other hand-off — an override that runs no /jimplement — still gets the rule in full.
     expect(mod.autoTicketInstruction('TICK-7', 'PROJ-2', 'full', 'Build TICK-7 my way.')).toContain('Never stop a running check')
   })

@@ -804,7 +804,7 @@ describe('holdForSlot', () => {
     expect(await gate.holdForSlot(p.id)).toBe(true)
     expect(storeMod.loadStore().projects[0]!.vars).toEqual({ slot_environment: '2' })
     expect(autoOf(p.id).slotGate).toMatchObject({ settled: '2', by: 'jticket' })
-    expect(connectAfterCut.mock.calls[0]!.slice(2)).toEqual([true, 'jticket'])
+    expect(connectAfterCut.mock.calls[0]!.slice(2)).toEqual([true, 'jticket', true])
     fleetEnvs = [fleetEnvs[0]!, env({ branch: BRANCH })]
     expect(await gate.holdForSlot(p.id)).toBe(false)
   })

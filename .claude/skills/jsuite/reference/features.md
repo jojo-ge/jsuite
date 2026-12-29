@@ -242,6 +242,23 @@ updates the open finding ticket a finding matches instead of filing a duplicate;
 operator can decide becomes a HITL `review:question` decision); out-of-scope into the
 codebase's standing Pre-deploy or Post-deploy project; reviewers mark `scope: in|out`), implements
 + merges those, loops again. HITL is never auto-dispatched.
+**A session in a run decides and records** (`decideRule` in
+`app/utils/runDecisions.ts`; `/jimplement` §5 and `/jorchestrate` state it for
+theirs): every session a run starts — a ticket's, an orchestrator and its
+subagents, a merge sweep, the connection the run's own slot wait starts — takes
+the option it would recommend at a choice nobody settled, product direction
+included, and asks nothing. It records the choice as a comment on the ticket
+starting `**Decided during the run:**`, with the same lines in the PR's
+description (a slot connection: in its link's `notes`). Three kinds are never a
+session's: hard to undo; money, accounts, secrets; facts only the operator
+knows. For those it files a HITL ticket with the question and its
+recommendation, and does the rest of its work. A ticket that can't go on
+without the answer is closed out: what is left becomes a new AFK ticket blocked
+by the HITL one, that ticket blocks each open ticket the closed one blocked,
+then the PR is opened and the ticket marked done. A sweep that can't go on
+reports it; a run's slot connection posts `{blocked}` to `…/worktree`. A HITL
+ticket the operator launches, a Figure-out, and a connection anything else
+starts still ask in their pane.
 **When a HITL ticket holds a run** (the HITL hold rule, `hitlHoldsRun` in
 `app/utils/hitlHold.ts`; the jButton's loop, a run plan and a graph's run all ask it): an
 open HITL ticket holds the run only while an open AFK ticket is blocked by

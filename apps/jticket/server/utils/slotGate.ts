@@ -254,7 +254,7 @@ export async function holdForSlot(projectId: string): Promise<boolean> {
       const claim = { agent: connectAgentName(project.key).toLowerCase(), at: now(), why: '', sent: value }
       saved = connect = claim
       writeHold(projectId, connect, slotWaitDetail(verdict.reason, branch, connect, { starting: true }))
-      const answer = await connectAfterCut(loadStore(), project, true, gate.by)
+      const answer = await connectAfterCut(loadStore(), project, true, gate.by, true)
       const agent = answer.agent ?? claim.agent
       // Something came in the way since the check above: nothing was tried, so the claim comes off and a later tick starts one.
       if (answer.waits) connect = null

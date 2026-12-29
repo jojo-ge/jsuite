@@ -33,6 +33,7 @@
 import { slotNames, slotReleased, type SlotCandidate, type SlotProject } from './fleetSlots'
 import { samePath, type FleetEnvView } from './fleet'
 import type { ProjectVars } from './projectVars'
+import { connectDecideRule } from './runDecisions'
 
 /** The herdr agent a project's connect session runs under — the cut's, the Connect worktree button's and the gate's. */
 export const connectAgentName = (projectKey: string): string => `worktree-${projectKey}`
@@ -314,6 +315,8 @@ export interface SettledSlot {
   by: string
   /** What the slot holds now, and why switching it is fine ('' = nothing to say). */
   holds: string
+  /** A run's slot wait started this connection: it asks nothing (connectDecideRule). Anything else's asks in its pane. */
+  inRun?: boolean
   api?: string
 }
 
@@ -341,16 +344,20 @@ export function slotHandover(
 
 /**
  * Added to the connect hand-off once the slot is settled: which one, and that
- * nothing about it is the session's to ask. What stops it goes back to
- * jTicket, which takes another slot or tells the operator.
+ * which one is not the session's to ask. When something else stops it, it asks
+ * in its pane. One that a run's slot wait started (`inRun`) asks nothing: it
+ * reports, and jTicket takes another slot or tells the operator.
  */
 export function settledSlotText(s: SettledSlot): string {
   const url = `${s.api ?? 'http://localhost:43000'}/api/projects/${s.projectKey}/worktree`
   return [
-    `The slot is settled, and this overrides the guide and everything above on choosing one or asking me: ${s.by} ${s.name} (${s.slotVar} = ${s.value}) for ${s.projectKey}. Switch it to ${s.branch}, in that slot and no other.`,
+    `The slot is settled, and this overrides the guide and everything above on choosing one: ${s.by} ${s.name} (${s.slotVar} = ${s.value}) for ${s.projectKey}. Switch it to ${s.branch}, in that slot and no other.`,
     s.holds,
     `Don't ask which slot to use or whether to switch it. If ${s.branch} is checked out in another worktree with nothing uncommitted, free it there first (git switch --detach).`,
-    `Never discard, stash or commit changes you find: if the slot has uncommitted changes, or anything else stops you, ask nothing — POST ${url} with JSON {"blocked": "<one sentence: what stops it>", "slot": "${s.value}"} and stop; jTicket takes it from there.`,
+    'Never discard, stash or commit changes you find.',
+    s.inRun
+      ? connectDecideRule(s.projectKey, s.value)
+      : `If the slot has uncommitted changes, or anything else stops you, ask me in this pane with the AskUserQuestion tool: what stops it and the choices, your recommendation first. If it still can't be connected after that, POST ${url} with JSON {"blocked": "<one sentence: what stops it>", "slot": "${s.value}"} and stop.`,
   ].filter(Boolean).join(' ')
 }
 

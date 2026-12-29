@@ -22,6 +22,8 @@ const sim = {
   asked: new Map<string, string[]>(),
   /** `start T-1`, `merge T-1`, `review`, `final review`, `outcome report`, `ship`. */
   log: [] as string[],
+  /** The hand-off each ticket's session was sent. */
+  prompts: {} as Record<string, string>,
 }
 const tipSha = () => `sha-${sim.tip}`
 
@@ -68,8 +70,9 @@ beforeAll(async () => {
   vi.stubGlobal('entityOwnership', () => ({}))
   for (const k of ['newId', 'nextKey', 'stampCompletion'] as const) vi.stubGlobal(k, storeMod[k])
   // A ticket's session: the work done, its PR open.
-  vi.stubGlobal('dispatchTicketSession', async (_store: Store, { key }: Ticket) => {
+  vi.stubGlobal('dispatchTicketSession', async (_store: Store, { key }: Ticket, prompt: string) => {
     sim.log.push(`start ${key}`)
+    sim.prompts[key] = prompt
     edit((store) => {
       const t = store.tickets.find((x) => x.key === key)!
       t.status = 'done'
@@ -90,7 +93,7 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
-  Object.assign(sim, { tip: 0, sessions: {}, reviews: [], asked: new Map(), log: [] })
+  Object.assign(sim, { tip: 0, sessions: {}, reviews: [], asked: new Map(), log: [], prompts: {} })
   vi.setSystemTime(T0)
 })
 
@@ -221,6 +224,9 @@ describe('the jButton\'s loop with AFK work behind a HITL ticket', () => {
     expect(waitsOn(id)).toEqual({ tickets: ['T-2'], only: true })
     // The Launch button starts it on the run's own hand-off; the run goes on waiting.
     expect(await engine.launchHumanTickets(id, ['T-2'])).toMatchObject({ launched: [{ ticket: 'T-2' }], failed: [] })
+    // The operator is at that pane: the run's own tickets are told to ask nothing, this one is not (TICK-2057).
+    expect(sim.prompts['T-1']).toContain('decide, record, do not ask')
+    expect(sim.prompts['T-2']).toBe('/jimplement')
     sim.log.length = 0
     expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete', hitl: [] } })
     // Its own PR lands before the work that waited for it starts.

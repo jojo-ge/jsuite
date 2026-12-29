@@ -120,6 +120,7 @@ import { prReviewRunState } from '../../app/utils/prReview'
 import { gateHealthUrl, knownFlakesText, sweepFlakeRule, type KnownFlake } from '../../app/utils/gateIssues'
 import { GATE_HEALTH_API } from '../../app/utils/prompts'
 import { isCommandHandoff, runsSkill } from '../../app/utils/handoff'
+import { closeOutSteps, DECIDED_MARK, decideRule, sweepDecideRule, ticketRecord } from '../../app/utils/runDecisions'
 import { knownFlakesFor, recordSweepFlakes, type SweepFlakes } from './gateIssues'
 import type { SightingLoad } from '../../app/utils/gateIssues'
 
@@ -1111,7 +1112,8 @@ function ticketChecks(ticketKey: string, ceiling: VerifyCeiling, verb: string): 
  * check-ins leave a waiting session alone. The full gate runs on the
  * integration tip later in the run, before it ships (sweepVerify), so a ticket
  * runs only the checks its own change needs. One line — herdr submits the
- * prompt as typed input.
+ * prompt as typed input. A choice nobody settled is the session's
+ * (decideRule); what is never its to choose becomes a HITL ticket.
  *
  * After `handoff` that runs /jimplement it is one sentence: the skill's
  * "Dispatched by jTicket's auto loop" rules say the rest, and a hand-off that
@@ -1119,12 +1121,13 @@ function ticketChecks(ticketKey: string, ceiling: VerifyCeiling, verb: string): 
  */
 export function autoTicketInstruction(ticketKey: string, projectKey: string, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT, handoff = ''): string {
   if (runsSkill(handoff, 'jimplement')) {
-    return `Dispatched by jTicket's auto loop — nobody is watching this pane: finish with ${ticketKey} marked done, and ask nothing.`
+    return `Dispatched by jTicket's auto loop, nobody watching: decide, record, do not ask; finish with ${ticketKey} marked done.`
   }
   return (
     `This ticket was dispatched by jTicket's auto loop, which is waiting on it and has nobody watching this pane: ` +
     `finish with ${ticketKey} marked done, and never end your turn with a question for the human. If you can't complete it, record what's done and what's left in its resolution, ` +
     `file the remainder as a new AFK ticket in ${projectKey}, and still mark ${ticketKey} done. ` +
+    `${decideRule(projectKey, ticketRecord(ticketKey), closeOutSteps(ticketKey, projectKey))} ` +
     `${ticketChecks(ticketKey, ceiling, 'before your PR run')}; this takes precedence over a codebase rule that asks for the full gate before every PR. ` +
     `While a check or subagent you started is still running or queued, wait for it — ending your turn to wait for its notification is fine: the loop checks in every ${STALL_MINUTES} minutes and leaves a waiting session alone. Never stop a running check, skip it, or tear down its worktree to close ${ticketKey} sooner, and never file a ticket whose only job is to run a check.`
   )
@@ -1141,13 +1144,14 @@ export function autoNudgePrompt(ticketKey: string, projectKey: string): string {
     `If something you started is still running or queued — a test run, a gate, a subagent — keep waiting for it and carry on when it ends; do not stop it, skip it, or tear down its worktree to finish sooner. ` +
     `If the work is complete, make sure its local PR is open and mark ${ticketKey} done. ` +
     `If you are stuck and it can't be completed, record what's done and what's left in its resolution, file the remainder as a new AFK ticket in ${projectKey}, and mark ${ticketKey} done. ` +
+    `A choice nobody settled does not make you stuck: decide it and record it. Only what is hard to undo, money, accounts or secrets, and facts only the operator knows need the operator's answer: file that question as a HITL ticket, with your recommendation, unless one asks it already. ${closeOutSteps(ticketKey, projectKey)} ` +
     `Don't ask a question — nobody is watching this pane. The loop will not close ${ticketKey} for you; it checks in again in ${STALL_MINUTES} minutes if you are still stopped with it open.`
   )
 }
 
 /**
  * Appended to every ticket a research run dispatches (Run research): the same
- * "nobody is watching, finish with the ticket done" as the loop's rider, in
+ * "nobody is watching, decide and record, finish with the ticket done" as the loop's rider, in
  * research's terms — there is no PR and no check to run, the ticket ends with
  * its findings document, and a follow-up it files is not this run's. One line.
  * After `handoff` that runs /jresearch it is one sentence: the skill's
@@ -1155,11 +1159,12 @@ export function autoNudgePrompt(ticketKey: string, projectKey: string): string {
  */
 export function researchTicketInstruction(ticketKey: string, projectKey: string, handoff = ''): string {
   if (runsSkill(handoff, 'jresearch')) {
-    return `Dispatched by ${projectKey}'s research run — nobody is watching this pane: finish with ${ticketKey} marked done, and ask nothing.`
+    return `Dispatched by ${projectKey}'s research run, nobody watching: decide, record, do not ask; finish with ${ticketKey} marked done.`
   }
   return (
     `This ticket was dispatched by ${projectKey}'s research run, which is waiting on it and has nobody watching this pane: ` +
     `finish with ${ticketKey} marked done, and never end your turn with a question for the human. ` +
+    `${decideRule(projectKey, `Write it in a comment on ${ticketKey} that starts "${DECIDED_MARK}", with the choice and the reason.`, 'What cannot be answered without the operator is part of what the findings document says is not established.')} ` +
     `If the question can't be fully answered, publish what you found as the findings document — saying what is established and what is not — record it on ${ticketKey} and still mark it done. ` +
     `${ticketKey} can only be marked done once its findings document passes the sources check — at least one source, or a real reason for having none: run the jresearch skill's check script first, and if marking done is refused, fix what the refusal names and mark it done again. ` +
     `A follow-up research ticket you file is not picked up by this run: it waits for the operator, so don't wait on it. ` +
@@ -1397,6 +1402,7 @@ export function mergeReportInstruction(projectKey: string, check: TipCheck = {})
     again +
     beside +
     `${tipVerifyInstruction(projectKey, check)} ` +
+    `Nobody is watching this pane. ${sweepDecideRule(projectKey)} ` +
     `When you are finished — every PR merged or stopped on, and the tip checked — report back to jTicket's auto loop: ` +
     `POST http://localhost:43000/api/projects/${projectKey}/auto/merge-report with JSON {${id}"unmerged": [{"pr": "<PR key>", "reason": "<why it did not land>"}], "verify": {"status": "green" | "red" | "skipped", "summary": "<what you ran and how it went>", "tickets": ["<the fix tickets you filed, when red>"], "failed": ["<when red: each suite or check that failed, by the name the codebase's gate gives it>"], "flakes": [{"file": "<test file>", "test": "<test name>", "kind": "flake" | "timeout" | "infra", "suite": "<infra: the suite>", "reruns": <n>, "error": "<its first lines>"}]}} ` +
     `("unmerged" is an empty list when everything landed, "flakes" an empty list when nothing passed only on a rerun — a green tip with flakes is still green${check.sweep ? '; "sweep" is this sweep\'s id, exactly as given' : ''}). The loop waits for this report before it moves on.`
@@ -1922,7 +1928,7 @@ export function orchestratorPrompt(projectKey: string, phase: string, keys: stri
   const who = of > 1 ? `you are orchestrator ${slot} of ${of} (orchestrator=${slot} on the queue and every claim), your tickets: ` : ''
   return (
     `/jorchestrate ${projectKey} — jTicket's auto loop, ${phase} phase: ${who}${keys.join(', ')}, at most ${budget} in flight, subagents with model: "${model}", effort: "${effort}". ` +
-    `Don't ask questions — record each one as a follow-up HITL ticket in ${projectKey} — and end your turn between subagent reports: the watchdog counts that as working.`
+    `Decide, record, do not ask — and end your turn between subagent reports: the watchdog counts that as working.`
   )
 }
 
@@ -1932,7 +1938,7 @@ export function orchestratorNudgePrompt(projectKey: string, pending: string[], s
   return (
     `jTicket's auto loop checking in: ${pending.join(', ')} in ${projectKey} ${pending.length === 1 ? 'is' : 'are'} still open and this session has been stopped for ${STALL_MINUTES} minutes${who}. You choose what happens next. ` +
     `If a subagent or a check one of them started is still running or queued, keep waiting for it — do not stop it or close a ticket with its checks unrun. ` +
-    `Otherwise carry on with /jorchestrate: GET the queue, finish what's in flight, claim what's left. Don't ask questions — record each one as a follow-up HITL ticket in ${projectKey}. ` +
+    `Otherwise carry on with /jorchestrate: GET the queue, finish what's in flight, claim what's left. Decide, record, do not ask, as that skill says: a ticket that cannot go on without the operator's answer is closed out, and the new AFK ticket for what is left of it is blocked by the HITL ticket that asks. ` +
     `The loop will not replace a session that is still here; it checks in again in ${STALL_MINUTES} minutes if you are still stopped.`
   )
 }
@@ -1949,7 +1955,8 @@ export function orchestratedTicketInstruction(ticketKey: string, projectKey: str
     `Skip /jimplement's /code-review step: your orchestrator spec-checks the work against ${ticketKey}'s acceptance criteria, and the loop reviews the whole diff at the end. ` +
     `${ticketChecks(ticketKey, ceiling, 'run')}. Run them in the foreground and wait for them: your turn ending is your hand-back, so never report back while a check is still running or queued. ` +
     `Do NOT mark ${ticketKey} done — stop once its local PR is open, the acceptance criteria are met and those checks are green, and report back the PR key, what you built, and anything left undone. ` +
-    `If you can't complete it, record what's done and what's left in its resolution, file the remainder as a new AFK ticket in ${projectKey}, and say so. Don't ask questions — record each one as a follow-up HITL ticket in ${projectKey} and carry on.`
+    `If you can't complete it, record what's done and what's left in its resolution, file the remainder as a new AFK ticket in ${projectKey}, and say so. ` +
+    decideRule(projectKey, ticketRecord(ticketKey), closeOutSteps(ticketKey, projectKey, 'orchestrator'))
   )
 }
 
