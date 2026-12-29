@@ -269,19 +269,20 @@ another.
 ## Verification
 
 `./jsuite verify` is the one gate: a tip is green when its full form exits 0.
-Never put a set of checks together by hand in its place. Both forms check the worktree they
-are called from (its `node_modules` installed there: `pnpm install
---frozen-lockfile`), run every step even after a red one, end in one summary
-that names each red step, and exit 1 when there is one (2 when nothing was
-checked). They refuse to run in the main checkout, which the live suite runs
+Never put a set of checks together by hand in its place. Every form checks the worktree it
+is called from (its `node_modules` installed there: `pnpm install
+--frozen-lockfile`), runs every step even after a red one, ends in one summary
+that names each red step, and exits 1 when there is one (2 when nothing was
+checked). It refuses to run in the main checkout, which the live suite runs
 from.
 
 | Command | Who runs it | What it runs |
 | --- | --- | --- |
 | `./jsuite verify` | the full gate: a merge sweep on the integration tip | jTicket's `pnpm test`, the typecheck, the `packages/relay` tests, `node --test server/utils/ownership.test.ts`, `pnpm test:e2e`, `pnpm test:e2e:bundle-media`, and `./jsuite stub test` when the branch touches what calls for it ("The stub test" rule above) |
 | `./jsuite verify --light [spec…]` | a light merge, and a ticket's own checks | the named specs, the companion specs of the branch's changed files, the typecheck. It never runs the stub test: a `Note:` line says when that is still owed |
+| `./jsuite verify --only <step,…>` | the merge of a red tip's fixes (level `failed`) | the named steps of the full form, and always the typecheck: `unit`, `typecheck` (or `check`), `relay`, `ownership`, `e2e`, `e2e-bundle-media`, `stub-test` (which then runs whatever the branch touches). These are the names a full run's `RED:` line prints, and what the merge report's `failed` lists. It is a narrowed run, never the full gate. A red light run's spec files are rerun with `--light` |
 
-`--dry-run` prints what either would run and why, and runs nothing. The
+`--dry-run` prints what any of them would run and why, and runs nothing. The
 branch's changes are everything since it left `master`, uncommitted and new
 files included. A ticket's own checks add `--base <the integration branch>`, or
 they also take in what the build's earlier tickets changed. Specs are named

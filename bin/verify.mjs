@@ -6,6 +6,9 @@
 //   jsuite verify                    every check; what says a tip is green
 //   jsuite verify --light [spec…]    the named specs, the companion specs of the
 //                                    branch's changed files, the typecheck
+//   jsuite verify --only <step,…>    the named steps of the full form (as its RED
+//                                    line names them) and the typecheck: what the
+//                                    merge of a red tip's fixes runs
 //   --dry-run                        print what would run and why, run nothing
 //   --base <ref>                     what the branch's changes are counted from
 //                                    (default: master; a ticket's own checks
@@ -29,7 +32,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const APP = 'apps/jticket'
 const RELAY = 'packages/relay'
 const OWNERSHIP = 'server/utils/ownership.test.ts' // a node:test file, which vitest leaves out
-const USAGE = 'usage: jsuite verify [--light [spec…]] [--base <ref>] [--dry-run]'
+const USAGE = 'usage: jsuite verify [--light [spec…] | --only <step,…>] [--base <ref>] [--dry-run]'
 
 /** The changes that call for the stub test: CLAUDE.md, "The stub test is not part of `pnpm test`". */
 const STUB_TEST_PATHS = [
@@ -52,7 +55,7 @@ const CUT_OFF = { JTICKET_HERDR_BRIDGE: 'off', JTICKET_NOTIFY: 'off' }
 class Refusal extends Error {}
 
 function parseArgs(argv) {
-  const opts = { light: false, dryRun: false, base: '', specs: [] }
+  const opts = { light: false, only: [], dryRun: false, base: '', specs: [] }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--light') opts.light = true
@@ -60,9 +63,16 @@ function parseArgs(argv) {
     else if (arg === '--base') {
       opts.base = argv[++i] ?? ''
       if (!opts.base || opts.base.startsWith('-')) throw new Refusal(`--base needs a branch or commit. ${USAGE}`)
+    } else if (arg === '--only') {
+      const value = argv[++i] ?? ''
+      const names = value.startsWith('-') ? [] : value.split(',').map((name) => name.trim()).filter(Boolean)
+      if (!names.length) throw new Refusal(`--only needs the steps to run, comma-separated. ${USAGE}`)
+      opts.only.push(...names)
     } else if (arg.startsWith('-')) throw new Refusal(`unknown flag ${arg}. ${USAGE}`)
     else opts.specs.push(arg)
   }
+  if (opts.only.length && opts.light) throw new Refusal(`--only and --light are two forms: use one. ${USAGE}`)
+  if (opts.specs.length && opts.only.length) throw new Refusal(`--only takes steps, not spec files, with commas and no spaces between them: ${opts.specs[0]} stands apart. ${USAGE}`)
   if (opts.specs.length && !opts.light) throw new Refusal(`naming specs needs --light: the full form runs them all. ${USAGE}`)
   return opts
 }
@@ -83,6 +93,7 @@ function branchChanges(asked) {
   return { base, from, files: `${tracked}${untracked}`.split('\0').filter(Boolean) }
 }
 
+// A step's name is its one id: the RED line prints it and --only takes it, so no spaces or commas.
 const step = (name, dir, commands, more = {}) => ({ name, dir, commands, env: {}, notes: [], ...more })
 // `nuxt prepare` first: a .nuxt made before the branch's last auto-imported file would judge the branch by old types.
 const typecheck = () =>
@@ -90,21 +101,38 @@ const typecheck = () =>
 const stubTestFile = (files) =>
   existsSync(path.join(ROOT, 'stub')) ? files.find((f) => STUB_TEST_PATHS.some((p) => f.startsWith(p))) : undefined
 
-function fullPlan({ base, files }) {
-  const steps = [
-    step('unit suite', APP, [['pnpm', 'test']], {
+/** Every step the gate has, the stub test too, which the full form runs only when `calledBy` names a change that calls for it. */
+function allSteps(files, calledBy) {
+  return [
+    step('unit', APP, [['pnpm', 'test']], {
       notes: ['every unit spec of jTicket and the suite', ...companionsOf(files).map((c) => `takes in ${c.spec} — ${c.file} changed: ${c.why}`)],
     }),
     typecheck(),
-    step('relay tests', RELAY, [['pnpm', 'test']], { notes: ["a package of its own, which jTicket's suite leaves out"] }),
-    step('ownership test', APP, [['node', '--test', OWNERSHIP]], { notes: ["a node:test file, which jTicket's suite leaves out"] }),
+    step('relay', RELAY, [['pnpm', 'test']], { notes: ["a package of its own, which jTicket's suite leaves out"] }),
+    step('ownership', APP, [['node', '--test', OWNERSHIP]], { notes: ["a node:test file, which jTicket's suite leaves out"] }),
     step('e2e', APP, [['pnpm', 'test:e2e']], { env: CUT_OFF, notes: ['real servers, from a fresh build'] }),
-    step('e2e bundle media', APP, [['pnpm', 'test:e2e:bundle-media']], { env: CUT_OFF, notes: ["a project's media through export and import, on real servers"] }),
+    step('e2e-bundle-media', APP, [['pnpm', 'test:e2e:bundle-media']], { env: CUT_OFF, notes: ["a project's media through export and import, on real servers"] }),
+    step('stub-test', '.', [['./jsuite', 'stub', 'test']], { notes: [`${calledBy ? `${calledBy} changed` : 'named'}: a made app must still pass its own gate`] }),
   ]
+}
+
+function fullPlan({ base, files }) {
   const calledBy = stubTestFile(files)
-  if (calledBy) steps.push(step('stub test', '.', [['./jsuite', 'stub', 'test']], { notes: [`${calledBy} changed: a made app must still pass its own gate`] }))
+  const steps = allSteps(files, calledBy).filter((s) => s.name !== 'stub-test' || calledBy)
   const hints = files.length ? [] : [`nothing changed since ${base}, so the stub test is left out: name an earlier --base when it is owed.`]
   return { steps, hints }
+}
+
+/** The named steps and the typecheck, which the sweep's hand-off calls `check` (tipVerifyInstruction, server/utils/autoLoop.ts). */
+function onlyPlan({ files }, named) {
+  const steps = allSteps(files, stubTestFile(files))
+  const wanted = new Set(['typecheck', ...named.map((name) => (name === 'check' ? 'typecheck' : name))])
+  for (const name of wanted) {
+    if (steps.some((s) => s.name === name)) continue
+    if (SPEC_RUNNERS.some((r) => r.name === name)) throw new Refusal(`${name} is a step of the light form, which runs named spec files: rerun the red ones with --light <spec…>.`)
+    throw new Refusal(`no step named ${name}. The steps are ${steps.map((s) => s.name).join(', ')}; \`check\` is the typecheck.`)
+  }
+  return { steps: steps.filter((s) => wanted.has(s.name)), hints: ['a narrowed run, never the full gate: that is `./jsuite verify` alone.'] }
 }
 
 /**
@@ -112,10 +140,10 @@ function fullPlan({ base, files }) {
  * takes is refused: vitest says nothing about a named file its config leaves out.
  */
 const SPEC_RUNNERS = [
-  { name: 'ownership test', dir: APP, takes: (f) => f === OWNERSHIP, command: ['node', '--test'] },
-  { name: 'e2e specs', dir: APP, takes: (f) => /^test\/.*\.e2e\.test\.ts$/.test(f), command: ['pnpm', 'exec', 'vitest', 'run', '-c', 'vitest.e2e.config.ts'], env: CUT_OFF },
+  { name: 'ownership', dir: APP, takes: (f) => f === OWNERSHIP, command: ['node', '--test'] },
+  { name: 'e2e-specs', dir: APP, takes: (f) => /^test\/.*\.e2e\.test\.ts$/.test(f), command: ['pnpm', 'exec', 'vitest', 'run', '-c', 'vitest.e2e.config.ts'], env: CUT_OFF },
   { name: 'specs', dir: APP, takes: (f) => /^(tests|test|server)\/.*(?<!\.stub)\.test\.ts$/.test(f), command: ['pnpm', 'exec', 'vitest', 'run'] },
-  { name: 'relay specs', dir: RELAY, takes: (f) => /^test\/.*\.test\.mjs$/.test(f), command: ['pnpm', 'exec', 'vitest', 'run'] },
+  { name: 'relay-specs', dir: RELAY, takes: (f) => /^test\/.*\.test\.mjs$/.test(f), command: ['pnpm', 'exec', 'vitest', 'run'] },
 ]
 const runnerOf = (file) => SPEC_RUNNERS.find(({ dir, takes }) => file.startsWith(`${dir}/`) && takes(path.relative(dir, file)))
 
@@ -191,8 +219,8 @@ function main() {
   const opts = parseArgs(process.argv.slice(2))
   const changes = branchChanges(opts.base)
   const { base, from, files } = changes
-  const { steps, hints } = opts.light ? lightPlan(changes, opts.specs) : fullPlan(changes)
-  const what = `jsuite verify${opts.light ? ' --light' : ''}`
+  const { steps, hints } = opts.light ? lightPlan(changes, opts.specs) : opts.only.length ? onlyPlan(changes, opts.only) : fullPlan(changes)
+  const what = `jsuite verify${opts.light ? ' --light' : opts.only.length ? ` --only ${opts.only.join(',')}` : ''}`
   const branch = git('rev-parse', '--abbrev-ref', 'HEAD')?.trim() ?? '?'
   console.log(`${what}: ${ROOT}\n  ${branch} at ${git('rev-parse', '--short', 'HEAD')?.trim()}, ${files.length} changed file${files.length === 1 ? '' : 's'} since ${base} (${from.slice(0, 8)})`)
 

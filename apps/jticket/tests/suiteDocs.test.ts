@@ -192,17 +192,17 @@ describe('the suite docs name only what exists', () => {
   })
 })
 
-/** What CLAUDE.md's Verification section leaves out: the gate's two commands, and each path and spec of the companion table. */
+/** What CLAUDE.md's Verification section leaves out: the gate's three commands, and each path and spec of the companion table. */
 function missingFromVerification(claudeMd: string): string[] {
   const section = claudeMd.match(/^## Verification\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? ''
-  const named = ['./jsuite verify', './jsuite verify --light', ...COMPANION_SPECS.flatMap((row) => [row.changedPrefix, row.spec])]
-  return [...new Set(named)].filter((name) => !new RegExp(`\`${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\`| \\[)`).test(section))
+  const named = ['./jsuite verify', './jsuite verify --light', './jsuite verify --only', ...COMPANION_SPECS.flatMap((row) => [row.changedPrefix, row.spec])]
+  return [...new Set(named)].filter((name) => !new RegExp(`\`${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\`| [[<])`).test(section))
 }
 
 describe("CLAUDE.md's Verification section", () => {
   const claudeMd = read('CLAUDE.md')
 
-  it('names the gate, its light form and the whole companion table', () => {
+  it('names the gate, its narrower forms and the whole companion table', () => {
     expect(missingFromVerification(claudeMd)).toEqual([])
   })
 
@@ -211,6 +211,7 @@ describe("CLAUDE.md's Verification section", () => {
     for (const spec of new Set(COMPANION_SPECS.map((row) => row.spec))) {
       expect(missingFromVerification(claudeMd.replaceAll(`\`${spec}\``, 'a spec'))).toEqual([spec])
     }
+    expect(missingFromVerification(claudeMd.replaceAll('`./jsuite verify --only', '`pnpm test'))).toEqual(['./jsuite verify --only'])
     // Naming them elsewhere in the file doesn't count.
     expect(missingFromVerification(claudeMd.replace('## Verification\n', '## Another section\n'))).toContain('./jsuite verify')
   })

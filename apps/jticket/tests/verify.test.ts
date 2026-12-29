@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { COMPANION_SPECS, companionsOf } from '../../../bin/lib/companion-specs.mjs'
+import { tipVerifyInstruction } from '../server/utils/autoLoop'
 
 // `./jsuite verify`, the one gate (TICK-1856). The companion table is checked
 // as data; the command itself runs for real, from the launcher down, in a
@@ -108,9 +109,9 @@ exit 0
       expect(out).not.toContain(SUITE_DOCS)
       expect(called).toEqual([])
     }
-    expect(run(['--dry-run']).out).toMatch(/^ {2}stub test: \.\/jsuite stub test/m)
+    expect(run(['--dry-run']).out).toMatch(/^ {2}stub-test: \.\/jsuite stub test/m)
     const light = run(['--light', '--dry-run']).out
-    expect(light).not.toMatch(/^ {2}stub test:/m)
+    expect(light).not.toMatch(/^ {2}stub-test:/m)
     expect(light).toContain('Note: stub/README.md changed, and the light form leaves the stub test out')
   })
 
@@ -124,7 +125,7 @@ exit 0
       expect(out).toContain(`${SUITE_DOCS} — .claude/skills/jsuite/SKILL.md changed: `)
       expect(out).toContain(SUITE_WIRING)
       expect(out).not.toContain(STUB_NEW)
-      expect(out).not.toMatch(/^ {2}stub test:/m)
+      expect(out).not.toMatch(/^ {2}stub-test:/m)
     }
   })
 
@@ -185,13 +186,13 @@ exit 0
 
     const pnpmRed = run([], { red: 'test exec test:e2e test:e2e:bundle-media' })
     expect(pnpmRed.status).toBe(1)
-    expect(pnpmRed.out).toMatch(/^RED: unit suite, typecheck, relay tests, e2e, e2e bundle media$/m)
+    expect(pnpmRed.out).toMatch(/^RED: unit, typecheck, relay, e2e, e2e-bundle-media$/m)
 
     write(tree, 'apps/jticket/server/utils/ownership.test.ts', "import { test } from 'node:test'\ntest('owns', () => { throw new Error('no') })\n")
     const nodeRed = run([])
     expect(nodeRed.status).toBe(1)
-    expect(nodeRed.out).toMatch(/^RED: ownership test$/m)
-    expect(nodeRed.out).toMatch(/^ {2}green {2}unit suite /m)
+    expect(nodeRed.out).toMatch(/^RED: ownership$/m)
+    expect(nodeRed.out).toMatch(/^ {2}green {2}unit /m)
   })
 
   it('--light runs the named specs with their own runners, the companions and the typecheck', () => {
@@ -212,6 +213,39 @@ exit 0
     expect(red.out).toMatch(/^RED: typecheck$/m)
   })
 
+  it("--only takes the names a red run prints, typed the way the sweep's hand-off says", () => {
+    const { dir, run } = suite()
+    const red = run([], { red: 'test:e2e:bundle-media' })
+    const failed = red.out.match(/^RED: (.*)$/m)![1]!.split(', ')
+    expect(failed).toEqual(['e2e-bundle-media'])
+    // The merge of the fixes goes out at the `failed` level: its hand-off's own example, filled in.
+    const example = tipVerifyInstruction('PROJ-1', { level: 'failed', failed }).match(/--only (\S*<failed>[^\s)]*)/)![1]!
+    const { status, out, err, called, commands } = run(['--only', example.replace('<failed>', failed.join(','))])
+    expect(status, out + err).toBe(0)
+    expect(commands).toEqual(['apps/jticket exec nuxt prepare', 'apps/jticket typecheck', 'apps/jticket test:e2e:bundle-media'])
+    expect(called.at(-1)).toMatch(/data=\S*jsuite-verify-\S* bridge=off$/)
+    expect(called.at(-1)).not.toContain(dir)
+    expect(out).toMatch(/^GREEN: 2 of 2 steps$/m)
+    expect(out).toContain('Note: a narrowed run, never the full gate')
+  })
+
+  it('--only runs any step of the full form, always with the typecheck, and exits 1 on a red one', () => {
+    const { run } = suite()
+    const every = run(['--only', 'stub-test,e2e-bundle-media,e2e,ownership,relay,unit', '--dry-run']).out
+    expect([...every.matchAll(/^ {2}(\S+): .*\(in /gm)].map((m) => m[1])).toEqual(['unit', 'typecheck', 'relay', 'ownership', 'e2e', 'e2e-bundle-media', 'stub-test'])
+    // CLAUDE.md's row lists those names, so a renamed or added step has to reach it.
+    const row = readFileSync(join(ROOT, 'CLAUDE.md'), 'utf8').match(/^\| `\.\/jsuite verify --only .*$/m)![0]
+    const listed = row.match(/typecheck: (.*?)\. These/)![1]!
+    expect([...listed.matchAll(/`([^`]+)`/g)].map((m) => m[1]).filter((name) => name !== 'check')).toEqual([...every.matchAll(/^ {2}(\S+): .*\(in /gm)].map((m) => m[1]))
+    expect(every).toContain('Note: a narrowed run, never the full gate')
+    const red = run(['--only', 'relay', '--only', 'relay'], { red: 'typecheck' })
+    expect(red.status).toBe(1)
+    expect(red.commands).toEqual(['apps/jticket exec nuxt prepare', 'apps/jticket typecheck', 'packages/relay test'])
+    expect(red.out).toMatch(/^RED: typecheck$/m)
+    expect(red.out).toContain('Note: a narrowed run, never the full gate')
+    expect(run([]).out).not.toContain('narrowed run')
+  })
+
   it('refuses, with nothing run, what it cannot check', () => {
     const { tree, run } = suite()
     write(tree, 'stub/tests/a.test.ts')
@@ -221,6 +255,13 @@ exit 0
       [['tests/thing.test.ts'], 'naming specs needs --light'],
       [['--lite'], 'unknown flag --lite'],
       [['--base', 'nope'], 'no common commit with nope'],
+      [['--only'], '--only needs the steps to run'],
+      [['--only', ','], '--only needs the steps to run'],
+      [['--only', '--dry-run'], '--only needs the steps to run'],
+      [['--only', 'unit,backend'], 'no step named backend. The steps are unit, typecheck, relay, ownership, e2e, e2e-bundle-media, stub-test'],
+      [['--only', 'specs,check'], 'specs is a step of the light form'],
+      [['--only', 'unit', '--light'], '--only and --light are two forms'],
+      [['--only', 'unit,', 'relay'], '--only takes steps, not spec files, with commas and no spaces between them: relay stands apart'],
     ] as const) {
       const { status, err, called } = run([...args])
       expect(status, args.join(' ')).toBe(2)
@@ -252,6 +293,7 @@ exit 0
     expect(stale.status).toBe(2)
     expect(stale.err).toContain("node_modules was not installed from this branch's pnpm-lock.yaml")
     expect(stale.called).toEqual([])
+    expect(run(['--only', 'relay']).err).toContain("node_modules was not installed from this branch's pnpm-lock.yaml")
     write(tree, 'node_modules/.pnpm/lock.yaml', 'lock 2\n')
     expect(run([]).status).toBe(0)
   })

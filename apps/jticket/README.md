@@ -27,8 +27,9 @@ pnpm test         # the unit suite; several runs may go at once on one machine
 ```
 
 The gate is `./jsuite verify` at the repo root, which runs these two and the
-rest; `./jsuite verify --light [spec…]` is its light form (the root
-`CLAUDE.md`, Verification).
+rest; `./jsuite verify --light [spec…]` is its light form, and
+`./jsuite verify --only <step,…>` reruns named steps (the root `CLAUDE.md`,
+Verification).
 
 `pnpm typecheck` checks three TypeScript projects side by side
 (`scripts/typecheck.mjs`): the app's and the server's, which Nuxt generates, and
