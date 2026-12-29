@@ -961,6 +961,23 @@ function topLevelMap(text: string, key: string): Record<string, string> {
   return Object.fromEntries([...block.matchAll(/^ {2}(\S+): (.+)$/gm)].map((m) => [m[1]!, m[2]!]))
 }
 
+/**
+ * A block this process listens on: the first from 42700 down whose port base + 55 binds.
+ * Ports are the whole machine's, so a fixed one would fail another run of this spec; here
+ * the bind decides which run owns a block. 42800 and 42900 stay free: cases make apps on them.
+ */
+async function heldBlock() {
+  for (let base = 42700; base >= 41000; base -= 100) {
+    const server = createTcpServer()
+    const bound = await new Promise<boolean>((r) => {
+      server.once('error', () => r(false))
+      server.listen(base + 55, '127.0.0.1', () => r(true))
+    })
+    if (bound) return { server, base }
+  }
+  throw new Error('no block to listen on')
+}
+
 describe('`jsuite stub new` asks, and checks before it writes', () => {
   // TICK-1683. Every run here is --no-start: Docker is not asked, nothing is installed.
   const DOWN = 'http://127.0.0.1:9'
@@ -1045,16 +1062,28 @@ describe('`jsuite stub new` asks, and checks before it writes', () => {
   })
 
   it('refuses a block something listens on when it is typed', async () => {
-    const server = createTcpServer().listen(42955, '127.0.0.1')
-    await new Promise((r) => server.once('listening', r))
+    const { server, base } = await heldBlock()
     try {
       const parent = tempDir('stub-listen-')
-      const res = await ask(['brain', '--dir', join(parent, 'app'), '--no-nuxt-ui', '--without-jticket', '--base', '42900'], '')
+      const res = await ask(['brain', '--dir', join(parent, 'app'), '--no-nuxt-ui', '--without-jticket', '--base', String(base)], '')
       expect(res.code).toBe(1)
-      expect(res.stderr).toMatch(/Something listens on a port from 42900 to 42999/)
+      expect(res.stderr).toContain(`Something listens on a port from ${base} to ${base + 99}`)
       expect(readdirSync(parent)).toEqual([])
     } finally {
       await new Promise((r) => server.close(r))
+    }
+  })
+
+  it('holds another block while one is held, and never one a case makes an app on', async () => {
+    // TICK-2105: what a second run of this spec on the machine meets.
+    const held = [await heldBlock()]
+    try {
+      held.push(await heldBlock())
+      const [first, second] = held.map((h) => h.base)
+      expect(second).not.toBe(first)
+      for (const base of [first, second]) expect([42800, 42900]).not.toContain(base)
+    } finally {
+      for (const { server } of held) await new Promise((r) => server.close(r))
     }
   })
 
