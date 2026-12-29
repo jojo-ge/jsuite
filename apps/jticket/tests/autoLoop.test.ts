@@ -525,7 +525,7 @@ describe('fix tickets on the same file run one after another (TICK-1309)', () =>
       mergeReportedAt: AT,
       mergeReport: { unmerged: [], verify: { status: 'red', summary: 'unit', tickets: ['T-9'] } as any },
     })
-    expect(planStep(swept, world({ tickets, prs }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    expect(planStep(swept, world({ tickets, prs }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true, withHeld: true })
     // enterFix from a merge phase keeps the round's fix tickets, so the held one is still there to send.
     expect(fixesLeft({ ...swept, fixTickets: ['T-11', 'T-12', 'T-9'] }, world({ tickets }))).toEqual(['T-9', 'T-12'])
   })

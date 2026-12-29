@@ -5,7 +5,7 @@ import { PLAN_MODELS, type PlanModel } from '../../app/utils/runPlan'
 /** Auto-loop implementation and fix sessions — the latest Opus. */
 export const IMPLEMENT_MODEL = process.env.JTICKET_IMPLEMENT_MODEL?.trim() || 'claude-opus-5-6'
 
-/** Auto-loop merge sweeps — Sonnet 5.6 at high effort: rebasing, POSTing merges, then the full gate on the merged tip. */
+/** Auto-loop merge sweeps — Sonnet 5.6 at high effort: rebasing, POSTing merges, then the check of the merged tip (up to the full gate). */
 export const MERGE_MODEL = process.env.JTICKET_MERGE_MODEL?.trim() || 'claude-sonnet-5-6'
 export const MERGE_EFFORT = process.env.JTICKET_MERGE_EFFORT?.trim() || 'high'
 

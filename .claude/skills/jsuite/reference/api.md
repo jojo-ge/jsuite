@@ -617,8 +617,9 @@ in pooled worktrees — wait for every ticket (finished with no PR → look twic
 more, 20s apart, then skip the merge) → merge sweep on Sonnet 5.6 high (`JTICKET_MERGE_MODEL`/`_EFFORT`) — only the PRs
 it was handed; a conflicted one rebased in a scratch worktree, never the main
 checkout; a refused call never re-run; a PR with no commit its base lacks
-closed as a no-op (`POST /api/prs/:id/merge` → `noop: true`) — which then runs
-the codebase's full gate once on the merged tip and reports back via
+closed as a no-op (`POST /api/prs/:id/merge` → `noop: true`) — which then checks
+the merged tip — a light check after the loop's own merge, the codebase's full
+gate after the review's fixes merge — and reports back via
 `POST …/auto/merge-report {unmerged: [{pr, reason}], verify: {status:
 green|red|skipped, summary, tickets, failed, flakes}}` (`failed`: a red report's
 failing suites, by the gate's own names; `flakes`: `[{file, test, kind,
@@ -630,8 +631,7 @@ and the journal's `merge-reported` event carries `flakes`, the count; every
 form of the tip check — full, light, failed suites, a gate sweep, a graph's
 merge-down — states the reruns, the list and that the sweep fixes nothing
 (`sweepFlakeRule`), and names the codebase's known flakes; jTicket stamps `verify.scope:
-full|light|failed` — only a run plan's sweeps can be narrower than full, see
-run plans below; a PR it couldn't land pauses the loop;
+full|light|failed` — which sweep runs which: run plans below; a PR it couldn't land pauses the loop;
 a red tip's fix tickets, labelled `auto-loop:tip-red`, are fixed before the
 run builds on the tip — at most `TIP_FIX_ROUNDS_MAX` = 2 rounds, then the
 pause `tip-red`; a sweep whose session is gone is sent out again once by
@@ -641,7 +641,8 @@ run, and Retry step sweeps again even over PRs that all landed — the step neve
 finishes without a report) →
 2-reviewer consensus review on Opus 5.6 high (`reviewers: 2, consensus:
 {projectKey, loop}`; `AUTO_REVIEW_RUNNER`) → implement (3 at once) + merge the
-agreed findings → next loop.
+agreed findings, full gate on the tip (nothing to merge → one gate sweep runs
+it, `loopOwesGate`) → next loop.
 
 **The final review** — a finished build is reviewed whole before its run ends
 and pushes. When a run is about to end with nothing left on the build to do
@@ -656,7 +657,7 @@ reviews titled `PROJ-n · final review …`), on the phases `arch-reviewing` →
 `arch-fixing` → `arch-merging` → `reviewing` → `fixing` → `merging-fixes`
 with `project.auto.final` = `{base, after: 'plan'|'loop', report, startedAt}`
 set throughout. AFK findings are fixed (3 at once) and merged — full gate on
-the tip — and a HITL finding never holds it. Then the run ends the way it was
+the tip at the last fix merge, a light check at the ones before it — and a HITL finding never holds it. Then the run ends the way it was
 going to: the outcome report when no ticket was open (`final.report`), then
 the push. Never run for a one-loop run, a run asked to stop or turned off, a
 PR review project or a research run; skipped when the base can't be resolved,
@@ -713,7 +714,7 @@ AFK fixes beside it. An AFK ticket filed into the project while the run is on
 paused): it is picked up as fixing work (`pickUpStrays`, named in
 `auto.strays`, journal `strays-picked-up`) at the end of each fixing round,
 before a loop or final review ends, and before a run plan ends — there as a
-strays round between steps (`auto.strayRound`) whose full-gate merge returns
+strays round between steps (`auto.strayRound`) whose merge (light, unless a stop was asked) returns
 the run between steps, cursor unmoved. Queue runs have none. After every
 phase-ending step `panesToClean` closes done tickets' panes and the loop's
 merge/report panes — never a working/blocked agent, an open ticket's pane, or
@@ -755,7 +756,7 @@ waited-on ones when left out) in a herdr tab of its own on the run's hand-off
 (slice doc first, local PR, the plan's model/effort) → `{launched, failed}`;
 409 when the run isn't waiting on a named ticket, and a ticket that is only
 paused is unpaused, never launched. **merge** sweeps the
-plan's open PRs and then checks the merged tip at the step's level (`step.verify`, with a one-line `verifyWhy`; `mergeVerifyOf` in `app/utils/runPlan.ts`): `full` — the codebase's whole gate, the default — or `light` — lint, typecheck and the merged PRs' own tests, filtered down to the files they touched, no whole suite. A light merge defers the gate, it never drops it — one full sweep per loop: the merge a review reads (the next step but gates is a review) runs light and the plan's last merge with no review after it runs full, whatever they say (`mergeVerifyFloor`); a review's merge of its own findings, the jButton's plain loop and the sweep of a run asked to stop after this step run full (`sweepVerify`, `app/utils/autoLoop.ts`); a review step that leaves nothing to merge (no fix tickets, only HITL ones, or fixes closed with no PR) after the plan's last merge, with PRs still owed the gate, runs one full **gate sweep** on the reviewed tip — nothing to merge — before the run ships, and so does a run that ends on a tip still owed it — a step that ends a run asked to stop, a stop that takes effect between steps, a plan past its last step (ahead of the final review) — once, without moving the cursor (`owesGateSweep`, `auto.gateSweep`, `auto.endSweep`); a run plan's merge of `auto-loop:tip-red` fix tickets — after a merge step or a review's fix merge alike — runs only the suites that failed plus check (level `failed`; the red report names them in `verify.failed`) while a later merge or review still carries the full gate (`fullSweepAhead`), else full; the PRs light and failed-suites sweeps landed are kept in `auto.ungated` and named to the next full sweep, so a failure found late is still pinned on a PR, and the push at a run's end needs the tip's last report to be a green full sweep (`shipBlocker`). The merge step's modal sets the level, `/jrunplan` chooses it per merge, and `PUT …/run-plan` answers `merges: [{stepId, verify, asked, floor}]` — what each will run. A codebase can cap every check at light — its `verifyCeiling` (Codebase settings → Verification; `PATCH /api/repos?path= {verifyCeiling: 'light' | 'full'}`, served on `GET /api/repos`): then every merge is light, the last included (`floor: 'codebase'`), the jButton's plain loop and a review's fix merge too, a red tip's fix merge reruns only what failed, no gate sweep is ever owed (`owesGateSweep`, `finalOwesGate`), a graph's merge-down runs a light check, and a green light check ships the tip (`shipBlocker`); every `/jimplement` hand-off and the loop's ticket riders there say no whole suite runs, whatever the ticket's criteria ask. The worktree kickoff asks the operator for it.
+plan's open PRs and then checks the merged tip at the step's level (`step.verify`, with a one-line `verifyWhy`; `mergeVerifyOf` in `app/utils/runPlan.ts`): `full` — the codebase's whole gate, the default — or `light` — lint, typecheck and the merged PRs' own tests, filtered down to the files they touched, no whole suite. A light merge defers the gate, it never drops it — a merge a later full sweep covers again runs light, and the tip a run ships has had one full sweep: the merge a review reads (the next step but gates is a review) and the plan's last merge run light, whatever they say (`mergeVerifyFloor`: `review`, `last`); so do the architectural pass's fix merge (the regular review follows it), a fix round that leaves held same-file tickets for the next (`fixesLeft`), the strays round at a plan's end, and the jButton's own merge in each loop (its review follows). A review's last fix merge, every fix merge of the jButton's plain loop and the sweep of a plan or final review asked to stop run full (`sweepVerify`, `app/utils/autoLoop.ts`); a plain loop whose review leaves nothing to merge runs one gate sweep before the loop ends (`loopOwesGate`), and so does a run about to end on a tip an earlier run, turned off midway, left with only a light check (`tipOwesGate`, read off `tipGate`); a review step that leaves nothing to merge (no fix tickets, only HITL ones, or fixes closed with no PR) after the plan's last merge, with PRs still owed the gate, runs one full **gate sweep** on the reviewed tip — nothing to merge — before the run ships, and so does a run that ends on a tip still owed it — a step that ends a run asked to stop, a stop that takes effect between steps, a plan past its last step with no final review to carry it (one that starts takes `ungated` along: its last fix merge, or a gate sweep at its end, `loopOwesGate`) — once, without moving the cursor (`owesGateSweep`, `auto.gateSweep`, `auto.endSweep`); a merge of `auto-loop:tip-red` fix tickets in a run plan or a final review — after a merge step or a review's fix merge alike — runs only the suites that failed plus check (level `failed`; the red report names them in `verify.failed`) while a full sweep is still to come, the run's end counting as one (`fullSweepAhead`), else full (a stop asked, or the run's last gate sweep already out); the PRs light and failed-suites sweeps landed are kept in `auto.ungated` and named to the next full sweep, so a failure found late is still pinned on a PR, and the push at a run's end needs the tip's last report to be a green full sweep (`shipBlocker`). The merge step's modal sets the level, `/jrunplan` chooses it per merge, and `PUT …/run-plan` answers `merges: [{stepId, verify, asked, floor}]` — what each will run. A codebase can cap every check at light — its `verifyCeiling` (Codebase settings → Verification; `PATCH /api/repos?path= {verifyCeiling: 'light' | 'full'}`, served on `GET /api/repos`): then every merge is light, the last included (`floor: 'codebase'`), the jButton's plain loop and a review's fix merge too, a red tip's fix merge reruns only what failed, no gate sweep is ever owed (`owesGateSweep`, `loopOwesGate`), a graph's merge-down runs a light check, and a green light check ships the tip (`shipBlocker`); every `/jimplement` hand-off and the loop's ticket riders there say no whole suite runs, whatever the ticket's criteria ask. The worktree kickoff asks the operator for it.
 **review** from a checkpoint (plan start, the previous review,
 or any earlier step): optionally an architectural & technical pass first
 (`step.review.arch`; review `pass: 'architecture'`, one reviewer on the global

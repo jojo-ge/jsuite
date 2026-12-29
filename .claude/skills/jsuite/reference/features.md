@@ -223,8 +223,9 @@ Fable 5.2 `/jorchestrate` session per phase working tickets through Opus 5.6
 subagents in pooled worktrees, claiming each via `POST …/auto/claim` (budget
 2–4 in flight, never 1, enforced server-side) and spec-checking it before marking it
 done; an orchestrator that is gone is replaced — waits for every ticket, runs the
-merge sweep on Sonnet 5.6 high (only the PRs it was handed; it then runs the
-codebase's full gate once on the merged tip and reports back via
+merge sweep on Sonnet 5.6 high (only the PRs it was handed; it then checks the
+merged tip — a light check after the loop's own merge, the codebase's full gate
+after the review's fixes, or in a gate sweep when it files none — and reports back via
 `…/auto/merge-report {unmerged, verify}` — `verify.flakes` lists what passed
 only when rerun alone, Gate health sightings; the sweep fixes nothing; an unlandable PR pauses the loop, a
 red tip's fix tickets are worked before the run builds on it), starts a 2-reviewer **consensus review** on Opus 5.6 high
@@ -240,8 +241,8 @@ still running; one working with nothing written for 20m is sent esc and
 "continue"; only a session that is gone (1m) has its ticket marked done by
 the loop and the rest filed as `auto-loop:carryover` (inherits blocks; a
 second carryover is HITL). Loop tickets run only the checks their own change
-needs; the full gate is the merge sweep's (a run plan's merge step may ask
-for a light check instead — next bullet). Pane cleanup after each phase never
+needs; the full gate is a merge sweep's (a merge a later full sweep covers
+runs a light check — next bullet). Pane cleanup after each phase never
 closes a working/blocked agent, an open ticket's pane or an unlabelled pane;
 a review's tabs are the review watcher's to close.
 **The final review**: a build whose run is about to end with nothing left
@@ -275,9 +276,10 @@ Fable 5.2 `/jorchestrate` group with its own model/effort and budget;
 `GET …/auto/queue?orchestrator=n`, a solo ticket's claim is refused),
 **merge** (its tip check is `step.verify`: `full`, the codebase's whole
 gate, or `light` — lint, typecheck and the merged PRs' own tests, no whole
-suite; the merge a review reads is light and the plan's last merge is
-full whatever they say, a review that files no fix tickets gets one full
-gate sweep on its tip before the run ships, a tip-red fix merge runs only
+suite; the merge a review reads and the plan's last merge are light
+whatever they say, as is an architectural pass's fix merge: the full gate is
+the last fix merge of a review, or one gate sweep when it files nothing to
+merge, before the run ships; a tip-red fix merge runs only
 the failed suites plus check while a full sweep is still to come, and the
 PRs light merges landed are named to the next full sweep; `/jrunplan`
 chooses per merge; a codebase whose `verifyCeiling` is `light` — Codebase

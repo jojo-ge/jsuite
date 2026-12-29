@@ -436,8 +436,9 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
       case 'merging':
       case 'merging-fixes':
       case 'arch-merging':
+        if (auto.gateSweep) return `Gate sweep: nothing to merge, the full gate on the tip${auto.mergeDispatchedAt ? ' is running' : ' is about to run'}.`
         return auto.mergeDispatchedAt
-          ? `Merge sweep landing ${plural(auto.prs.length, sweep)}, then the full gate on the tip.`
+          ? `Merge sweep landing ${plural(auto.prs.length, sweep)}, then ${auto.mergeVerify === 'light' ? 'a light check of' : auto.mergeVerify === 'failed' ? 'the suites that failed on' : 'the full gate on'} the tip.`
           : `Starting the merge sweep for ${plural(auto.prs.length, sweep)}.`
       case 'reviewing':
       case 'arch-reviewing':

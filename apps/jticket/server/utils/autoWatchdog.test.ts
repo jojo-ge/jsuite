@@ -71,7 +71,7 @@ describe('auto loop hand-off lines', () => {
     expect(line).toContain('"verify"')
     expect(line).toContain('auto-loop:tip-red')
     expect(line).toContain('do not fix it yourself')
-    // No level given is the full gate — the plain loop, a review's fix merges.
+    // No level given is the full gate — a review's last fix merge.
     expect(mod.mergeReportInstruction('PROJ-2', { level: 'full' })).toBe(line)
   })
 

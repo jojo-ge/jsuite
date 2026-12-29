@@ -83,8 +83,8 @@
 // has landed, since the tip check is what it never reported (`resweep`).
 //
 // The tip check: tickets run only the checks their own change needs; the
-// codebase's full gate runs once per merge sweep, on the merged integration
-// tip, by the sweep's own session, which reports it with the merge report
+// codebase's full gate runs on the merged integration tip, once a later merge
+// won't cover it again (below), by the merge sweep's own session, which reports it with the merge report
 // (`mergeReport.verify`). Green or skipped → on as before. Red → the sweep
 // has filed a fix ticket per failure (TIP_RED_LABEL) and the run fixes them
 // before it builds on the tip: a plain loop's own merge carries them into
@@ -100,14 +100,20 @@
 // requests tab's roll-up PR button ships it anyway.
 //
 // How much the check runs is the sweep's level (sweepVerify): 'full' — the
-// whole gate — for the plain loop, a review's fix merges, and a plan's merge
-// steps unless one says 'light' (lint, typecheck, the merged PRs' own tests;
-// app/utils/runPlan.ts has the floor: the merge a review reads is light, the
-// plan's last merge full). A run plan's merge of a red tip's fix tickets runs
-// 'failed' — only the suites that failed, plus the codebase's check — when a
-// full sweep is still to come in the plan (fullSweepAhead). A light or failed
+// whole gate — for a review's last fix merge, and a plan's merge steps unless
+// one says 'light' (lint, typecheck, the merged PRs' own tests;
+// app/utils/runPlan.ts has the floor: the merge a review reads and the plan's
+// last merge are light). Every merge a later full sweep covers again is light:
+// an architectural pass's fix merge (the regular review follows), a fix round
+// that leaves held same-file fixes for another, a plan's strays round, and
+// the plain loop's own merge (its review follows). A merge of a red tip's fix
+// tickets, in a run plan or a final review, runs 'failed' — only the suites
+// that failed, plus the codebase's check — while a full sweep is still to
+// come (fullSweepAhead). A light or failed
 // sweep defers the gate: the PRs it lands are kept in `ungated` and handed to
-// the next full sweep, which clears them. A review step that files no fix
+// the next full sweep, which clears them. A plain loop that would end with
+// PRs still owed the gate — its review filed nothing to merge — runs one gate
+// sweep first (loopOwesGate). A review step that files no fix
 // tickets after the plan's last merge, with PRs still owed the gate, runs one
 // full sweep on the reviewed tip (`gateSweep`, owesGateSweep); so does a run
 // that ends between steps (a stop, or past its last step) on a tip still
@@ -116,7 +122,7 @@
 // (shipBlocker). When the review is the plan's last step, its gate waits for
 // the run's end (gateWaitsForRunEnd): the final review starts first and
 // carries it, so its fix merge is the one full sweep — or, merging nothing, it
-// runs the gate sweep at its own end (finalOwesGate). A red light check is
+// runs the gate sweep at its own end (loopOwesGate). A red light check is
 // fixed the same way as a red gate.
 //
 // Strays: a session may file work into the project as it goes — a follow-up
@@ -644,7 +650,7 @@ export interface AutoLoop {
    * Run plan: a review step that filed no fix tickets after the plan's last
    * merge, with PRs still owed the full gate (owesGateSweep): a sweep with
    * nothing to merge goes out to run it on the reviewed tip. Cleared by the
-   * next phase. Also the end-of-run gate sweep's (endSweep).
+   * next phase. Also the gate sweep's at a run's or a plain loop's end (endSweep).
    */
   gateSweep: boolean
   /**
@@ -654,6 +660,8 @@ export interface AutoLoop {
    * goes back between steps without moving the cursor (`gateSwept`), where
    * the run ends; owesGateSweep is false from then on, so it never goes out
    * twice — even when its check could not run. Never cleared within a run.
+   * A plain loop or a final review ending on an owed tip sets it the same way
+   * (loopOwesGate); the next loop starts without it.
    */
   endSweep: boolean
   /** The integration tip's last merge report — what the push at the run's end reads (shipBlocker). The branch's, not the run's: every later run carries it. */
@@ -674,7 +682,7 @@ export interface AutoLoop {
    * moving the cursor (gateSwept), where the run ends.
    */
   strayRound: boolean
-  /** Run plan: the PRs light merge steps landed since the last full gate — the next full sweep is told about them (ungatedAfter). */
+  /** The PRs light and failed-suites sweeps landed since the last full gate — the next full sweep is told about them (ungatedAfter). */
   ungated: string[]
   /** When jReview was asked for this loop's review ('' = not yet). */
   reviewRequestedAt: string
@@ -1006,7 +1014,7 @@ export const AGENT_GONE_MS = 60_000
 export const FIX_SESSIONS_MAX = 3
 /** A slice report or outcome report silent this long after its dispatch → the loop pauses (phaseStall). The slowest seen took 3 minutes; a dead one is retried long before this (jobStep). */
 export const JOB_STALL_MS = 10 * 60_000
-/** A merge sweep silent this long → the loop pauses: longer than the other jobs, since it ends with the codebase's full gate on the tip. */
+/** A merge sweep silent this long → the loop pauses: longer than the other jobs, since it can end with the codebase's full gate on the tip. */
 export const MERGE_STALL_MS = 90 * 60_000
 /** A review with no verdict this long after it was asked for → the loop pauses (phaseStall). */
 export const REVIEW_STALL_MS = 90 * 60_000
@@ -1401,26 +1409,45 @@ export function coerceTipVerify(raw: any): TipVerify | null {
 
 /**
  * How much the sweep now out (or about to go out) checks on the merged tip.
- * Only a run plan's sweeps can be narrower than full: a merge step at its
- * level (mergeVerifyOf — the floor pins the merge a review reads light), and
- * a merge of a red tip's fix tickets runs only the failed suites plus check
- * while a full sweep is still to come in the plan (fullSweepAhead) — a merge
- * step's or a review step's alike. A review step's merge of its own findings,
- * the gate sweep on a reviewed tip, and the plain loop's sweeps are always
- * full. A run asked to stop after this step ends — and
- * pushes — on this tip, so its sweep is full too.
+ * Narrower than full only where a full sweep still covers the tip before the
+ * run ships.
+ *
+ * The plain loop: its own merge is light — its review comes next, and that
+ * review's fix merge is full, or, with nothing to merge, the loop's end runs a
+ * gate sweep (loopOwesGate). A stop asked for (a one-loop run is one) changes
+ * nothing there: the loop still ends past its review, on that full sweep. Its
+ * fix merges are always full, held same-file tickets or not.
+ *
+ * A run plan or a final review, whose end runs an owed gate (fullSweepAhead;
+ * asked to stop, in a gate sweep, or past its last one, it is full): a red
+ * tip's fix tickets run only the failed suites plus check; the architectural
+ * pass's fix merge (the regular review follows), a strays round at the plan's
+ * end, and a round that leaves held fixes for another (`tickets`, the
+ * project's: fixesLeft) are light; a merge step runs at its level
+ * (mergeVerifyOf); a review's last fix merge is full.
  */
-export function sweepVerify(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested' | 'phase' | 'tipRound' | 'tipGate' | 'gateSweep'>, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): SweepLevel {
+export function sweepVerify(
+  state: Pick<AutoLoop, 'plan' | 'final' | 'cursor' | 'stopRequested' | 'phase' | 'tipRound' | 'tipGate' | 'gateSweep' | 'endSweep' | 'strayRound' | 'fixTickets' | 'dispatched'>,
+  ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT,
+  tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl'>> = [],
+): SweepLevel {
   if (ceiling === 'light') return lightSweepLevel(state)
-  if (!state.plan || state.stopRequested || state.gateSweep) return 'full'
-  // Only a round of a red tip's fixes, and only with the suites that failed
-  // named: a review's own fixes (held same-file ones included) and strays
-  // merge full, whatever tip rounds the step went through before them.
-  const redNamed = state.tipGate?.status === 'red' && state.tipGate.failed.length > 0
-  if (state.phase !== 'merging' && isMergePhase(state.phase) && state.tipRound && redNamed) {
-    return fullSweepAhead(state.plan, state.cursor) ? 'failed' : 'full'
-  }
-  return mergeVerifyOf(state.plan, state.cursor)
+  if (!state.plan && !state.final) return state.phase === 'merging' ? 'light' : 'full'
+  if (!fullSweepAhead(state)) return 'full'
+  if (mergesNamedRedFixes(state)) return 'failed'
+  if (state.phase === 'arch-merging' || state.strayRound) return 'light'
+  if (state.phase === 'merging-fixes' && fixesLeft(state, { tickets }).length) return 'light'
+  return state.plan ? mergeVerifyOf(state.plan, state.cursor) : 'full'
+}
+
+/**
+ * Whether the merge lands a round of a red tip's fixes and nothing else, with
+ * the suites that failed named — what a 'failed' sweep needs. A review's own
+ * fixes (held same-file ones included) and strays are none, whatever tip
+ * rounds the step went through before them.
+ */
+function mergesNamedRedFixes(state: Pick<AutoLoop, 'phase' | 'tipRound' | 'tipGate'>): boolean {
+  return state.phase !== 'merging' && isMergePhase(state.phase) && state.tipRound && state.tipGate?.status === 'red' && state.tipGate.failed.length > 0
 }
 
 /**
@@ -1430,33 +1457,51 @@ export function sweepVerify(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopReque
  * check those fixes must pass.
  */
 function lightSweepLevel(state: Pick<AutoLoop, 'phase' | 'tipRound' | 'tipGate'>): SweepLevel {
-  const redNamed = state.tipGate?.status === 'red' && state.tipGate.failed.length > 0
-  return state.phase !== 'merging' && isMergePhase(state.phase) && state.tipRound && redNamed ? 'failed' : 'light'
+  return mergesNamedRedFixes(state) ? 'failed' : 'light'
 }
 
 /**
- * Whether a full sweep is still to come in the plan after the step at
- * `cursor`: a later merge step (the plan's last merge is full, or is read by
- * a review), or a later review (its fix merge is full, and when it files none
- * the reviewed tip gets a gate sweep — owesGateSweep).
+ * Whether a full sweep still comes after the one going out now, so this one
+ * may defer the gate. The run's end is that sweep for every run plan and
+ * final review, wherever the cursor is: PRs still owed the gate there
+ * (`ungated`) go into the final review's fix merge, or get one gate sweep
+ * before the push (owesGateSweep, loopOwesGate). Not when the run was asked to
+ * stop (it may end on this tip, so each of its sweeps is full), when this is the gate sweep itself, or once the
+ * run's last one has gone out (`endSweep`: it never goes out twice).
  */
-export function fullSweepAhead(plan: RunPlan, cursor: number): boolean {
-  return plan.steps.slice(cursor + 1).some((s) => s.kind === 'merge' || s.kind === 'review')
+export function fullSweepAhead(state: Pick<AutoLoop, 'plan' | 'final' | 'stopRequested' | 'gateSweep' | 'endSweep'>): boolean {
+  return (!!state.plan || !!state.final) && !state.stopRequested && !state.gateSweep && !state.endSweep
+}
+
+/** What the owed-gate rules read of the world: the tip as it is, and the codebase's cap. */
+type GateWorld = Pick<Partial<AutoWorld>, 'tip' | 'verifyCeiling'>
+
+/**
+ * Whether the integration tip is still owed the full gate: PRs landed under a
+ * light or failed-suites check with no full sweep since (`ungated`), or the
+ * tip's own last check (`tipGate`) is a green one narrower than full. The
+ * second is what a run turned off after its light merge leaves the next one:
+ * `ungated` is the run's, the tip's gate is the branch's, and shipBlocker
+ * would refuse the push for it. Never a tip a full sweep already passed, nor
+ * in a codebase capped at light checks, which has no fuller gate to owe.
+ */
+function tipOwesGate(state: Pick<AutoLoop, 'ungated' | 'tipGate'>, { tip, verifyCeiling }: GateWorld): boolean {
+  if (verifyCeiling === 'light') return false
+  const passed = tip && state.tipGate?.tip === tip && state.tipGate.status === 'green' ? state.tipGate.scope : null
+  return passed !== 'full' && (state.ungated.length > 0 || passed !== null)
 }
 
 /**
  * Does the tip owe the full gate before the step at the cursor ends? Yes when
- * PRs landed under a light or failed-suites check with no full sweep since
- * (`ungated`) and nothing later will run it before the run ships: no merge
+ * it is owed one (tipOwesGate) and nothing later will run it before the run ships: no merge
  * step follows, or the run was asked to stop after this step. Read where a
  * review step ends with nothing to merge (no fix tickets, only HITL ones, or
  * fixes that closed with no PR), where a stopping run's merge step ends, and
  * between steps where the run ends — a stop, or past the last step (planIdleStep).
  * Never once the run's end-of-run gate sweep has gone out (`endSweep`).
  */
-export function owesGateSweep(state: Pick<AutoLoop, 'plan' | 'cursor' | 'ungated' | 'stopRequested' | 'endSweep'>, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): boolean {
-  // A codebase capped at light checks has no fuller gate to owe.
-  if (ceiling === 'light' || !state.plan || !state.ungated.length || state.endSweep) return false
+export function owesGateSweep(state: Pick<AutoLoop, 'plan' | 'cursor' | 'ungated' | 'tipGate' | 'stopRequested' | 'endSweep'>, world: GateWorld = {}): boolean {
+  if (!state.plan || state.endSweep || !tipOwesGate(state, world)) return false
   return state.stopRequested || !state.plan.steps.slice(state.cursor + 1).some((s) => s.kind === 'merge')
 }
 
@@ -1467,7 +1512,7 @@ export function owesGateSweep(state: Pick<AutoLoop, 'plan' | 'cursor' | 'ungated
  * fixes' merge runs the full gate anyway — a gate sweep before it would be a
  * second full sweep for nothing (TICK-1331). So the gate is carried into the
  * final review (enterFinalReview keeps `ungated`), which runs it once at its
- * end when it merged nothing that ran it (finalOwesGate); with no final review,
+ * end when it merged nothing that ran it (loopOwesGate); with no final review,
  * the end-of-run gate sweep runs it between steps as before (planIdleStep).
  */
 export function gateWaitsForRunEnd(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested'>): boolean {
@@ -1475,14 +1520,16 @@ export function gateWaitsForRunEnd(state: Pick<AutoLoop, 'plan' | 'cursor' | 'st
 }
 
 /**
- * A final review carrying a plan's owed gate is ending with PRs that never
- * had a full sweep: none of its merges ran one (it filed nothing, its fixes
- * left nothing to merge, or the sweep could not run). One gate sweep goes out
- * before its outcome report and push — once (`endSweep`) — so shipBlocker
- * reads a green full sweep, not the plan's light one.
+ * A plain loop or a final review is ending on a tip still owed the full gate
+ * (tipOwesGate): the loop's own light merge's PRs, a plan's the final review
+ * carried, the architectural fixes', or an earlier run's. No later merge ran one (the review filed nothing,
+ * its fixes left nothing to merge, or the sweep could not run). One gate sweep
+ * goes out before the loop ends, or before the final review's outcome report
+ * and push — once (`endSweep`) — so shipBlocker reads a green full sweep, not
+ * a light one. (A run plan's own steps: owesGateSweep.)
  */
-export function finalOwesGate(state: Pick<AutoLoop, 'final' | 'ungated' | 'endSweep'>, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): boolean {
-  return ceiling !== 'light' && !!state.final && state.ungated.length > 0 && !state.endSweep
+export function loopOwesGate(state: Pick<AutoLoop, 'plan' | 'ungated' | 'tipGate' | 'endSweep'>, world: GateWorld = {}): boolean {
+  return !state.plan && !state.endSweep && tipOwesGate(state, world)
 }
 
 /**
@@ -1599,14 +1646,18 @@ export type AutoStep =
    * tickets, or a stopping run's merge step after a narrower sweep — and its
    * tip owes the full gate (owesGateSweep): one sweep with nothing to merge
    * runs it. `end`: the run
-   * is ending between steps (a stop, or past its last step) — the sweep is its
-   * end-of-run one (endSweep).
+   * is ending between steps (a stop, or past its last step), or a plain loop
+   * or final review is ending (loopOwesGate) — the sweep is its last (endSweep).
    */
   | { kind: 'gateSweep'; end?: true }
   /** The end-of-run gate sweep is over (and any red tip it found fixed): back between steps, cursor unmoved, where the run ends. */
   | { kind: 'gateSwept' }
-  /** `tip`: these are (or include) a red tip's fix tickets — the round counts against TIP_FIX_ROUNDS_MAX. */
-  | { kind: 'enterFix'; tickets: string[]; tip?: boolean }
+  /**
+   * `tip`: these are (or include) a red tip's fix tickets — the round counts
+   * against TIP_FIX_ROUNDS_MAX. `withHeld`: held same-file fixes go out in the
+   * same round, so its merge lands more than the tip's fixes (`tipRound`).
+   */
+  | { kind: 'enterFix'; tickets: string[]; tip?: boolean; withHeld?: boolean }
   /** AFK tickets filed into the project during the run, outside its lists (strayTickets): one more fixing round over them (pickUpStrays). */
   | { kind: 'pickUpStrays'; tickets: string[] }
   | { kind: 'finishLoop' }
@@ -1684,16 +1735,16 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   const strays = strayTickets(state, world)
   // Where a loop would end and the next begin, the final review ends — and the run with it. Strays first.
   // Strays picked up after the outcome report was in: their merge is the run's last word, and it ends (and ships) there.
-  // A final review that carries a plan's owed gate and merged nothing that ran it: its one gate sweep first (finalOwesGate).
+  // The tip never had the full gate — only light sweeps landed on it: one gate sweep first (loopOwesGate).
   const endLoop: AutoStep = strays.length
     ? { kind: 'pickUpStrays', tickets: strays }
-    : state.final
-      ? finalOwesGate(state, world.verifyCeiling)
-        ? { kind: 'gateSweep', end: true }
-        : { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) }
-      : state.reportedAt
-        ? { kind: 'complete' }
-        : { kind: 'finishLoop' }
+    : loopOwesGate(state, world)
+      ? { kind: 'gateSweep', end: true }
+      : state.final
+        ? { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) }
+        : state.reportedAt
+          ? { kind: 'complete' }
+          : { kind: 'finishLoop' }
 
   switch (state.phase) {
     case 'idle': {
@@ -1703,7 +1754,9 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // nothing to report).
       const open = world.tickets.filter((t) => !finished(t))
       // …once the build as a whole has been reviewed (finalReviewStep).
-      if (!open.length) return finalReviewStep(state, world) ?? (world.tickets.length && !world.reviewProject ? { kind: 'enterReport' } : { kind: 'complete' })
+      // …and a tip an earlier run left with only a light check has had its full gate (a review project never pushes).
+      const owed: AutoStep | null = !world.reviewProject && loopOwesGate(state, world) ? { kind: 'gateSweep', end: true } : null
+      if (!open.length) return finalReviewStep(state, world) ?? owed ?? (world.tickets.length && !world.reviewProject ? { kind: 'enterReport' } : { kind: 'complete' })
       // Between loops: nothing is in flight, so a stop takes effect now.
       if (state.stopRequested) return { kind: 'turnOff' }
       if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
@@ -1792,7 +1845,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // The architectural fixes are in (or there were none to merge): on to the regular reviewers.
       if (state.phase === 'arch-fixing') return { kind: 'enterReview' }
       // A review whose findings left nothing to merge (HITL only, or closed with no PR): its tip owes the gate as if it had filed none.
-      if (plan && state.phase === 'fixing' && !state.strayRound && currentPlanStep(state)?.kind === 'review' && owesGateSweep(state, world.verifyCeiling) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
+      if (plan && state.phase === 'fixing' && !state.strayRound && currentPlanStep(state)?.kind === 'review' && owesGateSweep(state, world) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
       if (plan) return nextStep
       return state.phase === 'implementing' ? { kind: 'enterReview' } : endLoop
     }
@@ -1838,7 +1891,9 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
           // A plain loop's review is next and has a fix phase of its own: the
           // tickets ride along with its findings (enterReview keeps them).
           if (!plan && state.phase === 'merging') return next
-          return { kind: 'enterFix', tickets: red, tip: true }
+          // Fixes this round had held for the same file are still in its list, so they go out beside the tip's.
+          const held = state.phase === 'merging' ? [] : fixesLeft(state, world).filter((k) => !red.includes(k))
+          return { kind: 'enterFix', tickets: red, tip: true, ...(held.length ? { withHeld: true } : {}) }
         }
       }
       // Fix tickets held for an earlier fix on the same file (fileHolds): that
@@ -1848,7 +1903,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // A stop was asked after this sweep went out narrower than full: the run
       // ends on this tip, so it gets the full gate first (once — a gate sweep
       // that could not run doesn't go round again).
-      if (plan && state.phase !== 'arch-merging' && !state.gateSweep && state.stopRequested && owesGateSweep(state, world.verifyCeiling)) return { kind: 'gateSweep' }
+      if (plan && state.phase !== 'arch-merging' && !state.gateSweep && state.stopRequested && owesGateSweep(state, world)) return { kind: 'gateSweep' }
       return next
     }
 
@@ -1876,7 +1931,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // Nothing to fix, so no fix merge runs the full gate: when no merge step
       // follows either, the reviewed tip gets one full sweep before the run
       // ships — at the run's end when this is its last step (gateWaitsForRunEnd).
-      if (plan && owesGateSweep(state, world.verifyCeiling) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
+      if (plan && owesGateSweep(state, world) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
       return plan ? nextStep : endLoop
     }
 
@@ -2202,7 +2257,7 @@ export function enterFinalReview(state: AutoLoop, step: Extract<AutoStep, { kind
     enabled: true,
     ended: null,
     phase: 'arch-reviewing',
-    // A gate the plan's tip still owes rides along: the review's full fix merge clears it, or it runs at the review's end (finalOwesGate).
+    // A gate the plan's tip still owes rides along: the review's full fix merge clears it, or it runs at the review's end (loopOwesGate).
     ungated: [...state.ungated],
     baseSha: step.base,
     final: { base: step.base, after: state.plan ? 'plan' : 'loop', report: step.report, startedAt: at },
@@ -2368,14 +2423,14 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // The run ends here — past its last step, or a stop between steps. When PRs
   // landed under a light check with no full sweep since, the tip it would
   // push owes the full gate: one gate sweep first (once — endSweep).
-  const endRunSweep = (): AutoStep | null => (owesGateSweep(state, world.verifyCeiling) ? { kind: 'gateSweep', end: true } : null)
-  // …and AFK tickets filed into the project while it ran, in no step, are fixed first (a strays round; its merge runs the full gate).
+  const endRunSweep = (): AutoStep | null => (owesGateSweep(state, world) ? { kind: 'gateSweep', end: true } : null)
+  // …and AFK tickets filed into the project while it ran, in no step, are fixed first (a strays round; its light merge leaves the gate to the run's end).
   const strays = strayTickets(state, world)
   const strayRound = (): AutoStep | null => (strays.length ? { kind: 'pickUpStrays', tickets: strays } : null)
   // Past the last step. A build with no open AFK ticket left is reviewed whole
   // before the plan's end — and that review carries a gate the tip still owes
   // (enterFinalReview), so its fix merge is the one full sweep, or, when it
-  // merges nothing, its own gate sweep at its end (finalOwesGate). With no
+  // merges nothing, its own gate sweep at its end (loopOwesGate). With no
   // final review, the gate sweep runs here.
   if (!step) return strayRound() ?? finalReviewStep(state, world) ?? endRunSweep() ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
   // Between steps nothing is in flight, so a stop takes effect now.
@@ -2517,7 +2572,7 @@ export function advancePlan(state: AutoLoop, at: string, tip: string, skipped = 
   }
 }
 
-/** Into a gate sweep (owesGateSweep): a sweep with nothing to merge, out for the full gate on the tip alone. */
+/** Into a gate sweep (owesGateSweep, loopOwesGate): a sweep with nothing to merge, out for the full gate on the tip alone. */
 export function enterGateSweep(state: AutoLoop, step: Extract<AutoStep, { kind: 'gateSweep' }>, at: string): AutoLoop {
   return {
     ...state,
@@ -2581,14 +2636,14 @@ export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>)
  * review or a merge sweep (where a loop or final review would have ended)
  * the run goes back into fixing with them, its merge then ending the loop as
  * before; a run plan between steps, about to end, goes into a strays round
- * (`strayRound`) whose merge — always full — returns it between steps with
- * the cursor unmoved. Either way they are named in `strays`, which the
+ * (`strayRound`) whose merge — light, unless a stop was asked — returns it
+ * between steps with the cursor unmoved. Either way they are named in `strays`, which the
  * journal reads.
  */
 export function pickUpStrays(state: AutoLoop, tickets: string[], at: string): AutoLoop {
   const strays = [...new Set([...state.strays, ...tickets])]
   const joined = [...new Set([...state.fixTickets, ...tickets])]
-  // Strays' PRs are no tip fix: the round's merge runs full (sweepVerify).
+  // Strays' PRs are no tip fix: the round's merge never runs just the failed suites (sweepVerify).
   const reset = { prChecks: 0, prCheckAt: '', orchestrators: [], gateSweep: false, tipRound: false }
   if (state.phase === 'fixing' || state.phase === 'arch-fixing') return { ...state, ...reset, fixTickets: joined, strays }
   if (state.phase === 'idle') {
@@ -2963,7 +3018,7 @@ export function fileHoldNote(holds: ReadonlyMap<string, FileHold>): string {
  * which has landed now (and any HITL finding made AFK meanwhile) — for a new
  * round from the merged tip. HITL tickets are the human's and stay out of it.
  */
-export function fixesLeft(state: Pick<AutoLoop, 'fixTickets' | 'dispatched'>, world: Pick<AutoWorld, 'tickets'>): string[] {
+export function fixesLeft(state: Pick<AutoLoop, 'fixTickets' | 'dispatched'>, world: { tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl'>> }): string[] {
   return [...new Set(state.fixTickets)]
     .filter((k) => {
       const t = world.tickets.find((x) => x.key === k)

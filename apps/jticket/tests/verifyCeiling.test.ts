@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   advancePlan,
   enterFinalReview,
-  finalOwesGate,
+  loopOwesGate,
   newAutoLoop,
   owesGateSweep,
   planStep,
@@ -61,11 +61,11 @@ describe('the setting', () => {
 })
 
 describe('a run plan on a light-capped codebase', () => {
-  // implement, merge (asks full), implement, merge (the last: full on the floor)
+  // implement, merge (asks full), implement, merge (the last: light on the floor)
   const p = plan(['implement', 'merge', 'implement', 'merge'])
 
   it('runs every merge light, the last one included, whatever it asked', () => {
-    expect([1, 3].map((i) => mergeVerifyOf(p, i))).toEqual(['full', 'full'])
+    expect([1, 3].map((i) => mergeVerifyOf(p, i))).toEqual(['full', 'light'])
     expect([1, 3].map((i) => mergeVerifyOf(p, i, 'light'))).toEqual(['light', 'light'])
     expect([1, 3].map((i) => mergeVerifyFloor(p, i, 'light'))).toEqual(['codebase', 'codebase'])
     expect(mergeVerifyFloor(p, 0, 'light')).toBe('')
@@ -87,9 +87,11 @@ describe('a run plan on a light-capped codebase', () => {
     expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }), 'light')).toBe('light')
     expect(sweepVerify(running(plan(['implement', 'merge', 'review']), { cursor: 2, phase: 'merging-fixes' }), 'light')).toBe('light')
     expect(sweepVerify(running(null, { phase: 'merging' }), 'light')).toBe('light')
-    // Uncapped, the same states run full, as before.
-    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging' }))).toBe('full')
-    expect(sweepVerify(running(null, { phase: 'merging' }))).toBe('full')
+    expect(sweepVerify(running(null, { phase: 'merging-fixes' }), 'light')).toBe('light')
+    // Uncapped, those that nothing later covers run full.
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }))).toBe('full')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }))).toBe('full')
+    expect(sweepVerify(running(null, { phase: 'merging-fixes' }))).toBe('full')
   })
 
   it('a red tip\'s named failures are run again on their fix merge', () => {
@@ -120,7 +122,7 @@ describe('nothing is ever owed a fuller gate', () => {
   it('no gate sweep — not after a clean review, a stop, or at the run\'s end — even with PRs left over from before the cap', () => {
     const reviewed = running(plan(['implement', 'merge', 'review', 'gate']), { phase: 'reviewing', cursor: 2, reviewRequestedAt: AT, reviewKey: 'R-1', baseSha: 'sha-base', ungated: ['PR-1'] })
     const clean = { review: { status: 'ticketed', ticketKeys: [] as string[] } }
-    expect(owesGateSweep(reviewed, 'light')).toBe(false)
+    expect(owesGateSweep(reviewed, { verifyCeiling: 'light' })).toBe(false)
     expect(planStep(reviewed, world(clean))).toMatchObject({ kind: 'nextPlanStep' })
     expect(planStep({ ...reviewed, stopRequested: true }, world(clean))).toMatchObject({ kind: 'nextPlanStep' })
     // Uncapped, the same tick sends one.
@@ -131,9 +133,9 @@ describe('nothing is ever owed a fuller gate', () => {
     const last = running(p, { phase: 'reviewing', cursor: 2, reviewRequestedAt: AT, reviewKey: 'R-1', baseSha: 'sha-base', ungated: ['PR-1'], checkpoints: { start: 'sha-0' } })
     const final: AutoLoop = { ...enterFinalReview(advancePlan(last, AT, 'sha-tip'), { kind: 'enterFinalReview', base: 'sha-base', report: true }, AT), phase: 'reviewing', reviewRequestedAt: AT, reviewKey: 'R-final' }
     const done = { key: 'T-1', status: 'done', frontier: false, hitl: false, claimed: false } as const
-    expect(finalOwesGate(final, 'light')).toBe(false)
+    expect(loopOwesGate(final, { verifyCeiling: 'light' })).toBe(false)
     expect(planStep(final, world({ tickets: [done], review: { status: 'ticketed', ticketKeys: [] } }))).toMatchObject({ kind: 'finishFinalReview', then: 'report' })
-    expect(finalOwesGate(final)).toBe(true)
+    expect(loopOwesGate(final)).toBe(true)
   })
 })
 

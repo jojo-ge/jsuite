@@ -50,7 +50,6 @@ import {
   coerceRunPlan,
   implementSummary,
   mergeVerifyFloor,
-  mergeVerifyOf,
   mergeVerifyFloorNote,
   newPlanStep,
   planProblems,
@@ -506,14 +505,14 @@ const previewPlan = computed<RunPlan>(() => {
   steps.splice(Math.min(position.value, steps.length), 0, built.value)
   return { steps }
 })
-// Where the merge being edited would sit: on the floor it runs a level whatever is picked — light right before a review, full as the plan's last merge.
+// Where the merge being edited would sit: on the floor it runs a level whatever is picked — light right before a review, and as the plan's last merge.
 const previewFloor = computed(() => mergeVerifyFloor(previewPlan.value, previewPlan.value.steps.findIndex((s) => s.id === built.value.id), ceiling.value))
 const previewFloorNote = computed(() => mergeVerifyFloorNote(previewFloor.value))
-// The level picked here is overridden where the step sits: light right before a review, full as the plan's last merge.
-const previewFloorOverrides = computed(() => !!previewFloor.value && mergeVerifyOf({ steps: previewPlan.value.steps.map((s) => (s.id === built.value.id ? { ...s, verify: verify.value } : s)) }, previewPlan.value.steps.findIndex((s) => s.id === built.value.id), ceiling.value) !== verify.value)
+// The floor is always light, so it overrides only a full pick.
+const previewFloorOverrides = computed(() => !!previewFloor.value && verify.value !== 'light')
 const verifyItems: Array<{ value: MergeVerify; label: string; hint: string }> = [
   { value: 'full', label: 'Full gate', hint: "The codebase's whole pre-PR gate on the merged tip — every suite." },
-  { value: 'light', label: 'Light check', hint: "Lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs at a later merge." },
+  { value: 'light', label: 'Light check', hint: "Lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs later in the run." },
 ]
 const previewProblems = computed(() => planProblems(previewPlan.value, planTickets.value, { frozen: frozen.value }).filter((p) => p.stepId === built.value.id))
 const summary = computed(() => (kind.value === 'implement' ? implementSummary(built.value, runDefault.value) : reviewSummary(built.value)))
@@ -867,9 +866,10 @@ async function resumeRun() {
           </div>
           <div>
             <h3 class="text-sm font-semibold">Then checks the merged tip</h3>
-            <p class="mt-2 text-sm text-muted">{{ selected.merge.level === 'light' ? (ceiling === 'light' ? "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite, at this merge or any other." : "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs at a later merge.") : "Full gate: the codebase's whole pre-PR gate on the merged tip — every suite." }}</p>
+            <p class="mt-2 text-sm text-muted">{{ selected.merge.level === 'light' ? (ceiling === 'light' ? "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite, at this merge or any other." : "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs later in the run.") : "Full gate: the codebase's whole pre-PR gate on the merged tip — every suite." }}</p>
             <p v-if="selected.merge.asked !== selected.merge.level && selected.merge.floorNote" class="mt-1.5 text-sm text-warning">Set to {{ MERGE_VERIFY_LABELS[selected.merge.asked] }}, but — {{ selected.merge.floorNote }}</p>
-            <p v-else-if="selected.merge.why" class="mt-1.5 border-l-2 border-default pl-2 text-sm">{{ selected.merge.why }}</p>
+            <p v-else-if="selected.merge.floorNote && ceiling !== 'light'" class="mt-1.5 text-sm text-muted">{{ selected.merge.floorNote }}</p>
+            <p v-if="selected.merge.why && selected.merge.asked === selected.merge.level" class="mt-1.5 border-l-2 border-default pl-2 text-sm">{{ selected.merge.why }}</p>
           </div>
         </div>
 

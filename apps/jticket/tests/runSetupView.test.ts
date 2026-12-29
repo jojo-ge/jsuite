@@ -82,6 +82,10 @@ describe('runSetupView — a draft', () => {
     // The merge a review reads runs light (the review's fix merge, or its gate sweep, carries the gate).
     expect(v.steps[3]!.merge).toMatchObject({ level: 'light', asked: 'light', lands: ['T-3'] })
     expect(v.steps[3]!.merge!.floorNote).toMatch(/review/)
+    // With no review after it, the last merge is light all the same, and its note says why.
+    const bare = view({ steps: five().steps.slice(0, 4).map((s) => (s.kind === 'merge' ? { ...s, verify: 'full' as const } : s)) }, fiveTickets())
+    expect(bare.steps.filter((s) => s.merge).map((s) => s.merge!.level)).toEqual(['full', 'light'])
+    expect(bare.steps[3]!.merge!.floorNote).toBe("Light check: this is the plan's last merge — the run's end runs the full gate, in the final review's fix merge or in one gate sweep before it ships.")
     expect(v.steps[4]!.review).toMatchObject({ reviewers: 2, fromStep: -1, reviewKey: null })
     expect(v.steps[0]!.readsSlice).toBe(false)
     expect(v.steps[2]!.readsSlice).toBe(true)

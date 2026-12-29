@@ -271,38 +271,39 @@ Done when the project holds exactly one capability's work.
   only lint, typecheck and the merged PRs' own tests, filtered down to the
   files they touched — a minute or three. A light merge defers the gate, it
   never drops it: a failure only a whole suite sees is found at the next
-  full merge, with the tickets in between already built on it. So choose
-  per merge, and write one line of why in `verifyWhy`:
+  full sweep — the run's end at the latest — and pinned on the PRs that
+  landed without one. **When in doubt, `light`**: a mid-plan merge is `light`
+  unless the next step builds on behaviour that only a whole suite proves.
+  Write one line of why in `verifyWhy`. A mid-plan merge needs `full` when
+  a later step builds on one of these, landed in it:
 
-  | Make it `full` when | Make it `light` when |
-  | --- | --- |
-  | a ticket it lands carries a migration, a schema or shared-contract change, a dependency or lockfile bump, build or CI config | it lands one or two tickets that stay inside their own module |
-  | a ticket it lands is `heavy` or `risk: high` and later steps build on that work | the tickets are `light`/`medium`, `risk: low`/`medium`, with their own tests |
-  | three or more PRs meet in it | the next full merge is one or two steps on |
-  | four or more tickets have landed since the last full merge | |
+  - a migration or a schema change;
+  - a changed shared contract — an API, a type or a module interface — whose
+    callers sit outside the merged PRs' own files, so their tests don't run
+    in a light check;
+  - a dependency or lockfile bump, or build, test or CI config;
+  - a `heavy` or `risk: high` ticket that changed behaviour across modules.
 
-  Two are **set whatever you write** — the floor. The merge a review reads
-  (the next step but gates is a review) is **light**: reviewers find what a
-  full gate would, and a full sweep before them found nothing the fix
-  merge's did not. The review's own fix merge runs the full gate, and when
-  the review files no fix tickets after the plan's last merge the engine
-  runs one full sweep on the reviewed tip before the run ships. The plan's
-  last merge with no review after it is **full**. So the plan pays for one
-  full sweep per review, not two. A merge of a red tip's fix tickets runs
-  only the suites that failed plus check while a later merge or review still
-  carries the full gate. `PUT …/run-plan` answers
-  `merges: [{stepId, verify, asked, floor}]` — what each will run (`floor`:
-  `review` → light, `last` → full, `codebase` → light). Off the floor, when
-  in doubt, `full`: light is for the chain of small tickets that merges
-  after every one of them, where a whole suite each time costs more than
-  the work.
+  How many PRs meet in the merge, or how long ago the last full sweep was,
+  is no reason by itself.
+
+  Two are **light whatever you write** — the floor. The merge a review reads
+  (the next step but gates is a review): reviewers find what a full gate
+  would, and the review's last fix merge runs the full gate — or, when the
+  review leaves nothing to merge, one gate sweep does. And the plan's last
+  merge: the run's end runs the full gate, in the engine's own final review
+  or in one gate sweep before the push. A review's architectural fixes merge
+  light too, as its regular pass follows them, and a merge of a red tip's fix
+  tickets runs only the suites that failed plus check. `PUT …/run-plan`
+  answers `merges: [{stepId, verify, asked, floor}]` — what each will run
+  (`floor`: `review`, `last` and `codebase` all → light).
 
   **Read the codebase's ceiling first:** `jt get /api/repos | jq --arg r
   "$(jt project $P | jq -r .repo)" '.repos[] | select(.path == ($r |
   sub("^~"; env.HOME))) | .verifyCeiling'`. `light` means the operator has
   ruled out whole suites in this codebase: every merge runs light, the
   last one included (`floor: codebase`), and no full sweep comes anywhere.
-  Then set every merge `light`, say so in `verifyWhy`, skip the table
+  Then set every merge `light`, say so in `verifyWhy`, skip the list
   above, and place merges by blockers alone.
 - **Tickets that edit the same file don't run side by side.** Each added row
   in a register (an ADR index, a guard list, a route table, the same
@@ -392,7 +393,7 @@ and `kind`; the rest by kind:
   "groups": []
 }
 { "id": "s3", "kind": "merge",                                // "verify": "full" (the default) or "light" — §4
-  "verify": "light", "verifyWhy": "one medium ticket inside the season module; the full gate runs at s7, before the review" }
+  "verify": "light", "verifyWhy": "one medium ticket inside the season module; no later step builds on it" }
 { "id": "s4", "kind": "review", "reviewers": 2, "base": "",       // "" = since the previous review or plan start; "start"; or an earlier step id
   "review": { "model": "opus", "effort": "medium", "arch": null } } // arch: null, or { "model", "effort" } for the architectural pass first
 { "id": "s5", "kind": "gate", "note": "check the migration on staging" }

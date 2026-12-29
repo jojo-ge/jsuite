@@ -164,7 +164,7 @@ const px = (n: number) => `${n}px`
         <template v-if="n.kind === 'merge'">
           <span class="flex size-8 items-center justify-center rounded-full" :class="KIND.merge.soft"><UIcon :name="KIND.merge.icon" class="size-4" :class="KIND.merge.text" /></span>
           <span v-if="stateDot(n.index)" class="absolute right-1.5 top-1.5 size-2 rounded-full" :class="stateDot(n.index)" />
-          <!-- a light merge: its sweep runs no whole suite — the gate comes at a later merge -->
+          <!-- a light merge: its sweep runs no whole suite — the gate comes later in the run -->
           <UIcon v-if="n.verify === 'light'" name="i-lucide-feather" class="absolute bottom-1 right-1.5 size-3 text-sky-500" />
         </template>
         <div v-if="n.kind !== 'merge'" class="w-1.5 shrink-0" :class="KIND[n.kind].accent" />

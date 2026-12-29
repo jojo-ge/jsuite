@@ -611,7 +611,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
           auto.tipTickets = []
         }
         // What this round's merge lands decides its check (sweepVerify): a red tip's fixes alone, or anything else.
-        auto.tipRound = step.tip === true
+        auto.tipRound = step.tip === true && !step.withHeld
         auto.gateSweep = false
         auto.orchestrators = []
         auto.prChecks = 0
@@ -960,7 +960,7 @@ async function dispatchMerge(projectId: string, prs: string[]) {
   const state = updateAuto(projectId, (auto, store, p) => {
     if (!auto.enabled || auto.paused || auto.mergeDispatchedAt) return false
     // The level is fixed here: a stop asked for while the sweep is out doesn't change what it was told to run.
-    const level = sweepVerify(auto, verifyCeilingFor(store, p))
+    const level = sweepVerify(auto, verifyCeilingFor(store, p), storeWorld(store, p).tickets)
     // A failed-suites sweep runs again what the red tip's last report said failed.
     const failed = level === 'failed' && auto.tipGate?.status === 'red' ? { failed: auto.tipGate.failed, failedSummary: auto.tipGate.summary } : {}
     // The dispatch time is the sweep's id: its report echoes it, so a replaced sweep's report is never taken for this one's.
@@ -1403,13 +1403,13 @@ export interface TipCheck {
 }
 
 /**
- * A run plan's review filed no fix tickets after the plan's last merge, and
- * PRs landed since the last full gate (owesGateSweep): the sweep that runs it
- * on the reviewed tip has nothing to merge. Stands in for the merge template.
+ * A run plan, a final review or a plain loop is ending with PRs landed since
+ * the last full gate (owesGateSweep, loopOwesGate): the sweep that runs it
+ * on the tip has nothing to merge. Stands in for the merge template.
  */
 export function gateSweepPrompt(projectKey: string, branch: string, repo: string): string {
   return (
-    `Run the full gate on ${projectKey}'s integration branch ${branch} (repo ${repo}) — nothing to merge: its review filed no fix tickets, and the merges before it ran only light or failed-suites checks, so this tip has not passed the codebase's whole gate yet and the run won't ship until it has. ` +
+    `Run the full gate on ${projectKey}'s integration branch ${branch} (repo ${repo}) — nothing to merge: the merges before it ran only light or failed-suites checks, and none is left to run the whole gate, so this tip has not passed the codebase's whole gate yet and the run won't ship until it has. ` +
     `Do not merge, rebase or push anything, and leave any open PR alone. Everything stays local.`
   )
 }
@@ -1420,10 +1420,11 @@ const SWEEP_WAIT =
 
 /**
  * The tip check, in the sweep's hand-off: the run's tickets ran only the
- * checks their own change needed, so the codebase's full gate runs here —
- * once, on the merged tip, where branches that were green alone meet. A
- * light sweep (a run plan's merge step that says so) runs only lint,
- * typecheck and the merged PRs' own tests — no whole suite: a later merge of
+ * checks their own change needed, so the merged tip is checked here, where
+ * branches that were green alone meet — with the codebase's full gate, unless
+ * a later sweep covers it. A
+ * light sweep (sweepVerify) runs only lint,
+ * typecheck and the merged PRs' own tests — no whole suite: a later sweep of
  * the run carries the gate. The full sweep after light ones is told which
  * PRs landed without it, so a failure is still pinned on one. One line.
  */
@@ -1442,7 +1443,7 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
       ? `the ones the last check named — ${named.join(', ')}`
       : `the ones the last check found failing${check.failedSummary ? ` (it said: ${check.failedSummary})` : ''}`
     return (
-      `Then check the merged tip, narrowly: these PRs fix a red tip, and a later merge of this run carries the codebase's full gate, so after the last merge run only the suites that failed — ${which} — plus the codebase's check (lint and typecheck), on the integration branch, in a worktree of that branch, never in a checkout that is on another branch. ` +
+      `Then check the merged tip, narrowly: these PRs fix a red tip, so after the last merge run only the suites that failed — ${which} — plus the codebase's check (lint and typecheck), on the integration branch, in a worktree of that branch, never in a checkout that is on another branch. ` +
       `If the codebase's verification sweep can be narrowed to suites, narrow it to exactly those and its check (e.g. --only <failed>,check); no other suite. Wait for what you run to finish. ${SWEEP_WAIT}` +
       `${sweepFlakeRule()} ${known}` +
       red('the PRs you just merged') +
@@ -1451,7 +1452,7 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
   }
   if (light) {
     return (
-      `Then check the merged tip, lightly: this merge's check is the light one — a later merge of this run carries the codebase's full gate — so after the last merge run only the cheap checks on the integration branch, in a worktree of that branch, never in a checkout that is on another branch: lint, typecheck, and the tests of the files the PRs you just merged added or changed, filtered down to those files (the test files they added or touched, and the tests of the source files they changed). ` +
+      `Then check the merged tip, lightly: this merge's check is the light one, so after the last merge run only the cheap checks on the integration branch, in a worktree of that branch, never in a checkout that is on another branch: lint, typecheck, and the tests of the files the PRs you just merged added or changed, filtered down to those files (the test files they added or touched, and the tests of the source files they changed). ` +
       `No whole suite: no full unit, backend, frontend or end-to-end run, and not the codebase's verification sweep unless it can be narrowed to exactly that. Wait for what you run to finish. ${SWEEP_WAIT}` +
       `${sweepFlakeRule()} ${known}` +
       red('the PRs you just merged') +
