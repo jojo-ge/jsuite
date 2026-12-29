@@ -1,5 +1,9 @@
 import { createError } from 'h3'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { newAutoLoop } from '../app/utils/autoLoop'
+import { newGraphRun, runNodeOf } from '../app/utils/graphRun'
+import type { Graph } from '../app/utils/graphs'
+import { newGraphRunSlots } from '../app/utils/graphSlots'
 import type { Project, Store } from '../server/utils/store'
 
 // Choosing a slot dispatches the connect session (TICK-1307): the Variables
@@ -16,6 +20,7 @@ const dispatchProjectSession = vi.fn()
 const submitPrompt = vi.fn()
 let agents: Map<string, string> | null = new Map()
 let linked = false
+let fleet: { source: string; environments: unknown[] }
 let storeMod: typeof import('../server/utils/store')
 let cut: typeof import('../server/utils/cutConnect')
 
@@ -40,6 +45,7 @@ beforeAll(async () => {
   vi.stubGlobal('dispatchProjectSession', dispatchProjectSession)
   vi.stubGlobal('submitPrompt', submitPrompt)
   vi.stubGlobal('herdrAgents', async () => agents)
+  vi.stubGlobal('getFleet', async () => fleet)
   vi.stubGlobal('connectWorktreePrompt', (_s: Store, p: Project) => `connect ${p.key}`)
   vi.stubGlobal('CONNECT_MODEL', 'claude-sonnet-5-6')
   cut = await import('../server/utils/cutConnect')
@@ -67,6 +73,7 @@ function seed(over: Partial<Project> = {}, guide: string | null = GUIDE): Projec
 
 beforeEach(() => {
   linked = false
+  fleet = { source: 'introspected', environments: [] }
   agents = new Map()
   submitPrompt.mockReset().mockResolvedValue(undefined)
   dispatchProjectSession.mockReset().mockResolvedValue({ agent: 'worktree-PROJ-7' })
@@ -191,7 +198,7 @@ describe('connectOnSlotChange — the Variables editor', () => {
     environments = [main, at('slot-1', 'slot')]
     const q = seed({ vars: { slot_environment: '1' } })
     expect(await cut.connectOnSlotChange(storeMod.loadStore(), q, {})).toMatchObject({ dispatched: true })
-    vi.stubGlobal('getFleet', undefined)
+    vi.stubGlobal('getFleet', async () => fleet)
   })
 
   it('connects nothing when the slot is unchanged or another variable changed, or the branch is not cut', async () => {
@@ -262,6 +269,46 @@ describe('PATCH /api/projects/:id {vars}', () => {
     const res = await patch(p.key, { vars: { slot_environment: '2' } })
     expect(res.connect).toEqual({ dispatched: true, why: '', agent: 'worktree-PROJ-7' })
     expect(dispatchProjectSession).toHaveBeenCalledOnce()
+  })
+
+  // TICK-2109: the slot is one fact, so the graph's run moves with the variable.
+  const inGraphRun = (node: object) => {
+    const store = storeMod.loadStore()
+    const p = store.projects[0]!
+    const run = newGraphRun('t', 'loop', null, { ...newGraphRunSlots('1'), picked: [] })
+    Object.assign(runNodeOf(run, 'a'), { slot: { slotVar: 'slot_environment', value: '1' }, slotChecked: true, ...node })
+    store.graphs = [{
+      id: 'g', key: 'G-1', title: 'Shop', description: '', repo: REPO, edges: [], createdAt: 't', updatedAt: 't', run,
+      nodes: [{ id: 'a', mode: 'standard', projectId: p.id, title: 'a', note: '', enteredAt: 't', enteredNote: '', enteredBriefing: null, stackOn: null }],
+    } as Graph]
+    storeMod.saveStore(store)
+    return () => storeMod.loadStore().graphs[0]!.run!
+  }
+
+  it('moves the graph’s run to the slot set on a build waiting at its slot check, and lets go of the old one', async () => {
+    const p = seed({ vars: { slot_environment: '1' }, auto: { ...newAutoLoop('t'), enabled: true, slotGate: { connect: null, settled: '1', by: 'graph' } } })
+    const run = inGraphRun({ startedAt: 't' })
+    expect((await patch(p.key, { vars: { slot_environment: '3' } })).connect).toMatchObject({ dispatched: true })
+    expect(run()).toMatchObject({ slots: { primary: '3', extra: '' }, nodes: { a: { slot: { value: '3' } } } })
+    const { slotLeases } = await import('../server/utils/slotReads')
+    expect(slotLeases(storeMod.loadStore(), REPO)).toEqual([{ graph: 'G-1', value: '3' }])
+    expect(storeMod.loadStore().projects[0]!.auto!.slotGate).toMatchObject({ settled: '3', by: 'hand', connect: { sent: '3' } })
+  })
+
+  it('moves it for a build the run has given its slot and not started yet too, so it starts in the new one', async () => {
+    const p = seed({ vars: { slot_environment: '1' } })
+    const run = inGraphRun({})
+    await patch(p.key, { vars: { slot_environment: '3' } })
+    expect(run()).toMatchObject({ slots: { primary: '3' }, nodes: { a: { slot: { value: '3' } } } })
+  })
+
+  it('stores a slot sent by its name or environment id as its value, like every other path', async () => {
+    vi.stubGlobal('resolveRepoDir', (r: string) => r)
+    fleet = { source: 'contract', environments: [{ id: 'slot-3', name: 'slot 3', kind: 'slot', exists: true, dir: '/r/slot-3', branch: 'master', project: null, ticket: null, flags: [], children: [] }] }
+    for (const name of ['slot-3', 'slot 3']) {
+      const p = seed({ vars: { region: 'eu' } })
+      expect((await patch(p.key, { vars: { slot_environment: name } })).vars).toEqual({ region: 'eu', slot_environment: '3' })
+    }
   })
 
   it('answers the plain project, dispatching nothing, when no slot variable changed', async () => {

@@ -1,16 +1,30 @@
-// The slots a graph's run keeps, read and written on the store (the rules are
-// app/utils/graphSlots.ts). Two askers: the graph's own tick, giving a build
-// it is starting its slot (server/utils/graphRun.ts), and a build's run started
+// Which slot a build is in, and the slots a graph's run keeps — read and
+// written on the store (the rules are app/utils/graphSlots.ts).
+//
+// "This build is in slot X" is one fact kept in four places: the project's slot
+// variable, its run's slot check (`auto.slotGate.settled`), and, for a build of
+// a graph whose run is on, what the run gave it (`run.nodes[id].slot`) and the
+// slots the run keeps (`run.slots`). placeInSlot is its one writer: whoever sets
+// a slot — the Variables editor (setProjectVars), Move on and assignSlot
+// (setSlotVar), a run settling its own, a worktree link (server/utils/slotGate.ts),
+// a graph's run (takeGraphSlot) — goes through it, so the four move together.
+// Dropping the variable is not a move: a run keeps the slot it was given.
+//
+// takeGraphSlot has two askers: the graph's own tick, giving a build it is
+// starting its slot (server/utils/graphRun.ts), and a build's run started
 // by hand while the graph's is on — a late fix on one that shipped — at its
 // slot check (server/utils/slotGate.ts). Both go through the same two slots.
 //
-// Nothing here reads the fleet or saves: the caller read the slots first
-// (readSlots) and holds the store it is about to write.
-import { buildNodesInOrder, runNodeOf, upstreamBuilds, type GraphRunNode } from '../../app/utils/graphRun'
+// Nothing here reads the fleet, connects or saves: the caller read the slots
+// first (readSlots) and holds the store it is about to write. It must not
+// import the connect path (cutConnect.ts imports this).
+import { findSlot, unknownSlotProblem, type SlotChoice } from '../../app/utils/fleetSlots'
+import { buildNodesInOrder, logGraphRun, runNodeOf, upstreamBuilds, type GraphRunNode } from '../../app/utils/graphRun'
 import type { Graph, GraphNode } from '../../app/utils/graphs'
-import { newGraphRunSlots, pickRunSlot, type RunSlotPick } from '../../app/utils/graphSlots'
-import { setSlotVar } from './fleetSlots'
-import type { SlotsRead } from './slotReads'
+import { moveLease, newGraphRunSlots, pickRunSlot, slotsKept, type GraphRunSlots, type RunSlotPick } from '../../app/utils/graphSlots'
+import { mergeProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
+import type { SlotSettler } from '../../app/utils/slotGate'
+import { repoSlotVar, slotLeases, type SlotsRead } from './slotReads'
 import type { Project, Store } from './store'
 
 type BuildNode = { node: GraphNode; project: Project }
@@ -47,14 +61,92 @@ export function graphSlotsInUse(store: Store, graph: Graph, slotVar: string, exc
     .filter(Boolean)
 }
 
+export interface AssignedSlot {
+  /** The variable set, and the value stored in it ('1', not 'slot-1'). */
+  slotVar: string
+  value: string
+}
+
+/**
+ * Put `project` in `slot`: the one writer of a build's slot (mutates `store`
+ * through `project`, one of its projects; the caller saves). Sets
+ *
+ *  - the slot variable — among `vars`, when the caller is saving others with it;
+ *  - the slot its run is waiting on, when it is at its slot check: settled `by`
+ *    (left out = by whom it was);
+ *  - the run of the graph it is a build of, when that is on: `lease`, the
+ *    run's slots as the run itself picked them (takeGraphSlot) — or, when the
+ *    build has one already and was moved, the run's slots moved with it. A
+ *    build the run hasn't begun on, or that has shipped, moves nothing: it is
+ *    given one of the run's when it starts. Nor does a move into a slot another
+ *    graph's run keeps: two runs keeping one slot would wait on each other.
+ */
+export function placeInSlot(store: Store, project: Project, slot: AssignedSlot, opts: { by?: SlotSettler; vars?: ProjectVars; lease?: GraphRunSlots } = {}): void {
+  const { slotVar, value } = slot
+  const was = (project.vars?.[slotVar] ?? '').trim()
+  project.vars = { ...(opts.vars ?? project.vars), [slotVar]: value }
+  project.updatedAt = now()
+  const auto = project.auto
+  if (auto?.enabled && auto.slotGate) auto.slotGate = { ...auto.slotGate, settled: value, ...(opts.by ? { by: opts.by } : {}) }
+
+  const hit = runningGraphOf(store, project)
+  if (!hit) return
+  const run = hit.graph.run!
+  if (opts.lease) {
+    run.slots = opts.lease
+    Object.assign(runNodeOf(run, hit.node.id), { slot: { slotVar, value }, slotChecked: true, waiting: null })
+    return
+  }
+  // Held, or ended without a push, it still has its slot: Retry goes on there.
+  const has = auto?.enabled || (run.nodes[hit.node.id]?.slot && !project.doneAt && !auto?.shipped?.ok)
+  if (!has) return
+  runNodeOf(run, hit.node.id).slot = { slotVar, value }
+  if (slotLeases(store, project.repo).some((l) => l.graph !== hit.graph.key && l.value === value)) return
+  const before = run.slots ?? { ...newGraphRunSlots(), picked: [] }
+  run.slots = moveLease(before, was, value, graphSlotsInUse(store, hit.graph, slotVar, hit.node.id))
+  if (slotsKept(run.slots).join() !== slotsKept(before).join()) logGraphRun(run, now(), hit.node.id, 'slots', `${project.key} moved to slot ${value}${was ? ` from ${was}` : ''} — the run goes on there`)
+}
+
+/**
+ * Set the slot `value` names — by value, environment id or name, held or
+ * not — as `project`'s `choice.slotVar`, stored as the worktree guide reads
+ * it ('1', not 'slot-1'), through placeInSlot. Throws nothing: a value that
+ * names no slot of `choice`, or a variable the project can't hold, is the
+ * `problem`, and nothing is changed. The caller decides what a problem is — a
+ * 400 (assignSlot) or a warning flag (Move on).
+ */
+export function setSlotVar(
+  store: Store,
+  project: Project,
+  choice: SlotChoice,
+  value: string,
+  opts: { by: SlotSettler; lease?: GraphRunSlots },
+): { slot: AssignedSlot; problem: '' } | { slot: null; problem: string } {
+  const pick = findSlot(choice, value)
+  const problem = unknownSlotProblem(choice, value)
+  if (!pick || problem) return { slot: null, problem: problem || 'no slot named' }
+  const merged = mergeProjectVars(project.vars, { [choice.slotVar]: pick.value })
+  if (merged.problems.length) return { slot: null, problem: merged.problems[0]! }
+  const slot = { slotVar: choice.slotVar, value: pick.value }
+  placeInSlot(store, project, slot, { ...opts, vars: merged.vars })
+  return { slot, problem: '' }
+}
+
+/** Save a project's variables as the operator edited them: a slot variable set or changed among them puts it in that slot. */
+export function setProjectVars(store: Store, project: Project, vars: ProjectVars): void {
+  const slotVar = repoSlotVar(store, project.repo)
+  if (slotVarChanged(project.vars, vars, slotVar)) placeInSlot(store, project, { slotVar, value: vars[slotVar]!.trim() }, { by: 'hand', vars })
+  else project.vars = vars
+}
+
 /** Builds of the graph whose run is on but still has no slot: a late fix waiting for one. */
 export const graphRunsWithoutSlot = (store: Store, graph: Graph): number =>
   buildsOf(store, graph).filter(({ project }) => project.auto?.enabled && project.auto.slotGate && !project.auto.slotGate.settled).length
 
 /**
- * Give a build of the graph one of the run's slots: picked, set as the
- * project's slot variable and written into the run (mutates `store`; the
- * caller saves). null = jTicket can't read the codebase's slots.
+ * Give a build of the graph one of the run's slots: picked, and the build put
+ * in it (placeInSlot; mutates `store`, the caller saves). null = jTicket can't
+ * read the codebase's slots.
  */
 export function takeGraphSlot(store: Store, graph: Graph, nodeId: string, read: SlotsRead, refused: ReadonlyArray<{ value: string; why: string }> = []): RunSlotPick | null {
   const run = graph.run
@@ -77,9 +169,6 @@ export function takeGraphSlot(store: Store, graph: Graph, nodeId: string, read: 
     run.slots = slots
     return pick
   }
-  const { slot, problem } = setSlotVar(me, choice, pick.value)
-  if (!slot) return { kind: 'stuck', why: problem }
-  run.slots = pick.slots
-  Object.assign(runNodeOf(run, nodeId), { slot, slotChecked: true, waiting: null })
-  return pick
+  const { slot, problem } = setSlotVar(store, me, choice, pick.value, { by: 'graph', lease: pick.slots })
+  return slot ? pick : { kind: 'stuck', why: problem }
 }

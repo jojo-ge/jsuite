@@ -24,8 +24,7 @@ import { graphUrl } from '../../app/utils/graphs'
 import { agentStopped, connectAgentName, connectSessionsOut, environmentAt, refuseSlot, slotConnectAction, slotGateVerdict, slotWaitDetail, type SlotConnect, type SlotGateState } from '../../app/utils/slotGate'
 import { findByRef } from './ids'
 import { projectRepoPath } from './codebases'
-import { setSlotVar } from './fleetSlots'
-import { runningGraphOf, takeGraphSlot } from './graphLease'
+import { placeInSlot, runningGraphOf, setSlotVar, takeGraphSlot } from './graphLease'
 import { notifyNow } from './notify'
 import { readSlots, realOr, repoSlotVar } from './slotReads'
 import type { Project } from './store'
@@ -84,7 +83,12 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
   const value = (project.vars?.[slotVar] ?? '').trim()
   const inGraph = !!runningGraphOf(loadStore(), project)
   if (value && !gate.released && !inGraph && (gate.by ?? 'hand') === 'hand') {
-    writeGate(project.id, (g) => ({ ...g, settled: value, by: 'hand' }))
+    const store = loadStore()
+    const fresh = store.projects.find((p) => p.id === project.id)
+    if (fresh?.auto?.enabled && fresh.auto.slotGate) {
+      placeInSlot(store, fresh, { slotVar, value }, { by: 'hand' })
+      saveStore(store)
+    }
     return 'go'
   }
   const read = await readSlots(project.repo, project.auto!.paused?.reason === 'waiting-slot' ? HELD_FLEET_MS : 1_500)
@@ -105,9 +109,9 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
   const store = loadStore()
   const fresh = store.projects.find((p) => p.id === project.id)
   if (!fresh?.auto?.enabled || !fresh.auto.slotGate) return 'go'
-  const settle = (to: string, by: SlotGateState['by']) => {
-    fresh.auto!.slotGate = { ...fresh.auto!.slotGate!, settled: to, by, connect: null, stuck: false }
-    fresh.updatedAt = now()
+  // Put in its slot (placeInSlot settled the gate): no session is connecting it there yet.
+  const settled = () => {
+    fresh.auto!.slotGate = { ...fresh.auto!.slotGate!, connect: null, stuck: false }
     saveStore(store)
   }
   const refused = fresh.auto.slotGate.refused ?? []
@@ -116,7 +120,7 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
     const pick = takeGraphSlot(store, hit.graph, hit.node.id, read, refused)
     if (!pick) return 'go'
     if (pick.kind === 'take') {
-      settle(pick.value, 'graph')
+      settled()
       if (pick.moved) tellSlotMove(hit.graph, fresh.key, pick.name, pick.moved)
       return 'go'
     }
@@ -134,8 +138,8 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
     writeHold(project.id, null, `Waiting for a slot: every one is taken (${[slotsTaken(choice), ...also].filter(Boolean).join('; ')}). The run starts by itself when one comes free.`)
     return 'hold'
   }
-  if (!setSlotVar(fresh, choice, pick.value).slot) return 'go'
-  settle(pick.value, 'jticket')
+  if (!setSlotVar(store, fresh, choice, pick.value, { by: 'jticket' }).slot) return 'go'
+  settled()
   return 'go'
 }
 
@@ -281,7 +285,7 @@ export interface SlotRecorded {
   note: string
 }
 
-/** A branch was connected at `path`: the slot that is in is what the project's slot variable says from now on. Answers the change, or null: the variable is left alone when it said so already, when the path isn't in a slot, or when the fleet can't be read. */
+/** A branch was connected at `path`: the slot that is in is what the project's slot variable says from now on — and a graph's run it is a build of goes on there (placeInSlot). Answers the change, or null: the variable is left alone when it said so already, when the path isn't in a slot, or when the fleet can't be read. */
 export async function recordSlotUsed(projectId: string, path: string): Promise<SlotRecorded | null> {
   const before = loadStore().projects.find((p) => p.id === projectId)
   if (!before || before.mode !== 'standard') return null
@@ -293,9 +297,7 @@ export async function recordSlotUsed(projectId: string, path: string): Promise<S
   const slot = read.choose(store, { exclude: before.key })?.slots.find((s) => s.env === env.id)
   const was = (project?.vars?.[read.slotVar] ?? '').trim()
   if (!project || !slot || was === slot.value) return null
-  project.vars = { ...project.vars, [read.slotVar]: slot.value }
-  if (project.auto?.enabled && project.auto.slotGate) project.auto.slotGate.settled = slot.value
-  project.updatedAt = now()
+  placeInSlot(store, project, { slotVar: read.slotVar, value: slot.value })
   saveStore(store)
   return { slotVar: read.slotVar, was, value: slot.value, note: `The link is in ${slot.name}, so ${project.key}'s ${read.slotVar} is now ${slot.value} (${was ? `it was ${was}` : 'it was not set'}).` }
 }

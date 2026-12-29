@@ -1,10 +1,15 @@
 import { backlogPatchRefusal } from '../../../app/utils/backlog'
 import { mergeProjectVars } from '../../../app/utils/projectVars'
+import { setProjectVars } from '../../utils/graphLease'
+import { withSlotValue } from '../../utils/slotReads'
 import { patchResearch, researchModeChangeError } from '../../utils/research'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const body = await readBody<Partial<Project>>(event)
+  // Before the store is loaded: it may read the fleet, and others save meanwhile.
+  const target = body.vars === undefined ? undefined : findByRef(loadStore().projects, id)
+  const vars = target ? await withSlotValue(target, body.vars) : body.vars
   const store = loadStore()
   const project = findByRef(store.projects, id)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
@@ -101,9 +106,9 @@ export default defineEventHandler(async (event) => {
   // whole (400) rather than half-saved. Machine-local — no creator-owned guard.
   const varsBefore = body.vars !== undefined ? { ...(project.vars ?? {}) } : null
   if (body.vars !== undefined) {
-    const merged = mergeProjectVars(project.vars, body.vars)
+    const merged = mergeProjectVars(project.vars, vars)
     if (merged.problems.length) throw createError({ statusCode: 400, statusMessage: merged.problems.join('; ').slice(0, 500) })
-    project.vars = merged.vars
+    setProjectVars(store, project, merged.vars)
   }
   project.updatedAt = now()
 

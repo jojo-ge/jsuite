@@ -59,7 +59,7 @@ import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/ut
 import { createResearchProject } from './research'
 import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
 import { guideSlotVar, moveOnSlot, type MoveOnSlot } from '../../app/utils/fleetSlots'
-import { setSlotVar, type AssignedSlot } from './fleetSlots'
+import { setSlotVar, type AssignedSlot } from './graphLease'
 import { readSlots, repoSlotVar } from './slotReads'
 import { connectChosenSlot, type CutConnectAnswer } from './cutConnect'
 import { expandHome } from './github'
@@ -623,7 +623,7 @@ function enterSlot(store: Store, graph: Graph, project: Project, briefing: Brief
     flag('info', `${project.key} takes a slot when its run starts.`)
     return null
   }
-  const { slot, problem } = setSlotVar(project, offer, value)
+  const { slot, problem } = setSlotVar(store, project, offer, value, { by: 'hand' })
   if (!slot) {
     flag('warning', `No slot set: ${problem} — ${project.key} moved on without one.`)
     return null

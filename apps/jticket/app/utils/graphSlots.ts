@@ -15,8 +15,11 @@
 //    run moves to another slot and says so.
 //  - A build whose own branch is in a slot already stays there: nothing is
 //    switched, so what is uncommitted or made inside it is the build's own.
+//  - A build moved to another slot under the run — by the operator, or by the
+//    link its connect session posted — takes the run with it (moveLease).
 //
-// Pure — tests/graphSlots.test.ts. The server half is server/utils/graphRun.ts.
+// Pure — tests/graphSlots.test.ts. The server half is server/utils/graphLease.ts
+// (who is in which slot) and graphRun.ts (the run).
 import { type SlotCandidate, type SlotChoice, slotsTaken } from './fleetSlots'
 
 /** What the run may use when two builds are ready at once: any slot that is free, none, or the one named. */
@@ -158,6 +161,28 @@ export function releaseExtra(slots: GraphRunSlots, using: readonly string[], wai
   if (!slots.extra || using.includes(slots.extra)) return slots
   const spare = slots.primary && !using.includes(slots.primary) ? 1 : 0
   return waiting > spare ? slots : { ...slots, extra: '' }
+}
+
+/**
+ * The run's record after one of its builds went from slot `from` ('' = it had
+ * none) to `to`. The slot it left is let go of, unless another build is in it;
+ * then, or when it wasn't the run's, the new one takes the place of a slot not
+ * in use. With both in use it is left out: the build's own run holds it.
+ * `using` = the slots the run's other builds are in.
+ */
+export function moveLease(slots: GraphRunSlots, from: string, to: string, using: readonly string[]): GraphRunSlots {
+  const s = { ...slots, picked: slots.picked.filter((v) => v !== to) }
+  const idle = (v: string) => v !== to && !using.includes(v)
+  // The second slot is always another one: moving into the one named for it leaves the old one for that.
+  const asPrimary = () => ({ ...s, primary: to, extra: s.extra === to ? '' : s.extra, second: s.second === to ? s.primary || 'auto' : s.second })
+  if (from && idle(from)) {
+    if (from === s.primary) return asPrimary()
+    if (from === s.extra) return { ...s, extra: to === s.primary ? '' : to }
+  }
+  if (slotsKept(s).includes(to)) return s
+  if (!s.primary || idle(s.primary)) return asPrimary()
+  if (!s.extra || idle(s.extra)) return { ...s, extra: to }
+  return s
 }
 
 /** The run's record after the operator picks another slot for it, by hand: in place of the one that isn't in use. */

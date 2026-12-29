@@ -10,11 +10,11 @@
 // then never take the same slot.
 import { execFile } from 'node:child_process'
 import { realpathSync } from 'node:fs'
-import { guideSlotVar, noSlotsWhy, slotCandidates, slotValuesFor, type MainCheckout, type SlotChoice, type SlotLease, type SlotOptions, type SlotProject } from '../../app/utils/fleetSlots'
+import { findSlot, guideSlotVar, noSlotsWhy, slotCandidates, slotValuesFor, type MainCheckout, type SlotChoice, type SlotLease, type SlotOptions, type SlotProject } from '../../app/utils/fleetSlots'
 import { slotsKept } from '../../app/utils/graphSlots'
 import type { FleetEnvView } from '../../app/utils/fleet'
 import { expandHome } from './github'
-import { findKnownRepo, loadStore, type Store } from './store'
+import { findKnownRepo, loadStore, type Project, type Store } from './store'
 
 /** How long whoever asks waits on the fleet's state command. */
 const FLEET_WAIT_MS = 20_000
@@ -35,7 +35,7 @@ function slotProjects(store: Pick<Store, 'projects'> & Partial<Pick<Store, 'tick
 }
 
 /** The slots the codebase's graph runs keep. */
-const slotLeases = (store: Pick<Store, 'graphs'>, repo: string): SlotLease[] =>
+export const slotLeases = (store: Pick<Store, 'graphs'>, repo: string): SlotLease[] =>
   (store.graphs ?? [])
     .filter((g) => g.repo === repo && g.run?.enabled)
     .flatMap((g) => slotsKept(g.run!.slots).map((value) => ({ graph: g.key, value })))
@@ -120,4 +120,18 @@ export async function readSlots(repo: string, maxAgeMs = 1_500, waitMs = FLEET_W
   } catch (err: any) {
     return none(`the fleet could not be read: ${String(err?.statusMessage ?? err?.message ?? err).slice(0, 200)}`)
   }
+}
+
+/**
+ * Variables as the operator sent them for `project`, a slot among them named
+ * by its value ('slot-1' → '1'), as every other path stores it. Left as sent
+ * when it is the one set already, names no slot, or the fleet can't be read.
+ */
+export async function withSlotValue(project: Pick<Project, 'repo' | 'vars'>, vars: unknown): Promise<unknown> {
+  const slotVar = repoSlotVar(loadStore(), project.repo)
+  const sent = slotVar && vars && typeof vars === 'object' ? String((vars as Record<string, unknown>)[slotVar] ?? '').trim() : ''
+  if (!sent || sent === project.vars?.[slotVar]) return vars
+  const choice = (await readSlots(project.repo)).choose(loadStore())
+  const slot = choice && findSlot(choice, sent)
+  return slot ? { ...(vars as object), [slotVar]: slot.value } : vars
 }

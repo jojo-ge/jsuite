@@ -59,7 +59,7 @@ import { syncIntegrationBranch } from './integrationBase'
 import { MERGE_EFFORT, MERGE_MODEL } from './models'
 import { openRollupPr } from './rollupPr'
 import { clearRunPlanBuild, startRunPlanBuild } from './runPlanBuild'
-import { graphRunsWithoutSlot, graphSlotsInUse, takeGraphSlot } from './graphLease'
+import { graphRunsWithoutSlot, graphSlotsInUse, placeInSlot, takeGraphSlot } from './graphLease'
 import { tellSlotMove } from './slotGate'
 import { readSlots } from './slotReads'
 import { knownFlakesFor } from './gateIssues'
@@ -494,7 +494,7 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
       setAutoMode(store, fresh, { enabled: true, plan: plan ?? undefined })
       const rn = runNodeOf(graph.run, nodeId)
       // Its slot is settled: the run's check only sees the branch into it.
-      if (rn.slot && fresh.auto) fresh.auto.slotGate = { connect: null, settled: rn.slot.value, by: 'graph' }
+      if (rn.slot) placeInSlot(store, fresh, rn.slot, { by: 'graph' })
       rn.startedAt = at()
       rn.planning = null
       logGraphRun(graph.run, rn.startedAt, nodeId, 'started', plan ? `${fresh.key}'s run plan` : `${fresh.key}'s loop`)

@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createError } from 'h3'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FleetEnvView } from '../app/utils/fleet'
@@ -16,6 +19,7 @@ vi.mock('../server/utils/cutConnect', () => ({ connectChosenSlot: (...a: unknown
 let fleet: { source: string; environments: FleetEnvView[]; error?: string }
 let storeMod: typeof import('../server/utils/store')
 let slots: typeof import('../server/utils/fleetSlots')
+let lease: typeof import('../server/utils/graphLease')
 
 beforeAll(async () => {
   storeMod = await import('../server/utils/store')
@@ -26,6 +30,7 @@ beforeAll(async () => {
   vi.stubGlobal('resolveRepoDir', (r: string) => r)
   vi.stubGlobal('getFleet', async () => fleet)
   slots = await import('../server/utils/fleetSlots')
+  lease = await import('../server/utils/graphLease')
 })
 
 const env = (id: string, over: Partial<FleetEnvView> = {}): FleetEnvView =>
@@ -142,19 +147,27 @@ describe('setSlotVar — a named slot into a project\'s variables', () => {
   })
 
   it('stores the value the guide reads, however it was named, and keeps the other variables', () => {
-    const p = { vars: { region: 'eu' }, updatedAt: 'then' }
-    expect(slots.setSlotVar(p, choice(), 'slot 2')).toEqual({ slot: { slotVar: 'slot_environment', value: '2' }, problem: '' })
+    const p = { ...seed(), updatedAt: 'then' }
+    expect(lease.setSlotVar(storeMod.loadStore(), p, choice(), 'slot 2', { by: 'hand' })).toEqual({ slot: { slotVar: 'slot_environment', value: '2' }, problem: '' })
     expect(p.vars).toEqual({ region: 'eu', slot_environment: '2' })
     expect(p.updatedAt).not.toBe('then')
   })
 
+  // TICK-2109: a second writer of the variable is how the run's slot check and its graph's run came to say something else.
+  it('is reached by every path: nothing else on the server assigns a project its variables', () => {
+    const dir = fileURLToPath(new URL('../server', import.meta.url))
+    const writers = readdirSync(dir, { recursive: true, encoding: 'utf8' })
+      .filter((f) => f.endsWith('.ts') && /\.vars(\[[^\]]+\])?!? = /.test(readFileSync(join(dir, f), 'utf8')))
+    expect(writers).toEqual([join('utils', 'graphLease.ts')])
+  })
+
   it('answers a value that names no slot, or a variable the project cannot hold, with a problem — changing nothing', () => {
-    const p = { vars: { region: 'eu' }, updatedAt: 'then' }
-    const unknown = slots.setSlotVar(p, choice(), '9')
+    const p = { ...seed(), updatedAt: 'then' }
+    const unknown = lease.setSlotVar(storeMod.loadStore(), p, choice(), '9', { by: 'hand' })
     expect(unknown).toEqual({ slot: null, problem: expect.stringContaining('no slot 9') })
-    const badVar = slots.setSlotVar(p, { ...choice(), slotVar: 'repo' }, '1')
+    const badVar = lease.setSlotVar(storeMod.loadStore(), p, { ...choice(), slotVar: 'repo' }, '1', { by: 'hand' })
     expect(badVar.slot).toBeNull()
     expect(badVar.problem).not.toBe('')
-    expect(p).toEqual({ vars: { region: 'eu' }, updatedAt: 'then' })
+    expect(p).toMatchObject({ vars: { region: 'eu' }, updatedAt: 'then' })
   })
 })

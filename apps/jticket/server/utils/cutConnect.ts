@@ -134,12 +134,12 @@ export async function connectOnSlotChange(store: Store, project: Project, before
   const path = projectRepoPath(project)
   const repo = path ? findKnownRepo(store, path) : undefined
   if (!slotVarChanged(before, project.vars, guideSlotVar(repo?.worktreeGuide?.body))) return null
-  // A run waiting for a slot goes into the one just set, whatever it was waiting for.
+  // A run waiting for a slot goes into the one just set (setProjectVars settled it there), whatever it was waiting for.
   const gate = project.auto?.enabled ? project.auto.slotGate : null
   if (gate) {
     const spent = [...(gate.spent ?? []), ...(gate.connect?.agent ? [gate.connect.agent] : [])]
     const claim = { agent: connectAgentName(project.key).toLowerCase(), at: now(), why: '' }
-    project.auto!.slotGate = { connect: claim, settled: project.vars![guideSlotVar(repo?.worktreeGuide?.body)]!, by: 'hand', spent }
+    project.auto!.slotGate = { connect: claim, settled: gate.settled, by: gate.by, spent }
     saveStore(store)
     // Claimed before the dispatch, so the run's own tick never sends a second session.
     const answer = await connectChosenSlot(store, project)

@@ -10,43 +10,14 @@
 // with the cut. Move on into a later build (server/utils/graphs.ts)
 // doesn't: it sets the variable against the slots its briefing just read and
 // connects a branch already cut itself (TICK-1307). Both set it through
-// setSlotVar, the one rule for putting a named slot into a project's
-// variables, and connect through connectChosenSlot (refused while the run is on).
-import { findSlot, unknownSlotProblem, type SlotChoice } from '../../app/utils/fleetSlots'
-import { mergeProjectVars, projectVarKeyProblem } from '../../app/utils/projectVars'
-import type { Project, Store } from './store'
+// setSlotVar (server/utils/graphLease.ts), the one rule for putting a project
+// in a named slot, and connect through connectChosenSlot (refused while the run is on).
+import { unknownSlotProblem } from '../../app/utils/fleetSlots'
+import { projectVarKeyProblem } from '../../app/utils/projectVars'
+import type { Project } from './store'
 import { connectChosenSlot } from './cutConnect'
+import { setSlotVar, type AssignedSlot } from './graphLease'
 import { readSlots } from './slotReads'
-
-export interface AssignedSlot {
-  /** The variable set, and the value stored in it ('1', not 'slot-1'). */
-  slotVar: string
-  value: string
-}
-
-/**
- * Set the slot `value` names — by value, environment id or name, held or
- * not — as `project`'s `choice.slotVar`, stored as the worktree guide reads
- * it ('1', not 'slot-1'). Mutates `project` (vars and updatedAt); the caller
- * saves. Reads nothing and throws nothing: a value that names no slot of
- * `choice`, or a variable the project can't hold, is the `problem`, and the
- * project is left as it was. The caller decides what a problem is — a 400
- * (assignSlot) or a warning flag (Move on).
- */
-export function setSlotVar(
-  project: Pick<Project, 'vars' | 'updatedAt'>,
-  choice: SlotChoice,
-  value: string,
-): { slot: AssignedSlot; problem: '' } | { slot: null; problem: string } {
-  const pick = findSlot(choice, value)
-  const problem = unknownSlotProblem(choice, value)
-  if (!pick || problem) return { slot: null, problem: problem || 'no slot named' }
-  const merged = mergeProjectVars(project.vars, { [choice.slotVar]: pick.value })
-  if (merged.problems.length) return { slot: null, problem: merged.problems[0]! }
-  project.vars = merged.vars
-  project.updatedAt = now()
-  return { slot: { slotVar: choice.slotVar, value: pick.value }, problem: '' }
-}
 
 export interface SlotConnect {
   dispatched: boolean
@@ -96,7 +67,7 @@ export async function assignSlot(
 
   const project = store.projects.find((p) => p.id === target.id)
   if (!project) throw createError({ statusCode: 409, statusMessage: `${target.key} is gone` })
-  const { slot, problem } = setSlotVar(project, choice, value)
+  const { slot, problem } = setSlotVar(store, project, choice, value, { by: 'hand' })
   if (!slot) throw createError({ statusCode: 400, statusMessage: problem })
   saveStore(store)
 

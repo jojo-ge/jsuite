@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { newAutoLoop } from '../app/utils/autoLoop'
 import type { FleetEnvView } from '../app/utils/fleet'
 import type { SlotBlock, SlotCandidate } from '../app/utils/fleetSlots'
-import { coerceGraphRunSlots, graphBuildsMax, newGraphRunSlots, pickRunSlot, releaseExtra, repickSlot, type RunSlotInput } from '../app/utils/graphSlots'
+import { coerceGraphRunSlots, graphBuildsMax, moveLease, newGraphRunSlots, pickRunSlot, releaseExtra, repickSlot, type RunSlotInput } from '../app/utils/graphSlots'
 import type { Graph, GraphNode } from '../app/utils/graphs'
 import type { Project, Ticket } from '../server/utils/store'
 
@@ -80,6 +80,26 @@ describe("the run's record", () => {
   it('puts a new pick in place of the slot not in use', () => {
     expect(repickSlot(newGraphRunSlots('1'), '2', [])).toMatchObject({ primary: '2', extra: '' })
     expect(repickSlot(newGraphRunSlots('1'), '2', ['1'])).toMatchObject({ primary: '1', extra: '2' })
+  })
+  it('follows a build that is moved: the slot it left is let go of, unless another build is in it', () => {
+    const one = newGraphRunSlots('1')
+    expect(moveLease({ ...one, picked: ['3'] }, '1', '3', [])).toEqual({ primary: '3', second: 'auto', extra: '', picked: [] })
+    const both = { ...one, extra: '2' }
+    expect(moveLease(both, '2', '3', ['1'])).toMatchObject({ primary: '1', extra: '3' })
+    expect(moveLease(both, '1', '3', ['2'])).toMatchObject({ primary: '3', extra: '2' })
+    // Into the run's other slot: one is enough.
+    expect(moveLease(both, '1', '2', [])).toMatchObject({ primary: '2', extra: '' })
+    expect(moveLease(both, '2', '1', [])).toMatchObject({ primary: '1', extra: '' })
+    // A late fix whose old slot the next build is in takes a second one; with both in use, its own run is what holds it.
+    expect(moveLease(one, '1', '3', ['1'])).toMatchObject({ primary: '1', extra: '3' })
+    expect(moveLease(both, '1', '3', ['1', '2'])).toMatchObject({ primary: '1', extra: '2' })
+    // It was in none of the run's, or the run had none yet.
+    expect(moveLease(one, '', '3', [])).toMatchObject({ primary: '3', extra: '' })
+    expect(moveLease(newGraphRunSlots(), '', '3', [])).toMatchObject({ primary: '3' })
+    expect(moveLease(one, '1', '1', [])).toMatchObject({ primary: '1', extra: '' })
+  })
+  it('swaps the pair when the build moves into the slot named as the second', () => {
+    expect(moveLease(newGraphRunSlots('1', '3'), '1', '3', [])).toMatchObject({ primary: '3', second: '1' })
   })
   it('loads what was stored, and allows two builds at once — one with no second slot', () => {
     expect(coerceGraphRunSlots(null)).toBeNull()
@@ -208,6 +228,65 @@ describe('a graph run and its slots', () => {
     const now = storeMod.loadStore()
     expect(takeGraphSlot(now, now.graphs[0]!, 'b', read)).toMatchObject({ kind: 'take', value: '1', moved: '' })
     expect(now.projects.find((p) => p.id === 'p-b')!.vars).toEqual({ slot_environment: '1' })
+  })
+
+  it('goes where a build\'s link says it is: the run\'s slot moves with it, and the next build takes that one', async () => {
+    seed()
+    await start({ slot: '1' })
+    expect(run().slots).toMatchObject({ primary: '1' })
+    const { recordSlotUsed } = await import('../server/utils/slotGate')
+    expect(await recordSlotUsed('p-a', '/r/slot-3')).toMatchObject({ was: '1', value: '3' })
+    expect(proj('a')).toMatchObject({ vars: { slot_environment: '3' }, auto: { slotGate: { settled: '3', by: 'graph' } } })
+    expect(run()).toMatchObject({ slots: { primary: '3', extra: '' }, nodes: { a: { slot: { value: '3' } } } })
+
+    ship('a')
+    // Between builds: slot 1 is anyone's, slot 3 is still the run's.
+    const { readSlots } = await import('../server/utils/slotReads')
+    const slots = (await readSlots(REPO)).choose(storeMod.loadStore())!.slots
+    expect(slots.map((s) => [s.value, s.block])).toEqual([['1', ''], ['2', ''], ['3', 'graph']])
+    await tick()
+    expect(proj('b')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true, slotGate: { settled: '3' } } })
+  })
+
+  const place = async (id: string, value: string) => {
+    const { placeInSlot } = await import('../server/utils/graphLease')
+    const store = storeMod.loadStore()
+    placeInSlot(store, store.projects.find((p) => p.id === `p-${id}`)!, { slotVar: 'slot_environment', value }, { by: 'hand' })
+    storeMod.saveStore(store)
+  }
+
+  it('goes with a build that ended without a push, so Retry starts it in the slot it was moved to', async () => {
+    seed()
+    await start({ slot: '1' })
+    const store = storeMod.loadStore()
+    store.projects[0]!.auto = { ...newAutoLoop(storeMod.now()), enabled: false }
+    storeMod.saveStore(store)
+    await place('a', '3')
+    expect(run()).toMatchObject({ slots: { primary: '3' }, nodes: { a: { slot: { value: '3' } } } })
+    graphRun.postGraphRun('G-1', { retry: 'a' })
+    await new Promise((r) => setTimeout(r, 20))
+    await tick()
+    expect(proj('a')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true, slotGate: { settled: '3' } } })
+  })
+
+  it('never keeps a slot another graph\'s run keeps: the build goes there, the run stays', async () => {
+    seed()
+    await start({ slot: '1' })
+    const store = storeMod.loadStore()
+    store.graphs.push({ ...structuredClone(store.graphs[0]!), id: 'g2', key: 'G-2', nodes: [], edges: [], run: { ...structuredClone(run()), nodes: {}, slots: newGraphRunSlots('3') } })
+    storeMod.saveStore(store)
+    await place('a', '3')
+    expect(proj('a')).toMatchObject({ vars: { slot_environment: '3' }, auto: { slotGate: { settled: '3', by: 'hand' } } })
+    expect(run()).toMatchObject({ slots: { primary: '1', extra: '' }, nodes: { a: { slot: { value: '3' } } } })
+  })
+
+  it('leaves the run\'s slot alone when a build it isn\'t running is given another', async () => {
+    seed()
+    await start({ slot: '1' })
+    await place('b', '3')
+    expect(proj('b').vars).toEqual({ slot_environment: '3' })
+    expect(run().slots).toMatchObject({ primary: '1', extra: '' })
+    expect(run().nodes.b?.slot ?? null).toBeNull()
   })
 
   it('is held when its slot can\'t be used and no other can, until the operator picks one', async () => {
