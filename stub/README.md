@@ -221,7 +221,7 @@ adds it.
 ./stubapp test-e2e test/playwright/notes.spec.ts   # one spec; any other Playwright argument (`--grep`, `--headed`) goes through too
 ```
 
-`test-unit` runs vitest's `unit` project (`vitest.config.ts`): plain-node
+`test-unit` runs vitest's `unit` project (`vitest.unit.config.ts`): plain-node
 specs under `test/unit/` and `bin/**/__tests__/`, the tooling's own and the
 note's, with no database and no Nuxt environment. It needs `up` first, takes
 no lock in any form, and runs on three workers (`bin/lib/vitest-workers.ts`;

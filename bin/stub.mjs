@@ -7,6 +7,7 @@
 //                   [--base <n> | --base first] [--without-jticket] [--no-start]
 //                   [--no-jticket-setup] [--smoke <suites> | --smoke none] [--start-app-only]
 //   jsuite stub test [--keep] [--only <suites>]
+//   jsuite stub unit <spec…> [<vitest args>]
 //
 // `new` asks four things, in order — the app's name, the folder, "Add Nuxt
 // UI?" (no by default) and the port block, proposing the first free one for
@@ -68,8 +69,16 @@
 // and those checks instead, `--only check,unit` being the light level. Both reach the
 // suite through the environment.
 //
+// `unit` runs the named specs of the stub's own unit suite where they are, in
+// stub/, on this machine: no app is made, and no container is used. A spec is a
+// path from stub/ or from this repo's root; what follows goes to vitest (`-t`).
+// It uses the stub's unit config (stub/vitest.unit.config.ts), and first
+// installs the stub's dependencies when stub/node_modules is not the install
+// its lockfile describes. Git ignores all that installs.
+//
 // Plain node, no dependencies, no import from jTicket (DOC-305). The decisions
 // are in bin/lib/stub.mjs.
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { spawnSync } from 'node:child_process'
@@ -123,6 +132,7 @@ const JTICKET_URL = process.env.JTICKET_URL || 'http://localhost:43000'
 const COMMANDS = [
   ['new [<name>] [<flags>]', 'ask for the name, the folder, Nuxt UI and the port block, check them all, then make the app from stub/, start it, run its gate once, make its first commit and run its jticket-setup'],
   ['test [--keep] [--only <suites>]', 'make a throwaway app in ~/code/jstub-test, run its verification sweep, its slot and sandbox check, its Fleet contract check and its check of what jTicket reads of it (--only: those suites and checks), and remove it'],
+  ['unit <spec…> [<vitest args>]', 'run the named specs of the stub\'s own unit suite in stub/, making no app; installs the stub\'s dependencies when they are not its lockfile\'s'],
 ]
 
 class Refusal extends Error {}
@@ -411,6 +421,37 @@ function cmdTest(args) {
   return res.status ?? 1
 }
 
+/** The file's bytes, or null when there is no such file. */
+function readOrNull(file) {
+  try {
+    return readFileSync(file)
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+/** Runs the named unit specs of the stub in stub/; vitest's exit code is the command's. */
+function cmdUnit(args) {
+  // `stub/…`, as a path from the repo's root gives it, is the same spec. From the first flag on, all is vitest's.
+  const flag = args.findIndex((arg) => arg.startsWith('-'))
+  const given = args.map((arg, i) => (flag === -1 || i < flag ? arg.replace(/^(?:\.\/)?stub\//, '') : arg))
+  if (!given.length || given[0].startsWith('-')) throw new Refusal('name the unit specs to run, first: jsuite stub unit <spec…> [<vitest args>].')
+  const run = (command, commandArgs) => {
+    const res = spawnSync(command, commandArgs, { cwd: STUB, stdio: 'inherit' })
+    if (res.error) throw new Refusal(`could not run ${path.basename(command)}: ${res.error.message}`)
+    return res.status ?? 1
+  }
+  // pnpm keeps a copy of the lockfile it installed from: the same bytes, until the lockfile moves.
+  const installed = readOrNull(path.join(STUB, 'node_modules', '.pnpm', 'lock.yaml'))
+  if (!installed?.equals(readFileSync(path.join(STUB, 'pnpm-lock.yaml')))) {
+    process.stdout.write('Installing the stub\'s dependencies in stub/, from its lockfile.\n')
+    const status = run('pnpm', ['install', '--frozen-lockfile', '--config.confirm-modules-purge=false'])
+    if (status !== 0) throw new Refusal(`the stub's install failed: pnpm exited ${status}.`)
+  }
+  return run(path.join(STUB, 'node_modules', '.bin', 'vitest'), ['run', '--config', 'vitest.unit.config.ts', ...given])
+}
+
 async function main(argv) {
   const [cmd, ...rest] = argv
   if (cmd === undefined || cmd === 'help' || cmd === '-h' || cmd === '--help') {
@@ -422,6 +463,7 @@ async function main(argv) {
     return 0
   }
   if (cmd === 'test') return cmdTest(rest)
+  if (cmd === 'unit') return cmdUnit(rest)
   process.stderr.write(`jsuite stub: no command "${cmd}".\n`)
   usage(process.stderr)
   return 2

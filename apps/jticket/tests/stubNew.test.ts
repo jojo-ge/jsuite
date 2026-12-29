@@ -871,10 +871,11 @@ describe('the Nuxt UI option', () => {
     const steps = startSteps('brain')
     expect(steps[0]).toEqual({ step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] })
     expect(steps.filter((s) => s.cmd === 'pnpm')).toHaveLength(1)
-    // The wizard's code runs pnpm in two places: that install, and `jsuite stub test`'s suite. Nothing adds a package.
+    // This code runs pnpm in three places: that install, `jsuite stub test`'s suite, and `jsuite stub unit`'s install of the stub itself. Nothing adds a package.
     const code = ['bin/stub.mjs', 'bin/lib/stub.mjs'].map((file) => readFileSync(join(ROOT, file), 'utf8')).join('\n')
     expect([...code.matchAll(/'pnpm',? ([^\n]{0,80})/g)].map((m) => m[1]!.split(']')[0])).toEqual([
       "['--dir', path.join(ROOT, 'apps', 'jticket'), 'run', 'test:stub'",
+      "['install', '--frozen-lockfile', '--config.confirm-modules-purge=false'",
       "args: ['install', '--frozen-lockfile'",
     ])
   })

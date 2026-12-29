@@ -253,13 +253,23 @@ describe('a bad app.json', () => {
 })
 
 describe('slot', () => {
-  it('refuses in one line, and runs nothing, for a slot not made yet or a number that is no environment', async () => {
+  // One case each: a spawn of tsx takes long enough that ten in one case came near its time limit.
+  it.each([
+    ['up', '1'],
+    ['down', '4'],
+    ['up', '5'],
+    ['up', 'x'],
+    ['up'],
+    ['down', '0', '1'],
+    ['migrate', '1'],
+    ['seed', '3'],
+    ['seed', '0', '1'],
+    ['nope'],
+  ].map(args => [args.join(' '), args] as const))('refuses `slot %s` in one line, and runs nothing: no slot made yet, or no such environment or command', async (_, args) => {
     const repo = await repoWith({ os: 'OrbStack' })
-    for (const args of [['up', '1'], ['down', '4'], ['up', '5'], ['up', 'x'], ['up'], ['down', '0', '1'], ['migrate', '1'], ['seed', '3'], ['seed', '0', '1'], ['nope']]) {
-      const result = await run(repo, 'slot', args)
-      expect(result.status, args.join(' ')).toBe(2)
-      expect(result.stderr.trim().split('\n'), args.join(' ')).toHaveLength(1)
-    }
+    const result = await run(repo, 'slot', args)
+    expect(result.status).toBe(2)
+    expect(result.stderr.trim().split('\n')).toHaveLength(1)
     expect(calls(repo)).toEqual([])
   })
 

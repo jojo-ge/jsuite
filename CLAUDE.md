@@ -200,6 +200,16 @@ another.
   through the wizard, as the full level does.
   The test makes its apps in `~/code/jstub-test/` and removes them when it
   ends; one runs at a time.
+
+  **`./jsuite stub unit <spec…>` runs one or more of the stub's own unit specs**
+  (`stub/test/unit/`, `stub/bin/**/__tests__/`) in seconds, on this machine: it
+  makes no app and uses no container. Use it while working on such a spec, or
+  on what one covers, in place of a vitest config written by hand; it is not
+  one of the levels above, whose suites run in a made app. A spec is a path from
+  `stub/` or from this root, and what follows the specs goes to vitest (`-t`).
+  It runs on `stub/vitest.unit.config.ts`, which loads no Nuxt, and installs
+  `stub/node_modules` (gitignored) from the stub's lockfile when that is
+  missing or out of step.
 - **State lives in `.data/<area>/` at this root, never inside an app.** Use
   `@jsuite/data` (`appDataDir`/`appDataFile`) to resolve paths. The directories
   keep the retired apps' names: `.data/jticket/` (the store — API-only: go

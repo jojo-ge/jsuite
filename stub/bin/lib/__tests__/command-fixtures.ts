@@ -1,14 +1,15 @@
 // What the specs that run a `bin/` command in a scratch repo share: a port
 // block no other test process uses, a runner that knows the commands still
-// running, and the page a fake `pnpm dev` serves. A spec that uses one calls
-// its clean-up in its own `afterEach`, in this order: `killCommands`,
-// `killDevServers`, the scratch folders, `releaseBlocks`.
-import { spawn } from 'node:child_process'
+// running, git, the logs of the fakes and the page a fake `pnpm dev` serves. A
+// spec that uses one calls its clean-up in its own `afterEach`, in this order:
+// `killCommands`, `killDevServers`, the scratch folders, `releaseBlocks`.
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BASE_MAX, BASE_MIN, BLOCK_SIZE, ENVIRONMENTS, portsFor } from '../app.js'
+import { suiteTagVarFor } from '../docker.js'
 import { devPidFile } from '../slot.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
@@ -142,4 +143,30 @@ const DEV_SERVER_LIFE_MS = 120_000
  */
 export function fakeDevServer(lifeMs = DEV_SERVER_LIFE_MS): string {
   return `setTimeout(() => process.exit(), ${lifeMs}); require('http').createServer((q, s) => s.end(process.env.NUXT_DATABASE_URL + ' ' + process.env.NUXT_APP_URL)).listen(Number(process.argv[1]))`
+}
+
+/**
+ * The environment a command under test runs with: the host's, with `extra`
+ * over it, less the fixture app's suite tag. The scratch app is named `brain`,
+ * so the sweep of an app made from the stub under that name sets
+ * BRAIN_SUITE_TAG, and the command under test would hand it on to every
+ * container step it logs (`appExecArgs`).
+ */
+export function childEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...extra }
+  delete env[suiteTagVarFor('brain')]
+  return env
+}
+
+/** Runs git in `cwd` as a user of its own, and gives what it printed. */
+export function git(cwd: string, ...args: string[]): string {
+  const result = spawnSync('git', ['-c', 'user.name=spec', '-c', 'user.email=spec@example.com', ...args], { cwd, encoding: 'utf8' })
+  if (result.status !== 0)
+    throw new Error(`git ${args.join(' ')}: ${result.stderr}`)
+  return result.stdout.trim()
+}
+
+/** The lines of a fake's log; none when it was never written. */
+export function lines(file: string): string[] {
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean) : []
 }

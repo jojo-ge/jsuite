@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { unitProject } from '../../../vitest.unit.config.js'
 import { listRelatedTests, noRelatedTests, parseRelatedOutput, RELATED_PREFIX, RELATED_PROBE, RELATED_PROBE_LIMIT_MS, RELATED_PROJECTS, RELATED_SUITES, relatedSources } from '../related-tests.js'
 import { SUITES } from '../verification-sweep.js'
 
@@ -25,8 +26,13 @@ describe('RELATED_PROJECTS', () => {
     for (const suite of RELATED_SUITES) {
       const script = SUITES.find(s => s.name === suite)!.script
       const source = fs.readFileSync(path.join(repoRoot, 'bin', script), 'utf8')
-      expect(source, script).toContain(`'--project', '${RELATED_PROJECTS[suite]}'`)
+      // `test-unit` runs a config of one project, so it names the file.
+      if (suite === 'unit')
+        expect(source, script).toContain('\'--config\', \'vitest.unit.config.ts\'')
+      else
+        expect(source, script).toContain(`'--project', '${RELATED_PROJECTS[suite]}'`)
     }
+    expect(unitProject.test.name).toBe(RELATED_PROJECTS.unit)
   })
 })
 
