@@ -1,7 +1,7 @@
 import { createError } from 'h3'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FleetEnvView } from '../app/utils/fleet'
-import { connectSessionsOut, slotConnectAction, settledSlotText, slotGateVerdict, slotHandover, slotHolding, slotWaitDetail } from '../app/utils/slotGate'
+import { connectSessionsOut, noSlotLeftDetail, slotConnectAction, settledSlotText, slotGateVerdict, slotHandover, slotHolding, slotWaitDetail } from '../app/utils/slotGate'
 import { newAutoLoop, pauseClearsItself, pauseTitle } from '../app/utils/autoLoop'
 import { noticesFor, noticeSnapshot, storeEvents, type NoticeSnapshot, type SnapProject } from '../app/utils/notifications'
 import type { Project, Store } from '../server/utils/store'
@@ -235,7 +235,7 @@ describe('holdForSlot', () => {
     expect(gate.slotBlocked(p.id, 'slot 1 is dirty', '1')).toBe(true)
     expect(autoOf(p.id).slotGate?.refused).toBeUndefined()
     gate.slotBlocked(p.id, 'slot 2 is dirty', '2')
-    expect(autoOf(p.id).slotGate?.refused).toEqual([{ value: '2', why: 'slot 2 is dirty' }])
+    expect(autoOf(p.id).slotGate?.refused).toMatchObject([{ value: '2', why: 'slot 2 is dirty' }])
   })
 
   it('lets the run start once the slot holds the branch: the gate and its pause come off', async () => {
@@ -362,11 +362,14 @@ describe('holdForSlot', () => {
       expect(await gate.holdForSlot(a.id)).toBe(false)
       expect(autoOf(a.id)).toMatchObject({ slotGate: null, paused: null })
 
-      // It waits for another, needing nobody, and takes the first there is.
+      // It waits for another, needing nobody while there is one that could come free, and takes the first there is.
+      const slot3 = { id: 'slot-3', name: 'slot 3', dir: '/r/.worktrees/slot-3' }
+      const without3 = fleetEnvs
+      fleetEnvs = [...without3, env({ ...slot3, branch: 'someones-own' })]
       expect(await gate.holdForSlot(b.id)).toBe(true)
       expect(autoOf(b.id).paused!.detail).toContain('slot 2: held by PROJ-76: its run is on')
       expect(autoOf(b.id).slotGate?.stuck).toBeFalsy()
-      fleetEnvs = [...fleetEnvs, env({ id: 'slot-3', name: 'slot 3', dir: '/r/.worktrees/slot-3', branch: 'master' })]
+      fleetEnvs = [...without3, env({ ...slot3, branch: 'master' })]
       await gate.holdForSlot(b.id)
       expect(autoOf(b.id).slotGate).toMatchObject({ settled: '3', by: 'jticket' })
       expect(await slots()).toEqual(expect.arrayContaining([expect.objectContaining({ value: '3', block: 'run', heldBy: ['PROJ-7'] })]))
@@ -415,6 +418,106 @@ describe('holdForSlot', () => {
       expect(await gate.holdForSlot(b.id)).toBe(false)
       vi.stubGlobal('getFleet', async () => ({ source: 'contract', environments: fleetEnvs }))
       expect(connectAfterCut).not.toHaveBeenCalled()
+    })
+
+    // TICK-2126: a refused slot is never tried again, so only another one coming free can start the run by itself.
+    it('needs the operator once it was refused every slot there is, and tells them each and why', async () => {
+      const slot3 = (over: object = {}) => env({ id: 'slot-3', name: 'slot 3', dir: '/r/.worktrees/slot-3', branch: 'someones-own', ...over })
+      const { a, b } = await refused()
+      const alone = fleetEnvs
+      const told = () => noticeSnapshot(storeMod.loadStore().projects, []).projects.find((p) => p.key === 'PROJ-7')!.pause
+      expect(autoOf(b.id).slotGate!.stuck).toBe(true)
+      expect(told()!.detail).toContain('slot 2: a merge is half done in it')
+      expect(told()!.detail).toContain('set slot_environment on PROJ-7')
+      expect(told()!.detail).not.toContain('when one comes free')
+
+      // One it was not refused, held for now: it waits its turn and nobody is told.
+      fleetEnvs = [...alone, slot3()]
+      expect(await gate.holdForSlot(b.id)).toBe(true)
+      expect(autoOf(b.id).slotGate!.stuck).toBeFalsy()
+      expect(told()).toBeNull()
+      expect(autoOf(b.id).paused!.detail).toContain('starts by itself when one comes free')
+
+      // A reserved one never comes free by itself.
+      const reserve = (marks: Array<{ env: string; why: string; at: string }>) => {
+        const store = storeMod.loadStore()
+        store.repos.find((r) => r.path === REPO)!.reservedSlots = marks
+        storeMod.saveStore(store)
+      }
+      reserve([{ env: 'slot-3', why: 'demo', at: 't' }])
+      await gate.holdForSlot(b.id)
+      expect(told()!.detail).toContain('slot 3: reserved: demo')
+      expect(told()!.detail).toContain('release a reserved one on the Fleet page')
+      reserve([])
+
+      // That one is had and refused too: both are named, slot 2 with who has gone there since.
+      setAuto(a.id, { enabled: true, slotGate: null })
+      fleetEnvs = [...alone, slot3({ branch: 'master' })]
+      await gate.holdForSlot(b.id)
+      expect(autoOf(b.id).slotGate).toMatchObject({ settled: '3' })
+      gate.slotBlocked(b.id, 'its database is gone', '3')
+      await gate.holdForSlot(b.id)
+      expect(autoOf(b.id).slotGate!.stuck).toBe(true)
+      expect(told()!.detail).toContain("slot 2: a merge is half done in it, and held by PROJ-76: its run is on")
+      expect(told()!.detail).toContain('slot 3: its database is gone')
+    })
+
+    it('names every slot it was refused, however long the reasons are', () => {
+      const slots = ['1', '2', '3', '4'].map((value) => ({ value, name: `slot ${value}`, why: '', heldBy: [], block: '' as const }))
+      const text = noSlotLeftDetail('PROJ-7', 'slot_environment', slots, slots.map((s) => ({ value: s.value, why: 'x'.repeat(300) })))
+      expect(text.length).toBeLessThanOrEqual(500)
+      for (const s of slots) expect(text).toContain(`${s.name}: xxx`)
+    })
+
+    it('starts in the refused slot after all once its branch is connected there and the link posted', async () => {
+      const { b } = await refused()
+      const path = '/r/.worktrees/slot-2'
+      worktrees = [{ path, branch: BRANCH }]
+      const store = storeMod.loadStore()
+      store.repos.find((r) => r.path === REPO)!.worktreeLinks = [{ branch: BRANCH, path, notes: '', author: '', linkedAt: 't' }]
+      storeMod.saveStore(store)
+      // The variable said so already: nothing changed for the session to be told.
+      expect(await gate.recordSlotUsed(b.id, path)).toBeNull()
+      expect(autoOf(b.id).slotGate).toMatchObject({ settled: '2' })
+      expect(await gate.holdForSlot(b.id)).toBe(false)
+      expect(autoOf(b.id)).toMatchObject({ enabled: true, slotGate: null, paused: null })
+      expect(storeMod.loadStore().projects[0]!.vars).toEqual({ slot_environment: '2' })
+    })
+
+    it('starts there on a later tick when the fleet could not be read as the link was posted — on no link from before it was refused', async () => {
+      const path = '/r/.worktrees/slot-2'
+      for (const linkedAt of ['2000-01-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z']) {
+        agents = new Map()
+        const { b } = await refused()
+        worktrees = [{ path, branch: BRANCH }]
+        const store = storeMod.loadStore()
+        store.repos.find((r) => r.path === REPO)!.worktreeLinks = [{ branch: BRANCH, path, notes: '', author: '', linkedAt }]
+        storeMod.saveStore(store)
+        vi.stubGlobal('getFleet', async () => { throw new Error('state command failed') })
+        expect(await gate.recordSlotUsed(b.id, path)).toBeNull()
+        vi.stubGlobal('getFleet', async () => ({ source: 'contract', environments: fleetEnvs }))
+        expect(await gate.holdForSlot(b.id), linkedAt).toBe(linkedAt.startsWith('2000'))
+      }
+    })
+
+    it('keeps a slot settled while a tick was reading the fleet: that tick picks no other', async () => {
+      const { b } = await refused()
+      fleetEnvs = [...fleetEnvs, env({ id: 'slot-3', name: 'slot 3', dir: '/r/.worktrees/slot-3', branch: 'master' })]
+      const { placeInSlot } = await import('../server/utils/graphLease')
+      let chosen = false
+      vi.stubGlobal('getFleet', async () => {
+        if (!chosen) {
+          chosen = true
+          const store = storeMod.loadStore()
+          placeInSlot(store, store.projects[0]!, { slotVar: 'slot_environment', value: '2' }, { by: 'hand' })
+          storeMod.saveStore(store)
+        }
+        return { source: 'contract', environments: fleetEnvs }
+      })
+      expect(await gate.holdForSlot(b.id)).toBe(true)
+      vi.stubGlobal('getFleet', async () => ({ source: 'contract', environments: fleetEnvs }))
+      expect(autoOf(b.id).slotGate).toMatchObject({ settled: '2', by: 'hand' })
+      expect(storeMod.loadStore().projects[0]!.vars).toEqual({ slot_environment: '2' })
     })
 
     it('keeps its claim on a slot set by hand, and needs the operator', async () => {
@@ -492,6 +595,16 @@ describe('holdForSlot', () => {
     fleetEnvs = [env({ branch: 'master' })]
     await gate.holdForSlot(p.id)
     expect(autoOf(p.id).slotGate?.settled).toBe('2')
+  })
+
+  it('waits, telling nobody, when it was refused none and every slot is reserved', async () => {
+    fleetEnvs = [env({ branch: 'master' })]
+    const p = seed({ vars: {} })
+    const store = storeMod.loadStore()
+    store.repos.find((r) => r.path === REPO)!.reservedSlots = [{ env: 'slot-2', why: '', at: 't' }]
+    storeMod.saveStore(store)
+    expect(await gate.holdForSlot(p.id)).toBe(true)
+    expect(autoOf(p.id).slotGate?.stuck).toBeFalsy()
   })
 
   it('takes a slot again after a run that shipped, and never two runs the same one', async () => {

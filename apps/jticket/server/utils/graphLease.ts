@@ -24,7 +24,7 @@ import { buildNodesInOrder, downstreamBuilds, logGraphRun, runNodeOf, upstreamBu
 import { edgeStops, type Graph, type GraphNode } from '../../app/utils/graphs'
 import { graphBuildsMax, moveLease, newGraphRunSlots, pickRunSlot, releaseExtra, slotsKept, type GraphRunSlots, type RefusedSlot, type RunSlotPick } from '../../app/utils/graphSlots'
 import { mergeProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
-import { connectSessionToTell, refusedSlots, type SlotSettler } from '../../app/utils/slotGate'
+import { connectSessionToTell, withoutRefusedSlot, type SlotSettler } from '../../app/utils/slotGate'
 import { repoSlotVar, slotLeases, type SlotsRead } from './slotReads'
 import type { Project, Store } from './store'
 
@@ -140,16 +140,24 @@ export function setSlotVar(
  * gate off). jTicket had set it, and someone else may be in that slot by now.
  */
 export function dropRefusedSlot(store: Store, project: Project): void {
-  const slotVar = repoSlotVar(store, project.repo)
-  if (!project.auto?.enabled || !refusedSlots(project.auto.slotGate).includes((project.vars?.[slotVar] ?? '').trim())) return
-  const { [slotVar]: _refused, ...vars } = project.vars!
-  project.vars = vars
+  if (!project.auto?.enabled) return
+  project.vars = withoutRefusedSlot(project.vars, project.auto.slotGate, repoSlotVar(store, project.repo))
 }
 
-/** Save a project's variables as the operator edited them: a slot variable set or changed among them puts it in that slot. */
-export function setProjectVars(store: Store, project: Project, vars: ProjectVars): void {
+/**
+ * What the operator's edit `sent` is a change of: the project's variables — but
+ * for a slot its waiting run was refused, when the edit names the slot. jTicket
+ * had set that one, so sending the same value is choosing it.
+ */
+export function varsBeforeEdit(store: Store, project: Project, sent: unknown): ProjectVars {
   const slotVar = repoSlotVar(store, project.repo)
-  if (slotVarChanged(project.vars, vars, slotVar)) placeInSlot(store, project, { slotVar, value: vars[slotVar]!.trim() }, { by: 'hand', vars })
+  return slotVar in mergeProjectVars({}, sent).vars ? withoutRefusedSlot(project.vars, project.auto?.slotGate, slotVar) : { ...project.vars }
+}
+
+/** Save a project's variables as the operator edited them: a slot variable set or changed among them, against `before` (varsBeforeEdit), puts it in that slot. */
+export function setProjectVars(store: Store, project: Project, vars: ProjectVars, before: ProjectVars): void {
+  const slotVar = repoSlotVar(store, project.repo)
+  if (slotVarChanged(before, vars, slotVar)) placeInSlot(store, project, { slotVar, value: vars[slotVar]!.trim() }, { by: 'hand', vars })
   else project.vars = vars
 }
 

@@ -6,7 +6,8 @@
 // one available, or the graph's. A slot that can't be used after all — found
 // with uncommitted changes, or reported so by its connect session (POST …/worktree
 // {blocked}) — is refused and another is settled; one set by hand is the
-// operator's to sort out, and the run says so.
+// operator's to sort out, and so is a run with no slot left it wasn't refused:
+// the run says so.
 //
 // Holding pauses the run with reason 'waiting-slot' (the strip, Running and
 // the notifier read it off the pause), makes sure a connect session is out —
@@ -21,7 +22,7 @@
 import { liveLinks, samePath } from '../../app/utils/fleet'
 import { guideSlotVar, slotNames, slotsTaken, uncommittedFiles } from '../../app/utils/fleetSlots'
 import { graphUrl } from '../../app/utils/graphs'
-import { agentStopped, connectAgentName, connectSessionsOut, environmentAt, refusedSlots, refuseSlot, setByHand, slotConnectAction, slotGateVerdict, slotWaitDetail, type SlotConnect, type SlotGateState } from '../../app/utils/slotGate'
+import { agentStopped, connectAgentName, connectSessionsOut, environmentAt, noSlotLeftDetail, refusedSlots, refuseSlot, setByHand, SLOT_DETAIL_MAX, slotConnectAction, slotGateVerdict, slotWaitDetail, type SlotConnect, type SlotGateState } from '../../app/utils/slotGate'
 import { findByRef } from './ids'
 import { projectRepoPath } from './codebases'
 import { dropRefusedSlot, placeInSlot, runningGraphOf, setSlotVar, takeGraphSlot } from './graphLease'
@@ -106,11 +107,19 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
     }
   }
 
+  // Its branch was linked since the last slot was refused, while the fleet couldn't be read (recordSlotUsed): placed now.
+  const refusedAt = gate.refused?.at(-1)?.at
+  const link = refusedAt ? findKnownRepo(loadStore(), path)?.worktreeLinks.find((l) => l.branch === branch && l.linkedAt > refusedAt) : undefined
+  const linked = link ? liveLinks([link], await listWorktrees(path))[0] : undefined
+  if (linked) await recordSlotUsed(project.id, linked.path)
+
   const agents = inGraph ? await herdrAgents() : null
   // Picked and saved in one go, on the store as it is now: two runs starting together never take the same slot.
   const store = loadStore()
   const fresh = store.projects.find((p) => p.id === project.id)
   if (!fresh?.auto?.enabled || !fresh.auto.slotGate) return 'go'
+  // Settled while the fleet was read: by hand, or by the link its connect session posted.
+  if (fresh.auto.slotGate.settled) return 'go'
   // Put in its slot (placeInSlot settled the gate): no session is connecting it there yet.
   const settled = () => {
     fresh.auto!.slotGate = { ...fresh.auto!.slotGate!, connect: null, stuck: false }
@@ -136,6 +145,11 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
   // Where its branch still is, what is in it is its own; else where it was; else the next one.
   const pick = open.find((s) => s.holder === fresh.key && ['', 'dirty', 'sandboxes'].includes(s.block)) ?? free.find((s) => s.value === value) ?? free[0]
   if (!pick) {
+    // A slot it was refused is never tried again, and a reserved one is the operator's: with no other, none coming free starts it.
+    if (refused.length && open.every((s) => s.block === 'reserved')) {
+      writeHold(project.id, null, noSlotLeftDetail(fresh.key, slotVar, choice.slots, refused), true)
+      return 'hold'
+    }
     const also = refused.map((r) => `slot ${r.value}: ${r.why}`).filter((t) => !slotsTaken(choice).includes(t))
     writeHold(project.id, null, `Waiting for a slot: every one is taken (${[slotsTaken(choice), ...also].filter(Boolean).join('; ')}). The run starts by itself when one comes free.`)
     return 'hold'
@@ -203,7 +217,7 @@ export async function holdForSlot(projectId: string): Promise<boolean> {
     const why = env.reserved ? 'it is reserved on the Fleet page' : dirty ? `${uncommittedFiles(dirty)} in it` : ''
     if (why && !gate.connect) {
       if (setByHand(gate)) writeHold(projectId, null, `${env.name || env.id}, set on ${project.key}, can't be switched to ${branch}: ${why}. Sort that out or set another ${slotVar}; the run starts by itself then.`, true)
-      else writeGate(projectId, (g) => refuseSlot(g, value, why))
+      else writeGate(projectId, (g) => refuseSlot(g, value, why, now()))
       return true
     }
     // Make sure a connect session is out — started at most once for each slot.
@@ -265,7 +279,7 @@ function writeHold(projectId: string, connect: SlotConnect | null, detail: strin
   const sameConnect = JSON.stringify(gate.connect) === JSON.stringify(connect)
   if (same && auto.paused!.detail === detail && sameConnect && !!was === stuck) return
   auto.slotGate = { ...gate, connect, ...(stuck ? { stuck } : {}) }
-  auto.paused = { reason: 'waiting-slot', detail: detail.slice(0, 500), at: same ? auto.paused!.at : now() }
+  auto.paused = { reason: 'waiting-slot', detail: detail.slice(0, SLOT_DETAIL_MAX), at: same ? auto.paused!.at : now() }
   project.updatedAt = now()
   saveStore(store)
 }
@@ -278,7 +292,7 @@ export function slotBlocked(projectId: string, why: string, slot = ''): boolean 
   if (!project || !auto?.enabled || !auto.slotGate) return false
   const settled = auto.slotGate.settled || (project.vars?.[repoSlotVar(store, project.repo)] ?? '').trim()
   if (slot && settled && slot !== settled) return true
-  auto.slotGate = refuseSlot(auto.slotGate, settled, why)
+  auto.slotGate = refuseSlot(auto.slotGate, settled, why, now())
   project.updatedAt = now()
   saveStore(store)
   return true
@@ -293,7 +307,7 @@ export interface SlotRecorded {
   note: string
 }
 
-/** A branch was connected at `path`: the slot that is in is what the project's slot variable says from now on — and a graph's run it is a build of goes on there (placeInSlot). Answers the change, or null: the variable is left alone when it said so already, when the path isn't in a slot, or when the fleet can't be read. */
+/** A branch was connected at `path`: the slot that is in is what the project's slot variable says from now on — and a graph's run it is a build of goes on there (placeInSlot). A run that was refused that very slot goes on there. Answers the change, or null: the variable is left alone when it said so already, when the path isn't in a slot, or when the fleet can't be read. */
 export async function recordSlotUsed(projectId: string, path: string): Promise<SlotRecorded | null> {
   const before = loadStore().projects.find((p) => p.id === projectId)
   if (!before || before.mode !== 'standard') return null
@@ -304,8 +318,9 @@ export async function recordSlotUsed(projectId: string, path: string): Promise<S
   const project = store.projects.find((p) => p.id === projectId)
   const slot = read.choose(store, { exclude: before.key })?.slots.find((s) => s.env === env.id)
   const was = (project?.vars?.[read.slotVar] ?? '').trim()
-  if (!project || !slot || was === slot.value) return null
+  if (!project || !slot || (was === slot.value && !refusedSlots(project.auto?.slotGate).includes(was))) return null
   placeInSlot(store, project, { slotVar: read.slotVar, value: slot.value })
   saveStore(store)
+  if (was === slot.value) return null
   return { slotVar: read.slotVar, was, value: slot.value, note: `The link is in ${slot.name}, so ${project.key}'s ${read.slotVar} is now ${slot.value} (${was ? `it was ${was}` : 'it was not set'}).` }
 }

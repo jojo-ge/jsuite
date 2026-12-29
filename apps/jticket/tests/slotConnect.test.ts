@@ -4,6 +4,8 @@ import { newAutoLoop } from '../app/utils/autoLoop'
 import { newGraphRun, runNodeOf } from '../app/utils/graphRun'
 import type { Graph } from '../app/utils/graphs'
 import { newGraphRunSlots } from '../app/utils/graphSlots'
+import { projectVarsPatch } from '../app/utils/projectVars'
+import { withoutRefusedSlot } from '../app/utils/slotGate'
 import type { Project, Store } from '../server/utils/store'
 
 // Choosing a slot dispatches the connect session (TICK-1307): the Variables
@@ -330,6 +332,39 @@ describe('PATCH /api/projects/:id {vars}', () => {
     const { slotLeases } = await import('../server/utils/slotReads')
     expect(slotLeases(storeMod.loadStore(), REPO)).toEqual([{ graph: 'G-1', value: '3' }])
     expect(storeMod.loadStore().projects[0]!.auto!.slotGate).toMatchObject({ settled: '3', by: 'hand', connect: { sent: '3' } })
+  })
+
+  // TICK-2126: jTicket gave the run slot 2 and it was refused; its variable names it still.
+  const refusedRun = () => seed({ vars: { slot_environment: '2' }, auto: { ...newAutoLoop('t'), enabled: true, slotGate: { connect: null, settled: '', by: 'jticket', refused: [{ value: '2', why: 'a merge is half done in it' }], stuck: true } } })
+
+  it('settles a waiting run on the slot it was refused when the operator names that one again, and connects it', async () => {
+    const p = refusedRun()
+    expect((await patch(p.key, { vars: { slot_environment: '2' } })).connect).toMatchObject({ dispatched: true })
+    expect(dispatchProjectSession).toHaveBeenCalledOnce()
+    const after = storeMod.loadStore().projects[0]!
+    expect(after.vars).toEqual({ slot_environment: '2' })
+    expect(after.auto!.slotGate).toMatchObject({ settled: '2', by: 'hand', connect: { sent: '2' } })
+    expect(after.auto!.slotGate!.stuck).toBeFalsy()
+  })
+
+  it('leaves it waiting when only another variable was saved: that chose nothing', async () => {
+    const p = refusedRun()
+    expect((await patch(p.key, { vars: { region: 'eu' } })).connect).toBeUndefined()
+    expect(dispatchProjectSession).not.toHaveBeenCalled()
+    const after = storeMod.loadStore().projects[0]!
+    expect(after.vars).toEqual({ region: 'eu', slot_environment: '2' })
+    expect(after.auto!.slotGate).toMatchObject({ by: 'jticket', stuck: true })
+    expect(after.auto!.slotGate!.settled).toBeFalsy()
+  })
+
+  it('is sent the refused slot by the form, which shows none until one is picked', () => {
+    const p = refusedRun()
+    const shown = withoutRefusedSlot(p.vars, p.auto!.slotGate, 'slot_environment')
+    expect(shown).toEqual({})
+    expect(projectVarsPatch(shown, { slot_environment: '2' })).toEqual({ slot_environment: '2' })
+    // Saved untouched, it chooses nothing — nor does it drop what the project says.
+    expect(projectVarsPatch(shown, shown)).toEqual({})
+    expect(withoutRefusedSlot(p.vars, { connect: null, settled: '2', by: 'jticket' }, 'slot_environment')).toEqual(p.vars)
   })
 
   it('moves it for a build the run has given its slot and not started yet too, so it starts in the new one', async () => {

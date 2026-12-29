@@ -205,8 +205,9 @@ export function cutConnectPlan(input: { asked: boolean | undefined; hasVars: boo
  * to a value — the reason to dispatch the connect session (TICK-1307). The
  * slot variable is the one the codebase's worktree guide names (`slotVar`,
  * guideSlotVar in fleetSlots.ts): jTicket gives no variable that meaning
- * itself, so with none named nothing is a slot. Dropped, or sent again
- * unchanged, it connects nothing.
+ * itself, so with none named nothing is a slot. Dropped, or the same as
+ * `before`, it connects nothing — a slot the project's waiting run was refused
+ * is left out of `before` when it is sent again (varsBeforeEdit).
  */
 export function slotVarChanged(before: ProjectVars | null | undefined, after: ProjectVars | null | undefined, slotVar: string): boolean {
   const key = slotVar.trim()

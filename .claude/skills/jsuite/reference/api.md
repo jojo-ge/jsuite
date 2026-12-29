@@ -544,7 +544,9 @@ the codebase's worktree guide. Machine-local, never synced.
 
 **Slots**: the variable the guide names as the slot is the one jTicket sets
 itself — when a build's run starts with none, or after its last run shipped
-(`auto.slotGate`; paused `waiting-slot` while every slot is taken). `GET
+(`auto.slotGate`; paused `waiting-slot` while every slot is taken; `stuck` =
+it needs the operator: `PATCH {vars}` naming a slot, one it was refused too,
+puts the waiting run there). `GET
 /api/projects/:id/slot` → `{slotVar, why, value, slots, proposed}`; `POST
 /api/projects/:id/integration-branch {…, slot?}` sets one with the cut; `POST
 /api/projects/:id/worktree {path, notes?, author?}` records the link and the

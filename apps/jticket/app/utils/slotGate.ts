@@ -4,7 +4,10 @@
 // build with none — or whose slot was let go of when it last shipped — takes
 // the next one that is available (fleetSlots.ts), waiting for one when every
 // slot is taken; a build of a graph whose run is on gets the graph's
-// (graphSlots.ts). jTicket decides; no session is asked to.
+// (graphSlots.ts). jTicket decides; no session is asked to. A slot it was
+// refused is never tried again by itself: with none left but those, the run is
+// `stuck` and the operator is told (noSlotLeftDetail). It goes into a refused
+// one only when they name that slot again, or connect its branch there.
 //
 // Then, the slot variable (the one its worktree guide names — guideSlotVar)
 // set, the engine checks the fleet before the run's first dispatch: is the integration branch checked out in
@@ -27,8 +30,9 @@
 // only holds a run back on what it can see.
 //
 // Pure — the server half is server/utils/slotGate.ts.
-import { slotNames, slotReleased, type SlotProject } from './fleetSlots'
+import { slotNames, slotReleased, type SlotCandidate, type SlotProject } from './fleetSlots'
 import { samePath, type FleetEnvView } from './fleet'
+import type { ProjectVars } from './projectVars'
 
 /** The herdr agent a project's connect session runs under — the cut's, the Connect worktree button's and the gate's. */
 export const connectAgentName = (projectKey: string): string => `worktree-${projectKey}`
@@ -54,12 +58,18 @@ export interface SlotGateState {
   by?: SlotSettler
   /** The project's last run shipped, which let go of its slot: its variable is only where it was. */
   released?: boolean
-  /** Slots that turned out not to be usable, with why: never tried again by this run. */
-  refused?: Array<{ value: string; why: string }>
+  /** Slots that turned out not to be usable, with why: never tried again by this run itself. */
+  refused?: RefusedSlot[]
   /** Connect sessions this gate is finished with: one still listed in herdr is not waited on. */
   spent?: string[]
   /** It won't come right by itself: the operator is needed. */
   stuck?: boolean
+}
+export interface RefusedSlot {
+  value: string
+  why: string
+  /** When: a link recorded since says its branch is there after all. */
+  at?: string
 }
 export type SlotSettler = 'hand' | 'jticket' | 'graph'
 
@@ -70,17 +80,45 @@ export const setByHand = (gate: SlotGateState): boolean => !gate.by || gate.by =
  * The slots a waiting run was refused and is leaving for another. The slot
  * variable names the last one until the next is settled, and claims nothing
  * there: whoever else can use that slot — a build whose branch is in it — is
- * not to wait for a run that never goes back to it. A slot set by hand is not
+ * not to wait for a run that never goes back to it by itself. A slot set by hand is not
  * left: that run waits for the operator to sort it out.
  */
 export const refusedSlots = (gate: SlotGateState | null | undefined): string[] =>
   gate && !gate.settled && !setByHand(gate) ? (gate.refused ?? []).map((r) => r.value) : []
 
+/** A project's variables without a slot its waiting run was refused: jTicket had set it, so naming it again is a choice. The project form shows these, and sends what differs from them. */
+export function withoutRefusedSlot(vars: ProjectVars | null | undefined, gate: SlotGateState | null | undefined, slotVar: string): ProjectVars {
+  const { [slotVar]: slot, ...rest } = vars ?? {}
+  return slot === undefined || refusedSlots(gate).includes(slot.trim()) ? rest : { ...vars }
+}
+
+/** The longest a pause's detail is kept. */
+export const SLOT_DETAIL_MAX = 500
+
+/** The pause of a run no slot coming free can start: each slot and why it can't be had — the reasons cut to fit, so every slot is named — then what to do about it. */
+export function noSlotLeftDetail(
+  projectKey: string,
+  slotVar: string,
+  slots: ReadonlyArray<Pick<SlotCandidate, 'value' | 'name' | 'why' | 'heldBy' | 'block'>>,
+  refused: ReadonlyArray<RefusedSlot>,
+): string {
+  const head = 'No slot is left to wait for — '
+  const release = slots.some((s) => s.block === 'reserved') ? 'release a reserved one on the Fleet page, ' : ''
+  const tail = `. Sort one out and set ${slotVar} on ${projectKey} to it (one it was refused counts), ${release}or connect its branch there: the run goes on in that one.`
+  const room = Math.floor((SLOT_DETAIL_MAX - head.length - tail.length) / Math.max(1, slots.length))
+  return head + slots.map((s) => {
+    const refusal = refused.find((r) => r.value === s.value)?.why
+    const why = refusal ? `${refusal}${s.heldBy.length ? `, and ${s.why}` : ''}` : s.why
+    const max = Math.max(8, room - s.name.length - 4)
+    return `${s.name}: ${why.length > max ? `${why.slice(0, max - 1)}…` : why}`
+  }).join('; ') + tail
+}
+
 /** A slot that can't be used after all: noted, its connect session done with, and — unless it was set by hand — another one is settled next. */
-export function refuseSlot(gate: SlotGateState, value: string, why: string): SlotGateState {
+export function refuseSlot(gate: SlotGateState, value: string, why: string, at: string): SlotGateState {
   // The connect session that reported it stays listed in herdr: it is not one to wait on.
   const spent = [...new Set([...(gate.spent ?? []), ...(gate.connect?.agent ? [gate.connect.agent] : [])])]
-  const refused = [...(gate.refused ?? []).filter((r) => r.value !== value), { value, why }]
+  const refused = [...(gate.refused ?? []).filter((r) => r.value !== value), { value, why, at }]
   if (setByHand(gate)) return { ...gate, refused, spent, stuck: true, connect: { agent: gate.connect?.agent ?? '', at: gate.connect?.at ?? '', why } }
   return { ...gate, refused, spent, connect: null, settled: '', stuck: false }
 }
@@ -94,7 +132,7 @@ export function coerceSlotGate(raw: any): SlotGateState | null {
     ...(str(raw.settled) ? { settled: str(raw.settled) } : {}),
     ...(['hand', 'jticket', 'graph'].includes(raw.by) ? { by: raw.by as SlotSettler } : {}),
     ...(raw.released === true ? { released: true } : {}),
-    ...(Array.isArray(raw.refused) ? { refused: raw.refused.filter((r: any) => str(r?.value)).map((r: any) => ({ value: str(r.value), why: str(r.why) })) } : {}),
+    ...(Array.isArray(raw.refused) ? { refused: raw.refused.filter((r: any) => str(r?.value)).map((r: any) => ({ value: str(r.value), why: str(r.why), ...(str(r.at) ? { at: str(r.at) } : {}) })) } : {}),
     ...(Array.isArray(raw.spent) ? { spent: raw.spent.filter((a: unknown) => !!str(a)) } : {}),
     ...(raw.stuck === true ? { stuck: true } : {}),
   }
