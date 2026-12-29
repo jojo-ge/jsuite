@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { PROMPT_KIND_META } from '../app/utils/prompts'
 
 // The review engine runs inside jTicket (TICK-942): jReview's :43008 routes are
 // gone, and a sandbox only rewrites jTicket's base URL (jt honours
@@ -82,6 +83,34 @@ describe('what a skill has to tell its session', () => {
     const skill = read('jplan-to-jtickets', 'SKILL.md')
     expect(skill).toContain("**The plan's last build ticket marks its ADRs built.**")
     expect(skill).toMatch(/its status, its row in the ADR register, and the note on every > ADR it amends — with the project and the tickets that built it/)
+  })
+
+  it('a walkthrough is HITL only for the operator’s hands, secrets or eyes, named on the ticket (TICK-2060)', () => {
+    const rules = {
+      'to-jticket': read('to-jticket', 'SKILL.md').split('A walkthrough (a `verification` ticket included)')[1]!,
+      'to-tickets.md': read('to-jticket', 'reference', 'to-tickets.md').split('**A walkthrough is AFK when a session can prove it.**')[1]!,
+      'jplan-to-jtickets': read('jplan-to-jtickets', 'SKILL.md').split('**A walkthrough is AFK when a session can prove it.**')[1]!,
+    }
+    for (const [name, text] of Object.entries(rules)) {
+      expect(text, name).toBeDefined()
+      const rule = text.split('One walkthrough is one ticket')[0]!
+      expect(rule, name).toMatch(/`hitl` only when (one of its criteria|a criterion) needs/)
+      expect(rule, name).toMatch(/hands.*secrets.*eyes/)
+      expect(rule, name).toMatch(/names? that criterion and (say |says )?which of the three/)
+      expect(rule, name).toMatch(/resolution holds the proof of each criterion/)
+      expect(text, name).toContain('One walkthrough is one ticket')
+    }
+  })
+
+  it('a plan comes before the builds that its open decisions touch (TICK-2060)', () => {
+    // From its second letter: the list item in jplan-to-jtickets opens in lower case.
+    const rule = 'n a graph, a plan comes before every build that one of its open decisions touches. A build that no open decision touches can start at once.'
+    expect(read('jplan-to-jtickets', 'SKILL.md')).toContain(rule)
+    expect(read('jintake', 'SKILL.md')).toContain(rule)
+    const outcome = PROMPT_KIND_META['research:outcome'].template
+    expect(outcome).toContain(rule)
+    // The edges can only be added once the report has put the projects in the graph.
+    expect(outcome.indexOf('add an edge')).toBeGreaterThan(outcome.indexOf('/outcome/report'))
   })
 
   it('file content goes through the Write tool, never a heredoc, and JSON through @file (RF-36)', () => {

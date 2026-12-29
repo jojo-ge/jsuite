@@ -57,6 +57,20 @@ Tag each ticket's **agency** in `labels`: `afk` if an agent can pick it up cold 
 human context, `hitl` if it needs a human in the loop — exactly one. Add `prototype` if
 the work is throwaway and must never ship.
 
+**A walkthrough is AFK when a session can prove it.** It is `hitl` only when one of its
+criteria needs one of three things from the operator:
+
+- their **hands** — an act only they can do;
+- their **secrets** — a login or a key no session has;
+- their **eyes** — a judgement only they can make by looking.
+
+The ticket's description names that criterion and says which of the three it needs
+("Criterion 2 needs your eyes: …"). Check the reason before you write it: a guess that a
+session can't reach something is not one. Every other walkthrough is `afk`, a
+`verification` ticket included, and its description says that the resolution holds the
+proof of each criterion. One walkthrough is one ticket — never one for a session and a
+second for the operator.
+
 **Wide refactors are the exception to vertical slicing.** A wide refactor is one
 mechanical change — rename a column, retype a shared symbol — whose **blast radius** fans
 across the whole codebase, so a single edit breaks thousands of call sites at once and no
@@ -76,7 +90,8 @@ Present the proposed breakdown as a numbered list. For each ticket show:
 - **Title** — short descriptive name
 - **Blocked by** — which other tickets (if any) must complete first
 - **What it delivers** — the end-to-end behaviour this ticket makes work
-- **Type** and **AFK / HITL** (plus `prototype` if it applies)
+- **Type** and **AFK / HITL** (plus `prototype` if it applies) — for a HITL walkthrough,
+  the criterion that makes it one, and whether it needs hands, secrets or eyes
 
 Ask the user:
 
@@ -147,7 +162,8 @@ shared and usually on another branch. Don't ask for a full-suite run as a criter
 unless the ticket really is about the suite: an auto-loop run checks the whole suite on
 the integration branch before it ships, and a ticket that demands its own queues behind
 every other.
-A ticket whose only job is to run a check is not a ticket. A criterion that waits on a
+A ticket whose only job is to run a check is not a ticket (a walkthrough is: it uses what
+was built, the way a person would). A criterion that waits on a
 date ("after the 15th, re-run…") goes in a follow-up ticket of its own, not in this one.
 
 **`blockedBy`** — the titles or keys of the tickets that gate this one; omit or `[]` for

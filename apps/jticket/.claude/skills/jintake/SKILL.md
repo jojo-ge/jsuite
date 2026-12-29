@@ -45,6 +45,20 @@ the human which command to type next.
 When you make the project yourself, say which answer you reached and why in one
 line, so the human can correct it before any work starts.
 
+## A plan and builds in one graph
+
+Work can be part plan, part build: some criteria can be written today, others wait
+on a decision. Make both projects, and order them by one rule:
+
+**In a graph, a plan comes before every build that one of its open decisions touches.
+A build that no open decision touches can start at once.**
+
+Draw an edge from the plan to each build that waits on it, and none to a build that
+doesn't: `POST /api/graphs/:id/nodes {"projectId", "after": ["<the plan's node id>"]}`
+adds the build with its edge. The edge records the order and shows in the build's
+briefing. jTicket doesn't enforce it: a graph's run doesn't wait for a plan, so say
+which builds must.
+
 ## When it isn't ready to be placed
 
 Something the human only wants written down for later goes in the **backlog**:
