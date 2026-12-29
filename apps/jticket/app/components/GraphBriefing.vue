@@ -10,7 +10,9 @@
 // A build with no slot variable, in a codebase with slots, takes one when its
 // run starts (Automatic, the default). One can be kept for it here instead
 // (TICK-1252): the slots that can be had, then the held ones with who holds
-// them. Move on sets the pick as the codebase's slot variable.
+// them. Move on sets the pick as the codebase's slot variable. While the
+// graph's own run is on there is no picker: that run gives the build one of
+// its slots whatever was picked (TICK-2125), so it points at the graph's page.
 //
 // A research upstream shows what it delivered: its outcome instruction, every
 // outcome with what it made, its findings documents and the tickets an outcome
@@ -23,7 +25,7 @@ import { verdictBadge } from '~/utils/prList'
 import { finalReviewChip } from '~/utils/finalReview'
 import { OUTCOME_MISSING_LABEL } from '~/utils/researchOutcome'
 
-const props = defineProps<{ graphKey: string; nodeId: string; compact?: boolean }>()
+const props = defineProps<{ graphKey: string; nodeId: string; compact?: boolean; runOn?: boolean }>()
 const emit = defineEmits<{ entered: [projectKey: string] }>()
 
 const toast = useToast()
@@ -75,6 +77,8 @@ watch(
   },
   { immediate: true },
 )
+// Whether a slot can be picked turns on the graph's run: started or ended with the briefing open, it is read again.
+watch(() => props.runOn, () => load())
 function pickBase(v: string) {
   stackOn.value = v === DEFAULT_BASE ? '' : v
   picked.value = true
@@ -117,7 +121,7 @@ async function moveOn() {
         body: {
           note: note.value,
           ...(briefing.value.base ? { stackOn: stackOn.value || null } : {}),
-          ...(briefing.value.slot ? { slot: slotPick.value === NO_SLOT ? '' : slotPick.value } : {}),
+          ...(briefing.value.slot ? { slot: briefing.value.slotByRun || slotPick.value === NO_SLOT ? '' : slotPick.value } : {}),
         },
       },
     )
@@ -256,7 +260,11 @@ function rollupText(p: ProjectFacts): string {
       </template>
 
       <!-- A build's slot: shown compact too, since Move on sets it -->
-      <UFormField v-if="briefing.slot && !noMoveOn" label="Slot" :hint="`a slot picked here is kept for it (${briefing.slot.slotVar})`">
+      <p v-if="briefing.slotByRun && !noMoveOn" class="flex items-start gap-2 text-sm text-muted" data-testid="slot-by-run">
+        <UIcon name="i-lucide-server" class="mt-0.5 size-4 shrink-0" />
+        <span>No slot to pick: {{ briefing.slotByRun }} <NuxtLink :to="`/graphs/${briefing.graph.key}`" class="text-default hover:underline">Open {{ briefing.graph.key }}</NuxtLink></span>
+      </p>
+      <UFormField v-else-if="briefing.slot && !noMoveOn" label="Slot" :hint="`a slot picked here is kept for it (${briefing.slot.slotVar})`">
         <USelect :model-value="slotPick" :items="slotItems" value-key="value" class="w-full" @update:model-value="pickSlot(String($event ?? ''))" />
       </UFormField>
 

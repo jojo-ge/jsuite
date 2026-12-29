@@ -408,7 +408,7 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
             <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-git-merge" @click="runStrip?.mergeDown(node.id, node.project.key)">Merge down</UButton>
             <span>{{ node.project.key }} changed after the builds below took it in? Each of them merges it in, is gated on the merged tip and pushed once green.</span>
           </div>
-          <GraphBriefing :key="node.id" :graph-key="graph.key" :node-id="node.id" @entered="reload" />
+          <GraphBriefing :key="node.id" :graph-key="graph.key" :node-id="node.id" :run-on="!!graph.run?.enabled" @entered="reload" />
         </section>
 
         <!-- Every node in detail, in the order work flows -->

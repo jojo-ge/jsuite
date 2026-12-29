@@ -29,6 +29,7 @@ import {
   OUTCOME_NODE_MODES,
   projectWorkFinished,
   resolveGraph,
+  runPicksSlot,
   graphOfProject,
   upstreamNodes,
   downstreamNodes,
@@ -610,7 +611,8 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
  * the fleet isn't read twice; a held slot may be picked deliberately. Only a build with no
  * slot variable is offered one, so a set slot is never overwritten. Connects
  * nothing itself — enterGraphNode does, after the save, for a build whose
- * branch is cut. Never throws: what went wrong is a warning flag.
+ * branch is cut. While the graph's own run is on nothing is set (runPicksSlot).
+ * Never throws: what went wrong is a warning flag.
  */
 function enterSlot(store: Store, graph: Graph, project: Project, briefing: Briefing, asked: unknown, flag: (level: BriefingFlag['level'], message: string) => void): AssignedSlot | null {
   if (asked === undefined) return null
@@ -627,6 +629,12 @@ function enterSlot(store: Store, graph: Graph, project: Project, briefing: Brief
   }
   if (!value) {
     flag('info', `${project.key} takes a slot when its run starts.`)
+    return null
+  }
+  // Asked of the graph as it is now: its run may have been started since the briefing was read.
+  const byRun = runPicksSlot(graph, offer)
+  if (byRun) {
+    flag('warning', `No slot set: ${byRun}`)
     return null
   }
   const { slot, problem } = setSlotVar(store, project, offer, value, { by: 'hand' })
@@ -687,7 +695,7 @@ export function projectGraphPlace(store: Store, project: Project) {
   const link = (n: GraphNode) => view.nodes.find((x) => x.id === n.id)!
   const brief = (n: GraphNodeView) => ({ nodeId: n.id, title: n.title, type: n.type, state: n.state, project: n.project && { key: n.project.key, url: n.project.url } })
   return {
-    graph: { id: graph.id, key: graph.key, name: view.name, url: view.url },
+    graph: { id: graph.id, key: graph.key, name: view.name, url: view.url, runOn: !!graph.run?.enabled },
     node: nodeView,
     upstream: upstreamNodes(graph, node.id).map(link).map(brief),
     downstream: downstreamNodes(graph, node.id).map(link).map(brief),

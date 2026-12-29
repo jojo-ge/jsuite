@@ -5,6 +5,8 @@ import { createError } from 'h3'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FleetEnvView } from '../app/utils/fleet'
 import { guideSlotVar, moveOnSlot, noSlotsWhy, slotCandidates, slotValuesFor, type SlotProject } from '../app/utils/fleetSlots'
+import { newGraphRun } from '../app/utils/graphRun'
+import { newGraphRunSlots } from '../app/utils/graphSlots'
 import type { Graph, GraphNode } from '../app/utils/graphs'
 import type { Project } from '../server/utils/store'
 
@@ -85,7 +87,7 @@ describe('moveOnSlot — the briefing\'s words for the slots chosen', () => {
     // main is idle too, but it isn't a slot.
     expect(s.proposed).toMatchObject({ value: '2', state: 'idle', why: 'idle: PROJ-90 is done' })
     expect(s.slots.map((x) => [x.value, x.state, x.heldBy])).toEqual([['2', 'idle', []], ['1', 'held', ['PROJ-97']]])
-    expect(s.summary).toBe('Its run takes a slot when it starts — slot 2 now (idle: PROJ-90 is done). Pick one here only to keep it for this build. Taken: slot 1: held by PROJ-97: it holds its branch.')
+    expect(s.summary).toBe('Its run takes a slot when it starts — slot 2 now (idle: PROJ-90 is done). Taken: slot 1: held by PROJ-97: it holds its branch.')
   })
 
   it('with none free or idle says who holds which', () => {
@@ -145,7 +147,7 @@ const node = (id: string, mode: string, projectId: string | null, extra: Partial
   id, mode, projectId, title: id, note: '', enteredAt: null, enteredNote: '', enteredBriefing: null, stackOn: null, ...extra,
 })
 
-function seed(opts: { guide?: string | null; nodes: GraphNode[]; projects?: Array<Partial<Project> & { key: string; id: string }> }) {
+function seed(opts: { guide?: string | null; nodes: GraphNode[]; projects?: Array<Partial<Project> & { key: string; id: string }>; run?: Graph['run'] }) {
   const store = storeMod.loadStore()
   const ts = storeMod.now()
   const base = { description: '', repo: REPO, integrationBranch: '', integrationBase: '', starred: false, position: null, hidden: false, share: null, prompts: {}, vars: {}, auto: null, createdAt: ts, updatedAt: ts, mode: 'standard', title: 'x' }
@@ -156,7 +158,7 @@ function seed(opts: { guide?: string | null; nodes: GraphNode[]; projects?: Arra
     path: REPO, slug: '', defaultBranch: 'master', lastUsedAt: ts, prompts: {}, worktreeLinks: [], fleet: null, verificationRules: [],
     worktreeGuide: opts.guide ? { body: opts.guide, root: '', sources: [], verified: true, author: '', updatedAt: ts } : null,
   } as never)
-  const g: Graph = { id: 'g-slots', key: 'G-1', title: 'Slots', description: '', repo: REPO, nodes: opts.nodes, edges: [{ from: 'a', to: 'b', reason: '', why: '' }], run: null, createdAt: ts, updatedAt: ts }
+  const g: Graph = { id: 'g-slots', key: 'G-1', title: 'Slots', description: '', repo: REPO, nodes: opts.nodes, edges: [{ from: 'a', to: 'b', reason: '', why: '' }], run: opts.run ?? null, createdAt: ts, updatedAt: ts }
   store.graphs = [g]
   storeMod.saveStore(store)
 }
@@ -177,7 +179,11 @@ describe('the briefing before a build with no slot', () => {
     const b = await graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')
     expect(b.slot).toMatchObject({ slotVar: 'slot_environment', proposed: { value: '1', state: 'free' } })
     expect(b.slot!.slots.find((s) => s.value === '2')).toMatchObject({ state: 'held', heldBy: ['PROJ-1'] })
-    expect(b.flags.find((f) => f.message.startsWith('Its run takes a slot'))?.message).toContain('Taken: slot 2: held by PROJ-1')
+    const said = b.flags.find((f) => f.message.startsWith('Its run takes a slot'))?.message
+    expect(said).toContain('Taken: slot 2: held by PROJ-1')
+    expect(said).toMatch(/ Pick one here only to keep it for this build\.$/)
+    expect(said).toBe(b.slot!.summary)
+    expect(b.slotByRun).toBe('')
   })
 
   it('proposes nothing in a codebase with no slot variable or no fleet record, and never reads the fleet without one', async () => {
@@ -313,5 +319,61 @@ describe('Move on sets the slot the human confirms', () => {
     expect(res.slot).toBeNull()
     expect(projectByKey('PROJ-2').vars).toEqual({})
     expect(res.flags.some((f) => /slot/.test(f.message))).toBe(false)
+  })
+})
+
+// The run gives a build of its graph one of its own slots whatever the build's
+// variable says (takeGraphSlot), so a pick made here would be replaced.
+describe("Move on while the graph's own run is on (TICK-2125)", () => {
+  const nodes = () => [node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', 'p2')]
+  const runOn = () => newGraphRun('2026-01-01T00:00:00.000Z', 'loop', null, newGraphRunSlots('2', 'none'))
+  const BY_RUN = "G-1's run is on and gives this build one of its own slots — change those on G-1's page (Change)."
+  const briefed = () => graphs.graphBriefing(storeMod.loadStore(), storeMod.loadStore().graphs[0]!, 'b')
+
+  it('says why no slot is picked here, and never that one is kept for the build', async () => {
+    seed({ guide: GUIDE, nodes: nodes(), projects: [UP, LATER], run: runOn() })
+    const b = await briefed()
+    expect(b.slotByRun).toBe(BY_RUN)
+    expect(b.slot!.slots.length).toBeGreaterThan(0)
+    expect(b.flags.some((f) => /Pick one here|keep it for this build/.test(f.message))).toBe(false)
+    expect(b.flags.map((f) => f.message)).toContain(b.slot!.summary)
+  })
+
+  it('sets no slot sent anyway, connects nothing, and says so as a warning — and Move on goes ahead', async () => {
+    seed({ guide: GUIDE, nodes: nodes(), projects: [UP, { ...LATER, integrationBranch: 'proj/PROJ-2-later' }], run: runOn() })
+    const res = await graphs.enterGraphNode('G-1', 'b', { slot: '1' })
+    expect(res.slot).toBeNull()
+    expect(res.flags.filter((f) => f.level === 'warning').map((f) => f.message)).toEqual([`No slot set: ${BY_RUN}`])
+    expect(projectByKey('PROJ-2').vars).toEqual({})
+    expect(connectChosenSlot).not.toHaveBeenCalled()
+    expect(storeMod.loadStore().graphs[0]!.nodes.find((n) => n.id === 'b')!.enteredAt).toBeTruthy()
+  })
+
+  it('sets none either when the run was started while the briefing was being read', async () => {
+    seed({ guide: GUIDE, nodes: nodes(), projects: [UP, LATER] })
+    getFleet.mockImplementationOnce(async () => {
+      const store = storeMod.loadStore()
+      store.graphs[0]!.run = runOn()
+      storeMod.saveStore(store)
+      return fleetNow
+    })
+    const res = await graphs.enterGraphNode('G-1', 'b', { slot: '1' })
+    expect(res.flags.map((f) => f.message)).toContain(`No slot set: ${BY_RUN}`)
+    expect(projectByKey('PROJ-2').vars).toEqual({})
+  })
+
+  it('takes a pick again once the run has ended', async () => {
+    seed({ guide: GUIDE, nodes: nodes(), projects: [UP, LATER], run: { ...runOn(), enabled: false } })
+    expect((await briefed()).slotByRun).toBe('')
+    expect((await graphs.enterGraphNode('G-1', 'b', { slot: '1' })).slot).toEqual({ slotVar: 'slot_environment', value: '1' })
+    expect(projectByKey('PROJ-2').vars).toEqual({ slot_environment: '1' })
+  })
+
+  it('turns down no pick where the codebase has no slots to give', async () => {
+    seed({ guide: GUIDE, nodes: nodes(), projects: [UP, LATER], run: runOn() })
+    fleetNow = { source: 'contract', environments: [env('main')] }
+    const b = await briefed()
+    expect(b.slot).toMatchObject({ slots: [] })
+    expect(b.slotByRun).toBe('')
   })
 })

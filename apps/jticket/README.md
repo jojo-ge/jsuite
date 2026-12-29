@@ -713,7 +713,10 @@ ticket facts and make no graph.
   An older graph's review nodes still load, draw and save. A project
   whose node wasn't entered still runs; its page shows the graph strip
   (`ProjectGraphStrip.vue`, `GET /api/projects/:id/graph`) and the briefing as
-  a banner with Move on.
+  a banner with Move on. While the graph's own run is on, Move on takes no slot
+  for a build: the run gives it one of its own whatever was picked, so the
+  briefing points at the graph's page instead of offering a picker, and a slot
+  sent anyway is a warning (`runPicksSlot`, `app/utils/graphs.ts`).
 - **Stacked builds.** A build may stack on one upstream build: its
   `integrationBase` is that build's integration branch, its roll-up PR targets
   it, and the Diff tab, slice size and Review tab measure from where the two

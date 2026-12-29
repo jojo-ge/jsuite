@@ -754,6 +754,8 @@ export interface Briefing {
    * holds it, to pick one that is kept for this build (moveOnSlot). null = nothing to say about slots.
    */
   slot: MoveOnSlot | null
+  /** Why Move on takes no pick among those slots (runPicksSlot); '' = nothing against it. */
+  slotByRun: string
   flags: BriefingFlag[]
   /** Some GitHub or git fact had no answer yet ('unknown' above) — ask again shortly. */
   incomplete: boolean
@@ -823,6 +825,16 @@ function finalReviewFlags(
   if (stale) warn(nodeId, `${name}: ${stale}.`)
 }
 const BAD_VERDICTS: Record<string, string> = { 'request-changes': 'changes needed', 'needs-discussion': 'needs discussion' }
+
+/**
+ * Why no slot can be picked for a build in Move on: while its graph's run is
+ * on, that run gives every build of the graph one of its own slots, whatever
+ * the build's variable says (takeGraphSlot, server/utils/graphLease.ts), so a
+ * pick wouldn't last (TICK-2125). '' = the run doesn't stand in the way: it is
+ * off, or `offer` has no slots to pick from.
+ */
+export const runPicksSlot = (graph: Pick<Graph, 'key' | 'run'>, offer: Pick<MoveOnSlot, 'slots'> | null): string =>
+  graph.run?.enabled && offer?.slots.length ? `${graph.key}'s run is on and gives this build one of its own slots — change those on ${graph.key}'s page (Change).` : ''
 
 /**
  * Assemble the briefing in front of a node from facts already fetched.
@@ -1005,7 +1017,9 @@ export function assembleBriefing(input: {
   if (!node.projectId) info(node.id, `Moving on creates the ${projectTypeLabel(node.mode).toLowerCase()} project.`)
   if (node.enteredAt) info(node.id, `You moved on into this on ${node.enteredAt.slice(0, 10)}.`)
   if (!upstreams.length) info(node.id, 'Nothing comes before this in the graph.')
-  const slot = node.mode === 'standard' ? (input.slot ?? null) : null
+  const offer = node.mode === 'standard' ? (input.slot ?? null) : null
+  const slotByRun = runPicksSlot(graph, offer)
+  const slot = offer?.proposed && !slotByRun ? { ...offer, summary: `${offer.summary} Pick one here only to keep it for this build.` } : offer
   if (slot) info(node.id, slot.summary)
 
   return {
@@ -1015,6 +1029,7 @@ export function assembleBriefing(input: {
     upstreams,
     base,
     slot,
+    slotByRun,
     flags,
     incomplete,
     at: input.at,

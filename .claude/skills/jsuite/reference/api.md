@@ -265,7 +265,8 @@ case), a member project's key, or an old `G-PROJ-n`.
   with `why`, `heldBy` and `block` (`run`, `graph`, `claim`, `branch`,
   `sandboxes`, `dirty`, `reserved`), `proposed` the first free else idle one — while the graph's own run is on, the one that run would give the build — (`null` = none),
   and `summary` repeated as an info flag; `null` for any other node or a
-  codebase with no slots.
+  codebase with no slots. `slotByRun` = why none of them can be picked: the
+  graph's own run is on, and gives the build one of its slots (`''` = it is off).
 - `POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?, slot?}` — **Move on**:
   starts nothing, and no upstream's state holds it back. Its one refusal: a
   proposed review or plan-review node an older graph still holds (409,
@@ -280,9 +281,9 @@ case), a member project's key, or an old `G-PROJ-n`.
   when its branch is cut (now, if it is already); `''`/`null`/omitted =
   automatic: its run takes one when it starts. Never refused for it, never overwriting a slot the
   build has: a slot that names none offered, a build with its slot already, no
-  fleet record or no slot variable is a warning flag, and the answer's `slot`
+  fleet record, no slot variable or the graph's own run being on is a warning flag, and the answer's `slot`
   is `null`.
-- `GET /api/projects/:id/graph` → `{graph, node, upstream, downstream}` (or
+- `GET /api/projects/:id/graph` → `{graph: {…, runOn}, node, upstream, downstream}` (or
   `{graph: null}`) — the project page's strip, and its Move on banner while the
   node isn't entered.
 

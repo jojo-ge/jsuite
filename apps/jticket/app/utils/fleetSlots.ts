@@ -322,7 +322,7 @@ export function moveOnSlot(slotVar: string, choice: SlotChoice | null, none = ''
   if (!choice.slots.length) return null
   const taken = slotsTaken(choice)
   const summary = choice.proposed
-    ? `Its run takes a slot when it starts — ${choice.proposed.name} now (${choice.proposed.why}). Pick one here only to keep it for this build.${taken ? ` Taken: ${taken}.` : ''}`
+    ? `Its run takes a slot when it starts — ${choice.proposed.name} now (${choice.proposed.why}).${taken ? ` Taken: ${taken}.` : ''}`
     : `No slot is free or idle now — ${taken}. Its run waits for one and starts by itself.`
   return { slotVar, proposed: choice.proposed, slots: choice.slots, summary }
 }
