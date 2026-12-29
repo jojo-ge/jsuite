@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { TranscriptBuilder, T } from './fixtures/transcript'
 import { findTranscriptPath, parseTranscript, readTranscript, cwdSlug } from '../server/utils/transcripts'
-import { classifyVerification, commandFamilies, commandVerb, compileRules, parseRunnerOutput, DEFAULT_VERIFICATION_RULES } from '../server/utils/verification'
+import { classifyVerification, commandFamilies, compileRules, parseRunnerOutput, DEFAULT_VERIFICATION_RULES } from '../server/utils/verification'
 import { bashWrites, classifySubagent, concurrencyOf, metricsOf, sessionReport } from '../server/utils/sessionMetrics'
 import { DEFAULT_PRICES, priceFor, priceUsage } from '../server/utils/pricing'
 import { loadSessions, recordSession, saveSessions, sessionRow, sessionsForTicket } from '../server/utils/sessions'
@@ -163,21 +163,17 @@ describe('verification', () => {
   const call = (command: string, resultText = '', over: Partial<Parameters<typeof classifyVerification>[0]> = {}) =>
     classifyOne({ id: 'x', name: 'Bash', input: { command }, at: T(0), resultAt: T(10), durationMs: 10_000, isError: false, resultText, background: false, agentId: '', ...over }, rules)
 
-  it('strips cd prefixes and env assignments before matching', () => {
-    expect(commandVerb('cd /repo && FOO=1 pnpm test')).toBe('pnpm test')
-  })
-
   it('tells a whole vitest run from a filtered one, by command and by output', () => {
     expect(call('pnpm test', VITEST_OK)).toMatchObject({ category: 'test', runner: 'vitest', scope: 'whole', passed: true, files: 3, tests: 12, reportedMs: 2400, wallMs: 10_000 })
     expect(call('pnpm vitest run tests/a.test.ts', VITEST_ONE)).toMatchObject({ scope: 'filtered', files: 1 })
     expect(call('npx vitest run -t "persists"', VITEST_OK)).toMatchObject({ scope: 'filtered' })
     // No path on the command line, but the output says one file ran.
     expect(call('pnpm test', VITEST_ONE)).toMatchObject({ scope: 'filtered' })
-    expect(call('pnpm test', VITEST_FAIL)).toMatchObject({ passed: false, failed: 2 })
+    expect(call('pnpm test', VITEST_FAIL, { isError: true })).toMatchObject({ passed: false, failed: 2 })
   })
 
   it('classifies the other runners', () => {
-    expect(call('pytest -k cart', '===== 4 passed, 1 failed in 2.10s =====')).toMatchObject({ category: 'test', runner: 'pytest', scope: 'filtered', failed: 1, passed: false, reportedMs: 2100 })
+    expect(call('pytest -k cart', '===== 4 passed, 1 failed in 2.10s =====', { isError: true })).toMatchObject({ category: 'test', runner: 'pytest', scope: 'filtered', failed: 1, passed: false, reportedMs: 2100 })
     expect(call('pnpm exec playwright test', 'Running 12 tests using 4 workers\n\n  12 passed (1.5m)')).toMatchObject({ category: 'e2e', runner: 'playwright', scope: 'whole', tests: 12, reportedMs: 90_000 })
     expect(call('pnpm eslint .', '✖ 3 problems (2 errors, 1 warning)', { isError: true })).toMatchObject({ category: 'lint', runner: 'eslint', failed: 2, passed: false })
     expect(call('pnpm vue-tsc --noEmit', 'Found 0 errors.')).toMatchObject({ category: 'typecheck', passed: true })
@@ -189,6 +185,52 @@ describe('verification', () => {
     expect(call('pnpm test', 'Command timed out after 2m 0.0s')).toMatchObject({ timedOut: true, passed: false })
     expect(call('git status')).toBeNull()
     expect(call('ls tests/')).toBeNull()
+  })
+
+  it("reads a lone gate's outcome only where its line shows it", () => {
+    const passed = (command: string, output = '', isError = false) => call(command, output, { isError })?.passed
+    const ECHOED = './tnt check > c.log 2>&1; echo "check $?"'
+    expect(passed(ECHOED, 'check 1')).toBe(false)
+    expect(passed(ECHOED, 'check 0')).toBe(true)
+    expect(passed('./tnt check 2>&1 | tail -5')).toBeNull()
+    // The exit another command gave says nothing of the gate, red or green.
+    expect(passed(ECHOED)).toBeNull()
+    expect(passed(`${ECHOED}; grep -c nope c.log`, 'check 0\n0', true)).toBe(true)
+    expect(passed('./tnt check > c.log; git push', '', true)).toBeNull()
+    expect(passed('pnpm install && ./tnt check', '', true)).toBeNull()
+    expect(passed('pnpm install && ./tnt check')).toBe(true)
+    expect(passed('cd /wt && FOO=1 ./tnt check > c.log 2>&1', '', true)).toBe(false)
+    expect(passed('./tnt check > c.log; rc=$?; tail -3 c.log; exit $rc', '', true)).toBe(false)
+    expect(passed('./tnt check || exit 1', '', true)).toBe(false)
+    expect(passed('[ -d node_modules ] || exit 0; ./tnt check')).toBeNull()
+    // A comment is no command, and its apostrophe opens no string.
+    expect(passed("./tnt check > c.log # don't stop; go on\necho \"check $?\"", 'check 1')).toBe(false)
+    expect(passed('./tnt check > c.log\n# the guards', '', true)).toBe(false)
+    // The harness's own first line is no echo of the gate's.
+    expect(passed('./tnt check > c.log 2>&1; echo "Exit code $?" >> c.log; grep -n error c.log', 'Exit code 1\n', true)).toBeNull()
+    // What failed is read off the output, with the exit, when the gate can have printed it.
+    expect(call('./tnt typecheck > c.log; echo "types $?"; tail old.log', 'types 2\n FAIL  tests/a.test.ts > cart')).toMatchObject({ passed: false, causes: [] })
+    expect(call(ECHOED.replace('check >', 'typecheck >') + '; cat c.log', "check 2\nsrc/a.ts(3,1): error TS2304: Cannot find name 'x'.")).toMatchObject({ passed: false, causes: [{ kind: 'type-error', id: 'TS2304' }] })
+  })
+
+  it("reads a lone gate's outcome off its own summary when no exit is its own", () => {
+    expect(call('pnpm test 2>&1 | tail -5', VITEST_FAIL)).toMatchObject({ passed: false, failed: 2, files: 3 })
+    expect(call('pnpm test > a.log 2>&1; tail -5 a.log', VITEST_OK)).toMatchObject({ passed: true, tests: 12 })
+    expect(call('pnpm test > a.log 2>&1 & wait; tail -5 a.log', VITEST_FAIL)).toMatchObject({ passed: false, failed: 2 })
+    // A check prints one for each suite: one red is enough.
+    expect(call('./tnt check | tail -30', VITEST_OK + VITEST_FAIL)).toMatchObject({ passed: false, failed: 2 })
+    // Another log's, or of a kind the gate doesn't print, is not its own.
+    expect(call('pnpm test > a.log 2>&1; echo "unit $?"; tail -5 old.log', `unit 0${VITEST_FAIL}`)).toMatchObject({ passed: true, failed: null, files: null })
+    expect(call('pnpm typecheck | tail -3; tail -5 old.log', VITEST_OK)).toMatchObject({ passed: null, files: null })
+  })
+
+  it("takes a cut call for a lone gate's timeout only when nothing after it could have been running", () => {
+    const CUT = 'Command timed out after 2m 0.0s'
+    expect(call('./tnt check > c.log; echo "check $?"', CUT, { isError: true })).toMatchObject({ passed: false, timedOut: true })
+    expect(call('./tnt check > c.log; echo "check $?"; ./deploy.sh', `check 0\n${CUT}`, { isError: true })).toMatchObject({ passed: true, timedOut: false })
+    // The harness cut what came after the gate.
+    expect(call('./tnt check > c.log; echo "check $?"; ./deploy.sh', `check 1\n${CUT}`, { isError: true })).toMatchObject({ passed: false, timedOut: false })
+    expect(call('timeout 60 ./tnt check', 'Exit code 124', { isError: true })).toMatchObject({ passed: false, timedOut: true })
   })
 
   it('never counts a commit as a run, however slow or whatever its hook printed', () => {
@@ -415,6 +457,62 @@ describe('verificationRunsOf', () => {
     expect(passed('./tnt test-unit > /tmp/u.log 2>&1; echo done', 0, VITEST_FAIL)).toBe(false)
     expect(passed('./tnt test-unit > /tmp/u.log 2>&1; echo done', 0, VITEST_OK)).toBe(true)
     expect(passed('./tnt test-unit > /tmp/u.log 2>&1', 1, VITEST_OK)).toBe(false)
+    // The exit it echoed is in the log too, and stands over the counts.
+    expect(passed('./tnt test-unit > /tmp/u.log 2>&1; echo "unit $?" >> /tmp/u.log', 0, `${VITEST_OK}unit 1`)).toBe(false)
+  })
+
+  it("never takes a wait loop's exit for the run it names", () => {
+    const passed = (output: string) => {
+      const b = new TranscriptBuilder('w5')
+        .prompt(T(0), 'Implement TICK-7')
+        .assistant(T(10), { tools: [{ id: 'w', name: 'Bash', input: { command: 'while pgrep -f bin/check >/dev/null; do sleep 5; done; tail -5 /tmp/c.log' } }] })
+        .result(T(300), 'w', output)
+      return runsOf(b).runs.map((r) => [r.rule, r.waitedMs, r.passed])
+    }
+    expect(passed('')).toEqual([['guards', 290_000, null]])
+    expect(passed('[exit 1]')).toEqual([['guards', 290_000, false]])
+    expect(passed(VITEST_OK)).toEqual([['guards', 290_000, true]])
+    expect(passed('Command timed out after 2m 0.0s')).toEqual([['guards', 290_000, null]])
+    // Its output still says how broad the run was.
+    const b = new TranscriptBuilder('w7')
+      .prompt(T(0), 'Implement TICK-7')
+      .assistant(T(10), { tools: [{ id: 'w', name: 'Bash', input: { command: 'while pgrep -f "vitest run" >/dev/null; do sleep 5; done; tail -5 a.log' } }] })
+      .result(T(300), 'w', VITEST_ONE)
+    expect(runsOf(b).runs).toMatchObject([{ scope: 'filtered', files: 1, timedOut: false }])
+  })
+
+  it('reads a lone background gate off the loops that wait on it, however many', () => {
+    const run = (command: string, ...loops: [string, string][]) => {
+      const b = new TranscriptBuilder('w8')
+        .prompt(T(0), 'Implement TICK-7')
+        .assistant(T(10), { tools: [{ id: 'g', name: 'Bash', input: { command, run_in_background: true } }] })
+        .result(T(10.2), 'g', launched('g'))
+      loops.forEach(([then, output], i) => b.assistant(T(20 + i * 20), { tools: [{ id: `r${i}`, name: 'Bash', input: { command: `until grep -q done /tmp/c.log; do sleep 5; done; ${then}` } }] }).result(T(30 + i * 20), `r${i}`, output))
+      return runsOf(b).runs[0]!
+    }
+    const LOGGED = './tnt check > /tmp/c.log 2>&1; echo "exit $?" >> /tmp/c.log'
+    // With no exit, a red summary is enough, whichever comes first and in the same log or a later look at it.
+    expect(run(LOGGED, ['cat /tmp/c.log', VITEST_OK], ['cat /tmp/c.log', VITEST_FAIL])).toMatchObject({ passed: false, failed: 2 })
+    expect(run(LOGGED, ['cat /tmp/c.log', VITEST_FAIL], ['cat /tmp/c.log', VITEST_OK])).toMatchObject({ passed: false, failed: 2 })
+    expect(run(LOGGED, ['cat /tmp/c.log', VITEST_OK + VITEST_FAIL])).toMatchObject({ passed: false, failed: 2 })
+    // The exit stands over it.
+    expect(run(LOGGED, ['cat /tmp/c.log', `${VITEST_OK}exit 1`])).toMatchObject({ passed: false })
+    expect(run(LOGGED, ['cat /tmp/c.log', `${VITEST_OK}[exit 1]`])).toMatchObject({ passed: false })
+    expect(run(LOGGED, ['cat /tmp/c.log', VITEST_OK], ['tail -1 /tmp/c.log', 'exit 1'])).toMatchObject({ passed: false })
+    // The loop was cut, not the gate.
+    expect(run(LOGGED, ['cat /tmp/c.log', 'exit 1\nCommand timed out after 2m 0.0s'])).toMatchObject({ passed: false, timedOut: false })
+    // The loop's own echo, in the same words, is not the gate's.
+    expect(run(LOGGED, ['grep FAIL /tmp/c.log; echo "exit $?"', 'exit 1'])).toMatchObject({ passed: null })
+  })
+
+  it('names what failed once, however often its log is read', () => {
+    const b = new TranscriptBuilder('w6')
+      .prompt(T(0), 'Implement TICK-7')
+      .assistant(T(10), { tools: [{ id: 'g', name: 'Bash', input: { command: './tnt typecheck > /tmp/t.log 2>&1; echo "types $?" >> /tmp/t.log', run_in_background: true } }] })
+      .result(T(10.2), 'g', launched('g'))
+    for (const [i, id] of ['r1', 'r2'].entries())
+      b.assistant(T(20 + i * 20), { tools: [{ id, name: 'Bash', input: { command: 'until grep -q types /tmp/t.log; do sleep 5; done; cat /tmp/t.log' } }] }).result(T(30 + i * 20), id, "a.ts(3,1): error TS2304: Cannot find name 'x'.\nb.ts(3,1): error TS2304: Cannot find name 'x'.\ntypes 2")
+    expect(runsOf(b).runs.map((r) => [r.passed, r.causes?.map((c) => [c.id, c.file])])).toEqual([[false, [['TS2304', 'a.ts'], ['TS2304', 'b.ts']]]])
   })
 
   it('ends a background run the session stopped itself, and never counts a wait inside its time twice', () => {

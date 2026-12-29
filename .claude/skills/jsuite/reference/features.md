@@ -465,8 +465,9 @@ nothing; `POST /api/analytics/backfill` matches older transcripts to tickets
 and measures the stored sessions again with today's rules.
 The verification figures link to Gate health, which reads the same runs per gate.
 A command that runs several gates counts as a run of each: they share its time
-evenly (`share` on the run), and one whose own exit or summary the command never
-printed has no outcome. `./tnt check > c.log 2>&1; echo "check $?"` shows it.
+evenly (`share` on the run). A run, of one gate or several, whose own exit or
+summary the command never showed has no outcome: `./tnt check | tail -5` exits
+with the tail's. `./tnt check > c.log 2>&1; echo "check $?"` shows it.
 
 ## Gate health
 

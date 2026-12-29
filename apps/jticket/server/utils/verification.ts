@@ -22,8 +22,12 @@
 //
 // A line that runs several gates (`./tnt test-unit > a.log; ./tnt check`) is
 // one run per gate. The transcript times the call, not its parts, so they
-// share its time evenly and say so (`share`); each has an outcome only where
-// the line shows it (`readOutcomes`).
+// share its time evenly and say so (`share`).
+//
+// A gate, alone on its line or not, has an outcome only where the line shows
+// it (`readOutcomes`): the exit it echoes (`echo "check $?"`), the line's own
+// exit when that is the gate's, or the runner's summary. After `./tnt check >
+// c.log; echo done` or `./tnt check | tail`, the exit is the echo's, or the tail's.
 //
 // A codebase's runner wrapper (`./tnt check`, `tnt test-be`, `./jsuite x`)
 // runs `bin/<name>`, so it is matched as that script too.
@@ -64,7 +68,7 @@ export interface VerificationRun {
   runner: string
   scope: VerificationScope
   command: string
-  /** From the exit (is_error) and the runner summary; null when neither said. */
+  /** The gate's own exit, else its runner's summary; null when the line showed neither (`readOutcomes`). */
   passed: boolean | null
   timedOut: boolean
   background: boolean
@@ -145,18 +149,10 @@ export function namesTarget(ranText: string): boolean {
 
 /** The harness cut the call short. */
 const CALL_TIMED_OUT = /Command timed out after/
-const TIMEOUT_TEXT = /Command timed out after|\btimed out\b.*\b(after|ms|s)\b|exit code 124\b/i
-
-/** Strip `cd x && ` / `cd x; ` prefixes and env assignments so rules see the verb. */
-export function commandVerb(command: string): string {
-  let c = command.trim()
-  for (;;) {
-    const m = /^(?:cd\s+\S+\s*(?:&&|;)\s*|[A-Z_][A-Z0-9_]*=\S+\s+)/.exec(c)
-    if (!m) break
-    c = c.slice(m[0].length)
-  }
-  return c
-}
+/** What a gate printed says it ran out of time; the harness's own line is about the call. */
+const saysTimedOut = (output: string) => /\btimed out\b.*\b(after|ms|s)\b|exit code 124\b/i.test(output.replace(/Command timed out after[^\n]*/g, ''))
+/** What the harness puts before the output of a call that failed. */
+const CALL_EXIT = /^Exit code (\d+)(?:\n|$)/
 
 export interface CompiledRule {
   rule: VerificationRule
@@ -465,6 +461,8 @@ interface Launch {
   runs: VerificationRun[]
   /** The files each gate writes its output to, in the same order. */
   files: string[][]
+  /** The runs whose own exit is known: it stands over any summary. */
+  exits: Set<VerificationRun>
 }
 
 function launchOf(call: TranscriptToolCall, compiled: CompiledRule[]): Launch | null {
@@ -475,20 +473,18 @@ function launchOf(call: TranscriptToolCall, compiled: CompiledRule[]): Launch | 
   const gates = gatesOf(parts, compiled)
   if (!gates.length) return null
   const files = filesOf(parts, gates)
-  if (gates.length === 1) return { call, parts, gates, files, runs: [runOf(call, command, gates[0]!.rule, gates[0]!.inv)] }
-
   // The call's result is the whole line's, so each run starts from the command alone…
-  const silent = { ...call, resultText: '', resultAt: '', isError: false, exitCode: null }
   const runs = gates.map((g, i) => {
     // Gates inside one `sh -c "…"` share a part: there the command is the gate's own.
     const alone = gates.filter((x) => x.part === g.part).length === 1
-    return { ...runOf(silent, command, g.rule, alone ? g.inv : { ...g.inv, segment: g.inv.text }), share: { n: i + 1, of: gates.length } }
+    const run = runOf(call, command, g.rule, alone ? g.inv : { ...g.inv, segment: g.inv.text })
+    return gates.length > 1 ? { ...run, share: { n: i + 1, of: gates.length } } : run
   })
-  const launch = { call, parts, gates, files, runs }
-  shareTime(launch, call.durationMs)
+  const launch: Launch = { call, parts, gates, files, runs, exits: new Set() }
+  if (runs.length > 1) shareTime(launch, call.durationMs)
   // …and takes from the output and the exit what is shown to be its own.
-  const code = call.background ? (call.exitCode ?? null) : CALL_TIMED_OUT.test(call.resultText) ? 'cut' : call.resultAt ? Number(call.isError) : null
-  readOutcomes(launch, call.resultText, code, printedBy(parts, gates, files))
+  const code = call.background ? (call.exitCode ?? null) : CALL_TIMED_OUT.test(call.resultText) ? 'cut' : !call.resultAt ? null : call.isError ? Number(CALL_EXIT.exec(call.resultText)?.[1] ?? 1) : 0
+  readOutcomes(launch, call.resultText.replace(CALL_EXIT, ''), code, printedBy(parts, gates, files))
   return launch
 }
 
@@ -501,27 +497,9 @@ function shareTime({ call, runs }: Launch, total: number | null) {
   })
 }
 
-function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule, ran: Invocation | null): VerificationRun {
-  const output = call.resultText
-  const timedOut = TIMEOUT_TEXT.test(output)
-  const ranText = ran?.text ?? commandVerb(command)
-  const summary = parseRunnerOutput(output)
-  const runner = summary.runner || runnerFromCommand(ranText) || runnerFromCommand(ran?.script ?? '')
-  const errored = call.isError || /\b(FAIL|failed)\b/.test(summary.statusLine ?? '')
-  let passed: boolean | null = null
-  // A background run's exit is its notice's: the launch returning says nothing. Its
-  // output is in a file, so an exit another command of the line gave leaves it unknown.
-  const exitedRed = call.isError || !!call.exitCode
-  if (summary.failed !== null) passed = summary.failed === 0 && !exitedRed
-  else if (call.background) passed = typeof call.exitCode === 'number' && exitIsRunsOwn(command, ran?.segment ?? '') ? !exitedRed : null
-  else if (call.resultAt) passed = !exitedRed && !timedOut
-  if (timedOut) passed = false
-
-  let scope: VerificationScope = FILTER_FLAGS.test(ranText) || PATH_ARG.test(ranText) || namesTarget(ranText) ? 'filtered' : 'whole'
-  // The output outranks the command: a "whole" run that touched one file was filtered.
-  if (scope === 'whole' && ranOneFile(rule.category, summary)) scope = 'filtered'
-
-  const finalPassed = errored && passed === null ? false : passed
+/** A gate's run as its command tells it: what came of it is for `readOutcomes` to say. */
+function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule, ran: Invocation): VerificationRun {
+  const runner = runnerFromCommand(ran.text) || runnerFromCommand(ran.script)
   return {
     toolUseId: call.id,
     at: call.at,
@@ -529,36 +507,24 @@ function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule
     category: rule.category,
     rule: rule.id,
     runner,
-    scope,
+    scope: FILTER_FLAGS.test(ran.text) || PATH_ARG.test(ran.text) || namesTarget(ran.text) ? 'filtered' : 'whole',
     // The segment that ran it, not the cd/env/heredoc chain around it.
-    command: focusCommand(ran?.segment ?? command, runner) || command.slice(0, 300),
-    passed: finalPassed,
-    timedOut,
+    command: focusCommand(ran.segment, runner) || command.slice(0, 300),
+    passed: null,
+    timedOut: false,
     background: call.background,
-    reportedMs: summary.durationMs,
-    files: summary.files,
-    tests: summary.tests,
-    failed: summary.failed,
+    reportedMs: null,
+    files: null,
+    tests: null,
+    failed: null,
     waitedMs: 0,
-    causes: finalPassed === false ? gateCausesOf(output) : [],
+    causes: [],
   }
 }
 
 const ranOneFile = (category: VerificationCategory, summary: RunnerSummary) => summary.files !== null && summary.files <= 1 && (category === 'test' || category === 'e2e')
 
-/**
- * Whether a line's exit is its run's: nothing after the run but `&&`, or the
- * line hands it on (`rc=$?; …; exit $rc`). After `./tnt check > log; echo
- * "exit $?"` or `./tnt check | tail`, the exit is the echo's, or the tail's.
- */
-function exitIsRunsOwn(command: string, segment: string): boolean {
-  const parts = splitShell(command)
-  if (/^exit\s+"?\$/.test(parts.at(-1)?.text ?? '')) return true
-  const at = parts.findLastIndex((p) => p.text === segment)
-  return parts.slice(Math.max(at, 0), -1).every((p) => p.then === '&&')
-}
-
-// ── What a line of several gates shows of each ──────────────────────────────
+// ── What a line shows of its gates ──────────────────────────────────────────
 
 /** Whose exit a status (`$?`) is: 0 says every gate in it passed; anything else that one failed — its one gate, when nothing else in the chain could have (`clean`). */
 interface Exit {
@@ -593,6 +559,8 @@ function traceExits(parts: ShellPart[], gates: Gate[]): { echoed: EchoedExit[]; 
   let job = UNKNOWN_EXIT
   /** The line may end before its last command: an `exit` on the way, or `set -e`. */
   let mayStop = false
+  /** …with a green exit, whatever its gates did. */
+  let mayStopGreen = false
   let prev = ''
   // What the chain before a pipeline already holds.
   let base = NO_GATE
@@ -636,6 +604,7 @@ function traceExits(parts: ShellPart[], gates: Gate[]): { echoed: EchoedExit[]; 
     } else if (first === 'exit') {
       own = words[1] ? valueOf(unquote(words[1])) ?? UNKNOWN_EXIT : status
       if (part < parts.length - 1) mayStop = true
+      if (part < parts.length - 1 && words[1] === '0') mayStopGreen = true
     } else if (first === 'set') {
       if (/^-\w*e/.test(words[1] ?? '')) mayStop = true
       own = NO_GATE
@@ -646,14 +615,16 @@ function traceExits(parts: ShellPart[], gates: Gate[]): { echoed: EchoedExit[]; 
 
     if (prev !== '|') base = prev === '&&' ? status : NO_GATE
     if (then !== '|') {
-      let held = prev === '||' ? UNKNOWN_EXIT : { gates: [...base.gates, ...own.gates], clean: base.clean && own.clean }
+      // `gate || exit 1` hands the gate's exit on, red or green.
+      const handsOn = prev === '||' && first === 'exit' && /^[1-9]\d*$/.test(words[1] ?? '')
+      let held = handsOn ? status : prev === '||' ? UNKNOWN_EXIT : { gates: [...base.gates, ...own.gates], clean: base.clean && own.clean }
       for (let i = opens; i < closes; i++) if (groups.pop()) held = UNKNOWN_EXIT
       if (then === '&') job = held
       status = then === '&' ? NO_GATE : held
     }
     prev = then
   })
-  return { echoed, last: mayStop ? { ...status, clean: false } : status }
+  return { echoed, last: mayStopGreen ? UNKNOWN_EXIT : mayStop ? { ...status, clean: false } : status }
 }
 
 /** Whose exit a command that runs gates has: its one gate's, or for `sh -c "…"` that of the string's last command. */
@@ -716,25 +687,36 @@ const PRINTED_BY: Record<'tests' | 'lint' | 'types', VerificationCategory[]> = {
 const CAUSE_OF = { 'test-file': 'tests', 'lint-rule': 'lint', 'type-error': 'types' } as const
 
 /**
- * Fill in what some output shows of the runs of a several-gate line: the exits
- * it echoes (`echo "unit $?"`), the line's own exit (`code`; null = unknown),
- * and runners' summaries, when there is one for each time a gate that prints
- * that kind was printed (`printed`, in order). A run none of it speaks for
+ * Fill in what some output shows of a line's runs: the exits it echoes
+ * (`echo "unit $?"`), the line's own exit where that is a gate's (`code`;
+ * null = unknown), and runners' summaries (`printed`: the gates whose output
+ * is in it, in order). With several gates, summaries count when there is one
+ * for each time a gate that prints that kind was printed; a line's only gate
+ * printed them all. `readBy` is the wait loop's line when the output is a
+ * loop's: what that one echoes is not the gate's. A run none of it speaks for
  * keeps `passed: null`.
  */
-function readOutcomes({ parts, gates, runs }: Launch, output: string, code: number | 'cut' | null, printed: number[]) {
+function readOutcomes(launch: Launch, output: string, code: number | 'cut' | null, printed: number[], readBy: ShellPart[] = []) {
+  const { parts, gates, runs, exits } = launch
   const settle = (exit: Exit, status: number) => {
-    if (status === 0) for (const g of exit.gates) runs[g]!.passed ??= true
-    else if (exit.clean && exit.gates.length === 1) {
+    if (status === 0) {
+      for (const run of exit.gates.map((g) => runs[g]!)) {
+        if (!exits.has(run)) run.passed = true
+        exits.add(run)
+      }
+    } else if (exit.clean && exit.gates.length === 1) {
       const run = runs[exit.gates[0]!]!
       run.passed = false
+      exits.add(run)
       if (status === 124) run.timedOut = true
     }
   }
   const { echoed, last } = traceExits(parts, gates)
   const sideBySide = parts.some((p) => p.then === '&')
   const repeats = parts.some((p) => /^(?:for|while|until)\s|^[\w-]+\s*\(\)/.test(p.text))
+  const foreign = new Set(traceExits(readBy, []).echoed.map((e) => e.pattern))
   for (const pattern of new Set(echoed.map((e) => e.pattern))) {
+    if (foreign.has(pattern)) continue
     const echoes = echoed.filter((e) => e.pattern === pattern)
     const shown = [...output.matchAll(new RegExp(`^${pattern}[ \\t]*$`, 'gm'))]
     // One echo in a loop prints a line each time round. Otherwise, with a line more or less, or jobs that say the same, they can't be told apart.
@@ -750,17 +732,43 @@ function readOutcomes({ parts, gates, runs }: Launch, output: string, code: numb
     if (lastToRun && runs.every((r) => (r === cut) === (r.passed === null))) Object.assign(cut, { passed: false, timedOut: true })
   } else if (code !== null) settle(last, code)
 
-  const summaries = runnerSummaries(output)
-  for (const [kind, categories] of Object.entries(PRINTED_BY)) {
-    const found = summaries.filter((x) => x.kind === kind)
-    const printers = printed.map((i) => runs[i]!).filter((r) => categories.includes(r.category))
-    // A check may run several suites, or none: with another gate's beside it, its summaries can't be told from that one's.
-    if (found.length !== printers.length || (new Set(printers).size > 1 && printers.some((r) => r.category === 'guards'))) continue
-    printers.forEach((run, i) => takeSummary(run, found[i]!.summary))
+  if (runs.length === 1) {
+    if (printed.length) readOwnOutput(launch, runs[0]!, output)
+  } else {
+    const summaries = runnerSummaries(output)
+    for (const [kind, categories] of Object.entries(PRINTED_BY)) {
+      const found = summaries.filter((x) => x.kind === kind)
+      const printers = printed.map((i) => runs[i]!).filter((r) => categories.includes(r.category))
+      // A check may run several suites, or none: with another gate's beside it, its summaries can't be told from that one's.
+      if (found.length !== printers.length || (new Set(printers).size > 1 && printers.some((r) => r.category === 'guards'))) continue
+      printers.forEach((run, i) => takeSummary(run, found[i]!.summary, exits.has(run)))
+    }
   }
+  takeCauses(runs, output)
+}
+
+/** Fill in what an output that is one gate's alone says of it: the exit its log ends on (`[exit 1]`), and its summaries. */
+function readOwnOutput({ exits }: Launch, run: VerificationRun, output: string) {
+  const marked = [...output.matchAll(/\[exit (\d+)\]/g)].at(-1)
+  if (marked && !exits.has(run)) {
+    run.passed = marked[1] === '0'
+    exits.add(run)
+  }
+  // A check prints one for each suite it runs, and one red is enough.
+  const own = runnerSummaries(output).filter((x) => PRINTED_BY[x.kind].includes(run.category))
+  const shown = own.find((x) => x.summary.failed) ?? own.find((x) => x.kind === 'tests') ?? own[0]
+  if (shown) takeSummary(run, shown.summary, exits.has(run))
+  if (run.passed === false && saysTimedOut(output)) run.timedOut = true
+}
+
+/** Give what an output says failed to the one red gate that can have printed it. */
+function takeCauses(runs: VerificationRun[], output: string) {
   for (const cause of gateCausesOf(output)) {
     const suspects = runs.filter((r) => r.passed !== true && PRINTED_BY[CAUSE_OF[cause.kind]].includes(r.category))
-    if (suspects.length === 1 && suspects[0]!.passed === false) (suspects[0]!.causes ??= []).push(cause)
+    if (suspects.length !== 1 || suspects[0]!.passed !== false) continue
+    // The same log may be read more than once.
+    const causes = (suspects[0]!.causes ??= [])
+    if (!causes.some((c) => c.kind === cause.kind && c.id === cause.id && c.file === cause.file)) causes.push(cause)
   }
 }
 
@@ -770,10 +778,10 @@ const SILENT_READERS = /^(?:(?:do|then|else)\s+|[{(]\s*)*(?:echo|printf|tee|rm|t
 /**
  * Which gates' output a line prints, in order, by index: each gate that
  * doesn't send it to a file, and each gate's log where a later command reads
- * it. [] when jobs run side by side, whose output comes in any order.
+ * it. [] when several run side by side, whose output comes in any order.
  */
 function printedBy(parts: ShellPart[], gates: Gate[], files: string[][]): number[] {
-  if (parts.some((p) => p.then === '&')) return []
+  if (files.length > 1 && parts.some((p) => p.then === '&')) return []
   return parts.flatMap(({ text, then }, part) => {
     const mine = gates.flatMap((g, i) => (g.part === part ? [i] : []))
     if (mine.length) return mine.filter(() => !shellWords(text).some((w) => /^[1&]?>>?(?!&)/.test(w)) && !(then === '|' && /^tee\s[^|]*>/.test(parts[part + 1]?.text ?? '')))
@@ -783,15 +791,16 @@ function printedBy(parts: ShellPart[], gates: Gate[], files: string[][]): number
   })
 }
 
-/** A run's own summary. Its exit stands where the two differ; a red summary under a green exit is somebody else's. */
-function takeSummary(run: VerificationRun, summary: RunnerSummary) {
-  if (run.passed === true && summary.failed) return
+/** A run's own summary. Its exit stands where it is known, and a red summary under a green one is somebody else's; with no exit, one red summary is enough. */
+function takeSummary(run: VerificationRun, summary: RunnerSummary, exitKnown: boolean) {
+  if (summary.failed ? exitKnown && run.passed : run.failed) return
   run.runner = summary.runner || run.runner
   run.files = summary.files
   run.tests = summary.tests
   run.failed = summary.failed
   run.reportedMs = summary.durationMs
-  if (summary.failed !== null) run.passed ??= summary.failed === 0
+  if (summary.failed !== null && !exitKnown) run.passed = summary.failed === 0
+  // The output outranks the command: a "whole" run that touched one file was filtered.
   if (run.scope === 'whole' && ranOneFile(run.category, summary)) run.scope = 'filtered'
 }
 
@@ -910,16 +919,24 @@ export function verificationRunsOf(calls: TranscriptToolCall[], compiled = compi
       // A background run's time already spans the wait, up to its notice; without one it ran at least until the loop let go.
       if (!target.background) target.wallMs = (target.wallMs ?? 0) + w
       else if (!several || launch.call.durationMs === null) shareTime(launch, Math.max(spanOf(launch), Date.parse(call.resultAt) - Date.parse(launch.call.at) || 0))
-      // The call's own output holds what its line printed; otherwise it is the logs the loop's line reads.
-      if (several) readOutcomes(launch, call.resultText, null, polled && files.includes(polled.task) ? printedBy(launch.parts, launch.gates, launch.files) : printedBy(splitShell(command), [], launch.files))
-      if (!several || (read.length === 1 && target.passed === null)) absorbOutput(target, call)
+      const loop = splitShell(command)
+      // The call's own output holds what its line printed; otherwise it is the logs the loop's line reads. A line's only gate wrote whatever the loop shows of it.
+      const printed = !several ? [0] : polled && files.includes(polled.task) ? printedBy(launch.parts, launch.gates, launch.files) : printedBy(loop, [], launch.files)
+      readOutcomes(launch, call.resultText, null, printed, loop)
+      if (several && read.length === 1 && target.passed === null) {
+        readOwnOutput(launch, target, call.resultText)
+        takeCauses(launch.runs, call.resultText)
+      }
       folded.add(call.id)
       byCall.set(call.id, [target])
     } else if (named) {
       const run = runOf(call, named.inv.text, named.rule, named.inv)
       run.waitedMs = call.durationMs ?? 0
+      const launch: Launch = { call, parts: [], gates: [], files: [], runs: [run], exits: new Set() }
+      // The loop's exit, and its timeout, are its own.
+      readOutcomes(launch, call.resultText, null, [0])
       runs.push(run)
-      launches.push({ launch: { call, parts: [], gates: [], files: [], runs: [run] }, task: '' })
+      launches.push({ launch, task: '' })
       folded.add(call.id)
       byCall.set(call.id, [run])
     }
@@ -930,32 +947,12 @@ export function verificationRunsOf(calls: TranscriptToolCall[], compiled = compi
 /** The time a launch's runs have between them so far. */
 const spanOf = ({ runs }: Launch) => runs.reduce((n, r) => n + (r.wallMs ?? 0), 0)
 
-/** A wait loop that tails the log hands back the runner's summary the backgrounded launch never saw. */
-function absorbOutput(run: VerificationRun, loop: TranscriptToolCall) {
-  const summary = parseRunnerOutput(loop.resultText)
-  if (summary.runner && !run.runner) run.runner = summary.runner
-  if (run.files === null) run.files = summary.files
-  if (run.tests === null) run.tests = summary.tests
-  if (run.reportedMs === null) run.reportedMs = summary.durationMs
-  if (summary.failed !== null) {
-    run.failed = summary.failed
-    // A red exit stands, whatever the counts say (a runner's own error fails no test).
-    run.passed = summary.failed === 0 && !(run.background && run.passed === false)
-  } else if (run.passed === null && /\[exit (\d+)\]/.test(loop.resultText)) {
-    run.passed = /\[exit 0\]/.test(loop.resultText)
-  }
-  if (TIMEOUT_TEXT.test(loop.resultText)) run.timedOut = true
-  // The causes are in the output the loop tailed, not the launch's.
-  if (run.passed === false && !run.causes?.length) run.causes = gateCausesOf(loop.resultText)
-}
-
 interface RunnerSummary {
   runner: string
   files: number | null
   tests: number | null
   failed: number | null
   durationMs: number | null
-  statusLine: string | null
 }
 
 const toMs = (v: string, unit: string) => {
@@ -966,7 +963,7 @@ const toMs = (v: string, unit: string) => {
 
 /** Pull counts and duration out of a runner's summary. Vitest, Jest, pytest, Playwright, ESLint, tsc. */
 export function parseRunnerOutput(out: string): RunnerSummary {
-  const none: RunnerSummary = { runner: '', files: null, tests: null, failed: null, durationMs: null, statusLine: null }
+  const none: RunnerSummary = { runner: '', files: null, tests: null, failed: null, durationMs: null }
   if (!out) return none
   // Vitest:  Test Files  1 failed | 3 passed (4)   /   Tests  12 passed (12)   /   Duration  1.23s
   let m = /Test Files\s+([^\n(]*)\((\d+)\)/.exec(out)
@@ -982,7 +979,6 @@ export function parseRunnerOutput(out: string): RunnerSummary {
       tests: tm ? parseInt(tm[2]!, 10) : null,
       failed: failedTests ? parseInt(failedTests[1]!, 10) : failedFiles ? parseInt(failedFiles[1]!, 10) : 0,
       durationMs: dm ? toMs(dm[1]!, dm[2]!) : null,
-      statusLine: m[0],
     }
   }
   // Jest:  Test Suites: 1 failed, 3 passed, 4 total   /   Tests: … total   /   Time: 1.2 s
@@ -991,14 +987,14 @@ export function parseRunnerOutput(out: string): RunnerSummary {
     const tm = /Tests:\s*([^\n]*?)(\d+) total/.exec(out)
     const f = tm ? /(\d+) failed/.exec(tm[1]!) : /(\d+) failed/.exec(m[1]!)
     const dm = /Time:\s*([\d.]+)\s*(ms|s|m)\b/.exec(out)
-    return { runner: 'jest', files: parseInt(m[2]!, 10), tests: tm ? parseInt(tm[2]!, 10) : null, failed: f ? parseInt(f[1]!, 10) : 0, durationMs: dm ? toMs(dm[1]!, dm[2]!) : null, statusLine: m[0] }
+    return { runner: 'jest', files: parseInt(m[2]!, 10), tests: tm ? parseInt(tm[2]!, 10) : null, failed: f ? parseInt(f[1]!, 10) : 0, durationMs: dm ? toMs(dm[1]!, dm[2]!) : null }
   }
   // Playwright:  12 passed (1.2m)   /   2 failed
   m = /(\d+) passed \(([\d.]+)(ms|s|m)\)/.exec(out)
   if (m && /playwright|spec\.ts|Running \d+ tests? using/i.test(out)) {
     const f = /(\d+) failed/.exec(out)
     const total = parseInt(m[1]!, 10) + (f ? parseInt(f[1]!, 10) : 0)
-    return { runner: 'playwright', files: null, tests: total, failed: f ? parseInt(f[1]!, 10) : 0, durationMs: toMs(m[2]!, m[3]!), statusLine: m[0] }
+    return { runner: 'playwright', files: null, tests: total, failed: f ? parseInt(f[1]!, 10) : 0, durationMs: toMs(m[2]!, m[3]!) }
   }
   // pytest:  === 12 passed, 1 failed in 1.23s ===   /   collected 13 items
   m = /=+\s*([^\n=]*?\b(?:passed|failed|error|errors)\b[^\n=]*?)\s+in\s+([\d.]+)s/.exec(out)
@@ -1008,14 +1004,14 @@ export function parseRunnerOutput(out: string): RunnerSummary {
     const errors = /(\d+) errors?/.exec(m[1]!)
     const collected = /collected (\d+) items?/.exec(out)
     const tests = collected ? parseInt(collected[1]!, 10) : (passed ? parseInt(passed[1]!, 10) : 0) + (failed ? parseInt(failed[1]!, 10) : 0)
-    return { runner: 'pytest', files: null, tests, failed: (failed ? parseInt(failed[1]!, 10) : 0) + (errors ? parseInt(errors[1]!, 10) : 0), durationMs: toMs(m[2]!, 's'), statusLine: m[0] }
+    return { runner: 'pytest', files: null, tests, failed: (failed ? parseInt(failed[1]!, 10) : 0) + (errors ? parseInt(errors[1]!, 10) : 0), durationMs: toMs(m[2]!, 's') }
   }
   // ESLint:  ✖ 3 problems (2 errors, 1 warning)
   m = /✖ (\d+) problems? \((\d+) errors?/.exec(out)
-  if (m) return { runner: 'eslint', files: null, tests: null, failed: parseInt(m[2]!, 10), durationMs: null, statusLine: m[0] }
+  if (m) return { runner: 'eslint', files: null, tests: null, failed: parseInt(m[2]!, 10), durationMs: null }
   // tsc:  Found 2 errors.
   m = /Found (\d+) errors?/.exec(out)
-  if (m) return { runner: 'tsc', files: null, tests: null, failed: parseInt(m[1]!, 10), durationMs: null, statusLine: m[0] }
+  if (m) return { runner: 'tsc', files: null, tests: null, failed: parseInt(m[1]!, 10), durationMs: null }
   return none
 }
 
@@ -1047,7 +1043,7 @@ function runnerFromCommand(verb: string): string {
   return script ? script[1]! : ''
 }
 
-/** Split a shell line at `&&`, `||`, `;`, `|`, `&` and newlines outside quotes (a `;` inside a sed script or a `-c "…"` string stays put). */
+/** Split a shell line at `&&`, `||`, `;`, `|`, `&` and newlines outside quotes, leaving comments out (a `;` inside a sed script or a `-c "…"` string stays put). */
 export function shellSegments(command: string): string[] {
   return splitShell(command).map((p) => p.text)
 }
@@ -1080,6 +1076,9 @@ function splitShell(command: string): ShellPart[] {
       cur += ch
     } else if (ch === '\\') {
       cur += ch + (command[++i] ?? '')
+    } else if (ch === '#' && /^$|\s$/.test(cur)) {
+      // A comment, to the end of its line: no command, and an apostrophe in it opens no string.
+      while (i + 1 < command.length && command[i + 1] !== '\n') i++
     } else if ((ch === '&' || ch === '|') && command[i + 1] === ch) {
       out.push({ text: cur, then: ch + ch })
       cur = ''

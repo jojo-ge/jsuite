@@ -1318,8 +1318,9 @@ a dismissed one gains sightings and stays dismissed. **Load reading**
   verification rules decide the gate); a whole or filtered run is the
   classifier's word. One command that runs several gates is a run per gate:
   `shared: true`, `wallMs` an even share of the command's time (left out of
-  `medianMs` and `p90Ms`), `outcome: unknown` unless the line shows that
-  gate's own exit or summary. **Wasted**: the same command again after a pass with
+  `medianMs` and `p90Ms`). Any run is `outcome: unknown` unless the line shows
+  that gate's own exit (`…; echo "check $?"`, or the line's when it is the
+  gate's) or summary: `./tnt check | tail` exits with the tail's. **Wasted**: the same command again after a pass with
   no edit between, or a whole test/e2e suite in an auto run's ticket
   session the codebase doesn't require (`requiredInAuto`) — never a rerun
   after a failure. **Late catches**: merge sweeps
