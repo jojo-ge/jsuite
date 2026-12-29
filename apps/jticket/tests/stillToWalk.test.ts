@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Graph } from '../app/utils/graphs'
 import { editPrBodyArgs, rollupPrListArgs } from '../app/utils/stacking'
 import { coerceShipped } from '../app/utils/autoLoop'
-import { hitlOpenLabel, openHitlTickets, stillToWalk, stillToWalkSection, withStillToWalk } from '../app/utils/stillToWalk'
+import { endedWithText, hitlOpenLabel, openHitlTickets, stillToWalk, stillToWalkSection, withStillToWalk } from '../app/utils/stillToWalk'
 import { isReadOnlyCommand } from '../server/utils/sandboxRules'
 import type { Project, Store, Ticket } from '../server/utils/store'
 
@@ -44,6 +44,27 @@ describe('stillToWalk — the build\'s page', () => {
     expect(stillToWalk(build({ enabled: false, shipped: null }), TICKETS)).toEqual([])
     expect(stillToWalk(build(null), TICKETS)).toEqual([])
     expect(stillToWalk(build({ enabled: false, shipped: { ok: true } }, 'prreview'), TICKETS)).toEqual([])
+  })
+})
+
+describe('endedWithText — the strip once the run has ended (TICK-2145)', () => {
+  const note = ticket('TICK-6', { labels: ['hitl', 'review:advisory'] })
+  it('names what was left for you, never an advisory note beside it', () => {
+    const { work, report } = endedWithText(['TICK-9'], [note, ticket('TICK-9')], false)
+    expect(work).toBe('AFK')
+    expect(report).toBe(' TICK-9 (HITL) was left open for you, so there is no outcome report.')
+    expect(endedWithText(['TICK-9', 'TICK-10'], [], true).report).toBe(' TICK-9, TICK-10 (HITL) were left open for you.')
+  })
+  it('with only an advisory note open, gives it as why there is no outcome report, not as left for you', () => {
+    const { work, report } = endedWithText([], [note, ticket('TICK-3', { status: 'done' })], false)
+    expect(work).toBe('AFK')
+    expect(report).toBe(' There is no outcome report: it is written once every ticket is finished, and TICK-6 (advisory) is still open.')
+    expect(endedWithText([], [note], true)).toEqual({ work: 'AFK', report: '' })
+  })
+  it('with nothing open, says only that no report was recorded', () => {
+    const done = [ticket('TICK-6', { labels: ['hitl', 'review:advisory'], status: 'done' })]
+    expect(endedWithText([], done, false)).toEqual({ work: 'open', report: ' No outcome report was recorded.' })
+    expect(endedWithText([], done, true)).toEqual({ work: 'open', report: '' })
   })
 })
 

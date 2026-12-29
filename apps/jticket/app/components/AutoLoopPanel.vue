@@ -12,6 +12,7 @@ import { outcomeDocOf } from '~/utils/graphs'
 import { holdTickets } from '~/utils/hitlHold'
 import { PLAN_MODELS, PLAN_STEP_LABELS, runnerLabel, soloTickets, stepShape } from '~/utils/runPlan'
 import { asideView, pastLastStepText } from '~/utils/setAside'
+import { endedWithText } from '~/utils/stillToWalk'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()
 const { prs, docs, tickets: allTickets } = useTracker()
@@ -289,11 +290,10 @@ const endedText = computed(() => {
   if (!e) return ''
   const when = localStamp(e.at)
   // It went past the human's tickets nothing waits behind: with one open when it came to end, no outcome report is written.
-  const left = e.hitl ?? []
-  const report = left.length ? ` ${left.join(', ')} (HITL) ${left.length === 1 ? 'was' : 'were'} left open for you${outcomeDoc.value ? '' : ', so there is no outcome report'}.` : outcomeDoc.value ? '' : ' No outcome report was recorded.'
+  const { work, report } = endedWithText(e.hitl ?? [], props.tickets, !!outcomeDoc.value)
   // A run that ended on its final review may leave findings for the human open.
   if (e.reason === 'complete' && auto.value?.history.at(-1)?.final) return `Auto mode finished — the build's final review ran, and what it could fix is merged (${when}).${report}`
-  if (e.reason === 'complete') return `Auto mode finished — no ${left.length ? 'AFK' : 'open'} work left (${when}).${report}`
+  if (e.reason === 'complete') return `Auto mode finished — no ${work} work left (${when}).${report}`
   if (e.reason === 'stopped') return `Auto mode stopped at the end of a ${auto.value?.history.at(-1)?.plan ? 'plan step' : 'loop'}, as asked (${when}).`
   if (e.reason === 'plan-finished') return `The run plan finished (${when}) — open tickets remain; plan the next run in the Run setup tab.`
   return `Auto mode was turned off (${when}).`

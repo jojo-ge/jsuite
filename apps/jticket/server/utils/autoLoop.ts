@@ -80,7 +80,6 @@ import {
   type HerdrPaneSeen,
   type RunEndReason,
   isTicketFinished,
-  byTicketKey,
   PAUSE_DETAIL_MAX,
   adoptQueueSession,
   queueByHand,
@@ -97,6 +96,7 @@ import {
 } from '../../app/utils/autoLoop'
 import { openBlockerKeys } from '../../app/utils/hitlHold'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
+import { openHitlTickets } from '../../app/utils/stillToWalk'
 import { isReproduction } from '../../app/utils/deploys'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
 import { dropRefusedSlot } from './graphLease'
@@ -781,17 +781,17 @@ async function endRun(projectId: string, reason: Exclude<RunEndReason, 'turned-o
   updateAuto(projectId, (auto, store, project) => {
     if (!auto.enabled) return false
     panes = orchestratorPanes(auto)
-    Object.assign(auto, next(auto, at), { enabled: false, ended: { reason, at, hitl: openHitlTickets(store, project) }, shipped })
+    Object.assign(auto, next(auto, at), { enabled: false, ended: { reason, at, hitl: hitlLeftOpen(store, project) }, shipped })
   })
   return closeOrchestratorPanes(panes)
 }
 
-/** The project's HITL tickets still open, by key — what a run that ends leaves for the human (the journal's `run-ended` names them). */
-function openHitlTickets(store: Store, project: Project): string[] {
-  return store.tickets
-    .filter((t) => t.projectId === project.id && !isTicketFinished(t) && waitsOnHuman(project.mode, t))
-    .map((t) => t.key)
-    .sort(byTicketKey)
+/**
+ * What a run that ends leaves for the human, by key (the strip and the journal's `run-ended` name them): the
+ * project's open HITL tickets by the Still to walk box's own rule, so a review's advisory notes are left out.
+ */
+function hitlLeftOpen(store: Store, project: Project): string[] {
+  return openHitlTickets(project.mode, store.tickets.filter((t) => t.projectId === project.id)).map((t) => t.key)
 }
 
 function loopSessionMeta(auto: AutoLoop): SessionMeta {
@@ -2401,7 +2401,7 @@ export function setAutoMode(
     // no loop to answer to they'd keep a Fable session going for nothing.
     void closeOrchestratorPanes(orchestratorPanes(auto))
     dropRefusedSlot(store, project)
-    auto = { ...newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at, hitl: openHitlTickets(store, project) } }
+    auto = { ...newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at, hitl: hitlLeftOpen(store, project) } }
   }
   if (patch.continueGate && auto.enabled && auto.phase === 'gate') auto = { ...auto, gatePassed: true }
   if (typeof patch.stopRequested === 'boolean' && auto.enabled) auto = { ...auto, stopRequested: patch.stopRequested }

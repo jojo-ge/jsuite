@@ -15,7 +15,7 @@ import { groupRunnerOf, runnerOf, type RunPlan, type Runner, type TicketPredicti
 
 export type RunEventKind =
   | 'run-started'
-  /** Why is `detail`; `data.hitl` names the HITL tickets still open, which the run went past. */
+  /** Why is `detail`; `data.hitl` names the HITL tickets still open, which the run went past (a review's advisory notes left out). */
   | 'run-ended'
   | 'loop-started'
   | 'loop-finished'

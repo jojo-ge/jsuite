@@ -10,6 +10,7 @@ import { waitsOnHuman } from './prompts'
 import { ADVISORY_LABEL } from './reviewFindings'
 
 type WalkTicket = { key: string; title: string; status: string; labels: string[] }
+const isOpen = (t: { status: string }) => t.status !== 'done' && t.status !== 'merged'
 
 /**
  * A project's open HITL tickets, in key order: the human's to work by the one
@@ -18,7 +19,7 @@ type WalkTicket = { key: string; title: string; status: string; labels: string[]
  */
 export function openHitlTickets<T extends WalkTicket>(mode: ProjectMode | null | undefined, tickets: readonly T[]): T[] {
   return tickets
-    .filter((t) => t.status !== 'done' && t.status !== 'merged' && !t.labels.includes(ADVISORY_LABEL) && waitsOnHuman(mode, t))
+    .filter((t) => isOpen(t) && !t.labels.includes(ADVISORY_LABEL) && waitsOnHuman(mode, t))
     .sort((a, b) => keyNumber(a.key) - keyNumber(b.key))
 }
 
@@ -29,6 +30,25 @@ export function stillToWalk<T extends WalkTicket>(
 ): T[] {
   if (project.mode !== 'standard' || project.auto?.enabled || !project.auto?.shipped?.ok) return []
   return openHitlTickets(project.mode, tickets)
+}
+
+/**
+ * How a run that ended with its work done says what it left (AutoLoopPanel):
+ * `work`, the kind of work there is none left of, and `report`, the sentence
+ * after it ('' = nothing to add). `hitl` is what the run left for the human
+ * (`ended.hitl`). An advisory note isn't that, but any open ticket keeps the
+ * outcome report from being written, so a note open alone is given as why
+ * there is none.
+ */
+export function endedWithText(hitl: readonly string[], tickets: ReadonlyArray<Pick<WalkTicket, 'key' | 'status' | 'labels'>>, hasReport: boolean): { work: 'AFK' | 'open'; report: string } {
+  if (hitl.length) {
+    return { work: 'AFK', report: ` ${hitl.join(', ')} (HITL) ${hitl.length === 1 ? 'was' : 'were'} left open for you${hasReport ? '' : ', so there is no outcome report'}.` }
+  }
+  const notes = tickets.filter((t) => isOpen(t) && t.labels.includes(ADVISORY_LABEL)).map((t) => t.key)
+  const work = notes.length ? 'AFK' : 'open'
+  if (hasReport) return { work, report: '' }
+  if (!notes.length) return { work, report: ' No outcome report was recorded.' }
+  return { work, report: ` There is no outcome report: it is written once every ticket is finished, and ${notes.join(', ')} (advisory) ${notes.length === 1 ? 'is' : 'are'} still open.` }
 }
 
 /** On a graph's node: "2 HITL tickets open: TICK-5, TICK-9" ('' = none). */

@@ -806,7 +806,7 @@ export interface AutoLoop {
   ended: null | {
     reason: RunEndReason
     at: string
-    /** The HITL tickets open as it ended, by key — the run went past them. Left out by runs from before it was kept. */
+    /** The HITL tickets open as it ended, by key — the run went past them; a review's advisory notes are not named (openHitlTickets, stillToWalk.ts). Left out by runs from before it was kept. */
     hitl?: string[]
   }
   /**

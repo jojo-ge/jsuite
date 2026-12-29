@@ -264,7 +264,8 @@ starts still ask in their pane.
 open HITL ticket holds the run only while an open AFK ticket is blocked by
 it, directly or through other blockers. One that blocks nothing stays open
 and the run goes past it to its final review, its push and its end
-(`ended.hitl` and the journal's `run-ended` name it). For one that holds, the
+(`ended.hitl` and the journal's `run-ended` name it, but no `review:advisory`
+note). For one that holds, the
 loop first does and merges everything that is not blocked, then waits between
 loops (pause `waiting-human`) with the ticket's **Launch** button, and starts
 the blocked work once it is finished. A one-loop run, a run asked to stop, a

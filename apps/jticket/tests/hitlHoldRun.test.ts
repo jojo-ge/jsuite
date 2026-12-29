@@ -7,6 +7,7 @@ import { awaitedJob, humanWait, newAutoLoop, shipBlocker, type AutoLoop } from '
 import { newPlanStep, type PlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 import { holdTickets } from '../app/utils/hitlHold'
 import { planRunState, setupProblems } from '../app/utils/runSetupView'
+import { openHitlTickets } from '../app/utils/stillToWalk'
 import type { Project, Store, Ticket } from '../server/utils/store'
 
 const AT = '2026-12-30T10:00:00.000Z'
@@ -264,6 +265,21 @@ describe('the jButton\'s loop with AFK work behind a HITL ticket', () => {
     await walk(id)
     edit((s) => void engine.setAutoMode(s, s.projects[0]!, { enabled: false }))
     expect(runEnd(id)).toMatchObject({ detail: 'turned-off', data: { hitl: ['T-2'] } })
+  })
+
+  it('leaves a review\'s advisory note out of its record, as the page\'s Still to walk box does (TICK-2145)', async () => {
+    const note = () => hitl('T-6', { labels: ['hitl', 'review:advisory'] })
+    const boxLists = () => openHitlTickets('standard', store().tickets).map((t) => t.key)
+    // Ended by itself …
+    const id = seed(null, () => [ticket('T-1'), note(), hitl('T-2')])
+    expect((await walk(id)).ended).toMatchObject({ reason: 'complete', hitl: ['T-2'] })
+    expect(boxLists()).toEqual(['T-2'])
+    expect(runEnd(id)).toMatchObject({ data: { hitl: ['T-2'] } })
+    // … and turned off by hand.
+    const off = seed(null, () => [note(), hitl('T-2'), behind('T-3', 'T-2')])
+    await walk(off)
+    edit((s) => void engine.setAutoMode(s, s.projects[0]!, { enabled: false }))
+    expect(auto(off).ended).toMatchObject({ reason: 'turned-off', hitl: ['T-2'] })
   })
 
   it('lands the PR of every ticket it waited for, one finished while a loop was on too', async () => {
