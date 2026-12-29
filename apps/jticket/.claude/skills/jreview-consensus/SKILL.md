@@ -85,6 +85,16 @@ usually with `**Where:**` and `**Category:**` lines.
   out and it is pre-existing debt, an unrelated refactor or a nice-to-have.
   Reports without scope lines (older reviewers): in scope when the finding
   sits in the diff, out otherwise.
+- **Four rules decide what an agreed finding's ticket is** (a consensus
+  review; `reference/consensus.md` has each in full):
+  1. A fix that changes more files than its `file` names the others in
+     `otherFiles`, so two fixes that share a file never run side by side (§3).
+  2. A finding about a document has category `docs`. Its fix is held to the
+     text and the codebase's doc checks, never to a new test (§3).
+  3. A point only the operator can decide goes back as `"kind": "question"`,
+     with both answers and what each changes. It is not a fix (§3).
+  4. On an architecture pass, a proven bug of `medium` severity or higher is
+     `"kind": "mandatory"`, whatever its category (§2a).
 - Count the distinct findings you weighed (agreed or not) — that's
   `considered`.
 

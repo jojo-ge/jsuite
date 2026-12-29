@@ -314,9 +314,11 @@ function resolveAgent(key: string, recorded: string | undefined, byName: Map<str
   return !mine.length && recorded ? 'gone' : null
 }
 
-/** A review finding ticket's file (its record, else its **Where:** line) — what fileHolds orders fix tickets by. */
-function findingFile(t: Ticket): string | undefined {
-  return isFindingTicket(t) ? ticketFindingOf(t).file : undefined
+/** A review finding ticket's files (its record, else its **Where:** line) — what fileHolds orders fix tickets by. */
+function findingFiles(t: Ticket): { file?: string; otherFiles?: string[] } {
+  if (!isFindingTicket(t)) return {}
+  const { file, otherFiles } = ticketFindingOf(t)
+  return { ...(file ? { file } : {}), ...(otherFiles?.length ? { otherFiles } : {}) }
 }
 
 /** The synchronous half of the world: tickets and PRs, straight off the store. */
@@ -325,19 +327,16 @@ export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tic
   const mine = all.filter((t) => t.projectId === project.id)
   const keyOf = new Map(mine.map((t) => [t.id, t.key]))
   return {
-    tickets: mine.map((t) => {
-      const file = findingFile(t)
-      return {
-        key: t.key,
-        status: t.status,
-        frontier: ticketIsFrontier(t, all, project.share),
-        hitl: heldFromAgents(project.mode, t),
-        claimed: !!t.assignee,
-        paused: t.labels.includes('paused'),
-        createdAt: t.createdAt,
-        ...(file ? { file } : {}),
-      }
-    }),
+    tickets: mine.map((t) => ({
+      key: t.key,
+      status: t.status,
+      frontier: ticketIsFrontier(t, all, project.share),
+      hitl: heldFromAgents(project.mode, t),
+      claimed: !!t.assignee,
+      paused: t.labels.includes('paused'),
+      createdAt: t.createdAt,
+      ...findingFiles(t),
+    })),
     prs: store.prs
       .filter((p) => keyOf.has(p.ticketId))
       .map((p) => ({ key: p.key, ticketKey: keyOf.get(p.ticketId)!, status: p.status })),
@@ -2149,7 +2148,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
       // 'human' = HITL: not yours to claim; the loop waits for the human to
       // finish it. 'solo' = the loop runs it as its own agent beside you.
       // 'other' = another orchestrator's — not yours either. 'held' = a fix
-      // on the same file as an earlier one that hasn't merged: it goes out
+      // that shares a file with an earlier one that hasn't merged: it goes out
       // in the next fix round, never this one — don't claim it or wait on it.
       state: done
         ? 'finished'

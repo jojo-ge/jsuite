@@ -348,6 +348,34 @@ with its code removed proves nothing — fix it before you claim the criterion. 
 criterion you can't prove that way goes under **Left**, with the reason, and becomes a
 follow-up ticket (§6) named beside it. Leave out **Left** when nothing is left.
 
+**A criterion about a document's text is proved without a spec.** For a wording fix
+(category `docs` on a review finding), quote what the document says now and run the
+codebase's doc checks. Never write a test that pins the wording: it proves nothing, and
+the next edit has to delete it.
+
+**Where you departed from the ticket's words, put the question to the operator.** That is
+when you built something other than what the ticket says, or read it one way where the
+other reading builds something else. An ordinary choice the ticket leaves to you is a line
+under **Notes**. For a departure, write the question, both answers and what each one
+changes as a comment, on the open ticket that already waits on that decision when there is
+one, else on your own:
+
+```bash
+jt comment TICK-7 "**Question for the operator:** should the task check in while its settings are off? Built on **yes**: <why>. **Yes** — nothing changes. **No** — the adapter gets a disabled reason."
+```
+
+File it as a HITL ticket instead only when the choice is never yours: it is hard to undo;
+it is about money, accounts, secrets or something published under the operator's name; or
+it needs a fact only the operator knows. Build the rest, leave that part out, and name the
+ticket in the resolution. An open HITL ticket can hold a run at its end, so file no other
+question this way. The label lets a review find it and not ask again:
+
+```bash
+jt post /api/tickets '{"projectId": "PROJ-2", "type": "decision", "labels": ["hitl", "review:question"],
+  "title": "Which address do the receipts go out from?",
+  "description": "**Question for the operator:** …\n\n- **<answer>** — <what it changes>\n- **<answer>** — <what it changes>"}'
+```
+
 ```bash
 jt set TICK-7 status=done resolution=@resolution.md assignee=claude
 ```

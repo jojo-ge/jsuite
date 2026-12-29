@@ -891,7 +891,7 @@ async function resumeRun() {
             <p v-if="selected.review.archReviewKey || selected.review.reviewKey || selected.review.fixTickets.length" class="mt-2 flex flex-wrap gap-x-3 text-sm">
               <NuxtLink v-if="selected.review.archReviewKey" :to="reviewPath(selected.review.archReviewKey)" class="text-primary hover:underline">architectural review ↗</NuxtLink>
               <NuxtLink v-if="selected.review.reviewKey" :to="reviewPath(selected.review.reviewKey)" class="text-primary hover:underline">review room ↗</NuxtLink>
-              <span v-if="selected.review.fixTickets.length">fixed: {{ selected.review.fixTickets.join(', ') }}</span>
+              <span v-if="selected.review.fixTickets.length">filed: {{ selected.review.fixTickets.join(', ') }}</span>
             </p>
           </div>
         </div>
@@ -1072,7 +1072,7 @@ async function resumeRun() {
                 <p class="text-sm font-medium">Architectural &amp; technical reviewer first</p>
                 <p class="text-xs text-muted">
                   One reviewer (the <span class="font-mono">jarch-review</span> skill) reads the diff for structure — boundaries, abstractions, data flow, debt. Its <strong>architectural</strong> findings are not up for a vote:
-                  they become tickets, are fixed and merged, and only then do the regular reviewers read the result, with its report in hand. Its technical findings are filed as advisory HITL tickets.
+                  they become tickets, are fixed and merged, and only then do the regular reviewers read the result, with its report in hand. Its technical findings are filed as advisory HITL tickets, except a proven bug, which is fixed with them.
                 </p>
               </div>
             </div>

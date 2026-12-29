@@ -214,6 +214,7 @@
 // The state lives on the project (project.auto in jticket.json), so the loop
 // survives a restart and every change reaches the page over /api/stream.
 
+import { normalizeFindingPath } from './reviewFindings'
 import { coerceSlotGate, type SlotGateState } from './slotGate'
 import {
   ARCH_DEFAULT,
@@ -1564,6 +1565,8 @@ export interface AutoWorldTicket {
   createdAt?: string
   /** A review finding's file (`finding.file`) — fix tickets on one file run one after another (fileHolds). Left out = none. */
   file?: string
+  /** The other files its fix changes (`finding.otherFiles`): any path two fix tickets share holds the later one. */
+  otherFiles?: string[]
 }
 
 export interface AutoWorldPr {
@@ -1789,7 +1792,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
     case 'arch-fixing': {
       const keys = phaseTickets(state)
       const pending = keys.filter((k) => !finished(ticket(k)))
-      // A fix ticket on the same file as an earlier one waits for that one to
+      // A fix ticket that shares a file with an earlier one waits for that one to
       // merge: this round neither runs nor waits on it, and the merge sweep
       // sends it out in the next (fileHolds).
       const holds = fileHolds(state, world)
@@ -2961,23 +2964,23 @@ export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, so
   return { ready: eligible.slice(0, free), queued: eligible.slice(free) }
 }
 
-/** Why a fix ticket waits: an earlier fix on the same file that has not landed. */
+/** Why a fix ticket waits: an earlier fix that shares `file` with it and has not landed. */
 export interface FileHold {
   holder: string
   file: string
 }
 
-const normalizeFindingPath = (file: string | undefined) => (file ?? '').trim().replace(/^\.\//, '')
-
 /**
  * Fix tickets that change the same file run one after another (TICK-1309).
- * In a fixing phase, an AFK fix ticket whose finding names the same file as
- * another that has not landed — still open, or finished with its PR still
- * open — is held, so it branches from the tip that one's merge leaves
- * instead of beside it: two fixes on one file side by side are a 409 at the
- * merge, and the merge session then writes code no implementer or reviewer
- * saw. Which one goes first: a ticket already dispatched or in progress
- * holds its file (it is running and is never held), else the lowest key. A
+ * A ticket's files are its finding's `file` and `otherFiles`. In a fixing
+ * phase, an AFK fix ticket that shares one with another that has not landed —
+ * still open, or finished with its PR still open — is held, so it branches
+ * from the tip that one's merge leaves instead of beside it: two fixes on one
+ * file side by side are a 409 at the merge, and the merge session then writes
+ * code no implementer or reviewer saw. Which one goes first: a ticket already
+ * dispatched or in progress holds its files (it is running and is never
+ * held), else the lowest key. A held ticket holds none of its own files: it
+ * does not run this round, so it keeps nobody else out of it. A
  * HITL ticket holds nothing (the human's decision never holds the AFK
  * fixes), nor does one finished with no PR. A held ticket is neither
  * dispatched nor claimable: the round merges what it has, and the sweep
@@ -2992,16 +2995,16 @@ export function fileHolds(state: Pick<AutoLoop, 'phase' | 'fixTickets' | 'dispat
     .sort(byKey)
     .flatMap((key) => {
       const t = world.tickets.find((x) => x.key === key)
-      const file = normalizeFindingPath(t?.file)
-      if (!t || !file || t.hitl || t.status === 'merged' || (finished(t) && !prOpen(key))) return []
-      return [{ key, file, running: t.status !== 'todo' || !!state.dispatched[key] }]
+      const files = [...new Set([t?.file, ...(t?.otherFiles ?? [])].map(normalizeFindingPath).filter(Boolean))]
+      if (!t || !files.length || t.hitl || t.status === 'merged' || (finished(t) && !prOpen(key))) return []
+      return [{ key, files, running: t.status !== 'todo' || !!state.dispatched[key] }]
     })
   const holderOf = new Map<string, string>()
-  // Running tickets claim their file first; then the rest, in key order.
-  for (const { key, file, running } of [...onFile.filter((x) => x.running), ...onFile.filter((x) => !x.running)]) {
-    const holder = holderOf.get(file)
-    if (!holder) holderOf.set(file, key)
-    else if (!running) holds.set(key, { holder, file })
+  // Running tickets claim their files first; then the rest, in key order.
+  for (const { key, files, running } of [...onFile.filter((x) => x.running), ...onFile.filter((x) => !x.running)]) {
+    const shared = running ? undefined : files.find((f) => holderOf.has(f))
+    if (shared) holds.set(key, { holder: holderOf.get(shared)!, file: shared })
+    else for (const f of files) if (!holderOf.has(f)) holderOf.set(f, key)
   }
   return holds
 }

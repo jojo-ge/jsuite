@@ -89,7 +89,7 @@ a previous orchestrator's; its branch may carry partial work), `human` (a HITL
 or `paused`-labelled ticket in a run plan's step — never claim it; the human
 works it and the loop waits for them), `solo` (the loop runs it as its own agent beside you — not
 yours; never claim it or wait on it), `other` (another orchestrator's — not
-yours either), `held` (a fix on the same file as an earlier fix that hasn't
+yours either), `held` (a fix that shares a file with an earlier fix that hasn't
 merged — the loop sends it out in its next fix round, after that merge; never
 claim it or wait on it), or `finished`.
 

@@ -63,7 +63,8 @@ export type ReviewEffort = (typeof REVIEW_EFFORTS)[number]
  * every reviewer raised become tickets. 'architecture': ONE architectural &
  * technical reviewer (the global /jarch-review skill) whose `architecture`
  * findings are all filed as fix tickets — mandatory — and whose `technical`
- * ones are filed as advisory (HITL) tickets the loop leaves alone.
+ * ones are filed as advisory (HITL) tickets the loop leaves alone, but for a
+ * proven bug, which is mandatory too.
  */
 export type ReviewPass = 'consensus' | 'architecture'
 

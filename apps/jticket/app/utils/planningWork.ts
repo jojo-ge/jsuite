@@ -32,6 +32,7 @@
 import type { TicketType } from '../composables/useTracker'
 import { isFigureOut } from './prompts'
 import { keyNumber } from './projectOrder'
+import { QUESTION_LABEL } from './reviewFindings'
 
 /** "Mostly": more than this share of the build's open tickets. */
 export const PLANNING_SHARE = 0.5
@@ -77,8 +78,13 @@ export interface PlanningTicket {
 const FINISHED = new Set(['done', 'merged'])
 const isOpen = (t: { status: string }) => !FINISHED.has(t.status)
 
-/** Planning, not building: a research or decision ticket, or one titled "Figure out: …". */
-export function isPlanningTicket(t: { type?: string; title?: string }): boolean {
+/**
+ * Planning, not building: a research or decision ticket, or one titled
+ * "Figure out: …". A review's question for the operator is about work already
+ * built, so it is neither, though it is a decision.
+ */
+export function isPlanningTicket(t: { type?: string; title?: string; labels?: readonly string[] }): boolean {
+  if (t.labels?.includes(QUESTION_LABEL)) return false
   return t.type === 'research' || t.type === 'decision' || isFigureOut(t)
 }
 

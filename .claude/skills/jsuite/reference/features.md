@@ -231,7 +231,8 @@ only when rerun alone, Gate health sightings; the sweep fixes nothing; an unland
 red tip's fix tickets are worked before the run builds on it), starts a 2-reviewer **consensus review** on Opus 5.6 high
 (Sonnet 5.6 high `/jreview-consensus` files only findings BOTH raised — in-scope, or
 any critical break, as tickets in the project (handed back to jTicket, which
-updates the open finding ticket a finding matches instead of filing a duplicate); out-of-scope into the
+updates the open finding ticket a finding matches instead of filing a duplicate; a point only the
+operator can decide becomes a HITL `review:question` decision); out-of-scope into the
 codebase's standing Pre-deploy or Post-deploy project; reviewers mark `scope: in|out`), implements
 + merges those, loops again. HITL is never auto-dispatched. Watchdog: a
 session stopped with its ticket open 10m is checked in with — it chooses:

@@ -767,7 +767,7 @@ plan's open PRs and then checks the merged tip at the step's level (`step.verify
 or any earlier step): optionally an architectural & technical pass first
 (`step.review.arch`; review `pass: 'architecture'`, one reviewer on the global
 `/jarch-review` skill; its `architecture` findings become mandatory fix
-tickets, `technical` ones advisory HITL tickets) — phases `arch-reviewing` →
+tickets, `technical` ones advisory HITL tickets, but for a proven bug) — phases `arch-reviewing` →
 `arch-fixing` → `arch-merging` — then the 2–4 reviewer consensus review
 (`step.review.model`/`effort`, Opus 5.6 medium by default; the review gets
 `context.review` = the arch review so its reviewers read it first), whose
@@ -1398,12 +1398,19 @@ worktree go; tickets and reports stay).
 `GET/DELETE /api/reviews/:key`, `GET …/watch` (SSE), `POST …/findings`
 (the triager's or agreement session's hand-back), `POST …/consensus` (the
 consensus session's hand-back: `{findings: [{title, severity, category, file?,
-line?, description, acceptanceCriteria?, ticketKey?, kind?}], considered, kept}` —
+line?, otherFiles?, description, acceptanceCriteria?, ticketKey?, kind?,
+question?}], considered, kept}` —
 jTicket files each agreed in-scope finding on `consensus.projectKey`, or
 updates the open `review:finding` ticket it matches (`finding.reviews` gains
 the review, a comment notes it) instead of filing a duplicate; a finished
 ticket's finding is filed anew; answers `ticketKeys` and `tickets: {created,
-matched, advisory}`. A finding that lost the vote (not every reviewer raised
+matched, advisory}`. `otherFiles` are the files the fix changes besides
+`file`: fix tickets that share any path run one after another. With no
+`acceptanceCriteria` the category picks the criterion: a `docs` finding's asks
+for no test. A point only the operator can decide is sent with `kind:
+'question'` and `question: {ask, answers: [{answer, changes}, …]}` (two or
+more, else 400): a HITL `decision` ticket labelled `review:question`, listed in
+`ticketKeys` but never dispatched. A finding that lost the vote (not every reviewer raised
 it) and that a prover proved comes in `findings` too, with `reviewers` and
 `proof`: filed the same way, labelled `review:proved`. Both hand-backs take
 `undecided: [{title, severity, category?, file?, line?, reviewers, fate:
@@ -1412,7 +1419,8 @@ other findings that lost the vote; the review keeps it as `undecided`, with
 the filed ones added (an agreement review's are the findings whose
 `reviewers` are not every slot), and the answer sums it up. An architecture pass sends its findings the same way,
 each with `kind: mandatory|advisory` (else read off the category: `architecture` → mandatory, anything else advisory;
-a regular pass's carry none, 400 otherwise): mandatory ones filed as AFK
+a proven bug of medium severity or higher is sent as mandatory; a regular
+pass's carry none but `question`, 400 otherwise): mandatory ones filed as AFK
 `review:architecture` tasks, advisory ones as HITL `review:advisory` tasks,
 each matched against the open tickets of its own label; advisory keys are
 left out of `ticketKeys` — the human's, not the loop's). That is all `/api/reviews` serves: every
