@@ -19,7 +19,8 @@
 //
 // A project lets go of its slot when it SHIPS — its run ended with the branch
 // pushed — not when it is marked done: the branch is safe on origin, its PR
-// may still be open. A run started on it again takes a slot again.
+// may still be open. A run started on it again takes a slot again — or the one
+// set on it by hand since, which is held for it until then (`chosen`).
 //
 // The proposal is the first free slot, else the first idle one, else none.
 import { samePath, type FleetEnvView } from './fleet'
@@ -82,6 +83,8 @@ export interface SlotProject {
   shipped?: boolean
   /** A ticket of it is in progress. */
   working?: boolean
+  /** Its variable was set by hand since it shipped: that slot is held for its next run, though the one it shipped from is let go of. */
+  chosen?: boolean
   /** Slots its run was refused, while it waits for another (refusedSlots, slotGate.ts): its variable still naming one claims nothing there. */
   refused?: readonly string[]
 }
@@ -157,7 +160,7 @@ export function slotCandidates(
   const byKey = new Map(projects.map((p) => [p.key, p]))
   const mine = new Set([...(opts.own ?? []), ...(opts.exclude ? [opts.exclude] : [])])
   const letGo = (key: string) => mine.has(key) || (byKey.has(key) && slotReleased(byKey.get(key)!))
-  const reservers = projects.filter((p) => !letGo(p.key))
+  const reservers = projects.filter((p) => !letGo(p.key) || (p.chosen && !p.done && !mine.has(p.key)))
   const slots: SlotCandidate[] = []
   for (const env of environments) {
     if (allowed.length && !allowed.some((v) => slotNames(env, v))) continue

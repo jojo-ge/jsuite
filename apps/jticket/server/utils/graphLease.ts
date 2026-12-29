@@ -75,6 +75,8 @@ export interface AssignedSlot {
  *  - the slot variable — among `vars`, when the caller is saving others with it;
  *  - the slot its run is waiting on, when it is at its slot check: settled `by`
  *    (left out = by whom it was);
+ *  - on a build that shipped, set by hand: that this is the operator's choice
+ *    for its next run (`auto.slotByHand`), not the slot it let go of;
  *  - the run of the graph it is a build of, when that is on: `lease`, the
  *    run's slots as the run itself picked them (takeGraphSlot) — or, when the
  *    build has one already and was moved, the run's slots moved with it. A
@@ -89,6 +91,7 @@ export function placeInSlot(store: Store, project: Project, slot: AssignedSlot, 
   project.updatedAt = now()
   const auto = project.auto
   if (auto?.enabled && auto.slotGate) auto.slotGate = { ...auto.slotGate, settled: value, ...(opts.by ? { by: opts.by } : {}) }
+  if (auto && !auto.enabled && auto.shipped?.ok && opts.by === 'hand') auto.slotByHand = true
 
   const hit = runningGraphOf(store, project)
   if (!hit) return
@@ -158,7 +161,10 @@ export function varsBeforeEdit(store: Store, project: Project, sent: unknown): P
 export function setProjectVars(store: Store, project: Project, vars: ProjectVars, before: ProjectVars): void {
   const slotVar = repoSlotVar(store, project.repo)
   if (slotVarChanged(before, vars, slotVar)) placeInSlot(store, project, { slotVar, value: vars[slotVar]!.trim() }, { by: 'hand', vars })
-  else project.vars = vars
+  else {
+    project.vars = vars
+    if (slotVar && !vars[slotVar]?.trim()) delete project.auto?.slotByHand
+  }
 }
 
 /** Builds of the graph whose run is on but still has no slot: a late fix waiting for one. */

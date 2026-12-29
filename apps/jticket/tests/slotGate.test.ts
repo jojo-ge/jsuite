@@ -131,6 +131,8 @@ let agents: Map<string, string> | null = new Map()
 /** What `git worktree list` says — the link the connect posts counts only while git agrees with it. */
 let worktrees: Array<{ path: string; branch: string }> = []
 const connectAfterCut = vi.fn()
+const told = vi.fn()
+vi.mock('../server/utils/notify', async (actual) => ({ ...(await actual<object>()), notifyNow: (n: unknown[]) => told(...n) }))
 const tellSettledSlot = vi.fn()
 
 beforeAll(async () => {
@@ -174,6 +176,7 @@ beforeEach(() => {
   fleetEnvs = [env({ project: { key: 'PROJ-76' } as FleetEnvView['project'] })]
   agents = new Map()
   worktrees = []
+  told.mockClear()
   tellSettledSlot.mockReset().mockResolvedValue({ agent: 'worktree-proj-7', why: '' })
   connectAfterCut.mockReset().mockResolvedValue({ dispatched: true, why: '', agent: 'worktree-proj-7' })
 })
@@ -718,6 +721,87 @@ describe('holdForSlot', () => {
     expect(autoOf(p.id).slotGate).toMatchObject({ settled: '3', connect: { agent: 'worktree-proj-7-2' }, spent: ['worktree-proj-7'] })
     expect(storeMod.loadStore().projects[0]!.vars!.slot_environment).toBe('3')
     expect(connectAfterCut).toHaveBeenCalledTimes(2)
+    // TICK-2121: the operator is told, once.
+    await gate.holdForSlot(p.id)
+    expect(told.mock.calls).toEqual([[expect.objectContaining({ title: 'PROJ-7 runs in slot 3', body: 'It could not use slot 2 — slot 2 has uncommitted changes. Nothing was thrown away.', attention: false })]])
+  })
+
+  it('tells the operator when the slot it took turns out to have uncommitted changes and it goes to another', async () => {
+    const slot3 = env({ id: 'slot-3', name: 'slot 3', dir: '/r/.worktrees/slot-3', branch: 'master' })
+    fleetEnvs = [env({ branch: 'master' }), slot3]
+    const p = seed({ vars: {} })
+    connectAfterCut.mockResolvedValueOnce({ dispatched: false, why: 'its run is on', agent: null, waits: true })
+    await gate.holdForSlot(p.id)
+    expect(autoOf(p.id).slotGate).toMatchObject({ settled: '2', by: 'jticket' })
+    expect(told).not.toHaveBeenCalled()
+    fleetEnvs = [env({ branch: 'master', dirty: 1 }), slot3]
+    await gate.holdForSlot(p.id)
+    await gate.holdForSlot(p.id)
+    expect(autoOf(p.id).slotGate).toMatchObject({ settled: '3', by: 'jticket' })
+    expect(told.mock.calls).toEqual([[expect.objectContaining({ title: 'PROJ-7 runs in slot 3', body: 'It could not use slot 2 — 1 file with uncommitted changes in it. Nothing was thrown away.' })]])
+  })
+
+  // TICK-2121: PROJ-7 shipped from slot 1, which still has its branch.
+  describe('a build that shipped, started again for a late fix', () => {
+    const shipped = { at: 't', ok: true, branch: BRANCH, base: 'master', url: '', created: true, why: '' }
+    const slot1 = env({ id: 'slot-1', name: 'slot 1', dir: '/r/.worktrees/slot-1', branch: BRANCH, project: { key: 'PROJ-7', done: false } as FleetEnvView['project'] })
+    const shippedBuild = () => seed({ vars: { slot_environment: '1' }, auto: { ...newAutoLoop(storeMod.now()), shipped } })
+    const setVars = async (vars: Record<string, string>) => {
+      const { setProjectVars } = await import('../server/utils/graphLease')
+      const store = storeMod.loadStore()
+      const p = store.projects[0]!
+      setProjectVars(store, p, vars, { ...p.vars })
+      storeMod.saveStore(store)
+    }
+    const start = async () => {
+      const { setAutoMode } = await import('../server/utils/autoLoop')
+      const store = storeMod.loadStore()
+      setAutoMode(store, store.projects[0]!, { enabled: true })
+      storeMod.saveStore(store)
+    }
+    const slots = async () => {
+      const { readSlots } = await import('../server/utils/slotReads')
+      return Object.fromEntries((await readSlots(REPO)).choose(storeMod.loadStore())!.slots.map((s) => [s.value, s.block]))
+    }
+
+    it.each([['idle', {}, false], ['with uncommitted changes', { dirty: 1 }, true]] as const)('goes into the slot set by hand since, %s', async (_what, over, stuck) => {
+      fleetEnvs = [slot1, env({ branch: 'master', ...over })]
+      const p = shippedBuild()
+      await setVars({ slot_environment: '2' })
+      await start()
+      expect(await gate.holdForSlot(p.id)).toBe(true)
+      expect(storeMod.loadStore().projects[0]!.vars).toEqual({ slot_environment: '2' })
+      expect(autoOf(p.id).slotGate).toMatchObject({ settled: '2', by: 'hand' })
+      expect(!!autoOf(p.id).slotGate!.stuck).toBe(stuck)
+      expect(connectAfterCut).toHaveBeenCalledTimes(stuck ? 0 : 1)
+      if (stuck) expect(autoOf(p.id).paused!.detail).toContain('1 file with uncommitted changes in it')
+      // Used up: the slot is let go of again when this run ships.
+      expect(autoOf(p.id).slotByHand).toBeUndefined()
+    })
+
+    it('holds the slot set by hand until then, and not the one it shipped from', async () => {
+      fleetEnvs = [slot1, env({ branch: 'master' })]
+      shippedBuild()
+      expect(await slots()).toEqual({ 1: '', 2: '' })
+      await setVars({ slot_environment: '2' })
+      expect(await slots()).toEqual({ 1: '', 2: 'claim' })
+      // The choice goes with the variable.
+      await setVars({})
+      expect(await slots()).toEqual({ 1: '', 2: '' })
+      await start()
+      expect(storeMod.loadStore().projects[0]!.auto!.slotGate).toEqual({ connect: null, released: true })
+    })
+
+    it('takes a slot again when none was set by hand since', async () => {
+      fleetEnvs = [slot1, env({ branch: 'master' })]
+      const p = shippedBuild()
+      await setVars({ slot_environment: '1', other: 'x' })
+      await start()
+      expect(autoOf(p.id).slotGate).toEqual({ connect: null, released: true })
+      expect(await gate.holdForSlot(p.id)).toBe(false)
+      expect(storeMod.loadStore().projects[0]!.vars).toMatchObject({ slot_environment: '1' })
+      expect(told).not.toHaveBeenCalled()
+    })
   })
 
   it('switches nothing over uncommitted changes in a slot set by hand: it says so, and needs the operator', async () => {

@@ -59,18 +59,17 @@ function passGate(projectId: string): void {
 /** A connect session sitting idle this long without having connected isn't working on it any more. */
 const CONNECT_IDLE_MS = 2 * 60_000
 
-/** Tell the operator a graph's run went to another slot than it would have. */
-export function tellSlotMove(graph: { key: string; title: string }, project: string, name: string, moved: string): void {
-  notifyNow([{
-    category: 'run',
-    title: `${graph.key} moved to ${name}`,
-    subtitle: graph.title || graph.key,
-    body: `${project} runs there instead — ${moved}. Nothing was thrown away.`,
-    group: `graph-${graph.key}`,
-    attention: false,
-    click: { path: graphUrl(graph.key) },
-  }])
-}
+/** Tell the operator a run goes into another slot than expected: nothing for them to do. */
+const tellSlot = (title: string, subtitle: string, why: string, group: string, path: string): void =>
+  notifyNow([{ category: 'run', title, subtitle, body: `${why}. Nothing was thrown away.`, group, attention: false, click: { path } }])
+
+/** A graph's run went to another slot than it would have. */
+export const tellSlotMove = (graph: { key: string; title: string }, project: string, name: string, moved: string): void =>
+  tellSlot(`${graph.key} moved to ${name}`, graph.title || graph.key, `${project} runs there instead — ${moved}`, `graph-${graph.key}`, graphUrl(graph.key))
+
+/** One build goes into another slot than the one set on it by hand, or the one jTicket took before. */
+const tellSlotSwap = (project: Project, name: string, why: string): void =>
+  tellSlot(`${project.key} runs in ${name}`, project.title || project.key, why, `project-${project.key}`, `/projects/${project.key}`)
 
 /**
  * Settle which slot the run goes into, when it isn't yet. 'go' = settled, or
@@ -128,11 +127,14 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
   const refused = fresh.auto.slotGate.refused ?? []
   const hit = runningGraphOf(store, fresh)
   if (hit) {
+    const chosen = fresh.auto.slotGate.by === 'hand' ? (fresh.vars?.[slotVar] ?? '').trim() : ''
     const pick = takeGraphSlot(store, hit.graph, hit.node.id, read, { refused, agents })
     if (!pick) return 'go'
     if (pick.kind === 'take') {
       settled()
-      if (pick.moved) tellSlotMove(hit.graph, fresh.key, pick.name, pick.moved)
+      const over = chosen && chosen !== pick.value ? `slot ${chosen} was set on it by hand, but ${hit.graph.key}'s run keeps its builds in its own slots` : ''
+      if (pick.moved) tellSlotMove(hit.graph, fresh.key, pick.name, [pick.moved, over].filter(Boolean).join('; '))
+      else if (over) tellSlotSwap(fresh, pick.name, over.replace(/^s/, 'S'))
       return 'go'
     }
     writeHold(project.id, null, `Waiting for one of ${hit.graph.key}'s slots: ${pick.why}. ${pick.kind === 'stuck' ? `Pick another on ${hit.graph.key}'s page, or clear that one; the` : 'The'} run starts by itself then.`, pick.kind === 'stuck')
@@ -156,6 +158,9 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
   }
   if (!setSlotVar(store, fresh, choice, pick.value, { by: 'jticket' }).slot) return 'go'
   settled()
+  // It was refused one before this: said, as a graph's move is.
+  const last = refused.at(-1)
+  if (last) tellSlotSwap(fresh, pick.name, `It could not use ${choice.slots.find((s) => s.value === last.value)?.name ?? `slot ${last.value}`} — ${last.why}`)
   return 'go'
 }
 

@@ -45,6 +45,7 @@ export const slotProject = (store: Partial<Pick<Store, 'tickets'>>, p: Project, 
   running: !!p.auto?.enabled && !p.auto.queue && !slotless(p),
   shipped: slotless(p) || (!p.auto?.enabled && !!p.auto?.shipped?.ok),
   working: working.has(p.id),
+  chosen: !p.auto?.enabled && !!p.auto?.slotByHand,
   // Being refused changes neither running nor shipped: only its variable's claim goes, not the one its branch makes on a slot.
   refused: p.auto?.enabled ? refusedSlots(p.auto.slotGate) : [],
 })

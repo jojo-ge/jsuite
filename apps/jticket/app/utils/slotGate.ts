@@ -54,7 +54,7 @@ export interface SlotGateState {
   connect: SlotConnect | null
   /** The slot this run goes into, by value, once settled. */
   settled?: string
-  /** Who settled it: set on the project by hand, taken by jTicket, or handed down by its graph's run. */
+  /** Who settled it: set on the project by hand, taken by jTicket, or handed down by its graph's run. 'hand' before it is settled: set by hand since the last run shipped. */
   by?: SlotSettler
   /** The project's last run shipped, which let go of its slot: its variable is only where it was. */
   released?: boolean

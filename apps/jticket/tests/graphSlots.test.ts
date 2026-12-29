@@ -728,6 +728,30 @@ describe('a graph run and its slots', () => {
       expect(told.mock.calls.flatMap((c) => c[0]).filter((n) => n.attention)).toEqual([])
     })
 
+    // TICK-2121: the graph's run keeps its builds in its own slots, and says so.
+    it('goes on in the run’s slot over one set on it by hand since it shipped, and says so', async () => {
+      await promised('none', [env('1')])
+      const { setProjectVars } = await import('../server/utils/graphLease')
+      edit((store) => { const a = store.projects.find((p) => p.id === 'p-a')!; setProjectVars(store, a, { slot_environment: '1' }, { ...a.vars }) })
+      await restart('a')
+      told.mockClear()
+      expect(await gate.holdForSlot('p-a')).toBe(false)
+      expect(proj('a').vars).toEqual({ slot_environment: '2' })
+      expect(told.mock.calls.flatMap((c) => c[0])).toEqual([expect.objectContaining({ title: 'PROJ-A runs in slot 2', body: "Slot 1 was set on it by hand, but G-1's run keeps its builds in its own slots. Nothing was thrown away." })])
+    })
+
+    it('names the slot set by hand too when the run moves to another of its own', async () => {
+      await promised('none', [env('1'), env('3')])
+      const { setProjectVars } = await import('../server/utils/graphLease')
+      edit((store) => { const a = store.projects.find((p) => p.id === 'p-a')!; setProjectVars(store, a, { slot_environment: '3' }, { ...a.vars }) })
+      fleet = [env('2', { dirty: 2 }), env('1'), env('3')]
+      await restart('a')
+      told.mockClear()
+      await gate.holdForSlot('p-a')
+      expect(proj('a').vars).toEqual({ slot_environment: '1' })
+      expect(told.mock.calls.flatMap((c) => c[0])).toEqual([expect.objectContaining({ title: 'G-1 moved to slot 1', body: "PROJ-A runs there instead — slot 2: 2 files with uncommitted changes in it; slot 3 was set on it by hand, but G-1's run keeps its builds in its own slots. Nothing was thrown away." })])
+    })
+
     it('waits while a connect session is still putting the next one there, though that one was turned off — not once it has stopped', async () => {
       await promised('none', [env('1')])
       await restart('a')

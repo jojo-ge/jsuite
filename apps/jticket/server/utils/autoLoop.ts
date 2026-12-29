@@ -2328,8 +2328,8 @@ export function setAutoMode(
     // one-loop run carries `once` (and its picks) into the first loop.
     auto = { ...newAutoLoop(at, auto), enabled: true, ended: null, once: patch.once === true, only: patch.only ?? [] }
     // Nothing is dispatched until the run has a slot and it holds the branch (TICK-1308, holdForSlot).
-    // A run that shipped let go of the slot it had: this one takes a slot again.
-    auto.slotGate = { connect: null, ...(project.auto?.shipped?.ok ? { released: true } : {}) }
+    // A run that shipped let go of the slot it had: this one takes a slot again — or the one set by hand since.
+    auto.slotGate = { connect: null, ...(project.auto?.slotByHand ? { by: 'hand' as const } : project.auto?.shipped?.ok ? { released: true } : {}) }
     // A plan run — from the top, or from where the stopped one got to. Either
     // way the resume point is spent: this run leaves its own when it stops.
     if (patch.plan) auto = { ...auto, once: false, only: [], plan: structuredClone(patch.plan), cursor: 0, resume: null }

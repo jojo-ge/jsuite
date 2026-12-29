@@ -731,6 +731,12 @@ export interface AutoLoop {
    */
   shipped: RunShipped | null
   /**
+   * A slot was set on the build by hand since its run shipped (placeInSlot):
+   * its variable is where the next run goes, not a slot that was let go of. Used up
+   * when that run starts, and gone with the variable.
+   */
+  slotByHand?: boolean
+  /**
    * The run standing still on the human (hitlStandstill): the HITL tickets
    * that are all it is waiting on — nothing else of the step can move — and
    * since when. null = it isn't. Recomputed by the engine every tick; the run
@@ -1317,6 +1323,7 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     history: Array.isArray(raw.history) ? raw.history.filter((r: unknown) => !!r && typeof r === 'object').slice(-AUTO_HISTORY_CAP).map(coerceHistoryRecord) : [],
     ended: raw.ended && typeof raw.ended === 'object' ? raw.ended : null,
     shipped: coerceShipped(raw.shipped),
+    ...(raw.slotByHand === true ? { slotByHand: true } : {}),
     hitlWait: coerceHitlWait(raw.hitlWait),
     slotGate: coerceSlotGate(raw.slotGate),
     jobWatch: coerceJobWatch(raw.jobWatch),
