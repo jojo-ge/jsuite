@@ -10,6 +10,9 @@
 // Body: { prompt: string }  (built by the client, same text the copy button copies).
 // With a slot set on the project, the server adds that it is settled
 // (settledConnect) — or refuses (409) one that can't be switched now.
+//
+// A connect session already out is sent the slot instead of a second one being
+// started: { agent, told: true }; 409 when it can't be told (it is asking).
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const body = await readBody<{ prompt?: string }>(event)
@@ -32,6 +35,10 @@ export default defineEventHandler(async (event) => {
 
   const settled = await settledConnect(store, project, project.auto?.slotGate?.by)
   if (settled.refusal) throw createError({ statusCode: 409, statusMessage: settled.refusal })
+
+  const live = await tellConnectSession(project, repoSlotVar(store, project.repo), settled.text)
+  if (live?.why) throw createError({ statusCode: 409, statusMessage: live.why })
+  if (live) return { agent: live.agent, project: project.key, told: true as const }
 
   // 'PROJ-n · worktree' tab, locked and logged like every other project session.
   return dispatchProjectSession(project, 'worktree', settled.text ? `${prompt} ${settled.text}` : prompt, { agent: `worktree-${project.key}`, model: CONNECT_MODEL })

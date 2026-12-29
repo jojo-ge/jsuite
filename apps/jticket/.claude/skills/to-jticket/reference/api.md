@@ -524,6 +524,9 @@ jt get /api/projects/PROJ-2/worktree
 # with the integration branch checked out:
 jt post /api/projects/PROJ-2/worktree \
   '{ "path": "/Users/you/code/checkout-worktrees/proj-2", "notes": "pnpm dev --port 3102", "author": "claude" }'
+# → { "state": "linked", "link": {…}, "slot": null }
+# "slot" is { slotVar, was, value, note } when the path is in another slot than the
+# project's slot variable said: jTicket has set the variable to that slot.
 ```
 
 jTicket squash-merges local PRs into the integration branch and resets a checked-out

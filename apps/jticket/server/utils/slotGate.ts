@@ -18,10 +18,10 @@
 // accepts, and nudges a tick straight away.
 //
 // Never throws: a fleet or herdr read that fails holds nothing it can't see.
-import { liveLinks } from '../../app/utils/fleet'
+import { liveLinks, samePath } from '../../app/utils/fleet'
 import { guideSlotVar, slotNames, slotsTaken } from '../../app/utils/fleetSlots'
 import { graphUrl } from '../../app/utils/graphs'
-import { connectAgentName, connectSessionsOut, refuseSlot, slotConnectAction, slotGateVerdict, slotWaitDetail, type SlotConnect, type SlotGateState } from '../../app/utils/slotGate'
+import { connectAgentName, connectSessionsOut, environmentAt, refuseSlot, slotConnectAction, slotGateVerdict, slotWaitDetail, type SlotConnect, type SlotGateState } from '../../app/utils/slotGate'
 import { findByRef } from './ids'
 import { projectRepoPath } from './codebases'
 import { setSlotVar } from './fleetSlots'
@@ -92,8 +92,10 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
   if (read.why) return 'go'
   if (!value && !inGraph) {
     const at = (await listWorktrees(path)).find((w) => w.branch === branch)?.path
-    const inSlot = !!at && read.environments.some((e) => e.dir && (at === e.dir || at.startsWith(`${e.dir}/`)))
-    if (at && !inSlot) return 'pass'
+    const home = at ? environmentAt(read.environments, at) : null
+    // A worktree inside the main checkout's directory is in no slot; the main checkout itself is nowhere to stay.
+    const stays = !home || (!samePath(home.dir, at!) && !read.choose(loadStore())?.slots.some((s) => s.env === home.id))
+    if (at && stays) return 'pass'
   }
 
   // Picked and saved in one go, on the store as it is now: two runs starting together never take the same slot.
@@ -258,20 +260,30 @@ export function slotBlocked(projectId: string, why: string): boolean {
   return true
 }
 
-/** A branch was connected at `path`: the slot that is in is what the project's slot variable says from now on. Leaves a variable alone when it isn't in one, or the fleet can't be read. */
-export async function recordSlotUsed(projectId: string, path: string): Promise<void> {
+export interface SlotRecorded {
+  slotVar: string
+  /** What the variable said before ('' = nothing). */
+  was: string
+  value: string
+  /** The change in one sentence, for the session that posted the link. */
+  note: string
+}
+
+/** A branch was connected at `path`: the slot that is in is what the project's slot variable says from now on. Answers the change, or null: the variable is left alone when it said so already, when the path isn't in a slot, or when the fleet can't be read. */
+export async function recordSlotUsed(projectId: string, path: string): Promise<SlotRecorded | null> {
   const before = loadStore().projects.find((p) => p.id === projectId)
-  if (!before || before.mode !== 'standard') return
+  if (!before || before.mode !== 'standard') return null
   const read = await readSlots(before.repo, HELD_FLEET_MS)
-  const at = realOr(path)
-  const env = read.environments.find((e) => e.dir && (at === e.dir || at.startsWith(`${e.dir}/`)))
-  if (!env) return
+  const env = environmentAt(read.environments, realOr(path))
+  if (!env) return null
   const store = loadStore()
   const project = store.projects.find((p) => p.id === projectId)
   const slot = read.choose(store, { exclude: before.key })?.slots.find((s) => s.env === env.id)
-  if (!project || !slot || (project.vars?.[read.slotVar] ?? '').trim() === slot.value) return
+  const was = (project?.vars?.[read.slotVar] ?? '').trim()
+  if (!project || !slot || was === slot.value) return null
   project.vars = { ...project.vars, [read.slotVar]: slot.value }
   if (project.auto?.enabled && project.auto.slotGate) project.auto.slotGate.settled = slot.value
   project.updatedAt = now()
   saveStore(store)
+  return { slotVar: read.slotVar, was, value: slot.value, note: `The link is in ${slot.name}, so ${project.key}'s ${read.slotVar} is now ${slot.value} (${was ? `it was ${was}` : 'it was not set'}).` }
 }

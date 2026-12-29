@@ -201,6 +201,7 @@ export function slotCandidates(
     } else if (env.ticket && !env.ticket.finished) held('claim', `held by ${env.ticket.key}: it holds its branch`, [env.ticket.key])
     else if (env.ticket) idle(`idle: ${env.ticket.key} is ${env.ticket.status}`)
     else if (env.branch && env.branch !== 'detached' && opts.landed && !opts.landed(env.branch)) held('branch', `it holds ${env.branch}, which no project owns and isn't in the default branch`)
+    else if (env.branch && env.branch !== 'detached' && opts.landed) idle(`idle: ${env.branch} is already in the default branch`)
     else idle(env.branch ? `idle: no open work owns ${env.branch}` : 'idle: no branch checked out')
   }
   const order: Record<SlotState, number> = { free: 0, idle: 1, held: 2, reserved: 3 }

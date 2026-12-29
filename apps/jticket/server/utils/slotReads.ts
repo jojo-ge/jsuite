@@ -81,6 +81,8 @@ export interface SlotsRead {
   why: string
   /** The fleet's environments, [] when it couldn't be read. */
   environments: FleetEnvView[]
+  /** Is this branch, which nothing owns, already in the default branch? */
+  landed: (branch: string) => boolean
   /** The slots over this store, for a build or a graph. null when there are none. */
   choose: (store: Store, opts?: Pick<SlotOptions, 'exclude' | 'own' | 'graph'>) => SlotChoice | null
 }
@@ -89,7 +91,7 @@ export interface SlotsRead {
 export async function readSlots(repo: string, maxAgeMs = 1_500): Promise<SlotsRead> {
   const store = loadStore()
   const slotVar = repoSlotVar(store, repo)
-  const none = (why: string, environments: FleetEnvView[] = []): SlotsRead => ({ slotVar, why, environments, choose: () => null })
+  const none = (why: string, environments: FleetEnvView[] = []): SlotsRead => ({ slotVar, why, environments, landed: () => false, choose: () => null })
   if (!slotVar) return none("the codebase's worktree guide names no slot variable")
   try {
     const dir = resolveRepoDir(repo)
@@ -105,6 +107,7 @@ export async function readSlots(repo: string, maxAgeMs = 1_500): Promise<SlotsRe
       slotVar,
       why: '',
       environments,
+      landed,
       choose: (s, opts = {}) => {
         // The marks as they are now, not as they were when the fleet was read.
         const marks = findKnownRepo(s, expandHome(repo))?.reservedSlots ?? []

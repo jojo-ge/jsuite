@@ -20,16 +20,19 @@ import { guideSlotVar, slotNames } from '../../app/utils/fleetSlots'
 import { connectAgentName, settledSlotText, slotHandover, type SlotSettler } from '../../app/utils/slotGate'
 import { cutConnectPlan, hasProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
 import { isRecordOnlyMode } from '../../app/utils/reviewFindings'
+import { tellConnectSession } from './connectLive'
 import { runningGraphOf } from './graphLease'
 import { readSlots, repoSlotVar } from './slotReads'
 import type { Project, Store } from './store'
 
 export interface CutConnectAnswer {
-  /** A connect session was started in herdr ('PROJ-n · worktree'). */
+  /** A connect session is on it: started in herdr ('PROJ-n · worktree'), or already out and told the slot (`told`). */
   dispatched: boolean
   /** Why not, when one was wanted; '' when it was started or never wanted. */
   why: string
   agent: string | null
+  /** No session was started: the project's live one, `agent`, was sent the slot (server/utils/connectLive.ts). */
+  told?: true
 }
 
 /**
@@ -63,7 +66,7 @@ export async function settledConnect(store: Store, project: Project, by: SlotSet
       value,
       name,
       by: graph ? `${graph}'s run uses` : by === 'jticket' ? 'jTicket took' : 'the operator chose',
-      holds: env.branch === branch ? '' : slotHandover(env, holder ? { done: !!holder.doneAt, shipped: !holder.auto?.enabled && !!holder.auto?.shipped?.ok } : null),
+      holds: env.branch === branch ? '' : slotHandover(env, holder ? { done: !!holder.doneAt, shipped: !holder.auto?.enabled && !!holder.auto?.shipped?.ok } : null, read.landed(env.branch)),
     }),
   }
 }
@@ -96,6 +99,8 @@ export async function connectAfterCut(store: Store, project: Project, asked: boo
   if (asked === undefined && project.mode === 'standard' && slotVar && repo?.fleet && !(project.vars?.[slotVar] ?? '').trim()) return { dispatched: false, why: '', agent: null }
   const settled = await settledConnect(store, project, by)
   if (settled.refusal) return { dispatched: false, why: settled.refusal, agent: null }
+  const live = await tellConnectSession(project, slotVar, settled.text)
+  if (live) return live.why ? { dispatched: false, ...live } : { dispatched: true, ...live, told: true }
 
   try {
     const res = await dispatchProjectSession(project, 'worktree', connectWorktreePrompt(store, project, settled.text), {

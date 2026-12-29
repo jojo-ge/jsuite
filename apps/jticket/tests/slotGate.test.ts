@@ -330,6 +330,14 @@ describe('holdForSlot', () => {
     expect(autoOf(p.id).slotGate?.stuck).toBe(true)
   })
 
+  it('leaves one in a worktree inside the main checkout’s own directory where it is too: that is no slot', async () => {
+    worktrees = [{ path: '/r', branch: 'master' }, { path: '/r/.worktrees/mine', branch: BRANCH }]
+    fleetEnvs = [env({ id: 'main', name: 'main', kind: 'main', dir: '/r', branch: 'master' }), env({ branch: 'master' })]
+    const p = seed({ vars: {} })
+    expect(await gate.holdForSlot(p.id)).toBe(false)
+    expect(storeMod.loadStore().projects[0]!.vars).toEqual({})
+  })
+
   it('leaves a branch already checked out outside the slots where it is', async () => {
     worktrees = [{ path: '/r/.worktrees/mine', branch: BRANCH }]
     fleetEnvs = [env({ branch: 'master' })]
@@ -350,5 +358,63 @@ describe('holdForSlot', () => {
     const p = seed()
     expect(await gate.holdForSlot(p.id)).toBe(true)
     expect(autoOf(p.id).paused!.detail).toContain('herdr is down')
+  })
+})
+
+// TICK-1853: the link is checked against git, so it — not the variable — says which slot the branch is in.
+describe('POST /api/projects/:id/worktree', () => {
+  const advanceAutoLoop = vi.fn()
+  beforeAll(async () => {
+    const { samePath } = await import('../app/utils/fleet')
+    vi.stubGlobal('defineEventHandler', (h: unknown) => h)
+    vi.stubGlobal('getRouterParam', (event: { id: string }) => event.id)
+    vi.stubGlobal('readBody', async (event: { body: unknown }) => event.body)
+    vi.stubGlobal('findByRef', (await import('../server/utils/ids')).findByRef)
+    vi.stubGlobal('expandHome', (p: string) => p)
+    vi.stubGlobal('samePath', samePath)
+    vi.stubGlobal('LINK_NOTES_CAP', 4000)
+    vi.stubGlobal('recordSlotUsed', gate.recordSlotUsed)
+    vi.stubGlobal('advanceAutoLoop', advanceAutoLoop)
+  })
+  const post = async (path: string) => {
+    worktrees = [{ path: '/r', branch: 'master' }, { path, branch: BRANCH }]
+    const handler = (await import('../server/api/projects/[id]/worktree.post')).default as unknown as (event: unknown) => Promise<{ slot: unknown }>
+    return handler({ id: 'PROJ-7', body: { path } })
+  }
+  const varsNow = () => storeMod.loadStore().projects[0]!.vars
+  // The slots sit inside the main checkout's directory, as tnt's do, and the main checkout comes first.
+  beforeEach(() => {
+    fleetEnvs = [
+      env({ id: 'main', name: 'main', kind: 'main', dir: '/r', branch: 'master' }),
+      env({ id: 'slot-1', name: 'slot 1', dir: '/r/.worktrees/slot-1', branch: 'proj/PROJ-76-other' }),
+      env({ branch: 'proj/PROJ-77-x' }),
+    ]
+  })
+
+  it('sets the slot variable to the slot the link is in, says it changed, and the waiting run starts with no further act', async () => {
+    const p = seed({ vars: { slot_environment: '1' } })
+    expect(await gate.holdForSlot(p.id)).toBe(true)
+    const res = await post('/r/.worktrees/slot-2')
+    expect(res.slot).toEqual({ slotVar: 'slot_environment', was: '1', value: '2', note: "The link is in slot 2, so PROJ-7's slot_environment is now 2 (it was 1)." })
+    expect(varsNow()).toEqual({ slot_environment: '2' })
+    expect(advanceAutoLoop).toHaveBeenCalledWith(p.id)
+
+    const linkPath = storeMod.loadStore().repos.find((r) => r.path === REPO)!.worktreeLinks[0]!.path
+    expect(slotGateVerdict({ slotVar: 'slot_environment', value: varsNow()!.slot_environment!, branch: BRANCH, fleet: fleetOf(...fleetEnvs), linkPath }).kind).toBe('start')
+    expect(await gate.holdForSlot(p.id)).toBe(false)
+    expect(autoOf(p.id).paused).toBeNull()
+  })
+
+  it('counts a worktree inside a slot as that slot', async () => {
+    seed({ vars: { slot_environment: '1' } })
+    expect((await post('/r/.worktrees/slot-2/wt')).slot).toMatchObject({ value: '2' })
+  })
+
+  it('leaves the variable as it is for a link outside every environment, in no slot, or in the slot it names', async () => {
+    seed({ vars: { slot_environment: '1' } })
+    for (const path of ['/elsewhere/wt', '/r/.worktrees/mine', '/r/.worktrees/slot-1']) {
+      expect((await post(path)).slot).toBeNull()
+      expect(varsNow()).toEqual({ slot_environment: '1' })
+    }
   })
 })

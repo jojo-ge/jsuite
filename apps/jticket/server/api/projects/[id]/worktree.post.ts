@@ -7,7 +7,8 @@
 // (server/utils/slotGate.ts) is nudged to check again straight away.
 //
 // The slot it ended up in is recorded as the project's slot variable, whatever
-// the variable said: what the project says is where its branch is.
+// the variable said: what the project says is where its branch is. When that
+// changed it, the answer's `slot` says so: { slotVar, was, value, note }.
 //
 // Body { blocked: "<one sentence>" } instead: the session can't connect it —
 // uncommitted changes in the slot, say. A run waiting on it settles another
@@ -59,8 +60,8 @@ export default defineEventHandler(async (event) => {
   }
   repo.worktreeLinks = [...repo.worktreeLinks.filter((l) => l.branch !== branch), link]
   saveStore(store)
-  await recordSlotUsed(project.id, hit.path)
+  const slot = await recordSlotUsed(project.id, hit.path)
   // A run held until its slot is connected (TICK-1308) checks again now, not on its next tick.
   if (project.auto?.enabled && project.auto.slotGate) void advanceAutoLoop(project.id)
-  return { link, state: 'linked' as const }
+  return { link, state: 'linked' as const, slot }
 })

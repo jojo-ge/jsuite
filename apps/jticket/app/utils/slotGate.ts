@@ -128,6 +128,16 @@ function insideDir(path: string, dir: string): boolean {
   return samePath(path, d) || path.startsWith(`${d}/`)
 }
 
+/**
+ * The root environment a path is in: the deepest whose directory holds it,
+ * since a codebase may keep its slots inside its main checkout
+ * (`/r` and `/r/.worktrees/slot-2`).
+ */
+export function environmentAt<T extends { dir: string }>(environments: readonly T[], path: string): T | null {
+  const depth = (e: T) => e.dir.replace(/\/+$/, '').length
+  return environments.filter((e) => insideDir(path, e.dir)).sort((a, b) => depth(b) - depth(a))[0] ?? null
+}
+
 /** What a slot holds instead, in one clause: "slot 2 holds PROJ-76's branch". */
 export function slotHolding(env: Pick<FleetEnvView, 'id' | 'name' | 'exists' | 'branch' | 'project' | 'ticket'>): string {
   const name = env.name || env.id
@@ -208,11 +218,13 @@ export interface SettledSlot {
 }
 
 /** What a slot holds now and why it may be switched — the sentence a worktree guide's own caution would otherwise stop on. */
-export function slotHandover(env: Pick<FleetEnvView, 'id' | 'name' | 'exists' | 'branch' | 'project' | 'ticket'>, holder: { done: boolean; shipped: boolean } | null): string {
+export function slotHandover(env: Pick<FleetEnvView, 'id' | 'name' | 'exists' | 'branch' | 'project' | 'ticket'>, holder: { done: boolean; shipped: boolean } | null, landed = false): string {
   if (!env.exists) return `${env.name || env.id} isn't set up yet: set it up as the guide says.`
   const key = env.project?.key
   if (key && holder?.done) return `${key}, whose branch it holds, is done, so switching it is approved.`
   if (key && holder?.shipped) return `${key}, whose branch it holds, has shipped and that branch is pushed, so switching it is approved even though its PR may still be open.`
+  if (!key && env.ticket?.finished) return `${env.ticket.key}, whose branch it holds, is ${env.ticket.status}, so switching it is approved.`
+  if (!key && landed) return `${env.branch}, the branch it holds, is already in the default branch, so switching it is approved.`
   if (env.branch) return `It holds ${env.branch}${key ? ` (${key}'s)` : ''}: that branch stays as it is, only the checkout moves, and switching it is approved.`
   return ''
 }
@@ -229,6 +241,20 @@ export function settledSlotText(s: SettledSlot): string {
     s.holds,
     `Don't ask which slot to use or whether to switch it. If ${s.branch} is checked out in another worktree with nothing uncommitted, free it there first (git switch --detach).`,
     `Never discard, stash or commit changes you find: if the slot has uncommitted changes, or anything else stops you, ask nothing — POST ${url} with JSON {"blocked": "<one sentence: what stops it>"} and stop; jTicket takes it from there.`,
+  ].filter(Boolean).join(' ')
+}
+
+/**
+ * Sent to a connect session already out, in place of starting a second one
+ * (TICK-1853): the slot it connects to now. `settled` is settledSlotText, ''
+ * when jTicket can't read the slot.
+ */
+export function connectUpdateText(s: { projectKey: string; branch: string; slotVar: string; value: string; settled: string; api?: string }): string {
+  const slot = s.slotVar && s.value ? `, with ${s.slotVar} = ${s.value} now` : ''
+  return [
+    `jTicket was asked again to connect ${s.projectKey}'s ${s.branch}${slot}. You are its connect session, so no second one was started.`,
+    `Let any switch or set-up you have running finish first. If ${s.branch} is connected there already, only record the link; else connect it there and record the link as before (POST ${s.api ?? 'http://localhost:43000'}/api/projects/${s.projectKey}/worktree).`,
+    s.settled,
   ].filter(Boolean).join(' ')
 }
 

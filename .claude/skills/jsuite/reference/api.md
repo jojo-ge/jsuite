@@ -483,7 +483,8 @@ version the session ran under (`server/utils/harnessVersion.ts`).
 worktree guide; `POST /api/repos/worktree/herdr` dispatches the
 `worktree:kickoff` prompt. `POST /api/projects/:id/herdr-worktree` dispatches
 `worktree:connect` (409 until the codebase has a guide; 400 with no
-integration branch); `GET/POST/DELETE /api/projects/:id/worktree` records the
+integration branch) — or, with a connect session already out, sends that one
+the slot (`{agent, told: true}`; 409 while it is asking); `GET/POST/DELETE /api/projects/:id/worktree` records the
 link — POST re-checks the path against `git worktree list` (409 if not a
 worktree of the repo, or the repo's own checkout). Every worktree consumer
 (`/jimplement`, `/jreproduce`, the review engine, the connect prompt, the
@@ -542,7 +543,8 @@ itself — when a build's run starts with none, or after its last run shipped
 /api/projects/:id/slot` → `{slotVar, why, value, slots, proposed}`; `POST
 /api/projects/:id/integration-branch {…, slot?}` sets one with the cut; `POST
 /api/projects/:id/worktree {path, notes?, author?}` records the link and the
-slot really used, or `{blocked: "why"}` when the session can't connect it;
+slot really used (the answer's `slot`: `{slotVar, was, value, note}` when that
+changed the variable, else null), or `{blocked: "why"}` when the session can't connect it;
 `PUT /api/fleet/reserve?repo= {env, reserved, why?}` keeps an environment out
 of every choice.
 
