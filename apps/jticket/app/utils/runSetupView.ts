@@ -8,12 +8,13 @@
 //
 // Pure: no Nuxt, no I/O — tests/runSetupView.test.ts. The tab owns the draft,
 // the modals and every button; nothing here changes anything.
-import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview, resumeHasWork, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord, type SweepLevel } from './autoLoop'
+import { FINAL_REVIEW, FINAL_REVIEWERS, heldAtResume, planHasFinalReview, resumeHasWork, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord, type SweepLevel } from './autoLoop'
 import {
   MERGE_VERIFY_LABELS,
   mergeVerifyFloor,
   mergeVerifyFloorNote,
   mergeVerifyOf,
+  planProblems,
   runnerLabel,
   runnerOf,
   soloTickets,
@@ -26,10 +27,12 @@ import {
   type PlanProblem,
   type PlanStep,
   type PlanStepKind,
+  type PlanTicket,
   type RunPlan,
   type Runner,
   type TicketPrediction,
 } from './runPlan'
+import type { HoldTicket } from './hitlHold'
 import { reviewRanges } from './runPlanGraph'
 import type { AsideView } from './setAside'
 
@@ -62,6 +65,17 @@ export function planRunState(auto: AutoLoop | null | undefined, plan: RunPlan): 
   const cursor = planRunning ? auto!.cursor : canResume ? resumeStart!.cursor : -1
   const frozen = Math.min(n, planRunning ? auto!.cursor + (auto!.phase === 'idle' ? 0 : 1) : canResume ? resumeStart!.cursor : 0)
   return { planRunning, loopRunning, resumeStart, canResume, pastLast: (planRunning || canResume) && cursor >= n, cursor, frozen }
+}
+
+/**
+ * What stops the plan from running as the tab's main button would run it, by
+ * the rules the server checks it by (runPlanProblems): the steps the run is
+ * past are settled, and with a stopped run to continue, the work it holds
+ * blocks nothing (heldAtResume). `ruleTickets`: the project's tickets as the
+ * HITL rule reads them (holdTickets).
+ */
+export function setupProblems(plan: RunPlan, run: Pick<PlanRunState, 'frozen' | 'canResume' | 'resumeStart'>, tickets: PlanTicket[], ruleTickets: readonly HoldTicket[]): PlanProblem[] {
+  return planProblems(plan, tickets, { frozen: run.frozen, held: run.canResume ? heldAtResume(run.resumeStart!.aside, ruleTickets) : [] })
 }
 
 // ── The view ────────────────────────────────────────────────────────────────

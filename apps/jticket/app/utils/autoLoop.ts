@@ -2785,7 +2785,7 @@ export function setAsideOf(state: Pick<AutoLoop, 'aside' | 'dispatched'>, world:
  * hand? Then it is not set aside: it holds its step, or stays blocked, as
  * before (TICK-2058's ground).
  */
-function blockedElsewhere(t: Pick<AutoWorldTicket, 'blockers'>, tickets: readonly AutoWorldTicket[]): boolean {
+function blockedElsewhere(t: Pick<HoldTicket, 'blockers'>, tickets: readonly HoldTicket[]): boolean {
   return t.blockers.some((b) => {
     const x = tickets.find((y) => y.key === b)
     return !x || !!x.paused
@@ -2820,16 +2820,40 @@ function setAsideReason(aside: AsideRecord, tickets: readonly AutoWorldTicket[])
  * carryover. Set aside as soon as it is seen, so the run takes it up after
  * its last step whenever the answer comes. A ticket of a step still to come
  * is that step's to set aside: an early answer lets it run there instead.
+ * Continue plan records it as it is pressed (setAutoMode), before the first
+ * tick: an answer that comes in between must not leave it to nobody.
  */
-function heldWork(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>): AsideRecord {
+export function heldWork(state: Pick<AutoLoop, 'plan' | 'cursor' | 'aside'>, world: Pick<AutoWorld, 'tickets'>): AsideRecord {
   const upcoming = new Set(state.plan?.steps.slice(state.cursor).flatMap((s) => (s.kind === 'implement' ? s.tickets : [])) ?? [])
   const out: AsideRecord = {}
   for (const t of world.tickets) {
-    if (finished(t) || t.hitl || t.paused || t.status !== 'todo' || t.key in state.aside || upcoming.has(t.key) || blockedElsewhere(t, world.tickets)) continue
-    const holders = holdersOf(t.key, world.tickets)
+    if (t.key in state.aside || upcoming.has(t.key)) continue
+    const holders = heldBehind(t, world.tickets)
     if (holders.length) out[t.key] = holders.sort(byKey)
   }
   return out
+}
+
+/** The open HITL tickets an AFK ticket nobody is working waits behind, when their answer alone would free it — [] when none does. */
+function heldBehind(t: HoldTicket, tickets: readonly HoldTicket[]): string[] {
+  return t.hitl || t.paused || t.status !== 'todo' || blockedElsewhere(t, tickets) ? [] : holdersOf(t.key, tickets)
+}
+
+/**
+ * Continue plan: the open tickets the continued run holds from the start, by
+ * key — what the stopped run had set aside (`aside`), and what waits for the
+ * operator now, though the run stopped before it recorded it: the AFK work
+ * behind an open HITL ticket (heldWork's rule) and the HITL ticket itself.
+ * A ticket one of them blocks is set aside when its step comes (setAsideOf),
+ * so the plan's check takes them as blockers no step has to run
+ * (planProblems' `held`). Unlike setAsideOf it leaves out a HITL ticket the
+ * answer alone would not clear (blockedElsewhere): what it blocks would hold
+ * its step. `tickets`: the project's own.
+ */
+export function heldAtResume(aside: AsideRecord, tickets: readonly HoldTicket[]): string[] {
+  return tickets
+    .filter((t) => !finished(t) && (t.key in aside || heldBehind(t, tickets).length > 0 || (hitlHoldsRun(t.key, tickets) && !blockedElsewhere(t, tickets))))
+    .map((t) => t.key)
 }
 
 /** The set-aside tickets still open, in key order. */

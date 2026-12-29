@@ -4,9 +4,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { advancePlan, finishFinalReview, finishLoop, hitlStandstill, humanWait, newAutoLoop, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
+import { advancePlan, finishFinalReview, finishLoop, heldAtResume, hitlStandstill, humanWait, newAutoLoop, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
 import { hitlHoldsRun, holdersOf, holdTickets, openBlockerKeys, ticketsBehind } from '../app/utils/hitlHold'
-import { newPlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
+import { newPlanStep, planProblems, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 
 const AT = '2026-12-30T10:00:00.000Z'
 const loop = (patch: Partial<AutoLoop> = {}): AutoLoop => ({ ...newAutoLoop(AT), enabled: true, ...patch })
@@ -398,6 +398,40 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
       expect(runnerFor(round, 'T-2')).toEqual({ model: 'sonnet', effort: 'low' })
       expect(runnerFor(round, 'T-9')).toEqual({ model: round.orchestration.model, effort: round.orchestration.effort })
     })
+  })
+})
+
+describe('Continue plan\'s check — the work the continued run holds (TICK-2143)', () => {
+  const r = t('R', { blockers: ['H'] })
+
+  it('holds what the stopped run set aside, while it is open and still the project\'s — its answer in or not', () => {
+    expect(heldAtResume({ R: ['H'] }, [human('H'), r])).toEqual(['H', 'R'])
+    expect(heldAtResume({ R: ['H'] }, [done('H'), t('R')])).toEqual(['R'])
+    expect(heldAtResume({ R: ['H'] }, [done('H'), done('R')])).toEqual([])
+    expect(heldAtResume({ R: ['H'] }, [t('X')])).toEqual([])
+  })
+
+  it('holds what waits behind an open HITL ticket, though the run had not recorded it — not what the answer alone would not free', () => {
+    expect(heldAtResume({}, [human('H'), r, t('X')])).toEqual(['H', 'R'])
+    // A HITL ticket with nothing behind it, another project's ticket in the chain, one paused by hand, one in work.
+    expect(heldAtResume({}, [human('H'), t('X')])).toEqual([])
+    expect(heldAtResume({}, [human('H'), t('R', { blockers: ['H', 'OTHER'] })])).toEqual(['H'])
+    expect(heldAtResume({}, [human('H', { blockers: ['OTHER'] }), t('R', { blockers: ['H', 'OTHER'] })])).toEqual([])
+    expect(heldAtResume({}, [human('H'), r, t('P', { hitl: true, paused: true, blockers: ['H'] })])).toEqual(['H', 'R'])
+    expect(heldAtResume({}, [human('H'), r, t('W', { status: 'in_progress', blockers: ['H'] })])).toEqual(['H', 'R'])
+  })
+
+  it('takes a held blocker that no step still to come runs; one in such a step still counts for the order', () => {
+    const tickets = [{ key: 'R', status: 'todo' as const, blockedBy: [] }, { key: 'B', status: 'todo' as const, blockedBy: ['R'] }]
+    const out: RunPlan = { steps: [step('s1', 'implement', ['A']), step('s2', 'implement', ['B'])] }
+    expect(planProblems(out, tickets, { frozen: 1 })).toHaveLength(1)
+    expect(planProblems(out, tickets, { frozen: 1, held: ['R'] })).toEqual([])
+    // In a finished step, with no merge between: the run takes it up last, and B after it.
+    const ran: RunPlan = { steps: [step('s1', 'implement', ['R']), step('s2', 'implement', ['B'])] }
+    expect(planProblems(ran, tickets, { frozen: 1, held: ['R'] })).toEqual([])
+    // Placed in a step the run still walks: it may run there, so the order is checked as ever.
+    expect(planProblems(ran, tickets, { held: ['R'] })[0]!.message).toContain('merge step between')
+    expect(planProblems({ steps: [step('s1', 'implement', ['R', 'B'])] }, tickets, { held: ['R'] })[0]!.message).toContain('same step')
   })
 })
 

@@ -52,7 +52,6 @@ import {
   mergeVerifyFloor,
   mergeVerifyFloorNote,
   newPlanStep,
-  planProblems,
   reviewBaseOptions,
   reviewSummary,
   runnerLabel,
@@ -70,7 +69,7 @@ import {
 import { SWEEP_LEVEL_LABELS } from '~/utils/autoLoop'
 import { holdTickets } from '~/utils/hitlHold'
 import { asideView } from '~/utils/setAside'
-import { asideTicketText, minutesText, planRunState, runSetupView, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
+import { asideTicketText, minutesText, planRunState, runSetupView, setupProblems, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; allTickets: Ticket[] }>()
 // The codebase's cap on every check (Codebase settings → Verification): 'light' makes every merge light.
@@ -149,7 +148,9 @@ const pastLast = computed(() => run.value.pastLast)
 const needsYouAt = computed(() => (planRunning.value && needsYou.value && !pastLast.value ? auto.value!.cursor : -1))
 const needsYouPast = computed(() => planRunning.value && pastLast.value && !!needsYou.value)
 // The plan's set-aside work, in the words the strip and the Running card use (asideView).
-const asideNow = computed(() => asideView(auto.value, holdTickets(props.project.mode, props.tickets, props.allTickets)))
+// The project's tickets as the HITL rule reads them.
+const ruleTickets = computed(() => holdTickets(props.project.mode, props.tickets, props.allTickets))
+const asideNow = computed(() => asideView(auto.value, ruleTickets.value))
 // The gate the run is standing at.
 const atGate = (i: number) => planRunning.value && auto.value!.cursor === i && auto.value!.phase === 'gate'
 
@@ -217,7 +218,7 @@ const planTickets = computed<PlanTicket[]>(() => {
     blockedBy: t.blockedBy.map((id) => byId.value.get(id)?.key).filter((k): k is string => !!k),
   }))
 })
-const problems = computed(() => planProblems(draft.value, planTickets.value, { frozen: frozen.value }))
+const problems = computed(() => setupProblems(draft.value, run.value, planTickets.value, ruleTickets.value))
 const problemsOf = (id: string) => problems.value.filter((p) => p.stepId === id)
 const problemsForTicket = (key: string) => problems.value.filter((p) => p.message.startsWith(`${key} `))
 const planWide = computed(() => problems.value.filter((p) => !p.stepId))
@@ -523,7 +524,7 @@ const verifyItems: Array<{ value: MergeVerify; label: string; hint: string }> = 
   { value: 'full', label: 'Full gate', hint: "The codebase's whole pre-PR gate on the merged tip — every suite." },
   { value: 'light', label: 'Light check', hint: "Lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs later in the run." },
 ]
-const previewProblems = computed(() => planProblems(previewPlan.value, planTickets.value, { frozen: frozen.value }).filter((p) => p.stepId === built.value.id))
+const previewProblems = computed(() => setupProblems(previewPlan.value, run.value, planTickets.value, ruleTickets.value).filter((p) => p.stepId === built.value.id))
 const summary = computed(() => (kind.value === 'implement' ? implementSummary(built.value, runDefault.value) : reviewSummary(built.value)))
 const builtShapeLabel = computed(() => stepShapeLabel(built.value, runDefault.value))
 const positionItems = computed(() => {

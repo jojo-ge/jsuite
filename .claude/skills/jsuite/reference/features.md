@@ -369,7 +369,8 @@ to); **Continue plan** = `{enabled: true, plan: true, resume: true}` picks the
 saved plan up at that step (matched by step id, so edits since are allowed
 for), keeps the finished steps' records and checkpoints, and validates only
 the steps from there on — finished tickets in a step are never a problem,
-they're skipped. **Build with Fable** = `POST …/run-plan/build` (`DELETE` cancels):
+they're skipped, nor is an open blocker the stopped run had set aside or one
+that is or waits behind an open HITL ticket (`heldAtResume`). **Build with Fable** = `POST …/run-plan/build` (`DELETE` cancels):
 one Fable 5.2 high `/jrunplan` session (prompt kind `runplan:build`) PUTs the
 plan until `problems` is `[]` and reports via `…/run-plan/built`. When the
 project holds a second capability with a named reason to be a build of its

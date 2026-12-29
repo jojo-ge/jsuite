@@ -627,9 +627,11 @@ const finished = (s: PlanTicket['status'] | undefined) => s === 'done' || s === 
  * in a step: the engine skips it, so a plan that already ran part-way (or a
  * stopped one) starts again as it is. `frozen` steps (already run, or
  * running — or, continuing a stopped plan, the steps it finished) aren't
- * re-checked at all.
+ * re-checked at all. `held` (continuing only: heldAtResume, autoLoop.ts) is
+ * the open work the continued run already holds: a ticket it blocks is set
+ * aside with it, so it is no problem that no step still to come runs it.
  */
-export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { frozen?: number } = {}): PlanProblem[] {
+export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { frozen?: number; held?: readonly string[] } = {}): PlanProblem[] {
   const problems: PlanProblem[] = []
   const byKey = new Map(tickets.map((t) => [t.key, t]))
   const frozen = opts.frozen ?? 0
@@ -677,6 +679,8 @@ export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { froze
           const blocker = byKey.get(b)
           if (!blocker || finished(blocker.status)) continue
           const j = placedAt.get(b)
+          // Held by the continued run, and in no step still to come: `k` is set aside behind it. In one, the order still counts.
+          if ((j === undefined || j < frozen) && opts.held?.includes(b)) continue
           if (j === undefined) {
             problems.push({ stepId: s.id, message: `${k} is blocked by ${b}, which is open and not in the plan — add ${b} to an earlier step, or take ${k} out.` })
           } else if (j >= i) {

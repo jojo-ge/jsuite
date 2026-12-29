@@ -64,6 +64,9 @@ import {
   AGENT_GONE_MS,
   STALL_NUDGE_MS,
   TIP_RED_LABEL,
+  heldAtResume,
+  heldWork,
+  type AsideRecord,
   type AutoAgentSeen,
   type AutoLoop,
   type AutoOrchestration,
@@ -2258,11 +2261,13 @@ function planTickets(store: Store, project: Project): PlanTicket[] {
 /**
  * What stops `plan` from running on `project` — [] when nothing does. Steps
  * a running plan has already started are frozen: not re-checked. Tickets from
- * outside the project can't be placed in it.
+ * outside the project can't be placed in it. `aside` — continuing a stopped
+ * plan — is what that run had set aside: work the continued run holds is no
+ * problem as a blocker (heldAtResume).
  */
-export function runPlanProblems(store: Store, project: Project, plan: RunPlan, frozen = 0): PlanProblem[] {
+export function runPlanProblems(store: Store, project: Project, plan: RunPlan, frozen = 0, aside?: AsideRecord): PlanProblem[] {
   const mine = new Set(store.tickets.filter((t) => t.projectId === project.id).map((t) => t.key))
-  const problems = planProblems(plan, planTickets(store, project), { frozen })
+  const problems = planProblems(plan, planTickets(store, project), { frozen, held: aside ? heldAtResume(aside, storeWorld(store, project).tickets) : [] })
   plan.steps.forEach((s, i) => {
     if (i < frozen) return
     for (const k of s.tickets) {
@@ -2385,6 +2390,8 @@ export function setAutoMode(
     if (patch.plan) auto = { ...auto, once: false, only: [], plan: structuredClone(patch.plan), cursor: 0, resume: null }
     if (patch.plan && patch.resumeAt) {
       auto = { ...auto, cursor: patch.resumeAt.cursor, planLog: [...patch.resumeAt.planLog], checkpoints: { ...patch.resumeAt.checkpoints }, lastSliceDoc: patch.resumeAt.lastSliceDoc, ungated: [...(patch.resumeAt.ungated ?? [])], aside: { ...(patch.resumeAt.aside ?? {}) } }
+      // The work the plan's check took as held (heldAtResume) is the run's from here, whenever the answer comes.
+      auto.aside = withAside(auto.aside, heldWork(auto, storeWorld(store, project)))
     }
     // How this run dispatches — fixed while it runs, remembered for the next.
     if (patch.orchestration) auto.orchestration = coerceOrchestration(patch.orchestration) ?? auto.orchestration

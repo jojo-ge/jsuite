@@ -624,7 +624,8 @@ plan?, continue?}`:
   this step, cleared when a plan runs to its end). The saved plan's steps are
   matched to the stopped run's by id and content (`resumePlanRun`): the leading
   run of unchanged finished steps stay done, the run continues at the next;
-  only the steps from there on are validated (`frozen`). A run stopped past
+  only the steps from there on are validated (`frozen`), and an open blocker
+  in `aside`, or that is or waits behind an open HITL ticket, is not a problem. A run stopped past
   its last step with set-aside work left continues there: it waits for the
   answer, runs what it frees, and ends (`resumeHasWork`). 409 with nothing to
   continue, or when every step already ran and nothing was set aside.

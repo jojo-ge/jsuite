@@ -5,6 +5,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { awaitedJob, humanWait, newAutoLoop, shipBlocker, type AutoLoop } from '../app/utils/autoLoop'
 import { newPlanStep, type PlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
+import { holdTickets } from '../app/utils/hitlHold'
+import { planRunState, setupProblems } from '../app/utils/runSetupView'
 import type { Project, Store, Ticket } from '../server/utils/store'
 
 const AT = '2026-12-30T10:00:00.000Z'
@@ -463,6 +465,88 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     expect(work()).toEqual(['start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
     // The run finished what it set aside: nothing is left to continue.
     await expect(continuePlan(id)).rejects.toMatchObject({ statusCode: 409 })
+  })
+
+  /** The example, asked to stop while A's session works: it stops after step 1, before the step R blocks. */
+  async function stoppedMidPlan(): Promise<string> {
+    sim.sessions['T-1'] = (s) => {
+      asks(s)
+      engine.setAutoMode(s, s.projects[0]!, { stopRequested: true })
+    }
+    const id = seed(example(), abc)
+    const stopped = await walk(id)
+    expect(stopped).toMatchObject({ enabled: false, ended: { reason: 'stopped' }, resume: { aside: { 'T-9': ['T-8'] } } })
+    expect(stopped.resume!.cursor).toBeLessThan(3)
+    expect(statusOf('T-2')).toBe('todo')
+    sim.log.length = 0
+    return id
+  }
+  /** What the Run setup tab finds wrong with the plan, which is what its Continue plan button waits on. */
+  const tabProblems = () => {
+    const { projects, tickets } = store()
+    const p = projects[0]!
+    const keyOf = new Map(tickets.map((t) => [t.id, t.key]))
+    return setupProblems(p.runPlan!, planRunState(p.auto, p.runPlan!), tickets.map((t) => ({ key: t.key, status: t.status, blockedBy: t.blockedBy.map((b) => keyOf.get(b)!) })), holdTickets(p.mode, tickets, tickets))
+  }
+
+  it('stopped before the step its set-aside work blocks: Continue plan goes on, sets that step aside, and finishes it last (TICK-2143)', async () => {
+    const id = await stoppedMidPlan()
+    expect(tabProblems()).toEqual([])
+    expect(await continuePlan(id)).toMatchObject({ enabled: true, aside: { 'T-9': ['T-8'] } })
+    // As the run that was never stopped: C runs and merges, then it waits on H.
+    expect(await walk(id)).toMatchObject({ enabled: true, cursor: 6, hitlWait: { tickets: ['T-8'] }, aside: { 'T-2': ['T-8'], 'T-9': ['T-8'] } })
+    expect(work().filter((l) => l !== 'merge T-1')).toEqual(['start T-3', 'merge T-3'])
+    sim.log.length = 0
+    await answerH(id)
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work()).toEqual(['start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
+  })
+
+  it('the same for a run turned off mid-step, before it recorded anything as set aside (TICK-2143)', async () => {
+    sim.sessions['T-1'] = (s) => {
+      asks(s)
+      engine.setAutoMode(s, s.projects[0]!, { enabled: false })
+    }
+    const id = seed(example(), abc)
+    expect(await walk(id)).toMatchObject({ enabled: false, resume: { cursor: 0, aside: {} } })
+    expect(tabProblems()).toEqual([])
+    sim.log.length = 0
+    await continuePlan(id)
+    expect(await walk(id)).toMatchObject({ enabled: true, cursor: 6, hitlWait: { tickets: ['T-8'] }, aside: { 'T-2': ['T-8'], 'T-9': ['T-8'] } })
+    expect(work()).toEqual(['merge T-1', 'start T-3', 'merge T-3'])
+  })
+
+  it('and with H answered after Continue plan, before the run\'s first tick: R is the run\'s already, so nothing stands still (TICK-2143)', async () => {
+    sim.sessions['T-1'] = (s) => {
+      asks(s)
+      engine.setAutoMode(s, s.projects[0]!, { enabled: false })
+    }
+    const id = seed(example(), abc)
+    await walk(id)
+    sim.log.length = 0
+    expect(await continuePlan(id)).toMatchObject({ aside: { 'T-9': ['T-8'] } })
+    finish('T-8')
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work()).toEqual(['merge T-1', 'start T-3', 'merge T-3', 'start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
+  })
+
+  it('the same with H answered while the run was stopped (TICK-2143)', async () => {
+    const id = await stoppedMidPlan()
+    finish('T-8')
+    expect(tabProblems()).toEqual([])
+    await continuePlan(id)
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work().filter((l) => l !== 'merge T-1')).toEqual(['start T-3', 'merge T-3', 'start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
+  })
+
+  it('still refuses Continue plan when a later step is blocked by open work nothing holds (TICK-2143)', async () => {
+    const id = await stoppedMidPlan()
+    edit((s) => {
+      s.tickets.push(ticket('T-30'))
+      s.tickets.find((t) => t.key === 'T-3')!.blockedBy.push('id-T-30')
+    })
+    expect(tabProblems().map((p) => p.message)).toEqual([expect.stringContaining('T-3 is blocked by T-30, which is open and not in the plan')])
+    await expect(continuePlan(id)).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringContaining('T-3 is blocked by T-30') })
   })
 
   it('refuses Continue plan for a run stopped past its last step with nothing set aside', async () => {
