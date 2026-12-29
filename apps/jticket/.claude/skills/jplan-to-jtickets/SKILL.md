@@ -207,6 +207,18 @@ docs ticket) says `**Implements:** no decision — <why>`. The Ticket plan tab
 reads the keys off the description (`drafts[].decisions`), so write them as
 `DOC-n`.
 
+**The plan's last build ticket marks its ADRs built.** After Approve
+jTicket commits an ADR per decision doc, and nothing later changes its status. So the last ticket
+of the last build carries this criterion (with parallel last builds, each
+one's last ticket carries it for the decisions finished there):
+
+> The ADR of each decision this plan built (DOC-a, DOC-b) says built in all
+> three places — its status, its row in the ADR register, and the note on every
+> ADR it amends — with the project and the tickets that built it.
+
+Leave the register out where the codebase keeps none. A plan with no decision
+docs has no ADRs, so its tickets carry no such criterion.
+
 ```jsonc
 { "tickets": [
   { "title": "Persist the cart", "project": "PROJ-3", "plannedFor": "<B1>",

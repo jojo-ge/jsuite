@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { HANDOFF_TYPED_MAX, PASTE_COLLAPSE_CHARS, handoffRestPointer, isCommandHandoff, runsSkill, splitHandoff } from '../app/utils/handoff'
+import { HANDOFF_TYPED_MAX, PASTE_COLLAPSE_CHARS, handoffRestPointer, isCommandHandoff, runsSkill, skillFallback, splitHandoff } from '../app/utils/handoff'
 import {
   PROMPT_KIND_META,
   resolveBuildPlanPrompt,
@@ -16,6 +16,7 @@ import { sliceReportPrompt } from '../server/utils/sliceReport'
 import { tourPrompt } from '../server/utils/tours'
 import { GRAPH_RUN_PLAN_RIDER } from '../server/utils/graphRun'
 import * as store from '../server/utils/store'
+import { skillFile } from '../server/utils/skillFiles'
 import * as ownership from '../server/utils/ownership'
 
 // A hand-off is typed into a claude pane, and Claude Code collapses a typed
@@ -134,12 +135,15 @@ describe('the stored rest', () => {
     expect(typed.length).toBeLessThanOrEqual(HANDOFF_TYPED_MAX)
     const kept = handoffs.readHandoff(ID)!
     expect(kept.typed).toBe(typed)
-    expect(`${typed.slice(0, -handoffRestPointer(ID).length).trimEnd()} ${kept.rest}`).toBe(long)
+    const note = skillFallback(long, skillFile)
+    const head = typed.slice(0, -handoffRestPointer(ID).length).trimEnd()
+    expect(`${(note ? head.slice(0, -note.length) : head).trimEnd()} ${kept.rest}`).toBe(long)
   })
 
   it('keeps nothing for a hand-off typed whole', () => {
     const other = '0198a7c2-4d7e-7abc-8def-00000000beef'
-    expect(handoffs.typedHandoff('/jplan TICK-1', other)).toBe('/jplan TICK-1')
+    expect(handoffs.typedHandoff('/no-such-skill TICK-1', other)).toBe('/no-such-skill TICK-1')
+    expect(handoffs.typedHandoff('/jplan TICK-1', other)).toMatch(/^\/jplan TICK-1 \(If the skill didn't load, read and follow \/\S+\/jplan\/SKILL\.md\.\)$/)
     expect(handoffs.readHandoff(other)).toBeNull()
     expect(handoffs.readHandoff('../../etc/passwd')).toBeNull()
     expect(handoffs.readHandoff('')).toBeNull()
@@ -182,7 +186,12 @@ describe('the built-in command hand-offs fit the typed budget', () => {
     expect(text.startsWith('/'), `${name} opens with its command`).toBe(true)
     expect(text, `${name} is one line`).not.toContain('\n')
     expect(text.length, `${name} is ${text.length} characters: ${text}`).toBeLessThanOrEqual(HANDOFF_TYPED_MAX)
-    expect(splitHandoff(text, ID).rest, `${name} is typed whole`).toBe('')
+    // With the sentence naming its skill's file, as installed under a home folder.
+    const note = skillFallback(text, (skill) => `/Users/some-longer-name/.claude/skills/${skill}/SKILL.md`)
+    expect(note, `${name} names its skill's file`).toContain('/SKILL.md')
+    const sent = splitHandoff(text, ID, HANDOFF_TYPED_MAX, note)
+    expect(sent.rest, `${name} is typed whole: ${text.length} + ${note.length}`).toBe('')
+    expect(sent.typed).toBe(`${text} ${note}`)
   }
 
   it('a ticket by hand: every target, a PR review fix, research, a Figure-out, a reproduction', () => {

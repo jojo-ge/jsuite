@@ -74,3 +74,23 @@ describe('jTicket-owned skills reach reviews through jTicket', () => {
     expect(skill).not.toMatch(/:43002\b|jdiff\.local|JDIFF_URL|curl\s/)
   })
 })
+
+describe('what a skill has to tell its session', () => {
+  const read = (...path: string[]) => readFileSync(join(SKILLS_DIR, ...path), 'utf8').replace(/\s+/g, ' ')
+
+  it("a plan's last build ticket marks the plan's ADRs built (RF-45)", () => {
+    const skill = read('jplan-to-jtickets', 'SKILL.md')
+    expect(skill).toContain("**The plan's last build ticket marks its ADRs built.**")
+    expect(skill).toMatch(/its status, its row in the ADR register, and the note on every > ADR it amends — with the project and the tickets that built it/)
+  })
+
+  it('file content goes through the Write tool, never a heredoc, and JSON through @file (RF-36)', () => {
+    for (const path of [['jimplement', 'SKILL.md'], ['jreview-consensus', 'SKILL.md']]) {
+      expect(read(...path), path[0]).toMatch(/with the Write tool, never a Bash heredoc/)
+      expect(read(...path), path[0]).toContain('`jt post … @file`')
+    }
+    const handBack = read('jreview-consensus', 'reference', 'consensus.md').split('## 4. Hand back')[1]!
+    expect(handBack).toContain('with the Write tool — never a Bash heredoc')
+    expect(handBack).toContain('@consensus.json')
+  })
+})

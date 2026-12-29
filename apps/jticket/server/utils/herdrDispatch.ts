@@ -168,7 +168,7 @@ export async function dispatchTicketSession(
     // each is working. Cosmetic and best-effort — never fails the dispatch.
     await renamePane(paneId, ticket.title ? `${ticket.key} · ${ticket.title}` : ticket.key)
     const sessionId = newSessionId()
-    const agent = await startClaudeIn(paneId, ticket.key, framedPrompt, claudeArgs(sessionId, opts.model, opts.effort))
+    const agent = await startClaudeIn(paneId, ticket.key, framedPrompt, { ...claudeArgs(sessionId, opts.model, opts.effort), cwd })
     ledger(sessionRow({
       id: sessionId,
       role: project.mode === 'research' ? 'research' : 'implement',
@@ -239,7 +239,7 @@ export async function dispatchProjectSession(
     await renamePane(paneId, opts.paneLabel ?? label)
     // A caller that put the id in its prompt (the research outcome) mints it first.
     const sessionId = opts.sessionId || newSessionId()
-    const agent = await startClaudeIn(paneId, opts.agent ?? `${job}-${project.key}`, prompt, claudeArgs(sessionId, opts.model, opts.effort))
+    const agent = await startClaudeIn(paneId, opts.agent ?? `${job}-${project.key}`, prompt, { ...claudeArgs(sessionId, opts.model, opts.effort), cwd })
     ledger(sessionRow({
       id: sessionId,
       role: roleForJob(job),
@@ -285,7 +285,7 @@ export async function dispatchCodebaseSession(
     }
     await renamePane(paneId, `${job} · ${label}`)
     const sessionId = newSessionId()
-    const agent = await startClaudeIn(paneId, opts.agent, prompt, claudeArgs(sessionId, opts.model, opts.effort))
+    const agent = await startClaudeIn(paneId, opts.agent, prompt, { ...claudeArgs(sessionId, opts.model, opts.effort), cwd })
     ledger(sessionRow({
       id: sessionId,
       role: opts.role,

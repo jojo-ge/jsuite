@@ -201,7 +201,9 @@ open ticket there adds a comment to it (`jt comment`) instead of a duplicate.
 
 This POST flips the review to *ticketed*, which is what the auto loop waits
 on, so send it last — after the out-of-scope tickets (§3a) exist. A regular pass sends
-its in-scope findings (§3), most severe first; write the JSON to a file:
+its in-scope findings (§3), most severe first; write the JSON to a file with the
+Write tool — never a Bash heredoc, which is refused when its text names a denied
+command:
 
 ```json
 { "findings": [ { "title": "…", "severity": "high", "category": "correctness", "file": "…", "line": 42, "description": "…" } ], "considered": 9, "kept": 2 }

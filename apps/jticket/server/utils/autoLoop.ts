@@ -1358,6 +1358,10 @@ export function gateSweepPrompt(projectKey: string, branch: string, repo: string
   )
 }
 
+/** How a sweep waits for its check: a turn that ends costs nothing, a poll loop costs hours (RF-39). */
+const SWEEP_WAIT =
+  'To wait for it, start it in the background and end your turn: its task notification wakes you when it finishes. Arm no Monitor, and run no sleep or placeholder command to wait. '
+
 /**
  * The tip check, in the sweep's hand-off: the run's tickets ran only the
  * checks their own change needed, so the codebase's full gate runs here —
@@ -1383,7 +1387,7 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
       : `the ones the last check found failing${check.failedSummary ? ` (it said: ${check.failedSummary})` : ''}`
     return (
       `Then check the merged tip, narrowly: these PRs fix a red tip, and a later merge of this run carries the codebase's full gate, so after the last merge run only the suites that failed — ${which} — plus the codebase's check (lint and typecheck), on the integration branch, in a worktree of that branch, never in a checkout that is on another branch. ` +
-      `If the codebase's verification sweep can be narrowed to suites, narrow it to exactly those and its check (e.g. --only <failed>,check); no other suite. Wait for what you run to finish. ` +
+      `If the codebase's verification sweep can be narrowed to suites, narrow it to exactly those and its check (e.g. --only <failed>,check); no other suite. Wait for what you run to finish. ${SWEEP_WAIT}` +
       `${sweepFlakeRule()} ${known}` +
       red('the PRs you just merged') +
       `If ${skipNothingMerged}the codebase has none of these checks, the status is "skipped" and the summary says why.`
@@ -1392,7 +1396,7 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
   if (light) {
     return (
       `Then check the merged tip, lightly: this merge's check is the light one — a later merge of this run carries the codebase's full gate — so after the last merge run only the cheap checks on the integration branch, in a worktree of that branch, never in a checkout that is on another branch: lint, typecheck, and the tests of the files the PRs you just merged added or changed, filtered down to those files (the test files they added or touched, and the tests of the source files they changed). ` +
-      `No whole suite: no full unit, backend, frontend or end-to-end run, and not the codebase's verification sweep unless it can be narrowed to exactly that. Wait for what you run to finish. ` +
+      `No whole suite: no full unit, backend, frontend or end-to-end run, and not the codebase's verification sweep unless it can be narrowed to exactly that. Wait for what you run to finish. ${SWEEP_WAIT}` +
       `${sweepFlakeRule()} ${known}` +
       red('the PRs you just merged') +
       `If ${skipNothingMerged}the codebase has none of these checks, the status is "skipped" and the summary says why.`
@@ -1404,7 +1408,7 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
     : ''
   const blame = check.gateSweep ? (ungated.length ? `the PRs (${ungated.join(', ')})` : 'the PRs this run merged') : ungated.length ? `the PRs (the ones you just merged, or ${ungated.join(', ')})` : 'the PRs you just merged'
   return (
-    `${check.gateSweep ? 'Check the tip, once' : 'Then check the merged tip, once: after the last merge'}, run the codebase's full pre-PR gate on the integration branch — the way its docs and worktree guide say to (its verification sweep, or its check and test commands), in a worktree of that branch, never in a checkout that is on another branch. The tickets ran only the checks their own change needed, so this is the one full run: wait for it to finish, however long it queues. ` +
+    `${check.gateSweep ? 'Check the tip, once' : 'Then check the merged tip, once: after the last merge'}, run the codebase's full pre-PR gate on the integration branch — the way its docs and worktree guide say to (its verification sweep, or its check and test commands), in a worktree of that branch, never in a checkout that is on another branch. The tickets ran only the checks their own change needed, so this is the one full run: wait for it to finish, however long it queues. ${SWEEP_WAIT}` +
     owed +
     `${sweepFlakeRule()} ${known}` +
     red(blame) +
@@ -1838,8 +1842,8 @@ export async function cleanUpHerdr(projectId: string): Promise<number> {
 export function orchestratorPrompt(projectKey: string, phase: string, keys: string[], budget: number, model: PlanModel = 'opus', effort: Effort = 'high', slot = 1, of = 1): string {
   const who = of > 1 ? `you are orchestrator ${slot} of ${of} (orchestrator=${slot} on the queue and every claim), your tickets: ` : ''
   return (
-    `/jorchestrate ${projectKey} — jTicket's auto loop, ${phase} phase: ${who}${keys.join(', ')}, at most ${budget} in flight, subagents on ${model} at ${effort} effort (model: "${model}", effort: "${effort}"). ` +
-    `Don't ask questions — record each one as a follow-up HITL ticket in ${projectKey} — and end your turn between subagent reports: the watchdog reads a session waiting on running subagents as working.`
+    `/jorchestrate ${projectKey} — jTicket's auto loop, ${phase} phase: ${who}${keys.join(', ')}, at most ${budget} in flight, subagents with model: "${model}", effort: "${effort}". ` +
+    `Don't ask questions — record each one as a follow-up HITL ticket in ${projectKey} — and end your turn between subagent reports: the watchdog counts that as working.`
   )
 }
 

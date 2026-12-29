@@ -198,7 +198,10 @@ jt get "/api/gate-health?project=PROJ-2&figures=0" | jq '[.issues[] | {key, kind
 
 Knowing a test is flaky excuses nothing: rerun it as below, and report each sighting.
 
-1. **Rerun the failing test's file alone**, up to **three** times.
+1. **Rerun the failing test's file alone**, up to **three** times — unless the codebase's
+   own gate already reruns failed files alone and prints a verdict (`failed alone`,
+   `passed alone`): that verdict stands, so rerun nothing by hand. Passed alone is a flake
+   (2), failed alone a real failure (3).
 2. **It passes on a rerun → a flake.** Report it, then carry on as if it had passed:
    ```bash
    jt flake TICK-7 file=apps/web/tests/cart.test.ts test="cart > adds an item" \
@@ -209,8 +212,8 @@ Knowing a test is flaky excuses nothing: rerun it as below, and report each sigh
    `kind=infra suite=<the suite>` with its `error`, no file needed. Report every one,
    known or not: a known flake excuses nothing, and each sighting is what Gate health
    counts.
-3. **Still failing after the third rerun → a real failure.** Fix it before you finish,
-   whether or not your change caused it, and report no flake. If Gate health already
+3. **Still failing after the third rerun, or failed alone → a real failure.** Fix it
+   before you finish, whether or not your change caused it, and report no flake. If Gate health already
    lists that test (the call above), say it is fixed:
    ```bash
    jt flake fixed TICK-7 GI-4 pr=PR-12          # or: jt flake fixed TICK-7 file=… test="…"
@@ -292,11 +295,14 @@ its jTicket URL, and check that each of those tickets is recorded (§5) before y
 
 ```bash
 git commit -m "TICK-7 feat(cart): persist across refresh"
-gh pr create --title "TICK-7 Persist the cart across refresh" --body "$(cat <<'EOF'
+gh pr create --title "TICK-7 Persist the cart across refresh" --body-file body.md
+```
+
+with `body.md`, written with the Write tool outside the checkout:
+
+```markdown
 Closes TICK-7 — Persist the cart across refresh
 http://localhost:43000/tickets/TICK-7
-EOF
-)"
 ```
 
 ## 5. Record the outcome
@@ -392,6 +398,9 @@ invocation rather than draining the project unasked.
   Quote globs and brackets (`--include="*.ts"`, `'62[78]'`). A command held in a variable
   doesn't split: use a function. There is no `timeout`/`gtimeout`, and a bare `sleep` is
   refused: bound a wait with the command's own flag or a Monitor until-loop.
+- **Write file content with the Write tool, never a Bash heredoc** — a heredoc whose text
+  names a denied command is refused, and the whole file has to be sent again. JSON for
+  jTicket goes the same way: Write it to a file, then `jt post … @file`.
 - **`cd` out of a worktree before you remove it** — to the main checkout — or the next
   command fails on a working directory that no longer exists.
 

@@ -5,7 +5,7 @@
 // no session out, one naming none — is kept as it came and touches neither.
 //
 // Body: {
-//   session?: string,       // the reporting session's id — the outcome prompt's last sentence gives it
+//   session?: string,       // the reporting session's id — the end of the outcome prompt gives it
 //   summary?: string,       // two or three sentences: what was produced, what it is missing
 //   documents?: string[],   // DOC-n (or a pool document's key) of every document made
 //   projects?: string[],    // PROJ-n of every project made

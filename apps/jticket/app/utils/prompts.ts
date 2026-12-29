@@ -246,8 +246,8 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     command: '/jimplement',
     vars: TICKET_VARS,
     template:
-      '/jimplement {key} in a worktree{onBranch} — a PR review finding, fixed locally on {integrationBranch}, the local mirror of the pull request\'s head. ' +
-      'Open a LOCAL PR in jTicket onto it (no push, no GitHub), mark the ticket done only once it exists, then tear down the worktree.',
+      '/jimplement {key} in a worktree{onBranch} — a PR review finding, fixed on {integrationBranch}, the local mirror of the PR\'s head. ' +
+      'Open a LOCAL PR in jTicket (no push, no GitHub), mark the ticket done only once it exists, then tear down the worktree.',
   },
   // The board's "One session" button: the ticked tickets, worked one after
   // another by a single claude session in its own tab. Not the orchestrator —
@@ -334,7 +334,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       'Then do exactly what the outcome instruction asks: a summary document, a PRD, a plan project, a build project with tickets, or anything else it describes — documents with /to-jdoc (on {projectKey} unless the instruction names another project), projects and tickets with /to-jticket.',
       'Every document you write that states facts carries sources, drawn from the findings documents (their URLs, or file:line at a commit) — never a claim the findings do not support.',
       'A project you create is created and nothing more: start no run, turn on no auto mode, cut no branch, dispatch none of its tickets. Change no files in {repo}, commit nothing and open no PR.',
-      'Decide what the findings and the instruction settle for yourself; if something only I can decide comes up, ask with the AskUserQuestion tool (it flags this pane) rather than guess. When you are done, POST http://localhost:43000/api/projects/{projectKey}/outcome/report with JSON {"session": "<your session id — the last sentence of this prompt gives it>", "summary": "<two or three sentences: what you produced and what it is missing>", "documents": ["DOC-n", ...], "projects": ["PROJ-n", ...]} — every document and project you made.',
+      'Decide what the findings and the instruction settle for yourself; if something only I can decide comes up, ask with the AskUserQuestion tool (it flags this pane) rather than guess. When you are done, POST http://localhost:43000/api/projects/{projectKey}/outcome/report with JSON {"session": "<your session id — given at the end of this prompt>", "summary": "<two or three sentences: what you produced and what it is missing>", "documents": ["DOC-n", ...], "projects": ["PROJ-n", ...]} — every document and project you made.',
     ].join(' '),
   },
   merge: {
@@ -996,7 +996,7 @@ export function outcomeSourcesNote(projectKey: string, sources: readonly CopySou
   ].join(' ')
 }
 
-/** The outcome prompt's last sentence: the session's id, to send back in its report. */
+/** The end of the outcome prompt (only the skill fallback follows it): the session's id, to send back in its report. */
 export function outcomeSessionNote(sessionId: string): string {
   return `Your session id is ${sessionId}: put "session": "${sessionId}" in the outcome report's JSON — without it jTicket keeps the report but cannot tell it is this session's.`
 }

@@ -978,7 +978,7 @@ without it) dispatches one session — prompt kind `research:outcome`, Opus 5.6
 high (`JTICKET_RESEARCH_OUTCOME_MODEL`/`_EFFORT`), role `research-outcome` —
 409 (`outcomeBlocker`) for another type, no repo, a share's other side, a run
 on, a session already out, no instruction, no findings document. The session
-id is minted before the dispatch and the prompt's last sentence hands it over;
+id is minted before the dispatch and the end of the prompt hands it over;
 the session reports `POST …/outcome/report {session?, summary?, documents?:
 [DOC-n], projects?: [PROJ-n]}`: appended to `project.researchOutcomes.records`
 (never replacing). Only a report whose `session` is the `running` mark's
@@ -1330,7 +1330,8 @@ run plan's tickets, review fix and red-tip fix tickets; after the template
 and the brief, before the variables note, so an override still carries it
 and the slash command stays first; a ticket's own replacing text that runs
 no `/jimplement` is left alone): rerun the failing test's file alone up to
-three times; a pass on a rerun is a flake — report it; still failing is a
+three times — unless the codebase's gate reruns failed files alone itself and
+prints a verdict, which then stands; a pass on a rerun is a flake — report it; still failing is a
 real failure — fix it inline, report no flake, and report it fixed when
 Gate health lists it. Each hand-off also names up to 10 known flakes (the
 unsolved test issues, most seen first; `knownFlakesFor`, carried as
@@ -1458,5 +1459,9 @@ the global `/retro`) is cut at a sentence in `startClaudeIn`: the head is
 typed, ending "This hand-off continues: run `jt get /api/handoffs/<id>`", and
 `GET /api/handoffs/:id` → `{id, note, rest}` is the rest, kept 30 days under
 `.data/jticket/handoffs/` (404 when the typed message was the whole of it). A
-hand-off that opens with no command is typed whole.
+hand-off that opens with no command is typed whole. Either kind also names the
+file of the skill it asks for (`skillFallback`; the path is `skillFile` in
+`server/utils/skillFiles.ts`) — "If the skill didn't load, read and follow
+…/SKILL.md" — added in `startClaudeIn`, so an override gets it too, and always in
+the typed part.
 - `@jsuite/relay` — `wizard.sh` sync setup + local broadcast relay.

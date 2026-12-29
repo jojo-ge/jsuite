@@ -5,6 +5,7 @@ import {
   gateFingerprint,
   gateIssueStatus,
   gateRetryRule,
+  sweepFlakeRule,
   gateTicketDraft,
   knownFlakesText,
   loadReading,
@@ -404,6 +405,9 @@ describe('a merge sweep', () => {
   })
 })
 
+// A gate that reruns failed files itself has the last word (RF-28).
+const VERDICT_STANDS = 'prints a verdict (`failed alone`, `passed alone`), that verdict stands and nothing is rerun by hand: failed alone is a real failure, passed alone is a flake.'
+
 describe('the hand-off', () => {
   it('states the retry rule, how to report a flake and how to report one fixed', () => {
     const rule = gateRetryRule('http://localhost:43000/api/gate-health')
@@ -411,6 +415,8 @@ describe('the hand-off', () => {
     expect(rule).toMatch(/jt flake <TICKET>/)
     expect(rule).toMatch(/jt flake fixed/)
     expect(rule).toMatch(/fix it before finishing/)
+    expect(rule).toContain(VERDICT_STANDS)
+    expect(sweepFlakeRule()).toContain(VERDICT_STANDS)
     expect(rule).not.toMatch(/\n/)
   })
   it('names up to ten unsolved test issues, most seen first, and where the rest are', () => {

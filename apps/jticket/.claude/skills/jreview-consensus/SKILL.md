@@ -100,6 +100,8 @@ in full, before you do anything else, and follow it to its hand-back:
 | `agreement` is set — a PR review, or a plan review (`subject.kind: plan`) | [reference/agreement.md](reference/agreement.md) | §A1 match · §A2 verify · §A3 assess · §A4 the summary document · §A5 hand back · §P a plan review |
 
 The two never mix: a consensus review POSTs to `/consensus` and an agreement
-review to `/findings`, and each file's last step is the POST its caller waits
-on. A session that stops after §2 leaves the loop, or the Review tab, waiting.
+review to `/findings`, and each file's last step (§4, §A5) is the POST its caller
+waits on. Write that JSON to a file with the Write tool, never a Bash heredoc — a
+heredoc whose text names a denied command is refused — and send it with
+`jt post … @file`. A session that stops after §2 leaves the loop, or the Review tab, waiting.
 

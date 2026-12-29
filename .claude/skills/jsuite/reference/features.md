@@ -473,7 +473,8 @@ at merge sweeps), each kept once by fingerprint with a sighting per
 occurrence; statuses open, filed, fixed, dismissed, read never stored; the
 sidebar's number is the unsolved ones. Sessions report with `jt flake` and
 `jt flake fixed`, merge sweeps in `verify.flakes`. Every ticket session follows **the retry
-rule** — rerun the failing test's file alone up to three times; a pass is a
+rule** — rerun the failing test's file alone up to three times, unless the
+codebase's gate does that itself and prints a verdict, which then stands; a pass is a
 flake to report, still failing is a real failure to fix inline (a sweep
 fixes nothing). `/jimplement` states it and reads the known flakes itself; a
 hand-off that runs the checks without that skill says the rule and names them. Above the

@@ -528,13 +528,21 @@ export interface KnownFlake {
 export const gateHealthUrl = (repo: string) => `http://localhost:43000/api/gate-health?repo=${encodeURIComponent(repo)}`
 
 /**
+ * The one case the retry rule leaves alone: a gate that reruns failed files
+ * itself. A rerun by hand is not the same run — a filtered one can start from
+ * a fresh schema — so it can clear a failure that is real (RF-28).
+ */
+const GATE_VERDICT_STANDS =
+  "But where the codebase's own gate already reruns failed files alone and prints a verdict (`failed alone`, `passed alone`), that verdict stands and nothing is rerun by hand: failed alone is a real failure, passed alone is a flake."
+
+/**
  * The retry rule, said once — every hand-off that ends in the codebase's
  * checks carries it after its template (prompts.ts), and /jimplement says the
  * same with the commands. One line: herdr types the prompt.
  */
 export function gateRetryRule(where: string): string {
   return [
-    `Gate health: a failing test is rerun on its own, its file alone, up to three times.`,
+    `Gate health: a failing test is rerun on its own, its file alone, up to three times. ${GATE_VERDICT_STANDS}`,
     `Passing on a rerun makes it a flake: report it — \`jt flake <TICKET> file=<test file> test="<test name>" reruns=<n> gate=<test|e2e|…> error=@<file with its output>\` (POST ${where}/issues) — and carry on.`,
     `Still failing after the third rerun makes it a real failure: fix it before finishing, whether or not it is this ticket's own, and report no flake — but if Gate health already lists that test, report it fixed: \`jt flake fixed <TICKET> <GI-n>\` (or file= test=).`,
     `Timeouts and infrastructure failures (a database not up, a port taken) follow the same reruns and are reported with kind=timeout or kind=infra suite=<suite>.`,
@@ -550,7 +558,7 @@ export function gateRetryRule(where: string): string {
  */
 export function sweepFlakeRule(): string {
   return (
-    `A failing test is rerun on its own, its file alone, up to three times. ` +
+    `A failing test is rerun on its own, its file alone, up to three times. ${GATE_VERDICT_STANDS} ` +
     `One that passes on a rerun is a flake: it does not count against the tip — list it in the report's "verify.flakes" (its file, test, kind — flake, timeout, or infra with its suite — the reruns it took and the first lines of its error), and jTicket records it in Gate health. ` +
     `One still failing after the third rerun is a real failure. The sweep fixes nothing itself, flake or failure.`
   )

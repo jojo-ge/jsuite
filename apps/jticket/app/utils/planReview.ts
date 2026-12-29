@@ -188,9 +188,9 @@ export function planReviewerPrompt(review: Pick<Review, 'key' | 'subject' | 'rev
   // Short: typed, it must run /jplan-review as a command (handoff.ts). How the
   // plan is read, what a finding names and the verdict are the skill's.
   return [
-    `/jplan-review ${plan} — you are reviewer ${n} of the plan review ${review.key}: the plan and its ticket plan, before any of its builds run, against the code in this checkout — read-only, and report only.`,
+    `/jplan-review ${plan} — you are reviewer ${n} of the plan review ${review.key}: the plan and its ticket plan, before its builds run, against the code in this checkout — read-only, and report only.`,
     ...(review.context?.brief ? [`Read the review brief ${review.context.brief} first: where to look hardest, not the only places to look.`] : []),
     'Work unattended: ask nothing — where the plan is silent, say so as a finding.',
-    `When the review is complete, publish it: read ${reportSkill} and follow it with review=${review.key} reviewer=${n} doc=${r.docKey}.`,
+    `When done, publish it: read ${reportSkill} and follow it with review=${review.key} reviewer=${n} doc=${r.docKey}.`,
   ].join(' ')
 }

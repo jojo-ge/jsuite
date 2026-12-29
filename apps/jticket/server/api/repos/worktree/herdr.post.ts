@@ -33,7 +33,7 @@ export default defineEventHandler(async (event) => {
     }
     await renamePane(paneId, `worktree kickoff · ${label}`)
     const sessionId = newSessionId()
-    const agent = await startClaudeIn(paneId, 'worktree-kickoff', prompt, { args: ['--session-id', sessionId] })
+    const agent = await startClaudeIn(paneId, 'worktree-kickoff', prompt, { args: ['--session-id', sessionId], cwd })
     try {
       recordSession(sessionRow({ id: sessionId, role: 'worktree', projectId: '', projectKey: '', repo: cwd, cwd, agent }))
     } catch {
