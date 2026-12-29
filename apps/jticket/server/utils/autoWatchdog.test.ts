@@ -139,6 +139,13 @@ describe('forceCloseTicket', () => {
     expect(s.tickets.find((t) => t.key === 'TICK-4')!.blockedBy).toEqual(['t1'])
   })
 
+  it('hands its open blockers to the carryover — a finished or deleted one is left out', () => {
+    const s = world()
+    s.tickets[0]!.blockedBy = ['t2', 't4', 'gone']
+    s.tickets[1]!.blockedBy = []
+    expect(mod.forceCloseTicket(s, project, 'TICK-1', 'x')!.blockedBy).toEqual(['t2'])
+  })
+
   it('files a second carryover of the same work as HITL', () => {
     const s = world()
     s.tickets[0]!.labels = ['afk', 'auto-loop:carryover']

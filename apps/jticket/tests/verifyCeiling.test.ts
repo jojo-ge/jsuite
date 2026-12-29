@@ -133,7 +133,7 @@ describe('nothing is ever owed a fuller gate', () => {
   it('a final review that files nothing ends without a gate sweep', () => {
     const last = running(p, { phase: 'reviewing', cursor: 2, reviewRequestedAt: AT, reviewKey: 'R-1', baseSha: 'sha-base', ungated: ['PR-1'], checkpoints: { start: 'sha-0' } })
     const final: AutoLoop = { ...enterFinalReview(advancePlan(last, AT, 'sha-tip'), { kind: 'enterFinalReview', base: 'sha-base', report: true }, AT), phase: 'reviewing', reviewRequestedAt: AT, reviewKey: 'R-final' }
-    const done = { key: 'T-1', status: 'done', frontier: false, hitl: false, claimed: false } as const
+    const done = { key: 'T-1', status: 'done', frontier: false, hitl: false, blockers: [], claimed: false } as const
     expect(loopOwesGate(final, { verifyCeiling: 'light' })).toBe(false)
     expect(planStep(final, world({ tickets: [done], review: { status: 'ticketed', ticketKeys: [] } }))).toMatchObject({ kind: 'finishFinalReview', then: 'report' })
     expect(loopOwesGate(final)).toBe(true)

@@ -32,7 +32,7 @@ function loop(patch: Partial<AutoLoop> = {}): AutoLoop {
   return { ...newAutoLoop(AT), enabled: true, ...patch }
 }
 function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
-  return { key, status: 'todo', frontier: true, hitl: false, claimed: false, createdAt: iso(-60), ...patch }
+  return { key, status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false, createdAt: iso(-60), ...patch }
 }
 const done = (key: string, patch: Partial<AutoWorldTicket> = {}) => t(key, { status: 'done', frontier: false, ...patch })
 /** Filed while the run went on — a session's follow-up. */

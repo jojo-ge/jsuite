@@ -847,7 +847,7 @@ async function resumeRun() {
               <div class="flex shrink-0 flex-col items-end gap-1">
                 <span v-if="!t.group" class="rounded px-1.5 py-0.5 text-[11px]" :class="MODEL_TONE[t.runner.model]">{{ t.runnerText }}</span>
                 <HitlLaunchButton v-if="selected.index === needsYouAt && humanRow(t.key)" :row="humanRow(t.key)!" :herdr-up="herdrUp" :launching="launching" @launch="launch([t.key])" @focus="focusTab(humanRow(t.key)!.tab!)" @unpause="unpause(humanRow(t.key)!.ticket)" />
-                <UBadge v-else-if="t.hitl && t.state !== 'done'" color="warning" variant="subtle" size="xs">{{ pausedOnly(t.key) ? 'paused · the run waits' : 'HITL · waits on you' }}</UBadge>
+                <UBadge v-else-if="t.hitl && t.state !== 'done'" color="warning" variant="subtle" size="xs">{{ pausedOnly(t.key) ? 'paused · the run waits' : 'HITL · for you' }}</UBadge>
               </div>
             </li>
           </ul>

@@ -197,6 +197,8 @@ describe('projectRun — the jButton loop', () => {
     ticket('T-3'),
     ticket('T-4', { status: 'done' }),
     ticket('T-5', { labels: ['hitl'] }),
+    // What makes the run wait for T-5: AFK work behind it.
+    ticket('T-6', { blockedBy: ['t-5'] }),
   ]
   const implementing = auto({
     loop: 3,
@@ -248,7 +250,7 @@ describe('projectRun — the jButton loop', () => {
   })
 
   it('stands still once only HITL tickets are left in the phase', () => {
-    const left = tickets.map((t) => (t.labels.includes('hitl') ? t : { ...t, status: 'done' as const }))
+    const left = tickets.map((t) => (t.labels.includes('hitl') || t.key === 'T-6' ? t : { ...t, status: 'done' as const }))
     const run = projectRun(project({ auto: implementing }), left, [])!
     expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', blocking: true })
     expect(run.needsYou).toBe(true)
@@ -265,8 +267,35 @@ describe('projectRun — the jButton loop', () => {
     expect(still.needsYou).toBe(true)
   })
 
+  it('does not wait on a HITL ticket nothing is blocked by', () => {
+    const run = projectRun(project({ auto: implementing }), tickets.filter((t) => t.key !== 'T-6'), [])!
+    expect(run).toMatchObject({ attention: null, needsYou: false, waiting: [] })
+  })
+
+  it('shows a HITL ticket the run goes past once someone works it by hand', () => {
+    const byHand = tickets.filter((t) => t.key !== 'T-6').map((t) => (t.key === 'T-5' ? { ...t, status: 'in_progress' as const } : t))
+    const run = projectRun(project({ auto: implementing }), byHand, [])!
+    expect(run.inFlight.map((f) => f.ticket.key)).toContain('T-5')
+    expect(run.attention).toBeNull()
+  })
+
+  it('offers no launch for a holder another project\'s ticket still blocks', () => {
+    const left = [ticket('T-5', { labels: ['hitl'], blockedBy: ['x-1'] }), ticket('T-6', { blockedBy: ['t-5'] })]
+    const paused = auto({ phase: 'idle', paused: { reason: 'waiting-human', detail: 'x', at: AT } })
+    expect(projectRun(project({ auto: paused }), left, [], [...left, ticket('X-1', { projectId: 'p2' })])!.attention).toMatchObject({ kind: 'paused' })
+  })
+
+  it('between loops, paused on the HITL ticket that holds the work left, offers its launch', () => {
+    const left = tickets.slice(3)
+    const paused = auto({ phase: 'idle', paused: { reason: 'waiting-human', detail: 'T-6 waits behind T-5 (HITL)', at: AT } })
+    const run = projectRun(project({ auto: paused }), left, [])!
+    expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', detail: 'T-6 waits behind T-5 (HITL)', blocking: true, retryable: false })
+    expect(run.waiting.map((w) => w.ticket.key)).toEqual(['T-5'])
+    expect(run.needsYou).toBe(true)
+  })
+
   it('an AFK "Figure out: …" ticket waits on you like a HITL one — the loop never takes it (TICK-1223)', () => {
-    const figureOut = [ticket('T-1', { status: 'done' }), ticket('T-2', { title: 'Figure out: account deletion', labels: ['afk'] })]
+    const figureOut = [ticket('T-1', { status: 'done' }), ticket('T-2', { title: 'Figure out: account deletion', labels: ['afk'] }), ticket('T-3', { blockedBy: ['t-2'] })]
     const run = projectRun(project({ auto: auto({ phase: 'implementing', tickets: ['T-1', 'T-2'] }) }), figureOut, [])!
     expect(run.waiting.map((w) => w.ticket.key)).toEqual(['T-2'])
     expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', blocking: true })

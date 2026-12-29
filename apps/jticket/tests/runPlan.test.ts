@@ -91,7 +91,7 @@ function running(p: RunPlan, patch: Partial<AutoLoop> = {}): AutoLoop {
   return { ...newAutoLoop(AT), enabled: true, plan: p, ...patch }
 }
 function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
-  return { key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch }
+  return { key, status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false, ...patch }
 }
 function world(patch: Partial<AutoWorld> = {}): AutoWorld {
   // base: null — no final review in this suite (tests/finalReview.test.ts has it).
@@ -235,7 +235,7 @@ describe('planStep — walking a plan', () => {
 
   it('dispatches only frontier AFK tickets and waits on HITL / blocked ones', () => {
     const st = running(p, { phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3'] })
-    const w = world({ tickets: [t('T-1'), t('T-2', { hitl: true }), t('T-3', { frontier: false })] })
+    const w = world({ tickets: [t('T-1'), t('T-2', { hitl: true }), t('T-3', { frontier: false, blockers: ['T-2'] })] })
     expect(planStep(st, w)).toEqual({ kind: 'dispatchTickets', keys: ['T-1'] })
     const after = planStep({ ...st, dispatched: { 'T-1': AT } }, w)
     expect(after).toMatchObject({ kind: 'wait', pending: ['T-1', 'T-2', 'T-3'] })

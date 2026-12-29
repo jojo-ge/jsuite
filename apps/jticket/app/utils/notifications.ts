@@ -12,6 +12,7 @@
 // Pure: states in, notices out. Delivery is server/utils/notify.ts.
 // See tests/notifications.test.ts.
 import { hitlStandstill, humanWait, pauseClearsItself, type AutoLoop } from './autoLoop'
+import { openBlockerKeys } from './hitlHold'
 import { heldFromAgents, waitsOnHuman } from './prompts'
 import type { ProjectMode, TicketStatus } from '../composables/useTracker'
 
@@ -112,6 +113,7 @@ export interface SnapshotTicketInput {
   projectId: string | null
   status: string
   labels?: readonly string[]
+  blockedBy?: readonly string[]
   pickedUpAt?: string | null
 }
 
@@ -124,6 +126,7 @@ interface WorldTicket {
   hitl: boolean
   held: boolean
   paused: boolean
+  blockers: readonly string[]
 }
 
 /**
@@ -137,21 +140,23 @@ interface WorldTicket {
  * phase is open, or the engine has said it can't move (auto.hitlWait).
  */
 function standstillWait(auto: AutoLoop, waited: readonly string[], world: readonly WorldTicket[]): string[] {
-  const engineWorld = world.map((t) => ({ key: t.key, status: t.status, hitl: t.held, frontier: false, paused: t.paused }))
+  const engineWorld = world.map((t) => ({ key: t.key, status: t.status, hitl: t.held, frontier: false, paused: t.paused, blockers: t.blockers }))
   const still = new Set([...hitlStandstill(auto, engineWorld), ...(auto.hitlWait?.tickets ?? [])])
   return waited.filter((k) => still.has(k))
 }
 
 /** What the store holds right now, cut down to what a notification could be about. Holds no reference into the store. */
 export function noticeSnapshot(projects: readonly SnapshotProjectInput[], tickets: readonly SnapshotTicketInput[]): NoticeSnapshot {
+  const byId = new Map(tickets.map((t) => [t.id, t]))
   // Who a ticket waits on depends on its project's mode (waitsOnHuman), so each project reads its own world.
   const worldOf = (p: SnapshotProjectInput): WorldTicket[] =>
-    tickets.map((t) => ({
+    tickets.filter((t) => t.projectId === p.id).map((t) => ({
       key: t.key,
       status: t.status as TicketStatus,
       hitl: waitsOnHuman(p.mode, t),
       held: heldFromAgents(p.mode, t),
       paused: !!t.labels?.includes('paused'),
+      blockers: openBlockerKeys(t, byId),
     }))
   return {
     projects: projects.map((p) => {

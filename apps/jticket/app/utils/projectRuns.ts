@@ -28,6 +28,7 @@
 // advances a run. See tests/projectRuns.test.ts.
 import { bucketOf, isFinished, isFrontier, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
 import { AUTO_PHASES, FINAL_REVIEW_PHASES, autoPending, humanWait, pauseClearsItself, pauseTitle, type AutoLoop, type AutoPhase } from './autoLoop'
+import { holdTickets } from './hitlHold'
 import { heldFromAgents } from './prompts'
 import { PLAN_STEP_LABELS } from './runPlan'
 import { sortByOrder } from './projectOrder'
@@ -107,7 +108,7 @@ export interface ProjectRun {
   needsYou: boolean
   inFlight: RunTicket[]
   queued: RunTicket[]
-  /** HITL or paused tickets of the phase: the run waits on them and never starts them. */
+  /** What it waits on the human for (humanWait): the HITL tickets that hold it, in the phase or between loops, and the phase's paused ones. */
   waiting: RunTicket[]
   /** The PRs the merge sweep in progress is landing. */
   prs: LocalPr[]
@@ -198,7 +199,7 @@ export function runSource(project: Project, tickets: Ticket[]): RunSource | null
  * `project` read as a run — null when nothing is running in it. `tickets` are
  * the project's own (a plan's ticket-plan drafts left out, as everywhere).
  */
-export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]): ProjectRun | null {
+export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], all: readonly Ticket[] = tickets): ProjectRun | null {
   const source = runSource(project, tickets)
   if (!source) return null
   const open = tickets.filter((t) => !isFinished(t.status))
@@ -276,28 +277,34 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
   const pending = autoPending(auto)
   const byKey = new Map(tickets.map((t) => [t.key, t]))
 
+  // What it waits on the human for: the HITL tickets that hold it.
+  const wait = humanWait(auto, holdTickets(project.mode, tickets, all))
   const inFlight: RunTicket[] = []
   const queued: RunTicket[] = []
   const waiting: RunTicket[] = []
-  for (const key of pending.tickets) {
+  for (const key of new Set([...pending.tickets, ...(wait?.tickets ?? [])])) {
     const t = byKey.get(key)
     if (!t || isFinished(t.status)) continue
     // `dispatched` holds a ticket's own session and an orchestrator's claim alike.
     const since = auto.dispatched[key] ?? ''
     const watch = auto.watch[key]
-    if (heldFromAgents(project.mode, t)) waiting.push(runTicket(t, 'waiting'))
+    if (wait?.tickets.includes(key)) waiting.push(runTicket(t, 'waiting'))
+    // HITL, and nothing behind it: the run goes past it, so it is on no list of the run's until someone works it.
+    else if (heldFromAgents(project.mode, t) && t.status !== 'in_progress') continue
     else if (since || t.status === 'in_progress') inFlight.push(runTicket(t, watch?.stoppedSince ? 'stopped' : 'working', since || (t.pickedUpAt ?? ''), watch?.stoppedSince ?? '', watch?.nudgedAt ?? '', watch?.background))
     else queued.push(runTicket(t, 'queued'))
   }
   // Anything else in progress on the project — launched by hand beside the run.
-  const phaseKeys = new Set(pending.tickets)
+  const phaseKeys = new Set([...pending.tickets, ...(wait?.tickets ?? [])])
   for (const t of open) {
     if (t.status === 'in_progress' && !phaseKeys.has(t.key)) inFlight.push(working(t))
   }
 
-  const wait = humanWait(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: heldFromAgents(project.mode, t) })))
   let attention: RunAttention | null = null
-  if (auto.paused) {
+  if (auto.paused?.reason === 'waiting-human' && wait) {
+    // Between loops, the AFK work left behind HITL tickets: the pause says which, and each has its Launch button.
+    attention = { kind: 'hitl', title: pauseTitle(auto.paused.reason), detail: auto.paused.detail, since: auto.paused.at, blocking: true, retryable: false }
+  } else if (auto.paused) {
     const self = pauseClearsItself(auto.paused.reason)
     attention = { kind: 'paused', title: pauseTitle(auto.paused.reason), detail: auto.paused.detail, since: auto.paused.at, blocking: auto.paused.reason !== 'waiting-slot' || !!auto.slotGate?.stuck, retryable: !self || auto.paused.reason === 'waiting-slot' }
   } else if (auto.phase === 'gate' && !auto.gatePassed) {

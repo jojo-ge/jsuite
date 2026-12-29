@@ -362,7 +362,7 @@ function runsByProject(store: Store): Map<string, ProjectRun> {
   const runs = new Map<string, ProjectRun>()
   for (const p of store.projects) {
     try {
-      const run = projectRun(p as any, (byProject.get(p.id) ?? []) as any, store.prs as any)
+      const run = projectRun(p as any, (byProject.get(p.id) ?? []) as any, store.prs as any, store.tickets as any)
       if (run) runs.set(p.id, run)
     } catch { /* one project's odd state never sinks the rest */ }
   }

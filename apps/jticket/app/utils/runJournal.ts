@@ -15,6 +15,7 @@ import { groupRunnerOf, runnerOf, type RunPlan, type Runner, type TicketPredicti
 
 export type RunEventKind =
   | 'run-started'
+  /** Why is `detail`; `data.hitl` names the HITL tickets still open, which the run went past. */
   | 'run-ended'
   | 'loop-started'
   | 'loop-finished'
@@ -226,7 +227,7 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
       'run-ended',
       {
         detail: after.ended?.reason ?? '',
-        data: { reason: after.ended?.reason ?? '', pausedAs: before!.paused?.reason ?? '', pausedDetail: before!.paused?.detail ?? '', resumable: !!after.resume, phaseAtEnd: journalPhase(before!) },
+        data: { reason: after.ended?.reason ?? '', pausedAs: before!.paused?.reason ?? '', pausedDetail: before!.paused?.detail ?? '', resumable: !!after.resume, phaseAtEnd: journalPhase(before!), hitl: after.ended?.hitl ?? [] },
       },
       before!,
     )

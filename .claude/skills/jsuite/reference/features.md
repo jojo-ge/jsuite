@@ -241,21 +241,32 @@ any critical break, as tickets in the project (handed back to jTicket, which
 updates the open finding ticket a finding matches instead of filing a duplicate; a point only the
 operator can decide becomes a HITL `review:question` decision); out-of-scope into the
 codebase's standing Pre-deploy or Post-deploy project; reviewers mark `scope: in|out`), implements
-+ merges those, loops again. HITL is never auto-dispatched. Watchdog: a
++ merges those, loops again. HITL is never auto-dispatched.
+**When a HITL ticket holds a run** (the HITL hold rule, `hitlHoldsRun` in
+`app/utils/hitlHold.ts`; the jButton's loop and a run plan both ask it): an
+open HITL ticket holds the run only while an open AFK ticket is blocked by
+it, directly or through other blockers. One that blocks nothing stays open
+and the run goes past it to its final review, its push and its end
+(`ended.hitl` and the journal's `run-ended` name it). For one that holds, the
+loop first does and merges everything that is not blocked, then waits between
+loops (pause `waiting-human`) with the ticket's **Launch** button, and starts
+the blocked work once it is finished. A one-loop run, a run asked to stop, a
+PR review project and a queue run keep their own ends.
+Watchdog: a
 session stopped with its ticket open 10m is checked in with — it chooses:
 keep waiting on a running check, finish, or close out as stuck — and again
 every 10m, but not while its transcript shows a background task of its own
 still running; one working with nothing written for 20m is sent esc and
 "continue"; only a session that is gone (1m) has its ticket marked done by
-the loop and the rest filed as `auto-loop:carryover` (inherits blocks; a
-second carryover is HITL). Loop tickets run only the checks their own change
+the loop and the rest filed as `auto-loop:carryover` (inherits its blocks
+and its open blockers; a second carryover is HITL). Loop tickets run only the checks their own change
 needs; the full gate is a merge sweep's (a merge a later full sweep covers
 runs a light check — next bullet). Pane cleanup after each phase never
 closes a working/blocked agent, an open ticket's pane or an unlabelled pane;
 a review's tabs are the review watcher's to close.
 **The final review**: a build whose run is about to end with nothing left
-to do (the jButton out of work; a run plan past its last step with no open
-AFK ticket) is reviewed whole first — the integration branch against its
+to do (the jButton, or a run plan past its last step, with no open AFK
+ticket) is reviewed whole first — the integration branch against its
 base (the slice base for a stacked build), architecture pass first, then 2
 reviewers; its AFK findings are fixed and merged, a HITL finding stays open
 and holds nothing — and only then does the run end and push (it pushes
@@ -281,7 +292,9 @@ them todo (`strayTickets`, journal `strays-picked-up`). State `project.auto`.
 running — **Unlock & stop** / **Stop after this step**). Steps: **implement**
 (each ticket its own `/jimplement` agent, Opus 5.6 high by default, or a
 Fable 5.2 `/jorchestrate` group with its own model/effort and budget;
-`GET …/auto/queue?orchestrator=n`, a solo ticket's claim is refused),
+`GET …/auto/queue?orchestrator=n`, a solo ticket's claim is refused;
+which HITL tickets a step waits for is the HITL hold rule, in the jButton
+section above),
 **merge** (its tip check is `step.verify`: `full`, the codebase's whole
 gate, or `light` — lint, typecheck and the merged PRs' own tests, no whole
 suite; the merge a review reads and the plan's last merge are light

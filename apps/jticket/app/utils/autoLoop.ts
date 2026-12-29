@@ -35,9 +35,16 @@
 //                  'outcome'-labelled doc, then reports back
 //                  (POST …/auto/outcome-report); the Graphs page shows it
 //
+// An open HITL ticket holds a run only while an open AFK ticket is blocked by
+// it, directly or through others (hitlHoldsRun, hitlHold.ts — the one rule).
+// One that holds nothing is passed by: the loop, or a plan's step, ends with it
+// still open. One that holds AFK work is waited on last: 'idle' starts every
+// ticket that can start first, then pauses on the human (`waiting-human`, with
+// its Launch button), and starts what waited behind it after the answer.
+//
 // The final review: a build whose run is about to end with nothing left to do
-// — the jButton out of work, a run plan past its last step with no open AFK
-// ticket — is reviewed whole first (finalReviewDue). One review of the
+// — the jButton or a run plan past its last step, with no open AFK ticket —
+// is reviewed whole first (finalReviewDue). One review of the
 // integration branch against its base (`world.base`: where the branch's own
 // work starts, the slice base for a stacked build), the kind a run plan's
 // review step runs with the architecture pass on (FINAL_REVIEW): arch-reviewing
@@ -216,6 +223,7 @@
 // The state lives on the project (project.auto in jticket.json), so the loop
 // survives a restart and every change reaches the page over /api/stream.
 
+import { hitlHoldsRun, ticketsBehind, type HoldTicket } from './hitlHold'
 import { normalizeFindingPath } from './reviewFindings'
 import { coerceSlotGate, type SlotGateState } from './slotGate'
 import {
@@ -337,6 +345,9 @@ export const pauseClearsItself = (reason: AutoPauseReason | string): boolean => 
 export function pauseTitle(reason: AutoPauseReason | string): string {
   return reason === 'waiting-human' ? 'Waiting on you' : reason === 'waiting-slot' ? 'Waiting for the slot' : 'Paused'
 }
+
+/** How much of a pause's detail is kept. */
+export const PAUSE_DETAIL_MAX = 500
 
 export interface AutoPause {
   reason: AutoPauseReason
@@ -738,7 +749,12 @@ export interface AutoLoop {
   finalReview: FinalReviewRecord | null
   history: AutoLoopRecord[]
   /** Why auto mode last turned itself off. */
-  ended: null | { reason: RunEndReason; at: string }
+  ended: null | {
+    reason: RunEndReason
+    at: string
+    /** The HITL tickets open as it ended, by key — the run went past them. Left out by runs from before it was kept. */
+    hitl?: string[]
+  }
   /**
    * What the run's end did with the integration branch (server/utils/rollupPr.ts):
    * pushed, and the roll-up PR opened or found. null = nothing was tried (the
@@ -1592,11 +1608,17 @@ export interface AutoWorldTicket {
   status: 'todo' | 'in_progress' | 'done' | 'merged'
   /** ticketIsFrontier — todo, unclaimed, unblocked, ours. */
   frontier: boolean
+  /** Every open ticket it waits behind, by key: its blockers and theirs, of any project — what the HITL rule reads (hitlHoldsRun). */
+  blockers: readonly string[]
+  /** What it is directly blocked by in this project, finished tickets too: an answered HITL one's PR lands before it starts. Left out = none. */
+  blockedBy?: readonly string[]
   hitl: boolean
   /** Assigned — an agent claimed it. */
   claimed: boolean
   /** Paused by hand — a Figure-out queue starts it only once the label comes off (left out = not paused). */
   paused?: boolean
+  /** An agent's ticket, `hitl` only because it is paused by hand: AFK work still to do, so the jButton's loop doesn't end past it. */
+  pausedAfk?: boolean
   /** When it was filed — a ticket filed since the run started may be a stray (strayTickets). Left out = never one. */
   createdAt?: string
   /** A review finding's file (`finding.file`) — fix tickets on one file run one after another (fileHolds). Left out = none. */
@@ -1702,8 +1724,8 @@ export type AutoStep =
   | { kind: 'finishLoop' }
   /** A finished build: review the whole branch (base…tip) before the run ends. `report`: the outcome report follows it. */
   | { kind: 'enterFinalReview'; base: string; report: boolean }
-  /** The final review is over — its fixes merged, or nothing to fix: on to the outcome report, or the run's end. */
-  | { kind: 'finishFinalReview'; tip: string; then: ReturnType<typeof afterFinalReview> }
+  /** The final review is over — its fixes merged, or nothing to fix: on to the outcome report, the run's end, or (`loop`) the AFK work a HITL ticket still holds. */
+  | { kind: 'finishFinalReview'; tip: string; then: AfterFinalReview }
   | { kind: 'enterReport' }
   | { kind: 'dispatchReport' }
   /** What the watchdog now knows of a ticket's session: `set` is written over its watch. */
@@ -1775,27 +1797,37 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // Where a loop would end and the next begin, the final review ends — and the run with it. Strays first.
   // Strays picked up after the outcome report was in: their merge is the run's last word, and it ends (and ships) there.
   // The tip never had the full gate — only light sweeps landed on it: one gate sweep first (loopOwesGate).
+  // A session of that last stretch may have filed AFK work behind a HITL ticket: the run isn't over, 'idle' waits on it.
+  const held = heldAtEnd(state, world)
   const endLoop: AutoStep = strays.length
     ? { kind: 'pickUpStrays', tickets: strays }
     : loopOwesGate(state, world)
       ? { kind: 'gateSweep', end: true }
       : state.final
-        ? { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) }
-        : state.reportedAt
+        ? { kind: 'finishFinalReview', tip: world.tip ?? '', then: held ? 'loop' : afterFinalReview(state.final) }
+        : state.reportedAt && !held
           ? { kind: 'complete' }
           : { kind: 'finishLoop' }
 
   switch (state.phase) {
     case 'idle': {
       if (plan) return planIdleStep(state, world)
+      const open = world.tickets.filter((t) => !finished(t))
+      // A HITL ticket was answered with code: its PR lands, as a loop of its
+      // own, before the work that waited behind it starts (answeredWithCode).
+      const answered = state.once || state.stopRequested || world.reviewProject ? [] : answeredWithCode(world)
+      if (answered.length && world.tip) return { kind: 'startLoop', tickets: answered, baseSha: world.tip }
       // No open ticket left: the project is finished — write its outcome
       // report, whether or not a stop was asked for (an empty project has
-      // nothing to report).
-      const open = world.tickets.filter((t) => !finished(t))
+      // nothing to report). Only the human's tickets left, with no AFK ticket
+      // behind them: they hold nothing, so the run ends the same way — without
+      // the report, which is written once every ticket is finished.
       // …once the build as a whole has been reviewed (finalReviewStep).
       // …and a tip an earlier run left with only a light check has had its full gate (a review project never pushes).
       const owed: AutoStep | null = !world.reviewProject && loopOwesGate(state, world) ? { kind: 'gateSweep', end: true } : null
-      if (!open.length) return finalReviewStep(state, world) ?? owed ?? (world.tickets.length && !world.reviewProject ? { kind: 'enterReport' } : { kind: 'complete' })
+      if (!open.length || finalReviewDue(state, world)) {
+        return finalReviewStep(state, world) ?? owed ?? (world.tickets.length && !open.length && !world.reviewProject ? { kind: 'enterReport' } : { kind: 'complete' })
+      }
       // Between loops: nothing is in flight, so a stop takes effect now — on a tip that has had its full gate, as a plan's does (planIdleStep).
       if (state.stopRequested) return owed ?? { kind: 'turnOff' }
       if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
@@ -1805,22 +1837,10 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // A review project's remaining tickets are findings nobody is asked to
       // work: with nothing left for an agent, the run is over.
       if (world.reviewProject) return { kind: 'complete' }
-      if (state.paused?.reason === 'waiting-human') return { kind: 'wait', pending: open.map((t) => t.key), note: state.paused.detail }
-      if (state.only.length) {
-        return {
-          kind: 'pause',
-          reason: 'waiting-human',
-          detail: `none of the picked tickets (${state.only.join(', ')}) is on the AFK frontier any more — turn auto off and pick again`,
-        }
-      }
-      const hitl = open.filter((t) => t.frontier && t.hitl).map((t) => t.key)
-      return {
-        kind: 'pause',
-        reason: 'waiting-human',
-        detail: hitl.length
-          ? `only HITL tickets are on the frontier (${hitl.join(', ')}) — work them and the loop carries on`
-          : `no AFK ticket is on the frontier — ${open.length} open ticket${open.length === 1 ? '' : 's'} are claimed or blocked`,
-      }
+      const detail = idleWaitDetail(state, world, open)
+      // The pause re-checks itself; it is written again only when what it waits on changed (the first of two HITL tickets answered).
+      if (state.paused?.reason === 'waiting-human' && state.paused.detail === detail) return { kind: 'wait', pending: open.map((t) => t.key), note: detail }
+      return { kind: 'pause', reason: 'waiting-human', detail }
     }
 
     case 'implementing':
@@ -1832,7 +1852,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // merge: this round neither runs nor waits on it, and the merge sweep
       // sends it out in the next (fileHolds).
       const holds = fileHolds(state, world)
-      // A run plan's HITL tickets are the human's: waited on, never dispatched.
+      // HITL tickets are the human's: never dispatched, and waited on only while they hold the run (waitedOn).
       const afk = pending.filter((k) => !ticket(k)?.hitl && !holds.has(k))
       // Who runs what: the orchestrators' tickets, and everyone else's own agent — side by side.
       const orch = orchestratedKeys(state, afk)
@@ -1851,12 +1871,12 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // A review's HITL finding (a decision for the human) never holds the
       // AFK fixes beside it: once those are done they merge and the run moves
       // on, and the decision stays open for the human — a plain loop then
-      // waits on it between loops, a plan at its next gate or its end. An
-      // implement step's HITL tickets are different: the human put them in
-      // the step, so the step waits.
-      const holding = state.phase === 'implementing' ? pending : afk
+      // waits on it between loops only when AFK work is blocked by it, as an
+      // implementing phase does on a HITL ticket of its own (waitedOn): one
+      // that holds nothing is left open, and the step ends without it.
+      const human = waitedOn(pending, world.tickets)
+      const holding = state.phase === 'implementing' ? pending.filter((k) => !ticket(k)?.hitl || human.includes(k)) : afk
       if (holding.length) {
-        const human = pending.filter((k) => ticket(k)?.hitl)
         const held = solo.filter((k) => !state.dispatched[k] && !ticket(k)?.frontier && !queued.includes(k))
         const note = [
           human.length ? `waiting on you for ${human.join(', ')} (HITL)` : '',
@@ -1869,7 +1889,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // The end of a fixing round: strays filed meanwhile go out in it before its merge.
       if (state.phase !== 'implementing' && strays.length) return { kind: 'pickUpStrays', tickets: strays }
       const prs = world.prs
-        .filter((p) => keys.includes(p.ticketKey) && (p.status === 'open' || p.status === 'conflicted'))
+        .filter((p) => keys.includes(p.ticketKey) && sweepable(p, world.tickets))
         .map((p) => p.key)
         .sort(byKey)
       // A run plan merges only where the human put a merge step — except a
@@ -1995,9 +2015,79 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // with `reportedAt` kept, the strays round ends the run (endLoop), with
       // no second final review or report.
       if (strays.length) return { kind: 'pickUpStrays', tickets: strays }
-      return { kind: 'complete' }
+      // …and one behind a HITL ticket is waited for between loops, like any other.
+      return held ? { kind: 'finishLoop' } : { kind: 'complete' }
     }
   }
+}
+
+/** Would a merge sweep take this PR? One still to land — but never an open HITL ticket's: that is work in progress in the human's hands. */
+function sweepable(p: AutoWorldPr, tickets: readonly AutoWorldTicket[]): boolean {
+  const t = tickets.find((x) => x.key === p.ticketKey)
+  return !landed(p) && (!t?.hitl || finished(t))
+}
+
+/** The finished HITL tickets with a PR still to land that open work was blocked by — AFK work, or a HITL ticket that holds the run. */
+function answeredWithCode(world: Pick<AutoWorld, 'tickets' | 'prs'>): string[] {
+  const waiting = world.tickets.filter((t) => !finished(t) && (!t.hitl || hitlHoldsRun(t.key, world.tickets)))
+  return world.tickets
+    .filter((t) => t.hitl && finished(t) && world.prs.some((p) => p.ticketKey === t.key && !landed(p)) && waiting.some((w) => w.blockedBy?.includes(t.key)))
+    .map((t) => t.key)
+    .sort(byKey)
+}
+
+/** What a one-loop run between loops names as the human's: the HITL tickets on the frontier. It ends where it was told to, so the hold rule isn't asked. */
+function hitlOnFrontier(tickets: ReadonlyArray<HoldTicket & Pick<AutoWorldTicket, 'frontier'>>): string[] {
+  return tickets.filter((t) => !finished(t) && t.frontier && t.hitl && !t.paused).map((t) => t.key).sort(byKey)
+}
+
+/**
+ * Of a phase's open tickets, the ones it waits on the human for: a HITL ticket
+ * that holds the run (hitlHoldsRun), and one paused by hand, which the phase
+ * can't finish without and Unpause sets going.
+ */
+function waitedOn(open: readonly string[], tickets: readonly HoldTicket[]): string[] {
+  return open.filter((k) => {
+    const t = tickets.find((x) => x.key === k)
+    return !!t?.hitl && (!!t.paused || hitlHoldsRun(k, tickets))
+  })
+}
+
+/** The HITL tickets that hold the run and can be answered now — nothing open blocks them — in key order. */
+function holdersNow(tickets: readonly HoldTicket[]): string[] {
+  return tickets.filter((t) => !t.blockers.length && hitlHoldsRun(t.key, tickets)).map((t) => t.key).sort(byKey)
+}
+
+/**
+ * Where a run would end — its final review over, its outcome report in — is
+ * there AFK work left behind a HITL ticket? Then it goes on between loops
+ * instead: waits for the answer, runs the work, and ends after that. After a
+ * run plan too: its final review has dropped `state.plan` (enterFinalReview),
+ * so the plain loop takes it from there, and a plan still set is one mid-step.
+ * Not a run asked to stop, which ends where it was told to, nor a PR review project's.
+ */
+function heldAtEnd(state: AutoLoop, world: AutoWorld): boolean {
+  return !state.plan && !state.stopRequested && !world.reviewProject && world.tickets.some((t) => hitlHoldsRun(t.key, world.tickets))
+}
+
+/** Why the plain loop, between loops with nothing it can start, waits on the human. */
+function idleWaitDetail(state: AutoLoop, world: AutoWorld, open: AutoWorldTicket[]): string {
+  // Cut to what a pause keeps: compared whole on the next tick, a longer one would never read as unchanged.
+  return idleWait(state, world, open).slice(0, PAUSE_DETAIL_MAX)
+}
+
+function idleWait(state: AutoLoop, world: AutoWorld, open: AutoWorldTicket[]): string {
+  if (state.only.length) return `none of the picked tickets (${state.only.join(', ')}) is on the AFK frontier any more — turn auto off and pick again`
+  const once = state.once ? hitlOnFrontier(world.tickets) : []
+  if (once.length) return `only HITL tickets are on the frontier (${once.join(', ')}) — work them and the loop carries on`
+  const holders = state.once ? [] : holdersNow(world.tickets)
+  if (holders.length) {
+    const behind = [...new Set(holders.flatMap((k) => ticketsBehind(k, world.tickets).filter((t) => !t.hitl).map((t) => t.key)))].sort(byKey)
+    return `nothing else can start: ${behind.join(', ')} ${behind.length === 1 ? 'waits' : 'wait'} behind ${holders.join(', ')} (HITL) — work ${holders.length === 1 ? 'it' : 'them'} and the loop carries on`
+  }
+  const paused = open.filter((t) => t.paused && t.frontier).map((t) => t.key).sort(byKey)
+  if (paused.length) return `${paused.join(', ')} ${paused.length === 1 ? 'is' : 'are'} paused by hand, and nothing else can start — unpause and the loop carries on`
+  return `no AFK ticket is on the frontier — ${open.length} open ticket${open.length === 1 ? '' : 's'} are claimed or blocked`
 }
 
 /**
@@ -2248,10 +2338,11 @@ export function queuePolicy(auto: Pick<AutoLoop, 'queue'> | null | undefined): Q
 }
 
 /**
- * Is this run about to end on a finished build? The jButton's loop with no
- * open ticket left, or a run plan past its last step with no open AFK ticket
- * (a HITL one — or one paused by hand — is the human's, and holds nothing:
- * the plan ends past it either way). Never a one-loop run or a
+ * Is this run about to end on a finished build? The jButton's loop between
+ * loops, or a run plan past its last step, with no open AFK ticket (a HITL
+ * one with no AFK ticket behind it is the human's and holds nothing: the run
+ * ends past it). An AFK ticket paused by hand is still AFK work: the loop
+ * waits for Unpause; a plan, which left it out, ends past it. Never a one-loop run or a
  * run asked to stop — it ends where it was told to, not because the build is
  * done — nor a PR review project, a research run, or a project with no ticket.
  * The server reads this to know when `world.base` is worth resolving.
@@ -2259,8 +2350,8 @@ export function queuePolicy(auto: Pick<AutoLoop, 'queue'> | null | undefined): Q
 export function finalReviewDue(state: AutoLoop, world: Pick<AutoWorld, 'tickets' | 'reviewProject'>): boolean {
   if (!state.enabled || state.phase !== 'idle' || state.queue || world.reviewProject) return false
   if (state.stopRequested || state.once || !world.tickets.length) return false
-  if (state.plan) return state.cursor >= state.plan.steps.length && !world.tickets.some((t) => !finished(t) && !t.hitl)
-  return world.tickets.every(finished)
+  if (state.plan && state.cursor < state.plan.steps.length) return false
+  return !world.tickets.some((t) => !finished(t) && (!t.hitl || (!state.plan && !!t.pausedAfk)))
 }
 
 /**
@@ -2279,8 +2370,15 @@ function finalReviewStep(state: AutoLoop, world: AutoWorld): AutoStep | null {
   return { kind: 'enterFinalReview', base, report: world.tickets.every(finished) }
 }
 
+/**
+ * What follows a final review: the outcome report, the run's end, or 'loop' —
+ * back between loops, because AFK work filed while it ran waits behind a HITL
+ * ticket (heldAtEnd). The build is then reviewed again once that work landed.
+ */
+export type AfterFinalReview = 'report' | 'loop' | Extract<RunEndReason, 'complete' | 'plan-finished'>
+
 /** Where the run goes once its final review is over: the outcome report, or its end — under the reason it would have had. */
-export function afterFinalReview(final: FinalReviewRun): 'report' | Extract<RunEndReason, 'complete' | 'plan-finished'> {
+export function afterFinalReview(final: FinalReviewRun): Exclude<AfterFinalReview, 'loop'> {
   return final.report ? 'report' : final.after === 'plan' ? 'plan-finished' : 'complete'
 }
 
@@ -2309,8 +2407,9 @@ export function enterFinalReview(state: AutoLoop, step: Extract<AutoStep, { kind
  * report (the state stays on), or its end (the caller pushes first).
  * `head` is the commit its regular reviewers read (the review record's
  * headSha), kept so the record says what was reviewed (finalReview.ts).
+ * `next` is the planned step's own word on where it goes ('loop').
  */
-export function finishFinalReview(state: AutoLoop, tip: string, at: string, head = ''): AutoLoop {
+export function finishFinalReview(state: AutoLoop, tip: string, at: string, head = '', next?: AfterFinalReview): AutoLoop {
   const final = state.final
   if (!final) return state
   // Its findings — strays fixed alongside them were filed by sessions, not by the review.
@@ -2327,12 +2426,13 @@ export function finishFinalReview(state: AutoLoop, tip: string, at: string, head
     startedAt: final.startedAt,
     endedAt: at,
   }
-  const next: AutoLoop = {
+  const over: AutoLoop = {
     ...newAutoLoop(at, { ...state, history: [...state.history, record].slice(-AUTO_HISTORY_CAP) }),
     finalReview: { base: final.base, tip, head, reviewKey: state.reviewKey, archReviewKey: state.archReviewKey, fixTickets, startedAt: final.startedAt, endedAt: at },
   }
-  const then = afterFinalReview(final)
-  return then === 'report' ? { ...next, enabled: true, ended: null, phase: 'reporting', phaseStartedAt: at } : { ...next, enabled: false, ended: { reason: then, at } }
+  const then = next ?? afterFinalReview(final)
+  if (then === 'loop') return { ...over, enabled: true, ended: null }
+  return then === 'report' ? { ...over, enabled: true, ended: null, phase: 'reporting', phaseStartedAt: at } : { ...over, enabled: false, ended: { reason: then, at } }
 }
 
 /** The jobs a phase waits on one session for, as the pause, the journal and the notes name them. */
@@ -2488,6 +2588,11 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
     case 'implement': {
       const open = step.tickets.filter((k) => !finished(world.tickets.find((t) => t.key === k)))
       if (!open.length) return { kind: 'skipPlanStep', reason: 'every ticket in it was already finished', tip }
+      // Only HITL tickets that hold nothing: the plan goes past them, and they stay open for the human.
+      const waits = waitedOn(open, world.tickets)
+      if (open.every((k) => world.tickets.find((t) => t.key === k)!.hitl && !waits.includes(k))) {
+        return { kind: 'skipPlanStep', reason: `no AFK ticket waits behind ${open.join(', ')} (HITL) — left open for you`, tip }
+      }
       // Not the plan's first implement step, and something landed since the
       // last slice report: write one for this step's sessions to read first.
       const from = sliceReportFrom(state)
@@ -2504,7 +2609,7 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
         ...state.planLog.flatMap(recordTickets),
       ])
       const prs = world.prs
-        .filter((p) => ours.has(p.ticketKey) && (p.status === 'open' || p.status === 'conflicted'))
+        .filter((p) => ours.has(p.ticketKey) && sweepable(p, world.tickets))
         .map((p) => p.key)
         .sort(byKey)
       return prs.length ? enter('merging', { prs }) : { kind: 'skipPlanStep', reason: 'no open PR to merge', tip }
@@ -2617,6 +2722,8 @@ export function enterGateSweep(state: AutoLoop, step: Extract<AutoStep, { kind: 
     ...state,
     phase: 'merging-fixes',
     phaseStartedAt: at,
+    // From a wait on the human that is over: nothing is dispatched while a pause stands.
+    paused: null,
     ...mergeReset([], true),
     endSweep: state.endSweep || step.end === true,
   }
@@ -3181,7 +3288,8 @@ export function finishLoop(state: AutoLoop, at: string): AutoLoop {
     startedAt: state.loopStartedAt,
     endedAt: at,
   }
-  const history = [...state.history, record].slice(-AUTO_HISTORY_CAP)
+  // Back between loops straight from the outcome report (heldAtEnd): no loop ran, so none is recorded.
+  const history = state.phase === 'reporting' ? state.history : [...state.history, record].slice(-AUTO_HISTORY_CAP)
   return { ...newAutoLoop(at, { ...state, history }), enabled: true, stopRequested: state.stopRequested, endSweep: state.endSweep }
 }
 
@@ -3194,10 +3302,13 @@ export function autoPending(state: AutoLoop): { tickets: string[]; prs: string[]
 }
 
 /**
- * What the phase in progress is waiting on the human for: its open HITL
- * tickets, which the engine waits on and never dispatches. `only` = nothing
- * else is open in the phase — or the engine found nothing else of it able to
- * move (`hitlWait`, hitlStandstill) — so the run stands still until they're done.
+ * What the run is waiting on the human for: the open HITL tickets of the phase
+ * in progress that hold the run (waitedOn), which the engine waits on and never
+ * dispatches — or, between loops with nothing left to start, the ones the
+ * plain loop pauses on. `only` = nothing else is open in the phase — or the
+ * engine found nothing else of it able to move (`hitlWait`, hitlStandstill) —
+ * so the run stands still until they're done. A HITL ticket that holds nothing
+ * is not waited on. A queue run waits on every HITL ticket of its set.
  * A Figure-out queue dispatches its HITL tickets itself, so it waits on the
  * human only for one held after its session went (`gated`) — the human
  * launches that one again. Null when auto is off or the phase has none.
@@ -3206,17 +3317,32 @@ export interface HumanWait {
   tickets: string[]
   only: boolean
 }
-export function humanWait(state: AutoLoop | null | undefined, tickets: Array<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl'>>): HumanWait | null {
+export function humanWait(state: AutoLoop | null | undefined, tickets: readonly HoldTicket[]): HumanWait | null {
   if (!state?.enabled) return null
+  if (betweenLoops(state)) {
+    const holders = state.once ? [] : holdersNow(tickets)
+    return holders.length ? { tickets: holders, only: true } : null
+  }
   const byTicket = new Map(tickets.map((t) => [t.key, t]))
   // A ticket that no longer exists counts as finished, as it does for the engine.
   const open = phaseTickets(state).filter((k) => !finished(byTicket.get(k)))
   // A queue that starts its HITL tickets itself (a Figure-out queue) waits on the human only for one held
   // after its session went. (Launched again, it is in progress: no longer waiting on a launch.)
-  const mine = queuePolicy(state)?.waitsOn === 'held' ? open.filter((k) => state.gated.includes(k) && byTicket.get(k)!.status !== 'in_progress') : open.filter((k) => byTicket.get(k)!.hitl)
+  const queue = queuePolicy(state)
+  const waits = () => {
+    if (!queue) return waitedOn(open, tickets)
+    if (queue.waitsOn === 'held') return open.filter((k) => state.gated.includes(k) && byTicket.get(k)!.status !== 'in_progress')
+    return open.filter((k) => byTicket.get(k)!.hitl)
+  }
+  const mine = waits()
   // The engine saw nothing else of the step able to move (hitlStandstill) — the rest open, but blocked behind these.
   const still = state.hitlWait?.tickets ?? []
   return mine.length ? { tickets: mine, only: mine.length === open.length || (!!still.length && mine.every((k) => still.includes(k))) } : null
+}
+
+/** The plain loop paused between loops because only the human can set it going again. */
+function betweenLoops(state: AutoLoop): boolean {
+  return state.phase === 'idle' && !state.queue && !state.plan && !state.only.length && state.paused?.reason === 'waiting-human'
 }
 
 /**
@@ -3225,27 +3351,28 @@ export function humanWait(state: AutoLoop | null | undefined, tickets: Array<Pic
  * of it is in flight (its session or an orchestrator's claim out, or in
  * progress by hand) or able to start (on the frontier). [] when it isn't
  * standing still on the human. It is:
- * - an implement step (or a plain loop's implementing phase) whose open
- *   tickets are HITL ones, the rest unable to start (blocked or claimed —
- *   the world doesn't say by what, so behind the HITL ones or not);
- * - the plain loop between loops, paused because only HITL tickets are left
- *   on the frontier.
+ * - an implement step (or a plain loop's implementing phase) with an open
+ *   HITL ticket that holds the run (hitlHoldsRun), the rest of its tickets
+ *   unable to start (blocked or claimed);
+ * - the plain loop between loops, paused because the AFK work left is behind
+ *   HITL tickets — or, a one-loop run, because only HITL tickets are on the
+ *   frontier.
  * Never a fix phase (a review's HITL finding holds nothing), a queue run (a
  * research run and a Figure-out queue tell their own standstill), or a
  * phase paused for something else (the pause says it). A ticket merely
  * paused by hand is not the human's work: it is never named here (Unpause
  * is its way on, not an answer), and it moves nothing either.
  */
-export function hitlStandstill(state: AutoLoop, tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl' | 'frontier' | 'paused'>>): string[] {
+export function hitlStandstill(state: AutoLoop, tickets: ReadonlyArray<HoldTicket & Pick<AutoWorldTicket, 'frontier'>>): string[] {
   if (!state.enabled || state.queue) return []
   const byTicket = new Map(tickets.map((t) => [t.key, t]))
   if (state.phase === 'idle') {
-    if (state.plan || state.only.length || state.paused?.reason !== 'waiting-human') return []
-    return tickets.filter((t) => !finished(t) && t.frontier && t.hitl && !t.paused).map((t) => t.key).sort(byKey)
+    if (!betweenLoops(state)) return []
+    return state.once ? hitlOnFrontier(tickets) : holdersNow(tickets)
   }
   if (state.phase !== 'implementing' || state.paused) return []
   const open = state.tickets.filter((k) => !finished(byTicket.get(k)))
-  const human = open.filter((k) => byTicket.get(k)!.hitl && !byTicket.get(k)!.paused)
+  const human = open.filter((k) => hitlHoldsRun(k, tickets))
   if (!human.length) return []
   const moving = open.some((k) => {
     const t = byTicket.get(k)!

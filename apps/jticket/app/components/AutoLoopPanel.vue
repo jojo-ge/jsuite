@@ -212,10 +212,12 @@ const phaseText = computed(() => {
 
 const ticketDone = (t: Ticket) => t.status === 'done' || t.status === 'merged'
 
-// The phase's HITL tickets: the run waits on them and never dispatches them,
+// The HITL tickets that hold the run: it waits on them and never dispatches them,
 // so the strip says so loudly and carries their launcher (useHitlLauncher).
 const { wait: needsYou, rows: humanRows, unlaunched, herdrUp, herdrDown, launching, launch, focusTab, unpause } = useHitlLauncher(() => props.project, () => props.tickets)
 const humanKeys = computed(() => new Set(needsYou.value?.tickets ?? []))
+// The plain loop paused on them between loops — the banner tells the pause, so its own alert isn't shown too.
+const waitsBetweenLoops = computed(() => !!needsYou.value && auto.value?.paused?.reason === 'waiting-human')
 const needsYouTitle = computed(() => {
   const w = needsYou.value
   if (!w) return ''
@@ -229,6 +231,8 @@ const needsYouText = computed(() => {
   const w = needsYou.value
   if (!w) return ''
   const hitl = humanRows.value.some((r) => !r.pausedOnly)
+  // Between loops: the pause itself says what waits behind them.
+  if (waitsBetweenLoops.value) return `${auto.value!.paused!.detail}. Launch ${w.tickets.length === 1 ? 'it' : 'each'} into a herdr tab of its own and work it there.${herdrDown.value ? ' herdr isn\'t running — start it to launch.' : ''}`
   const rest = w.only ? `Nothing else is left in this ${plan.value ? 'step' : 'phase'}: the run stands still until ${w.tickets.length === 1 ? 'it is' : 'they are'} done.` : 'Its other tickets are still running; the run moves on once these are done too.'
   if (!hitl) return `Paused by hand — unpause and the run dispatches ${w.tickets.length === 1 ? 'it' : 'them'}. ${rest}`
   return `The run never starts a HITL ticket itself. Launch ${w.tickets.length === 1 ? 'it' : 'each'} into a herdr tab of its own and work it there. ${rest}${herdrDown.value ? ' herdr isn\'t running — start it to launch.' : ''}`
@@ -238,7 +242,7 @@ const needsYouText = computed(() => {
 const flying = computed(() => {
   const a = auto.value
   if (!a) return []
-  return inFlight(a, { tickets: props.tickets.map((t) => ({ key: t.key, status: t.status, frontier: false, hitl: false, claimed: !!t.assignee })) })
+  return inFlight(a, { tickets: props.tickets.map((t) => ({ key: t.key, status: t.status, frontier: false, hitl: false, blockers: [], claimed: !!t.assignee })) })
 })
 
 // The watchdog's view of the orchestrators — as stallOf, per session; the first stalled one is reported.
@@ -274,9 +278,12 @@ const endedText = computed(() => {
   const e = auto.value?.ended
   if (!e) return ''
   const when = localStamp(e.at)
+  // It went past the human's tickets nothing waits behind: with one open when it came to end, no outcome report is written.
+  const left = e.hitl ?? []
+  const report = left.length ? ` ${left.join(', ')} (HITL) ${left.length === 1 ? 'was' : 'were'} left open for you${outcomeDoc.value ? '' : ', so there is no outcome report'}.` : outcomeDoc.value ? '' : ' No outcome report was recorded.'
   // A run that ended on its final review may leave findings for the human open.
-  if (e.reason === 'complete' && auto.value?.history.at(-1)?.final) return `Auto mode finished — the build's final review ran, and what it could fix is merged (${when}).${outcomeDoc.value ? '' : ' No outcome report was recorded.'}`
-  if (e.reason === 'complete') return `Auto mode finished — no open work left (${when}).${outcomeDoc.value ? '' : ' No outcome report was recorded.'}`
+  if (e.reason === 'complete' && auto.value?.history.at(-1)?.final) return `Auto mode finished — the build's final review ran, and what it could fix is merged (${when}).${report}`
+  if (e.reason === 'complete') return `Auto mode finished — no ${left.length ? 'AFK' : 'open'} work left (${when}).${report}`
   if (e.reason === 'stopped') return `Auto mode stopped at the end of a ${auto.value?.history.at(-1)?.plan ? 'plan step' : 'loop'}, as asked (${when}).`
   if (e.reason === 'plan-finished') return `The run plan finished (${when}) — open tickets remain; plan the next run in the Run setup tab.`
   return `Auto mode was turned off (${when}).`
@@ -465,7 +472,7 @@ async function turnOffNow() {
 
     <!-- A pause, and the way out of it -->
     <UAlert
-      v-if="auto.paused"
+      v-if="auto.paused && !waitsBetweenLoops"
       class="mt-3"
       :color="pauseClearsItself(auto.paused.reason) ? 'info' : 'warning'"
       variant="subtle"

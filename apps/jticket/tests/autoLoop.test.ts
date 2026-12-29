@@ -46,7 +46,7 @@ function loop(patch: Partial<AutoLoop> = {}): AutoLoop {
   return { ...newAutoLoop(AT), enabled: true, ...patch }
 }
 function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
-  return { key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch }
+  return { key, status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false, ...patch }
 }
 function world(patch: Partial<AutoWorld> = {}): AutoWorld {
   // base: null — no final review in these suites (tests/finalReview.test.ts has it).
@@ -80,15 +80,16 @@ describe('planStep — idle', () => {
     expect(step).toEqual({ kind: 'startLoop', tickets: ['T-9', 'T-10'], baseSha: 'sha-base' })
   })
 
-  it('pauses waiting on the human when only HITL tickets are on the frontier', () => {
-    const step = planStep(loop(), world({ tickets: [t('T-1', { hitl: true }), t('T-2', { frontier: false })] }))
+  it('pauses waiting on the human when the AFK work left is behind a HITL ticket', () => {
+    const step = planStep(loop(), world({ tickets: [t('T-1', { hitl: true }), t('T-2', { frontier: false, blockers: ['T-1'] })] }))
     expect(step).toMatchObject({ kind: 'pause', reason: 'waiting-human' })
     expect((step as any).detail).toContain('T-1')
   })
 
   it('stays waiting (no re-pause) while the human pause holds, and resumes by itself', () => {
-    const paused = loop({ paused: { reason: 'waiting-human', detail: 'x', at: AT } })
-    expect(planStep(paused, world({ tickets: [t('T-1', { hitl: true })] })).kind).toBe('wait')
+    const held = world({ tickets: [t('T-1', { hitl: true }), t('T-2', { frontier: false, blockers: ['T-1'] })] })
+    const paused = loop({ paused: { reason: 'waiting-human', detail: (planStep(loop(), held) as any).detail, at: AT } })
+    expect(planStep(paused, held).kind).toBe('wait')
     expect(planStep(paused, world({ tickets: [t('T-2')] }))).toMatchObject({ kind: 'startLoop', tickets: ['T-2'] })
   })
 
@@ -422,7 +423,8 @@ describe('a PR review project — the loop fixes its findings and stops when no 
     // An out-of-scope finding stays HITL for the human to read; it is not work the loop waits for.
     const left = [t('T-1', { status: 'done', frontier: false }), t('T-3', { hitl: true })]
     expect(planStep(loop(), review({ tickets: left }))).toEqual({ kind: 'complete' })
-    expect(planStep(loop(), world({ tickets: left }))).toMatchObject({ kind: 'pause', reason: 'waiting-human' })
+    // A build ends past it too: with nothing to review (base: null here), it just ends.
+    expect(planStep(loop(), world({ tickets: left }))).toEqual({ kind: 'complete' })
   })
 
   it('writes no outcome report when every ticket is finished', () => {
@@ -669,9 +671,10 @@ describe('planStep — the tip check after a merge sweep', () => {
     // While an AFK fix is still out, it waits — and says the human has one too.
     const running = [t('T-5', { status: 'in_progress', frontier: false, claimed: true }), t('T-6', { hitl: true })]
     expect(planStep(fixing, world({ tickets: running, agents: { 'T-5': 'working' } }))).toMatchObject({ kind: 'wait', pending: ['T-5', 'T-6'] })
-    // An implement step's HITL ticket is the human's place in the step: it still waits.
+    // An implementing phase waits on one only while AFK work is blocked by it (hitlHoldsRun).
     const implementing = loop({ phase: 'implementing', tickets: ['T-5', 'T-6'], dispatched: { 'T-5': AT } })
-    expect(planStep(implementing, world({ tickets, prs }))).toMatchObject({ kind: 'wait', pending: ['T-6'] })
+    expect(planStep(implementing, world({ tickets, prs }))).toEqual({ kind: 'enterMerge', prs: ['PR-7'] })
+    expect(planStep(implementing, world({ tickets: [...tickets, t('T-9', { frontier: false, blockers: ['T-6'] })], prs }))).toMatchObject({ kind: 'wait', pending: ['T-6'] })
   })
 })
 
@@ -1033,10 +1036,12 @@ describe('hitlStandstill — a run that can move nothing but HITL tickets', () =
   it('names the HITL tickets once nothing else of the step is in flight or able to start', () => {
     const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3'] })
     // T-3 is blocked behind T-1: nothing an agent can start, so the step stands still on the human.
-    const tickets = [t('T-1', { hitl: true }), t('T-2', { status: 'done' }), t('T-3', { frontier: false })]
+    const tickets = [t('T-1', { hitl: true }), t('T-2', { status: 'done' }), t('T-3', { frontier: false, blockers: ['T-1'] })]
     expect(hitlStandstill(state, tickets)).toEqual(['T-1'])
-    // Only HITL tickets left at all.
-    expect(hitlStandstill(state, [t('T-3', { hitl: true }), t('T-1', { hitl: true }), t('T-2', { status: 'merged' })])).toEqual(['T-1', 'T-3'])
+    // Only HITL tickets left in the step, with AFK work outside it behind them — and none.
+    const only = [t('T-3', { hitl: true }), t('T-1', { hitl: true }), t('T-2', { status: 'merged' })]
+    expect(hitlStandstill(state, [...only, t('T-9', { frontier: false, blockers: ['T-1', 'T-3'] })])).toEqual(['T-1', 'T-3'])
+    expect(hitlStandstill(state, only)).toEqual([])
   })
 
   it('is empty while anything else can move', () => {
@@ -1053,7 +1058,7 @@ describe('hitlStandstill — a run that can move nothing but HITL tickets', () =
     const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2'] })
     // The world reads a paused ticket as held from agents (hitl), with its paused flag.
     expect(hitlStandstill(state, [t('T-1', { hitl: true, paused: true }), t('T-2', { frontier: false })])).toEqual([])
-    expect(hitlStandstill(state, [t('T-1', { hitl: true }), t('T-2', { hitl: true, paused: true })])).toEqual(['T-1'])
+    expect(hitlStandstill(state, [t('T-1', { hitl: true }), t('T-2', { hitl: true, paused: true }), t('T-3', { frontier: false, blockers: ['T-1'] })])).toEqual(['T-1'])
   })
 
   it('never reads a fix phase, a queue run, a paused phase or auto off', () => {
@@ -1064,9 +1069,9 @@ describe('hitlStandstill — a run that can move nothing but HITL tickets', () =
     expect(hitlStandstill(loop({ enabled: false, phase: 'implementing', tickets: ['T-1'] }), hitl)).toEqual([])
   })
 
-  it('reads the plain loop between loops, paused because only HITL tickets are on the frontier', () => {
+  it('reads the plain loop between loops, paused because the AFK work left is behind HITL tickets', () => {
     const paused = loop({ phase: 'idle', paused: { reason: 'waiting-human', detail: 'only HITL tickets are on the frontier (T-4)', at: '' } })
-    const tickets = [t('T-4', { hitl: true }), t('T-2', { frontier: false }), t('T-1', { status: 'done', hitl: true })]
+    const tickets = [t('T-4', { hitl: true }), t('T-2', { frontier: false, blockers: ['T-4'] }), t('T-1', { status: 'done', hitl: true })]
     expect(hitlStandstill(paused, tickets)).toEqual(['T-4'])
     expect(hitlStandstill(loop({ phase: 'idle' }), tickets)).toEqual([])
     // Picked tickets that left the frontier are not the HITL ones' fault.
@@ -1089,22 +1094,25 @@ describe('hitlWaitAfter — the standstill the run records', () => {
 describe('humanWait — what the phase in progress is waiting on the human for', () => {
   it('counts a standstill the engine recorded as waiting only on the human', () => {
     const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2'] })
-    const tickets = [t('T-1', { hitl: true }), t('T-2', { frontier: false })]
+    const tickets = [t('T-1', { hitl: true }), t('T-2', { frontier: false, blockers: ['T-1'] })]
     expect(humanWait(state, tickets)).toEqual({ tickets: ['T-1'], only: false })
     expect(humanWait({ ...state, hitlWait: { tickets: ['T-1'], since: '' } }, tickets)).toEqual({ tickets: ['T-1'], only: true })
   })
 
+  /** AFK work outside the phase, behind T-1 and T-8: what makes the run wait on them. */
+  const behind = t('T-20', { frontier: false, blockers: ['T-1', 'T-8'] })
+
   it('names the open HITL tickets of an implementing step, and whether anything else is still open', () => {
     const state = loop({ phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3'] })
-    const tickets = [t('T-1', { hitl: true }), t('T-2', { status: 'in_progress' }), t('T-3', { hitl: true, status: 'done' })]
+    const tickets = [t('T-1', { hitl: true }), t('T-2', { status: 'in_progress' }), t('T-3', { hitl: true, status: 'done' }), behind]
     expect(humanWait(state, tickets)).toEqual({ tickets: ['T-1'], only: false })
     // The AFK ticket lands: only the human's is left, and the step stands still on it.
-    expect(humanWait(state, [tickets[0]!, t('T-2', { status: 'merged' }), tickets[2]!])).toEqual({ tickets: ['T-1'], only: true })
+    expect(humanWait(state, [tickets[0]!, t('T-2', { status: 'merged' }), tickets[2]!, behind])).toEqual({ tickets: ['T-1'], only: true })
   })
 
   it('reads the fix tickets while a review step is fixing', () => {
     const state = loop({ phase: 'arch-fixing', tickets: ['T-1'], fixTickets: ['T-8', 'T-9'] })
-    expect(humanWait(state, [t('T-1', { hitl: true }), t('T-8', { hitl: true }), t('T-9')])).toEqual({ tickets: ['T-8'], only: false })
+    expect(humanWait(state, [t('T-1', { hitl: true }), t('T-8', { hitl: true }), t('T-9'), behind])).toEqual({ tickets: ['T-8'], only: false })
   })
 
   it('is null when nothing waits on the human', () => {
@@ -1119,7 +1127,7 @@ describe('humanWait — what the phase in progress is waiting on the human for',
 
   it('agrees with the engine: the step it reports is the one planStep waits in', () => {
     const state = loop({ phase: 'implementing', tickets: ['T-1'] })
-    const w = world({ tickets: [t('T-1', { hitl: true })] })
+    const w = world({ tickets: [t('T-1', { hitl: true }), behind] })
     expect(planStep(state, w)).toMatchObject({ kind: 'wait', pending: ['T-1'], note: 'waiting on you for T-1 (HITL)' })
     expect(humanWait(state, w.tickets)).toEqual({ tickets: ['T-1'], only: true })
   })

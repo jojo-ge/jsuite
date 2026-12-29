@@ -146,7 +146,7 @@ export function researchRunView(auto: AutoLoop | null | undefined, tickets: read
   const waiting = mine.filter((k) => by.get(k)!.hitl)
   const solo = pending.filter((k) => auto.dispatched[k] || !by.get(k)!.hitl)
   // The engine's own queue: the ones it would hand out now head the line.
-  const queue = soloQueue(auto, { tickets: tickets.map((t) => ({ key: t.key, status: t.status, frontier: t.frontier, hitl: t.hitl, claimed: false })) }, solo)
+  const queue = soloQueue(auto, { tickets: tickets.map((t) => ({ key: t.key, status: t.status, frontier: t.frontier, hitl: t.hitl, blockers: [], claimed: false })) }, solo)
   const queued = [...queue.ready, ...queue.queued]
   const held = mine.filter((k) => !waiting.includes(k) && !queued.includes(k))
   const idle = !flying.length && !queued.length

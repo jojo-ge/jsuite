@@ -75,6 +75,8 @@ import {
   type HerdrPaneSeen,
   type RunEndReason,
   isTicketFinished,
+  byTicketKey,
+  PAUSE_DETAIL_MAX,
   adoptQueueSession,
   queueByHand,
   shipBlocker,
@@ -88,6 +90,7 @@ import {
   jobWatchOf,
   retryJob,
 } from '../../app/utils/autoLoop'
+import { openBlockerKeys } from '../../app/utils/hitlHold'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { isReproduction } from '../../app/utils/deploys'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
@@ -147,7 +150,7 @@ function updateAuto(projectId: string, fn: (auto: AutoLoop, store: Store, projec
 function pause(projectId: string, reason: AutoPause['reason'], detail: string) {
   updateAuto(projectId, (auto) => {
     if (auto.paused?.reason === reason && auto.paused.detail === detail) return false
-    auto.paused = { reason, detail: detail.slice(0, 500), at: now() }
+    auto.paused = { reason, detail: detail.slice(0, PAUSE_DETAIL_MAX), at: now() }
   })
 }
 
@@ -326,14 +329,18 @@ export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tic
   const all = store.tickets
   const mine = all.filter((t) => t.projectId === project.id)
   const keyOf = new Map(mine.map((t) => [t.id, t.key]))
+  const byId = new Map(all.map((t) => [t.id, t]))
   return {
     tickets: mine.map((t) => ({
       key: t.key,
       status: t.status,
       frontier: ticketIsFrontier(t, all, project.share),
+      blockers: openBlockerKeys(t, byId),
+      blockedBy: t.blockedBy.flatMap((id) => keyOf.get(id) ?? []),
       hitl: heldFromAgents(project.mode, t),
       claimed: !!t.assignee,
       paused: t.labels.includes('paused'),
+      pausedAfk: t.labels.includes('paused') && !waitsOnHuman(project.mode, t),
       createdAt: t.createdAt,
       ...findingFiles(t),
     })),
@@ -644,10 +651,12 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       // The commit its regular reviewers read, kept on the record (finalReview.ts).
       const head = await reviewHead(findProject(loadStore(), projectId)?.auto?.reviewKey ?? null)
       // With a report to write the run goes on (it ends, and is pushed, once
-      // the report is in — 'complete'); without one it ends here, pushed.
-      if (step.then !== 'report') return endRun(projectId, step.then, (auto, at) => finishFinalReview(auto, step.tip, at, head))
+      // the report is in — 'complete'), and so it does with AFK work left
+      // behind a HITL ticket ('loop'); otherwise it ends here, pushed.
+      const then = step.then
+      if (then !== 'report' && then !== 'loop') return endRun(projectId, then, (auto, at) => finishFinalReview(auto, step.tip, at, head, then))
       updateAuto(projectId, (auto) => {
-        Object.assign(auto, finishFinalReview(auto, step.tip, at, head))
+        Object.assign(auto, finishFinalReview(auto, step.tip, at, head, then))
       })
       return
     }
@@ -747,12 +756,20 @@ async function endRun(projectId: string, reason: Exclude<RunEndReason, 'turned-o
   const shipped = queue && !queue.ships ? null : await shipRun(projectId, reason)
   const at = now()
   let panes: string[] = []
-  updateAuto(projectId, (auto) => {
+  updateAuto(projectId, (auto, store, project) => {
     if (!auto.enabled) return false
     panes = orchestratorPanes(auto)
-    Object.assign(auto, next(auto, at), { enabled: false, ended: { reason, at }, shipped })
+    Object.assign(auto, next(auto, at), { enabled: false, ended: { reason, at, hitl: openHitlTickets(store, project) }, shipped })
   })
   return closeOrchestratorPanes(panes)
+}
+
+/** The project's HITL tickets still open, by key — what a run that ends leaves for the human (the journal's `run-ended` names them). */
+function openHitlTickets(store: Store, project: Project): string[] {
+  return store.tickets
+    .filter((t) => t.projectId === project.id && !isTicketFinished(t) && waitsOnHuman(project.mode, t))
+    .map((t) => t.key)
+    .sort(byTicketKey)
 }
 
 function loopSessionMeta(auto: AutoLoop): SessionMeta {
@@ -1297,7 +1314,8 @@ export function forceCloseOrHold(
  * ticket done with a comment saying why, and file what it may have left as a
  * carryover ticket in the same project — which inherits the closed ticket's
  * place in front of anything it blocked, so dependents (in this project or
- * another) still wait for the real work. A carryover that itself gets closed
+ * another) still wait for the real work — and its own open blockers, so what
+ * is left doesn't start before them. A carryover that itself gets closed
  * this way files its own as HITL: the loop stops retrying and waits on you.
  */
 export function forceCloseTicket(store: Store, project: Project, key: string, reason: string): Ticket | null {
@@ -1330,7 +1348,8 @@ export function forceCloseTicket(store: Store, project: Project, key: string, re
     assignee: '',
     labels: [...ticket.labels.filter((l) => l !== 'afk' && l !== 'hitl' && l !== CARRYOVER_LABEL), repeat ? 'hitl' : 'afk', CARRYOVER_LABEL],
     resolution: '',
-    blockedBy: [],
+    // Its open ones: a session that needed the operator put its HITL ticket in front of the work.
+    blockedBy: ticket.blockedBy.filter((id) => store.tickets.some((t) => t.id === id && !isTicketFinished(t))),
     comments: [],
     branch: '',
     prompt: ticket.prompt,
@@ -2348,7 +2367,7 @@ export function setAutoMode(
     // no loop to answer to they'd keep a Fable session going for nothing.
     void closeOrchestratorPanes(orchestratorPanes(auto))
     dropRefusedSlot(store, project)
-    auto = { ...newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at } }
+    auto = { ...newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at, hitl: openHitlTickets(store, project) } }
   }
   if (patch.continueGate && auto.enabled && auto.phase === 'gate') auto = { ...auto, gatePassed: true }
   if (typeof patch.stopRequested === 'boolean' && auto.enabled) auto = { ...auto, stopRequested: patch.stopRequested }

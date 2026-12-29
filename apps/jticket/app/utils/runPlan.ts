@@ -16,6 +16,7 @@
 //               is a queue, and own-agent tickets past the free sessions
 //               start as earlier ones finish. A HITL ticket is never
 //               dispatched — the step waits for the human to finish it
+//               only while AFK work is blocked by it (hitlHold.ts)
 //   merge       the merge sweep over every open PR the plan's tickets have so
 //               far; skipped when there's none. Its `verify` says how much the
 //               sweep checks on the merged tip: 'full' (the codebase's whole

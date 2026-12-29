@@ -662,8 +662,8 @@ it, `loopOwesGate`) → next loop.
 
 **The final review** — a finished build is reviewed whole before its run ends
 and pushes. When a run is about to end with nothing left on the build to do
-(the jButton with no open ticket; a run plan past its last step with no open
-AFK ticket — `finalReviewDue`), the engine reviews the integration branch
+(the jButton, or a run plan past its last step, with no open AFK ticket —
+`finalReviewDue`), the engine reviews the integration branch
 against its base: where the branch's own work starts, the slice base for a
 stacked build (`integrationBaseSha`, off `integrationDiffBase`). It is a run
 plan's review step with the architecture pass on (`FINAL_REVIEW`,
@@ -719,7 +719,7 @@ written to its transcript for 20m (`WORK_SILENT_MS`) is sent esc and
 background agents run. The loop never closes the ticket
 of a session that is still there. Only a session gone 1m has its ticket marked
 done by the loop, the rest filed as an `auto-loop:carryover` ticket (`Finish
-KEY: …`) that inherits the ticket's blocks; a carryover closed the same way is
+KEY: …`) that inherits the ticket's blocks and its own open blockers; a carryover closed the same way is
 filed HITL. An orchestrator is checked in with the same way and replaced only
 when it has vanished (its in-flight tickets go back to todo, unclaimed). A
 loop-dispatched ticket runs only the checks its own change needs — the full
@@ -765,8 +765,8 @@ unless in an orchestrator group (`step.groups`): then a Fable 5.2
 model/effort or the group's own (`step.groupRunners`), under its own budget.
 Solo agents and orchestrators run side by side (`orchestratedKeys` /
 `runnerFor`; `effectiveOrchestration()` is what the engine, server and strip
-read). HITL tickets are waited on, never dispatched: while a step waits on
-them the strip and the tab's step show a **waiting on you** banner with
+read). HITL tickets are waited on, never dispatched (which ones: the HITL hold
+rule, the jButton section of features.md): while a step waits on them the strip and the tab's step show a **waiting on you** banner with
 **Launch** buttons — `POST …/auto/hitl {tickets?}` starts each (all the
 waited-on ones when left out) in a herdr tab of its own on the run's hand-off
 (slice doc first, local PR, the plan's model/effort) → `{launched, failed}`;

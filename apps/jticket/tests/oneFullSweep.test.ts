@@ -88,7 +88,7 @@ describe('a tip-red fix merge asks for only the failed suites plus check', () =>
   it('a red light check on the plan\'s last merge: its fix merge is failed, not full', () => {
     const last = running(plan(['implement', 'merge']), { cursor: 1, phase: 'merging', prs: ['PR-1'], mergeDispatchedAt: AT, mergeVerify: 'light' })
     const red = recordMergeReport(project(last), report('red', 'light', { tickets: ['T-9'], failed: ['typecheck'] }), 'sha-red')
-    const w = world({ tickets: [{ key: 'T-9', status: 'todo', frontier: true, hitl: false, claimed: false }], prs: [{ key: 'PR-1', ticketKey: 'T-1', status: 'merged' }] })
+    const w = world({ tickets: [{ key: 'T-9', status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false }], prs: [{ key: 'PR-1', ticketKey: 'T-1', status: 'merged' }] })
     expect(planStep(red, w)).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
     expect(sweepVerify({ ...red, phase: 'merging-fixes', tipRound: true })).toBe('failed')
   })
@@ -181,7 +181,7 @@ describe('a run whose review files no fix tickets gets one full sweep on the rev
     expect(owesGateSweep(running(later, { cursor: 2, ungated: ['PR-1'] }))).toBe(false)
     expect(planStep(reviewed({ plan: later }), clean)).toMatchObject({ kind: 'nextPlanStep' })
     // Fix tickets: the review's fix merge is full.
-    const findings = world({ review: { status: 'ticketed', ticketKeys: ['T-7'] }, tickets: [{ key: 'T-7', status: 'todo', frontier: true, hitl: false, claimed: false }] })
+    const findings = world({ review: { status: 'ticketed', ticketKeys: ['T-7'] }, tickets: [{ key: 'T-7', status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false }] })
     expect(planStep(reviewed(), findings)).toEqual({ kind: 'enterFix', tickets: ['T-7'] })
     expect(sweepVerify(running(p, { cursor: 2, phase: 'merging-fixes' }))).toBe('full')
     // The architectural pass finding nothing goes on to the regular reviewers, as before.
@@ -189,7 +189,7 @@ describe('a run whose review files no fix tickets gets one full sweep on the rev
   })
 
   it('findings that leave nothing to merge — HITL only, or fixes closed with no PR — owe the gate sweep too', () => {
-    const hitl: AutoWorldTicket = { key: 'T-7', status: 'todo', frontier: true, hitl: true, claimed: false }
+    const hitl: AutoWorldTicket = { key: 'T-7', status: 'todo', frontier: true, hitl: true, blockers: [], claimed: false }
     const fixing = running(p, { phase: 'fixing', cursor: 2, fixTickets: ['T-7'], ungated: ['PR-1'], prChecks: 2, prCheckAt: AT })
     expect(planStep(fixing, world({ tickets: [hitl], now: T0 + 60_000 }))).toEqual({ kind: 'gateSweep' })
     const closed: AutoWorldTicket = { ...hitl, status: 'done', hitl: false }
@@ -229,7 +229,7 @@ describe('a run whose review files no fix tickets gets one full sweep on the rev
   it('a red gate sweep is fixed like any red tip: failed while the run\'s end is ahead, full once its last gate sweep is out', () => {
     const out = running(p, { phase: 'merging-fixes', cursor: 2, prs: [], gateSweep: true, mergeDispatchedAt: AT, mergeVerify: 'full', ungated: ['PR-1'] })
     const auto = recordMergeReport(project(out), { unmerged: [], verify: { status: 'red', summary: 'e2e', tickets: ['T-9'], failed: ['e2e'] } }, 'sha-tip')
-    const w = world({ tickets: [{ key: 'T-9', status: 'todo', frontier: true, hitl: false, claimed: false }] })
+    const w = world({ tickets: [{ key: 'T-9', status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false }] })
     expect(planStep(auto, w)).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
     expect(sweepVerify({ ...auto, phase: 'merging-fixes', gateSweep: false, tipRound: true })).toBe('failed')
     expect(sweepVerify({ ...auto, phase: 'merging-fixes', gateSweep: false, tipRound: true, endSweep: true })).toBe('full')
@@ -359,7 +359,7 @@ describe('a plan run that ends between steps on a light-checked tip gets one gat
     // I1, M1 (light, read by R1), R1 (clean, M2 follows: no gate sweep), I2 (closed with no PR), M2.
     const q = plan(['implement', 'merge', 'review', 'implement', 'merge'])
     const atM2 = running(q, { phase: 'idle', cursor: 4, ungated: ['PR-1'], checkpoints: { start: 'sha-0' } })
-    const done = { key: 'T-4', status: 'done', frontier: false, hitl: false, claimed: false } as const
+    const done = { key: 'T-4', status: 'done', frontier: false, hitl: false, blockers: [], claimed: false } as const
     expect(planStep(atM2, world({ tickets: [done] }))).toMatchObject({ kind: 'skipPlanStep', reason: 'no open PR to merge' })
     const past = advancePlan(atM2, AT, 'sha-tip', 'no open PR to merge')
     expect(past.cursor).toBe(5)
@@ -386,7 +386,7 @@ describe('a plan run that ends between steps on a light-checked tip gets one gat
   it('a red end-of-run sweep is fixed with a full merge, then the run ends where it was', () => {
     const past = running(p, { phase: 'idle', cursor: 4, ungated: ['PR-1'] })
     const auto = swept(past, { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'e2e', tickets: ['T-9'], failed: ['e2e'] } })
-    const todo = { key: 'T-9', status: 'todo', frontier: true, hitl: false, claimed: false } as const
+    const todo = { key: 'T-9', status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false } as const
     expect(planStep(auto, world({ tickets: [todo] }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
     // The fix merge: full, and it goes back between steps rather than on to a step.
     const fixMerge: AutoLoop = { ...auto, phase: 'merging-fixes', gateSweep: false, tipRounds: 1, prs: ['PR-9'], mergeDispatchedAt: AT, mergeReportedAt: '', mergeReport: null }
@@ -419,7 +419,7 @@ describe('a plan run that ends between steps on a light-checked tip gets one gat
   })
 
   it('mid-plan, with no stop, nothing changes: the next step runs', () => {
-    expect(planStep(running(p, { phase: 'idle', cursor: 2, ungated: ['PR-1'] }), world({ tickets: [{ key: 'T-3', status: 'todo', frontier: true, hitl: false, claimed: false }] }))).toMatchObject({ kind: 'enterSlice' })
+    expect(planStep(running(p, { phase: 'idle', cursor: 2, ungated: ['PR-1'] }), world({ tickets: [{ key: 'T-3', status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false }] }))).toMatchObject({ kind: 'enterSlice' })
   })
 })
 
@@ -429,7 +429,7 @@ describe('a plan run that ends between steps on a light-checked tip gets one gat
 // and rides into the final review.
 describe('a plan\'s last review defers its gate sweep past the final review', () => {
   const p = plan(['implement', 'merge', 'review'])
-  const done = { key: 'T-1', status: 'done', frontier: false, hitl: false, claimed: false } as const
+  const done = { key: 'T-1', status: 'done', frontier: false, hitl: false, blockers: [], claimed: false } as const
   const clean = world({ tickets: [done], review: { status: 'ticketed', ticketKeys: [] } })
   const reviewed = running(p, { phase: 'reviewing', cursor: 2, reviewRequestedAt: AT, reviewKey: 'R-1', baseSha: 'sha-base', ungated: ['PR-1'], checkpoints: { start: 'sha-0' } })
   const past = () => advancePlan(reviewed, AT, 'sha-tip')
@@ -441,7 +441,7 @@ describe('a plan\'s last review defers its gate sweep past the final review', ()
     expect(planStep(reviewed, clean)).toMatchObject({ kind: 'nextPlanStep' })
     // …and HITL-only findings, the same.
     const fixing = running(p, { phase: 'fixing', cursor: 2, fixTickets: ['T-7'], ungated: ['PR-1'], prChecks: 2, prCheckAt: AT })
-    expect(planStep(fixing, world({ tickets: [{ key: 'T-7', status: 'todo', frontier: true, hitl: true, claimed: false }], now: T0 + 60_000 }))).toMatchObject({ kind: 'nextPlanStep' })
+    expect(planStep(fixing, world({ tickets: [{ key: 'T-7', status: 'todo', frontier: true, hitl: true, blockers: [], claimed: false }], now: T0 + 60_000 }))).toMatchObject({ kind: 'nextPlanStep' })
     expect(past()).toMatchObject({ cursor: 3, ungated: ['PR-1'] })
   })
 
@@ -476,7 +476,7 @@ describe('a plan\'s last review defers its gate sweep past the final review', ()
 
   it('with no final review to follow, the gate sweep runs between steps at the run\'s end, as before', () => {
     // An open AFK ticket left: no final review is due.
-    const open = { key: 'T-9', status: 'todo', frontier: true, hitl: false, claimed: false } as const
+    const open = { key: 'T-9', status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false } as const
     expect(planStep(past(), world({ tickets: [done, open], base: 'sha-base' }))).toEqual({ kind: 'gateSweep', end: true })
     // A stop after the review: its gate sweep goes out in the step, as before.
     expect(planStep({ ...reviewed, stopRequested: true }, clean)).toEqual({ kind: 'gateSweep' })
@@ -492,7 +492,7 @@ describe('a merge the run\'s end still covers does not run the full gate', () =>
     ...patch,
   })
   const redTip: TipGate = { tip: 'sha-red', status: 'red', scope: 'light', summary: 'be: 1 failed', failed: ['be'], owed: true, at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '' }
-  const todo = (key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket => ({ key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch })
+  const todo = (key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket => ({ key, status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false, ...patch })
   // T-7 went out in this round and is done; T-8, on the same file, was held for the next.
   const held: Partial<AutoLoop> = { phase: 'merging-fixes', fixTickets: ['T-7', 'T-8'], dispatched: { 'T-7': AT } }
   const board = [todo('T-7', { status: 'done' }), todo('T-8')]

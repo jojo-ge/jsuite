@@ -71,8 +71,16 @@ describe('storeEvents — tickets', () => {
 })
 
 describe('storeEvents — runs', () => {
+  /** AFK work behind TICK-2 and TICK-3 — what makes a run wait on them (hitlHoldsRun). */
+  const waits = ticket(9, { blockedBy: ['t2', 't3'] })
+
+  it('says nothing of a HITL ticket the run goes past: nothing is blocked by it', () => {
+    const tickets = [ticket(1), ticket(2, { labels: ['hitl'] })]
+    expect(kinds({ auto: on(), tickets }, { auto: on({ phase: 'implementing', tickets: ['TICK-1', 'TICK-2'] }), tickets })).toEqual([])
+  })
+
   it('tells of each HITL ticket a phase starts waiting on, once', () => {
-    const tickets = [ticket(1), ticket(2, { labels: ['hitl'] }), ticket(3, { labels: ['hitl'] })]
+    const tickets = [ticket(1), ticket(2, { labels: ['hitl'] }), ticket(3, { labels: ['hitl'] }), waits]
     const idle = on()
     const implementing = on({ phase: 'implementing', tickets: ['TICK-1', 'TICK-2'] })
     expect(kinds({ auto: idle, tickets }, { auto: implementing, tickets })).toEqual(['ticket-waiting:TICK-2'])
@@ -82,7 +90,7 @@ describe('storeEvents — runs', () => {
   })
 
   it('tells once when the run comes to stand still on HITL tickets, and again when one joins', () => {
-    const tickets = [ticket(1), ticket(2, { labels: ['hitl'] }), ticket(3, { labels: ['hitl'] })]
+    const tickets = [ticket(1), ticket(2, { labels: ['hitl'] }), ticket(3, { labels: ['hitl'] }), waits]
     const implementing = on({ phase: 'implementing', tickets: ['TICK-1', 'TICK-2', 'TICK-3'] })
     const still = { ...implementing, hitlWait: { tickets: ['TICK-2'], since: AT } }
     expect(events({ auto: implementing, tickets }, { auto: still, tickets }).filter((e) => e.kind === 'hitl-waiting')).toMatchObject([{ kind: 'hitl-waiting', projectKey: 'PROJ-1', tickets: ['TICK-2'] }])
@@ -91,7 +99,7 @@ describe('storeEvents — runs', () => {
   })
 
   it('a step that opens on HITL tickets alone is told once, as the standstill — not ticket by ticket first', () => {
-    const tickets = [ticket(1, { status: 'done' }), ticket(2, { labels: ['hitl'] })]
+    const tickets = [ticket(1, { status: 'done' }), ticket(2, { labels: ['hitl'] }), waits]
     const entered = on({ phase: 'implementing', tickets: ['TICK-1', 'TICK-2'] })
     expect(kinds({ auto: on(), tickets }, { auto: entered, tickets })).toEqual([])
     expect(kinds({ auto: entered, tickets }, { auto: { ...entered, hitlWait: { tickets: ['TICK-2'], since: AT } }, tickets })).toEqual(['hitl-waiting:'])
@@ -115,7 +123,7 @@ describe('storeEvents — runs', () => {
   })
 
   it('an implement step whose only open HITL tickets are paused by hand still says they need you', () => {
-    const tickets = [ticket(1, { status: 'done' }), ticket(2, { labels: ['hitl', 'paused'] }), ticket(3, { labels: ['hitl'] })]
+    const tickets = [ticket(1, { status: 'done' }), ticket(2, { labels: ['hitl', 'paused'] }), ticket(3, { labels: ['hitl'] }), waits]
     const entered = on({ phase: 'implementing', tickets: ['TICK-1', 'TICK-2', 'TICK-3'] })
     // TICK-3 is the standstill the engine records (told as hitl-waiting); TICK-2, paused by hand, is not in it.
     expect(kinds({ auto: on(), tickets }, { auto: entered, tickets })).toEqual(['ticket-waiting:TICK-2'])

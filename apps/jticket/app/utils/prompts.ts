@@ -715,8 +715,9 @@ export function isDecisionGrilling(ticket: GrillingTicket): boolean {
 
 /**
  * The human's to work, never the auto loop's: a HITL ticket, or a Figure-out
- * ticket even when it is tagged AFK — a build waits on it, with its Launch
- * button, as it does on any HITL ticket, and never hands it to /jimplement.
+ * ticket even when it is tagged AFK. A build never hands it to /jimplement,
+ * and waits on it, with its Launch button, while it holds the run, as on any
+ * HITL ticket (hitlHold.ts).
  */
 export function isHumanWork(ticket: { labels?: readonly string[]; title?: string }): boolean {
   return (ticket.labels ?? []).includes('hitl') || isFigureOut(ticket)

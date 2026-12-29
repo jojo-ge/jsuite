@@ -131,10 +131,10 @@ describe('journalEvents', () => {
 
   it('closes a run from the state it left behind, whatever reset it', () => {
     const running = on({ phase: 'merging', loop: 2, paused: { reason: 'phase-stalled', detail: 'the sweep went silent', at: later(50) }, dispatched: { 'T-1': AT } })
-    const off: AutoLoop = { ...newAutoLoop(later(60), running), ended: { reason: 'turned-off', at: later(60) } }
+    const off: AutoLoop = { ...newAutoLoop(later(60), running), ended: { reason: 'turned-off', at: later(60), hitl: ['T-7'] } }
     const evs = journalEvents(running, off, later(60))
     expect(evs.map((e) => e.kind)).toEqual(['run-ended'])
-    expect(evs[0]).toMatchObject({ detail: 'turned-off', loop: 2, phase: 'merging', data: { pausedAs: 'phase-stalled', phaseAtEnd: 'merging', resumable: false } })
+    expect(evs[0]).toMatchObject({ detail: 'turned-off', loop: 2, phase: 'merging', data: { pausedAs: 'phase-stalled', phaseAtEnd: 'merging', resumable: false, hitl: ['T-7'] } })
   })
 
   it('records the push that ended the run, just before the end', () => {
