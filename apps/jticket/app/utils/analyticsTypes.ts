@@ -280,6 +280,7 @@ export interface BackfillResult {
   added: number
   skipped: { known: number; unmatched: number; unreadable: number }
   byRole: Record<string, number>
+  digests: { refrozen: number; live: number; missing: number }
 }
 
 /** The phase strip's fixed slots, in timeline order. Colours are the --jt-phase-* tokens in main.css. */

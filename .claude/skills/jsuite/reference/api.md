@@ -405,13 +405,19 @@ spec-check lag, idle share). `GET /api/projects/:id/analytics` is the same for
 one project with `tickets`, `orchestrations`, `jobs`, `heavyRuns`.
 `GET /api/tickets/:id/sessions` is one ticket's row. `POST /api/analytics/backfill
 {project?}` / `POST /api/projects/:id/analytics/backfill` match older
-transcripts to tickets by first prompt (idempotent). Source of truth: the
+transcripts to tickets by first prompt (idempotent), then measure every
+stored session in scope again with today's rules (`digests: {refrozen, live,
+missing}`). Source of truth: the
 session ledger `.data/jticket/sessions.json` (every dispatch passes
 `--session-id`, `server/utils/sessions.ts`), `ticket.pickedUpAt`, and the
 transcripts under `~/.claude/projects/<cwd-slug>/` (`server/utils/transcripts.ts`
 → `sessionMetrics.ts` → `analytics.ts` / `analyticsRollup.ts`; verification
 classification in `verification.ts`, extended per codebase with
-`PATCH /api/repos?path= {verificationRules: [{id, category, pattern}]}` — the same route takes `{verifyCeiling}`, the run-plan section's ceiling; prices
+`PATCH /api/repos?path= {verificationRules: [{id, category, pattern}]}` — the same route takes `{verifyCeiling}`, the run-plan section's ceiling, and
+`{requiredInAuto: ["./tnt test-unit"]}`, the whole-suite commands the
+codebase already asks every ticket session for: Gate health doesn't count them
+as wasted (it tells no session to run them); `./tnt
+<name>` and `bin/<name>.ts` are one command everywhere; prices
 in `pricing.ts`, overridable at `.data/jticket/pricing.json`).
 
 **Done and the retro.** `POST /api/projects/:id/done {retro?}` stamps
@@ -1312,7 +1318,8 @@ a dismissed one gains sightings and stays dismissed. **Load reading**
   verification rules decide the gate); a whole or filtered run is the
   classifier's word. **Wasted**: the same command again after a pass with
   no edit between, or a whole test/e2e suite in an auto run's ticket
-  session — never a rerun after a failure. **Late catches**: merge sweeps
+  session the codebase doesn't require (`requiredInAuto`) — never a rerun
+  after a failure. **Late catches**: merge sweeps
   red on the gate over sweeps that checked the tip, from the journal's
   `merge-reported` events. **Lock join** (`matchLockRuns`): the same
   directory tree, overlapping time (30 s slack), nearest start wins; one

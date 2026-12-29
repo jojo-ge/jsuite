@@ -4,7 +4,8 @@
 // heavy runs overlapped — all read off claude's own transcripts through the
 // session ledger (GET /api/projects/:id/analytics). Nothing is reported by
 // agents; Backfill scans the codebase's transcripts for sessions dispatched
-// before the ledger existed.
+// before the ledger existed, and measures the stored ones again with today's
+// verification rules.
 import type { Project } from '~/composables/useTracker'
 import type { BackfillResult, ProjectAnalyticsResponse } from '~/utils/analyticsTypes'
 import { fmtDuration, fmtUsd, fmtWhen, shortModel } from '~/utils/analyticsFormat'
@@ -24,7 +25,7 @@ async function backfill() {
     const r = await $fetch<BackfillResult>(`/api/projects/${props.project.id}/analytics/backfill`, { method: 'POST' })
     toast.add({
       title: r.added ? `Backfilled ${r.added} session${r.added === 1 ? '' : 's'}` : 'Nothing new to backfill',
-      description: `${r.scanned} transcripts scanned · ${r.skipped.known} already known · ${r.skipped.unmatched} not this project's`,
+      description: `${r.scanned} transcripts scanned · ${r.skipped.known} already known · ${r.skipped.unmatched} not this project's · ${r.digests.refrozen} measured again`,
       color: r.added ? 'success' : 'neutral',
     })
     await refresh()

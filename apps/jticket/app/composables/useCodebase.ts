@@ -59,6 +59,9 @@ export interface Codebase {
   // Extra command patterns the analytics classify as verification runs in this
   // codebase (on top of the built-in vitest/pytest/eslint/… rules).
   verificationRules: VerificationRule[]
+  // Whole-suite commands every ticket session must run here, an auto run's
+  // included — Gate health doesn't count them as wasted.
+  requiredInAuto?: string[]
   worktreeGuide: WorktreeGuide | null
   worktreeLinks: WorktreeLink[]
   worktree: { state: GuideState; changed: string[] }
@@ -115,6 +118,17 @@ export function useCodebase() {
     })
     const row = codebases.value.find((c) => c.path === res.path)
     if (row) row.verificationRules = res.verificationRules
+  }
+
+  /** Replace the whole-suite commands the codebase requires of every ticket session. */
+  async function saveCodebaseRequiredInAuto(path: string, commands: string[]) {
+    const res = await $fetch<{ path: string; requiredInAuto: string[] }>('/api/repos', {
+      method: 'PATCH',
+      query: { path },
+      body: { requiredInAuto: commands },
+    })
+    const row = codebases.value.find((c) => c.path === res.path)
+    if (row) row.requiredInAuto = res.requiredInAuto
   }
 
   /** Set the most any check here may run: 'light' holds every sweep, gate and hand-off to lint, typecheck and the changed tests. */
@@ -181,6 +195,7 @@ export function useCodebase() {
     codebaseOf,
     saveCodebasePrompts,
     saveCodebaseVerificationRules,
+    saveCodebaseRequiredInAuto,
     saveCodebaseVerifyCeiling,
     label,
     select,

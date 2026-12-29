@@ -67,7 +67,7 @@ const endpoints = [
   { m: 'PATCH', p: '/api/prompts', d: "Edit them { prompts: { 'standard:local': '…' } } — merged per kind; '' drops one back to the built-in" },
   { m: 'GET', p: '/api/repos', d: 'Known repos = codebases — path, slug, default branch, which projects use each' },
   { m: 'POST', p: '/api/repos', d: 'Remember a repo { path } (validates it is a clone, resolves its slug)' },
-  { m: 'PATCH', p: '/api/repos?path=', d: "Codebase settings: its prompt overrides { prompts: { … } } — the layer between project and global" },
+  { m: 'PATCH', p: '/api/repos?path=', d: "Codebase settings: its prompt overrides { prompts: { … } } — the layer between project and global —, its verificationRules, the whole-suite commands it requires of every ticket session (requiredInAuto) and its verifyCeiling" },
   { m: 'DELETE', p: '/api/repos?path=', d: 'Forget a repo and its settings (projects and disk are untouched)' },
   { m: 'GET', p: '/api/repos/worktree?repo=', d: "The codebase's worktree guide + state (ready / stale / missing) — read before making any worktree" },
   { m: 'PUT', p: '/api/repos/worktree?repo=', d: 'Write the guide { body, root?, sources?, verified?, author? } — the kickoff agent calls this' },

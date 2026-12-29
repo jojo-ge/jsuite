@@ -6,6 +6,8 @@
 // sweep naming its PRs, the slice/outcome report prompts. This matches those
 // shapes to the projects' tickets and writes ledger rows marked
 // source: 'backfill'. Idempotent: a session already in the ledger is skipped.
+// Then every stored session in scope is measured again, so its digest holds
+// what today's rules read (harnessCapture.ts refreezeSessions).
 //
 // What it can't know is left at its default: effort is '', loop is inferred
 // from the auto loop's history when the session started inside a recorded
@@ -13,6 +15,7 @@
 import type { Project, Store } from './store'
 import { projectRepoPath } from './codebases'
 import { loadSessions, saveSessions, sessionRow, type SessionRecord, type SessionRole } from './sessions'
+import { refreezeSessions } from './harnessCapture'
 import { listTranscriptPaths, readTranscript, transcriptDirsForRepo } from './transcripts'
 
 export interface BackfillResult {
@@ -20,6 +23,8 @@ export interface BackfillResult {
   added: number
   skipped: { known: number; unmatched: number; unreadable: number }
   byRole: Record<string, number>
+  /** The stored sessions measured again with today's rules; `missing` ones have no transcript left and keep their digest. */
+  digests: { refrozen: number; live: number; missing: number }
 }
 
 interface Match {
@@ -100,7 +105,7 @@ export function loopAt(project: Project, startedAt: string): number {
 export async function backfillSessions(store: Store, opts: { projectIds?: Set<string> } = {}): Promise<BackfillResult> {
   const existing = loadSessions()
   const known = new Set(existing.map((s) => s.id))
-  const result: BackfillResult = { scanned: 0, added: 0, skipped: { known: 0, unmatched: 0, unreadable: 0 }, byRole: {} }
+  const result: BackfillResult = { scanned: 0, added: 0, skipped: { known: 0, unmatched: 0, unreadable: 0 }, byRole: {}, digests: { refrozen: 0, live: 0, missing: 0 } }
   const added: SessionRecord[] = []
 
   // Codebases in scope, each with its projects and their ticket keys.
@@ -159,5 +164,6 @@ export async function backfillSessions(store: Store, opts: { projectIds?: Set<st
     }
   }
   if (added.length) saveSessions([...existing, ...added])
+  result.digests = await refreezeSessions(store, opts.projectIds)
   return result
 }

@@ -73,6 +73,20 @@ export class TranscriptBuilder {
     return this.userText(at, `<task-notification>\n<task-id>${taskId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<status>completed</status>\n</task-notification>`)
   }
 
+  /**
+   * A background command's notice as Claude Code 2.1.358 writes it: queued the
+   * moment the task ends, then handed over — in a turn of its own (a
+   * plain-string user line), or to a turn already on (an attachment, the queue
+   * entry removed later).
+   */
+  notice(at: string, toolUseId: string, outcome: { status: string; summary: string }, handed: { at: string; midTurn?: boolean } = { at }) {
+    const text = `<task-notification>\n<task-id>task-${toolUseId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<output-file>/private/tmp/tasks/${toolUseId}.output</output-file>\n<status>${outcome.status}</status>\n<summary>${outcome.summary}</summary>\n</task-notification>`
+    this.push({ type: 'queue-operation', operation: 'enqueue', timestamp: at, content: text })
+    if (!handed.midTurn) return this.push({ type: 'user', timestamp: handed.at, origin: { kind: 'task-notification' }, message: { role: 'user', content: text } })
+    this.push({ type: 'queue-operation', operation: 'remove', timestamp: handed.at, content: text, reason: 'absorbed_mid_turn' })
+    return this.push({ type: 'attachment', timestamp: at, attachment: { type: 'queued_command', prompt: text, commandMode: 'task-notification' } })
+  }
+
   /** Harness noise the reader must ignore. */
   noise() {
     this.lines.push(JSON.stringify({ type: 'permission-mode', permissionMode: 'auto', sessionId: this.sessionId }))

@@ -75,6 +75,12 @@ describe('wasted runs', () => {
     expect(wasteOf(run({}), failed)).toBeNull()
   })
 
+  it('leaves out a whole run the codebase requires, but not the same one again after a pass', () => {
+    const first = run({ loop: 2, scope: 'whole', command: './tnt test-unit', required: true })
+    expect(wasteOf(first, null)).toBeNull()
+    expect(wasteOf(run({ loop: 2, scope: 'whole', command: './tnt test-unit', required: true }), first)).toBe('rerun-after-pass')
+  })
+
   it('reads each session and gate apart, in time order', () => {
     const runs = [run({ at: T(0), sessionId: 'a' }), run({ at: T(1), sessionId: 'b' }), run({ at: T(2), sessionId: 'a' }), run({ at: T(3), sessionId: 'a', gate: 'lint' })]
     expect(wastedRuns(runs).map((w) => w.run.at)).toEqual([T(2)])
@@ -260,6 +266,9 @@ describe("a command's scope", () => {
     const { namesTarget } = await import('../server/utils/verification')
     expect(namesTarget('bin/test-fe.ts layers/ui/app/components/Core/RangeCalendar/ > /tmp/x.log 2>&1')).toBe(true)
     expect(namesTarget('bin/test-unit.ts $spec > $L-$name.log 2>&1')).toBe(true)
+    expect(namesTarget('./tnt test-fe ${=FILES} > $S/all.log 2>&1')).toBe(true)
+    expect(namesTarget('./tnt test-fe "${SPECS[@]}" > $S/fe.log 2>&1')).toBe(true)
+    expect(namesTarget('./tnt test-be > $S/hand.log 2>&1')).toBe(false)
     expect(namesTarget('pnpm vitest run src/cart/')).toBe(true)
     expect(namesTarget('bin/test-be.ts "$@" > $L-$name.log 2>&1')).toBe(true)
     // The script itself, a redirect target, a flag, what follows a pipe: no target.

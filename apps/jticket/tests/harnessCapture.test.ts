@@ -15,8 +15,12 @@ import type { Finding } from '../app/utils/reviewTypes'
 import { attributeFindings, blamedCommit } from '../server/utils/findingAttribution'
 import { codebaseSetupId, harnessId, readGitHarnessState, stableJson } from '../server/utils/harnessVersion'
 import { journalStoreSave, readJournal, resetJournalState, type JournalProject } from '../server/utils/runJournal'
-import { loadSessions, recordSession, sessionRow } from '../server/utils/sessions'
+import { loadSessions, recordSession, saveSessions, sessionRow } from '../server/utils/sessions'
 import { loadStore, saveStore } from '../server/utils/store'
+import { wastedRuns } from '../app/utils/gateFigures'
+import { backfillSessions } from '../server/utils/analyticsBackfill'
+import { gateRunsFor } from '../server/utils/gateFigures'
+import { cleanRequiredCommands } from '../server/utils/verificationRules'
 import { buildRunSnapshot, captureHarness, freezeSession, readRunSnapshot, readSessionDigest, runPauses, QUIET_MS } from '../server/utils/harnessCapture'
 
 const AT = '2026-11-08T10:00:00.000Z'
@@ -185,6 +189,51 @@ describe('capture', () => {
     // Picked back up later: the file changed, so it is frozen again.
     writeSession('cap-1', new Date(now - QUIET_MS - 500))
     expect(await freezeSession(store(), row, now)).toBe('frozen')
+  })
+
+  const tntRepo = (over: Record<string, unknown> = {}) => ({ path: '/tnt', verificationRules: [], ...over }) as any
+  const tntSession = (id: string) =>
+    new TranscriptBuilder(id, '/tnt')
+      .prompt(later(1), '/jimplement TICK-1 in a worktree')
+      .assistant(later(2), { tools: [{ id: 'u', name: 'Bash', input: { command: 'cd /tnt/.worktrees/a && ./tnt test-unit 2>&1 | tail -5' } }] })
+      .result(later(3), 'u', ' Test Files  90 passed (90)\n      Tests  900 passed (900)')
+      .assistant(later(4), { tools: [{ id: 'b', name: 'Bash', input: { command: './tnt test-be' } }] })
+      .result(later(9), 'b', ' Test Files  400 passed (400)\n      Tests  4000 passed (4000)')
+
+  it("Gate health leaves a whole suite the codebase requires out of an auto run's wasted runs", async () => {
+    tntSession('req-1').write(join(dir, '-elsewhere'))
+    const row = sessionRow({ id: 'req-1', role: 'implement', ticketKey: 'TICK-1', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/tnt', cwd: '/tnt', loop: 1, dispatchedAt: later(1) })
+    const wasted = async (repo: any) => wastedRuns((await gateRunsFor({ repos: [repo] }, '/tnt', later(0), later(60), [row])).runs).map((w) => [w.run.command, w.reason])
+    expect(await wasted(tntRepo())).toEqual([['./tnt test-unit 2>&1', 'whole-in-auto'], ['./tnt test-be', 'whole-in-auto']])
+    // However it is written there; the whole suite nobody asked for still counts.
+    expect(await wasted(tntRepo({ requiredInAuto: ['bin/test-unit.ts'] }))).toEqual([['./tnt test-be', 'whole-in-auto']])
+  })
+
+  it('keeps the required commands that run something, once each', () => {
+    expect(cleanRequiredCommands([' ./tnt test-unit ', 'bin/test-unit.ts', 'pnpm test', 'git status', '', 7])).toEqual(['./tnt test-unit', 'pnpm test'])
+    expect(cleanRequiredCommands('./tnt test-unit')).toEqual([])
+  })
+
+  it('a backfill measures the stored sessions again with the rules of the day', async () => {
+    const path = tntSession('again-1').write(join(dir, '-tnt'))
+    utimesSync(path, new Date(AT), new Date(AT))
+    const before = loadSessions()
+    const row = (id: string, projectId: string) => sessionRow({ id, role: 'implement', ticketKey: 'TICK-1', projectId, projectKey: 'PROJ-7', repo: '/tnt', cwd: '/tnt', dispatchedAt: later(1) })
+    saveSessions([row('again-1', 'cp1'), row('again-gone', 'cp1'), row('again-1', 'elsewhere')])
+    const st = (repo: any) => ({ ...store(), repos: [repo], projects: [{ id: 'cp1', key: 'PROJ-7', repo: '/tnt' } as any] })
+    const categories = () => readSessionDigest('again-1')!.report.session.verification.runs.map((r) => r.category)
+    try {
+      await freezeSession(st(tntRepo()), row('again-1', 'cp1'))
+      expect(categories()).toEqual(['test', 'test'])
+      // A rule added since: the capture pass sees an unchanged transcript, the backfill reads it again.
+      const ruled = st(tntRepo({ verificationRules: [{ id: 'unit', category: 'guards', pattern: 'tnt test-unit' }] }))
+      expect(await freezeSession(ruled, row('again-1', 'cp1'))).toBe('fresh')
+      const r = await backfillSessions(ruled, { projectIds: new Set(['cp1']) })
+      expect(r.digests).toEqual({ refrozen: 1, live: 0, missing: 1 })
+      expect(categories()).toEqual(['guards', 'test'])
+    } finally {
+      saveSessions(before)
+    }
   })
 
   it('reads pauses off the events, open ones included', () => {

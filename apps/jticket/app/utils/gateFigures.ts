@@ -40,6 +40,8 @@ export interface GateRun {
   /** The auto loop's iteration the session belonged to; 0 = dispatched by hand. */
   loop: number
   editsBefore: number | null
+  /** The codebase asks for this command whole before every PR (`requiredInAuto`, Codebase settings). */
+  required?: boolean
   causes: GateCause[]
 }
 
@@ -52,7 +54,7 @@ export const DEFAULT_GATE_WINDOW = 14
 export type WasteReason = 'rerun-after-pass' | 'whole-in-auto'
 export const WASTE_META: Record<WasteReason, { label: string; hint: string }> = {
   'rerun-after-pass': { label: 'Rerun after a pass', hint: 'The same command run again in the same session after it passed, with no file edited in between.' },
-  'whole-in-auto': { label: 'Whole suite in an auto run', hint: "A whole-suite run by a ticket session of an auto run, whose hand-off told it to run only what its own change needs — the merge sweep runs the full gate." },
+  'whole-in-auto': { label: 'Whole suite in an auto run', hint: "A whole-suite run by a ticket session of an auto run, whose hand-off told it to run only what its own change needs — the merge sweep runs the full gate. A command the codebase marks as required (Codebase settings → Verification rules) is left out." },
 }
 /** The gates a whole run of counts as wasted in an auto run's ticket session: the test suites. Lint, typecheck and the codebase's check (guards) are what the hand-off asks for. */
 const SUITE_GATES: ReadonlySet<Gate> = new Set<Gate>(['test', 'e2e'])
@@ -61,13 +63,14 @@ const normCommand = (c: string) => c.replace(/\s+/g, ' ').trim()
 
 /**
  * Why a run was wasted, or null. A rerun after a failure is never wasted —
- * that is the retry rule working. `prev` is the same session's previous run
+ * that is the retry rule working — and neither is a whole run the codebase
+ * requires, unless it only repeats one that passed. `prev` is the same session's previous run
  * of the same gate.
  */
 export function wasteOf(run: GateRun, prev: GateRun | null): WasteReason | null {
   if (prev && prev.passed === true && normCommand(prev.command) === normCommand(run.command) && run.editsBefore !== null && prev.editsBefore === run.editsBefore) return 'rerun-after-pass'
   if (prev && prev.passed === false) return null
-  if (run.who === 'ticket' && run.loop > 0 && run.scope === 'whole' && SUITE_GATES.has(run.gate)) return 'whole-in-auto'
+  if (run.who === 'ticket' && run.loop > 0 && run.scope === 'whole' && !run.required && SUITE_GATES.has(run.gate)) return 'whole-in-auto'
   return null
 }
 

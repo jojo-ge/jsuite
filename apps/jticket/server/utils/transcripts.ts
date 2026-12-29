@@ -34,13 +34,15 @@ export interface TranscriptToolCall {
   at: string
   /** When its result landed in the transcript; '' when the session ended before it did. */
   resultAt: string
-  /** resultAt − at, in ms; null without a result. For a background Bash call, the notification's arrival. */
+  /** resultAt − at, in ms; null without a result. For a background Bash call, launch → its task notification; null when none came. */
   durationMs: number | null
   isError: boolean
   /** The first part of the result text (stdout + stderr for Bash) — enough for a runner's summary line. */
   resultText: string
   /** A Bash call that returned immediately and finished later (its true end is the task notification). */
   background: boolean
+  /** A background Bash call's exit, from its task notification; null (or absent) while none came, or when it was stopped. */
+  exitCode?: number | null
   /** The subagent this Agent call launched, when the result said. */
   agentId: string
 }
@@ -265,6 +267,15 @@ export function parseTranscript(text: string, meta: { id: string; path: string }
   // A compact_boundary not yet told apart: the harness's "Compacted while idle" notice follows an idle one.
   let openBoundary = false
   let msgSeq = 0
+  // Background Bash calls not seen to end yet, by call id; and which call each task id belongs to.
+  const running = new Set<string>()
+  const callByTask = new Map<string, TranscriptToolCall>()
+  const endBackground = (call: TranscriptToolCall | undefined, at: string, exitCode: number | null) => {
+    if (!call || !running.delete(call.id)) return
+    call.resultAt = at
+    call.durationMs = ms(call.at, at)
+    call.exitCode = exitCode
+  }
 
   for (const raw of text.split('\n')) {
     const line = raw.trim()
@@ -283,6 +294,11 @@ export function parseTranscript(text: string, meta: { id: string; path: string }
       if (ts > endedAt) endedAt = ts
     }
     if (!cwd && typeof ev.cwd === 'string') cwd = ev.cwd
+    // A finished background task: the notice names the tool call it closes. The
+    // harness writes one notice several times — the first is when the task ended.
+    for (const notice of taskNotices(ev)) {
+      if (notice.status) endBackground(calls.get(notice.toolUseId), ts, notice.exitCode)
+    }
     if (ev.type === 'system' && ev.subtype === 'compact_boundary') {
       compactions++
       openBoundary = true
@@ -348,8 +364,15 @@ export function parseTranscript(text: string, meta: { id: string; path: string }
           call.durationMs = ms(call.at, ts)
           call.isError = block.is_error === true
           call.resultText = bodyText.slice(0, RESULT_TEXT_MAX)
-          if (/^Command running in background with ID:/m.test(bodyText)) call.background = true
           const tur = ev.toolUseResult
+          const taskId = call.name === 'Bash' ? backgroundTaskOf(bodyText, tur) : null
+          if (taskId !== null) {
+            call.background = true
+            running.add(call.id)
+            if (taskId) callByTask.set(taskId, call)
+          }
+          // TaskStop: the session ended the task itself, and no notice follows.
+          endBackground(callByTask.get(stoppedTask(tur)), ts, null)
           if (tur && typeof tur === 'object' && typeof tur.agentId === 'string') call.agentId = tur.agentId
           else {
             const m = /agentId:\s*([a-f0-9]{8,})/.exec(bodyText)
@@ -358,19 +381,13 @@ export function parseTranscript(text: string, meta: { id: string; path: string }
         } else if (block.type === 'text' && typeof block.text === 'string') {
           noteUserText(block.text, ts, turns, from)
           if (!firstPrompt && !block.text.startsWith('<')) firstPrompt = block.text.slice(0, PROMPT_MAX)
-          // A finished background task: the notification names the tool call it closes.
-          const m = /<task-notification>[\s\S]*?<tool-use-id>([^<]+)<\/tool-use-id>/.exec(block.text)
-          if (m) {
-            const call = calls.get(m[1]!.trim())
-            if (call && call.background) {
-              call.resultAt = ts
-              call.durationMs = ms(call.at, ts)
-            }
-          }
         }
       }
     }
   }
+
+  // Never seen to end: the launch returning says nothing of how long it ran.
+  for (const id of running) calls.get(id)!.durationMs = null
 
   // Usage by model.
   const usage = new Map<string, TranscriptUsage>()
@@ -409,6 +426,58 @@ export function parseTranscript(text: string, meta: { id: string; path: string }
     compactions,
     idleCompactions,
   }
+}
+
+const isText = (v: unknown): v is string => typeof v === 'string'
+
+/** Where the harness writes a task notification: as it is queued, and as the session is handed it. */
+function noticeTexts(ev: any): string[] {
+  if (ev.type === 'queue-operation') return [ev.content].filter(isText)
+  if (ev.type === 'attachment') return [ev.attachment?.prompt, ev.attachment?.content].filter(isText)
+  if (ev.type !== 'user') return []
+  const content = ev.message?.content
+  if (isText(content)) return [content]
+  return Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => b.text).filter(isText) : []
+}
+
+export interface TaskNotice {
+  taskId: string
+  toolUseId: string
+  /** completed | failed | killed; '' for a Monitor's event, which ends nothing. */
+  status: string
+  exitCode: number | null
+  /** A Monitor's event saying it ran out of time: it ends the Monitor with no status. */
+  expired: boolean
+}
+
+/** The background task a TaskStop result says it stopped ('' = none): no notice follows it. */
+export function stoppedTask(toolUseResult: any): string {
+  return typeof toolUseResult?.task_id === 'string' && /^Successfully stopped/.test(String(toolUseResult.message ?? '')) ? toolUseResult.task_id : ''
+}
+
+/** The task notifications a transcript line carries. */
+export function taskNotices(ev: any): TaskNotice[] {
+  const out: TaskNotice[] = []
+  for (const text of noticeTexts(ev)) {
+    for (const [notice] of text.matchAll(/<task-notification>[\s\S]*?<\/task-notification>/g)) {
+      const taskId = /<task-id>([^<]+)<\/task-id>/.exec(notice)?.[1]?.trim() ?? ''
+      const toolUseId = /<tool-use-id>([^<]+)<\/tool-use-id>/.exec(notice)?.[1]?.trim() ?? ''
+      const status = /<status>([^<]+)<\/status>/.exec(notice)?.[1]?.trim() ?? ''
+      // `… completed (exit code 0)`, `… completed (exit code 1: No matches found)`, `… failed with exit code 1` — after the quoted description, which may say anything.
+      const code = /\bexit code (\d+)(?::[^)]*)?\)?\s*<\/summary>/.exec(notice)?.[1]
+      const exitCode = code !== undefined ? parseInt(code, 10) : status === 'completed' ? 0 : status === 'failed' ? 1 : null
+      out.push({ taskId, toolUseId, status, exitCode, expired: notice.includes('<event>[Monitor expired') })
+    }
+  }
+  return out
+}
+
+/** The background task a Bash result says the command became ('' when it names none), or null when it ran to its end. */
+function backgroundTaskOf(text: string, toolUseResult: any): string | null {
+  if (typeof toolUseResult?.backgroundTaskId === 'string') return toolUseResult.backgroundTaskId
+  // Launched there, or moved there by its timeout or by a message that arrived.
+  const m = /^Command (?:running in background with ID: *|(?:did not complete within its \S+ timeout and )?was moved to the background \(ID: *)([\w-]*)/m.exec(text)
+  return m ? m[1]! : null
 }
 
 interface TurnSource {

@@ -20,6 +20,9 @@
 // -f bin/check`) is not a run of its own: its wait is added to the run it
 // waits on (`verificationRunsOf`).
 //
+// A codebase's runner wrapper (`./tnt check`, `tnt test-be`, `./jsuite x`)
+// runs `bin/<name>`, so it is matched as that script too.
+//
 // Rules are data (regex sources), so a codebase can add its own in Codebase
 // settings; the defaults cover the usual runners. Everything here is a
 // heuristic over command text — reported as such, never as fact.
@@ -46,7 +49,7 @@ export type VerificationScope = 'whole' | 'filtered' | 'unknown'
 export interface VerificationRun {
   toolUseId: string
   at: string
-  /** Wall time the agent waited (call → result); null when the result never landed. */
+  /** Wall time the run took (call → result; for a background run, launch → its notice); null when neither landed. */
   wallMs: number | null
   category: VerificationCategory
   rule: string
@@ -84,7 +87,7 @@ export const DEFAULT_VERIFICATION_RULES: VerificationRule[] = [
   { id: 'tnt-sweep', category: 'guards', pattern: String.raw`(^|[\s/])tnt\s+verification-sweep\b` },
   { id: 'guards', category: 'guards', pattern: String.raw`(^|[\s/])bin/check(\.ts|\.js|\.mjs)?\b|\bpnpm\s+(run\s+)?check\b|\bnpm\s+run\s+check\b` },
   { id: 'typecheck', category: 'typecheck', pattern: String.raw`\b(vue-)?tsc\b|\bnuxi\s+typecheck\b|\btypecheck\b|\bmypy\b|\bpyright\b` },
-  { id: 'lint', category: 'lint', pattern: String.raw`\beslint\b|\bbiome\s+(check|lint)\b|\bruff\s+(check|format)\b|\bprettier\b.*--check|\boxlint\b|\bgolangci-lint\b|\bclippy\b|\bpnpm\s+(run\s+)?lint\b|\bnpm\s+run\s+lint\b` },
+  { id: 'lint', category: 'lint', pattern: String.raw`\beslint\b|\bbiome\s+(check|lint)\b|\bruff\s+(check|format)\b|\bprettier\b.*--check|\boxlint\b|\bgolangci-lint\b|\bclippy\b|\bpnpm\s+(run\s+)?lint\b|\bnpm\s+run\s+lint\b|(^|[\s/])bin/lint([-_][\w-]+)?\b` },
   { id: 'build', category: 'build', pattern: String.raw`\bnuxi?\s+build\b|\bnext\s+build\b|\bvite\s+build\b|\bpnpm\s+(run\s+)?build\b|\bnpm\s+run\s+build\b|\bcargo\s+build\b|\bgo\s+build\b` },
   { id: 'vitest', category: 'test', pattern: String.raw`\bvitest\b` },
   { id: 'jest', category: 'test', pattern: String.raw`\bjest\b` },
@@ -104,7 +107,7 @@ const INTERPRETERS = /^(node|tsx|ts-node|bun|deno|python3?|bash|sh|zsh)$/
 /**
  * Whether a command names what it runs on: a positional path after the verb
  * (`bin/test-fe.ts layers/ui/components/`, `pnpm vitest run src/cart/`) or a
- * variable standing for one (`bin/test-unit.ts $spec`). A redirect's target,
+ * variable standing for one (`bin/test-unit.ts $spec`, `${=FILES}`, `"${SPECS[@]}"`). A redirect's target,
  * a flag and anything after a pipe or `&&` are not one; neither is the script
  * itself (`bin/check.ts`, `node bin/test.ts`).
  */
@@ -128,7 +131,7 @@ export function namesTarget(ranText: string): boolean {
       scriptSeen = true
       continue
     }
-    if (pathy || /^\$(\{?\w+\}?|@|\*|\{@\})$/.test(t)) return true
+    if (pathy || /^\$(\{?=?\w+(\[[@*]\])?\}?|@|\*|\{@\})$/.test(t)) return true
   }
   return false
 }
@@ -180,6 +183,10 @@ export interface Invocation {
   blank: string
   /** How far into `blank` the program word reaches (launcher prefix, program, a bare subcommand): a default rule must match before this. */
   head: number
+  /** The script a runner wrapper hands over to, with its arguments (`./tnt test-be a.ts` → `bin/test-be a.ts`), quotes emptied; '' when it isn't one. */
+  script: string
+  /** The command without its arguments, however it was launched (`commandFamilies`); '' for inline code. */
+  family: string
 }
 
 /** Commands that read, move or report on things — never a verification run, whatever their arguments name. */
@@ -188,13 +195,17 @@ const DATA_COMMANDS = new Set([
   'grep', 'egrep', 'fgrep', 'rg', 'ugrep', 'ag', 'ack', 'sed', 'awk', 'gawk', 'perl', 'jq', 'yq', 'diff', 'cmp', 'comm',
   'echo', 'printf', 'ls', 'find', 'fd', 'tree', 'stat', 'file', 'du', 'df', 'which', 'type', 'whereis', 'readlink', 'realpath', 'basename', 'dirname',
   'cp', 'mv', 'rm', 'mkdir', 'rmdir', 'touch', 'ln', 'chmod', 'chown', 'tar', 'zip', 'unzip', 'gzip', 'gunzip',
-  'cd', 'pushd', 'popd', 'export', 'unset', 'set', 'alias', 'source', '.', 'read', 'true', 'false', 'test', '[', '[[', ':', 'return', 'exit', 'break', 'continue', 'done', 'fi', 'esac',
+  'cd', 'pushd', 'popd', 'export', 'unset', 'set', 'alias', 'source', '.', 'read', 'shift', 'local', 'declare', 'let', 'trap', 'true', 'false', 'test', '[', '[[', ':', 'return', 'exit', 'break', 'continue', 'done', 'fi', 'esac',
   'sleep', 'wait', 'kill', 'pkill', 'pgrep', 'ps', 'lsof', 'top', 'date', 'open', 'pbcopy', 'pbpaste', 'curl', 'wget', 'ssh', 'scp', 'rsync',
   'git', 'gh', 'jt', 'herdr', 'code',
 ])
-const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', 'time', '!', '{', '(', 'for', 'case'])
+const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', '{', '(', 'case'])
 /** `sudo x`, `nohup x`, … — the program is what follows (and its own flags). */
 const WRAPPERS = new Set(['sudo', 'nohup', 'command', 'exec', 'nice', 'caffeinate', 'env', 'stdbuf', 'unbuffer', 'time'])
+/** The wrappers' flags whose value is the next word (`env -u VAR`, `nice -n 10`). */
+const WRAPPER_VALUE_FLAGS: Record<string, RegExp> = { env: /^(?:-[uC]|--unset|--chdir)$/, nice: /^(?:-n|--adjustment)$/, sudo: /^(?:-[ugC]|--user|--group)$/, caffeinate: /^-[tw]$/, stdbuf: /^-[ioe]$/ }
+/** `name()`, opening a function's body. */
+const FUNCTION_NAME = /^[A-Za-z_][\w-]*\(\)$/
 const TIMEOUTS = new Set(['timeout', 'gtimeout'])
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash'])
 const CONTAINERS = new Set(['docker', 'podman', 'docker-compose', 'nerdctl'])
@@ -238,7 +249,7 @@ export function shellWords(text: string): string[] {
 }
 
 const blankQuotes = (token: string) => token.replace(/"(?:[^"\\]|\\.)*"?/g, '""').replace(/'[^']*'?/g, "''")
-const unquote = (token: string) => {
+export const unquote = (token: string) => {
   const m = /^(["'])([\s\S]*)\1$/.exec(token)
   if (!m) return token
   return m[1] === '"' ? m[2]!.replace(/\\(["\\$`])/g, '$1') : m[2]!
@@ -254,7 +265,8 @@ export function invocationsOf(segment: string, top = segment, depth = 0): Invoca
   const toks = shellWords(segment)
   for (;;) {
     let t = toks[0]
-    if (t === undefined) return []
+    // `for f in a b`: the loop's list; what it runs is in the segments after it.
+    if (t === undefined || t === 'for') return []
     // `(cd x`, `{ cmd` — a group opener stuck to its first word.
     if (t.length > 1 && (t[0] === '(' || t[0] === '{') && t[1] !== '(') {
       toks[0] = t = t.slice(1)
@@ -266,13 +278,16 @@ export function invocationsOf(segment: string, top = segment, depth = 0): Invoca
       else toks.shift()
       continue
     }
-    if (SHELL_KEYWORDS.has(t) || ENV_ASSIGN.test(t)) {
+    if (SHELL_KEYWORDS.has(t) || ENV_ASSIGN.test(t) || FUNCTION_NAME.test(t)) {
       toks.shift()
       continue
     }
     if (WRAPPERS.has(t)) {
       toks.shift()
-      while (toks[0]?.startsWith('-')) toks.shift()
+      while (toks[0]?.startsWith('-')) {
+        const flag = toks.shift()!
+        if (WRAPPER_VALUE_FLAGS[t]?.test(flag)) toks.shift()
+      }
       continue
     }
     if (TIMEOUTS.has(t)) {
@@ -336,7 +351,8 @@ export function invocationsOf(segment: string, top = segment, depth = 0): Invoca
     while (p < args.length) {
       const t = args[p]!
       if (LAUNCHER_VALUE_FLAGS.has(t)) p += 2
-      else if (t.startsWith('-') || LAUNCHER_WORDS.has(t)) p++
+      // `npx tsx a.mts`: an interpreter behind a launcher is one more of them.
+      else if (t.startsWith('-') || LAUNCHER_WORDS.has(t) || INTERPRETERS.test(t)) p++
       else break
     }
     // `npm view vitest version`, `pnpm install`, `pnpm why eslint`: the package manager's own business.
@@ -349,7 +365,39 @@ export function invocationsOf(segment: string, top = segment, depth = 0): Invoca
   let last = Math.min(p, blanks.length - 1)
   if (last + 1 < blanks.length && /^[A-Za-z][\w:-]*$/.test(blanks[last + 1]!)) last++
   const head = blanks.slice(0, last + 1).join(' ').length
-  return [{ segment: top, text: args.join(' '), blank: blanks.join(' '), head }]
+  const name = wrappedScript(args, p)
+  const script = name ? [name, ...blanks.slice(p + 2)].join(' ') : ''
+  return [{ segment: top, text: args.join(' '), blank: blanks.join(' '), head, script, family: name || familyOf(args, p) }]
+}
+
+/** Runner wrappers called by their bare name; any extensionless `./<word>` is read as one too. */
+const RUNNER_WRAPPERS = /^(?:.*\/)?(?:tnt|jsuite)$/
+
+/** `./tnt check` runs `bin/check.ts`: the script a wrapper's first argument names, or ''. */
+function wrappedScript(args: string[], p: number): string {
+  const program = unquote(args[p] ?? '')
+  const name = args[p + 1] ?? ''
+  if (!/^\.\/[\w-]+$/.test(program) && !RUNNER_WRAPPERS.test(program)) return ''
+  return /^[A-Za-z][\w-]*$/.test(name) ? `bin/${name}` : ''
+}
+
+/** Runners whose next word is what they run on, not a subcommand worth telling apart (`vitest run`, `eslint src`). */
+const ARG_RUNNERS = new Set(['vitest', 'jest', 'pytest', 'eslint', 'prettier', 'tsc', 'vue-tsc', 'mypy', 'pyright'])
+const BARE_WORD = /^[A-Za-z][\w:-]*$/
+
+/** A command's family: its program, with the subcommand or launcher that makes it what it is, and none of its arguments. */
+function familyOf(args: string[], p: number): string {
+  const raw = args[p]
+  // `python3 -c "…"`, `node -`: inline code is not one command run again.
+  if (raw === undefined || /\s|^\$[@*\d]/.test(unquote(raw))) return ''
+  const program = unquote(raw).replace(/^\.\//, '').replace(/^.*node_modules\/\.bin\//, '')
+  const own = /(?:^|\/)(bin\/[\w.-]+)$/.exec(program)?.[1]
+  if (own) return own.replace(/\.(?:[cm]?[jt]s|sh|py|rb)$/, '')
+  if (program.includes('/') || ARG_RUNNERS.has(program)) return program
+  const launched = p > 0 && !/^(?:npx|pnpx|bunx)$/.test(args[0]!) && !args.slice(1, p).some((t) => /^(?:exec|dlx|x|-m)$/.test(t))
+  if (launched) return `${args[0]} ${program}`
+  const sub = args[p + 1] ?? ''
+  return BARE_WORD.test(sub) ? `${program} ${sub}` : program
 }
 
 /** Every command a (compound) shell line invokes, in order. */
@@ -357,11 +405,22 @@ export function commandInvocations(command: string): Invocation[] {
   return shellSegments(command).flatMap((seg) => invocationsOf(seg))
 }
 
+/**
+ * The families of the commands a line runs, each once: `cd x && ./tnt test-be
+ * a.test.ts | tail` and `bin/test-be.ts --only b` are both `bin/test-be`. []
+ * for a line that only reads or moves things (cat, git, jt).
+ */
+export function commandFamilies(command: string): string[] {
+  return [...new Set(commandInvocations(command).map((i) => i.family).filter(Boolean))]
+}
+
 /** Does the rule fire on this invocation — at its program word for a default rule, anywhere for a codebase's own. */
 function invokes(c: CompiledRule, inv: Invocation): boolean {
-  const m = c.re.exec(inv.blank)
-  if (!m) return false
-  return c.own || m.index < inv.head
+  const fires = (text: string, head: number) => {
+    const m = c.re.exec(text)
+    return !!m && (c.own || m.index < head)
+  }
+  return fires(inv.blank, inv.head) || (!!inv.script && fires(inv.script, inv.family.length))
 }
 
 /**
@@ -375,7 +434,7 @@ export function classifyVerification(call: TranscriptToolCall, compiled = compil
   if (isWaitLoop(command)) return null
 
   // Rule order decides (the specific sit above the general); within a rule, the first command that invokes it.
-  const invocations = commandInvocations(command)
+  const invocations = commandInvocations(command).filter((i) => !/\s--help(\s|$)/.test(i.blank))
   for (const c of compiled) {
     const inv = invocations.find((i) => invokes(c, i))
     if (inv) return runOf(call, command, c.rule, inv)
@@ -388,11 +447,15 @@ function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule
   const timedOut = TIMEOUT_TEXT.test(output)
   const ranText = ran?.text ?? commandVerb(command)
   const summary = parseRunnerOutput(output)
-  const runner = summary.runner || runnerFromCommand(ranText)
+  const runner = summary.runner || runnerFromCommand(ranText) || runnerFromCommand(ran?.script ?? '')
   const errored = call.isError || /\b(FAIL|failed)\b/.test(summary.statusLine ?? '')
   let passed: boolean | null = null
-  if (summary.failed !== null) passed = summary.failed === 0 && !call.isError
-  else if (call.resultAt && !call.background) passed = !call.isError && !timedOut
+  // A background run's exit is its notice's: the launch returning says nothing. Its
+  // output is in a file, so an exit another command of the line gave leaves it unknown.
+  const exitedRed = call.isError || !!call.exitCode
+  if (summary.failed !== null) passed = summary.failed === 0 && !exitedRed
+  else if (call.background) passed = typeof call.exitCode === 'number' && exitIsRunsOwn(command, ran?.segment ?? '') ? !exitedRed : null
+  else if (call.resultAt) passed = !exitedRed && !timedOut
   if (timedOut) passed = false
 
   let scope: VerificationScope = FILTER_FLAGS.test(ranText) || PATH_ARG.test(ranText) || namesTarget(ranText) ? 'filtered' : 'whole'
@@ -420,6 +483,18 @@ function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule
     waitedMs: 0,
     causes: finalPassed === false ? gateCausesOf(output) : [],
   }
+}
+
+/**
+ * Whether a line's exit is its run's: nothing after the run but `&&`, or the
+ * line hands it on (`rc=$?; …; exit $rc`). After `./tnt check > log; echo
+ * "exit $?"` or `./tnt check | tail`, the exit is the echo's, or the tail's.
+ */
+function exitIsRunsOwn(command: string, segment: string): boolean {
+  const parts = splitShell(command)
+  if (/^exit\s+"?\$/.test(parts.at(-1)?.text ?? '')) return true
+  const at = parts.findLastIndex((p) => p.text === segment)
+  return parts.slice(Math.max(at, 0), -1).every((p) => p.then === '&&')
 }
 
 // ── Wait loops ──────────────────────────────────────────────────────────────
@@ -518,7 +593,9 @@ export function verificationRunsOf(calls: TranscriptToolCall[], compiled = compi
     if (target) {
       const w = call.durationMs ?? 0
       target.waitedMs += w
-      target.wallMs = (target.wallMs ?? 0) + w
+      // A background run's time already spans the wait, up to its notice; without one it ran at least until the loop let go.
+      if (target.background) target.wallMs = Math.max(target.wallMs ?? 0, Date.parse(call.resultAt) - Date.parse(target.at) || 0)
+      else target.wallMs = (target.wallMs ?? 0) + w
       absorbOutput(target, call)
       folded.add(call.id)
       byCall.set(call.id, target)
@@ -542,7 +619,8 @@ function absorbOutput(run: VerificationRun, loop: TranscriptToolCall) {
   if (run.reportedMs === null) run.reportedMs = summary.durationMs
   if (summary.failed !== null) {
     run.failed = summary.failed
-    run.passed = summary.failed === 0
+    // A red exit stands, whatever the counts say (a runner's own error fails no test).
+    run.passed = summary.failed === 0 && !(run.background && run.passed === false)
   } else if (run.passed === null && /\[exit (\d+)\]/.test(loop.resultText)) {
     run.passed = /\[exit 0\]/.test(loop.resultText)
   }
@@ -632,12 +710,17 @@ function runnerFromCommand(verb: string): string {
 
 /** Split a shell line at `&&`, `||`, `;`, `|` and newlines outside quotes (a `;` inside a sed script or a `-c "…"` string stays put). */
 export function shellSegments(command: string): string[] {
+  return splitShell(command).map((p) => p.text)
+}
+
+/** The segments, each with the operator that follows it ('' after the last). */
+function splitShell(command: string): { text: string; then: string }[] {
   // Heredoc bodies are data, not commands: cut each one (from its `<<WORD`
   // line's end to the terminator line) and join backslash-newline continuations.
   command = command
     .replace(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, (m) => m.slice(0, m.indexOf('\n')))
     .replace(/\\\r?\n/g, ' ')
-  const out: string[] = []
+  const out: { text: string; then: string }[] = []
   let cur = ''
   let q: '"' | "'" | '' = ''
   for (let i = 0; i < command.length; i++) {
@@ -654,16 +737,16 @@ export function shellSegments(command: string): string[] {
     } else if (ch === '\\') {
       cur += ch + (command[++i] ?? '')
     } else if ((ch === '&' || ch === '|') && command[i + 1] === ch) {
-      out.push(cur)
+      out.push({ text: cur, then: ch + ch })
       cur = ''
       i++
     } else if (ch === ';' || ch === '|' || ch === '\n') {
-      out.push(cur)
+      out.push({ text: cur, then: ch })
       cur = ''
     } else cur += ch
   }
-  out.push(cur)
-  return out.map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean)
+  out.push({ text: cur, then: '' })
+  return out.map((p) => ({ ...p, text: p.text.replace(/\s+/g, ' ').trim() })).filter((p) => p.text)
 }
 
 /**

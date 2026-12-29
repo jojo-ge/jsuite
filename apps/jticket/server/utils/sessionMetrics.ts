@@ -8,7 +8,7 @@
 // or a millisecond count; everything inferred from command text is a
 // heuristic and named as one in the field's comment.
 import type { TranscriptSession, TranscriptSubagent, TranscriptToolCall, TranscriptUsage } from './transcripts'
-import { compileRules, verificationRunsOf, DEFAULT_VERIFICATION_RULES, VERIFICATION_CATEGORIES, type VerificationCategory, type VerificationRule, type VerificationRun } from './verification'
+import { compileRules, shellSegments, shellWords, unquote, verificationRunsOf, DEFAULT_VERIFICATION_RULES, VERIFICATION_CATEGORIES, type VerificationCategory, type VerificationRule, type VerificationRun } from './verification'
 import { priceUsage, type PriceTable } from './pricing'
 
 export interface CostLine {
@@ -56,7 +56,7 @@ export interface SessionMetrics {
   durationMs: number | null
   /** First tool call of any kind — the end of pure startup. */
   firstToolAt: string
-  /** Heuristic: the first Edit/Write tool, or the first Bash command that writes a file. */
+  /** Heuristic: the first Edit/Write tool, or the first Bash command that writes a file — a scratch or temp file is not one. */
   firstEditAt: string
   lastEditAt: string
   firstCommitAt: string
@@ -101,8 +101,11 @@ export interface MetricsOptions {
 }
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
-// Bash that writes a file: in-place sed, a heredoc, tee, git apply/patch, an inline script opening a file to write.
-const WRITE_COMMAND = /\bsed\s+(-[a-zA-Z]*i|--in-place)|<<-?\s*['"]?[A-Za-z_]+['"]?|\btee\b|\bgit\s+apply\b|\bpatch\s+-p\d|open\([^)]*['"][wa]['"]|writeFileSync|\bcp\s+\S+\s+\S+|\bmv\s+\S+\s+\S+|(^|[^<>&\d])>{1,2}\s*(?!\/dev\/null|&)[\w./~"'$-]/
+const PATCH_COMMAND = /\bgit\s+apply\b|\bapply_patch\b|\bpatch\s+-p\d/
+/** An inline script writing a file: `open(path, 'w')`, `Path(path).write_text(`, `writeFileSync(path`. */
+const INLINE_WRITE = /open\([^)]*['"][wa]b?\+?['"]|(?:\bPath\([^)]*\))?\.write_(?:text|bytes)\(|writeFile(?:Sync)?\([^,)]*/g
+/** Scratch space: the system's temp directories, claude's scratchpad, `$(mktemp)`, and `/dev/null` with them. */
+const TEMP_PATH = /^\/(?:private\/)?(?:tmp|var\/tmp|var\/folders)(?:\/|$)|^\/dev\/|^\$\{?TMPDIR\b|\/scratchpad(?:\/|$)|^\$\(mktemp\b/
 const COMMIT_COMMAND = /\bgit\b(?:\s+-C\s+\S+)?[^|;&]*\bcommit\b/
 const PR_COMMAND = /\bgh\s+pr\s+create\b|\bjt\s+(post\s+\/api\/prs|pr\s+(open|create|new))\b|-X\s*POST[^|;&]*\/api\/prs\b|\/api\/prs\b[^|;&]*-X\s*POST/
 
@@ -152,11 +155,64 @@ export function sumCosts(costs: SessionCost[]): SessionCost {
   return { usd, lines, cacheReadRatio: inputs ? reads / inputs : null, unpriced: [...unpriced] }
 }
 
+/** Did the call write a file of the work's — not a log, a note or a script in scratch space? */
 function isWrite(call: TranscriptToolCall): boolean {
-  if (EDIT_TOOLS.has(call.name)) return true
+  if (EDIT_TOOLS.has(call.name)) return !TEMP_PATH.test(String(call.input.file_path ?? call.input.notebook_path ?? ''))
   if (call.name !== 'Bash') return false
-  const cmd = typeof call.input.command === 'string' ? call.input.command : ''
-  return WRITE_COMMAND.test(cmd)
+  return bashWrites(typeof call.input.command === 'string' ? call.input.command : '')
+}
+
+/**
+ * Whether a shell line writes a file outside scratch space: a redirect, tee,
+ * cp or mv onto one, in-place sed, a patch, an inline script opening one to
+ * write. A heredoc fed to a program (`python3 -`, `git commit -F -`) is a
+ * write only when what it says writes. Variables the line itself sets are
+ * followed (`S=/tmp/x; … > $S/out.log`), and so is a `cd` into scratch space;
+ * a path that can't be told counts as the work's.
+ */
+export function bashWrites(command: string): boolean {
+  if (PATCH_COMMAND.test(command)) return true
+  for (const [written] of command.matchAll(INLINE_WRITE)) {
+    const path = /['"]([^'"]*)/.exec(written)?.[1] ?? ''
+    if (!TEMP_PATH.test(path)) return true
+  }
+  const vars = new Map<string, string>()
+  const expand = (word: string) => unquote(word).replace(/\$\{?([A-Za-z_]\w*)\}?/g, (all, name) => vars.get(name) ?? all)
+  let here = ''
+  const isWork = (word: string) => {
+    const path = expand(word)
+    return !TEMP_PATH.test(path) && !(TEMP_PATH.test(here) && /^[^/~$]/.test(path))
+  }
+  for (const segment of shellSegments(command)) {
+    const words = shellWords(segment)
+    for (const w of words[0] === 'export' ? words.slice(1) : words) {
+      const set = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(w)
+      if (!set) break
+      vars.set(set[1]!, expand(set[2]!))
+    }
+    if (words[0] === 'cd' && words[1]) here = expand(words[1])
+    const targets: string[] = []
+    let copies = false
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i]!
+      // `> f`, `>>f`, `x>f`; not `2>f`, `2>&1`, `&>f`, `->`, `=>` or `>(…)`.
+      const redirect = /^(?:[^'"<>]*[^'"<>&\d=-])?>>?([^>&(].*)?$/.exec(w)
+      if (redirect) {
+        const to = redirect[1] ?? words[++i]
+        if (to) targets.push(to)
+      } else if (w === 'tee') {
+        while (words[i + 1]?.startsWith('-')) i++
+        if (words[i + 1]) targets.push(words[++i]!)
+      } else if ((w === 'cp' || w === 'mv') && words.length > i + 2) copies = true
+      else if (w === 'sed' && /^(?:-[a-zA-Z]*i|--in-place)/.test(words[i + 1] ?? '')) copies = true
+      // `sh -c "… > f"`: what it runs is the string.
+      else if (/^-[a-z]*c$/.test(w) && /^(?:ba|z|da)?sh$/.test(words[i - 1] ?? '') && words[i + 1] && bashWrites(unquote(words[i + 1]!))) return true
+    }
+    // cp, mv and `sed -i` write their last argument.
+    if (copies) targets.push(words.filter((w) => !/^\d?>/.test(w)).at(-1)!)
+    if (targets.some(isWork)) return true
+  }
+  return false
 }
 
 function bashMatches(call: TranscriptToolCall, re: RegExp): boolean {

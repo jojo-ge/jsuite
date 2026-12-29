@@ -21,7 +21,9 @@
 //
 // Entirely mechanical: no session reports anything and no model reads
 // anything. `captureHarness` is the one entry point — the auto-loop plugin
-// calls it every few minutes, and POST /api/harness/capture on demand.
+// calls it every few minutes, and POST /api/harness/capture on demand. The
+// analytics backfill freezes the digests again whatever their transcripts did,
+// so they hold what today's rules read (`refreezeSessions`).
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { appDataFile } from '@jsuite/data'
@@ -53,7 +55,7 @@ const runFile = (runId: string) => appDataFile('jticket', 'harness', 'runs', `${
 // ── Session digests ─────────────────────────────────────────────────────────
 
 /** Bumped when what a digest holds changes — an older digest is frozen again while its transcript is still there. */
-export const DIGEST_VERSION = 4
+export const DIGEST_VERSION = 5
 
 export interface SessionDigest {
   version: number
@@ -105,8 +107,10 @@ export type FreezeResult = 'frozen' | 'fresh' | 'live' | 'missing'
 /**
  * Freeze one ledgered session if its transcript is quiet and has changed since
  * the last freeze. 'live' = still being written; 'missing' = no transcript.
+ * `again` freezes one that hasn't changed too — what it holds is read with the
+ * codebase's rules of the day.
  */
-export async function freezeSession(store: Pick<Store, 'repos' | 'tickets'>, row: SessionRecord, now = Date.now()): Promise<FreezeResult> {
+export async function freezeSession(store: Pick<Store, 'repos' | 'tickets'>, row: SessionRecord, now = Date.now(), again = false): Promise<FreezeResult> {
   const path = findTranscriptPath(row.id)
   if (!path) return 'missing'
   let st
@@ -116,7 +120,7 @@ export async function freezeSession(store: Pick<Store, 'repos' | 'tickets'>, row
     return 'missing'
   }
   const existing = readSessionDigest(row.id)
-  if (existing && existing.version === DIGEST_VERSION && existing.transcript.size === st.size && existing.transcript.mtimeMs === st.mtimeMs) return 'fresh'
+  if (!again && existing && existing.version === DIGEST_VERSION && existing.transcript.size === st.size && existing.transcript.mtimeMs === st.mtimeMs) return 'fresh'
   if (now - st.mtimeMs < QUIET_MS) return 'live'
   const transcript = await readTranscript(path)
   if (!transcript) return 'missing'
@@ -136,6 +140,23 @@ export async function freezeSession(store: Pick<Store, 'repos' | 'tickets'>, row
   }
   writeJson(sessionFile(row.id), digest)
   return 'frozen'
+}
+
+/**
+ * Read every ledgered session (or some projects') again with today's rules and
+ * freeze its digest anew. A session still being written is left to the capture
+ * pass, and one whose transcript is gone keeps the digest it has.
+ */
+export async function refreezeSessions(store: Pick<Store, 'repos' | 'tickets'>, projectIds?: Set<string>, now = Date.now()): Promise<{ refrozen: number; live: number; missing: number }> {
+  const out = { refrozen: 0, live: 0, missing: 0 }
+  for (const row of loadSessions()) {
+    if (projectIds && !projectIds.has(row.projectId)) continue
+    const r = await freezeSession(store, row, now, true).catch(() => 'missing' as const)
+    if (r === 'live') out.live++
+    else if (r === 'missing') out.missing++
+    else out.refrozen++
+  }
+  return out
 }
 
 /** A digest's friction with its subagents' folded in. */

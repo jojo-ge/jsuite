@@ -7,8 +7,8 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { TranscriptBuilder, T } from './fixtures/transcript'
 import { findTranscriptPath, parseTranscript, readTranscript, cwdSlug } from '../server/utils/transcripts'
-import { classifyVerification, commandVerb, compileRules, parseRunnerOutput, DEFAULT_VERIFICATION_RULES } from '../server/utils/verification'
-import { classifySubagent, concurrencyOf, metricsOf, sessionReport } from '../server/utils/sessionMetrics'
+import { classifyVerification, commandFamilies, commandVerb, compileRules, parseRunnerOutput, DEFAULT_VERIFICATION_RULES } from '../server/utils/verification'
+import { bashWrites, classifySubagent, concurrencyOf, metricsOf, sessionReport } from '../server/utils/sessionMetrics'
 import { DEFAULT_PRICES, priceFor, priceUsage } from '../server/utils/pricing'
 import { loadSessions, recordSession, saveSessions, sessionRow, sessionsForTicket } from '../server/utils/sessions'
 
@@ -266,6 +266,42 @@ describe('verification', () => {
     expect(call('cd "$(tnt slot path 2)" && ls')).toBeNull()
   })
 
+  it('reads a runner wrapper as the script it runs', () => {
+    expect(call('./tnt check')).toMatchObject({ category: 'guards', rule: 'guards', runner: 'bin/check', scope: 'whole', command: './tnt check' })
+    expect(call('tnt check > /tmp/check.log 2>&1')).toMatchObject({ rule: 'guards', scope: 'whole' })
+    expect(call('cd /wt && ./tnt test-be apps/api/cart.test.ts 2>&1 | tail -20')).toMatchObject({ category: 'test', rule: 'bin-test', runner: 'bin/test-be', scope: 'filtered' })
+    expect(call('./tnt test-unit')).toMatchObject({ category: 'test', scope: 'whole' })
+    expect(call('./tnt test-e2e --workers 1')).toMatchObject({ category: 'e2e', rule: 'bin-e2e' })
+    expect(call('./tnt lint-fix')).toMatchObject({ category: 'lint', rule: 'lint' })
+    expect(call('bin/lint-fix.ts')).toMatchObject({ category: 'lint', rule: 'lint' })
+    expect(call('"$MAIN/tnt" check')).toMatchObject({ rule: 'guards' })
+    expect(call('./jsuite check')).toMatchObject({ rule: 'guards' })
+    expect(call('env -u DATABASE_URL_TEST ./tnt test-be a/b.test.ts > /tmp/be.log 2>&1')).toMatchObject({ rule: 'bin-test', scope: 'filtered' })
+    expect(call('command -v pnpm && time -p ./tnt check')).toMatchObject({ rule: 'guards' })
+    expect(call('uo() { ./tnt test-unit 2>&1 | tail -3; }; uo')).toMatchObject({ rule: 'bin-test', scope: 'whole' })
+    // The script is the wrapper's first argument, and nothing after it.
+    expect(call('./tnt slot create check')).toBeNull()
+    expect(call('./tnt wt-create test-be')).toBeNull()
+    expect(call('./tnt')).toBeNull()
+    expect(call('./tnt check --help')).toBeNull()
+    expect(call('jt set TICK-1 resolution="./tnt check green"')).toBeNull()
+    // A codebase's own rule for the script reads the wrapper form too.
+    const own = compileRules([{ id: 'red', category: 'test', pattern: String.raw`bin/prove-red\b` }])
+    expect(classifyVerification({ id: 'x', name: 'Bash', input: { command: './tnt prove-red a.json' }, at: T(0), resultAt: T(1), durationMs: 1000, isError: false, resultText: '', background: false, agentId: '' }, own)).toMatchObject({ rule: 'red' })
+  })
+
+  it("names a command's family whatever its arguments and wrapping", () => {
+    for (const c of ['./tnt test-be a.test.ts', 'cd /wt && tnt test-be cart | tail -5', 'bin/test-be.ts --only b', 'node /wt/bin/test-be.ts x']) expect(commandFamilies(c), c).toEqual(['bin/test-be'])
+    for (const c of ['npx vitest run a.test.ts', 'pnpm exec vitest run -t b', 'node_modules/.bin/vitest b', 'pnpm vitest run c']) expect(commandFamilies(c), c).toEqual(['vitest'])
+    expect(commandFamilies('pnpm test cart')).toEqual(['pnpm test'])
+    expect(commandFamilies('npx nuxt typecheck && npx nuxt build')).toEqual(['nuxt typecheck', 'nuxt build'])
+    // Inline code and lines that only read are nobody's family.
+    expect(commandFamilies('python3 -c "import json; print(1)"; git status; cat a.ts')).toEqual([])
+    expect(commandFamilies('npx tsx a.mts; npx tsx b.mts')).toEqual(['a.mts', 'b.mts'])
+    expect(commandFamilies('r() { shift; "$@"; }')).toEqual([])
+    expect(commandFamilies('for f in a b; do ./tnt test-be $f; done')).toEqual(['bin/test-be'])
+  })
+
   it('parses runner summaries', () => {
     expect(parseRunnerOutput('Test Suites: 1 failed, 3 passed, 4 total\nTests: 2 failed, 40 passed, 42 total\nTime: 3.2 s')).toMatchObject({ runner: 'jest', files: 4, tests: 42, failed: 2, durationMs: 3200 })
     expect(parseRunnerOutput('nothing here').runner).toBe('')
@@ -309,6 +345,88 @@ describe('verificationRunsOf', () => {
       .assistant(T(1), { tools: [{ id: 'w', name: 'Bash', input: { command: "until grep -q done other.log; do sleep 10; done" } }] })
       .result(T(301), 'w', '')
     expect(metricsOf(parseTranscript(c.text(), { id: 'w3', path: '' }), opts).verification.count).toBe(0)
+  })
+
+  const launched = (id: string) => `Command running in background with ID: task-${id}. Output is being written to: /private/tmp/tasks/${id}.output`
+  const runsOf = (b: TranscriptBuilder) => metricsOf(parseTranscript(b.text(), { id: 'bg', path: '' }), opts).verification
+
+  it('counts `./tnt check` and a filtered `./tnt test-be` in a transcript', () => {
+    const v = runsOf(
+      new TranscriptBuilder('tnt1')
+        .prompt(T(0), 'Implement TICK-7')
+        .assistant(T(10), { tools: [{ id: 'be', name: 'Bash', input: { command: './tnt test-be apps/api/test/cart.test.ts' } }] })
+        .result(T(40), 'be', VITEST_ONE)
+        .assistant(T(50), { tools: [{ id: 'ck', name: 'Bash', input: { command: './tnt check' } }] })
+        .result(T(170), 'ck', 'all green'),
+    )
+    expect(v.runs.map((r) => [r.category, r.runner, r.scope, r.wallMs])).toEqual([['test', 'vitest', 'filtered', 30_000], ['guards', 'bin/check', 'whole', 120_000]])
+  })
+
+  it('times a background run from its launch to its notice, and reads its outcome off the exit there', () => {
+    const summary = (text: string) => `Background command "Run ./tnt check, exit code 9 or not" ${text}`
+    const run = (outcome: { status: string; summary: string } | null, handed?: { at: string; midTurn?: boolean }, launch = launched('ck')) => {
+      const b = new TranscriptBuilder('bg1')
+        .prompt(T(0), 'Implement TICK-7')
+        .assistant(T(10), { tools: [{ id: 'ck', name: 'Bash', input: { command: './tnt check', run_in_background: true } }] })
+        .result(T(10.2), 'ck', launch)
+      if (outcome) b.notice(T(310), 'ck', outcome, handed)
+      const v = runsOf(b.assistant(T(400), { text: 'on' }))
+      expect(v.count).toBe(1)
+      return v.runs[0]!
+    }
+    const green = { status: 'completed', summary: summary('completed (exit code 0)') }
+    expect(run(green)).toMatchObject({ rule: 'guards', background: true, wallMs: 300_000, passed: true })
+    // Handed to the session later than it was queued: it still ended when it was queued.
+    expect(run(green, { at: T(350) })).toMatchObject({ wallMs: 300_000, passed: true })
+    expect(run(green, { at: T(350), midTurn: true })).toMatchObject({ wallMs: 300_000, passed: true })
+    expect(run({ status: 'failed', summary: summary('failed with exit code 1') })).toMatchObject({ wallMs: 300_000, passed: false })
+    expect(run({ status: 'completed', summary: summary('completed (exit code 1: No matches found)') })).toMatchObject({ passed: false })
+    // Stopped: it took that long, and nobody knows how it would have ended.
+    expect(run({ status: 'killed', summary: summary('was stopped') })).toMatchObject({ wallMs: 300_000, passed: null })
+    // Moved to the background by its timeout, or by a message that arrived.
+    expect(run(green, undefined, 'Command did not complete within its 120s timeout and was moved to the background (ID: b9). Output is being written to: /x')).toMatchObject({ background: true, wallMs: 300_000, passed: true, timedOut: false })
+    expect(run(green, undefined, 'Command was moved to the background (ID: b9) so that a message that arrived while it was running can reach you')).toMatchObject({ background: true, wallMs: 300_000 })
+    // No notice at all: how long it ran is not known, and 200 ms is not an answer.
+    expect(run(null)).toMatchObject({ background: true, wallMs: null, passed: null })
+  })
+
+  it("takes a background line's exit for its run's only when it is", () => {
+    const passed = (command: string, code: number, loop = '') => {
+      const b = new TranscriptBuilder('bg3')
+        .prompt(T(0), 'Implement TICK-7')
+        .assistant(T(10), { tools: [{ id: 'ck', name: 'Bash', input: { command, run_in_background: true } }] })
+        .result(T(10.2), 'ck', launched('ck'))
+        .notice(T(310), 'ck', code ? { status: 'failed', summary: `Background command "x" failed with exit code ${code}` } : { status: 'completed', summary: 'Background command "x" completed (exit code 0)' })
+      if (loop) b.assistant(T(320), { tools: [{ id: 'w', name: 'Bash', input: { command: 'until grep -q Duration /tmp/u.log; do sleep 5; done; tail -5 /tmp/u.log' } }] }).result(T(321), 'w', loop)
+      const { runs } = runsOf(b)
+      expect(runs, command).toHaveLength(1)
+      return runs[0]!.passed
+    }
+    expect(passed('cd /wt && ./tnt check > /tmp/u.log 2>&1', 0)).toBe(true)
+    expect(passed('./tnt check > /tmp/u.log 2>&1 && echo green', 0)).toBe(true)
+    expect(passed('./tnt check > /tmp/u.log 2>&1; rc=$?; tail -3 /tmp/u.log; exit $rc', 1)).toBe(false)
+    // The echo's exit, or the tail's.
+    expect(passed('./tnt check > /tmp/u.log 2>&1; echo "EXIT $?" >> /tmp/u.log', 0)).toBeNull()
+    expect(passed('./tnt check 2>&1 | tail -20', 0)).toBeNull()
+    // What a later wait reads off the log settles that one, and never turns a red exit green.
+    expect(passed('./tnt test-unit > /tmp/u.log 2>&1; echo done', 0, VITEST_FAIL)).toBe(false)
+    expect(passed('./tnt test-unit > /tmp/u.log 2>&1; echo done', 0, VITEST_OK)).toBe(true)
+    expect(passed('./tnt test-unit > /tmp/u.log 2>&1', 1, VITEST_OK)).toBe(false)
+  })
+
+  it('ends a background run the session stopped itself, and never counts a wait inside its time twice', () => {
+    const b = new TranscriptBuilder('bg2')
+      .prompt(T(0), 'Implement TICK-7')
+      .assistant(T(10), { tools: [{ id: 'ck', name: 'Bash', input: { command: './tnt check', run_in_background: true } }] })
+      .result(T(10.2), 'ck', launched('ck'))
+      .assistant(T(20), { tools: [{ id: 'w', name: 'Bash', input: { command: 'while pgrep -f "tnt check" >/dev/null; do sleep 5; done' } }] })
+      .result(T(300), 'w', '')
+      .notice(T(310), 'ck', { status: 'completed', summary: 'Background command "x" completed (exit code 0)' })
+      .assistant(T(320), { tools: [{ id: 'be', name: 'Bash', input: { command: './tnt test-be', run_in_background: true } }] })
+      .result(T(320.2), 'be', launched('be'))
+      .assistant(T(380), { tools: [{ id: 'stop', name: 'TaskStop', input: { task_id: 'task-be' } }] })
+      .result(T(381), 'stop', 'stopped', { toolUseResult: { message: 'Successfully stopped task: task-be', task_id: 'task-be' } })
+    expect(runsOf(b).runs.map((r) => [r.rule, r.wallMs, r.waitedMs, r.passed])).toEqual([['guards', 300_000, 280_000, true], ['bin-test', 61_000, 0, null]])
   })
 
   it('never counts jt set, git commit, jq or wc in a transcript', () => {
@@ -362,6 +480,53 @@ describe('metricsOf', () => {
     expect(m.cost.usd).toBeCloseTo((2000 * 4 + 30000 * 0.2 + 460 * 20) / 1e6, 9)
     expect(m.cost.cacheReadRatio).toBeCloseTo(30000 / 32000, 6)
     expect(m.cost.unpriced).toEqual([])
+  })
+
+  it('starts coding at the first edit of a repo file, not at a log or a note in scratch space', () => {
+    const b = new TranscriptBuilder('m3')
+      .prompt(T(0), 'Implement TICK-7')
+      .assistant(T(10), { tools: [{ id: 'c1', name: 'Bash', input: { command: './tnt check > /tmp/check.log 2>&1; tail -20 /tmp/check.log' } }] })
+      .result(T(20), 'c1', 'red')
+      .assistant(T(30), { tools: [{ id: 'w1', name: 'Write', input: { file_path: '/private/tmp/claude-501/s/1/scratchpad/notes.md', content: 'x' } }] })
+      .result(T(31), 'w1', 'ok')
+      .assistant(T(60), { tools: [{ id: 'e1', name: 'Edit', input: { file_path: '/repo/src/a.ts', old_string: 'a', new_string: 'b' } }] })
+      .result(T(61), 'e1', 'ok')
+    expect(metricsOf(parseTranscript(b.text(), { id: 'm3', path: '' }), opts)).toMatchObject({ firstEditAt: T(60), lastEditAt: T(60), edits: 1 })
+  })
+
+  it('tells a write to the work from one to scratch space', () => {
+    for (const c of [
+      'pnpm test > /tmp/x.log 2>&1',
+      'pnpm test 2>&1 | tee /private/tmp/x.log | tail',
+      'pnpm test 2> err.log >/dev/null',
+      'S=/private/tmp/claude-501/s/1/scratchpad; pnpm test > "$S/x.log"; sort $S/x.log >${S}/y.log',
+      'LOG=$(mktemp); pnpm test >> $LOG',
+      "cat > /tmp/body.md <<'EOF'\nhello > world\nEOF",
+      'cd /tmp/probe && echo x > a.ts',
+      'cp src/a.ts /tmp/a.ts; mv /tmp/a.ts $TMPDIR/b.ts',
+      "sed -i '' 's/a/b/' /tmp/a.ts",
+      `python3 -c "open('/tmp/x','w').write('a')"`,
+      `awk '$1 > 5' a.txt; git log --format='%an -> %s'`,
+      'cat a.ts',
+      "python3 - <<'E'\nimport json; print(json.load(open('a.json')))\nE",
+      "git commit -F - <<'E'\nTICK-7 fix\nE",
+    ]) expect(bashWrites(c), c).toBe(false)
+    for (const c of [
+      'echo x > src/a.ts',
+      'echo x>src/a.ts',
+      "cat > src/a.ts <<'EOF'\nx\nEOF",
+      'pnpm test > /tmp/x.log; cp /tmp/a.ts src/a.ts',
+      'echo x | tee -a src/a.ts',
+      "sed -i '' 's/a/b/' src/a.ts",
+      'cd /repo && git apply /tmp/x.patch',
+      `python3 -c "open('src/a.ts','w').write('a')"`,
+      `node -e "fs.writeFileSync('src/a.ts', '')"`,
+      "sh -c 'echo x > src/a.ts'",
+      "python3 - <<'E'\np='src/a.ts'; s=open(p).read(); open(p,'w').write(s)\nE",
+      "python3 - <<'E'\nfrom pathlib import Path\nPath('src/a.ts').write_text('x')\nE",
+      'cd /tmp/probe && echo x > /repo/a.ts',
+      'echo x > $OUT',
+    ]) expect(bashWrites(c), c).toBe(true)
   })
 
   it('flags an unknown model as unpriced rather than guessing', () => {

@@ -460,7 +460,8 @@ timing and cost per ticket, measured passively: dispatches run claude with
 under `~/.claude/projects/` is parsed for duration, research → first edit,
 verification runs (category + whole/filtered scope), PR time and token
 cost. Orchestrations are measured whole and per inner ticket. Agents report
-nothing; `POST /api/analytics/backfill` matches older transcripts to tickets.
+nothing; `POST /api/analytics/backfill` matches older transcripts to tickets
+and measures the stored sessions again with today's rules.
 The verification figures link to Gate health, which reads the same runs per gate.
 
 ## Gate health
@@ -546,7 +547,9 @@ codebase → global → built-in), the **worktree guide** (agents take its
 cheapest fitting form, slim/test-only, and tear down once the PR is open),
 and **Verification**: the most any check may run there (`verifyCeiling`,
 `full` or `light` — `light` = lint, typecheck and the changed tests, never
-a whole suite, in every sweep, gate and hand-off).
+a whole suite, in every sweep, gate and hand-off). Its verification rules
+teach Analytics and Gate health the codebase's own runners, and `requiredInAuto`
+names the whole-suite commands it asks for before every PR (never "wasted").
 
 ## Worktrees
 

@@ -36,7 +36,7 @@ async function backfill() {
     const r = await $fetch<BackfillResult>('/api/analytics/backfill', { method: 'POST', body: {} })
     toast.add({
       title: r.added ? `Backfilled ${r.added} session${r.added === 1 ? '' : 's'}` : 'Nothing new to backfill',
-      description: `${r.scanned} transcripts scanned · ${r.skipped.known} already known · ${r.skipped.unmatched} unmatched · ${r.skipped.unreadable} unreadable`,
+      description: `${r.scanned} transcripts scanned · ${r.skipped.known} already known · ${r.skipped.unmatched} unmatched · ${r.skipped.unreadable} unreadable · ${r.digests.refrozen} measured again`,
       color: r.added ? 'success' : 'neutral',
     })
     await refresh()

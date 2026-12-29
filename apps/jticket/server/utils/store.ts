@@ -8,7 +8,7 @@ import { isPeerOwned } from './ownership'
 import { cleanPromptOverrides, cleanPromptText, coercePromptMode } from './prompts'
 import { cleanWorktreeGuide, cleanWorktreeLinks } from './worktrees'
 import { cleanFleetRecord, cleanReservedSlots, type FleetRecord, type ReservedSlot } from '../../app/utils/fleet'
-import { cleanVerificationRules } from './verificationRules'
+import { cleanRequiredCommands, cleanVerificationRules } from './verificationRules'
 import { coerceRegister, type RegisterEntry } from '../../app/utils/register'
 import type { VerifyCeiling } from '../../app/utils/runPlan'
 import type { VerificationRule } from './verification'
@@ -426,6 +426,10 @@ export interface KnownRepo {
   // build runners analytics should recognise), matched before the defaults.
   // See verification.ts. [] = defaults only.
   verificationRules: VerificationRule[]
+  // The whole-suite commands the codebase asks every ticket session to run
+  // before its PR, an auto run's included (`./tnt test-unit`): Gate health
+  // doesn't count those runs as wasted. Optional: absent reads as none.
+  requiredInAuto?: string[]
   // The codebase's decision register (app/utils/register.ts): what its
   // operator decided about how work is cut and what is risky here — read by
   // the sessions that plan, which still ask. Optional: absent reads as none.
@@ -645,6 +649,7 @@ export function loadStore(): Store {
         worktreeLinks: cleanWorktreeLinks(r.worktreeLinks),
         fleet: cleanFleetRecord(r.fleet),
         verificationRules: cleanVerificationRules(r.verificationRules),
+        ...(r.requiredInAuto?.length ? { requiredInAuto: cleanRequiredCommands(r.requiredInAuto) } : {}),
         register: coerceRegister(r.register),
         reservedSlots: cleanReservedSlots(r.reservedSlots),
         ...(r.verifyCeiling === 'light' ? { verifyCeiling: 'light' as const } : {}),

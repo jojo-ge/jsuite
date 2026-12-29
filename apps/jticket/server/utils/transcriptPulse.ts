@@ -11,7 +11,7 @@
 import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SessionPulse } from '../../app/utils/autoLoop'
-import { findTranscriptPath } from './transcripts'
+import { findTranscriptPath, stoppedTask, taskNotices } from './transcripts'
 
 export interface PulseState {
   /** Ids of the background tasks (a Bash run, an agent, a Monitor, a workflow) launched and not seen to end. */
@@ -47,7 +47,8 @@ export function foldPulse(state: PulseState, text: string): void {
       if (!ev.isMeta && !ev.isCompactSummary) state.turnOver = false
       launched(state, ev.toolUseResult)
     }
-    for (const notice of noticeTexts(ev)) ended(state, notice)
+    // A notice with a status ends its task; a Monitor's events carry none, except the one saying it expired.
+    for (const n of taskNotices(ev)) if (n.status || n.expired) state.live.delete(n.taskId)
   }
 }
 
@@ -57,26 +58,7 @@ function launched(state: PulseState, result: any) {
   // A Monitor's result carries its timeout; a task-list tool's `taskId` is something else.
   const id = result.backgroundTaskId ?? (result.status === 'async_launched' ? result.agentId ?? result.taskId : undefined) ?? result.resumedAgentId ?? ('timeoutMs' in result ? result.taskId : undefined)
   if (typeof id === 'string' && id) state.live.add(id)
-  if (typeof result.task_id === 'string' && /^Successfully stopped/.test(String(result.message ?? ''))) state.live.delete(result.task_id)
-}
-
-/** Where the harness writes a task notification: as it is queued, and as the session is handed it. */
-function noticeTexts(ev: any): string[] {
-  if (ev.type === 'queue-operation') return [ev.content].filter(isText)
-  if (ev.type === 'attachment') return [ev.attachment?.prompt, ev.attachment?.content].filter(isText)
-  if (ev.type !== 'user') return []
-  const content = ev.message?.content
-  if (isText(content)) return [content]
-  return Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => b.text).filter(isText) : []
-}
-const isText = (v: unknown): v is string => typeof v === 'string'
-
-/** A notice with a status ends its task; a Monitor's events carry none, except the one saying it expired. */
-function ended(state: PulseState, text: string) {
-  for (const [notice] of text.matchAll(/<task-notification>[\s\S]*?<\/task-notification>/g)) {
-    const id = /<task-id>([^<]+)<\/task-id>/.exec(notice)?.[1]?.trim()
-    if (id && (notice.includes('<status>') || notice.includes('<event>[Monitor expired'))) state.live.delete(id)
-  }
+  state.live.delete(stoppedTask(result))
 }
 
 // ── Reading a live file ─────────────────────────────────────────────────────

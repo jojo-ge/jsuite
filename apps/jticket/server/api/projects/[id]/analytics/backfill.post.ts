@@ -1,4 +1,4 @@
-// Backfill this project's sessions from its codebase's transcripts.
+// Backfill this project's sessions from its codebase's transcripts, and measure its stored ones again.
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const store = loadStore()
