@@ -465,8 +465,8 @@ nothing; `POST /api/analytics/backfill` matches older transcripts to tickets
 and measures the stored sessions again with today's rules.
 The verification figures link to Gate health, which reads the same runs per gate.
 A command that runs several gates counts as a run of each: they share its time
-evenly (`share` on the run). A run, of one gate or several, whose own exit or
-summary the command never showed has no outcome: `./tnt check | tail -5` exits
+evenly (`call` on the run keeps the call's measured start and span). A run, of
+one gate or several, whose own exit or summary the command never showed has no outcome: `./tnt check | tail -5` exits
 with the tail's. `./tnt check > c.log 2>&1; echo "check $?"` shows it.
 Of a long output the first and last 6000 characters are read: an exit or a red
 summary there counts, a green summary only with a green exit, as a red one may

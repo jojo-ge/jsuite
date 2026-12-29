@@ -18,11 +18,19 @@ export interface TicketPhases {
   sessionMs: number
 }
 
+/** What was measured of a call that ran several gates, kept on each of them. */
+export interface CallSpan {
+  at: string
+  wallMs: number | null
+  n: number
+  of: number
+}
+
 export interface VerificationRun {
   toolUseId: string
   at: string
   wallMs: number | null
-  share?: { n: number; of: number }
+  call?: CallSpan
   category: VerificationCategory
   rule: string
   runner: string

@@ -124,7 +124,7 @@ describe('a row per gate', () => {
   })
 
   it("adds a shared duration to the minutes, and leaves it out of how long the gate takes", () => {
-    const runs = [run({ wallMs: 60_000 }), run({ wallMs: 600_000, share: { n: 1, of: 2 } })]
+    const runs = [run({ wallMs: 60_000 }), run({ wallMs: 600_000, call: { at: T(0), wallMs: 1_200_000, n: 1, of: 2 } })]
     expect(gateStats(runs).find((g) => g.gate === 'test')).toMatchObject({ runs: 2, totalMinutes: 11, medianMs: 60_000, p90Ms: 60_000 })
     expect(recentGateRuns(runs, []).map((r) => [r.wallMs, r.shared])).toEqual(expect.arrayContaining([[60_000, false], [600_000, true]]))
   })
@@ -155,11 +155,15 @@ describe('the lock history beside the runs', () => {
 
   it('gives a lock to the gate of a several-gate call that it names', () => {
     // Two gates of one call: the lock is the one's it names, whichever share of the time it falls in.
-    const lint = run({ at: T(0), wallMs: 300_000, gate: 'lint', command: 'pnpm lint', share: { n: 1, of: 2 } })
-    const check = run({ at: T(5), wallMs: 300_000, gate: 'guards', command: './tnt check --scoped > c.log 2>&1', share: { n: 2, of: 2 } })
+    const lint = run({ at: T(0), wallMs: 300_000, gate: 'lint', command: 'pnpm lint', call: { at: T(0), wallMs: 600_000, n: 1, of: 2 } })
+    const check = run({ at: T(5), wallMs: 300_000, gate: 'guards', command: './tnt check --scoped > c.log 2>&1', call: { at: T(0), wallMs: 600_000, n: 2, of: 2 } })
     const held = lock({ queuedAt: T(1), endedAt: T(3), command: 'check --scoped' })
     expect([...matchLockRuns([lint, check], [held]).keys()]).toEqual([check.id])
     expect(matchLockRuns([lint, check], [{ ...held, command: 'wt-sync' }]).size).toBe(0)
+    // The first gate's lock, asked for after its share of the call but inside the call.
+    const first = { ...check, at: lint.at, endAt: lint.endAt, call: lint.call }
+    const late = { ...held, queuedAt: T(8), endedAt: T(10) }
+    expect(matchLockRuns([first], [late]).get(first.id)).toBe(late)
   })
 
   it('matches nothing without overlap, or in another tree', () => {

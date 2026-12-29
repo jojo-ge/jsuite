@@ -302,7 +302,7 @@ export async function buildAnalytics(store: Store, filter: AnalyticsFilter = {},
   const heavy = (runs: VerificationRun[], sessionId: string, ticketKey: string, row: SessionRecord) => {
     for (const r of runs) {
       // Several gates in one call: the call's time decides, not each one's share of it.
-      if (!(r.scope === 'whole' || (r.wallMs ?? 0) * (r.share?.of ?? 1) >= 30_000)) continue
+      if (!(r.scope === 'whole' || ((r.call ?? r).wallMs ?? 0) >= 30_000)) continue
       const endAt = r.wallMs != null ? new Date(Date.parse(r.at) + r.wallMs).toISOString() : r.at
       heavyRuns.push({ ...r, endAt, sessionId, ticketKey, projectKey: row.projectKey, repo: row.repo })
     }

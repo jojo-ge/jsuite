@@ -22,7 +22,8 @@
 //
 // A line that runs several gates (`./tnt test-unit > a.log; ./tnt check`) is
 // one run per gate. The transcript times the call, not its parts, so they
-// share its time evenly and say so (`share`).
+// share its time evenly, and each keeps the call's own start and span beside
+// its estimate (`call`).
 //
 // A gate, alone on its line or not, has an outcome only where the line shows
 // it (`readOutcomes`): the exit it echoes (`echo "check $?"`), the line's own
@@ -57,13 +58,22 @@ export interface VerificationRule {
 
 export type VerificationScope = 'whole' | 'filtered' | 'unknown'
 
+/** The measured start and span of a call that ran several gates, as each of its runs (the nth `of` them) keeps it: to its end, or to where the last loop that waited on a job it left running let go. */
+export interface CallSpan {
+  at: string
+  /** null when nothing said when it ended. */
+  wallMs: number | null
+  n: number
+  of: number
+}
+
 export interface VerificationRun {
   toolUseId: string
   at: string
-  /** Wall time the run took (call → result; for a background run, launch → its notice); null when neither landed. With `share`, an even part of that. */
+  /** Wall time the run took (call → result; for a background run, launch → its notice); null when neither landed. The part sums use: with `call`, an even share of the call's time (with the wait loops on this gate, `waitedMs`). */
   wallMs: number | null
-  /** Set when the call ran several gates: this is the nth of them, and its `at` and `wallMs` are an even share of the call's time (with the wait loops on it, `waitedMs`), not a measurement. */
-  share?: { n: number; of: number }
+  /** Set when the call ran several gates: this is the nth of them, so its own `at` and `wallMs` are estimates, and what was measured is here. */
+  call?: CallSpan
   category: VerificationCategory
   rule: string
   /** Which runner the output or command looked like ('' when unknown). */
@@ -480,7 +490,7 @@ function launchOf(call: TranscriptToolCall, compiled: CompiledRule[]): Launch | 
     // Gates inside one `sh -c "…"` share a part: there the command is the gate's own.
     const alone = gates.filter((x) => x.part === g.part).length === 1
     const run = runOf(call, command, g.rule, alone ? g.inv : { ...g.inv, segment: g.inv.text })
-    return gates.length > 1 ? { ...run, share: { n: i + 1, of: gates.length } } : run
+    return gates.length > 1 ? { ...run, call: { at: call.at, wallMs: call.durationMs, n: i + 1, of: gates.length } } : run
   })
   const launch: Launch = { call, parts, gates, files, runs, exits: new Set() }
   if (runs.length > 1) shareTime(launch, call.durationMs)
@@ -497,6 +507,12 @@ function shareTime({ call, runs }: Launch, total: number | null) {
     run.at = total === null ? call.at : new Date(Date.parse(call.at) + i * each).toISOString()
     run.wallMs = total === null ? null : i === runs.length - 1 ? total - i * each : each
   })
+  setSpan(runs, total)
+}
+
+/** Record how long a several-gate call took on each of its runs. */
+function setSpan(runs: VerificationRun[], wallMs: number | null) {
+  for (const run of runs) if (run.call) run.call.wallMs = wallMs
 }
 
 /** A gate's run as its command tells it: what came of it is for `readOutcomes` to say. */
@@ -829,6 +845,12 @@ export function isWaitLoop(command: string): boolean {
   return segs.some((seg) => /^(?:until|while)\s/.test(seg)) && segs.some((seg) => /^(?:do\s+)?sleep\s/.test(seg))
 }
 
+/** Does a line end with jobs of its own still going (`a & b &`, with no `wait`)? */
+const leavesJobs = (parts: ShellPart[]) => parts.some((p) => p.then === '&') && !parts.some((p) => /^wait\b/.test(p.text))
+
+/** A wait loop that took this long slept at least once. */
+const SLEPT_MS = 1000
+
 const LOG_WORD = /^[\w@./~$-]*[\w-]\.(?:log|out|txt|output)$/
 const baseName = (p: string) => p.replace(/^.*\//, '')
 
@@ -934,8 +956,11 @@ export function verificationRunsOf(calls: TranscriptToolCall[], compiled = compi
       const several = launch.runs.length > 1
       target.waitedMs += w
       // A background run's time already spans the wait, up to its notice; without one it ran at least until the loop let go.
+      const untilLetGo = Date.parse(call.resultAt) - Date.parse(launch.call.at) || 0
       if (!target.background) target.wallMs = (target.wallMs ?? 0) + w
-      else if (!several || launch.call.durationMs === null) shareTime(launch, Math.max(spanOf(launch), Date.parse(call.resultAt) - Date.parse(launch.call.at) || 0))
+      else if (!several || launch.call.durationMs === null) shareTime(launch, Math.max(spanOf(launch), untilLetGo))
+      // A job the line left running outlives its call. A loop that never slept found it already over, and says nothing of when.
+      if (leavesJobs(launch.parts) && w >= SLEPT_MS) setSpan(launch.runs, Math.max(target.call?.wallMs ?? 0, untilLetGo))
       const loop = splitShell(command)
       // The call's own output holds what its line printed; otherwise it is the logs the loop's line reads. A line's only gate wrote whatever the loop shows of it.
       const printed = !several ? [0] : polled && files.includes(polled.task) ? printedBy(launch.parts, launch.gates, launch.files) : printedBy(loop, [], launch.files)

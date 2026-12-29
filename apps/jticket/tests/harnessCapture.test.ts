@@ -17,7 +17,7 @@ import { codebaseSetupId, harnessId, readGitHarnessState, stableJson } from '../
 import { journalStoreSave, readJournal, resetJournalState, type JournalProject } from '../server/utils/runJournal'
 import { loadSessions, recordSession, saveSessions, sessionRow } from '../server/utils/sessions'
 import { loadStore, saveStore } from '../server/utils/store'
-import { wastedRuns } from '../app/utils/gateFigures'
+import { matchLockRuns, wastedRuns } from '../app/utils/gateFigures'
 import { backfillSessions } from '../server/utils/analyticsBackfill'
 import { gateRunsFor } from '../server/utils/gateFigures'
 import { cleanRequiredCommands } from '../server/utils/verificationRules'
@@ -217,9 +217,25 @@ describe('capture', () => {
       .write(join(dir, '-elsewhere'))
     const row = sessionRow({ id: 'several-1', role: 'implement', ticketKey: 'TICK-1', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/tnt', cwd: '/tnt', loop: 1, dispatchedAt: later(1) })
     const { runs } = await gateRunsFor({ repos: [tntRepo()] }, '/tnt', later(0), later(60), [row])
-    expect(runs.map((r) => [r.id, r.gate, r.share?.of, r.passed])).toEqual([['several-1/g#1', 'test', 2, null], ['several-1/g#2', 'guards', 2, true]])
+    expect(runs.map((r) => [r.id, r.gate, r.call?.of, r.passed])).toEqual([['several-1/g#1', 'test', 2, null], ['several-1/g#2', 'guards', 2, true]])
     // The whole suite in an auto run is seen, though a check follows it.
     expect(wastedRuns(runs).map((w) => [w.run.gate, w.reason])).toEqual([['test', 'whole-in-auto']])
+  })
+
+  it('Gate health joins a gate a wait loop polled to its own lock run, not to one from before its call', async () => {
+    new TranscriptBuilder('several-2', '/tnt')
+      .prompt(later(1), '/jimplement TICK-1 in a worktree')
+      .assistant(later(20), { tools: [{ id: 'g', name: 'Bash', input: { command: './tnt test-unit > a.log 2>&1 & ./tnt check > b.log 2>&1 &' } }] })
+      .result(later(20.02), 'g', '')
+      .assistant(later(20.1), { tools: [{ id: 'w', name: 'Bash', input: { command: 'until grep -q exit b.log; do sleep 5; done' } }] })
+      .result(later(30.1), 'w', '')
+      .write(join(dir, '-elsewhere'))
+    const row = sessionRow({ id: 'several-2', role: 'implement', ticketKey: 'TICK-1', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/tnt', cwd: '/tnt', loop: 1, dispatchedAt: later(1) })
+    const { runs } = await gateRunsFor({ repos: [tntRepo()] }, '/tnt', later(0), later(60), [row])
+    const lock = (pid: number, from: number, to: number) => ({ lock: 'verify', lockName: 'Verification', pid, command: 'check', dir: '/tnt', project: '', ticket: '', queuedAt: later(from), acquiredAt: later(from), endedAt: later(to), waitMs: 0, heldMs: (to - from) * 60_000 })
+    const [earlier, own] = [lock(1, 11, 14), lock(2, 20.02, 30)]
+    expect([...matchLockRuns(runs, [earlier, own])]).toEqual([['several-2/g#2', own]])
+    expect(matchLockRuns(runs, [earlier]).size).toBe(0)
   })
 
   it('keeps the required commands that run something, once each', () => {

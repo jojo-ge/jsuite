@@ -626,16 +626,16 @@ describe('verificationRunsOf', () => {
     const outcomes = (...args: Parameters<typeof several>) => several(...args).map((r) => r.passed)
 
     it('is one run per gate, each with its own rule, scope and command', () => {
-      expect(several(LINE).map((r) => [r.category, r.rule, r.runner, r.scope, r.command, r.share])).toEqual([
-        ['test', 'bin-test', 'bin/test-unit', 'whole', './tnt test-unit > a.log 2>&1', { n: 1, of: 2 }],
-        ['guards', 'guards', 'bin/check', 'whole', './tnt check --scoped > b.log 2>&1', { n: 2, of: 2 }],
+      expect(several(LINE).map((r) => [r.category, r.rule, r.runner, r.scope, r.command, r.call])).toEqual([
+        ['test', 'bin-test', 'bin/test-unit', 'whole', './tnt test-unit > a.log 2>&1', { at: T(10), wallMs: 90_000, n: 1, of: 2 }],
+        ['guards', 'guards', 'bin/check', 'whole', './tnt check --scoped > b.log 2>&1', { at: T(10), wallMs: 90_000, n: 2, of: 2 }],
       ])
       expect(several('./tnt test-be a/b.test.ts; ./tnt test-unit').map((r) => r.scope)).toEqual(['filtered', 'whole'])
       expect(several('sh -c "pnpm lint; pnpm typecheck"').map((r) => [r.category, r.command])).toEqual([['lint', 'pnpm lint'], ['typecheck', 'pnpm typecheck']])
       // Side by side, in groups or as jobs; a redirect's `&` cuts nothing.
       expect(several('(./tnt test-unit > a.log 2>&1) & ./tnt check &> b.log & wait').map((r) => r.command)).toEqual(['./tnt test-unit > a.log 2>&1', './tnt check &> b.log'])
       // One gate has its time to itself.
-      expect(several('./tnt check')[0]).not.toHaveProperty('share')
+      expect(several('./tnt check')[0]).not.toHaveProperty('call')
     })
 
     it("shares the call's time between them, to the millisecond and one after another", () => {
@@ -749,6 +749,38 @@ describe('verificationRunsOf', () => {
       expect(bg(line, false, '/private/tmp/tasks/g.output', 'unit 0\nCommand timed out after 2m 0.0s')).toEqual([['test', 60_000, true], ['guards', 60_000, null]])
       // One gate's log is that gate's.
       expect(bg(line, true, '/tmp/u.log', VITEST_OK)).toEqual([['test', 50_000, true], ['guards', 50_000, null]])
+    })
+
+    it("keeps the call's measured start and span on each, a wait loop on one of them included", () => {
+      const JOBS = './tnt test-unit > a.log 2>&1 & ./tnt check > b.log 2>&1 &'
+      const spansOf = (command: string, { background = false, notice = false }, ...loops: [from: number, to: number, log: string][]) => {
+        const b = new TranscriptBuilder('sv5')
+          .prompt(T(0), 'Implement TICK-7')
+          .assistant(T(10), { tools: [{ id: 'g', name: 'Bash', input: { command, run_in_background: background } }] })
+          .result(T(11), 'g', background ? launched('g') : '')
+        if (notice) b.notice(T(12), 'g', { status: 'completed', summary: 'Background command "x" completed (exit code 0)' })
+        for (const [i, [from, to, log]] of loops.entries())
+          b.assistant(T(from), { tools: [{ id: `w${i}`, name: 'Bash', input: { command: `until grep -q exit ${log}; do sleep 5; done` } }] }).result(T(to), `w${i}`, '')
+        const { runs } = runsOf(b)
+        expect(runs.map((r) => [r.call?.at, r.call?.n, r.call?.of])).toEqual([[T(10), 1, 2], [T(10), 2, 2]])
+        expect(runs[1]!.call!.wallMs).toBe(runs[0]!.call!.wallMs)
+        return [runs[0]!.call!.wallMs, ...runs.map((r) => r.wallMs)]
+      }
+      const spans = (background: boolean, ...loops: [from: number, to: number, log: string][]) => spansOf(JOBS, { background }, ...loops)
+      expect(spans(false)).toEqual([1000, 500, 500])
+      // To where the loop let go; the wait itself is the polled gate's.
+      expect(spans(false, [20, 620, 'b.log'])).toEqual([610_000, 500, 600_500])
+      expect(spans(false, [20, 120, 'a.log'], [130, 620, 'b.log'])).toEqual([610_000, 100_500, 490_500])
+      // One that never slept found the gate already over.
+      expect(spans(false, [3000, 3000.2, 'b.log'])).toEqual([1000, 500, 700])
+      // In the background with no notice, the gates share what the loop shows.
+      expect(spans(true)).toEqual([null, null, null])
+      expect(spans(true, [20, 620, 'b.log'])).toEqual([610_000, 305_000, 305_000])
+      // Its shell ended at once, and its jobs went on.
+      expect(spansOf(JOBS, { background: true, notice: true }, [20, 620, 'b.log'])).toEqual([610_000, 1000, 1000])
+      // A line that left nothing running was over before the loop, whatever that one waited for.
+      expect(spansOf(LINE, {}, [3000, 3600, 'b.log'])[0]).toBe(1000)
+      expect(spansOf(`${JOBS} wait`, {}, [3000, 3600, 'b.log'])[0]).toBe(1000)
     })
 
     it('counts the edits before the call, not before the share of it a gate is given', () => {

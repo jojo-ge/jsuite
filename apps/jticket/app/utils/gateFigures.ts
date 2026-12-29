@@ -11,6 +11,7 @@
 // run journal.
 //
 // Pure — tested in tests/gateFigures.test.ts.
+import type { CallSpan } from './analyticsTypes'
 import type { GateCause, GateCauseKind } from './gateCauses'
 import { durationStats } from './fleetLocks'
 import { GATES, gateFingerprint, noteEvent, type DerivedKind, type Gate, type GateIssue } from './gateIssues'
@@ -23,8 +24,8 @@ export interface GateRun {
   at: string
   endAt: string
   wallMs: number | null
-  /** The nth of the gates one call ran: `at`, `endAt` and `wallMs` are an even share of its time, not a measurement. */
-  share?: { n: number; of: number }
+  /** The nth of the gates one call ran, with the call's measured start and span: the run's own `at`, `endAt` and `wallMs` are an even share of it (with the wait loops on this gate), not a measurement. */
+  call?: CallSpan
   gate: Gate
   scope: 'whole' | 'filtered' | 'unknown'
   command: string
@@ -217,7 +218,7 @@ export function gateStats(runs: readonly GateRun[], sweeps: readonly SweepCheck[
     const mine = runs.filter((r) => r.gate === gate)
     const passed = mine.filter((r) => r.passed === true).length
     const failed = mine.filter((r) => r.passed === false).length
-    const durations = durationStats(mine.filter((r) => !r.share).map((r) => r.wallMs).filter((x): x is number => x !== null && x >= 0))
+    const durations = durationStats(mine.filter((r) => !r.call).map((r) => r.wallMs).filter((x): x is number => x !== null && x >= 0))
     const total = mine.reduce((n, r) => n + (r.wallMs ?? 0), 0)
     const tickets = new Set(mine.map((r) => r.ticketKey).filter(Boolean)).size
     const w = wasted.filter((x) => x.run.gate === gate)
@@ -334,23 +335,18 @@ const namesScript = (command: string, lockCommand: string) => {
  * of one call held a lock its share of the time can't say: any that the lock's
  * command names, at any time in the call. Returns run id → lock run.
  */
-export function matchLockRuns<R extends Pick<GateRun, 'id' | 'at' | 'endAt' | 'cwd'> & Partial<Pick<GateRun, 'share' | 'command'>>, L extends LockRunLike>(runs: readonly R[], locks: readonly L[]): Map<string, L> {
+export function matchLockRuns<R extends Pick<GateRun, 'id' | 'at' | 'endAt' | 'cwd'> & Partial<Pick<GateRun, 'call' | 'command'>>, L extends LockRunLike>(runs: readonly R[], locks: readonly L[]): Map<string, L> {
   const pairs: Array<{ run: R; lock: L; gap: number }> = []
   for (const run of runs) {
-    let a0 = Date.parse(run.at)
-    let a1 = Date.parse(run.endAt || run.at)
-    if (run.share) {
-      const each = a1 - a0
-      a0 -= (run.share.n - 1) * each
-      a1 = a0 + run.share.of * each
-    }
+    const a0 = Date.parse(run.call?.at ?? run.at)
+    const a1 = run.call ? a0 + (run.call.wallMs ?? 0) : Date.parse(run.endAt || run.at)
     if (!Number.isFinite(a0)) continue
     for (const lock of locks) {
       const b0 = Date.parse(lock.queuedAt)
       const b1 = Date.parse(lock.endedAt)
       if (!Number.isFinite(b0) || !Number.isFinite(b1)) continue
       if (!sameTree(run.cwd, lock.dir) || !overlaps(a0, a1 + LOCK_MATCH_SLACK_MS, b0, b1)) continue
-      if (run.share && !namesScript(run.command ?? '', lock.command)) continue
+      if (run.call && !namesScript(run.command ?? '', lock.command)) continue
       pairs.push({ run, lock, gap: Math.abs(b0 - a0) })
     }
   }
@@ -408,7 +404,7 @@ export function recentGateRuns(runs: readonly GateRun[], allLocks: readonly Lock
       outcome: r.passed === true ? 'passed' : r.passed === false ? 'failed' : 'unknown',
       failed: r.failed,
       wallMs: r.wallMs,
-      shared: !!r.share,
+      shared: !!r.call,
       lock: l ? { name: l.lockName, waitMs: l.waitMs, heldMs: l.heldMs } : null,
       note: '',
     }

@@ -163,7 +163,7 @@ export interface ConcurrencyView {
  */
 export function concurrencyView(runs: HeavyRun[], buckets = 120): ConcurrencyView {
   const iv = runs
-    .map((r) => ({ a: Date.parse(r.at), b: Date.parse(r.endAt), whole: r.scope === 'whole', ms: r.wallMs ?? 0, timed: !r.share }))
+    .map((r) => ({ a: Date.parse(r.at), b: Date.parse(r.endAt), whole: r.scope === 'whole', ms: r.wallMs ?? 0, timed: !r.call }))
     .filter((x) => Number.isFinite(x.a) && Number.isFinite(x.b) && x.b >= x.a)
   if (!iv.length) return { points: [], bucketMs: 0, peak: 0, inflation: { overlappedMs: null, aloneMs: null, overlapped: 0, alone: 0 }, overlapShare: null }
   const start = Math.min(...iv.map((x) => x.a))
