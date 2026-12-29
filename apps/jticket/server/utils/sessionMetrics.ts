@@ -8,7 +8,9 @@
 // or a millisecond count; everything inferred from command text is a
 // heuristic and named as one in the field's comment.
 import type { TranscriptSession, TranscriptSubagent, TranscriptToolCall, TranscriptUsage } from './transcripts'
-import { compileRules, shellSegments, shellWords, unquote, verificationRunsOf, DEFAULT_VERIFICATION_RULES, VERIFICATION_CATEGORIES, type VerificationCategory, type VerificationRule, type VerificationRun } from './verification'
+import { lineWrites } from './shellLine'
+import { compileRules, verificationRunsOf, DEFAULT_VERIFICATION_RULES, type VerificationRun } from './verification'
+import { VERIFICATION_CATEGORIES, type VerificationCategory, type VerificationRule } from './verificationRules'
 import { priceUsage, type PriceTable } from './pricing'
 
 export interface CostLine {
@@ -164,11 +166,11 @@ function isWrite(call: TranscriptToolCall): boolean {
 
 /**
  * Whether a shell line writes a file outside scratch space: a redirect, tee,
- * cp or mv onto one, in-place sed, a patch, an inline script opening one to
- * write. A heredoc fed to a program (`python3 -`, `git commit -F -`) is a
- * write only when what it says writes. Variables the line itself sets are
- * followed (`S=/tmp/x; … > $S/out.log`), and so is a `cd` into scratch space;
- * a path that can't be told counts as the work's.
+ * cp or mv onto one, in-place sed (`lineWrites`), a patch, an inline script
+ * opening one to write. A heredoc fed to a program (`python3 -`, `git commit
+ * -F -`) is a write only when what it says writes. A variable or a `cd` of
+ * the line's own is followed into scratch space and back out; a path that
+ * can't be told counts as the work's.
  */
 export function bashWrites(command: string): boolean {
   if (PATCH_COMMAND.test(command)) return true
@@ -176,43 +178,7 @@ export function bashWrites(command: string): boolean {
     const path = /['"]([^'"]*)/.exec(written)?.[1] ?? ''
     if (!TEMP_PATH.test(path)) return true
   }
-  const vars = new Map<string, string>()
-  const expand = (word: string) => unquote(word).replace(/\$\{?([A-Za-z_]\w*)\}?/g, (all, name) => vars.get(name) ?? all)
-  let here = ''
-  const isWork = (word: string) => {
-    const path = expand(word)
-    return !TEMP_PATH.test(path) && !(TEMP_PATH.test(here) && /^[^/~$]/.test(path))
-  }
-  for (const segment of shellSegments(command)) {
-    const words = shellWords(segment)
-    for (const w of words[0] === 'export' ? words.slice(1) : words) {
-      const set = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(w)
-      if (!set) break
-      vars.set(set[1]!, expand(set[2]!))
-    }
-    if (words[0] === 'cd' && words[1]) here = expand(words[1])
-    const targets: string[] = []
-    let copies = false
-    for (let i = 0; i < words.length; i++) {
-      const w = words[i]!
-      // `> f`, `>>f`, `x>f`; not `2>f`, `2>&1`, `&>f`, `->`, `=>` or `>(…)`.
-      const redirect = /^(?:[^'"<>]*[^'"<>&\d=-])?>>?([^>&(].*)?$/.exec(w)
-      if (redirect) {
-        const to = redirect[1] ?? words[++i]
-        if (to) targets.push(to)
-      } else if (w === 'tee') {
-        while (words[i + 1]?.startsWith('-')) i++
-        if (words[i + 1]) targets.push(words[++i]!)
-      } else if ((w === 'cp' || w === 'mv') && words.length > i + 2) copies = true
-      else if (w === 'sed' && /^(?:-[a-zA-Z]*i|--in-place)/.test(words[i + 1] ?? '')) copies = true
-      // `sh -c "… > f"`: what it runs is the string.
-      else if (/^-[a-z]*c$/.test(w) && /^(?:ba|z|da)?sh$/.test(words[i - 1] ?? '') && words[i + 1] && bashWrites(unquote(words[i + 1]!))) return true
-    }
-    // cp, mv and `sed -i` write their last argument.
-    if (copies) targets.push(words.filter((w) => !/^\d?>/.test(w)).at(-1)!)
-    if (targets.some(isWork)) return true
-  }
-  return false
+  return lineWrites(command).some(({ path, by }) => by !== 'stream' && !TEMP_PATH.test(path))
 }
 
 function bashMatches(call: TranscriptToolCall, re: RegExp): boolean {

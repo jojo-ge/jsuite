@@ -19,7 +19,8 @@ import { loadSessions, type SessionRecord, type SessionRole } from './sessions'
 import { readSessionTranscript, type TranscriptSession } from './transcripts'
 import { metricsOf, sessionReport, sumCosts, type SessionCost, type SessionMetrics, type SessionReport, type SubagentMetrics, type VerificationSummary } from './sessionMetrics'
 import { loadPrices } from './pricing'
-import { DEFAULT_VERIFICATION_RULES, type VerificationRun, type VerificationRule } from './verification'
+import { DEFAULT_VERIFICATION_RULES, type VerificationRun } from './verification'
+import type { VerificationRule } from './verificationRules'
 import { assertCommandAllowed } from './sandbox'
 
 const pExecFile = promisify(execFile)

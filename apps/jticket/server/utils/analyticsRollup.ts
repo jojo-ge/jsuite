@@ -4,7 +4,8 @@
 // rows analytics.ts builds; the project tab and the global page are the same
 // rollup over a smaller or larger set of rows.
 import type { AnalyticsData, HeavyRun, JobRow, OrchestrationRow, TicketRow } from './analytics'
-import { VERIFICATION_CATEGORIES, focusCommand, type VerificationCategory } from './verification'
+import { focusCommand } from './verification'
+import { VERIFICATION_CATEGORIES, type VerificationCategory } from './verificationRules'
 
 export interface Summary {
   tickets: number

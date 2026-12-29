@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { TranscriptBuilder, T } from './fixtures/transcript'
 import { findTranscriptPath, parseTranscript, readTranscript, cwdSlug, RESULT_GAP } from '../server/utils/transcripts'
-import { classifyVerification, commandFamilies, compileRules, parseRunnerOutput, DEFAULT_VERIFICATION_RULES } from '../server/utils/verification'
+import { commandFamilies } from '../server/utils/shellLine'
+import { classifyVerification, compileRules, parseRunnerOutput, DEFAULT_VERIFICATION_RULES } from '../server/utils/verification'
 import { bashWrites, classifySubagent, concurrencyOf, metricsOf, sessionReport } from '../server/utils/sessionMetrics'
 import { DEFAULT_PRICES, priceFor, priceUsage } from '../server/utils/pricing'
 import { loadSessions, recordSession, saveSessions, sessionRow, sessionsForTicket } from '../server/utils/sessions'
@@ -893,6 +894,62 @@ describe('metricsOf', () => {
       'cd /tmp/probe && echo x > /repo/a.ts',
       'echo x > $OUT',
     ]) expect(bashWrites(c), c).toBe(true)
+  })
+
+  it('follows a cd and a variable into a group, a loop and a branch, and back out', () => {
+    for (const c of [
+      '(cd /tmp/x && pnpm test > out.log)',
+      '{ cd /tmp/x; pnpm test > out.log; }',
+      'for i in 1 2; do S=/tmp/x; pnpm test > $S/$i.log; done',
+      'while read f; do (cd /tmp/x && pnpm test $f | tee out-$f.log); done',
+      'if [ -d /tmp/x ]; then cd /tmp/x; pnpm test > out.log; fi',
+      'run() { cd /tmp/x; pnpm test > out.log 2>&1; }; run',
+      '(cd /repo && pnpm test) > /tmp/x/out.log 2>&1',
+      '(cd /tmp/x; f=$(ls a || ls b); echo $f > out.log)',
+      "cd /tmp/x && sh -c 'pnpm test > out.log'",
+      'pnpm test 2>&1 | (cd /tmp/x; cat > out.log)',
+      'cd /tmp/x && for n in 1 2; do (cd run-$n && pnpm test > out.log); done',
+    ]) expect(bashWrites(c), c).toBe(false)
+    for (const c of [
+      // What a group is sent to is opened where the line stood before it.
+      '(cd /tmp/x && pnpm test) > out.log',
+      '{ cd /tmp/x; pnpm test; } > out.log',
+      // A subshell's cd and variables end with it; so do a branch's and a function's, which may not have run.
+      '(cd /tmp/x && pnpm test > out.log); echo x > src/a.ts',
+      'S=src; (S=/tmp/x; pnpm test > $S/out.log); echo x > $S/a.ts',
+      'if [ -d /tmp/x ]; then cd /tmp/x; fi; echo x > src/a.ts',
+      'if [ -d /tmp/x ]; then cd /tmp/x; else echo x > src/a.ts; fi',
+      'run() { cd /tmp/x; pnpm test; }; echo x > src/a.ts',
+      '(cd /repo && echo x > src/a.ts)',
+      'cd /tmp/x && cd ../../repo && echo x > src/a.ts',
+      'cd /tmp/x; cd -; echo x > src/a.ts',
+      'cd /tmp/x; cd -P /repo; echo x > src/a.ts',
+      'cd /tmp/x; cd `git -C /r rev-parse --show-toplevel`; echo x > src/a.ts',
+      // Whatever a group is redirected from, it closes.
+      "(cd /tmp/x && python3 -) <<'EOF'\nprint(1)\nEOF\necho x > src/a.ts",
+      '(cd /tmp/x && cat) <<< "$Y"; echo x > src/a.ts',
+      '(cd /tmp/x && cat) < <(ls -a); echo x > src/a.ts',
+      // Piped or in the background, a group is a subshell; after `&&` it may not have run.
+      '{ cd /tmp/x && pnpm test; } 2>&1 | tail -5; echo x > src/a.ts',
+      'for d in a b; do cd /tmp/w/$d; pnpm test; done | tail -3; echo x > src/a.ts',
+      '{ cd /tmp/x && pnpm dev; } & echo x > src/a.ts',
+      '[ -d /tmp/x ] && { cd /tmp/x; git pull; }; echo x > src/a.ts',
+      // A container has directories of its own.
+      "cd /tmp/x && docker compose exec -T app sh -c 'echo x > src/a.ts'",
+      'for f in a b; do echo x > src/$f.ts; done',
+      'cp /tmp/a.ts src/a.ts > /dev/null',
+    ]) expect(bashWrites(c), c).toBe(true)
+  })
+
+  it('starts coding, and counts edits between runs, past test logs a group or loop writes in scratch space', () => {
+    const b = new TranscriptBuilder('m4').prompt(T(0), 'Implement TICK-7')
+    ;['(cd /tmp/x && pnpm test > out.log)', '{ cd /tmp/x; pnpm test > out.log; }', 'for i in 1 2; do S=/tmp/x; pnpm test > $S/$i.log; done', '(cd /tmp/x && pnpm test > out.log)'].forEach((command, i) => {
+      b.assistant(T(10 + i * 30), { tools: [{ id: `c${i}`, name: 'Bash', input: { command } }] }).result(T(30 + i * 30), `c${i}`, '')
+    })
+    b.assistant(T(200), { tools: [{ id: 'e1', name: 'Edit', input: { file_path: '/repo/src/a.ts', old_string: 'a', new_string: 'b' } }] }).result(T(201), 'e1', 'ok')
+    const m = metricsOf(parseTranscript(b.text(), { id: 'm4', path: '' }), opts)
+    expect(m).toMatchObject({ firstEditAt: T(200), edits: 1 })
+    expect(m.verification.runs.map((r) => r.editsBefore)).toEqual([0, 0, 0, 0])
   })
 
   it('flags an unknown model as unpriced rather than guessing', () => {

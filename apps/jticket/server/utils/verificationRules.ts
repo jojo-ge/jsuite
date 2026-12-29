@@ -1,7 +1,22 @@
-// Codebase-level verification rules: the shape Codebase settings saves and
-// the store coerces. Kept apart from verification.ts (pure matching) so the
-// store's import graph stays free of the transcript types.
-import { VERIFICATION_CATEGORIES, commandFamilies, type VerificationRule } from './verification'
+// A codebase's verification rules: their shape, and what Codebase settings
+// saves and the store coerces. Kept apart from verification.ts (the matching)
+// so the store's import graph stays free of the transcript reader.
+import { commandFamilies } from './shellLine'
+
+export type VerificationCategory = 'test' | 'e2e' | 'lint' | 'typecheck' | 'guards' | 'build'
+export const VERIFICATION_CATEGORIES: VerificationCategory[] = ['test', 'e2e', 'lint', 'typecheck', 'guards', 'build']
+
+export interface VerificationRule {
+  id: string
+  category: VerificationCategory
+  /**
+   * A regex source matched (case-insensitive) against each command the line
+   * invokes (see `invocationsOf`), quoted strings and redirects blanked. A
+   * default rule must match at the program word (or its subcommand); a
+   * codebase's own rule may match anywhere in the invocation.
+   */
+  pattern: string
+}
 
 const MAX_RULES = 50
 const MAX_PATTERN = 400

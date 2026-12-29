@@ -11,8 +11,9 @@
 // A command is a run only when it INVOKES a runner: the compound line is cut
 // into segments (`&&`, `||`, `;`, `|`, `&`, newlines), each segment is reduced to
 // what it actually executes (shell keywords, env assignments, `sudo`/`timeout`
-// wrappers, `docker … exec <service>` and `sh -c "…"` peeled off), and a rule
-// has to match there — at the program word, not somewhere in its arguments.
+// wrappers, `docker … exec <service>` and `sh -c "…"` peeled off:
+// shellLine.ts, which cuts and peels a line for every reader), and a rule has
+// to match there — at the program word, not somewhere in its arguments.
 // A runner's name in a commit message, a `jt set … resolution=` text, a log
 // file handed to cat/perl/wc, or a script made executable with chmod is not a
 // run, and neither is a `git commit`, whatever its hook printed. A loop that
@@ -40,21 +41,8 @@
 // heuristic over command text — reported as such, never as fact.
 import { RESULT_GAP, type TranscriptToolCall } from './transcripts'
 import { gateCausesOf, type GateCause } from '../../app/utils/gateCauses'
-
-export type VerificationCategory = 'test' | 'e2e' | 'lint' | 'typecheck' | 'guards' | 'build'
-export const VERIFICATION_CATEGORIES: VerificationCategory[] = ['test', 'e2e', 'lint', 'typecheck', 'guards', 'build']
-
-export interface VerificationRule {
-  id: string
-  category: VerificationCategory
-  /**
-   * A regex source matched (case-insensitive) against each command the line
-   * invokes (see `invocationsOf`), quoted strings and redirects blanked. A
-   * default rule must match at the program word (or its subcommand); a
-   * codebase's own rule may match anywhere in the invocation.
-   */
-  pattern: string
-}
+import { INTERPRETERS, OPENS_FUNCTION, OPENS_GROUP, REDIRECT, commandInvocations, filesWritten, invocationsOf, peelSegment, shellSegments, shellString, shellWords, splitShell, unquote, type Invocation, type ShellPart } from './shellLine'
+import type { VerificationCategory, VerificationRule } from './verificationRules'
 
 export type VerificationScope = 'whole' | 'filtered' | 'unknown'
 
@@ -124,9 +112,6 @@ export const DEFAULT_VERIFICATION_RULES: VerificationRule[] = [
 
 const FILTER_FLAGS = /(^|\s)(-t|-g|-k|--testNamePattern|--grep|--changed|--related|--only|--filter|--spec|--file|--light)(\s|=|$)/
 const PATH_ARG = /(^|\s)(\.\/|\/)?[\w@./-]+\.(test|spec)\.[cm]?[jt]sx?(\s|$)|(^|\s)(\.\/)?[\w./-]*(tests?|__tests__|spec)\/[\w./-]+(\s|$)|(^|\s)(\.\/)?[\w./-]*test_[\w]+\.py(\s|$)/
-/** An interpreter whose next argument is the script it runs — part of the verb, not a target. */
-const INTERPRETERS = /^(node|tsx|ts-node|bun|deno|python3?|bash|sh|zsh)$/
-
 /**
  * Whether a command names what it runs on: a positional path after the verb
  * (`bin/test-fe.ts layers/ui/components/`, `pnpm vitest run src/cart/`) or a
@@ -188,248 +173,7 @@ export function compileRules(rules: VerificationRule[]): CompiledRule[] {
   return out
 }
 
-// ── What a shell line invokes ───────────────────────────────────────────────
-
-/** One command a shell line executes, reduced to the program and its arguments. */
-export interface Invocation {
-  /** The top-level segment it came from, as typed. */
-  segment: string
-  /** The program and its arguments, as typed (wrappers, keywords and env assignments peeled off). */
-  text: string
-  /** `text` with quoted strings emptied and redirects dropped — what rules are matched against. */
-  blank: string
-  /** How far into `blank` the program word reaches (launcher prefix, program, a bare subcommand): a default rule must match before this. */
-  head: number
-  /** The script a runner wrapper hands over to, with its arguments (`./tnt test-be a.ts` → `bin/test-be a.ts`), quotes emptied; '' when it isn't one. */
-  script: string
-  /** The command without its arguments, however it was launched (`commandFamilies`); '' for inline code. */
-  family: string
-}
-
-/** Commands that read, move or report on things — never a verification run, whatever their arguments name. */
-const DATA_COMMANDS = new Set([
-  'cat', 'bat', 'less', 'more', 'head', 'tail', 'wc', 'nl', 'tee', 'sort', 'uniq', 'cut', 'tr', 'paste', 'column', 'rev', 'xxd', 'od', 'strings',
-  'grep', 'egrep', 'fgrep', 'rg', 'ugrep', 'ag', 'ack', 'sed', 'awk', 'gawk', 'perl', 'jq', 'yq', 'diff', 'cmp', 'comm',
-  'echo', 'printf', 'ls', 'find', 'fd', 'tree', 'stat', 'file', 'du', 'df', 'which', 'type', 'whereis', 'readlink', 'realpath', 'basename', 'dirname',
-  'cp', 'mv', 'rm', 'mkdir', 'rmdir', 'touch', 'ln', 'chmod', 'chown', 'tar', 'zip', 'unzip', 'gzip', 'gunzip',
-  'cd', 'pushd', 'popd', 'export', 'unset', 'set', 'alias', 'source', '.', 'read', 'shift', 'local', 'declare', 'let', 'trap', 'true', 'false', 'test', '[', '[[', ':', 'return', 'exit', 'break', 'continue', 'done', 'fi', 'esac',
-  'sleep', 'wait', 'kill', 'pkill', 'pgrep', 'ps', 'lsof', 'top', 'date', 'open', 'pbcopy', 'pbpaste', 'curl', 'wget', 'ssh', 'scp', 'rsync',
-  'git', 'gh', 'jt', 'herdr', 'code',
-])
-const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', '{', '(', 'case'])
-/** `sudo x`, `nohup x`, … — the program is what follows (and its own flags). */
-const WRAPPERS = new Set(['sudo', 'nohup', 'command', 'exec', 'nice', 'caffeinate', 'env', 'stdbuf', 'unbuffer', 'time'])
-/** The wrappers' flags whose value is the next word (`env -u VAR`, `nice -n 10`). */
-const WRAPPER_VALUE_FLAGS: Record<string, RegExp> = { env: /^(?:-[uC]|--unset|--chdir)$/, nice: /^(?:-n|--adjustment)$/, sudo: /^(?:-[ugC]|--user|--group)$/, caffeinate: /^-[tw]$/, stdbuf: /^-[ioe]$/ }
-/** `name()`, opening a function's body. */
-const FUNCTION_NAME = /^[A-Za-z_][\w-]*\(\)$/
-const TIMEOUTS = new Set(['timeout', 'gtimeout'])
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash'])
-const CONTAINERS = new Set(['docker', 'podman', 'docker-compose', 'nerdctl'])
-const CONTAINER_VALUE_FLAGS = new Set(['-e', '--env', '--env-file', '-u', '--user', '-w', '--workdir', '--index', '--name', '-v', '--volume', '-p', '--publish', '--network', '--entrypoint'])
-/** Programs that run another: the runner is the first word after them that isn't theirs. */
-const LAUNCHERS = new Set(['pnpm', 'npm', 'yarn', 'bun', 'bunx', 'npx', 'pnpx', 'node', 'deno', 'tsx', 'python', 'python3', 'uv', 'poetry', 'pipx', 'make', 'just', 'cargo', 'go', 'bundle', 'rake', 'turbo', 'nx', 'dotenv', 'cross-env'])
-const LAUNCHER_WORDS = new Set(['exec', 'run', 'dlx', 'x', '--'])
-const LAUNCHER_VALUE_FLAGS = new Set(['--filter', '-F', '-C', '--dir', '--prefix', '--workspace', '--cwd', '--project'])
-const PACKAGE_MANAGERS = new Set(['pnpm', 'npm', 'yarn', 'bun'])
-const PACKAGE_CHORES = new Set([
-  'view', 'info', 'show', 'ls', 'list', 'll', 'why', 'outdated', 'install', 'i', 'ci', 'add', 'remove', 'rm', 'uninstall', 'un', 'update', 'up', 'upgrade', 'dedupe', 'prune',
-  'config', 'cache', 'store', 'link', 'unlink', 'pack', 'publish', 'init', 'create', 'audit', 'rebuild', 'import', 'fetch', 'bin', 'root', 'prefix', 'help', 'login', 'logout', 'whoami', 'pm', 'patch', 'patch-commit', 'approve-builds', 'self-update', 'setup', 'env',
-])
-const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/
-const REDIRECT = /^(?:\d*|&)(?:>>?|<)/
-const MAX_NESTING = 3
-
-/** Split on whitespace outside quotes; tokens keep their quotes. */
-export function shellWords(text: string): string[] {
-  const out: string[] = []
-  let cur = ''
-  let q: '"' | "'" | '' = ''
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!
-    if (q) {
-      cur += ch
-      if (ch === '\\' && q === '"') cur += text[++i] ?? ''
-      else if (ch === q) q = ''
-    } else if (ch === '"' || ch === "'") {
-      q = ch
-      cur += ch
-    } else if (ch === '\\') {
-      cur += ch + (text[++i] ?? '')
-    } else if (/\s/.test(ch)) {
-      if (cur) out.push(cur)
-      cur = ''
-    } else cur += ch
-  }
-  if (cur) out.push(cur)
-  return out
-}
-
-const blankQuotes = (token: string) => token.replace(/"(?:[^"\\]|\\.)*"?/g, '""').replace(/'[^']*'?/g, "''")
-export const unquote = (token: string) => {
-  const m = /^(["'])([\s\S]*)\1$/.exec(token)
-  if (!m) return token
-  return m[1] === '"' ? m[2]!.replace(/\\(["\\$`])/g, '$1') : m[2]!
-}
-
-/**
- * What one segment of a shell line executes. Usually one invocation; a
- * `sh -c "a && b"` (bare, or behind `docker … exec <service>`) gives one per
- * command inside it; a segment that only moves data around (cat, grep, jq,
- * git, jt, a `[ … ]` test, a bare assignment) gives none.
- */
-export function invocationsOf(segment: string, top = segment, depth = 0): Invocation[] {
-  const toks = shellWords(segment)
-  for (;;) {
-    let t = toks[0]
-    // `for f in a b`: the loop's list; what it runs is in the segments after it.
-    if (t === undefined || t === 'for') return []
-    // `(cd x`, `{ cmd` — a group opener stuck to its first word.
-    if (t.length > 1 && (t[0] === '(' || t[0] === '{') && t[1] !== '(') {
-      toks[0] = t = t.slice(1)
-    }
-    // `f=$(ls a || ls b)` is cut at the `||` inside it: what this segment runs is the substitution's command.
-    const sub = /^(?:[A-Za-z_][A-Za-z0-9_]*=)?\$\((.*)$/.exec(t)
-    if (sub && !t.endsWith(')')) {
-      if (sub[1]) toks[0] = sub[1]
-      else toks.shift()
-      continue
-    }
-    if (SHELL_KEYWORDS.has(t) || ENV_ASSIGN.test(t) || FUNCTION_NAME.test(t)) {
-      toks.shift()
-      continue
-    }
-    if (WRAPPERS.has(t)) {
-      toks.shift()
-      while (toks[0]?.startsWith('-')) {
-        const flag = toks.shift()!
-        if (WRAPPER_VALUE_FLAGS[t]?.test(flag)) toks.shift()
-      }
-      continue
-    }
-    if (TIMEOUTS.has(t)) {
-      toks.shift()
-      while (toks[0]?.startsWith('-')) {
-        // `-s KILL`, `-k 5s` carry a value; `--signal=KILL`, `--foreground` don't.
-        const flag = toks.shift()!
-        if (/^-[sk]$/.test(flag)) toks.shift()
-      }
-      toks.shift() // the duration
-      continue
-    }
-    break
-  }
-
-  const first = toks[0]!
-  // `docker compose … exec -T app <cmd>`, `docker exec $C <cmd>`, `$DC exec app <cmd>`: the command runs inside.
-  const containerish = CONTAINERS.has(first) || /^"?\$\{?=?[A-Za-z_]/.test(first)
-  if (containerish) {
-    const at = toks.findIndex((t, i) => i > 0 && (t === 'exec' || t === 'run'))
-    if (at > 0) {
-      let i = at + 1
-      while (i < toks.length && toks[i]!.startsWith('-')) i += CONTAINER_VALUE_FLAGS.has(toks[i]!) ? 2 : 1
-      i++ // the service / container / image
-      const inner = toks.slice(i).join(' ')
-      return inner && depth < MAX_NESTING ? invocationsOf(inner, top, depth + 1) : []
-    }
-    // `docker compose ps`, `docker logs`, `docker compose up -d` — housekeeping.
-    if (CONTAINERS.has(first)) return []
-  }
-  // `sh -c "…"`, `bash -lc '…'`: what runs is the string. `bash script.sh` runs the script.
-  if (SHELLS.has(first)) {
-    const c = toks.findIndex((t, i) => i > 0 && /^-[a-z]*c$/.test(t))
-    if (c > 0 && toks[c + 1] !== undefined) {
-      if (depth >= MAX_NESTING) return []
-      return shellSegments(unquote(toks[c + 1]!)).flatMap((seg) => invocationsOf(seg, top, depth + 1))
-    }
-    toks.shift()
-    while (toks[0]?.startsWith('-')) toks.shift()
-    if (!toks.length) return []
-  }
-
-  // Redirects are plumbing, and a trailing `&` / `)` is punctuation.
-  const args: string[] = []
-  for (let i = 0; i < toks.length; i++) {
-    const t = toks[i]!
-    if (REDIRECT.test(t)) {
-      if (/^(?:\d*|&)(?:>>?|<)$/.test(t)) i++ // a bare operator: its target is the next word
-      continue
-    }
-    if (t === '&' || t === ')' || t === '}') continue
-    // `(cd x && pnpm test)`: the group's closer sticks to the last word.
-    args.push(/^[^('"`]+\)+$/.test(t) ? t.replace(/\)+$/, '') : t)
-  }
-  if (!args.length) return []
-
-  // The launcher prefix (`pnpm --filter x exec`, `python -m`), then the program.
-  let p = 0
-  if (LAUNCHERS.has(args[0]!)) {
-    p = 1
-    while (p < args.length) {
-      const t = args[p]!
-      if (LAUNCHER_VALUE_FLAGS.has(t)) p += 2
-      // `npx tsx a.mts`: an interpreter behind a launcher is one more of them.
-      else if (t.startsWith('-') || LAUNCHER_WORDS.has(t) || INTERPRETERS.test(t)) p++
-      else break
-    }
-    // `npm view vitest version`, `pnpm install`, `pnpm why eslint`: the package manager's own business.
-    if (PACKAGE_MANAGERS.has(args[0]!) && PACKAGE_CHORES.has(args[p] ?? '')) return []
-  } else if (!args[0]!.includes('/') && DATA_COMMANDS.has(args[0]!)) {
-    return []
-  }
-  // The head reaches through the program word — and a bare subcommand after it (`nuxt typecheck`, `tnt verification-sweep`).
-  const blanks = args.map(blankQuotes)
-  let last = Math.min(p, blanks.length - 1)
-  if (last + 1 < blanks.length && /^[A-Za-z][\w:-]*$/.test(blanks[last + 1]!)) last++
-  const head = blanks.slice(0, last + 1).join(' ').length
-  const name = wrappedScript(args, p)
-  const script = name ? [name, ...blanks.slice(p + 2)].join(' ') : ''
-  return [{ segment: top, text: args.join(' '), blank: blanks.join(' '), head, script, family: name || familyOf(args, p) }]
-}
-
-/** Runner wrappers called by their bare name; any extensionless `./<word>` is read as one too. */
-const RUNNER_WRAPPERS = /^(?:.*\/)?(?:tnt|jsuite)$/
-
-/** `./tnt check` runs `bin/check.ts`: the script a wrapper's first argument names, or ''. */
-function wrappedScript(args: string[], p: number): string {
-  const program = unquote(args[p] ?? '')
-  const name = args[p + 1] ?? ''
-  if (!/^\.\/[\w-]+$/.test(program) && !RUNNER_WRAPPERS.test(program)) return ''
-  return /^[A-Za-z][\w-]*$/.test(name) ? `bin/${name}` : ''
-}
-
-/** Runners whose next word is what they run on, not a subcommand worth telling apart (`vitest run`, `eslint src`). */
-const ARG_RUNNERS = new Set(['vitest', 'jest', 'pytest', 'eslint', 'prettier', 'tsc', 'vue-tsc', 'mypy', 'pyright'])
-const BARE_WORD = /^[A-Za-z][\w:-]*$/
-
-/** A command's family: its program, with the subcommand or launcher that makes it what it is, and none of its arguments. */
-function familyOf(args: string[], p: number): string {
-  const raw = args[p]
-  // `python3 -c "…"`, `node -`: inline code is not one command run again.
-  if (raw === undefined || /\s|^\$[@*\d]/.test(unquote(raw))) return ''
-  const program = unquote(raw).replace(/^\.\//, '').replace(/^.*node_modules\/\.bin\//, '')
-  const own = /(?:^|\/)(bin\/[\w.-]+)$/.exec(program)?.[1]
-  if (own) return own.replace(/\.(?:[cm]?[jt]s|sh|py|rb)$/, '')
-  if (program.includes('/') || ARG_RUNNERS.has(program)) return program
-  const launched = p > 0 && !/^(?:npx|pnpx|bunx)$/.test(args[0]!) && !args.slice(1, p).some((t) => /^(?:exec|dlx|x|-m)$/.test(t))
-  if (launched) return `${args[0]} ${program}`
-  const sub = args[p + 1] ?? ''
-  return BARE_WORD.test(sub) ? `${program} ${sub}` : program
-}
-
-/** Every command a (compound) shell line invokes, in order. */
-export function commandInvocations(command: string): Invocation[] {
-  return shellSegments(command).flatMap((seg) => invocationsOf(seg))
-}
-
-/**
- * The families of the commands a line runs, each once: `cd x && ./tnt test-be
- * a.test.ts | tail` and `bin/test-be.ts --only b` are both `bin/test-be`. []
- * for a line that only reads or moves things (cat, git, jt).
- */
-export function commandFamilies(command: string): string[] {
-  return [...new Set(commandInvocations(command).map((i) => i.family).filter(Boolean))]
-}
+// ── The gates a line runs ───────────────────────────────────────────────────
 
 /** Does the rule fire on this invocation — at its program word for a default rule, anywhere for a codebase's own. */
 function invokes(c: CompiledRule, inv: Invocation): boolean {
@@ -558,6 +302,9 @@ interface EchoedExit {
   exits: Exit[]
 }
 
+/** A lead whose command is asked, not run for its exit. */
+const CONDITION = /^(?:if|elif|while|until|!|case)$/
+
 /** Commands whose own failure isn't a reason for a chain's red exit. */
 const QUIET_COMMANDS = new Set(['cd', 'echo', 'printf', 'export', 'source', '.', 'mkdir', 'true', ':', 'sleep'])
 
@@ -589,23 +336,23 @@ function traceExits(parts: ShellPart[], gates: Gate[]): { echoed: EchoedExit[]; 
     const mine = gates.flatMap((g, i) => (g.part === part ? [i] : []))
     const chained = prev === '&&' || prev === '||'
     // `(cmd`, `{ cmd`, `do cmd` … `cmd)`: the group is not the command's.
-    const opened = /^(?:(?:do|then|else)\s+|[\w-]+\s*\(\)\s*(?=\{)|[{(]\s*)+/.exec(text)?.[0] ?? ''
-    const closed = /(?:\s*\)|(?:^|\s+)\}(?:\s*\d*>.*)?)+$/.exec(text.slice(opened.length))?.[0] ?? ''
-    const words = shellWords(text.slice(opened.length, text.length - closed.length))
-    const opens = opened.replace(/\(\)/g, '').replace(/[^{(]/g, '').length
-    const closes = closed.replace(/>.*/, '').replace(/[^})]/g, '').length
-    for (let i = closes; i < opens; i++) groups.push(chained || /\(\)/.test(opened))
+    const { leads, text: ran, closes } = peelSegment(text)
+    const words = shellWords(ran)
+    const opens = leads.filter((l) => OPENS_GROUP.test(l)).length
+    for (let i = closes.length; i < opens; i++) groups.push(chained || leads.some((l) => OPENS_FUNCTION.test(l)))
 
     if (/^(?:local|export|declare|typeset)$/.test(words[0] ?? '')) words.shift()
     const first = words[0] ?? ''
     const sets = words.map((w) => /^([A-Za-z_]\w*)=(.*)$/.exec(w))
     let own: Exit = QUIET_COMMANDS.has(first) ? NO_GATE : UNKNOWN_EXIT
-    if (mine.length) {
-      // A gate that is a condition doesn't hand its exit on.
-      own = /^(?:if|elif|while|until|!)$/.test(first) ? UNKNOWN_EXIT : exitInside(words, gates, mine)
+    if (leads.some((l) => CONDITION.test(l))) {
+      // A command that is a condition doesn't hand its exit on.
+      own = UNKNOWN_EXIT
+    } else if (mine.length) {
+      own = exitInside(words, gates, mine)
     } else if (!first) {
-      // Only a group's closer: its exit is that of what it closes.
-      own = status
+      // Only a group's closer: its exit is that of what it closes. A `do` or `then` alone has none.
+      if (closes.length) own = status
     } else if (sets.every(Boolean)) {
       for (const [, name, value] of sets as RegExpExecArray[]) {
         // `a || rc=$?` sets it only when `a` failed.
@@ -636,7 +383,7 @@ function traceExits(parts: ShellPart[], gates: Gate[]): { echoed: EchoedExit[]; 
       // `gate || exit 1` hands the gate's exit on, red or green.
       const handsOn = prev === '||' && first === 'exit' && /^[1-9]\d*$/.test(words[1] ?? '')
       let held = handsOn ? status : prev === '||' ? UNKNOWN_EXIT : { gates: [...base.gates, ...own.gates], clean: base.clean && own.clean }
-      for (let i = opens; i < closes; i++) if (groups.pop()) held = UNKNOWN_EXIT
+      for (let i = opens; i < closes.length; i++) if (groups.pop()) held = UNKNOWN_EXIT
       if (then === '&') job = held
       status = then === '&' ? NO_GATE : held
     }
@@ -647,10 +394,9 @@ function traceExits(parts: ShellPart[], gates: Gate[]): { echoed: EchoedExit[]; 
 
 /** Whose exit a command that runs gates has: its one gate's, or for `sh -c "…"` that of the string's last command. */
 function exitInside(words: string[], gates: Gate[], mine: number[]): Exit {
-  const shell = words.findIndex((w) => SHELLS.has(w))
-  const flag = shell < 0 ? -1 : words.findIndex((w, i) => i > shell && /^-[a-z]*c$/.test(w))
-  if (flag < 0 || words[flag + 1] === undefined) return mine.length === 1 ? { gates: mine, clean: true } : UNKNOWN_EXIT
-  const inner = splitShell(unquote(words[flag + 1]!))
+  const string = shellString(words)
+  if (string === null) return mine.length === 1 ? { gates: mine, clean: true } : UNKNOWN_EXIT
+  const inner = splitShell(string)
   const { last } = traceExits(inner, mine.map((i) => ({ ...gates[i]!, part: inner.findIndex((p) => invocationsOf(p.text).some((x) => x.text === gates[i]!.inv.text)) })))
   return { ...last, gates: last.gates.map((i) => mine[i]!) }
 }
@@ -803,7 +549,7 @@ function takeCauses(runs: VerificationRun[], output: string) {
 }
 
 /** Commands that name a file without printing it. */
-const SILENT_READERS = /^(?:(?:do|then|else)\s+|[{(]\s*)*(?:echo|printf|tee|rm|touch|until|while|if|!|\[|test)(?:\s|$)|\bgrep\s+(?:-\w+\s+)*-\w*[qc]/
+const SILENT_READERS = /^(?:echo|printf|tee|rm|touch|\[|test)(?:\s|$)|\bgrep\s+(?:-\w+\s+)*-\w*[qc]/
 
 /**
  * Which gates' output a line prints, in order, by index: each gate that
@@ -815,7 +561,8 @@ function printedBy(parts: ShellPart[], gates: Gate[], files: string[][]): number
   return parts.flatMap(({ text, then }, part) => {
     const mine = gates.flatMap((g, i) => (g.part === part ? [i] : []))
     if (mine.length) return mine.filter(() => !shellWords(text).some((w) => /^[1&]?>>?(?!&)/.test(w)) && !(then === '|' && /^tee\s[^|]*>/.test(parts[part + 1]?.text ?? '')))
-    if (SILENT_READERS.test(text)) return []
+    const { leads, text: ran } = peelSegment(text)
+    if (leads.some((l) => CONDITION.test(l)) || SILENT_READERS.test(ran)) return []
     const written = new Set(outputFiles([text]))
     return shellWords(text).map((w) => baseName(unquote(w)).replace(/\)+$/, '')).filter((w) => !written.has(w)).flatMap((w) => files.flatMap((fs, i) => (fs.includes(w) ? [i] : [])))
   })
@@ -854,24 +601,9 @@ const SLEPT_MS = 1000
 const LOG_WORD = /^[\w@./~$-]*[\w-]\.(?:log|out|txt|output)$/
 const baseName = (p: string) => p.replace(/^.*\//, '')
 
-/** The files shell segments write their output to: redirects and `tee`s. */
-function outputFiles(segments: string[]): string[] {
-  const out: string[] = []
-  for (const seg of segments) {
-    const words = shellWords(seg).map(unquote)
-    for (let i = 0; i < words.length; i++) {
-      const w = words[i]!
-      const glued = /^(?:\d*|&)>>?(.+)$/.exec(w)
-      if (glued && !glued[1]!.startsWith('&')) out.push(glued[1]!)
-      else if (/^(?:\d*|&)>>?$/.test(w) && words[i + 1]) out.push(words[++i]!)
-      else if (w === 'tee') {
-        while (words[i + 1]?.startsWith('-')) i++
-        if (words[i + 1]) out.push(words[++i]!)
-      }
-    }
-  }
-  return out.filter((f) => f && f !== '/dev/null').map((f) => baseName(f).replace(/\)+$/, ''))
-}
+/** The files shell segments write their output to, by name: redirects and `tee`s. */
+const outputFiles = (segments: string[]): string[] =>
+  segments.flatMap(filesWritten).filter((w) => w.by !== 'file' && w.path !== '/dev/null').map((w) => baseName(w.path))
 
 /** The files each gate of a line writes: for one of several, its own part's and the pipeline's it feeds. */
 function filesOf(parts: ShellPart[], gates: Gate[]): string[][] {
@@ -1110,56 +842,6 @@ function runnerFromCommand(verb: string): string {
   return script ? script[1]! : ''
 }
 
-/** Split a shell line at `&&`, `||`, `;`, `|`, `&` and newlines outside quotes, leaving comments out (a `;` inside a sed script or a `-c "…"` string stays put). */
-export function shellSegments(command: string): string[] {
-  return splitShell(command).map((p) => p.text)
-}
-
-/** A segment, with the operator that follows it ('' after the last). */
-interface ShellPart {
-  text: string
-  then: string
-}
-
-function splitShell(command: string): ShellPart[] {
-  // Heredoc bodies are data, not commands: cut each one (from its `<<WORD`
-  // line's end to the terminator line) and join backslash-newline continuations.
-  command = command
-    .replace(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, (m) => m.slice(0, m.indexOf('\n')))
-    .replace(/\\\r?\n/g, ' ')
-  const out: ShellPart[] = []
-  let cur = ''
-  let q: '"' | "'" | '' = ''
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i]!
-    if (q) {
-      cur += ch
-      if (ch === '\\' && q === '"') cur += command[++i] ?? ''
-      else if (ch === q) q = ''
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      q = ch
-      cur += ch
-    } else if (ch === '\\') {
-      cur += ch + (command[++i] ?? '')
-    } else if (ch === '#' && /^$|\s$/.test(cur)) {
-      // A comment, to the end of its line: no command, and an apostrophe in it opens no string.
-      while (i + 1 < command.length && command[i + 1] !== '\n') i++
-    } else if ((ch === '&' || ch === '|') && command[i + 1] === ch) {
-      out.push({ text: cur, then: ch + ch })
-      cur = ''
-      i++
-      // A `&` alone sends what is before it to the background; in `2>&1`, `&>f` and `<&3` it is the redirect's.
-    } else if (ch === ';' || ch === '|' || ch === '\n' || (ch === '&' && !/[<>]/.test(command[i - 1] ?? '') && command[i + 1] !== '>')) {
-      out.push({ text: cur, then: ch })
-      cur = ''
-    } else cur += ch
-  }
-  out.push({ text: cur, then: '' })
-  return out.map((p) => ({ ...p, text: p.text.replace(/\s+/g, ' ').trim() })).filter((p) => p.text)
-}
-
 /**
  * The part of a compound command that ran the verification: drop `cd …`,
  * VAR=… prefixes and housekeeping, and keep the first segment that names the
@@ -1168,9 +850,7 @@ function splitShell(command: string): ShellPart[] {
  */
 export function focusCommand(command: string, runner = ''): string {
   const segments = shellSegments(command)
-    .map((seg) => seg.replace(/^(?:(?:do|then|else|\{)\s+|\(+\s*)/, '').replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, '').trim())
-    // `cmd)`: the closer of a group that was opened before it.
-    .map((seg) => (seg.split(')').length > seg.split('(').length ? seg.replace(/\s*\)$/, '') : seg))
+    .map((seg) => peelSegment(peelSegment(seg).text.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, '')).text.trim())
     .filter((seg) => seg && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(seg) && !/^cd\s/.test(seg) && !/^(?:export|set|true|rm|mkdir|sleep|echo|cat|ls|tail|head|grep|sed|awk|wait|kill|pkill|test|\[)\b/.test(seg))
   if (!segments.length) return command.replace(/\s+/g, ' ').trim().slice(0, 120)
   const named = runner ? segments.find((seg) => new RegExp(`\\b${escapeRe(runner)}\\b`, 'i').test(seg)) : undefined

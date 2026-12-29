@@ -22,7 +22,7 @@
 // Pure (no Nuxt, no store): the server half is server/utils/gateIssues.ts.
 // Machine-local — never on the sync wire, not carried by an import.
 
-/** The gates — the verification categories (server/utils/verification.ts) by the same names. */
+/** The gates — the verification categories (server/utils/verificationRules.ts) by the same names. */
 export const GATES = ['test', 'e2e', 'lint', 'typecheck', 'guards', 'build'] as const
 export type Gate = (typeof GATES)[number]
 export const isGate = (v: unknown): v is Gate => (GATES as readonly unknown[]).includes(v)

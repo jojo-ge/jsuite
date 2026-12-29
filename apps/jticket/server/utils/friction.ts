@@ -12,7 +12,9 @@
 // matter: transcripts are deleted after a month, and a count without the error
 // text behind it can't be acted on. See tests/friction.test.ts.
 import type { TranscriptSession, TranscriptToolCall } from './transcripts'
-import { commandFamilies, compileRules, verificationRunsOf, DEFAULT_VERIFICATION_RULES, type VerificationRule } from './verification'
+import { commandFamilies } from './shellLine'
+import { compileRules, verificationRunsOf, DEFAULT_VERIFICATION_RULES } from './verification'
+import type { VerificationRule } from './verificationRules'
 
 /** Why a tool call failed — heuristic, from the result text. */
 export type ToolErrorClass =
