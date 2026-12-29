@@ -4,21 +4,20 @@
 // `docker info` as the case asks; the fake pnpm logs every call, and `pnpm dev
 // --port <p>` serves a page on that port, as `nuxt dev` would. git is real:
 // the slot is a real worktree.
-import { spawn, spawnSync } from 'node:child_process'
+import type { CommandResult } from './command-fixtures.js'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BASE_MAX, BASE_MIN, BLOCK_SIZE } from '../app.js'
 import { suiteTagVarFor } from '../docker.js'
 import { parseEnv } from '../env-text.js'
 import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
 import { SLOT_COMPOSE_FILE } from '../slot.js'
+import { claimBlock, fakeDevServer, killCommands, killDevServers, killGroup, listening, releaseBlocks, runCommand } from './command-fixtures.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
-const tsx = path.join(root, 'node_modules', '.bin', 'tsx')
 const scratch: string[] = []
 const pids: number[] = []
 
@@ -44,28 +43,10 @@ function git(cwd: string, ...args: string[]): string {
   return result.stdout.trim()
 }
 
-function listening(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = net.connect({ port, host: 'localhost' })
-    socket.once('connect', () => { socket.destroy(); resolve(true) })
-    socket.once('error', () => resolve(false))
-  })
-}
-
-/** A block base whose slot ports, every environment's, are free here. */
-async function freeBase(): Promise<number> {
-  for (let base = BASE_MAX - 300; base >= BASE_MIN; base -= BLOCK_SIZE) {
-    const ports = [10, 11, 12, 20, 21, 22].map(o => base + o)
-    if (!(await Promise.all(ports.map(listening))).some(Boolean))
-      return base
-  }
-  throw new Error('No block base is free on this machine.')
-}
-
 async function repoWith({ os: dockerOs = 'OrbStack', psLines = [] as string[] } = {}): Promise<Repo> {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'slot-command-')))
   scratch.push(dir)
-  const base = await freeBase()
+  const base = await claimBlock()
   fs.cpSync(path.join(root, 'bin'), path.join(dir, 'bin'), { recursive: true, filter: src => !src.includes('__tests__') })
   for (const f of ['package.json', COMPOSE_FILE, SLOT_COMPOSE_FILE, CADDYFILE, '.env.example', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'])
     fs.copyFileSync(path.join(root, f), path.join(dir, f))
@@ -97,7 +78,7 @@ async function repoWith({ os: dockerOs = 'OrbStack', psLines = [] as string[] } 
     '#!/bin/sh',
     `echo "$* (in $(pwd))" >> '${pnpm}'`,
     'if [ "$1" = dev ]; then',
-    `  exec node -e "require('http').createServer((q, s) => s.end(process.env.NUXT_DATABASE_URL + ' ' + process.env.NUXT_APP_URL)).listen(Number(process.argv[1]))" "$3"`,
+    `  exec node -e "${fakeDevServer()}" "$3"`,
     'fi',
     'exit 0',
   ].join('\n'))
@@ -106,18 +87,15 @@ async function repoWith({ os: dockerOs = 'OrbStack', psLines = [] as string[] } 
   return { dir, base, docker, pnpm, fakes }
 }
 
-function slot(repo: Repo, args: string[], { cwd = repo.dir } = {}): Promise<{ status: number | null, stdout: string, stderr: string }> {
-  return new Promise((resolve) => {
-    const child = spawn(tsx, [path.join(cwd, 'bin', 'slot.ts'), ...args], {
-      cwd,
-      env: childEnv({ PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` }),
-    })
-    let stdout = ''
-    let stderr = ''
-    child.stdout.on('data', (d) => { stdout += d })
-    child.stderr.on('data', (d) => { stderr += d })
-    child.stdin.end()
-    child.on('close', status => resolve({ status, stdout, stderr }))
+function slot(repo: Repo, args: string[], { cwd = repo.dir } = {}): Promise<CommandResult> {
+  return bin(repo, 'slot', args, cwd)
+}
+
+/** Runs `bin/<script>.ts` of the checkout `cwd`, from `cwd`. */
+function bin(repo: Repo, script: string, args: string[], cwd: string): Promise<CommandResult> {
+  return runCommand(path.join(cwd, 'bin', `${script}.ts`), args, {
+    cwd,
+    env: childEnv({ PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` }),
   })
 }
 
@@ -138,13 +116,16 @@ async function page(port: number): Promise<string> {
   return (await fetch(`http://localhost:${port}`)).text()
 }
 
-afterEach(() => {
-  for (const pid of pids.splice(0)) {
-    try { process.kill(-pid, 'SIGKILL') }
-    catch {}
-  }
-  for (const dir of scratch.splice(0))
+afterEach(async () => {
+  await killCommands()
+  for (const pid of pids.splice(0))
+    killGroup(pid)
+  for (const dir of scratch.splice(0)) {
+    // Before the folder goes: a case cut short started one it never read the pid of.
+    killDevServers(dir)
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+  await releaseBlocks()
 })
 
 /** Slot 1, made with `create`, its dev server's pid kept for the clean-up. */
@@ -283,12 +264,7 @@ describe('the dev server and the stack', () => {
     const repo = await repoWith()
     const dir = await created(repo, ['1', '--no-seed'])
     fs.rmSync(repo.docker)
-    const result = await new Promise<{ status: number | null, stderr: string }>((resolve) => {
-      const child = spawn(tsx, [path.join(dir, 'bin', 'nuke.ts'), '--yes'], { cwd: dir, env: childEnv({ PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` }) })
-      let stderr = ''
-      child.stderr.on('data', (d) => { stderr += d })
-      child.on('close', status => resolve({ status, stderr }))
-    })
+    const result = await bin(repo, 'nuke', ['--yes'], dir)
     expect(result.status).toBe(2)
     expect(result.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^nuke: this checkout is slot 1, .*slot destroy 1/)])
     expect(lines(repo.docker)).toEqual([])

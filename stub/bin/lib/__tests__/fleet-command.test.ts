@@ -3,7 +3,8 @@
 // case says are running. The app's runner, `./brain`, is either a fake that
 // logs the arguments it was run with and exits as the case asks, or the real
 // runner, so a destroy meets `slot`'s own refusal. git is real.
-import { spawn, spawnSync } from 'node:child_process'
+import type { CommandResult } from './command-fixtures.js'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -12,9 +13,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { SLOT_COMPOSE_FILE } from '../slot.js'
 import { COMPOSE_FILE } from '../stack.js'
 import { SANDBOX_ENV_MARK } from '../wt.js'
+import { killCommands, runCommand } from './command-fixtures.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
-const tsx = path.join(root, 'node_modules', '.bin', 'tsx')
 const scratch: string[] = []
 
 interface Repo { dir: string, runs: string, docker: string, fakes: string }
@@ -66,18 +67,10 @@ function repoWith({ running = [] as string[], runner = 'fake' as 'fake' | 'real'
   return { dir, runs, docker, fakes }
 }
 
-function fleet(repo: Repo, args: string[]): Promise<{ status: number | null, stdout: string, stderr: string }> {
-  return new Promise((resolve) => {
-    const child = spawn(tsx, [path.join(repo.dir, 'bin', 'fleet.ts'), ...args], {
-      cwd: repo.dir,
-      env: { ...process.env, PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` },
-    })
-    let stdout = ''
-    let stderr = ''
-    child.stdout.on('data', (d) => { stdout += d })
-    child.stderr.on('data', (d) => { stderr += d })
-    child.stdin.end()
-    child.on('close', status => resolve({ status, stdout, stderr }))
+function fleet(repo: Repo, args: string[]): Promise<CommandResult> {
+  return runCommand(path.join(repo.dir, 'bin', 'fleet.ts'), args, {
+    cwd: repo.dir,
+    env: { ...process.env, PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` },
   })
 }
 
@@ -92,7 +85,8 @@ function slotMade(repo: Repo, n: number, branch = 'feature'): string {
   return dir
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await killCommands()
   for (const dir of scratch.splice(0))
     fs.rmSync(dir, { recursive: true, force: true })
 })

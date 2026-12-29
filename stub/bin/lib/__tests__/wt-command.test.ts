@@ -6,7 +6,8 @@
 // containers `ps.txt` names (`<project>\t<service>\t<state>\t<status>`) and
 // the volumes `volumes.txt` names (one project a line). Every command runs
 // with stdin a pipe, as under an agent: no terminal.
-import { spawn, spawnSync } from 'node:child_process'
+import type { CommandResult } from './command-fixtures.js'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -17,9 +18,9 @@ import { parseEnv } from '../env-text.js'
 import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
 import { SLOT_COMPOSE_FILE } from '../slot.js'
 import { SANDBOX_ENV_MARK, WT_COMPOSE_FILE } from '../wt.js'
+import { claimBlock, killCommands, releaseBlocks, runCommand } from './command-fixtures.js'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
-const tsx = path.join(root, 'node_modules', '.bin', 'tsx')
 const scratch: string[] = []
 
 /**
@@ -44,13 +45,13 @@ function git(cwd: string, ...args: string[]): string {
   return result.stdout.trim()
 }
 
-function repoWith({ ps = [] as string[], volumes = [] as string[] } = {}): Repo {
+async function repoWith({ ps = [] as string[], volumes = [] as string[] } = {}): Promise<Repo> {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-command-')))
   scratch.push(dir)
   fs.cpSync(path.join(root, 'bin'), path.join(dir, 'bin'), { recursive: true, filter: src => !src.includes('__tests__') })
   for (const f of ['package.json', COMPOSE_FILE, SLOT_COMPOSE_FILE, WT_COMPOSE_FILE, CADDYFILE, '.env.example', 'pnpm-lock.yaml'])
     fs.copyFileSync(path.join(root, f), path.join(dir, f))
-  fs.writeFileSync(path.join(dir, 'app.json'), JSON.stringify({ name: 'brain', portBase: 21000 }))
+  fs.writeFileSync(path.join(dir, 'app.json'), JSON.stringify({ name: 'brain', portBase: await claimBlock() }))
   fs.writeFileSync(path.join(dir, '.gitignore'), '.worktrees/\n.env\nnode_modules\n.fakes/\n')
   fs.writeFileSync(path.join(dir, '.env'), 'POSTGRES_TEST_PASSWORD=t-secret\nSOME_KEY=kept\n')
   git(dir, 'init', '-q', '-b', 'main')
@@ -90,18 +91,10 @@ function repoWith({ ps = [] as string[], volumes = [] as string[] } = {}): Repo 
 }
 
 /** Runs `bin/<script>.ts` of the checkout `cwd` (the scratch repo unless named), from `cwd`, with no terminal. */
-function cmd(repo: Repo, script: string, args: string[], { cwd = repo.dir } = {}): Promise<{ status: number | null, stdout: string, stderr: string }> {
-  return new Promise((resolve) => {
-    const child = spawn(tsx, [path.join(cwd, 'bin', `${script}.ts`), ...args], {
-      cwd,
-      env: childEnv({ PWD: cwd, PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` }),
-    })
-    let stdout = ''
-    let stderr = ''
-    child.stdout.on('data', (d) => { stdout += d })
-    child.stderr.on('data', (d) => { stderr += d })
-    child.stdin.end()
-    child.on('close', status => resolve({ status, stdout, stderr }))
+function cmd(repo: Repo, script: string, args: string[], { cwd = repo.dir } = {}): Promise<CommandResult> {
+  return runCommand(path.join(cwd, 'bin', `${script}.ts`), args, {
+    cwd,
+    env: childEnv({ PWD: cwd, PATH: `${repo.fakes}${path.delimiter}${process.env.PATH}` }),
   })
 }
 
@@ -129,14 +122,16 @@ function sandboxMade(repo: Repo, dir: string, ...branch: string[]): string {
   return dir
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await killCommands()
   for (const dir of scratch.splice(0))
     fs.rmSync(dir, { recursive: true, force: true })
+  await releaseBlocks()
 })
 
 describe('wt-create', () => {
   it('makes a worktree with a sleeping app container and its own test database under <app>-wt-<slug>', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     git(repo.dir, 'switch', '-q', 'feature')
     git(repo.dir, 'commit', '-q', '--allow-empty', '-m', 'on feature')
     git(repo.dir, 'switch', '-q', 'main')
@@ -161,7 +156,7 @@ describe('wt-create', () => {
   }, 30_000)
 
   it('starts a new branch from the local default branch when there is no --from and no origin', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     git(repo.dir, 'switch', '-q', '-c', 'elsewhere')
     git(repo.dir, 'commit', '-q', '--allow-empty', '-m', 'not on main')
     await created(repo, ['tick-8'])
@@ -171,7 +166,7 @@ describe('wt-create', () => {
   }, 30_000)
 
   it('starts from origin\'s default branch, fetched, when there is an origin', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     const origin = path.join(repo.dir, '.fakes', 'origin.git')
     git(repo.dir, 'init', '-q', '--bare', origin)
     git(repo.dir, 'remote', 'add', 'origin', origin)
@@ -183,7 +178,7 @@ describe('wt-create', () => {
   }, 30_000)
 
   it('makes a sandbox inside a slot, from the slot\'s HEAD, among the slot\'s own', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     git(repo.dir, 'switch', '-q', 'feature')
     git(repo.dir, 'commit', '-q', '--allow-empty', '-m', 'the slot\'s branch')
     git(repo.dir, 'switch', '-q', 'main')
@@ -203,7 +198,7 @@ describe('wt-create', () => {
   }, 30_000)
 
   it('refuses inside a sandbox, one that exists here or in another home, and a name that reads as a slot', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     await created(repo, ['tick-11'])
     const inside = path.join(repo.dir, '.worktrees', 'tick-11')
     const slot = path.join(repo.dir, '.worktrees', 'slot-1')
@@ -224,7 +219,7 @@ describe('wt-create', () => {
   }, 40_000)
 
   it('checks out a branch that exists as it is, --from or not: the guide always passes one', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     git(repo.dir, 'switch', '-q', 'feature')
     git(repo.dir, 'commit', '-q', '--allow-empty', '-m', 'work already on the branch')
     git(repo.dir, 'switch', '-q', 'main')
@@ -237,7 +232,7 @@ describe('wt-create', () => {
 
 describe('a pooled sandbox', () => {
   it('is made detached under a name, and switched from branch to branch', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     git(repo.dir, 'switch', '-q', 'feature')
     fs.appendFileSync(path.join(repo.dir, 'pnpm-lock.yaml'), '\n# moved\n')
     git(repo.dir, 'commit', '-q', '-am', 'the lockfile moves')
@@ -270,7 +265,7 @@ describe('a pooled sandbox', () => {
   }, 40_000)
 
   it('refuses to switch with uncommitted work, or outside a sandbox', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     await created(repo, ['pool-2', '--detach'])
     const dir = path.join(repo.dir, '.worktrees', 'pool-2')
     fs.writeFileSync(path.join(dir, 'work.txt'), 'unsaved')
@@ -286,7 +281,7 @@ describe('a pooled sandbox', () => {
 
 describe('wt-sync', () => {
   it('runs with no terminal attached: no TTY asked of compose, and pnpm\'s purge question answered', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     await created(repo, ['tick-14'])
     const dir = path.join(repo.dir, '.worktrees', 'tick-14')
     fs.rmSync(repo.docker)
@@ -300,7 +295,7 @@ describe('wt-sync', () => {
   }, 30_000)
 
   it('refuses outside a sandbox, naming a slot\'s own sync', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     const main = await cmd(repo, 'wt-sync', [])
     expect(main.status).toBe(2)
     expect(main.stderr.trim()).toMatch(/^wt-sync: this checkout is the main stack/)
@@ -319,7 +314,7 @@ describe('the test runners in a sandbox', () => {
   // compose file and directory), never the main stack's or a slot's, and
   // passes the filter on as given.
   it('runs a filtered unit, frontend and backend spec in the sandbox\'s own app container, the filter passed on', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     await created(repo, ['tick-40'])
     const dir = path.join(repo.dir, '.worktrees', 'tick-40')
     const compose = composeOf(dir, 'brain-wt-tick-40')
@@ -364,7 +359,7 @@ describe('wt-list and wt-nuke', () => {
   const volumes = ['brain-wt-tick-20', 'brainx-wt-tick-20', 'brainx-wt-other', 'other-wt-tick-20', 'brain-wt-in-slot', 'brain-wt-vol-only']
 
   async function withSandboxes(): Promise<Repo> {
-    const repo = repoWith({ ps, volumes })
+    const repo = await repoWith({ ps, volumes })
     sandboxMade(repo, path.join(repo.dir, '.worktrees', 'tick-20'), '-b', 'tick-20')
     const slot = path.join(repo.dir, '.worktrees', 'slot-1')
     git(repo.dir, 'worktree', 'add', '-q', slot, 'feature')
@@ -466,7 +461,7 @@ describe('wt-list and wt-nuke', () => {
 
 describe('slot destroy-sandbox', () => {
   it('removes a sandbox with uncommitted work only with --force, and keeps its branch', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     await created(repo, ['tick-30'])
     const dir = path.join(repo.dir, '.worktrees', 'tick-30')
     fs.writeFileSync(path.join(dir, 'work.txt'), 'unsaved')
@@ -488,7 +483,7 @@ describe('slot destroy-sandbox', () => {
   }, 30_000)
 
   it('removes one in any state: its directory gone, a directory git never knew, a locked worktree, its containers left', async () => {
-    const repo = repoWith({ ps: ['brain-wt-dir-gone\tapp\trunning\tUp'], volumes: ['brain-wt-dir-gone', 'brain-wt-only-docker'] })
+    const repo = await repoWith({ ps: ['brain-wt-dir-gone\tapp\trunning\tUp'], volumes: ['brain-wt-dir-gone', 'brain-wt-only-docker'] })
     const wt = (slug: string) => path.join(repo.dir, '.worktrees', slug)
     git(repo.dir, 'worktree', 'add', '-q', wt('dir-gone'), '-b', 'dir-gone')
     fs.rmSync(wt('dir-gone'), { recursive: true, force: true })
@@ -513,7 +508,7 @@ describe('slot destroy-sandbox', () => {
   }, 40_000)
 
   it('removes the sandbox it is run from inside, and says where to go', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     const slot = path.join(repo.dir, '.worktrees', 'slot-2')
     git(repo.dir, 'worktree', 'add', '-q', slot, 'feature')
     await created(repo, ['tick-31'], slot)
@@ -526,7 +521,7 @@ describe('slot destroy-sandbox', () => {
   }, 30_000)
 
   it('refuses, in one line, a sandbox that is nowhere and a slot\'s name', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     for (const [args, why] of [[['0', 'nothing-here'], /there is no sandbox nothing-here/], [['0', 'slot-1'], /A slot goes with `slot destroy 1`/], [['5', 'x'], /There is no slot 5/]] as const) {
       const result = await cmd(repo, 'slot', ['destroy-sandbox', ...args, '--yes'])
       expect(result.status, args.join(' ')).toBe(2)
@@ -535,7 +530,7 @@ describe('slot destroy-sandbox', () => {
   }, 30_000)
 
   it('goes with its slot: slot destroy removes the sandboxes cut in it, and refuses while one has uncommitted work', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     const slot = path.join(repo.dir, '.worktrees', 'slot-3')
     git(repo.dir, 'worktree', 'add', '-q', slot, 'feature')
     await created(repo, ['tick-32'], slot)
@@ -560,7 +555,7 @@ describe('slot destroy-sandbox', () => {
 // sandboxes removes it; only `slot destroy-sandbox`, given its name and --force.
 describe('a directory under .worktrees/ that wt-create did not make', () => {
   async function withOneByHand(docker: { ps?: string[], volumes?: string[] } = {}): Promise<{ repo: Repo, slot: string, byHand: string, inSlot: string }> {
-    const repo = repoWith(docker)
+    const repo = await repoWith(docker)
     await created(repo, ['made'])
     const slot = path.join(repo.dir, '.worktrees', 'slot-1')
     git(repo.dir, 'worktree', 'add', '-q', slot, 'feature')
@@ -661,7 +656,7 @@ describe('wt-merged', () => {
   // is detached at `pooled`'s tip too. Not merged: t3. `fresh` has no commits
   // of its own.
   async function withMergedWorktrees(): Promise<{ repo: Repo, wt: (slug: string) => string, slot: string, outside: string }> {
-    const repo = repoWith()
+    const repo = await repoWith()
     const wt = (slug: string) => path.join(repo.dir, '.worktrees', slug)
     const slot = wt('slot-1')
     const outside = path.join(repo.dir, '.fakes', 'outside')
@@ -788,7 +783,7 @@ describe('wt-merged', () => {
   }, 40_000)
 
   it('refuses, in one line, no base, a base git does not know, and an unknown flag', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     for (const [args, why] of [[[], /usage: wt-merged <base>/], [['no-such-base'], /git knows no no-such-base/], [['main', '--force'], /usage: wt-merged <base>/]] as const) {
       const result = await cmd(repo, 'wt-merged', [...args])
       expect(result.status, args.join(' ')).toBe(2)
@@ -811,7 +806,7 @@ function mirrorWith(home: string, slug: string): string {
 // teardown of the sandbox removes the mirror with it.
 describe('the host mirror', () => {
   it('is where test-e2e runs when the branch moved the lockfile, installed from it, never refused for a slot', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     await created(repo, ['tick-41'])
     const dir = path.join(repo.dir, '.worktrees', 'tick-41')
     const mirror = path.join(repo.dir, '.worktrees', '.host', 'tick-41')
@@ -841,7 +836,7 @@ describe('the host mirror', () => {
   }, 60_000)
 
   it('goes with slot destroy-sandbox when nothing else of the sandbox is left', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     const mirror = mirrorWith(repo.dir, 'tick-43')
     const destroyed = await cmd(repo, 'slot', ['destroy-sandbox', '0', 'tick-43', '--yes', '--force'])
     expect(destroyed.status, destroyed.stderr).toBe(0)
@@ -849,7 +844,7 @@ describe('the host mirror', () => {
   }, 30_000)
 
   it('goes with wt-nuke, a sandbox\'s and one whose sandbox is gone, and is never listed as a sandbox', async () => {
-    const repo = repoWith()
+    const repo = await repoWith()
     await created(repo, ['tick-42'])
     const own = mirrorWith(repo.dir, 'tick-42')
     const stray = mirrorWith(repo.dir, 'gone-1')
