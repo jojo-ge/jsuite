@@ -63,6 +63,18 @@ describe('which slot a build of the run gets', () => {
     expect(pick([mine('dirty', 2), slot('2')], { build: 'PROJ-B', refused: [{ value: '1', why: 'no' }] })).toMatchObject({ value: '2' })
     expect(pick([mine('dirty', 2), slot('2')], { build: 'PROJ-B', using: ['1'] })).toMatchObject({ value: '2' })
   })
+  it('goes to the slot picked before the one the build before it leaves, waits for a run in it, and says so when it can\'t be used', () => {
+    const slots = repickSlot(newGraphRunSlots('1'), '3', ['1'], 't')
+    const next = (three: SlotCandidate, over: Partial<RunSlotInput> = {}) => pick([slot('1'), slot('2'), three], { slots, upstream: '1', ...over })
+    expect(next(slot('3'))).toMatchObject({ kind: 'take', value: '3', moved: '', slots: { primary: '3', extra: '' } })
+    expect(next(slot('3', 'run'))).toEqual({ kind: 'wait', why: 'slot 3: taken (run)' })
+    expect(next(slot('3', 'dirty', { dirty: 1 }))).toMatchObject({ kind: 'take', value: '1', moved: 'slot 3: 1 file with uncommitted changes in it', slots: { primary: '1', extra: '' } })
+    // The other build of the fork: the second slot named, not the one the run is moving out of.
+    const named = { ...repickSlot(newGraphRunSlots('1', '2'), '3', ['1'], 't'), picked: ['2'] }
+    expect(next(slot('3'), { slots: named, using: ['3'] })).toMatchObject({ value: '2', slots: { primary: '3', extra: '2' } })
+    // A build whose own branch is in the slot being left stays there.
+    expect(pick([slot('1', 'dirty', { dirty: 1, holder: 'PROJ-B' }), slot('3')], { slots, build: 'PROJ-B' })).toMatchObject({ value: '1', moved: '' })
+  })
   it('with no slot chosen takes the first that is free, and waits when there is none', () => {
     const none = newGraphRunSlots()
     expect(pick([slot('1', 'claim'), slot('2')], { slots: none })).toMatchObject({ value: '2', slots: { primary: '2' } })
@@ -80,7 +92,22 @@ describe("the run's record", () => {
   })
   it('puts a new pick in place of the slot not in use', () => {
     expect(repickSlot(newGraphRunSlots('1'), '2', [], 't')).toMatchObject({ primary: '2', extra: '' })
-    expect(repickSlot(newGraphRunSlots('1'), '2', ['1'], 't')).toMatchObject({ primary: '1', extra: '2' })
+    expect(repickSlot({ ...newGraphRunSlots('1'), extra: '3' }, '2', ['1'], 't')).toMatchObject({ primary: '2', extra: '1' })
+    expect(repickSlot({ ...newGraphRunSlots('1'), extra: '3' }, '2', ['3'], 't')).toMatchObject({ primary: '2', extra: '3' })
+  })
+  it('moves to a slot picked while a build is running: the run keeps the old one only for as long as that build is in it', () => {
+    const moved = repickSlot(newGraphRunSlots('1'), '3', ['1'], 't')
+    expect(moved).toMatchObject({ primary: '3', extra: '1' })
+    expect(releaseExtra(moved, ['1'], 0)).toBe(moved)
+    // Out of it, it goes back whatever waits: a run that waits for the slot picked keeps no idle one.
+    expect(releaseExtra(moved, [], 2)).toMatchObject({ primary: '3', extra: '' })
+    // And so with another slot named as the second and not used yet.
+    expect(releaseExtra(repickSlot(newGraphRunSlots('1', '2'), '3', ['1'], 't'), ['3'], 2)).toMatchObject({ primary: '3', extra: '' })
+    // The second slot it holds already, picked as the one to go on in — and a change of mind.
+    expect(repickSlot({ ...newGraphRunSlots('1'), extra: '3' }, '3', ['1', '3'], 't')).toMatchObject({ primary: '3', extra: '1' })
+    expect(repickSlot(moved, '1', ['1'], 't')).toMatchObject({ primary: '1', extra: '' })
+    // The one named as its second slot: that is the run's own now.
+    expect(repickSlot(newGraphRunSlots('1', '3'), '3', ['1'], 't')).toMatchObject({ primary: '3', extra: '1', second: 'auto' })
   })
   it('gives a slot two runs keep to the one that kept it first, whichever is listed or started first', () => {
     const of = (graph: string, startedAt: string, slots = newGraphRunSlots('3')) => ({ graph, startedAt, slots })
@@ -218,6 +245,53 @@ describe('a graph run and its slots', () => {
     ship('b')
     await tick()
     expect(run().ended?.reason).toBe('complete')
+  })
+
+  it('starts the next build in a slot picked while one is running, and lets the old one go', async () => {
+    seed()
+    const store = storeMod.loadStore()
+    store.graphs[0]!.edges = [{ from: 'a', to: 'b', reason: '', why: '' }, { from: 'b', to: 'c', reason: '', why: '' }]
+    storeMod.saveStore(store)
+    await start({ slot: '1' })
+    graphRun.postGraphRun('G-1', await graphRun.namedRunSlots('G-1', { slot: '3' }))
+    await tick()
+    expect(proj('a').vars!.slot_environment).toBe('1')
+    expect(run().slots).toMatchObject({ primary: '3', extra: '1', picked: ['3'] })
+
+    ship('a')
+    await tick()
+    expect(proj('b')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true } })
+    expect(run().slots).toMatchObject({ primary: '3', extra: '', picked: [] })
+    ship('b')
+    await tick()
+    expect(proj('c')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true } })
+  })
+
+  it.each([['auto', '1'], ['2', '2']])('starts the first build of a fork in the slot picked, and the other in the second one (%s)', async (second, other) => {
+    seed()
+    await start({ slot: '1' })
+    graphRun.postGraphRun('G-1', await graphRun.namedRunSlots('G-1', { slot: '3', second }))
+    await tick()
+    ship('a')
+    await tick()
+    expect([proj('b').vars!.slot_environment, proj('c').vars!.slot_environment]).toEqual(['3', other])
+    expect(run().slots).toMatchObject({ primary: '3', extra: other })
+  })
+
+  it('keeps no idle slot while its builds wait for a run in the slot picked', async () => {
+    seed()
+    await start({ slot: '1' })
+    graphRun.postGraphRun('G-1', await graphRun.namedRunSlots('G-1', { slot: '3' }))
+    const store = storeMod.loadStore()
+    store.projects.push({ ...store.projects[0]!, id: 'p-x', key: 'PROJ-X', vars: { slot_environment: '3' }, auto: { ...newAutoLoop(storeMod.now()), enabled: true } })
+    storeMod.saveStore(store)
+    ship('a')
+    await tick()
+    expect([proj('b').auto, proj('c').auto]).toEqual([null, null])
+    expect(run().slots).toMatchObject({ primary: '3', extra: '' })
+    ship('x')
+    await tick()
+    expect([proj('b').vars!.slot_environment, proj('c').vars!.slot_environment]).toEqual(['3', '1'])
   })
 
   it('waits for a second slot and starts the fork by itself when one comes free, telling nobody', async () => {

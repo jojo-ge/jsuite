@@ -4,6 +4,10 @@
 //
 //  - A build takes the slot of the build before it when that one is not in
 //    use, else whichever of the run's slots is.
+//  - Picked while a build is running, a slot is the one the run goes on in: the
+//    next build starts there, and the slot in use is kept beside it only until
+//    that build is out of it (repickSlot, movingOut). A fork's second build
+//    then claims a second slot like any other.
 //  - With both builds of a fork ready, the second claims another slot, when
 //    the operator allowed one; it is given back once nothing runs in it and
 //    nothing is waiting for it.
@@ -32,7 +36,7 @@ export interface GraphRunSlots {
   /** The slot the run keeps, by value ('' = none taken yet: the first that comes free). */
   primary: string
   second: SecondSlot
-  /** The second slot, while the run holds one ('' = it doesn't). */
+  /** The slot beside it, while the run holds one ('' = it doesn't): a second one, or the one it is moving out of. */
   extra: string
   /** Slots the operator picked by hand that the run hasn't moved into yet: the pick covers whose branch is in them. */
   picked: string[]
@@ -128,9 +132,20 @@ function usable(c: SlotCandidate | undefined, input: RunSlotInput): { ok: 'yes' 
   return { ok: 'no', why: c.why }
 }
 
+/**
+ * Is the slot beside the run's own one it has no more use for, once no build is
+ * in it? So it is while a slot the operator picked is still to be moved into:
+ * the run's own, or another one named as the second.
+ */
+const movingOut = (slots: GraphRunSlots, using: readonly string[]): boolean =>
+  !!slots.extra && !using.includes(slots.extra)
+  && ((slots.picked.includes(slots.primary) && !using.includes(slots.primary)) || (slots.second !== slots.extra && slots.picked.includes(slots.second)))
+
 /** The slot a build of the run gets now. Changes nothing: the answer carries the run's record as it would be. */
 export function pickRunSlot(input: RunSlotInput): RunSlotPick {
-  const { slots, choice, using } = input
+  const { choice, using } = input
+  const own = choice.slots.find((s) => holdsOwnBranch(s, input))?.value ?? ''
+  const slots = own !== input.slots.extra && movingOut(input.slots, using) ? { ...input.slots, extra: '' } : input.slots
   const find = (v: string) => choice.slots.find((s) => s.value === v)
   const take = (c: SlotCandidate, next: GraphRunSlots, moved = ''): RunSlotPick => ({
     kind: 'take',
@@ -147,7 +162,6 @@ export function pickRunSlot(input: RunSlotInput): RunSlotPick {
   }
 
   const kept = slotsKept(slots)
-  const own = choice.slots.find((s) => holdsOwnBranch(s, input))?.value ?? ''
   const idle = [...new Set([own, input.upstream, ...kept])].filter((v) => kept.includes(v) && !using.includes(v))
   let waitWhy = ''
   let bad: { value: string; name: string; why: string } | null = null
@@ -182,9 +196,10 @@ export function pickRunSlot(input: RunSlotInput): RunSlotPick {
   return c ? take(c, { ...slots, extra: c.value }) : { kind: 'wait', why: `the run's slot is in use, and every other is taken — ${slotsTaken(choice)}` }
 }
 
-/** The run's record once a second slot nothing runs in, and nothing waits for, is given back. `waiting` = builds starting that have no slot yet. */
+/** The run's record once a second slot nothing runs in, and nothing waits for, is given back — one it moved out of whatever waits. `waiting` = builds starting that have no slot yet. */
 export function releaseExtra(slots: GraphRunSlots, using: readonly string[], waiting: number): GraphRunSlots {
   if (!slots.extra || using.includes(slots.extra)) return slots
+  if (movingOut(slots, using)) return { ...slots, extra: '' }
   const spare = slots.primary && !using.includes(slots.primary) ? 1 : 0
   return waiting > spare ? slots : { ...slots, extra: '' }
 }
@@ -211,11 +226,17 @@ export function moveLease(slots: GraphRunSlots, from: string, to: string, using:
   return s
 }
 
-/** The run's record after the operator picks another slot for it, by hand at `at`: in place of the one that isn't in use. */
+/**
+ * The run's record after the operator picks another slot for it, by hand at `at`: the
+ * one it keeps from the next build on. The slot it kept stays beside it while a
+ * build is in it — releaseExtra gives it back after — and is let go of otherwise.
+ */
 export function repickSlot(slots: GraphRunSlots, value: string, using: readonly string[], at: string): GraphRunSlots {
   const picked = [...new Set([...slots.picked, value])]
-  if (slotsKept(slots).includes(value)) return { ...slots, picked }
-  const next = { ...slots, picked, pickedAt: { ...slots.pickedAt, [value]: at } }
-  if (slots.primary && using.includes(slots.primary)) return { ...next, extra: value }
-  return { ...next, primary: value }
+  const old = slots.primary
+  if (old === value) return { ...slots, picked }
+  const beside = old && using.includes(old) ? old : slots.extra === value ? '' : slots.extra
+  // The second slot is always another one, as in the picker: the one named for it is the run's own now.
+  const pickedAt = slotsKept(slots).includes(value) ? slots.pickedAt : { ...slots.pickedAt, [value]: at }
+  return { ...slots, primary: value, extra: beside, second: slots.second === value ? 'auto' : slots.second, picked, pickedAt }
 }

@@ -185,7 +185,7 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
       <UIcon name="i-lucide-server" class="size-3.5" />
       <span>
         <template v-if="runSlots.primary">Keeps <strong class="font-medium text-default">slot {{ runSlots.primary }}</strong> until it ends</template>
-        <template v-else>No slot yet: takes the next one that comes free</template><template v-if="runSlots.extra">, and <strong class="font-medium text-default">slot {{ runSlots.extra }}</strong> while two builds run</template><template v-else-if="view.forks">{{ runSlots.second === 'none' ? ' · one build at a time' : ` · second slot: ${runSlots.second === 'auto' ? 'automatic' : `slot ${runSlots.second}`}` }}</template>
+        <template v-else>No slot yet: takes the next one that comes free</template><template v-if="runSlots.extra">, and <strong class="font-medium text-default">slot {{ runSlots.extra }}</strong> while a build is in it</template><template v-else-if="view.forks">{{ runSlots.second === 'none' ? ' · one build at a time' : ` · second slot: ${runSlots.second === 'auto' ? 'automatic' : `slot ${runSlots.second}`}` }}</template>
       </span>
       <UButton size="xs" color="neutral" variant="link" @click="openRepick()">Change</UButton>
     </div>

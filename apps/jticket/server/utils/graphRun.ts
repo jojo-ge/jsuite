@@ -561,7 +561,7 @@ async function giveSlot(graphId: string, nodeId: string): Promise<void> {
 /** How old a fleet read a waiting build may reuse: the codebase's state command isn't run every tick for it. */
 const SLOT_POLL_MS = 15_000
 
-/** The second slot goes back once nothing runs in it and nothing is waiting for one. */
+/** The second slot goes back once nothing runs in it and nothing is waiting for one; one the run moved out of, once nothing runs in it. */
 function giveBackExtra(graphId: string): void {
   updateRun(graphId, (run, graph, store) => {
     if (!run.enabled || !run.slots?.extra) return false
@@ -569,7 +569,7 @@ function giveBackExtra(graphId: string): void {
     const starting = graphRunNodes(graph, run, runBuildFacts(store, graph), { slotVar }).filter((n) => (n.state === 'starting' || (n.state === 'queued' && n.step)) && !run.nodes[n.nodeId]?.slotChecked).length
     const next = releaseExtra(run.slots, graphSlotsInUse(store, graph, slotVar), starting + graphRunsWithoutSlot(store, graph))
     if (next === run.slots) return false
-    logGraphRun(run, now(), '', 'slots', `slot ${run.slots.extra} given back: nothing left to run beside the other builds`)
+    logGraphRun(run, now(), '', 'slots', `slot ${run.slots.extra} given back: no build is in it, and the run has no more use for it`)
     run.slots = next
   })
 }
