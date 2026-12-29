@@ -6,7 +6,7 @@
 //   enter   Move on into the node (enterGraphNode), stacked on the build before
 //   cut     its integration branch, from the upstream's, when it has none
 //   sync    Sync from upstream (syncIntegrationBranch): a local merge
-//   slot    the slot of the build it stacks on, or — a fork — a free or idle one
+//   slot    one of the run's: the one it keeps, or a second beside a build still running
 //   plan    one `/jrunplan` session writes its run plan, told nobody is there
 //   start   its run plan (or the jButton's loop) is started
 //
@@ -22,6 +22,7 @@
 import {
   buildNodesInOrder,
   buildsBelow,
+  graphForks,
   graphRunBlocker,
   graphRunNodes,
   graphRunSummary,
@@ -44,12 +45,12 @@ import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'
 import { notifyNow } from './notify'
 import { MERGE_STALL_MS, newAutoLoop, shipBlocker, sweepOutGate } from '../../app/utils/autoLoop'
-import { guideSlotVar } from '../../app/utils/fleetSlots'
-import { mergeProjectVars } from '../../app/utils/projectVars'
+import { guideSlotVar, unknownSlotProblem, findSlot, type SlotCandidate } from '../../app/utils/fleetSlots'
+import { newGraphRunSlots, releaseExtra, repickSlot, type GraphRunSlots } from '../../app/utils/graphSlots'
 import { heldFromAgents } from '../../app/utils/prompts'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
 import { advanceAutoLoop, autoModeBlocker, herdrAgents, integrationTip, mergeReportInstruction, runPlanProblems, setAutoMode } from './autoLoop'
-import { buildSlot, enterGraphNode, findGraph, findGraphNode, guideOf, projectOfNode } from './graphs'
+import { enterGraphNode, findGraph, findGraphNode, guideOf, projectOfNode } from './graphs'
 import { projectRepoPath, verifyCeilingFor } from './codebases'
 import type { VerifyCeiling } from '../../app/utils/runPlan'
 import { dispatchMergeSession } from './herdrDispatch'
@@ -58,7 +59,9 @@ import { syncIntegrationBranch } from './integrationBase'
 import { MERGE_EFFORT, MERGE_MODEL } from './models'
 import { openRollupPr } from './rollupPr'
 import { clearRunPlanBuild, startRunPlanBuild } from './runPlanBuild'
-import { setSlotVar } from './fleetSlots'
+import { graphRunsWithoutSlot, graphSlotsInUse, takeGraphSlot } from './graphLease'
+import { tellSlotMove } from './slotGate'
+import { readSlots } from './slotReads'
 import { knownFlakesFor } from './gateIssues'
 import { isFinishedStatus, loadStore, now, saveStore, type Project, type Store } from './store'
 
@@ -81,6 +84,8 @@ export const graphSlotVar = (store: Store, graph: Graph): string => guideSlotVar
 export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildFact> {
   const slotVar = graphSlotVar(store, graph)
   const facts = new Map<string, RunBuildFact>()
+  const members = new Set(graph.nodes.map((n) => n.projectId).filter(Boolean))
+  const byId = new Map(store.tickets.map((t) => [t.id, t]))
   for (const node of buildNodesInOrder(graph)) {
     const p = projectOfNode(store, node)
     if (!p) {
@@ -109,7 +114,10 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
         paused: auto?.enabled ? (auto.paused?.reason ?? '') : '',
         pausedDetail: auto?.enabled ? (auto.paused?.detail ?? '') : '',
         waitingOnYou: !!auto?.enabled && (!!auto.hitlWait || (auto.phase === 'gate' && !auto.gatePassed)),
+        slotStuck: !!auto?.enabled && auto.paused?.reason === 'waiting-slot' && !!auto.slotGate?.stuck,
       },
+      // What another build of the graph left open that this one's own work waits on.
+      blockedBy: [...new Set(open.flatMap((t) => t.blockedBy).map((id) => byId.get(id)).filter((t) => !!t && t.projectId !== p.id && members.has(t.projectId) && !isFinishedStatus(t.status)).map((t) => t!.key))],
       shipped: auto?.shipped ? { at: auto.shipped.at, ok: auto.shipped.ok, why: auto.shipped.why, url: auto.shipped.url } : null,
       ended: !auto?.enabled ? (auto?.ended?.reason ?? '') : '',
       branch: p.integrationBranch.trim(),
@@ -133,13 +141,16 @@ export interface GraphRunView {
   plannedStops: Array<{ nodeId: string; name: string; reason: 'verify' | 'risk'; why: string }>
   /** Why Start is refused ('' = it would start). */
   blocked: string
-  /** The codebase's slot variable ('' = no slots: every fork starts). */
+  /** The codebase's slot variable ('' = it has no slots). */
   slotVar: string
+  /** Two of its builds can be ready at once: what a second slot is for. */
+  forks: boolean
 }
 
 export function graphRunView(store: Store, graph: Graph): GraphRunView {
   const slotVar = graphSlotVar(store, graph)
-  const nodes = graphRunNodes(graph, graph.run, runBuildFacts(store, graph), { slotVar })
+  const facts = runBuildFacts(store, graph)
+  const nodes = graphRunNodes(graph, graph.run, facts, { slotVar })
   return {
     graph: { id: graph.id, key: graph.key, title: graph.title },
     on: !!graph.run?.enabled,
@@ -153,7 +164,63 @@ export function graphRunView(store: Store, graph: Graph): GraphRunView {
       .map(({ e, n }) => ({ nodeId: n.nodeId, name: n.projectKey ?? n.title, reason: e.reason as 'verify' | 'risk', why: e.why })),
     blocked: graphRunBlocker(graph, nodes),
     slotVar,
+    forks: graphForks(graph, facts),
   }
+}
+
+// ── Its slots (GET /api/graphs/:id/slots) ───────────────────────────────────
+
+export interface GraphSlotsView {
+  slotVar: string
+  /** Why there are none to choose from ('' = there are). */
+  why: string
+  /** Every slot with its state, for this graph: what its own builds left in one doesn't count against it. */
+  slots: SlotCandidate[]
+  /** The one to preselect: the run's own, else the first that is free. */
+  proposed: SlotCandidate | null
+  forks: boolean
+  /** What the run keeps now; null = no run on, or it keeps none. */
+  chosen: GraphRunSlots | null
+  /** The run's own slot was given to something else, or can't be used: Continue asks for one again. */
+  lost: string
+}
+
+export async function graphSlotsView(graphRef: string | undefined): Promise<GraphSlotsView> {
+  const first = findGraph(loadStore(), graphRef)
+  const read = await readSlots(first.repo)
+  const store = loadStore()
+  const graph = findGraph(store, first.id)
+  const own = buildNodesInOrder(graph).map((n) => projectOfNode(store, n)).filter((p) => !!p && !p.auto?.enabled).map((p) => p!.key)
+  const choice = read.choose(store, { graph: graph.key, own })
+  const chosen = graph.run?.enabled ? graph.run.slots : null
+  const kept = chosen?.primary ? choice?.slots.find((s) => s.value === chosen.primary) : undefined
+  const running = kept && graphSlotsInUse(store, graph, read.slotVar).includes(kept.value)
+  const lost = kept && !running && (kept.block || kept.dirty) && !chosen!.picked.includes(kept.value) ? `${kept.name}: ${kept.block ? kept.why : `${kept.dirty} files with uncommitted changes in it`}` : ''
+  return { slotVar: read.slotVar, why: read.why, slots: choice?.slots ?? [], proposed: (kept && !lost ? kept : choice?.proposed) ?? null, forks: graphForks(graph, runBuildFacts(store, graph)), chosen, lost }
+}
+
+/**
+ * A run's `slot` and `second` as the operator sent them, checked against the
+ * fleet and written as the slot variable takes them ('slot-1' → '1'). 400 for
+ * one that names no slot, or a reserved one. Read before postGraphRun, which
+ * only writes the store.
+ */
+export async function namedRunSlots(graphRef: string | undefined, raw: unknown): Promise<unknown> {
+  const body = (raw && typeof raw === 'object' ? { ...raw } : {}) as Record<string, unknown>
+  const asked = (['slot', 'second'] as const).filter((k) => body[k] !== undefined)
+  for (const k of asked) if (typeof body[k] !== 'string') throw bad(`${k} names a slot`)
+  const named = asked.filter((k) => body[k] !== '' && !(k === 'second' && ['auto', 'none'].includes(body[k] as string)))
+  if (!named.length) return body
+  const read = await readSlots(findGraph(loadStore(), graphRef).repo)
+  const choice = read.choose(loadStore())
+  if (!choice) throw conflict(`no slot can be picked: ${read.why}`)
+  for (const k of named) {
+    const problem = unknownSlotProblem(choice, body[k] as string)
+    if (problem) throw bad(problem)
+    body[k] = findSlot(choice, body[k] as string)!.value
+  }
+  if (body.slot && body.slot === body.second) throw bad('the second slot must be another one')
+  return body
 }
 
 // ── The buttons (POST /api/graphs/:id/run) ──────────────────────────────────
@@ -163,18 +230,21 @@ const bad = (statusMessage: string) => createError({ statusCode: 400, statusMess
 
 /**
  * POST /api/graphs/:id/run — one of:
- *   {}  or {planner?: 'runplan' | 'loop'}   start (409 with why when it can't)
+ *   {}  or {planner?: 'runplan' | 'loop', slot?, second?}   start (409 with why when it can't): `slot` the slot the
+ *                                           run keeps ('' or left out = the first that is free), `second` what it may use
+ *                                           beside it when two builds are ready: 'auto', 'none' or a slot
  *   {stop: true}                            off now: nothing further is started; builds whose runs are on finish by themselves
- *   {continue: nodeId}                      pass the stop standing before that build
- *   {retry: nodeId}                         clear what that build is held on, or start a fork left unstarted, or run again a build that ended without a push
+ *   {continue: nodeId, slot?}               pass the stop standing before that build
+ *   {retry: nodeId, slot?}                  clear what that build is held on, or run again a build that ended without a push
+ *   {slot?, second?} while it is on         use this slot from the next build on
  *   {mergeDown: nodeId}                     that build moved: every build below it takes it in, is gated and pushed
  * Anything else in the body is a 400.
  */
 export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphRunView {
   const body = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  const known = ['planner', 'stop', 'continue', 'retry', 'mergeDown']
+  const known = ['planner', 'stop', 'continue', 'retry', 'mergeDown', 'slot', 'second']
   const stray = Object.keys(body).filter((k) => !known.includes(k))
-  if (stray.length) throw bad(`unknown field${stray.length === 1 ? '' : 's'} ${stray.join(', ')} — send {} to start, or one of {stop}, {continue: nodeId}, {retry: nodeId}, {mergeDown: nodeId}`)
+  if (stray.length) throw bad(`unknown field${stray.length === 1 ? '' : 's'} ${stray.join(', ')} — send {} to start (with slot and second), or one of {stop}, {continue: nodeId}, {retry: nodeId}, {mergeDown: nodeId}`)
   const store = loadStore()
   const graph = findGraph(store, graphRef)
   const at = now()
@@ -182,6 +252,24 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
     const node = findGraphNode(graph, typeof v === 'string' ? v : undefined)
     if (node.mode !== 'standard') throw bad(`${node.title || node.id} isn't a build — a graph's run starts builds`)
     return node
+  }
+
+  const slot = typeof body.slot === 'string' ? body.slot : ''
+  const second = typeof body.second === 'string' && body.second ? body.second : ''
+  /** The operator's pick, on a run that is on: used from the next build on. */
+  const repick = (run: GraphRun) => {
+    if (!slot && !second) return
+    const using = graphSlotsInUse(store, graph, graphSlotVar(store, graph))
+    let slots = run.slots ?? newGraphRunSlots()
+    if (second) slots = { ...slots, second, picked: second === 'auto' || second === 'none' ? slots.picked : [...new Set([...slots.picked, second])] }
+    if (slot) slots = repickSlot(slots, slot, using)
+    run.slots = slots
+    // Builds of it waiting at their own slot check settle again, with the new pick.
+    for (const n of buildNodesInOrder(graph)) {
+      const p = projectOfNode(store, n)
+      if (p?.auto?.enabled && p.auto.slotGate && slot) p.auto.slotGate = { ...p.auto.slotGate, refused: (p.auto.slotGate.refused ?? []).filter((r) => r.value !== slot) }
+    }
+    logGraphRun(run, at, '', 'slots', `${[slot && `slot ${slot} picked`, second && `second slot: ${second}`].filter(Boolean).join(', ')}`)
   }
 
   if (body.stop === true) {
@@ -195,6 +283,7 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
     const view = graphRunView(store, graph).nodes.find((n) => n.nodeId === node.id)
     if (view?.state !== 'stopped') throw conflict(`no stop stands before ${view?.projectKey ?? node.title} — it is ${view?.state ?? 'not in the run'}`)
     graph.run.passed[node.id] = at
+    repick(graph.run)
     logGraphRun(graph.run, at, node.id, 'continued', view.why)
   } else if (body.retry !== undefined) {
     const node = nodeOf(body.retry)
@@ -209,8 +298,10 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
     // A red or unreported gate runs again; a failed push is pushed again.
     if (rn.mergeDown && rn.hold?.reason === 'checks') rn.mergeDown.step = 'check'
     rn.hold = null
-    rn.skipped = null
+    rn.waiting = null
+    rn.slot = null
     rn.slotChecked = false
+    repick(graph.run)
     if (rn.planning && !projectOfNode(store, node)?.runPlanBuild) rn.planning = null
     logGraphRun(graph.run, at, node.id, 'retried', view.why)
   } else if (body.mergeDown !== undefined) {
@@ -233,10 +324,13 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
     }
     if (!marked.length) throw conflict(`every build below ${from.key} is already being merged down, or has no integration branch yet`)
     logGraphRun(run, at, node.id, 'merge-down-asked', `${from.key} → ${marked.join(', ')}`)
+  } else if (graph.run?.enabled && (slot || second) && body.planner === undefined) {
+    if (!graphSlotVar(store, graph)) throw conflict(`${graph.key}'s codebase has no slots`)
+    repick(graph.run)
   } else {
     const view = graphRunView(store, graph)
     if (view.blocked) throw conflict(view.blocked)
-    graph.run = newGraphRun(at, body.planner === 'loop' ? 'loop' : 'runplan', graph.run)
+    graph.run = newGraphRun(at, body.planner === 'loop' ? 'loop' : 'runplan', graph.run, graphSlotVar(store, graph) ? newGraphRunSlots(slot, second || 'auto') : null)
     logGraphRun(graph.run, at, '', 'started', `${view.summary.total - view.summary.shipped} build${view.summary.total - view.summary.shipped === 1 ? '' : 's'} to go, planned by ${graph.run.planner === 'loop' ? 'the plain loop' : 'a run-plan session each'}`)
   }
   graph.updatedAt = at
@@ -279,6 +373,7 @@ export async function advanceGraphRun(graphId: string): Promise<void> {
   try {
     await mergeDownTick(graphId)
     await startTick(graphId)
+    giveBackExtra(graphId)
     endIfComplete(graphId)
   } catch (err) {
     console.error(`[jticket] graph run tick failed for ${graphId}:`, err)
@@ -295,7 +390,8 @@ async function startTick(graphId: string): Promise<void> {
   for (const view of views) {
     // A hold the rules found (no tickets, no branch to cut from, a plan session that left no plan) is written down once.
     if (view.step?.kind === 'hold' && !graph.run.nodes[view.nodeId]?.hold) holdNode(graphId, view.nodeId, view.step.reason, view.step.detail)
-    else if (view.state === 'starting' && view.step && view.step.kind !== 'hold') await runStep(graphId, view.nodeId, view.step)
+    // A queued build with a step is one waiting for a slot: asked for again.
+    else if ((view.state === 'starting' || view.state === 'queued') && view.step && view.step.kind !== 'hold') await runStep(graphId, view.nodeId, view.step)
   }
 }
 
@@ -350,7 +446,7 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
       return
     }
 
-    if (step.kind === 'slot') return await giveSlot(graphId, nodeId, step)
+    if (step.kind === 'slot') return await giveSlot(graphId, nodeId)
 
     if (step.kind === 'plan') {
       const { agent } = await startRunPlanBuild(project.id, { rider: GRAPH_RUN_PLAN_RIDER })
@@ -397,6 +493,8 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
       }
       setAutoMode(store, fresh, { enabled: true, plan: plan ?? undefined })
       const rn = runNodeOf(graph.run, nodeId)
+      // Its slot is settled: the run's check only sees the branch into it.
+      if (rn.slot && fresh.auto) fresh.auto.slotGate = { connect: null, settled: rn.slot.value, by: 'graph' }
       rn.startedAt = at()
       rn.planning = null
       logGraphRun(graph.run, rn.startedAt, nodeId, 'started', plan ? `${fresh.key}'s run plan` : `${fresh.key}'s loop`)
@@ -419,56 +517,60 @@ function syncProblem(key: string, answer: Awaited<ReturnType<typeof syncIntegrat
 }
 
 /**
- * A build's slot: the one its upstream holds (the main line keeps one slot
- * down the whole graph), else the first free or idle one. With none free, the
- * main line is held for the operator; a fork is left unstarted and nobody
- * waits on it. A codebase whose slots jTicket can't read starts the build
- * with none, as Move on does.
+ * A build's slot, out of the run's (takeGraphSlot). None to be had: it waits
+ * and is asked for again; the run's own slot unusable with no other to go to:
+ * held for the operator, who picks one on the graph's page. A codebase whose
+ * slots jTicket can't read starts the build with none, as Move on does.
  */
-async function giveSlot(graphId: string, nodeId: string, step: Extract<GraphRunStep, { kind: 'slot' }>): Promise<void> {
+async function giveSlot(graphId: string, nodeId: string): Promise<void> {
   const got = load(graphId, nodeId)
   if (!got?.project) return
-  const slotVar = graphSlotVar(got.store, got.graph)
-  const offer = step.inherit ? null : await buildSlot(got.store, got.graph, got.node)
+  const waiting = !!got.graph.run?.nodes[nodeId]?.waiting
+  const read = await readSlots(got.graph.repo, waiting ? SLOT_POLL_MS : undefined)
+  let told: (() => void) | null = null
   updateRun(graphId, (run, graph, store) => {
     const project = projectOfNode(store, graph.nodes.find((n) => n.id === nodeId)!)
-    if (!project) return false
+    if (!project || !run.enabled) return false
     const rn = runNodeOf(run, nodeId)
     const at = now()
-    if (step.inherit) {
-      const merged = mergeProjectVars(project.vars, { [slotVar]: step.inherit })
-      if (merged.problems.length) {
-        rn.hold = { reason: 'no-slot', detail: merged.problems[0]!, at }
-        return
-      }
-      project.vars = merged.vars
-      project.updatedAt = at
-      rn.slot = { slotVar, value: step.inherit, from: 'upstream' }
-      rn.slotChecked = true
-      logGraphRun(run, at, nodeId, 'slot', `${project.key} takes over ${slotVar} = ${step.inherit} from the build before it`)
-      return
-    }
-    if (!offer || !offer.slots.length) {
-      rn.slotChecked = true
-      logGraphRun(run, at, nodeId, 'slot', offer?.summary || `jTicket can't read this codebase's slots — ${project.key} starts without one`)
-      return
-    }
-    const pick = offer.proposed
+    const pick = read.why ? null : takeGraphSlot(store, graph, nodeId, read)
     if (!pick) {
-      const why = `no slot is free or idle (${offer.slots.map((s) => `${s.name}: ${s.why}`).join('; ')})`
-      if (step.mainLine) rn.hold = { reason: 'no-slot', detail: `${project.key} has no slot: ${why} — free one, or set ${offer.slotVar} on it, then Retry`, at }
-      else rn.skipped = { why: `not started: ${why} — the main line carries on; Retry starts it once a slot is free, or set ${offer.slotVar} on ${project.key}`, at }
-      logGraphRun(run, at, nodeId, step.mainLine ? 'held' : 'skipped', why)
+      rn.slotChecked = true
+      rn.waiting = null
+      logGraphRun(run, at, nodeId, 'slot', `${read.why || 'the codebase lists no slot'} — ${project.key} starts without one`)
       return
     }
-    const { slot, problem } = setSlotVar(project, offer, pick.value)
-    if (!slot) {
-      rn.hold = { reason: 'no-slot', detail: problem, at }
+    if (pick.kind === 'take') {
+      logGraphRun(run, at, nodeId, 'slot', `${project.key} takes ${pick.name}${pick.moved ? ` instead of ${pick.moved}` : ` (${pick.why})`}`)
+      if (pick.moved) told = () => tellSlotMove(graph, project.key, pick.name, pick.moved)
       return
     }
-    rn.slot = { ...slot, from: 'fleet' }
-    rn.slotChecked = true
-    logGraphRun(run, at, nodeId, 'slot', `${project.key} takes ${pick.name} (${pick.why})`)
+    if (pick.kind === 'stuck') {
+      rn.waiting = null
+      rn.hold = { reason: 'no-slot', detail: `${project.key} has no slot: ${pick.why}. Pick one here, or clear that one, then Retry`.slice(0, 500), at }
+      logGraphRun(run, at, nodeId, 'held', `no-slot: ${pick.why}`)
+      return
+    }
+    if (rn.waiting?.why === pick.why) return false
+    if (!rn.waiting) logGraphRun(run, at, nodeId, 'waiting-slot', pick.why)
+    rn.waiting = { why: pick.why, at: rn.waiting?.at || at }
+  })
+  ;(told as (() => void) | null)?.()
+}
+
+/** How old a fleet read a waiting build may reuse: the codebase's state command isn't run every tick for it. */
+const SLOT_POLL_MS = 15_000
+
+/** The second slot goes back once nothing runs in it and nothing is waiting for one. */
+function giveBackExtra(graphId: string): void {
+  updateRun(graphId, (run, graph, store) => {
+    if (!run.enabled || !run.slots?.extra) return false
+    const slotVar = graphSlotVar(store, graph)
+    const starting = graphRunNodes(graph, run, runBuildFacts(store, graph), { slotVar }).filter((n) => (n.state === 'starting' || (n.state === 'queued' && n.step)) && !run.nodes[n.nodeId]?.slotChecked).length
+    const next = releaseExtra(run.slots, graphSlotsInUse(store, graph, slotVar), starting + graphRunsWithoutSlot(store, graph))
+    if (next === run.slots) return false
+    logGraphRun(run, now(), '', 'slots', `slot ${run.slots.extra} given back: nothing left to run beside the other builds`)
+    run.slots = next
   })
 }
 
@@ -488,10 +590,11 @@ function endIfComplete(graphId: string): void {
       attention,
       click: { path: nodeId ? graphUrl(graph.key, nodeId) : path },
     })
-    const { tell, told } = graphRunTellings(graph.key, nodes, run.told)
+    const facts = runBuildFacts(store, graph)
+    const { tell, told } = graphRunTellings(graph.key, nodes, run.told, new Map([...facts].map(([id, f]) => [id, f.tickets.open])))
     const toldChanged = JSON.stringify(told) !== JSON.stringify(run.told)
     run.told = told
-    for (const t of tell) notices.push(notice(t.title, t.body, true, t.nodeId))
+    for (const t of tell) notices.push(notice(t.title, t.body, !t.fyi, t.nodeId))
     if (!graphRunSummary(nodes).complete) return toldChanged ? undefined : false
     const at = now()
     run.enabled = false

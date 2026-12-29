@@ -12,6 +12,7 @@
 // Reads: GET /github for the repo side (slug, links, the suggested name), and
 // GET /integration-branch for the branch measured against its base.
 import type { Project } from '~/composables/useTracker'
+import type { SlotCandidate } from '~/utils/fleetSlots'
 import { stackCandidates, type SliceSize, type SyncCase, type UpstreamPr } from '~/utils/stacking'
 
 const props = defineProps<{ project: Project }>()
@@ -104,7 +105,24 @@ const { data: worktree } = useFetch<{ guide: { state: 'missing' | 'ready' | 'sta
 )
 const canConnect = computed(() => !!worktree.value && worktree.value.guide.state !== 'missing')
 const connectOnCut = ref(true)
+// In a codebase with slots a build takes one when its run starts, so a cut
+// leaves it to that (Automatic) — or keeps the slot picked here for it, and
+// connects it there now.
+const AUTO_SLOT = '__auto'
+const cutSlot = ref(AUTO_SLOT)
+const { data: slotInfo, execute: readSlotInfo } = useFetch<{ slotVar: string; why: string; value: string; slots: SlotCandidate[] }>(
+  () => `/api/projects/${props.project.id}/slot`,
+  { lazy: true, server: false, immediate: false },
+)
+watch([gh, canConnect], ([g, can]) => { if (g?.configured && !g.branch && can && props.project.mode === 'standard' && !slotInfo.value) readSlotInfo() }, { immediate: true })
+const picksSlot = computed(() => !!slotInfo.value?.slots.length && !slotInfo.value.value)
+const slotItems = computed(() => [
+  { label: 'Automatic — takes a slot when its run starts', value: AUTO_SLOT },
+  ...(slotInfo.value?.slots ?? []).filter((s) => s.state !== 'reserved').map((s) => ({ label: `${s.name} — ${s.why}`, value: s.value })),
+])
 function cut() {
+  if (picksSlot.value) return cutBranch(props.project.id, branchName.value, cutBase.value === DEFAULT_BASE ? undefined : cutBase.value, undefined, cutSlot.value === AUTO_SLOT ? undefined : cutSlot.value)
+
   cutBranch(
     props.project.id,
     branchName.value,
@@ -314,8 +332,11 @@ async function useBranch(name: string) {
           </UButton>
         </div>
         <div v-if="worktree" class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <UFormField v-if="canConnect && picksSlot" label="Slot" orientation="horizontal" size="sm">
+            <USelect v-model="cutSlot" :items="slotItems" size="sm" class="w-96" aria-label="Slot" />
+          </UFormField>
           <UTooltip
-            v-if="canConnect"
+            v-else-if="canConnect"
             text="After the cut, an agent checks the branch out where the codebase's worktree guide and this project's variables say, and records the link here."
           >
             <UCheckbox v-model="connectOnCut" label="then connect it to a worktree" />

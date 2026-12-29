@@ -13,8 +13,10 @@
 //                         plumbing, nothing checked out) and pushes each, so
 //                         the stacked builds take them in when they sync from
 //                         upstream. Each build's commit and push is recorded.
-// - POST …/ready/slot   — the slot the human picked for a build that starts
-//                         now: set as the project variable the worktree guide
+// - POST …/ready/slot   — a slot set by hand for a build that starts now (the
+//                         session asks for none: a build with no slot takes
+//                         one when its run starts, server/utils/slotGate.ts):
+//                         set as the project variable the worktree guide
 //                         names, then connected through the cut-and-connect
 //                         path — assignSlot (server/utils/fleetSlots.ts), which
 //                         any project's slot goes through. '' = no slot yet,
@@ -65,7 +67,8 @@ import {
 } from '../../app/utils/planReady'
 import { slotCandidates, type SlotChoice } from '../../app/utils/fleetSlots'
 import { applyCut, cutIntegrationBranch } from './integrationCut'
-import { assignSlot, slotProjects } from './fleetSlots'
+import { assignSlot } from './fleetSlots'
+import { slotLeases, slotProjects } from './slotReads'
 import { amendCopySource } from './planningCopy'
 import { branchFile, branchFileClashes, commitFilesOnBranch, pushBranch } from './branchCommit'
 import { findByRef } from './ids'
@@ -141,7 +144,7 @@ export async function planReadyOf(store: Store, plan: Project, opts: { slotVar?:
           // One round of questions: what one build is proposed is held for the next, so no two are proposed the same slot.
           const pending: Array<{ key: string; value: string }> = []
           for (const b of starting) {
-            const choice = slotCandidates(fleet.environments, projects, slotVar, { allowed: opts.slots, exclude: b.key, pending })
+            const choice = slotCandidates(fleet.environments, projects, slotVar, { allowed: opts.slots, exclude: b.key, pending, leases: slotLeases(store, plan.repo) })
             slots.builds[b.key] = choice
             if (choice.proposed) pending.push({ key: b.key, value: choice.proposed.value })
           }
@@ -257,7 +260,7 @@ export async function startPlanReadying(planRef: string): Promise<{ ready: PlanR
     save()
   }
 
-  // The rest is the session's: the ADRs, then the slot question, last.
+  // The rest is the session's: the ADRs, then the sources to amend.
   record.cuttingSince = null
   store = loadStore()
   plan = store.projects.find((p) => p.id === plan.id)!

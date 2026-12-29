@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The plan's last step, on its Ticket plan tab: what Approve readied for each
 // build (app/utils/planReady.ts) — its integration branch and what it stacks
-// on, its slot and worktree connect, the ADRs on each build that starts now
+// on, a slot set for it by hand, the ADRs on each build that starts now
 // (each one's commit and push) —
 // and, build by build, what didn't get readied and why. Ready again reruns it
 // (cuts what has no branch, dispatches the session again); Cancel closes the
@@ -28,10 +28,7 @@ const CUT = {
 } as const
 
 function slotText(b: ReadyBuild): string {
-  if (!b.startsNow) return `gets its slot when you move on into it (after ${b.upstream})`
-  if (!b.slot) return running.value ? 'slot: asked last, in the session' : 'slot: not asked'
-  if (!b.slot.value) return `no slot yet — ${b.slot.why}`
-  return `slot ${b.slot.value}`
+  return b.slot?.value ? `slot ${b.slot.value}` : 'takes a slot when its run starts'
 }
 function adrText(b: ReadyBuild): string {
   const a = adrsOf(props.ready, b.key)
@@ -46,11 +43,11 @@ function connectText(b: ReadyBuild): string {
 }
 
 async function again() {
-  if (!window.confirm('Ready the builds again? Builds with no branch are cut, and a session writes the ADRs and asks for the slots again. Branches, ADRs and slots already there stay.')) return
+  if (!window.confirm('Ready the builds again? Builds with no branch are cut, and a session writes the ADRs. Branches and ADRs already there stay.')) return
   busy.value = 'again'
   try {
     await $fetch(`/api/projects/${props.project.id}/ticket-plan/ready`, { method: 'POST', body: {} })
-    toast.add({ title: 'Readying the builds', description: 'A session is writing the ADRs in herdr — it asks you for the slots last.', icon: 'i-lucide-rocket' })
+    toast.add({ title: 'Readying the builds', description: 'A session is writing the ADRs in herdr.', icon: 'i-lucide-rocket' })
   } catch (err) {
     fail('Ready the builds', err)
   } finally {
@@ -59,7 +56,7 @@ async function again() {
   }
 }
 async function cancel() {
-  if (!window.confirm('Cancel the readying session? Its herdr pane is closed; branches, ADRs and slots already done stay.')) return
+  if (!window.confirm('Cancel the readying session? Its herdr pane is closed; branches and ADRs already done stay.')) return
   busy.value = 'cancel'
   try {
     await $fetch(`/api/projects/${props.project.id}/ticket-plan/ready`, { method: 'DELETE' })
@@ -88,7 +85,7 @@ async function cancel() {
     </div>
     <p class="mt-1 text-xs text-muted">
       Approve cuts each build's integration branch — the first on the default branch, later ones stacked on the build before them — then one session
-      writes an ADR per decision doc onto each build that starts now and, last, asks you for a slot for each build that can start now.
+      writes an ADR per decision doc onto each build that starts now. A build takes its slot when its run starts.
     </p>
 
     <ul class="mt-3 divide-y divide-default">

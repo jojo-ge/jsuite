@@ -487,8 +487,8 @@ export function researchOutcomePrompt(store: Store, project: Project, sessionId:
 }
 
 /** The integration branch's connect hand-off (`worktree:connect`), layers 2–5 applied. */
-export function connectWorktreePrompt(store: Store, project: Project): string {
-  return resolveConnectPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
+export function connectWorktreePrompt(store: Store, project: Project, settled = ''): string {
+  return resolveConnectPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project), settled)
 }
 
 /** The project's merge sweep over `prKeys`, layers 2–5 applied. */

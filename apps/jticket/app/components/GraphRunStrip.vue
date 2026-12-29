@@ -1,15 +1,19 @@
 <script setup lang="ts">
 // A graph's run, above its drawing (PROJ-126). Off: one button, **Run graph**,
 // whose confirmation says what the press does — each build starts when the one
-// before it has shipped, and where the run will stop. On: every build as a
-// chip in the order work flows (shipped, running, starting, waiting, stopped,
-// held, ended without a push, a fork not started), the builds the run stands
+// before it has shipped, and where the run will stop — and asks which slot the
+// run keeps, and which it may use beside it when the graph forks (GET …/slots,
+// SlotPicker). On: every build as a chip in the order work flows (shipped,
+// running, starting, waiting, stopped, held, ended without a push, waiting its
+// turn), the run's slots with **Change**, the builds the run stands
 // still on for you with their one button — **Continue** past a stop, **Retry**
 // on a hold — and **Stop**, which starts nothing further and leaves the builds
 // already running to finish by themselves.
 //
 // It reads GET /api/graphs/:key/run and drives POST …/run; the rules are
 // ~/utils/graphRun.ts and nothing here advances the run — the server's tick does.
+import type { SlotCandidate } from '~/utils/fleetSlots'
+import type { GraphRunSlots } from '~/utils/graphSlots'
 import { GRAPH_RUN_STATE_LABEL, type GraphRun, type GraphRunNodeState, type GraphRunNodeView, type GraphRunSummary } from '~/utils/graphRun'
 
 interface RunView {
@@ -21,6 +25,16 @@ interface RunView {
   plannedStops: Array<{ nodeId: string; name: string; reason: 'verify' | 'risk'; why: string }>
   blocked: string
   slotVar: string
+  forks: boolean
+}
+interface SlotsView {
+  slotVar: string
+  why: string
+  slots: SlotCandidate[]
+  proposed: SlotCandidate | null
+  forks: boolean
+  chosen: GraphRunSlots | null
+  lost: string
 }
 
 const props = defineProps<{ graphKey: string }>()
@@ -53,12 +67,70 @@ const PLANNERS = [
 ]
 const toStart = computed(() => (view.value?.nodes ?? []).filter((n) => n.state !== 'shipped'))
 const first = computed(() => toStart.value.filter((n) => n.state === 'starting' || n.state === 'held'))
+const queuedCount = computed(() => toStart.value.filter((n) => n.state === 'queued').length)
 const plannedStops = computed(() => view.value?.plannedStops ?? [])
-async function start() {
-  if (await post({ planner: confirm.value.planner }, 'start the run', 'start')) confirm.value.open = false
+// ── The run's slots: read from the fleet when a modal that asks for one opens ──
+const slotsView = ref<SlotsView | null>(null)
+const slotsLoading = ref(false)
+const pick = ref({ slot: '', second: 'auto' })
+const FIRST_FREE = { value: '', label: 'The next one that comes free', hint: 'None is free now: the run waits and starts by itself.' }
+const slotExtras = computed(() => (slotsView.value?.proposed ? [] : [FIRST_FREE]))
+const SECOND_EXTRAS = [
+  { value: 'auto', label: 'Automatic', hint: 'Takes another slot that is free when two builds are ready, and gives it back after.' },
+  { value: 'none', label: "Don't use one", hint: 'One build runs at a time.' },
+]
+async function loadSlots() {
+  slotsLoading.value = true
+  slotsView.value = null
+  try {
+    const got = await $fetch<SlotsView>(url.value.replace(/\/run$/, '/slots'))
+    slotsView.value = got
+    pick.value = { slot: got.proposed?.value ?? '', second: got.chosen?.second ?? 'auto' }
+    return got
+  } catch (err: any) {
+    toast.add({ title: "Couldn't read the slots", description: String(err?.data?.statusMessage ?? err?.message ?? err), color: 'error' })
+    return null
+  } finally {
+    slotsLoading.value = false
+  }
 }
+const slotName = (value: string) => slotsView.value?.slots.find((s) => s.value === value)?.name ?? `slot ${value}`
+// A slot picked as the run's own can't be its second too.
+watch(() => pick.value.slot, (v) => { if (v && v === pick.value.second) pick.value.second = 'auto' })
+const pickedSlots = () => (slotsView.value?.slots.length ? { slot: pick.value.slot, second: pick.value.second } : {})
+
+function openStart() {
+  confirm.value.open = true
+  if (view.value?.slotVar) loadSlots()
+}
+async function start() {
+  if (await post({ planner: confirm.value.planner, ...pickedSlots() }, 'start the run', 'start')) confirm.value.open = false
+}
+
+// Another slot for a run that is on: from Change, from a build held for want of one, or on Continue when the run's slot went to something else.
+const repick = ref({ open: false, why: '', body: {} as Record<string, unknown> })
+async function openRepick(why = '', body: Record<string, unknown> = {}) {
+  repick.value = { open: true, why, body }
+  await loadSlots()
+}
+async function applyRepick() {
+  if (await post({ ...repick.value.body, ...pickedSlots() }, 'change the slot', 'repick')) repick.value.open = false
+}
+const runSlots = computed(() => (view.value?.on ? view.value.run?.slots ?? null : null))
 const stop = () => post({ stop: true }, 'stop the run', 'stop')
-const act = (n: GraphRunNodeView) => post(n.action === 'continue' ? { continue: n.nodeId } : { retry: n.nodeId }, n.action === 'continue' ? 'continue' : 'retry', n.nodeId)
+async function act(n: GraphRunNodeView) {
+  if (n.action === 'continue' && runSlots.value?.primary) {
+    busy.value = n.nodeId
+    const got = await loadSlots()
+    busy.value = ''
+    if (got?.lost) {
+      repick.value = { open: true, why: `The run's slot can't be used any more — ${got.lost}.`, body: { continue: n.nodeId } }
+      return
+    }
+  }
+  await post(n.action === 'continue' ? { continue: n.nodeId } : { retry: n.nodeId }, n.action === 'continue' ? 'continue' : 'retry', n.nodeId)
+}
+const noSlot = (n: GraphRunNodeView) => view.value?.run?.nodes[n.nodeId]?.hold?.reason === 'no-slot'
 
 /** Merge-down, asked from a build's panel on the page. */
 async function mergeDown(nodeId: string, projectKey: string) {
@@ -75,10 +147,10 @@ const CHIP: Record<GraphRunNodeState, { icon: string; tone: string }> = {
   stopped: { icon: 'i-lucide-hand', tone: 'text-warning' },
   held: { icon: 'i-lucide-triangle-alert', tone: 'text-warning' },
   unshipped: { icon: 'i-lucide-cloud-off', tone: 'text-warning' },
-  skipped: { icon: 'i-lucide-circle-slash', tone: 'text-muted' },
+  queued: { icon: 'i-lucide-hourglass', tone: 'text-muted' },
 }
 const nameOf = (n: GraphRunNodeView) => n.projectKey ?? n.title
-const needsYou = computed(() => (view.value?.nodes ?? []).filter((n) => n.needsYou || n.state === 'skipped'))
+const needsYou = computed(() => (view.value?.nodes ?? []).filter((n) => n.needsYou))
 const mergingDown = computed(() => (view.value?.nodes ?? []).filter((n) => n.mergeDown))
 const lastEvent = computed(() => view.value?.run?.log.at(-1) ?? null)
 const ended = computed(() => (!view.value?.on && view.value?.run?.ended ? view.value.run.ended : null))
@@ -103,9 +175,19 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
         <UButton v-if="view.run?.log.length" size="xs" color="neutral" variant="ghost" :icon="showLog ? 'i-lucide-chevron-up' : 'i-lucide-list'" @click="showLog = !showLog">{{ showLog ? 'Hide log' : 'Log' }}</UButton>
         <UButton v-if="view.on" size="xs" color="neutral" variant="soft" icon="i-lucide-square" :loading="busy === 'stop'" @click="stop">Stop</UButton>
         <UTooltip v-else :text="view.blocked || 'Start each build when the one before it has shipped'">
-          <UButton size="xs" icon="i-lucide-play" :disabled="!!view.blocked" @click="confirm.open = true">Run graph</UButton>
+          <UButton size="xs" icon="i-lucide-play" :disabled="!!view.blocked" @click="openStart">Run graph</UButton>
         </UTooltip>
       </div>
+    </div>
+
+    <!-- The slots the run keeps -->
+    <div v-if="runSlots" class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted" data-testid="graph-run-slots">
+      <UIcon name="i-lucide-server" class="size-3.5" />
+      <span>
+        <template v-if="runSlots.primary">Keeps <strong class="font-medium text-default">slot {{ runSlots.primary }}</strong> until it ends</template>
+        <template v-else>No slot yet: takes the next one that comes free</template><template v-if="runSlots.extra">, and <strong class="font-medium text-default">slot {{ runSlots.extra }}</strong> while two builds run</template><template v-else-if="view.forks">{{ runSlots.second === 'none' ? ' · one build at a time' : ` · second slot: ${runSlots.second === 'auto' ? 'automatic' : `slot ${runSlots.second}`}` }}</template>
+      </span>
+      <UButton size="xs" color="neutral" variant="link" @click="openRepick()">Change</UButton>
     </div>
 
     <!-- Every build, in the order work flows -->
@@ -133,8 +215,9 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
           <p><span class="font-mono font-medium">{{ nameOf(n) }}</span> <span class="text-muted">{{ GRAPH_RUN_STATE_LABEL[n.state].toLowerCase() }}</span></p>
           <p class="text-muted">{{ n.why }}</p>
         </div>
+        <UButton v-if="noSlot(n)" size="xs" icon="i-lucide-server" @click="openRepick(n.why, { retry: n.nodeId })">Pick a slot</UButton>
         <UButton v-if="n.action" size="xs" :color="n.action === 'continue' ? 'primary' : 'neutral'" :variant="n.action === 'continue' ? 'solid' : 'soft'" :loading="busy === n.nodeId" @click="act(n)">
-          {{ n.action === 'continue' ? 'Continue' : n.state === 'unshipped' ? 'Run it again' : n.state === 'skipped' ? 'Start it' : 'Retry' }}
+          {{ n.action === 'continue' ? 'Continue' : n.state === 'unshipped' ? 'Run it again' : 'Retry' }}
         </UButton>
         <UButton v-else-if="n.projectKey" size="xs" color="neutral" variant="soft" :to="`/projects/${n.projectKey}`">Open {{ n.projectKey }}</UButton>
       </li>
@@ -161,15 +244,26 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
             Nothing merges into the default branch, and every build keeps its own PR.
           </p>
           <ul class="list-disc space-y-1 pl-5 text-muted">
-            <li><strong class="text-default">{{ toStart.length }}</strong> build{{ toStart.length === 1 ? '' : 's' }} to go<template v-if="first.length">, starting with {{ first.map(nameOf).join(', ') }}</template>.</li>
+            <li><strong class="text-default">{{ toStart.length }}</strong> build{{ toStart.length === 1 ? '' : 's' }} to go<template v-if="first.length">, starting with {{ first.map(nameOf).join(', ') }}</template><template v-if="queuedCount">; {{ queuedCount }} more wait{{ queuedCount === 1 ? 's' : '' }} its turn, two running at most</template>.</li>
             <li v-for="s in plannedStops" :key="s.nodeId">
               It stops before <strong class="text-default">{{ s.name }}</strong> until you continue —
               {{ s.reason === 'verify' ? 'production verifies the build before it first' : 'the build before it is a high-risk step, checked first' }}<template v-if="s.why">: {{ s.why }}</template>.
             </li>
             <li v-if="!plannedStops.length">No cut in this graph is marked as a stop: the run goes from the first build to the last.</li>
-            <li>It also stops when a build ends without a push, or leaves tickets open that aren't advisory.</li>
-            <li v-if="view.slotVar">One slot for the whole graph (<span class="font-mono">{{ view.slotVar }}</span>): each build takes over the slot of the build before it. A fork takes another free one, and is left unstarted when none is.</li>
+            <li>It also stops when a build ends without a push, or leaves a ticket open that a later build's ticket is blocked by. Any other ticket left open is told to you, and the run carries on.</li>
           </ul>
+          <template v-if="view.slotVar">
+            <p v-if="slotsLoading" class="flex items-center gap-2 text-muted"><UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" /> Reading the slots…</p>
+            <p v-else-if="slotsView?.why" class="text-warning">The slots can't be read — {{ slotsView.why }}. Builds start without one.</p>
+            <template v-else-if="slotsView">
+              <UFormField label="Slot" hint="kept from the first build to the last">
+                <SlotPicker v-model="pick.slot" :slots="slotsView.slots" :extras="slotExtras" label="Slot" />
+              </UFormField>
+              <UFormField v-if="slotsView.forks" label="Second slot" hint="only while two builds have work side by side">
+                <SlotPicker v-model="pick.second" :slots="slotsView.slots" :extras="SECOND_EXTRAS" :except="pick.slot" label="Second slot" />
+              </UFormField>
+            </template>
+          </template>
           <UFormField label="How each build's run is planned">
             <URadioGroup v-model="confirm.planner" :items="PLANNERS.map((p) => ({ label: p.label, description: p.hint, value: p.value }))" />
           </UFormField>
@@ -178,7 +272,34 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
       <template #footer>
         <div class="flex w-full justify-end gap-2">
           <UButton color="neutral" variant="ghost" @click="confirm.open = false">Cancel</UButton>
-          <UButton icon="i-lucide-play" :loading="busy === 'start'" @click="start">Run graph</UButton>
+          <UButton icon="i-lucide-play" :loading="busy === 'start'" :disabled="slotsLoading" @click="start">Run graph</UButton>
+        </div>
+      </template>
+    </UModal>
+
+    <UModal v-model:open="repick.open" :title="`${graphKey}'s slot`" :ui="{ content: 'sm:max-w-xl' }">
+      <template #body>
+        <div class="space-y-3 text-sm">
+          <p v-if="repick.why" class="text-warning">{{ repick.why }}</p>
+          <p class="text-muted">Used from the next build on. A build that is running stays where it is.</p>
+          <p v-if="slotsLoading" class="flex items-center gap-2 text-muted"><UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" /> Reading the slots…</p>
+          <p v-else-if="slotsView?.why" class="text-warning">The slots can't be read — {{ slotsView.why }}.</p>
+          <template v-else-if="slotsView">
+            <UFormField label="Slot">
+              <SlotPicker v-model="pick.slot" :slots="slotsView.slots" :extras="slotExtras" label="Slot" />
+            </UFormField>
+            <UFormField v-if="slotsView.forks" label="Second slot">
+              <SlotPicker v-model="pick.second" :slots="slotsView.slots" :extras="SECOND_EXTRAS" :except="pick.slot" label="Second slot" />
+            </UFormField>
+          </template>
+        </div>
+      </template>
+      <template #footer>
+        <div class="flex w-full justify-end gap-2">
+          <UButton color="neutral" variant="ghost" @click="repick.open = false">Cancel</UButton>
+          <UButton icon="i-lucide-server" :loading="busy === 'repick'" :disabled="slotsLoading || !slotsView?.slots.length" @click="applyRepick">
+            {{ pick.slot ? `Use ${slotName(pick.slot)}` : 'Use the next free one' }}{{ repick.body.continue ? ' and continue' : repick.body.retry ? ' and retry' : '' }}
+          </UButton>
         </div>
       </template>
     </UModal>

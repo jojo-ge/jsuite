@@ -13,6 +13,8 @@ const REPO = '/tmp/shop-slot-connect'
 const GUIDE = '# shop\n\n## 8. Project variables\n\n| `slot_environment` | `1` or `2` |\n'
 
 const dispatchProjectSession = vi.fn()
+const submitPrompt = vi.fn()
+let agents: Map<string, string> | null = new Map()
 let linked = false
 let storeMod: typeof import('../server/utils/store')
 let cut: typeof import('../server/utils/cutConnect')
@@ -36,6 +38,8 @@ beforeAll(async () => {
   vi.stubGlobal('listWorktrees', async () => [{ path: REPO, branch: 'master' }, { path: '/elsewhere/wt', branch: 'proj/PROJ-7-build' }])
   vi.stubGlobal('linkState', () => ({ state: linked ? 'linked' : 'none' }))
   vi.stubGlobal('dispatchProjectSession', dispatchProjectSession)
+  vi.stubGlobal('submitPrompt', submitPrompt)
+  vi.stubGlobal('herdrAgents', async () => agents)
   vi.stubGlobal('connectWorktreePrompt', (_s: Store, p: Project) => `connect ${p.key}`)
   vi.stubGlobal('CONNECT_MODEL', 'claude-sonnet-5-6')
   cut = await import('../server/utils/cutConnect')
@@ -63,6 +67,8 @@ function seed(over: Partial<Project> = {}, guide: string | null = GUIDE): Projec
 
 beforeEach(() => {
   linked = false
+  agents = new Map()
+  submitPrompt.mockReset().mockResolvedValue(undefined)
   dispatchProjectSession.mockReset().mockResolvedValue({ agent: 'worktree-PROJ-7' })
 })
 
@@ -80,6 +86,84 @@ describe('connectAfterCut — the linked short-circuit', () => {
     expect(await cut.connectAfterCut(storeMod.loadStore(), p, undefined)).toEqual({ dispatched: true, why: '', agent: 'worktree-PROJ-7' })
     expect(dispatchProjectSession).toHaveBeenCalledOnce()
     expect(dispatchProjectSession.mock.calls[0]!.slice(1, 3)).toEqual(['worktree', 'connect PROJ-7'])
+  })
+})
+
+// TICK-1853: two connect sessions for one branch undo each other's switch.
+describe('a connect session already out', () => {
+  const cutNow = () => cut.connectAfterCut(storeMod.loadStore(), seed({ vars: { slot_environment: '2' } }), true)
+
+  it('is sent the new slot instead of a second one being started', async () => {
+    agents = new Map([['worktree-proj-7', 'idle'], ['worktree-proj-7-2', 'working'], ['worktree-proj-70', 'working']])
+    expect(await cutNow()).toEqual({ dispatched: true, told: true, why: '', agent: 'worktree-proj-7-2' })
+    expect(dispatchProjectSession).not.toHaveBeenCalled()
+    expect(submitPrompt).toHaveBeenCalledOnce()
+    expect(submitPrompt.mock.calls[0]![0]).toBe('worktree-proj-7-2')
+    expect(submitPrompt.mock.calls[0]![1]).toContain("PROJ-7's proj/PROJ-7-build, with slot_environment = 2 now")
+  })
+
+  it('with none out — another project’s doesn’t count — one is dispatched, as it is when herdr can’t be asked', async () => {
+    agents = new Map([['worktree-proj-70', 'working']])
+    expect(await cutNow()).toEqual({ dispatched: true, why: '', agent: 'worktree-PROJ-7' })
+    agents = null
+    expect(await cutNow()).toEqual({ dispatched: true, why: '', agent: 'worktree-PROJ-7' })
+    expect(dispatchProjectSession).toHaveBeenCalledTimes(2)
+    expect(submitPrompt).not.toHaveBeenCalled()
+  })
+
+  it('asking the operator is typed nothing, and no second one is started: the answer says where to look', async () => {
+    agents = new Map([['worktree-proj-7', 'blocked']])
+    expect(await cutNow()).toEqual({ dispatched: false, agent: 'worktree-proj-7', why: expect.stringContaining("hasn't been told slot_environment = 2") })
+    expect(submitPrompt).not.toHaveBeenCalled()
+    expect(dispatchProjectSession).not.toHaveBeenCalled()
+  })
+
+  it('is found by whoever asks second, though the first is still starting it', async () => {
+    let up = () => {}
+    dispatchProjectSession.mockImplementation(() => new Promise((resolve) => {
+      up = () => { agents = new Map([['worktree-proj-7', 'working']]); resolve({ agent: 'worktree-proj-7' }) }
+    }))
+    const both = Promise.all([cutNow(), cutNow()])
+    await vi.waitFor(() => expect(dispatchProjectSession).toHaveBeenCalled())
+    up()
+    expect((await both).map((a) => !!a.told)).toEqual([false, true])
+    expect(dispatchProjectSession).toHaveBeenCalledOnce()
+  })
+
+  it('is told to stop when its own last link has moved the slot on since', async () => {
+    agents = new Map([['worktree-proj-7', 'working']])
+    await cutNow()
+    expect(submitPrompt.mock.calls[0]![1]).toContain("isn't 2 any more")
+  })
+
+  it('that can’t be told is only replaced once it has stopped', async () => {
+    submitPrompt.mockRejectedValue(new Error('no such pane'))
+    agents = new Map([['worktree-proj-7', 'working']])
+    expect(await cutNow()).toMatchObject({ dispatched: false, why: expect.stringContaining('no such pane') })
+    expect(dispatchProjectSession).not.toHaveBeenCalled()
+    agents = new Map([['worktree-proj-7', 'idle']])
+    expect(await cutNow()).toMatchObject({ dispatched: true, agent: 'worktree-PROJ-7' })
+  })
+
+  it('is what the Connect worktree button reaches too', async () => {
+    const live = await import('../server/utils/connectLive')
+    const reads = await import('../server/utils/slotReads')
+    vi.stubGlobal('resolveRepoDir', (r: string) => r)
+    vi.stubGlobal('settledConnect', cut.settledConnect)
+    vi.stubGlobal('repoSlotVar', reads.repoSlotVar)
+    vi.stubGlobal('connectOnce', live.connectOnce)
+    const handler = (await import('../server/api/projects/[id]/herdr-worktree.post')).default as unknown as (event: unknown) => Promise<unknown>
+    const press = () => handler({ id: 'PROJ-7', body: { prompt: 'connect it' } })
+    seed({ vars: { slot_environment: '2' } })
+    agents = new Map([['worktree-proj-7', 'working']])
+    expect(await press()).toEqual({ agent: 'worktree-proj-7', project: 'PROJ-7', told: true })
+    expect(submitPrompt.mock.calls[0]![1]).toContain('slot_environment = 2 now')
+    expect(dispatchProjectSession).not.toHaveBeenCalled()
+    agents = new Map([['worktree-proj-7', 'blocked']])
+    await expect(press()).rejects.toMatchObject({ statusCode: 409 })
+    agents = new Map()
+    expect(await press()).toEqual({ agent: 'worktree-PROJ-7' })
+    expect(dispatchProjectSession.mock.calls[0]![2]).toBe('connect it')
   })
 })
 

@@ -447,11 +447,10 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   // A plan's last step, after Approve: jTicket has cut the builds' branches;
   // one session writes an ADR per decision doc (jTicket commits them onto
   // every build that starts now), amends the build tickets the plan was copied up
-  // from (app/utils/planningWork.ts) and, last, asks the human for each
-  // starting build's slot, which jTicket sets and connects (app/utils/planReady.ts).
+  // from (app/utils/planningWork.ts; app/utils/planReady.ts).
   'ticketplan:ready': {
     label: "Ready the plan's builds",
-    hint: "After Approve — one session writes an ADR per decision doc onto each build that starts now, amends each build ticket still open that the plan was copied up from with the decision that covers it, then asks you for a slot for each build that can start now and connects its worktree. A codebase or project override is where to say where ADRs go or how they are numbered.",
+    hint: "After Approve — one session writes an ADR per decision doc onto each build that starts now, amends each build ticket still open that the plan was copied up from with the decision that covers it. It asks nothing: each build takes a slot when its run starts. A codebase or project override is where to say where ADRs go or how they are numbered.",
     group: 'Plan',
     level: 'project',
     command: 'Ready builds',
@@ -461,11 +460,8 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       'jTicket has cut their integration branches already: GET http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready shows each build — its branch, what it stacks on, what failed and why — the plan\'s decision docs and the builds the ADRs go on (adrBuilds).',
       "1. ADRs. Read each decision doc (GET http://localhost:43000/api/documents/DOC-n) and how the codebase in {repo} keeps ADRs (an existing docs/adr or docs/decisions folder, its numbering and template; none → docs/adr/NNNN-<slug>.md). Write one ADR per decision doc — context, decision, the options rejected, consequences — each linking back to its doc's url. Write nothing in the repo yourself: POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/adrs {files: [{doc, path, content}]} and jTicket commits the same ADRs onto every build that starts now (adrBuilds) and pushes each; when the codebase keeps an ADR index (a docs/adr/README.md register, say), send it with one row per new ADR (one an earlier round committed without its row included), as register: {path, content} beside files — the whole index as the build's branch holds it (git show <branch>:<path>) with rows only added, at the place the index's own rule gives: it is one shared file, and other builds add their rows to it too; when the builds' copies differ so that no one file fits them all, leave it out and say so in the report; fix what a 400 or 409 names and send again — a retry commits nothing new onto a branch that carries them, and a decision whose ADR an earlier round committed keeps that ADR (its path and content, named in the answer's reused) whatever you send for it, so never renumber or re-path an ADR to get past a 409: another path is only for a path that holds something else. The answer's builds say how each went; name any that failed, with why, in the report. With no decision docs, or no build to carry them (adrBuilds is empty), skip this step and say why in the report.",
       "2. The build tickets this plan was copied up from: `sources` in the same answer — each build ticket still open that one of the plan's tickets was copied from, with that copy and the copy's decision doc (doc null: read the copy's resolution instead). For each, read the decision that covers it and POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/amend {ticket: <its key>, comment, description?, acceptanceCriteria?}: the comment says in a few lines what was decided for this ticket (jTicket adds the link to the decision doc); send description and acceptanceCriteria, each rewritten whole, only where the decision changes the work. Leave its status, labels and blockers alone. With no sources, skip this step.",
-      "3. Slots, last. With no build that starts now, skip this step. Read the codebase's worktree guide ({worktreeGuide}) for the project variable that names a build's environment and the values it takes. With no guide, or one that names no such variable, set none: POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/slot {project: <build key>, value: \"\", why} for each build that starts now, why saying what is missing.",
-      "Otherwise GET http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready?slotVar=<name>&slots=<the values it takes, comma-separated>: each build with startsNow carries its slots, the proposed one first — when slots.why says there are none (no fleet record), set none as above with that why and ask nothing. As the very last thing, ask me with the AskUserQuestion tool, one question per such build: the proposed slot (with its why), the other free or idle ones, then \"No slot yet\", then the held ones with who holds them — with nothing free or idle, \"No slot yet\" first.",
-      "For each answer POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/slot {project, slotVar, value} (value \"\" = no slot yet, with why) — jTicket sets the variable and connects the worktree through the cut-and-connect path.",
-      "4. POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/report {summary} — what was readied and which build tickets were amended, and every build left without a branch, a slot or a connect, with why.",
-      'Ask nothing but the slot questions, and start no build, run or ticket.',
+      "3. POST http://localhost:43000/api/projects/{projectKey}/ticket-plan/ready/report {summary} — what was readied and which build tickets were amended, and every build left without a branch, with why.",
+      'Ask nothing — no slot either: each build takes one when its run starts — and start no build, run or ticket.',
     ].join(' '),
   },
   // The project page's Mark done button: one session on the global /retro
@@ -1059,6 +1055,8 @@ export function resolveConnectPrompt(
   project: ProjectForPrompt,
   defaults: PromptOverrides,
   codebase?: CodebasePrompts,
+  /** The slot jTicket or the operator settled on, in words (settledSlotText): the last word, whatever the template says. */
+  settled = '',
 ): string {
   const { template } = promptTemplateFor('worktree:connect', project, defaults, codebase)
   const connectVars = connectVarsText(project.vars)
@@ -1066,7 +1064,8 @@ export function resolveConnectPrompt(
   // An override written before {connectVars} existed still names a project's
   // variables in its body, not only in the closing note.
   const body = template.includes('{connectVars}') || !Object.keys(projectVarEntries(project.vars)).length ? text : `${text} ${connectVars}`
-  return withVarsNote(body, project)
+  const whole = withVarsNote(body, project)
+  return settled ? `${whole} ${settled}` : whole
 }
 
 /**

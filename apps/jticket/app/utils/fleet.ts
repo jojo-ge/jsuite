@@ -433,7 +433,28 @@ export interface FleetEnvView extends Omit<FleetEnvironment, 'children'> {
   ticket: FleetTicketRef | null
   /** What deserves a look — a leftover whose ticket is finished, say. Only ever a warning. */
   flags: string[]
+  /** Marked on the Fleet page as never to be taken for a build (KnownRepo.reservedSlots). Root environments only. */
+  reserved?: { why: string } | null
   children: FleetEnvView[]
+}
+
+/** An environment the operator keeps for themselves: no run, graph or picker ever takes it. */
+export interface ReservedSlot {
+  /** The environment's id in the fleet. */
+  env: string
+  why: string
+  at: string
+}
+
+export function cleanReservedSlots(raw: unknown): ReservedSlot[] {
+  if (!Array.isArray(raw)) return []
+  const out: ReservedSlot[] = []
+  for (const r of raw as Array<Record<string, unknown> | null>) {
+    const env = str(r?.env, 120)
+    if (!FLEET_ID.test(env) || out.some((o) => o.env === env)) continue
+    out.push({ env, why: str(r?.why, 200), at: str(r?.at, 40) })
+  }
+  return out
 }
 
 export interface FleetJoinInput {
@@ -441,6 +462,8 @@ export interface FleetJoinInput {
   tickets: Array<{ key: string; title: string; status: string; branch: string; projectKey: string }>
   /** The codebase's worktree links git still agrees with (`liveLinks`): which directory a connected branch lives in. */
   links: Array<{ branch: string; path: string }>
+  /** The environments the operator reserved. */
+  reserved?: ReadonlyArray<Pick<ReservedSlot, 'env' | 'why'>>
 }
 
 const finished = (status: string) => status === 'done' || status === 'merged'
@@ -494,7 +517,10 @@ export function joinFleet(environments: FleetEnvironment[], input: FleetJoinInpu
       children: env.children.map(view),
     }
   }
-  return environments.map(view)
+  return environments.map((env) => {
+    const mark = input.reserved?.find((r) => r.env === env.id)
+    return { ...view(env), reserved: mark ? { why: mark.why } : null }
+  })
 }
 
 export interface FleetSnapshot {

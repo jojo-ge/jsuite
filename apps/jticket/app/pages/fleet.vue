@@ -135,6 +135,22 @@ async function run(env: FleetEnvView, action: FleetAction, values: FleetParamVal
   })
 }
 
+// ── Reserved — the operator's own: no run, graph or picker takes it for a build ──
+const reserving = ref('')
+async function setReserved(env: FleetEnvView, reserved: boolean) {
+  const why = reserved ? window.prompt(`Reserve ${env.name}? No build is ever put in it until you take the mark off. What is it for? (optional)`, '') : ''
+  if (why === null || !selectedPath.value) return
+  reserving.value = env.id
+  try {
+    await $fetch('/api/fleet/reserve', { method: 'PUT', query: { repo: selectedPath.value }, body: { env: env.id, reserved, why } })
+    await refresh()
+  } catch (err: any) {
+    toast.add({ title: 'Could not change that', description: err?.data?.statusMessage || err?.message || 'Request failed', icon: 'i-lucide-triangle-alert', color: 'error' })
+  } finally {
+    reserving.value = ''
+  }
+}
+
 const SERVICE_DOT: Record<string, string> = { running: 'bg-success', restarting: 'bg-warning', paused: 'bg-warning', exited: 'bg-neutral-400 dark:bg-neutral-500', dead: 'bg-error', created: 'bg-neutral-400 dark:bg-neutral-500' }
 const TICKET_BADGE: Record<string, 'neutral' | 'info' | 'success'> = { todo: 'neutral', in_progress: 'info', done: 'success', merged: 'success' }
 const showNotes = ref(false)
@@ -272,6 +288,7 @@ const when = (iso: string) => (iso ? new Date(iso).toLocaleString(undefined, { d
                 <UBadge v-if="FLEET_STATUS_META[env.status].label" :color="FLEET_STATUS_META[env.status].color" variant="subtle" size="sm">
                   {{ FLEET_STATUS_META[env.status].label }}
                 </UBadge>
+                <UBadge v-if="env.reserved" color="warning" variant="subtle" size="sm" icon="i-lucide-lock">reserved{{ env.reserved.why ? ` — ${env.reserved.why}` : '' }}</UBadge>
                 <NuxtLink v-if="env.project" :to="`/projects/${env.project.key}`" class="text-sm text-primary hover:underline">
                   {{ env.project.key }} · {{ env.project.title }}
                 </NuxtLink>
@@ -299,6 +316,11 @@ const when = (iso: string) => (iso ? new Date(iso).toLocaleString(undefined, { d
             <div class="flex flex-wrap items-center justify-end gap-1.5">
               <FleetActions :actions="env.actions" :disabled="!canRun || !!jobOf(env.id)?.running" :busy="busyAction(env.id)" size="sm" @run="start(env, $event)" />
               <UButton v-if="env.exists" size="sm" color="neutral" variant="soft" icon="i-lucide-scroll-text" @click="openLogs(env)">Logs</UButton>
+              <UTooltip v-if="env.reserved || (snapshot.source === 'contract' && env.dir !== selectedPath)" :text="env.reserved ? 'Let builds use it again' : 'Keep it for yourself: no run, graph or picker takes it for a build'">
+                <UButton size="sm" color="neutral" variant="ghost" :icon="env.reserved ? 'i-lucide-lock-open' : 'i-lucide-lock'" :loading="reserving === env.id" @click="setReserved(env, !env.reserved)">
+                  {{ env.reserved ? 'Release' : 'Reserve' }}
+                </UButton>
+              </UTooltip>
             </div>
           </div>
 

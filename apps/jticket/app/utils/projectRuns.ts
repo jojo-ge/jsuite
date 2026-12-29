@@ -297,7 +297,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
   let attention: RunAttention | null = null
   if (auto.paused) {
     const self = pauseClearsItself(auto.paused.reason)
-    attention = { kind: 'paused', title: pauseTitle(auto.paused.reason), detail: auto.paused.detail, since: auto.paused.at, blocking: true, retryable: !self || auto.paused.reason === 'waiting-slot' }
+    attention = { kind: 'paused', title: pauseTitle(auto.paused.reason), detail: auto.paused.detail, since: auto.paused.at, blocking: auto.paused.reason !== 'waiting-slot' || !!auto.slotGate?.stuck, retryable: !self || auto.paused.reason === 'waiting-slot' }
   } else if (auto.phase === 'gate' && !auto.gatePassed) {
     attention = { kind: 'gate', title: 'Gate — waiting for Continue', detail: step?.note ?? '', since: auto.phaseStartedAt, blocking: true, retryable: false }
   } else if (wait) {

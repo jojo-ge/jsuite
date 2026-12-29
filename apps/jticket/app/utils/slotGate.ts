@@ -1,8 +1,13 @@
-// A run does not start until its slot is connected (TICK-1308).
+// A run takes a slot, and does not start until it is connected (TICK-1308).
 //
-// When auto mode or a run plan starts on a project whose slot variable (the
-// one its worktree guide names — guideSlotVar) is set, the engine checks the
-// fleet before its first dispatch: is the integration branch checked out in
+// First the slot is settled (`settled`, `by`): one set by hand is kept; a
+// build with none — or whose slot was let go of when it last shipped — takes
+// the next one that is available (fleetSlots.ts), waiting for one when every
+// slot is taken; a build of a graph whose run is on gets the graph's
+// (graphSlots.ts). jTicket decides; no session is asked to.
+//
+// Then, the slot variable (the one its worktree guide names — guideSlotVar)
+// set, the engine checks the fleet before the run's first dispatch: is the integration branch checked out in
 // the environment that variable names? When it is not, nothing is dispatched.
 // The run is paused with reason 'waiting-slot' — shown on the strip and on
 // Running, told as a notification — a connect session is made sure of (one
@@ -35,18 +40,50 @@ export interface SlotConnect {
   at: string
   /** Why it could not start ('' = it did). */
   why: string
+  /** The slot this run sent it to, by value; not set = it was out already, on whatever it was told then. */
+  sent?: string
 }
 
 /** A run still to pass its slot check (`auto.slotGate`); null = passed, or a run that never had one. */
 export interface SlotGateState {
   connect: SlotConnect | null
+  /** The slot this run goes into, by value, once settled. */
+  settled?: string
+  /** Who settled it: set on the project by hand, taken by jTicket, or handed down by its graph's run. */
+  by?: SlotSettler
+  /** The project's last run shipped, which let go of its slot: its variable is only where it was. */
+  released?: boolean
+  /** Slots that turned out not to be usable, with why: never tried again by this run. */
+  refused?: Array<{ value: string; why: string }>
+  /** Connect sessions this gate is finished with: one still listed in herdr is not waited on. */
+  spent?: string[]
+  /** It won't come right by itself: the operator is needed. */
+  stuck?: boolean
+}
+export type SlotSettler = 'hand' | 'jticket' | 'graph'
+
+/** A slot that can't be used after all: noted, its connect session done with, and — unless it was set by hand — another one is settled next. */
+export function refuseSlot(gate: SlotGateState, value: string, why: string): SlotGateState {
+  // The connect session that reported it stays listed in herdr: it is not one to wait on.
+  const spent = [...new Set([...(gate.spent ?? []), ...(gate.connect?.agent ? [gate.connect.agent] : [])])]
+  const refused = [...(gate.refused ?? []).filter((r) => r.value !== value), { value, why }]
+  if (!gate.by || gate.by === 'hand') return { ...gate, refused, spent, stuck: true, connect: { agent: gate.connect?.agent ?? '', at: gate.connect?.at ?? '', why } }
+  return { ...gate, refused, spent, connect: null, settled: '', stuck: false }
 }
 
 export function coerceSlotGate(raw: any): SlotGateState | null {
   if (!raw || typeof raw !== 'object') return null
   const c = raw.connect
   const str = (v: unknown) => (typeof v === 'string' ? v : '')
-  return { connect: c && typeof c === 'object' ? { agent: str(c.agent), at: str(c.at), why: str(c.why) } : null }
+  return {
+    connect: c && typeof c === 'object' ? { agent: str(c.agent), at: str(c.at), why: str(c.why), ...(str(c.sent) ? { sent: str(c.sent) } : {}) } : null,
+    ...(str(raw.settled) ? { settled: str(raw.settled) } : {}),
+    ...(['hand', 'jticket', 'graph'].includes(raw.by) ? { by: raw.by as SlotSettler } : {}),
+    ...(raw.released === true ? { released: true } : {}),
+    ...(Array.isArray(raw.refused) ? { refused: raw.refused.filter((r: any) => str(r?.value)).map((r: any) => ({ value: str(r.value), why: str(r.why) })) } : {}),
+    ...(Array.isArray(raw.spent) ? { spent: raw.spent.filter((a: unknown) => !!str(a)) } : {}),
+    ...(raw.stuck === true ? { stuck: true } : {}),
+  }
 }
 
 export type SlotGateVerdict =
@@ -93,6 +130,16 @@ function insideDir(path: string, dir: string): boolean {
   return samePath(path, d) || path.startsWith(`${d}/`)
 }
 
+/**
+ * The root environment a path is in: the deepest whose directory holds it,
+ * since a codebase may keep its slots inside its main checkout
+ * (`/r` and `/r/.worktrees/slot-2`).
+ */
+export function environmentAt<T extends { dir: string }>(environments: readonly T[], path: string): T | null {
+  const depth = (e: T) => e.dir.replace(/\/+$/, '').length
+  return environments.filter((e) => insideDir(path, e.dir)).sort((a, b) => depth(b) - depth(a))[0] ?? null
+}
+
 /** What a slot holds instead, in one clause: "slot 2 holds PROJ-76's branch". */
 export function slotHolding(env: Pick<FleetEnvView, 'id' | 'name' | 'exists' | 'branch' | 'project' | 'ticket'>): string {
   const name = env.name || env.id
@@ -111,6 +158,18 @@ export function slotHolding(env: Pick<FleetEnvView, 'id' | 'name' | 'exists' | '
 export function connectSessionsOut(projectKey: string, agentNames: Iterable<string>): string[] {
   const base = connectAgentName(projectKey).toLowerCase()
   return [...agentNames].filter((n) => n.toLowerCase() === base || new RegExp(`^${base}-\\d+$`).test(n.toLowerCase()))
+}
+
+/** Has a session stopped, by herdr's word for it? One that is asking hasn't: it waits on the operator. */
+export const agentStopped = (status: string | undefined): boolean => status === 'idle' || status === 'done'
+
+/** The connect session to tell about a slot, of those herdr lists (name → status): one at work, else the last started. null = none is out. */
+export function connectSessionToTell(projectKey: string, byName: ReadonlyMap<string, string>): { agent: string; asking: boolean; stopped: boolean } | null {
+  const out = connectSessionsOut(projectKey, byName.keys())
+  const agent = out.find((a) => !agentStopped(byName.get(a))) ?? out.at(-1)
+  if (!agent) return null
+  const status = byName.get(agent)
+  return { agent, asking: status === 'blocked', stopped: agentStopped(status) }
 }
 
 export type SlotConnectAction =
@@ -154,6 +213,65 @@ export function slotWaitDetail(
   if (opts.gone) return `${head}. The connect session ended without connecting it — ${press}; ${starts}`
   const asking = opts.status === 'blocked' ? ' — it is asking you in its herdr pane' : ''
   return `${head}. The connect session (${connect.agent}) is connecting ${branch} there${asking}; ${starts}`
+}
+
+// ── The connect session's orders ────────────────────────────────────────────
+
+export interface SettledSlot {
+  projectKey: string
+  branch: string
+  slotVar: string
+  value: string
+  /** The slot's name in the fleet. */
+  name: string
+  /** Who chose it, in words: "The operator chose", "jTicket took". */
+  by: string
+  /** What the slot holds now, and why switching it is fine ('' = nothing to say). */
+  holds: string
+  api?: string
+}
+
+/** What a slot holds now and why it may be switched — the sentence a worktree guide's own caution would otherwise stop on. */
+export function slotHandover(env: Pick<FleetEnvView, 'id' | 'name' | 'exists' | 'branch' | 'project' | 'ticket'>, holder: { done: boolean; shipped: boolean } | null, landed = false): string {
+  if (!env.exists) return `${env.name || env.id} isn't set up yet: set it up as the guide says.`
+  const key = env.project?.key
+  if (key && holder?.done) return `${key}, whose branch it holds, is done, so switching it is approved.`
+  if (key && holder?.shipped) return `${key}, whose branch it holds, has shipped and that branch is pushed, so switching it is approved even though its PR may still be open.`
+  if (!key && env.ticket?.finished) return `${env.ticket.key}, whose branch it holds, is ${env.ticket.status}, so switching it is approved.`
+  if (!key && landed) return `${env.branch}, the branch it holds, is already in the default branch, so switching it is approved.`
+  if (env.branch) return `It holds ${env.branch}${key ? ` (${key}'s)` : ''}: that branch stays as it is, only the checkout moves, and switching it is approved.`
+  return ''
+}
+
+/**
+ * Added to the connect hand-off once the slot is settled: which one, and that
+ * nothing about it is the session's to ask. What stops it goes back to
+ * jTicket, which takes another slot or tells the operator.
+ */
+export function settledSlotText(s: SettledSlot): string {
+  const url = `${s.api ?? 'http://localhost:43000'}/api/projects/${s.projectKey}/worktree`
+  return [
+    `The slot is settled, and this overrides the guide and everything above on choosing one or asking me: ${s.by} ${s.name} (${s.slotVar} = ${s.value}) for ${s.projectKey}. Switch it to ${s.branch}, in that slot and no other.`,
+    s.holds,
+    `Don't ask which slot to use or whether to switch it. If ${s.branch} is checked out in another worktree with nothing uncommitted, free it there first (git switch --detach).`,
+    `Never discard, stash or commit changes you find: if the slot has uncommitted changes, or anything else stops you, ask nothing — POST ${url} with JSON {"blocked": "<one sentence: what stops it>", "slot": "${s.value}"} and stop; jTicket takes it from there.`,
+  ].filter(Boolean).join(' ')
+}
+
+/**
+ * Sent to a connect session already out, in place of starting a second one
+ * (TICK-1853): the slot it connects to now. `settled` is settledSlotText, ''
+ * when jTicket can't read the slot.
+ */
+export function connectUpdateText(s: { projectKey: string; branch: string; slotVar: string; value: string; settled: string; api?: string }): string {
+  const api = s.api ?? 'http://localhost:43000'
+  const slot = s.slotVar && s.value ? `, with ${s.slotVar} = ${s.value} now` : ''
+  return [
+    `jTicket was asked again to connect ${s.projectKey}'s ${s.branch}${slot}. You are its connect session, so no second one was started.`,
+    `Let any switch or set-up you have running finish first. If ${s.branch} is connected there already, only record the link; else connect it there and record the link as before (POST ${api}/api/projects/${s.projectKey}/worktree).`,
+    slot && `Check first that this still holds: when vars.${s.slotVar} of GET ${api}/api/projects/${s.projectKey} isn't ${s.value} any more, the link you recorded last has changed it and a run may be on there — leave the branch where it is and stop.`,
+    s.settled,
+  ].filter(Boolean).join(' ')
 }
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)

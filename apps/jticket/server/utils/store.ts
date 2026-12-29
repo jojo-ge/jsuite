@@ -7,7 +7,7 @@ import { currentId, findByRef, uuidv7 } from './ids'
 import { isPeerOwned } from './ownership'
 import { cleanPromptOverrides, cleanPromptText, coercePromptMode } from './prompts'
 import { cleanWorktreeGuide, cleanWorktreeLinks } from './worktrees'
-import { cleanFleetRecord, type FleetRecord } from '../../app/utils/fleet'
+import { cleanFleetRecord, cleanReservedSlots, type FleetRecord, type ReservedSlot } from '../../app/utils/fleet'
 import { cleanVerificationRules } from './verificationRules'
 import { coerceRegister, type RegisterEntry } from '../../app/utils/register'
 import type { VerifyCeiling } from '../../app/utils/runPlan'
@@ -435,6 +435,10 @@ export interface KnownRepo {
   // changed tests, never a whole suite — every merge sweep, gate sweep and
   // hand-off is held to it. Optional: absent reads as 'full'.
   verifyCeiling?: VerifyCeiling
+  // The environments the operator marked on the Fleet page as theirs: never
+  // offered or taken as a build's slot (app/utils/fleetSlots.ts). Optional:
+  // absent reads as none.
+  reservedSlots?: ReservedSlot[]
 }
 
 export interface Store {
@@ -642,6 +646,7 @@ export function loadStore(): Store {
         fleet: cleanFleetRecord(r.fleet),
         verificationRules: cleanVerificationRules(r.verificationRules),
         register: coerceRegister(r.register),
+        reservedSlots: cleanReservedSlots(r.reservedSlots),
         ...(r.verifyCeiling === 'light' ? { verifyCeiling: 'light' as const } : {}),
       })).filter((r) => r.path),
       // Shares postdate everything else; absent = nothing shared yet. Records

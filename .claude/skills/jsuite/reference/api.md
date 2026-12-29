@@ -215,15 +215,22 @@ case), a member project's key, or an old `G-PROJ-n`.
   it has. A build with two upstream builds (a join) is a `problems` entry.
 - **Graph runs** — `GET /api/graphs/:id/run` → `{graph, on, run, nodes,
   summary: {total, shipped, running, needsYou, complete}, plannedStops,
-  blocked, slotVar}`; each node `{nodeId, projectKey, title, state, why, stops,
+  blocked, slotVar, forks}`; each node `{nodeId, projectKey, title, state, why, stops,
   step, action: 'continue' | 'retry' | null, needsYou, mergeDown}` with `state`
   one of `shipped`, `running`, `starting`, `waiting`, `stopped`, `held`,
-  `unshipped`, `skipped`. `POST /api/graphs/:id/run` takes one of: `{}` or
-  `{planner: 'runplan' | 'loop'}` (start; 409 with why), `{stop: true}`,
-  `{continue: nodeId}` (409 unless that build is `stopped`), `{retry: nodeId}`
-  (a hold, a fork left unstarted, a build that ended without a push),
+  `unshipped`, `queued` (two builds are running, or no slot is free yet: it
+  starts by itself). `POST /api/graphs/:id/run` takes one of: `{planner?:
+  'runplan' | 'loop', slot?, second?: 'auto' | 'none' | <slot>}` (start; 409
+  with why), `{slot, second}` on a run that is on (from the next build on),
+  `{stop: true}`, `{continue: nodeId, slot?}` (409 unless that build is
+  `stopped`), `{retry: nodeId, slot?}` (a hold, a build that ended without a
+  push),
   `{mergeDown: nodeId}` (every build below takes it in, is gated in full and
   pushed once green; works with the run off). Any other field is a 400.
+  A slot is named by value, environment id or name; an unknown or reserved one
+  is a 400. `GET /api/graphs/:id/slots` → `{slotVar, why, slots, proposed,
+  forks, chosen, lost}` — what the modal's pickers show: `chosen` what a run
+  that is on keeps, `lost` why its slot can't be used now.
   `GET /api/graph-runs?repo=` lists the graphs whose run is on or merging down.
 - **Decision register** — per codebase, key `REG-n`: `GET
   /api/repos/register?repo=` → `{repo, entries, markdown}`; `POST` `{kind?:
@@ -251,8 +258,9 @@ case), a member project's key, or an old `G-PROJ-n`.
   worktree guide's Project variables section (`guideSlotVar`) — in a codebase
   with a fleet record, `slot` = `{slotVar, proposed, slots, summary}`
   (`moveOnSlot`, `app/utils/fleetSlots.ts`): the root environments whose kind
-  the variable is named after (else all), each `free`/`idle`/`held` with
-  `why` and `heldBy`, `proposed` the first free else idle one (`null` = none),
+  the variable is named after (else all), each `free`/`idle`/`held`/`reserved`
+  with `why`, `heldBy` and `block` (`run`, `graph`, `claim`, `branch`,
+  `sandboxes`, `dirty`, `reserved`), `proposed` the first free else idle one (`null` = none),
   and `summary` repeated as an info flag; `null` for any other node or a
   codebase with no slots.
 - `POST /api/graphs/:id/nodes/:nodeId/enter {note?, stackOn?, slot?}` — **Move on**:
@@ -265,9 +273,9 @@ case), a member project's key, or an old `G-PROJ-n`.
   stamps `enteredAt` and keeps the briefing → `{graph, node, project, created,
   briefing, slot, flags}`. `slot` (a build): the slot the human confirmed from
   the briefing's `slot` proposal, checked against the slots it offered and set
-  as the codebase's slot variable on the build — no connect (a cut connects
-  it; a branch cut already needs Connect worktree); `''`/`null` = none,
-  omitted = nothing set. Never refused for it, never overwriting a slot the
+  as the codebase's slot variable on the build — connected
+  when its branch is cut (now, if it is already); `''`/`null`/omitted =
+  automatic: its run takes one when it starts. Never refused for it, never overwriting a slot the
   build has: a slot that names none offered, a build with its slot already, no
   fleet record or no slot variable is a warning flag, and the answer's `slot`
   is `null`.
@@ -332,9 +340,9 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
   - `GET …/ready[?slotVar=&slots=1,2]` → `{plan, ready, decisions, adrBuilds,
     slots, issues}` — the record, the decision docs, the builds the ADRs go on;
     with `slotVar`, `slots.builds[KEY]` = the slots for each build that starts
-    now (`{slots: [{env, value, state: free|idle|held, why, heldBy}],
+    now (`{slots: [{env, value, state: free|idle|held|reserved, why, heldBy}],
     proposed}` — free first, then idle, held last; an open project's slot
-    variable reserves a slot; only a codebase with a fleet record has slots,
+    variable holds a slot until that project ships; only a codebase with a fleet record has slots,
     else `slots.why`).
   - `POST …/ready/adrs {files: [{doc, path, content}], register?: {path,
     content}}` — one ADR per decision
@@ -353,13 +361,12 @@ a build node; `null` clears it): off the frontier, record-only. Routes under
     committed anywhere); a failed commit or push is recorded on its build with
     why, and the others go ahead. → `{ok, adrs, builds: [{key, branch, ok,
     written, unchanged}], reused: [{doc, path, from}]}`.
-  - `POST …/ready/slot {project, slotVar, value, why?}` — the human's answer
-    to the session's last question (AskUserQuestion, one per build that starts
-    now; two builds are never proposed the same slot): stored as the value
+  - `POST …/ready/slot {project, slotVar, value, why?}` — set one by hand
+    for a build that starts now (the session asks nothing: a build with no slot
+    takes one when its run starts): stored as the value
     the guide reads (`1`, however it was named), then connected through the
     cut-and-connect path (`connectAfterCut`); `value: ""` = no slot yet, why
-    recorded, nothing set or connected. 409 for a stacked build — it gets its
-    slot when moved on into (Move on's `slot`).
+    recorded, nothing set or connected. 409 for a stacked build.
   - `POST …/ready/amend {ticket, comment, description?, acceptanceCriteria?}`
     — one of the plan's **sources** (the GET's `sources`: each build ticket
     still open that one of the plan's tickets was copied up from, with the
@@ -476,7 +483,8 @@ version the session ran under (`server/utils/harnessVersion.ts`).
 worktree guide; `POST /api/repos/worktree/herdr` dispatches the
 `worktree:kickoff` prompt. `POST /api/projects/:id/herdr-worktree` dispatches
 `worktree:connect` (409 until the codebase has a guide; 400 with no
-integration branch); `GET/POST/DELETE /api/projects/:id/worktree` records the
+integration branch) — or, with a connect session already out, sends that one
+the slot (`{agent, told: true}`; 409 while it is asking); `GET/POST/DELETE /api/projects/:id/worktree` records the
 link — POST re-checks the path against `git worktree list` (409 if not a
 worktree of the repo, or the repo's own checkout). Every worktree consumer
 (`/jimplement`, `/jreproduce`, the review engine, the connect prompt, the
@@ -528,6 +536,17 @@ hand-off template (unset → left as typed), and every hand-off of a project
 with variables ends with "Project variables: name=value, … — the codebase's
 worktree guide says what each means" (`projectVarsNote`). The meaning lives in
 the codebase's worktree guide. Machine-local, never synced.
+
+**Slots**: the variable the guide names as the slot is the one jTicket sets
+itself — when a build's run starts with none, or after its last run shipped
+(`auto.slotGate`; paused `waiting-slot` while every slot is taken). `GET
+/api/projects/:id/slot` → `{slotVar, why, value, slots, proposed}`; `POST
+/api/projects/:id/integration-branch {…, slot?}` sets one with the cut; `POST
+/api/projects/:id/worktree {path, notes?, author?}` records the link and the
+slot really used (the answer's `slot`: `{slotVar, was, value, note}` when that
+changed the variable, else null), or `{blocked: "why", slot?}` when the session can't connect it;
+`PUT /api/fleet/reserve?repo= {env, reserved, why?}` keeps an environment out
+of every choice.
 
 **One session (batch)**: `POST /api/projects/:id/herdr-batch {prompt, tickets}`
 — one claude session in a `PROJ-n · batch · …` tab works the ticked tickets in

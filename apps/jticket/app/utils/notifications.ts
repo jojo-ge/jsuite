@@ -165,7 +165,8 @@ export function noticeSnapshot(projects: readonly SnapshotProjectInput[], ticket
         title: p.title,
         on,
         phase: auto?.phase ?? 'idle',
-        pause: on && auto!.paused ? { reason: auto!.paused.reason, detail: auto!.paused.detail } : null,
+        // A run waiting its turn for a slot starts by itself: nothing to tell until it can't.
+        pause: on && auto!.paused && (auto!.paused.reason !== 'waiting-slot' || auto!.slotGate?.stuck) ? { reason: auto!.paused.reason, detail: auto!.paused.detail } : null,
         wait: [...(wait?.tickets ?? [])],
         waitAsStandstill: on && wait?.only ? standstillWait(auto!, wait.tickets, world) : [],
         stuck: on ? [...(auto!.hitlWait?.tickets ?? [])] : [],
