@@ -749,8 +749,9 @@ export interface Briefing {
   base: { stackOn: string | null; branch: string; label: string; options: Array<{ nodeId: string; title: string; projectKey: string | null; branch: string }> } | null
   /**
    * Build nodes with no slot variable, in a codebase that has slots: the slot
-   * Move on proposes (free, else idle), and every slot with who holds it
-   * (moveOnSlot, TICK-1252). null = nothing to propose.
+   * its run would take now (free, else idle; while the graph's own run is on
+   * it takes the graph's slot instead, graphLease.ts), and every slot with who
+   * holds it, to pick one that is kept for this build (moveOnSlot). null = nothing to say about slots.
    */
   slot: MoveOnSlot | null
   flags: BriefingFlag[]
@@ -835,7 +836,7 @@ export function assembleBriefing(input: {
   facts: Map<string, ProjectFacts>
   titleOf?: (node: GraphNode) => string
   stackOn?: string | null
-  /** The slot to propose, read on the server (moveOnSlot); kept for build nodes only. */
+  /** What the briefing says about the build's slot, read on the server (moveOnSlot); kept for build nodes only. */
   slot?: MoveOnSlot | null
   at: string
 }): Briefing {

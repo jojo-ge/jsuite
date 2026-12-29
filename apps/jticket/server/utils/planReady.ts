@@ -495,7 +495,7 @@ export async function setReadySlot(planRef: string, body: { project?: unknown; s
   const build = ref ? findByRef(store.projects, ref) : undefined
   const row = build ? record.builds.find((b) => b.projectId === build.id) : undefined
   if (!row) throw createError({ statusCode: 400, statusMessage: `${ref || '(no project)'} is not a build ${plan.key} readied — its builds are ${record.builds.map((b) => b.key).join(', ') || 'none'}` })
-  if (!row.startsNow) throw createError({ statusCode: 409, statusMessage: `${row.key} stacks on ${row.upstream} — it gets its slot when it is moved on into, not at plan time` })
+  if (!row.startsNow) throw createError({ statusCode: 409, statusMessage: `${row.key} stacks on ${row.upstream} — it takes its slot when its run starts, not at plan time` })
   const value = String(body.value ?? '').trim()
   const why = String(body.why ?? '').trim().slice(0, 300)
   const at = now()

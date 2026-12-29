@@ -93,6 +93,10 @@ describe('projectRun — what counts as running', () => {
     expect(projectRun(project({ ticketPlanBuild: build }), [], [])).toMatchObject({ kind: 'job', kindLabel: 'Drafting ticket plan' })
     const ready = { startedAt: AT, finishedAt: null, session: { agent: 'ready', paneId: 'p', startedAt: AT }, cuttingSince: null, sessionWhy: '', builds: [], adrs: [], sources: [], amended: [], summary: '' }
     expect(projectRun(project({ ticketPlanReady: ready }), [], [])).toMatchObject({ kind: 'job', kindLabel: 'Readying builds', since: AT })
+    // It asks nothing: a build takes its slot when its run starts (TICK-2122).
+    const doing = projectRun(project({ ticketPlanReady: ready }), [], [])!.doing
+    expect(doing).toContain('amending the build tickets')
+    expect(doing).not.toMatch(/slot|asks/)
     expect(projectRun(project({ ticketPlanReady: { ...ready, session: null, finishedAt: AT } }), [], [])).toBeNull()
     const retro = { running: { agent: 'retro', paneId: 'p', sessionId: 's', startedAt: AT }, reportedAt: null, sessionId: '', summary: '', findings: [] }
     expect(projectRun(project({ doneAt: AT, retro }), [ticket('T-1', { status: 'done' })], [])).toMatchObject({ kind: 'job', kindLabel: 'Retro' })

@@ -274,8 +274,8 @@ case), a member project's key, or an old `G-PROJ-n`.
   project in the graph's codebase, the note as its brief), sets a build's
   `integrationBase` from `stackOn` when it has no integration branch yet,
   stamps `enteredAt` and keeps the briefing → `{graph, node, project, created,
-  briefing, slot, flags}`. `slot` (a build): the slot the human confirmed from
-  the briefing's `slot` proposal, checked against the slots it offered and set
+  briefing, slot, flags}`. `slot` (a build): a slot the human picked in
+  the briefing, kept for this build, checked against the slots it offered and set
   as the codebase's slot variable on the build — connected
   when its branch is cut (now, if it is already); `''`/`null`/omitted =
   automatic: its run takes one when it starts. Never refused for it, never overwriting a slot the
@@ -456,7 +456,9 @@ an auto-mode run's state — `run-started`/`run-ended`, `loop-started`/
 `loop-finished`, `final-review-started`/`final-review-finished` (a finished
 build's final review; every event inside it carries a phase of its own,
 `final-arch-reviewing` … `final-merging-fixes`), `phase`, `step-finished`, `dispatched`, `ticket-stopped`,
-`nudged` (`data.checkIns`), `unstuck`, `forced`, `orchestrator-dispatched`/`-replaced`/`-nudged`, `paused`/
+`nudged` (`data.checkIns`), `unstuck`, `forced`, `orchestrator-dispatched`/`-replaced`/`-nudged`,
+`job-retried` (a merge, review or report session found dead and sent out
+again; `data.job`), `paused`/
 `resumed` (reason, detail, how long), `gate-passed`, `stop-requested`,
 `merge-dispatched`/`merge-reported`, `no-pr-look`, `review-requested`,
 `fix-tickets-filed`, `slice-*`, `report-*` — each with `runId`

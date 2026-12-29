@@ -700,9 +700,14 @@ ticket facts and make no graph.
   creates a proposed node's project, records the stacking choice, and keeps
   the briefing on the node. Before a build with no slot, in a codebase with
   slots (a fleet record and a slot variable named in its worktree guide), the
-  briefing proposes one — the first free slot, else the first idle one — and
-  lists the held ones with who holds them; Move on sets the one the human
-  confirms as the codebase's slot variable, or none. A graph takes no new review or plan-review node
+  briefing says the build takes one when its run starts, and which that would
+  be now — while the graph's own run is on, it takes the graph's slot instead
+  (Graph run, below). **Automatic** is the default: Move on sets nothing.
+  Picking a slot there only keeps it for this build — Move on sets it as the codebase's slot
+  variable and, when the build's branch is cut already, connects it there; a
+  slot already set is never overwritten and a reserved one can't be picked
+  (`moveOnSlot`, `app/utils/fleetSlots.ts`; the run's own pick is
+  `server/utils/slotGate.ts`). A graph takes no new review or plan-review node
   (a save adding one is a 400, Move on into a proposed one a 409): a build is
   reviewed whole by its own run's final review, and a plan reviews itself.
   An older graph's review nodes still load, draw and save. A project
@@ -725,15 +730,23 @@ ticket facts and make no graph.
   whole-branch review, its push and its stacked PR. The tick
   (`server/utils/graphRun.ts`, on the auto loop's plugin) does what was done
   by hand between builds: Move on, cut or sync the branch from the upstream,
-  hand the upstream's slot down, have one `/jrunplan` session write the run
-  plan, start it. It stops before a build cut for `verify` or `risk`, after a
-  build that ended without a push, and after one that left non-advisory
-  tickets open (**Continue**); a step that fails holds that build
-  (**Retry**). A fork takes a free or idle slot or is left unstarted; a build
-  with two upstream builds is never started. A build that ships again is
-  **merged down** into every build below it, each gated in full and pushed
-  once green. The rules are pure (`app/utils/graphRun.ts`): every state is
-  read off the builds' projects, so a restart loses nothing.
+  put the build in the graph's slot, have one `/jrunplan` session write the
+  run plan, start it. It stops (**Continue**) before a build cut for `verify`
+  or `risk`, when the build before it ended without a push, and when one of
+  the build's own tickets is blocked by a ticket a build before it left open;
+  any other ticket left open, advisory review notes aside, is told to you and
+  the run carries on. A step that fails holds that build (**Retry**).
+  **The graph keeps its slot** (`graph.run.slots`; `app/utils/graphSlots.ts`,
+  `server/utils/graphLease.ts`): picked in the Run graph modal, used by build
+  after build, through the stops too, and let go when the run ends or is
+  stopped. A second slot is taken only while two builds have work side by
+  side, then given back. At most two builds run at once (`GRAPH_BUILDS_MAX`;
+  one with no second slot): a third, or one with no slot free, is queued and
+  starts by itself. A build with two upstream builds is never started.
+  A build that ships again is **merged down** into every build below it, each
+  gated in full and pushed once green. The rules are pure
+  (`app/utils/graphRun.ts`): every state is read off the builds' projects, so
+  a restart loses nothing.
 - **Decision register.** Per codebase (`repo.register`, `REG-n`;
   `app/utils/register.ts`; Codebase settings): what the operator decided about
   risk, scoping and stops. Planning sessions read it before they ask and

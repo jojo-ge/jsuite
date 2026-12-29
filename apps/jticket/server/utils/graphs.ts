@@ -9,7 +9,6 @@
 // reads 'unknown' (and the fetch carries on into the cache, so asking again
 // shortly gets it) — never a guess.
 import { backlogHoldsNothing } from '../../app/utils/backlog'
-import { realpathSync } from 'node:fs'
 import {
   assembleBriefing,
   branchSharers,
@@ -427,10 +426,13 @@ export function guideOf(store: Store, graph: Graph): string {
 }
 
 /**
- * The slot Move on proposes for a build node (readSlots, worded by moveOnSlot): read only when the
- * codebase's worktree guide names a slot variable the build hasn't set, so a
- * codebase with no slots never runs its fleet command here. A fleet that
- * can't be read, or hasn't answered in SLOT_WAIT_MS, proposes nothing.
+ * What a briefing says about a build node's slot: the one its run would
+ * take now (while the graph's own run is on it takes the graph's slot instead,
+ * graphLease.ts), and the slots Move on can keep for it instead (readSlots,
+ * worded by moveOnSlot). Read only when the codebase's worktree guide names a
+ * slot variable the build hasn't set, so a codebase with no slots never runs
+ * its fleet command here. A fleet that can't be read, or hasn't answered in
+ * SLOT_WAIT_MS, says nothing.
  */
 export async function buildSlot(store: Store, graph: Graph, node: GraphNode): Promise<MoveOnSlot | null> {
   const project = projectOfNode(store, node) ?? null
@@ -441,7 +443,7 @@ export async function buildSlot(store: Store, graph: Graph, node: GraphNode): Pr
   return moveOnSlot(slotVar, read.choose(store, { exclude: project?.key }), read.environments.length ? read.why : '')
 }
 
-/** How long a briefing waits on the fleet's state command for a slot proposal. */
+/** How long a briefing waits on the fleet's state command for the build's slot. */
 const SLOT_WAIT_MS = 5000
 
 // ── Creating a proposed node's project ──────────────────────────────────────
@@ -534,12 +536,13 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
  * shown. Starts nothing. `stackOn` omitted keeps the node's stored choice;
  * null or '' means the default branch.
  *
- * `slot` (a build): the slot the human confirmed from the briefing's
- * proposal (TICK-1252), set as the codebase's slot variable — the one its
- * worktree guide names — on the build; '' or null = none. It connects
- * nothing (the cut does, once the build has its variable) and never refuses:
- * a slot that can't be set is a warning flag, and Move on goes ahead without
- * it. Omitted, no slot is set.
+ * `slot` (a build): a slot the human picked in the briefing, kept for this
+ * build — set as the codebase's slot variable, the one its worktree guide
+ * names. '', null or omitted = automatic: nothing is set, and the build takes
+ * a slot when its run starts (server/utils/slotGate.ts). A build whose branch
+ * is cut already is connected there now, any other when it is cut. It never
+ * refuses: a slot that can't be set is a warning flag, and Move on goes ahead
+ * without it.
  */
 export async function enterGraphNode(graphRef: string, nodeId: string, body: { note?: unknown; stackOn?: unknown; slot?: unknown }) {
   let store = loadStore()
@@ -598,10 +601,10 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
 }
 
 /**
- * Move on's slot: set `asked` (the human's confirmed pick) as the codebase's
- * slot variable on `project`, in `store` — the caller saves. Checked against
- * the slots the briefing just offered (`briefing.slot`), so the fleet isn't
- * read twice; a held slot may be picked deliberately. Only a build with no
+ * Move on's slot: set `asked` (the human's pick, '' = automatic) as the
+ * codebase's slot variable on `project`, in `store` — the caller saves.
+ * Checked against the slots the briefing just offered (`briefing.slot`), so
+ * the fleet isn't read twice; a held slot may be picked deliberately. Only a build with no
  * slot variable is offered one, so a set slot is never overwritten. Connects
  * nothing itself — enterGraphNode does, after the save, for a build whose
  * branch is cut. Never throws: what went wrong is a warning flag.
