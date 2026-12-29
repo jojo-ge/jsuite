@@ -454,7 +454,7 @@ an auto-mode run's state — `run-started`/`run-ended`, `loop-started`/
 `loop-finished`, `final-review-started`/`final-review-finished` (a finished
 build's final review; every event inside it carries a phase of its own,
 `final-arch-reviewing` … `final-merging-fixes`), `phase`, `step-finished`, `dispatched`, `ticket-stopped`,
-`nudged`, `forced`, `orchestrator-dispatched`/`-replaced`/`-nudged`, `paused`/
+`nudged` (`data.checkIns`), `unstuck`, `forced`, `orchestrator-dispatched`/`-replaced`/`-nudged`, `paused`/
 `resumed` (reason, detail, how long), `gate-passed`, `stop-requested`,
 `merge-dispatched`/`merge-reported`, `no-pr-look`, `review-requested`,
 `fix-tickets-filed`, `slice-*`, `report-*` — each with `runId`
@@ -683,7 +683,14 @@ its acceptance criteria before marking it done.
 Watchdog: a session stopped with its ticket open for 10m (`STALL_NUDGE_MS`) is
 checked in with — the prompt leaves the choice to it: keep waiting for a check
 or subagent that is still running, mark the ticket done, or close it out as
-stuck — and again every 10m it stays stopped. The loop never closes the ticket
+stuck — and again every 10m it stays stopped. A stopped session whose
+transcript shows a background task of its own still running is not checked in
+with; its 10m start when the task ends. `auto.watch[KEY].checkIns` counts the
+check-ins since it last made progress (worked on 2m past one, or moved its
+branch) — a count only: no notice, no pause. A session working with nothing
+written to its transcript for 20m (`WORK_SILENT_MS`) is sent esc and
+"continue", at most once every 20m — not one whose turn is over while its
+background agents run. The loop never closes the ticket
 of a session that is still there. Only a session gone 1m has its ticket marked
 done by the loop, the rest filed as an `auto-loop:carryover` ticket (`Finish
 KEY: …`) that inherits the ticket's blocks; a carryover closed the same way is

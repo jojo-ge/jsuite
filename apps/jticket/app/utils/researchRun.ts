@@ -91,6 +91,8 @@ export interface ResearchRunSession {
   stoppedSince: string
   /** When the run last checked in with it ('' = not yet). */
   nudgedAt: string
+  /** Stopped to wait for a background task of its own: not checked in with until that ends. */
+  background?: boolean
 }
 
 export interface ResearchRunView {
@@ -157,7 +159,7 @@ export function researchRunView(auto: AutoLoop | null | undefined, tickets: read
     finished: auto.tickets.filter(done),
     inFlight: flying.map((key) => {
       const w = auto.watch[key]
-      return { key, since: auto.dispatched[key] ?? '', stopped: !!w?.stoppedSince, stoppedSince: w?.stoppedSince ?? '', nudgedAt: w?.nudgedAt ?? '' }
+      return { key, since: auto.dispatched[key] ?? '', stopped: !!w?.stoppedSince, stoppedSince: w?.stoppedSince ?? '', nudgedAt: w?.nudgedAt ?? '', ...(w?.background ? { background: true } : {}) }
     }),
     queued,
     held,

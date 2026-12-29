@@ -71,6 +71,7 @@ const segmentClass = (state: string) =>
 // The watchdog's view of a stopped session, as the project strip words it.
 function chipTitle(f: RunTicket): string {
   if (f.state !== 'stopped') return f.ticket.title
+  if (f.background) return `${f.ticket.title} — its session stopped ${elapsed(f.stoppedSince, props.now)} ago to wait for a background task it started; the loop leaves it alone until that ends.`
   const every = STALL_NUDGE_MS / 60_000
   return f.nudgedAt
     ? `${f.ticket.title} — its session stopped with the ticket open; the loop checked in with it ${elapsed(f.nudgedAt, props.now)} ago and asks again every ${every}m. It may be waiting on its own checks.`

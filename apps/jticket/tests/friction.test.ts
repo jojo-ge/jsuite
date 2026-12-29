@@ -96,6 +96,17 @@ describe('frictionOf', () => {
     expect(f.unfinishedCalls).toBe(1)
   })
 
+  it('a silent turn the watchdog interrupted and told to continue is its doing, not a human\'s', () => {
+    const t = new TranscriptBuilder('s')
+      .prompt(T(0), '/jimplement TICK-1')
+      .userText(T(1300), '[Request interrupted by user]')
+      .userText(T(1302), 'continue')
+      .userText(T(2000), '[Request interrupted by user]')
+      .userText(T(2060), 'continue')
+    const f = frictionOf(parse(t))
+    expect(f.interventions.map((i) => i.kind)).toEqual(['nudge', 'interrupt', 'human'])
+  })
+
   it("tells the watchdog's nudge from a human typing, and neither from the dispatch prompt", () => {
     const b = new TranscriptBuilder('s2')
       .prompt(T(0), 'Implement TICK-7')

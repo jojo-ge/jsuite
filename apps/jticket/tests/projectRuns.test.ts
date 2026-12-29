@@ -208,6 +208,9 @@ describe('projectRun — the jButton loop', () => {
     expect(run).toMatchObject({ kind: 'loop', kindLabel: 'jButton', where: 'Loop 3', phaseLabel: 'Implementing', since: '2026-11-27T21:40:00.000Z' })
     expect(run.inFlight.map((f) => [f.ticket.key, f.state])).toEqual([['T-1', 'working'], ['T-2', 'stopped']])
     expect(run.inFlight[1]!.stoppedSince).toBe('2026-11-27T21:55:00.000Z')
+    // One waiting on its own background task says so: it isn't checked in with.
+    const waiting = { ...implementing, watch: { 'T-2': { ...implementing.watch['T-2']!, background: true } } }
+    expect([run, projectRun(project({ auto: waiting }), tickets, [])!].map((r) => r.inFlight[1]!.background)).toEqual([undefined, true])
     expect(run.queued.map((q) => q.ticket.key)).toEqual(['T-3'])
     expect(run.waiting.map((w) => w.ticket.key)).toEqual(['T-5'])
     expect(run.doing).toBe('2 running, 1 queued, 1 waiting on you of 5 tickets.')

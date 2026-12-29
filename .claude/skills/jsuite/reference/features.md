@@ -235,7 +235,9 @@ codebase's standing Pre-deploy or Post-deploy project; reviewers mark `scope: in
 + merges those, loops again. HITL is never auto-dispatched. Watchdog: a
 session stopped with its ticket open 10m is checked in with — it chooses:
 keep waiting on a running check, finish, or close out as stuck — and again
-every 10m; only a session that is gone (1m) has its ticket marked done by
+every 10m, but not while its transcript shows a background task of its own
+still running; one working with nothing written for 20m is sent esc and
+"continue"; only a session that is gone (1m) has its ticket marked done by
 the loop and the rest filed as `auto-loop:carryover` (inherits blocks; a
 second carryover is HITL). Loop tickets run only the checks their own change
 needs; the full gate is the merge sweep's (a run plan's merge step may ask

@@ -71,6 +71,7 @@ import {
   type PlanResumeStart,
   type AutoStep,
   type AutoWorld,
+  type SessionPulse,
   type HerdrPaneSeen,
   type RunEndReason,
   isTicketFinished,
@@ -100,6 +101,9 @@ import { commitOid } from './integrationSync'
 import { readReview, reviewHead, sanitizeReviewKey } from './reviewStore'
 import { createReview, retryReviewer, retryTriage, type CreateReviewInput } from './reviewActions'
 import { closeReviewSessionPane } from './reviewHerdr'
+import { agentSessionId } from './herdrBridge'
+import { lastWake } from './keepAwake'
+import { readPulse } from './transcriptPulse'
 import { deadReviewSessions, reviewSessionsSeen } from './reviewWatch'
 import type { SessionMeta } from './herdrDispatch'
 import { outcomeReportPrompt } from './outcomeReport'
@@ -149,8 +153,12 @@ function pause(projectId: string, reason: AutoPause['reason'], detail: string) {
 const errText = (err: any) => String(err?.statusMessage ?? err?.data?.message ?? err?.message ?? err).slice(0, 300)
 
 /** The integration branch tip, or null when there's no repo / branch to resolve. */
-export async function integrationTip(project: Project): Promise<string | null> {
-  const branch = project.integrationBranch.trim()
+export function integrationTip(project: Project): Promise<string | null> {
+  return branchTip(project, project.integrationBranch.trim())
+}
+
+/** The tip of a branch in the project's repo, or null when there's no repo / branch to resolve. */
+async function branchTip(project: Project, branch: string): Promise<string | null> {
   if (!branch || !project.repo.trim()) return null
   try {
     return await branchOid(resolveRepoDir(project.repo), branch)
@@ -200,10 +208,12 @@ function agentSeen(status: string | undefined): AutoAgentSeen | undefined {
 
 /**
  * herdr's view of each open ticket the loop dispatched this phase, keyed by
- * ticket (see resolveAgent for which session counts as the ticket's). A
- * ticket left out is unknown; herdr down → {} and the watchdog stands still.
+ * ticket (see resolveAgent for which session counts as the ticket's), with
+ * what that session's transcript says and, for a stopped one, its ticket
+ * branch's tip. A ticket left out is unknown; herdr down → {} and the watchdog
+ * stands still.
  */
-async function agentsSeen(auto: AutoLoop, store: Store, project: Project): Promise<Record<string, AutoAgentSeen>> {
+async function agentsSeen(auto: AutoLoop, store: Store, project: Project): Promise<Pick<AutoWorld, 'agents' | 'pulses' | 'ticketTips'>> {
   if (auto.phase !== 'implementing' && auto.phase !== 'fixing' && auto.phase !== 'arch-fixing') return {}
   // Only the solo agents' tickets — an orchestrator's are its own to watch.
   const all = phaseTickets(auto)
@@ -215,13 +225,23 @@ async function agentsSeen(auto: AutoLoop, store: Store, project: Project): Promi
   if (!keys.length) return {}
   const byName = await herdrAgents()
   if (!byName) return {}
-  const seen: Record<string, AutoAgentSeen> = {}
+  const agents: Record<string, AutoAgentSeen> = {}
+  const pulses: Record<string, SessionPulse> = {}
+  const ticketTips: Record<string, string> = {}
   for (const k of keys) {
     const agent = resolveAgent(k, auto.agents[k], byName)
     const status = agent === 'gone' ? 'gone' : agent ? agentSeen(agent.status) : undefined
-    if (status) seen[k] = status
+    if (!status) continue
+    agents[k] = status
+    if (!agent || agent === 'gone') continue
+    const sessionId = agentSessionId(agent.name, k)
+    const pulse = sessionId ? readPulse(sessionId) : null
+    if (pulse) pulses[k] = pulse
+    if (status !== 'stopped') continue
+    const tip = await branchTip(project, store.tickets.find((t) => t.key === k && t.projectId === project.id)?.branch ?? '')
+    if (tip) ticketTips[k] = tip
   }
-  return seen
+  return { agents, pulses, ticketTips }
 }
 
 /**
@@ -345,7 +365,7 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     await adoptHandSessions(before, p0)
     const tip = await integrationTip(p0)
     const review = p0.auto.phase === 'reviewing' || p0.auto.phase === 'arch-reviewing' ? await reviewState(p0.auto.reviewKey) : null
-    const agents = await agentsSeen(p0.auto, before, p0)
+    const sessions = await agentsSeen(p0.auto, before, p0)
     const orchestrators = await orchestratorsSeen(p0.auto)
     const job = await jobSeen(p0.auto)
     // Only a finished build about to end needs its base: a few git reads, not
@@ -357,7 +377,7 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     const store = loadStore()
     const project = findProject(store, projectId)
     if (!project?.auto?.enabled) return null
-    const step = planStep(project.auto, { ...storeWorld(store, project), tip, base, review, now: Date.now(), agents, orchestrators, job, reviewProject, verifyCeiling: verifyCeilingFor(store, project) })
+    const step = planStep(project.auto, { ...storeWorld(store, project), tip, base, review, now: Date.now(), wokeAt: lastWake(), ...sessions, orchestrators, job, reviewProject, verifyCeiling: verifyCeilingFor(store, project) })
     await apply(project.id, step)
     // Only a tick that moved nothing can leave the run standing still on the human — or end a standstill already recorded.
     if (step.kind === 'wait' || step.kind === 'pause' || project.auto.hitlWait) recordHitlWait(project.id)
@@ -649,12 +669,15 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
     case 'watch':
       updateAuto(projectId, (auto) => {
         const w = auto.watch[step.key] ?? { stoppedSince: '', nudgedAt: '' }
-        auto.watch = { ...auto.watch, [step.key]: { ...w, stoppedSince: step.stoppedSince } }
+        auto.watch = { ...auto.watch, [step.key]: { ...w, ...step.set, stoppedSince: step.stoppedSince } }
       })
       return
 
     case 'nudge':
-      return nudgeTicket(projectId, step.key)
+      return nudgeTicket(projectId, step.key, step.tip)
+
+    case 'unstick':
+      return unstickTicket(projectId, step.key, step.silentSince)
 
     case 'dispatchOrchestrators':
       return dispatchOrchestrators(projectId, step.shares)
@@ -1190,7 +1213,7 @@ function checkInDue(w: { nudgedAt: string } | undefined): boolean {
 }
 
 /** Check in with a stopped session. Claimed first; a failed prompt still counts (the next one follows STALL_NUDGE_MS later). */
-async function nudgeTicket(projectId: string, key: string) {
+async function nudgeTicket(projectId: string, key: string, tip?: string) {
   const byName = await herdrAgents()
   let agent = ''
   let projectKey = ''
@@ -1200,13 +1223,41 @@ async function nudgeTicket(projectId: string, key: string) {
     const found = byName && resolveAgent(key, auto.agents[key], byName)
     agent = found && found !== 'gone' ? found.name : ''
     projectKey = project.key
-    auto.watch = { ...auto.watch, [key]: { ...w, nudgedAt: now() } }
+    auto.watch = { ...auto.watch, [key]: { ...w, nudgedAt: now(), checkIns: (w.checkIns ?? 0) + 1, ...(tip ? { tip } : {}) } }
   })
   if (!state?.enabled || !agent) return
   try {
     await submitPrompt(agent, state.queue ? QUEUE_SESSIONS[state.queue].nudge(key, projectKey) : autoNudgePrompt(key, projectKey))
   } catch (err) {
     console.error(`[jticket] auto loop could not nudge ${key} (${agent}):`, errText(err))
+  }
+}
+
+/** Between the esc and the "continue": claude takes a moment to let go of the turn. */
+const ESC_SETTLE_MS = 1_000
+
+/**
+ * Get a working session whose turn hangs on a request going again: esc, then
+ * "continue". Claimed first, so a failed attempt is not repeated for
+ * WORK_SILENT_MS either.
+ */
+async function unstickTicket(projectId: string, key: string, silentSince: string) {
+  const byName = await herdrAgents()
+  const agent = byName && resolveAgent(key, findProject(loadStore(), projectId)?.auto?.agents[key], byName)
+  // It stopped, or went, since the tick looked: nothing to interrupt.
+  if (!agent || agent === 'gone' || agent.status !== 'working') return
+  const state = updateAuto(projectId, (auto) => {
+    if (!auto.enabled) return false
+    auto.watch = { ...auto.watch, [key]: { ...(auto.watch[key] ?? { stoppedSince: '', nudgedAt: '' }), unstuckAt: now() } }
+  })
+  if (!state?.enabled) return
+  console.log(`[jticket] auto loop: ${key} (${agent.name}) is working but has written nothing since ${silentSince} — interrupting it`)
+  try {
+    await herdrJson(['agent', 'send-keys', agent.name, 'esc'])
+    await new Promise((done) => setTimeout(done, ESC_SETTLE_MS))
+    await submitPrompt(agent.name, 'continue')
+  } catch (err) {
+    console.error(`[jticket] auto loop could not get ${key} (${agent.name}) going again:`, errText(err))
   }
 }
 

@@ -4,6 +4,7 @@ import { newAutoLoop, type AutoLoop } from '../app/utils/autoLoop'
 import { mirrorFromSnapshot } from '../app/utils/herdrMirror'
 import { projectRun, type ProjectRun } from '../app/utils/projectRuns'
 import {
+  agentSession,
   AGENT_VIEWS,
   clip,
   coerceLinks,
@@ -79,6 +80,20 @@ describe('the join', () => {
   it('an adopted pane is tracked without a ledger row', () => {
     const j = joinMirror(mirror([claudePane('w1:p4')]), new Map(), links({ adopted: { 'jticket/w1:p4': { projectKey: 'PROJ-1', ticketKey: '', sessionId: '', at: AT } } }))
     expect(j[0]).toMatchObject({ tracked: true, adopted: true, projectKey: 'PROJ-1' })
+  })
+
+  it("a ticket's agent is the session its pane holds now, else the last one dispatched under its name", () => {
+    const rows = new Map([
+      ['OLD', row('OLD', { agent: 'tick-7' })],
+      ['NEW', row('NEW', { agent: 'tick-7', dispatchedAt: '2026-12-02T11:00:00.000Z' })],
+      ['ELSE', row('ELSE', { agent: 'tick-7', ticketKey: 'TICK-8', tickets: ['TICK-8'], dispatchedAt: '2026-12-02T12:00:00.000Z' })],
+    ])
+    const panes = (p: any[]) => joinMirror(mirror(p), rows, links())
+    expect(agentSession('tick-7', 'TICK-7', panes([claudePane('w1:p1', { name: 'tick-7', agent_session: { kind: 'id', value: 'CLEARED' } })]), rows)).toBe('CLEARED')
+    // A pane that doesn't say which session it holds: unknown, never a guess at an older one.
+    expect(agentSession('tick-7', 'TICK-7', panes([claudePane('w1:p1', { name: 'tick-7' })]), rows)).toBe('')
+    expect(agentSession('tick-7', 'TICK-7', [], rows)).toBe('NEW')
+    expect(agentSession('tick-9', 'TICK-9', [], rows)).toBe('')
   })
 
   it('untracked lists claude panes jTicket neither dispatched nor adopted, minus the ignored', () => {

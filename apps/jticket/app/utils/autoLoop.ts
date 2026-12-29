@@ -63,7 +63,10 @@
 // subagent that is still running, or close the ticket out. It asks again
 // every STALL_NUDGE_MS the session stays stopped, and never closes a ticket
 // whose session is still there — a session waiting on its own background run
-// is not a stalled one. Only a session gone for AGENT_GONE_MS (pane closed,
+// is not a stalled one, and while its transcript shows such a run it is not
+// asked at all. Working, but with nothing written to its transcript for
+// WORK_SILENT_MS → it hangs on a request, and is sent esc and "continue".
+// Only a session gone for AGENT_GONE_MS (pane closed,
 // claude exited) has its ticket closed by the loop (done, with a comment) and
 // the rest filed as a carryover ticket, so nothing is lost and the loop moves
 // on. Hand-dispatched tickets are never watched — only the loop's own. The
@@ -900,6 +903,25 @@ export interface AutoWatch {
   stoppedSince: string
   /** When the loop last checked in with it ('' = not yet) — it asks again every STALL_NUDGE_MS it stays stopped. */
   nudgedAt: string
+  // Ticket sessions only (watchStep), each absent until it first applies.
+  /** Check-ins since it last made progress: worked on past its answer to one (CHECK_IN_ANSWER_MS), or moved its branch. */
+  checkIns?: number
+  /** The ticket branch's tip those check-ins are counted from; absent = not known. */
+  tip?: string
+  /** Stopped with a background task of its own still running: never checked in with, and its stop clock restarts when the task ends. */
+  background?: boolean
+  /** When the loop last sent it esc and "continue" for a turn that had gone silent. */
+  unstuckAt?: string
+}
+
+/** What a session's transcript says of it (server/utils/transcriptPulse.ts). */
+export interface SessionPulse {
+  /** Background tasks it started that are still running. */
+  background: number
+  /** When it, or a subagent of its, last wrote an entry. */
+  lastEntryAt: string
+  /** Its last turn has ended: it waits on nothing but its own background tasks. */
+  turnOver: boolean
 }
 
 /** The sweep's one run of the codebase's full gate on the merged integration tip. */
@@ -959,6 +981,18 @@ export const NO_PR_RECHECK_MS = 20_000
  * it stays stopped. A stopped session is never closed for — only a gone one.
  */
 export const STALL_NUDGE_MS = 10 * 60_000
+/**
+ * A session working this long after a check-in is working, not answering it:
+ * the check-in count starts again. Without it every answer would reset the count.
+ */
+export const CHECK_IN_ANSWER_MS = 2 * 60_000
+/**
+ * A session working with nothing written to its transcript for this long is
+ * hung on a request that won't answer: the loop interrupts it and tells it to
+ * continue, at most once every this long. A foreground command may run 10
+ * minutes in silence, so it is never lower.
+ */
+export const WORK_SILENT_MS = 20 * 60_000
 /** Its session gone (pane closed, claude exited) this long → the loop closes the ticket — or, a job's session, dispatches it again (jobStep). */
 export const AGENT_GONE_MS = 60_000
 
@@ -1314,7 +1348,17 @@ function coerceJobWatch(raw: any): JobWatch | null {
 function coerceWatch(raw: any): Record<string, AutoWatch> {
   if (!raw || typeof raw !== 'object') return {}
   return Object.fromEntries(
-    Object.entries(raw).map(([k, w]: [string, any]) => [k, { stoppedSince: str(w?.stoppedSince), nudgedAt: str(w?.nudgedAt) }]),
+    Object.entries(raw).map(([k, w]: [string, any]) => [
+      k,
+      {
+        stoppedSince: str(w?.stoppedSince),
+        nudgedAt: str(w?.nudgedAt),
+        ...(w?.checkIns > 0 ? { checkIns: Number(w.checkIns) } : {}),
+        ...(str(w?.tip) ? { tip: str(w.tip) } : {}),
+        ...(w?.background === true ? { background: true } : {}),
+        ...(str(w?.unstuckAt) ? { unstuckAt: str(w.unstuckAt) } : {}),
+      },
+    ]),
   )
 }
 
@@ -1496,12 +1540,18 @@ export interface AutoWorld {
   review: null | 'missing' | { status: string; ticketKeys: string[] }
   /** The tick's clock (ms since epoch) — paces the no-PR re-checks and the watchdog. */
   now: number
+  /** When the machine last woke from sleep (ms; 0 or left out = it hasn't slept): no session wrote anything while it slept. */
+  wokeAt?: number
   /**
    * herdr's view of each open dispatched ticket's session: 'working', 'stopped'
    * (idle / done / blocked — its turn is over), or 'gone'. A ticket missing
    * here is unknown (herdr down, agent never recorded) and is left alone.
    */
   agents?: Record<string, AutoAgentSeen>
+  /** What each of those sessions' transcripts say. One missing here can't be read, and is watched by herdr's word alone. */
+  pulses?: Record<string, SessionPulse>
+  /** The tip of each stopped one's ticket branch, when it resolves. */
+  ticketTips?: Record<string, string>
   /** Orchestrated mode: herdr's view of each dispatched orchestrator, by slot — a slot missing = unknown, left alone. */
   orchestrators?: Record<number, AutoAgentSeen>
   /**
@@ -1557,8 +1607,12 @@ export type AutoStep =
   | { kind: 'finishFinalReview'; tip: string; then: ReturnType<typeof afterFinalReview> }
   | { kind: 'enterReport' }
   | { kind: 'dispatchReport' }
-  | { kind: 'watch'; key: string; stoppedSince: string }
-  | { kind: 'nudge'; key: string }
+  /** What the watchdog now knows of a ticket's session: `set` is written over its watch. */
+  | { kind: 'watch'; key: string; stoppedSince: string; set?: Pick<AutoWatch, 'checkIns' | 'tip' | 'background'> }
+  /** `tip`: the ticket branch's tip as it was checked in with. */
+  | { kind: 'nudge'; key: string; tip?: string }
+  /** Working, and silent for WORK_SILENT_MS: interrupt it and tell it to continue. */
+  | { kind: 'unstick'; key: string; silentSince: string }
   | { kind: 'forceClose'; key: string; reason: string }
   /** A fresh phase: make its orchestrator slots, one per share, and dispatch each. */
   | { kind: 'dispatchOrchestrators'; shares: string[][] }
@@ -2043,7 +2097,7 @@ export interface QueuePolicy {
   branchless: boolean
   /** Its end pushes the integration branch and opens the roll-up PR (shipRun). */
   ships: boolean
-  /** A session seen stopped with its ticket open is checked in with — else it is the human's, asking, and only recorded. */
+  /** A session seen stopped with its ticket open is checked in with, and one hung mid-turn interrupted — else the pane is the human's: a stop is it asking, only recorded, and nothing is ever typed there. */
   checkIn: boolean
   /**
    * A session gone with its ticket open: 'close' — closed the watchdog's way
@@ -2710,7 +2764,10 @@ export function planHistoryRecord(state: AutoLoop, at: string): AutoLoopRecord {
 
 /**
  * The watchdog's one step for this tick, or null when every open dispatched
- * ticket's session is working, within its grace, or unknown.
+ * ticket's session is working, within its grace, or unknown. What herdr can't
+ * tell is read off the session's transcript (world.pulses): a stopped session
+ * waiting on its own background task is left to wait, and a working one whose
+ * turn has gone silent is interrupted and told to continue.
  */
 export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[], opts: { checkIn?: boolean } = {}): AutoStep | null {
   const at = new Date(world.now).toISOString()
@@ -2719,22 +2776,48 @@ export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[], 
     const seen = world.agents?.[key]
     if (!seen) continue
     const w = state.watch[key] ?? { stoppedSince: '', nudgedAt: '' }
+    const pulse = world.pulses?.[key]
     if (seen === 'working') {
-      if (w.stoppedSince) return { kind: 'watch', key, stoppedSince: '' }
+      const progressed = !!w.checkIns && world.now - Date.parse(w.nudgedAt) >= CHECK_IN_ANSWER_MS
+      if (w.stoppedSince || progressed) {
+        const set = { ...(progressed ? { checkIns: 0 } : {}), ...(w.background ? { background: false } : {}) }
+        return { kind: 'watch', key, stoppedSince: '', ...(Object.keys(set).length ? { set } : {}) }
+      }
+      // A Figure-out queue's session has the human at its pane: never typed into.
+      if (opts.checkIn !== false && pulse && isHung(pulse, w, world)) return { kind: 'unstick', key, silentSince: pulse.lastEntryAt }
       continue
     }
-    if (!w.stoppedSince) return { kind: 'watch', key, stoppedSince: at }
+    const background = seen === 'stopped' && !!pulse?.background
+    if (!w.stoppedSince) return { kind: 'watch', key, stoppedSince: at, ...(background ? { set: { background } } : {}) }
     const stoppedFor = world.now - Date.parse(w.stoppedSince)
     if (seen === 'gone') {
       if (stoppedFor >= AGENT_GONE_MS) return { kind: 'forceClose', key, reason: 'its herdr session is gone (pane closed or claude exited)' }
       continue
     }
+    // Its background task began, or ended: ended, the clock starts again.
+    if (background !== !!w.background) return { kind: 'watch', key, stoppedSince: background ? w.stoppedSince : at, set: { background } }
+    if (background) continue
+    // Its branch moved since the last check-in: it is getting somewhere.
+    const tip = world.ticketTips?.[key]
+    if (w.checkIns && tip && w.tip && tip !== w.tip) return { kind: 'watch', key, stoppedSince: w.stoppedSince, set: { checkIns: 0, tip } }
     // Still there, so the ticket is its to close: check in, and again every
     // STALL_NUDGE_MS — a session waiting on its own gate says so and waits on.
     // A Figure-out queue's stopped session is a grilling asking the human: never checked in with.
-    if (opts.checkIn !== false && checkInDue(w, stoppedFor, world.now)) return { kind: 'nudge', key }
+    if (opts.checkIn !== false && checkInDue(w, stoppedFor, world.now)) return { kind: 'nudge', key, ...(tip ? { tip } : {}) }
   }
   return null
+}
+
+/**
+ * Whether a working session's turn is hung: nothing written for
+ * WORK_SILENT_MS, and not interrupted for as long. herdr also reads a session
+ * as working while its turn is over and its background agents run: that one
+ * waits on them, not on a request. The machine's own sleep is no silence.
+ */
+function isHung(pulse: SessionPulse, w: AutoWatch, { now, wokeAt = 0 }: Pick<AutoWorld, 'now' | 'wokeAt'>): boolean {
+  if (pulse.turnOver && pulse.background) return false
+  if (now - Math.max(Date.parse(pulse.lastEntryAt), wokeAt) < WORK_SILENT_MS) return false
+  return !w.unstuckAt || now - Date.parse(w.unstuckAt) >= WORK_SILENT_MS
 }
 
 /** Stopped STALL_NUDGE_MS, and not checked in with for as long. */
@@ -2960,7 +3043,10 @@ export function retryStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets'> & {
       delete next.dispatched[k]
       delete next.agents[k]
     }
+    const { unstuckAt } = state.watch[k] ?? {}
     delete next.watch[k]
+    // A session still out was interrupted when it was: Retry step is no reason to do it again sooner.
+    if (unstuckAt && next.dispatched[k]) next.watch[k] = { stoppedSince: '', nudgedAt: '', unstuckAt }
   }
   if (keys.length) next.orchestrators = state.orchestrators.map((o) => ({ ...o, runs: 0 }))
   if ((state.phase === 'reviewing' || state.phase === 'arch-reviewing') && !(state.reviewKey && world.reviewIn === state.reviewKey)) {

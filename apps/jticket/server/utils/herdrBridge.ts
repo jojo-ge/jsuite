@@ -31,6 +31,7 @@ import { appDataFile } from '@jsuite/data'
 import { herdrConfigDir, herdrJson, herdrRequest, herdrSessionName, herdrSocketPath, subscribeHerdr, type HerdrPushedEvent } from '@jsuite/herdr'
 import { agentPaneKey, agentStatusSubscriptions, applyAgentList, applyHerdrEvent, emptyMirror, MIRROR_SUBSCRIPTIONS, mirrorAgents, mirrorFromSnapshot, mirrorKnowsAgents, type HerdrMirror } from '../../app/utils/herdrMirror'
 import {
+  agentSession,
   AGENT_VIEWS,
   coerceLinks,
   emptyLinks,
@@ -98,7 +99,7 @@ export function ledgerMap(): Map<string, LedgerRow> {
   } catch { /* no ledger yet */ }
   if (ledgerCache && ledgerCache.mtimeMs === mtimeMs) return ledgerCache.map
   const map = new Map<string, LedgerRow>()
-  for (const s of mtimeMs ? loadSessions() : []) map.set(s.id, { id: s.id, role: s.role, ticketKey: s.ticketKey, tickets: s.tickets, projectKey: s.projectKey, dispatchedAt: s.dispatchedAt })
+  for (const s of mtimeMs ? loadSessions() : []) map.set(s.id, { id: s.id, role: s.role, ticketKey: s.ticketKey, tickets: s.tickets, projectKey: s.projectKey, dispatchedAt: s.dispatchedAt, agent: s.agent })
   ledgerCache = { mtimeMs, map }
   return map
 }
@@ -166,6 +167,11 @@ export function joinedPanes(): JoinedPane[] {
   const ledger = ledgerMap()
   const links = readLinks()
   return liveMirrors().flatMap((m) => joinMirror(m, ledger, links))
+}
+
+/** The claude session id a ticket's agent runs under in the dispatch session, '' when unknown (agentSession). */
+export function agentSessionId(agent: string, ticketKey: string): string {
+  return agentSession(agent, ticketKey, joinedPanes().filter((p) => p.session === herdrSessionName()), ledgerMap())
 }
 
 /**

@@ -36,6 +36,8 @@ export type RunEventKind =
   | 'ticket-stopped'
   /** The watchdog prompted a stopped session to finish. */
   | 'nudged'
+  /** The watchdog interrupted a working session that had gone silent, and told it to continue. */
+  | 'unstuck'
   /** The watchdog closed the ticket itself. */
   | 'forced'
   | 'orchestrator-dispatched'
@@ -279,8 +281,10 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   }
   for (const [key, w] of Object.entries(after.watch)) {
     const was = b?.watch[key]
-    if (stamped(was?.stoppedSince, w.stoppedSince)) ev('ticket-stopped', { ticket: key })
-    if (stamped(was?.nudgedAt, w.nudgedAt)) ev('nudged', { ticket: key, data: { stoppedMs: msBetween(w.stoppedSince, w.nudgedAt) } })
+    // Its background task ending restarts the clock of a stop already told.
+    if (stamped(was?.stoppedSince, w.stoppedSince) && !(was?.stoppedSince && was.background)) ev('ticket-stopped', { ticket: key })
+    if (stamped(was?.nudgedAt, w.nudgedAt)) ev('nudged', { ticket: key, data: { stoppedMs: msBetween(w.stoppedSince, w.nudgedAt), checkIns: w.checkIns ?? 0 } })
+    if (stamped(was?.unstuckAt, w.unstuckAt)) ev('unstuck', { ticket: key })
   }
   for (const key of added(b?.forced, after.forced)) ev('forced', { ticket: key })
 

@@ -69,6 +69,8 @@ export interface RunTicket {
   /** The watchdog's view of a stopped session ('' = not stopped / not yet checked in with). */
   stoppedSince: string
   nudgedAt: string
+  /** Stopped to wait for a background task of its own: not checked in with until that ends. */
+  background?: boolean
 }
 
 /** Why the run wants the human. */
@@ -119,7 +121,7 @@ export interface ProjectRun {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
-const runTicket = (ticket: Ticket, state: RunTicket['state'], since = '', stoppedSince = '', nudgedAt = ''): RunTicket => ({ ticket, state, since, stoppedSince, nudgedAt })
+const runTicket = (ticket: Ticket, state: RunTicket['state'], since = '', stoppedSince = '', nudgedAt = '', background = false): RunTicket => ({ ticket, state, since, stoppedSince, nudgedAt, ...(background ? { background } : {}) })
 
 /** jTicket's own one-off sessions on a project — each is a run of its own kind while it is out. */
 function jobOf(project: Project): { label: string; doing: string; since: string } | null {
@@ -284,7 +286,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     const since = auto.dispatched[key] ?? ''
     const watch = auto.watch[key]
     if (heldFromAgents(project.mode, t)) waiting.push(runTicket(t, 'waiting'))
-    else if (since || t.status === 'in_progress') inFlight.push(runTicket(t, watch?.stoppedSince ? 'stopped' : 'working', since || (t.pickedUpAt ?? ''), watch?.stoppedSince ?? '', watch?.nudgedAt ?? ''))
+    else if (since || t.status === 'in_progress') inFlight.push(runTicket(t, watch?.stoppedSince ? 'stopped' : 'working', since || (t.pickedUpAt ?? ''), watch?.stoppedSince ?? '', watch?.nudgedAt ?? '', watch?.background))
     else queued.push(runTicket(t, 'queued'))
   }
   // Anything else in progress on the project — launched by hand beside the run.
@@ -325,7 +327,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     // among the project's own tickets, which is all this page holds.
     const view = researchRunView(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: heldFromAgents(project.mode, t), frontier: isFrontier(t, tickets, project), createdAt: t.createdAt })))!
     const of = (keys: string[], state: RunTicket['state']) => keys.flatMap((k) => (byKey.get(k) ? [runTicket(byKey.get(k)!, state)] : []))
-    const sessions = view.inFlight.flatMap((f) => (byKey.get(f.key) ? [runTicket(byKey.get(f.key)!, f.stopped ? 'stopped' : 'working', f.since, f.stoppedSince, f.nudgedAt)] : []))
+    const sessions = view.inFlight.flatMap((f) => (byKey.get(f.key) ? [runTicket(byKey.get(f.key)!, f.stopped ? 'stopped' : 'working', f.since, f.stoppedSince, f.nudgedAt, f.background)] : []))
     const flying = new Set(view.inFlight.map((f) => f.key))
     // In progress with no session of the run's: launched by hand, in its set or beside it.
     const byHandNow = open.filter((t) => t.status === 'in_progress' && !flying.has(t.key)).map(working)

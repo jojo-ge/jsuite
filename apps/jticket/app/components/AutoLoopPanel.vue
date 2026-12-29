@@ -258,10 +258,11 @@ const orchestratorStall = computed(() => {
 function stallOf(t: Ticket): { icon: string; hint: string } | null {
   const w = auto.value?.watch[t.key]
   if (ticketDone(t) || !w?.stoppedSince) return null
+  if (w.background) return { icon: 'i-lucide-hourglass', hint: `Its session stopped ${since(w.stoppedSince)} ago to wait for a background task it started — the loop leaves it alone until that ends.` }
   if (w.nudgedAt) {
     return {
       icon: 'i-lucide-alarm-clock',
-      hint: `Its session stopped with ${t.key} open; the loop checked in with it ${since(w.nudgedAt)} ago and asks again every ${STALL_NUDGE_MS / 60_000}m — it may be waiting on its own checks. The loop only closes a ticket whose session is gone.`,
+      hint: `Its session stopped with ${t.key} open; the loop checked in with it ${since(w.nudgedAt)} ago${(w.checkIns ?? 0) > 1 ? ` (${w.checkIns} times since it last made progress)` : ''} and asks again every ${STALL_NUDGE_MS / 60_000}m — it may be waiting on its own checks. The loop only closes a ticket whose session is gone.`,
     }
   }
   return { icon: 'i-lucide-hourglass', hint: `Its session stopped ${since(w.stoppedSince)} ago with ${t.key} still open — the loop checks in with it after ${STALL_NUDGE_MS / 60_000}m.` }

@@ -66,7 +66,9 @@ const chips = computed<Chip[]>(() => {
         key,
         ticket,
         state: 'stopped' as const,
-        title: f.nudgedAt
+        title: f.background
+          ? `${name} — its session stopped ${ago(f.stoppedSince)} to wait for a background task it started; the run leaves it alone until that ends`
+          : f.nudgedAt
           ? `${name} — its session stopped with the ticket open; the run checked in with it ${ago(f.nudgedAt)} and asks again every ${EVERY}m`
           : `${name} — its session stopped ${ago(f.stoppedSince)} with the ticket still open; the run checks in with it after ${EVERY}m`,
       }

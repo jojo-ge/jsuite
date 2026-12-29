@@ -61,7 +61,8 @@ export interface Intervention {
   /**
    * 'human' = someone typed into the session after its dispatch prompt;
    * 'interrupt' = they stopped it mid-turn; 'nudge' = the auto loop's watchdog
-   * typed (a stopped session prompted to finish).
+   * typed (a stopped session prompted to finish, or a silent one interrupted
+   * and told to continue).
    */
   kind: 'human' | 'interrupt' | 'nudge'
   text: string
@@ -126,6 +127,9 @@ const oneLine = (s: string, max: number) => s.replace(/\s+/g, ' ').trim().slice(
 /** The auto loop's own prompts into a stopped session (autoNudgePrompt / orchestratorNudgePrompt). */
 const NUDGE = /^jTicket's auto loop (?:is still waiting on |checking in: )/
 const INTERRUPT = /^\[Request interrupted by user/
+/** The watchdog's way with a turn gone silent (unstickTicket): esc, then this about a second later — sooner than a person types it. */
+const UNSTICK = /^continue$/
+const UNSTICK_WITHIN_MS = 5_000
 /** A tool result too big for the context is written here and read back. */
 const OVERFLOW_READ = /\/\.claude\/projects\/[^/]+\/[^/]+\/tool-results\//
 const WORKTREE_DIR = /^(?:.*\/)?\.?worktrees\/[^/]+\//
@@ -256,7 +260,16 @@ export function frictionOf(t: TranscriptSession, rules: VerificationRule[] = DEF
   // has already set aside skill bodies and other sessions' messages.
   const typed = t.turns.filter((x) => x.kind === 'human').slice(1)
   const agentMessages = t.turns.filter((x) => x.kind === 'agent').length
-  const interventions: Intervention[] = typed.map((x) => ({ at: x.at, kind: NUDGE.test(x.text) ? 'nudge' : INTERRUPT.test(x.text) ? 'interrupt' : 'human', text: oneLine(x.text, 300) }))
+  const unstuck = (i: number) => {
+    const [esc, next] = [typed[i], typed[i + 1]]
+    return !!esc && !!next && INTERRUPT.test(esc.text) && UNSTICK.test(next.text) && Date.parse(next.at) - Date.parse(esc.at) <= UNSTICK_WITHIN_MS
+  }
+  const interventions = typed.flatMap((x, i): Intervention[] => {
+    // The esc and its "continue" are one act of the watchdog's.
+    if (unstuck(i)) return []
+    const kind = NUDGE.test(x.text) || unstuck(i - 1) ? 'nudge' : INTERRUPT.test(x.text) ? 'interrupt' : 'human'
+    return [{ at: x.at, kind, text: oneLine(x.text, 300) }]
+  })
   const nudges = interventions.filter((i) => i.kind === 'nudge').length
 
   return {

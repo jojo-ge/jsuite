@@ -39,6 +39,8 @@ export interface LedgerRow {
   tickets: string[]
   projectKey: string
   dispatchedAt: string
+  /** The herdr agent it was started as ('' when none was recorded). */
+  agent?: string
 }
 
 /** jTicket's machine-local record of herdr ids (.data/jticket/herdr.json). */
@@ -106,6 +108,18 @@ export function joinPane(session: string, pane: MirrorPane, ledger: Map<string, 
 
 export function joinMirror(mirror: HerdrMirror, ledger: Map<string, LedgerRow>, links: HerdrLinks): JoinedPane[] {
   return Object.values(mirror.panes).map((p) => joinPane(mirror.session, p, ledger, links))
+}
+
+/**
+ * The claude session id a ticket's agent runs under, '' when unknown: what its
+ * pane holds now, or, when no mirrored pane has that name (the bridge is down),
+ * the last session dispatched for the ticket under it.
+ */
+export function agentSession(agent: string, ticketKey: string, panes: JoinedPane[], ledger: Map<string, LedgerRow>): string {
+  const pane = panes.find((p) => p.pane.name === agent)
+  if (pane) return pane.sessionId
+  const rows = [...ledger.values()].filter((r) => r.agent === agent && (r.ticketKey === ticketKey || r.tickets.includes(ticketKey)))
+  return rows.sort((a, b) => b.dispatchedAt.localeCompare(a.dispatchedAt))[0]?.id ?? ''
 }
 
 /** Which project a workspace is: the recorded link, else jTicket's own `project` token on it. */
