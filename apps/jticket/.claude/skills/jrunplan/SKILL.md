@@ -1,6 +1,6 @@
 ---
 name: jrunplan
-description: Build a jTicket project's run plan — who runs each ticket on which model and effort, and where merges, reviews and gates go. Dispatched by the Run setup tab's Build button.
+description: Build a jTicket project's run plan — who runs each ticket on which model and effort, and where merges and reviews go. Dispatched by the Run setup tab's Build button.
 disable-model-invocation: true
 argument-hint: "[PROJ-n]"
 ---
@@ -10,7 +10,7 @@ argument-hint: "[PROJ-n]"
 jTicket's Run setup tab handed you a project. You write its **run plan**: the
 ordered steps auto mode walks — which tickets run together, who runs each
 (its own agent, or an orchestrator working a group through subagents), on
-which model at which effort, and where merges, reviews and gates go. The
+which model at which effort, and where merges and reviews go. The
 human reads the plan on the board and presses Start; you don't run anything.
 Nobody is watching your pane: decide rather than ask — with two exceptions,
 both put with the question tool, which flags your pane for the human.
@@ -206,9 +206,9 @@ plan was approved (`jt get /api/projects/$P/graph`): propose again only when
 it plainly holds two capabilities. When your hand-off says the graph's run is
 planning this build and nobody is at the keyboard, ask nothing and propose no
 split: the cut into builds was settled when the ticket plan was approved.
-Plan every open ticket as it stands. A HITL ticket goes in a step of its own,
-where the run waits for the human — its questions are not asked now (§4) —
-and a gate goes only where the tickets themselves call for a human to look.
+Plan every open AFK ticket as it stands. No HITL ticket's questions are asked
+now, so every one stays HITL and follows §4's rule for those: left out and
+named in your closing line, unless it blocks AFK work. The plan has no gate.
 
 Done when the project holds exactly one capability's work.
 
@@ -320,8 +320,7 @@ Done when the project holds exactly one capability's work.
   ends a finished build (no AFK ticket left open) with its own whole-branch
   review, architectural pass first, before the push, and the Run setup tab
   draws it after your last step. A review you put at the end would read the
-  same branch twice. End the plan with its last merge (or a gate, when a
-  human must look). Reviewer count 2 (3–4 only for a slice where disagreement is likely).
+  same branch twice. End the plan with its last merge. Reviewer count 2 (3–4 only for a slice where disagreement is likely).
   Pick the reviewers' effort by how technical the slice was: `low`/`medium`
   for routine work, `high` for a slice that changed contracts or concurrency.
   Turn on the architectural pass (`review.arch`) only after a slice that
@@ -332,9 +331,7 @@ Done when the project holds exactly one capability's work.
   ticket (next paragraph): most only need the human's words, and you collect
   those now. Only a ticket that needs a **hands-on act** stays HITL — a
   manual test on a device, a login or a secret, a purchase, a call to a
-  person, a deploy only they may run. Put each in its own implement step
-  **followed by a gate**, so the human sees the pause — or leave it out and
-  say so in your closing line. Paused tickets stay out.
+  person, a deploy only they may run. Paused tickets stay out.
 
   **Ask a HITL ticket's word answers during the build.** For each open HITL
   ticket, read what it waits on (its description, acceptance criteria and
@@ -359,8 +356,24 @@ Done when the project holds exactly one capability's work.
   predict it (§2) and place it like any other. When the human can't answer
   yet, or the answer turns out to need their hands, it stays HITL — say
   which in your closing line.
-- **Gates** only where a human must look before the plan goes on (a
-  migration landed, a HITL decision). Not between every step.
+
+  **Leave a ticket that stays HITL out of the plan, and name it in your
+  closing line** (§6). The run then goes to its final review and its push,
+  and the ticket stays open for the human. With no AFK work left to place,
+  write no plan: report back (§6), naming the tickets.
+
+  **One exception: it blocks AFK work.** When an open AFK ticket is blocked
+  by the HITL ticket, directly or through another ticket, the HITL ticket
+  goes last: first every step of work it does not block, then an implement
+  step holding the HITL ticket, then a step with the tickets it blocks — a
+  merge between them, as for any blocker. The run waits once, with
+  everything else done.
+- **Gates are the operator's: add no gate step and propose none.** A plan
+  holds one only when the operator put it there: a gate already in the saved
+  plan (§1's `runPlan`), or one they asked for in the hand-off or on the
+  project. Keep it where they want it, as
+  `{ "id": …, "kind": "gate", "note": "<what they check>" }`. A plan for a
+  graph's run has none (§3).
 
 ## 5. Write the plan
 
@@ -396,7 +409,6 @@ and `kind`; the rest by kind:
   "verify": "light", "verifyWhy": "one medium ticket inside the season module; no later step builds on it" }
 { "id": "s4", "kind": "review", "reviewers": 2, "base": "",       // "" = since the previous review or plan start; "start"; or an earlier step id
   "review": { "model": "opus", "effort": "medium", "arch": null } } // arch: null, or { "model", "effort" } for the architectural pass first
-{ "id": "s5", "kind": "gate", "note": "check the migration on staging" }
 ```
 
 Models: `opus`, `sonnet`, `haiku`, `fable`. Efforts: `low`, `medium`,
@@ -422,7 +434,7 @@ merge — so don't rebuild a plan just because part of it already ran.
 ## 6. Report back — last
 
 ```bash
-jt post /api/projects/$P/run-plan/built '{"summary": "<one line: N steps, how the reviews are placed, anything left out; a split: which builds it made>"}'
+jt post /api/projects/$P/run-plan/built '{"summary": "<one line: N steps, how the reviews are placed, anything left out — each HITL ticket by key; a split: which builds it made>"}'
 ```
 
 It answers 400 naming every open ticket that still has no prediction: add
@@ -432,6 +444,7 @@ This unlocks the tab. Then reply with a few lines — the steps in order, each
 with its shape (own agents / mixed / two orchestrators), who runs what and
 why that weight, and why the queue is in that order; which merges run a
 light check and which the full gate, and why; which HITL tickets you
-asked and relabelled AFK, and which stay HITL and why; after a split, the
+asked and relabelled AFK, and which stay HITL and why — left out, or last
+because of the AFK tickets they block; after a split, the
 builds it made, the reason for each cut and what each waits on — and stop. Don't start the plan;
 that's the human's button.

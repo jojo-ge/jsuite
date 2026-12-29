@@ -673,7 +673,7 @@ async function resumeRun() {
             <UTooltip v-if="canResume" :text="startBlocker || `Start the plan again from step 1 — the run stopped ${stoppedAgo} is forgotten`">
               <UButton size="xs" variant="ghost" color="neutral" icon="i-lucide-rotate-ccw" :loading="busy === 'plan'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="start">Start from the top</UButton>
             </UTooltip>
-            <UTooltip :text="buildBlocker || 'One Fable 5.2 session (high effort) reads the project, its docs, every open ticket and the code, and writes the plan — who runs what, on which model and effort, with merges, reviews and gates where they belong'">
+            <UTooltip :text="buildBlocker || 'One Fable 5.2 session (high effort) reads the project, its docs, every open ticket and the code, and writes the plan — who runs what, on which model and effort, with merges and reviews where they belong. It adds no gate: that is yours to add'">
               <UButton size="xs" variant="ghost" color="neutral" icon="i-lucide-wand-sparkles" :loading="buildBusy === 'build'" :disabled="!!buildBlocker || !!busy" @click="buildWithAgent">Build with Fable</UButton>
             </UTooltip>
             <UButton v-if="draft.steps.length" size="xs" variant="ghost" color="neutral" icon="i-lucide-eraser" @click="clearPlan">Clear</UButton>

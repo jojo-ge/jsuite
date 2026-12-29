@@ -63,6 +63,7 @@ import {
   type PlanTicket,
   type RunPlan,
 } from '../app/utils/runPlan'
+import { GRAPH_RUN_PLAN_RIDER } from '../server/utils/graphRun'
 
 const AT = '2026-09-30T00:00:00.000Z'
 
@@ -111,6 +112,13 @@ describe('planProblems — strict order', () => {
     expect(later[0]!.message).toContain('later')
     const noMerge = planProblems(plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'review'), s('s3', 'implement', { tickets: ['T-2'] })), tickets)
     expect(noMerge[0]!.message).toContain('merge step between')
+  })
+
+  it('accepts a gate the operator added, wherever it stands', () => {
+    const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge'), s('s3', 'gate', { note: 'try it' }), s('s4', 'implement', { tickets: ['T-2'] }), s('s5', 'merge'), s('s6', 'gate'))
+    const saved = coerceRunPlan(p)!
+    expect(saved.steps.map((x) => x.kind)).toEqual(['implement', 'merge', 'gate', 'implement', 'merge', 'gate'])
+    expect(planProblems(saved, [pt('T-1'), pt('T-2', { blockedBy: ['T-1'] })])).toEqual([])
   })
 
   it('refuses an open blocker left out of the plan, but not a finished one', () => {
@@ -856,5 +864,35 @@ describe('planProblems — a closing review', () => {
   })
   it('and so does one that ends without a review', () => {
     expect(planProblems(plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge')), [pt('T-1')])).toEqual([])
+  })
+})
+
+describe('what a planning session does with HITL tickets and gates', () => {
+  // DOC-415, Decisions 1 and 7: the skill and the sentence a graph's run adds say the same.
+  it('/jrunplan and a graph run\'s rider leave a hands-on HITL ticket out, and add no gate', () => {
+    const skill = readFileSync(join(__dirname, '../.claude/skills/jrunplan/SKILL.md'), 'utf8').replace(/\s+/g, ' ')
+    expect(skill).toContain('**Leave a ticket that stays HITL out of the plan, and name it in your closing line**')
+    expect(skill).toContain('**One exception: it blocks AFK work.**')
+    expect(skill).toContain('the HITL ticket goes last: first every step of work it does not block, then an implement step holding the HITL ticket, then a step with the tickets it blocks')
+    expect(skill).toContain('add no gate step and propose none')
+    expect(skill).not.toMatch(/followed by a gate|step of its own|gate goes only where|Gates\*\* only where/)
+    // No example step is a gate: the one shape shown is the operator's, its note theirs to fill.
+    expect([...skill.matchAll(/"kind": "gate", "note": "([^"]*)"/g)].map((m) => m[1])).toEqual(['<what they check>'])
+
+    expect(GRAPH_RUN_PLAN_RIDER).toContain('add no gate')
+    expect(GRAPH_RUN_PLAN_RIDER).toContain('HITL tickets stay out, named in your closing line; one that blocks AFK work goes last, then what it blocks')
+    expect(GRAPH_RUN_PLAN_RIDER).not.toContain('step of its own')
+  })
+
+  it('the Run setup and Graph run rows say only the operator adds a gate', () => {
+    const root = join(__dirname, '../../..')
+    const rows = readFileSync(join(root, 'CLAUDE.md'), 'utf8').split('\n')
+    const sections = readFileSync(join(root, '.claude/skills/jsuite/reference/features.md'), 'utf8').split(/^## /m)
+    for (const text of [
+      rows.find((r) => r.includes('| **Run setup** tab |')),
+      rows.find((r) => r.includes('| **Graph run** |')),
+      sections.find((x) => x.includes('**Run setup / run plans**')),
+      sections.find((x) => x.startsWith('Graph run\n')),
+    ]) expect(text?.replace(/\s+/g, ' ')).toMatch(/only the operator adds (a gate|one)/i)
   })
 })

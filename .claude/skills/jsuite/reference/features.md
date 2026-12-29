@@ -290,6 +290,9 @@ no gate sweep, and ships on a green light check), **review** from a checkpoint (
 consensus review, Opus 5.6 medium by default — placed between slices only:
 the engine's final review closes a finished build, and the tab draws it
 after the last step), **gate** (`{continue: true}`).
+Only the operator adds a gate: `/jrunplan` adds none and proposes none, and it
+leaves a hands-on HITL ticket out of the plan unless the ticket blocks AFK
+work, which puts it last with the tickets it blocks after it.
 Before every implement step after the first, when the tip moved, a
 `/jslice-report` session writes a ≤300-word `slice` doc (`…/auto/slice-report`)
 that the step's agents read first. Strict ordering: open blockers must sit in
@@ -345,7 +348,7 @@ Retry step re-runs the job — a sweep even when its PRs all landed.
 
 **The request:** run a whole graph hands-off — each build started when the one before it has shipped; where it stops; a fix that must go into the builds below
 
-**Use:** the graph page's **Run graph** (`POST /api/graphs/:id/run` — `{planner?: 'runplan' | 'loop', slot?, second?}` starts, `{stop: true}`, `{continue: nodeId}` past a stop, `{retry: nodeId}` on a hold, `{mergeDown: nodeId}`; `GET` reads it): each build is entered, cut or synced from its upstream, given the run's slot (picked in the Run graph modal, kept from the first build to the last), planned by one `/jrunplan` session and started, then runs as its own run — final review, push, stacked PR; nothing merges to the default branch. It stops before a `verify` or `risk` cut, after a build that ended without a push, or when one of a build's tickets is blocked by one left open before it; other tickets left open are only told. At most two builds run at once, the second in a second slot taken only while it is needed; one with no slot yet waits and starts by itself; a build with two upstream builds is never started. Merge-down: a build that ships again is merged into every build below, each gated in full and pushed once green. See reference/api.md → Graph runs
+**Use:** the graph page's **Run graph** (`POST /api/graphs/:id/run` — `{planner?: 'runplan' | 'loop', slot?, second?}` starts, `{stop: true}`, `{continue: nodeId}` past a stop, `{retry: nodeId}` on a hold, `{mergeDown: nodeId}`; `GET` reads it): each build is entered, cut or synced from its upstream, given the run's slot (picked in the Run graph modal, kept from the first build to the last), planned by one `/jrunplan` session (no gate — only the operator adds one — and a HITL ticket left out unless it blocks AFK work) and started, then runs as its own run — final review, push, stacked PR; nothing merges to the default branch. It stops before a `verify` or `risk` cut, after a build that ended without a push, or when one of a build's tickets is blocked by one left open before it; other tickets left open are only told. At most two builds run at once, the second in a second slot taken only while it is needed; one with no slot yet waits and starts by itself; a build with two upstream builds is never started. Merge-down: a build that ships again is merged into every build below, each gated in full and pushed once green. See reference/api.md → Graph runs
 
 ## Decision register
 

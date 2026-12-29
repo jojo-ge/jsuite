@@ -71,11 +71,12 @@ const errText = (err: any): string => String(err?.statusMessage ?? err?.message 
 
 /**
  * What a graph's run adds to a build's run-plan hand-off: nobody is at the
- * keyboard, so the one question the builder may ask — a split — isn't asked.
- * The cut into builds was made when the ticket plan was approved.
+ * keyboard, so nothing is asked and no split proposed — the cut into builds was
+ * made when the ticket plan was approved. A HITL ticket is left out unless it
+ * blocks AFK work, and only the operator adds a gate: /jrunplan's own rules.
  */
 export const GRAPH_RUN_PLAN_RIDER =
-  "Its graph's run is planning this build and nobody is at the keyboard: ask nothing and propose no split — plan every open ticket as it stands, a HITL ticket in a step of its own."
+  "Its graph's run is planning this build, nobody is at the keyboard: ask nothing, propose no split, add no gate. HITL tickets stay out, named in your closing line; one that blocks AFK work goes last, then what it blocks."
 
 // ── Facts ───────────────────────────────────────────────────────────────────
 
