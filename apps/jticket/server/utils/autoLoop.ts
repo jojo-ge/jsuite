@@ -91,6 +91,7 @@ import {
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { isReproduction } from '../../app/utils/deploys'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
+import { dropRefusedSlot } from './graphLease'
 import { findByRef } from './ids'
 import { projectRepoPath, verifyCeilingFor } from './codebases'
 import { findingsGateFor } from './research'
@@ -2342,13 +2343,16 @@ export function setAutoMode(
     // PRs are still worth having); the loop's orchestrators are closed — with
     // no loop to answer to they'd keep a Fable session going for nothing.
     void closeOrchestratorPanes(orchestratorPanes(auto))
+    dropRefusedSlot(store, project)
     auto = { ...newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at } }
   }
   if (patch.continueGate && auto.enabled && auto.phase === 'gate') auto = { ...auto, gatePassed: true }
   if (typeof patch.stopRequested === 'boolean' && auto.enabled) auto = { ...auto, stopRequested: patch.stopRequested }
   // Retry on a run held for its slot is Start anyway: the gate is passed by hand (TICK-1308).
-  if (patch.retry && auto.enabled && auto.paused?.reason === 'waiting-slot') auto = { ...auto, slotGate: null, paused: null }
-  else if (patch.retry && auto.enabled) auto = retryStep(auto, { ...storeWorld(store, project), reviewIn: patch.reviewIn })
+  if (patch.retry && auto.enabled && auto.paused?.reason === 'waiting-slot') {
+    dropRefusedSlot(store, project)
+    auto = { ...auto, slotGate: null, paused: null }
+  } else if (patch.retry && auto.enabled) auto = retryStep(auto, { ...storeWorld(store, project), reviewIn: patch.reviewIn })
   project.auto = auto
   project.updatedAt = at
   return auto

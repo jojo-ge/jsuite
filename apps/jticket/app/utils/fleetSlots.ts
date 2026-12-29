@@ -33,7 +33,7 @@ export type SlotBlock =
   | 'run'
   /** Another graph's run keeps it. */
   | 'graph'
-  /** An open project or ticket lives in it, or an open project's slot variable names it. */
+  /** An open project or ticket lives in it, or an open project's slot variable names it (not one it was refused). */
   | 'claim'
   /** Its branch belongs to nothing jTicket knows, and isn't in the default branch. */
   | 'branch'
@@ -82,6 +82,8 @@ export interface SlotProject {
   shipped?: boolean
   /** A ticket of it is in progress. */
   working?: boolean
+  /** Slots its run was refused, while it waits for another (refusedSlots, slotGate.ts): its variable still naming one claims nothing there. */
+  refused?: readonly string[]
 }
 
 /** A graph run's slot, kept for its own builds. */
@@ -179,7 +181,7 @@ export function slotCandidates(
       held('graph', `held by ${lease.graph}'s run`, [lease.graph])
       continue
     }
-    const reservedBy = name ? reservers.filter((p) => slotNames(env, p.vars?.[name] ?? '')) : []
+    const reservedBy = name ? reservers.filter((p) => slotNames(env, p.vars?.[name] ?? '') && !p.refused?.some((v) => slotNames(env, v))) : []
     if (reservedBy.length) {
       const keys = reservedBy.map((p) => p.key)
       const on = reservedBy.filter((p) => p.running).map((p) => p.key)

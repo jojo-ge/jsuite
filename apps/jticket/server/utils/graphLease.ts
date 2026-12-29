@@ -23,7 +23,7 @@ import { buildNodesInOrder, downstreamBuilds, logGraphRun, runNodeOf, upstreamBu
 import type { Graph, GraphNode } from '../../app/utils/graphs'
 import { moveLease, newGraphRunSlots, pickRunSlot, slotsKept, type GraphRunSlots, type RunSlotPick } from '../../app/utils/graphSlots'
 import { mergeProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
-import { connectSessionToTell, type SlotSettler } from '../../app/utils/slotGate'
+import { connectSessionToTell, refusedSlots, type SlotSettler } from '../../app/utils/slotGate'
 import { repoSlotVar, slotLeases, type SlotsRead } from './slotReads'
 import type { Project, Store } from './store'
 
@@ -130,6 +130,19 @@ export function setSlotVar(
   const slot = { slotVar: choice.slotVar, value: pick.value }
   placeInSlot(store, project, slot, { ...opts, vars: merged.vars })
   return { slot, problem: '' }
+}
+
+/**
+ * The run stops waiting for a slot — started anyway, turned off, or its slots
+ * can't be read — with none in place of the one it was refused: its variable
+ * stops naming that one (mutates `project`; the caller saves, and takes the
+ * gate off). jTicket had set it, and someone else may be in that slot by now.
+ */
+export function dropRefusedSlot(store: Store, project: Project): void {
+  const slotVar = repoSlotVar(store, project.repo)
+  if (!project.auto?.enabled || !refusedSlots(project.auto.slotGate).includes((project.vars?.[slotVar] ?? '').trim())) return
+  const { [slotVar]: _refused, ...vars } = project.vars!
+  project.vars = vars
 }
 
 /** Save a project's variables as the operator edited them: a slot variable set or changed among them puts it in that slot. */

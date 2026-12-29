@@ -63,12 +63,25 @@ export interface SlotGateState {
 }
 export type SlotSettler = 'hand' | 'jticket' | 'graph'
 
+/** Is the slot this run waits on the operator's choice? Then only they change it. One nobody has settled yet counts as theirs: jTicket didn't pick it. */
+export const setByHand = (gate: SlotGateState): boolean => !gate.by || gate.by === 'hand'
+
+/**
+ * The slots a waiting run was refused and is leaving for another. The slot
+ * variable names the last one until the next is settled, and claims nothing
+ * there: whoever else can use that slot — a build whose branch is in it — is
+ * not to wait for a run that never goes back to it. A slot set by hand is not
+ * left: that run waits for the operator to sort it out.
+ */
+export const refusedSlots = (gate: SlotGateState | null | undefined): string[] =>
+  gate && !gate.settled && !setByHand(gate) ? (gate.refused ?? []).map((r) => r.value) : []
+
 /** A slot that can't be used after all: noted, its connect session done with, and — unless it was set by hand — another one is settled next. */
 export function refuseSlot(gate: SlotGateState, value: string, why: string): SlotGateState {
   // The connect session that reported it stays listed in herdr: it is not one to wait on.
   const spent = [...new Set([...(gate.spent ?? []), ...(gate.connect?.agent ? [gate.connect.agent] : [])])]
   const refused = [...(gate.refused ?? []).filter((r) => r.value !== value), { value, why }]
-  if (!gate.by || gate.by === 'hand') return { ...gate, refused, spent, stuck: true, connect: { agent: gate.connect?.agent ?? '', at: gate.connect?.at ?? '', why } }
+  if (setByHand(gate)) return { ...gate, refused, spent, stuck: true, connect: { agent: gate.connect?.agent ?? '', at: gate.connect?.at ?? '', why } }
   return { ...gate, refused, spent, connect: null, settled: '', stuck: false }
 }
 

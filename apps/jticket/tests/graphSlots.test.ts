@@ -574,6 +574,19 @@ describe('a graph run and its slots', () => {
       expect(await gate.holdForSlot('p-a')).toBe(true)
       expect(connects.mock.calls.at(-1)).toEqual(['PROJ-A', '2'])
     })
+
+    // TICK-2124
+    it('takes the slot back from the next one when that one was refused it and waits for another', async () => {
+      await promised('auto', [taken])
+      await restart('b')
+      expect(await gate.holdForSlot('p-b')).toBe(true)
+      expect(proj('b').auto!.slotGate).toMatchObject({ settled: '2', by: 'graph' })
+      gate.slotBlocked('p-b', 'a merge is half done in it', '2')
+      expect(await gate.holdForSlot('p-b')).toBe(true)
+      await restart('a')
+      expect(await gate.holdForSlot('p-a')).toBe(false)
+      expect(proj('a')).toMatchObject({ vars: { slot_environment: '2' }, auto: { enabled: true, slotGate: null, paused: null } })
+    })
   })
 
   it('refuses a slot that names nothing, a reserved one, and the same one twice', async () => {

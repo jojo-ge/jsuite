@@ -12,6 +12,7 @@ import { execFile } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { findSlot, guideSlotVar, noSlotsWhy, slotCandidates, slotValuesFor, type MainCheckout, type SlotChoice, type SlotLease, type SlotOptions, type SlotProject } from '../../app/utils/fleetSlots'
 import { slotHolders } from '../../app/utils/graphSlots'
+import { refusedSlots } from '../../app/utils/slotGate'
 import type { FleetEnvView } from '../../app/utils/fleet'
 import { expandHome } from './github'
 import { findKnownRepo, loadStore, type Project, type Store } from './store'
@@ -44,6 +45,8 @@ export const slotProject = (store: Partial<Pick<Store, 'tickets'>>, p: Project, 
   running: !!p.auto?.enabled && !p.auto.queue && !slotless(p),
   shipped: slotless(p) || (!p.auto?.enabled && !!p.auto?.shipped?.ok),
   working: working.has(p.id),
+  // Being refused changes neither running nor shipped: only its variable's claim goes, not the one its branch makes on a slot.
+  refused: p.auto?.enabled ? refusedSlots(p.auto.slotGate) : [],
 })
 
 /** A codebase's projects as the slot rules read them. */

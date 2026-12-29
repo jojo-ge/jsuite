@@ -330,6 +330,113 @@ describe('holdForSlot', () => {
     }
   })
 
+  // TICK-2124: PROJ-7, never shipped, is refused slot 2; its variable goes on naming it while it waits for another.
+  describe('a run whose slot was refused, waiting for another', () => {
+    const shipped = { at: 't', ok: true, branch: 'proj/PROJ-76-other', base: 'master', url: '', created: true, why: '' }
+    const setAuto = (id: string, auto: object) => {
+      const store = storeMod.loadStore()
+      const p = store.projects.find((x) => x.id === id)!
+      p.auto = { ...newAutoLoop(storeMod.now()), ...auto }
+      storeMod.saveStore(store)
+    }
+    /** PROJ-76 shipped from slot 2; PROJ-7 is given it, and its connect session reports it can't. */
+    const refused = async () => {
+      fleetEnvs = [env({ project: { key: 'PROJ-76', done: false } as FleetEnvView['project'] })]
+      const b = seed({ vars: {} })
+      const a = restarted({ enabled: false, slotGate: null, shipped })
+      expect(await gate.holdForSlot(b.id)).toBe(true)
+      expect(autoOf(b.id).slotGate).toMatchObject({ settled: '2', by: 'jticket' })
+      expect(gate.slotBlocked(b.id, 'a merge is half done in it', '2')).toBe(true)
+      expect(await gate.holdForSlot(b.id)).toBe(true)
+      expect(storeMod.loadStore().projects[0]!.vars).toEqual({ slot_environment: '2' })
+      return { a, b }
+    }
+    const slots = async () => {
+      const { readSlots } = await import('../server/utils/slotReads')
+      return (await readSlots(REPO)).choose(storeMod.loadStore())!.slots
+    }
+
+    it('leaves the slot to the build whose branch is in it when that one is started again', async () => {
+      const { a, b } = await refused()
+      setAuto(a.id, { enabled: true, slotGate: { connect: null, released: true } })
+      expect(await gate.holdForSlot(a.id)).toBe(false)
+      expect(autoOf(a.id)).toMatchObject({ slotGate: null, paused: null })
+
+      // It waits for another, needing nobody, and takes the first there is.
+      expect(await gate.holdForSlot(b.id)).toBe(true)
+      expect(autoOf(b.id).paused!.detail).toContain('slot 2: held by PROJ-76: its run is on')
+      expect(autoOf(b.id).slotGate?.stuck).toBeFalsy()
+      fleetEnvs = [...fleetEnvs, env({ id: 'slot-3', name: 'slot 3', dir: '/r/.worktrees/slot-3', branch: 'master' })]
+      await gate.holdForSlot(b.id)
+      expect(autoOf(b.id).slotGate).toMatchObject({ settled: '3', by: 'jticket' })
+      expect(await slots()).toEqual(expect.arrayContaining([expect.objectContaining({ value: '3', block: 'run', heldBy: ['PROJ-7'] })]))
+    })
+
+    it('still holds the slot its own branch is in, and never reads as shipped', async () => {
+      const { b } = await refused()
+      const { slotProject } = await import('../server/utils/slotReads')
+      expect(await slots()).toMatchObject([{ value: '2', state: 'idle', why: 'idle: PROJ-76 has shipped' }])
+      expect(slotProject(storeMod.loadStore(), storeMod.loadStore().projects.find((p) => p.id === b.id)!)).toMatchObject({ running: true, shipped: false })
+      // The session had switched the slot before it was stopped.
+      fleetEnvs = [env({ branch: BRANCH, project: { key: 'PROJ-7', done: false } as FleetEnvView['project'] })]
+      expect(await slots()).toMatchObject([{ value: '2', block: 'run', heldBy: ['PROJ-7'], why: 'held by PROJ-7: its run is on' }])
+    })
+
+    it('names the refused slot no longer once it stops waiting with no other: started anyway, turned off, or its slots unreadable', async () => {
+      const { setAutoMode } = await import('../server/utils/autoLoop')
+      for (const how of ['started anyway', 'turned off', 'unreadable']) {
+        agents = new Map()
+        const { b } = await refused()
+        if (how === 'unreadable') {
+          vi.stubGlobal('getFleet', async () => { throw new Error('state command failed') })
+          expect(await gate.holdForSlot(b.id)).toBe(false)
+          vi.stubGlobal('getFleet', async () => ({ source: 'contract', environments: fleetEnvs }))
+        } else {
+          const store = storeMod.loadStore()
+          setAutoMode(store, store.projects[0]!, how === 'turned off' ? { enabled: false } : { retry: true })
+          storeMod.saveStore(store)
+        }
+        expect(storeMod.loadStore().projects[0], how).toMatchObject({ vars: {}, auto: { enabled: how !== 'turned off', slotGate: null, paused: null } })
+        expect(storeMod.loadStore().projects[0]!.vars, how).toEqual({})
+        // Nobody is held up by it, and nobody shares a slot with it.
+        expect(await slots()).toMatchObject([{ value: '2', state: 'idle' }])
+      }
+    })
+
+    it('sends no second connect session into the refused slot when only the read it settles from fails', async () => {
+      const { b } = await refused()
+      connectAfterCut.mockClear()
+      let failed = false
+      vi.stubGlobal('getFleet', async () => {
+        if (failed) return { source: 'contract', environments: fleetEnvs }
+        failed = true
+        throw new Error('state command failed')
+      })
+      expect(await gate.holdForSlot(b.id)).toBe(false)
+      vi.stubGlobal('getFleet', async () => ({ source: 'contract', environments: fleetEnvs }))
+      expect(connectAfterCut).not.toHaveBeenCalled()
+    })
+
+    it('keeps its claim on a slot set by hand, and needs the operator', async () => {
+      fleetEnvs = [env({ project: { key: 'PROJ-76', done: false } as FleetEnvView['project'] })]
+      const b = seed()
+      const a = restarted({ enabled: false, slotGate: null, shipped })
+      await gate.holdForSlot(b.id)
+      gate.slotBlocked(b.id, 'a merge is half done in it', '2')
+      setAuto(a.id, { enabled: true, slotGate: { connect: null, released: true } })
+      expect(await gate.holdForSlot(a.id)).toBe(true)
+      expect(autoOf(a.id).paused!.detail).toContain('slot 2: held by PROJ-7: its run is on')
+      agents = new Map()
+      expect(await gate.holdForSlot(b.id)).toBe(true)
+      expect(autoOf(b.id).slotGate).toMatchObject({ by: 'hand', settled: '2', stuck: true })
+      expect(autoOf(b.id).paused!.detail).toContain('A merge is half done in it')
+      const { setAutoMode } = await import('../server/utils/autoLoop')
+      const store = storeMod.loadStore()
+      setAutoMode(store, store.projects[0]!, { retry: true })
+      expect(store.projects[0]!.vars).toEqual({ slot_environment: '2' })
+    })
+  })
+
   it('lets the run start once the connect session records the link inside the slot', async () => {
     const p = seed()
     await gate.holdForSlot(p.id)
