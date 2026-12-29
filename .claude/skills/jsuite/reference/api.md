@@ -231,8 +231,10 @@ case), a member project's key, or an old `G-PROJ-n`.
   is a 400. One another graph's run keeps may be named: the run that kept it
   first goes on there, and this one starts in it once that one lets go of it.
   `GET /api/graphs/:id/slots` → `{slotVar, why, slots, proposed,
-  forks, chosen, lost}` — what the modal's pickers show: `chosen` what a run
-  that is on keeps, `lost` why its slot can't be used now.
+  forks, ownSlots, chosen, lost}` — what the modal's pickers show: `ownSlots`
+  (`[{nodeId, key, value, name, known}]`, with no run on) the builds to go that have a
+  slot set, which a run replaces with one of its own, `chosen` what a run that is on
+  keeps, `lost` why its slot can't be used now.
   `GET /api/graph-runs?repo=` lists the graphs whose run is on or merging down.
 - **Decision register** — per codebase, key `REG-n`: `GET
   /api/repos/register?repo=` → `{repo, entries, markdown}`; `POST` `{kind?:

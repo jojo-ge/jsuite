@@ -14,7 +14,7 @@
 // ~/utils/graphRun.ts and nothing here advances the run — the server's tick does.
 import type { SlotCandidate } from '~/utils/fleetSlots'
 import type { GraphRunSlots } from '~/utils/graphSlots'
-import { GRAPH_RUN_STATE_LABEL, type GraphRun, type GraphRunNodeState, type GraphRunNodeView, type GraphRunSummary } from '~/utils/graphRun'
+import { GRAPH_RUN_STATE_LABEL, replacedSlotsText, type GraphRun, type GraphRunNodeState, type GraphRunNodeView, type GraphRunSummary, type OwnSlotBuild } from '~/utils/graphRun'
 
 interface RunView {
   graph: { id: string; key: string; title: string }
@@ -33,6 +33,7 @@ interface SlotsView {
   slots: SlotCandidate[]
   proposed: SlotCandidate | null
   forks: boolean
+  ownSlots: OwnSlotBuild[]
   chosen: GraphRunSlots | null
   lost: string
 }
@@ -97,6 +98,8 @@ async function loadSlots() {
 const slotName = (value: string) => slotsView.value?.slots.find((s) => s.value === value)?.name ?? `slot ${value}`
 // A slot picked as the run's own can't be its second too.
 watch(() => pick.value.slot, (v) => { if (v && v === pick.value.second) pick.value.second = 'auto' })
+// The builds whose own slot the run won't go by, said before it starts.
+const replaced = computed(() => (slotsView.value ? replacedSlotsText(slotsView.value.ownSlots, { slot: pick.value.slot, second: slotsView.value.forks ? pick.value.second : 'none' }, slotName) : ''))
 const pickedSlots = () => (slotsView.value?.slots.length ? { slot: pick.value.slot, second: pick.value.second } : {})
 
 function openStart() {
@@ -262,6 +265,7 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
               <UFormField v-if="slotsView.forks" label="Second slot" hint="only while two builds have work side by side">
                 <SlotPicker v-model="pick.second" :slots="slotsView.slots" :extras="SECOND_EXTRAS" :except="pick.slot" label="Second slot" />
               </UFormField>
+              <p v-if="replaced" class="text-warning" data-testid="graph-run-replaced-slots">{{ replaced }}</p>
             </template>
           </template>
           <UFormField label="How each build's run is planned">

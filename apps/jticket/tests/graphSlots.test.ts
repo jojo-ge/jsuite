@@ -784,6 +784,28 @@ describe('a graph run and its slots', () => {
     expect(await graphRun.namedRunSlots('G-1', { slot: 'slot 1', second: 'none' })).toEqual({ slot: '1', second: 'none' })
   })
 
+  it('names, before it starts, the builds whose own slot it then replaces (TICK-2127)', async () => {
+    seed({ a: { vars: { slot_environment: 'slot-3' } }, c: { vars: { slot_environment: '2' } } })
+    expect((await graphRun.graphSlotsView('G-1')).ownSlots).toEqual([
+      { nodeId: 'a', key: 'PROJ-A', value: '3', name: 'slot 3', known: true },
+      { nodeId: 'c', key: 'PROJ-C', value: '2', name: 'slot 2', known: true },
+    ])
+    await start({ slot: '1' })
+    expect(proj('a').vars!.slot_environment).toBe('1')
+    // On, it has said so already.
+    expect((await graphRun.graphSlotsView('G-1')).ownSlots).toEqual([])
+  })
+
+  it('names none when no build has a slot set, or when it can read no slots and so replaces nothing', async () => {
+    seed()
+    expect((await graphRun.graphSlotsView('G-1')).ownSlots).toEqual([])
+    seed({ a: { vars: { slot_environment: '3' } } })
+    fleet = []
+    expect(await graphRun.graphSlotsView('G-1')).toMatchObject({ slots: [], ownSlots: [] })
+    await start({})
+    expect(proj('a').vars!.slot_environment).toBe('3')
+  })
+
   it('lists the slots for the modal: a shipped build\'s as available, the run\'s own preselected, and a lost one named', async () => {
     seed({ a: { vars: { slot_environment: '1' } } })
     ship('a')

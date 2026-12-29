@@ -15,6 +15,8 @@ import {
   mergeDownsOwed,
   newGraphRun,
   newGraphRunNode,
+  ownSlotBuilds,
+  replacedSlotsText,
   runNodeOf,
   type GraphRun,
   type RunBuildFact,
@@ -214,6 +216,40 @@ describe('forks', () => {
   it('starts both sides of a fork at once in a codebase with no slots', () => {
     const g = fork()
     expect(stateOf(g, facts(shipped('a'), fact('b'), fact('c'), fact('d'), fact('e')))).toMatchObject({ b: 'starting', c: 'starting' })
+  })
+})
+
+describe('starting a run says which slots it replaces (TICK-2127)', () => {
+  const on = { enabled: true, paused: '', pausedDetail: '', waitingOnYou: false }
+  it('lists the builds it will give a slot that have one set: not a shipped one, one running, or one two builds lead into', () => {
+    const g = graph(['a', 'b', 'c', 'd', 'e', 'f'].map((id) => node(id)), [['a', 'b'], ['b', 'c'], ['a', 'd'], ['c', 'e'], ['d', 'e']])
+    const f = facts(shipped('a', undefined, { slot: '1' }), fact('b', { slot: '3', auto: on }), fact('c', { slot: '2' }), fact('d'), fact('e', { slot: '3' }), fact('f', { slot: '3', done: true }))
+    expect(ownSlotBuilds(g, f, (v) => ({ value: v, name: `slot ${v}` }))).toEqual([{ nodeId: 'c', key: 'PROJ-C', value: '2', name: 'slot 2', known: true }])
+    // A value no slot of the codebase has is replaced all the same.
+    expect(ownSlotBuilds(g, f, () => null)).toEqual([{ nodeId: 'c', key: 'PROJ-C', value: '2', name: '2', known: false }])
+  })
+
+  const own = [{ nodeId: 'b', key: 'PROJ-B', value: '3', name: 'slot 3', known: true }, { nodeId: 'c', key: 'PROJ-C', value: '1', name: 'slot 1', known: true }]
+  const names = (v: string) => `slot ${v}`
+  it('names those set to another slot than the one picked, and where they go instead', () => {
+    expect(replacedSlotsText(own, { slot: '2', second: 'none' }, names)).toBe('The run replaces the slot already set for PROJ-B (slot 3), PROJ-C (slot 1). It puts each build in slot 2.')
+    expect(replacedSlotsText(own, { slot: '1', second: 'none' }, names)).toBe('The run replaces the slot already set for PROJ-B (slot 3). It puts each build in slot 1.')
+  })
+  it('says "may" where it isn\'t known yet: a fork\'s build gets whichever of the two is idle, and any slot may come free', () => {
+    // C is set to the run's own slot, which B may be in first.
+    expect(replacedSlotsText(own, { slot: '1', second: '2' }, names)).toBe('The run replaces the slot already set for PROJ-B (slot 3). The run may replace the slot already set for PROJ-C (slot 1). It puts each build in slot 1, or in slot 2 while two builds have work side by side.')
+    expect(replacedSlotsText(own.slice(0, 1), { slot: '1', second: '3' }, names)).toMatch(/^The run may replace the slot already set for PROJ-B \(slot 3\)\. It puts/)
+    expect(replacedSlotsText(own.slice(0, 1), { slot: '1', second: 'auto' }, names)).toBe('The run may replace the slot already set for PROJ-B (slot 3). It puts each build in slot 1, or in a second slot while two builds have work side by side.')
+    expect(replacedSlotsText(own.slice(0, 1), { slot: '', second: 'none' }, names)).toBe('The run may replace the slot already set for PROJ-B (slot 3). It puts each build in the slot that comes free.')
+  })
+  it('is sure of one set to no slot of the codebase, whatever is picked', () => {
+    const main = [{ nodeId: 'b', key: 'PROJ-B', value: 'main', name: 'main', known: false }]
+    expect(replacedSlotsText(main, { slot: '1', second: 'auto' }, names)).toMatch(/^The run replaces the slot already set for PROJ-B \(main\)\. It puts/)
+    expect(replacedSlotsText(main, { slot: '', second: 'none' }, names)).toMatch(/^The run replaces/)
+  })
+  it('says nothing when no build has one set, or the only one set is the one picked', () => {
+    expect(replacedSlotsText([], { slot: '2', second: 'auto' }, names)).toBe('')
+    expect(replacedSlotsText(own.slice(1), { slot: '1', second: 'none' }, names)).toBe('')
   })
 })
 

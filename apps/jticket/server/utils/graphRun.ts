@@ -30,6 +30,7 @@ import {
   logGraphRun,
   mergeDownsOwed,
   newGraphRun,
+  ownSlotBuilds,
   runNodeOf,
   upstreamBuilds,
   type GraphRun,
@@ -38,6 +39,7 @@ import {
   type GraphRunNodeView,
   type GraphRunStep,
   type GraphRunSummary,
+  type OwnSlotBuild,
   type RunBuildFact,
 } from '../../app/utils/graphRun'
 import { edgeStops, graphUrl, type Graph, type GraphNode } from '../../app/utils/graphs'
@@ -179,6 +181,8 @@ export interface GraphSlotsView {
   /** The one to preselect: the run's own, else the first that is free. */
   proposed: SlotCandidate | null
   forks: boolean
+  /** With no run on: the builds it would start that have a slot set, which the run doesn't go by. */
+  ownSlots: OwnSlotBuild[]
   /** What the run keeps now; null = no run on, or it keeps none. */
   chosen: GraphRunSlots | null
   /** The run's own slot was given to something else, or can't be used: Continue asks for one again. */
@@ -192,11 +196,14 @@ export async function graphSlotsView(graphRef: string | undefined): Promise<Grap
   const graph = findGraph(store, first.id)
   const own = buildNodesInOrder(graph).map((n) => projectOfNode(store, n)).filter((p) => !!p && !p.auto?.enabled).map((p) => p!.key)
   const choice = read.choose(store, { graph: graph.key, own })
+  const facts = runBuildFacts(store, graph)
+  // With no slots to read the run gives none, so it replaces none.
+  const ownSlots = !choice || graph.run?.enabled ? [] : ownSlotBuilds(graph, facts, (v) => findSlot(choice, v))
   const chosen = graph.run?.enabled ? graph.run.slots : null
   const kept = chosen?.primary ? choice?.slots.find((s) => s.value === chosen.primary) : undefined
   const running = kept && graphSlotsInUse(store, graph, read.slotVar).includes(kept.value)
   const lost = kept && !running && (kept.block || kept.dirty) && !chosen!.picked.includes(kept.value) ? `${kept.name}: ${kept.block ? kept.why : `${uncommittedFiles(kept.dirty)} in it`}` : ''
-  return { slotVar: read.slotVar, why: read.why, slots: choice?.slots ?? [], proposed: (kept && !lost ? kept : choice?.proposed) ?? null, forks: graphForks(graph, runBuildFacts(store, graph)), chosen, lost }
+  return { slotVar: read.slotVar, why: read.why, slots: choice?.slots ?? [], proposed: (kept && !lost ? kept : choice?.proposed) ?? null, forks: graphForks(graph, facts), ownSlots, chosen, lost }
 }
 
 /**

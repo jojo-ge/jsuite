@@ -37,7 +37,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/graphRun.test.ts. The server half (the facts,
 // the steps, the tick) is server/utils/graphRun.ts.
-import { coerceGraphRunSlots, graphBuildsMax, type GraphRunSlots } from './graphSlots'
+import { coerceGraphRunSlots, graphBuildsMax, type GraphRunSlots, type SecondSlot } from './graphSlots'
 import { CUT_REASON_LABEL, edgeStops, graphLayers, upstreamIds, downstreamIds, type Graph, type GraphNode } from './graphs'
 
 // ── The stored shape (graph.run) ────────────────────────────────────────────
@@ -356,6 +356,59 @@ export function graphForks(graph: Pick<Graph, 'nodes' | 'edges'>, facts: Readonl
   const left = buildNodesInOrder(graph).filter((n) => { const f = facts.get(n.id); return !f || !factShipped(f) })
   const below = new Map(left.map((n) => [n.id, new Set(buildsBelow(graph, n.id).map((b) => b.id))]))
   return left.some((a, i) => left.slice(i + 1).some((b) => !below.get(a.id)!.has(b.id) && !below.get(b.id)!.has(a.id)))
+}
+
+/** A build with a slot of its own set, which the run doesn't go by: it gives the build one of the run's. */
+export interface OwnSlotBuild {
+  nodeId: string
+  key: string
+  /** Its slot variable's value, as the slot has it, and that slot's name. */
+  value: string
+  name: string
+  /** It names a slot of the codebase; one that names none can't be kept. */
+  known: boolean
+}
+
+/**
+ * The builds a run started now would give a slot that have one set already —
+ * picked in Move on, say. Not a shipped one or one whose run is on, which stay
+ * where they are, nor one two builds lead into, which the run never starts.
+ * `find` reads a variable's value as a slot (null = it names none).
+ */
+export function ownSlotBuilds(
+  graph: Pick<Graph, 'nodes' | 'edges'>,
+  facts: ReadonlyMap<string, RunBuildFact>,
+  find: (value: string) => { value: string; name: string } | null,
+): OwnSlotBuild[] {
+  return buildNodesInOrder(graph).flatMap((node) => {
+    const f = facts.get(node.id)
+    if (!f?.slot || f.auto.enabled || factShipped(f) || upstreamBuilds(graph, node.id).length > 1) return []
+    const slot = find(f.slot)
+    return [{ nodeId: node.id, key: f.key, value: slot?.value ?? f.slot, name: slot?.name ?? f.slot, known: !!slot }]
+  })
+}
+
+/**
+ * What the Run graph modal says before a run replaces those slots ('' =
+ * nothing to say), for the slots picked in it: `slot` ('' = the next that
+ * comes free) and `second` ('none' too when the graph has no fork). Which of
+ * its slots a fork's build gets turns on what is running then, and which one
+ * comes free isn't known yet: such a build's slot MAY be replaced.
+ */
+export function replacedSlotsText(own: readonly OwnSlotBuild[], pick: { slot: string; second: SecondSlot }, slotName: (value: string) => string): string {
+  const { slot, second } = pick
+  const kept = (b: OwnSlotBuild) => b.value === slot && second === 'none'
+  const sure = (b: OwnSlotBuild) => !b.known || (!!slot && second !== 'auto' && b.value !== slot && b.value !== second)
+  const list = (builds: readonly OwnSlotBuild[]) => builds.map((b) => `${b.key} (${b.name})`).join(', ')
+  const will = own.filter(sure)
+  const may = own.filter((b) => !sure(b) && !kept(b))
+  if (!will.length && !may.length) return ''
+  const beside = second === 'none' ? '' : `, or in ${second === 'auto' ? 'a second slot' : slotName(second)} while two builds have work side by side`
+  return [
+    will.length && `The run replaces the slot already set for ${list(will)}.`,
+    may.length && `The run may replace the slot already set for ${list(may)}.`,
+    `It puts each build in ${slot ? slotName(slot) : 'the slot that comes free'}${beside}.`,
+  ].filter(Boolean).join(' ')
 }
 
 const nameOf = (f: RunBuildFact | undefined, node: GraphNode) => (f?.key ? f.key : node.title || 'a proposed build')
