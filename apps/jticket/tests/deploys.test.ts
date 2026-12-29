@@ -135,8 +135,8 @@ describe('a reproduce ticket', () => {
     const fix = { labels: ['afk'], type: 'bug', title: 'Cart total is wrong' }
     expect(isReproduction(suspected)).toBe(true)
     expect(isReproduction(fix)).toBe(false)
-    expect(promptKindFor(build.mode, suspected as never)).toBe('predeploy')
-    expect(promptKindFor(build.mode, fix as never)).not.toBe('predeploy')
+    expect(promptKindFor(build.mode, suspected as never, 'local')).toBe('predeploy')
+    expect(promptKindFor(build.mode, fix as never, 'local')).not.toBe('predeploy')
     expect(waitsOnHuman(build.mode, suspected as never)).toBe(true)
     expect(waitsOnHuman(build.mode, fix as never)).toBe(false)
   })

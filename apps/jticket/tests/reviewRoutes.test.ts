@@ -41,7 +41,7 @@ describe('review routes', () => {
 describe('reviewBelongsTo', () => {
   it('is the project the review was started for, or its consensus project', () => {
     expect(reviewBelongsTo({ project: 'PROJ-1' }, 'PROJ-1')).toBe(true)
-    expect(reviewBelongsTo({ consensus: { projectKey: 'PROJ-2' } }, 'PROJ-2')).toBe(true)
+    expect(reviewBelongsTo({ consensus: { projectKey: 'PROJ-2', loop: 1 } }, 'PROJ-2')).toBe(true)
     expect(reviewBelongsTo({ project: 'PROJ-1' }, 'PROJ-2')).toBe(false)
   })
 

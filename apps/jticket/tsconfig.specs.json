@@ -1,0 +1,13 @@
+{
+  // The specs and what they run on: Nuxt generates no project that holds them.
+  // On the server's settings, as most of what they import is server code.
+  "extends": "./.nuxt/tsconfig.server.json",
+  "include": [
+    "./.nuxt/types/nitro-nuxt.d.ts",
+    "./.nuxt/types/nitro.d.ts",
+    "./tests/**/*",
+    "./test/**/*",
+    "./vitest*.config.ts"
+  ],
+  "exclude": ["./node_modules"]
+}

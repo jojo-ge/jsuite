@@ -52,7 +52,7 @@ function seed() {
       node('rb', 'prreview', null, { title: 'Review B' }),
     ],
     edges: [{ from: 'plan', to: 'pr', reason: '', why: '' }, { from: 'pr', to: 'a', reason: '', why: '' }, { from: 'a', to: 'ra', reason: '', why: '' }, { from: 'a', to: 'b', reason: '', why: '' }, { from: 'b', to: 'rb', reason: '', why: '' }],
-    createdAt: ts, updatedAt: ts,
+    run: null, createdAt: ts, updatedAt: ts,
   }
   store.graphs = [g]
   storeMod.saveStore(store)

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Explainer, DocNotes } from '@jsuite/documents/store'
-import type { Project, Ticket, Doc, TicketComment } from './store'
+import type { Project, ProjectMode, Ticket, Doc, TicketComment } from './store'
 import {
   applySyncSnapshot,
   buildSyncExport,
@@ -26,7 +26,11 @@ function makeProject(over: Partial<Project> = {}): Project {
     mode: 'standard',
     repo: '/home/me/code/thing',
     integrationBranch: 'proj/shared-effort',
+    integrationBase: '',
     starred: true,
+    position: null,
+    hidden: false,
+    prompts: {},
     share: { key: 'AB', side: 'creator', peerName: 'sam' },
     createdAt: AT,
     updatedAt: AT,
@@ -382,7 +386,7 @@ describe('applySyncSnapshot — wholesale replace and deletion by absence', () =
     const t = theirTicket()
     const local = Object.fromEntries(
       Object.entries({ ...t, projectId: 'proj_local' }).sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0)),
-    ) as Ticket
+    ) as unknown as Ticket
     const res = applySyncSnapshot(applyInput({
       tickets: [local],
       snapshot: makeSnapshot({ tickets: [t] }),
@@ -476,7 +480,7 @@ describe('applySyncSnapshot — project metadata', () => {
       snapshot: makeSnapshot({
         side: 'creator',
         // A peer from before the rename still sends plan mode's old name.
-        projectMeta: { title: 'Renamed', description: 'new plan', mode: 'wayfinder' },
+        projectMeta: { title: 'Renamed', description: 'new plan', mode: 'wayfinder' as ProjectMode },
       }),
     }))
     expect(res.project).toMatchObject({

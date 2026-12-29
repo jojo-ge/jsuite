@@ -28,6 +28,7 @@ import {
   type AutoMergeReport,
   type AutoWorld,
   type AutoWorldPr,
+  type AutoWorldTicket,
   type TipGate,
 } from '../app/utils/autoLoop'
 import { newPlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
@@ -62,7 +63,7 @@ const project = (auto: AutoLoop) => ({ id: 'p1', key: 'PROJ-112', auto }) as any
 describe('a tip-red fix merge asks for only the failed suites plus check', () => {
   // implement, merge, implement, merge, review
   const p = plan(['implement', 'merge', 'implement', 'merge', 'review'])
-  const redTip: TipGate = { tip: 'sha-red', status: 'red', scope: 'full', summary: 'e2e: 1 failed', failed: ['e2e'], at: AT, sweepOut: '' }
+  const redTip: TipGate = { tip: 'sha-red', status: 'red', scope: 'full', summary: 'e2e: 1 failed', failed: ['e2e'], at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '' }
   const fixMerge = (patch: Partial<AutoLoop>) => running(p, { phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: redTip, ...patch })
 
   it('while a full sweep is still to come in the plan — a later merge, or a review', () => {
@@ -175,10 +176,10 @@ describe('a run whose review files no fix tickets gets one full sweep on the rev
   })
 
   it('findings that leave nothing to merge — HITL only, or fixes closed with no PR — owe the gate sweep too', () => {
-    const hitl = { key: 'T-7', status: 'todo', frontier: true, hitl: true, claimed: false }
+    const hitl: AutoWorldTicket = { key: 'T-7', status: 'todo', frontier: true, hitl: true, claimed: false }
     const fixing = running(p, { phase: 'fixing', cursor: 2, fixTickets: ['T-7'], ungated: ['PR-1'], prChecks: 2, prCheckAt: AT })
     expect(planStep(fixing, world({ tickets: [hitl], now: T0 + 60_000 }))).toEqual({ kind: 'gateSweep' })
-    const closed = { ...hitl, status: 'done', hitl: false }
+    const closed: AutoWorldTicket = { ...hitl, status: 'done', hitl: false }
     expect(planStep(fixing, world({ tickets: [closed], now: T0 + 60_000 }))).toEqual({ kind: 'gateSweep' })
     // Nothing owed: on as before.
     expect(planStep({ ...fixing, ungated: [] }, world({ tickets: [closed], now: T0 + 60_000 }))).toMatchObject({ kind: 'nextPlanStep' })
@@ -217,7 +218,7 @@ describe('a run whose review files no fix tickets gets one full sweep on the rev
     const auto = recordMergeReport(project(out), { unmerged: [], verify: { status: 'red', summary: 'e2e', tickets: ['T-9'], failed: ['e2e'] } }, 'sha-tip')
     const w = world({ tickets: [{ key: 'T-9', status: 'todo', frontier: true, hitl: false, claimed: false }] })
     expect(planStep(auto, w)).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
-    expect(sweepVerify({ ...auto, phase: 'merging-fixes', gateSweep: false, tipRounds: 1 })).toBe('full')
+    expect(sweepVerify({ ...auto, phase: 'merging-fixes', gateSweep: false, tipRound: true })).toBe('full')
   })
 
   it('the sweep is told there is nothing to merge, and that merging nothing is no reason to skip', () => {
@@ -234,7 +235,7 @@ describe('a run whose review files no fix tickets gets one full sweep on the rev
 })
 
 describe('every shipped tip has one green full sweep in its merge reports', () => {
-  const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'green', scope: 'full', summary: '', failed: [], at: AT, sweepOut: '', ...patch })
+  const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'green', scope: 'full', summary: '', failed: [], at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '', ...patch })
 
   it('a green light or failed-suites check alone holds the push', () => {
     expect(shipBlocker(gate(), 'sha-tip')).toBeNull()
@@ -271,7 +272,7 @@ describe('every shipped tip has one green full sweep in its merge reports', () =
 describe('a plan run that ends between steps on a light-checked tip gets one gate sweep first (TICK-1333)', () => {
   // implement, merge (light), implement, merge
   const p = plan(['implement', 'merge', 'implement', 'merge'])
-  p.steps[1].verify = 'light'
+  p.steps[1]!.verify = 'light'
   const sweep = { kind: 'gateSweep', end: true } as const
   // The sweep goes out from idle and reports — green, red or skipped — on the tip.
   const swept = (from: AutoLoop, r: AutoMergeReport) => {
@@ -326,7 +327,7 @@ describe('a plan run that ends between steps on a light-checked tip gets one gat
 
   it('a red end-of-run sweep is fixed with a full merge, then the run ends where it was', () => {
     const past = running(p, { phase: 'idle', cursor: 4, ungated: ['PR-1'] })
-    const auto = swept(past, { unmerged: [], verify: { status: 'red', summary: 'e2e', tickets: ['T-9'], failed: ['e2e'] } })
+    const auto = swept(past, { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'e2e', tickets: ['T-9'], failed: ['e2e'] } })
     const todo = { key: 'T-9', status: 'todo', frontier: true, hitl: false, claimed: false } as const
     expect(planStep(auto, world({ tickets: [todo] }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
     // The fix merge: full, and it goes back between steps rather than on to a step.

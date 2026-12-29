@@ -9,29 +9,32 @@
 import type { Review } from '../../app/utils/reviewTypes'
 import { readReview, sanitizeReviewKey } from './reviewStore'
 
+/** Where a review says it belongs. One that predates projects carries none of the three. */
+type ReviewHomes = Partial<Pick<Review, 'project' | 'consensus' | 'tickets'>>
+
 /**
  * Whether a review is this project's: its Review tab started it, its auto loop
  * asked for it, or (a review that predates projects) its findings were filed
  * here.
  */
-export function reviewBelongsTo(review: Pick<Review, 'project' | 'consensus' | 'tickets'>, projectKey: string): boolean {
+export function reviewBelongsTo(review: ReviewHomes, projectKey: string): boolean {
   return review.project === projectKey || review.consensus?.projectKey === projectKey || review.tickets?.projectKey === projectKey
 }
 
 /** Every project key a review names as its home. */
-export function reviewHomes(review: Pick<Review, 'project' | 'consensus' | 'tickets'>): string[] {
+export function reviewHomes(review: ReviewHomes): string[] {
   return [review.project, review.consensus?.projectKey, review.tickets?.projectKey].filter((k): k is string => !!k)
 }
 
 /** A review that predates projects and was never filed anywhere: it names no home at all. */
-export const reviewIsHomeless = (review: Pick<Review, 'project' | 'consensus' | 'tickets'>): boolean => !reviewHomes(review).length
+export const reviewIsHomeless = (review: ReviewHomes): boolean => !reviewHomes(review).length
 
 /**
  * Whether no project's Review tab shows this review: it is homeless, or every
  * project it names has been deleted. `live` is the store's project keys. The
  * Reviews board lists these, since nothing else links to them.
  */
-export function reviewIsOrphaned(review: Pick<Review, 'project' | 'consensus' | 'tickets'>, live: ReadonlySet<string>): boolean {
+export function reviewIsOrphaned(review: ReviewHomes, live: ReadonlySet<string>): boolean {
   return !reviewHomes(review).some((k) => live.has(k))
 }
 

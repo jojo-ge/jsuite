@@ -34,8 +34,8 @@ import type { Store } from '../server/utils/store'
 // findings document is recorded on the ticket, and a follow-up stays on its
 // parent's research project.
 
-const research = { id: 'p-r', key: 'PROJ-9', title: 'Rate limits', mode: 'research', repo: '/code/shop', integrationBranch: '', prompts: {} }
-const build = { id: 'p-b', key: 'PROJ-2', title: 'Cart', mode: 'standard', repo: '/code/shop', integrationBranch: 'proj-2', prompts: {} }
+const research = { id: 'p-r', key: 'PROJ-9', title: 'Rate limits', mode: 'research' as const, repo: '/code/shop', integrationBranch: '', prompts: {} }
+const build = { id: 'p-b', key: 'PROJ-2', title: 'Cart', mode: 'standard' as const, repo: '/code/shop', integrationBranch: 'proj-2', prompts: {} }
 const ticket = { key: 'TICK-42', title: 'How do the vendor limits work?', labels: ['afk'], type: 'research' as const }
 const statusOf = (err: unknown) => (err as { statusCode?: number }).statusCode
 

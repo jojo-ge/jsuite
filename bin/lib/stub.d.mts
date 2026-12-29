@@ -69,6 +69,7 @@ export interface WizardNote { name: string, base: number, nuxtUi: boolean, smoke
 export const NOTE_FILE: string
 export function newNote(answers: { name: string, base: number, nuxtUi: boolean, smoke?: string[] | null, appOnly?: boolean, from: { sha: string, dirty: boolean } }): WizardNote
 export function hasNote(dir: string): boolean
+export function excludeNote(target: string): void
 export function readNote(target: string): WizardNote | null
 export function writeNote(target: string, note: WizardNote): void
 export function removeNote(target: string): void

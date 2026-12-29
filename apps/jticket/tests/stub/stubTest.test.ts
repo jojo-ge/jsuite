@@ -731,7 +731,7 @@ describe('the commit', () => {
   it('reads the files the commit holds, and the copy of stub/ it should hold, renamed for the app', async () => {
     const checkout = await repo()
     mkdirSync(join(checkout, 'stub', 'bin'), { recursive: true })
-    for (const [file, body] of [['stub/stubapp', 'x'], ['stub/bin/Stubapp-STUBAPP.ts', 'y'], ['stub/.gitignore', 'out\n'], ['stub/out', 'ignored']]) writeFileSync(join(checkout, file), body)
+    for (const [file, body] of [['stub/stubapp', 'x'], ['stub/bin/Stubapp-STUBAPP.ts', 'y'], ['stub/.gitignore', 'out\n'], ['stub/out', 'ignored']] as const) writeFileSync(join(checkout, file), body)
     await git(checkout, ['add', 'stub/stubapp'])
     expect(stubFilesFor(checkout, 'jstabc123')).toEqual(['.gitignore', 'bin/Jstabc123-JSTABC123.ts', 'jstabc123'])
 

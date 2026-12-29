@@ -155,7 +155,7 @@ describe('the Figure-out queue — the engine', () => {
   })
 
   it('waits on the human only for a held ticket — never the ones it starts itself', () => {
-    const tickets = KEYS.map((k) => ({ key: k, status: 'todo', hitl: true }))
+    const tickets = KEYS.map((k) => ({ key: k, status: 'todo' as const, hitl: true }))
     expect(humanWait(dispatched(run(), ['T-1']), tickets)).toBeNull()
     expect(humanWait({ ...dispatched(run(), ['T-1']), gated: ['T-1'] }, tickets)).toEqual({ tickets: ['T-1'], only: false })
   })
@@ -163,7 +163,7 @@ describe('the Figure-out queue — the engine', () => {
   it('leaves a history record and journals its kind', () => {
     const ended = withQueueHistory(run(), LATER)
     expect(ended.history.at(-1)).toMatchObject({ queue: 'figure-out', tickets: KEYS })
-    const events = journalEvents(null, run(), { project: 'PROJ-1', at: AT })
+    const events = journalEvents(null, run(), AT)
     expect(events.find((e) => e.kind === 'run-started')).toMatchObject({ detail: 'figure-out', data: { kind: 'figure-out', tickets: KEYS } })
   })
 })
@@ -347,7 +347,7 @@ describe('the Figure-out queue — server side', () => {
 
   it('takes on the tickets of its set in progress by hand: under the session herdr lists, else the default name the watchdog reads as gone', () => {
     const auto = { ...startQueueRun('figure-out', null, ['T-1', 'T-2', 'T-3', 'T-4'], AT), dispatched: { 'T-1': AT, 'T-4': AT }, gated: ['T-1'], agents: { 'T-4': 't-4' } }
-    const tickets = [
+    const tickets: Array<Pick<Ticket, 'key' | 'status'>> = [
       { key: 'T-1', status: 'in_progress' }, // held, launched again from the board
       { key: 'T-2', status: 'in_progress' }, // launched by hand before the queue reached it
       { key: 'T-3', status: 'todo' }, // queued: not taken on

@@ -122,7 +122,7 @@ describe('before a loop or a final review ends', () => {
       prs: ['PR-5'],
       mergeDispatchedAt: iso(110),
       mergeReportedAt: iso(115),
-      mergeReport: { unmerged: [], verify: { status: 'green', summary: '', tickets: [], scope: 'full' } },
+      mergeReport: { unmerged: [], verify: { status: 'green', summary: '', tickets: [], failed: [], scope: 'full' } },
     })
     const w = world({ tickets: [done('T-5'), filed('T-8')], prs: [pr('PR-5', 'T-5', 'merged')] })
     expect(planStep(merging, w)).toEqual({ kind: 'pickUpStrays', tickets: ['T-8'] })
@@ -157,7 +157,7 @@ describe('before a run plan ends', () => {
       prs: ['PR-8'],
       mergeDispatchedAt: iso(130),
       mergeReportedAt: iso(140),
-      mergeReport: { unmerged: [], verify: { status: 'green' as const, summary: '', tickets: [], scope: 'full' as const } },
+      mergeReport: { unmerged: [], verify: { status: 'green' as const, summary: '', tickets: [], failed: [], scope: 'full' as const } },
     }
     const after = world({ tickets: [done('T-1'), filed('T-8', { status: 'done', frontier: false })], prs: [pr('PR-8', 'T-8', 'merged')] })
     expect(planStep(sweptAt, after)).toEqual({ kind: 'gateSwept' })
@@ -226,7 +226,7 @@ describe('a stray filed while the outcome report is written', () => {
       prs: ['PR-8'],
       mergeDispatchedAt: iso(130),
       mergeReportedAt: iso(140),
-      mergeReport: { unmerged: [], verify: { status: 'green' as const, summary: '', tickets: [], scope: 'full' as const } },
+      mergeReport: { unmerged: [], verify: { status: 'green' as const, summary: '', tickets: [], failed: [], scope: 'full' as const } },
     }
     const after = world({ tickets: [done('T-1'), filed('T-8', { status: 'done', frontier: false })], prs: [pr('PR-8', 'T-8', 'merged')] })
     expect(planStep(merged, after)).toEqual({ kind: 'complete' })

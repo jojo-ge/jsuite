@@ -86,7 +86,7 @@ function branchChanges(asked) {
 const step = (name, dir, commands, more = {}) => ({ name, dir, commands, env: {}, notes: [], ...more })
 // `nuxt prepare` first: a .nuxt made before the branch's last auto-imported file would judge the branch by old types.
 const typecheck = () =>
-  step('typecheck', APP, [['pnpm', 'exec', 'nuxt', 'prepare'], ['pnpm', 'typecheck']], { notes: ['the types of the app and the server code it reaches, which no spec checks'] })
+  step('typecheck', APP, [['pnpm', 'exec', 'nuxt', 'prepare'], ['pnpm', 'typecheck']], { notes: ['the types of the app, the server and the specs: running the specs checks none of them'] })
 const stubTestFile = (files) =>
   existsSync(path.join(ROOT, 'stub')) ? files.find((f) => STUB_TEST_PATHS.some((p) => f.startsWith(p))) : undefined
 

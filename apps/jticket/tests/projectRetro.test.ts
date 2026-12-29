@@ -173,7 +173,7 @@ describe('Reopen', () => {
   it('takes the mark off and leaves the findings', async () => {
     seed({
       doneAt: '2026-11-01T00:00:00.000Z',
-      retro: { running: null, reportedAt: '2026-11-01T01:00:00.000Z', sessionId: 's', summary: 'ok', findings: [{ id: 'f', category: 'checks', severity: 'high', title: 'Wire lint into CI', detail: '', evidence: '', suggestion: '' }] },
+      retro: { running: null, reportedAt: '2026-11-01T01:00:00.000Z', sessionId: 's', summary: 'ok', findings: [{ id: 'f', category: 'checks', severity: 'high', title: 'Wire lint into CI', detail: '', evidence: '', suggestion: '', fingerprint: '', backlog: null }] },
     })
     expect(retro.reopenProject('PROJ-1').wasDone).toBe(true)
     expect(stored().doneAt ?? null).toBeNull()
@@ -226,7 +226,7 @@ describe('the retro session', () => {
   })
 
   it('a rerun keeps the old findings on show until the new report lands', async () => {
-    seed({ retro: { running: null, reportedAt: '2026-11-01T01:00:00.000Z', sessionId: 's0', summary: 'first', findings: [{ id: 'f', category: 'checks', severity: 'high', title: 'Old finding', detail: '', evidence: '', suggestion: '' }] } })
+    seed({ retro: { running: null, reportedAt: '2026-11-01T01:00:00.000Z', sessionId: 's0', summary: 'first', findings: [{ id: 'f', category: 'checks', severity: 'high', title: 'Old finding', detail: '', evidence: '', suggestion: '', fingerprint: '', backlog: null }] } })
     await retro.startProjectRetro(stored().id)
     expect(stored().retro).toMatchObject({ summary: 'first', running: { sessionId: 'sess-1' } })
     expect(stored().retro?.findings.map((f) => f.title)).toEqual(['Old finding'])

@@ -22,7 +22,7 @@ pnpm dev          # http://localhost:43000
 ## Checks
 
 ```bash
-pnpm typecheck    # vue-tsc over the app and the server code it reaches; green is exit 0
+pnpm typecheck    # vue-tsc over the app, the server and the specs; green is exit 0
 pnpm test         # the unit suite; several runs may go at once on one machine
 ```
 
@@ -30,13 +30,14 @@ The gate is `./jsuite verify` at the repo root, which runs these two and the
 rest; `./jsuite verify --light [spec…]` is its light form (the root
 `CLAUDE.md`, Verification).
 
-`pnpm typecheck` runs the workspace root's `vue-tsc`, so it works from any
+`pnpm typecheck` checks three TypeScript projects side by side
+(`scripts/typecheck.mjs`): the app's and the server's, which Nuxt generates, and
+the specs' (`tsconfig.specs.json`).
+It runs the workspace root's `vue-tsc`, so it works from any
 worktree that has its `node_modules`, and generates `.nuxt` when there is none.
 It does not refresh one that is there: after adding an auto-imported file in a
 worktree, run `pnpm exec nuxt prepare` first. The `[Vue] Resolve plugin path
 failed: vue-router/volar/…` block it prints is noise, not a type error.
-Test files, `server/plugins/` and `server/middleware/` are not in its project, so
-an error there does not turn it red.
 
 Each `pnpm test` keeps its stores in a temp folder of its own, removed when the
 run ends (`tests/setup/`).

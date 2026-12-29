@@ -95,7 +95,7 @@ describe('the final review — when a finished build gets one', () => {
     expect(planStep(loop(), world({ tickets, base: null }))).toEqual({ kind: 'enterReport' })
     expect(planStep(loop(), world({ tickets, base: 'sha-tip' }))).toEqual({ kind: 'enterReport' })
     expect(planStep(loop(), world({ tickets, tip: null }))).toEqual({ kind: 'enterReport' })
-    const reviewed = { base: 'sha-base', tip: 'sha-tip', reviewKey: 'R-2', archReviewKey: 'R-1', fixTickets: [], startedAt: AT, endedAt: AT }
+    const reviewed = { base: 'sha-base', tip: 'sha-tip', head: 'sha-tip', reviewKey: 'R-2', archReviewKey: 'R-1', fixTickets: [], startedAt: AT, endedAt: AT }
     expect(planStep(loop({ finalReview: reviewed }), world({ tickets }))).toEqual({ kind: 'enterReport' })
     // The branch moved since: the build is reviewed whole again.
     expect(planStep(loop({ finalReview: reviewed }), world({ tickets, tip: 'sha-newer' }))).toEqual(ENTER)
@@ -184,7 +184,7 @@ describe('the final review — its phases', () => {
   })
 
   it('a red tip after its fix merge goes back into the fix phase, like any review\'s', () => {
-    const red = final({ phase: 'merging-fixes', fixTickets: ['T-8'], prs: ['PR-2'], mergeDispatchedAt: AT, mergeReportedAt: AT, mergeReport: { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'unit', tickets: ['T-12'] } } })
+    const red = final({ phase: 'merging-fixes', fixTickets: ['T-8'], prs: ['PR-2'], mergeDispatchedAt: AT, mergeReportedAt: AT, mergeReport: { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'unit', tickets: ['T-12'], failed: ['unit'] } } })
     const w = world({ tickets: [done('T-8'), t('T-12')], prs: [{ key: 'PR-2', ticketKey: 'T-8', status: 'merged' }] })
     expect(planStep(red, w)).toEqual({ kind: 'enterFix', tickets: ['T-12'], tip: true })
   })

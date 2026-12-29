@@ -1,5 +1,6 @@
 // Untrusted-content framing for dispatch prompts (TICK-296, spec DOC-30).
 import { describe, expect, it } from 'vitest'
+import type { Explainer } from '@jsuite/documents/store'
 import {
   collaboratorBlock,
   collaboratorFramingFor,
@@ -184,9 +185,9 @@ describe('collaboratorFramingFor', () => {
     { key: 'DOC-1', title: 'Cart notes', projectId: 'p1', owner: 'creator' as const, documentKey: 'cart-notes' },
     { key: 'DOC-2', title: 'Our plan', projectId: 'p1', owner: 'importer' as const, documentKey: 'our-plan' },
   ]
-  const pool: Record<string, { blocks: Array<{ type: string; md?: string }> }> = {
-    'cart-notes': { blocks: [{ type: 'prose', md: 'Totals come from /api/cart.' }] },
-    'our-plan': { blocks: [{ type: 'prose', md: 'Locally-authored plan.' }] },
+  const pool: Record<string, Pick<Explainer, 'blocks'>> = {
+    'cart-notes': { blocks: [{ id: 'b1', type: 'prose', md: 'Totals come from /api/cart.' }] },
+    'our-plan': { blocks: [{ id: 'b1', type: 'prose', md: 'Locally-authored plan.' }] },
   }
   const readDocBody = async (key: string) => pool[key] ?? null
 

@@ -13,7 +13,10 @@ const s = (id: string, kind: PlanStep['kind'], patch: Partial<PlanStep> = {}): P
   groups: [],
   groupRunners: [],
   runners: {},
+  predictions: {},
   review: { ...REVIEW_DEFAULT },
+  verify: 'full',
+  verifyWhy: '',
   ...patch,
 })
 const plan = (...steps: PlanStep[]): RunPlan => ({ steps })

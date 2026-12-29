@@ -103,7 +103,7 @@ describe('a merge report that lands during a stall pause is applied on resume', 
   })
 
   it('a report already in when the pause came is a merge-incomplete or tip-red pause: Retry step still clears it', () => {
-    const reported = { ...sweeping(), mergeReportedAt: AT, mergeReport: { unmerged: [], verify: { status: 'red' as const, scope: 'full' as const, summary: 'x', tickets: [] } } }
+    const reported = { ...sweeping(), mergeReportedAt: AT, mergeReport: { unmerged: [], verify: { status: 'red' as const, scope: 'full' as const, summary: 'x', tickets: [], failed: [] } } }
     const tipRed = retryStep({ ...reported, paused: { reason: 'tip-red', detail: 'x', at: AT } }, { tickets: [] }, iso(5))
     expect(tipRed).toMatchObject({ mergeDispatchedAt: '', mergeReportedAt: '', mergeReport: null, resweep: false })
     // …and carries on from the tip as it is.
@@ -165,7 +165,7 @@ describe('a resume with no merge report reruns the merge step', () => {
 })
 
 describe('the run does not ship while the tip\'s last merge report is not green', () => {
-  const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', at: AT, sweepOut: '', ...patch })
+  const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '', ...patch })
 
   it('shipBlocker: red, skipped or no check on this tip holds the push; green, another tip or no report does not', () => {
     expect(shipBlocker(gate(), 'sha-tip')).toBe("the integration tip's last merge check is red (unit: 2 failed)")
@@ -186,7 +186,7 @@ describe('the run does not ship while the tip\'s last merge report is not green'
     expect(shipBlocker(out, 'sha-after-the-sweep-merged')).toBe(`a merge sweep went out at ${iso(5)} and never reported its tip check, and the tip has moved since — the next merge sweep's report clears this, or the Pull requests tab pushes it anyway`)
     expect(shipBlocker(sweepOutGate(null, iso(5)), null)).toContain('never reported')
     // Its report settles it.
-    const settled = tipGateAfter(out, { unmerged: [], verify: { status: 'green', scope: 'full', summary: 'gate', tickets: [] } }, 'sha-after-the-sweep-merged', iso(50))
+    const settled = tipGateAfter(out, { unmerged: [], verify: { status: 'green', scope: 'full', summary: 'gate', tickets: [], failed: [] } }, 'sha-after-the-sweep-merged', iso(50))
     expect(settled.sweepOut).toBe('')
     expect(shipBlocker(settled, 'sha-after-the-sweep-merged')).toBeNull()
   })
@@ -232,12 +232,12 @@ describe('the run does not ship while the tip\'s last merge report is not green'
 
   it('a sweep that ran no check on a tip already seen green leaves it green; on a new tip, or after red, it holds', () => {
     const green = gate({ status: 'green', summary: 'gate' })
-    const skipped = { unmerged: [], verify: { status: 'skipped' as const, scope: 'full' as const, summary: 'nothing merged', tickets: [] } }
+    const skipped = { unmerged: [], verify: { status: 'skipped' as const, scope: 'full' as const, summary: 'nothing merged', tickets: [], failed: [] } }
     expect(tipGateAfter(green, skipped, 'sha-tip', iso(9))).toMatchObject({ status: 'green', summary: 'gate', sweepOut: '' })
     expect(tipGateAfter(green, { unmerged: [] }, 'sha-tip', iso(9))).toMatchObject({ status: 'green' })
     expect(tipGateAfter(green, skipped, 'sha-new', iso(9))).toMatchObject({ status: 'skipped', tip: 'sha-new' })
     expect(tipGateAfter(gate(), skipped, 'sha-tip', iso(9))).toMatchObject({ status: 'skipped' })
-    expect(tipGateAfter(green, { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'e2e', tickets: ['T-9'] } }, 'sha-tip', iso(9))).toMatchObject({ status: 'red' })
+    expect(tipGateAfter(green, { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'e2e', tickets: ['T-9'], failed: ['e2e'] } }, 'sha-tip', iso(9))).toMatchObject({ status: 'red' })
   })
 
   it('the merge report is kept as the tip\'s gate — past its phase, and into the next run', () => {
@@ -295,7 +295,7 @@ describe('the run does not ship while the tip\'s last merge report is not green'
   })
 
   it('a tip-red pause says the run\'s end won\'t push it', () => {
-    const red = loop({ phase: 'merging-fixes', prs: ['PR-478'], mergeDispatchedAt: AT, mergeReportedAt: AT, tipRounds: 2, mergeReport: { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'x', tickets: ['T-9'] } } })
+    const red = loop({ phase: 'merging-fixes', prs: ['PR-478'], mergeDispatchedAt: AT, mergeReportedAt: AT, tipRounds: 2, mergeReport: { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'x', tickets: ['T-9'], failed: [] } } })
     expect((planStep(red, world({ prs: merged, tickets: [fixTicket] })) as any).detail).toContain("the run's end won't push a red tip")
   })
 })

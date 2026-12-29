@@ -817,13 +817,13 @@ describe('merge steps — how much the sweep checks on the merged tip', () => {
 
   it('a light merge\'s PRs are owed a full gate, carried step to step until one runs', () => {
     const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), light('s2'), s('s3', 'implement', { tickets: ['T-2'] }), light('s4'), s('s5', 'review'))
-    const green = (scope: 'full' | 'light') => ({ unmerged: [], verify: { status: 'green' as const, scope, summary: '', tickets: [] } })
+    const green = (scope: 'full' | 'light') => ({ unmerged: [], verify: { status: 'green' as const, scope, summary: '', tickets: [], failed: [] } })
     const swept = running(p, { cursor: 1, phase: 'merging', prs: ['PR-1', 'PR-2'], ungated: ['PR-0'], checkpoints: { start: 'sha-0' } })
     expect(ungatedAfter(swept, 'light', { ...green('light'), unmerged: [{ pr: 'PR-2', reason: 'conflict' }] })).toEqual(['PR-0', 'PR-1'])
     expect(ungatedAfter(swept, 'full', green('full'))).toEqual([])
-    expect(ungatedAfter(swept, 'full', { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'be: 1 failed', tickets: ['T-9'] } })).toEqual([])
+    expect(ungatedAfter(swept, 'full', { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'be: 1 failed', tickets: ['T-9'], failed: ['be'] } })).toEqual([])
     // A full gate that could not run, or a sweep that reported none, settles nothing.
-    expect(ungatedAfter(swept, 'full', { unmerged: [], verify: { status: 'skipped', scope: 'full', summary: 'no gate', tickets: [] } })).toEqual(['PR-0'])
+    expect(ungatedAfter(swept, 'full', { unmerged: [], verify: { status: 'skipped', scope: 'full', summary: 'no gate', tickets: [], failed: [] } })).toEqual(['PR-0'])
     expect(ungatedAfter(swept, 'full', { unmerged: [], verify: null })).toEqual(['PR-0'])
 
     // The step's record says what its sweep ran; the list survives the step change and a stop.
