@@ -297,14 +297,20 @@ export function moveOnRefusal(node: { mode: string; proposed: boolean }): string
 
 // ── Lookups ─────────────────────────────────────────────────────────────────
 
+/** Which nodes a graph has and how they join, all that walking or drawing one needs — a stored graph and the API's view of one alike. */
+export interface GraphShape {
+  nodes: ReadonlyArray<Pick<GraphNode, 'id'>>
+  edges: readonly GraphEdge[]
+}
+
 /** The nodes with an edge into `nodeId`, in node order. */
-export function upstreamIds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): string[] {
+export function upstreamIds(graph: GraphShape, nodeId: string): string[] {
   const from = new Set(graph.edges.filter((e) => e.to === nodeId).map((e) => e.from))
   return graph.nodes.filter((n) => from.has(n.id)).map((n) => n.id)
 }
 
 /** The nodes `nodeId` has an edge into, in node order. */
-export function downstreamIds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): string[] {
+export function downstreamIds(graph: GraphShape, nodeId: string): string[] {
   const to = new Set(graph.edges.filter((e) => e.from === nodeId).map((e) => e.to))
   return graph.nodes.filter((n) => to.has(n.id)).map((n) => n.id)
 }
@@ -460,7 +466,7 @@ export function graphProblems(
 // ── Drawing ─────────────────────────────────────────────────────────────────
 
 /** nodeId → layer: 0 for a node nothing leads into, else one past its furthest upstream. Cycle-safe. */
-export function graphLayers(graph: Pick<Graph, 'nodes' | 'edges'>): Record<string, number> {
+export function graphLayers(graph: GraphShape): Record<string, number> {
   const layer: Record<string, number> = {}
   const visiting = new Set<string>()
   const layerOf = (id: string): number => {
@@ -477,7 +483,7 @@ export function graphLayers(graph: Pick<Graph, 'nodes' | 'edges'>): Record<strin
 }
 
 /** The node ids layer by layer (a row per layer — the drawing's columns), in node order within a layer. */
-export function graphRows(graph: Pick<Graph, 'nodes' | 'edges'>): string[][] {
+export function graphRows(graph: GraphShape): string[][] {
   const layer = graphLayers(graph)
   const rows: string[][] = []
   for (const n of graph.nodes) (rows[layer[n.id] ?? 0] ??= []).push(n.id)
@@ -1165,7 +1171,7 @@ const stepLabel = (step: GraphChainStep) => step.map((p) => `${p.type}${p.count 
 export function graphChain(graph: { nodes: Array<Pick<GraphNode, 'id' | 'mode'>>; edges: GraphEdge[] }): GraphChainStep[] {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]))
   const steps: GraphChainStep[] = []
-  for (const row of graphRows(graph as Pick<Graph, 'nodes' | 'edges'>)) {
+  for (const row of graphRows(graph)) {
     const step: GraphChainStep = []
     for (const id of row) {
       const mode = byId.get(id)!.mode
@@ -1186,14 +1192,14 @@ export function graphSummary(
 ): GraphSummary {
   const states = { proposed: 0, waiting: 0, ready: 0, entered: 0, finished: 0 } as Record<GraphNodeState, number>
   for (const n of graph.nodes) states[n.state]++
-  const layer = graphLayers(graph as unknown as Pick<Graph, 'nodes' | 'edges'>)
+  const layer = graphLayers(graph)
   const byFlow = graph.nodes.map((n, i) => ({ n, i })).sort((a, b) => (layer[a.n.id] ?? 0) - (layer[b.n.id] ?? 0) || a.i - b.i).map((x) => x.n)
   const brief = (n: SummaryNode) => ({ nodeId: n.id, title: n.title, state: n.state, projectKey: n.project?.key ?? null })
   const done = graph.nodes.length > 0 && states.finished === graph.nodes.length
   const finished = new Set(graph.nodes.filter((n) => n.state === 'finished').map((n) => n.id))
   let now = byFlow.filter((n) => n.state === 'entered' || n.state === 'ready').map(brief)
   if (!now.length && !done) {
-    now = byFlow.filter((n) => n.state === 'proposed' && upstreamIds(graph as unknown as Pick<Graph, 'nodes' | 'edges'>, n.id).every((u) => finished.has(u))).map(brief)
+    now = byFlow.filter((n) => n.state === 'proposed' && upstreamIds(graph, n.id).every((u) => finished.has(u))).map(brief)
   }
   const chain = graphChain(graph)
   const times = [graph.createdAt, graph.updatedAt, ...graph.nodes.map((n) => n.enteredAt ?? ''), ...activity].filter(Boolean)
@@ -1218,7 +1224,7 @@ export function graphSummary(
  * in grid units — `cols` wide (the layers), `rows` tall (the tallest layer);
  * a node's x/y is the centre of its cell.
  */
-export function graphThumbnail(graph: Pick<Graph, 'nodes' | 'edges'>): {
+export function graphThumbnail(graph: GraphShape): {
   cols: number
   rows: number
   nodes: Array<{ id: string; x: number; y: number }>

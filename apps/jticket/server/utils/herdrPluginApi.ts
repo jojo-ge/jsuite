@@ -258,14 +258,15 @@ export async function track(session: string, body: TrackBody) {
   if (!panes.some((p) => p.paneId === paneId)) panes.push({ paneId, sessionId: ctx.sessionId ?? '' })
 
   const store = loadStore()
-  let project: { id: string; key: string; title: string; repo: string } | null = null
+  type Adopter = { id: string; key: string; title: string; repo: string }
+  let project: Adopter | null = null
   let ticketKey = ''
   if (body.as === 'project') {
     const title = String(body.title ?? '').trim()
     if (!title) throw createError({ statusCode: 400, statusMessage: 'a project needs a title' })
     const mode = TRACK_MODES.includes(body.mode as any) ? body.mode : 'standard'
     const repo = String(body.repo ?? '').trim() || repoFor(pane.cwd, store.repos)
-    project = (await $fetch<any>('/api/projects', { method: 'POST', body: { title, mode, repo, description: `Tracked from herdr — ${m.workspaces[pane.workspaceId]?.label ?? ''} (${session}).` } })) as any
+    project = await $fetch<Adopter>('/api/projects', { method: 'POST', body: { title, mode, repo, description: `Tracked from herdr — ${m.workspaces[pane.workspaceId]?.label ?? ''} (${session}).` } })
   } else if (body.as === 'ticket') {
     const t = store.tickets.find((x) => x.key === String(body.ticket ?? '').trim().toUpperCase())
     if (!t) throw createError({ statusCode: 404, statusMessage: `no ticket ${body.ticket}` })

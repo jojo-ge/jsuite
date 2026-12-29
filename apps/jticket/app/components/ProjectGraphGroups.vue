@@ -37,14 +37,14 @@ const summaries = computed(() => new Map(grouped.value.groups.map((g) => [g.grap
         </span>
       </NuxtLink>
       <div class="ml-3 flex flex-col border-l-2 border-default">
-        <div v-for="(project, i) in group.projects" :key="project.id" :class="i > 0 && 'border-t border-default'">
+        <div v-for="(project, i) in group.projects" :key="project.id" :class="i > 0 ? 'border-t border-default' : ''">
           <slot name="row" :project="project" />
         </div>
       </div>
     </div>
 
     <p v-if="grouped.groups.length && grouped.loose.length" class="px-2 pt-3 pb-1 text-xs font-medium text-dimmed">Not in a graph</p>
-    <div :class="grouped.groups.length && grouped.loose.length && 'border-t border-default'">
+    <div :class="grouped.groups.length && grouped.loose.length ? 'border-t border-default' : ''">
       <div v-for="project in grouped.loose" :key="project.id" class="border-b border-default">
         <slot name="row" :project="project" />
       </div>

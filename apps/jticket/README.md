@@ -19,6 +19,24 @@ pnpm dev          # http://localhost:43000
 
 `pnpm build && node .output/server/index.mjs` for a production run.
 
+## Checks
+
+```bash
+pnpm typecheck    # vue-tsc over the app and the server code it reaches; green is exit 0
+pnpm test         # the unit suite; several runs may go at once on one machine
+```
+
+`pnpm typecheck` runs the workspace root's `vue-tsc`, so it works from any
+worktree that has its `node_modules`, and generates `.nuxt` when there is none.
+It does not refresh one that is there: after adding an auto-imported file in a
+worktree, run `pnpm exec nuxt prepare` first. The `[Vue] Resolve plugin path
+failed: vue-router/volar/…` block it prints is noise, not a type error.
+Test files, `server/plugins/` and `server/middleware/` are not in its project, so
+an error there does not turn it red.
+
+Each `pnpm test` keeps its stores in a temp folder of its own, removed when the
+run ends (`tests/setup/`).
+
 ## Pages
 
 | Route | What it shows |

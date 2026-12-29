@@ -70,7 +70,8 @@ watch(
     note.value = ''
     slotPicked.value = false
     await load()
-    stackOn.value = briefing.value?.base?.stackOn ?? ''
+    // load() may have filled it in — TypeScript still holds it to the null set above.
+    stackOn.value = (briefing.value as Briefing | null)?.base?.stackOn ?? ''
   },
   { immediate: true },
 )

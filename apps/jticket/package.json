@@ -9,6 +9,7 @@
     "generate": "nuxt generate",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare && node ../../packages/charting/scripts/copy-excalidraw-assets.mjs",
+    "typecheck": "[ -f .nuxt/tsconfig.json ] || nuxt prepare; node ../../node_modules/vue-tsc/bin/vue-tsc.js --noEmit -p .nuxt/tsconfig.json",
     "test": "vitest run",
     "test:e2e": "vitest run -c vitest.e2e.config.ts",
     "test:stub": "vitest run -c vitest.stub.config.ts",
