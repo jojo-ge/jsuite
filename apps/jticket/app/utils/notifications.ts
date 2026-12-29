@@ -268,7 +268,9 @@ export function storeEvents(before: NoticeSnapshot, after: NoticeSnapshot): Noti
     const wasPaused = was?.on ? was.pause : null
     // A waiting-human pause rewrites its detail as tickets close; it is one wait, told once.
     // So does a wait for the slot (TICK-1308), whose detail follows its connect session.
-    if (p.pause && (wasPaused?.reason !== p.pause.reason || (!pauseClearsItself(p.pause.reason) && wasPaused?.detail !== p.pause.detail))) {
+    // …but once every HITL ticket it stood still on is finished and it still waits on the human, it asks for something else (an Unpause): told.
+    const asksElse = p.pause?.reason === 'waiting-human' && stuckBefore.size > 0 && !p.stuck.length
+    if (p.pause && (asksElse || wasPaused?.reason !== p.pause.reason || (!pauseClearsItself(p.pause.reason) && wasPaused?.detail !== p.pause.detail))) {
       run('paused', p.pause.reason, p.pause.detail)
     }
   }

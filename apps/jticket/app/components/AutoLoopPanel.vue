@@ -54,7 +54,7 @@ const phaseIndex = computed(() =>
 const pastLastStep = computed(() => !!plan.value && auto.value!.cursor >= plan.value.steps.length)
 const planStepNo = computed(() => (!plan.value ? '' : pastLastStep.value ? 'After the last step' : `Step ${auto.value!.cursor + 1}`))
 // What the plan set aside behind a HITL ticket, in the words the Run setup tab and the Running card use (asideView).
-const aside = computed(() => asideView(auto.value, holdTickets(props.project.mode, props.tickets, allTickets.value)))
+const aside = computed(() => asideView(auto.value, holdTickets(props.project.mode, props.tickets, allTickets.value, props.project.share)))
 const reviewStep = computed(() => {
   const s = plan.value?.steps[auto.value!.cursor]
   return s?.kind === 'review' ? s : null

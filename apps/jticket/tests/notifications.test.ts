@@ -153,6 +153,20 @@ describe('storeEvents — runs', () => {
     expect(events({ auto: waiting('3 HITL tickets open'), tickets: [] }, { auto: waiting('2 HITL tickets open'), tickets: [] })).toEqual([])
   })
 
+  it('a run that stood still on HITL tickets, all finished, and still waits on the human says what for (TICK-2142)', () => {
+    const waiting = (detail: string, stuck: string[]) => on({ paused: { reason: 'waiting-human', detail, at: AT }, hitlWait: stuck.length ? { tickets: stuck, since: AT } : null })
+    const before = waiting('TICK-9 waits behind TICK-2 (HITL)', ['TICK-2'])
+    // The pause is rewritten first, the standstill taken off a save later: told once, with the new sentence.
+    const rewritten = waiting('TICK-9 waits behind TICK-5, paused by hand', ['TICK-2'])
+    const after = waiting('TICK-9 waits behind TICK-5, paused by hand', [])
+    expect(events({ auto: before, tickets: [] }, { auto: rewritten, tickets: [] })).toEqual([])
+    expect(events({ auto: rewritten, tickets: [] }, { auto: after, tickets: [] })).toMatchObject([{ kind: 'paused', reason: 'waiting-human', detail: 'TICK-9 waits behind TICK-5, paused by hand' }])
+    expect(events({ auto: after, tickets: [] }, { auto: { ...after, loop: 2 }, tickets: [] })).toEqual([])
+    // The answer was all it waited for: the pause is off before the standstill is, and nothing is told.
+    const going = on({ hitlWait: { tickets: ['TICK-2'], since: AT } })
+    expect(events({ auto: going, tickets: [] }, { auto: on(), tickets: [] })).toEqual([])
+  })
+
   it('a run that ends itself is told, with how its push went; one turned off by hand is not', () => {
     const running = on({ phase: 'implementing' })
     const ended = (reason: 'complete' | 'turned-off', shipped: AutoLoop['shipped'] = null): AutoLoop => ({ ...newAutoLoop(AT), ended: { reason, at: AT }, shipped })

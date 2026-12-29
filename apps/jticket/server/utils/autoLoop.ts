@@ -465,6 +465,13 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
   const at = now()
   switch (step.kind) {
     case 'wait':
+      // What the human was asked for is in, and the run waits for something else: it no longer reads as waiting on them.
+      if (step.clearsPause) {
+        updateAuto(projectId, (auto) => {
+          if (auto.paused?.reason !== 'waiting-human') return false
+          auto.paused = null
+        })
+      }
       return
 
     case 'pause':

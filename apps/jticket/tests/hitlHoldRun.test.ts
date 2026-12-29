@@ -454,6 +454,26 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     expect(work()).toEqual(['start T-1', 'merge T-1', 'start T-20', 'merge T-20', 'final review', 'final review', 'outcome report', 'ship'])
   })
 
+  it.each([
+    { how: 'launched by hand and in progress', patch: { status: 'in_progress', assignee: 'me' } as Partial<Ticket>, asks: false },
+    { how: 'paused by hand', patch: { labels: ['afk', 'paused'] } as Partial<Ticket>, asks: true },
+  ])('H answered while R also waits behind X, $how: the run does not end or push without R (TICK-2142)', async ({ patch, asks: pauses }) => {
+    const id = seed({ steps: [implement('T-1'), merge()] }, () => [ticket('T-1'), hitl('T-8'), ticket('T-5', { status: 'in_progress', assignee: 'me' }), behind('T-9', 'T-8', 'T-5')])
+    expect(await walk(id)).toMatchObject({ paused: { reason: 'waiting-human' }, hitlWait: { tickets: ['T-8'] }, aside: { 'T-9': ['T-8'] } })
+    edit((s) => void Object.assign(s.tickets.find((t) => t.key === 'T-5')!, { status: 'todo', assignee: '', ...patch }))
+    await answerH(id)
+    for (let n = 0; n < 5; n++) await engine.advanceAutoLoop(id)
+    expect(auto(id)).toMatchObject({ enabled: true, phase: 'idle', hitlWait: null, aside: { 'T-9': ['T-8'] } })
+    // Waiting on the hand-launched ticket asks nothing of the operator; the paused one is named.
+    if (pauses) expect(auto(id).paused).toMatchObject({ reason: 'waiting-human', detail: 'every step of the plan is done: T-9 waits behind T-5, paused by hand — unpause it and the run goes on' })
+    else expect(auto(id).paused).toBeNull()
+    expect(sim.log).toEqual(['start T-1', 'merge T-1'])
+    // X finishes: R runs and merges, and only then is the build reviewed and pushed.
+    finish('T-5')
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(sim.log.slice(2)).toEqual(['start T-9', 'merge T-9', 'final review', 'final review', 'outcome report', 'ship'])
+  })
+
   it('past the last step it waits only while a HITL ticket holds AFK work', async () => {
     // H holds nothing: the plan ends past it, reviewed and pushed.
     const id = seed({ steps: [implement('T-1'), merge()] }, () => [ticket('T-1'), hitl('T-8')])

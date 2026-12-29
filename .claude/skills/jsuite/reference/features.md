@@ -354,12 +354,17 @@ own step comes too late for a ticket it blocks (a later step, the same one, or
 no merge between): the ticket it blocks waits until it has landed. An early
 answer stops nothing: the freed work waits for the end of the plan, unless a
 step still to come holds it and runs it there. Past the last step the
-run waits only while an open HITL ticket holds AFK work (pause
-`waiting-human`, the ticket's **Launch** button); after the answer it runs
+run waits for you only while an open HITL ticket holds AFK work (pause
+`waiting-human`, the ticket's **Launch** button) or set-aside work needs an
+Unpause or a ticket it can't start; after the answer it runs
 what was freed in rounds of their own (`auto.takenUp`; a light merge, the
 cursor unmoved), each PR merged before the ticket it blocks starts — a
 set-aside ticket already in progress is waited for, one paused by hand waits
-for Unpause, a PR a round cut short left open lands first — then ends as
+for Unpause, a PR a round cut short left open lands first. It never ends
+without set-aside AFK work still open: when the answer is in and the work still
+waits behind another ticket (`otherHolds`, `app/utils/hitlHold.ts`), one in
+progress or claimed is waited for with no pause, and one paused by hand,
+another project's, or that the run can't start is named in the pause. Then it ends as
 ever: final review, one green full sweep of the tip, the push. A run asked
 to stop turns off instead; `auto.resume.aside` keeps the tickets and
 **Continue plan**, offered past the last step while any are left, finishes

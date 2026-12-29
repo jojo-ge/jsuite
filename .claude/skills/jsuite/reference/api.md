@@ -751,7 +751,10 @@ before it; dropped once finished and landed; a ticket whose finished blocker's
 PR has not landed yet is set aside the same way, behind that blocker), the plan
 goes on, and past its last step the run waits on that ticket (pause
 `waiting-human`), then runs what the answer frees in rounds of their own
-(`auto.takenUp`, the strays round's shape) before the final review — journal
+(`auto.takenUp`, the strays round's shape) before the final review. Freed work
+that still waits behind another ticket is never left behind: one in progress or
+claimed is waited for with no pause, one paused by hand or that the run can't
+start is named in the pause (`otherHolds`) — journal
 `tickets-set-aside`, `tickets-taken-up`. After every
 phase-ending step `panesToClean` closes done tickets' panes and the loop's
 merge/report panes — never a working/blocked agent, an open ticket's pane, or

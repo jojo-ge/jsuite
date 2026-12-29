@@ -149,7 +149,7 @@ const needsYouAt = computed(() => (planRunning.value && needsYou.value && !pastL
 const needsYouPast = computed(() => planRunning.value && pastLast.value && !!needsYou.value)
 // The plan's set-aside work, in the words the strip and the Running card use (asideView).
 // The project's tickets as the HITL rule reads them.
-const ruleTickets = computed(() => holdTickets(props.project.mode, props.tickets, props.allTickets))
+const ruleTickets = computed(() => holdTickets(props.project.mode, props.tickets, props.allTickets, props.project.share))
 const asideNow = computed(() => asideView(auto.value, ruleTickets.value))
 // The gate the run is standing at.
 const atGate = (i: number) => planRunning.value && auto.value!.cursor === i && auto.value!.phase === 'gate'

@@ -129,6 +129,31 @@ describe('asideView', () => {
     expect(asideView(run({ aside: { ...mine, 'T-3': ['T-6'] }, ...waiting }), both)!.text).toBe(`T-3 waits behind T-6 (HITL): work it and the run takes it up. ${text}`)
   })
 
+  it('names what else the work whose answer is in still waits behind, and never says the run takes it up next (TICK-2142)', () => {
+    const mine = { 'T-2': ['T-8'] }
+    const H = t('T-8', { hitl: true, status: 'done' })
+    const last = (tickets: HoldTicket[]) => asideView(run({ aside: mine, cursor: 2 }), tickets)!.text
+    const r = (by: string) => t('T-2', { blockers: [by] })
+    const working = [H, t('T-5', { status: 'in_progress' }), r('T-5')]
+    expect(last(working)).toBe('T-2 was set aside, and waits behind T-5, in progress or claimed: the run takes it up once that is finished.')
+    expect(last([H, t('T-5', { claimed: true }), r('T-5')])).toBe(last(working))
+    expect(last([H, t('T-5', { hitl: true, paused: true }), r('T-5')])).toBe('T-2 was set aside, and waits behind T-5, paused by hand: unpause it first.')
+    expect(last([H, r('X-1')])).toBe("T-2 was set aside, and waits behind X-1, which the run can't start: the run takes it up once that is finished.")
+    expect(last([H, t('T-2', { status: 'in_progress' })])).toBe('T-2 was set aside, and is being worked already: the run waits for it.')
+    expect(last([H, t('T-5', { frontier: false }), r('T-5')])).toContain("waits behind T-5, which the run can't start")
+    expect(last([H, t('T-2', { frontier: false })])).toBe("T-2 was set aside, and can't be started: change what blocks it.")
+    // Its HITL ticket still open, behind one paused by hand: Unpause is the way on.
+    expect(last([t('T-5', { hitl: true, paused: true }), t('T-8', { hitl: true, blockers: ['T-5'] }), t('T-2', { blockers: ['T-8', 'T-5'] })])).toBe("T-2 waits behind T-8 (HITL), which can't be worked yet: T-5 is paused by hand.")
+    // Its HITL ticket only paused: nothing was answered.
+    expect(last([t('T-8', { hitl: true, paused: true }), r('T-8')])).toBe('T-2 was set aside, and waits behind T-8, paused by hand: unpause it first.')
+    // While the plan has steps, and stopped.
+    expect(asideView(run({ aside: mine, cursor: 1 }), working)!.text).toBe('T-2 was set aside, and waits behind T-5, in progress or claimed: the run takes it up once that is finished, after its last step.')
+    expect(asideView({ ...newAutoLoop(AT), resume: { ...resume, aside: mine } }, working)!.text).toBe('T-2 was set aside, and waits behind T-5, in progress or claimed: Continue plan takes it up once that is finished, after the last step.')
+    // In a round, what is in progress is the round's own.
+    const round = run({ aside: { ...mine, 'T-5': ['T-8'] }, cursor: 2, phase: 'fixing', strayRound: true, fixTickets: ['T-5'], takenUp: ['T-5'] })
+    expect(asideView(round, working)!.text).toBe('After the last step: a round of its own over T-5, taken up again — run, then merged.')
+  })
+
   it('says of a set-aside ticket behind nothing whether the run waits for it, as the engine does', () => {
     const paused = [t('T-2', { hitl: true, paused: true })]
     const mine = { 'T-2': ['T-8'] }

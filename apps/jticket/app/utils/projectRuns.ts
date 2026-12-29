@@ -281,7 +281,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], 
   const byKey = new Map(tickets.map((t) => [t.key, t]))
 
   // What it waits on the human for: the HITL tickets that hold it.
-  const held = holdTickets(project.mode, tickets, all)
+  const held = holdTickets(project.mode, tickets, all, project.share)
   const wait = humanWait(auto, held)
   // A run plan's set-aside work — and, past its last step, the round that takes it up or the wait for its answer.
   const aside = asideView(auto, held)

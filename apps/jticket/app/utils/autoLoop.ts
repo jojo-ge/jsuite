@@ -171,7 +171,10 @@
 // between steps with the cursor unmoved, `takenUp` naming them) — a round per
 // layer of a chain, each merged before the next starts; with none ready and a
 // HITL ticket still holding AFK work, the run pauses 'waiting-human' with its
-// Launch button. Then the build ends as ever: the final review, one green
+// Launch button. Set-aside work still open is never left behind: once its
+// answer is in, a blocker in progress or claimed is waited for, and one the
+// run can't start — paused by hand, another project's — is named in the same
+// pause (otherHolds). Then the build ends as ever: the final review, one green
 // full sweep of the tip, the push. A run asked to stop neither waits nor
 // takes work up: it turns off, and its resume point keeps `aside`, so
 // Continue plan finishes it (planResumePoint past the last step).
@@ -255,7 +258,7 @@
 // The state lives on the project (project.auto in jticket.json), so the loop
 // survives a restart and every change reaches the page over /api/stream.
 
-import { behindHolders, hitlHoldsRun, holdersNow, holdersOf, type HoldTicket } from './hitlHold'
+import { behindHolders, hitlHoldsRun, holdersNow, holdersOf, otherHolds, type HeldBy, type HoldTicket } from './hitlHold'
 import { normalizeFindingPath } from './reviewFindings'
 import { coerceSlotGate, type SlotGateState } from './slotGate'
 import {
@@ -1776,7 +1779,8 @@ export interface AutoWorld {
 export type AutoAgentSeen = 'working' | 'stopped' | 'gone'
 
 export type AutoStep =
-  | { kind: 'wait'; pending: string[]; note?: string }
+  /** `clearsPause`: the run was paused on the human, who has nothing left to do for it — the pause comes off, and the run waits on. */
+  | { kind: 'wait'; pending: string[]; note?: string; clearsPause?: true }
   | { kind: 'pause'; reason: AutoPauseReason; detail: string }
   | { kind: 'complete' }
   | { kind: 'turnOff' }
@@ -2889,13 +2893,15 @@ function setAsideReason(aside: AsideRecord, tickets: readonly AutoWorldTicket[])
  */
 export function heldWork(state: Pick<AutoLoop, 'plan' | 'cursor' | 'aside'>, world: Pick<AutoWorld, 'tickets'>): AsideRecord {
   const upcoming = state.plan ? ticketSteps(state.plan, state.cursor) : new Map<string, number>()
+  // Past the last step no step can hold it, and the run waits for whatever else is in front of it too (lastStretch, otherHolds).
+  const past = !!state.plan && state.cursor >= state.plan.steps.length
   const out: AsideRecord = {}
   for (const t of world.tickets) {
     const late = upcoming.has(t.key) && comesTooLate(t.key, state.plan!, upcoming, world.tickets)
     if (t.key in state.aside || (upcoming.has(t.key) && !late)) continue
     // The HITL ticket itself, its step too late: recorded, so what it blocks is set aside behind it even if it is handed to agents after all.
     if (late && hitlHoldsRun(t.key, world.tickets) && !blockedElsewhere(t, world.tickets)) out[t.key] = []
-    const holders = heldBehind(t, world.tickets)
+    const holders = heldBehind(t, world.tickets, past)
     if (holders.length) out[t.key] = holders.sort(byKey)
   }
   return out
@@ -2915,9 +2921,9 @@ function comesTooLate(key: string, plan: RunPlan, upcoming: ReadonlyMap<string, 
   })
 }
 
-/** The open HITL tickets an AFK ticket nobody is working waits behind, when their answer alone would free it — [] when none does. */
-function heldBehind(t: HoldTicket, tickets: readonly HoldTicket[]): string[] {
-  return t.hitl || t.paused || t.status !== 'todo' || blockedElsewhere(t, tickets) ? [] : holdersOf(t.key, tickets)
+/** The open HITL tickets an AFK ticket nobody is working waits behind, when their answer alone would free it (or, `beside`, whatever else it waits behind) — [] when none does. */
+function heldBehind(t: HoldTicket, tickets: readonly HoldTicket[], beside = false): string[] {
+  return t.hitl || t.paused || t.status !== 'todo' || (!beside && blockedElsewhere(t, tickets)) ? [] : holdersOf(t.key, tickets)
 }
 
 /**
@@ -2952,14 +2958,18 @@ function asideLeft(state: Pick<AutoLoop, 'aside'>, world: Pick<AutoWorld, 'ticke
  * - Set-aside tickets the answer freed (AFK, on the frontier) run in a round
  *   of their own (takeUp), its merge returning here: what that merge frees
  *   runs in the next round, so a PR is merged before the ticket it blocks starts.
- * - A set-aside ticket already in progress — by hand, or a session an earlier
- *   run left out — is waited for.
  * - Nothing can start, and a HITL ticket that can be answered now still holds
  *   AFK work: the run waits on the human for it (`waiting-human`, with its
- *   Launch button), the pause naming it and what waits behind it. With none,
- *   a set-aside ticket paused by hand is waited for the same way, for Unpause.
- * Null = none of these: the build ends as it always did — final review, the
- * gate its tip owes, the push.
+ *   Launch button), the pause naming it and what waits behind it. The same
+ *   pause names what else only the human can clear (otherHolds): a set-aside
+ *   ticket paused by hand, or one that waits behind a paused ticket, another
+ *   project's, or one the run can't start.
+ * - Nothing for the human, and what is left is in progress or claimed — by
+ *   hand, or a session an earlier run left out — or waits behind a ticket that
+ *   is: waited for, with no pause.
+ * Null = no set-aside AFK work is open: the build ends as it always did —
+ * final review, the gate its tip owes, the push. A set-aside HITL ticket with
+ * no work behind it holds nothing, and stays open for the human.
  */
 function lastStretch(state: AutoLoop, world: AutoWorld): AutoStep | null {
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
@@ -2973,22 +2983,39 @@ function lastStretch(state: AutoLoop, world: AutoWorld): AutoStep | null {
   const need = left.flatMap((k) => ticket(k)!.blockers).filter((b) => ticket(b)?.frontier && !ticket(b)!.hitl)
   const ready = [...new Set([...left.filter((k) => ticket(k)!.frontier && !ticket(k)!.hitl), ...need])].sort(byKey)
   if (ready.length) return { kind: 'takeUp', tickets: ready }
-  // In work already — launched by hand, or a session an earlier run left out: waited for, never dispatched twice.
-  const working = left.filter((k) => !ticket(k)!.hitl && ticket(k)!.status === 'in_progress')
-  if (working.length) return { kind: 'wait', pending: working, note: `${working.join(', ')} ${working.length === 1 ? 'is' : 'are'} in progress — set aside earlier, and the run waits for ${working.length === 1 ? 'it' : 'them'}` }
   const holders = holdersNow(world.tickets)
+  const behind = behindHolders(holders, world.tickets)
   // Paused by hand while it waited: Unpause is its way on, as it is for a step's ticket.
   const paused = left.filter((k) => ticket(k)!.paused)
-  if (!holders.length && !paused.length) return null
-  const behind = behindHolders(holders, world.tickets)
-  const detail = (
-    holders.length
-      ? `every step of the plan is done: ${behind.join(', ')} ${behind.length === 1 ? 'waits' : 'wait'} behind ${holders.join(', ')} (HITL) — work ${holders.length === 1 ? 'it' : 'them'} and the run takes ${behind.length === 1 ? 'it' : 'them'} up`
-      : `every step of the plan is done: ${paused.join(', ')}, set aside earlier, ${paused.length === 1 ? 'is' : 'are'} paused by hand — unpause and the run takes ${paused.length === 1 ? 'it' : 'them'} up`
-  ).slice(0, PAUSE_DETAIL_MAX)
-  // The pause re-checks itself; it is written again only when what it waits on changed.
-  if (state.paused?.reason === 'waiting-human' && state.paused.detail === detail) return { kind: 'wait', pending: holders, note: detail }
-  return { kind: 'pause', reason: 'waiting-human', detail }
+  // …and what no answer frees: the tickets it waits behind besides, each waited for or named — never left behind.
+  const other = otherHolds(left.filter((k) => !behind.includes(k)), world.tickets)
+  const human = [
+    holders.length ? `${behind.join(', ')} ${behind.length === 1 ? 'waits' : 'wait'} behind ${holders.join(', ')} (HITL) — work ${holders.length === 1 ? 'it' : 'them'} and the run takes ${behind.length === 1 ? 'it' : 'them'} up` : '',
+    paused.length ? `${paused.join(', ')}, set aside earlier, ${paused.length === 1 ? 'is' : 'are'} paused by hand — unpause and the run takes ${paused.length === 1 ? 'it' : 'them'} up` : '',
+    other.paused.keys.length ? `${waitBehind(other.paused)}, paused by hand — unpause ${other.paused.by.length === 1 ? 'it' : 'them'} and the run goes on` : '',
+    other.elsewhere.keys.length ? `${waitBehind(other.elsewhere)}, which this run can't start — the run goes on once ${other.elsewhere.by.length === 1 ? 'it is' : 'they are'} finished` : '',
+    other.stuck.length ? `${other.stuck.join(', ')}, set aside earlier, can't be started by this run — change what blocks ${other.stuck.length === 1 ? 'it' : 'them'}, or stop the run` : '',
+  ].filter(Boolean)
+  if (human.length) {
+    const detail = `every step of the plan is done: ${human.join('; ')}`.slice(0, PAUSE_DETAIL_MAX)
+    // The pause re-checks itself; it is written again only when what it waits on changed.
+    if (state.paused?.reason === 'waiting-human' && state.paused.detail === detail) return { kind: 'wait', pending: holders, note: detail }
+    return { kind: 'pause', reason: 'waiting-human', detail }
+  }
+  const wait = (pending: string[], note: string): AutoStep => ({ kind: 'wait', pending, note, ...(state.paused ? { clearsPause: true as const } : {}) })
+  // In work already — launched by hand, or a session an earlier run left out: waited for, never dispatched twice.
+  const { taken } = other
+  if (taken.length) {
+    const how = taken.every((k) => ticket(k)!.status === 'in_progress') ? 'in progress' : 'in progress or claimed'
+    return wait(taken, `${taken.join(', ')} ${taken.length === 1 ? 'is' : 'are'} ${how} — set aside earlier, and the run waits for ${taken.length === 1 ? 'it' : 'them'}`)
+  }
+  if (other.working.keys.length) return wait(other.working.by, `${waitBehind(other.working)}, in progress or claimed — set aside earlier, and the run waits`)
+  return null
+}
+
+/** Which tickets wait behind which, for a pause's sentence. */
+function waitBehind({ keys, by }: HeldBy): string {
+  return `${keys.join(', ')} ${keys.length === 1 ? 'waits' : 'wait'} behind ${by.join(', ')}`
 }
 
 /**
