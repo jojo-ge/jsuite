@@ -208,7 +208,7 @@ export async function holdForSlot(projectId: string): Promise<boolean> {
     // a slot itself, its branch left here when it shipped, has let go of this one: two such would wait on each other.
     const holder = verdict.holder ? store.projects.find((p) => p.key === verdict.holder) : undefined
     if (holder && holder.id !== project.id && slotProject(store, holder).running) {
-      writeHold(projectId, gate.connect, slotWaitDetail(verdict.reason, branch, gate.connect, { holderRunning: holder.key }))
+      writeHold(projectId, undefined, slotWaitDetail(verdict.reason, branch, gate.connect, { holderRunning: holder.key }))
       return true
     }
     // Nothing is switched under uncommitted changes, or in a slot the operator reserved.
@@ -222,30 +222,39 @@ export async function holdForSlot(projectId: string): Promise<boolean> {
     }
     // Make sure a connect session is out — started at most once for each slot.
     const byName = await herdrAgents()
+    // A slot set by hand, or a report from the session, while this tick was reading: what it says now stands, and the next tick reads it.
+    if (!gateStands(projectId, gate, gate.connect)) return true
     const working = (name: string) => !!gate.connect || !agentStopped(byName?.get(name))
     const out = byName ? connectSessionsOut(project.key, byName.keys()).filter((a) => !gate.spent?.includes(a) && working(a)) : null
     const action = slotConnectAction(gate.connect, out)
     let connect: SlotConnect | null = gate.connect
+    /** The connect this tick has on the gate. */
+    let saved = connect
     let status = ''
     if (action.kind === 'out') {
       connect = { agent: action.agent, at: connect?.at || now(), why: '', ...(connect?.sent ? { sent: connect.sent } : {}) }
       status = byName?.get(action.agent) ?? ''
       // It was sent to another slot, or to none: tell it this one, once — after its question, when it is asking one.
       if (connect.sent !== value && status !== 'blocked') {
-        connect = { ...connect, sent: value }
+        saved = connect = { ...connect, sent: value }
         writeGate(projectId, (g) => ({ ...g, connect }))
         const told = await tellSettledSlot(loadStore(), project, gate.by)
         if (told?.why) console.error(`[jticket] ${told.why}`)
       }
     } else if (action.kind === 'dispatch') {
       // Claim, then act: recorded before the dispatch, so a second tick — or a restart — never starts a second one.
-      connect = { agent: connectAgentName(project.key).toLowerCase(), at: now(), why: '', sent: value }
+      const claim = { agent: connectAgentName(project.key).toLowerCase(), at: now(), why: '', sent: value }
+      saved = connect = claim
       writeHold(projectId, connect, slotWaitDetail(verdict.reason, branch, connect, { starting: true }))
       const answer = await connectAfterCut(loadStore(), project, true, gate.by)
-      connect = answer.dispatched ? { ...connect, agent: answer.agent ?? connect.agent } : { agent: answer.agent ?? connect.agent, at: connect.at, why: answer.why || 'the connect session was not started' }
-      // A name herdr hands out again is this session's now.
-      if (answer.dispatched) writeGate(projectId, (g) => ({ ...g, spent: (g.spent ?? []).filter((a) => a !== connect!.agent) }))
+      const agent = answer.agent ?? claim.agent
+      // The holder's run came on since the check above: nothing was tried, so the claim comes off and a later tick starts one.
+      if (answer.waits) connect = null
+      else connect = answer.dispatched ? { ...claim, agent } : { agent, at: claim.at, why: answer.why || 'the connect session was not started' }
+      // The session the answer names is the one to wait on now: a name herdr handed out again, or one still out that couldn't be told yet.
+      if (answer.agent && gateStands(projectId, gate, saved)) writeGate(projectId, (g) => ({ ...g, spent: (g.spent ?? []).filter((a) => a !== agent) }))
     }
+    if (!gateStands(projectId, gate, saved)) return true
     const idle = agentStopped(status) && Date.now() - Date.parse(connect?.at || now()) > CONNECT_IDLE_MS
     const gone = action.kind === 'gone' || idle
     writeHold(projectId, connect, slotWaitDetail(verdict.reason, branch, connect, { gone, status }), !!connect?.why || gone || status === 'blocked')
@@ -258,6 +267,12 @@ export async function holdForSlot(projectId: string): Promise<boolean> {
   }
 }
 
+/** Is the gate still as this tick left it — on the slot it read, with the connect it last saved? */
+function gateStands(projectId: string, read: SlotGateState, connect: SlotConnect | null): boolean {
+  const gate = findByRef(loadStore().projects, projectId)?.auto?.slotGate
+  return !!gate && gate.settled === read.settled && gate.connect?.at === connect?.at && gate.connect?.why === connect?.why
+}
+
 /** Change the gate under a fresh store. */
 function writeGate(projectId: string, fn: (gate: SlotGateState) => SlotGateState): void {
   const store = loadStore()
@@ -268,14 +283,15 @@ function writeGate(projectId: string, fn: (gate: SlotGateState) => SlotGateState
   saveStore(store)
 }
 
-/** Record the hold: the connect it waits on, and the pause (its `at` kept while it stays a slot wait). `stuck` = only the operator can help. */
-function writeHold(projectId: string, connect: SlotConnect | null, detail: string, stuck = false): void {
+/** Record the hold: the connect it waits on (undefined = as saved: one written during this tick's reads stands), and the pause (its `at` kept while it stays a slot wait). `stuck` = only the operator can help. */
+function writeHold(projectId: string, connect: SlotConnect | null | undefined, detail: string, stuck = false): void {
   const store = loadStore()
   const project = findByRef(store.projects, projectId)
   const auto = project?.auto
   if (!project || !auto?.enabled || !auto.slotGate) return
   const same = auto.paused?.reason === 'waiting-slot'
   const { stuck: was, ...gate } = auto.slotGate
+  if (connect === undefined) connect = gate.connect
   const sameConnect = JSON.stringify(gate.connect) === JSON.stringify(connect)
   if (same && auto.paused!.detail === detail && sameConnect && !!was === stuck) return
   auto.slotGate = { ...gate, connect, ...(stuck ? { stuck } : {}) }

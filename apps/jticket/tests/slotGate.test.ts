@@ -270,6 +270,80 @@ describe('holdForSlot', () => {
     expect(autoOf(p.id).paused!.detail).toContain("PROJ-76's run is on")
   })
 
+  // TICK-2128: a refusal that only waits for another run is no failed connect.
+  it('tries again after a connect refused because the holder\'s run came on since the check', async () => {
+    connectAfterCut.mockResolvedValueOnce({ dispatched: false, why: "slot 2 holds PROJ-76's branch and its run is on", agent: null, waits: true })
+    const p = seed()
+    await gate.holdForSlot(p.id)
+    expect(autoOf(p.id).slotGate).toEqual({ connect: null, settled: '2', by: 'hand' })
+    await gate.holdForSlot(p.id)
+    expect(connectAfterCut).toHaveBeenCalledTimes(2)
+    expect(autoOf(p.id).slotGate?.connect).toMatchObject({ agent: 'worktree-proj-7', why: '' })
+  })
+
+  it('puts back no connect that was taken off the gate while it was reading the fleet', async () => {
+    const claim = { agent: 'worktree-proj-7', at: 't', why: '' }
+    const p = seed({ auto: { ...newAutoLoop('t'), enabled: true, slotGate: { connect: claim, settled: '2', by: 'hand' } } })
+    const store = storeMod.loadStore()
+    store.projects.push({ ...store.projects[0]!, id: storeMod.newId('proj'), key: 'PROJ-76', integrationBranch: 'proj/PROJ-76-other', vars: {}, auto: { ...newAutoLoop('t'), enabled: true } } as Project)
+    storeMod.saveStore(store)
+    vi.stubGlobal('getFleet', async () => {
+      const later = storeMod.loadStore()
+      later.projects[0]!.auto!.slotGate!.connect = null
+      storeMod.saveStore(later)
+      return { source: 'contract', environments: fleetEnvs }
+    })
+    expect(await gate.holdForSlot(p.id)).toBe(true)
+    vi.stubGlobal('getFleet', async () => ({ source: 'contract', environments: fleetEnvs }))
+    expect(autoOf(p.id).paused!.detail).toContain("PROJ-76's run is on")
+    expect(autoOf(p.id).slotGate?.connect).toBeNull()
+  })
+
+  it('waits on a session still asking when it was to be told the slot, and tells it after its question', async () => {
+    agents = new Map([['worktree-proj-7', 'blocked']])
+    connectAfterCut.mockResolvedValue({ dispatched: false, why: 'worktree-proj-7 is asking you something', agent: 'worktree-proj-7' })
+    const p = seed({ auto: { ...newAutoLoop('t'), enabled: true, slotGate: { connect: null, settled: '2', by: 'hand', spent: ['worktree-proj-7'] } } })
+    await gate.holdForSlot(p.id)
+    await gate.holdForSlot(p.id)
+    expect(tellSettledSlot).not.toHaveBeenCalled()
+    agents = new Map([['worktree-proj-7', 'working']])
+    await gate.holdForSlot(p.id)
+    await gate.holdForSlot(p.id)
+    expect(tellSettledSlot).toHaveBeenCalledOnce()
+    expect(connectAfterCut).toHaveBeenCalledOnce()
+    expect(autoOf(p.id).slotGate).toMatchObject({ connect: { agent: 'worktree-proj-7', sent: '2', why: '' } })
+    expect(autoOf(p.id).slotGate!.stuck).toBeFalsy()
+  })
+
+  it('leaves the gate as the operator’s own save left it while a tick was asking herdr or starting the session', async () => {
+    const setGate = (connect: object | null, settled: string) => {
+      const store = storeMod.loadStore()
+      store.projects[0]!.auto!.slotGate = { connect, settled, by: 'hand' } as never
+      storeMod.saveStore(store)
+    }
+    // The save's claim comes off (the slot's holder was still running) while the tick asks herdr.
+    const p = seed({ auto: { ...newAutoLoop('t'), enabled: true, slotGate: { connect: { agent: 'worktree-proj-7', at: 't', why: '' }, settled: '2', by: 'hand' } } })
+    vi.stubGlobal('herdrAgents', async () => { setGate(null, '2'); return agents })
+    expect(await gate.holdForSlot(p.id)).toBe(true)
+    vi.stubGlobal('herdrAgents', async () => agents)
+    expect(autoOf(p.id).slotGate).toEqual({ connect: null, settled: '2', by: 'hand' })
+    // The save claims the connect while the tick asks herdr: the tick starts none beside it.
+    const claim = { agent: 'worktree-proj-7', at: 't1', why: '' }
+    vi.stubGlobal('herdrAgents', async () => { setGate(claim, '2'); return agents })
+    expect(await gate.holdForSlot(p.id)).toBe(true)
+    vi.stubGlobal('herdrAgents', async () => agents)
+    expect(connectAfterCut).not.toHaveBeenCalled()
+    expect(autoOf(p.id).slotGate).toEqual({ connect: claim, settled: '2', by: 'hand' })
+    // Another slot is set, and its connect fails, while the tick's own is out: that failure is kept, whatever the tick's answer.
+    const failed = { agent: 'worktree-proj-7', at: 't2', why: 'herdr is down' }
+    for (const answer of [{ dispatched: false, why: 'its run is on', agent: null, waits: true }, { dispatched: true, why: '', agent: 'worktree-proj-7' }]) {
+      setGate(null, '2')
+      connectAfterCut.mockImplementationOnce(async () => { setGate(failed, '3'); return answer })
+      expect(await gate.holdForSlot(p.id)).toBe(true)
+      expect(autoOf(p.id).slotGate).toEqual({ connect: failed, settled: '3', by: 'hand' })
+    }
+  })
+
   // TICK-2119: a shipped build started again claims no slot until its check settles one, so nothing waits for it.
   const restarted = (auto: object = {}) => {
     const store = storeMod.loadStore()

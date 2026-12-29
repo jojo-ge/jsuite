@@ -246,7 +246,7 @@ describe('settledConnect — the slot holds another project’s branch', () => {
 
   it('is refused while that project’s run is on there', async () => {
     for (const slotGate of [null, { connect: null }, { connect: null, released: true, settled: '2' }]) {
-      expect(await settle({ enabled: true, slotGate })).toEqual({ text: '', refusal: "slot 2 holds PROJ-8's branch and its run is on" })
+      expect(await settle({ enabled: true, slotGate })).toEqual({ text: '', refusal: "slot 2 holds PROJ-8's branch and its run is on", waits: true })
     }
   })
 
@@ -365,6 +365,67 @@ describe('PATCH /api/projects/:id {vars}', () => {
     // Saved untouched, it chooses nothing — nor does it drop what the project says.
     expect(projectVarsPatch(shown, shown)).toEqual({})
     expect(withoutRefusedSlot(p.vars, { connect: null, settled: '2', by: 'jticket' }, 'slot_environment')).toEqual(p.vars)
+  })
+
+  // TICK-2128: PROJ-7's run waits for a slot; the operator sets slot 2, where PROJ-8's run may be on.
+  const setSlot2 = async (holderOn: boolean) => {
+    vi.stubGlobal('resolveRepoDir', (r: string) => r)
+    vi.stubGlobal('connectAfterCut', cut.connectAfterCut)
+    vi.stubGlobal('tellSettledSlot', cut.tellSettledSlot)
+    fleet = { source: 'contract', environments: [{ id: 'slot-2', name: 'slot 2', kind: 'slot', exists: true, dir: '/r/slot-2', branch: 'proj/PROJ-8-x', dirty: 0, project: { key: 'PROJ-8', title: 'x', done: false }, ticket: null, flags: [], children: [] }] }
+    const p = seed({ auto: { ...newAutoLoop('t'), enabled: true, slotGate: { connect: null } } })
+    const store = storeMod.loadStore()
+    store.projects.push({ ...store.projects[0]!, id: 'p-8', key: 'PROJ-8', integrationBranch: 'proj/PROJ-8-x', auto: { ...newAutoLoop('t'), enabled: holderOn } })
+    storeMod.saveStore(store)
+    const { connect } = await patch(p.key, { vars: { slot_environment: '2' } })
+    const { holdForSlot } = await import('../server/utils/slotGate')
+    return {
+      connect,
+      tick: async () => {
+        expect(await holdForSlot(p.id)).toBe(true)
+        return storeMod.loadStore().projects[0]!.auto!
+      },
+      endHolder: () => {
+        const later = storeMod.loadStore()
+        later.projects[1]!.auto!.enabled = false
+        storeMod.saveStore(later)
+      },
+    }
+  }
+
+  it('connects a waiting run by itself once the run that was on in the slot it was set to ends', async () => {
+    const { connect, tick, endHolder } = await setSlot2(true)
+    expect(connect).toMatchObject({ dispatched: false, why: expect.stringContaining("PROJ-7's run waits for that one to end, then connects by itself") })
+    const waiting = await tick()
+    expect(waiting.paused!.detail).toContain("PROJ-8's run is on")
+    expect(waiting.slotGate).toMatchObject({ settled: '2', by: 'hand', connect: null })
+    expect(waiting.slotGate!.stuck).toBeFalsy()
+    expect(dispatchProjectSession).not.toHaveBeenCalled()
+
+    endHolder()
+    const started = await tick()
+    expect(dispatchProjectSession).toHaveBeenCalledOnce()
+    expect(started.slotGate).toMatchObject({ settled: '2', connect: { sent: '2', why: '' } })
+    expect(started.slotGate!.stuck).toBeFalsy()
+    // Once: the next tick, that session gone again, starts no other.
+    await tick()
+    expect(dispatchProjectSession).toHaveBeenCalledOnce()
+  })
+
+  it('starts no second session by itself when the first could not start', async () => {
+    dispatchProjectSession.mockRejectedValue(new Error('herdr is down'))
+    // Set in a slot nobody's run is on in: the save tried it.
+    const free = await setSlot2(false)
+    expect(free.connect).toMatchObject({ dispatched: false, why: expect.stringContaining('herdr is down') })
+    for (let i = 0; i < 2; i++) expect((await free.tick()).slotGate).toMatchObject({ stuck: true, connect: { why: expect.stringContaining('herdr is down') } })
+    expect(dispatchProjectSession).toHaveBeenCalledOnce()
+
+    // Set in one that was busy: the run's own check tried it, once that run had ended.
+    dispatchProjectSession.mockClear()
+    const busy = await setSlot2(true)
+    busy.endHolder()
+    for (let i = 0; i < 2; i++) expect((await busy.tick()).slotGate).toMatchObject({ stuck: true, connect: { why: expect.stringContaining('herdr is down') } })
+    expect(dispatchProjectSession).toHaveBeenCalledOnce()
   })
 
   it('moves it for a build the run has given its slot and not started yet too, so it starts in the new one', async () => {
