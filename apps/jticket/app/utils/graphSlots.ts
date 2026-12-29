@@ -22,12 +22,16 @@
 //    (slotHolders). Two runs holding one slot would wait on each other.
 //  - A build whose own branch is in a slot already stays there: nothing is
 //    switched, so what is uncommitted or made inside it is the build's own.
+//  - The slot given to the build right after this one, not started yet, is not
+//    in use for this one: that build starts only once this one has shipped, so
+//    waiting for it would be waiting for each other. Unless its connect session
+//    is at work: that one is about to switch the slot.
 //  - A build moved to another slot under the run — by the operator, or by the
 //    link its connect session posted — takes the run with it (moveLease).
 //
 // Pure — tests/graphSlots.test.ts. The server half is server/utils/graphLease.ts
 // (who is in which slot) and graphRun.ts (the run).
-import { type SlotCandidate, type SlotChoice, type SlotLease, slotsTaken } from './fleetSlots'
+import { type SlotCandidate, type SlotChoice, type SlotLease, slotsTaken, uncommittedFiles } from './fleetSlots'
 
 /** What the run may use when two builds are ready at once: any slot that is free, none, or the one named. */
 export type SecondSlot = 'auto' | 'none' | (string & {})
@@ -104,7 +108,7 @@ export interface RunSlotInput {
   build?: string
   /** The slots now, read for this graph: its own leases and idle builds' claims already left out. */
   choice: SlotChoice
-  /** The values its running (or starting) builds use. */
+  /** The values its running (or starting) builds use, but for the builds right after this one that wait for it. */
   using: readonly string[]
   /** The slot of the build before this one ('' = none). */
   upstream: string
@@ -126,7 +130,7 @@ function usable(c: SlotCandidate | undefined, input: RunSlotInput): { ok: 'yes' 
   if (c.block === 'reserved') return { ok: 'no', why: c.why }
   if (c.block === 'run' || c.block === 'graph') return { ok: 'wait', why: c.why }
   if (holdsOwnBranch(c, input)) return { ok: 'yes', why: c.why }
-  if (c.dirty) return { ok: 'no', why: `${c.dirty} file${c.dirty === 1 ? '' : 's'} with uncommitted changes in it` }
+  if (c.dirty) return { ok: 'no', why: `${uncommittedFiles(c.dirty)} in it` }
   const picked = input.slots.picked.includes(c.value)
   if (!c.block || picked || (c.block === 'sandboxes' && input.own.includes(c.holder))) return { ok: 'yes', why: c.why }
   return { ok: 'no', why: c.why }

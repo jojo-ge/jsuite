@@ -94,6 +94,9 @@ export interface SlotLease {
 export const slotReleased = (p: Pick<SlotProject, 'done' | 'running' | 'shipped' | 'working'>): boolean =>
   !p.running && (p.done || (!!p.shipped && !p.working))
 
+/** "1 file with uncommitted changes", "3 files with …": how every refusal to switch a slot over them says it. */
+export const uncommittedFiles = (n: number): string => `${n} file${n === 1 ? '' : 's'} with uncommitted changes`
+
 export interface SlotOptions {
   /** The values that are slots, when not every root environment is one. */
   allowed?: readonly string[]
@@ -162,7 +165,7 @@ export function slotCandidates(
     const held = (block: SlotBlock, why: string, heldBy: string[] = []) => slots.push({ ...base, state: 'held', why, heldBy, block })
     const idle = (why: string) => {
       const inside = env.exists ? openSandboxes(env, letGo) : []
-      if (dirty) held('dirty', `${dirty} file${dirty === 1 ? '' : 's'} with uncommitted changes in it`)
+      if (dirty) held('dirty', `${uncommittedFiles(dirty)} in it`)
       else if (inside.length) held('sandboxes', `${inside.join(', ')} still ${inside.length === 1 ? 'has a worktree' : 'have worktrees'} inside it`, inside)
       else slots.push({ ...base, state: env.exists ? 'idle' : 'free', why, heldBy: [], block: '' })
     }

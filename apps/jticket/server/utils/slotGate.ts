@@ -12,21 +12,21 @@
 // the notifier read it off the pause), makes sure a connect session is out —
 // one already out is waited on, else the gate starts one through the cut's
 // own connectAfterCut (which tells one that has stopped, rather than start a second), once per run, and never into a slot whose holder's run
-// is on — and reads the fleet again while it holds (at most every
+// is on in it (slotProject: one still waiting for a slot itself holds none) — and reads the fleet again while it holds (at most every
 // HELD_FLEET_MS), so the run starts once the slot holds the branch. The connect
 // session's POST /api/projects/:id/worktree records the link the gate also
 // accepts, and nudges a tick straight away.
 //
 // Never throws: a fleet or herdr read that fails holds nothing it can't see.
 import { liveLinks, samePath } from '../../app/utils/fleet'
-import { guideSlotVar, slotNames, slotsTaken } from '../../app/utils/fleetSlots'
+import { guideSlotVar, slotNames, slotsTaken, uncommittedFiles } from '../../app/utils/fleetSlots'
 import { graphUrl } from '../../app/utils/graphs'
 import { agentStopped, connectAgentName, connectSessionsOut, environmentAt, refuseSlot, slotConnectAction, slotGateVerdict, slotWaitDetail, type SlotConnect, type SlotGateState } from '../../app/utils/slotGate'
 import { findByRef } from './ids'
 import { projectRepoPath } from './codebases'
 import { placeInSlot, runningGraphOf, setSlotVar, takeGraphSlot } from './graphLease'
 import { notifyNow } from './notify'
-import { readSlots, realOr, repoSlotVar } from './slotReads'
+import { readSlots, realOr, repoSlotVar, slotProject } from './slotReads'
 import type { Project } from './store'
 
 /** A fleet read held for longer than this lets the run start: the gate never stalls a run on a hung state command. */
@@ -105,6 +105,7 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
     }
   }
 
+  const agents = inGraph ? await herdrAgents() : null
   // Picked and saved in one go, on the store as it is now: two runs starting together never take the same slot.
   const store = loadStore()
   const fresh = store.projects.find((p) => p.id === project.id)
@@ -117,7 +118,7 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
   const refused = fresh.auto.slotGate.refused ?? []
   const hit = runningGraphOf(store, fresh)
   if (hit) {
-    const pick = takeGraphSlot(store, hit.graph, hit.node.id, read, refused)
+    const pick = takeGraphSlot(store, hit.graph, hit.node.id, read, { refused, agents })
     if (!pick) return 'go'
     if (pick.kind === 'take') {
       settled()
@@ -183,16 +184,17 @@ export async function holdForSlot(projectId: string): Promise<boolean> {
       return false
     }
 
-    // Hold. A slot under another project's live run is not connected over: wait for that run.
+    // Hold. A slot under another project's live run is not connected over: wait for that run. One that only waits for
+    // a slot itself, its branch left here when it shipped, has let go of this one: two such would wait on each other.
     const holder = verdict.holder ? store.projects.find((p) => p.key === verdict.holder) : undefined
-    if (holder?.auto?.enabled && holder.id !== project.id) {
+    if (holder && holder.id !== project.id && slotProject(store, holder).running) {
       writeHold(projectId, gate.connect, slotWaitDetail(verdict.reason, branch, gate.connect, { holderRunning: holder.key }))
       return true
     }
     // Nothing is switched under uncommitted changes, or in a slot the operator reserved.
     const env = fleet!.environments.find((e) => slotNames(e, value))!
     const dirty = typeof env.dirty === 'number' ? env.dirty : 0
-    const why = env.reserved ? 'it is reserved on the Fleet page' : dirty ? `${dirty} file${dirty === 1 ? '' : 's'} with uncommitted changes in it` : ''
+    const why = env.reserved ? 'it is reserved on the Fleet page' : dirty ? `${uncommittedFiles(dirty)} in it` : ''
     if (why && !gate.connect) {
       if (gate.by === 'hand' || !gate.by) writeHold(projectId, null, `${env.name || env.id}, set on ${project.key}, can't be switched to ${branch}: ${why}. Sort that out or set another ${slotVar}; the run starts by itself then.`, true)
       else writeGate(projectId, (g) => refuseSlot(g, value, why))

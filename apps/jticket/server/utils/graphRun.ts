@@ -45,7 +45,7 @@ import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'
 import { notifyNow } from './notify'
 import { MERGE_STALL_MS, newAutoLoop, shipBlocker, sweepOutGate } from '../../app/utils/autoLoop'
-import { guideSlotVar, unknownSlotProblem, findSlot, type SlotCandidate } from '../../app/utils/fleetSlots'
+import { guideSlotVar, unknownSlotProblem, findSlot, uncommittedFiles, type SlotCandidate } from '../../app/utils/fleetSlots'
 import { newGraphRunSlots, releaseExtra, repickSlot, type GraphRunSlots } from '../../app/utils/graphSlots'
 import { heldFromAgents } from '../../app/utils/prompts'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
@@ -195,7 +195,7 @@ export async function graphSlotsView(graphRef: string | undefined): Promise<Grap
   const chosen = graph.run?.enabled ? graph.run.slots : null
   const kept = chosen?.primary ? choice?.slots.find((s) => s.value === chosen.primary) : undefined
   const running = kept && graphSlotsInUse(store, graph, read.slotVar).includes(kept.value)
-  const lost = kept && !running && (kept.block || kept.dirty) && !chosen!.picked.includes(kept.value) ? `${kept.name}: ${kept.block ? kept.why : `${kept.dirty} files with uncommitted changes in it`}` : ''
+  const lost = kept && !running && (kept.block || kept.dirty) && !chosen!.picked.includes(kept.value) ? `${kept.name}: ${kept.block ? kept.why : `${uncommittedFiles(kept.dirty)} in it`}` : ''
   return { slotVar: read.slotVar, why: read.why, slots: choice?.slots ?? [], proposed: (kept && !lost ? kept : choice?.proposed) ?? null, forks: graphForks(graph, runBuildFacts(store, graph)), chosen, lost }
 }
 
@@ -527,13 +527,14 @@ async function giveSlot(graphId: string, nodeId: string): Promise<void> {
   if (!got?.project) return
   const waiting = !!got.graph.run?.nodes[nodeId]?.waiting
   const read = await readSlots(got.graph.repo, waiting ? SLOT_POLL_MS : undefined)
+  const agents = await herdrAgents()
   let told: (() => void) | null = null
   updateRun(graphId, (run, graph, store) => {
     const project = projectOfNode(store, graph.nodes.find((n) => n.id === nodeId)!)
     if (!project || !run.enabled) return false
     const rn = runNodeOf(run, nodeId)
     const at = now()
-    const pick = read.why ? null : takeGraphSlot(store, graph, nodeId, read)
+    const pick = read.why ? null : takeGraphSlot(store, graph, nodeId, read, { agents })
     if (!pick) {
       rn.slotChecked = true
       rn.waiting = null

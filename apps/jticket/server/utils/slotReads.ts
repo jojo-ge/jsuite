@@ -26,19 +26,30 @@ const FLEET_WAIT_MS = 20_000
  */
 const slotless = (p: Project): boolean => !!p.auto?.enabled && !!p.auto.slotGate?.released && !p.auto.slotGate.settled
 
+/** The tickets being worked on: a shipped project with one has not let go of its slot. */
+export const ticketsInProgress = (store: Partial<Pick<Store, 'tickets'>>) => (store.tickets ?? []).filter((t) => t.status === 'in_progress')
+
+/** The projects with a ticket in progress, by id. */
+const workingProjects = (store: Partial<Pick<Store, 'tickets'>>): Set<string | null> => new Set(ticketsInProgress(store).map((t) => t.projectId))
+
+/**
+ * One project as the slot rules read it. Whoever asks about a slot's holder —
+ * is its run on in it, has it let go of it? — asks this, never `auto` itself:
+ * a run that is on but slotless holds nothing.
+ */
+export const slotProject = (store: Partial<Pick<Store, 'tickets'>>, p: Project, working = workingProjects(store)): SlotProject => ({
+  key: p.key,
+  done: !!p.doneAt,
+  vars: p.vars ?? null,
+  running: !!p.auto?.enabled && !p.auto.queue && !slotless(p),
+  shipped: slotless(p) || (!p.auto?.enabled && !!p.auto?.shipped?.ok),
+  working: working.has(p.id),
+})
+
 /** A codebase's projects as the slot rules read them. */
 function slotProjects(store: Pick<Store, 'projects'> & Partial<Pick<Store, 'tickets'>>, repo: string): SlotProject[] {
-  const working = new Set((store.tickets ?? []).filter((t) => t.status === 'in_progress').map((t) => t.projectId))
-  return store.projects
-    .filter((p) => p.repo === repo)
-    .map((p) => ({
-      key: p.key,
-      done: !!p.doneAt,
-      vars: p.vars ?? null,
-      running: !!p.auto?.enabled && !p.auto.queue && !slotless(p),
-      shipped: slotless(p) || (!p.auto?.enabled && !!p.auto?.shipped?.ok),
-      working: working.has(p.id),
-    }))
+  const working = workingProjects(store)
+  return store.projects.filter((p) => p.repo === repo).map((p) => slotProject(store, p, working))
 }
 
 /** The slots the codebase's graph runs keep, each with the one run that has it. */

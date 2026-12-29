@@ -484,6 +484,98 @@ describe('a graph run and its slots', () => {
     expect(proj('e')).toMatchObject({ vars: { slot_environment: '3' }, auto: { enabled: true } })
   })
 
+  // TICK-2119: a late fix on a, which shipped from slot 2, while b — right after it — has been promised that slot.
+  describe('a shipped build started again while the next one has its slot', () => {
+    const inSlot2 = (id: string) => env('2', { branch: `proj/${id}`, project: { key: `PROJ-${id.toUpperCase()}`, title: id, done: false } })
+    const taken = env('1', { ticket: { key: 'TICK-99', title: '', status: 'in_progress', finished: false, projectKey: 'X' } })
+    const connects = vi.fn()
+    let agents = new Map<string, string>()
+    let gate: typeof import('../server/utils/slotGate')
+    beforeAll(async () => {
+      vi.stubGlobal('findKnownRepo', storeMod.findKnownRepo)
+      vi.stubGlobal('listWorktrees', async () => [])
+      vi.stubGlobal('herdrAgents', async () => agents)
+      vi.stubGlobal('tellSettledSlot', async () => null)
+      vi.stubGlobal('connectAfterCut', async (_s: unknown, p: Project) => { connects(p.key, p.vars!.slot_environment); return { dispatched: true, why: '', agent: `worktree-${p.key.toLowerCase()}` } })
+      gate = await import('../server/utils/slotGate')
+    })
+    const edit = (fn: (store: ReturnType<typeof storeMod.loadStore>) => void) => { const store = storeMod.loadStore(); fn(store); storeMod.saveStore(store) }
+    const restart = async (id: string) => {
+      const { setAutoMode } = await import('../server/utils/autoLoop')
+      edit((store) => { const p = store.projects.find((x) => x.id === `p-${id}`)!; p.auto = setAutoMode(store, p, { enabled: true }) })
+    }
+    /** a shipped from slot 2; b is given it and its run plan is being written. */
+    const promised = async (second: string, others: FleetEnvView[]) => {
+      connects.mockClear()
+      agents = new Map()
+      seed()
+      edit((store) => { store.graphs[0]!.nodes.pop(); store.graphs[0]!.edges.pop() })
+      fleet = [inSlot2('a'), ...others]
+      await start({ slot: '2', second })
+      ship('a')
+      edit((store) => {
+        const run = store.graphs[0]!.run!
+        run.planner = 'runplan'
+        store.projects.find((p) => p.id === 'p-b')!.runPlanBuild = { agent: 'runplan-proj-b', startedAt: storeMod.now() } as never
+      })
+      await tick()
+      expect(run().nodes.b).toMatchObject({ slot: { value: '2' }, slotChecked: true, startedAt: '' })
+      expect(proj('b').auto).toBeNull()
+    }
+
+    it.each([['auto', [taken]], ['none', [env('1')]]] as Array<[string, FleetEnvView[]]>)('goes on in it, and the next one starts there once it has shipped (second slot: %s)', async (second, others) => {
+      await promised(second, others)
+      await restart('a')
+      expect(await gate.holdForSlot('p-a')).toBe(false)
+      expect(proj('a')).toMatchObject({ vars: { slot_environment: '2' }, auto: { enabled: true, slotGate: null, paused: null } })
+
+      // b's plan is in: it still waits for a.
+      edit((store) => { store.graphs[0]!.run!.planner = 'loop'; store.projects.find((p) => p.id === 'p-b')!.runPlanBuild = null })
+      await tick()
+      expect(proj('b').auto).toBeNull()
+
+      ship('a')
+      await tick()
+      expect(proj('b')).toMatchObject({ vars: { slot_environment: '2' }, auto: { enabled: true, slotGate: { settled: '2', by: 'graph' } } })
+      expect(await gate.holdForSlot('p-b')).toBe(true)
+      expect(connects.mock.calls).toEqual([['PROJ-B', '2']])
+      fleet = [inSlot2('b'), ...others]
+      expect(await gate.holdForSlot('p-b')).toBe(false)
+      expect(told.mock.calls.flatMap((c) => c[0]).filter((n) => n.attention)).toEqual([])
+    })
+
+    it('waits while a connect session is still putting the next one there, though that one was turned off — not once it has stopped', async () => {
+      await promised('none', [env('1')])
+      await restart('a')
+      agents = new Map([['worktree-proj-b', 'working']])
+      expect(await gate.holdForSlot('p-a')).toBe(true)
+      expect(proj('a').auto!.paused!.detail).toContain("the run's slot is in use")
+      // It got there and stays listed in herdr, idle: b still waits for a, so a takes the slot back.
+      agents = new Map([['worktree-proj-b', 'idle']])
+      fleet = [inSlot2('b'), env('1')]
+      expect(await gate.holdForSlot('p-a')).toBe(true)
+      expect(connects.mock.calls).toEqual([['PROJ-A', '2']])
+      fleet = [inSlot2('a'), env('1')]
+      expect(await gate.holdForSlot('p-a')).toBe(false)
+    })
+
+    it('waits for the next one instead when that one was started by hand, which connects there', async () => {
+      await promised('none', [env('1')])
+      await restart('a')
+      await restart('b')
+      expect(await gate.holdForSlot('p-b')).toBe(true)
+      expect(await gate.holdForSlot('p-a')).toBe(true)
+      expect(connects.mock.calls).toEqual([['PROJ-B', '2']])
+      fleet = [inSlot2('b'), env('1')]
+      expect(await gate.holdForSlot('p-b')).toBe(false)
+      expect(await gate.holdForSlot('p-a')).toBe(true)
+
+      ship('b')
+      expect(await gate.holdForSlot('p-a')).toBe(true)
+      expect(connects.mock.calls.at(-1)).toEqual(['PROJ-A', '2'])
+    })
+  })
+
   it('refuses a slot that names nothing, a reserved one, and the same one twice', async () => {
     seed()
     const store = storeMod.loadStore()
@@ -506,5 +598,7 @@ describe('a graph run and its slots', () => {
     storeMod.saveStore(store)
     fleet = [env('1', { ticket: { key: 'TICK-99', title: '', status: 'todo', finished: false, projectKey: 'X' } }), env('2')]
     expect((await graphRun.graphSlotsView('G-1')).lost).toContain('slot 1: held by TICK-99')
+    fleet = [env('1', { dirty: 1 }), env('2')]
+    expect((await graphRun.graphSlotsView('G-1')).lost).toBe('slot 1: 1 file with uncommitted changes in it')
   })
 })

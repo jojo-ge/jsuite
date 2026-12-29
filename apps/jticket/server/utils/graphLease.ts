@@ -19,11 +19,11 @@
 // first (readSlots) and holds the store it is about to write. It must not
 // import the connect path (cutConnect.ts imports this).
 import { findSlot, unknownSlotProblem, type SlotChoice } from '../../app/utils/fleetSlots'
-import { buildNodesInOrder, logGraphRun, runNodeOf, upstreamBuilds, type GraphRunNode } from '../../app/utils/graphRun'
+import { buildNodesInOrder, downstreamBuilds, logGraphRun, runNodeOf, upstreamBuilds, type GraphRunNode } from '../../app/utils/graphRun'
 import type { Graph, GraphNode } from '../../app/utils/graphs'
 import { moveLease, newGraphRunSlots, pickRunSlot, slotsKept, type GraphRunSlots, type RunSlotPick } from '../../app/utils/graphSlots'
 import { mergeProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
-import type { SlotSettler } from '../../app/utils/slotGate'
+import { connectSessionToTell, type SlotSettler } from '../../app/utils/slotGate'
 import { repoSlotVar, slotLeases, type SlotsRead } from './slotReads'
 import type { Project, Store } from './store'
 
@@ -49,10 +49,10 @@ export function runningGraphOf(store: Store, project: Pick<Project, 'id' | 'mode
 const promised = (rn: GraphRunNode | undefined, p: Project): string =>
   rn?.slot && rn.slotChecked && !rn.startedAt && !rn.hold && !p.doneAt && !p.auto?.shipped?.ok ? rn.slot.value : ''
 
-/** The slots the graph's builds are in now, by value: a run that is on (its own slot settled), or one about to be. */
-export function graphSlotsInUse(store: Store, graph: Graph, slotVar: string, except = ''): string[] {
+/** The slots the graph's builds are in now, by value: a run that is on (its own slot settled), or one about to be. `except` = nodes left out. */
+export function graphSlotsInUse(store: Store, graph: Graph, slotVar: string, ...except: string[]): string[] {
   return buildsOf(store, graph)
-    .filter(({ node }) => node.id !== except)
+    .filter(({ node }) => !except.includes(node.id))
     .map(({ node, project }) => {
       if (!project.auto?.enabled) return promised(graph.run?.nodes[node.id], project)
       const gate = project.auto.slotGate
@@ -146,9 +146,16 @@ export const graphRunsWithoutSlot = (store: Store, graph: Graph): number =>
 /**
  * Give a build of the graph one of the run's slots: picked, and the build put
  * in it (placeInSlot; mutates `store`, the caller saves). null = jTicket can't
- * read the codebase's slots.
+ * read the codebase's slots. `agents` = herdr's, by name (null = it can't be
+ * asked): a build's connect session at work there is about to switch its slot.
  */
-export function takeGraphSlot(store: Store, graph: Graph, nodeId: string, read: SlotsRead, refused: ReadonlyArray<{ value: string; why: string }> = []): RunSlotPick | null {
+export function takeGraphSlot(
+  store: Store,
+  graph: Graph,
+  nodeId: string,
+  read: SlotsRead,
+  { refused = [], agents = null }: { refused?: ReadonlyArray<{ value: string; why: string }>; agents?: ReadonlyMap<string, string> | null } = {},
+): RunSlotPick | null {
   const run = graph.run
   const builds = buildsOf(store, graph)
   const me = builds.find((b) => b.node.id === nodeId)?.project
@@ -161,7 +168,13 @@ export function takeGraphSlot(store: Store, graph: Graph, nodeId: string, read: 
   const ups = upstreamBuilds(graph, nodeId)
   const up = ups.find((u) => u.id === node.stackOn) ?? ups[0]
   const upstream = (own.find((p) => p.id === up?.projectId)?.vars?.[read.slotVar] ?? '').trim()
-  const using = graphSlotsInUse(store, graph, read.slotVar, nodeId)
+  // A build right after this one starts only once this one has shipped: the slot promised to it is free until then.
+  // Counted as in use, a late fix here would wait for that build, and that build for the late fix.
+  // One whose connect session is at work — started by hand and turned off again — still has it: the slot is about to be switched.
+  const connecting = (p: Project) => connectSessionToTell(p.key, agents ?? new Map())?.stopped === false
+  const after = new Set(downstreamBuilds(graph, nodeId).map((n) => n.id))
+  const later = builds.filter((b) => after.has(b.node.id) && !b.project.auto?.enabled && !connecting(b.project)).map((b) => b.node.id)
+  const using = graphSlotsInUse(store, graph, read.slotVar, nodeId, ...later)
   // A run stored before runs kept slots carries on in the one its builds are using: nobody picked it, so it covers nothing.
   // It keeps it from now on: a run that kept it already has it first.
   const adopted = upstream || using[0] || ''

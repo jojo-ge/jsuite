@@ -228,6 +228,43 @@ describe('connectOnSlotChange — the Variables editor', () => {
   })
 })
 
+// TICK-2119: who holds the slot is read the way the slot rules read it (slotProject), never off `auto` here.
+describe('settledConnect — the slot holds another project’s branch', () => {
+  const shipped = { at: 't', ok: true, branch: 'proj/PROJ-8-x', base: 'master', url: '', created: true, why: '' }
+  const settle = async (auto: object, opts: { ticket?: string; dirty?: number } = {}) => {
+    vi.stubGlobal('resolveRepoDir', (r: string) => r)
+    fleet = { source: 'contract', environments: [{ id: 'slot-2', name: 'slot 2', kind: 'slot', exists: true, dir: '/r/slot-2', branch: 'proj/PROJ-8-x', dirty: opts.dirty ?? 0, project: { key: 'PROJ-8', title: 'x', done: false }, ticket: null, flags: [], children: [] }] }
+    const p = seed({ vars: { slot_environment: '2' } })
+    const store = storeMod.loadStore()
+    store.projects.push({ ...store.projects[0]!, id: 'p-8', key: 'PROJ-8', integrationBranch: 'proj/PROJ-8-x', auto: { ...newAutoLoop('t'), ...auto } })
+    store.tickets = [{ id: 't-9', key: 'TICK-9', title: 'fix', projectId: 'p-8', status: opts.ticket ?? 'done', labels: [], blockedBy: [] } as never]
+    storeMod.saveStore(store)
+    return cut.settledConnect(storeMod.loadStore(), p)
+  }
+
+  it('is refused while that project’s run is on there', async () => {
+    for (const slotGate of [null, { connect: null }, { connect: null, released: true, settled: '2' }]) {
+      expect(await settle({ enabled: true, slotGate })).toEqual({ text: '', refusal: "slot 2 holds PROJ-8's branch and its run is on" })
+    }
+  })
+
+  it('is not refused when that run, started again after it shipped, has no slot yet — uncommitted changes still are', async () => {
+    const waiting = { enabled: true, slotGate: { connect: null, released: true } }
+    const { text, refusal } = await settle(waiting)
+    expect(refusal).toBe('')
+    expect(text).toContain('PROJ-8, whose branch it holds, has shipped and that branch is pushed')
+    expect((await settle(waiting, { dirty: 1 })).refusal).toBe('slot 2 has 1 file with uncommitted changes, and nothing is switched over them')
+  })
+
+  it('names the ticket in progress on a project that has shipped, instead of calling its slot let go of', async () => {
+    expect((await settle({ enabled: false, shipped })).text).toContain('has shipped and that branch is pushed')
+    const { text, refusal } = await settle({ enabled: false, shipped }, { ticket: 'in_progress' })
+    expect(refusal).toBe('')
+    expect(text).toContain('PROJ-8, whose branch it holds, has shipped, but work on it is in progress again (TICK-9)')
+    expect(text).not.toContain('that branch is pushed')
+  })
+})
+
 // PROJ-114's review: Move on (graphs.ts) and the readying step's assignSlot
 // connected through connectAfterCut directly, past the run-is-on rule. Every
 // path that chooses a slot now goes through connectChosenSlot; the Move on and

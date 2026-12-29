@@ -270,6 +270,66 @@ describe('holdForSlot', () => {
     expect(autoOf(p.id).paused!.detail).toContain("PROJ-76's run is on")
   })
 
+  // TICK-2119: a shipped build started again claims no slot until its check settles one, so nothing waits for it.
+  const restarted = (auto: object = {}) => {
+    const store = storeMod.loadStore()
+    const other = { ...store.projects[0]!, id: storeMod.newId('proj'), key: 'PROJ-76', integrationBranch: 'proj/PROJ-76-other', auto: { ...newAutoLoop(storeMod.now()), enabled: true, slotGate: { connect: null, released: true }, ...auto } } as Project
+    store.projects.push(other)
+    storeMod.saveStore(store)
+    return other
+  }
+
+  it('connects into a slot whose holder shipped and was started again: that run waits for a slot itself', async () => {
+    const p = seed()
+    restarted()
+    expect(await gate.holdForSlot(p.id)).toBe(true)
+    expect(connectAfterCut).toHaveBeenCalledOnce()
+    expect(autoOf(p.id).paused!.detail).not.toContain('run is on')
+  })
+
+  it('still leaves the slot to such a holder once its check has settled on it', async () => {
+    const p = seed()
+    restarted({ slotGate: { connect: null, released: true, settled: '2', by: 'jticket' } })
+    expect(await gate.holdForSlot(p.id)).toBe(true)
+    expect(connectAfterCut).not.toHaveBeenCalled()
+    expect(autoOf(p.id).paused!.detail).toContain("PROJ-76's run is on")
+  })
+
+  it('switches nothing over what such a holder left uncommitted', async () => {
+    fleetEnvs = [env({ dirty: 1, project: { key: 'PROJ-76' } as FleetEnvView['project'] })]
+    const p = seed()
+    restarted()
+    expect(await gate.holdForSlot(p.id)).toBe(true)
+    expect(connectAfterCut).not.toHaveBeenCalled()
+    expect(autoOf(p.id).paused!.detail).toContain('1 file with uncommitted changes in it')
+  })
+
+  it('has a restarted build and the build waiting for its slot go one after the other, whichever is started first', async () => {
+    for (const first of ['restarted', 'waiting']) {
+      connectAfterCut.mockClear()
+      agents = new Map()
+      fleetEnvs = [env({ project: { key: 'PROJ-76', done: false } as FleetEnvView['project'] })]
+      const b = seed()
+      const a = restarted()
+      for (const p of first === 'waiting' ? [b, a, b] : [a, b, a]) expect(await gate.holdForSlot(p.id)).toBe(true)
+      expect(connectAfterCut).toHaveBeenCalledOnce()
+      expect(connectAfterCut.mock.calls[0]![1].key).toBe('PROJ-7')
+      agents = new Map([['worktree-proj-7', 'working']])
+
+      fleetEnvs = [env({ branch: BRANCH, project: { key: 'PROJ-7', done: false } as FleetEnvView['project'] })]
+      expect(await gate.holdForSlot(b.id)).toBe(false)
+      expect(await gate.holdForSlot(a.id)).toBe(true)
+      expect(autoOf(a.id).slotGate?.stuck).toBeFalsy()
+
+      const store = storeMod.loadStore()
+      store.projects.find((p) => p.id === b.id)!.auto = { ...newAutoLoop(storeMod.now()), enabled: false, shipped: { at: storeMod.now(), ok: true, branch: BRANCH, base: 'master', url: '', created: true, why: '' } }
+      storeMod.saveStore(store)
+      await gate.holdForSlot(a.id)
+      expect(autoOf(a.id).slotGate).toMatchObject({ settled: '2', by: 'jticket' })
+      expect(connectAfterCut).toHaveBeenCalledTimes(2)
+    }
+  })
+
   it('lets the run start once the connect session records the link inside the slot', async () => {
     const p = seed()
     await gate.holdForSlot(p.id)

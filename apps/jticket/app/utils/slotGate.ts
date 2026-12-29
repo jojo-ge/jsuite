@@ -20,13 +20,14 @@
 // branch in it or in a worktree inside it, or when the codebase's worktree link
 // for the branch (what the connect session posts) lies in its directory. A
 // connect is never sent into a slot whose holder's run is on: the gate waits
-// for that run instead. **Start anyway** (Retry step, setAutoMode) passes the
+// for that run instead — unless that run is itself still waiting for a slot
+// and claims none (slotProject, server/utils/slotReads.ts). **Start anyway** (Retry step, setAutoMode) passes the
 // gate by hand. A project with no slot variable, a codebase with no
 // fleet record, or a slot the fleet doesn't list starts as before: jTicket
 // only holds a run back on what it can see.
 //
 // Pure — the server half is server/utils/slotGate.ts.
-import { slotNames } from './fleetSlots'
+import { slotNames, slotReleased, type SlotProject } from './fleetSlots'
 import { samePath, type FleetEnvView } from './fleet'
 
 /** The herdr agent a project's connect session runs under — the cut's, the Connect worktree button's and the gate's. */
@@ -231,12 +232,22 @@ export interface SettledSlot {
   api?: string
 }
 
-/** What a slot holds now and why it may be switched — the sentence a worktree guide's own caution would otherwise stop on. */
-export function slotHandover(env: Pick<FleetEnvView, 'id' | 'name' | 'exists' | 'branch' | 'project' | 'ticket'>, holder: { done: boolean; shipped: boolean } | null, landed = false): string {
+/** What a slot holds now and why it may be switched — the sentence a worktree guide's own caution would otherwise stop on. `holder` = the project whose branch it holds, as the slot rules read it, and its tickets in progress by key. */
+export function slotHandover(
+  env: Pick<FleetEnvView, 'id' | 'name' | 'exists' | 'branch' | 'project' | 'ticket'>,
+  holder: (Pick<SlotProject, 'done' | 'running' | 'shipped'> & { inProgress?: readonly string[] }) | null,
+  landed = false,
+): string {
   if (!env.exists) return `${env.name || env.id} isn't set up yet: set it up as the guide says.`
   const key = env.project?.key
-  if (key && holder?.done) return `${key}, whose branch it holds, is done, so switching it is approved.`
-  if (key && holder?.shipped) return `${key}, whose branch it holds, has shipped and that branch is pushed, so switching it is approved even though its PR may still be open.`
+  const work = holder?.inProgress ?? []
+  if (key && holder && slotReleased({ ...holder, working: work.length > 0 })) {
+    return holder.done
+      ? `${key}, whose branch it holds, is done, so switching it is approved.`
+      : `${key}, whose branch it holds, has shipped and that branch is pushed, so switching it is approved even though its PR may still be open.`
+  }
+  // Shipped, with work on it since: it hasn't let go of the slot, and the session is told so.
+  if (key && holder?.shipped && work.length) return `${key}, whose branch it holds, has shipped, but work on it is in progress again (${work.join(', ')}): that branch stays as it is, only the checkout moves, and switching it is approved.`
   if (!key && env.ticket?.finished) return `${env.ticket.key}, whose branch it holds, is ${env.ticket.status}, so switching it is approved.`
   if (!key && landed) return `${env.branch}, the branch it holds, is already in the default branch, so switching it is approved.`
   if (env.branch) return `It holds ${env.branch}${key ? ` (${key}'s)` : ''}: that branch stays as it is, only the checkout moves, and switching it is approved.`
