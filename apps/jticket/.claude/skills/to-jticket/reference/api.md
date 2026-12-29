@@ -33,7 +33,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/promote` | Promote a **backlog item** `{mode: 'research'\|'plan'\|'standard', title, description, research?: {outcome}}` (the `jpromote` skill): makes a NEW project in its codebase and marks the item done with `promotedTo`, its own words kept → 201 `{project, item}`. Starts nothing. 400 without a mode, title or description; 409 for a project that isn't a backlog item, or one promoted already |
 | GET / POST / PATCH / DELETE | `/api/repos` | Known repos = **codebases** (POST remembers a path after probing it; PATCH `?path=` `{prompts}` sets the codebase's prompt overrides; DELETE `?path=` forgets it and its settings) |
 | GET / PUT / DELETE | `/api/repos/worktree?repo=` | The codebase's **worktree guide** — how it creates, sets up, runs and tears down worktrees. Read it before making any worktree |
-| GET / POST / DELETE | `/api/projects/:id/worktree` | The integration branch's **worktree link** (status re-checked against git; POST `{path, notes, author}` records it) |
+| GET / POST / DELETE | `/api/projects/:id/worktree` | The integration branch's **worktree link** (status re-checked against git; POST `{path, notes, author}` records it, `{blocked, slot}` reports why it can't be connected) |
 | GET | `/api/repos/probe?path=` | Is this path a usable git clone? (answers, never errors) |
 | GET / POST | `/api/tickets` | List / create tickets |
 | GET / PATCH / DELETE | `/api/tickets/:id` | One ticket (id or key) |
@@ -527,7 +527,20 @@ jt post /api/projects/PROJ-2/worktree \
 # → { "state": "linked", "link": {…}, "slot": null }
 # "slot" is { slotVar, was, value, note } when the path is in another slot than the
 # project's slot variable said: jTicket has set the variable to that slot.
+
+# It can't be connected — say why, in one sentence, instead of a path. "slot" is the
+# slot variable's value you were sent to. 400 when "blocked" is empty.
+jt post /api/projects/PROJ-2/worktree '{ "blocked": "a merge is half done in it", "slot": "2" }'
+# → { "state": "blocked", "blocked": "…", "report": "refused" | "late" | "none", "note": "…" }
+# refused: a run was waiting for that slot. Set by hand, the run stays paused and its
+#          pause gives your reason; chosen by jTicket, the run takes another slot.
+# late:    the run has moved on from that slot; nothing changed.
+# none:    no run of the project is waiting for its slot; nothing changed, and the operator is told.
 ```
+
+After a report on a slot set by hand the run still starts by itself once that slot holds
+the branch, and **Start anyway** starts it at once. No second connect session is started
+for a slot that was reported.
 
 jTicket squash-merges local PRs into the integration branch and resets a checked-out
 integration worktree to each merge — it refuses while that worktree is dirty, so keep

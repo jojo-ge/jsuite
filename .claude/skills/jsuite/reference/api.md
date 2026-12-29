@@ -560,7 +560,12 @@ puts the waiting run there). `GET
 /api/projects/:id/integration-branch {…, slot?}` sets one with the cut; `POST
 /api/projects/:id/worktree {path, notes?, author?}` records the link and the
 slot really used (the answer's `slot`: `{slotVar, was, value, note}` when that
-changed the variable, else null), or `{blocked: "why", slot?}` when the session can't connect it;
+changed the variable, else null), or `{blocked: "why", slot?}` when the session can't connect it (400 with no
+reason; answers `{blocked, state, report, note}` — `report` is `refused`: the
+waiting run's pause gives the reason, or it takes another slot when jTicket
+chose this one; `late`: the run has moved on from `slot`; `none`: no run is
+waiting; the last two change nothing, and on `none` the operator is told). A connect session idle or done for two
+minutes with neither reads as stopped in the pause;
 `PUT /api/fleet/reserve?repo= {env, reserved, why?}` keeps an environment out
 of every choice.
 

@@ -162,6 +162,8 @@ describe('a connect session already out', () => {
     vi.stubGlobal('settledConnect', cut.settledConnect)
     vi.stubGlobal('repoSlotVar', reads.repoSlotVar)
     vi.stubGlobal('connectOnce', live.connectOnce)
+    const connectSentAgain = vi.fn()
+    vi.stubGlobal('connectSentAgain', connectSentAgain)
     const handler = (await import('../server/api/projects/[id]/herdr-worktree.post')).default as unknown as (event: unknown) => Promise<unknown>
     const press = () => handler({ id: 'PROJ-7', body: { prompt: 'connect it' } })
     seed({ vars: { slot_environment: '2' } })
@@ -173,6 +175,8 @@ describe('a connect session already out', () => {
     await expect(press()).rejects.toMatchObject({ statusCode: 409 })
     agents = new Map()
     expect(await press()).toEqual({ agent: 'worktree-PROJ-7' })
+    // A run waiting for its slot waits on that session now (TICK-2080); one that couldn't be told is not it.
+    expect(connectSentAgain.mock.calls.map((c) => c[1])).toEqual(['worktree-proj-7', 'worktree-PROJ-7'])
     expect(dispatchProjectSession.mock.calls[0]![2]).toBe('connect it')
   })
 })
