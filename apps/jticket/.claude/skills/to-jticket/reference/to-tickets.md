@@ -144,8 +144,9 @@ what must hold and how to see it, in terms a session can meet from its own workt
 name the behaviour or the command's mode (`the runner's main-stack mode passes`), never a
 place only one session can stand (`passes from the main checkout`) — the main checkout is
 shared and usually on another branch. Don't ask for a full-suite run as a criterion
-unless the ticket really is about the suite: an auto-loop run checks the whole suite once
-per merge sweep, and a ticket that demands its own queues behind every other.
+unless the ticket really is about the suite: an auto-loop run checks the whole suite on
+the integration branch before it ships, and a ticket that demands its own queues behind
+every other.
 A ticket whose only job is to run a check is not a ticket. A criterion that waits on a
 date ("after the 15th, re-run…") goes in a follow-up ticket of its own, not in this one.
 

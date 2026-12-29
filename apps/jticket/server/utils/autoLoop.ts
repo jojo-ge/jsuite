@@ -1072,15 +1072,16 @@ const STALL_MINUTES = STALL_NUDGE_MS / 60_000
 
 /**
  * What a loop-dispatched ticket checks before its PR, as one clause. The
- * codebase's full gate is the merge sweep's, so a ticket runs only what its
- * change needs; a codebase capped at light checks (`verifyCeiling`) runs no
- * whole suite anywhere, so a ticket's criteria asking for one don't stretch it.
+ * codebase's full gate runs on the integration tip later in the run, before
+ * it ships (sweepVerify), so a ticket runs only what its change needs; a
+ * codebase capped at light checks (`verifyCeiling`) runs no whole suite
+ * anywhere, so a ticket's criteria asking for one don't stretch it.
  */
 function ticketChecks(ticketKey: string, ceiling: VerifyCeiling, verb: string): string {
   const only = 'only what your change needs — the specs for the files you touched, lint and typecheck — not the whole suite'
   return ceiling === 'light'
     ? `Checks: this codebase never runs a whole test suite (backend, frontend, package or e2e) — not here, not in the loop's merge sweeps — so ${verb} ${only}, even if ${ticketKey}'s acceptance criteria or a codebase rule ask for a full run (say so in its resolution)`
-    : `Checks: the loop runs the codebase's full gate once on the integration branch after its merge sweep, so ${verb} ${only}, unless ${ticketKey}'s acceptance criteria ask for a full run`
+    : `Checks: the codebase's full gate runs on the integration branch later in the run, before it ships — the merge that lands this ticket's PR usually runs only a light check — so ${verb} ${only}, unless ${ticketKey}'s acceptance criteria ask for a full run`
 }
 
 /**
@@ -1088,8 +1089,8 @@ function ticketChecks(ticketKey: string, ceiling: VerifyCeiling, verb: string): 
  * rest): in auto mode nobody watches the pane, and the loop waits on the
  * ticket — so it ends done, with anything unfinished filed as a new ticket —
  * but never by cutting short a check that is still running: the loop's
- * check-ins leave a waiting session alone. The full gate is the merge
- * sweep's, once, on the integration tip (tipVerifyInstruction), so a ticket
+ * check-ins leave a waiting session alone. The full gate runs on the
+ * integration tip later in the run, before it ships (sweepVerify), so a ticket
  * runs only the checks its own change needs. One line — herdr submits the
  * prompt as typed input.
  *

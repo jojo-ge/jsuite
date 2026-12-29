@@ -713,9 +713,9 @@ KEY: …`) that inherits the ticket's blocks; a carryover closed the same way is
 filed HITL. An orchestrator is checked in with the same way and replaced only
 when it has vanished (its in-flight tickets go back to todo, unclaimed). A
 loop-dispatched ticket runs only the checks its own change needs — the full
-gate is the merge sweep's, on the tip. A review's HITL finding never holds the
-AFK fixes beside it. An AFK ticket filed into the project while the run is on
-(a session's follow-up), held by none of its lists, is a **stray**
+gate runs on the integration tip later in the run, before it ships. A review's
+HITL finding never holds the AFK fixes beside it. An AFK ticket filed into the
+project while the run is on (a session's follow-up), held by none of its lists, is a **stray**
 (`strayTickets`: on the frontier, filed since `auto.runStartedAt`, not HITL or
 paused): it is picked up as fixing work (`pickUpStrays`, named in
 `auto.strays`, journal `strays-picked-up`) at the end of each fixing round,

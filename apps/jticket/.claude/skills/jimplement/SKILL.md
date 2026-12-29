@@ -177,10 +177,11 @@ for `jimplement`.
   criteria say the full gate or a full run, run lint, typecheck and the tests of the
   files you touched, filtered to them, the way the worktree guide says. No exceptions.
 - **Dispatched by jTicket's auto loop** (the hand-off says so): skip the full gate
-  altogether, unless the ticket's acceptance criteria ask for a full run. The loop's
-  merge sweep runs it once on the integration branch, where the tickets' work meets, and
-  a red tip becomes a fix ticket there. Your checks are the ones your change needs.
-  This takes precedence over a codebase rule that asks for the full gate before every PR.
+  altogether, unless the ticket's acceptance criteria ask for a full run. The full
+  gate runs on the integration branch later in the run, before it ships; the merge that
+  lands your PR usually runs only a light check. A red integration tip becomes a fix
+  ticket. Your checks are the ones your change needs. This takes precedence over a
+  codebase rule that asks for the full gate before every PR.
 - **A check that is running is never cut short.** Wait for it — in the foreground, or by
   ending your turn until its notification arrives. Never stop it, skip it, or tear down
   the worktree under it to close the ticket sooner; never file a ticket whose only job

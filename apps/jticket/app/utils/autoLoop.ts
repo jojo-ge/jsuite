@@ -939,7 +939,7 @@ export interface SessionPulse {
   turnOver: boolean
 }
 
-/** The sweep's one run of the codebase's full gate on the merged integration tip. */
+/** The sweep's one check of the merged integration tip, at its level (`scope`): the codebase's full gate, or less. */
 export interface TipVerify {
   /** 'skipped' = it could not be run (no gate the sweep could find, nothing merged). */
   status: 'green' | 'red' | 'skipped'

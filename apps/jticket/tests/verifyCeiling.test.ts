@@ -2,6 +2,7 @@
 // settings → Verification): no check jTicket asks for there runs a whole
 // suite. Every merge is light whatever it or the floor says, no gate sweep is
 // ever owed, a green light check lets the tip ship, and every hand-off says so.
+import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   advancePlan,
@@ -158,11 +159,28 @@ describe('the hand-offs', () => {
     for (const text of [autoTicketInstruction('TICK-1', 'PROJ-141', 'light'), orchestratedTicketInstruction('TICK-1', 'PROJ-141', 'light')]) {
       expect(text).toContain('never runs a whole test suite')
       expect(text).toContain("even if TICK-1's acceptance criteria")
-      expect(text).not.toContain('full gate once')
+      expect(text).not.toContain('full gate runs')
       expect(text).not.toContain('\n')
     }
-    expect(autoTicketInstruction('TICK-1', 'PROJ-141')).toContain("the loop runs the codebase's full gate once")
-    expect(autoTicketInstruction('TICK-1', 'PROJ-141')).toContain('unless TICK-1')
+  })
+
+  // The merge that lands a ticket's PR is usually light (sweepVerify): a session
+  // told the gate runs there expects whole-suite failures sooner than they come.
+  it('tell a ticket the full gate runs later in the run, before it ships — not at the merge that lands its PR', () => {
+    for (const text of [autoTicketInstruction('TICK-1', 'PROJ-141'), orchestratedTicketInstruction('TICK-1', 'PROJ-141')]) {
+      expect(text).toContain("the codebase's full gate runs on the integration branch later in the run, before it ships")
+      expect(text).toContain("the merge that lands this ticket's PR usually runs only a light check")
+      expect(text).not.toContain('after its merge sweep')
+      expect(text).toContain('unless TICK-1')
+      expect(text).not.toContain('\n')
+    }
+  })
+
+  it('/jimplement says the same to a ticket the loop dispatched', () => {
+    const skill = readFileSync(new URL('../.claude/skills/jimplement/SKILL.md', import.meta.url), 'utf8')
+    const rule = skill.split(/\n(?=- \*\*)/).find((b) => b.startsWith("- **Dispatched by jTicket's auto loop** (the hand-off says so): skip the full gate"))?.replace(/\s+/g, ' ')
+    expect(rule).toContain('The full gate runs on the integration branch later in the run, before it ships')
+    expect(rule).not.toContain('merge sweep runs it once')
   })
 
   it('a graph\'s merge-down asks for a light check of what the merge brought in', () => {

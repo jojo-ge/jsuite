@@ -57,7 +57,7 @@ export const DEFAULT_GATE_WINDOW = 14
 export type WasteReason = 'rerun-after-pass' | 'whole-in-auto'
 export const WASTE_META: Record<WasteReason, { label: string; hint: string }> = {
   'rerun-after-pass': { label: 'Rerun after a pass', hint: 'The same command run again in the same session after it passed, with no file edited in between.' },
-  'whole-in-auto': { label: 'Whole suite in an auto run', hint: "A whole-suite run by a ticket session of an auto run, whose hand-off told it to run only what its own change needs — the merge sweep runs the full gate. A command the codebase marks as required (Codebase settings → Verification rules) is left out." },
+  'whole-in-auto': { label: 'Whole suite in an auto run', hint: "A whole-suite run by a ticket session of an auto run, whose hand-off told it to run only what its own change needs — the full gate runs on the integration branch later in the run, before it ships. A command the codebase marks as required (Codebase settings → Verification rules) is left out." },
 }
 /** The gates a whole run of counts as wasted in an auto run's ticket session: the test suites. Lint, typecheck and the codebase's check (guards) are what the hand-off asks for. */
 const SUITE_GATES: ReadonlySet<Gate> = new Set<Gate>(['test', 'e2e'])

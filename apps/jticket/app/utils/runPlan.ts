@@ -20,8 +20,8 @@
 //               far; skipped when there's none. Its `verify` says how much the
 //               sweep checks on the merged tip: 'full' (the codebase's whole
 //               gate) or 'light' (lint, typecheck and the merged PRs' own
-//               tests, no whole suite) — see mergeVerifyOf for the merges
-//               that are full whatever they say
+//               tests, no whole suite) — see mergeVerifyFloor for the merges
+//               that are light whatever they say
 //   review      a consensus review in jReview over base…integration tip, where
 //               base is a checkpoint (the tip when an earlier step finished,
 //               or when the plan started); only the findings every reviewer
