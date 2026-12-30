@@ -6,11 +6,13 @@
 //
 // The ticket carries the finding's detail, suggestion and every project's
 // evidence, labelled `retro:finding`, and lists the finding in its
-// `retroFindings`; once it is finished the finding reads as fixed. Starts nothing.
+// `retroFindings`; once it is finished the finding reads as fixed. A finding
+// that came back after a fix is filed again: the new ticket holds it, and says
+// which fix did not hold. Starts nothing.
 //
 // 400 without a project or with one in another codebase; 404 for an unknown
-// finding or project; 409 for a record-only project, or a finding whose
-// ticket is still open or already finished.
+// finding or project; 409 for a record-only project, or a finding that is
+// filed (its ticket still open) or fixed.
 // Returns { finding, ticket: {id, key, projectKey} }.
 export default defineEventHandler(async (event) => {
   const body = (await readBody<{ project?: unknown; agency?: unknown }>(event)) ?? {}

@@ -5,7 +5,8 @@
 // instead of a new finding.
 // The open ones (nobody has acted on them, or their ticket is still open)
 // list first, the most-seen first. File as ticket puts one on a project you
-// pick; finishing that ticket marks it fixed. Change owner moves one to the
+// pick; finishing that ticket marks it fixed, until a retro sees it again on
+// code that had the fix: then it is open again, marked as come back. Change owner moves one to the
 // codebase that really has to fix it. A second, folded section lists what this
 // codebase's own retros reported for others. See ~/utils/retroBacklog.ts.
 //
@@ -98,7 +99,7 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
           <h1 class="text-2xl font-bold">Retros</h1>
           <p class="max-w-3xl text-sm text-muted">
             What retros say {{ current ? label(current) : 'this codebase' }} should change in the agents' environment, whichever codebase's retro said it. Each finding is here once, however many projects' retros raised it.
-            A retro that reports one again adds its project here instead of a new finding. File one as a ticket and finishing the ticket marks it fixed.
+            A retro that reports one again adds its project here instead of a new finding. File one as a ticket and finishing the ticket marks it fixed. One seen again on code that had the fix opens again.
           </p>
         </div>
 

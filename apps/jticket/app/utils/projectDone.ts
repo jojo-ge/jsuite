@@ -54,6 +54,8 @@ export interface RetroFinding {
   backlog: { id: string; key: string; seenBefore: boolean } | null
   /** Report-only: the backlog entry (RF-n or id) the session says this is another sighting of. Consumed when recorded, never stored. */
   matches?: string
+  /** Report-only: the claude session that showed the problem of a fixed entry again, named only when it ran with the fix. Consumed when recorded, never stored — what it opened again keeps it (RetroComeback). */
+  session?: string
   /** Report-only: the codebase that must make the fix, as the session named it (its path or slug); absent = the project's own. Consumed when recorded, never stored — the backlog entry holds the owner. */
   owner?: string
 }
@@ -143,6 +145,7 @@ export function cleanRetroFindings(raw: unknown, newId: () => string, opts: { st
       fingerprint: str(f.fingerprint, RETRO_FINGERPRINT_CAP * 2),
       backlog: opts.stored ? coerceBacklogLink(f.backlog) : null,
       ...(!opts.stored && str(f.matches, 64) ? { matches: str(f.matches, 64) } : {}),
+      ...(!opts.stored && str(f.session, 200) ? { session: str(f.session, 200) } : {}),
       ...(!opts.stored && ownerText(f.owner) ? { owner: ownerText(f.owner) } : {}),
     })
   }

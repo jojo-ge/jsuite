@@ -8,14 +8,19 @@
 //              status — the Retros page
 //   ?project=  a project (PROJ-n or id): every codebase's findings, and
 //              `codebases`, those its retro can name as owner — what a retro
-//              session reads before it reports, and the project's Retro tab
+//              session reads before it reports, so the fixed ones are listed
+//              too, after the open ones — and the project's Retro tab
 //   ?ticket=   a ticket (TICK-n or id): the findings it lists, every status, in
 //              its order — the ticket's window
-//   ?all=1     every finding, not only the open ones (open or filed)
+//   ?all=1     every finding, not only those listed by default: the open ones
+//              (open or filed), and with ?project= the fixed ones
 //   ?status=   only those of one status: open | filed | fixed | dismissed
 //
 // A finding seen before is then sent as another sighting (`matches: RF-n`, the
 // same fingerprint) rather than a new one. Most-seen first.
+// `ticketNow` is the ticket that holds a finding ({key, status, projectKey,
+// finishedAt}); `cameBack` every time a fixed one opened again, oldest first,
+// with the ticket whose fix did not hold and when that had finished.
 // Returns { repo, findings: [{...entry, status, projects, ticketNow}], counts },
 // with ?repo= { reportedForOthers }, and with ?project= { codebases: [{path, slug}] }; `repo` is then the project's.
 // ?ticket= returns { ticket, findings }.

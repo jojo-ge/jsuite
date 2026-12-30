@@ -14,11 +14,13 @@ import {
   isOpenRetroStatus,
   matchRetroFinding,
   moveToOwner,
+  outlivesFix,
   retroFindingStatus,
   retroFingerprint,
   retroTicketDraft,
   retroTicketTargetBlocker,
   sortRetroBacklog,
+  whyStillFixed,
   type RetroBacklogFinding,
   type RetroFindingStatus,
   type RetroFindingView,
@@ -46,8 +48,11 @@ function reportedBy(store: Store, repo: string): (entry: RetroBacklogFinding) =>
   return (e) => e.repo === repo || e.sightings.some((s) => own.has(s.projectId))
 }
 
+/** When a ticket finished; null while it is open. */
+const finishedAtOf = (ticket: Ticket): string | null => (isFinishedStatus(ticket.status) ? (ticket.completedAt ?? ticket.updatedAt) : null)
+
 function statusOf(store: Store, entry: RetroBacklogFinding, ticket = ticketOf(store, entry)): RetroFindingStatus {
-  return retroFindingStatus(entry, ticket ? (isFinishedStatus(ticket.status) ? 'finished' : 'open') : null)
+  return retroFindingStatus(entry, ticket ? { finishedAt: finishedAtOf(ticket) } : null)
 }
 
 /** A codebase a retro can name as a finding's owner. */
@@ -84,40 +89,70 @@ export interface RecordedSightings {
   created: Array<{ title: string; key: string }>
   /** Findings that were another sighting of an entry an earlier retro reported. */
   seenAgain: Array<{ title: string; key: string; projects: number }>
+  /** Fixed entries this report opened again, each with the ticket whose fix did not hold. */
+  reopened: Array<{ title: string; key: string; ticket: string; fixedAt: string }>
+  /** Fixed entries it counted a sighting on that stay fixed, and why. */
+  stillFixed: Array<{ title: string; key: string; ticket: string; why: string }>
 }
+
+/** When a claude session started: '' when that isn't known, null for one that isn't in the ledger. */
+export type SessionStart = (sessionId: string) => string | null
 
 /**
  * Match a project's freshly reported findings into the backlog (the caller
  * saves). Each finding gets its fingerprint and the entry it was kept as
- * (`finding.backlog`): another sighting of an entry that isn't fixed — the
- * one the session named in `matches` (resolved by findByRef), whichever
- * codebase owns it, else the one of the finding's owner with its fingerprint,
- * else one the operator moved away from that owner (matchRetroFinding)
+ * (`finding.backlog`): another sighting of an entry — the one the session
+ * named in `matches` (resolved by findByRef), whichever codebase owns it, else
+ * the one of the finding's owner with its fingerprint, else one the operator
+ * moved away from that owner, a fixed one last (matchRetroFinding)
  * — or a new `RF-n` entry under that owner. A matched entry keeps the owner
  * it has. Findings of one report that land on one entry make one sighting,
- * their evidence joined. A rerun of the project's retro then takes the
- * project's sighting off every entry it no longer reports, whichever codebase
- * owns it, and an entry left with none — on no ticket's list, never dismissed — goes.
+ * their evidence joined.
+ *
+ * An entry whose ticket is finished opens again when the finding names a
+ * `session` that `sessionStart` says began after that; otherwise it stays
+ * fixed with the sighting counted, and `stillFixed` says why.
+ *
+ * A rerun of the project's retro takes the project's sighting off every entry
+ * it no longer reports, whichever codebase owns it, and an entry left with none
+ * — on no ticket's list, never dismissed — goes; one that was open again on
+ * this project's word alone is fixed. An entry it still reports stays open,
+ * session named or not: it is an open finding by then.
  * A project with no repo keeps no backlog (its retro can't run anyway). The
  * caller has refused a report with an unknown owner (unknownRetroOwner).
  * Mutates `findings` and the store.
  */
-export function recordSightings(store: Store, project: Pick<Project, 'id' | 'key' | 'repo'>, findings: RetroFinding[], ts: string): RecordedSightings {
-  const out: RecordedSightings = { created: [], seenAgain: [] }
+export function recordSightings(
+  store: Store,
+  project: Pick<Project, 'id' | 'key' | 'repo'>,
+  findings: RetroFinding[],
+  ts: string,
+  sessionStart: SessionStart = () => null,
+): RecordedSightings {
+  const out: RecordedSightings = { created: [], seenAgain: [], reopened: [], stillFixed: [] }
   const repo = projectRepoPath(project)
   const backlog = backlogOf(store)
   const reportedHere = reportedBy(store, repo)
-  const rows = repo ? backlog.map((entry) => ({ entry, status: statusOf(store, entry) })) : []
+  const rows = (repo ? backlog : []).map((entry) => {
+    const ticket = ticketOf(store, entry)
+    const finishedAt = ticket ? finishedAtOf(ticket) : null
+    const fix = ticket && finishedAt !== null ? { ticket: ticket.key, finishedAt } : null
+    return { entry, fix, status: statusOf(store, entry, ticket) }
+  })
   /** Entries this report landed on — once each. */
   const touched = new Set<string>()
+  /** Fixed entries it landed on: the finding's title, and why it didn't open the entry. */
+  const unopened = new Map<string, { title: string; why: string }>()
   for (const f of findings) {
     f.fingerprint = retroFingerprint(f)
     const named = f.matches ? (findByRef(backlog, f.matches) ?? null) : null
     const owner = ownerPath(store, project, f)
     if (owner === null) throw new Error(`retro finding owner ${f.owner} is not a known codebase — refuse the report with unknownRetroOwner first`)
     const ownerNamed = !!f.owner
+    const session = f.session
     delete f.matches
     delete f.owner
+    delete f.session
     f.backlog = null
     if (!repo) continue
     const sighting = { projectId: project.id, projectKey: project.key, findingId: f.id, at: ts, evidence: f.evidence }
@@ -134,6 +169,20 @@ export function recordSightings(store: Store, project: Pick<Project, 'id' | 'key
       }
       touched.add(hit.id)
       f.backlog = { id: hit.id, key: hit.key, seenBefore }
+      const row = rows.find((r) => r.entry === hit)!
+      if (row.fix) {
+        const { ticket, finishedAt } = row.fix
+        const startedAt = session ? sessionStart(session) : null
+        const why = whyStillFixed(ticket, finishedAt, session, startedAt)
+        if (why) {
+          if (!unopened.has(hit.id) || session) unopened.set(hit.id, { title: f.title, why })
+        } else if (!hit.cameBack.some((c) => c.projectId === project.id && outlivesFix(c, finishedAt))) {
+          hit.cameBack.push({ ticketKey: ticket, fixedAt: finishedAt, projectId: project.id, projectKey: project.key, sessionId: session!, sessionAt: startedAt!, at: ts })
+          const was = row.status
+          row.status = statusOf(store, hit)
+          if (was === 'fixed' && row.status === 'open') out.reopened.push({ title: f.title, key: hit.key, ticket, fixedAt: finishedAt })
+        }
+      }
       continue
     }
     const entry: RetroBacklogFinding = {
@@ -149,21 +198,26 @@ export function recordSightings(store: Store, project: Pick<Project, 'id' | 'key
       detail: f.detail,
       suggestion: f.suggestion,
       sightings: [],
+      cameBack: [],
       dismissedAt: null,
       createdAt: ts,
       updatedAt: ts,
     }
     addSighting(entry, sighting, f.severity)
     backlog.push(entry)
-    rows.push({ entry, status: 'open' })
+    rows.push({ entry, fix: null, status: 'open' })
     touched.add(entry.id)
     f.backlog = { id: entry.id, key: entry.key, seenBefore: false }
     out.created.push({ title: f.title, key: entry.key })
   }
-  // What this project's earlier report raised and this one doesn't: no longer its sighting.
-  for (const { entry } of rows) {
+  for (const { entry, fix, status } of rows) {
+    const left = unopened.get(entry.id)
+    if (fix && left && status === 'fixed') out.stillFixed.push({ title: left.title, key: entry.key, ticket: fix.ticket, why: left.why })
+    // What this project's earlier report raised and this one doesn't: no longer its sighting.
     if (touched.has(entry.id) || !entry.sightings.some((s) => s.projectId === project.id)) continue
     entry.sightings = entry.sightings.filter((s) => s.projectId !== project.id)
+    // Nor its word that the fix there is now did not hold — unless the operator dismissed it since. A comeback after an earlier fix is history.
+    if (fix && !entry.dismissedAt) entry.cameBack = entry.cameBack.filter((c) => c.projectId !== project.id || !outlivesFix(c, fix.finishedAt))
     entry.updatedAt = ts
   }
   // A list on a ticket with no project keeps its entries too: the key it holds has to keep naming one.
@@ -180,7 +234,7 @@ export function retroFindingView(store: Store, entry: RetroBacklogFinding): Retr
     ...entry,
     status: statusOf(store, entry, ticket),
     projects: new Set(entry.sightings.map((s) => s.projectId)).size,
-    ticketNow: ticket ? { key: ticket.key, status: ticket.status, projectKey } : null,
+    ticketNow: ticket ? { key: ticket.key, status: ticket.status, projectKey, finishedAt: finishedAtOf(ticket) } : null,
   }
 }
 
@@ -189,10 +243,11 @@ export interface RetroListOptions {
   status?: RetroFindingStatus | null
 }
 
-function listed(store: Store, entries: readonly RetroBacklogFinding[], opts: RetroListOptions): RetroFindingView[] {
+/** Entries as rows: those of one `status`, every one with `all`, else those `byDefault` takes. */
+function listed(store: Store, entries: readonly RetroBacklogFinding[], opts: RetroListOptions, byDefault: (s: RetroFindingStatus) => boolean = isOpenRetroStatus): RetroFindingView[] {
   const rows = entries
     .map((e) => retroFindingView(store, e))
-    .filter((v) => (opts.status ? v.status === opts.status : opts.all || isOpenRetroStatus(v.status)))
+    .filter((v) => (opts.status ? v.status === opts.status : opts.all || byDefault(v.status)))
   return sortRetroBacklog(rows)
 }
 
@@ -232,12 +287,14 @@ export function retroBacklogCounts(store: Store, repo: string): Record<RetroFind
 /**
  * GET /api/retros?project= — what a project's retro matches against: every
  * codebase's findings, each with its owner, and the codebases the session can
- * name as one. The whole backlog, a forgotten codebase's findings included:
+ * name as one. By default the open ones, then the fixed ones, each with its
+ * ticket and when that finished: a problem seen again is reported on them, not
+ * as a new finding. The whole backlog, a forgotten codebase's findings included:
  * those can still be matched by key.
  */
 export function retroBacklogForProject(store: Store, project: Pick<Project, 'repo'>, opts: RetroListOptions = {}) {
   const entries = backlogOf(store)
-  return { codebases: retroCodebases(store, project), findings: listed(store, entries, opts), counts: counted(store, entries) }
+  return { codebases: retroCodebases(store, project), findings: listed(store, entries, opts, (s) => isOpenRetroStatus(s) || s === 'fixed'), counts: counted(store, entries) }
 }
 
 export function findRetroFinding(store: Store, ref: unknown): RetroBacklogFinding | undefined {
@@ -286,7 +343,8 @@ type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: st
  * codebase that owns the finding; see retroTicketTargetBlocker), AFK unless
  * `agency: 'hitl'`, labelled `retro:finding`, that lists the entry
  * (setTicketRetroFindings). 409 while the entry's
- * ticket is still open, or once it is fixed. The caller saves.
+ * ticket is still open, or once it is fixed; one that came back is filed
+ * again, its old ticket staying on `cameBack`. The caller saves.
  */
 export function fileRetroTicket(
   store: Store,
@@ -305,8 +363,8 @@ export function fileRetroTicket(
   const blocked = retroTicketTargetBlocker(project)
   if (blocked) return { ok: false, status: 409, error: blocked }
   const held = ticketOf(store, entry)
-  if (held && isFinishedStatus(held.status)) return { ok: false, status: 409, error: `${entry.key} is fixed — ${held.key} is finished` }
-  if (held) return { ok: false, status: 409, error: `${entry.key} is already filed as ${held.key}, still open` }
+  if (held && statusOf(store, entry, held) === 'fixed') return { ok: false, status: 409, error: `${entry.key} is fixed — ${held.key} is finished` }
+  if (held && !isFinishedStatus(held.status)) return { ok: false, status: 409, error: `${entry.key} is already filed as ${held.key}, still open` }
   const draft = retroTicketDraft(entry, { agency: body.agency === 'hitl' ? 'hitl' : 'afk', base })
   const ticket = mintTicket(store, project, { ...draft, labels: cleanLabels(draft.labels) }, ts)
   setTicketRetroFindings(store, ticket, [entry.id], ts)

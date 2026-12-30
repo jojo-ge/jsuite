@@ -95,6 +95,19 @@ describe('PATCH /api/tickets/:id {retroFindings}', () => {
     expect([res.ticket, res.findings.map((f) => [f.key, f.title, f.owner])]).toEqual(['TICK-1', ['RF-1', 'RF-2', 'RF-3'].map((k) => [k, `Finding ${k}`, REPO])])
   })
 
+  it('a retro reads the fixed ones too, each with its ticket and when that finished; a codebase’s list stays the open ones', async () => {
+    await patch('TICK-1', { retroFindings: ['RF-1'] })
+    const { completedAt } = await patch('TICK-1', { status: 'done' })
+    await patch('TICK-2', { retroFindings: ['RF-2'] })
+    await dismiss({ id: 'RF-3', body: { dismissed: true } })
+    const rows = async (query: Record<string, string>) => (await getRetros({ query })).findings.map((f) => [f.key, f.status, f.ticketNow?.key, f.ticketNow?.finishedAt])
+    expect(completedAt).toBeTruthy()
+    expect(await rows({ project: 'PROJ-1' })).toEqual(expect.arrayContaining([['RF-1', 'fixed', 'TICK-1', completedAt], ['RF-2', 'filed', 'TICK-2', null], ['RF-4', 'open', undefined, undefined]]))
+    expect((await rows({ project: 'PROJ-1' })).map((r) => r[0]).sort()).toEqual(['RF-1', 'RF-2', 'RF-4'])
+    expect((await rows({ repo: REPO })).map((r) => r[0]).sort()).toEqual(['RF-2', 'RF-4'])
+    expect((await rows({ project: 'PROJ-1', status: 'open' })).map((r) => r[0])).toEqual(['RF-4'])
+  })
+
   it('refuses an unknown key by name, or a value that is no list, and changes nothing', async () => {
     await patch('TICK-1', { retroFindings: ['RF-1'] })
     const before = readFileSync(storeMod.DATA_FILE, 'utf8')

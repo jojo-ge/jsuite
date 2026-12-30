@@ -248,6 +248,11 @@ describe('the built-in command hand-offs fit the typed budget', () => {
     expect(rest).toContain('whichever codebase owns it')
     expect(rest).toContain('check it against the code of its owner')
     expect(rest).toContain('A fix that needs a change in two codebases is two findings')
+    // And the rules for a fixed finding: a new one already fixed is dropped, one seen again never, and only a session that had the fix is named.
+    expect(rest).toContain('drop any whose fix is already there')
+    expect(rest).toContain('Never drop a fixed finding whose problem these sessions hit again')
+    expect(rest).toContain('It ran with the fix: put that session\'s id in `session`')
+    expect(rest).toContain('the fix\'s pull request was not on the default branch yet, or you can\'t tell: leave `session` out')
     expect(rest).toContain('names the other in its detail')
     expect(rest).toContain('"owner"')
   })

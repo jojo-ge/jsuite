@@ -253,6 +253,35 @@ describe('the retro session', () => {
     expect(stored().retro!.findings[0]!.backlog).toMatchObject({ key: res.backlog.created[0]!.key, seenBefore: false })
   })
 
+  it('a fixed finding opens again on the start the ledger has for the session it names', async () => {
+    const { saveSessions, sessionRow } = await import('../server/utils/sessions')
+    const { appDataFile } = await import('@jsuite/data')
+    const { mkdirSync, writeFileSync } = await import('node:fs')
+    const { dirname } = await import('node:path')
+    const at = (day: number) => `2026-12-${String(day).padStart(2, '0')}T00:00:00.000Z`
+    const row = (id: string, day: number, source: 'dispatch' | 'adopted' = 'dispatch') => sessionRow({ id, role: 'other', projectId: 'p', projectKey: 'PROJ-1', repo: '/tmp/shop', cwd: '/tmp/shop', dispatchedAt: at(day), source })
+    // A session tracked by hand is ledgered when it is tracked: its digest says when it began.
+    saveSessions([row('old', 9), row('new', 11), row('tracked-late', 11, 'adopted'), row('no-digest', 11, 'adopted')])
+    const digest = appDataFile('jticket', 'harness', 'sessions', 'tracked-late.json')
+    mkdirSync(dirname(digest), { recursive: true })
+    writeFileSync(digest, JSON.stringify({ transcript: { startedAt: at(9) } }))
+    const report = (session?: string) => {
+      const project = seed()
+      const store = storeMod.loadStore()
+      store.tickets = [{ id: 't', key: 'TICK-1', title: 'Fix', status: 'done', completedAt: at(10), projectId: project.id, labels: [], retroFindings: ['RF-1'] } as any]
+      store.retroFindings = [{ id: 'rf', key: 'RF-1', repo: '/tmp/shop', title: 'Old', fingerprint: 'checks:ci.yml', sightings: [{ projectId: 'q', projectKey: 'PROJ-9' }] }] as any
+      storeMod.saveStore(store)
+      const loaded = storeMod.loadStore()
+      return retro.recordRetroFindings(loaded.projects[0]!, { findings: [{ category: 'checks', title: 'Again', matches: 'RF-1', session }] }, loaded).backlog
+    }
+    expect(report('new')).toMatchObject({ created: [], reopened: [{ key: 'RF-1', ticket: 'TICK-1', fixedAt: at(10) }] })
+    expect(report('old')).toMatchObject({ reopened: [], stillFixed: [{ why: expect.stringContaining('before TICK-1 finished') }] })
+    expect(report('tracked-late')).toMatchObject({ reopened: [], stillFixed: [{ why: expect.stringContaining('before TICK-1 finished') }] })
+    expect(report('no-digest')).toMatchObject({ reopened: [], stillFixed: [{ why: expect.stringContaining('does not know when') }] })
+    expect(report('nowhere')).toMatchObject({ reopened: [], stillFixed: [{ why: expect.stringContaining('ledger') }] })
+    expect(report()).toMatchObject({ created: [], reopened: [], stillFixed: [{ why: expect.stringContaining('names no session') }] })
+  })
+
   it('a report naming a codebase jTicket does not know is a 400 that names it, and stores nothing', () => {
     seed()
     const store = storeMod.loadStore()

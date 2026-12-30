@@ -2,7 +2,7 @@
 // One retro backlog finding's standing, as a strip under the finding: its
 // RF key and status, the codebase that must fix it when that isn't the one
 // being looked at (`codebase`), linked to its place on that codebase's Retros
-// page, the projects whose retros reported it, the ticket that holds it, and
+// page, each fix that did not hold (its ticket, when it finished), the projects whose retros reported it, the ticket that holds it, and
 // File as ticket / Dismiss — with `movable`, Change owner too, but not while
 // its ticket is open. Used by the Retros page and a project's Retro tab. See ~/utils/retroBacklog.ts.
 import { RETRO_STATUS_META, type RetroFindingView } from '~/utils/retroBacklog'
@@ -15,6 +15,9 @@ const { codebases, label } = useCodebase()
 /** The owner's row — none for a codebase jTicket has forgotten: it has no page to link. */
 const ownerRow = computed(() => codebases.value.find((c) => c.path === props.finding.owner))
 const owner = computed(() => (props.codebase && props.finding.owner !== props.codebase ? label(ownerRow.value ?? { path: props.finding.owner }) : ''))
+/** The fixes it came back after, each ticket once, the latest first. */
+const failedFixes = computed(() => [...new Map(props.finding.cameBack.map((c) => [c.ticketKey, c])).values()].reverse())
+const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 const otherOwners = computed(() =>
   codebases.value.filter((c) => c.path !== props.finding.owner).map((c) => ({ label: label(c), icon: 'i-lucide-folder-git-2', onSelect: () => emit('owner', c.path) })),
 )
@@ -29,6 +32,14 @@ const otherOwners = computed(() =>
       </NuxtLink>
       <UBadge v-else color="neutral" variant="outline" size="sm" icon="i-lucide-folder-git-2">For {{ owner }} to fix</UBadge>
     </UTooltip>
+    <template v-for="c in failedFixes" :key="c.ticketKey">
+      <UTooltip :text="`Seen again in ${c.projectKey}, by a session that started ${day(c.sessionAt)}, after the fix`">
+        <UBadge color="error" variant="subtle" size="sm" icon="i-lucide-rotate-ccw">Came back</UBadge>
+      </UTooltip>
+      <span class="text-muted">
+        fixed by <NuxtLink :to="`/tickets/${c.ticketKey}`" class="font-mono hover:text-highlighted hover:underline">{{ c.ticketKey }}</NuxtLink> on {{ day(c.fixedAt) }} ·
+      </span>
+    </template>
     <span class="text-muted">Seen in {{ finding.projects }} project{{ finding.projects === 1 ? '' : 's' }}:</span>
     <template v-for="s in finding.sightings" :key="s.projectId">
       <span v-if="s.projectKey === currentProject" class="font-mono font-medium">{{ s.projectKey }}</span>

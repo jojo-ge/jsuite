@@ -13,7 +13,7 @@
 // session named in `matches`, whoever owns it, or one of the same owner with
 // the same `fingerprint`) adds a **sighting** to that entry — "seen again in
 // PROJ-n" — instead of a new one; the entry keeps the owner it has. The retro
-// session reads every codebase's open entries first
+// session reads every codebase's open and fixed entries first
 // (GET /api/retros?project=) so it can name the match and reuse the
 // fingerprint.
 //
@@ -31,6 +31,15 @@
 // stored — one whose ticket is finished is `fixed` (retroFindingStatus), so
 // closing the ticket is what marks every finding it lists.
 //
+// A fixed entry opens again when its problem comes back: a report that matches
+// it names a session that ran with the fix (`session`), and that session
+// started after the ticket finished. The entry keeps its history — each time
+// it came back is on `cameBack`, with the ticket whose fix did not hold — and
+// that ticket, until it is filed again. A ticket finishes when it merges into
+// its build's branch, so other sessions can still run the old code: whether one
+// had the fix is the retro's to judge, and the start time is all jTicket checks.
+// A report that names no session adds its sighting and leaves the entry fixed.
+//
 // Pure (no Nuxt, no store): the server half is server/utils/retroBacklog.ts.
 // Machine-local like the retros themselves — never on the sync wire.
 import { isRecordOnlyMode } from './reviewFindings'
@@ -46,6 +55,21 @@ export interface RetroSighting {
   at: string
   /** What that project's sessions showed — its report's evidence. */
   evidence: string
+}
+
+/** One time a fixed finding was seen again on code that had the fix. */
+export interface RetroComeback {
+  /** The ticket whose fix did not hold, and when it had finished. */
+  ticketKey: string
+  fixedAt: string
+  /** The project whose retro reported it. */
+  projectId: string
+  projectKey: string
+  /** The session that showed the problem, and when it started — after `fixedAt`. */
+  sessionId: string
+  sessionAt: string
+  /** When that retro reported it. */
+  at: string
 }
 
 /** One finding in a codebase's backlog (`store.retroFindings`). */
@@ -70,15 +94,17 @@ export interface RetroBacklogFinding {
   suggestion: string
   /** One per project, oldest first. */
   sightings: RetroSighting[]
+  /** Every time it came back after a fix, oldest first — kept when it is filed again. */
+  cameBack: RetroComeback[]
   dismissedAt: string | null
   createdAt: string
   updatedAt: string
 }
 
 /**
- * open = nobody has acted on it; filed = its ticket is open; fixed = its
- * ticket is finished; dismissed = set aside. Open and filed are the
- * **open** findings — the ones a new retro is matched against first.
+ * open = nobody has acted on it, or its fix did not hold; filed = its ticket is
+ * open; fixed = its ticket is finished; dismissed = set aside. Open and filed
+ * are the **open** findings.
  */
 export type RetroFindingStatus = 'open' | 'filed' | 'fixed' | 'dismissed'
 export const RETRO_FINDING_STATUSES: readonly RetroFindingStatus[] = ['open', 'filed', 'fixed', 'dismissed']
@@ -126,14 +152,36 @@ export function retroFingerprint(f: { category: RetroCategory; fingerprint?: unk
   return `${f.category}:${s || 'unnamed'}`
 }
 
+/** The ticket that holds an entry, as far as its status goes: when it finished, or null while it is open. */
+export interface RetroTicketState {
+  finishedAt: string | null
+}
+
+/** Whether a comeback stands against a fix that finished at `finishedAt`: its session started after it. */
+export const outlivesFix = (c: Pick<RetroComeback, 'sessionAt'>, finishedAt: string) => c.sessionAt > finishedAt
+
 /**
- * Where an entry stands, given the state of the ticket that holds it:
- * 'finished' (done or merged), 'open', or null when none does. A ticket that
- * holds it decides, dismissed or not.
+ * Where an entry stands, given the ticket that holds it (null when none does).
+ * An open ticket decides, dismissed or not, and so does a finished one until
+ * the entry comes back on code that had its fix: then it is open again, or
+ * dismissed when it was set aside.
  */
-export function retroFindingStatus(f: Pick<RetroBacklogFinding, 'dismissedAt'>, ticket: 'open' | 'finished' | null): RetroFindingStatus {
-  if (ticket) return ticket === 'finished' ? 'fixed' : 'filed'
+export function retroFindingStatus(f: Pick<RetroBacklogFinding, 'dismissedAt' | 'cameBack'>, ticket: RetroTicketState | null): RetroFindingStatus {
+  if (ticket) {
+    const { finishedAt } = ticket
+    if (finishedAt === null) return 'filed'
+    if (!f.cameBack.some((c) => outlivesFix(c, finishedAt))) return 'fixed'
+  }
   return f.dismissedAt ? 'dismissed' : 'open'
+}
+
+/** Why a report leaves an entry fixed by `ticket` as it is — '' when the session it names opens it again. `startedAt` is '' when the session's start isn't known, null when it isn't in the ledger. */
+export function whyStillFixed(ticket: string, finishedAt: string, session: string | undefined, startedAt: string | null): string {
+  if (!session) return `the report names no session that ran with the fix of ${ticket}`
+  if (startedAt === null) return `session ${session} is not in jTicket's ledger`
+  if (!startedAt) return `jTicket does not know when session ${session} started`
+  if (!outlivesFix({ sessionAt: startedAt }, finishedAt)) return `session ${session} started ${startedAt}, before ${ticket} finished (${finishedAt})`
+  return ''
 }
 
 /** A ticket's stored `retroFindings`: finding keys, each once. */
@@ -164,33 +212,30 @@ export const moreSevere = (a: RetroSeverity, b: RetroSeverity): RetroSeverity =>
 
 /**
  * The entry a reported finding is another sighting of, or null for a new
- * one. A finding is matched to an entry that isn't fixed — a fix that didn't
- * hold is a new finding — first by the entry the session named (`named`:
- * the one its `matches` resolved to, by the caller's findByRef), whichever
- * codebase owns it, then by fingerprint: among the entries `owner` (the
+ * one: first the entry the session named (`named`: the one its `matches`
+ * resolved to, by the caller's findByRef), whatever its status and whichever
+ * codebase owns it. Then by fingerprint: among the entries `owner` (the
  * codebase the report says must make the fix) owns now, then among those the
  * operator moved away from it. For a report that named no owner (`owner` is
  * then the reporting codebase) the caller sends `reportedHere`, whether that
  * codebase's retros reported an entry: one they did and the operator moved is
- * found too, whoever had owned it. A dismissed entry still matches: dismissing it means "don't bring this up", and a new sighting
- * is counted on it rather than raised afresh.
+ * found too, whoever had owned it. A dismissed entry still matches: dismissing
+ * it means "don't bring this up", and a new sighting is counted on it rather
+ * than raised afresh. A fixed one matches only when no other does, the newest
+ * (last in `backlog`) first — an older one with its fingerprint was fixed before it was reported.
  */
 export function matchRetroFinding<E extends Pick<RetroBacklogFinding, 'id' | 'fingerprint' | 'owner' | 'pastOwners'>>(
   backlog: ReadonlyArray<{ entry: E; status: RetroFindingStatus }>,
   finding: { fingerprint: string; owner: string; named?: E | null; reportedHere?: (entry: E) => boolean },
 ): E | null {
-  const live = backlog.filter((b) => b.status !== 'fixed')
-  if (finding.named) {
-    const hit = live.find((b) => b.entry.id === finding.named!.id)
-    if (hit) return hit.entry
-  }
-  const same = live.map((b) => b.entry).filter((e) => e.fingerprint === finding.fingerprint)
-  return (
-    same.find((e) => e.owner === finding.owner) ??
-    same.find((e) => e.pastOwners.includes(finding.owner)) ??
-    same.find((e) => e.pastOwners.length && finding.reportedHere?.(e)) ??
-    null
-  )
+  if (finding.named) return finding.named
+  const same = backlog.filter((b) => b.entry.fingerprint === finding.fingerprint)
+  const nearest = (entries: E[]) =>
+    entries.find((e) => e.owner === finding.owner) ??
+    entries.find((e) => e.pastOwners.includes(finding.owner)) ??
+    entries.find((e) => e.pastOwners.length && finding.reportedHere?.(e))
+  const entries = (fixed: boolean) => same.filter((b) => (b.status === 'fixed') === fixed).map((b) => b.entry)
+  return nearest(entries(false)) ?? nearest(entries(true).reverse()) ?? null
 }
 
 /** Give an entry another owner, keeping the one it had in `pastOwners`. Mutates `entry`. */
@@ -223,7 +268,7 @@ export interface RetroFindingView extends RetroBacklogFinding {
   /** How many projects' retros reported it. */
   projects: number
   /** The ticket that holds it, as it stands now — null when none does. */
-  ticketNow: { key: string; status: string; projectKey: string } | null
+  ticketNow: { key: string; status: string; projectKey: string; /** null while it is open */ finishedAt: string | null } | null
 }
 
 /**
@@ -257,7 +302,7 @@ export function retroTicketTargetBlocker(project: { key: string; mode: string; d
 
 /** A ticket's fields for a filed entry: one that stands on its own for whoever picks it up. `base` is jTicket's public URL. */
 export function retroTicketDraft(
-  f: Pick<RetroBacklogFinding, 'key' | 'title' | 'detail' | 'suggestion' | 'category' | 'severity' | 'sightings'>,
+  f: Pick<RetroBacklogFinding, 'key' | 'title' | 'detail' | 'suggestion' | 'category' | 'severity' | 'sightings' | 'cameBack'>,
   opts: { agency: 'afk' | 'hitl'; base: string },
 ): { title: string; description: string; acceptanceCriteria: string[]; labels: string[]; type: 'task' } {
   const seen = f.sightings.map((s) => s.projectKey).join(', ')
@@ -265,6 +310,8 @@ export function retroTicketDraft(
     `Retro finding ${f.key} (${f.category}, ${f.severity}) — reported by the retro${f.sightings.length === 1 ? '' : 's'} of ${seen || 'no project on record'}.`,
     '',
   ]
+  const back = f.cameBack.at(-1)
+  if (back) lines.push(`**It came back:** ${back.ticketKey} fixed it on ${back.fixedAt.slice(0, 10)}, and session ${back.sessionId} of ${back.projectKey} hit it again after that. Find out why that fix did not hold.`, '')
   if (f.detail) lines.push('**What happened:** ' + f.detail, '')
   if (f.suggestion) lines.push('**Change:** ' + f.suggestion, '')
   const evidence = f.sightings.filter((s) => s.evidence)
@@ -289,6 +336,13 @@ function coerceSighting(raw: unknown): RetroSighting | null {
   return { projectId: r.projectId, projectKey: str(r.projectKey, 64), findingId: str(r.findingId, 64), at: str(r.at, 64), evidence: str(r.evidence, EVIDENCE_CAP) }
 }
 
+function coerceComeback(raw: unknown): RetroComeback | null {
+  const r = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null
+  if (!r) return null
+  const c = { ticketKey: str(r.ticketKey, 64), fixedAt: str(r.fixedAt, 64), projectId: str(r.projectId, 64), projectKey: str(r.projectKey, 64), sessionId: str(r.sessionId, 200), sessionAt: str(r.sessionAt, 64), at: str(r.at, 64) }
+  return c.ticketKey && c.sessionAt ? c : null
+}
+
 /** The stored shape, defaults filled — one stored before owners is owned by the codebase that reported it; null for a record with no id, key or repo. */
 export function coerceRetroBacklogFinding(raw: unknown): RetroBacklogFinding | null {
   const r = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null
@@ -308,6 +362,7 @@ export function coerceRetroBacklogFinding(raw: unknown): RetroBacklogFinding | n
     detail: str(r.detail, 3000),
     suggestion: str(r.suggestion, 3000),
     sightings: (Array.isArray(r.sightings) ? r.sightings : []).map(coerceSighting).filter((s): s is RetroSighting => !!s),
+    cameBack: (Array.isArray(r.cameBack) ? r.cameBack : []).map(coerceComeback).filter((c): c is RetroComeback => !!c),
     dismissedAt: str(r.dismissedAt, 64) || null,
     createdAt: str(r.createdAt, 64),
     updatedAt: str(r.updatedAt, 64),
