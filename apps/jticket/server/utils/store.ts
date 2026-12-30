@@ -33,7 +33,7 @@ import { cleanProjectVars, type ProjectVars } from '../../app/utils/projectVars'
 import { coercePromotedTo, type PromotedTo } from '../../app/utils/backlog'
 import { coerceMonitor, coerceMonitorRun, withFindingPriority, type Monitor, type MonitorRun, type TicketMonitorFinding } from '../../app/utils/monitors'
 import type { TicketPromoted } from '../../app/utils/monitorPromote'
-import { coerceRetroBacklogFinding, type RetroBacklogFinding } from '../../app/utils/retroBacklog'
+import { adoptStoredRetroLinks, coerceRetroBacklogFinding, coerceRetroLinks, type RetroBacklogFinding } from '../../app/utils/retroBacklog'
 import { coerceGateIssue, coerceGatePass, type GateIssue, type GatePass } from '../../app/utils/gateIssues'
 import { coerceDeploy, coerceStanding, type Deploy, type Standing } from '../../app/utils/deploys'
 import { coerceResearch, type ProjectResearch } from '../../app/utils/research'
@@ -344,6 +344,11 @@ export interface Ticket {
   // (app/utils/planningWork.ts): the build ticket it came from. The source is
   // never written — its `copies` are derived on read. null on any other ticket.
   copiedFrom?: TicketCopiedFrom | null
+  // The retro findings this ticket fixes, by key (RF-n; app/utils/retroBacklog.ts):
+  // the only record of the link, and a finding is in the list of one ticket at a
+  // time. All of them read fixed once the ticket is finished. Machine-local like
+  // the backlog (never on the sync wire).
+  retroFindings?: string[]
   createdAt: string
   updatedAt: string
 }
@@ -616,6 +621,7 @@ export function loadStore(): Store {
         decisionDoc: coerceDecisionDoc(t.decisionDoc),
         // Tickets predating Copy up were copied from nothing.
         copiedFrom: coerceCopiedFrom(t.copiedFrom),
+        retroFindings: coerceRetroLinks(t.retroFindings),
       }))
         // A monitor finding filed before runs triaged reads at the priority its severity implies.
         .map(withFindingPriority),
@@ -688,6 +694,8 @@ export function loadStore(): Store {
         deploy: parsed.counters?.deploy ?? 0,
       },
     }
+    // Links saved on the findings, from before tickets held them.
+    adoptStoredRetroLinks(store.tickets, parsed.retroFindings)
     if (!Array.isArray(parsed.graphs)) seedGraphs(store)
     else if (store.graphs.some((g) => !/^G-\d+$/.test(g.key))) rekeyGraphs(store)
     return store

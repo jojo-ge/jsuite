@@ -481,9 +481,16 @@ with its `owner`, plus `codebases: [{path, slug}]`, the ones the project's
 retro can name as owner (what the session reads before it reports). Both list
 the open ones (`&all=1` every one, `&status=open|filed|fixed|dismissed`),
 most-seen first, each with `status`, `projects` and `ticketNow`, plus
-`counts`. Status is derived: a filed entry whose ticket is finished is
-`fixed`. `POST /api/retros/:id/ticket {project, agency?: afk|hitl}` files it
-as a `task` labelled `retro:finding` on a project of its owner (400 for
+`counts`; `?ticket=TICK-n` lists the findings one ticket lists, every status.
+The link is the ticket's field: `PATCH /api/tickets/:id {retroFindings:
+["RF-n", …]}` sets the whole list on any ticket (an unknown key is a 400
+naming it, nothing changed; `[]` removes every link), never read from a
+ticket's text. A finding is in the list of one ticket at a time — linked to a
+second, it leaves the first. Status is derived: every finding of a finished
+ticket is `fixed`, of an open one `filed`; a ticket deleted or with no project
+holds none, and they read `open`. A session that merges one ticket into
+another moves the links to the ticket that stays. `POST /api/retros/:id/ticket {project, agency?: afk|hitl}` files it
+as a `task` labelled `retro:finding`, that field set, on a project of its owner (400 for
 another codebase, 409 for a record-only, research or done project, while it
 is filed, or once fixed); `PATCH /api/retros/:id {dismissed: bool}` dismisses or restores it
 (409 while filed). The Retro tab shows it, naming the owner when it isn't the

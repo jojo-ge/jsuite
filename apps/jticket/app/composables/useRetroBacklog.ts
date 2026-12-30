@@ -21,15 +21,20 @@ export function useRetroBacklog(scope: MaybeRefOrGetter<{ repo: string } | { pro
   /** `<action>:<key>` of the one button spinning. */
   const busy = ref('')
 
+  /** Counts the loads: one overtaken by a later (another codebase picked meanwhile) is dropped. */
+  let latest = 0
   async function refresh() {
     const of = toValue(scope)
+    const load = ++latest
     if (!of) return void (loaded.value = null)
     try {
       // Every status: the callers filter, and the counts need the whole list anyway.
-      loaded.value = await $fetch<RetroBacklog>('/api/retros', { query: { ...of, all: 1 } })
+      const res = await $fetch<RetroBacklog>('/api/retros', { query: { ...of, all: 1 } })
+      if (load !== latest) return
+      loaded.value = res
       error.value = ''
     } catch (err) {
-      error.value = herdrErrorText(err)
+      if (load === latest) error.value = herdrErrorText(err)
     }
   }
 

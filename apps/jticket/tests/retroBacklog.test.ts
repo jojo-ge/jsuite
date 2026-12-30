@@ -64,15 +64,13 @@ describe('the fingerprint', () => {
 })
 
 describe('an entry’s status', () => {
-  const entry = { ticket: { ticketId: 't', ticketKey: 'TICK-1', projectId: 'p', at: TS }, dismissedAt: null }
-  it('is read off its ticket: open, filed, fixed — or dismissed', () => {
-    expect(retroFindingStatus({ ticket: null, dismissedAt: null }, null)).toBe('open')
-    expect(retroFindingStatus(entry, 'open')).toBe('filed')
-    expect(retroFindingStatus(entry, 'finished')).toBe('fixed')
-    expect(retroFindingStatus({ ...entry, dismissedAt: TS }, 'finished')).toBe('fixed')
-    expect(retroFindingStatus({ ticket: null, dismissedAt: TS }, null)).toBe('dismissed')
-    // Its ticket deleted: back to open.
-    expect(retroFindingStatus(entry, null)).toBe('open')
+  it('is read off the ticket that holds it: open, filed, fixed — or dismissed', () => {
+    expect(retroFindingStatus({ dismissedAt: null }, null)).toBe('open')
+    expect(retroFindingStatus({ dismissedAt: null }, 'open')).toBe('filed')
+    expect(retroFindingStatus({ dismissedAt: null }, 'finished')).toBe('fixed')
+    expect(retroFindingStatus({ dismissedAt: TS }, 'open')).toBe('filed')
+    expect(retroFindingStatus({ dismissedAt: TS }, 'finished')).toBe('fixed')
+    expect(retroFindingStatus({ dismissedAt: TS }, null)).toBe('dismissed')
   })
 })
 
@@ -438,7 +436,7 @@ describe('the stored shape', () => {
   it('fills defaults and drops records it cannot place', () => {
     expect(coerceRetroBacklogFinding({ id: 'x' })).toBeNull()
     const e = coerceRetroBacklogFinding({ id: 'x', key: 'RF-1', repo: REPO, title: 'T', category: 'bogus', severity: 'critical', sightings: [{ projectId: 'p', projectKey: 'PROJ-1' }, {}] })
-    expect(e).toMatchObject({ category: 'other', severity: 'medium', fingerprint: 'other:t', ticket: null, dismissedAt: null })
+    expect(e).toMatchObject({ category: 'other', severity: 'medium', fingerprint: 'other:t', dismissedAt: null })
     expect(e!.sightings).toHaveLength(1)
   })
 })

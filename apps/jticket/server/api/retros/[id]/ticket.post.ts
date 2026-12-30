@@ -5,8 +5,8 @@
 //   agency?:  'afk' | 'hitl'  afk (default): agents pick it up
 //
 // The ticket carries the finding's detail, suggestion and every project's
-// evidence, labelled `retro:finding`; the finding links it, and once the
-// ticket is finished the finding reads as fixed. Starts nothing.
+// evidence, labelled `retro:finding`, and lists the finding in its
+// `retroFindings`; once it is finished the finding reads as fixed. Starts nothing.
 //
 // 400 without a project or with one in another codebase; 404 for an unknown
 // finding or project; 409 for a record-only project, or a finding whose

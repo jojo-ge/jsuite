@@ -177,6 +177,8 @@ export interface Ticket {
   // A copy Copy up made of a build ticket: the build ticket it came from —
   // see ~/utils/planningWork.ts.
   copiedFrom?: TicketCopiedFrom | null
+  // The retro findings it fixes, by key (RF-n) — see ~/utils/retroBacklog.ts.
+  retroFindings?: string[]
   createdAt: string
   updatedAt: string
   // Derived flags the GET endpoints attach (never persisted). Optional so a

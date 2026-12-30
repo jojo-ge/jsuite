@@ -18,9 +18,12 @@
 // fingerprint.
 //
 // An entry is worked like an inbox: **File as ticket** makes a ticket on a
-// project the operator picks and links it; **Dismiss** sets it aside. Its
-// status is read, never stored — a filed entry whose ticket is finished is
-// `fixed` (retroFindingStatus), so closing the ticket is what marks it.
+// project the operator picks and links it; **Dismiss** sets it aside. The link
+// is the ticket's: `ticket.retroFindings` lists the keys of every finding it
+// covers, on any ticket (PATCH /api/tickets/:id {retroFindings}), and a finding
+// is in the list of one ticket at a time. An entry's status is read, never
+// stored — one whose ticket is finished is `fixed` (retroFindingStatus), so
+// closing the ticket is what marks every finding it lists.
 //
 // Pure (no Nuxt, no store): the server half is server/utils/retroBacklog.ts.
 // Machine-local like the retros themselves — never on the sync wire.
@@ -37,14 +40,6 @@ export interface RetroSighting {
   at: string
   /** What that project's sessions showed — its report's evidence. */
   evidence: string
-}
-
-/** The ticket a backlog finding was filed as. */
-export interface RetroFindingTicket {
-  ticketId: string
-  ticketKey: string
-  projectId: string
-  at: string
 }
 
 /** One finding in a codebase's backlog (`store.retroFindings`). */
@@ -67,7 +62,6 @@ export interface RetroBacklogFinding {
   suggestion: string
   /** One per project, oldest first. */
   sightings: RetroSighting[]
-  ticket: RetroFindingTicket | null
   dismissedAt: string | null
   createdAt: string
   updatedAt: string
@@ -125,14 +119,35 @@ export function retroFingerprint(f: { category: RetroCategory; fingerprint?: unk
 }
 
 /**
- * Where an entry stands, given its ticket's state: 'finished' (done or
- * merged), 'open', or null when it was never filed or the ticket is gone.
+ * Where an entry stands, given the state of the ticket that holds it:
+ * 'finished' (done or merged), 'open', or null when none does. A ticket that
+ * holds it decides, dismissed or not.
  */
-export function retroFindingStatus(f: Pick<RetroBacklogFinding, 'ticket' | 'dismissedAt'>, ticket: 'open' | 'finished' | null): RetroFindingStatus {
-  if (f.ticket && ticket === 'finished') return 'fixed'
-  if (f.dismissedAt) return 'dismissed'
-  if (f.ticket && ticket === 'open') return 'filed'
-  return 'open'
+export function retroFindingStatus(f: Pick<RetroBacklogFinding, 'dismissedAt'>, ticket: 'open' | 'finished' | null): RetroFindingStatus {
+  if (ticket) return ticket === 'finished' ? 'fixed' : 'filed'
+  return f.dismissedAt ? 'dismissed' : 'open'
+}
+
+/** A ticket's stored `retroFindings`: finding keys, each once. */
+export function coerceRetroLinks(raw: unknown): string[] {
+  return Array.isArray(raw) ? [...new Set(raw.filter((k): k is string => typeof k === 'string' && !!k))] : []
+}
+
+/**
+ * A store saved before tickets held the links kept one on the finding
+ * (`ticket: {ticketId, …}`): each goes on the list of the ticket it names,
+ * unless a ticket lists the finding already. One whose ticket was deleted goes
+ * nowhere. Mutates `tickets`; `rawFindings` are the findings as saved.
+ */
+export function adoptStoredRetroLinks(tickets: Array<{ id: string; retroFindings?: string[] }>, rawFindings: unknown): void {
+  for (const raw of Array.isArray(rawFindings) ? rawFindings : []) {
+    const key = raw?.key
+    const ticketId = raw?.ticket?.ticketId
+    if (typeof key !== 'string' || !key || typeof ticketId !== 'string') continue
+    if (tickets.some((t) => t.retroFindings?.includes(key))) continue
+    const ticket = tickets.find((t) => t.id === ticketId)
+    if (ticket) ticket.retroFindings = [...(ticket.retroFindings ?? []), key]
+  }
 }
 
 /** The most severe of two. */
@@ -184,7 +199,7 @@ export interface RetroFindingView extends RetroBacklogFinding {
   status: RetroFindingStatus
   /** How many projects' retros reported it. */
   projects: number
-  /** Its ticket as it stands now — null when it was never filed or the ticket is gone. */
+  /** The ticket that holds it, as it stands now — null when none does. */
   ticketNow: { key: string; status: string; projectKey: string } | null
 }
 
@@ -251,12 +266,6 @@ function coerceSighting(raw: unknown): RetroSighting | null {
   return { projectId: r.projectId, projectKey: str(r.projectKey, 64), findingId: str(r.findingId, 64), at: str(r.at, 64), evidence: str(r.evidence, EVIDENCE_CAP) }
 }
 
-function coerceTicket(raw: unknown): RetroFindingTicket | null {
-  const r = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null
-  if (!r || typeof r.ticketId !== 'string' || !r.ticketId) return null
-  return { ticketId: r.ticketId, ticketKey: str(r.ticketKey, 64), projectId: str(r.projectId, 64), at: str(r.at, 64) }
-}
-
 /** The stored shape, defaults filled — one stored before owners is owned by the codebase that reported it; null for a record with no id, key or repo. */
 export function coerceRetroBacklogFinding(raw: unknown): RetroBacklogFinding | null {
   const r = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null
@@ -275,7 +284,6 @@ export function coerceRetroBacklogFinding(raw: unknown): RetroBacklogFinding | n
     detail: str(r.detail, 3000),
     suggestion: str(r.suggestion, 3000),
     sightings: (Array.isArray(r.sightings) ? r.sightings : []).map(coerceSighting).filter((s): s is RetroSighting => !!s),
-    ticket: coerceTicket(r.ticket),
     dismissedAt: str(r.dismissedAt, 64) || null,
     createdAt: str(r.createdAt, 64),
     updatedAt: str(r.updatedAt, 64),

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Ticket, TicketStatus } from '~/composables/useTracker'
+import { RETRO_STATUS_META, type RetroFindingView } from '~/utils/retroBacklog'
 
 const props = defineProps<{
   open: boolean
@@ -92,6 +93,25 @@ const decisionTitle = computed(() => {
   const d = live.value?.decisionDoc
   return d ? (docs.value.find((x) => x.id === d.docId)?.title ?? '') : ''
 })
+// The retro findings it fixes: the ticket holds their keys, the backlog the
+// rest. Read again on every change — a finding's status follows this ticket's.
+const { revision } = useLiveStatus()
+const retroFindings = ref<RetroFindingView[]>([])
+watch(
+  () => [props.open ? (live.value?.retroFindings ?? []).join() : '', live.value?.id, live.value?.status, revision.value] as const,
+  async ([keys, id], before) => {
+    // Another ticket's findings never stand under this one.
+    if (!keys || id !== before?.[1]) retroFindings.value = []
+    if (!keys) return
+    try {
+      const res = await $fetch<{ findings: RetroFindingView[] }>('/api/retros', { query: { ticket: id } })
+      if (live.value?.id === id) retroFindings.value = res.findings
+    } catch {
+      // Unreachable for a moment: what was shown stays, and the next change reads it again.
+    }
+  },
+  { immediate: true },
+)
 const followUpParent = computed(() => {
   const f = live.value?.followUpOf
   return f ? (props.tickets.find((t) => t.id === f.ticketId) ?? null) : null
@@ -369,6 +389,18 @@ const statusOptions = [
             <span>Copied up as</span>
             <NuxtLink :to="`/tickets/${c.ticketKey}`" class="font-mono text-primary hover:underline">{{ c.ticketKey }}</NuxtLink>
             <span class="truncate text-muted">in the {{ c.projectMode === 'research' ? 'research project' : c.projectMode }} {{ c.projectKey }} · {{ c.status }}</span>
+          </p>
+        </section>
+
+        <!-- The retro findings this ticket fixes, each on its owner's Retros page -->
+        <section v-if="retroFindings.length" class="space-y-1.5 text-sm">
+          <h3 class="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
+            <UIcon name="i-lucide-history" class="size-3.5" />Retro findings · {{ retroFindings.length }}
+          </h3>
+          <p v-for="f in retroFindings" :key="f.id" class="flex items-center gap-2">
+            <UBadge :color="RETRO_STATUS_META[f.status].color" variant="soft" size="sm" class="shrink-0">{{ RETRO_STATUS_META[f.status].label }}</UBadge>
+            <NuxtLink :to="{ path: '/retros', query: { repo: f.owner, finding: f.key } }" class="shrink-0 font-mono text-primary hover:underline" @click="emit('update:open', false)">{{ f.key }}</NuxtLink>
+            <span class="truncate text-muted">{{ f.title }}</span>
           </p>
         </section>
 

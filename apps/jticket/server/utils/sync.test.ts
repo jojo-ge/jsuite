@@ -406,6 +406,15 @@ describe('applySyncSnapshot — wholesale replace and deletion by absence', () =
     expect(res.summary.tickets).toEqual({ added: [], changed: [], deleted: [] })
   })
 
+  it('keeps the retro findings a peer ticket is linked to here: they are never on the wire', () => {
+    const t = theirTicket()
+    const linked = { ...t, projectId: 'proj_local', retroFindings: ['RF-1'] }
+    const res = applySyncSnapshot(applyInput({ tickets: [linked], snapshot: makeSnapshot({ tickets: [t] }) }))
+    expect(res.tickets.find((x) => x.id === t.id)?.retroFindings).toEqual(['RF-1'])
+    expect(res.summary.tickets).toEqual({ added: [], changed: [], deleted: [] })
+    expect(buildSyncExport(exportInput({ tickets: [makeTicket({ retroFindings: ['RF-1'] })] })).snapshot.tickets[0]).not.toHaveProperty('retroFindings')
+  })
+
   it('an unchanged peer ticket is not reported as changed', () => {
     const t = theirTicket()
     const res = applySyncSnapshot(applyInput({

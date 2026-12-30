@@ -23,6 +23,8 @@ export default defineEventHandler(async (event) => {
   // Before any field is written: the loaded store is the live one.
   const badList = ticketListProblem(body)
   if (badList) throw createError({ statusCode: 400, statusMessage: badList })
+  const badLinks = body.retroFindings === undefined ? '' : retroLinksProblem(store, body.retroFindings)
+  if (badLinks) throw createError({ statusCode: 400, statusMessage: badLinks })
 
   // What the ticket was before this write — the findings gate reads whether it is finishing.
   const before = { status: ticket.status, projectId: ticket.projectId }
@@ -118,6 +120,10 @@ export default defineEventHandler(async (event) => {
     // Resolve refs and forbid a ticket blocking itself.
     ticket.blockedBy = resolveTicketRefs(store, body.blockedBy).filter((tid) => tid !== ticket.id)
   }
+
+  // The retro findings this ticket fixes (retroBacklog.ts) — the whole list; one
+  // another ticket lists moves here. Read after projectId: a ticket with no project holds none.
+  if (body.retroFindings !== undefined) setTicketRetroFindings(store, ticket, body.retroFindings, now())
 
   // A research ticket finishes only with findings that pass the sources check
   // (findingsGate, researchTickets.ts) — read after every field above, so a

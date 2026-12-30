@@ -2,7 +2,7 @@
 // One retro backlog finding's standing, as a strip under the finding: its
 // RF key and status, the codebase that must fix it when that isn't the one
 // being looked at (`codebase`), the projects whose retros reported it, the
-// ticket it was filed as, and File as ticket / Dismiss. Used by the Retros
+// ticket that holds it, and File as ticket / Dismiss. Used by the Retros
 // page and a project's Retro tab. See ~/utils/retroBacklog.ts.
 import { RETRO_STATUS_META, type RetroFindingView } from '~/utils/retroBacklog'
 
@@ -28,7 +28,7 @@ const owner = computed(() =>
       <NuxtLink v-else :to="`/projects/${s.projectKey}?tab=retro`" class="font-mono text-muted hover:text-highlighted hover:underline">{{ s.projectKey }}</NuxtLink>
     </template>
     <template v-if="finding.ticketNow">
-      <span class="text-muted">· filed as</span>
+      <span class="text-muted">· ticket</span>
       <NuxtLink :to="`/tickets/${finding.ticketNow.key}`" class="font-mono hover:underline">{{ finding.ticketNow.key }}</NuxtLink>
       <span class="text-muted">on {{ finding.ticketNow.projectKey }} ({{ finding.ticketNow.status.replace('_', ' ') }})</span>
     </template>

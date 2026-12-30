@@ -620,6 +620,8 @@ export function applySyncSnapshot(input: SyncApplyInput): SyncApplyResult {
       // so a peer ticket is a plain one here — written the way the store
       // reads it back, or the next pull calls every ticket changed.
       plannedFor: null,
+      // The retro findings it covers are this machine's own record, linked before it changed hands: kept.
+      ...(existing?.retroFindings ? { retroFindings: existing.retroFindings } : {}),
       createdAt: strOr(t.createdAt, fallbackAt),
       updatedAt: strOr(t.updatedAt, fallbackAt),
     })

@@ -1,7 +1,7 @@
 // The retro backlog, on the store: a retro report's findings matched into it
 // (a sighting on an entry seen before, a new entry otherwise) under the
-// codebase that owns each fix, the lists GET /api/retros answers, File as
-// ticket and Dismiss. The rules — the owner, the fingerprint, the match, the
+// codebase that owns each fix, the lists GET /api/retros answers, a ticket's
+// links to findings, File as ticket and Dismiss. The rules — the owner, the fingerprint, the match, the
 // status — are app/utils/retroBacklog.ts.
 //
 // Explicit imports, no Nitro globals: tests/retroBacklog.test.ts runs these
@@ -28,9 +28,9 @@ import { cleanLabels, isFinishedStatus, newId, nextKey, type Project, type Store
 
 const backlogOf = (store: Store): RetroBacklogFinding[] => (store.retroFindings ??= [])
 
-/** The ticket an entry was filed as, while it still exists. */
+/** The ticket that holds an entry: the one that lists it, while that one is on a project. */
 const ticketOf = (store: Store, entry: RetroBacklogFinding): Ticket | undefined =>
-  entry.ticket ? store.tickets.find((t) => t.id === entry.ticket!.ticketId) : undefined
+  store.tickets.find((t) => t.projectId && t.retroFindings?.includes(entry.key))
 
 function statusOf(store: Store, entry: RetroBacklogFinding, ticket = ticketOf(store, entry)): RetroFindingStatus {
   return retroFindingStatus(entry, ticket ? (isFinishedStatus(ticket.status) ? 'finished' : 'open') : null)
@@ -79,7 +79,7 @@ export interface RecordedSightings {
  * it has. Findings of one report that land on one entry make one sighting,
  * their evidence joined. A rerun of the project's retro then takes the
  * project's sighting off every entry it no longer reports, whichever codebase
- * owns it, and an entry left with none — never filed, never dismissed — goes.
+ * owns it, and an entry left with none — on no ticket's list, never dismissed — goes.
  * A project with no repo keeps no backlog (its retro can't run anyway). The
  * caller has refused a report with an unknown owner (unknownRetroOwner).
  * Mutates `findings` and the store.
@@ -128,7 +128,6 @@ export function recordSightings(store: Store, project: Pick<Project, 'id' | 'key
       detail: f.detail,
       suggestion: f.suggestion,
       sightings: [],
-      ticket: null,
       dismissedAt: null,
       createdAt: ts,
       updatedAt: ts,
@@ -146,7 +145,9 @@ export function recordSightings(store: Store, project: Pick<Project, 'id' | 'key
     entry.sightings = entry.sightings.filter((s) => s.projectId !== project.id)
     entry.updatedAt = ts
   }
-  store.retroFindings = backlog.filter((e) => e.sightings.length || e.ticket || e.dismissedAt)
+  // A list on a ticket with no project keeps its entries too: the key it holds has to keep naming one.
+  const linked = new Set(store.tickets.flatMap((t) => t.retroFindings ?? []))
+  store.retroFindings = backlog.filter((e) => e.sightings.length || linked.has(e.key) || e.dismissedAt)
   return out
 }
 
@@ -211,13 +212,48 @@ export function findRetroFinding(store: Store, ref: unknown): RetroBacklogFindin
   return findByRef(backlogOf(store), ref)
 }
 
+/** GET /api/retros?ticket= — the findings a ticket lists, whatever their status, in the order it lists them. */
+export function ticketRetroFindings(store: Store, ticket: Pick<Ticket, 'retroFindings'>): RetroFindingView[] {
+  return (ticket.retroFindings ?? []).flatMap((key) => findRetroFinding(store, key) ?? []).map((e) => retroFindingView(store, e))
+}
+
+/** Why `refs` can't be a ticket's `retroFindings` ('' = they can): a list of findings (RF-n or id) that all exist. */
+export function retroLinksProblem(store: Store, refs: unknown): string {
+  if (!Array.isArray(refs)) return 'retroFindings must be an array of retro findings (RF-n); [] removes every link'
+  const unknown = refs.filter((r) => !findRetroFinding(store, r))
+  return unknown.length ? `unknown retro finding${unknown.length === 1 ? '' : 's'}: ${unknown.map(String).join(', ')}` : ''
+}
+
+/**
+ * Make `refs` the findings a ticket lists, replacing its list (the caller has
+ * refused what retroLinksProblem names, and saves). A finding another ticket
+ * lists leaves that one. A dismissed finding newly linked to a ticket that
+ * holds it is taken off the dismissed pile: its ticket is where it is decided.
+ */
+export function setTicketRetroFindings(store: Store, ticket: Ticket, refs: readonly unknown[], ts: string): void {
+  const entries = [...new Set(refs.flatMap((r) => findRetroFinding(store, r) ?? []))]
+  const before = ticket.retroFindings ?? []
+  const after = entries.map((e) => e.key)
+  for (const other of store.tickets) {
+    if (other === ticket || !other.retroFindings?.some((k) => after.includes(k))) continue
+    other.retroFindings = other.retroFindings.filter((k) => !after.includes(k))
+    other.updatedAt = ts
+  }
+  ticket.retroFindings = after
+  for (const e of backlogOf(store)) {
+    if (before.includes(e.key) === after.includes(e.key)) continue
+    e.updatedAt = ts
+    if (ticketOf(store, e) === ticket) e.dismissedAt = null
+  }
+}
+
 type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: string }
 
 /**
  * File as ticket: a `task` on the project the operator picked (in the
  * codebase that owns the finding; see retroTicketTargetBlocker), AFK unless
- * `agency: 'hitl'`, labelled `retro:finding`; the entry links it, and a
- * dismissed entry is taken off the dismissed pile. 409 while the entry's
+ * `agency: 'hitl'`, labelled `retro:finding`, that lists the entry
+ * (setTicketRetroFindings). 409 while the entry's
  * ticket is still open, or once it is fixed. The caller saves.
  */
 export function fileRetroTicket(
@@ -236,14 +272,12 @@ export function fileRetroTicket(
   if (projectRepoPath(project) !== entry.owner) return { ok: false, status: 400, error: `${project.key} is in another codebase — ${entry.key} is for ${entry.owner} to fix` }
   const blocked = retroTicketTargetBlocker(project)
   if (blocked) return { ok: false, status: 409, error: blocked }
-  const status = statusOf(store, entry)
-  if (status === 'filed') return { ok: false, status: 409, error: `${entry.key} is already filed as ${entry.ticket!.ticketKey}, still open` }
-  if (status === 'fixed') return { ok: false, status: 409, error: `${entry.key} is fixed — ${entry.ticket!.ticketKey} is finished` }
+  const held = ticketOf(store, entry)
+  if (held && isFinishedStatus(held.status)) return { ok: false, status: 409, error: `${entry.key} is fixed — ${held.key} is finished` }
+  if (held) return { ok: false, status: 409, error: `${entry.key} is already filed as ${held.key}, still open` }
   const draft = retroTicketDraft(entry, { agency: body.agency === 'hitl' ? 'hitl' : 'afk', base })
   const ticket = mintTicket(store, project, { ...draft, labels: cleanLabels(draft.labels) }, ts)
-  entry.ticket = { ticketId: ticket.id, ticketKey: ticket.key, projectId: project.id, at: ts }
-  entry.dismissedAt = null
-  entry.updatedAt = ts
+  setTicketRetroFindings(store, ticket, [entry.id], ts)
   return { ok: true, value: { finding: retroFindingView(store, entry), ticket: { id: ticket.id, key: ticket.key, projectKey: project.key } } }
 }
 
@@ -252,7 +286,8 @@ export function dismissRetroFinding(store: Store, ref: unknown, dismissed: unkno
   const entry = findRetroFinding(store, ref)
   if (!entry) return { ok: false, status: 404, error: 'retro finding not found' }
   if (typeof dismissed !== 'boolean') return { ok: false, status: 400, error: 'send {dismissed: true} to dismiss, {dismissed: false} to restore' }
-  if (dismissed && statusOf(store, entry) === 'filed') return { ok: false, status: 409, error: `${entry.key} is filed as ${entry.ticket!.ticketKey} — close or finish the ticket instead` }
+  const held = ticketOf(store, entry)
+  if (dismissed && held && !isFinishedStatus(held.status)) return { ok: false, status: 409, error: `${entry.key} is filed as ${held.key} — close or finish the ticket instead` }
   entry.dismissedAt = dismissed ? (entry.dismissedAt ?? ts) : null
   entry.updatedAt = ts
   return { ok: true, value: retroFindingView(store, entry) }

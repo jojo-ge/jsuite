@@ -6,12 +6,16 @@
 // The open ones (nobody has acted on them, or their ticket is still open)
 // list first, the most-seen first. File as ticket puts one on a project you
 // pick; finishing that ticket marks it fixed. See ~/utils/retroBacklog.ts.
+//
+// /retros?repo=<path>&finding=RF-n opens on one finding, on the codebase that
+// owns it — where a ticket's window links the findings it fixes.
 import { RETRO_CATEGORY_META, type RetroSeverity } from '~/utils/projectDone'
 import { RETRO_FINDING_STATUSES, RETRO_STATUS_META, isOpenRetroStatus, type RetroFindingStatus, type RetroFindingView } from '~/utils/retroBacklog'
 
 useHead({ title: 'Retros' })
 
-const { selectedPath, current, label } = useCodebase()
+const route = useRoute()
+const { selectedPath, current, codebases, label } = useCodebase()
 const { revision } = useLiveStatus()
 const { loaded, error, busy, refresh, fileTicket, setDismissed } = useRetroBacklog(() => (selectedPath.value ? { repo: selectedPath.value } : null))
 
@@ -30,13 +34,34 @@ const chips = computed(() => [
   ...RETRO_FINDING_STATUSES.filter((s) => s !== 'open').map((s) => ({ value: s, label: RETRO_STATUS_META[s].label, n: counts.value[s] })),
 ])
 
+const expanded = ref<Record<string, boolean>>({})
+
+// ── Arriving on one finding (?repo=&finding=) ──
+const target = computed(() => (typeof route.query.finding === 'string' ? route.query.finding : ''))
+/** The finding already shown: once is enough, or a live refresh would jump back to it and a codebase picked since would be undone. */
+let arrivedAt = ''
+function arrive() {
+  if (!target.value || target.value === arrivedAt) return
+  const repo = route.query.repo
+  if (typeof repo === 'string' && repo !== selectedPath.value && codebases.value.some((c) => c.path === repo)) {
+    selectedPath.value = repo // its findings load next, and land back here
+    return
+  }
+  if (!ready.value) return
+  arrivedAt = target.value
+  const f = all.value.find((x) => x.key === arrivedAt)
+  if (!f) return
+  view.value = isOpenRetroStatus(f.status) ? 'open' : f.status
+  expanded.value[f.id] = true
+  nextTick(() => document.getElementById(f.key)?.scrollIntoView({ block: 'center' }))
+}
+onMounted(() => watch([target, codebases, loaded], arrive, { immediate: true }))
+
 const SEVERITY: Record<RetroSeverity, { label: string; color: 'error' | 'warning' | 'neutral' }> = {
   high: { label: 'High', color: 'error' },
   medium: { label: 'Medium', color: 'warning' },
   low: { label: 'Low', color: 'neutral' },
 }
-
-const expanded = ref<Record<string, boolean>>({})
 
 const filing = ref<RetroFindingView | null>(null)
 const fileOpen = ref(false)
@@ -83,7 +108,7 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
           </div>
 
           <ul v-else class="space-y-3">
-            <li v-for="f in shown" :key="f.id" class="rounded-lg border border-default bg-elevated/30 p-4">
+            <li v-for="f in shown" :id="f.key" :key="f.id" class="rounded-lg border bg-elevated/30 p-4" :class="f.key === target ? 'border-primary' : 'border-default'">
               <div class="flex flex-wrap items-center gap-2">
                 <UBadge :color="SEVERITY[f.severity].color" variant="subtle" size="sm">{{ SEVERITY[f.severity].label }}</UBadge>
                 <UTooltip :text="RETRO_CATEGORY_META[f.category].hint">
