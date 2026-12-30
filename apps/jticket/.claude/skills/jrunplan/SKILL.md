@@ -136,8 +136,8 @@ has one of the four reasons to be a build of its own:
 | --- | --- | --- |
 | `depends` | it is another capability that needs the first one's code | goes straight on |
 | `improvement` | it makes better something the first build already delivers whole | goes straight on |
-| `verify` | production must verify the first build before this one builds on it — migrating existing data, yes; adding a column, no | stops until the human continues |
-| `risk` | the first build is one step of a high-risk change, checked before the next | stops until the human continues |
+| `verify` | production must verify the first build before this one goes live — migrating existing data, yes; adding a column, no | builds it, and holds its release until the human says it is checked |
+| `risk` | the first build is one step of a high-risk change, checked before the next | builds it, and holds its release until the human says it is checked |
 
 Small things fold in: a column, a prefactor, a helper and docs stay with the
 capability they serve. **Risk is the human's call, never yours** — a `risk`
@@ -211,7 +211,11 @@ its first build, so every HITL ticket left stays HITL and follows §4's rule
 for those: left out and named in your closing line, unless it blocks AFK work.
 The plan has no gate.
 
-Done when the project holds exactly one capability's work.
+A **contract** or a **convergence** build is whole as it is, though neither
+stands alone: propose no split of one
+([contracts.md](../to-jticket/reference/contracts.md)).
+
+Done when the project holds exactly one capability's work, or is one of those two.
 
 ## 4. Shape the steps
 
@@ -337,7 +341,10 @@ Done when the project holds exactly one capability's work.
 
   **Ask a HITL ticket's word answers during the build**, following
   [word-answers.md](reference/word-answers.md): which tickets words can
-  settle, how to ask, and what to write on the ticket. An answered ticket is
+  settle, how to ask, and what to write on the ticket. A ticket labelled
+  `contract:approval` or `release:check` is never asked here and stays out of
+  the plan: the graph's run asks for the one when the contract is built, and
+  the other holds only the release. An answered ticket is
   AFK: weigh it and predict it (§2) and place it like any other.
 
   **Leave a ticket that stays HITL out of the plan, and name it in your

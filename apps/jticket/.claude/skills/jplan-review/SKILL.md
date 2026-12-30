@@ -21,7 +21,9 @@ right when it is one capability that stands alone — one sentence with no
 "and" says what it does, one walkthrough shows it — and every cut between two
 builds has a named reason: `depends`, `improvement`, `verify` (production
 must verify the earlier build first) or `risk` (a step of a high-risk
-change). Line count never makes a build wrong.
+change). Line count never makes a build wrong. A **contract** build and a
+**convergence** build are the two that need not stand alone: read
+[contracts.md](../to-jticket/reference/contracts.md) when the graph has one.
 
 You review; you change nothing. The plan, its tickets and docs are the
 human's: read them only. The checkout you are in is the codebase's main
@@ -95,7 +97,11 @@ holds.
   (`jt get /api/projects/$P/register | jq -r .markdown`) does not bear out.
   Raise it as a question for the human, never as your own ruling on what is
   risky.
-- A join: a build with two upstream builds. A graph's run never starts one.
+- A build after several others whose lanes share no contract and no other build:
+  it has no base to be cut from, so a graph's run never starts it.
+- Builds in one line that only share a seam and could run side by side behind
+  a contract; a contract that leaves a seam, an owner or a stub's ticket
+  unnamed; two lanes that change the same file.
 - Needs code from a build it does not come after: a draft blocked by, or
   silently assuming, work of a build that is not upstream of it in the graph.
 

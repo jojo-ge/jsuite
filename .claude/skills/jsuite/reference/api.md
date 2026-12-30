@@ -202,7 +202,8 @@ case), a member project's key, or an old `G-PROJ-n`.
 - `PUT /api/graphs/:id {nodes, edges}` — the whole shape, saved as sent (a node
   without a known id is new; entered records are kept) → `{graph, problems:
   [{nodeId, message}]}`: a cycle, a project in two nodes or graphs, a `stackOn`
-  that isn't a direct upstream build. **No new review or plan-review node**:
+  that isn't a direct upstream build, a build whose several upstream builds
+  share no build to be cut from. **No new review or plan-review node**:
   a save that adds one — a new node of mode `prreview` or `planreview`, or a
   proposed one given a project — is a 400 with nothing stored, whichever
   route made it (PUT, create, add a node, the ticket-plan graph, a run-plan
@@ -215,19 +216,23 @@ case), a member project's key, or an old `G-PROJ-n`.
   `after` edges: `reason` one of `depends`, `improvement`, `verify`, `risk`
   (anything else is a 400).
 - **Edges** are `{from, to, reason, why}`. `reason` (`''` = not said) is why
-  the later build is cut from the earlier one; `verify` and `risk` are where a
-  graph's run stops. A `PUT` edge sent without `reason`/`why` keeps the ones
-  it has. A build with two upstream builds (a join) is a `problems` entry.
+  the later build is cut from the earlier one; `verify` and `risk` hold the
+  later build's release, never the build. A `PUT` edge sent without `reason`/`why` keeps the ones
+  it has. A build node's `role` is read off the graph: `contract` (it holds a
+  `contract:approval` ticket), `lane`, `convergence` or `build`.
 - **Graph runs** — `GET /api/graphs/:id/run` → `{graph, on, run, nodes,
   summary: {total, shipped, running, needsYou, complete}, plannedStops,
-  blocked, slotVar, forks, questions}` (`questions` = `{tickets, text, held, agent}`: the
+  contracts, releases, blocked, slotVar, forks, questions}` (`contracts` =
+  `[{nodeId, name, title, tickets}]` still to approve; `releases` = the pull
+  requests in merge order, `[{nodeId, name, carries, after, holds}]`; `questions` = `{tickets, text, held, agent}`: the
   open HITL tickets a start asks about, and, while the run asks, where that
   is); each node `{nodeId, projectKey, title, state, why, stops,
   step, action: 'continue' | 'retry' | null, needsYou, mergeDown}` with `state`
   one of `shipped`, `running`, `starting`, `waiting`, `stopped`, `held`,
-  `unshipped`, `queued` (two builds are running, or no slot is free yet: it
-  starts by itself). `stops` is `[{kind, detail}]`, `kind` one of `verify`,
-  `risk`, `upstream-unshipped`, `upstream-open` (an AFK ticket left open),
+  `unshipped`, `queued` (four builds are running, or no slot is free yet: it
+  starts by itself), and `approve: {projectKey, tickets}` while it waits for a
+  contract to be approved. `stops` is `[{kind, detail}]`, `kind` one of
+  `upstream-unshipped`, `upstream-open` (an AFK ticket left open),
   `hitl` (a HITL ticket left open that later AFK work is blocked by);
   `plannedStops` is `[{nodeId, name, reason, why}]`, the
   ones known before the run starts (`reason` one of those kinds but `upstream-unshipped`). `POST /api/graphs/:id/run` takes one of: `{planner?:
@@ -236,6 +241,8 @@ case), a member project's key, or an old `G-PROJ-n`.
   `{stop: true}`, `{continue: nodeId, slot?}` (409 unless that build is
   `stopped`), `{retry: nodeId, slot?}` (a hold, a build that ended without a
   push),
+  `{checked: nodeId}` (the `verify` and `risk` cuts into that build are
+  checked: they hold its release no more; works with the run off),
   `{mergeDown: nodeId}` (every build below takes it in, is gated in full and
   pushed once green; works with the run off). Any other field is a 400.
   A slot is named by value, environment id or name; an unknown or reserved one

@@ -166,6 +166,7 @@ export function reviewerPrompt(review: Review, n: number, priorDocs: string[] = 
       ? [
           'Stay in scope: judge the diff against what it set out to do (its tickets, the slice report, the commit messages) — defects in that work, and anything that breaks the build, the tests or existing behaviour, are in scope; ' +
             'pre-existing debt, unrelated refactors, style you would have chosen differently and nice-to-haves are not. Mark every finding `scope: in` or `scope: out`; out-of-scope findings are filed into the standing Pre-deploy or Post-deploy project of this codebase, never fixed in this run.',
+          'Code marked CONTRACT-STUB with a ticket key in brackets is unfinished on purpose: that ticket replaces it. It is a finding only when that ticket is finished or does not exist.',
         ]
       : []),
   ].join(' ')

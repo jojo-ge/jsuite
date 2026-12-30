@@ -106,8 +106,8 @@ recorded with its reason on the edge into the later build (§4):
 | --- | --- | --- |
 | `depends` | it is another capability that needs the earlier one's code | goes straight on |
 | `improvement` | it makes better something the earlier build already delivers whole | goes straight on |
-| `verify` | production must verify the earlier build before this one builds on it — migrating existing data, yes; adding a column, no | **stops** until the human continues |
-| `risk` | the earlier build is one step of a high-risk change, checked before the next | **stops** until the human continues |
+| `verify` | production must verify the earlier build before this one goes live — migrating existing data, yes; adding a column, no | builds it, and **holds its release** until the human says it is checked |
+| `risk` | the earlier build is one step of a high-risk change, checked before the next | builds it, and **holds its release** until the human says it is checked |
 
 **Never cut** for line count or file count, for a feature flag, or because a
 cut would be "safe to ship". A large capability stays one build.
@@ -135,9 +135,17 @@ say so in §7.
 
 - **Stack** a build on the one it is cut from: it comes after that build in
   the graph and its branch is cut from that build's. Builds that don't need
-  each other's code come off the plan side by side — a fork. **No joins**: a
-  build stacks on exactly one upstream build; work that needs two belongs
-  after both in one line.
+  each other's code come off the plan side by side — a fork.
+- **Run side by side what only shares a seam.** Read
+  [contracts.md](../to-jticket/reference/contracts.md), then ask of every
+  `depends` cut: does the later build need the earlier one's finished code, or
+  only to know what it looks like? Where two or more builds need only the
+  second, put a **contract** build before them, make them **lanes**, and end
+  them in a **convergence** build. These two are the exceptions to one build
+  per capability: neither stands alone, and their notes say which lanes they
+  serve. The graph runs up to four builds at once. A build after several
+  others is always a convergence: its lanes come from one contract, or from
+  another build they share.
 - **No Review or Plan review nodes.** A build reviews its own work inside
   its run, so a Review node after it would review it twice; the graph
   refuses one (400). Where a build deserves more review than its run gives,
@@ -146,7 +154,7 @@ say so in §7.
 Every node's `note` is what the human reads beside the drafts. For a build:
 
 ```markdown
-**Capability:** <what this build lets someone do — one sentence, no "and">
+**Capability:** <what this build lets someone do — one sentence, no "and"; for a contract or a convergence: which, and the lanes it serves>
 **Walkthrough:** <how you would show it working>
 **Folds in:** <the small things carried along, or "nothing">
 **Stacks on:** <upstream build's title> | the default branch
@@ -176,8 +184,8 @@ B2=$(jq -n --arg note "$B2_NOTE" --arg b "$B1" '{mode:"standard", title:"Move ex
 `cut` is why this build is its own, recorded on its `after` edges: `reason`
 one of `depends`, `improvement`, `verify`, `risk` (anything else is a 400) and
 a `why` of a few words. A first build after the plan needs none. A `verify`
-or `risk` cut is where the graph's run will stop for the human — its `why` is
-what they read there, so say what to verify or what the risk is.
+or `risk` cut holds the later build's pull request until the human has checked
+— its `why` is what they read there, so say what to verify or what the risk is.
 
 Edges carry work from one node to the next and decide what each briefing
 shows:
@@ -189,7 +197,9 @@ shows:
   node id in `after`). A build already in the graph that no open decision
   touches stays where it is;
 - a stacked build comes after the build it stacks on (stacking needs that
-  direct edge).
+  direct edge);
+- a lane comes after its contract, and a convergence after every one of its
+  lanes: `after: [$LANE_A, $LANE_B]`.
 
 Every node is `mode: "standard"` (a build): a `prreview` or `planreview` node
 is refused. Leave `stackOn` unset: it is the human's choice at Move on.
@@ -217,6 +227,12 @@ criterion needs the operator's hands, secrets or eyes, and have the ticket name
 that criterion and say which of the three it needs. Every other walkthrough is
 `afk`, a `verification` ticket included, and its description says that the
 resolution holds the proof of each criterion. One walkthrough is one ticket.
+
+**A contract build** holds the contract ticket and its approval
+(`["hitl", "contract:approval"]`); **a convergence** holds what is left once
+its lanes are merged. What goes in each:
+[contracts.md](../to-jticket/reference/contracts.md). No lane's draft is
+blocked by the approval: the run holds the lanes itself.
 
 **The plan's last build ticket marks its ADRs built.** After Approve
 jTicket commits an ADR per decision doc, and nothing later changes its status. So the last ticket
@@ -277,12 +293,13 @@ jt put /api/graphs/$G @shape.json | jq .problems
 ## 7. Report back — last
 
 ```bash
-jt post /api/projects/$P/ticket-plan/built '{"summary": "<one line: N builds (the capabilities), what stacks on what and why each is cut, where a run will stop; left out: TICK-n Figure out: … (still open), …>"}'
+jt post /api/projects/$P/ticket-plan/built '{"summary": "<one line: N builds (the capabilities), what runs side by side behind which contract, why each is cut, which releases a check holds; left out: TICK-n Figure out: … (still open), …>"}'
 ```
 
 The summary names **every Figure-out still open** by key and title as work
 left out (or says `left out: nothing`). This unlocks the tab. Then reply with
 a few lines — each build with its capability, what stacks on what and the
-reason for each cut, the cuts a run will stop on, what you recorded in the
+reason for each cut, the contracts the human will approve, the releases a
+check holds, what you recorded in the
 register, any build whose note asks for extra review, and the Figure-outs
 left out — and stop. The build projects, Approve and every Move on are the human's.
