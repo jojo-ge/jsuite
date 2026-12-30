@@ -7,8 +7,8 @@
 // operator prunes them and presses Run research again, or dismisses the note.
 // Everything reads project.auto (the run is auto mode with `queue: 'research'`),
 // which the server keeps current; nothing here advances the run.
-import type { Project, Ticket } from '~/composables/useTracker'
-import { localStamp } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
+import { localStamp } from '~/utils/tracker'
 import { STALL_NUDGE_MS } from '~/utils/autoLoop'
 import { elapsed } from '~/utils/projectRuns'
 import { lastResearchRun, researchRunEndText, researchRunSummary, researchRunView, researchStandingStillText } from '~/utils/researchRun'

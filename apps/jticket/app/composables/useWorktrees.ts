@@ -11,7 +11,7 @@
 // the agents write back arrives over the live stream — watch
 // useLiveStatus().revision to refetch.
 import type { Codebase } from '~/composables/useCodebase'
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 
 export function useWorktrees() {
   const toast = useToast()

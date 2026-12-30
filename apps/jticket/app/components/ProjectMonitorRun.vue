@@ -6,7 +6,7 @@
 // run triaged it as, which is what **Move to build** picks by (it files the
 // findings at a level and up as work on a new build project; MonitorPromoteModal).
 // While the run is out, this is where it is cancelled. See ~/utils/monitors.ts.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { MONITOR_PRIORITIES, PRIORITY_META, RUN_STATUS_META, SEVERITY_META, findingPriority, runAgo } from '~/utils/monitors'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()

@@ -309,6 +309,18 @@ describe('a graph run and its slots', () => {
     expect(proj('c')).toMatchObject({ vars: { slot_environment: '1' }, auto: { enabled: true } })
   })
 
+  it('flags a build whose own run waits for a slot only once that needs the operator', async () => {
+    seed()
+    await start({ slot: '1' })
+    const wait = (stuck: boolean) => {
+      const store = storeMod.loadStore()
+      Object.assign(store.projects.find((p) => p.id === 'p-a')!.auto!, { paused: { reason: 'waiting-slot', detail: 'Waiting for the slot', at: 't' }, slotGate: { connect: null, stuck } })
+      return graphRun.graphRunView(store, store.graphs[0]!).nodes.find((n) => n.nodeId === 'a')
+    }
+    expect(wait(false)).toMatchObject({ state: 'running', needsYou: false, why: 'Waiting for the slot' })
+    expect(wait(true)).toMatchObject({ state: 'running', needsYou: true, why: 'Waiting for the slot' })
+  })
+
   it('leaves a slot with uncommitted changes alone, goes to another and says so', async () => {
     seed()
     fleet = [env('1', { dirty: 1 }), env('2')]

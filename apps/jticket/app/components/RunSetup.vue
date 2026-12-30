@@ -26,7 +26,7 @@
 // from there on are checked — Start from the top is the other button. The Build
 // button hands the whole job to one Fable 5.2 session (`/jrunplan`): while
 // it works (project.runPlanBuild) the tab is read-only too.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import type { GraphTicketInfo } from '~/utils/runPlanGraph'
 import {
   ARCH_DEFAULT,

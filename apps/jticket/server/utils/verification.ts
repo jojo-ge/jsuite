@@ -39,7 +39,7 @@
 // Rules are data (regex sources), so a codebase can add its own in Codebase
 // settings; the defaults cover the usual runners. Everything here is a
 // heuristic over command text — reported as such, never as fact.
-import { RESULT_GAP, type TranscriptToolCall } from './transcripts'
+import type { TranscriptToolCall } from './transcripts'
 import { gateCausesOf, type GateCause } from '../../app/utils/gateCauses'
 import { INTERPRETERS, OPENS_FUNCTION, OPENS_GROUP, REDIRECT, commandInvocations, filesWritten, invocationsOf, peelSegment, shellSegments, shellString, shellWords, splitShell, unquote, type Invocation, type ShellPart } from './shellLine'
 import type { VerificationCategory, VerificationRule } from './verificationRules'
@@ -96,6 +96,8 @@ export const DEFAULT_VERIFICATION_RULES: VerificationRule[] = [
   { id: 'vitest-e2e-config', category: 'e2e', pattern: String.raw`\bvitest\b.*\s-c\s+\S*e2e` },
   { id: 'bin-e2e', category: 'e2e', pattern: String.raw`(^|[\s/])bin/(test[-_])?e2e\b` },
   { id: 'tnt-sweep', category: 'guards', pattern: String.raw`(^|[\s/])tnt\s+verification-sweep\b` },
+  // Its --dry-run checks nothing.
+  { id: 'jsuite-verify', category: 'guards', pattern: String.raw`(^|[\s/])jsuite\s+verify\b(?!.*\s--dry-run\b)` },
   { id: 'guards', category: 'guards', pattern: String.raw`(^|[\s/])bin/check(\.ts|\.js|\.mjs)?\b|\bpnpm\s+(run\s+)?check\b|\bnpm\s+run\s+check\b` },
   { id: 'typecheck', category: 'typecheck', pattern: String.raw`\b(vue-)?tsc\b|\bnuxi\s+typecheck\b|\btypecheck\b|\bmypy\b|\bpyright\b` },
   { id: 'lint', category: 'lint', pattern: String.raw`\beslint\b|\bbiome\s+(check|lint)\b|\bruff\s+(check|format)\b|\bprettier\b.*--check|\boxlint\b|\bgolangci-lint\b|\bclippy\b|\bpnpm\s+(run\s+)?lint\b|\bnpm\s+run\s+lint\b|(^|[\s/])bin/lint([-_][\w-]+)?\b` },
@@ -112,6 +114,8 @@ export const DEFAULT_VERIFICATION_RULES: VerificationRule[] = [
 
 const FILTER_FLAGS = /(^|\s)(-t|-g|-k|--testNamePattern|--grep|--changed|--related|--only|--filter|--spec|--file|--light)(\s|=|$)/
 const PATH_ARG = /(^|\s)(\.\/|\/)?[\w@./-]+\.(test|spec)\.[cm]?[jt]sx?(\s|$)|(^|\s)(\.\/)?[\w./-]*(tests?|__tests__|spec)\/[\w./-]+(\s|$)|(^|\s)(\.\/)?[\w./-]*test_[\w]+\.py(\s|$)/
+/** What a gate counts a branch's changes from (`jsuite verify --base proj/PROJ-7-x`): a ref with slashes, not a path it runs on. */
+const BASE_REF = /\s--base(\s+|=)\S+/g
 /**
  * Whether a command names what it runs on: a positional path after the verb
  * (`bin/test-fe.ts layers/ui/components/`, `pnpm vitest run src/cart/`) or a
@@ -240,7 +244,7 @@ function launchOf(call: TranscriptToolCall, compiled: CompiledRule[]): Launch | 
   if (runs.length > 1) shareTime(launch, call.durationMs)
   // …and takes from the output and the exit what is shown to be its own.
   const code = call.background ? (call.exitCode ?? null) : CALL_TIMED_OUT.test(call.resultText) ? 'cut' : !call.resultAt ? null : call.isError ? Number(CALL_EXIT.exec(call.resultText)?.[1] ?? 1) : 0
-  readOutcomes(launch, call.resultText.replace(CALL_EXIT, ''), code, printedBy(parts, gates, files))
+  readOutcomes(launch, { ...outputOf(call), text: call.resultText.replace(CALL_EXIT, '') }, code, printedBy(parts, gates, files))
   return launch
 }
 
@@ -262,6 +266,7 @@ function setSpan(runs: VerificationRun[], wallMs: number | null) {
 /** A gate's run as its command tells it: what came of it is for `readOutcomes` to say. */
 function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule, ran: Invocation): VerificationRun {
   const runner = runnerFromCommand(ran.text) || runnerFromCommand(ran.script)
+  const target = ran.text.replace(BASE_REF, '')
   return {
     toolUseId: call.id,
     at: call.at,
@@ -269,7 +274,7 @@ function runOf(call: TranscriptToolCall, command: string, rule: VerificationRule
     category: rule.category,
     rule: rule.id,
     runner,
-    scope: FILTER_FLAGS.test(ran.text) || PATH_ARG.test(ran.text) || namesTarget(ran.text) ? 'filtered' : 'whole',
+    scope: FILTER_FLAGS.test(target) || PATH_ARG.test(target) || namesTarget(target) ? 'filtered' : 'whole',
     // The segment that ran it, not the cd/env/heredoc chain around it.
     command: focusCommand(ran.segment, runner) || command.slice(0, 300),
     passed: null,
@@ -450,6 +455,13 @@ const PRINTED_BY: Record<'tests' | 'lint' | 'types', VerificationCategory[]> = {
 }
 const CAUSE_OF = { 'test-file': 'tests', 'lint-rule': 'lint', 'type-error': 'types' } as const
 
+/** What a call printed, and whether the middle of it was left out. */
+interface Output {
+  text: string
+  truncated: boolean
+}
+const outputOf = (call: TranscriptToolCall): Output => ({ text: call.resultText, truncated: !!call.truncated })
+
 /**
  * Fill in what some output shows of a line's runs: the exits it echoes
  * (`echo "unit $?"`), the line's own exit where that is a gate's (`code`;
@@ -460,9 +472,14 @@ const CAUSE_OF = { 'test-file': 'tests', 'lint-rule': 'lint', 'type-error': 'typ
  * loop's: what that one echoes is not the gate's. A run none of it speaks for
  * keeps `passed: null`.
  */
-function readOutcomes(launch: Launch, output: string, code: number | 'cut' | null, printed: number[], readBy: ShellPart[] = []) {
+function readOutcomes(launch: Launch, output: Output, code: number | 'cut' | null, printed: number[], readBy: ShellPart[] = []) {
   const { parts, gates, runs, exits } = launch
   const settle = (exit: Exit, status: number) => {
+    if (exit.gates.length === 1 && refused(runs[exit.gates[0]!]!, status)) {
+      // Known, and no result: a later command's exit is not taken for it.
+      exits.add(runs[exit.gates[0]!]!)
+      return
+    }
     if (status === 0) {
       for (const run of exit.gates.map((g) => runs[g]!)) {
         if (!exits.has(run)) run.passed = true
@@ -478,12 +495,11 @@ function readOutcomes(launch: Launch, output: string, code: number | 'cut' | nul
   const { echoed, last } = traceExits(parts, gates)
   const sideBySide = parts.some((p) => p.then === '&')
   const repeats = mayRepeat(parts)
-  const gap = output.includes(RESULT_GAP)
   const foreign = new Set(traceExits(readBy, []).echoed.map((e) => e.pattern))
   for (const pattern of new Set(echoed.map((e) => e.pattern))) {
     if (foreign.has(pattern)) continue
     const echoes = echoed.filter((e) => e.pattern === pattern)
-    const shown = [...output.matchAll(new RegExp(`^${pattern}[ \\t]*$`, 'gm'))]
+    const shown = [...output.text.matchAll(new RegExp(`^${pattern}[ \\t]*$`, 'gm'))]
     // One echo in a loop prints a line each time round. Otherwise, with a line more or less, or jobs that say the same, they can't be told apart.
     const loop = repeats && echoes.length === 1 && /[A-Za-z]/.test(pattern.replace(/\\[td]/g, ''))
     if (!loop && (shown.length !== echoes.length || (sideBySide && echoes.length > 1))) continue
@@ -491,7 +507,7 @@ function readOutcomes(launch: Launch, output: string, code: number | 'cut' | nul
       (loop ? echoes[0]! : echoes[i]!).exits.forEach((exit, n) => {
         const status = parseInt(line[n + 1]!, 10)
         // A round that failed may be in the part left out.
-        if (status || !loop || !gap) settle(exit, status)
+        if (status || !loop || !output.truncated) settle(exit, status)
       }),
     )
   }
@@ -506,35 +522,40 @@ function readOutcomes(launch: Launch, output: string, code: number | 'cut' | nul
   if (runs.length === 1) {
     if (printed.length) readOwnOutput(launch, runs[0]!, output)
   } else {
-    const summaries = runnerSummaries(output)
+    const summaries = runnerSummaries(output.text)
     for (const [kind, categories] of Object.entries(PRINTED_BY)) {
       const found = summaries.filter((x) => x.kind === kind)
       const printers = printed.map((i) => runs[i]!).filter((r) => categories.includes(r.category))
       // A check may run several suites, or none: with another gate's beside it, its summaries can't be told from that one's.
       if (found.length !== printers.length || (new Set(printers).size > 1 && printers.some((r) => r.category === 'guards'))) continue
-      printers.forEach((run, i) => takeSummary(run, found[i]!.summary, exits.has(run), gap))
+      printers.forEach((run, i) => takeSummary(run, found[i]!.summary, exits.has(run), output.truncated))
     }
   }
-  takeCauses(runs, output)
+  takeCauses(runs, output.text)
 }
 
 /** Whether a line may run a command more than once: in a loop, or a function. */
 const mayRepeat = (parts: ShellPart[]) => parts.some((p) => /^(?:for|while|until)\s|^[\w-]+\s*\(\)/.test(p.text))
 
+/** jSuite's gate exits 2 when it refused to run — the main checkout, a stale install, a spec that isn't there: nothing was checked, so neither green nor red. */
+const refused = (run: VerificationRun, status: number) => run.rule === 'jsuite-verify' && status === 2
+
 /** Fill in what an output that is one gate's alone says of it: the exit its log ends on (`[exit 1]`), and its summaries. */
-function readOwnOutput({ parts, exits }: Launch, run: VerificationRun, output: string) {
-  const marked = [...output.matchAll(/\[exit (\d+)\]/g)].at(-1)
-  if (marked && !exits.has(run)) {
-    run.passed = marked[1] === '0'
+function readOwnOutput({ parts, exits }: Launch, run: VerificationRun, { text, truncated }: Output) {
+  const marked = [...text.matchAll(/\[exit (\d+)\]/g)].at(-1)
+  // jSuite's gate ends on its own verdict over every step: the summary of one suite in it says nothing of the rest.
+  const verdict = run.rule === 'jsuite-verify' ? [...text.matchAll(/^(GREEN: \d+ of \d+ steps|RED: \S.*)$/gm)].at(-1) : undefined
+  if ((marked || verdict) && !exits.has(run) && !(marked && refused(run, Number(marked[1])))) {
+    run.passed = marked ? marked[1] === '0' : verdict![1]!.startsWith('GREEN')
     exits.add(run)
   }
   // A check prints one for each suite it runs, and one red is enough.
-  const all = runnerSummaries(output).filter((x) => PRINTED_BY[x.kind].includes(run.category))
+  const all = runnerSummaries(text).filter((x) => PRINTED_BY[x.kind].includes(run.category))
   // Two Tests lines from a gate that ran once: one may be another log's (`…; grep "Tests " base.log`).
   const own = all.filter((x) => x.lone).length > 1 && !mayRepeat(parts) ? all.filter((x) => !x.lone) : all
   const shown = own.find((x) => x.summary.failed) ?? own.find((x) => x.kind === 'tests') ?? own[0]
-  if (shown) takeSummary(run, shown.summary, exits.has(run), output.includes(RESULT_GAP))
-  if (run.passed === false && saysTimedOut(output)) run.timedOut = true
+  if (shown) takeSummary(run, shown.summary, exits.has(run), truncated)
+  if (run.passed === false && saysTimedOut(text)) run.timedOut = true
 }
 
 /** Give what an output says failed to the one red gate that can have printed it. */
@@ -696,9 +717,9 @@ export function verificationRunsOf(calls: TranscriptToolCall[], compiled = compi
       const loop = splitShell(command)
       // The call's own output holds what its line printed; otherwise it is the logs the loop's line reads. A line's only gate wrote whatever the loop shows of it.
       const printed = !several ? [0] : polled && files.includes(polled.task) ? printedBy(launch.parts, launch.gates, launch.files) : printedBy(loop, [], launch.files)
-      readOutcomes(launch, call.resultText, null, printed, loop)
+      readOutcomes(launch, outputOf(call), null, printed, loop)
       if (several && read.length === 1 && target.passed === null) {
-        readOwnOutput(launch, target, call.resultText)
+        readOwnOutput(launch, target, outputOf(call))
         takeCauses(launch.runs, call.resultText)
       }
       folded.add(call.id)
@@ -708,7 +729,7 @@ export function verificationRunsOf(calls: TranscriptToolCall[], compiled = compi
       run.waitedMs = call.durationMs ?? 0
       const launch: Launch = { call, parts: [], gates: [], files: [], runs: [run], exits: new Set() }
       // The loop's exit, and its timeout, are its own.
-      readOutcomes(launch, call.resultText, null, [0])
+      readOutcomes(launch, outputOf(call), null, [0])
       runs.push(run)
       launches.push({ launch, task: '' })
       folded.add(call.id)
@@ -837,6 +858,7 @@ function runnerFromCommand(verb: string): string {
   const m = /\b(vitest|jest|pytest|playwright|cypress|eslint|biome|ruff|prettier|tsc|vue-tsc|mypy|pyright|cargo|go)\b/.exec(verb)
   if (m) return m[1]!
   if (/(?:^|[\s/])tnt\s+verification-sweep\b/.test(verb)) return 'tnt verification-sweep'
+  if (/(?:^|[\s/])jsuite\s+verify\b/.test(verb)) return 'jsuite verify'
   // A codebase's own script is its own runner: bin/check, bin/test-fe.
   const script = /(?:^|[\s/])(bin\/(?:check|(?:test[-_])?e2e|test(?:[-_][\w-]+)?))\b/.exec(verb)
   return script ? script[1]! : ''

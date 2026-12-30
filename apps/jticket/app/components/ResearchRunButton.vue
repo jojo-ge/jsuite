@@ -2,7 +2,7 @@
 // A research project's one button: Run research. It takes every ticket open
 // right now and works through them, a few sessions at once (~/utils/researchRun.ts).
 // While a run is on it is a badge — the strip below the header has Stop.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { RESEARCH_SESSIONS_MAX, researchRunBlocker, researchRunConfirm, researchRunPick } from '~/utils/researchRun'
 import { projectTypeNoun } from '~/utils/projectType'
 

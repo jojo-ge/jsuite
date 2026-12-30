@@ -27,30 +27,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { companionsOf } from './lib/companion-specs.mjs'
+import { APP, OWNERSHIP, RELAY, SPEC_RUNNERS, STUB_TEST_PATHS } from './lib/verify-lists.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const APP = 'apps/jticket'
-const RELAY = 'packages/relay'
-const OWNERSHIP = 'server/utils/ownership.test.ts' // a node:test file, which vitest leaves out
 const USAGE = 'usage: jsuite verify [--light [spec…] | --only <step,…>] [--base <ref>] [--dry-run]'
-
-/** The changes that call for the stub test: CLAUDE.md, "The stub test is not part of `pnpm test`". */
-const STUB_TEST_PATHS = [
-  'stub/',
-  'bin/stub.mjs',
-  'bin/lib/stub.',
-  'bin/stub-nuxt-ui/',
-  `${APP}/tests/stub/`,
-  `${APP}/vitest.stub.config.ts`,
-  `${APP}/app/utils/fleet.ts`,
-  `${APP}/app/utils/fleetLocks.ts`,
-  `${APP}/app/utils/fleetSlots.ts`,
-  `${APP}/server/utils/fleet.ts`,
-  `${APP}/server/utils/worktrees.ts`,
-]
-
-/** The servers the e2e steps start must reach neither the live herdr sessions nor the person's notifications. */
-const CUT_OFF = { JTICKET_HERDR_BRIDGE: 'off', JTICKET_NOTIFY: 'off' }
 
 class Refusal extends Error {}
 
@@ -94,10 +74,18 @@ function branchChanges(asked) {
 }
 
 // A step's name is its one id: the RED line prints it and --only takes it, so no spaces or commas.
-const step = (name, dir, commands, more = {}) => ({ name, dir, commands, env: {}, notes: [], ...more })
-// `nuxt prepare` first: a .nuxt made before the branch's last auto-imported file would judge the branch by old types.
+const step = (name, dir, commands, more = {}) => ({ name, dir, commands, notes: [], ...more })
 const typecheck = () =>
-  step('typecheck', APP, [['pnpm', 'exec', 'nuxt', 'prepare'], ['pnpm', 'typecheck']], { notes: ['the types of the app, the server and the specs: running the specs checks none of them'] })
+  step('typecheck', APP, [['pnpm', 'typecheck']], { notes: ['the types of the app, the server and the specs: running the specs checks none of them'] })
+/**
+ * The steps, `nuxt prepare` run once before the first that reads `.nuxt`: a
+ * unit spec reads its tsconfigs, and one made before the branch's last
+ * auto-imported file would judge the branch by old types.
+ */
+const prepared = (steps) => {
+  const first = steps.find((s) => ['unit', 'specs', 'typecheck'].includes(s.name))
+  return steps.map((s) => (s === first ? { ...s, commands: [['pnpm', 'exec', 'nuxt', 'prepare'], ...s.commands] } : s))
+}
 const stubTestFile = (files) =>
   existsSync(path.join(ROOT, 'stub')) ? files.find((f) => STUB_TEST_PATHS.some((p) => f.startsWith(p))) : undefined
 
@@ -110,8 +98,8 @@ function allSteps(files, calledBy) {
     typecheck(),
     step('relay', RELAY, [['pnpm', 'test']], { notes: ["a package of its own, which jTicket's suite leaves out"] }),
     step('ownership', APP, [['node', '--test', OWNERSHIP]], { notes: ["a node:test file, which jTicket's suite leaves out"] }),
-    step('e2e', APP, [['pnpm', 'test:e2e']], { env: CUT_OFF, notes: ['real servers, from a fresh build'] }),
-    step('e2e-bundle-media', APP, [['pnpm', 'test:e2e:bundle-media']], { env: CUT_OFF, notes: ["a project's media through export and import, on real servers"] }),
+    step('e2e', APP, [['pnpm', 'test:e2e']], { notes: ['real servers, from a fresh build'] }),
+    step('e2e-bundle-media', APP, [['pnpm', 'test:e2e:bundle-media']], { notes: ["a project's media through export and import, on real servers"] }),
     step('stub-test', '.', [['./jsuite', 'stub', 'test']], { notes: [`${calledBy ? `${calledBy} changed` : 'named'}: a made app must still pass its own gate`] }),
   ]
 }
@@ -135,16 +123,6 @@ function onlyPlan({ files }, named) {
   return { steps: steps.filter((s) => wanted.has(s.name)), hints: ['a narrowed run, never the full gate: that is `./jsuite verify` alone.'] }
 }
 
-/**
- * Who runs a single spec, by its path from the root. A spec none of these
- * takes is refused: vitest says nothing about a named file its config leaves out.
- */
-const SPEC_RUNNERS = [
-  { name: 'ownership', dir: APP, takes: (f) => f === OWNERSHIP, command: ['node', '--test'] },
-  { name: 'e2e-specs', dir: APP, takes: (f) => /^test\/.*\.e2e\.test\.ts$/.test(f), command: ['pnpm', 'exec', 'vitest', 'run', '-c', 'vitest.e2e.config.ts'], env: CUT_OFF },
-  { name: 'specs', dir: APP, takes: (f) => /^(tests|test|server)\/.*(?<!\.stub)\.test\.ts$/.test(f), command: ['pnpm', 'exec', 'vitest', 'run'] },
-  { name: 'relay-specs', dir: RELAY, takes: (f) => /^test\/.*\.test\.mjs$/.test(f), command: ['pnpm', 'exec', 'vitest', 'run'] },
-]
 const runnerOf = (file) => SPEC_RUNNERS.find(({ dir, takes }) => file.startsWith(`${dir}/`) && takes(path.relative(dir, file)))
 
 /** A named spec's path from the root: written from the caller's folder, the root or apps/jticket. */
@@ -167,7 +145,7 @@ function lightPlan({ files }, named) {
   const steps = SPEC_RUNNERS.flatMap((runner) => {
     const mine = [...specs].filter(([file]) => runnerOf(file) === runner).map(([file, why]) => ({ spec: path.relative(runner.dir, file), why }))
     if (!mine.length) return []
-    return [step(runner.name, runner.dir, [[...runner.command, ...mine.map((s) => s.spec)]], { env: runner.env ?? {}, notes: mine.map((s) => `${s.spec} — ${s.why}`) })]
+    return [step(runner.name, runner.dir, [[...runner.command, ...mine.map((s) => s.spec)]], { notes: mine.map((s) => `${s.spec} — ${s.why}`) })]
   })
   const calledBy = stubTestFile(files)
   const hints = calledBy
@@ -205,7 +183,7 @@ const commandLine = (s) => `${s.commands.map((c) => c.join(' ')).join(' && ')}  
 
 /** Runs one step to its end; '' when green, else what went wrong. */
 function run(s, dataRoot) {
-  const env = { ...process.env, JSUITE_DATA_DIR: dataRoot, ...s.env }
+  const env = { ...process.env, JSUITE_DATA_DIR: dataRoot }
   delete env.JTICKET_E2E_SKIP_BUILD // the gate never passes on an older build
   for (const [cmd, ...args] of s.commands) {
     const res = spawnSync(cmd, args, { cwd: path.join(ROOT, s.dir), stdio: 'inherit', env })
@@ -219,7 +197,8 @@ function main() {
   const opts = parseArgs(process.argv.slice(2))
   const changes = branchChanges(opts.base)
   const { base, from, files } = changes
-  const { steps, hints } = opts.light ? lightPlan(changes, opts.specs) : opts.only.length ? onlyPlan(changes, opts.only) : fullPlan(changes)
+  const { steps: planned, hints } = opts.light ? lightPlan(changes, opts.specs) : opts.only.length ? onlyPlan(changes, opts.only) : fullPlan(changes)
+  const steps = prepared(planned)
   const what = `jsuite verify${opts.light ? ' --light' : opts.only.length ? ` --only ${opts.only.join(',')}` : ''}`
   const branch = git('rev-parse', '--abbrev-ref', 'HEAD')?.trim() ?? '?'
   console.log(`${what}: ${ROOT}\n  ${branch} at ${git('rev-parse', '--short', 'HEAD')?.trim()}, ${files.length} changed file${files.length === 1 ? '' : 's'} since ${base} (${from.slice(0, 8)})`)

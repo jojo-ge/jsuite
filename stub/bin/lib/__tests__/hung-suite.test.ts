@@ -1,4 +1,5 @@
 import type { StackContext } from '../docker.js'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -183,6 +184,7 @@ describe('runWatchedInApp', () => {
   let savedPath: string | undefined
   let printed: string[]
   beforeEach(() => {
+    savedPath = process.env.PATH
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hung-suite-'))
     fs.writeFileSync(path.join(dir, 'docker'), [
       '#!/bin/sh',
@@ -195,7 +197,11 @@ describe('runWatchedInApp', () => {
       'esac',
       '',
     ].join('\n'), { mode: 0o755 })
-    savedPath = process.env.PATH
+    // macOS takes 0.3 to 0.7 s over the first exec of a new script, and later ones
+    // take milliseconds. The watchdog's idle timer starts at the spawn, so that
+    // first exec would read as silence. Spend it here, and drop the call it records.
+    execFileSync(path.join(dir, 'docker'))
+    fs.rmSync(path.join(dir, 'calls'))
     // The scan spawns docker with this process's environment, the step with the stack's.
     process.env.PATH = `${dir}:${savedPath}`
     printed = []

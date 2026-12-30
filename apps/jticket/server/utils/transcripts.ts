@@ -38,8 +38,10 @@ export interface TranscriptToolCall {
   /** resultAt − at, in ms; null without a result. For a background Bash call, launch → its task notification; null when none came. */
   durationMs: number | null
   isError: boolean
-  /** The first part of the result text. A Bash call's (stdout + stderr) keeps its end too, where a runner's summary and an echoed exit are: a long one has its middle left out (`RESULT_GAP`). Without its colours. */
+  /** The first part of the result text. A Bash call's (stdout + stderr) keeps its end too, where a runner's summary and an echoed exit are: a long one has its middle left out (`truncated`). Without its colours. */
   resultText: string
+  /** The middle of a Bash call's output is left out of `resultText`. The line that stands there is for people: output that prints the same sentence is not cut. */
+  truncated?: boolean
   /** A Bash call that returned immediately and finished later (its true end is the task notification). */
   background: boolean
   /** A background Bash call's exit, from its task notification; null (or absent) while none came, or when it was stopped. */
@@ -119,7 +121,7 @@ export interface TranscriptSubagent extends TranscriptSession {
 }
 
 const RESULT_TEXT_MAX = 6000
-/** The line that stands in a Bash call's `resultText` for the middle of a long output. */
+/** The line that stands in a Bash call's `resultText` for the middle of a long output, for whoever reads it; code asks `truncated`. */
 export const RESULT_GAP = '[… the middle of this output is left out …]'
 const PROMPT_MAX = 600
 
@@ -366,7 +368,7 @@ export function parseTranscript(text: string, meta: { id: string; path: string }
           call.resultAt = ts
           call.durationMs = ms(call.at, ts)
           call.isError = block.is_error === true
-          call.resultText = call.name === 'Bash' ? endsOf(bodyText) : bodyText.slice(0, RESULT_TEXT_MAX)
+          Object.assign(call, call.name === 'Bash' ? endsOf(bodyText) : { resultText: bodyText.slice(0, RESULT_TEXT_MAX) })
           const tur = ev.toolUseResult
           const taskId = call.name === 'Bash' ? backgroundTaskOf(bodyText, tur) : null
           if (taskId !== null) {
@@ -538,13 +540,16 @@ function resultTextOf(content: unknown, toolUseResult: unknown): string {
  * The blank lines around the gap end what stood before it (`gateCausesOf` drops
  * ESLint's file there).
  */
-function endsOf(output: string): string {
+function endsOf(output: string): Pick<TranscriptToolCall, 'resultText' | 'truncated'> {
   const text = output.replace(ANSI, '')
-  if (text.length <= 2 * RESULT_TEXT_MAX) return text
+  if (text.length <= 2 * RESULT_TEXT_MAX) return { resultText: text, truncated: false }
   const head = text.slice(0, RESULT_TEXT_MAX)
   const tail = text.slice(-RESULT_TEXT_MAX)
   const lines = (cut: string, whole: string) => (cut.trim() ? cut : whole)
-  return `${lines(head.slice(0, Math.max(head.lastIndexOf('\n'), 0)), head)}\n\n${RESULT_GAP}\n\n${lines(tail.slice(tail.indexOf('\n') + 1), tail)}`
+  return {
+    resultText: `${lines(head.slice(0, Math.max(head.lastIndexOf('\n'), 0)), head)}\n\n${RESULT_GAP}\n\n${lines(tail.slice(tail.indexOf('\n') + 1), tail)}`,
+    truncated: true,
+  }
 }
 
 function ms(from: string, to: string): number | null {

@@ -222,7 +222,7 @@ reports, reviewers and their triage/consensus sessions, and Diff-tab tours — v
 which adds the sandbox guards.
 
 Every call runs in the herdr session **`jticket`** (`herdrSessionName()`;
-`HERDR_SESSION` overrides it, and `./jsuite sandbox` sets `jsuite-sandbox`),
+`HERDR_SESSION` overrides it, and `./jsuite sandbox` always sets `jsuite-sandbox`),
 never herdr's default session, so the herdr you keep attached for your own
 work stays clear of automated panes. Start or watch it with
 `herdr session attach jticket`; detaching leaves it running. Until it runs,
@@ -341,6 +341,8 @@ Always include the scheme: `https://jticket.local`.
 ./jsuite stub test [--keep] [--only <suites>]
                           # make a throwaway app in ~/code/jstub-test, check it, remove it
                           # (`./jsuite stub` alone lists new's flags)
+./jsuite stub unit <spec…> [<vitest args>]
+                          # run named specs of the stub's own unit suite, making no app
 ```
 
 State lives beside the script: `logs/<app>.log`, `run/<app>.pid`.

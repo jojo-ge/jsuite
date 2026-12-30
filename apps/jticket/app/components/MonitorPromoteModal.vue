@@ -6,7 +6,7 @@
 // becomes a ticket there, and the finding itself stays on the run as its
 // record: the next run still reads it to tell recurring from new. A finding
 // an earlier run already moved isn't filed twice. See ~/utils/monitorPromote.ts.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import { PRIORITY_META } from '~/utils/monitors'
 import { PROMOTE_LEVELS, promoteLevelLabel, rowsAtLevel, type PromoteLevel, type PromoteRow, type PromotedWork } from '~/utils/monitorPromote'
 

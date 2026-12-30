@@ -1,12 +1,13 @@
 // What a run plan's step took in, as the pages say it (DOC-415, Decision 6).
 // A step whose ticket waits behind an open AFK ticket of the project outside
 // the step adds that ticket to itself and runs it (outsideBlockers,
-// autoLoop.ts); its pull request lands inside the step before the ticket it
+// asideRules.ts); its pull request lands inside the step before the ticket it
 // blocks starts. The strip marks those tickets and says so in one sentence;
 // the Run setup tab draws them in the step (runSetupView.ts).
 //
 // Pure: no Nuxt, no I/O — tests/takeIn.test.ts.
-import { byTicketKey, type AutoLoop } from './autoLoop'
+import { type AutoLoop } from './autoLoop'
+import { byTicketKey } from './ticketState'
 
 export interface TakenInView {
   /** The tickets the step in progress took in, in key order. */

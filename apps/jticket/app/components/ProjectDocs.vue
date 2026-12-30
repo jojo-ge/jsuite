@@ -7,7 +7,7 @@
 // `?doc=DOC-n`; with none, the first document opens. On a narrow window the
 // sidebar collapses to the selectors and a document picker.
 // Logic: app/utils/projectDocSidebar.ts.
-import type { Doc, Project } from '~/composables/useTracker'
+import type { Doc, Project } from '~/utils/tracker'
 import type { Explainer, ExplainerMeta } from '@jsuite/documents/types'
 
 const props = defineProps<{ project: Project; docs: Doc[] }>()

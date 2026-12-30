@@ -15,7 +15,7 @@
 //
 // The API resolves a graph by key, id, a member project's key or the old
 // derived id (G-PROJ-48); this page redirects any of those to the graph's key.
-import { agoLabel } from '~/composables/useTracker'
+import { agoLabel } from '~/utils/tracker'
 import {
   CUT_REASONS,
   CUT_REASON_HINT,

@@ -24,7 +24,7 @@
 // Pure: no Nuxt, no I/O — tests/reviewFindings.test.ts. The store side is
 // server/utils/reviewTickets.ts.
 import { SEVERITIES, UNDECIDED_FATES, type Finding, type Review, type Severity, type UndecidedFate, type UndecidedFinding } from './reviewTypes'
-import { draftError, isDraftTicket } from './ticketPlan'
+import { draftError, isDraftTicket } from './ticketDraft'
 import { monitorRecordError } from './monitors'
 
 /** The label every finding ticket carries. */

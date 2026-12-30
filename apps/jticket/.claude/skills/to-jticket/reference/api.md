@@ -105,10 +105,11 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/ticket-plan/ready/report` | The readying session reports back `{summary?}` |
 | POST / DELETE | `/api/projects/:id/done` | Mark done `{retro?}` — stamps `project.doneAt` and launches the retro (one `/retro` session over the project's sessions) unless `retro: false` / reopen |
 | POST / DELETE | `/api/projects/:id/retro` | Run (or rerun) the retro / cancel it |
-| POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?, fingerprint?, matches?}]}` — each finding matched into the codebase's retro backlog (a repeat adds a sighting) |
-| GET | `/api/retros?repo=\|project=` | The codebase's retro backlog — open findings (`&all=1`, `&status=`), most-seen first, each with `status`, `projects`, `ticketNow` |
-| POST | `/api/retros/:id/ticket` | File as ticket `{project, agency?}` — a `retro:finding` task; finishing it marks the finding fixed |
-| PATCH | `/api/retros/:id` | `{dismissed: bool}` — dismiss or restore |
+| POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?, owner?, fingerprint?, matches?, session?}]}` — each finding matched into the retro backlog of its `owner`, the codebase that must make the fix (path or slug; default the project's own; a remembered repo or one a project points at, else 400); a repeat adds a sighting, and a fixed finding opens again only when `session` names a ledgered session that started after its ticket finished |
+| GET | `/api/retros?repo=\|project=\|ticket=\|findings=` | `ticket=`: the findings a ticket lists, every status; `findings=RF-n,…`: those named; `repo=`: the findings that codebase must fix, plus `reportedForOthers`, what its own retros reported that another codebase owns; `project=`: every codebase's, plus `codebases`, the owners its retro can name — open findings, with `project=` the fixed ones too (`&all=1`, `&status=`), most-seen first. Each is a short row (`key`, `owner`, `status`, `category`, `fingerprint`, `title`, `projects`, `ticketNow` with `finishedAt`); `&full=1` answers it whole, with `detail`, `suggestion`, `sightings` and `cameBack`, each time a fixed one was seen again on code that had the fix |
+| POST | `/api/retros/:id/ticket` | File as ticket `{project, agency?}` — a `retro:finding` task with the finding in its `retroFindings`; finishing it marks the finding fixed. One that came back can be filed again |
+| POST | `/api/retros/ticket` | File several findings as ONE ticket `{findings: ["RF-n", …], project, agency?}` — a section and an acceptance criterion each, all in its `retroFindings`. 400 for an unknown finding, different owners, or a project of another codebase than theirs; 409 naming each that is filed or fixed; refused, no ticket is made |
+| PATCH | `/api/retros/:id` | `{dismissed: bool}` — dismiss or restore (409 while filed); or `{owner}` — the codebase that must fix it (path or slug; a remembered repo or one a project points at, else 400), 409 while its ticket is open or when that codebase has the same finding unfixed |
 | GET | `/api/gate-health?repo=\|project=` | **Gate health** — the codebase's gate issues (`GI-n`), unsolved first (`&all=1`, `&status=open\|filed\|fixed\|dismissed`, `&counts=1`), with `counts.unsolved`, `lastPass`, `thresholds`; and the figures unless `&figures=0` (`&days=7\|14\|30`) |
 | GET | `/api/gate-health/figures?repo=&days=` | The figures alone: a row per gate and the last 50 gate runs |
 | POST | `/api/gate-health/issues` | Report a flake `{ticket\|project\|repo, file, test?, reruns?, gate?, kind?: flake\|timeout\|infra, suite?, error?, command?, scope?}` → `{issue, sighting, existed}` — `jt flake TICK-n file=… test="…" reruns=n` |
@@ -358,7 +359,8 @@ POST /api/tickets
   "plannedFor": null,                   // ticket-plan drafts only: a build node id in the plan's graph
   "followUpOf": null,                   // research follow-ups only: the research ticket (id or KEY) it came from
   "findingsDoc": null,                  // PATCH only, research tickets: the findings doc (DOC-n) on its project
-  "decisionDoc": null }                 // PATCH only, a plan's Figure-out tickets: the decision doc (DOC-n) on the plan
+  "decisionDoc": null,                  // PATCH only, a plan's Figure-out tickets: the decision doc (DOC-n) on the plan
+  "retroFindings": [] }                 // PATCH only: the retro findings (RF-n) this ticket fixes
 ```
 
 `PATCH /api/tickets/:id` — same fields, all optional.
@@ -399,6 +401,17 @@ recording it and `status: "done"` in one PATCH is fine. A ticket labelled
 `plan:out-of-scope`, a ticket-plan draft and a supporting ticket (research, task) are exempt.
 The `/jplan` skill does this.
 
+**Retro findings a ticket fixes.** `PATCH {retroFindings: ["RF-1", "RF-16"]}` links retro
+findings to any ticket that exists (`jt set TICK-7 retroFindings=RF-1,RF-16`), and all of
+them read `fixed` once the ticket is `done` or `merged`. It replaces the whole list — read
+it first to add one, `[]` removes every link — and a key that names no finding is a 400
+naming it, with nothing changed. A finding is in the list of one ticket at a time: linking
+it to a second takes it off the first. A ticket that is deleted or has no project holds no
+finding, so its findings read `open` again. Only the field links: an `RF-n` in a ticket's
+text does nothing. **A session that merges one ticket into another moves the links**: PATCH
+the ticket that stays with its own list plus the other's, before the other loses its project
+or is closed.
+
 **Type vs tags.** `type` is what kind of work the ticket is:
 
 | `type` | For |
@@ -426,7 +439,8 @@ is still accepted and folded into this shape; don't send it.
 
 - Array fields (`acceptanceCriteria`, `labels`, `blockedBy`) are **replaced wholesale**;
   one sent as anything but an array is a 400 naming it, on POST too.
-  Read-modify-write to append.
+  Read-modify-write to append. `retroFindings` is the same on PATCH; POST and import ignore it,
+  so link a new ticket's findings with a PATCH after it exists.
 - `assignee: ""` unassigns. `resolution: ""` clears.
 - `projectId: null` detaches (→ no project). A self-blocking edge is dropped.
 - Labels are trimmed, emptied-out, and de-duplicated on the way in. A PATCHed `labels`

@@ -13,7 +13,7 @@
 // Plus the readings the herdr plugin asks for: untracked claude panes, what
 // is waiting on the human (the inbox), and the next pane to jump to.
 // See tests/herdrProjection.test.ts.
-import { isPaused, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
+import { isPaused, type LocalPr, type Project, type Ticket } from './tracker'
 import type { HerdrMirror, MirrorPane } from './herdrMirror'
 import { projectTypeLabel } from './projectType'
 import type { ProjectRun } from './projectRuns'

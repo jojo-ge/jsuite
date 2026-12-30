@@ -29,7 +29,7 @@ describe('the module', () => {
   it('leaves the transcript reader out of what the store loads', () => {
     const transcripts = join(UTILS, 'transcripts.ts')
     // The walk does see it where it is loaded.
-    expect(loadedBy(join(UTILS, 'verification.ts'))).toContain(transcripts)
+    expect(loadedBy(join(UTILS, 'transcriptPulse.ts'))).toContain(transcripts)
     const store = loadedBy(join(UTILS, 'store.ts'))
     expect(store).toContain(join(UTILS, 'shellLine.ts'))
     expect(store).not.toContain(transcripts)

@@ -27,7 +27,8 @@
 // Pure and import-light: the server's start/stop (server/utils/researchRun.ts),
 // the project page's strip (<ResearchRunStrip>) and the Running page's card
 // read it alike. See tests/researchRun.test.ts.
-import { byTicketKey as byKey, isTicketFinished, queueInFlight, soloQueue, QUEUE_POLICY, type AutoLoop, type AutoPause, type AutoWorldTicket, type RunEndReason } from './autoLoop'
+import { queueInFlight, soloQueue, QUEUE_POLICY, type AutoLoop, type AutoPause, type AutoWorldTicket, type RunEndReason } from './autoLoop'
+import { byTicketKey as byKey, isTicketFinished } from './ticketState'
 
 /** A research run's sessions at once — the implement step's own ceiling (QUEUE_POLICY.research.sessions). */
 export const RESEARCH_SESSIONS_MAX = QUEUE_POLICY.research.sessions

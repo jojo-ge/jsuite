@@ -3,7 +3,7 @@
 // is a shared block document (see @jsuite/documents) authored via skills
 // against POST/PATCH /api/docs — there is no in-browser body editor, same as
 // jExplain. An existing shared document can be linked by key.
-import type { Doc, DocStatus } from '~/composables/useTracker'
+import type { Doc, DocStatus } from '~/utils/tracker'
 
 const props = defineProps<{ doc?: Doc | null; defaultProjectId?: string | null }>()
 const emit = defineEmits<{

@@ -2,7 +2,7 @@
 // confirm, cancel. The session and its record live on the server
 // (server/utils/researchOutcome.ts); every change lands in
 // project.researchOutcomes and reaches the page over /api/stream.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { OutcomeConfirmation, OutcomeRecord, OutcomeSession } from '~/utils/researchOutcome'
 
 export type OutcomeView = OutcomeConfirmation & { running: OutcomeSession | null; records: OutcomeRecord[] }

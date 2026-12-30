@@ -3,7 +3,7 @@
 // Figure-out work — says so, and offers to copy them up into a new or
 // existing plan or research project (CopyUpModal). It only warns: nothing
 // here holds a run, a dispatch or a merge. See ~/utils/planningWork.ts.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { planningWarning, planningWarningText } from '~/utils/planningWork'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()

@@ -5,7 +5,7 @@
 // fleet is the codebase's to report, and that takes a moment), so it never
 // holds the page back. Renders nothing for a project no environment holds.
 import { FLEET_STATUS_META, fleetEnvOfProject, type FleetSnapshot } from '~/utils/fleet'
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 
 const props = defineProps<{ project: Project }>()
 

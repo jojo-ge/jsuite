@@ -10,7 +10,7 @@
 // that opens the project's body — the map (destination / decisions / fog) or a
 // plain description — in a modal, so it never buries the tickets. The page
 // around this component owns the project header; this is just the tickets.
-import type { Project, ProjectMode, Ticket, TicketBucket } from '~/composables/useTracker'
+import type { Project, ProjectMode, Ticket, TicketBucket } from '~/utils/tracker'
 
 const props = defineProps<{
   tickets: Ticket[]

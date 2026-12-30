@@ -18,7 +18,8 @@ stop_server() {
 # group listens on is ever talked to.
 start_server() { # $1 = data dir
   local port
-  JSUITE_DATA_DIR="$1" pnpm --dir "$ROOT/apps/jticket" dev --host 127.0.0.1 --port 0 >"$TMP/server.log" 2>&1 &
+  # Off from the live herdr sessions and the person's notifications, whoever runs the script.
+  JTICKET_HERDR_BRIDGE=off JTICKET_NOTIFY=off JSUITE_DATA_DIR="$1" pnpm --dir "$ROOT/apps/jticket" dev --host 127.0.0.1 --port 0 >"$TMP/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 120); do
     kill -0 "$SERVER_PID" 2>/dev/null || break

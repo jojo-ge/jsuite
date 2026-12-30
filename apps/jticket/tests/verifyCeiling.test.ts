@@ -83,22 +83,22 @@ describe('a run plan on a light-capped codebase', () => {
   })
 
   it('every sweep the engine sends is light — a stop, a gate sweep, a review\'s fixes, the plain loop', () => {
-    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging' }), 'light')).toBe('light')
-    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }), 'light')).toBe('light')
-    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }), 'light')).toBe('light')
-    expect(sweepVerify(running(plan(['implement', 'merge', 'review']), { cursor: 2, phase: 'merging-fixes' }), 'light')).toBe('light')
-    expect(sweepVerify(running(null, { phase: 'merging' }), 'light')).toBe('light')
-    expect(sweepVerify(running(null, { phase: 'merging-fixes' }), 'light')).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(plan(['implement', 'merge', 'review']), { cursor: 2, phase: 'merging-fixes' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(null, { phase: 'merging' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(null, { phase: 'merging-fixes' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
     // Uncapped, those that nothing later covers run full.
-    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }))).toBe('full')
-    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }))).toBe('full')
-    expect(sweepVerify(running(null, { phase: 'merging-fixes' }))).toBe('full')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }), { tickets: [] })).toBe('full')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }), { tickets: [] })).toBe('full')
+    expect(sweepVerify(running(null, { phase: 'merging-fixes' }), { tickets: [] })).toBe('full')
   })
 
   it('a red tip\'s named failures are run again on their fix merge', () => {
     const red = gate({ status: 'red', failed: ['SpotlightTest'] })
-    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: red }), 'light')).toBe('failed')
-    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: gate({ status: 'red' }) }), 'light')).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: red }), { tickets: [], verifyCeiling: 'light' })).toBe('failed')
+    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: gate({ status: 'red' }) }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
   })
 })
 

@@ -20,7 +20,7 @@
 //
 // Never throws: a fleet or herdr read that fails holds nothing it can't see.
 import { liveLinks, samePath } from '../../app/utils/fleet'
-import { guideSlotVar, slotNames, slotsTaken, uncommittedFiles } from '../../app/utils/fleetSlots'
+import { guideSlotVar, pickSlot, slotNames, slotsTaken, uncommittedFiles } from '../../app/utils/fleetSlots'
 import { graphUrl } from '../../app/utils/graphs'
 import { agentStopped, connectAgentName, connectSessionsOut, connectStopped, environmentAt, gateForSentConnect, noSlotLeftDetail, refusedSlots, refuseSlot, setByHand, SLOT_DETAIL_MAX, slotConnectAction, slotGateVerdict, slotWaitDetail, type SlotConnect, type SlotGateState, type SlotReport } from '../../app/utils/slotGate'
 import { findByRef } from './ids'
@@ -139,13 +139,10 @@ async function settleSlot(project: Project, slotVar: string, path: string): Prom
   }
   const choice = read.choose(store, { exclude: fresh.key })
   if (!choice?.slots.length) return 'go'
-  const open = choice.slots.filter((s) => !refused.some((r) => r.value === s.value))
-  const free = open.filter((s) => !s.block)
-  // Where its branch still is, what is in it is its own; else where it was; else the next one.
-  const pick = open.find((s) => s.holder === fresh.key && ['', 'dirty', 'sandboxes'].includes(s.block)) ?? free.find((s) => s.value === value) ?? free[0]
+  const pick = pickSlot({ choice, build: fresh.key, had: value, refused })
   if (!pick) {
     // A slot it was refused is never tried again, and a reserved one is the operator's: with no other, none coming free starts it.
-    if (refused.length && open.every((s) => s.block === 'reserved')) {
+    if (refused.length && choice.slots.every((s) => s.block === 'reserved' || refused.some((r) => r.value === s.value))) {
       writeHold(project.id, null, noSlotLeftDetail(fresh.key, slotVar, choice.slots, refused), true)
       return 'hold'
     }

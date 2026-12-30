@@ -46,8 +46,6 @@ import {
   type QueueKind,
   finishLoop,
   pickUpStrays,
-  unlandedInStep,
-  waitsForStepLanding,
   takeUp,
   withAside,
   humanWait,
@@ -69,8 +67,6 @@ import {
   AGENT_GONE_MS,
   STALL_NUDGE_MS,
   TIP_RED_LABEL,
-  heldAtResume,
-  heldWork,
   type AsideRecord,
   type TakenInRecord,
   type AutoAgentSeen,
@@ -85,7 +81,6 @@ import {
   type SessionPulse,
   type HerdrPaneSeen,
   type RunEndReason,
-  isTicketFinished,
   PAUSE_DETAIL_MAX,
   adoptQueueSession,
   queueByHand,
@@ -100,6 +95,8 @@ import {
   jobWatchOf,
   retryJob,
 } from '../../app/utils/autoLoop'
+import { unlandedInStep, waitsForStepLanding, heldAtResume, heldWork } from '../../app/utils/asideRules'
+import { isTicketFinished } from '../../app/utils/ticketState'
 import { openBlockerKeys } from '../../app/utils/hitlHold'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { openHitlTickets } from '../../app/utils/stillToWalk'
@@ -786,6 +783,13 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       })
       return
 
+    case 'resumeStalled':
+      updateAuto(projectId, (auto) => {
+        if (auto.paused?.reason !== 'phase-stalled') return false
+        auto.paused = null
+      })
+      return
+
     case 'retryJob':
       return retryDeadJob(projectId, step.why)
 
@@ -1047,7 +1051,7 @@ async function dispatchMerge(projectId: string, prs: string[]) {
   const state = updateAuto(projectId, (auto, store, p) => {
     if (!auto.enabled || auto.paused || auto.mergeDispatchedAt) return false
     // The level is fixed here: a stop asked for while the sweep is out doesn't change what it was told to run.
-    const level = sweepVerify(auto, verifyCeilingFor(store, p), storeWorld(store, p).tickets)
+    const level = sweepVerify(auto, { tickets: storeWorld(store, p).tickets, verifyCeiling: verifyCeilingFor(store, p) })
     // A failed-suites sweep runs again what the red tip's last report said failed.
     const failed = level === 'failed' && auto.tipGate?.status === 'red' ? { failed: auto.tipGate.failed, failedSummary: auto.tipGate.summary } : {}
     // The dispatch time is the sweep's id: its report echoes it, so a replaced sweep's report is never taken for this one's.
@@ -1571,8 +1575,8 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
 /**
  * The sweep's "I'm finished" (POST /api/projects/:id/auto/merge-report).
  * Throws 409 when no sweep is waiting on a report; a repeat report is a no-op.
- * A report that lands while the run stands paused for that stalled sweep
- * clears the pause (resumeStalled): the next tick applies it. `tip` is the
+ * One that lands while the run stands paused for that stalled sweep is only
+ * stamped here too: the next tick sees it is in and clears the pause (jobLanded). `tip` is the
  * integration tip as the report came in — what its check was made on, kept
  * as the tip's gate for the push at the run's end (shipBlocker).
  */
@@ -1610,14 +1614,8 @@ export function recordMergeReport(project: Project, raw: unknown, tip: string | 
   auto.ungated = ungatedAfter(auto, level, auto.mergeReport, ceiling)
   auto.tipGate = tipGateAfter(auto.tipGate, auto.mergeReport, tip, auto.mergeReportedAt, level)
   auto.resweep = false
-  resumeStalled(auto)
   project.updatedAt = auto.mergeReportedAt
   return auto
-}
-
-/** The report a run stood paused on ('phase-stalled') has landed after all: the pause clears, and the next tick moves on. Any other pause is the human's. */
-function resumeStalled(auto: AutoLoop): void {
-  if (auto.paused?.reason === 'phase-stalled') auto.paused = null
 }
 
 /**
@@ -1808,7 +1806,7 @@ function latestCheckpoint(auto: AutoLoop): string {
  * project's, or one with no project (linked to it here); it gets the 'slice'
  * and 'slice:step-<n>' labels. 400 for another project's doc, 409 when no
  * report is being waited on or it is a replaced session's; a repeat report is
- * a no-op. It clears the pause of a run that gave up waiting for it.
+ * a no-op. In, it clears the pause of a run that gave up waiting for it (jobLanded, on the next tick).
  */
 export function recordSliceReport(store: Store, project: Project, raw: any): AutoLoop {
   const auto = project.auto
@@ -1832,7 +1830,6 @@ export function recordSliceReport(store: Store, project: Project, raw: any): Aut
   doc.updatedAt = at
   auto.slicedAt = at
   auto.sliceDoc = doc.key
-  resumeStalled(auto)
   project.updatedAt = at
   return auto
 }
@@ -1842,7 +1839,7 @@ export function recordSliceReport(store: Store, project: Project, raw: any): Aut
  * /api/projects/:id/auto/outcome-report, body {doc, job?}). The doc must be one of
  * the project's; it becomes the project's one 'outcome'-labelled doc. Throws
  * 409 when no report is being waited on or it is a replaced session's; a
- * repeat report is a no-op. It clears the pause of a run that gave up waiting.
+ * repeat report is a no-op. In, it clears the pause of a run that gave up waiting (jobLanded, on the next tick).
  */
 export function recordOutcomeReport(store: Store, project: Project, raw: any): AutoLoop {
   const auto = project.auto
@@ -1867,7 +1864,6 @@ export function recordOutcomeReport(store: Store, project: Project, raw: any): A
   doc.updatedAt = at
   auto.reportedAt = at
   auto.reportDoc = doc.key
-  resumeStalled(auto)
   project.updatedAt = at
   return auto
 }

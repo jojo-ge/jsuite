@@ -3,7 +3,7 @@
 // A promoted one is a record — what was first written, and the project it
 // became — with nothing left to edit. On the Backlog page and on the item's
 // own page (/projects/KEY).
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 
 const props = defineProps<{ item: Project }>()
 const emit = defineEmits<{ deleted: [] }>()

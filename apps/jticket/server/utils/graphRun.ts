@@ -56,14 +56,15 @@ import { edgeStops, graphUrl, type Graph, type GraphNode } from '../../app/utils
 import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'
 import { notifyNow } from './notify'
-import { MERGE_STALL_MS, newAutoLoop, shipBlocker, sweepOutGate } from '../../app/utils/autoLoop'
+import { MERGE_STALL_MS, awakeSince, newAutoLoop, pauseNeedsYou, shipBlocker, sweepOutGate } from '../../app/utils/autoLoop'
 import { guideSlotVar, unknownSlotProblem, findSlot, uncommittedFiles, type SlotCandidate } from '../../app/utils/fleetSlots'
 import { newGraphRunSlots, releaseExtra, repickSlot, type GraphRunSlots } from '../../app/utils/graphSlots'
 import { openBlockerKeys } from '../../app/utils/hitlHold'
 import { heldFromAgents, waitsOnHuman } from '../../app/utils/prompts'
 import { ticketSteps, withTicketsAtEnd, type RunPlan } from '../../app/utils/runPlan'
-import { isDraftTicket } from '../../app/utils/ticketPlan'
+import { isDraftTicket } from '../../app/utils/ticketDraft'
 import { advanceAutoLoop, autoModeBlocker, herdrAgents, integrationTip, mergeReportInstruction, planTickets, runPlanProblems, setAutoMode } from './autoLoop'
+import { lastWake } from './keepAwake'
 import { closeQuestionsPane, sendGraphQuestions } from './graphQuestions'
 import { enterGraphNode, findGraph, findGraphNode, guideOf, projectOfNode } from './graphs'
 import { projectRepoPath, verifyCeilingFor } from './codebases'
@@ -133,8 +134,7 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
         enabled: !!auto?.enabled,
         paused: auto?.enabled ? (auto.paused?.reason ?? '') : '',
         pausedDetail: auto?.enabled ? (auto.paused?.detail ?? '') : '',
-        waitingOnYou: !!auto?.enabled && (!!auto.hitlWait || (auto.phase === 'gate' && !auto.gatePassed)),
-        slotStuck: !!auto?.enabled && auto.paused?.reason === 'waiting-slot' && !!auto.slotGate?.stuck,
+        waitingOnYou: !!auto?.enabled && (!!auto.hitlWait || (auto.phase === 'gate' && !auto.gatePassed) || pauseNeedsYou(auto)),
       },
       openTickets,
       // What another project of the graph left open that this one's own work waits on.
@@ -899,8 +899,8 @@ async function mergeDownStep(graphId: string, nodeId: string, project: Project, 
     if (md.step === 'checking') {
       const gate = project.auto?.tipGate ?? null
       if (gate?.sweepOut === md.sweep) {
-        // Still out. One silent past a merge sweep's own limit is held, not waited on for ever.
-        if (Date.now() - Date.parse(md.sweep) > MERGE_STALL_MS) holdNode(graphId, nodeId, 'checks', `the gate sweep on ${project.key}'s merged tip went out at ${md.sweep} and never reported — Retry runs it again`)
+        // Still out. One silent past a merge sweep's own limit is held, not waited on for ever — time the Mac slept not counted.
+        if (awakeSince(Date.parse(md.sweep), { now: Date.now(), wokeAt: lastWake() }) > MERGE_STALL_MS) holdNode(graphId, nodeId, 'checks', `the gate sweep on ${project.key}'s merged tip went out at ${md.sweep} and never reported — Retry runs it again`)
         return
       }
       const blocker = shipBlocker(gate, await integrationTip(project), verifyCeilingFor(loadStore(), project))

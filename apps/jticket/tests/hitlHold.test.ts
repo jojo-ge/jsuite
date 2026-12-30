@@ -4,7 +4,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { advancePlan, claimVerdict, coerceAutoLoop, enterFinalReview, finishFinalReview, finishLoop, finishPlan, heldAtResume, heldWork, hitlStandstill, humanWait, newAutoLoop, outsideBlockers, planResumePoint, planStep, projectHumanWait, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
+import { advancePlan, claimVerdict, coerceAutoLoop, enterFinalReview, finishFinalReview, finishLoop, finishPlan, hitlStandstill, humanWait, newAutoLoop, planResumePoint, planStep, projectHumanWait, resumeHasWork, resumePlanRun, withAside, runnerFor, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
+import { heldAtResume, heldWork, outsideBlockers, setAsideOf } from '../app/utils/asideRules'
+import { asideView } from '../app/utils/setAside'
 import { behindHolders, blockerKind, hitlHoldsRun, holdersNow, holdersOf, holdTickets, openBlockerKeys, otherHolds, ticketsBehind } from '../app/utils/hitlHold'
 import { newPlanStep, planProblems, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 
@@ -653,7 +655,7 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
 
     it('waits on the HITL ticket that holds AFK work, and names it and what waits behind it', () => {
       const tickets = [H, R, B, done('T-3')]
-      expect(planStep(end(), world(tickets))).toEqual({ kind: 'pause', reason: 'waiting-human', detail: 'every step of the plan is done: T-2, T-9 wait behind T-8 (HITL) — work it and the run takes them up' })
+      expect(planStep(end(), world(tickets))).toEqual({ kind: 'pause', reason: 'waiting-human', detail: 'every step of the plan is done: T-2, T-9 wait behind T-8 (HITL): work it and the run takes them up' })
       expect(planStep(waiting(tickets), world(tickets))).toMatchObject({ kind: 'wait', pending: ['T-8'] })
       expect(humanWait(waiting(tickets), tickets)).toEqual({ tickets: ['T-8'], only: true })
       expect(hitlStandstill(waiting(tickets), tickets)).toEqual(['T-8'])
@@ -721,12 +723,12 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
     it('waits for a set-aside ticket that is already in progress, and never dispatches it twice', () => {
       // Continue plan while the session of the earlier run still works R.
       const tickets = [done('T-8'), t('T-9', { status: 'in_progress', frontier: false }), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'], frontier: false }), done('T-3')]
-      expect(planStep(end(), world(tickets))).toMatchObject({ kind: 'wait', pending: ['T-9'], note: 'T-9 is in progress — set aside earlier, and the run waits for it' })
+      expect(planStep(end(), world(tickets))).toMatchObject({ kind: 'wait', pending: ['T-9'], note: 'T-2 was set aside, and waits behind T-9, in progress or claimed: the run takes it up once that is finished; T-9 was set aside, and is being worked already: the run waits for it' })
     })
 
     it('waits for Unpause on a set-aside ticket paused by hand, as a step does', () => {
       const tickets = [done('T-8'), done('T-9'), t('T-2', { hitl: true, paused: true }), done('T-3')]
-      expect(planStep(end({ aside: { 'T-2': ['T-8'] } }), world(tickets))).toEqual({ kind: 'pause', reason: 'waiting-human', detail: 'every step of the plan is done: T-2, set aside earlier, is paused by hand — unpause and the run takes it up' })
+      expect(planStep(end({ aside: { 'T-2': ['T-8'] } }), world(tickets))).toEqual({ kind: 'pause', reason: 'waiting-human', detail: 'every step of the plan is done: T-2 was set aside, and is paused by hand: unpause it and the run takes it up' })
     })
 
     describe('a set-aside ticket whose answer is in, still behind something else (TICK-2142)', () => {
@@ -741,28 +743,30 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
         { name: 'one claimed by hand and not started', tickets: [H8, t('T-5', { claimed: true, frontier: false }), r('T-5')], by: ['T-5'] },
         { name: 'its HITL ticket, handed to agents while its session works', tickets: [busy('T-8'), r('T-8')], by: ['T-8'] },
         { name: 'one further up the chain', tickets: [H8, busy('T-5'), t('T-6', { blockers: ['T-5'] }), r('T-6', 'T-5')], by: ['T-5'] },
-        { name: 'a HITL ticket that work in progress still blocks', tickets: [busy('T-5'), human('T-8', { blockers: ['T-5'] }), r('T-8', 'T-5')], by: ['T-5'] },
-      ])('waits for $name', ({ tickets, by }) => {
-        expect(planStep(end(mine), world(tickets))).toEqual({ kind: 'wait', pending: by, note: `T-9 waits behind ${by.join(', ')}, in progress or claimed — set aside earlier, and the run waits` })
+        { name: 'a HITL ticket that work in progress still blocks', tickets: [busy('T-5'), human('T-8', { blockers: ['T-5'] }), r('T-8', 'T-5')], by: ['T-5'], says: "T-9 waits behind T-8 (HITL), which can't be worked yet: T-5 is still open" },
+      ])('waits for $name', ({ tickets, by, says }) => {
+        expect(planStep(end(mine), world(tickets))).toEqual({ kind: 'wait', pending: by, note: says ?? `T-9 was set aside, and waits behind ${by.join(', ')}, in progress or claimed: the run takes it up once that is finished` })
         // The run was paused on the answer that is in now: that pause comes off, and it asks nothing of the human.
         expect(planStep(end({ ...mine, paused: { reason: 'waiting-human', detail: 'T-9 waits behind T-8', at: AT } }), world(tickets))).toMatchObject({ kind: 'wait', pending: by, clearsPause: true })
       })
 
       it('waits for a set-aside ticket someone claimed', () => {
-        expect(planStep(end(mine), world([H8, t('T-9', { claimed: true, frontier: false })]))).toMatchObject({ kind: 'wait', pending: ['T-9'], note: 'T-9 is in progress or claimed — set aside earlier, and the run waits for it' })
+        expect(planStep(end(mine), world([H8, t('T-9', { claimed: true, frontier: false })]))).toMatchObject({ kind: 'wait', pending: ['T-9'], note: 'T-9 was set aside, and is being worked already: the run waits for it' })
       })
 
       it.each([
-        { name: 'a ticket paused by hand', tickets: [H8, t('T-5', paused), r('T-5')], says: "T-9 waits behind T-5, paused by hand — unpause it and the run goes on" },
-        { name: 'its own HITL ticket, paused', tickets: [human('T-8', paused), r('T-8')], says: "T-9 waits behind T-8, paused by hand — unpause it and the run goes on" },
-        { name: "another project's ticket", tickets: [H8, r('X-1')], says: "T-9 waits behind X-1, which this run can't start — the run goes on once it is finished" },
-        { name: "the other side of a share's ticket", tickets: [H8, t('T-5', { frontier: false }), r('T-5')], says: "T-9 waits behind T-5, which this run can't start — the run goes on once it is finished" },
-        { name: 'tickets that block each other', tickets: [H8, t('T-5', { blockers: ['T-9', 'T-5'] }), r('T-5', 'T-9')], says: "T-9, set aside earlier, can't be started by this run — change what blocks it, or stop the run" },
-        { name: 'one paused and one in progress', tickets: [H8, t('T-5', paused), busy('T-6'), r('T-5', 'T-6')], says: "T-9 waits behind T-5, paused by hand — unpause it and the run goes on" },
+        { name: 'a ticket paused by hand', tickets: [H8, t('T-5', paused), r('T-5')], says: "T-9 was set aside, and waits behind T-5, paused by hand: unpause it first" },
+        { name: 'its own HITL ticket, paused', tickets: [human('T-8', paused), r('T-8')], says: "T-9 was set aside, and waits behind T-8, paused by hand: unpause it first" },
+        { name: "another project's ticket", tickets: [H8, r('X-1')], says: "T-9 was set aside, and waits behind X-1, which the run can't start: the run takes it up once that is finished" },
+        { name: "the other side of a share's ticket", tickets: [H8, t('T-5', { frontier: false }), r('T-5')], says: "T-9 was set aside, and waits behind T-5, which the run can't start: the run takes it up once that is finished" },
+        { name: 'tickets that block each other', tickets: [H8, t('T-5', { blockers: ['T-9', 'T-5'] }), r('T-5', 'T-9')], says: "T-9 was set aside, and can't be started: change what blocks it" },
+        { name: 'one paused and one in progress', tickets: [H8, t('T-5', paused), busy('T-6'), r('T-5', 'T-6')], says: "T-9 was set aside, and waits behind T-5, paused by hand: unpause it first" },
       ])('pauses, and names it: $name', ({ tickets, says }) => {
         const pause = planStep(end(mine), world(tickets))
         expect(pause).toEqual({ kind: 'pause', reason: 'waiting-human', detail: `every step of the plan is done: ${says}` })
         if (pause.kind !== 'pause') return
+        // The strip, the tab and the Running card say the same sentence (TICK-2154).
+        expect(asideView(end({ ...mine, paused: { reason: pause.reason, detail: pause.detail, at: AT } }), tickets)!.text).toContain(says)
         // Written once: the next tick reads the same wait, and leaves the pause on.
         const again = planStep(end({ ...mine, paused: { reason: pause.reason, detail: pause.detail, at: AT } }), world(tickets))
         expect(again).toMatchObject({ kind: 'wait', note: pause.detail })
@@ -774,12 +778,12 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
         const both = { aside: { ...mine.aside, 'T-6': ['T-7'] } }
         expect(planStep(end(both), world([H8, t('T-5', paused), r('T-5'), human('T-7'), other]))).toMatchObject({
           kind: 'pause',
-          detail: 'every step of the plan is done: T-6 waits behind T-7 (HITL) — work it and the run takes it up; T-9 waits behind T-5, paused by hand — unpause it and the run goes on',
+          detail: 'every step of the plan is done: T-6 waits behind T-7 (HITL): work it and the run takes it up; T-9 was set aside, and waits behind T-5, paused by hand: unpause it first',
         })
-        expect(planStep(end(both), world([H8, busy('T-9'), human('T-7'), other]))).toMatchObject({ kind: 'pause', detail: 'every step of the plan is done: T-6 waits behind T-7 (HITL) — work it and the run takes it up' })
+        expect(planStep(end(both), world([H8, busy('T-9'), human('T-7'), other]))).toMatchObject({ kind: 'pause', detail: 'every step of the plan is done: T-6 waits behind T-7 (HITL): work it and the run takes it up' })
         // T-7 answered: the pause names what T-6 waits behind now, never the old answer.
         const stale = end({ ...both, paused: { reason: 'waiting-human', detail: 'T-6 waits behind T-7 (HITL)', at: AT } })
-        expect(planStep(stale, world([H8, busy('T-9'), done('T-7', { hitl: true }), t('T-5', paused), t('T-6', { blockers: ['T-5'] })]))).toMatchObject({ kind: 'pause', detail: 'every step of the plan is done: T-6 waits behind T-5, paused by hand — unpause it and the run goes on' })
+        expect(planStep(stale, world([H8, busy('T-9'), done('T-7', { hitl: true }), t('T-5', paused), t('T-6', { blockers: ['T-5'] })]))).toMatchObject({ kind: 'pause', detail: 'every step of the plan is done: T-6 was set aside, and waits behind T-5, paused by hand: unpause it first' })
       })
 
       it('records work behind a HITL ticket and something else once no step can hold it, so the answer never leaves it behind', () => {
@@ -795,9 +799,9 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
 
       // The answer comes while the plan still has steps to go (TICK-2157): the record made before it is what names the other blocker at the end.
       it.each([
-        { name: 'a ticket paused by hand', five: [t('T-5', paused)], says: 'T-9 waits behind T-5, paused by hand — unpause it and the run goes on' },
-        { name: "another project's ticket", five: [], says: "T-9 waits behind T-5, which this run can't start — the run goes on once it is finished" },
-        { name: "the other side of a share's ticket", five: [t('T-5', { frontier: false })], says: "T-9 waits behind T-5, which this run can't start — the run goes on once it is finished" },
+        { name: 'a ticket paused by hand', five: [t('T-5', paused)], says: 'T-9 was set aside, and waits behind T-5, paused by hand: unpause it first' },
+        { name: "another project's ticket", five: [], says: "T-9 was set aside, and waits behind T-5, which the run can't start: the run takes it up once that is finished" },
+        { name: "the other side of a share's ticket", five: [t('T-5', { frontier: false })], says: "T-9 was set aside, and waits behind T-5, which the run can't start: the run takes it up once that is finished" },
       ])('answered before the last step ends, work in no step still ends the plan in the pause that names $name', ({ five, says }) => {
         const only: RunPlan = { steps: [step('s1', 'implement', ['T-1'])] }
         const before = planStep(loop({ plan: only, checkpoints: { start: 'sha-0' } }), world([human('T-8'), t('T-1'), ...five, r('T-8', 'T-5')]))
@@ -820,9 +824,9 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
         const T5 = t('T-5', paused)
 
         it.each([
-          { name: 'a ticket paused by hand', five: [T5], says: 'T-9 waits behind T-5, paused by hand — unpause it and the run goes on' },
-          { name: "another project's ticket", five: [], says: "T-9 waits behind T-5, which this run can't start — the run goes on once it is finished" },
-          { name: "the other side of a share's ticket", five: [t('T-5', { frontier: false })], says: "T-9 waits behind T-5, which this run can't start — the run goes on once it is finished" },
+          { name: 'a ticket paused by hand', five: [T5], says: 'T-9 was set aside, and waits behind T-5, paused by hand: unpause it first' },
+          { name: "another project's ticket", five: [], says: "T-9 was set aside, and waits behind T-5, which the run can't start: the run takes it up once that is finished" },
+          { name: "the other side of a share's ticket", five: [t('T-5', { frontier: false })], says: "T-9 was set aside, and waits behind T-5, which the run can't start: the run takes it up once that is finished" },
         ])('the plan ends in the pause that names $name', ({ five, says }) => {
           const board = world([A8, done('T-1'), ...five, filed(['T-5'])])
           const recorded = planStep(past(), board)
@@ -892,7 +896,7 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
       const freed = [done('T-8'), t('T-9'), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'], frontier: false }), done('T-3'), ...other]
       expect(planStep(end({ aside: both }), world(freed))).toEqual({ kind: 'takeUp', tickets: ['T-9'] })
       const rest = [done('T-8'), done('T-9'), done('T-2'), done('T-3'), ...other]
-      expect(planStep(end({ aside: { 'T-6': ['T-7'] } }), world(rest))).toMatchObject({ kind: 'pause', reason: 'waiting-human', detail: 'every step of the plan is done: T-6 waits behind T-7 (HITL) — work it and the run takes it up' })
+      expect(planStep(end({ aside: { 'T-6': ['T-7'] } }), world(rest))).toMatchObject({ kind: 'pause', reason: 'waiting-human', detail: 'every step of the plan is done: T-6 waits behind T-7 (HITL): work it and the run takes it up' })
     })
 
     it('runs a taken-up ticket as its step said', () => {
