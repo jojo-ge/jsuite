@@ -136,9 +136,9 @@ describe('listRelatedTests', () => {
 
 /**
  * The probe itself, on this app's own tree: vitest's answer for the note
- * example. It boots vitest once per case, in a process of its own, so these
- * three cases are the whole of it; the rules around the answer are specified
- * above.
+ * example and for the vitest configs. It boots vitest once per case, in a
+ * process of its own, so these five cases are the whole of it; the rules
+ * around the answer are specified above.
  */
 describe('the probe, on the real tree', () => {
   const TSX = path.join(repoRoot, 'node_modules', '.bin', 'tsx')
@@ -172,5 +172,9 @@ describe('the probe, on the real tree', () => {
     expect(related?.unit).toEqual(['test/unit/failure.test.ts'])
     expect(related?.be).toEqual([])
     expect(related?.fe).toContain('test/nuxt/notes-page.test.ts')
+  }, PROBE_TIMEOUT_MS)
+
+  it.each(['vitest.config.ts', 'vitest.unit.config.ts'])('relates %s changed alone to the spec that holds its time limits', (config) => {
+    expect(probe(config)?.unit).toContain('test/unit/vitest-timeouts.test.ts')
   }, PROBE_TIMEOUT_MS)
 })

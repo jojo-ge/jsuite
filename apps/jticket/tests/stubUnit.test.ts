@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { INSTALLED_LOCKFILE, installMatchesLockfile, LOCKFILE } from '../../../bin/lib/stub.mjs'
 
 // `jsuite stub unit` (TICK-1866, bin/stub.mjs), run in a scratch checkout: the
 // real bin/, a stub/ holding only a lockfile, and a fake `pnpm` first on PATH
@@ -45,6 +46,29 @@ function unit(args: string[], env: Record<string, string> = {}) {
   rmSync(log, { force: true })
   return { status: res.status, stderr: res.stderr.trim(), ran }
 }
+
+describe('installMatchesLockfile', () => {
+  const stub = () => join(dir, 'stub')
+  function installed(lockfile: string) {
+    mkdirSync(dirname(join(stub(), INSTALLED_LOCKFILE)), { recursive: true })
+    writeFileSync(join(stub(), INSTALLED_LOCKFILE), lockfile)
+  }
+
+  it('is true only while pnpm’s copy holds the lockfile’s own bytes', () => {
+    expect(installMatchesLockfile(stub())).toBe(false)
+    installed('lockfile 1\n')
+    expect(installMatchesLockfile(stub())).toBe(true)
+    installed('lockfile 1')
+    expect(installMatchesLockfile(stub())).toBe(false)
+  })
+
+  it('throws for a folder with no lockfile, installed or not', () => {
+    rmSync(join(stub(), LOCKFILE))
+    expect(() => installMatchesLockfile(stub())).toThrow('ENOENT')
+    installed('lockfile 1\n')
+    expect(() => installMatchesLockfile(stub())).toThrow('ENOENT')
+  })
+})
 
 describe('`jsuite stub unit`', () => {
   it('runs the named specs in stub/ on the unit config, a path from the repo’s root or from stub/ alike, the rest handed to vitest', () => {

@@ -95,3 +95,6 @@ export function readNuxtUiOption(dir?: string): { dependencies: Record<string, s
 export function withDependencies(text: string, dependencies: Record<string, string>): string
 export function withLines(text: string, file: string, lines: NuxtUiLine[]): string
 export function nuxtUiFiles(stubDir: string, name: string, dir?: string): Map<string, Buffer>
+
+export const INSTALLED_LOCKFILE: string
+export function installMatchesLockfile(stubDir: string): boolean

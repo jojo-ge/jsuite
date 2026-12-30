@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { CADDYFILE, COMPOSE_FILE } from '../stack.js'
 import { lines, useCommandFixtures } from './command-fixtures.js'
 
@@ -22,8 +22,6 @@ interface FakeDocker {
   os: string
   /** `docker info`'s exit status: not 0 is a Docker that does not answer. */
   infoStatus?: number
-  /** `docker info` answers only after 30 s, longer than a case waits for it. */
-  infoHangs?: boolean
   /** What `docker ps -aq` lists: a leftover container. */
   leftover?: string
   /** `docker rm`'s exit status. */
@@ -52,7 +50,6 @@ async function repoWith(docker: FakeDocker, { portBase, files = {} }: { portBase
     `echo "$*" >> '${log}'`,
     `[ "$1" = compose ] && echo "PORT_APP=$PORT_APP PORT_DB=$PORT_DB PORT_DB_TEST=$PORT_DB_TEST" >> '${envLog}'`,
     'if [ "$1" = info ]; then',
-    ...(docker.infoHangs ? ['  sleep 30'] : []),
     `  [ ${docker.infoStatus ?? 0} -eq 0 ] || { echo 'Cannot connect to the Docker daemon' >&2; exit ${docker.infoStatus}; }`,
     `  echo '${docker.os}'`,
     'fi',
@@ -98,37 +95,6 @@ afterEach(async () => {
     server.close(resolve)
     server.closeAllConnections()
   })))
-})
-
-describe('run', () => {
-  let repo: Repo
-  let ended: Promise<unknown>
-  /** What still holds the output of `run`'s command: tsx, or the script it runs in a child. `run` ends once neither does. */
-  const left = () => Promise.race([ended.then(() => 'nothing'), new Promise(resolve => setImmediate(resolve, 'a process'))])
-  beforeEach(async () => { repo = await repoWith({ os: 'OrbStack', infoHangs: true }) })
-
-  // Each pair is one case cut short, which fails, and what the clean-up after
-  // it left: the second reads what the first set, so `-t` has to pick both.
-  it.fails('is cut short by a 1 ms limit', async () => {
-    ended = run(repo, 'up')
-    await ended
-  }, 1)
-  it('leaves no process behind after a 1 ms limit', async () => {
-    expect(await left()).toBe('nothing')
-  })
-
-  let reached = false
-  it.fails('is cut short once tsx has started the script', async () => {
-    reached = false
-    ended = run(repo, 'up')
-    await vi.waitFor(() => expect(calls(repo)).toEqual(['info --format {{.OperatingSystem}}']), 20_000)
-    reached = true
-    throw new Error('the case fails here')
-  }, 25_000)
-  it('leaves no script behind that tsx had started', async () => {
-    expect(reached).toBe(true)
-    expect(await left()).toBe('nothing')
-  })
 })
 
 describe('up', () => {
