@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { advancePlan, claimVerdict, finishFinalReview, finishLoop, heldAtResume, heldWork, hitlStandstill, humanWait, newAutoLoop, outsideBlockers, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
+import { advancePlan, claimVerdict, coerceAutoLoop, enterFinalReview, finishFinalReview, finishLoop, finishPlan, heldAtResume, heldWork, hitlStandstill, humanWait, newAutoLoop, outsideBlockers, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
 import { behindHolders, blockerKind, hitlHoldsRun, holdersNow, holdersOf, holdTickets, openBlockerKeys, otherHolds, ticketsBehind } from '../app/utils/hitlHold'
 import { newPlanStep, planProblems, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 
@@ -230,6 +230,80 @@ describe('work filed behind a HITL ticket where a run would end', () => {
       expect(planStep(reviewing(), world(unheld, clean))).toMatchObject({ then: 'report' })
       expect(planStep(reported, world(unheld))).toEqual({ kind: 'complete' })
     })
+  })
+})
+
+// Its steps over and `plan` dropped, a run plan's run waits between loops for held work alone (TICK-2160).
+describe('between loops after a run plan', () => {
+  const T7 = human('T-7', { paused: true, pausedAfk: true })
+  const after = (afterPlan: AutoLoop['afterPlan'] = {}, patch: Partial<AutoLoop> = {}) => loop({ afterPlan, ...patch })
+
+  it('goes on to the final review, or its end, past a ticket paused by hand that no HITL ticket held', () => {
+    const board = [done('T-1'), T7]
+    expect(planStep(after(), world(board))).toEqual({ kind: 'enterFinalReview', base: 'sha-base', report: false })
+    expect(planStep(after(), world(board, { base: null }))).toEqual({ kind: 'finishPlan', report: false })
+    expect(planStep(loop(), world(board))).toMatchObject({ kind: 'pause' })
+  })
+
+  it('ends past a ticket that waits behind one the plan left out', () => {
+    const board = [done('T-1'), T7, t('T-3', { blockers: ['T-7'] })]
+    expect(planStep(after(), world(board))).toEqual({ kind: 'finishPlan', report: false })
+    // …once the tip has had its full gate.
+    expect(planStep(after({}, { ungated: ['PR-1'] }), world(board))).toEqual({ kind: 'gateSweep', end: true })
+    expect(planStep(loop(), world(board))).toMatchObject({ kind: 'pause' })
+  })
+
+  it('records held work first, once, and waits for it — paused too, but not once it is the human\'s', () => {
+    const board = [done('T-1'), T7, human('T-8'), t('T-2', { blockers: ['T-8'] })]
+    expect(planStep(after(), world(board))).toEqual({ kind: 'holdAfterPlan', tickets: { 'T-2': ['T-8'] } })
+    const held = after({ 'T-2': ['T-8'] })
+    expect(planStep(held, world(board))).toMatchObject({ kind: 'pause', detail: expect.stringContaining('T-2 waits behind T-8 (HITL)') })
+    const answered = (T2: AutoWorldTicket) => world([done('T-1'), T7, done('T-8', { hitl: true }), T2])
+    expect(planStep(held, answered(human('T-2', { paused: true, pausedAfk: true })))).toMatchObject({ kind: 'pause', detail: expect.stringMatching(/^T-2 is paused by hand/) })
+    expect(planStep(held, answered(human('T-2')))).toMatchObject({ kind: 'enterFinalReview' })
+  })
+
+  it('waits for held work already in progress too, and still once the answer is in', () => {
+    const T2 = t('T-2', { status: 'in_progress', frontier: false, blockers: ['T-8'] })
+    const board = [done('T-1'), T7, human('T-8'), T2]
+    expect(planStep(after(), world(board))).toEqual({ kind: 'holdAfterPlan', tickets: { 'T-2': ['T-8'] } })
+    const held = after({ 'T-2': ['T-8'] })
+    expect(planStep(held, world(board))).toMatchObject({ kind: 'pause', detail: expect.stringContaining('T-2 waits behind T-8 (HITL)') })
+    expect(planStep(held, world([done('T-1'), T7, done('T-8', { hitl: true }), { ...T2, blockers: [] }]))).toMatchObject({ kind: 'pause' })
+    // Finished by hand: its PR lands before the run ends.
+    const prs = [{ key: 'PR-2', ticketKey: 'T-2', status: 'open' as const }]
+    expect(planStep(held, world([done('T-1'), T7, done('T-2')], { prs }))).toMatchObject({ kind: 'startLoop', tickets: ['T-2'] })
+  })
+
+  it('records it while the final review still runs, and goes back for it though it was paused before that ended', () => {
+    const final = { base: 'sha-base', after: 'plan' as const, report: false, startedAt: AT }
+    const reviewing = after({}, { phase: 'reviewing', reviewRequestedAt: AT, reviewKey: 'R-2', final })
+    const clean = { review: { status: 'ticketed', ticketKeys: [] } }
+    expect(planStep(reviewing, world([done('T-1'), human('T-8'), t('T-2', { blockers: ['T-8'] })], clean))).toEqual({ kind: 'holdAfterPlan', tickets: { 'T-2': ['T-8'] } })
+    const paused = [done('T-1'), T7, done('T-8', { hitl: true }), human('T-2', { paused: true, pausedAfk: true })]
+    expect(planStep({ ...reviewing, afterPlan: { 'T-2': ['T-8'] } }, world(paused, clean))).toMatchObject({ kind: 'finishFinalReview', then: 'loop' })
+    expect(planStep(reviewing, world(paused, clean))).toMatchObject({ then: 'plan-finished' })
+    // A plan's final review stored before the field.
+    expect(coerceAutoLoop({ enabled: true, phase: 'reviewing', final })!.afterPlan).toEqual({})
+  })
+
+  it('is what a plan\'s end leaves, carried through the final review, the report and every loop, and gone with the run', () => {
+    const plan: RunPlan = { steps: [step('s1', 'implement', ['T-1'])] }
+    const atEnd = loop({ plan, cursor: 1, checkpoints: { start: 'sha-0' } })
+    const enter = { kind: 'enterFinalReview', base: 'sha-base', report: false } as const
+    const reviewing = enterFinalReview(atEnd, enter, AT)
+    expect(reviewing).toMatchObject({ plan: null, afterPlan: {}, final: { after: 'plan' } })
+    const back = { ...finishFinalReview(reviewing, 'sha-tip', AT, '', 'loop'), afterPlan: { 'T-2': ['T-8'] } }
+    expect(finishLoop(back, AT).afterPlan).toEqual({ 'T-2': ['T-8'] })
+    expect(coerceAutoLoop(JSON.parse(JSON.stringify(back)))!.afterPlan).toEqual({ 'T-2': ['T-8'] })
+    // Reviewed again: still a plan's run.
+    expect(enterFinalReview(back, enter, AT)).toMatchObject({ afterPlan: { 'T-2': ['T-8'] }, final: { after: 'plan' } })
+    // Straight to the outcome report, with no final review between.
+    expect(finishPlan(atEnd, AT, true)).toMatchObject({ phase: 'reporting', plan: null, afterPlan: {} })
+    expect(newAutoLoop(AT, { ...back, enabled: false }).afterPlan).toBeNull()
+    // The jButton's loop never has one.
+    expect(enterFinalReview(loop(), enter, AT)).toMatchObject({ afterPlan: null, final: { after: 'loop' } })
+    expect(coerceAutoLoop({ enabled: true })!.afterPlan).toBeNull()
   })
 })
 

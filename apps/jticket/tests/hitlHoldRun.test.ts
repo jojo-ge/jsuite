@@ -525,6 +525,74 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     expect(sim.log.at(-1)).toBe('ship')
   })
 
+  describe('sent back to wait by its final review, it still passes by what the plan left out (TICK-2160)', () => {
+    const paused = (key: string) => ticket(key, { labels: ['afk', 'paused'] })
+    /** During the final review a session files T-8 (HITL) and T-2 behind it, once. */
+    const filesHeldWork = (...more: Array<() => Ticket[]>) => {
+      sim.meanwhile = (job) => {
+        if (job !== 'review' || store().tickets.some((t) => t.key === 'T-8')) return
+        edit((s) => void s.tickets.push(hitl('T-8', { createdAt: DURING }), { ...behind('T-2', 'T-8'), createdAt: DURING }, ...more.flatMap((f) => f())))
+      }
+    }
+    const plan = (): RunPlan => ({ steps: [implement('T-1'), merge()] })
+
+    it('T-8 answered and T-2 merged, it ends and pushes past T-7, paused by hand all along', async () => {
+      filesHeldWork()
+      const id = seed(plan(), () => [ticket('T-1'), paused('T-7')])
+      expect(await walk(id)).toMatchObject({ enabled: true, plan: null, hitlWait: { tickets: ['T-8'] }, afterPlan: { 'T-2': ['T-8'] } })
+      // The wait names the held work alone.
+      expect(auto(id).paused!.detail).not.toContain('T-7')
+      await answerH(id)
+      expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'plan-finished' } })
+      expect(statusOf('T-2')).toBe('merged')
+      expect(statusOf('T-7')).toBe('todo')
+      expect(work().slice(0, 4)).toEqual(['start T-1', 'merge T-1', 'final review', 'final review'])
+      expect(work().slice(4)).toEqual(['start T-2', 'merge T-2', 'final review', 'final review', 'ship'])
+    })
+
+    it('without T-8 and T-2 it ends the same way', async () => {
+      const id = seed(plan(), () => [ticket('T-1'), paused('T-7')])
+      expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'plan-finished' } })
+      expect(sim.log.at(-1)).toBe('ship')
+    })
+
+    it('nor does it wait for a ticket that is behind T-7 and that no HITL ticket held', async () => {
+      filesHeldWork(() => [{ ...behind('T-3', 'T-7'), createdAt: DURING }])
+      const id = seed(plan(), () => [ticket('T-1'), paused('T-7')])
+      await walk(id)
+      await answerH(id)
+      expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'plan-finished' } })
+      expect([statusOf('T-2'), statusOf('T-3')]).toEqual(['merged', 'todo'])
+      expect(sim.log.at(-1)).toBe('ship')
+    })
+
+    it('but T-2 is waited for when it is paused while T-8 holds it: the run names it, not T-7, and runs it once unpaused', async () => {
+      filesHeldWork()
+      const id = seed(plan(), () => [ticket('T-1'), paused('T-7')])
+      await walk(id)
+      const label = (key: string, labels: string[]) => edit((s) => void (s.tickets.find((t) => t.key === key)!.labels = labels))
+      label('T-2', ['afk', 'paused'])
+      await answerH(id)
+      await engine.advanceAutoLoop(id)
+      expect(auto(id)).toMatchObject({ enabled: true, paused: { reason: 'waiting-human', detail: 'T-2 is paused by hand, and nothing else can start — unpause and the loop carries on' } })
+      expect(sim.log).not.toContain('ship')
+      label('T-2', ['afk'])
+      expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'plan-finished' } })
+      expect(statusOf('T-2')).toBe('merged')
+      expect(sim.log.at(-1)).toBe('ship')
+    })
+
+    it('and the jButton\'s loop still waits for Unpause on T-7', async () => {
+      const id = seed(null, () => [ticket('T-1'), paused('T-7')])
+      for (let n = 0; n < 60 && !auto(id).paused; n++) {
+        vi.setSystemTime(T0 + ++clock * 5_000)
+        await engine.advanceAutoLoop(id)
+        await answer(id)
+      }
+      expect(auto(id)).toMatchObject({ enabled: true, afterPlan: null, paused: { detail: expect.stringContaining('T-7 is paused by hand') } })
+    })
+  })
+
   it('past the last step it waits only while a HITL ticket holds AFK work', async () => {
     // H holds nothing: the plan ends past it, reviewed and pushed.
     const id = seed({ steps: [implement('T-1'), merge()] }, () => [ticket('T-1'), hitl('T-8')])

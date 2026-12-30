@@ -272,7 +272,9 @@ the blocked work once it is finished. AFK work filed behind a HITL ticket
 during the final review or the outcome report sends the run back to that wait,
 also when the answer is already in and something else still blocks the work
 (`heldAtEnd`): the pause names the ticket in the way — paused by hand, in
-progress, or one the run can't start. A one-loop run, a run asked to stop, a
+progress, or one the run can't start. A run that came from a plan waits there
+only for work a HITL ticket held (`auto.afterPlan`), never for what the plan
+left out, a ticket paused by hand say: it ends past that. A one-loop run, a run asked to stop, a
 PR review project and a queue run keep their own ends.
 Watchdog: a
 session stopped with its ticket open 10m is checked in with — it chooses:

@@ -512,6 +512,12 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       })
       return
 
+    case 'holdAfterPlan':
+      updateAuto(projectId, (auto) => {
+        auto.afterPlan = withAside(auto.afterPlan ?? {}, step.tickets)
+      })
+      return
+
     case 'takeUp':
       // Past the last step: a round of its own over what an answer freed.
       updateAuto(projectId, (auto) => {
