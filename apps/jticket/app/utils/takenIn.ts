@@ -31,10 +31,9 @@ export function takenInView(auto: AutoLoop | null | undefined): TakenInView | nu
   if (!tickets.length) return null
   const blocks = Object.fromEntries(tickets.map((k) => [k, auto.takenIn[k] ?? []]))
   const blocked = [...new Set(tickets.flatMap((k) => blocks[k]!))].sort(byTicketKey)
-  const they = blocked.length === 1 ? 'it starts' : 'they start'
   const behind = `${list(blocked)} ${blocked.length === 1 ? 'waits' : 'wait'} behind ${tickets.length === 1 ? 'it' : 'them'}`
   const text = auto.landing
-    ? `Taken into this step: ${list(tickets)}. A merge sweep is landing ${tickets.length === 1 ? 'its pull request' : 'their pull requests'} (a light check) before ${list(blocked)} ${blocked.length === 1 ? 'starts' : 'start'}.`
-    : `Taken into this step: ${list(tickets)} — not in the plan, but ${behind}. ${tickets.length === 1 ? 'Its pull request lands' : 'Their pull requests land'} before ${they}.`
+    ? `Taken into this step: ${list(tickets)}. A merge sweep is landing ${tickets.length === 1 ? 'its pull request' : 'their pull requests'} (a light check) before the step goes on.`
+    : `Taken into this step: ${list(tickets)} — not in the plan, but ${behind}. ${tickets.length === 1 ? 'Its pull request lands' : 'Their pull requests land'} inside the step.`
   return { tickets, blocks, landing: auto.landing, text }
 }

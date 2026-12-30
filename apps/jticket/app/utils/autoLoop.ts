@@ -191,7 +191,7 @@
 // able to start, lands that PR inside the step ('landTakenIn': phase
 // 'merging' with `landing`, a light sweep whose PRs go into `ungated`, the
 // step's idle orchestrators closed for it; then 'resumeStep', back to
-// 'implementing' in the same step) before the blocked ticket starts — a chain
+// 'implementing' in the same step, or past it when nothing of it is left: landedStep) before the blocked ticket starts — a chain
 // one PR at a time, and a finished blocker's open PR that a taken-in ticket
 // waits for too (landsInStep). Or the run can't start it — outside the step
 // and paused by hand, another project's, not this side's: once nothing of the
@@ -199,6 +199,14 @@
 // the run pauses 'blocked-outside', naming the blocker and what it blocks,
 // and Retry step goes on once it is finished, or unpaused. A chain that reaches an open HITL
 // ticket of the project is neither: its tickets are set aside, above.
+// A step's HITL ticket gets the first result only (TICK-2150): the AFK tickets
+// it waits behind that the run can bring to their end (runsToItsEnd) are taken
+// in, run and landed — also by a step with nothing else left, which is entered
+// for them — and the step then goes past it, or sets it aside when AFK work
+// waits behind it, as ever. It never pauses the run: what a HITL ticket waits
+// behind that the run can't start is the operator's to see on it, and a ticket
+// taken in for it alone that gains such a blocker is let go (letGo). Nobody is
+// asked for the HITL ticket before that code has landed (askedFor).
 // `takenIn` is kept for the whole run and in the resume point: the validator
 // accepts those blockers at Continue plan (runPlanProblems), and only there.
 //
@@ -815,7 +823,8 @@ export interface AutoLoop {
    * Run plan, inside an implement step: the merge sweep in progress lands the
    * pull requests of tickets the step took in (landTakenIn) — a light check —
    * and goes back to 'implementing' in the same step (resumeStep), where the
-   * tickets they blocked start from the merged tip. A red tip is fixed on the
+   * tickets they blocked start from the merged tip — or ends the step, when
+   * nothing of it is left to do (landedStep). A red tip is fixed on the
    * way, as after any sweep.
    */
   landing: boolean
@@ -1962,8 +1971,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // Where the loop would move on to its next phase, a run plan moves on to its next step.
   const plan = !!state.plan
   // …except after the end-of-run gate sweep or strays round, which belong to no step: back between steps, where the run ends.
-  // …and the merge that lands a taken-in ticket inside an implement step: back into that step (resumeStep).
-  const nextStep: AutoStep = state.landing ? { kind: 'resumeStep' } : state.endSweep || state.strayRound ? { kind: 'gateSwept' } : { kind: 'nextPlanStep', tip: world.tip ?? '' }
+  // …and the merge that lands a taken-in ticket inside an implement step: back into that step (resumeStep), or past it when it has nothing left (landedStep).
+  const nextStep: AutoStep = state.landing ? landedStep(state, world) : state.endSweep || state.strayRound ? { kind: 'gateSwept' } : { kind: 'nextPlanStep', tip: world.tip ?? '' }
   // AFK work filed into the project while the run went on, held by none of its lists (a fix session's follow-up): fixed before the round, loop or run ends.
   const strays = strayStep(state, world)
   // Where a loop would end and the next begin, the final review ends — and the run with it. Strays first.
@@ -2019,7 +2028,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
     case 'fixing':
     case 'arch-fixing': {
       const keys = phaseTickets(state)
-      const pending = keys.filter((k) => !finished(ticket(k)))
+      // …less one the step took in for a HITL ticket alone and can no longer bring to its end (letGo): it holds nothing.
+      const pending = keys.filter((k) => !finished(ticket(k)) && !(plan && state.phase === 'implementing' && letGo(state, k, world.tickets)))
       // A fix ticket that shares a file with an earlier one waits for that one to
       // merge: this round neither runs nor waits on it, and the merge sweep
       // sends it out in the next (fileHolds).
@@ -2041,7 +2051,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // whole (outsideBlockers). Behind a ticket the run can't start it pauses
       // instead, below, once nothing of the step can move.
       const inStep = plan && state.phase === 'implementing'
-      const outside = inStep ? outsideBlockers(state, world, afk) : NO_OUTSIDE
+      // For its HITL tickets too: no other step would run what they wait behind.
+      const outside = inStep ? outsideBlockers(state, world, pending) : NO_OUTSIDE
       if (Object.keys(outside.take).length) return { kind: 'takeIn', tickets: outside.take }
       // Busy: an AFK ticket of the step in work — a session of the run's out, or in progress by hand — or able to start:
       // on the frontier with nothing to land first (an own agent queued for a session, an orchestrator's nobody has claimed yet).
@@ -2059,6 +2070,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // the later steps go on, and the run waits for the answer after its last
       // one (setAsideOf). One ticket that can still start, or is in work, and it doesn't.
       const human = waitedOn(pending, world.tickets)
+      // …and those the human can be asked for now: not before what the step took in for them has landed.
+      const asked = askedFor(state, pending, world.tickets)
       const holding = state.phase === 'implementing' ? pending.filter((k) => !ticket(k)?.hitl || human.includes(k)) : afk
       const aside = plan && state.phase === 'implementing' ? setAsideOf(state, world, holding) : {}
       const allAside = holding.length > 0 && holding.every((k) => k in aside)
@@ -2089,10 +2102,10 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
         // you for a HITL ticket of its own, which is said already and clears
         // itself with the answer, nor while a ticket someone claimed by hand is theirs to finish.
         const moving = busy || pending.some((k) => !ticket(k)?.hitl && !!ticket(k)?.claimed)
-        if (outside.held.length && !moving && !human.length) return { kind: 'pause', reason: 'blocked-outside', detail: blockedOutsideDetail(outside.held) }
+        if (outside.held.length && !moving && !asked.length) return { kind: 'pause', reason: 'blocked-outside', detail: blockedOutsideDetail(outside.held) }
         const held = solo.filter((k) => !state.dispatched[k] && !ticket(k)?.frontier && !queued.includes(k))
         const note = [
-          human.length ? `waiting on you for ${human.join(', ')} (HITL)` : '',
+          asked.length ? `waiting on you for ${asked.join(', ')} (HITL)` : '',
           queued.length ? `${queued.join(', ')} queued — ${queued.length === 1 ? 'starts' : 'start'} as a session frees` : '',
           held.length ? `${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} blocked or claimed — dispatched once free` : '',
           ...unlanded.filter((k) => !held.includes(k)).map((k) => `${k} waits for the pull request of ${unlandedInStep(state, world, k).join(', ')} to land — ${k in aside || !inStep ? 'set aside when the step ends' : 'the run lands it once nothing else of the step is in work'}`),
@@ -2269,6 +2282,24 @@ function waitedOn(open: readonly string[], tickets: readonly HoldTicket[]): stri
     const t = tickets.find((x) => x.key === k)
     return !!t?.hitl && (!!t.paused || hitlHoldsRun(k, tickets))
   })
+}
+
+/**
+ * Of those (waitedOn), the ones the human can be asked for now. Not a HITL
+ * ticket the step took a ticket in for that has not merged yet: the run is
+ * working on what it waits behind, and its branch would be cut without that
+ * code. (Taken in, finished with no PR, it never merges — the step then goes
+ * past the HITL ticket as soon as nothing else of it is in work.) What the
+ * step's note, the pages (humanWait) and the standstill (hitlStandstill) all read.
+ */
+function askedFor(state: Pick<AutoLoop, 'takenIn' | 'dispatched'>, open: readonly string[], tickets: readonly HoldTicket[]): string[] {
+  const find = (k: string) => tickets.find((t) => t.key === k)
+  const worksOn = (key: string) =>
+    Object.keys(state.takenIn).some((k) => {
+      const t = find(k)
+      return !!t && t.status !== 'merged' && (state.takenIn[k]!.includes(key) || find(key)!.blockers.includes(k)) && !letGo(state, k, tickets)
+    })
+  return waitedOn(open, tickets).filter((k) => !worksOn(k))
 }
 
 /**
@@ -2817,22 +2848,27 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   switch (step.kind) {
     case 'implement': {
       const open = step.tickets.filter((k) => !finished(world.tickets.find((t) => t.key === k)))
-      if (!open.length) return { kind: 'skipPlanStep', reason: 'every ticket in it was already finished', tip }
+      // Taken in for its HITL tickets before the run was stopped, and in work still or its PR not landed: the step's again, whatever became of those tickets.
+      const again = takenInAgain(state, world, step.tickets)
+      if (!open.length && !again.length) return { kind: 'skipPlanStep', reason: 'every ticket in it was already finished', tip }
       // Only HITL tickets that hold nothing: the plan goes past them, and they stay open for the human.
+      // …once nothing they wait behind is left for the step to take in and run, or to land.
+      const hitl = open.filter((k) => world.tickets.find((t) => t.key === k)!.hitl)
+      const takesIn = again.length > 0 || Object.keys(outsideBlockers({ ...state, tickets: open, dispatched: {} }, world, hitl).take).length > 0
       const waits = waitedOn(open, world.tickets)
       const passed = open.filter((k) => world.tickets.find((t) => t.key === k)!.hitl && !waits.includes(k))
-      if (passed.length === open.length) {
+      if (passed.length === open.length && !takesIn) {
         return { kind: 'skipPlanStep', reason: `no AFK ticket waits behind ${open.join(', ')} (HITL) — left open for you`, tip }
       }
       // All it has left waits behind an open HITL ticket, or is one that holds
       // work: nothing of it can start. Set aside, and on to the next step.
       const aside = setAsideOf(state, world, open)
-      if (open.every((k) => k in aside || passed.includes(k))) return { kind: 'skipPlanStep', reason: setAsideReason(aside, world.tickets), tip, aside }
+      if (!takesIn && open.every((k) => k in aside || passed.includes(k))) return { kind: 'skipPlanStep', reason: setAsideReason(aside, world.tickets), tip, aside }
       // Not the plan's first implement step, and something landed since the
       // last slice report: write one for this step's sessions to read first.
       const from = sliceReportFrom(state)
       if (plan.steps.slice(0, state.cursor).some((s) => s.kind === 'implement') && from !== tip) return { kind: 'enterSlice', from, tip }
-      return enter('implementing', { tickets: open })
+      return enter('implementing', { tickets: [...open, ...again] })
     }
     case 'merge': {
       // Every open PR of the plan's tickets so far: the implement steps before
@@ -2923,12 +2959,12 @@ function blockedElsewhere(t: Pick<HoldTicket, 'blockers'>, tickets: readonly Hol
 
 /** What an open ticket in another's chain of blockers is to a run: work it can do or wait for (`run`), the human's (`human`), paused by hand, or not its to start (`elsewhere`: another project's — not among the world's tickets — or the other side of a share's). */
 type ChainLink = 'run' | 'human' | 'paused' | 'elsewhere'
-function chainLink(b: AutoWorldTicket | undefined): ChainLink {
+function chainLink(b: HoldTicket | undefined): ChainLink {
   if (!b) return 'elsewhere'
   if (b.paused) return 'paused'
   if (b.hitl) return 'human'
   // Free, unclaimed and still not on the frontier: not this side's to start.
-  return b.status === 'todo' && !b.blockers.length && !b.claimed && !b.frontier ? 'elsewhere' : 'run'
+  return b.status === 'todo' && !b.blockers.length && !b.claimed && b.frontier === false ? 'elsewhere' : 'run'
 }
 
 /**
@@ -2958,9 +2994,9 @@ export interface OutsideBlockers {
 const NO_OUTSIDE: OutsideBlockers = { take: {}, held: [] }
 
 /**
- * A run plan's implement step, for its open AFK tickets nobody is working
- * (`keys`) that wait behind an open ticket (DOC-415, Decision 6) — the whole
- * chain of each is read (`blockers`):
+ * A run plan's implement step, for its open tickets nobody is working
+ * (`keys`) that wait behind an open ticket (DOC-415, Decision 6). For an AFK
+ * ticket the whole chain is read (`blockers`):
  * - every ticket in it is AFK work of this project: the ones outside the step
  *   are taken in (`take`: added to the step and run there, in the order the
  *   chain frees them — one in work already is waited for, and its PR landed
@@ -2970,6 +3006,9 @@ const NO_OUTSIDE: OutsideBlockers = { take: {}, held: [] }
  *   nothing of it can move (`held`, 'blocked-outside');
  * - else one is HITL: nothing is taken in — the ticket is set aside behind it
  *   and the plan goes on (setAsideOf).
+ * For a HITL ticket each blocker outside the step is read on its own (TICK-2150):
+ * one the run can bring to its end is taken in (runsToItsEnd), whatever else the
+ * ticket waits behind, and nothing ever holds the step (never in `held`).
  */
 export function outsideBlockers(state: Pick<AutoLoop, 'tickets' | 'dispatched' | 'takenIn'>, world: Pick<AutoWorld, 'tickets'>, keys: readonly string[]): OutsideBlockers {
   const find = (k: string) => world.tickets.find((t) => t.key === k)
@@ -2977,7 +3016,16 @@ export function outsideBlockers(state: Pick<AutoLoop, 'tickets' | 'dispatched' |
   const held: OutsideHold[] = []
   for (const key of keys) {
     const t = find(key)
-    if (!t || finished(t) || t.hitl || t.paused || state.dispatched[key] || t.status !== 'todo' || !t.blockers.length) continue
+    if (!t || finished(t) || t.paused || state.dispatched[key] || t.status !== 'todo' || !t.blockers.length) continue
+    // Taken in for the step's own ticket: one taken in for a ticket that was itself taken in serves that one's.
+    const roots = state.takenIn[key] ?? [key]
+    const addToTake = (by: string) => {
+      if (!state.tickets.includes(by)) take[by] = [...new Set([...(take[by] ?? []), ...roots])].sort(byKey)
+    }
+    if (t.hitl) {
+      t.blockers.filter((b) => runsToItsEnd(b, world.tickets)).forEach(addToTake)
+      continue
+    }
     const links = t.blockers.map((b) => ({ by: b, link: chainLink(find(b)) }))
     // (A paused ticket of the step itself is the step's own wait, as ever: Unpause frees it.)
     const cant = links.filter((l): l is { by: string; link: 'paused' | 'elsewhere' } => (l.link === 'paused' || l.link === 'elsewhere') && !state.tickets.includes(l.by))
@@ -2986,13 +3034,50 @@ export function outsideBlockers(state: Pick<AutoLoop, 'tickets' | 'dispatched' |
       continue
     }
     if (links.some((l) => l.link === 'human')) continue
-    // Taken in for the step's own ticket: one taken in for a ticket that was itself taken in serves that one's.
-    const roots = state.takenIn[key] ?? [key]
-    for (const { by } of links) {
-      if (!state.tickets.includes(by)) take[by] = [...new Set([...(take[by] ?? []), ...roots])].sort(byKey)
-    }
+    links.forEach(({ by }) => addToTake(by))
   }
   return { take, held: held.sort((a, b) => byKey(a.ticket, b.ticket) || byKey(a.by, b.by)) }
+}
+
+/**
+ * Can the run bring this open blocker of a HITL ticket to its end by itself —
+ * it and everything it waits behind AFK work of the project, in progress or
+ * free to start? Not one somebody claimed and has not started: the step would
+ * stand waiting for them, for a HITL ticket that may hold nothing.
+ */
+function runsToItsEnd(key: string, tickets: readonly HoldTicket[]): boolean {
+  const find = (k: string) => tickets.find((t) => t.key === k)
+  return [key, ...(find(key)?.blockers ?? [])].every((k) => {
+    const b = find(k)
+    return chainLink(b) === 'run' && !(b!.claimed && b!.status === 'todo')
+  })
+}
+
+/** Was this ticket taken in for HITL tickets alone (an AFK one it was also taken in for counts no more once finished)? */
+function takenInForHitl(state: Pick<AutoLoop, 'takenIn'>, key: string, tickets: readonly HoldTicket[]): boolean {
+  const roots = (state.takenIn[key] ?? []).flatMap((r) => tickets.find((t) => t.key === r) ?? [])
+  const human = roots.filter((t) => t.hitl && !t.paused)
+  return human.length > 0 && roots.every((t) => human.includes(t) || finished(t))
+}
+
+/**
+ * A ticket the step took in for HITL tickets alone, not started yet, that the
+ * run can no longer bring to its end: paused or claimed since, or behind a new
+ * blocker that is the human's, paused or another project's. The step lets it
+ * go — it neither waits nor pauses for it, as it would not have taken it in —
+ * and picks it up again should that clear while the step is on.
+ */
+function letGo(state: Pick<AutoLoop, 'takenIn' | 'dispatched'>, key: string, tickets: readonly HoldTicket[]): boolean {
+  const t = tickets.find((x) => x.key === key)
+  return !!t && t.status === 'todo' && !state.dispatched[key] && takenInForHitl(state, key, tickets) && !runsToItsEnd(key, tickets)
+}
+
+/** Continue plan: what the stopped run had taken into this step (`own`: its tickets) for HITL tickets, still in progress or finished with its PR to land. */
+function takenInAgain(state: Pick<AutoLoop, 'takenIn'>, world: Pick<AutoWorld, 'tickets' | 'prs'>, own: readonly string[]): string[] {
+  return Object.keys(state.takenIn)
+    .filter((k) => !own.includes(k) && state.takenIn[k]!.some((r) => own.includes(r)) && takenInForHitl(state, k, world.tickets))
+    .filter((k) => prOwed(world, k) || world.tickets.find((t) => t.key === k)?.status === 'in_progress')
+    .sort(byKey)
 }
 
 /** The pause's sentence: each ticket of the step, the ticket it waits behind, and why the run can't start that one. */
@@ -3016,10 +3101,27 @@ function blockedOutsideDetail(held: readonly OutsideHold[]): string {
  * In a run plan's implement step: the open PRs of finished taken-in tickets
  * that a ticket of the step still waits for (`waiting`: its unlanded ones,
  * unlandedInStep) — what the step's own merge sweep lands now (landTakenIn).
+ * One taken in for a HITL ticket lands whatever that ticket does meanwhile:
+ * nobody of the run waits for it, and no later step has to hold a merge.
  */
-function takenInToLand(state: Pick<AutoLoop, 'takenIn'>, world: Pick<AutoWorld, 'tickets' | 'prs'>, waiting: readonly string[]): string[] {
-  const owed = new Set(waiting.flatMap((k) => blockersToLand(world, k).filter((b) => landsInStep(state, k, b))))
+function takenInToLand(state: Pick<AutoLoop, 'tickets' | 'takenIn'>, world: Pick<AutoWorld, 'tickets' | 'prs'>, waiting: readonly string[]): string[] {
+  const forHitl = state.tickets.filter((k) => state.takenIn[k]?.some((r) => world.tickets.find((t) => t.key === r)?.hitl) && prOwed(world, k))
+  const owed = new Set([...forHitl, ...waiting.flatMap((k) => blockersToLand(world, k).filter((b) => landsInStep(state, k, b)))])
   return world.prs.filter((p) => owed.has(p.ticketKey) && sweepable(p, world.tickets)).map((p) => p.key).sort(byKey)
+}
+
+/**
+ * The sweep that landed taken-in tickets is over: back into the step — or, when
+ * that merge left it nothing to do (what it still holds is the human's, or set
+ * aside), straight on to the next one. Going back would look for PRs that have
+ * landed already (NO_PR_RECHECK_MS), and tell the operator meanwhile that the
+ * run stands still on a HITL ticket the step is about to go past. So the step
+ * is asked what it would do with every look for a PR used up (`prChecks`).
+ */
+function landedStep(state: AutoLoop, world: AutoWorld): AutoStep {
+  const back = { ...resumeStep(state, new Date(world.now).toISOString()), prChecks: NO_PR_RETRIES }
+  const on = planStep(back, world)
+  return on.kind === 'nextPlanStep' ? on : { kind: 'resumeStep' }
 }
 
 /** A finished ticket whose own PR is still to land. */
@@ -3271,7 +3373,7 @@ export function landTakenIn(state: AutoLoop, prs: string[], at: string): AutoLoo
   return { ...state, ...mergeReset(prs), phase: 'merging', phaseStartedAt: at, landing: true, orchestrators: [] }
 }
 
-/** That sweep is over: back to 'implementing' in the same step, where the tickets it freed start from the merged tip. */
+/** That sweep is over, and the step has more to do (landedStep): back to 'implementing' in it, where the tickets it freed start from the merged tip. */
 export function resumeStep(state: AutoLoop, at: string): AutoLoop {
   return { ...state, ...mergeReset(), phase: 'implementing', phaseStartedAt: at, landing: false, tipRound: false, prChecks: 0, prCheckAt: '' }
 }
@@ -3355,7 +3457,9 @@ export function planStepRecord(state: AutoLoop, at: string, skipped = ''): PlanS
 }
 
 /** A run plan's step is over: log it, checkpoint the tip, and move the cursor on. */
-export function advancePlan(state: AutoLoop, at: string, tip: string, skipped = '', aside: AsideRecord = {}): AutoLoop {
+export function advancePlan(from: AutoLoop, at: string, tip: string, skipped = '', aside: AsideRecord = {}): AutoLoop {
+  // From the sweep inside an implement step (landedStep): the step's record is the step's, not that sweep's.
+  const state = from.landing ? resumeStep(from, at) : from
   const set = Object.keys(aside).sort(byKey)
   const made = planStepRecord(state, at, skipped)
   // The tickets it leaves open, set aside behind a HITL ticket: on its record, and the run's to take up after its last step.
@@ -4048,7 +4152,7 @@ export function autoPending(state: AutoLoop): { tickets: string[]; prs: string[]
  * plain loop pauses on. `only` = nothing else is open in the phase — or the
  * engine found nothing else of it able to move (`hitlWait`, hitlStandstill) —
  * so the run stands still until they're done. A HITL ticket that holds nothing
- * is not waited on. A queue run waits on every HITL ticket of its set.
+ * is not waited on, nor one the step is still working for (askedFor). A queue run waits on every HITL ticket of its set.
  * A Figure-out queue dispatches its HITL tickets itself, so it waits on the
  * human only for one held after its session went (`gated`) — the human
  * launches that one again. Null when auto is off or the phase has none.
@@ -4070,7 +4174,7 @@ export function humanWait(state: AutoLoop | null | undefined, tickets: readonly 
   // after its session went. (Launched again, it is in progress: no longer waiting on a launch.)
   const queue = queuePolicy(state)
   const waits = () => {
-    if (!queue) return waitedOn(open, tickets)
+    if (!queue) return askedFor(state, open, tickets)
     if (queue.waitsOn === 'held') return open.filter((k) => state.gated.includes(k) && byTicket.get(k)!.status !== 'in_progress')
     return open.filter((k) => byTicket.get(k)!.hitl)
   }
@@ -4116,7 +4220,7 @@ export function hitlStandstill(state: AutoLoop, tickets: ReadonlyArray<HoldTicke
   }
   if (state.phase !== 'implementing' || state.paused) return []
   const open = state.tickets.filter((k) => !finished(byTicket.get(k)))
-  const human = open.filter((k) => hitlHoldsRun(k, tickets))
+  const human = askedFor(state, open, tickets).filter((k) => hitlHoldsRun(k, tickets))
   if (!human.length) return []
   const moving = open.some((k) => {
     const t = byTicket.get(k)!

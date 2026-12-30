@@ -389,7 +389,7 @@ once nothing else of the step is in work or able to start, one merge sweep
 merges the finished taken-in tickets' PRs — and a finished blocker's open PR
 that a taken-in ticket itself waits for (`landsInStep`) — (`auto.landing`;
 phase `merging`, then back to `implementing` in the same step, cursor
-unmoved) at the `light` level, a stop asked for or not — its
+unmoved — or, with nothing of the step left to do, on to the next: `landedStep`) at the `light` level, a stop asked for or not — its
 PRs named to the next full sweep (`auto.ungated`), a red tip fixed on the path
 every sweep has — and only then does the blocked ticket start, its branch cut
 from the merged tip. Each PR of a chain lands before the next ticket of the
@@ -408,7 +408,15 @@ run pauses with reason
 told by the notice every pause sends; **Retry step** goes on once the blocker
 is finished (a paused one: unpaused is enough — it is then taken in), and
 pauses again while it is not. A paused ticket of the step itself is the
-step's own wait, as ever: Unpause frees it. A run stopped after a take-in
+step's own wait, as ever: Unpause frees it. A HITL ticket of the step gets the
+first result only: each AFK ticket it waits behind that the run can bring to
+its end (`runsToItsEnd`: with its whole chain, and not one somebody claimed and
+has not started) is taken in, run and landed — a step with only HITL tickets
+left is entered for it — then the step goes past the HITL ticket as ever, or
+sets it aside when AFK work waits behind it; you are not asked for it before
+that code has landed (`askedFor`). What it waits behind that the run can't
+start never pauses the run, and a ticket taken in for it alone that gains such
+a blocker is let go (`letGo`). A run stopped after a take-in
 keeps it (`auto.resume.takenIn`) and **Continue plan** accepts that blocker;
 the same shape in a plan a person or a planner saves is still a validator
 problem. Journal: `tickets-taken-in` (`data.blocks`; a continued run says it

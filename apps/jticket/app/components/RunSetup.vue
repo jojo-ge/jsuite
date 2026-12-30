@@ -893,7 +893,7 @@ async function resumeRun() {
                   <span v-if="t.waits && t.state !== 'done'" class="text-amber-600">· starts as a session frees</span>
                   <span v-if="t.blockers.length">· after {{ t.blockers.join(', ') }}</span>
                 </p>
-                <p v-if="t.takenIn" class="mt-1 text-xs leading-relaxed text-muted" data-testid="run-setup-taken-in">Not in the plan: the run took it into this step because {{ t.blocks.length ? t.blocks.join(', ') : 'a ticket of it' }} {{ t.blocks.length > 1 ? 'wait' : 'waits' }} behind it. Its pull request lands before {{ t.blocks.length > 1 ? 'they start' : 'that one starts' }}.</p>
+                <p v-if="t.takenIn" class="mt-1 text-xs leading-relaxed text-muted" data-testid="run-setup-taken-in">Not in the plan: the run took it into this step because {{ t.blocks.length ? t.blocks.join(', ') : 'a ticket of it' }} {{ t.blocks.length > 1 ? 'wait' : 'waits' }} behind it. Its pull request lands inside this step.</p>
                 <p v-if="t.prediction?.why" class="mt-1 text-xs leading-relaxed text-muted">{{ t.prediction.why }}</p>
                 <template v-if="!locked(selected.index)"><p v-for="(m, n) in t.problems" :key="n" class="mt-1 text-xs text-error">⚠ {{ m }}</p></template>
               </div>

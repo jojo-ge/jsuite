@@ -772,7 +772,8 @@ included; journal `tickets-taken-in`): it runs in the step, its PR is merged
 inside the step by a light sweep (`auto.landing`), then the blocked ticket
 starts. A blocker that is paused by hand or another project's pauses the run
 instead, reason `blocked-outside`, once nothing of the step can move;
-`{retry: true}` goes on once it is finished. After every
+`{retry: true}` goes on once it is finished. A HITL ticket of the step gets the
+take-in too, never the pause. After every
 phase-ending step `panesToClean` closes done tickets' panes and the loop's
 merge/report panes — never a working/blocked agent, an open ticket's pane, or
 an unlabelled pane. A review's tabs (`review

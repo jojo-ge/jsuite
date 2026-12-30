@@ -1062,6 +1062,71 @@ describe('a step takes in the ticket that blocks it, or the run pauses and names
     expect(auto(id).history.find((r) => r.plan)).toMatchObject({ takenIn: ['T-97'] })
   })
 
+  describe('a HITL ticket of the step behind an AFK ticket outside it (TICK-2150)', () => {
+    const waiting = (key: string, ...blockers: string[]) => hitl(key, { blockedBy: blockers.map((b) => `id-${b}`) })
+
+    it('the run starts the outside ticket, merges its pull request inside the step, and goes past the HITL ticket', async () => {
+      const sent = sweeps()
+      const id = seed({ steps: [implement('T-8'), implement('T-3'), merge()] }, () => [waiting('T-8', 'T-97'), ticket('T-97'), ticket('T-3')])
+      expect(await walk(id)).toMatchObject({ enabled: false })
+      expect(work()).toEqual(['start T-97', 'merge T-97', 'start T-3', 'merge T-3', 'final review', 'final review', 'ship'])
+      expect(sent[0]).toEqual({ level: 'light', landing: true, tickets: ['T-97'], ungated: 0 })
+      expect(statusOf('T-8')).toBe('todo')
+      expect(events(id, 'tickets-taken-in')).toMatchObject([{ data: { tickets: ['T-97'], blocks: { 'T-97': ['T-8'] } } }])
+      expect(events(id, 'paused')).toEqual([])
+      expect(events(id, 'hitl-waiting')).toEqual([])
+    })
+
+    it('with AFK work behind the HITL ticket, the run waits for it after its last step, once the outside ticket has landed', async () => {
+      const id = seed({ steps: [implement('T-8', 'T-9'), merge(), implement('T-3'), merge()] }, () => [waiting('T-8', 'T-97'), behind('T-9', 'T-8'), ticket('T-97'), ticket('T-3')])
+      expect(await walk(id)).toMatchObject({ enabled: true, hitlWait: { tickets: ['T-8'] } })
+      // Told once, at the end: not as the step that took the ticket in is left.
+      expect(work()).toEqual(['start T-97', 'merge T-97', 'start T-3', 'merge T-3'])
+      expect(events(id, 'hitl-waiting')).toHaveLength(1)
+      expect(events(id, 'hitl-answered')).toEqual([])
+      finish('T-8')
+      expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+      expect(work().slice(4, 6)).toEqual(['start T-9', 'merge T-9'])
+    })
+
+    it('Continue plan lands the pull request also when the operator finished the HITL ticket while the run was off', async () => {
+      sim.slow.add('T-97')
+      const id = seed({ steps: [implement('T-8'), merge(), implement('T-3'), merge()] }, () => [waiting('T-8', 'T-97'), ticket('T-97'), ticket('T-3')])
+      await ticks(id, () => statusOf('T-97') === 'in_progress')
+      edit((s) => void engine.setAutoMode(s, s.projects[0]!, { enabled: false }))
+      sessionEnds('T-97')
+      finish('T-8')
+      await continuePlan(id)
+      expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+      expect(work().slice(0, 4)).toEqual(['start T-97', 'merge T-97', 'start T-3', 'merge T-3'])
+      expect(store().prs.filter((p) => p.status !== 'merged')).toEqual([])
+    })
+
+    it('a taken-in ticket that gains another project\'s blocker does not pause the run: the step lets it go', async () => {
+      // T-8 waits for T-97, which waits for T-96: both are taken in. X-5 is put in front of T-97 while T-96 works.
+      sim.sessions['T-96'] = (s) => {
+        s.tickets.push({ ...ticket('X-5'), projectId: 'other' })
+        s.tickets.find((t) => t.key === 'T-97')!.blockedBy.push('id-X-5')
+      }
+      const id = seed({ steps: [implement('T-8'), implement('T-3'), merge()] }, () => [waiting('T-8', 'T-97'), behind('T-97', 'T-96'), ticket('T-96'), ticket('T-3')])
+      await walk(id)
+      expect(work().slice(0, 4)).toEqual(['start T-96', 'merge T-96', 'start T-3', 'merge T-3'])
+      expect(events(id, 'paused')).toEqual([])
+    })
+
+    it.each([
+      { name: 'paused by hand', blocker: () => ticket('T-97', { labels: ['afk', 'paused'] }), key: 'T-97' },
+      { name: 'in another project', blocker: () => ({ ...ticket('X-5'), projectId: 'other' }), key: 'X-5' },
+    ])('a blocker $name does not pause the run: it goes past the HITL ticket', async ({ blocker, key }) => {
+      const id = seed({ steps: [implement('T-8', 'T-3'), merge()] }, () => [waiting('T-8', key), blocker(), ticket('T-3')])
+      // `walk` throws on a pause that is not the wait for the operator.
+      await walk(id)
+      expect(work().slice(0, 2)).toEqual(['start T-3', 'merge T-3'])
+      expect(auto(id).takenIn).toEqual({})
+      expect(events(id, 'paused')).toEqual([])
+    })
+  })
+
   describe('stopped after the step took a ticket in', () => {
     const tabProblems = () => {
       const { projects, tickets } = store()

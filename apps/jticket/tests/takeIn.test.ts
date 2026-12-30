@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  advancePlan,
   claimVerdict,
   hitlStandstill,
   humanWait,
@@ -89,10 +90,9 @@ describe('a step takes in the open AFK ticket of the project that blocks it', ()
     expect(planStep(inStep(), world(chain))).toEqual({ kind: 'nextPlanStep', tip: 'sha-tip', aside: { 'T-84': ['T-8'] } })
   })
 
-  it('never takes one in for a ticket that is HITL, paused, in work, or free', () => {
+  it('never takes one in for a ticket that is paused, in work, or free', () => {
     const X = t('T-97')
     const none = (own: AutoWorldTicket, state = inStep()) => expect(outsideBlockers(state, world([own, X]), ['T-84']).take).toEqual({})
-    none(t('T-84', { hitl: true, blockers: ['T-97'] }))
     none(t('T-84', { hitl: true, paused: true, blockers: ['T-97'] }))
     none(t('T-84', { status: 'in_progress', blockers: ['T-97'] }))
     none(blocked, inStep({ dispatched: { 'T-84': AT } }))
@@ -253,6 +253,146 @@ describe('the blocker\'s code lands first', () => {
     const plain = { ...state, tickets: own, takenIn: {} }
     expect(waitsForStepLanding(plain, w, 'T-84')).toBe(false)
     expect(claimVerdict(plain, w, 'T-84', 0)).toMatchObject({ ok: false, wait: false, message: expect.stringContaining('nothing lands within this step') })
+  })
+})
+
+describe('a HITL ticket of the step behind an AFK ticket outside it (TICK-2150)', () => {
+  // T-8 is the step's only ticket, and the operator's. T-97 blocks it and is in no step.
+  const own: RunPlan = { steps: [step('s1', 'implement', ['T-8']), step('s2', 'merge')] }
+  const H = (patch: Partial<AutoWorldTicket> = {}) => t('T-8', { hitl: true, ...patch })
+  const waits = H({ blockers: ['T-97'], blockedBy: ['T-97'] })
+  const between = (patch: Partial<AutoLoop> = {}) => loop({ plan: own, checkpoints: { start: 'sha-0' }, ...patch })
+  const within = (patch: Partial<AutoLoop> = {}) => between({ phase: 'implementing', tickets: ['T-8'], ...patch })
+  const tookFor = (patch: Partial<AutoLoop> = {}) => within({ tickets: ['T-8', 'T-97'], takenIn: { 'T-97': ['T-8'] }, ...patch })
+  const prs = [pr('PR-97', 'T-97')]
+  const passed = { kind: 'skipPlanStep', reason: 'no AFK ticket waits behind T-8 (HITL) — left open for you' }
+
+  it('enters the step for it, takes the ticket in, runs it, and lands its pull request inside the step', () => {
+    expect(planStep(between(), world([waits, t('T-97')]))).toMatchObject({ kind: 'enterPlanStep', phase: 'implementing', tickets: ['T-8'] })
+    expect(planStep(within(), world([waits, t('T-97')]))).toEqual({ kind: 'takeIn', tickets: { 'T-97': ['T-8'] } })
+    expect(planStep(tookFor(), world([waits, t('T-97')]))).toEqual({ kind: 'dispatchTickets', keys: ['T-97'] })
+    const out = { dispatched: { 'T-97': AT } }
+    expect(planStep(tookFor(out), world([H({ blockedBy: ['T-97'] }), done('T-97')], { prs }))).toEqual({ kind: 'landTakenIn', prs: ['PR-97'] })
+    // Landed: the step ends with that merge — it neither waits for the HITL ticket nor goes back to look for a pull request.
+    const landed = world([H({ blockedBy: ['T-97'] }), done('T-97', { status: 'merged' })], { prs: [pr('PR-97', 'T-97', 'merged')] })
+    const swept = { ...landTakenIn(tookFor(out), ['PR-97'], AT), mergeDispatchedAt: AT, mergeReportedAt: LATER }
+    expect(planStep(swept, landed)).toEqual({ kind: 'nextPlanStep', tip: 'sha-tip' })
+    expect(advancePlan(swept, LATER, 'sha-tip')).toMatchObject({ phase: 'idle', cursor: 1, landing: false, planLog: [{ stepId: 's1', tickets: ['T-8', 'T-97'], takenIn: ['T-97'], prs: [] }] })
+  })
+
+  it('lands that pull request also when the human finished the HITL ticket meanwhile', () => {
+    const finished = [done('T-8', { hitl: true, blockedBy: ['T-97'] }), done('T-97')]
+    expect(planStep(tookFor({ dispatched: { 'T-97': AT } }), world(finished, { prs }))).toEqual({ kind: 'landTakenIn', prs: ['PR-97'] })
+  })
+
+  it('takes a chain whole, and one already in progress', () => {
+    const chain = [H({ blockers: ['T-97', 'T-96'], blockedBy: ['T-97'] }), t('T-97', { blockers: ['T-96'], blockedBy: ['T-96'] }), t('T-96')]
+    expect(planStep(within(), world(chain))).toEqual({ kind: 'takeIn', tickets: { 'T-96': ['T-8'], 'T-97': ['T-8'] } })
+    expect(planStep(within(), world([waits, t('T-97', { status: 'in_progress', frontier: false, claimed: true })]))).toEqual({ kind: 'takeIn', tickets: { 'T-97': ['T-8'] } })
+  })
+
+  it('takes in what the run can finish, whatever else the HITL ticket waits behind', () => {
+    const beside = (other: AutoWorldTicket[], key: string) => outsideBlockers(within(), world([H({ blockers: ['T-97', key] }), t('T-97'), ...other]), ['T-8'])
+    expect(beside([t('T-50', { hitl: true, paused: true })], 'T-50')).toEqual({ take: { 'T-97': ['T-8'] }, held: [] })
+    expect(beside([], 'X-5')).toEqual({ take: { 'T-97': ['T-8'] }, held: [] })
+    expect(beside([t('T-7', { hitl: true })], 'T-7')).toEqual({ take: { 'T-97': ['T-8'] }, held: [] })
+  })
+
+  it.each([
+    ['paused by hand', [t('T-97', { hitl: true, paused: true })], ['T-97']],
+    ['in another project', [], ['X-5']],
+    ['behind another project\'s ticket itself', [t('T-97', { blockers: ['X-5'] })], ['T-97', 'X-5']],
+    ['claimed by somebody who has not started it', [t('T-97', { claimed: true, frontier: false })], ['T-97']],
+  ])('a blocker %s: nothing is taken in, the run does not pause, and the step is passed', (_why, others, blockers) => {
+    const tickets = [H({ blockers }), ...others]
+    expect(outsideBlockers(within(), world(tickets), ['T-8'])).toEqual({ take: {}, held: [] })
+    expect(planStep(between(), world(tickets))).toMatchObject(passed)
+    // …also in a step that had other work to do.
+    const two: RunPlan = { steps: [step('s1', 'implement', ['T-8', 'T-1']), step('s2', 'merge')] }
+    const state = loop({ plan: two, phase: 'implementing', tickets: ['T-8', 'T-1'], dispatched: { 'T-1': AT }, checkpoints: { start: 'sha-0' } })
+    expect(planStep(state, world([...tickets, done('T-1')], { prs: [pr('PR-1', 'T-1')] }))).toEqual({ kind: 'nextPlanStep', tip: 'sha-tip' })
+  })
+
+  it('with AFK work behind the HITL ticket: takes the blocker in first, then sets both aside', () => {
+    const two: RunPlan = { steps: [step('s1', 'implement', ['T-8', 'T-9']), step('s2', 'merge')] }
+    const A = (blockers: string[]) => t('T-9', { blockers, blockedBy: ['T-8'] })
+    const before = [waits, A(['T-8', 'T-97']), t('T-97')]
+    // (Between steps T-8 is on record as the run's first: heldWork.)
+    expect(planStep(loop({ plan: two, checkpoints: { start: 'sha-0' }, aside: { 'T-8': [] } }), world(before))).toMatchObject({ kind: 'enterPlanStep', tickets: ['T-8', 'T-9'] })
+    const state = loop({ plan: two, phase: 'implementing', tickets: ['T-8', 'T-9'], checkpoints: { start: 'sha-0' } })
+    expect(planStep(state, world(before))).toEqual({ kind: 'takeIn', tickets: { 'T-97': ['T-8'] } })
+    // While it runs, nobody is asked for a ticket that can't be answered yet.
+    const running = loop({ ...state, tickets: ['T-8', 'T-9', 'T-97'], takenIn: { 'T-97': ['T-8'] }, dispatched: { 'T-97': AT } })
+    const working = [waits, A(['T-8', 'T-97']), t('T-97', { status: 'in_progress', frontier: false, claimed: true })]
+    const step1 = planStep(running, world(working))
+    expect(step1.kind).toBe('wait')
+    expect((step1 as { note?: string }).note).not.toContain('waiting on you')
+    expect(humanWait(running, working)).toBeNull()
+    expect(hitlStandstill(running, working)).toEqual([])
+    // Landed: both wait for the operator, after the last step.
+    const landed = [H({ blockedBy: ['T-97'] }), A(['T-8']), done('T-97', { status: 'merged' })]
+    const swept = { ...landTakenIn(running, ['PR-97'], AT), mergeDispatchedAt: AT, mergeReportedAt: LATER }
+    expect(planStep(swept, world(landed, { prs: [pr('PR-97', 'T-97', 'merged')] }))).toEqual({ kind: 'nextPlanStep', tip: 'sha-tip', aside: { 'T-8': [], 'T-9': ['T-8'] } })
+  })
+
+  describe('and AFK work behind the HITL ticket', () => {
+    const three: RunPlan = { steps: [step('s1', 'implement', ['T-8', 'T-9', 'T-5']), step('s2', 'merge')] }
+    const state = (patch: Partial<AutoLoop> = {}) => loop({ plan: three, phase: 'implementing', tickets: ['T-8', 'T-9', 'T-5', 'T-97'], takenIn: { 'T-97': ['T-8'] }, checkpoints: { start: 'sha-0' }, ...patch })
+    const A = (...blockers: string[]) => t('T-9', { blockers, blockedBy: ['T-8'] })
+
+    it('does not ask for the HITL ticket while the taken-in ticket\'s pull request is still to land', () => {
+      const sibling = t('T-5', { status: 'in_progress', frontier: false, claimed: true })
+      const tickets = [H({ blockedBy: ['T-97'] }), A('T-8'), sibling, done('T-97')]
+      const run = state({ dispatched: { 'T-5': AT, 'T-97': AT } })
+      const wait = planStep(run, world(tickets, { prs })) as { kind: string; note?: string }
+      expect(wait.kind).toBe('wait')
+      expect(wait.note).not.toContain('waiting on you')
+      expect(humanWait(run, tickets)).toBeNull()
+      // Merged: it can be answered.
+      expect(humanWait(run, [...tickets.slice(0, 3), done('T-97', { status: 'merged' })])).toEqual({ tickets: ['T-8'], only: false })
+    })
+
+    it('does not say the run stands still on it when the taken-in ticket finished with no pull request', () => {
+      const tickets = [H({ blockedBy: ['T-97'] }), A('T-8'), done('T-5'), done('T-97')]
+      expect(hitlStandstill(state({ dispatched: { 'T-97': AT } }), tickets)).toEqual([])
+      expect(planStep(state({ dispatched: { 'T-97': AT }, prChecks: 2 }), world(tickets))).toEqual({ kind: 'nextPlanStep', tip: 'sha-tip', aside: { 'T-8': [], 'T-9': ['T-8'] } })
+    })
+
+    it('says it waits on you, and does not pause, once the taken-in ticket gains a blocker the run can\'t clear', () => {
+      const tickets = [H({ blockers: ['T-97', 'X-5'] }), A('T-8', 'T-97', 'X-5'), done('T-5'), t('T-97', { blockers: ['X-5'] })]
+      expect(planStep(state(), world(tickets))).toMatchObject({ kind: 'wait', note: expect.stringContaining('waiting on you for T-8 (HITL)') })
+      expect(humanWait(state(), tickets)).toMatchObject({ tickets: ['T-8'] })
+      expect(hitlStandstill(state(), tickets)).toEqual(['T-8'])
+    })
+  })
+
+  it.each([
+    ['another project\'s ticket in front of it', t('T-97', { blockers: ['X-5'] })],
+    ['paused by hand', t('T-97', { hitl: true, paused: true })],
+    ['claimed by somebody', t('T-97', { claimed: true, frontier: false })],
+  ])('lets a ticket it took in go: %s', (_why, now) => {
+    const swept = { prChecks: 2 }
+    expect(planStep(tookFor(swept), world([H({ blockers: ['T-97', ...now.blockers] }), now]))).toEqual({ kind: 'nextPlanStep', tip: 'sha-tip' })
+    // Not one whose session is out: that is waited for.
+    expect(planStep(tookFor({ ...swept, dispatched: { 'T-97': AT } }), world([H({ blockers: ['T-97'] }), now])).kind).toBe('wait')
+    // …nor one an AFK ticket of the step waits behind as well.
+    const both = loop({ ...tookFor(swept), tickets: ['T-8', 'T-84', 'T-97'], takenIn: { 'T-97': ['T-8', 'T-84'] } })
+    expect(planStep(both, world([H({ blockers: ['T-97'] }), t('T-84', { blockers: ['T-97', ...now.blockers] }), now])).kind).not.toBe('nextPlanStep')
+  })
+
+  it('a continued run lands what the stopped one took in for it', () => {
+    const tickets = [H({ blockedBy: ['T-97'] }), done('T-97')]
+    const resumed = { takenIn: { 'T-97': ['T-8'] } }
+    expect(planStep(between(resumed), world(tickets, { prs }))).toMatchObject({ kind: 'enterPlanStep', tickets: ['T-8', 'T-97'] })
+    expect(planStep(tookFor(), world(tickets, { prs }))).toEqual({ kind: 'landTakenIn', prs: ['PR-97'] })
+    // …with its session still out, and with the HITL ticket finished while the run was off, too.
+    const working = t('T-97', { status: 'in_progress', frontier: false, claimed: true })
+    expect(planStep(between(resumed), world([waits, working]))).toMatchObject({ kind: 'enterPlanStep', tickets: ['T-8', 'T-97'] })
+    expect(planStep(between(resumed), world([done('T-8', { hitl: true }), done('T-97')], { prs }))).toMatchObject({ kind: 'enterPlanStep', tickets: ['T-97'] })
+    // Landed before the stop: nothing is left to enter it for.
+    expect(planStep(between(resumed), world([H(), done('T-97', { status: 'merged' })], { prs: [pr('PR-97', 'T-97', 'merged')] }))).toMatchObject(passed)
+    // Taken in by no run: that pull request is a merge step's, and the step is passed as before.
+    expect(planStep(between(), world(tickets, { prs }))).toMatchObject(passed)
   })
 })
 
@@ -511,11 +651,11 @@ describe('the pages show the ticket in the step, marked as taken in', () => {
       tickets: ['T-97'],
       blocks: { 'T-97': ['T-84'] },
       landing: false,
-      text: 'Taken into this step: T-97 — not in the plan, but T-84 waits behind it. Its pull request lands before it starts.',
+      text: 'Taken into this step: T-97 — not in the plan, but T-84 waits behind it. Its pull request lands inside the step.',
     })
     expect(takenInView(landTakenIn(took(), ['PR-97'], LATER))).toMatchObject({
       landing: true,
-      text: 'Taken into this step: T-97. A merge sweep is landing its pull request (a light check) before T-84 starts.',
+      text: 'Taken into this step: T-97. A merge sweep is landing its pull request (a light check) before the step goes on.',
     })
     // Nothing taken in, another step's take-in, a run that is off, a plain loop: nothing to say.
     expect(takenInView(inStep())).toBeNull()
@@ -545,6 +685,8 @@ describe('the docs describe both results in the Run setup row (TICK-2058)', () =
     expect(said).toMatch(/blocked-outside/)
     expect(said).toMatch(/paused by hand or another project's/)
     expect(said).toMatch(/Retry step/)
+    // A HITL ticket of the step gets the first result, never the second (TICK-2150).
+    expect(said).toMatch(/HITL ticket of the step gets the first result only/)
     // And the records.
     expect(said).toMatch(/tickets-taken-in/)
     expect(said).toMatch(/auto\.takenIn/)
