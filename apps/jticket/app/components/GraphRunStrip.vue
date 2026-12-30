@@ -98,21 +98,6 @@ const heldReleases = computed(() => (view.value?.releases ?? []).filter((r) => r
 // Shown once there is something to say of them: a run, a hold, or builds that go out together.
 const showReleases = computed(() => !!view.value && (!!view.value.run || view.value.releases.some((r) => r.holds.length || r.carries.length)))
 
-/** Closing a contract's approval tickets is what starts the builds after it. */
-async function approve(n: GraphRunNodeView) {
-  const { projectKey, tickets } = n.approve!
-  if (!window.confirm(`Approve ${projectKey}'s contract? ${tickets.join(' and ')} ${tickets.length === 1 ? 'is' : 'are'} marked done, and every build after it starts.`)) return
-  busy.value = n.nodeId
-  try {
-    for (const key of tickets) await $fetch(`/api/tickets/${key}`, { method: 'PATCH', body: { status: 'done' } })
-    await refresh()
-    emit('changed')
-  } catch (err: any) {
-    toast.add({ title: "Couldn't approve the contract", description: String(err?.data?.statusMessage ?? err?.message ?? err), color: 'error' })
-  } finally {
-    busy.value = ''
-  }
-}
 // ── The run's slots: read from the fleet when a modal that asks for one opens ──
 const slotsView = ref<SlotsView | null>(null)
 const slotsLoading = ref(false)
@@ -272,9 +257,9 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
         </div>
         <UButton v-if="noSlot(n)" size="xs" icon="i-lucide-server" @click="openRepick(n.why, { retry: n.nodeId })">Pick a slot</UButton>
         <template v-if="n.approve">
-          <UButton size="xs" color="neutral" variant="soft" :to="`/projects/${n.approve.projectKey}?tab=docs`">Read it</UButton>
-          <UButton size="xs" icon="i-lucide-check" :loading="busy === n.nodeId" data-testid="graph-run-approve" @click="approve(n)">Approve</UButton>
+          <UButton size="xs" icon="i-lucide-arrow-right" data-testid="graph-run-approve" :to="`/projects/${n.approve.projectKey}?tab=contract`">Read and approve</UButton>
         </template>
+        <UButton v-else-if="n.decide" size="xs" icon="i-lucide-arrow-right" data-testid="graph-run-decide" :to="`/projects/${n.projectKey}?tab=contract`">Open the contract</UButton>
         <UButton v-else-if="n.action" size="xs" :color="n.action === 'continue' ? 'primary' : 'neutral'" :variant="n.action === 'continue' ? 'solid' : 'soft'" :loading="busy === n.nodeId" @click="act(n)">
           {{ n.action === 'continue' ? 'Continue' : n.state === 'unshipped' ? 'Run it again' : 'Retry' }}
         </UButton>

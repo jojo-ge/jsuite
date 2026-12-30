@@ -101,6 +101,7 @@ import { isTicketFinished } from '../../app/utils/ticketState'
 import { openBlockerKeys } from '../../app/utils/hitlHold'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { openHitlTickets } from '../../app/utils/stillToWalk'
+import { decisionsDue, isDecisionsTicket } from '../../app/utils/contractPage'
 import { isReproduction } from '../../app/utils/deploys'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
 import { dropRefusedSlot } from './graphLease'
@@ -386,6 +387,11 @@ export async function advanceAutoLoop(projectId: string): Promise<AutoStep | nul
     const before = loadStore()
     const p0 = findProject(before, projectId)
     if (!p0?.auto?.enabled) return null
+    // A contract is decided before any of it is written — and before the run takes a slot for it.
+    if (p0.mode === 'standard' && decisionsDue(before.tickets.filter((t) => t.projectId === p0.id))) {
+      await advanceContract(projectId, true)
+      return { kind: 'wait', pending: [], note: 'waiting for the contract to be decided' }
+    }
     // A run that hasn't passed its slot check dispatches nothing (TICK-1308).
     if (p0.auto.slotGate && (await holdForSlot(projectId))) return { kind: 'wait', pending: [], note: 'waiting for the slot' }
     await adoptHandSessions(before, p0)
@@ -2310,7 +2316,8 @@ export function planTickets(store: Store, project: Project): PlanTicket[] {
   return [...mine, ...outside.map((id) => byId.get(id)).filter((t): t is Ticket => !!t)].map((t) => ({
     key: t.key,
     status: t.status,
-    blockedBy: t.blockedBy.map((id) => byId.get(id)?.key).filter((k): k is string => !!k),
+    // A contract's decisions are settled before the run's first step (advanceAutoLoop): they block no step.
+    blockedBy: t.blockedBy.flatMap((id) => { const b = byId.get(id); return b && !isDecisionsTicket(b) ? [b.key] : [] }),
   }))
 }
 

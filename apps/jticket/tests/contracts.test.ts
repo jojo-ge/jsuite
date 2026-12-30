@@ -132,6 +132,23 @@ describe('a run through a contract', () => {
     expect(graphRunTellings('G-1', open, told).tell).toEqual([])
     expect(states(g, ['base', 'k1'], { k1: { contract: [] } })).toMatchObject({ a: 'starting', b: 'starting', v1: 'waiting' })
   })
+  it('has the contract decided before it takes a slot or gets a plan, and holds nobody else up', () => {
+    const g = G({ ...run(), planner: 'runplan' })
+    const deciding = (needsYou: boolean) => ({ k1: { deciding: { text: 'its contract waits', needsYou } } })
+    const at = (extra: Record<string, Partial<RunBuildFact>>) => {
+      const nodes = views(g, ['base'], extra)
+      return nodes.find((n) => n.nodeId === 'k1')!
+    }
+    // Its branch first: the decisions are about the code it builds on.
+    expect(at({ k1: { ...deciding(false).k1, branch: '' } }).step).toMatchObject({ kind: 'cut' })
+    expect(at(deciding(false)).step).toEqual({ kind: 'sync' })
+    runNodeOf(g.run!, 'k1').syncedAt = 't'
+    expect(at(deciding(false))).toMatchObject({ state: 'starting', step: { kind: 'decide' }, needsYou: false, decide: false, why: 'its contract waits' })
+    expect(at(deciding(true))).toMatchObject({ step: { kind: 'decide' }, needsYou: true, decide: true })
+    expect(at({}).step).toEqual({ kind: 'plan' })
+    // Its own notice tells the operator: the graph's run adds none.
+    expect(graphRunTellings('G-1', views(g, ['base'], deciding(true)), {}).tell).toEqual([])
+  })
   it('counts neither its approval nor a release check as a ticket left open that stops the run', () => {
     const left = (label: string): GraphHoldTicket => ({ key: 'TICK-5', project: 'PROJ-b', status: 'todo', hitl: true, blockers: [], title: 'x', labels: ['hitl', label] })
     expect(states(G(run()), ['base', 'k1', 'a', 'b'], { b: { openTickets: [left('release:check')] }, k1: { contract: [], openTickets: [left('contract:approval')] } }).v1).toBe('starting')

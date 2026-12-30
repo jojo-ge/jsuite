@@ -4,6 +4,10 @@
 
 /** The ticket on a contract build that the operator closes to approve it. */
 export const CONTRACT_LABEL = 'contract:approval'
+/** The HITL ticket the operator settles a contract's decisions on, on the build's Contract tab, before any of its code is written (contractPage.ts). */
+export const DECISIONS_LABEL = 'contract:decisions'
+/** The AFK ticket jTicket files when an answer changes after the contract's code was begun. */
+export const CHANGE_LABEL = 'contract:change'
 /** A HITL ticket that holds the release of the build it is on, and no build. */
 export const RELEASE_LABEL = 'release:check'
 /** What stands behind a seam nobody has built yet, in the code: `CONTRACT-STUB(TICK-n)`, naming the ticket that replaces it. */

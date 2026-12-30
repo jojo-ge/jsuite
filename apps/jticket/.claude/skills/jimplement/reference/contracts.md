@@ -4,8 +4,10 @@
 it is settled, and others are building against it now. What it means for your ticket:
 
 - **You write the contract** (the ticket says so): write each seam exactly as the ticket
-  has it, with a stub behind it that compiles, returns the right shape or throws, and
-  carries the mark with the ticket that replaces it. Every existing test still passes.
+  has it. A section **Settled by the operator** in it decides over the rest of the ticket;
+  its code shows the shape, and the names follow the codebase. Each seam has a stub
+  behind it that compiles, returns the right shape or throws, and carries the mark with
+  the ticket that replaces it. Every existing test still passes.
 - **You build a lane**: replace the stubs marked with your ticket and take each mark out.
   Leave the others: a sibling is writing them at this moment. Change only files the
   contract gives your lane. You may **add** to a seam — an optional field, a new function

@@ -82,6 +82,7 @@ used in this session. A row with no section is complete as it stands.
 | produce a research project's outcome — the summary, PRD, plan or build its outcome instruction asks for | the research project's **Produce outcome** button: a confirmation (`GET /api/projects/:id/outcome`), then `POST … {confirm: true}` dispatches one session that makes what the outcome instruction asks for | Produce outcome |
 | run a whole graph hands-off — each build started when the one before it has shipped; where it stops; a fix that must go into the builds below | the graph page's **Run graph** (`POST /api/graphs/:id/run`): first a session asks what the open HITL tickets wait on, then each build started when the one before it has shipped; it stops before a `verify` or `risk` cut, and past an open HITL ticket it goes on unless later AFK work is blocked by it | Graph run |
 | what counts as high risk here, how work is cut into builds — decisions the operator already made | the codebase's **decision register** (Codebase settings; `GET`/`POST /api/projects/:id/register`) — it informs the question, never answers it: risk is always asked | Decision register |
+| settle or change what a contract build says; approve a contract | the build's **Contract** tab (`/projects/KEY?tab=contract`): an agent prepares the decisions when a run gets there, the operator settles them on the page, never in a terminal — [Contract](reference/features.md#contract) |
 | cut large work into builds, one per capability, handed research → plan → builds; how projects lead into each other and what each delivered; why a build is its own; **Move on** to the next one | **Graphs** (`/graphs`, one graph at `/graphs/G-n`): research, plan and build nodes joined by edges, each cut between builds with a reason; a briefing before each node, and **Move on** starts nothing | Graphs |
 | turn a finished plan into build tickets and a proposed graph; ready the builds to start | a Plan project's **Ticket plan** tab: **Draft ticket plan** dispatches `jplan-to-jtickets`; the plan reviews itself; **Approve** makes the build projects and readies them | Ticket plan |
 | research projects — a brief, research questions as tickets, an outcome the operator chose | a **Research** project (mode `research`): `to-jresearch` makes one from a conversation; its tickets' hand-off is `/jresearch TICK-n`, each ending in a findings document with sources | Research projects |
@@ -130,7 +131,7 @@ Skills (all in `apps/jticket/.claude/skills`): `to-jticket`,
 `to-jdoc`, `jplan`, `jplan-to-jtickets`, `jimplement`, `jorchestrate`, `jreproduce`, `to-jresearch`, `jresearch`, `jslice-report`, `jrunplan`, `j-explain`,
 `j-chart`, `jdiff-tour`, `jreview-report`, `jreview-triage`,
 `jreview-consensus`, `jarch-review`, `jplan-review`, `jmonitor-setup`,
-`jmonitor-run`, `jintake`, `jpromote`, `jdeploy-inspect`, `jrelease-notes`, `jgraph-questions`.
+`jmonitor-run`, `jintake`, `jpromote`, `jdeploy-inspect`, `jrelease-notes`, `jgraph-questions`, `jcontract`.
 
 If jTicket isn't responding: `jsuite status`, then `jsuite start` (it refuses
 a port held by a process it didn't launch — kill a stale dev server first).

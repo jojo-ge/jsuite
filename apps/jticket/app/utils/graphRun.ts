@@ -53,7 +53,7 @@
 // the steps, the tick) is server/utils/graphRun.ts.
 import { coerceGraphRunSlots, graphBuildsMax, type GraphRunSlots, type SecondSlot } from './graphSlots'
 import { coerceGraphRunQuestions, mayAsk, questionsOpen, questionsText, type GraphQuestion, type GraphRunQuestions } from './graphQuestions'
-import { CONTRACT_LABEL } from './contractMarks'
+import { CONTRACT_LABEL, DECISIONS_LABEL } from './contractMarks'
 import { alsoTakes, graphLayers, lanesInto, noSharedBase, stackBase, upstreamIds, downstreamIds, type Graph, type GraphNode } from './graphs'
 import { afkBehind, hitlHoldsRun, type HoldTicket } from './hitlHold'
 
@@ -306,6 +306,8 @@ export interface RunBuildFact {
   }
   /** A contract build: its approval tickets still open, by key ([] = approved). Left out = it is no contract. */
   contract?: string[]
+  /** A contract whose decisions are the next thing: what that waits for (decidingNow). Left out = nothing to decide now. */
+  deciding?: { text: string; needsYou: boolean }
   /** Its own open tickets, as the stops read them. */
   openTickets?: GraphHoldTicket[]
   /** The open tickets of the graph's other projects that its own open tickets wait behind. */
@@ -368,6 +370,8 @@ export type GraphRunStep =
   | { kind: 'sync' }
   /** Merge the next lane's pull request into its branch. */
   | { kind: 'converge'; lane: string }
+  /** The operator settles a contract's decisions; an agent prepares them first. */
+  | { kind: 'decide' }
   | { kind: 'slot' }
   | { kind: 'plan' }
   | { kind: 'wait-plan' }
@@ -394,6 +398,8 @@ export interface GraphRunNodeView {
   after: string[]
   /** It waits for the operator to approve a contract: that build's key and the tickets to close. */
   approve: { projectKey: string; tickets: string[] } | null
+  /** The operator settles its contract's decisions now, on its Contract tab. */
+  decide: boolean
   /** A merge-down in flight, in words ('' = none). */
   mergeDown: string
 }
@@ -522,7 +528,7 @@ const isAre = (tickets: readonly unknown[]) => (tickets.length === 1 ? 'is' : 'a
  * `release:check` ticket, which holds the release, unless AFK work is blocked by it.
  */
 export function openTicketStops(graph: Pick<Graph, 'nodes' | 'edges'>, node: GraphNode, facts: ReadonlyMap<string, RunBuildFact>): GraphRunStop[] {
-  const left = upstreamBuilds(graph, node.id).flatMap((up) => facts.get(up.id)?.openTickets ?? []).filter((t) => !t.labels?.includes(CONTRACT_LABEL))
+  const left = upstreamBuilds(graph, node.id).flatMap((up) => facts.get(up.id)?.openTickets ?? []).filter((t) => !t.labels?.includes(CONTRACT_LABEL) && !t.labels?.includes(DECISIONS_LABEL))
   const toCome = (n: GraphNode) => { const f = facts.get(n.id); return (f && !factShipped(f) && f.openTickets) || [] }
   const mine = toCome(node)
   const later = [...mine, ...buildsBelow(graph, node.id).flatMap(toCome)]
@@ -582,6 +588,7 @@ export function graphRunNodes(
       upstream: up?.id ?? null,
       after: ups.map((u) => u.id),
       approve: null,
+      decide: false,
       mergeDown: rn.mergeDown ? MERGE_DOWN_WORDS[rn.mergeDown.step](rn.mergeDown.from) : '',
       ...more,
     })
@@ -645,6 +652,14 @@ export function graphRunNodes(
       continue
     }
 
+    // A contract is decided once its branch holds what it builds on, and before it takes a slot or a plan is written for it.
+    // That takes nobody's turn: the other builds go on meanwhile.
+    const lane = [...lanesInto(graph, node.id), ...alsoTakes(graph, node.id)].find((l) => !rn.converged[l.id])
+    if (f?.deciding && f.entered && f.branch && (!up || rn.syncedAt) && !lane) {
+      set(view('starting', f.deciding.text, { needsYou: f.deciding.needsYou, decide: f.deciding.needsYou, stops, step: { kind: 'decide' } }))
+      continue
+    }
+
     // So many builds at once: the rest wait their turn, in the order work flows. One the run has begun on keeps its place.
     if (!begun(node.id)) {
       if (places <= 0) {
@@ -655,7 +670,6 @@ export function graphRunNodes(
     }
 
     // Starting: the next step, in the order the operator did them by hand.
-    const lane = [...lanesInto(graph, node.id), ...alsoTakes(graph, node.id)].find((l) => !rn.converged[l.id])
     let step: GraphRunStep
     if (!f || !f.key || !f.entered) step = { kind: 'enter', stackOn: up && ups.some((u) => u.id === up.id) ? up.id : null }
     else if (!f.tickets.total) step = { kind: 'hold', reason: 'no-tickets', detail: `${f.key} has no tickets — nothing to run` }
@@ -686,7 +700,7 @@ const MERGE_DOWN_WORDS: Record<GraphRunMergeDown['step'], (from: string) => stri
   push: (from) => `merged ${from} in and green — pushing`,
 }
 
-const STEP_WORDS: Record<Exclude<GraphRunStep['kind'], 'hold' | 'converge'>, string> = {
+const STEP_WORDS: Record<Exclude<GraphRunStep['kind'], 'hold' | 'converge' | 'decide'>, string> = {
   enter: 'moving on into it',
   cut: 'cutting its integration branch',
   sync: 'taking the build before it into its branch',
@@ -794,6 +808,8 @@ export interface GraphRunTelling {
   signature: string
   title: string
   body: string
+  /** Where a click leads; left out = the build on the graph's page. */
+  path?: string
   /** Something to know, not something to answer: the run carries on. */
   fyi?: boolean
 }
@@ -835,7 +851,8 @@ export function graphRunTellings(graphKey: string, nodes: readonly GraphRunNodeV
       nodeId: n.nodeId,
       signature,
       title: n.approve ? `Approve ${n.approve.projectKey}'s contract` : n.state === 'stopped' ? `${graphKey} stopped before ${name}` : n.state === 'held' ? `${graphKey} is held on ${name}` : `${name} ended without a push`,
-      body: n.approve ? `${graphKey} has written the contract — close ${n.approve.tickets.join(', ')} and every build after it starts.` : n.why,
+      body: n.approve ? `${graphKey} has written the contract. Approve it on its Contract tab, and every build after it starts.` : n.why,
+      ...(n.approve ? { path: `/projects/${n.approve.projectKey}?tab=contract` } : {}),
     })
   }
   return { tell, told: next }

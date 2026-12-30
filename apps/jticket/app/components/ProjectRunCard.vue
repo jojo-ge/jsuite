@@ -55,6 +55,7 @@ const PHASE_ICON: Record<AutoPhase, string> = {
   'slice-reporting': 'i-lucide-file-text',
 }
 const KIND: Record<RunKind, { color: 'primary' | 'success' | 'info' | 'neutral'; icon: string }> = {
+  contract: { color: 'primary', icon: 'i-lucide-file-signature' },
   plan: { color: 'primary', icon: 'i-lucide-list-ordered' },
   loop: { color: 'success', icon: 'i-lucide-infinity' },
   research: { color: 'success', icon: 'i-lucide-telescope' },
@@ -153,6 +154,7 @@ async function act(what: 'continue' | 'retry') {
       </div>
       <p v-if="run.attention.detail" class="mt-1 line-clamp-4 text-xs text-default">{{ run.attention.detail }}</p>
       <ProjectRunHitl v-if="run.attention.kind === 'hitl'" :project="project" :tickets="tickets" class="mt-2" />
+      <UButton v-else-if="run.attention.kind === 'contract'" class="mt-2" size="xs" color="warning" icon="i-lucide-arrow-right" :to="`/projects/${project.key}?tab=contract`">Open the contract</UButton>
       <UButton
         v-else-if="run.attention.kind === 'gate'"
         class="mt-2"

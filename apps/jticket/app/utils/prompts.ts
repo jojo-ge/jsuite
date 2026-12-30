@@ -49,6 +49,7 @@ export const PROMPT_KINDS = [
   'fleet:setup',
   'runplan:build',
   'graph:questions',
+  'contract:write',
   'ticketplan:build',
   'ticketplan:ready',
   'retro',
@@ -111,6 +112,7 @@ const FLEET_SETUP_VARS = ['repo', 'fleetRecord', 'worktreeGuide'] as const
 const CONNECT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide', 'connectVars'] as const
 const BUILD_PLAN_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
 const GRAPH_QUESTIONS_VARS = ['graphKey', 'graphTitle', 'graphQuestions', 'repo'] as const
+const CONTRACT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch'] as const
 const TICKET_PLAN_VARS = ['projectKey', 'projectTitle', 'repo'] as const
 const PLAN_READY_VARS = ['projectKey', 'projectTitle', 'repo', 'worktreeGuide'] as const
 const RETRO_VARS = ['projectKey', 'projectTitle', 'repo'] as const
@@ -445,6 +447,19 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     template:
       "/jrunplan {projectKey} — build {projectKey} ({projectTitle})'s run plan, in {repo}. " +
       'Nobody is watching this pane: ask only what the skill says you may, with the question tool — that is what flags it for me.',
+  },
+  // A contract's decisions, for the operator to settle on the build's Contract
+  // tab. A run sends it when it reaches the contract; so does the tab's button.
+  'contract:write': {
+    label: 'Prepare a contract',
+    hint: "A contract build's Contract tab — one session reads the plan, the tickets and the code, and writes the decisions you settle there: an example, the answers and how each one ends. It also reads what you type in your own words. A project or codebase override is where to say what this contract must ask.",
+    group: 'Run setup',
+    level: 'project',
+    command: 'Prepare the contract',
+    vars: CONTRACT_VARS,
+    template:
+      "/jcontract {projectKey} — prepare the decisions of {projectKey} ({projectTitle})'s contract, in {repo}. " +
+      'The operator answers in jTicket and is not in this pane: ask nothing here.',
   },
   // Run graph, before its first build: the questions the run would otherwise
   // stand still on. The operator has just pressed the button, so it asks.
@@ -958,6 +973,17 @@ export function resolveBuildPlanPrompt(
 ): string {
   const { template } = promptTemplateFor('runplan:build', project, defaults, codebase)
   return withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)
+}
+
+/** A contract's page — layers 2–5, a project-level hand-off with no ticket. Its session's id comes after every layer: the page is taken only under it. */
+export function resolveContractPrompt(
+  project: ProjectForPrompt,
+  defaults: PromptOverrides,
+  codebase: CodebasePrompts | undefined,
+  sessionId: string,
+): string {
+  const { template } = promptTemplateFor('contract:write', project, defaults, codebase)
+  return `${withVarsNote(renderPrompt(template, projectLevelVars(project, project.repo)), project)} Send "session": "${sessionId}" with the page.`
 }
 
 /** A plan project's Ticket plan button — layers 2–5, like the run plan's Build (a project-level hand-off with no ticket). */

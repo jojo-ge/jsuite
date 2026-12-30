@@ -342,9 +342,11 @@ Done when the project holds exactly one capability's work, or is one of those tw
   **Ask a HITL ticket's word answers during the build**, following
   [word-answers.md](reference/word-answers.md): which tickets words can
   settle, how to ask, and what to write on the ticket. A ticket labelled
-  `contract:approval` or `release:check` is never asked here and stays out of
-  the plan: the graph's run asks for the one when the contract is built, and
-  the other holds only the release. An answered ticket is
+  `contract:decisions`, `contract:approval` or `release:check` is never asked
+  here and stays out of the plan: the first is settled on the Contract tab
+  before the plan's first step (place the tickets it blocks as if it were
+  done), the graph's run asks for the second when the contract is built, and
+  the third holds only the release. An answered ticket is
   AFK: weigh it and predict it (§2) and place it like any other.
 
   **Leave a ticket that stays HITL out of the plan, and name it in your

@@ -52,8 +52,8 @@ const MONITOR_TABS = ['board', 'overview', 'analytics']
 // A research project has no branch, no PRs and no review of its own: those tabs never show.
 // Its runs are research runs, shown on the strip — not loops.
 const RESEARCH_HIDDEN_TABS = ['run', 'diff', 'prs', 'review', 'loops']
-type ProjectTab = 'board' | 'run' | 'ticket-plan' | 'overview' | 'docs' | 'diff' | 'prs' | 'review' | 'agents' | 'loops' | 'analytics' | 'retro'
-const PROJECT_TABS: ProjectTab[] = ['board', 'run', 'ticket-plan', 'overview', 'docs', 'diff', 'prs', 'review', 'agents', 'loops', 'analytics', 'retro']
+type ProjectTab = 'board' | 'contract' | 'run' | 'ticket-plan' | 'overview' | 'docs' | 'diff' | 'prs' | 'review' | 'agents' | 'loops' | 'analytics' | 'retro'
+const PROJECT_TABS: ProjectTab[] = ['board', 'contract', 'run', 'ticket-plan', 'overview', 'docs', 'diff', 'prs', 'review', 'agents', 'loops', 'analytics', 'retro']
 const router = useRouter()
 const tab = computed<ProjectTab>({
   get: () => {
@@ -72,9 +72,9 @@ const tab = computed<ProjectTab>({
   },
   set: (value) => {
     // ?review= belongs to the Review tab, the Diff tab's target
-    // (?pr= / ?gh= / ?head= / ?base=) to it, and ?doc= to the Docs tab;
+    // (?pr= / ?gh= / ?head= / ?base=) to it, ?doc= to the Docs tab, ?at= to the Contract tab;
     // leaving one drops its own.
-    const { pr, gh, head, base, doc, ...rest } = route.query
+    const { pr, gh, head, base, doc, at, ...rest } = route.query
     const diff = value === 'diff' ? { pr, gh, head, base } : {}
     router.replace({ query: { ...rest, ...diff, tab: value === 'board' ? undefined : value, review: value === 'review' ? route.query.review : undefined, doc: value === 'docs' ? doc : undefined } })
   },
@@ -86,9 +86,16 @@ const openPrCount = computed(() =>
     ? prs.value.filter((p) => p.projectId === project.value!.id && (p.status === 'open' || p.status === 'conflicted')).length
     : 0,
 )
+const hasContract = computed(() => project.value?.mode === 'standard' && (!!project.value.contract || contractFacts(projectTickets.value).contract))
+const contractBadge = computed(() => {
+  const s = project.value?.contract
+  return s?.preparedAt && !s.settledAt ? `${s.settled}/${s.total}` : undefined
+})
 const loopCount = computed(() => project.value?.auto?.history?.length ?? 0)
 const allTabItems = computed(() => [
   { label: 'Board', value: 'board', icon: 'i-lucide-layout-list', badge: stats.value.tickets || undefined },
+  // Contract — a contract build's decisions, settled there; then its code, approved there.
+  ...(hasContract.value ? [{ label: 'Contract', value: 'contract', icon: 'i-lucide-file-signature', badge: contractBadge.value }] : []),
   // Run setup — build a run plan by hand (standard projects: auto mode drives only those).
   ...(project.value?.mode === 'standard'
     ? [{ label: 'Run setup', value: 'run', icon: 'i-lucide-list-ordered', badge: project.value.runPlan?.steps.length || undefined }]
@@ -219,7 +226,8 @@ async function removeProject() {
 
 <template>
   <div class="min-h-screen bg-default">
-    <UContainer class="py-8">
+    <!-- The Contract tab has a panel beside its column: it takes the width a wide screen has. -->
+    <UContainer class="py-8" :class="tab === 'contract' && hasContract && 'max-w-[1576px]'">
       <!-- Not found -->
       <div v-if="!project" class="flex flex-col items-center gap-4 py-24 text-center">
         <UIcon name="i-lucide-folder-x" class="size-12 text-muted" />
@@ -430,6 +438,9 @@ async function removeProject() {
         <!-- A build whose open tickets are mostly planning says so — a warning only, it holds nothing -->
         <PlanningWarning v-if="project.mode === 'standard' && !project.share && !project.standing" :key="`planning-${project.id}`" :project="project" :tickets="projectTickets" />
 
+        <!-- A contract build: whose turn its contract is, and the way to it -->
+        <ProjectContractStrip v-if="project.mode === 'standard' && tab !== 'contract'" :project="project" :tickets="projectTickets" />
+
         <!-- One of the codebase's standing two: what it is for, and — on Post-deploy — what is due -->
         <ProjectStandingStrip v-if="project.standing" :key="`standing-${project.id}`" :project="project" :tickets="projectTickets" />
 
@@ -468,6 +479,9 @@ async function removeProject() {
             @delete-ticket="onDeleteTicket"
           />
         </template>
+
+        <!-- Contract — why it is needed, the operator's decisions, what they write, Approve -->
+        <ProjectContract v-else-if="tab === 'contract' && hasContract" :key="`contract-${project.id}`" :project="project" />
 
         <!-- Overview — the description (a plan project's map), then the
              integration branch: cut or set it, and connect its worktree -->

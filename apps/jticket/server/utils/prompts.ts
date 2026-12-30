@@ -51,6 +51,8 @@
  *   writes the project's run plan (project-level; not a ticket)
  * - `graph:questions` — Run graph, before its first build: one session asks the
  *   operator what the builds' open HITL tickets wait on (codebase-level)
+ * - `contract:write` — a contract build's Contract tab: one session prepares the
+ *   decisions the operator settles there, and reads their own words (project-level)
  * - `ticketplan:build` — a plan project's Ticket plan button: one session
  *   drafts the build tickets and proposes the graph's shape (project-level)
  * - `ticketplan:ready` — after a plan's Approve: one session writes the ADRs
@@ -84,6 +86,7 @@ export const PROMPT_KINDS = [
   'fleet:setup',
   'runplan:build',
   'graph:questions',
+  'contract:write',
   'ticketplan:build',
   'ticketplan:ready',
   'retro',

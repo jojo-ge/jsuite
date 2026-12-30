@@ -33,6 +33,8 @@ export default defineNitroPlugin((nitroApp) => {
       // runs just did, and starts the next build — on the same tick, so its
       // herdr dispatches never overlap a loop's.
       for (const id of graphsToAdvance(loadStore())) await advanceGraphRun(id)
+      // And the sessions on a contract's decisions, a run waiting or not (contractPage.ts).
+      for (const id of contractsToAdvance(loadStore())) await advanceContract(id, false)
     } catch (err) {
       console.error('[jticket] auto loop tick failed:', err)
     } finally {

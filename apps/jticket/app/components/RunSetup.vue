@@ -216,7 +216,8 @@ const planTickets = computed<PlanTicket[]>(() => {
   return [...props.tickets, ...outside.map((id) => byId.value.get(id)).filter((t): t is Ticket => !!t)].map((t) => ({
     key: t.key,
     status: t.status,
-    blockedBy: t.blockedBy.map((id) => byId.value.get(id)?.key).filter((k): k is string => !!k),
+    // As the server reads it (planTickets): a contract's decisions are settled before the first step.
+    blockedBy: t.blockedBy.flatMap((id) => { const b = byId.value.get(id); return b && !isDecisionsTicket(b) ? [b.key] : [] }),
   }))
 })
 const problems = computed(() => setupProblems(draft.value, run.value, planTickets.value, ruleTickets.value))

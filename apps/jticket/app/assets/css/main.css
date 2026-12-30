@@ -30,6 +30,8 @@
   --jt-viz-1: #2a78d6;
   --jt-viz-1-soft: #9ec5f4;
   --jt-viz-2: #eb6834;
+  /* Text that marks something on a contract's page: the warning hue is too pale to read as words on white. */
+  --jt-mark: #b4500b;
   --jt-viz-grid: color-mix(in oklab, var(--ui-text-dimmed) 25%, transparent);
 }
 .dark {
@@ -48,6 +50,7 @@
   --jt-viz-1: #3987e5;
   --jt-viz-1-soft: #1c5cab;
   --jt-viz-2: #d95926;
+  --jt-mark: #fdba74;
 }
 
 html,

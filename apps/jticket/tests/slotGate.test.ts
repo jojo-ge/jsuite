@@ -126,7 +126,7 @@ describe('the pause', () => {
   })
 
   it('is told once as "waiting for its slot", not again as its detail follows the connect session', () => {
-    const proj = (pause: SnapProject['pause']): SnapProject => ({ id: 'p', key: 'PROJ-7', title: 'Build', on: true, phase: 'idle', pause, wait: [], waitAsStandstill: [], stuck: [], ended: '', shipped: null })
+    const proj = (pause: SnapProject['pause']): SnapProject => ({ id: 'p', key: 'PROJ-7', title: 'Build', on: true, phase: 'idle', pause, wait: [], waitAsStandstill: [], stuck: [], ended: '', shipped: null, contract: { preparedAt: '', total: 0, problem: '' } })
     const snap = (p: SnapProject): NoticeSnapshot => ({ projects: [p], tickets: [] })
     const first = storeEvents(snap(proj(null)), snap(proj({ reason: 'waiting-slot', detail: 'a' })))
     expect(first.map((e) => e.kind)).toEqual(['paused'])
