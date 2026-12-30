@@ -121,6 +121,25 @@ export async function mergeIntoBranch(
   return { ok: true, kind, fromRef, before, after, mergeBase, worktree: moved.worktree }
 }
 
+/** The files two commits conflict in when merged; [] = they merge clean. */
+export async function conflictsBetween(path: string, a: string, b: string): Promise<string[]> {
+  try {
+    await git(path, ['merge-tree', '--write-tree', '--no-messages', '--name-only', a, b])
+    return []
+  } catch (err: any) {
+    const stdout = String(err?.stdout ?? '')
+    if (err?.code === 1 && /^[0-9a-f]{40}/.test(stdout)) return parseMergeTreeConflict(stdout)
+    throw new Error(`merge-tree failed (git >= 2.40 required): ${String(err?.stderr || err?.message || err).trim().slice(0, 300)}`)
+  }
+}
+
+/** The files at `ref` that hold a line matching `pattern` (an extended regex), sorted. */
+export async function filesMatching(path: string, ref: string, pattern: string): Promise<string[]> {
+  // Exit 1 = none: an answer.
+  const out = await tryGit(path, ['grep', '-lE', '-e', pattern, ref])
+  return (out ?? '').split('\n').filter(Boolean).map((l) => l.slice(ref.length + 1)).sort()
+}
+
 /**
  * The squash case's merge base: the newest upstream commit this branch shares
  * with the upstream's tip. Null (git's own merge base) when no tip is in this

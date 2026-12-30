@@ -22,7 +22,7 @@
 //
 // Nothing here pauses or blocks: a step that fails is written on the build it
 // failed for, with why, and the other builds are readied all the same.
-import { graphLayers, upstreamNodes, type Graph } from './graphs'
+import { graphLayers, stackBase, type Graph } from './graphs'
 
 export type ReadyCut = 'cut' | 'adopted' | 'already' | 'failed' | 'skipped'
 
@@ -162,8 +162,8 @@ export function readyingBuilds(graph: Pick<Graph, 'nodes' | 'edges'>, planNodeId
   const order = new Map(graph.nodes.map((n, i) => [n.id, i]))
   nodes = [...nodes].sort((a, b) => (layer[a.id] ?? 0) - (layer[b.id] ?? 0) || order.get(a.id)! - order.get(b.id)!)
   return nodes.map((n) => {
-    const direct = upstreamNodes(graph, n.id, { mode: 'standard' }).filter((u) => ids.has(u.id))
-    const up = (n.stackOn && direct.find((u) => u.id === n.stackOn)) || direct[0] || null
+    const base = stackBase(graph, n.id)
+    const up = base && ids.has(base.id) ? base : null
     return {
       nodeId: n.id,
       project: byId.get(n.projectId!)!,

@@ -4,7 +4,8 @@
 // one"). An edge into a build may say why the build is its own (its `reason`:
 // it depends on the one before, it is an improvement on it, production must
 // verify the one before first, or the one before is a step in a high-risk
-// change) — the last two are where a graph's run stops (graphRun.ts). Research
+// change) — the last two never hold a build, they hold its RELEASE: its pull
+// request stays a draft until the operator has checked (contracts.ts). Research
 // projects may sit in front of the plan or build they inform. A project sits
 // in at most one node of one graph, and a node may be PROPOSED (no project
 // yet — it gets one when the human moves on into it). New review and plan
@@ -24,6 +25,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/graphs.test.ts. The facts a briefing reads are
 // gathered by server/utils/graphs.ts and handed in already fetched.
+import type { BuildRole } from './contracts'
 import { OUTCOME_LABEL } from './autoLoop'
 import { finalReviewSummary, staleLine, type FinalReviewFact } from './finalReview'
 import { projectTypeLabel } from './projectType'
@@ -67,8 +69,9 @@ export interface GraphNode {
  *                 said so — and a human checks it before more goes on top.
  *
  * Line count, feature flags and "this cut is safe to ship" are never reasons.
- * `verify` and `risk` are where a graph's run stops for the operator
- * (edgeStops); the other two it runs straight through.
+ * None of them stops a graph's run: it builds on. `verify` and `risk` hold the
+ * release (holdsRelease): the pull request the downstream build goes out in is
+ * a draft until the operator says it is checked.
  */
 export const CUT_REASONS = ['depends', 'improvement', 'verify', 'risk'] as const
 export type CutReason = (typeof CUT_REASONS)[number]
@@ -84,14 +87,14 @@ export const CUT_REASON_LABEL: Record<CutReason, string> = {
 export const CUT_REASON_HINT: Record<CutReason, string> = {
   depends: 'this capability depends on the one before, so it stacks after it — the run goes straight on',
   improvement: 'the one before is whole without this — the run goes straight on',
-  verify: 'production must verify the one before first — the run stops here until you continue',
-  risk: 'the one before is a step in a high-risk change — the run stops here until you have checked it',
+  verify: 'production must verify the one before first — it is built right away, and its pull request is held until you have checked',
+  risk: 'the one before is a step in a high-risk change — it is built right away, and its pull request is held until you have checked',
 }
 
 export const coerceCutReason = (v: unknown): CutReason | '' => ((CUT_REASONS as readonly string[]).includes(v as string) ? (v as CutReason) : '')
 
-/** Does a graph's run stop on this cut until the operator continues? */
-export const edgeStops = (edge: Pick<GraphEdge, 'reason'>): boolean => edge.reason === 'verify' || edge.reason === 'risk'
+/** Does this cut hold the release of the build after it until the operator has checked? It never holds the build itself. */
+export const holdsRelease = (edge: Pick<GraphEdge, 'reason'>): boolean => edge.reason === 'verify' || edge.reason === 'risk'
 
 export interface GraphEdge {
   from: string
@@ -377,6 +380,55 @@ export function resolveGraph<G extends Pick<Graph, 'id' | 'key' | 'nodes'>>(
   return project ? (graphOfProject(graphs, project.id)?.graph ?? null) : null
 }
 
+// ── What a build stacks on, and what it brings together ─────────────────────
+
+type Shape = Pick<Graph, 'nodes' | 'edges'>
+
+/**
+ * The build whose integration branch a build's own is cut from, or null (the
+ * default branch, or nothing its upstreams share). With one build before it,
+ * that one; with several — a CONVERGENCE, which brings them together — the one
+ * it names (`stackOn`), else the nearest build they all come from: for lanes
+ * cut from one contract, the contract.
+ */
+export function stackBase(graph: Shape, nodeId: string, walked: ReadonlySet<string> = new Set()): GraphNode | null {
+  if (walked.has(nodeId)) return null
+  const ups = upstreamNodes(graph, nodeId, { mode: 'standard' })
+  const named = ups.find((u) => u.id === graph.nodes.find((n) => n.id === nodeId)?.stackOn)
+  if (named || ups.length < 2) return named ?? ups[0] ?? null
+  const seen = new Set(walked).add(nodeId)
+  const [first, ...rest] = ups.map((u) => [u, ...stackChain(graph, u.id, seen)])
+  return first!.find((b) => b.id !== nodeId && rest.every((chain) => chain.some((x) => x.id === b.id))) ?? null
+}
+
+/** What a build stacks on, and what that stacks on in turn, nearest first. */
+export function stackChain(graph: Shape, nodeId: string, walked: ReadonlySet<string> = new Set()): GraphNode[] {
+  const seen = new Set(walked)
+  const out: GraphNode[] = []
+  for (let id = nodeId; !seen.has(id);) {
+    const base = stackBase(graph, id, seen)
+    if (!base) break
+    seen.add(id)
+    out.push(base)
+    id = base.id
+  }
+  return out
+}
+
+/** The builds a convergence merges into its branch: those directly before it that its base doesn't hold already. [] = it is none. */
+export function lanesInto(graph: Shape, nodeId: string): GraphNode[] {
+  const ups = upstreamNodes(graph, nodeId, { mode: 'standard' })
+  if (ups.length < 2) return []
+  const base = stackBase(graph, nodeId)
+  if (!base) return []
+  const held = new Set([base, ...stackChain(graph, base.id)].map((n) => n.id))
+  return ups.filter((u) => !held.has(u.id))
+}
+
+/** Two or more builds lead into it that share no build to cut its branch from: it can't be started. */
+export const noSharedBase = (graph: Shape, nodeId: string): boolean =>
+  upstreamNodes(graph, nodeId, { mode: 'standard' }).length > 1 && !stackBase(graph, nodeId)
+
 // ── Validation ──────────────────────────────────────────────────────────────
 
 /** A cycle in the edges as a node-id path that ends where it starts, or null. */
@@ -447,12 +499,12 @@ export function graphProblems(
     }
   }
 
-  // No joins: a build stacks on exactly one upstream build, so two builds
-  // leading into one can't both be in its base.
+  // A convergence's branch is cut from what its lanes share: with nothing
+  // shared there is no commit to merge them on.
   for (const n of graph.nodes) {
-    if (n.mode !== 'standard') continue
-    const ups = upstreamIds(graph, n.id).map((id) => byId.get(id)!).filter((u) => u.mode === 'standard')
-    if (ups.length > 1) problems.push({ nodeId: n.id, message: `${nameOf(n, projects)} has ${ups.length} builds leading into it (${ups.map((u) => nameOf(u, projects)).join(', ')}) — a build stacks on exactly one upstream build; a graph's run won't start it.` })
+    if (n.mode !== 'standard' || !noSharedBase(graph, n.id)) continue
+    const ups = upstreamNodes(graph, n.id, { mode: 'standard' })
+    problems.push({ nodeId: n.id, message: `${nameOf(n, projects)} brings together ${ups.length} builds (${ups.map((u) => nameOf(u, projects)).join(', ')}) that come from no build in common — cut them from one contract build, or say which of them it stacks on; a graph's run won't start it.` })
   }
 
   const cycle = findCycle(graph)
@@ -541,6 +593,8 @@ export interface GraphNodeView extends Omit<GraphNode, 'enteredBriefing'> {
   tickets: { total: number; done: number; inProgress: number }
   /** Build nodes: the keys of its open HITL tickets, advisory notes left out (openHitlTickets). */
   hitlOpen?: string[]
+  /** Build nodes: a contract, a lane built against one, or the convergence that brings lanes together (contracts.ts); 'build' = none of them. */
+  role?: BuildRole
   running: boolean
   outcomeDoc: string | null
   /** Build nodes, on the single-graph view: the slice's size (undefined on the list). */
@@ -738,7 +792,7 @@ export interface BriefingUpstream {
   /** Null while proposed. */
   project: ProjectFacts | null
   /** Why the node is cut from this upstream (the edge's reason and why; '' = not said). */
-  cut: { reason: CutReason | ''; why: string; stops: boolean }
+  cut: { reason: CutReason | ''; why: string; holds: boolean }
 }
 
 export interface Briefing {
@@ -867,7 +921,7 @@ export function assembleBriefing(input: {
   const ups = upstreamNodes(graph, node.id)
   const cutOf = (fromId: string): BriefingUpstream['cut'] => {
     const e = graph.edges.find((x) => x.from === fromId && x.to === node.id)
-    return { reason: e?.reason ?? '', why: e?.why ?? '', stops: !!e && edgeStops(e) }
+    return { reason: e?.reason ?? '', why: e?.why ?? '', holds: !!e && holdsRelease(e) }
   }
   const upstreams: BriefingUpstream[] = ups.map((u) => ({
     nodeId: u.id,
@@ -890,7 +944,7 @@ export function assembleBriefing(input: {
     }
     if (u.cut.reason) {
       const said = `Cut from ${name}: ${CUT_REASON_LABEL[u.cut.reason].toLowerCase()}${u.cut.why ? ` — ${u.cut.why}` : ''}.`
-      if (u.cut.stops) warn(u.nodeId, `${said} ${u.cut.reason === 'verify' ? 'Check it on production before moving on.' : 'Check it before more goes on top.'}`)
+      if (u.cut.holds) warn(u.nodeId, `${said} It can be built now, and must not be merged before that check.`)
       else info(u.nodeId, said)
     }
     if (!u.project) continue
@@ -941,20 +995,25 @@ export function assembleBriefing(input: {
     for (const u of builds) rollupFlags(u, false)
     const stackOn = input.stackOn !== undefined ? input.stackOn : node.stackOn
     const on = stackOn ? builds.find((u) => u.nodeId === stackOn) : undefined
+    const lanes = lanesInto(graph, node.id)
+    // A convergence's base is what its lanes were cut from, which needn't be directly before it.
+    const shared = lanes.length && !stackOn ? stackBase(graph, node.id) : null
     if (stackOn && !on) warn(node.id, 'This build stacks on something that isn\'t a build with a project directly before it — it would start from the default branch.')
     const options = builds.map((u) => ({ nodeId: u.nodeId, title: u.title, projectKey: u.project!.key, branch: u.project!.integrationBranch }))
     base = {
       stackOn: on ? on.nodeId : null,
       branch: on ? on.project!.integrationBranch : '',
-      label: on ? on.project!.integrationBranch || `${on.project!.key}'s integration branch (not cut yet)` : 'the default branch',
+      label: on ? on.project!.integrationBranch || `${on.project!.key}'s integration branch (not cut yet)` : shared ? `${titleOf(shared)}'s integration branch` : 'the default branch',
       options,
     }
     if (on && !on.project!.integrationBranch) {
       warn(on.nodeId, `${on.project!.key} has no integration branch to stack on yet — moving on leaves ${self ? `${self.key}'s` : 'this build\'s'} base at the default branch. Cut ${on.project!.key}'s branch first, or pick the base when you cut this build's.`)
     }
     if (on?.project!.rollup.state === 'merged') info(on.nodeId, `${on.project!.key}'s roll-up PR is already merged — its work is on the default branch, so stacking on it isn't needed.`)
+    const merged = builds.filter((u) => lanes.some((l) => l.id === u.nodeId))
+    if (merged.length) info(node.id, `This build brings ${merged.map((u) => u.project!.key).join(', ')} together: the graph's run merges their pull requests into its branch when it starts it. Started by hand, nothing merges them.`)
     for (const u of builds) {
-      if (u.nodeId === on?.nodeId) continue
+      if (u.nodeId === on?.nodeId || merged.includes(u)) continue
       const s = u.project!.rollup.state
       if (s === 'merged' || s === 'unknown') continue
       warn(u.nodeId, on

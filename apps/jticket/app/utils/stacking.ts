@@ -194,12 +194,22 @@ export function upstreamPrListArgs(base: string): string[] {
 
 /** The project's open roll-up PR, if any. */
 export function rollupPrListArgs(branch: string): string[] {
-  return ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url,baseRefName,body', '--limit', '1']
+  return ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url,baseRefName,body,isDraft', '--limit', '1']
 }
 
 /** Open the roll-up PR against the project's base (not always the default branch). */
-export function rollupPrCreateArgs(i: { branch: string; base: string; title: string; body: string }): string[] {
-  return ['pr', 'create', '--head', i.branch, '--base', i.base, '--title', i.title, '--body', i.body]
+export function rollupPrCreateArgs(i: { branch: string; base: string; title: string; body: string; draft?: boolean }): string[] {
+  return ['pr', 'create', '--head', i.branch, '--base', i.base, '--title', i.title, '--body', i.body, ...(i.draft ? ['--draft'] : [])]
+}
+
+/** Make an open PR ready for review, or a draft again. */
+export function readyPrArgs(number: number, ready: boolean): string[] {
+  return ['pr', 'ready', String(number), ...(ready ? [] : ['--undo'])]
+}
+
+/** Merge an open PR with a merge commit — its commits stay, so a branch that holds them already has nothing to replay — and only at the head that was looked at. */
+export function mergePrArgs(number: number, head: string): string[] {
+  return ['pr', 'merge', String(number), '--merge', '--match-head-commit', head]
 }
 
 /** An open PR's description, written over. */

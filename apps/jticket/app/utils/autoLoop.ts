@@ -311,6 +311,7 @@ import {
   PLAN_REVIEWERS_DEFAULT,
   MERGE_VERIFY_LABELS,
   REVIEW_DEFAULT,
+  RUN_SESSIONS_MAX,
   STEP_SESSIONS_MAX,
   coerceDispatch,
   coerceMergeVerify,
@@ -1824,6 +1825,8 @@ export interface AutoWorld {
   tickets: AutoWorldTicket[]
   /** The project's local PRs. */
   prs: AutoWorldPr[]
+  /** Tickets that may still start before every run together is at RUN_SESSIONS_MAX. Left out = no limit known. */
+  sessionsFree?: number
   /** The integration branch tip; null when it doesn't resolve. */
   tip: string | null
   /**
@@ -3673,9 +3676,10 @@ function slotStep(o: AutoOrchestrator, index: number, world: AutoWorld, mine: st
  * its tickets were the frontier when the loop started, so none waits on that.
  * A queue run is held to its kind's sessions (QUEUE_POLICY), and — its set
  * frozen at the start, blocked ones included — waits on the frontier the way
- * a plan step does.
+ * a plan step does. Whatever the phase, no ticket goes out past the ceiling all
+ * runs share (`sessionsFree`).
  */
-export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, solo: string[]): { ready: string[]; queued: string[] } {
+export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets' | 'sessionsFree'>, solo: string[]): { ready: string[]; queued: string[] } {
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
   const step = implementStep(state)
   const fixing = state.phase === 'fixing' || state.phase === 'arch-fixing'
@@ -3685,7 +3689,7 @@ export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, so
   const running = solo.filter((k) => state.dispatched[k] && !finished(ticket(k)) && !state.gated.includes(k)).length
   const tookIn = solo.some((k) => k in state.takenIn)
   const slots = step ? stepSoloSlots(stepGroups(step).length, tookIn) : state.queue ? QUEUE_POLICY[state.queue].sessions : fixing ? FIX_SESSIONS_MAX : STEP_SESSIONS_MAX
-  const free = Math.max(0, slots - running)
+  const free = Math.max(0, Math.min(slots - running, world.sessionsFree ?? slots))
   return { ready: eligible.slice(0, free), queued: eligible.slice(free) }
 }
 
@@ -3774,6 +3778,10 @@ export type ClaimVerdict =
   | { ok: true; again: boolean }
   | { ok: false; status: 404 | 409; wait: boolean; message: string }
 
+/** A run's tickets in work now: handed out and not finished, one held after its session went left out. */
+export const ticketsInWork = (state: AutoLoop | null | undefined, open: (key: string) => boolean): number =>
+  state?.enabled ? Object.keys(state.dispatched).filter((k) => state.dispatched[k] && open(k) && !state.gated.includes(k)).length : 0
+
 /**
  * May the orchestrator claim `key` now? Only a ticket of the running phase,
  * not finished, and only while fewer than `budget` are in flight — `wait`
@@ -3781,7 +3789,7 @@ export type ClaimVerdict =
  * ticket already claimed is handed back again (`again`), so a repeated claim
  * is harmless.
  */
-export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<AutoWorld, 'tickets' | 'prs'>, key: string, orchestrator?: number): ClaimVerdict {
+export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<AutoWorld, 'tickets' | 'prs' | 'sessionsFree'>, key: string, orchestrator?: number): ClaimVerdict {
   const no = (status: 404 | 409, message: string, wait = false): ClaimVerdict => ({ ok: false, status, wait, message })
   if (!state?.enabled) return no(409, 'auto mode is off')
   // The sweep that lands a taken-in ticket inside the step: the step goes on after it, so the refusal clears itself.
@@ -3814,6 +3822,7 @@ export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<Aut
   if (flying.length >= budget) {
     return no(409, `${flying.length} of ${budget} tickets already in flight (${flying.join(', ')}) — finish one first`, true)
   }
+  if (world.sessionsFree === 0) return no(409, `${RUN_SESSIONS_MAX} tickets are in work over all runs, the most at once — claim ${key} again when one is done`, true)
   return { ok: true, again: false }
 }
 

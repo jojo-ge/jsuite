@@ -132,6 +132,13 @@ export const DEFAULT_DISPATCH: PlanDispatch = { mode: 'sessions', model: PLAN_MO
 export const STEP_ORCHESTRATORS_MAX = 2
 export const STEP_BUDGET_MAX = 2
 export const STEP_SESSIONS_MAX = 4
+/**
+ * Tickets in work at once over every run on this machine: several builds of a
+ * graph run side by side, each a step of its own, and share one machine lock
+ * and one Claude account. A ticket past it waits as one past its step's own
+ * ceiling does (soloQueue, claimVerdict).
+ */
+export const RUN_SESSIONS_MAX = 8
 export const BUDGET_MIN = 2
 export const GROUP_MIN = 4
 

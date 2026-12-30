@@ -63,6 +63,7 @@ import {
   planStep,
   retryStep,
   sweepVerify,
+  ticketsInWork,
   ungatedAfter,
   AGENT_GONE_MS,
   STALL_NUDGE_MS,
@@ -122,7 +123,7 @@ import { outcomeReportPrompt } from './outcomeReport'
 import { sliceReportPrompt } from './sliceReport'
 import { outcomeDocOf } from '../../app/utils/graphs'
 import { projectTypeNoun } from '../../app/utils/projectType'
-import { planProblems, VERIFY_CEILING_DEFAULT, type Effort, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan, type Runner, type VerifyCeiling } from '../../app/utils/runPlan'
+import { planProblems, RUN_SESSIONS_MAX, VERIFY_CEILING_DEFAULT, type Effort, type PlanModel, type PlanProblem, type PlanTicket, type RunPlan, type Runner, type VerifyCeiling } from '../../app/utils/runPlan'
 import { isFindingTicket, releasedFindingLabels, ticketFindingOf } from '../../app/utils/reviewFindings'
 import { prReviewRunState } from '../../app/utils/prReview'
 import { gateHealthUrl, knownFlakesText, sweepFlakeRule, type KnownFlake } from '../../app/utils/gateIssues'
@@ -334,7 +335,7 @@ function findingFiles(t: Ticket): { file?: string; otherFiles?: string[] } {
 }
 
 /** The synchronous half of the world: tickets and PRs, straight off the store. */
-export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tickets' | 'prs'> {
+export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tickets' | 'prs' | 'sessionsFree'> {
   const all = store.tickets
   const mine = all.filter((t) => t.projectId === project.id)
   const keyOf = new Map(mine.map((t) => [t.id, t.key]))
@@ -357,7 +358,15 @@ export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tic
     prs: store.prs
       .filter((p) => keyOf.has(p.ticketId))
       .map((p) => ({ key: p.key, ticketKey: keyOf.get(p.ticketId)!, status: p.status })),
+    sessionsFree: runSessionsFree(store),
   }
+}
+
+/** How many more tickets may start before all runs together are at the ceiling they share (RUN_SESSIONS_MAX). */
+export function runSessionsFree(store: Pick<Store, 'projects' | 'tickets'>): number {
+  const open = new Set(store.tickets.filter((t) => !isTicketFinished(t)).map((t) => t.key))
+  const out = store.projects.reduce((n, p) => n + ticketsInWork(p.auto, (k) => open.has(k)), 0)
+  return Math.max(0, RUN_SESSIONS_MAX - out)
 }
 
 /**

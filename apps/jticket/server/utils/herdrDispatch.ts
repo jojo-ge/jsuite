@@ -49,7 +49,7 @@ export type SessionMeta = Partial<Pick<SessionRecord, 'role' | 'loop' | 'stepKin
 
 /** A project job's default ledger role, from the tab name the caller gave it. */
 function roleForJob(job: string): SessionRole {
-  if (job === 'merge') return 'merge'
+  if (job === 'merge' || job === 'converge') return 'merge'
   if (job === 'outcome report') return 'outcome-report'
   if (job === 'slice report') return 'slice-report'
   if (job === 'run plan') return 'runplan-build'

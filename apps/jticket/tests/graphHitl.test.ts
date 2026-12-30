@@ -70,7 +70,8 @@ const start = async () => {
   if (open) graphRun.postGraphQuestions('G-10', { skipped: tickets.map((t) => t.key) })
   await tick()
 }
-const goOn = async (key: string) => { graphRun.postGraphRun('G-10', { continue: key }); await tick() }
+// The press starts a tick of its own: let it end, or those below find it still going.
+const goOn = async (key: string) => { graphRun.postGraphRun('G-10', { continue: key }); await new Promise((r) => setTimeout(r, 20)); await tick() }
 /** A build's run ended: pushed (or not), its tickets finished but the ones named. */
 async function ship(key: string, leaving: string[] = [], ok = true) {
   const store = storeMod.loadStore()
@@ -188,11 +189,16 @@ describe('the stops that stay', () => {
     await ship('PROJ-B')
     expect(build('PROJ-C')).toMatchObject({ state: 'stopped', stops: [{ kind: 'upstream-open', detail: 'TICK-3 of PROJ-C is blocked by TICK-1 of PROJ-A, an AFK ticket still open' }] })
   })
-  it.each(['verify', 'risk'] as const)('stops at a %s cut with only a HITL ticket open', async (reason) => {
+  it.each(['verify', 'risk'] as const)('a %s cut is none of them: it holds the release until checked, and no build', async (reason) => {
     seed(two({ 'TICK-1': { hitl: true } }), { cuts: { 'PROJ-B': reason } })
     await start()
     await ship('PROJ-A', ['TICK-1'])
-    expect(build('PROJ-B')).toMatchObject({ state: 'stopped', stops: [{ kind: reason }] })
+    expect(isOn('PROJ-B')).toBe(true)
+    const held = () => view().releases.map((r) => [r.name, r.holds.map((h) => h.kind)])
+    expect(held()).toEqual([['PROJ-A', []], ['PROJ-B', [reason]]])
+    graphRun.postGraphRun('G-10', { checked: 'PROJ-B' })
+    expect(held()).toEqual([['PROJ-A', []], ['PROJ-B', []]])
+    expect(() => graphRun.postGraphRun('G-10', { checked: 'PROJ-A' })).toThrow(/nothing before PROJ-A is to be checked/)
   })
   it('stops after a build that was not pushed', async () => {
     seed(two({ 'TICK-1': { hitl: true } }))
@@ -231,14 +237,13 @@ describe('the stops named before the run starts', () => {
     await ship('PROJ-A', ['TICK-1'])
     expect(view().plannedStops).toEqual([{ nodeId: 'PROJ-B', name: 'PROJ-B', reason: 'upstream-open', why: 'TICK-1 of PROJ-A is still open — AFK work the build before left' }])
   })
-  it('names a cut, and a HITL ticket that holds later work — not one that holds nothing', () => {
+  it('names a HITL ticket that holds later work — not one that holds nothing, nor a cut', () => {
     seed([
       ['PROJ-A', { 'TICK-1': {}, 'TICK-2': { hitl: true }, 'TICK-3': { hitl: true } }],
       ['PROJ-B', { 'TICK-4': { blockedBy: ['TICK-2'] } }],
       ['PROJ-C', { 'TICK-5': {} }],
     ], { cuts: { 'PROJ-C': 'verify' } })
     expect(view().plannedStops).toEqual([
-      { nodeId: 'PROJ-C', name: 'PROJ-C', reason: 'verify', why: '' },
       { nodeId: 'PROJ-B', name: 'PROJ-B', reason: 'hitl', why: 'TICK-4 of PROJ-B is blocked by TICK-2 of PROJ-A, a HITL ticket still open' },
     ])
   })

@@ -21,10 +21,12 @@
 // import the connect path (cutConnect.ts imports this).
 import { findSlot, unknownSlotProblem, type SlotCandidate, type SlotChoice } from '../../app/utils/fleetSlots'
 import { buildNodesInOrder, downstreamBuilds, logGraphRun, runNodeOf, upstreamBuilds, type GraphRunNode } from '../../app/utils/graphRun'
-import { edgeStops, type Graph, type GraphNode } from '../../app/utils/graphs'
+import { CONTRACT_LABEL } from '../../app/utils/contracts'
+import { noSharedBase, stackBase, type Graph, type GraphNode } from '../../app/utils/graphs'
 import { graphBuildsMax, moveLease, newGraphRunSlots, pickRunSlot, releaseExtra, slotsKept, type GraphRunSlots, type RefusedSlot, type RunSlotPick } from '../../app/utils/graphSlots'
 import { mergeProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
 import { connectSessionToTell, withoutRefusedSlot, type SlotSettler } from '../../app/utils/slotGate'
+import { isTicketFinished } from '../../app/utils/ticketState'
 import { repoSlotVar, slotLeases, type SlotsRead } from './slotReads'
 import type { Project, Store } from './store'
 
@@ -212,11 +214,9 @@ function readRunSlots(
   return { choice, slots, using, later }
 }
 
-/** The slot of the build a build comes after ('' = none). */
+/** The slot of the build a build stacks on ('' = none). */
 function upstreamSlot(store: Store, graph: Graph, nodeId: string, slotVar: string): string {
-  const ups = upstreamBuilds(graph, nodeId)
-  const stackOn = graph.nodes.find((n) => n.id === nodeId)?.stackOn
-  const up = ups.find((u) => u.id === stackOn) ?? ups[0]
+  const up = stackBase(graph, nodeId)
   return (store.projects.find((p) => p.id === up?.projectId)?.vars?.[slotVar] ?? '').trim()
 }
 
@@ -286,9 +286,10 @@ function startedFirst(store: Store, graph: Graph, nodeId: string, over: readonly
       const p = store.projects.find((x) => x.id === n.projectId)
       const rn = run.nodes[n.id]
       if (!p || over.includes(n.id) || hasShipped(p) || p.auto?.enabled || promised(rn, p) || rn?.startedAt || rn?.hold) return false
-      const stops = !run.passed[n.id] && graph.edges.some((e) => e.to === n.id && edgeStops(e))
-      return !stops
-        && upstreamBuilds(graph, n.id).length < 2
+      const contracts = new Set(upstreamBuilds(graph, n.id).map((u) => u.projectId))
+      const unapproved = store.tickets.some((t) => contracts.has(t.projectId) && t.labels.includes(CONTRACT_LABEL) && !isTicketFinished(t))
+      return !unapproved
+        && !noSharedBase(graph, n.id)
         && store.tickets.some((t) => t.projectId === p.id)
         && waitsFor(store, graph, n.id).every((id) => over.includes(id))
     })
