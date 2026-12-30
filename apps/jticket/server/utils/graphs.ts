@@ -54,7 +54,7 @@ import { integrationBranchState, type IntegrationBranchState } from './integrati
 import { currentId, findByRef } from './ids'
 import { planFactOf } from './planReview'
 import { readFinalReview, storedFinalReview } from './finalReview'
-import { isDraftTicket } from '../../app/utils/ticketPlan'
+import { isDraftTicket } from '../../app/utils/ticketDraft'
 import { openHitlTickets } from '../../app/utils/stillToWalk'
 import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'

@@ -8,7 +8,8 @@
 //
 // Pure: no Nuxt, no I/O — tests/runSetupView.test.ts. The tab owns the draft,
 // the modals and every button; nothing here changes anything.
-import { FINAL_REVIEW, FINAL_REVIEWERS, heldAtResume, planHasFinalReview, resumeHasWork, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord, type SweepLevel, type TakenInRecord } from './autoLoop'
+import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview, resumeHasWork, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord, type SweepLevel, type TakenInRecord } from './autoLoop'
+import { heldAtResume } from './asideRules'
 import {
   MERGE_VERIFY_LABELS,
   mergeVerifyFloor,

@@ -10,7 +10,7 @@
 // Running, the mark leading to its card on the Running page.
 import type { Project } from '~/composables/useTracker'
 import { mergeOrder, moveBy, moveTo, sortByOrder } from '~/utils/projectOrder'
-import { isDraftTicket } from '~/utils/ticketPlan'
+import { isDraftTicket } from '~/utils/ticketDraft'
 import { projectDoneState, sortRecentlyFinished } from '~/utils/projectDone'
 import { projectReadiness } from '~/utils/projectRuns'
 import type { GraphView } from '~/utils/graphs'

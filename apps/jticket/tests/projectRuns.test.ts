@@ -373,7 +373,7 @@ describe('projectRun — a run plan', () => {
     })
 
     it('past the last step it waits on you, with the HITL ticket\'s launch', () => {
-      const detail = 'every step of the plan is done: T-2, T-9 wait behind T-8 (HITL) — work it and the run takes them up'
+      const detail = 'every step of the plan is done: T-2, T-9 wait behind T-8 (HITL): work it and the run takes them up'
       const waiting = auto({ plan: two, cursor: 4, phase: 'idle', aside, paused: { reason: 'waiting-human', detail, at: AT } })
       const run = projectRun(project({ auto: waiting }), board().slice(0, 3), [])!
       expect(run).toMatchObject({ where: 'After the last step', needsYou: true, doing: detail })

@@ -46,8 +46,6 @@ import {
   type QueueKind,
   finishLoop,
   pickUpStrays,
-  unlandedInStep,
-  waitsForStepLanding,
   takeUp,
   withAside,
   humanWait,
@@ -69,8 +67,6 @@ import {
   AGENT_GONE_MS,
   STALL_NUDGE_MS,
   TIP_RED_LABEL,
-  heldAtResume,
-  heldWork,
   type AsideRecord,
   type TakenInRecord,
   type AutoAgentSeen,
@@ -85,7 +81,6 @@ import {
   type SessionPulse,
   type HerdrPaneSeen,
   type RunEndReason,
-  isTicketFinished,
   PAUSE_DETAIL_MAX,
   adoptQueueSession,
   queueByHand,
@@ -100,6 +95,8 @@ import {
   jobWatchOf,
   retryJob,
 } from '../../app/utils/autoLoop'
+import { unlandedInStep, waitsForStepLanding, heldAtResume, heldWork } from '../../app/utils/asideRules'
+import { isTicketFinished } from '../../app/utils/ticketState'
 import { openBlockerKeys } from '../../app/utils/hitlHold'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
 import { openHitlTickets } from '../../app/utils/stillToWalk'

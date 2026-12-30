@@ -13,23 +13,21 @@ import {
   humanWait,
   landTakenIn,
   newAutoLoop,
-  outsideBlockers,
   planResumePoint,
   planStep,
   planStepRecord,
   resumePlanRun,
   resumeStep,
-  setAsideOf,
   soloQueue,
   strayTickets,
   sweepVerify,
   takeIn,
   ungatedAfter,
-  waitsForStepLanding,
   type AutoLoop,
   type AutoWorld,
   type AutoWorldTicket,
 } from '../app/utils/autoLoop'
+import { outsideBlockers, setAsideOf, waitsForStepLanding } from '../app/utils/asideRules'
 import { noticeSnapshot, storeEvents } from '../app/utils/notifications'
 import { journalEvents } from '../app/utils/runJournal'
 import { newPlanStep, planProblems, type PlanStepKind, type PlanTicket, type RunPlan } from '../app/utils/runPlan'

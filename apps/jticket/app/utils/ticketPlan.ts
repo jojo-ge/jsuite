@@ -28,15 +28,8 @@
 // server/utils/ticketPlan.ts (ticketPlanOf is the one read every caller uses).
 import { graphLayers, isReviewNodeMode, upstreamNodes, downstreamNodes, type Graph, type GraphNode } from './graphs'
 import { projectTypeLabel, projectTypeNoun } from './projectType'
+import { isDraftTicket } from './ticketDraft'
 import type { PlanDecisionRow } from './decisionDocs'
-
-/** A ticket that is a draft of the ticket plan: planned for a build, not work yet. */
-export const isDraftTicket = (t: { plannedFor?: string | null }): boolean => !!t.plannedFor
-
-/** Why a draft can't be dispatched. */
-export function draftError(ticket: { key: string }, project: { key: string } | null | undefined): string {
-  return `${ticket.key} is a draft in ${project?.key ?? 'its plan'}'s ticket plan — it isn't work until the plan is approved and it moves into its build project; it is never dispatched from the plan`
-}
 
 /** A node's type as shown. */
 export const nodeTypeLabel = (mode: string) => projectTypeLabel(mode)

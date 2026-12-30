@@ -4,7 +4,7 @@
 // review projects too, never a monitor or the TODO list), so this reads the
 // scoped projects, not the board's.
 import type { Ticket } from '~/composables/useTracker'
-import { isDraftTicket } from '~/utils/ticketPlan'
+import { isDraftTicket } from '~/utils/ticketDraft'
 import { projectRun, sortRuns, type ProjectRun } from '~/utils/projectRuns'
 
 export function useRuns() {

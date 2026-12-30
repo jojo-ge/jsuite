@@ -400,7 +400,7 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     expect(waiting).toMatchObject({ enabled: true, phase: 'idle', cursor: 6, paused: { reason: 'waiting-human' }, hitlWait: { tickets: ['T-8'] }, aside: { 'T-2': ['T-8'], 'T-9': ['T-8'] } })
     expect(sim.log).toEqual(['start T-1', 'merge T-1', 'start T-3', 'merge T-3'])
     expect(statusOf('T-8')).toBe('todo')
-    expect(waiting.paused!.detail).toBe('every step of the plan is done: T-2, T-9 wait behind T-8 (HITL) — work it and the run takes them up')
+    expect(waiting.paused!.detail).toBe('every step of the plan is done: T-2, T-9 wait behind T-8 (HITL): work it and the run takes them up')
     // B's step was skipped, and the reason names the HITL ticket.
     expect(waiting.planLog[2]).toMatchObject({ kind: 'implement', aside: ['T-2'], skipped: 'T-2 waits behind T-8 (HITL) — set aside; the run takes it up after its last step' })
     expect(waitsOn(id)).toEqual({ tickets: ['T-8'], only: true })
@@ -474,7 +474,7 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     for (let n = 0; n < 5; n++) await engine.advanceAutoLoop(id)
     expect(auto(id)).toMatchObject({ enabled: true, phase: 'idle', hitlWait: null, aside: { 'T-9': ['T-8'] } })
     // Waiting on the hand-launched ticket asks nothing of the operator; the paused one is named.
-    if (pauses) expect(auto(id).paused).toMatchObject({ reason: 'waiting-human', detail: 'every step of the plan is done: T-9 waits behind T-5, paused by hand — unpause it and the run goes on' })
+    if (pauses) expect(auto(id).paused).toMatchObject({ reason: 'waiting-human', detail: 'every step of the plan is done: T-9 was set aside, and waits behind T-5, paused by hand: unpause it first' })
     else expect(auto(id).paused).toBeNull()
     expect(sim.log).toEqual(['start T-1', 'merge T-1'])
     // X finishes: R runs and merges, and only then is the build reviewed and pushed.
@@ -497,7 +497,7 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
       await engine.advanceAutoLoop(id)
       await answer(id)
     }
-    expect(auto(id)).toMatchObject({ enabled: true, cursor: 2, paused: { reason: 'waiting-human', detail: 'every step of the plan is done: T-9 waits behind T-5, paused by hand — unpause it and the run goes on' } })
+    expect(auto(id)).toMatchObject({ enabled: true, cursor: 2, paused: { reason: 'waiting-human', detail: 'every step of the plan is done: T-9 was set aside, and waits behind T-5, paused by hand: unpause it first' } })
     expect(sim.log).toEqual(['start T-1', 'merge T-1'])
     finish('T-5')
     expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
