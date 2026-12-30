@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanRetroFindings, coerceProjectRetro } from '../app/utils/projectDone'
+import { cleanRetroFindings, coerceProjectRetro, type ProjectRetro, type ReportedRetroFinding } from '../app/utils/projectDone'
 import {
   addSighting,
   coerceRetroBacklogFinding,
@@ -19,10 +19,9 @@ import {
   listReportedForOthers,
   listRetroFindings,
   patchRetroFinding,
-  recordSightings,
+  recordSightings as recordReport,
   retroBacklogCounts,
   retroBacklogForProject,
-  unknownRetroOwner,
 } from '../server/utils/retroBacklog'
 import type { Project, Store } from '../server/utils/store'
 
@@ -56,6 +55,13 @@ const project = (s: Store, key: string, over: Partial<Project> = {}): Project =>
 
 let n = 0
 const report = (raw: unknown[]) => cleanRetroFindings(raw, () => `f-${++n}`).findings
+/** Record a report that must be taken: the findings as the project keeps them, and what it did to the backlog. */
+const recorded = (...args: Parameters<typeof recordReport>) => {
+  const res = recordReport(...args)
+  if (!res.ok) throw new Error(res.error)
+  return res.value
+}
+const recordSightings = (...args: Parameters<typeof recordReport>) => recorded(...args).backlog
 
 const FIX_TICKETS = { category: 'checks', severity: 'medium', title: 'Fix tickets pile onto one file', evidence: 'TICK-9 edited apps/web/server/routes.ts', fingerprint: 'apps/web/server/routes.ts' }
 const SLOT = { category: 'information-access', severity: 'low', title: 'Slot connect fails without the guide', fingerprint: 'slot-connect' }
@@ -146,8 +152,7 @@ describe('recording a retro report into the backlog', () => {
     const s = store()
     const a = project(s, 'PROJ-1')
     const b = project(s, 'PROJ-2')
-    const first = report([FIX_TICKETS, SLOT])
-    const r1 = recordSightings(s, a, first, TS)
+    const { findings: first, backlog: r1 } = recorded(s, a, report([FIX_TICKETS, SLOT]), TS)
     expect(r1.created.map((c) => c.key)).toEqual(['RF-1', 'RF-2'])
     expect(first.map((f) => f.backlog)).toEqual([
       { id: s.retroFindings![0]!.id, key: 'RF-1', seenBefore: false },
@@ -155,11 +160,10 @@ describe('recording a retro report into the backlog', () => {
     ])
 
     // PROJ-2's retro: the same file under other words, and the slot finding named by key.
-    const second = report([
+    const { findings: second, backlog: r2 } = recorded(s, b, report([
       { ...FIX_TICKETS, title: 'Stop filing every fix on routes.ts', severity: 'high' },
       { category: 'information-access', title: 'Connecting a slot needs the guide', fingerprint: 'other words', matches: 'RF-2' },
-    ])
-    const r2 = recordSightings(s, b, second, TS)
+    ]), TS)
     expect(r2.created).toEqual([])
     expect(r2.seenAgain).toEqual([
       { title: 'Stop filing every fix on routes.ts', key: 'RF-1', projects: 2 },
@@ -176,8 +180,7 @@ describe('recording a retro report into the backlog', () => {
     const s = store()
     const a = project(s, 'PROJ-1')
     recordSightings(s, a, report([FIX_TICKETS]), TS)
-    const again = report([FIX_TICKETS])
-    const r = recordSightings(s, a, again, TS)
+    const { findings: again, backlog: r } = recorded(s, a, report([FIX_TICKETS]), TS)
     expect(r).toEqual({ created: [], seenAgain: [], reopened: [], stillFixed: [] })
     expect(again[0]!.backlog?.seenBefore).toBe(false)
     expect(s.retroFindings![0]!.sightings).toHaveLength(1)
@@ -216,11 +219,9 @@ describe('recording a retro report into the backlog', () => {
     const s = store()
     recordSightings(s, project(s, 'PROJ-1'), report([FIX_TICKETS]), TS)
     const id = s.retroFindings![0]!.id
-    const forged = report([{ category: 'checks', title: 'Other words', matches: id, backlog: { id: 'nope', key: 'RF-99', seenBefore: true } }])
-    recordSightings(s, project(s, 'PROJ-2'), forged, TS)
+    const { findings: forged } = recorded(s, project(s, 'PROJ-2'), report([{ category: 'checks', title: 'Other words', matches: id, backlog: { id: 'nope', key: 'RF-99', seenBefore: true } }]), TS)
     expect(forged[0]!.backlog).toEqual({ id, key: 'RF-1', seenBefore: true })
-    const noRepo = report([{ title: 'x', backlog: { id: 'nope', key: 'RF-99', seenBefore: true } }])
-    recordSightings(s, project(s, 'PROJ-3', { repo: '' }), noRepo, TS)
+    const { findings: noRepo } = recorded(s, project(s, 'PROJ-3', { repo: '' }), report([{ title: 'x', backlog: { id: 'nope', key: 'RF-99', seenBefore: true } }]), TS)
     expect(noRepo[0]!.backlog).toBeNull()
   })
 
@@ -234,10 +235,43 @@ describe('recording a retro report into the backlog', () => {
   it('stores the fingerprint and backlog link on the project’s report', () => {
     const s = store()
     const a = project(s, 'PROJ-1')
-    const findings = report([FIX_TICKETS])
-    recordSightings(s, a, findings, TS)
+    const { findings } = recorded(s, a, report([FIX_TICKETS]), TS)
     const kept = coerceProjectRetro({ running: null, reportedAt: TS, sessionId: '', summary: '', findings })
     expect(kept!.findings[0]).toMatchObject({ fingerprint: 'checks:apps/web/server/routes.ts', backlog: { key: 'RF-1', seenBefore: false } })
+  })
+})
+
+describe('what only the report carries', () => {
+  const full = { ...FIX_TICKETS, owner: REPO, matches: 'RF-1', session: 'sess-1' }
+
+  it('is read off the report, and is on nothing the project keeps', () => {
+    const s = store()
+    const reported = report([full])
+    expect(reported[0]).toMatchObject({ owner: REPO, matches: 'RF-1', session: 'sess-1' })
+    const sent = structuredClone(reported)
+    const { findings } = recorded(s, project(s, 'PROJ-1'), reported, TS)
+    expect(Object.keys(findings[0]!).sort()).toEqual(['backlog', 'category', 'detail', 'evidence', 'fingerprint', 'id', 'severity', 'suggestion', 'title'])
+    // The report itself is left as it was sent.
+    expect(reported).toEqual(sent)
+    // Nor is it taken from a store that holds it.
+    expect(coerceProjectRetro({ reportedAt: TS, findings: [full] })!.findings[0]).not.toMatchObject({ owner: expect.anything() })
+  })
+
+  it('does not type-check on a stored finding: a page that reads one there would show nothing', () => {
+    type Stored = ProjectRetro['findings'][number]
+    // `pnpm typecheck` is what runs this: each line below must stay an error.
+    const read = (f: Stored) => [
+      // @ts-expect-error the backlog entry holds the owner
+      f.owner,
+      // @ts-expect-error `backlog` says which entry it was kept as
+      f.matches,
+      // @ts-expect-error the entry's comeback holds the session
+      f.session,
+    ]
+    const asReported = (f: ReportedRetroFinding) => [f.owner, f.matches, f.session]
+    expect(asReported(report([full])[0]!)).toEqual([REPO, 'RF-1', 'sess-1'])
+    const s = store()
+    expect(read(recorded(s, project(s, 'PROJ-1'), report([full]), TS).findings[0]!)).toEqual([undefined, undefined, undefined])
   })
 })
 
@@ -257,14 +291,11 @@ describe('the owner — the codebase that must make the fix', () => {
 
   it('is the codebase the report names, by path or slug: the finding lists there, not where it was reported', () => {
     const { s, tnt } = two()
-    const findings = report([{ ...PASTE, owner: JSUITE }, { ...SLOT, owner: 'acme/jsuite' }, FIX_TICKETS])
-    recordSightings(s, tnt, findings, TS)
+    recordSightings(s, tnt, report([{ ...PASTE, owner: JSUITE }, { ...SLOT, owner: 'acme/jsuite' }, FIX_TICKETS]), TS)
     expect(listRetroFindings(s, JSUITE).map((f) => [f.key, f.owner, f.repo])).toEqual([['RF-1', JSUITE, REPO], ['RF-3', JSUITE, REPO]])
     expect(listRetroFindings(s, REPO).map((f) => f.key)).toEqual(['RF-2'])
     expect(retroBacklogCounts(s, JSUITE)).toEqual({ open: 2, filed: 0, fixed: 0, dismissed: 0 })
     expect(retroBacklogCounts(s, REPO)).toEqual({ open: 1, filed: 0, fixed: 0, dismissed: 0 })
-    // Report-only: the backlog entry holds the owner, the project's own report doesn't.
-    expect(findings.some((f) => 'owner' in f)).toBe(false)
   })
 
   it('is the reporting codebase when none is named', () => {
@@ -275,24 +306,22 @@ describe('the owner — the codebase that must make the fix', () => {
 
   it('must be a codebase jTicket knows', () => {
     const { s, tnt } = two()
-    expect(unknownRetroOwner(s, tnt, report([{ ...PASTE, owner: JSUITE }, { ...SLOT, owner: 'acme/tnt' }, FIX_TICKETS]))).toBeNull()
-    expect(unknownRetroOwner(s, tnt, report([{ ...PASTE, owner: `${JSUITE}/` }]))).toBeNull()
-    expect(unknownRetroOwner(s, tnt, report([PASTE, { ...SLOT, owner: '/repo/nowhere' }]))).toBe('/repo/nowhere')
-    expect(unknownRetroOwner(s, tnt, report([{ ...PASTE, owner: 42 }]))).toBe('42')
-    // A key doesn't excuse it.
-    expect(unknownRetroOwner(s, tnt, report([{ ...PASTE, matches: 'RF-1', owner: 'acme/nope' }]))).toBe('acme/nope')
-    // Recording one unchecked never files it under the reporter.
-    expect(() => recordSightings(s, tnt, report([{ ...PASTE, owner: '/repo/nowhere' }]), TS)).toThrow('/repo/nowhere')
+    expect(recordReport(s, tnt, report([{ ...PASTE, owner: `${JSUITE}/` }, { ...SLOT, owner: 'acme/tnt' }, FIX_TICKETS]), TS).ok).toBe(true)
+    const before = structuredClone(s)
+    // One unknown refuses the report whole, the good ones and the rerun's withdrawals with it. A key doesn't excuse it.
+    for (const [raw, named] of [[{ ...SLOT, owner: '/repo/nowhere' }, '/repo/nowhere'], [{ ...PASTE, owner: 42 }, '42'], [{ ...PASTE, matches: 'RF-1', owner: 'acme/nope' }, 'acme/nope']] as const) {
+      expect(recordReport(s, tnt, report([{ category: 'other', title: 'A good one' }, raw]), TS)).toEqual({ ok: false, status: 400, error: expect.stringContaining(`owner "${named}" is not a codebase jTicket knows`) })
+      expect(s).toEqual(before)
+    }
     // The project's own codebase is always one, remembered or not.
     s.repos = []
-    expect(unknownRetroOwner(s, tnt, report([{ ...PASTE, owner: REPO }]))).toBeNull()
+    expect(recordReport(s, tnt, report([{ ...PASTE, owner: REPO }]), TS).ok).toBe(true)
   })
 
   it('one problem seen from two codebases is one finding: same owner, same fingerprint', () => {
     const { s, tnt, jsuite } = two()
     recordSightings(s, tnt, report([{ ...PASTE, owner: JSUITE }]), TS)
-    const again = report([PASTE])
-    const r = recordSightings(s, jsuite, again, TS)
+    const { findings: again, backlog: r } = recorded(s, jsuite, report([PASTE]), TS)
     expect(r.created).toEqual([])
     expect(rows(s)).toEqual([['RF-1', JSUITE, ['PROJ-1', 'PROJ-2']]])
     expect(again[0]!.backlog).toMatchObject({ key: 'RF-1', seenBefore: true })
@@ -409,8 +438,8 @@ describe('the operator changes the owner', () => {
   ])('holds when a tnt retro reports it again with %s', (_name, over) => {
     const { s } = moved()
     const other = project(s, 'PROJ-3')
-    const again = report([{ ...FIX_TICKETS, ...over }])
-    expect(recordSightings(s, other, again, TS).created).toEqual([])
+    const { findings: again, backlog } = recorded(s, other, report([{ ...FIX_TICKETS, ...over }]), TS)
+    expect(backlog.created).toEqual([])
     expect(rows(s)).toEqual([['RF-1', JSUITE, ['PROJ-1', 'PROJ-3']]])
     expect(again[0]!.backlog).toMatchObject({ key: 'RF-1', seenBefore: true })
   })
@@ -502,9 +531,10 @@ describe('the operator changes the owner', () => {
     s.repos = s.repos.filter((r) => r.path !== REPO)
     expect(retroBacklogForProject(s).codebases.map((c) => c.path)).toEqual([JSUITE, THIRD, REPO])
     for (const p of [tnt, jsuite]) {
-      expect(unknownRetroOwner(s, p, report([{ ...SLOT, owner: REPO }]))).toBeNull()
-      expect(unknownRetroOwner(s, p, report([{ ...SLOT, owner: '/repo/nowhere' }]))).toBe('/repo/nowhere')
+      expect(recordReport(s, p, report([{ ...SLOT, owner: '/repo/nowhere' }]), TS)).toMatchObject({ ok: false, error: expect.stringContaining('/repo/nowhere') })
     }
+    // Any retro: a tnt one naming its own, and a jSuite one naming tnt.
+    expect(recordReport(structuredClone(s), tnt, report([{ ...SLOT, owner: REPO }]), TS).ok).toBe(true)
     recordSightings(s, jsuite, report([{ ...SLOT, owner: REPO }]), TS)
     expect(rows(s)[1]).toEqual(['RF-2', REPO, ['PROJ-2']])
     expect(changeRetroOwner(s, 'RF-1', '/repo/nowhere', TS)).toMatchObject({ ok: false, status: 400 })
@@ -683,9 +713,7 @@ describe('a fixed finding seen again', () => {
   it('names no session on an entry that isn’t fixed, or on the project’s own report', () => {
     const s = store()
     const a = project(s, 'PROJ-1')
-    const findings = report([{ ...FIX_TICKETS, session: 'after' }])
-    expect(recordSightings(s, a, findings, TS, started)).toMatchObject({ reopened: [], stillFixed: [] })
-    expect(findings.some((f) => 'session' in f)).toBe(false)
+    expect(record(s, a, { ...FIX_TICKETS, session: 'after' }, TS)).toMatchObject({ reopened: [], stillFixed: [] })
     expect(rf1(s)).toMatchObject({ status: 'open', cameBack: [] })
   })
 
