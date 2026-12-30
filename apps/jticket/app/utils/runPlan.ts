@@ -148,9 +148,13 @@ export function liveGroups(groups: string[][], open: readonly string[]): string[
   })
 }
 
-/** How many own-agent sessions a step with `orchestrators` groups may run at once. */
-export function stepSoloSlots(orchestrators: number): number {
-  return orchestrators >= STEP_ORCHESTRATORS_MAX ? 0 : Math.max(0, STEP_SESSIONS_MAX - Math.max(0, orchestrators))
+/**
+ * How many own-agent sessions a step with `orchestrators` groups may run at
+ * once. Two orchestrators leave none — but a ticket the step took in (`tookIn`)
+ * runs as nothing else, so it gets one all the same.
+ */
+export function stepSoloSlots(orchestrators: number, tookIn = false): number {
+  return orchestrators >= STEP_ORCHESTRATORS_MAX ? (tookIn ? 1 : 0) : Math.max(0, STEP_SESSIONS_MAX - Math.max(0, orchestrators))
 }
 
 /** A review step's reviewers — and the optional architectural pass that runs before them. */

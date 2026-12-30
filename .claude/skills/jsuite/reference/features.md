@@ -415,7 +415,8 @@ problem. Journal: `tickets-taken-in` (`data.blocks`; a continued run says it
 again); a step's record and the plan's history record keep `takenIn`; the run
 snapshot gives the ticket the role `taken-in`. The tab shows it in its step,
 marked **taken in** with what it blocks (`runTakenIn`,
-`app/utils/runSetupView.ts`); the strip marks its chip and says so in one
+`app/utils/runSetupView.ts`), and its graph draws it as a card in that step's
+band, with the arrow to the ticket it blocks (`stepsTakenIn`); the strip marks its chip and says so in one
 sentence (`takenInView`, `app/utils/takenIn.ts`).
 Before every implement step after the first, when the tip moved, a
 `/jslice-report` session writes a ≤300-word `slice` doc (`…/auto/slice-report`)

@@ -21,6 +21,7 @@ import {
   stepGroupEntries,
   stepShape,
   stepShapeLabel,
+  stepSoloSlots,
   type MergeVerify,
   type VerifyCeiling,
   type PlanDispatch,
@@ -337,6 +338,11 @@ function wallMinutes(tickets: RunSetupTicket[], soloSlots: number, budget: numbe
 export const FINAL_REVIEW_LINE =
   "run by the engine, not the plan: once the build is finished it reads the whole branch against its base — architectural pass first — and its agreed findings are fixed and merged before the push"
 
+/** Per step: the tickets it took in, in the order the step lists them — what the Graph view draws beside the plan's own (layoutRunPlan). */
+export function stepsTakenIn(view: Pick<RunSetupView, 'steps'>): string[][] {
+  return view.steps.map((s) => s.tickets.filter((t) => t.takenIn).map((t) => t.key))
+}
+
 export function runSetupView(input: RunSetupInput): RunSetupView {
   const { plan, tickets, problems, wait, runDefault, now } = input
   const auto = input.auto ?? null
@@ -387,6 +393,9 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
                     : ''
 
     const shape = stepShape(step)
+    // The tickets the engine took into this step run as their own agents, after the step's own in its queue.
+    const took = step.kind === 'implement' ? [...new Set([...(record?.takenIn ?? []), ...Object.keys(takenIn).filter((k) => takenIn[k]!.some((b) => step.tickets.includes(b)))])].filter((k) => !step.tickets.includes(k)) : []
+    const soloSlots = stepSoloSlots(shape.orchestrators, took.length > 0)
     const budget = (step.dispatch ?? runDefault).budget
     const ticketOf = (key: string, group: number, place: number, runner: Runner, taken = false): RunSetupTicket => {
       const ticket = byKey.get(key)
@@ -407,7 +416,7 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
         runnerText: runnerLabel(runner),
         group,
         place,
-        waits: group === 0 && place > shape.soloSlots,
+        waits: group === 0 && place > soloSlots,
         hitl,
         takenIn: taken,
         blocks: taken ? (takenIn[key] ?? []).filter((k) => step.tickets.includes(k)) : [],
@@ -422,8 +431,6 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
       }
     }
     const own = soloTickets(step).map((k, n) => ticketOf(k, 0, n + 1, runnerOf(step, k, runDefault)))
-    // The tickets the engine took into this step run as their own agents, after the step's own in its queue.
-    const took = step.kind === 'implement' ? [...new Set([...(record?.takenIn ?? []), ...Object.keys(takenIn).filter((k) => takenIn[k]!.some((b) => step.tickets.includes(b)))])].filter((k) => !step.tickets.includes(k)) : []
     const solo = [...own, ...took.map((k, n) => ticketOf(k, 0, own.length + n + 1, runnerOf(step, k, runDefault), true))]
     const groups = stepGroupEntries(step, runDefault).map((g, gi) => ({ n: gi + 1, runnerText: runnerLabel(g.runner), budget, tickets: g.tickets.map((k, n) => ticketOf(k, gi + 1, n + 1, g.runner)) }))
     const all = [...solo, ...groups.flatMap((g) => g.tickets)]
@@ -463,9 +470,9 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
       tickets: all,
       solo,
       groups,
-      soloSlots: shape.soloSlots,
+      soloSlots,
       sessions: implement ? shape.sessions : isReview ? step.reviewers : step.kind === 'merge' ? 1 : 0,
-      est: implement && all.length ? wallMinutes(all, shape.soloSlots, budget) : null,
+      est: implement && all.length ? wallMinutes(all, soloSlots, budget) : null,
       took: record?.startedAt ? minutesBetween(record.startedAt, record.endedAt || iso) : active ? minutesBetween(auto!.stepStartedAt, iso) : null,
       readsSlice: implement && plan.steps.slice(0, i).some((s) => s.kind === 'implement'),
       sliceDoc: record?.sliceDoc || (here ? auto!.lastSliceDoc : '') || '',

@@ -24,6 +24,12 @@
 // or no merge between) — planProblems says the same in words, and like it takes
 // a blocker the run already holds (`held`) wherever the plan has it.
 //
+// A ticket a step TOOK IN (AutoLoop.takenIn) is in no step of the saved plan,
+// or in another one: the caller names it per step (`takenIn`) and it is drawn
+// as an own agent of that step, after the step's own ones. The engine lands it
+// before the ticket it blocks, so its edges are never out of order; they join
+// two cards of one column, and run down its right side rather than behind it.
+//
 // Pure: no Nuxt, no I/O — tests/runPlanGraph.test.ts. Running state (done /
 // running / next) is the component's overlay, not the layout's business.
 import { FINAL_REVIEW, FINAL_REVIEWERS, planHasFinalReview } from './autoLoop'
@@ -37,6 +43,7 @@ import {
   soloTickets,
   stepGroupEntries,
   stepShape,
+  stepSoloSlots,
   type MergeVerify,
   type VerifyCeiling,
   type PlanDispatch,
@@ -76,6 +83,8 @@ export interface GraphTicket {
   finished: boolean
   /** The plan names it but the project doesn't have it. */
   unknown: boolean
+  /** The step took it in: the saved plan doesn't have it in this step. */
+  takenIn: boolean
 }
 
 /** A box under an implement node: an orchestrator group, or the own-agent tickets. */
@@ -136,6 +145,8 @@ export interface GraphBlockerEdge {
   x2: number
   y2: number
   ok: boolean
+  /** Between a ticket its step took in and another of the same step: joins the two cards' right edges, down the side of the column. */
+  side: boolean
 }
 
 export interface GraphFlowEdge {
@@ -193,7 +204,7 @@ export const GRAPH = {
   cardGap: 8,
 } as const
 
-const summaryOf = (s: PlanStep, fallback: PlanDispatch, verify: MergeVerify | null): string => {
+const summaryOf = (s: PlanStep, fallback: PlanDispatch, verify: MergeVerify | null, took: number): string => {
   if (s.kind === 'implement') {
     const shape = stepShape(s)
     const solo = shape.solo.length
@@ -201,6 +212,7 @@ const summaryOf = (s: PlanStep, fallback: PlanDispatch, verify: MergeVerify | nu
     const parts: string[] = []
     if (solo) parts.push(`${solo} own agent${solo === 1 ? '' : 's'}${shape.queued.length ? ` (${shape.soloSlots} at once)` : ''}`)
     if (groups) parts.push(`${groups} orchestrator${groups === 1 ? '' : 's'}`)
+    if (took) parts.push(`${took} taken in`)
     return parts.join(' · ') || 'no tickets'
   }
   if (s.kind === 'review') {
@@ -215,10 +227,11 @@ const summaryOf = (s: PlanStep, fallback: PlanDispatch, verify: MergeVerify | nu
  * Lay the plan out. `info` is every ticket the plan (or a blocker) can name;
  * a key the plan names but `info` lacks is drawn as unknown. `fallback` is
  * the run's dispatch, for steps without one; `held` the open work the run
- * holds (runHolds), which is never drawn as out of order. The drawing is as wide as the
+ * holds (runHolds), which is never drawn as out of order; `takenIn`, per step,
+ * the tickets the run took into it (stepsTakenIn). The drawing is as wide as the
  * pipeline needs — the component scrolls it.
  */
-export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInfo>, fallback: PlanDispatch, ceiling: VerifyCeiling = 'full', held: readonly string[] = []): RunPlanGraphLayout {
+export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInfo>, fallback: PlanDispatch, ceiling: VerifyCeiling = 'full', held: readonly string[] = [], takenIn: ReadonlyArray<readonly string[]> = []): RunPlanGraphLayout {
   const { pad, nodeH } = GRAPH
   const arcs = reviewRanges(plan)
   const lanes = assignLanes(arcs)
@@ -245,18 +258,20 @@ export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInf
     flows.push({ from: i - 1, to: i, x1: x, x2: x + GRAPH.gap, y: spineY, slice: readsSlice })
     x += GRAPH.gap
     const colW = s.kind === 'implement' ? GRAPH.implW : s.kind === 'merge' ? GRAPH.mergeW : GRAPH.nodeW
+    const took = s.kind === 'implement' ? (takenIn[i] ?? []) : []
     const verify = s.kind === 'merge' ? mergeVerifyOf(plan, i, ceiling) : null
-    nodes.push({ id: s.id, index: i, kind: s.kind, x, y: nodeTop, w: colW, h: nodeH, summary: summaryOf(s, fallback, verify), readsSlice, verify, colW })
+    nodes.push({ id: s.id, index: i, kind: s.kind, x, y: nodeTop, w: colW, h: nodeH, summary: summaryOf(s, fallback, verify, took.length), readsSlice, verify, colW })
     if (s.kind === 'implement') {
       seenImplement = true
       const d = s.dispatch ?? fallback
       let by = nodeTop + nodeH + GRAPH.drop
       const cardW = colW - GRAPH.boxPad * 2
       const shape = stepShape(s)
+      const soloSlots = stepSoloSlots(shape.orchestrators, took.length > 0)
       const place = (keys: string[], group: number | null, label: string, runnerFor: (k: string) => string) => {
         const h = GRAPH.boxHead + GRAPH.boxPad + keys.length * (GRAPH.cardH + GRAPH.cardGap) - GRAPH.cardGap + GRAPH.boxPad
         const cardY = (n: number) => by + GRAPH.boxHead + GRAPH.boxPad + n * (GRAPH.cardH + GRAPH.cardGap)
-        const queueAt = group === null && keys.length > shape.soloSlots ? shape.soloSlots : null
+        const queueAt = group === null && keys.length > soloSlots ? soloSlots : null
         boxes.push({ step: i, group, x, y: by, w: colW, h, label, tickets: keys, queueY: queueAt === null ? null : cardY(queueAt) - GRAPH.cardGap / 2 })
         keys.forEach((k, n) => {
           const t = info[k]
@@ -270,20 +285,21 @@ export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInf
             step: i,
             group,
             order: group === null ? n + 1 : null,
-            queued: group === null && n >= shape.soloSlots,
+            queued: group === null && n >= soloSlots,
             runner: runnerFor(k),
             hitl: !!t?.hitl,
             paused: !!t?.paused,
             finished: !!t?.finished,
             unknown: !t,
+            takenIn: group === null && took.includes(k),
           })
         })
         by += h + GRAPH.boxGap
       }
       stepGroupEntries(s, d).forEach((g, gi) => place(g.tickets, gi, `Orchestrator ${gi + 1} · ${runnerLabel(g.runner)}`, () => runnerLabel(groupRunnerOf(s, g.tickets[0]!, d))))
-      const solo = soloTickets(s)
+      const solo = [...soloTickets(s), ...took]
       if (solo.length) {
-        const pace = !shape.soloSlots ? ' · none beside 2 orchestrators' : solo.length > shape.soloSlots ? ` · ${shape.soloSlots} at once, ${shape.queued.length} queued` : ''
+        const pace = !soloSlots ? ' · none beside 2 orchestrators' : solo.length > soloSlots ? ` · ${soloSlots} at once, ${solo.length - soloSlots} queued` : ''
         place(solo, null, `${solo.length === 1 ? 'Own agent' : 'Own agents'}${pace}`, (k) => runnerLabel(runnerOf(s, k, d)))
       }
       bottom = Math.max(bottom, by - GRAPH.boxGap)
@@ -313,23 +329,29 @@ export function layoutRunPlan(plan: RunPlan, info: Record<string, GraphTicketInf
     reviews.push({ stepIndex: plan.steps.length, lane: finalLane, fromX: start.x + start.w, toX: final.x + final.w / 2, laneY: nodeTop - GRAPH.laneGap - finalLane * GRAPH.laneH, nodeTop, label: 'the whole branch, once the build is finished' })
   }
 
-  const placed = new Map(tickets.map((t) => [t.key, t]))
+  // A ticket has two cards when a step took it in and another step of the plan has it: it runs where it was taken in, so its edges join that card.
+  const placed = new Map([...tickets.filter((t) => !t.takenIn), ...tickets.filter((t) => t.takenIn)].map((t) => [t.key, t]))
+  const cardIn = (key: string, step: number) => tickets.find((t) => t.key === key && t.step === step && t.takenIn) ?? placed.get(key)
   const blockers: GraphBlockerEdge[] = []
   for (const t of tickets) {
+    if (cardIn(t.key, t.step) !== t) continue
     for (const b of info[t.key]?.blockedBy ?? []) {
-      const from = placed.get(b)
+      const from = cardIn(b, t.step)
       if (!from || from.key === t.key) continue
-      const ok = held.includes(b) || (from.step < t.step && mergeBetween(plan, from.step, t.step))
-      // Leaves the blocker's right edge, lands on the blocked card's left — or, in the same column, its top.
       const same = from.step === t.step
+      const side = same && (from.takenIn || t.takenIn)
+      // What a step took in, and what that waits on, lands before the ticket behind it starts (landsInStep).
+      const ok = from.takenIn || t.takenIn || held.includes(b) || (from.step < t.step && mergeBetween(plan, from.step, t.step))
+      // Leaves the blocker's right edge, lands on the blocked card's left — or, in the same column, its top (a taken-in one: its right edge).
       blockers.push({
         from: b,
         to: t.key,
-        x1: same ? from.x + from.w / 2 : from.x + from.w,
-        y1: same ? from.y + from.h : from.y + from.h / 2,
-        x2: same ? t.x + t.w / 2 : t.x,
-        y2: same ? t.y : t.y + t.h / 2,
+        x1: same && !side ? from.x + from.w / 2 : from.x + from.w,
+        y1: same && !side ? from.y + from.h : from.y + from.h / 2,
+        x2: side ? t.x + t.w : same ? t.x + t.w / 2 : t.x,
+        y2: same && !side ? t.y : t.y + t.h / 2,
         ok,
+        side,
       })
     }
   }

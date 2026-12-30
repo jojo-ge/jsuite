@@ -32,7 +32,8 @@ import {
 import { noticeSnapshot, storeEvents } from '../app/utils/notifications'
 import { journalEvents } from '../app/utils/runJournal'
 import { newPlanStep, planProblems, type PlanStepKind, type PlanTicket, type RunPlan } from '../app/utils/runPlan'
-import { planRunState, runHolds, runSetupView, setupProblems, takenInKeys, type RunSetupTicketInput } from '../app/utils/runSetupView'
+import { layoutRunPlan } from '../app/utils/runPlanGraph'
+import { planRunState, runHolds, runSetupView, setupProblems, stepsTakenIn, takenInKeys, type RunSetupTicketInput } from '../app/utils/runSetupView'
 import { takenInView } from '../app/utils/takenIn'
 
 const AT = '2026-12-30T10:00:00.000Z'
@@ -451,6 +452,37 @@ describe('the pages show the ticket in the step, marked as taken in', () => {
     expect(view(past).steps[0]!.tickets.filter((x) => x.takenIn).map((x) => x.key)).toEqual(['T-97'])
     const off = { ...newAutoLoop(LATER), resume: planResumePoint(took(), LATER) }
     expect(view(off).steps[0]!.tickets.filter((x) => x.takenIn).map((x) => x.key)).toEqual(['T-97'])
+  })
+
+  it('the Run setup tab: beside two orchestrators the taken-in ticket has its one session (TICK-2149)', () => {
+    const groups = [['T-1', 'T-2', 'T-3', 'T-84'], ['T-4', 'T-5', 'T-6', 'T-7']]
+    const two: RunPlan = { steps: [{ ...step('s1', 'implement', groups.flat()), groups }, step('s2', 'merge')] }
+    const s1 = (auto: AutoLoop) => runSetupView({ plan: two, auto, tickets: groups.flat().map((k) => input(k)), problems: [], wait: null, runDefault: auto.orchestration, now: Date.parse(LATER) }).steps[0]!
+    const with97 = s1(loop({ plan: two, phase: 'implementing', tickets: [...groups.flat(), 'T-97'], checkpoints: { start: 'sha-0' }, takenIn: { 'T-97': ['T-84'] } }))
+    expect(with97.soloSlots).toBe(1)
+    expect(with97.solo.map((x) => [x.key, x.waits])).toEqual([['T-97', false]])
+    expect(s1(loop({ plan: two, phase: 'implementing', tickets: groups.flat(), checkpoints: { start: 'sha-0' } })).soloSlots).toBe(0)
+  })
+
+  it('the tab\'s graph: a card in the band of the step that took it in — running, past the step, and stopped (TICK-2149)', () => {
+    const record = { ...planStepRecord(took(), LATER)!, endedAt: LATER }
+    const past = loop({ plan, cursor: 1, phase: 'idle', planLog: [record], checkpoints: { start: 'sha-0' }, takenIn: { 'T-97': ['T-84'] } })
+    const off = { ...newAutoLoop(LATER), resume: planResumePoint(took(), LATER) }
+    const graphTicket = (key: string, blockedBy: string[] = []) => ({ key, title: key, hitl: false, paused: false, finished: false, blockedBy })
+    const info = { 'T-84': graphTicket('T-84', ['T-97']), 'T-97': graphTicket('T-97') }
+    for (const auto of [took(), past, off]) {
+      const l = layoutRunPlan(plan, info, auto.orchestration, 'full', [], stepsTakenIn(view(auto)))
+      expect(l.tickets.map((x) => [x.key, x.step, x.takenIn])).toEqual([['T-84', 0, false], ['T-97', 0, true]])
+      expect(l.blockers).toMatchObject([{ from: 'T-97', to: 'T-84', ok: true, side: true }])
+    }
+    // Nothing taken in, and a run that is off with nothing to continue: the plan alone.
+    expect(stepsTakenIn(view(inStep()))).toEqual([[], []])
+    expect(stepsTakenIn(view(newAutoLoop(LATER)))).toEqual([[], []])
+    // The tab hands the graph that list, and the card wears the mark.
+    const read = (name: string) => readFileSync(join(__dirname, '../app/components', name), 'utf8')
+    expect(read('RunSetup.vue')).toMatch(/const graphTakenIn = computed\(\(\) => stepsTakenIn\(planView\.value\)\)/)
+    expect(read('RunSetup.vue')).toMatch(/<RunPlanGraph[^>]*:taken-in="graphTakenIn"/)
+    expect(read('RunPlanGraph.vue')).toMatch(/v-if="t\.takenIn"[^>]*data-testid="run-graph-taken-in"[^>]*>taken in</)
   })
 
   it('the tab asks for the taken-in tickets beside the plan\'s own, and marks them', () => {

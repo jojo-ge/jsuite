@@ -69,7 +69,7 @@ import {
 import { SWEEP_LEVEL_LABELS } from '~/utils/autoLoop'
 import { holdTickets } from '~/utils/hitlHold'
 import { asideView } from '~/utils/setAside'
-import { asideTicketText, minutesText, planRunState, runHolds, runSetupView, setupProblems, takenInKeys, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
+import { asideTicketText, minutesText, planRunState, runHolds, runSetupView, setupProblems, stepsTakenIn, takenInKeys, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; allTickets: Ticket[] }>()
 // The codebase's cap on every check (Codebase settings → Verification): 'light' makes every merge light.
@@ -187,6 +187,7 @@ const graphStates = computed(() => planView.value.steps.map((s) => (s.stateLabel
 const graphFinalState = computed(() => (planView.value.final?.state === 'running' ? { label: planView.value.final.stateLabel, color: 'info' as const } : null))
 const graphRecords = computed(() => planView.value.steps.map((s) => s.record ?? undefined))
 const graphSliceDocs = computed(() => planView.value.steps.map((s) => s.sliceDoc))
+const graphTakenIn = computed(() => stepsTakenIn(planView.value))
 function editAt(i: number) {
   const step = draft.value.steps[i]
   if (!step) return
@@ -807,6 +808,7 @@ async function resumeRun() {
           :final-state="graphFinalState"
           :ceiling="ceiling"
           :held="runHeld"
+          :taken-in="graphTakenIn"
           :editable="editable"
           @edit="editAt"
           @open="openKey"

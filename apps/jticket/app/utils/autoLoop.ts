@@ -3833,9 +3833,8 @@ export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, so
   const eligible = step || state.queue ? waiting.filter((k) => ticket(k)?.frontier) : waiting
   // A queue ticket held after its session went has no session left: it holds no slot.
   const running = solo.filter((k) => state.dispatched[k] && !finished(ticket(k)) && !state.gated.includes(k)).length
-  // A step of two orchestrators has no own-agent session (stepSoloSlots) — but a ticket it took in runs as nothing else: one at a time.
-  const tookIn = solo.some((k) => k in state.takenIn) ? 1 : 0
-  const slots = step ? Math.max(stepSoloSlots(stepGroups(step).length), tookIn) : state.queue ? QUEUE_POLICY[state.queue].sessions : fixing ? FIX_SESSIONS_MAX : STEP_SESSIONS_MAX
+  const tookIn = solo.some((k) => k in state.takenIn)
+  const slots = step ? stepSoloSlots(stepGroups(step).length, tookIn) : state.queue ? QUEUE_POLICY[state.queue].sessions : fixing ? FIX_SESSIONS_MAX : STEP_SESSIONS_MAX
   const free = Math.max(0, slots - running)
   return { ready: eligible.slice(0, free), queued: eligible.slice(free) }
 }

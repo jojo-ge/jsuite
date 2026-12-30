@@ -469,6 +469,9 @@ describe('orchestrator groups — the human says which tickets go together', () 
     expect(stepSoloSlots(0)).toBe(4)
     expect(stepSoloSlots(1)).toBe(3)
     expect(stepSoloSlots(2)).toBe(0)
+    // A ticket the step took in runs as nothing else: one session, and no more than the step had otherwise.
+    expect(stepSoloSlots(2, true)).toBe(1)
+    expect(stepSoloSlots(1, true)).toBe(3)
     const six = ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6']
     expect(stepShape({ tickets: six, groups: [] })).toEqual({ solo: six, orchestrators: 0, soloSlots: 4, sessions: 4, queued: ['T-5', 'T-6'] })
     expect(stepShape({ tickets: six, groups: [['T-6']] })).toEqual({ solo: six.slice(0, 5), orchestrators: 1, soloSlots: 3, sessions: 4, queued: ['T-4', 'T-5'] })
