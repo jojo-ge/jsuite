@@ -338,7 +338,8 @@ Only the operator adds a gate: `/jrunplan` adds none and proposes none, and it
 leaves a hands-on HITL ticket out of the plan unless the ticket blocks AFK
 work, which puts it last with the tickets it blocks after it.
 **Set aside** — a plan goes past a step that waits for the operator, and
-finishes that work last (`setAsideOf`, `heldWork`, `lastStretch`, `takeUp` in
+finishes that work last (`setAsideOf`, `heldWork` in
+`app/utils/asideRules.ts`; `lastStretch`, `takeUp` in
 `app/utils/autoLoop.ts`; `holdersOf` in `app/utils/hitlHold.ts`). An implement
 step whose open tickets all wait behind an open HITL ticket that holds the
 run (chains included), or are that ticket, ends with them set aside
@@ -387,8 +388,8 @@ strip, the tab (a **Set aside** row after the last step) and the Running card
 name the HITL ticket and what waits behind it (`asideView`,
 `app/utils/setAside.ts`).
 **A step takes in the ticket that blocks it, or the run pauses and names it**
-(`outsideBlockers`, `takeIn`, `landTakenIn`, `resumeStep` in
-`app/utils/autoLoop.ts`) — a ticket of an implement step that waits behind an
+(`outsideBlockers` in `app/utils/asideRules.ts`; `takeIn`, `landTakenIn`,
+`resumeStep` in `app/utils/autoLoop.ts`) — a ticket of an implement step that waits behind an
 open ticket outside the step has one of two results, never a silent wait.
 *Taken in*: the blocker is an open AFK ticket of the same project that the run
 can start, the whole chain behind it too. The engine adds each to the step

@@ -3589,7 +3589,7 @@ export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[], 
  * last wake when that came later, as nothing ran while it slept. Every clock
  * that calls a session silent reads this one.
  */
-const awakeSince = (since: number, { now, wokeAt = 0 }: Pick<AutoWorld, 'now' | 'wokeAt'>): number => now - Math.max(since, wokeAt)
+export const awakeSince = (since: number, { now, wokeAt = 0 }: Pick<AutoWorld, 'now' | 'wokeAt'>): number => now - Math.max(since, wokeAt)
 
 /**
  * Whether a working session's turn is hung: nothing written for

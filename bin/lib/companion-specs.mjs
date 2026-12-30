@@ -45,6 +45,11 @@ export const COMPANION_SPECS = [
     spec: SUITE_WIRING,
     why: WIRING_AGREES,
   })),
+  ...['bin/verify.mjs', 'bin/lib/verify-lists.mjs', 'bin/lib/companion-specs.mjs'].map((changedPrefix) => ({
+    changedPrefix,
+    spec: 'tests/verify.test.ts',
+    why: 'it runs the gate itself: its steps, its lists and this table',
+  })),
 ]
 
 const takesIn = (prefix, path) => (/[/.]$/.test(prefix) ? path.startsWith(prefix) : path === prefix)

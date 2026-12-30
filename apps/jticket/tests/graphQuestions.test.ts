@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createError } from 'h3'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { newAutoLoop } from '../app/utils/autoLoop'
+import { newAutoLoop, sweepOutGate } from '../app/utils/autoLoop'
 import { coerceGraphRunQuestions, newGraphRunQuestions, questionsStep, questionsText, readQuestionsReport } from '../app/utils/graphQuestions'
 import { coerceGraphRun, newGraphRun } from '../app/utils/graphRun'
 import type { Graph, GraphNode } from '../app/utils/graphs'
@@ -34,6 +34,8 @@ const dispatched = vi.fn(async (..._: unknown[]) => ({ agent: 'graph-questions-G
 vi.mock('../server/utils/herdrDispatch', async (actual) => ({ ...(await actual<object>()), dispatchCodebaseSession: (...a: unknown[]) => dispatched(...a) }))
 const closedTabs = vi.fn(async (..._: unknown[]) => {})
 vi.mock('../server/utils/monitorSessions', async (actual) => ({ ...(await actual<object>()), closeCodebaseTabs: (...a: unknown[]) => closedTabs(...a) }))
+let wokeAt = 0
+vi.mock('../server/utils/keepAwake', async (actual) => ({ ...(await actual<object>()), lastWake: () => wokeAt }))
 const told = vi.fn()
 vi.mock('../server/utils/notify', async (actual) => ({ ...(await actual<object>()), notifyNow: (n: unknown[]) => n.length && told(n) }))
 
@@ -441,5 +443,25 @@ describe('the hand-off and the skill', () => {
     }
     expect(read('jrunplan/SKILL.md')).toContain('](reference/word-answers.md)')
     expect(read('jgraph-questions/SKILL.md')).toContain('](../jrunplan/reference/word-answers.md)')
+  })
+})
+
+describe("a merge-down's gate sweep that says nothing", () => {
+  it('is held past the limit, but not for the time the Mac slept (TICK-2112)', async () => {
+    const sweep = '2026-12-30T10:00:00.000Z'
+    seed([['PROJ-A', {}, shipped()], ['PROJ-B', {}, { auto: { ...shipped().auto!, tipGate: sweepOutGate(null, sweep, 'sha') } as never }]])
+    const store = storeMod.loadStore()
+    store.graphs[0]!.run = coerceGraphRun({ ...newGraphRun(sweep, 'loop'), enabled: false, nodes: { 'PROJ-B': { mergeDown: { from: 'PROJ-A', at: sweep, step: 'checking', sweep } } } })
+    storeMod.saveStore(store)
+    const node = () => graph().run!.nodes['PROJ-B']!
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(sweep) + 8 * 3_600_000)
+    // Asleep for eight hours, awake for a minute: the sweep has only had that minute.
+    wokeAt = Date.now() - 60_000
+    await graphRun.advanceGraphRun('g')
+    expect(node()).toMatchObject({ mergeDown: { step: 'checking' }, hold: null })
+    wokeAt = 0
+    await graphRun.advanceGraphRun('g')
+    expect(node().hold).toMatchObject({ reason: 'checks', detail: expect.stringContaining('never reported') })
+    clock.mockRestore()
   })
 })
