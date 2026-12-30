@@ -9,8 +9,7 @@
 import type { MaybeRefOrGetter } from 'vue'
 import type { Project, Ticket } from '~/composables/useTracker'
 import type { HerdrTab } from '~/composables/useHerdr'
-import { humanWait } from '~/utils/autoLoop'
-import { holdTickets } from '~/utils/hitlHold'
+import { projectHumanWait } from '~/utils/autoLoop'
 
 export interface HitlWaitRow {
   ticket: Ticket
@@ -29,10 +28,7 @@ export function useHitlLauncher(project: MaybeRefOrGetter<Project>, tickets: May
   // '' | 'all' | a ticket key — shared, so the strip and the tab show one launch as busy.
   const launching = useState<string>('jticket-hitl-launching', () => '')
 
-  const wait = computed(() => {
-    const p = toValue(project)
-    return humanWait(p.auto, holdTickets(p.mode, toValue(tickets), allTickets.value))
-  })
+  const wait = computed(() => projectHumanWait(toValue(project), toValue(tickets), allTickets.value))
   const rows = computed<HitlWaitRow[]>(() => {
     const p = toValue(project)
     const byKey = new Map(toValue(tickets).map((t) => [t.key, t]))

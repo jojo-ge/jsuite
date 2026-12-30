@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { advancePlan, claimVerdict, coerceAutoLoop, enterFinalReview, finishFinalReview, finishLoop, finishPlan, heldAtResume, heldWork, hitlStandstill, humanWait, newAutoLoop, outsideBlockers, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
+import { advancePlan, claimVerdict, coerceAutoLoop, enterFinalReview, finishFinalReview, finishLoop, finishPlan, heldAtResume, heldWork, hitlStandstill, humanWait, newAutoLoop, outsideBlockers, planResumePoint, planStep, projectHumanWait, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
 import { behindHolders, blockerKind, hitlHoldsRun, holdersNow, holdersOf, holdTickets, openBlockerKeys, otherHolds, ticketsBehind } from '../app/utils/hitlHold'
 import { newPlanStep, planProblems, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 
@@ -63,8 +63,8 @@ describe('hitlHoldsRun — does this open HITL ticket hold the run?', () => {
       { id: 'a', key: 'A', status: 'todo' as const, labels: ['afk', 'paused'], blockedBy: ['h', 'x', 'gone'] },
     ]
     expect(openBlockerKeys(all[2]!, new Map(all.map((x) => [x.id, x])))).toEqual(['H'])
-    expect(holdTickets('standard', [all[2]!], all)).toEqual([{ key: 'A', status: 'todo', hitl: true, paused: true, blockers: ['H'] }])
-    expect(holdTickets('standard', [{ ...all[0]!, assignee: 'me' }], all)).toMatchObject([{ key: 'H', claimed: true }])
+    expect(holdTickets('standard', [all[2]!], all, null)).toEqual([{ key: 'A', status: 'todo', hitl: true, paused: true, blockers: ['H'] }])
+    expect(holdTickets('standard', [{ ...all[0]!, assignee: 'me' }], all, null)).toMatchObject([{ key: 'H', claimed: true }])
     // The other side of a share's, or on its way there: never this side's to start.
     const theirs = (patch: object) => holdTickets('standard', [{ ...all[0]!, ...patch }], all, { side: 'creator' })[0]!.frontier
     expect([theirs({ owner: 'importer' }), theirs({ transfer: 'offered' }), theirs({ owner: 'creator' }), theirs({})]).toEqual([false, false, undefined, undefined])
@@ -87,6 +87,31 @@ describe('blockerKind — what is this open blocker to a run?', () => {
     ['one whose frontier is not known', t('X', { frontier: undefined }), 'run'],
   ] as const)('%s', (_name, blocker, kind) => {
     expect(blockerKind(blocker)).toBe(kind)
+  })
+})
+
+describe('projectHumanWait — what the project page, the strip and the Run setup tab say', () => {
+  // The step took T-5 in for the HITL ticket T-8, which holds T-9. This side of the share is the creator.
+  const row = (key: string, labels: string[], blockedBy: string[], owner = 'creator') => ({ id: key, key, status: 'todo' as const, labels, blockedBy, owner })
+  const tickets = (owner: string) => [row('T-5', ['afk'], [], owner), row('T-8', ['hitl'], ['T-5']), row('T-9', ['afk'], ['T-8'])]
+  const auto = loop({ phase: 'implementing', tickets: ['T-8', 'T-5'], takenIn: { 'T-5': ['T-8'] } })
+  const asked = (owner: string, share: { side: string } | null) => projectHumanWait({ auto, mode: 'standard', share }, tickets(owner), tickets(owner))
+
+  it('names the HITL ticket once the ticket taken in for it is the peer\'s, as the engine does (TICK-2152)', () => {
+    expect(asked('importer', { side: 'creator' })).toEqual({ tickets: ['T-8'], only: false })
+  })
+
+  it('names nothing while that ticket is this side\'s, which the run still works on', () => {
+    expect(asked('creator', { side: 'creator' })).toBeNull()
+    expect(asked('', null)).toBeNull()
+    expect(projectHumanWait(undefined, [], [])).toBeNull()
+  })
+
+  it('no caller of holdTickets can leave the share out', () => {
+    const theirs = tickets('importer')
+    // @ts-expect-error — `pnpm typecheck` goes red here if `share` is optional again.
+    holdTickets('standard', theirs, theirs)
+    expect(holdTickets('standard', theirs, theirs, { side: 'creator' })[0]!.frontier).toBe(false)
   })
 })
 

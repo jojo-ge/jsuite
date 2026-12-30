@@ -644,7 +644,7 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     const { projects, tickets } = store()
     const p = projects[0]!
     const keyOf = new Map(tickets.map((t) => [t.id, t.key]))
-    return setupProblems(p.runPlan!, planRunState(p.auto, p.runPlan!), tickets.map((t) => ({ key: t.key, status: t.status, blockedBy: t.blockedBy.map((b) => keyOf.get(b)!) })), holdTickets(p.mode, tickets, tickets))
+    return setupProblems(p.runPlan!, planRunState(p.auto, p.runPlan!), tickets.map((t) => ({ key: t.key, status: t.status, blockedBy: t.blockedBy.map((b) => keyOf.get(b)!) })), holdTickets(p.mode, tickets, tickets, p.share ?? null))
   }
 
   it('stopped before the step its set-aside work blocks: Continue plan goes on, sets that step aside, and finishes it last (TICK-2143)', async () => {
@@ -1242,7 +1242,7 @@ describe('a step takes in the ticket that blocks it, or the run pauses and names
       const { projects, tickets } = store()
       const p = projects[0]!
       const keyOf = new Map(tickets.map((t) => [t.id, t.key]))
-      return setupProblems(p.runPlan!, planRunState(p.auto, p.runPlan!), tickets.map((t) => ({ key: t.key, status: t.status, blockedBy: t.blockedBy.map((b) => keyOf.get(b)!) })), holdTickets(p.mode, tickets, tickets))
+      return setupProblems(p.runPlan!, planRunState(p.auto, p.runPlan!), tickets.map((t) => ({ key: t.key, status: t.status, blockedBy: t.blockedBy.map((b) => keyOf.get(b)!) })), holdTickets(p.mode, tickets, tickets, p.share ?? null))
     }
     const stopped = async () => {
       sim.slow.add('T-97')

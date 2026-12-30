@@ -295,7 +295,8 @@
 // The state lives on the project (project.auto in jticket.json), so the loop
 // survives a restart and every change reaches the page over /api/stream.
 
-import { behindHolders, blockerKind, hitlHoldsRun, holdersNow, holdersOf, isOutOfReach, otherHolds, type HeldBy, type HoldTicket, type OutOfReach } from './hitlHold'
+import type { ProjectMode } from '../composables/useTracker'
+import { behindHolders, blockerKind, hitlHoldsRun, holdersNow, holdersOf, holdTickets, isOutOfReach, otherHolds, type HeldBy, type HoldTicket, type OutOfReach } from './hitlHold'
 import { normalizeFindingPath } from './reviewFindings'
 import { coerceSlotGate, type SlotGateState } from './slotGate'
 import {
@@ -4285,6 +4286,15 @@ export function humanWait(state: AutoLoop | null | undefined, tickets: readonly 
   // The engine saw nothing else of the step able to move (hitlStandstill) — the rest open, but blocked behind these.
   const still = state.hitlWait?.tickets ?? []
   return mine.length ? { tickets: mine, only: mine.length === open.length || (!!still.length && mine.every((k) => still.includes(k))) } : null
+}
+
+/** humanWait as a page asks it, of a project and its tickets off the tracker: the launcher (useHitlLauncher) and the project page's title. */
+export function projectHumanWait(
+  project: { auto?: AutoLoop | null; mode?: ProjectMode; share: { side: string } | null } | null | undefined,
+  mine: Parameters<typeof holdTickets>[1],
+  all: Parameters<typeof holdTickets>[2],
+): HumanWait | null {
+  return project ? humanWait(project.auto, holdTickets(project.mode, mine, all, project.share)) : null
 }
 
 /**

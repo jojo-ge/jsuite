@@ -178,13 +178,14 @@ export function otherHolds(keys: readonly string[], tickets: readonly HoldTicket
 
 /**
  * A page's tickets as the rule reads them: `mine` the project's own, `all` every ticket known, for the blockers.
- * `share`: the project's, to know a ticket that is the other side's to start.
+ * `share`: the project's, to know a ticket that is the other side's to start; null for a project that is not
+ * shared. Never optional: a page that left it out missed a wait the engine was in.
  */
 export function holdTickets(
   mode: ProjectMode | null | undefined,
   mine: ReadonlyArray<{ key: string; status: TicketStatus; title?: string; labels?: readonly string[]; blockedBy?: readonly string[]; assignee?: string; owner?: string; transfer?: string }>,
   all: ReadonlyArray<{ id: string; key: string; status: string; blockedBy?: readonly string[] }>,
-  share?: { side: string } | null,
+  share: { side: string } | null,
 ): HoldTicket[] {
   const byId = new Map(all.map((t) => [t.id, t]))
   return mine.map((t) => ({
