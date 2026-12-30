@@ -323,8 +323,7 @@ export type GraphRunStep =
   | { kind: 'enter'; stackOn: string | null }
   | { kind: 'cut'; base: string }
   | { kind: 'sync' }
-  /** `upstream` = the slot of the build before it ('' = none), taken over when nothing runs in it. */
-  | { kind: 'slot'; upstream: string }
+  | { kind: 'slot' }
   | { kind: 'plan' }
   | { kind: 'wait-plan' }
   | { kind: 'start'; plan: boolean }
@@ -612,7 +611,7 @@ export function graphRunNodes(
     else if (!f.tickets.total) step = { kind: 'hold', reason: 'no-tickets', detail: `${f.key} has no tickets — nothing to run` }
     else if (!f.branch) step = up && !upFact?.branch ? { kind: 'hold', reason: 'branch', detail: `${nameOf(upFact, up)} has no integration branch to cut ${f.key}'s from` } : { kind: 'cut', base: upFact?.branch ?? '' }
     else if (up && !rn.syncedAt) step = { kind: 'sync' }
-    else if (slotVar && !rn.slotChecked) step = { kind: 'slot', upstream: upFact?.slot ?? '' }
+    else if (slotVar && !rn.slotChecked) step = { kind: 'slot' }
     else if (planner === 'runplan' && f.tickets.afkOpen > 0 && !f.planReady) {
       if (f.planBuilding) step = { kind: 'wait-plan' }
       else if (rn.planning) step = { kind: 'hold', reason: 'plan', detail: `the run-plan session for ${f.key} ended without a plan that runs — Retry sends another, or write the plan in its Run setup tab` }

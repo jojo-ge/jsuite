@@ -154,8 +154,8 @@ describe('the steps that start a build, in the order the operator did them', () 
   })
   it('gives it one of the run\'s slots before anything is planned — in a codebase with slots, whatever slot it had', () => {
     const synced = (r: GraphRun) => { runNodeOf(r, 'b').syncedAt = 't' }
-    expect(step({}, 'slot_environment', synced)).toEqual({ kind: 'slot', upstream: '2' })
-    expect(step({ slot: '3' }, 'slot_environment', synced)).toEqual({ kind: 'slot', upstream: '2' })
+    expect(step({}, 'slot_environment', synced)).toEqual({ kind: 'slot' })
+    expect(step({ slot: '3' }, 'slot_environment', synced)).toEqual({ kind: 'slot' })
     expect(step({}, '', synced)).toEqual({ kind: 'plan' })
   })
   it('sends a run-plan session, waits for it, and holds when it left no plan', () => {
