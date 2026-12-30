@@ -825,15 +825,15 @@ describe('merge steps — how much the sweep checks on the merged tip', () => {
 
   it('the run reads the level at its cursor — and a stop asked for makes the sweep full', () => {
     const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), light('s2'), s('s3', 'implement', { tickets: ['T-2'] }), light('s4'), s('s5', 'review'))
-    expect(sweepVerify(running(p, { cursor: 1 }))).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 1 }), { tickets: [] })).toBe('light')
     // The merge the review reads.
-    expect(sweepVerify(running(p, { cursor: 3 }))).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 3 }), { tickets: [] })).toBe('light')
     // A review step's own fix merges.
-    expect(sweepVerify(running(p, { cursor: 4 }))).toBe('full')
+    expect(sweepVerify(running(p, { cursor: 4 }), { tickets: [] })).toBe('full')
     // Stop after this step: the run ends — and pushes — on this tip.
-    expect(sweepVerify(running(p, { cursor: 1, stopRequested: true }))).toBe('full')
+    expect(sweepVerify(running(p, { cursor: 1, stopRequested: true }), { tickets: [] })).toBe('full')
     // The plain loop.
-    expect(sweepVerify(newAutoLoop(AT))).toBe('full')
+    expect(sweepVerify(newAutoLoop(AT), { tickets: [] })).toBe('full')
   })
 
   it('a light merge\'s PRs are owed a full gate, carried step to step until one runs', () => {

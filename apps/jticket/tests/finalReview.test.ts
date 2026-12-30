@@ -181,7 +181,7 @@ describe('the final review — its phases', () => {
   it('ends at once when the reviewers agree on nothing, and its fix merges run the full gate', () => {
     const asked = final({ phase: 'reviewing', reviewRequestedAt: AT, reviewKey: 'R-2', archReviewKey: 'R-1' })
     expect(planStep(asked, world({ review: reviewed([]) }))).toEqual(END)
-    expect(sweepVerify(final({ phase: 'merging-fixes' }))).toBe('full')
+    expect(sweepVerify(final({ phase: 'merging-fixes' }), { tickets: [] })).toBe('full')
   })
 
   it('a red tip after its fix merge goes back into the fix phase, like any review\'s', () => {

@@ -406,7 +406,7 @@ export type AutoPauseReason =
   | 'no-branch'
   /** ORCHESTRATOR_MAX_RUNS orchestrators in a row went away with tickets open — Retry step starts a fresh one. */
   | 'orchestrator-failed'
-  /** A merge sweep, review, slice or outcome report went silent past its stall limit (phaseStall), or its session died twice (jobStep) — a merge, slice or outcome report landing late clears it; Retry step runs the job again. */
+  /** A merge sweep, review, slice or outcome report went silent past its stall limit (phaseStall), or its session died twice (jobStep) — its report or verdict landing late clears it; Retry step runs the job again. */
   | 'phase-stalled'
   /** The merge sweep found the integration tip red and the run's fix rounds are spent (or it filed no fix ticket) — Retry step carries on from the tip as it is. */
   | 'tip-red'
@@ -1655,10 +1655,9 @@ export function coerceTipVerify(raw: any): TipVerify | null {
  */
 export function sweepVerify(
   state: Pick<AutoLoop, 'plan' | 'final' | 'cursor' | 'stopRequested' | 'phase' | 'tipRound' | 'tipGate' | 'gateSweep' | 'endSweep' | 'strayRound' | 'fixTickets' | 'dispatched'> & Partial<Pick<AutoLoop, 'landing'>>,
-  ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT,
-  tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl'>> = [],
+  world: { tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl'>> } & Pick<AutoWorld, 'verifyCeiling'>,
 ): SweepLevel {
-  if (ceiling === 'light') return lightSweepLevel(state)
+  if (world.verifyCeiling === 'light') return lightSweepLevel(state)
   if (!state.plan && !state.final) return state.phase === 'merging' ? 'light' : 'full'
   // The merge that lands a taken-in ticket inside an implement step is light, a stop asked for or not: the step goes on
   // after it, and its PRs stay owed the gate (`ungated`) until the step's own merge, or the run's end, has run it.
@@ -1667,7 +1666,7 @@ export function sweepVerify(
   if (mergesNamedRedFixes(state)) return 'failed'
   // …and so is the merge of a red tip's fixes that sweep left (no suites named), inside the same step.
   if (state.phase === 'arch-merging' || state.strayRound || state.landing) return 'light'
-  if (state.phase === 'merging-fixes' && fixesLeft(state, { tickets }).length) return 'light'
+  if (state.phase === 'merging-fixes' && fixesLeft(state, world).length) return 'light'
   return state.plan ? mergeVerifyOf(state.plan, state.cursor) : 'full'
 }
 
@@ -1929,6 +1928,8 @@ export type AutoStep =
   | { kind: 'restartOrchestrator'; index: number; reason: string }
   /** The session a merge, review or report phase waits on was seen dead — or ('') alive again. */
   | { kind: 'watchJob'; deadSince: string }
+  /** Paused over a silent job whose report or verdict is in after all (jobLanded): the pause clears, and the next tick applies it. */
+  | { kind: 'resumeStalled' }
   /** It stayed dead with nothing reported: close its pane and dispatch it again (retryJob), once per phase. */
   | { kind: 'retryJob'; why: string }
   | { kind: 'enterPlanStep'; phase: 'implementing' | 'merging' | 'reviewing' | 'arch-reviewing' | 'gate'; tickets: string[]; prs: string[]; baseSha: string; tip: string }
@@ -1983,13 +1984,17 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // the human's own tickets re-checks itself below.
   // A queue run is one implementing phase with its own ending — and its own reading of a pause.
   if (state.queue) return QUEUE_POLICY[state.queue].step(state, world)
-  if (state.paused && state.paused.reason !== 'waiting-human') return { kind: 'wait', pending: [], note: state.paused.detail }
+  // …but the pause over a silent job clears itself once what it waited for is in after all.
+  const landedLate = jobLanded(state, world)
+  if (state.paused && state.paused.reason !== 'waiting-human') {
+    return state.paused.reason === 'phase-stalled' && landedLate ? { kind: 'resumeStalled' } : { kind: 'wait', pending: [], note: state.paused.detail }
+  }
   // A phase that is waiting on one session (sweep, review, report) runs it
   // again, once, when that session is dead…
-  const job = jobStep(state, world)
+  const job = landedLate ? null : jobStep(state, world)
   if (job) return job
   // …and pauses when it has heard nothing for too long, so a lost session costs minutes, not a night.
-  const stalled = phaseStall(state, world.now)
+  const stalled = landedLate ? null : phaseStall(state, world)
   if (stalled) return stalled
 
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
@@ -2760,6 +2765,12 @@ export function finishFinalReview(state: AutoLoop, tip: string, at: string, head
 /** The jobs a phase waits on one session for, as the pause, the journal and the notes name them. */
 export type AwaitedJob = 'merge sweep' | 'review' | 'slice report' | 'outcome report'
 
+/** The job a phase waits on one session for — null for any other phase. */
+export function phaseJob(phase: AutoPhase): AwaitedJob | null {
+  if (isMergePhase(phase)) return 'merge sweep'
+  return phase === 'reviewing' || phase === 'arch-reviewing' ? 'review' : phase === 'slice-reporting' ? 'slice report' : phase === 'reporting' ? 'outcome report' : null
+}
+
 /** The one job the phase in progress waits on — null when nothing is out, or its report is in. */
 export function awaitedJob(state: AutoLoop): AwaitedJob | null {
   switch (state.phase) {
@@ -2776,6 +2787,29 @@ export function awaitedJob(state: AutoLoop): AwaitedJob | null {
       return state.reportDispatchedAt && !state.reportedAt ? 'outcome report' : null
     default:
       return null
+  }
+}
+
+/**
+ * Is what the phase in progress waits for in — the sweep's or the session's
+ * report stamped, or the review's verdict in the review store? Then its job is
+ * neither dead nor silent, and a pause over it clears by itself (planStep).
+ */
+export function jobLanded(state: AutoLoop, world: Pick<AutoWorld, 'review'>): boolean {
+  switch (state.phase) {
+    case 'merging':
+    case 'merging-fixes':
+    case 'arch-merging':
+      return !!state.mergeDispatchedAt && !!state.mergeReportedAt
+    case 'reviewing':
+    case 'arch-reviewing':
+      return !!state.reviewKey && !!world.review && world.review !== 'missing' && world.review.status === 'ticketed'
+    case 'slice-reporting':
+      return !!state.sliceDispatchedAt && !!state.slicedAt
+    case 'reporting':
+      return !!state.reportDispatchedAt && !!state.reportedAt
+    default:
+      return false
   }
 }
 
@@ -2839,15 +2873,16 @@ function clearJobDispatch(state: AutoLoop): AutoLoop {
  * tickets: a merge sweep, slice report or outcome report that was dispatched
  * and hasn't reported back in JOB_STALL_MS (a sweep: MERGE_STALL_MS), or a review asked for
  * REVIEW_STALL_MS ago with no verdict, pauses the loop with the phase named.
- * The report landing after all clears the pause (the server's record*Report);
+ * What it waited for landing after all clears the pause (jobLanded, in planStep);
  * Retry step clears the dispatch and the clock (retryStep) and runs it again.
  * The ticket phases have the ticket watchdog; idle and gate don't wait on anything.
+ * The machine's own sleep is no silence (awakeSince).
  */
-export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
+export function phaseStall(state: AutoLoop, world: Pick<AutoWorld, 'now' | 'wokeAt'>): AutoStep | null {
   const started = Date.parse(state.phaseStartedAt)
   if (!Number.isFinite(started)) return null
-  const age = now - started
-  const mins = `${Math.round(age / 60_000)} min`
+  const age = awakeSince(started, world)
+  const mins = `${Math.round((world.now - started) / 60_000)} min`
   const pause = (detail: string): AutoStep => ({ kind: 'pause', reason: 'phase-stalled', detail })
   switch (state.phase) {
     case 'merging':
@@ -2859,7 +2894,7 @@ export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
     case 'reviewing':
     case 'arch-reviewing':
       return state.reviewRequestedAt && age > REVIEW_STALL_MS
-        ? pause(`${state.reviewKey ? `review ${state.reviewKey}` : 'the review'} was asked for ${mins} ago and has no verdict yet — Retry step asks again`)
+        ? pause(`${state.reviewKey ? `review ${state.reviewKey}` : 'the review'} was asked for ${mins} ago and has no verdict yet — its verdict still resumes the run if it lands; Retry step asks again`)
         : null
     case 'slice-reporting':
       return state.sliceDispatchedAt && !state.slicedAt && age > JOB_STALL_MS
@@ -3953,15 +3988,22 @@ export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[], 
 }
 
 /**
+ * How long a session has had since `since`, in ms: counted from the machine's
+ * last wake when that came later, as nothing ran while it slept. Every clock
+ * that calls a session silent reads this one.
+ */
+const awakeSince = (since: number, { now, wokeAt = 0 }: Pick<AutoWorld, 'now' | 'wokeAt'>): number => now - Math.max(since, wokeAt)
+
+/**
  * Whether a working session's turn is hung: nothing written for
  * WORK_SILENT_MS, and not interrupted for as long. herdr also reads a session
  * as working while its turn is over and its background agents run: that one
  * waits on them, not on a request. The machine's own sleep is no silence.
  */
-function isHung(pulse: SessionPulse, w: AutoWatch, { now, wokeAt = 0 }: Pick<AutoWorld, 'now' | 'wokeAt'>): boolean {
+function isHung(pulse: SessionPulse, w: AutoWatch, world: Pick<AutoWorld, 'now' | 'wokeAt'>): boolean {
   if (pulse.turnOver && pulse.background) return false
-  if (now - Math.max(Date.parse(pulse.lastEntryAt), wokeAt) < WORK_SILENT_MS) return false
-  return !w.unstuckAt || now - Date.parse(w.unstuckAt) >= WORK_SILENT_MS
+  if (awakeSince(Date.parse(pulse.lastEntryAt), world) < WORK_SILENT_MS) return false
+  return !w.unstuckAt || world.now - Date.parse(w.unstuckAt) >= WORK_SILENT_MS
 }
 
 /** Stopped STALL_NUDGE_MS, and not checked in with for as long. */

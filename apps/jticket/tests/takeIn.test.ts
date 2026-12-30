@@ -188,12 +188,12 @@ describe('the blocker\'s code lands first', () => {
 
   it('runs that merge at the light level, and the next full sweep is told its pull requests', () => {
     const merging = landTakenIn(took(), ['PR-97'], LATER)
-    expect(sweepVerify(merging)).toBe('light')
+    expect(sweepVerify(merging, { tickets: [] })).toBe('light')
     // It is the landing that makes it light: any other sweep from here would run the full gate.
-    expect(sweepVerify({ ...merging, landing: false })).toBe('full')
+    expect(sweepVerify({ ...merging, landing: false }, { tickets: [] })).toBe('full')
     // A stop asked for does not make it full: the step goes on after it, and the run's end runs the gate its PRs are owed.
-    expect(sweepVerify({ ...merging, stopRequested: true })).toBe('light')
-    expect(sweepVerify({ ...merging, stopRequested: true, landing: false })).toBe('full')
+    expect(sweepVerify({ ...merging, stopRequested: true }, { tickets: [] })).toBe('light')
+    expect(sweepVerify({ ...merging, stopRequested: true, landing: false }, { tickets: [] })).toBe('full')
     const ungated = ungatedAfter(merging, 'light', { unmerged: [], verify: { status: 'green', summary: '', tickets: [], scope: 'light', failed: [], flakes: 0 } })
     expect(ungated).toEqual(['PR-97'])
     // The full sweep reads them from the run, and clears them once it has run.
