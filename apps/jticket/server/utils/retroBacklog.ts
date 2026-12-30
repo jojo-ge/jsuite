@@ -1,7 +1,7 @@
 // The retro backlog, on the store: a retro report's findings matched into it
 // (a sighting on an entry seen before, a new entry otherwise) under the
 // codebase that owns each fix, the lists GET /api/retros answers, a ticket's
-// links to findings, File as ticket, Dismiss and the change of owner. The
+// links to findings, filing findings as a ticket, Dismiss and the change of owner. The
 // rules — the owner, the fingerprint, the match, the status — are
 // app/utils/retroBacklog.ts.
 //
@@ -12,7 +12,9 @@ import type { RetroFinding } from '../../app/utils/projectDone'
 import {
   addSighting,
   isOpenRetroStatus,
+  keyList,
   matchRetroFinding,
+  mixedOwnersProblem,
   moveToOwner,
   outlivesFix,
   retroFindingStatus,
@@ -338,37 +340,67 @@ export function setTicketRetroFindings(store: Store, ticket: Ticket, refs: reado
 
 type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: string }
 
+export interface FiledTicket {
+  id: string
+  key: string
+  projectKey: string
+}
+
 /**
- * File as ticket: a `task` on the project the operator picked (in the
- * codebase that owns the finding; see retroTicketTargetBlocker), AFK unless
- * `agency: 'hitl'`, labelled `retro:finding`, that lists the entry
- * (setTicketRetroFindings). 409 while the entry's
- * ticket is still open, or once it is fixed; one that came back is filed
- * again, its old ticket staying on `cameBack`. The caller saves.
+ * File findings as ONE ticket: a `task` on the project the operator picked (in
+ * the codebase that owns them all; see retroTicketTargetBlocker), AFK unless
+ * `agency: 'hitl'`, labelled `retro:finding`, that lists every one of them
+ * (setTicketRetroFindings), so finishing it marks them all fixed. 400 for
+ * findings with different owners; 409, naming each, while one has an open
+ * ticket or is fixed — one that came back is filed again, its old ticket
+ * staying on `cameBack`. Refused, it changes nothing. The caller saves.
  */
+export function fileRetroFindings(
+  store: Store,
+  body: { findings?: unknown; project?: unknown; agency?: unknown },
+  ts: string,
+  base: string,
+): Result<{ findings: RetroFindingView[]; ticket: FiledTicket }> {
+  if (!Array.isArray(body.findings) || !body.findings.length) return { ok: false, status: 400, error: 'findings is required — the retro findings (RF-n) the ticket fixes' }
+  const unknown = retroLinksProblem(store, body.findings)
+  if (unknown) return { ok: false, status: 400, error: unknown }
+  const entries = [...new Set(body.findings.map((r) => findRetroFinding(store, r)!))]
+  if (typeof body.project !== 'string' || !body.project.trim()) return { ok: false, status: 400, error: 'project is required — the project (PROJ-n or id) the ticket goes on' }
+  if (body.agency !== undefined && body.agency !== 'afk' && body.agency !== 'hitl') return { ok: false, status: 400, error: 'agency is afk (agents pick the ticket up) or hitl (a human looks first)' }
+  const mixed = mixedOwnersProblem(entries)
+  if (mixed) return { ok: false, status: 400, error: mixed }
+  const project = findByRef(store.projects, body.project.trim())
+  if (!project) return { ok: false, status: 404, error: `project ${body.project} not found` }
+  const owner = entries[0]!.owner
+  const keys = keyList(entries.map((e) => e.key))
+  if (projectRepoPath(project) !== owner) return { ok: false, status: 400, error: `${project.key} is in another codebase — ${keys} ${entries.length === 1 ? 'is' : 'are'} for ${owner} to fix` }
+  const blocked = retroTicketTargetBlocker(project)
+  if (blocked) return { ok: false, status: 409, error: blocked }
+  const decided = entries.flatMap((e) => {
+    const held = ticketOf(store, e)
+    const status = statusOf(store, e, held)
+    if (status === 'filed') return `${e.key} is already filed as ${held!.key}, still open`
+    return status === 'fixed' ? `${e.key} is fixed — ${held!.key} is finished` : []
+  })
+  if (decided.length) return { ok: false, status: 409, error: decided.join('; ') }
+  const draft = retroTicketDraft(entries, { agency: body.agency === 'hitl' ? 'hitl' : 'afk', base })
+  const ticket = mintTicket(store, project, { ...draft, labels: cleanLabels(draft.labels) }, ts)
+  setTicketRetroFindings(store, ticket, entries.map((e) => e.id), ts)
+  return { ok: true, value: { findings: entries.map((e) => retroFindingView(store, e)), ticket: { id: ticket.id, key: ticket.key, projectKey: project.key } } }
+}
+
+/** File as ticket: one finding alone, by its key or id (404 for an unknown one) — the same rules as fileRetroFindings. */
 export function fileRetroTicket(
   store: Store,
   ref: unknown,
   body: { project?: unknown; agency?: unknown },
   ts: string,
   base: string,
-): Result<{ finding: RetroFindingView; ticket: { id: string; key: string; projectKey: string } }> {
+): Result<{ finding: RetroFindingView; ticket: FiledTicket }> {
   const entry = findRetroFinding(store, ref)
   if (!entry) return { ok: false, status: 404, error: 'retro finding not found' }
-  if (typeof body.project !== 'string' || !body.project.trim()) return { ok: false, status: 400, error: 'project is required — the project (PROJ-n or id) the ticket goes on' }
-  if (body.agency !== undefined && body.agency !== 'afk' && body.agency !== 'hitl') return { ok: false, status: 400, error: 'agency is afk (agents pick the ticket up) or hitl (a human looks first)' }
-  const project = findByRef(store.projects, body.project.trim())
-  if (!project) return { ok: false, status: 404, error: `project ${body.project} not found` }
-  if (projectRepoPath(project) !== entry.owner) return { ok: false, status: 400, error: `${project.key} is in another codebase — ${entry.key} is for ${entry.owner} to fix` }
-  const blocked = retroTicketTargetBlocker(project)
-  if (blocked) return { ok: false, status: 409, error: blocked }
-  const held = ticketOf(store, entry)
-  if (held && statusOf(store, entry, held) === 'fixed') return { ok: false, status: 409, error: `${entry.key} is fixed — ${held.key} is finished` }
-  if (held && !isFinishedStatus(held.status)) return { ok: false, status: 409, error: `${entry.key} is already filed as ${held.key}, still open` }
-  const draft = retroTicketDraft(entry, { agency: body.agency === 'hitl' ? 'hitl' : 'afk', base })
-  const ticket = mintTicket(store, project, { ...draft, labels: cleanLabels(draft.labels) }, ts)
-  setTicketRetroFindings(store, ticket, [entry.id], ts)
-  return { ok: true, value: { finding: retroFindingView(store, entry), ticket: { id: ticket.id, key: ticket.key, projectKey: project.key } } }
+  const res = fileRetroFindings(store, { ...body, findings: [entry.id] }, ts, base)
+  return res.ok ? { ok: true, value: { finding: res.value.findings[0]!, ticket: res.value.ticket } } : res
 }
 
 /** Dismiss (or, `dismissed: false`, restore) an entry. 409 for a filed one — its ticket is where it is decided. The caller saves. */

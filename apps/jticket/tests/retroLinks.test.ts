@@ -20,6 +20,7 @@ let getTicket: Route<Ticket>
 let deleteProject: Route<unknown>
 let getRetros: Route<{ findings: RetroFindingView[]; ticket?: string }>
 let fileTicket: Route<{ ticket: { key: string } }>
+let fileTogether: Route<{ findings: RetroFindingView[]; ticket: { key: string } }>
 let dismiss: Route<RetroFindingView>
 
 beforeAll(async () => {
@@ -53,6 +54,7 @@ beforeAll(async () => {
   deleteProject = await route(import('../server/api/projects/[id].delete'))
   getRetros = await route(import('../server/api/retros/index.get'))
   fileTicket = await route(import('../server/api/retros/[id]/ticket.post'))
+  fileTogether = await route(import('../server/api/retros/ticket.post'))
   dismiss = await route(import('../server/api/retros/[id].patch'))
 })
 afterAll(() => vi.unstubAllGlobals())
@@ -189,6 +191,19 @@ describe('PATCH /api/tickets/:id {retroFindings}', () => {
     expect((await standing())['RF-1']).toEqual(['filed', res.ticket.key])
     await expect(fileTicket({ id: 'RF-1', body: { project: 'PROJ-1' } })).rejects.toMatchObject({ statusCode: 409, statusMessage: `RF-1 is already filed as ${res.ticket.key}, still open` })
     await expect(dismiss({ id: 'RF-1', body: { dismissed: true } })).rejects.toMatchObject({ statusCode: 409 })
+  })
+
+  it('files several in one call: one ticket holds them, and all read fixed when it finishes', async () => {
+    const before = storeMod.loadStore().tickets.length
+    const res = await fileTogether({ body: { findings: ['RF-1', 'RF-2', 'RF-3'], project: 'PROJ-1' } })
+    expect(storeMod.loadStore().tickets).toHaveLength(before + 1)
+    expect(await links(res.ticket.key)).toEqual(['RF-1', 'RF-2', 'RF-3'])
+    const all = (status: string) => ({ 'RF-1': [status, res.ticket.key], 'RF-2': [status, res.ticket.key], 'RF-3': [status, res.ticket.key] })
+    expect(await standing()).toMatchObject(all('filed'))
+    await expect(fileTogether({ body: { findings: ['RF-2'], project: 'PROJ-1' } })).rejects.toMatchObject({ statusCode: 409, statusMessage: `RF-2 is already filed as ${res.ticket.key}, still open` })
+    expect(storeMod.loadStore().tickets).toHaveLength(before + 1)
+    await patch(res.ticket.key, { status: 'done' })
+    expect(await standing()).toMatchObject(all('fixed'))
   })
 })
 

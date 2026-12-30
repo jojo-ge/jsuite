@@ -5,7 +5,8 @@
 // instead of a new finding.
 // The open ones (nobody has acted on them, or their ticket is still open)
 // list first, the most-seen first. File as ticket puts one on a project you
-// pick; finishing that ticket marks it fixed, until a retro sees it again on
+// pick, and ticking several files them as one ticket — findings one codebase
+// must fix; finishing that ticket marks it fixed, until a retro sees it again on
 // code that had the fix: then it is open again, marked as come back. Change owner moves one to the
 // codebase that really has to fix it. A second, folded section lists what this
 // codebase's own retros reported for others. See ~/utils/retroBacklog.ts.
@@ -14,7 +15,7 @@
 // owns it — where a ticket's window links the findings it fixes, and the second
 // section each owner.
 import { RETRO_CATEGORY_META, type RetroSeverity } from '~/utils/projectDone'
-import { RETRO_FINDING_STATUSES, RETRO_STATUS_META, isOpenRetroStatus, type RetroFindingStatus, type RetroFindingView } from '~/utils/retroBacklog'
+import { RETRO_FINDING_STATUSES, RETRO_STATUS_META, isOpenRetroStatus, keyList, mixedOwnersProblem, type RetroFindingStatus, type RetroFindingView } from '~/utils/retroBacklog'
 
 useHead({ title: 'Retros' })
 
@@ -79,14 +80,32 @@ const SEVERITY: Record<RetroSeverity, { label: string; color: 'error' | 'warning
   low: { label: 'Low', color: 'neutral' },
 }
 
-const filing = ref<RetroFindingView | null>(null)
+// ── Ticking findings to file as one ticket ──
+// Only an open one can be ticked, in either section; one that is filed, fixed
+// or dismissed meanwhile drops out on the next load, for good. Findings of different owners can be ticked
+// together, and the bar then says why they can't be filed together.
+const tickedKeys = ref<string[]>([])
+const ticked = computed(() => [...all.value, ...forOthers.value].filter((f) => f.status === 'open' && tickedKeys.value.includes(f.key)))
+function tick(f: RetroFindingView, on: boolean) {
+  tickedKeys.value = on ? [...tickedKeys.value, f.key] : tickedKeys.value.filter((k) => k !== f.key)
+}
+const ownerName = (path: string) => {
+  const c = codebases.value.find((x) => x.path === path)
+  return c ? label(c) : path
+}
+const mixedOwners = computed(() => mixedOwnersProblem(ticked.value, ownerName))
+watch(loaded, () => {
+  if (ready.value) tickedKeys.value = ticked.value.map((f) => f.key)
+})
+watch(selectedPath, () => (tickedKeys.value = []))
+
+const filing = ref<RetroFindingView[]>([])
 const fileOpen = ref(false)
-function openFile(f: RetroFindingView) {
-  filing.value = f
+function openFile(findings: RetroFindingView[]) {
+  filing.value = findings
   fileOpen.value = true
 }
 async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
-  if (!filing.value) return
   if (await fileTicket(filing.value, body)) fileOpen.value = false
 }
 </script>
@@ -99,7 +118,7 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
           <h1 class="text-2xl font-bold">Retros</h1>
           <p class="max-w-3xl text-sm text-muted">
             What retros say {{ current ? label(current) : 'this codebase' }} should change in the agents' environment, whichever codebase's retro said it. Each finding is here once, however many projects' retros raised it.
-            A retro that reports one again adds its project here instead of a new finding. File one as a ticket and finishing the ticket marks it fixed. One seen again on code that had the fix opens again.
+            A retro that reports one again adds its project here instead of a new finding. File one as a ticket, or tick several and file them as one: finishing the ticket marks them fixed. One seen again on code that had the fix opens again.
           </p>
         </div>
 
@@ -126,6 +145,7 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
           <ul v-else class="space-y-3">
             <li v-for="f in shown" :id="f.key" :key="f.id" class="rounded-lg border bg-elevated/30 p-4" :class="f.key === arrivedAt ? 'border-primary' : 'border-default'">
               <div class="flex flex-wrap items-center gap-2">
+                <UCheckbox v-if="f.status === 'open'" :model-value="tickedKeys.includes(f.key)" :aria-label="`Tick ${f.key}`" @update:model-value="(v) => tick(f, v === true)" />
                 <UBadge :color="SEVERITY[f.severity].color" variant="subtle" size="sm">{{ SEVERITY[f.severity].label }}</UBadge>
                 <UTooltip :text="RETRO_CATEGORY_META[f.category].hint">
                   <UBadge color="neutral" variant="outline" size="sm" :icon="RETRO_CATEGORY_META[f.category].icon">{{ RETRO_CATEGORY_META[f.category].label }}</UBadge>
@@ -150,7 +170,7 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
                 {{ expanded[f.id] ? 'Less' : 'Detail and evidence' }}
               </UButton>
               <div class="mt-3 border-t border-default pt-3">
-                <RetroBacklogStrip :finding="f" :busy="busy" movable @file="openFile(f)" @dismiss="(d) => setDismissed(f, d)" @owner="(path) => setOwner(f, path)" />
+                <RetroBacklogStrip :finding="f" :busy="busy" movable @file="openFile([f])" @dismiss="(d) => setDismissed(f, d)" @owner="(path) => setOwner(f, path)" />
               </div>
             </li>
           </ul>
@@ -170,18 +190,27 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
               <ul v-else class="mt-2 divide-y divide-default rounded-lg border border-default">
                 <li v-for="f in forOthers" :id="f.key" :key="f.id" class="space-y-2 px-4 py-3" :class="f.key === arrivedAt ? 'bg-primary/5' : ''">
                   <div class="flex items-start gap-2">
+                    <UCheckbox v-if="f.status === 'open'" class="mt-0.5" :model-value="tickedKeys.includes(f.key)" :aria-label="`Tick ${f.key}`" @update:model-value="(v) => tick(f, v === true)" />
                     <UBadge :color="SEVERITY[f.severity].color" variant="subtle" size="sm" class="shrink-0">{{ SEVERITY[f.severity].label }}</UBadge>
                     <p class="text-sm font-medium text-balance">{{ f.title }}</p>
                   </div>
-                  <RetroBacklogStrip :finding="f" :busy="busy" :codebase="selectedPath" movable @file="openFile(f)" @dismiss="(d) => setDismissed(f, d)" @owner="(path) => setOwner(f, path)" />
+                  <RetroBacklogStrip :finding="f" :busy="busy" :codebase="selectedPath" movable @file="openFile([f])" @dismiss="(d) => setDismissed(f, d)" @owner="(path) => setOwner(f, path)" />
                 </li>
               </ul>
             </template>
           </section>
+
+          <div v-if="ticked.length" class="sticky bottom-4 z-10 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-primary bg-default px-4 py-3 shadow-lg" role="region" aria-label="Ticked findings">
+            <p class="text-sm"><span class="font-medium">{{ ticked.length }} ticked:</span> <span class="font-mono">{{ keyList(ticked.map((f) => f.key)) }}</span></p>
+            <p v-if="mixedOwners" class="text-sm text-error">These can't be filed together: {{ mixedOwners }}.</p>
+            <span class="flex-1" />
+            <UButton size="sm" color="neutral" variant="ghost" @click="tickedKeys = []">Clear</UButton>
+            <UButton size="sm" icon="i-lucide-ticket-plus" :disabled="!!mixedOwners || !!busy" @click="openFile(ticked)">{{ ticked.length > 1 ? 'File as one ticket' : 'File as ticket' }}</UButton>
+          </div>
         </template>
       </div>
     </UContainer>
 
-    <RetroFileModal v-model:open="fileOpen" :finding="filing" :busy="!!filing && busy === `file:${filing.key}`" @file="submitFile" />
+    <RetroFileModal v-model:open="fileOpen" :findings="filing" :busy="busy.startsWith('file:')" @file="submitFile" />
   </div>
 </template>

@@ -232,6 +232,16 @@ describe('the retro session', () => {
     expect(stored().retro?.findings.map((f) => f.title)).toEqual(['Old finding'])
   })
 
+  it('a report never makes a ticket, whatever it sends', () => {
+    seed()
+    const store = storeMod.loadStore()
+    const tickets = store.tickets.length
+    const ask = { ticket: { project: 'PROJ-1', agency: 'afk' }, tickets: [{ title: 'Wire lint into CI' }], project: 'PROJ-1', file: true }
+    const res = retro.recordRetroFindings(store.projects[0]!, { ...ask, findings: [{ ...ask, category: 'checks', title: 'Cache the browser install' }] } as Parameters<typeof retro.recordRetroFindings>[1], store)
+    expect(store.tickets).toHaveLength(tickets)
+    expect(res.backlog.created).toHaveLength(1)
+  })
+
   it('an empty report is a report: nothing worth changing', () => {
     seed()
     const store = storeMod.loadStore()

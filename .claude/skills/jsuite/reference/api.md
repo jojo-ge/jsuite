@@ -515,7 +515,12 @@ holds none, and they read `open`. A session that merges one ticket into
 another moves the links to the ticket that stays. `POST /api/retros/:id/ticket {project, agency?: afk|hitl}` files it
 as a `task` labelled `retro:finding`, that field set, on a project of its owner (400 for
 another codebase, 409 for a record-only, research or done project, while it
-is filed, or while it is fixed); `PATCH /api/retros/:id {dismissed: bool}` dismisses or restores it
+is filed, or while it is fixed). `POST /api/retros/ticket {findings: ["RF-n", …],
+project, agency?}` files several as ONE ticket that lists them all, with a section
+and an acceptance criterion for each: the same rules, plus 400 for an unknown
+finding or for findings with different owners, and a 409 naming every one that is
+filed or fixed; refused, it makes no ticket. The operator files; a retro session
+never does. `PATCH /api/retros/:id {dismissed: bool}` dismisses or restores it
 (409 while filed), and `{owner}` instead (a codebase jTicket knows, by path or
 slug; else 400) makes that codebase the one that must fix it: the finding moves
 to its list with its sightings. 409 while the finding's ticket is open, or when

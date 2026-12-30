@@ -22,14 +22,13 @@ onMounted(backlog.refresh)
 watch([revision, () => props.project.repoPath], backlog.refresh)
 const entryOf = (f: RetroFinding): RetroFindingView | null => (f.backlog ? backlog.byId(f.backlog.id) : null)
 const seenElsewhere = computed(() => findings.value.filter((f) => f.backlog?.seenBefore).length)
-const filing = ref<RetroFindingView | null>(null)
+const filing = ref<RetroFindingView[]>([])
 const fileOpen = ref(false)
 function openFile(entry: RetroFindingView) {
-  filing.value = entry
+  filing.value = [entry]
   fileOpen.value = true
 }
 async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
-  if (!filing.value) return
   if (await backlog.fileTicket(filing.value, body)) fileOpen.value = false
 }
 
@@ -161,6 +160,6 @@ async function copy() {
       </ul>
     </template>
 
-    <RetroFileModal v-model:open="fileOpen" :finding="filing" :busy="!!filing && backlog.busy.value === `file:${filing.key}`" @file="submitFile" />
+    <RetroFileModal v-model:open="fileOpen" :findings="filing" :busy="backlog.busy.value.startsWith('file:')" @file="submitFile" />
   </div>
 </template>

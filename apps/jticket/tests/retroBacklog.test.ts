@@ -4,6 +4,7 @@ import {
   addSighting,
   coerceRetroBacklogFinding,
   matchRetroFinding,
+  mixedOwnersProblem,
   retroFindingStatus,
   retroFingerprint,
   retroTicketDraft,
@@ -13,6 +14,7 @@ import {
 import {
   changeRetroOwner,
   dismissRetroFinding,
+  fileRetroFindings,
   fileRetroTicket,
   listReportedForOthers,
   listRetroFindings,
@@ -763,12 +765,114 @@ describe('File as ticket', () => {
 
   it('drafts a ticket that stands on its own', () => {
     const d = retroTicketDraft(
-      { key: 'RF-4', title: 'T', detail: 'D', suggestion: 'Add a lint rule\nmore', category: 'checks', severity: 'high', sightings: [], cameBack: [] },
+      [{ key: 'RF-4', title: 'T', detail: 'D', suggestion: 'Add a lint rule\nmore', category: 'checks', severity: 'high', sightings: [], cameBack: [] }],
       { agency: 'afk', base: `${BASE}/` },
     )
     expect(d.labels).toEqual(['afk', 'retro:finding'])
     expect(d.acceptanceCriteria).toEqual(['The change RF-4 proposes is made: Add a lint rule'])
     expect(d.description).toContain(`${BASE}/retros`)
+  })
+})
+
+describe('File several as one ticket', () => {
+  const FULL = [
+    { ...FIX_TICKETS, detail: 'Six fix tickets edited one file', suggestion: 'Hold tickets that name the same file\nand say why' },
+    { ...SLOT, detail: 'The connect session stopped', evidence: 'session abc', suggestion: 'Name the missing guide' },
+    { category: 'no-ops', severity: 'low', title: 'Sessions re-read the board', evidence: 'TICK-3' },
+  ]
+  /** PROJ-1 reported RF-1 to RF-3, all for its own codebase to fix; PROJ-2 is an open build there. */
+  const three = () => {
+    const s = store()
+    recordSightings(s, project(s, 'PROJ-1'), report(FULL), TS)
+    project(s, 'PROJ-2')
+    return s
+  }
+  const keys = ['RF-1', 'RF-2', 'RF-3']
+  const statuses = (s: Store) => Object.fromEntries(listRetroFindings(s, REPO, { all: true }).map((f) => [f.key, f.status]))
+
+  it('makes one ticket that lists them all: a section and an acceptance criterion each, filed then fixed together', () => {
+    const s = three()
+    const res = fileRetroFindings(s, { findings: keys, project: 'PROJ-2' }, TS, BASE)
+    if (!res.ok) throw new Error(res.error)
+    expect(res.value.ticket).toEqual({ id: s.tickets[0]!.id, key: 'TICK-51', projectKey: 'PROJ-2' })
+    expect(s.tickets).toHaveLength(1)
+    const t = s.tickets[0]!
+    expect(t).toMatchObject({ type: 'task', labels: ['afk', 'retro:finding'], retroFindings: keys, title: 'Fix tickets pile onto one file (and 2 more retro findings)' })
+    const sections = t.description.split(/^## /m).slice(1)
+    expect(sections.map((x) => x.split('\n')[0])).toEqual(['RF-1 · Fix tickets pile onto one file', 'RF-2 · Slot connect fails without the guide', 'RF-3 · Sessions re-read the board'])
+    expect(sections[0]).toContain('**What happened:** Six fix tickets edited one file')
+    expect(sections[0]).toContain('**Change:** Hold tickets that name the same file\nand say why')
+    expect(sections[0]).toContain('- PROJ-1: TICK-9 edited apps/web/server/routes.ts')
+    expect(sections[1]).toContain('**What happened:** The connect session stopped')
+    expect(sections[1]).toContain('**Change:** Name the missing guide')
+    expect(sections[1]).toContain('- PROJ-1: session abc')
+    expect(t.description).toContain('finishing this ticket marks RF-1, RF-2 and RF-3 fixed')
+    expect(t.acceptanceCriteria).toEqual([
+      'The change RF-1 proposes is made: Hold tickets that name the same file',
+      'The change RF-2 proposes is made: Name the missing guide',
+      'What RF-3 reports no longer happens: Sessions re-read the board',
+    ])
+    expect(res.value.findings.map((f) => [f.key, f.status, f.ticketNow?.key])).toEqual(keys.map((k) => [k, 'filed', 'TICK-51']))
+
+    t.status = 'done'
+    expect(statuses(s)).toEqual({ 'RF-1': 'fixed', 'RF-2': 'fixed', 'RF-3': 'fixed' })
+  })
+
+  it('takes a finding named twice once, by key or id', () => {
+    const s = three()
+    expect(fileRetroFindings(s, { findings: ['RF-1', s.retroFindings![0]!.id, 'RF-2'], project: 'PROJ-2', agency: 'hitl' }, TS, BASE)).toMatchObject({ ok: true })
+    expect(s.tickets[0]).toMatchObject({ retroFindings: ['RF-1', 'RF-2'], labels: ['hitl', 'retro:finding'] })
+    expect(s.tickets[0]!.acceptanceCriteria).toHaveLength(2)
+  })
+
+  it('refuses a project of another codebase, and one whose tickets are not worked, with the reason', () => {
+    const s = three()
+    project(s, 'PROJ-3', { repo: '/repo/other' })
+    for (const [key, over] of Object.entries({ 'PROJ-4': { mode: 'monitor' }, 'PROJ-5': { mode: 'research' }, 'PROJ-6': { mode: 'backlog' }, 'PROJ-7': { doneAt: TS } })) project(s, key, over as Partial<Project>)
+    const refused = (key: string) => {
+      const res = fileRetroFindings(s, { findings: ['RF-1', 'RF-2'], project: key }, TS, BASE)
+      return res.ok ? null : [res.status, res.error]
+    }
+    expect(refused('PROJ-3')).toEqual([400, `PROJ-3 is in another codebase — RF-1 and RF-2 are for ${REPO} to fix`])
+    expect(refused('PROJ-4')).toEqual([409, expect.stringContaining('record-only')])
+    expect(refused('PROJ-5')).toEqual([409, expect.stringContaining('research project')])
+    expect(refused('PROJ-6')).toEqual([409, expect.stringContaining('backlog item')])
+    expect(refused('PROJ-7')).toEqual([409, expect.stringContaining('marked done')])
+    expect(refused('PROJ-9')).toEqual([404, 'project PROJ-9 not found'])
+    expect(s.tickets).toEqual([])
+    expect(statuses(s)).toEqual({ 'RF-1': 'open', 'RF-2': 'open', 'RF-3': 'open' })
+  })
+
+  it('refuses findings with different owners, saying whose each is', () => {
+    const s = three()
+    s.retroFindings![2]!.owner = '/repo/jsuite'
+    const why = `RF-1 and RF-2 are for ${REPO} to fix, RF-3 is for /repo/jsuite to fix — one ticket takes the findings of one codebase`
+    expect(fileRetroFindings(s, { findings: keys, project: 'PROJ-2' }, TS, BASE)).toEqual({ ok: false, status: 400, error: why })
+    expect(s.tickets).toEqual([])
+    // The page says the same, by the codebases' names.
+    expect(mixedOwnersProblem(s.retroFindings!, (p) => p.split('/').at(-1)!)).toBe('RF-1 and RF-2 are for tnt to fix, RF-3 is for jsuite to fix — one ticket takes the findings of one codebase')
+    expect(mixedOwnersProblem(s.retroFindings!.slice(0, 2))).toBeNull()
+  })
+
+  it('refuses the lot when one is filed or fixed, naming each, and makes no ticket', () => {
+    const s = three()
+    fileRetroTicket(s, 'RF-1', { project: 'PROJ-1' }, TS, BASE)
+    fileRetroTicket(s, 'RF-2', { project: 'PROJ-1' }, TS, BASE)
+    s.tickets[1]!.status = 'done'
+    expect(fileRetroFindings(s, { findings: keys, project: 'PROJ-2' }, TS, BASE)).toEqual({
+      ok: false,
+      status: 409,
+      error: 'RF-1 is already filed as TICK-51, still open; RF-2 is fixed — TICK-52 is finished',
+    })
+    expect(s.tickets.map((t) => t.retroFindings)).toEqual([['RF-1'], ['RF-2']])
+    expect(statuses(s)['RF-3']).toBe('open')
+  })
+
+  it('needs a list of findings that all exist', () => {
+    const s = three()
+    for (const findings of [undefined, [], 'RF-1']) expect(fileRetroFindings(s, { findings, project: 'PROJ-2' }, TS, BASE)).toMatchObject({ ok: false, status: 400 })
+    expect(fileRetroFindings(s, { findings: ['RF-1', 'RF-98', 'RF-99'], project: 'PROJ-2' }, TS, BASE)).toEqual({ ok: false, status: 400, error: 'unknown retro findings: RF-98, RF-99' })
+    expect(s.tickets).toEqual([])
   })
 })
 

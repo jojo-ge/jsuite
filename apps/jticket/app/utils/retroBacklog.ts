@@ -23,8 +23,9 @@
 // under the old owner, and so does one that names none, from a codebase that
 // reported it.
 //
-// An entry is worked like an inbox: **File as ticket** makes a ticket on a
-// project the operator picks and links it; **Dismiss** sets it aside. The link
+// An entry is worked like an inbox: the operator files it as a ticket, alone or
+// with others of the same owner, on a project they pick, or **dismisses** it. A
+// retro only reports: it never files a ticket or proposes one. The link
 // is the ticket's: `ticket.retroFindings` lists the keys of every finding it
 // covers, on any ticket (PATCH /api/tickets/:id {retroFindings}), and a finding
 // is in the list of one ticket at a time. An entry's status is read, never
@@ -300,16 +301,28 @@ export function retroTicketTargetBlocker(project: { key: string; mode: string; d
   return null
 }
 
-/** A ticket's fields for a filed entry: one that stands on its own for whoever picks it up. `base` is jTicket's public URL. */
-export function retroTicketDraft(
-  f: Pick<RetroBacklogFinding, 'key' | 'title' | 'detail' | 'suggestion' | 'category' | 'severity' | 'sightings' | 'cameBack'>,
-  opts: { agency: 'afk' | 'hitl'; base: string },
-): { title: string; description: string; acceptanceCriteria: string[]; labels: string[]; type: 'task' } {
+/** `RF-1, RF-2 and RF-3`. */
+export const keyList = (keys: readonly string[]) => (keys.length > 1 ? `${keys.slice(0, -1).join(', ')} and ${keys.at(-1)}` : (keys[0] ?? ''))
+
+/**
+ * Why these findings can't go on one ticket together — null when one codebase
+ * owns them all. A ticket is on a project of one codebase, so one with another
+ * owner would be fixed in the wrong place. `name` writes an owner's path.
+ */
+export function mixedOwnersProblem(findings: readonly Pick<RetroBacklogFinding, 'key' | 'owner'>[], name: (path: string) => string = (path) => path): string | null {
+  const byOwner = new Map<string, string[]>()
+  for (const f of findings) byOwner.set(f.owner, [...(byOwner.get(f.owner) ?? []), f.key])
+  if (byOwner.size < 2) return null
+  const parts = [...byOwner].map(([owner, keys]) => `${keyList(keys)} ${keys.length === 1 ? 'is' : 'are'} for ${name(owner)} to fix`)
+  return `${parts.join(', ')} — one ticket takes the findings of one codebase`
+}
+
+type DraftedFinding = Pick<RetroBacklogFinding, 'key' | 'title' | 'detail' | 'suggestion' | 'category' | 'severity' | 'sightings' | 'cameBack'>
+
+/** What one finding says in its ticket: who reported it, what happened, the change, the evidence. */
+function findingLines(f: DraftedFinding): string[] {
   const seen = f.sightings.map((s) => s.projectKey).join(', ')
-  const lines = [
-    `Retro finding ${f.key} (${f.category}, ${f.severity}) — reported by the retro${f.sightings.length === 1 ? '' : 's'} of ${seen || 'no project on record'}.`,
-    '',
-  ]
+  const lines = [`Retro finding ${f.key} (${f.category}, ${f.severity}) — reported by the retro${f.sightings.length === 1 ? '' : 's'} of ${seen || 'no project on record'}.`, '']
   const back = f.cameBack.at(-1)
   if (back) lines.push(`**It came back:** ${back.ticketKey} fixed it on ${back.fixedAt.slice(0, 10)}, and session ${back.sessionId} of ${back.projectKey} hit it again after that. Find out why that fix did not hold.`, '')
   if (f.detail) lines.push('**What happened:** ' + f.detail, '')
@@ -320,11 +333,30 @@ export function retroTicketDraft(
     for (const s of evidence) lines.push(`- ${s.projectKey}: ${s.evidence}`)
     lines.push('')
   }
-  lines.push(`Backlog: ${opts.base.replace(/\/$/, '')}/retros — finishing this ticket marks ${f.key} fixed.`)
+  return lines
+}
+
+/**
+ * A ticket's fields for the findings filed on it (one or more): one that
+ * stands on its own for whoever picks it up. Several get a section each, and
+ * every finding its own acceptance criterion. `base` is jTicket's public URL.
+ */
+export function retroTicketDraft(
+  findings: readonly DraftedFinding[],
+  opts: { agency: 'afk' | 'hitl'; base: string },
+): { title: string; description: string; acceptanceCriteria: string[]; labels: string[]; type: 'task' } {
+  const first = findings[0]!
+  const more = findings.length - 1
+  const lines = more
+    ? [`${findings.length} retro findings to fix together.`, '', ...findings.flatMap((f) => [`## ${f.key} · ${f.title}`, '', ...findingLines(f)])]
+    : findingLines(first)
+  lines.push(`Backlog: ${opts.base.replace(/\/$/, '')}/retros — finishing this ticket marks ${keyList(findings.map((f) => f.key))} fixed.`)
   return {
-    title: f.title,
+    title: more ? `${first.title} (and ${more} more retro finding${more === 1 ? '' : 's'})` : first.title,
     description: lines.join('\n').trimEnd(),
-    acceptanceCriteria: f.suggestion ? [`The change ${f.key} proposes is made: ${f.suggestion.split('\n')[0]!.slice(0, 300)}`] : [],
+    acceptanceCriteria: findings.map((f) =>
+      f.suggestion ? `The change ${f.key} proposes is made: ${f.suggestion.split('\n')[0]!.slice(0, 300)}` : `What ${f.key} reports no longer happens: ${f.title}`,
+    ),
     labels: [opts.agency, 'retro:finding'],
     type: 'task',
   }
