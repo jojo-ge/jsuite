@@ -6,7 +6,7 @@ import type { Project } from '~/utils/tracker'
 import { agentChoices, contractFiles, contractTickets, type ContractView } from '~/utils/contractPage'
 
 const props = defineProps<{ view: ContractView; project: Project; busy: string }>()
-const emit = defineEmits<{ go: [id: string]; approve: []; write: [] }>()
+const emit = defineEmits<{ go: [id: string]; approve: []; write: []; bringBack: [id: string] }>()
 
 const page = computed(() => props.view.page)
 const phase = computed(() => props.view.phase)
@@ -43,6 +43,16 @@ const pending = computed(() => props.view.changes.length > 0)
         <li v-for="(c, i) in chosen" :key="i" class="py-2.5 text-[15px]">
           <p class="text-muted">{{ c.question }}</p>
           <p class="flex items-baseline gap-3"><span class="font-medium text-highlighted">{{ c.value }}</span><button type="button" class="ml-auto shrink-0 cursor-pointer text-sm text-muted underline underline-offset-3 hover:text-highlighted" @click="emit('go', c.decision)">{{ c.title }}</button></p>
+        </li>
+      </ul>
+    </section>
+
+    <section v-if="page?.leftOut.length" class="max-w-[680px]" data-testid="contract-left-out">
+      <h2 class="mb-2 text-lg font-semibold text-highlighted">Questions you left out</h2>
+      <ul class="divide-y divide-default border-y border-default">
+        <li v-for="x in page.leftOut" :key="x.decision.id" class="py-2.5 text-[15px]">
+          <p class="flex items-baseline gap-3"><span class="font-medium text-highlighted">{{ x.decision.question }}</span><button type="button" class="ml-auto shrink-0 cursor-pointer text-sm text-muted underline underline-offset-3 hover:text-highlighted" @click="emit('bringBack', x.decision.id)">Ask it after all</button></p>
+          <p class="text-muted">{{ x.why }}</p>
         </li>
       </ul>
     </section>

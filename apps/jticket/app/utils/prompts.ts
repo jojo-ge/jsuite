@@ -452,7 +452,7 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
   // tab. A run sends it when it reaches the contract; so does the tab's button.
   'contract:write': {
     label: 'Prepare a contract',
-    hint: "A contract build's Contract tab — one session reads the plan, the tickets and the code, and writes the decisions you settle there: an example, the answers and how each one ends. It also reads what you type in your own words. A project or codebase override is where to say what this contract must ask.",
+    hint: "A contract build's Contract tab — one session reads the plan, the tickets and the code, and writes the decisions you settle there: an example, the answers and how each one ends. It also reads what you type there: an answer, a question or an objection. A project or codebase override is where to say what this contract must ask.",
     group: 'Run setup',
     level: 'project',
     command: 'Prepare the contract',

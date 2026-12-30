@@ -23,12 +23,15 @@ import {
   changeTicket,
   contractFacts,
   contractPhase,
+  contractStep,
   contractTick,
   decisionsDue,
   newContractPage,
   newSummary,
+  onlyAsking,
   openAsks,
   openChanges,
+  pickOf,
   readAnswer,
   readContractContent,
   sessionWork,
@@ -117,14 +120,25 @@ export function contractView(ref: string | undefined): ContractView {
   }
 }
 
-/** The operator's words that wait to be read, each with the question and the answers it already has. */
-export function contractAsks(ref: string | undefined): { asks: Array<ContractAsk & { question: string; story: string; picks: Array<{ id: string; name: string; say: string }> }> } {
+/** An ask as the session reads it: with the question, its answers, the one they took, and the question of each gap. */
+type ContractAskView = Omit<ContractAsk, 'gaps'> & { question: string; story: string; picks: Array<{ id: string; name: string; say: string }>; pick: string; gaps: Array<{ id: string; question: string; value: string }> }
+
+/** The operator's words that wait to be read. */
+export function contractAsks(ref: string | undefined): { asks: ContractAskView[] } {
   const project = projectOf(loadStore(), ref)
   const page = readContractPage(project.id)
   return {
     asks: openAsks(page).map((a) => {
       const d = page!.decisions.find((x) => x.id === a.decision)!
-      return { ...a, question: d.question, story: d.story, picks: d.picks.map(({ id, name, say }) => ({ id, name, say })) }
+      const pick = pickOf(page!, d.id)
+      return {
+        ...a,
+        question: d.question,
+        story: d.story,
+        picks: d.picks.map(({ id, name, say }) => ({ id, name, say })),
+        pick: pick?.id ?? '',
+        gaps: Object.entries(a.gaps).map(([id, value]) => ({ id, question: pick?.gaps.find((g) => g.id === id)?.question ?? '', value })),
+      }
     }),
   }
 }
@@ -150,7 +164,8 @@ const answered = (s: ContractSummary): ContractSummary => ({ ...s, tries: 0, rem
 /**
  * PUT …/contract {session, why, decisions, clashes, base}: the page, prepared.
  * 400 with every problem in `data.problems` while it isn't whole; 409 from a
- * session that is not the one out, or once the decisions are settled.
+ * session that is not the one out, once the operator has begun on the page
+ * (it is changed with a reading from then on), or once it is settled.
  */
 export function putContractPage(ref: string | undefined, raw: unknown): { ok: true; decisions: number; url: string } {
   const body = bodyOf(raw)
@@ -160,28 +175,36 @@ export function putContractPage(ref: string | undefined, raw: unknown): { ok: tr
   if (!out || out.sessionId !== body.session) throw conflict(out ? `another session is preparing ${project.key}'s contract — stop here` : `no session is out on ${project.key}'s contract: it was cancelled — stop here`)
   const mine = ticketsOf(store, project)
   if (!decisionsDue(mine)) throw conflict(`${project.key} has no open decisions to prepare — stop here`)
+  const before = readContractPage(project.id)
+  if (before && project.contract?.preparedAt && (before.talk.length || before.decisions.some((d) => contractStep(before, d.id) !== 'answer'))) {
+    throw conflict(`the operator has begun on this page: change it with POST /api/projects/${project.key}/contract/reading {change}, when they ask for something`)
+  }
   const { content, problems } = readContractContent(body)
   const keys = new Set(mine.map((t) => t.key))
   for (const d of content.decisions) for (const t of d.tickets) if (!keys.has(t)) problems.push(`decisions.${d.id}.tickets: ${t} is no ticket of ${project.key}`)
   if (problems.length) throw createError({ statusCode: 400, statusMessage: `the page isn't whole: ${problems.slice(0, 5).join(' · ')}${problems.length > 5 ? ` · and ${problems.length - 5} more (data.problems)` : ''}`.slice(0, 900), data: { problems } })
-  const page = newContractPage(content, now(), readContractPage(project.id))
+  const page = newContractPage(content, now(), before)
   project.contract = answered(project.contract!)
   settleOr(store, project, page)
   return { ok: true, decisions: content.decisions.length, url: contractPath(project.key) }
 }
 
-/** POST …/contract/reading {decision, ask, pick | own | unsure, clashes?}: what the operator's words mean. */
+/**
+ * POST …/contract/reading {decision, ask, pick | own | gaps | unsure, clashes?,
+ * reply?, source?, change?}: what the operator's words mean, the reply to
+ * them, and what the page becomes for them (readAnswer).
+ */
 export function postContractReading(ref: string | undefined, raw: unknown): { ok: true; late: boolean } {
   const body = bodyOf(raw)
   const store = loadStore()
   const project = projectOf(store, ref)
   const page = readContractPage(project.id)
   if (!page) throw conflict(`${project.key}'s contract isn't prepared yet`)
-  const read = readAnswer(page, body)
+  const read = readAnswer(page, body, new Set(ticketsOf(store, project).map((t) => t.key)))
   if (typeof read === 'string') throw createError({ statusCode: 400, statusMessage: read.slice(0, 900) })
   if (read.late) return { ok: true, late: true }
   project.contract = answered(project.contract ?? newSummary())
-  savePage(store, project, read.page)
+  settleOr(store, project, read.page)
   return { ok: true, late: false }
 }
 
@@ -198,12 +221,15 @@ export function actOnContract(ref: string | undefined, raw: unknown): ContractVi
   const next = actOnPage(page, String(body.decision ?? ''), body as unknown as ContractAct, now())
   if (typeof next === 'string') throw createError({ statusCode: 400, statusMessage: next })
   settleOr(store, project, next)
-  if (body.do === 'say') void workOn(project.id)
+  const waited = new Set(openAsks(page).map((a) => a.decision + a.ask))
+  if (openAsks(next).some((a) => !waited.has(a.decision + a.ask))) void workOn(project.id)
   return contractView(project.id)
 }
 
 /** After a write: every decision settled hands the answers over; one open again after that opens the ticket again. */
 function settleOr(store: Store, project: Project, page: ContractPageState): void {
+  // A question about a contract that is settled holds nothing up.
+  if (onlyAsking(page)) return savePage(store, project, page)
   const at = now()
   const ticket = ticketsOf(store, project).find((t) => t.labels.includes(DECISIONS_LABEL))
   if (allSettled(page)) return handOver(store, project, page, at)
@@ -349,7 +375,7 @@ async function send(projectId: string): Promise<void> {
 export function contractNudge(projectKey: string, work: 'prepare' | 'read'): string {
   const api = `http://localhost:43000/api/projects/${projectKey}/contract`
   return work === 'read'
-    ? `The operator answered in their own words and is waiting. GET ${api}/asks now and answer each with POST ${api}/reading, as the jcontract skill's step "Read their words" says.`
+    ? `The operator typed something on the Contract tab and is waiting. GET ${api}/asks now and answer each with POST ${api}/reading, as the jcontract skill's step "Read their words" says.`
     : `${projectKey}'s contract page isn't in yet. Finish it and PUT it to ${api}; what stopped you is not the operator's to answer in this pane.`
 }
 
@@ -375,7 +401,7 @@ export async function advanceContract(projectId: string, wanted: boolean): Promi
       await workOn(projectId)
     } else if (step === 'give-up') {
       updateSummary(projectId, () => ({
-        problem: s.preparedAt ? 'The agent stopped before it had read your answer.' : 'The agent stopped before the decisions were ready.',
+        problem: s.preparedAt ? 'The agent stopped before it had read what you typed.' : 'The agent stopped before the decisions were ready.',
       }))
     }
   } catch (err) {

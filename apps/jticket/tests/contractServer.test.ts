@@ -153,6 +153,59 @@ describe('their own words', () => {
   })
 })
 
+describe('a question, or an objection', () => {
+  const ask = () => contract.contractAsks('PROJ-1').asks[0]!
+  const read = (over: Record<string, unknown>) => contract.postContractReading('PROJ-1', { decision: ask().decision, ask: ask().ask, ...over })
+  it('beside an answer, and a gap in their own words, reach the session', async () => {
+    await prepared()
+    act('late', { do: 'pick', pick: 'pressed' }, { do: 'gap', gap: 'limit', value: 'the whole night' })
+    await flush()
+    expect(submitted).toHaveLength(1)
+    expect(ask()).toMatchObject({ about: 'gap', pick: 'pressed', gaps: [{ id: 'limit', question: 'How late may it arrive?', value: 'the whole night' }] })
+    read({ gaps: { limit: { value: 'the whole night' } } })
+    act('late', { do: 'ask', text: 'is that safe?' })
+    await flush()
+    expect(submitted).toHaveLength(2)
+    expect(read({ reply: 'Yes.' })).toEqual({ ok: true, late: false })
+    expect(contract.contractView('PROJ-1').page!.talk).toHaveLength(1)
+  })
+  it('changes the page through a reading, and not by sending it again', async () => {
+    await prepared()
+    expect(status(() => put())).toBe(200)
+    act('zone', { do: 'say', text: 'you forgot summer time' })
+    expect(status(() => put())).toBe(409)
+    const summer = { ...contractContent().decisions[1]!, id: 'summer' }
+    expect(status(() => read({ reply: 'Added.', change: { decisions: [{ ...summer, tickets: ['TICK-99'] }] } }))).toBe(400)
+    read({ reply: 'Added.', change: { decisions: [summer] } })
+    expect(contract.contractView('PROJ-1').summary).toMatchObject({ total: 3, asking: 0 })
+  })
+  it('leaving out the last open question settles the contract, on their yes and not before', async () => {
+    await prepared()
+    act('late', { do: 'pick', pick: 'arrived' }, { do: 'accept' }, { do: 'settle' })
+    act('zone', { do: 'say', text: 'we never do this' })
+    read({ reply: 'Then nothing closes a draft.', change: { drop: ['zone'] } })
+    expect(ticket('TICK-1').status).toBe('todo')
+    act('zone', { do: 'leave' })
+    expect(ticket('TICK-1')).toMatchObject({ status: 'done' })
+    expect(ticket('TICK-2').description).toContain('### Left out: Whose midnight')
+  })
+  it('about a settled contract holds nothing up, and the reply sends its session home again', async () => {
+    await prepared()
+    settleAll()
+    await flush()
+    act('zone', { do: 'ask', text: 'and in summer?' })
+    await flush()
+    expect(sent.list).toHaveLength(2)
+    expect(ticket('TICK-1').status).toBe('done')
+    expect(contract.contractView('PROJ-1')).toMatchObject({ phase: 'writing', work: 'read' })
+    read({ reply: 'The same.' })
+    await flush()
+    expect(closed).toEqual(['pane-1', 'pane-2'])
+    expect(store.loadStore().tickets).toHaveLength(4)
+    expect(ticket('TICK-1').status).toBe('done')
+  })
+})
+
 describe('the last answer', () => {
   it('closes the ticket, puts the answers into the tickets that write the contract, and sends the session home', async () => {
     await prepared()

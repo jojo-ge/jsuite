@@ -12,6 +12,12 @@ const a = computed(() => answerOf(props.page, props.id))
 const step = computed(() => contractStep(props.page, props.id))
 const pick = computed(() => pickOf(props.page, props.id))
 const gap = computed(() => openGap(props.page, props.id))
+/** Their own words for it came back with something to agree to. */
+const readGap = computed(() => (gap.value ? a.value.gaps[gap.value.id] : undefined))
+// An answer, a question or an objection: the box takes each, and the agent tells which.
+const asks = computed(() => words.value.trim().endsWith('?'))
+const pending = computed(() => a.value.ask)
+const leaveSaid = computed(() => props.page.talk.findLast((t) => t.reply === a.value.leave)?.you)
 const big = computed(() => bigGaps(props.page, props.id))
 const clash = computed(() => clashOn(props.page, props.id))
 const next = computed(() => nextDecision(props.page, props.id))
@@ -27,7 +33,11 @@ const small = ref<Record<string, string>>({})
 const card = ref<HTMLElement | null>(null)
 const ownInput = ref<HTMLInputElement | null>(null)
 
-onMounted(() => { words.value = localStorage.getItem(draftKey.value) ?? a.value.text })
+const draw = () => { words.value = localStorage.getItem(draftKey.value) ?? a.value.text }
+onMounted(draw)
+// Sent: no longer a draft. Back at the box: empty when it was a question, their words when it was an answer.
+watch(() => pending.value?.id, (id) => { if (id && pending.value!.text === words.value.trim()) localStorage.removeItem(draftKey.value) })
+watch(step, (now, was) => { if (now === 'answer' && was === 'reading') draw() })
 watch(words, (v) => (v.trim() && v !== a.value.text ? localStorage.setItem(draftKey.value, v) : localStorage.removeItem(draftKey.value)))
 watch([step, () => gap.value?.id], () => {
   listed.value = false
@@ -69,31 +79,44 @@ onUnmounted(() => clearTimeout(timer))
 
 <template>
   <section ref="card" class="now" :class="step" aria-live="polite" data-testid="contract-card" :data-step="step">
+    <ContractTalk v-if="step !== 'reading' && step !== 'leave'" :page="page" :id="id" @go="emit('go', $event)" />
+
     <template v-if="step === 'answer'">
       <h2><label for="contract-answer">What do you want to happen?</label></h2>
-      <textarea id="contract-answer" v-model="words" rows="2" maxlength="2000" placeholder="Half a sentence is enough" @keydown.meta.enter="say" @keydown.ctrl.enter="say" />
-      <button type="button" class="main" data-main :disabled="busy || !words.trim()" @click="say">Check my answer <kbd>⌘ Enter</kbd></button>
+      <textarea id="contract-answer" v-model="words" rows="2" maxlength="2000" placeholder="Half a sentence is enough. You can also ask something, or say that the question is wrong." @keydown.meta.enter="say" @keydown.ctrl.enter="say" />
+      <button type="button" class="main" data-main :disabled="busy || !words.trim()" @click="say">{{ asks ? 'Ask' : 'Check my answer' }} <kbd>⌘ Enter</kbd></button>
       <p class="side">
         <button type="button" :aria-expanded="listed" @click="listed = !listed">{{ listed ? 'Hide the suggestions' : 'Show me suggestions' }}</button>
         <button type="button" @click="act({ do: 'choose' })">You choose for me</button>
       </p>
     </template>
 
-    <template v-else-if="step === 'reading'">
+    <template v-else-if="step === 'reading' && pending">
       <template v-if="problem">
-        <h2>Nobody has read your answer</h2>
+        <h2>Nobody has read what you typed</h2>
         <p>{{ problem }}</p>
         <button type="button" class="main" data-main :disabled="busy" @click="emit('retry')">Send another agent</button>
       </template>
       <template v-else>
-        <h2 class="busy"><i />Reading your answer</h2>
-        <p class="say">“{{ a.text }}”</p>
+        <h2 class="busy"><i />{{ pending.about === 'answer' && !pending.text.endsWith('?') ? 'Reading your answer' : pending.about === 'gap' ? 'Checking what you typed' : 'Looking into it' }}</h2>
+        <p class="say">“{{ pending.text }}”</p>
         <p v-if="slow">This takes a moment. You can go to another decision and come back.</p>
       </template>
       <p class="side">
-        <button v-if="slow || problem" type="button" :aria-expanded="listed" @click="listed = !listed">{{ listed ? 'Hide the answers' : 'Choose from the ready answers' }}</button>
-        <button type="button" @click="act({ do: 'edit' })">Change my words</button>
+        <template v-if="pending.about === 'answer'">
+          <button v-if="slow || problem" type="button" :aria-expanded="listed" @click="listed = !listed">{{ listed ? 'Hide the answers' : 'Choose from the ready answers' }}</button>
+          <button type="button" @click="act({ do: 'edit' })">Change my words</button>
+        </template>
+        <button v-else type="button" @click="act({ do: 'unsay' })">Never mind</button>
       </p>
+    </template>
+
+    <template v-else-if="step === 'leave'">
+      <p v-if="leaveSaid" class="eyebrow">You said: “{{ leaveSaid }}”</p>
+      <h2>Leave this question out?</h2>
+      <p class="say">{{ a.leave }}</p>
+      <button type="button" class="main" data-main :disabled="busy" @click="act({ do: 'leave' })">Yes, leave it out <kbd>Enter</kbd></button>
+      <p class="side"><button type="button" @click="act({ do: 'stay' })">No, keep the question</button></p>
     </template>
 
     <template v-else-if="step === 'closest'">
@@ -127,6 +150,18 @@ onUnmounted(() => clearTimeout(timer))
       <button type="button" class="pick" data-pick :disabled="busy" @click="act({ do: 'keepClash', clash: clash.id })"><kbd>{{ Object.keys(clash.when).length + 1 }}</kbd><b>Keep both, I accept it</b></button>
     </template>
 
+    <template v-else-if="step === 'gap' && gap && readGap?.said">
+      <p class="eyebrow">{{ gap.question }}</p>
+      <h2>Is this what you mean?</h2>
+      <p class="say">{{ readGap.value }}</p>
+      <dl>
+        <dt>You typed</dt><dd>{{ readGap.said }}</dd>
+        <template v-if="readGap.catch"><dt class="catch">The catch</dt><dd>{{ readGap.catch }}</dd></template>
+      </dl>
+      <button type="button" class="main" data-main :disabled="busy" @click="act({ do: 'acceptGap', gap: gap.id })">{{ readGap.catch ? 'Yes, and I accept the catch' : 'Yes, that is it' }} <kbd>Enter</kbd></button>
+      <p class="side"><button type="button" @click="act({ do: 'reopenGap', gap: gap.id })">No, let me choose again</button></p>
+    </template>
+
     <template v-else-if="step === 'gap' && gap">
       <p class="eyebrow">{{ big.length > 1 ? `Gap ${big.indexOf(gap) + 1} of ${big.length}` : 'One gap to fill' }}</p>
       <h2>{{ gap.question }}</h2>
@@ -135,7 +170,7 @@ onUnmounted(() => clearTimeout(timer))
       <p v-if="own === null" class="side"><button type="button" @click="writeOwn">Something else</button></p>
       <form v-else @submit.prevent="own.trim() && setGap(own.trim())">
         <input ref="ownInput" v-model="own" aria-label="Your own choice">
-        <button class="main" :disabled="busy || !own.trim()">Use this</button>
+        <button class="main" :disabled="busy || !own.trim()">Check it</button>
       </form>
     </template>
 
@@ -160,7 +195,7 @@ onUnmounted(() => clearTimeout(timer))
     </template>
 
     <!-- The answers as a list: asked for, or the only way on -->
-    <template v-if="step === 'closest' || ((step === 'check' || step === 'settled') && other) || ((step === 'answer' || step === 'reading') && listed)">
+    <template v-if="step === 'closest' || ((step === 'check' || step === 'settled') && other) || ((step === 'answer' || (step === 'reading' && pending?.about === 'answer')) && listed)">
       <button v-for="(p, i) in others" :key="p.id" type="button" class="pick" data-pick :disabled="busy" @click="act({ do: 'pick', pick: p.id })"><kbd>{{ i + 1 }}</kbd><b>{{ p.name }}</b><span>{{ p.ending }}</span></button>
       <p v-if="step !== 'answer' && step !== 'reading'" class="side">
         <button v-if="step === 'check'" type="button" @click="other = false">Back</button>

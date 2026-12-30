@@ -1,6 +1,6 @@
 ---
 name: jcontract
-description: Prepare the decisions of a jTicket contract build for the operator to settle on its Contract tab, and read what they answer in their own words. Dispatched by a run that reaches a contract, as /jcontract PROJ-n.
+description: Prepare the decisions of a jTicket contract build for the operator to settle on its Contract tab, and read what they type there (an answer, a question or an objection). Dispatched by a run that reaches a contract, as /jcontract PROJ-n.
 argument-hint: "[PROJ-n]"
 disable-model-invocation: true
 ---
@@ -90,33 +90,43 @@ jt put /api/projects/$P/contract @page.json | jq '{ok, decisions, url}'
 longer yours: stop.
 
 Then stop, and stay in this pane. jTicket tells the operator, and types a line
-here when they have answered something in their own words.
+here when they have typed something for you to read.
 
 ## 4. Read their words
 
-The operator watches a spinner until you answer, so answer first and polish
-nothing: you know this contract, and the page is in your context.
+The operator watches a spinner until you answer. An answer needs no looking up:
+you know this contract, and the page is in your context. A question or an
+objection may need a look at a doc or the code: take it, and keep it to that one
+thing.
 
 ```bash
 jt get /api/projects/$P/contract/asks | jq '.asks'
 ```
 
-For each one, send what the words mean (`decision` and `ask` as you got them):
+Each ask says what they were on (`about`): `answer`, the question itself;
+`aside`, something beside an answer that stands meanwhile; `gap`, what they typed
+in its gaps. Read what the words are, whatever the box they came from, and send
+one reading for each (`decision` and `ask` as you got them):
+
+| They | Send |
+| --- | --- |
+| answer the question | `pick`, a prepared answer (most mean one), or `own`, a new one |
+| fill a gap | `gaps`, a value for each |
+| ask something | `reply`, with its `source` |
+| say that the question is wrong, is not worth asking, or that one is missing | `reply`, with `change` |
+| cannot be understood | `unsure`, one sentence that says what you cannot tell |
 
 ```bash
 jt post /api/projects/$P/contract/reading '{"decision": "zone", "ask": "<ask>", "pick": "start"}'
 ```
 
-- **`pick`** — they mean one of the prepared answers. Most do.
-- **`own`** — they mean something else, and it can be built. Write it as an
-  answer in the page's shape, without an id: `name`, `say`, `ending`, `catch`,
-  `conflict`, `code`, `gaps`. Add `clashes` (with `own` as the answer's id) when
-  it cannot stand beside an answer to another decision.
-- **`unsure`** — one sentence, to them, that says what you cannot tell. They then
-  choose from the answers.
+[reading.md](reference/reading.md) has each one whole. Read it before you send
+anything but a `pick`.
 
 Their words decide, also when you recommended something else: the catch is where
-you say what it costs. `late: true` means that they have changed their words
-meanwhile: get the asks again. When the list is empty, stop and wait.
+you say what it costs. What they settled stays settled until they open it, and a
+question is left out only on their yes. `late: true` means that they have changed
+their words meanwhile: get the asks again. When the list is empty, stop and wait.
 
-jTicket closes this pane once the last decision is settled.
+jTicket closes this pane once the last decision is settled. They may still ask
+something after that: then you are sent for that alone (`work: "read"`).

@@ -226,14 +226,18 @@ case), a member project's key, or an old `G-PROJ-n`.
   `phase` one of `none`, `preparing`, `problem`, `deciding`, `writing`,
   `approve`, `approved`; `work` what a session has to do (`prepare`, `read` or
   `''`). The operator's: `POST …/contract/act {decision, do, …}` (`do` one of
-  `say {text}`, `pick {pick}`, `choose`, `accept`, `gap {gap, value}`,
-  `reopenGap {gap}`, `edit`, `settle {small?}`, `keepClash {clash}`,
-  `note {text}`), `POST …/contract/prepare`, `DELETE …/contract` (stops the
+  `say {text}`, `ask {text}` (a question or an objection beside the answer),
+  `unsay`, `pick {pick}`, `choose`, `accept`, `gap {gap, value}`,
+  `acceptGap {gap}`, `reopenGap {gap}`, `edit`, `settle {small?}`,
+  `keepClash {clash}`, `leave` and `stay` (yes or no to leaving the question
+  out), `bringBack`, `note {text}`), `POST …/contract/prepare`, `DELETE …/contract` (stops the
   session; the page stays). The `/jcontract` session's: `PUT …/contract
   {session, why, decisions, clashes, base}` (400 with `data.problems`; 409 from
-  a session that is not the one out), `GET …/contract/asks`,
-  `POST …/contract/reading {decision, ask, pick | own | unsure, clashes?}` →
-  `{ok, late}`.
+  a session that is not the one out, or once the operator has begun on the
+  page), `GET …/contract/asks`, `POST …/contract/reading {decision, ask, pick |
+  own | gaps | unsure, clashes?, reply?, source?, change?: {decisions?,
+  clashes?, drop?}}` → `{ok, late}`; a change to a decision settled elsewhere is
+  a 400.
 - **Graph runs** — `GET /api/graphs/:id/run` → `{graph, on, run, nodes,
   summary: {total, shipped, running, needsYou, complete}, plannedStops,
   contracts, releases, blocked, slotVar, forks, questions}` (`contracts` =

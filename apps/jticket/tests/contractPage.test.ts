@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { contractContent } from './contractFixture'
 import {
   actOnPage, agentChoices, allSettled, answersMarkdown, answerTexts, changedSince, changeTicket, clashOn, conflictsOf, contractFacts, contractFiles, contractPhase, contractStep, contractTick,
-  contractTickets, coerceContractSummary, decidingNow, decisionMark, decisionsDue, newContractPage, newSummary, nextDecision, openAsks, panelFor, readAnswer, readContractContent, sessionWork,
-  summaryOf, withAnswers, YOU_STOPPED, type ContractAct, type ContractPageState, type ContractSummary,
+  contractTickets, coerceContractSummary, decidingNow, decisionMark, decisionsDue, newContractPage, newSummary, nextDecision, onlyAsking, openAsks, panelFor, readAnswer, readContractContent, sessionWork,
+  summaryOf, talkOn, withAnswers, YOU_STOPPED, type ContractAct, type ContractPageState, type ContractSummary,
 } from '../app/utils/contractPage'
 
 const AT = '2026-12-31T10:00:00.000Z'
@@ -64,11 +64,11 @@ describe('walking through a decision', () => {
     page = act(page, 'late', { do: 'pick', pick: 'pressed' })
     // Nothing to accept: its ending was read as it was picked.
     expect(contractStep(page, 'late')).toBe('gap')
-    page = act(page, 'late', { do: 'gap', gap: 'limit', value: 'Up to an hour' })
+    page = act(page, 'late', { do: 'gap', gap: 'limit', value: 'Any time' })
     expect(contractStep(page, 'late')).toBe('ready')
-    page = act(page, 'late', { do: 'settle', small: { name: 'sentAgoMs' } })
+    page = act(page, 'late', { do: 'settle' })
     expect(contractStep(page, 'late')).toBe('settled')
-    expect(page.answers.late!.gaps).toEqual({ limit: { value: 'Up to an hour', ok: true }, name: { value: 'sentAgoMs', ok: true } })
+    expect(page.answers.late!.gaps).toEqual({ limit: { value: 'Any time', ok: true }, name: { value: 'pressedAgoMs', ok: false } })
     expect(nextDecision(page, 'late')).toBe('zone')
   })
   it('shows an answer that goes against an earlier decision before it counts, and says so before the question', () => {
@@ -114,7 +114,7 @@ describe('their own words', () => {
   it('wait to be read, and come back as an answer, a new one, or a question', () => {
     const page = said()
     expect(contractStep(page, 'zone')).toBe('reading')
-    expect(openAsks(page)).toEqual([{ decision: 'zone', ask: AT, text: 'where they started' }])
+    expect(openAsks(page)).toEqual([{ decision: 'zone', ask: AT, text: 'where they started', about: 'answer', keep: false, gaps: {} }])
     expect(contractStep(read(page, { decision: 'zone', ask: AT, pick: 'start' }).page, 'zone')).toBe('check')
     const unsure = read(page, { decision: 'zone', ask: AT, unsure: 'Do you mean the draft or the season?' }).page
     expect([contractStep(unsure, 'zone'), unsure.answers.zone!.text]).toEqual(['closest', 'where they started'])
@@ -132,7 +132,115 @@ describe('their own words', () => {
   })
   it('refuses an answer of their own with no ending', () => {
     expect(readAnswer(said(), { decision: 'zone', ask: AT, own: { name: 'x', say: 'y' } })).toContain('needs an ending')
-    expect(readAnswer(said(), { decision: 'zone', ask: AT })).toContain('send pick (now, start), own, or unsure')
+    expect(readAnswer(said(), { decision: 'zone', ask: AT })).toContain('send pick (now, start), own, unsure, or a reply')
+  })
+})
+
+describe('a question, or an objection', () => {
+  const read = (page: ContractPageState, raw: Record<string, unknown>, tickets?: Set<string>) => {
+    const { decision, ask } = openAsks(page)[0]!
+    const r = readAnswer(page, { decision, ask, ...raw }, tickets)
+    if (typeof r === 'string') throw new Error(r)
+    return r.page
+  }
+  const other = (id: string, over: Record<string, unknown> = {}) => ({ ...contractContent().decisions[1]!, id, title: `About ${id}`, question: `What about ${id}?`, ...over })
+
+  it('in the answer box gets a reply, and the box is theirs again, empty', () => {
+    const page = read(act(fresh(), 'zone', { do: 'say', text: 'what happens to photos already there?' }), { reply: 'They stay.', source: 'DOC-346' })
+    expect([contractStep(page, 'zone'), page.answers.zone!.text]).toEqual(['answer', ''])
+    expect(talkOn(page, 'zone')).toEqual([{ id: AT, decision: 'zone', you: 'what happens to photos already there?', reply: 'They stay.', source: 'DOC-346', changed: [] }])
+  })
+  it('beside an answer leaves it where it was, whatever the reply', () => {
+    const page = act(act(fresh(), 'zone', { do: 'pick', pick: 'start' }), 'zone', { do: 'ask', text: 'why?' })
+    expect(contractStep(page, 'zone')).toBe('reading')
+    for (const next of [read(page, { reply: 'Because.' }), read(page, { unsure: 'Why what?' }), act(page, 'zone', { do: 'unsay' })]) {
+      expect([contractStep(next, 'zone'), next.answers.zone!.pick]).toEqual(['check', 'start'])
+    }
+    // An answer after all, with a reply beside it.
+    const both = read(page, { pick: 'now', reply: 'Then it is where they are.' })
+    expect([both.answers.zone!.pick, both.answers.zone!.text, both.talk.length]).toEqual(['now', 'why?', 1])
+  })
+  it('about a settled contract keeps it settled until a reply changes it', () => {
+    const settled = { ...settledPage(), settledAt: AT }
+    const page = act(settled, 'zone', { do: 'ask', text: 'and in summer?' })
+    expect([allSettled(page), onlyAsking(page), onlyAsking(settled)]).toEqual([false, true, false])
+    expect(allSettled(read(page, { reply: 'The same.' }))).toBe(true)
+    expect(allSettled(read(page, { reply: 'You are right.', change: { decisions: [other('summer')] } }))).toBe(false)
+  })
+  it('adds a question after this one, and rewrites one, with the answers it leaves standing kept', () => {
+    const late = act(fresh(), 'late', { do: 'pick', pick: 'arrived' }, { do: 'accept' }, { do: 'settle' })
+    const page = act(late, 'zone', { do: 'say', text: 'you forgot summer time' })
+    const next = read(page, { reply: 'True: added.', change: { decisions: [{ ...contractContent().decisions[0]!, question: 'Which midnight, then?' }, other('summer')], clashes: [{ when: { summer: 'pressed', late: 'arrived' }, open: 'summer', text: 'They pull apart.' }] } })
+    expect(next.decisions.map((d) => d.id)).toEqual(['zone', 'summer', 'late'])
+    expect(['zone', 'summer', 'late'].map((x) => contractStep(next, x))).toEqual(['answer', 'answer', 'settled'])
+    expect(next.clashes).toHaveLength(2)
+    // Said on one, shown on every one it changed.
+    expect([talkOn(next, 'summer').length, talkOn(next, 'late').length]).toEqual([1, 0])
+  })
+  it('never touches what is settled elsewhere, and says each thing that is wrong', () => {
+    const late = act(fresh(), 'late', { do: 'pick', pick: 'arrived' }, { do: 'accept' }, { do: 'settle' })
+    const page = act(late, 'zone', { do: 'say', text: 'both are wrong' })
+    const refused = (raw: Record<string, unknown>) => String(readAnswer(page, { decision: 'zone', ask: AT, ...raw }, new Set(['TICK-2', 'TICK-3'])))
+    expect(refused({ reply: 'x', change: { decisions: [other('late')] } })).toContain('change.decisions.late: is settled')
+    expect(refused({ reply: 'x', change: { drop: ['late'] } })).toContain('late is settled')
+    expect(refused({ reply: 'x', change: { decisions: [other('summer')], clashes: [{ when: { summer: 'pressed', late: 'arrived' }, open: 'late', text: 'x' }] } })).toContain('open one that is not')
+    expect(refused({ reply: 'x', change: { decisions: [other('summer', { story: '', tickets: ['TICK-9'] })] } })).toMatch(/summer: needs an example.*TICK-9 is no ticket/)
+    expect(refused({ change: { drop: ['zone'] } })).toContain('reply: says to them what you changed')
+    expect(refused({ reply: 'x', change: {} })).toContain('change: needs decisions, or drop')
+    const built = { ...page, handedOver: { zone: 'x' } }
+    expect(readAnswer(built, { decision: 'zone', ask: AT, reply: 'x', change: { drop: ['zone'] } })).toContain('agents build from the answer to zone already')
+  })
+  it('leaves a question out only when they say yes, and it can come back', () => {
+    const page = read(act(fresh(), 'zone', { do: 'say', text: 'we never do this' }), { reply: 'Then nothing closes a draft by the clock.', change: { drop: ['zone'] } })
+    expect([contractStep(page, 'zone'), page.decisions.length]).toEqual(['leave', 2])
+    expect(contractStep(act(page, 'zone', { do: 'stay' }), 'zone')).toBe('answer')
+    expect(actOnPage(fresh(), 'zone', { do: 'leave' }, AT)).toContain('nobody proposed')
+    // Kept once, it is proposed again only for what they say about it.
+    const drop = { ask: AT, reply: 'Not this either.', change: { drop: ['zone'] } }
+    const stays = act(act(page, 'zone', { do: 'stay' }), 'late', { do: 'say', text: 'we never do this either' })
+    expect(readAnswer(stays, { decision: 'late', ...drop })).toContain('they want zone asked')
+    expect(openAsks(act(stays, 'zone', { do: 'say', text: 'drop it after all' }))[0]).toMatchObject({ decision: 'zone', keep: true })
+    expect(typeof readAnswer(act(stays, 'zone', { do: 'say', text: 'drop it after all' }), { decision: 'zone', ...drop })).toBe('object')
+    const out = act(page, 'zone', { do: 'leave' })
+    expect([out.decisions.map((d) => d.id), out.clashes, Object.keys(out.answers)]).toEqual([['late'], [], ['late']])
+    // The agents that write the contract are told: TICK-2 waited for it, TICK-3 did not.
+    const done = act(out, 'late', { do: 'pick', pick: 'arrived' }, { do: 'accept' }, { do: 'settle' })
+    expect(allSettled(done)).toBe(true)
+    expect(withAnswers('', done, 'TICK-2', 'TICK-1')).toContain('### Left out: Whose midnight')
+    expect(withAnswers('', done, 'TICK-3', 'TICK-1')).not.toContain('Left out')
+    expect(answersMarkdown(done)).toContain('Then nothing closes a draft by the clock.')
+    const back = act(out, 'zone', { do: 'bringBack' })
+    expect([back.decisions.map((d) => d.id), back.leftOut, contractStep(back, 'zone')]).toEqual([['zone', 'late'], [], 'answer'])
+  })
+  it('is read before a gap takes words of their own, and asked back when they mean something else', () => {
+    const at = act(fresh(), 'late', { do: 'pick', pick: 'pressed' })
+    const page = act(at, 'late', { do: 'gap', gap: 'limit', value: 'the whole night' })
+    expect(openAsks(page)[0]).toMatchObject({ about: 'gap', gaps: { limit: 'the whole night' } })
+    expect(contractStep(read(page, { gaps: { limit: { value: 'the whole night' } } }), 'late')).toBe('ready')
+    const asked = read(page, { gaps: { limit: { value: 'Until 6:00', catch: 'A day is over at breakfast.' } } })
+    expect([contractStep(asked, 'late'), asked.answers.late!.gaps.limit]).toEqual(['gap', { value: 'Until 6:00', ok: false, said: 'the whole night', catch: 'A day is over at breakfast.' }])
+    const yes = act(asked, 'late', { do: 'acceptGap', gap: 'limit' }, { do: 'settle' })
+    expect(answersMarkdown(yes)).toContain('**Until 6:00** They accept: A day is over at breakfast.')
+    expect(act(asked, 'late', { do: 'reopenGap', gap: 'limit' }).answers.late!.gaps.limit).toEqual({ value: 'Up to 10 minutes', ok: false })
+    expect(readAnswer(page, { decision: 'late', ask: AT, gaps: {} })).toContain('gaps.limit: needs a value')
+  })
+  it('is read for the small gaps too, and settles by itself when nothing is wrong', () => {
+    const ready = act(fresh(), 'late', { do: 'pick', pick: 'pressed' }, { do: 'gap', gap: 'limit', value: 'Any time' })
+    const page = act(ready, 'late', { do: 'settle', small: { name: 'sentAgo' } })
+    expect(contractStep(page, 'late')).toBe('reading')
+    expect(contractStep(read(page, { gaps: { name: { value: 'sentAgo' } } }), 'late')).toBe('settled')
+    const asked = read(page, { gaps: { name: { value: 'sentAgoMs', catch: '' } } })
+    expect(contractStep(asked, 'late')).toBe('gap')
+    expect(contractStep(act(asked, 'late', { do: 'acceptGap', gap: 'name' }), 'late')).toBe('ready')
+  })
+  it('is changed the way the skill shows it', () => {
+    const md = readFileSync(join(__dirname, '../.claude/skills/jcontract/reference/reading.md'), 'utf8')
+    const blocks = [...md.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => JSON.parse(m[1]!))
+    expect(blocks.length).toBeGreaterThan(3)
+    for (const b of blocks) {
+      const start = b.gaps ? act(act(fresh(), 'late', { do: 'pick', pick: 'pressed' }), 'late', { do: 'gap', gap: 'limit', value: 'the whole night' }) : act(fresh(), 'zone', { do: 'say', text: 'x' })
+      expect(typeof readAnswer(start, { ...b, ask: AT }), JSON.stringify(b).slice(0, 80)).toBe('object')
+    }
   })
 })
 
@@ -162,7 +270,7 @@ describe('what the answers become', () => {
     expect(answersMarkdown(act(fresh(), 'zone', { do: 'pick', pick: 'now' }))).not.toContain('replaces an earlier')
   })
   it('names what the agent chose and nobody looked at', () => {
-    const page = act(fresh(), 'late', { do: 'pick', pick: 'pressed' }, { do: 'gap', gap: 'limit', value: 'Any time' }, { do: 'settle', small: { name: 'pressedAgoMs' } })
+    const page = act(fresh(), 'late', { do: 'pick', pick: 'pressed' }, { do: 'gap', gap: 'limit', value: 'Any time' }, { do: 'settle' })
     expect(agentChoices(page).map((c) => c.value)).toEqual(['pressedAgoMs'])
     expect(answersMarkdown(page)).toContain("**pressedAgoMs** (the agent's choice)")
   })

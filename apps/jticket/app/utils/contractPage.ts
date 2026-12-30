@@ -5,8 +5,10 @@
 //   1. A run reaches a contract (its ticket labelled `contract:decisions`, HITL)
 //      and one session on skill `jcontract` prepares the page: why the contract
 //      is needed, and each decision with its example, answers and endings.
-//   2. The operator walks through it. A prepared answer responds at once; their
-//      own words are read by that session (`askedAt` … ContractReading).
+//   2. The operator walks through it. A prepared answer responds at once. What
+//      they type is read by that session (ContractAsk): an answer, a question
+//      it replies to, or an objection it changes the page for (readAnswer).
+//      It never settles, unsettles or removes a decision: it proposes.
 //   3. The last answer closes the ticket: the answers go onto the contract's
 //      tickets and the run goes on. Then the contract is written and approved.
 //
@@ -134,17 +136,64 @@ export interface ContractAnswer {
   /** The pick is what they meant, its catch included. */
   accepted: boolean
   settled: boolean
-  /** Their words are with the session since then; '' = not waiting. Names the ask, so a late reading of older words is dropped. */
-  askedAt: string
+  /** Their words, with the session now; null = not waiting. */
+  ask: ContractWords | null
   /** What the session said when their words fit no answer. */
   unsure: string
-  gaps: Record<string, { value: string; ok: boolean }>
+  /** Why the session would leave this question out, for them to say yes or no to; '' = it stays. */
+  leave: string
+  /** They said that this question is to be asked: it kept its place, or came back. */
+  keep: boolean
+  gaps: Record<string, ContractGapAnswer>
   note: string
+}
+
+/** Words that wait to be read. */
+export interface ContractWords {
+  /** When they were sent. Names them, so a late reading of older words is dropped. */
+  id: string
+  text: string
+  /** `answer` = to the question; `aside` = beside an answer that stands meanwhile; `gap` = what goes in its gaps. */
+  about: 'answer' | 'aside' | 'gap'
+  /** With `gap`: their value for each. */
+  gaps: Record<string, string>
+  /** With `gap`: they pressed Settle, so it is settled once the values hold. */
+  settle: boolean
+}
+
+export interface ContractGapAnswer {
+  value: string
+  ok: boolean
+  /** Their own words, when the session read them as something else, or found a catch: `value` waits for their yes. */
+  said?: string
+  catch?: string
+}
+
+/** Something they said about a decision, and what the session replied. */
+export interface ContractTalk {
+  id: string
+  decision: string
+  you: string
+  reply: string
+  /** Where the reply stands: a DOC, ADR or TICK key, or a file; '' = nowhere. */
+  source: string
+  /** The decisions it added or rewrote for it. */
+  changed: string[]
+}
+
+/** A decision the operator took off the page, whole, so that it can come back. */
+export interface ContractLeftOut {
+  decision: ContractDecision
+  why: string
+  at: number
 }
 
 export interface ContractPageState extends ContractContent {
   preparedAt: string
   answers: Record<string, ContractAnswer>
+  /** Oldest first. */
+  talk: ContractTalk[]
+  leftOut: ContractLeftOut[]
   /** The clashes they accepted, by id. */
   clashesKept: string[]
   /** Every decision settled, and the answers handed to the contract's tickets; '' = not now. */
@@ -183,7 +232,7 @@ export interface ContractSummary {
 
 export const newSummary = (): ContractSummary => ({ rev: 0, session: null, tries: 0, toldAt: '', reminders: 0, problem: '', preparedAt: '', settled: 0, total: 0, asking: 0, settledAt: '' })
 
-export const newAnswer = (): ContractAnswer => ({ text: '', pick: '', byAgent: false, accepted: false, settled: false, askedAt: '', unsure: '', gaps: {}, note: '' })
+export const newAnswer = (): ContractAnswer => ({ text: '', pick: '', byAgent: false, accepted: false, settled: false, ask: null, unsure: '', leave: '', keep: false, gaps: {}, note: '' })
 
 // ── Reading what a session sends ────────────────────────────────────────────
 
@@ -275,17 +324,11 @@ function cleanPick(raw: unknown, where: string, say: Say): ContractPick {
   return pick
 }
 
-/** What a session sent as the page, cleaned — and everything wrong with it, by place. Nothing is kept while a problem stands. */
-export function readContractContent(raw: unknown): { content: ContractContent; problems: string[] } {
-  const problems: string[] = []
-  const say: Say = (where, what) => problems.push(`${where}: ${what}`)
-  const r = obj(raw)
-  const why = cleanWhy(r.why, say)
-  if (!Array.isArray(r.decisions)) say('decisions', 'is a list ([] when the plan leaves nothing open)')
-  const decisions = list(r.decisions).map((x, i): ContractDecision => {
+function cleanDecisions(raw: unknown, place: string, say: Say): ContractDecision[] {
+  const decisions = list(raw).map((x, i): ContractDecision => {
     const d = obj(x)
     const id = str(d.id)
-    const where = `decisions.${id || i}`
+    const where = `${place}.${id || i}`
     const out: ContractDecision = {
       id,
       group: str(d.group) || 'Decisions',
@@ -307,8 +350,19 @@ export function readContractContent(raw: unknown): { content: ContractContent; p
     if (out.picks.filter((p) => p.recommended).length !== 1) say(where, 'recommends exactly one answer')
     return out
   })
+  if (new Set(decisions.map((d) => d.id)).size !== decisions.length) say(place, 'two decisions share an id')
+  return decisions
+}
+
+/** What a session sent as the page, cleaned — and everything wrong with it, by place. Nothing is kept while a problem stands. */
+export function readContractContent(raw: unknown): { content: ContractContent; problems: string[] } {
+  const problems: string[] = []
+  const say: Say = (where, what) => problems.push(`${where}: ${what}`)
+  const r = obj(raw)
+  const why = cleanWhy(r.why, say)
+  if (!Array.isArray(r.decisions)) say('decisions', 'is a list ([] when the plan leaves nothing open)')
+  const decisions = cleanDecisions(r.decisions, 'decisions', say)
   const byId = new Map(decisions.map((d) => [d.id, d]))
-  if (byId.size !== decisions.length) say('decisions', 'two decisions share an id')
   return { content: { why, decisions, clashes: cleanClashes(r.clashes, byId, say), base: snippets(r.base) }, problems }
 }
 
@@ -327,22 +381,24 @@ function cleanClashes(raw: unknown, byId: ReadonlyMap<string, ContractDecision>,
   })
 }
 
+/** The answer a decision keeps when it is written again: all of it while the question and the answer they took stand as they were. */
+function kept(old: ContractAnswer | undefined, was: ContractDecision | undefined, d: ContractDecision): ContractAnswer {
+  if (!old) return newAnswer()
+  const pick = d.picks.find((p) => p.id === old.pick)
+  const wasPick = was?.picks.find((p) => p.id === old.pick)
+  const same = pick && wasPick && was!.question === d.question && pick.say === wasPick.say && pick.gaps.map((g) => g.id).join() === wasPick.gaps.map((g) => g.id).join()
+  return same ? { ...old, ask: null, leave: '' } : { ...newAnswer(), note: old.note, keep: old.keep }
+}
+
 /** A page just prepared: nothing answered. Answers to a question that stayed as it was are kept. */
 export function newContractPage(content: ContractContent, at: string, before: ContractPageState | null = null): ContractPageState {
-  const answers = Object.fromEntries(content.decisions.map((d) => {
-    const old = before?.answers[d.id]
-    const was = before?.decisions.find((x) => x.id === d.id)
-    const pick = old && d.picks.find((p) => p.id === old.pick)
-    const wasPick = old && was?.picks.find((p) => p.id === old.pick)
-    const same = pick && wasPick && was!.question === d.question && pick.say === wasPick.say && pick.gaps.map((g) => g.id).join() === wasPick.gaps.map((g) => g.id).join()
-    return [d.id, same ? { ...old, askedAt: '' } : { ...newAnswer(), note: old?.note ?? '' }]
-  }))
-  return { ...content, preparedAt: at, answers, clashesKept: [], settledAt: '', handedOver: before?.handedOver ?? {} }
+  const answers = Object.fromEntries(content.decisions.map((d) => [d.id, kept(before?.answers[d.id], before?.decisions.find((x) => x.id === d.id), d)]))
+  return { ...content, preparedAt: at, answers, talk: before?.talk ?? [], leftOut: before?.leftOut ?? [], clashesKept: [], settledAt: '', handedOver: before?.handedOver ?? {} }
 }
 
 // ── What is next ────────────────────────────────────────────────────────────
 
-export type ContractStep = 'answer' | 'reading' | 'closest' | 'check' | 'clash' | 'gap' | 'ready' | 'settled'
+export type ContractStep = 'answer' | 'reading' | 'leave' | 'closest' | 'check' | 'clash' | 'gap' | 'ready' | 'settled'
 
 const decisionOf = (page: ContractContent, id: string) => page.decisions.find((d) => d.id === id)
 export const answerOf = (page: Pick<ContractPageState, 'answers'>, id: string): ContractAnswer => page.answers[id] ?? newAnswer()
@@ -357,12 +413,16 @@ export const clashOn = (page: ContractPageState, id: string): ContractClash | nu
 /** The big gaps, asked one at a time. */
 export const bigGaps = (page: ContractPageState, id: string): ContractGap[] => pickOf(page, id)?.gaps.filter((g) => g.big) ?? []
 export const smallGaps = (page: ContractPageState, id: string): ContractGap[] => pickOf(page, id)?.gaps.filter((g) => !g.big) ?? []
-export const openGap = (page: ContractPageState, id: string): ContractGap | null => bigGaps(page, id).find((g) => !answerOf(page, id).gaps[g.id]?.ok) ?? null
+/** The gap to fill now: a big one, or any whose words came back with something to agree to. */
+export const openGap = (page: ContractPageState, id: string): ContractGap | null => pickOf(page, id)?.gaps.find((g) => { const x = answerOf(page, id).gaps[g.id]; return !x?.ok && (g.big || !!x?.said) }) ?? null
 
 /** The one thing a decision asks for now. The only place that decides it. */
-export function contractStep(page: ContractPageState, id: string): ContractStep {
+export const contractStep = (page: ContractPageState, id: string): ContractStep => (answerOf(page, id).ask ? 'reading' : stepBeside(page, id))
+
+/** …and what it asks for apart from words that wait to be read. */
+export function stepBeside(page: ContractPageState, id: string): ContractStep {
   const a = answerOf(page, id)
-  if (a.askedAt) return 'reading'
+  if (a.leave) return 'leave'
   if (!a.pick) return a.unsure ? 'closest' : 'answer'
   if (!a.accepted) return 'check'
   if (clashOn(page, id)) return 'clash'
@@ -384,6 +444,11 @@ export function nextDecision(page: ContractPageState, id = ''): string | null {
   return [...ids.slice(from), ...ids.slice(0, from)].find((x) => !isDecided(page, x)) ?? null
 }
 export const allSettled = (page: ContractPageState): boolean => page.decisions.every((d) => isDecided(page, d.id))
+/** Something they said beside a contract that is settled: until a reply changes it, it stays settled. */
+export const onlyAsking = (page: ContractPageState): boolean => !!page.settledAt && openAsks(page).length > 0 && page.decisions.every((d) => stepBeside(page, d.id) === 'settled')
+
+/** What was said about a decision, and what was said elsewhere that changed it. Newest last. */
+export const talkOn = (page: ContractPageState, id: string): ContractTalk[] => page.talk.filter((t) => t.decision === id || t.changed.includes(id))
 
 /** The earlier decisions that some answer here goes against, once each: shown before the question is answered. */
 export function conflictsOf(d: ContractDecision): ContractFact[] {
@@ -399,10 +464,19 @@ export const panelFor = (step: ContractStep): ContractPanel => (step === 'answer
 
 export type ContractAct =
   | { do: 'say'; text: string }
+  /** A question or an objection, beside the answer as it stands. */
+  | { do: 'ask'; text: string }
+  /** Take that back. */
+  | { do: 'unsay' }
+  /** Yes or no to leaving the question out. */
+  | { do: 'leave' }
+  | { do: 'stay' }
+  | { do: 'bringBack' }
   | { do: 'pick'; pick: string }
   | { do: 'choose' }
   | { do: 'accept' }
   | { do: 'gap'; gap: string; value: string }
+  | { do: 'acceptGap'; gap: string }
   | { do: 'reopenGap'; gap: string }
   | { do: 'edit' }
   | { do: 'settle'; small?: Record<string, string> }
@@ -411,19 +485,28 @@ export type ContractAct =
 
 const TEXT_MAX = 2000
 
+const words = (id: string, text: string, about: ContractWords['about'], gaps: Record<string, string> = {}): ContractWords => ({ id, text, about, gaps, settle: false })
+/** One of the values the session offered for a gap: nothing to read. */
+const isReady = (g: ContractGap, value: string): boolean => value === g.value || g.alternatives.includes(value)
+
 /** Take an answer: its gaps filled with the session's own choices, none confirmed, and any clash it is part of open again. */
 function take(page: ContractPageState, id: string, pick: ContractPick, more: Partial<ContractAnswer>): ContractPageState {
   const a = answerOf(page, id)
   return {
     ...page,
     clashesKept: page.clashesKept.filter((c) => !page.clashes.some((x) => x.id === c && id in x.when)),
-    answers: { ...page.answers, [id]: { ...a, pick: pick.id, accepted: false, settled: false, askedAt: '', unsure: '', byAgent: false, gaps: Object.fromEntries(pick.gaps.map((g) => [g.id, { value: g.value, ok: false }])), ...more } },
+    answers: { ...page.answers, [id]: { ...a, pick: pick.id, accepted: false, settled: false, ask: null, unsure: '', leave: '', byAgent: false, gaps: Object.fromEntries(pick.gaps.map((g) => [g.id, { value: g.value, ok: false }])), ...more } },
   }
 }
 
 /** One act of the operator's on one decision. A string is why it can't be done. */
 export function actOnPage(page: ContractPageState, id: string, act: ContractAct, at: string): ContractPageState | string {
   const d = decisionOf(page, id)
+  if (act.do === 'bringBack') {
+    const out = page.leftOut.find((x) => x.decision.id === id)
+    if (!out || d) return `${id || '(none named)'} was not left out`
+    return { ...page, leftOut: page.leftOut.filter((x) => x !== out), decisions: page.decisions.toSpliced(out.at, 0, out.decision), answers: { ...page.answers, [id]: { ...newAnswer(), keep: true } } }
+  }
   if (!d) return `there is no decision ${id || '(none named)'} on this page`
   const a = answerOf(page, id)
   const put = (more: Partial<ContractAnswer>): ContractPageState => ({ ...page, answers: { ...page.answers, [id]: { ...a, ...more } } })
@@ -432,8 +515,26 @@ export function actOnPage(page: ContractPageState, id: string, act: ContractAct,
     case 'say': {
       const text = str(act.text).slice(0, TEXT_MAX)
       if (!text) return 'say what you want to happen'
-      return put({ text, pick: '', accepted: false, settled: false, byAgent: false, unsure: '', gaps: {}, askedAt: at })
+      return put({ text, pick: '', accepted: false, settled: false, byAgent: false, unsure: '', leave: '', gaps: {}, ask: words(at, text, 'answer') })
     }
+    case 'ask': {
+      const text = str(act.text).slice(0, TEXT_MAX)
+      if (!text) return 'say what you want to know, or what is wrong'
+      return put({ ask: words(at, text, 'aside') })
+    }
+    case 'unsay':
+      return put({ ask: null })
+    case 'stay':
+      return put({ leave: '', keep: true })
+    case 'leave':
+      if (!a.leave) return 'nobody proposed to leave this question out'
+      return {
+        ...page,
+        decisions: page.decisions.filter((x) => x.id !== id),
+        clashes: page.clashes.filter((c) => !(id in c.when)),
+        answers: Object.fromEntries(Object.entries(page.answers).filter(([k]) => k !== id)),
+        leftOut: [...page.leftOut, { decision: d, why: a.leave, at: page.decisions.indexOf(d) }],
+      }
     case 'pick': {
       const p = d.picks.find((x) => x.id === act.pick)
       if (!p) return `${act.pick || '(none)'} is no answer to ${id}`
@@ -446,25 +547,36 @@ export function actOnPage(page: ContractPageState, id: string, act: ContractAct,
       return pick ? put({ accepted: true }) : 'there is no answer to accept yet'
     case 'gap': {
       const value = str(act.value).slice(0, TEXT_MAX)
-      if (!pick?.gaps.some((g) => g.id === act.gap)) return `${act.gap || '(none)'} is no gap of this answer`
+      const g = pick?.gaps.find((x) => x.id === act.gap)
+      if (!g) return `${act.gap || '(none)'} is no gap of this answer`
       if (!value) return 'the gap needs an answer'
-      return put({ gaps: { ...a.gaps, [act.gap]: { value, ok: true } } })
+      if (isReady(g, value)) return put({ gaps: { ...a.gaps, [g.id]: { value, ok: true } } })
+      return put({ ask: words(at, value, 'gap', { [g.id]: value }) })
     }
-    case 'reopenGap':
+    case 'acceptGap':
       if (!a.gaps[act.gap]) return `${act.gap || '(none)'} is no gap of this answer`
-      return put({ settled: false, gaps: { ...a.gaps, [act.gap]: { ...a.gaps[act.gap]!, ok: false } } })
+      return put({ gaps: { ...a.gaps, [act.gap]: { ...a.gaps[act.gap]!, ok: true } } })
+    case 'reopenGap': {
+      const g = pick?.gaps.find((x) => x.id === act.gap)
+      if (!g) return `${act.gap || '(none)'} is no gap of this answer`
+      return put({ settled: false, gaps: { ...a.gaps, [g.id]: { value: g.value, ok: false } } })
+    }
     case 'edit':
-      return put({ pick: '', accepted: false, settled: false, askedAt: '', unsure: '', byAgent: false, gaps: {} })
+      return put({ pick: '', accepted: false, settled: false, ask: null, unsure: '', leave: '', byAgent: false, gaps: {} })
     case 'settle': {
       const step = contractStep(page, id)
       if (step !== 'ready' && step !== 'settled') return 'this decision is not ready to settle yet'
       const gaps = { ...a.gaps }
+      const own: Record<string, string> = {}
       for (const g of smallGaps(page, id)) {
         const value = str(act.small?.[g.id]).slice(0, TEXT_MAX)
         // Looked at only when they changed it: the rest stays named as the agent's choice.
-        if (value && value !== gaps[g.id]?.value) gaps[g.id] = { value, ok: true }
+        if (!value || value === gaps[g.id]?.value) continue
+        if (isReady(g, value)) gaps[g.id] = { value, ok: true }
+        else own[g.id] = value
       }
-      return put({ settled: true, gaps })
+      if (!Object.keys(own).length) return put({ settled: true, gaps })
+      return put({ gaps, ask: { ...words(at, Object.values(own).join(' · '), 'gap', own), settle: true } })
     }
     case 'keepClash':
       if (!openClashes(page).some((c) => c.id === act.clash)) return 'that clash is not open'
@@ -484,39 +596,118 @@ export interface ContractAsk {
   /** Sent back with the reading. */
   ask: string
   text: string
+  about: ContractWords['about']
+  /** They said that this question is to be asked. */
+  keep: boolean
+  gaps: Record<string, string>
 }
 export const openAsks = (page: ContractPageState | null): ContractAsk[] =>
-  page ? page.decisions.flatMap((d) => (answerOf(page, d.id).askedAt ? [{ decision: d.id, ask: answerOf(page, d.id).askedAt, text: answerOf(page, d.id).text }] : [])) : []
+  page ? page.decisions.flatMap((d) => { const { ask, keep } = answerOf(page, d.id); return ask ? [{ decision: d.id, ask: ask.id, text: ask.text, about: ask.about, keep, gaps: ask.gaps }] : [] }) : []
 
 /**
- * The session's reading of their words: `pick` one of the prepared answers,
- * `own` a new one written from their words, or `unsure`, a sentence that says
- * why neither. A string is what is wrong with it; `late` = those words were
- * replaced meanwhile, and nothing changes.
+ * The session's reading of their words. What they mean as an answer: `pick`
+ * one of the prepared answers, `own` a new one written from their words,
+ * `gaps` what goes in the gaps they filled, or `unsure`, a sentence that says
+ * why none. Beside it, or alone: `reply`, to a question or an objection, and
+ * `change`, what it changes on the page for it (changePage). A string is what
+ * is wrong with it; `late` = those words were replaced meanwhile, and nothing
+ * changes. `tickets` = the build's, by key.
  */
-export function readAnswer(page: ContractPageState, raw: unknown): { page: ContractPageState; late: boolean } | string {
+export function readAnswer(page: ContractPageState, raw: unknown, tickets: ReadonlySet<string> | null = null): { page: ContractPageState; late: boolean } | string {
   const r = obj(raw)
   const id = str(r.decision)
-  const d = decisionOf(page, id)
-  if (!d) return `there is no decision ${id || '(none named)'} on this page`
-  const a = answerOf(page, id)
-  if (!a.askedAt || a.askedAt !== str(r.ask)) return { page, late: true }
-  if (str(r.unsure)) return { page: { ...page, answers: { ...page.answers, [id]: { ...a, askedAt: '', unsure: str(r.unsure) } } }, late: false }
+  if (!decisionOf(page, id)) return `there is no decision ${id || '(none named)'} on this page`
+  const ask = answerOf(page, id).ask
+  if (!ask || ask.id !== str(r.ask)) return { page, late: true }
+  const problems: string[] = []
+  const say: Say = (where, what) => problems.push(`${where}: ${what}`)
+  // Words beside an answer that they can't place are a reply: the answer stands.
+  const unsure = ask.about === 'answer' ? str(r.unsure) : ''
+  const reply = str(r.reply) || (unsure ? '' : str(r.unsure))
+  const put = (p: ContractPageState, more: Partial<ContractAnswer>): ContractPageState => ({ ...p, answers: { ...p.answers, [id]: { ...answerOf(p, id), ...more } } })
+
+  let next = put(page, { ask: null })
+  let changed: string[] = []
+  if (r.change != null) {
+    if (!reply) say('reply', 'says to them what you changed, and why')
+    ;({ page: next, changed } = changePage(next, id, r.change, reply, say, tickets))
+    if (problems.length) return problems.join('; ')
+  }
+  const d = decisionOf(next, id)!
   if (r.own != null) {
-    const problems: string[] = []
-    const say: Say = (where, what) => problems.push(`${where}: ${what}`)
     const own = { ...cleanPick({ ...obj(r.own), id: 'own' }, 'own', say), recommended: false }
     const picks = [...d.picks.filter((p) => p.id !== 'own'), own]
-    const decisions = page.decisions.map((x) => (x.id === id ? { ...x, picks } : x))
+    const decisions = next.decisions.map((x) => (x.id === id ? { ...x, picks } : x))
     // A new answer brings the clashes it is part of; those of an earlier one go with it.
     const added = cleanClashes(r.clashes, new Map(decisions.map((x) => [x.id, x])), say)
     if (problems.length) return problems.join('; ')
-    const kept = page.clashes.filter((c) => c.when[id] !== 'own' && !added.some((x) => x.id === c.id))
-    return { page: take({ ...page, decisions, clashes: [...kept, ...added] }, id, own, {}), late: false }
+    const clashes = [...next.clashes.filter((c) => c.when[id] !== 'own' && !added.some((x) => x.id === c.id)), ...added]
+    next = take({ ...next, decisions, clashes }, id, own, { text: ask.text })
+  } else if (str(r.pick)) {
+    const p = d.picks.find((x) => x.id === str(r.pick))
+    if (!p) return `${str(r.pick)} is no answer to ${id}: ${d.picks.map((x) => x.id).join(', ')}`
+    next = take(next, id, p, { text: ask.text })
+  } else if (r.gaps != null) {
+    if (ask.about !== 'gap') return 'gaps: they filled in no gap'
+    const gaps = { ...answerOf(next, id).gaps }
+    for (const [g, said] of Object.entries(ask.gaps)) {
+      const x = obj(obj(r.gaps)[g])
+      const value = str(x.value)
+      if (!value) say(`gaps.${g}`, 'needs a value: their words as they are, or what they mean')
+      // Their own words, and nothing to say about them: nothing to ask.
+      else gaps[g] = value === said && !str(x.catch) ? { value, ok: true } : { value, ok: false, said, catch: str(x.catch) }
+    }
+    if (problems.length) return problems.join('; ')
+    next = put(next, { gaps })
+    if (ask.settle && stepBeside(next, id) === 'ready') next = put(next, { settled: true })
+  } else if (unsure) {
+    next = put(next, { unsure })
+  } else if (reply) {
+    // It was no answer, so the box is theirs again.
+    if (ask.about === 'answer') next = put(next, { text: '' })
+  } else {
+    return `send ${ask.about === 'gap' ? `gaps (${Object.keys(ask.gaps).join(', ')}), ` : ''}pick (${d.picks.map((x) => x.id).join(', ')}), own, unsure, or a reply`
   }
-  const p = d.picks.find((x) => x.id === str(r.pick))
-  if (!p) return `send pick (${d.picks.map((x) => x.id).join(', ')}), own, or unsure`
-  return { page: take(page, id, p, {}), late: false }
+  if (reply) next = { ...next, talk: [...next.talk, { id: ask.id, decision: id, you: ask.text, reply, source: str(r.source), changed }] }
+  return { page: next, late: false }
+}
+
+/**
+ * What the session changes on the page because of what they said about `id`:
+ * `decisions` written again or new, whole (a new one comes after `id`),
+ * `clashes` that brings, and `drop`, the questions it would leave out — which
+ * the operator says yes or no to. A decision settled elsewhere is not touched.
+ */
+function changePage(page: ContractPageState, id: string, raw: unknown, reply: string, say: Say, tickets: ReadonlySet<string> | null): { page: ContractPageState; changed: string[] } {
+  const c = obj(raw)
+  const sent = cleanDecisions(c.decisions, 'change.decisions', say)
+  const drop = list(c.drop).map(str)
+  if (!sent.length && !drop.length) say('change', 'needs decisions, or drop')
+  const closed = (x: string) => x !== id && !!decisionOf(page, x) && stepBeside(page, x) === 'settled'
+  for (const d of sent) {
+    const where = `change.decisions.${d.id}`
+    if (closed(d.id)) say(where, 'is settled: tell them what to look at again, and they open it')
+    if (page.leftOut.some((x) => x.decision.id === d.id)) say(where, 'was left out by them: a new question needs an id of its own')
+    for (const t of d.tickets) if (tickets && !tickets.has(t)) say(`${where}.tickets`, `${t} is no ticket of this build`)
+  }
+  for (const x of drop) {
+    if (!decisionOf(page, x)) say('change.drop', `there is no decision ${x || '(none named)'} on this page`)
+    else if (closed(x)) say('change.drop', `${x} is settled: tell them what to look at again, and they open it`)
+    else if (x !== id && answerOf(page, x).keep) say('change.drop', `they want ${x} asked: leave it on the page`)
+    else if (page.handedOver[x]) say('change.drop', `agents build from the answer to ${x} already: write the question again instead`)
+    else if (sent.some((d) => d.id === x)) say('change.drop', `${x} is written again in the same change`)
+  }
+  const added = sent.filter((d) => !decisionOf(page, d.id))
+  const decisions = page.decisions.flatMap((x) => [sent.find((d) => d.id === x.id) ?? x, ...(x.id === id ? added : [])])
+  const byId = new Map(decisions.map((d) => [d.id, d]))
+  const brought = cleanClashes(c.clashes, byId, say)
+  for (const k of brought) if (closed(k.open)) say(`clashes.${k.id}`, `${k.open} is settled: open one that is not`)
+  const stands = (k: ContractClash) => Object.entries(k.when).every(([d, p]) => byId.get(d)?.picks.some((q) => q.id === p)) && !brought.some((x) => x.id === k.id)
+  const answers = { ...page.answers }
+  // Words of theirs that still wait on a question written again are read next.
+  for (const d of sent) answers[d.id] = { ...kept(page.answers[d.id], decisionOf(page, d.id), d), ask: page.answers[d.id]?.ask ?? null }
+  for (const x of drop) answers[x] = { ...answerOf(page, x), leave: reply }
+  return { page: { ...page, decisions, answers, clashes: [...page.clashes.filter(stands), ...brought] }, changed: sent.map((d) => d.id) }
 }
 
 // ── The answers, handed on ──────────────────────────────────────────────────
@@ -542,8 +733,8 @@ export const ANSWERS_HEADING = '## Settled by the operator'
 const ANSWERS_END = '<!-- /contract answers -->'
 
 /** The answers as markdown, for the tickets that write the contract. `only` = these decisions. */
-export function answersMarkdown(page: ContractPageState, only: readonly ContractDecision[] = page.decisions): string {
-  return only.map((d) => {
+export function answersMarkdown(page: ContractPageState, only: readonly ContractDecision[] = page.decisions, leftOut: readonly ContractLeftOut[] = only === page.decisions ? page.leftOut : []): string {
+  return [...only.map((d) => {
     const pick = pickOf(page, d.id)
     const a = answerOf(page, d.id)
     if (!pick) return ''
@@ -553,12 +744,12 @@ export function answersMarkdown(page: ContractPageState, only: readonly Contract
       d.question,
       '',
       `**${pick.say}**`,
-      ...pick.gaps.map((g) => `- ${g.question} **${a.gaps[g.id]?.value ?? g.value}**${a.gaps[g.id]?.ok ? '' : " (the agent's choice)"}`),
+      ...pick.gaps.map((g) => `- ${g.question} **${a.gaps[g.id]?.value ?? g.value}**${a.gaps[g.id]?.ok ? '' : " (the agent's choice)"}${a.gaps[g.id]?.catch ? ` They accept: ${a.gaps[g.id]!.catch}` : ''}`),
       ...(pick.conflict ? [`- **This replaces an earlier decision**${pick.conflict.source ? ` (${pick.conflict.source})` : ''}: ${pick.conflict.text} Follow the answer above, not that.`] : []),
       ...note,
       ...pick.code.flatMap((c) => ['', `\`${c.file}\``, '```', c.text, '```']),
     ].join('\n')
-  }).filter(Boolean).join('\n\n')
+  }), ...leftOut.map((x) => `### Left out: ${x.decision.title}\n${x.decision.question}\n\nThe operator took this question off the contract. ${x.why}`)].filter(Boolean).join('\n\n')
 }
 
 /**
@@ -572,12 +763,13 @@ export function withAnswers(description: string, page: ContractPageState, ticket
   const before = (at < 0 ? description : description.slice(0, at)).trimEnd()
   const after = at < 0 || end < at ? '' : description.slice(end + ANSWERS_END.length).trim()
   const named = page.decisions.filter((d) => d.tickets.includes(ticket))
-  if (!page.decisions.length) return description
+  const out = page.leftOut.filter((x) => !named.length || x.decision.tickets.includes(ticket))
+  if (!page.decisions.length && !out.length) return description
   const section = [
     ANSWERS_HEADING,
     `Build exactly this. The sentences decide; the code shows the shape. ${named.length && named.length < page.decisions.length ? `The contract's other answers are the resolution of ${whole}.` : ''}`.trim(),
     '',
-    answersMarkdown(page, named.length ? named : page.decisions),
+    answersMarkdown(page, named.length ? named : page.decisions, out),
     '',
     ANSWERS_END,
   ].join('\n')

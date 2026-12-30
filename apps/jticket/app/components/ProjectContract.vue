@@ -41,9 +41,14 @@ async function go(to: string) {
 
 async function onAct(x: ContractAct) {
   const id = at.value
-  if (!(await act(id, x)) || x.do !== 'settle' || !page.value) return
-  // One that clashes stays: it has something left to say.
-  if (contractStep(page.value, id) === 'settled') await go(nextDecision(page.value, id) ?? 'result')
+  if (!(await act(id, x)) || !page.value) return
+  if (x.do === 'leave') return go(nextDecision(page.value) ?? 'result')
+  // One that clashes, or has words with the agent, stays: it has something left to say.
+  if (x.do === 'settle' && contractStep(page.value, id) === 'settled') await go(nextDecision(page.value, id) ?? 'result')
+}
+
+async function bringBack(id: string) {
+  if (await act(id, { do: 'bringBack' })) await go(id)
 }
 
 const session = computed(() => view.value?.summary?.session ?? null)
@@ -92,7 +97,7 @@ const total = computed(() => view.value?.summary?.total ?? 0)
 
     <div ref="work" class="work">
       <ContractReason v-if="page && at === 'why'" :why="page.why" :decisions="page.decisions.length" :started="started" :done="done" @go="go('')" />
-      <ContractResult v-else-if="at === 'result' || !page" :view="view" :project="project" :busy="busy" @go="go" @approve="approve" @write="write" />
+      <ContractResult v-else-if="at === 'result' || !page" :view="view" :project="project" :busy="busy" @go="go" @approve="approve" @write="write" @bring-back="bringBack" />
       <ContractQuestion v-else :id="at" :key="at" :page="page" :project-id="project.id" :busy="!!busy" :problem="problem" @act="onAct" @go="go" @retry="prepare" />
     </div>
   </div>

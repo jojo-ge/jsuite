@@ -40,9 +40,17 @@ it('a contract, from its page to its approval and a change after it', async () =
 
   // Neither ticket is closed past the page.
   expect([(await finish(decide.key)).status, (await finish(approval.key)).status]).toEqual([409, 409])
+  const reading = async (body: Record<string, unknown>) => {
+    const { asks } = await ok(J, 'GET', `${at}/asks`)
+    return ok(J, 'POST', `${at}/reading`, { decision: asks[0].decision, ask: asks[0].ask, ...body })
+  }
+  await act({ decision: 'zone', do: 'say', text: 'what about summer time?' })
+  await reading({ reply: 'Nobody has decided it: I added a question.', change: { decisions: [{ ...content.decisions[1], id: 'summer', title: 'Summer time' }] } })
+  await act({ decision: 'summer', do: 'say', text: 'we never do this' })
+  await reading({ reply: 'Then the clock of the place decides.', change: { drop: ['summer'] } })
+  expect((await act({ decision: 'summer', do: 'leave' })).page.leftOut).toHaveLength(1)
   await act({ decision: 'zone', do: 'say', text: 'where they started' })
-  const { asks } = await ok(J, 'GET', `${at}/asks`)
-  await ok(J, 'POST', `${at}/reading`, { decision: 'zone', ask: asks[0].ask, pick: 'start' })
+  await reading({ pick: 'start' })
   await act({ decision: 'zone', do: 'accept' })
   await act({ decision: 'zone', do: 'settle' })
   await act({ decision: 'late', do: 'pick', pick: 'arrived' })
