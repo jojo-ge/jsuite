@@ -12,6 +12,7 @@ local Nuxt app, **jTicket**, behind a Caddy edge. OrbStack resolves the
 ```sh
 jsuite start    # jTicket + Caddy edge
 jsuite status | stop | restart | logs [jticket|edge] | open | setup | sandbox | root
+jsuite verify   # jSuite's one gate, from a worktree (--light [spec…]: the light form; --only <step,…>: named steps)
 ```
 
 | URL | What |
@@ -79,7 +80,7 @@ used in this session. A row with no section is complete as it stands.
 | run a research project's tickets; stop the run; why a follow-up wasn't picked up | the research project's **Run research** button (`POST /api/projects/:id/research-run`, no body): every ticket open at that moment on `/jresearch`, 4 at once, a frozen set; `{stop: true}` stops it | Run research |
 | grill a plan's Figure-out tickets one after another; how far the queue has got; stop it | a plan project's **Grill Figure-outs** button (`POST /api/projects/:id/figure-out-run`, no body): its open Figure-outs, one grilling session at a time on `/jplan TICK-n` | Grill Figure-outs |
 | produce a research project's outcome — the summary, PRD, plan or build its outcome instruction asks for | the research project's **Produce outcome** button: a confirmation (`GET /api/projects/:id/outcome`), then `POST … {confirm: true}` dispatches one session that makes what the outcome instruction asks for | Produce outcome |
-| run a whole graph hands-off — each build started when the one before it has shipped; where it stops; a fix that must go into the builds below | the graph page's **Run graph** (`POST /api/graphs/:id/run`): each build started when the one before it has shipped; it stops before a `verify` or `risk` cut | Graph run |
+| run a whole graph hands-off — each build started when the one before it has shipped; where it stops; a fix that must go into the builds below | the graph page's **Run graph** (`POST /api/graphs/:id/run`): first a session asks what the open HITL tickets wait on, then each build started when the one before it has shipped; it stops before a `verify` or `risk` cut, and past an open HITL ticket it goes on unless later AFK work is blocked by it | Graph run |
 | what counts as high risk here, how work is cut into builds — decisions the operator already made | the codebase's **decision register** (Codebase settings; `GET`/`POST /api/projects/:id/register`) — it informs the question, never answers it: risk is always asked | Decision register |
 | cut large work into builds, one per capability, handed research → plan → builds; how projects lead into each other and what each delivered; why a build is its own; **Move on** to the next one | **Graphs** (`/graphs`, one graph at `/graphs/G-n`): research, plan and build nodes joined by edges, each cut between builds with a reason; a briefing before each node, and **Move on** starts nothing | Graphs |
 | turn a finished plan into build tickets and a proposed graph; ready the builds to start | a Plan project's **Ticket plan** tab: **Draft ticket plan** dispatches `jplan-to-jtickets`; the plan reviews itself; **Approve** makes the build projects and readies them | Ticket plan |
@@ -129,7 +130,7 @@ Skills (all in `apps/jticket/.claude/skills`): `to-jticket`,
 `to-jdoc`, `jplan`, `jplan-to-jtickets`, `jimplement`, `jorchestrate`, `jreproduce`, `to-jresearch`, `jresearch`, `jslice-report`, `jrunplan`, `j-explain`,
 `j-chart`, `jdiff-tour`, `jreview-report`, `jreview-triage`,
 `jreview-consensus`, `jarch-review`, `jplan-review`, `jmonitor-setup`,
-`jmonitor-run`, `jintake`, `jpromote`, `jdeploy-inspect`, `jrelease-notes`.
+`jmonitor-run`, `jintake`, `jpromote`, `jdeploy-inspect`, `jrelease-notes`, `jgraph-questions`.
 
 If jTicket isn't responding: `jsuite status`, then `jsuite start` (it refuses
 a port held by a process it didn't launch — kill a stale dev server first).

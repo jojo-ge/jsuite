@@ -135,7 +135,8 @@ export const DISK_READS: readonly DiskRead[] = [
   { file: 'server/database/migrate.ts', roots: [MIGRATIONS], why: 'The migration journal and the SQL file of each entry.' },
   { file: 'server/utils/devErrorSink.ts', roots: [], why: 'Appends to a log under `tmp/`, which git ignores. It reads nothing.' },
   { file: 'test/playwright/global-setup.ts', roots: ['drizzle.config.ts', 'server/database/schema.ts'], why: 'Runs `drizzle-kit push`, which reads its config and the schema.' },
-  { file: 'vitest.config.ts', roots: [], why: 'Builds the repo root for the path aliases and the Nuxt project. It reads nothing itself.' },
+  { file: 'vitest.config.ts', roots: [], why: 'Builds the repo root for the Nuxt project. It reads nothing itself.' },
+  { file: 'vitest.unit.config.ts', roots: [], why: 'Builds the repo root for the path aliases of the `unit` project, which `vitest.config.ts` lists. It reads nothing itself.' },
 ]
 
 export interface ProofOptions {

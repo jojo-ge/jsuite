@@ -1,14 +1,15 @@
 // The human's side of a run that is waiting on them. An auto-mode run never
-// dispatches a HITL ticket — it waits (humanWait, ~/utils/autoLoop.ts) — so
+// dispatches a HITL ticket — it waits on one that holds AFK work (humanWait,
+// ~/utils/autoLoop.ts; the rule is ~/utils/hitlHold.ts) — so
 // the strip (<AutoLoopPanel>) and the Run setup tab both need to say so
 // loudly and offer the way on: launch the ticket into a herdr tab of its own
 // (POST …/auto/hitl — the run's own hand-off), go to the tab once it has one,
 // or unpause a ticket that is only paused. Call it once per component and
 // give each row to a <HitlLaunchButton>.
 import type { MaybeRefOrGetter } from 'vue'
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import type { HerdrTab } from '~/composables/useHerdr'
-import { humanWait } from '~/utils/autoLoop'
+import { projectHumanWait } from '~/utils/autoLoop'
 
 export interface HitlWaitRow {
   ticket: Ticket
@@ -23,14 +24,11 @@ export function useHitlLauncher(project: MaybeRefOrGetter<Project>, tickets: May
   const { herdr, available: herdrUp, refresh: refreshHerdr, workspaceByLabel, focus } = useHerdr()
   // Known to be down — not merely unread yet (herdr's state is fetched on the client, after first paint).
   const herdrDown = computed(() => !!herdr.value && !herdr.value.available)
-  const { refresh, togglePaused } = useTracker()
+  const { refresh, togglePaused, tickets: allTickets } = useTracker()
   // '' | 'all' | a ticket key — shared, so the strip and the tab show one launch as busy.
   const launching = useState<string>('jticket-hitl-launching', () => '')
 
-  const wait = computed(() => {
-    const p = toValue(project)
-    return humanWait(p.auto, toValue(tickets).map((t) => ({ key: t.key, status: t.status, hitl: heldFromAgents(p.mode, t) })))
-  })
+  const wait = computed(() => projectHumanWait(toValue(project), toValue(tickets), allTickets.value))
   const rows = computed<HitlWaitRow[]>(() => {
     const p = toValue(project)
     const byKey = new Map(toValue(tickets).map((t) => [t.key, t]))

@@ -5,7 +5,7 @@
 // Layer order and the templates themselves live in ~/utils/prompts.ts; this
 // composable is what binds them to the defaults fetched from the server, so a
 // caller never has to remember to pass them.
-import type { Project, ProjectMode, Ticket } from '~/composables/useTracker'
+import type { Project, ProjectMode, Ticket } from '~/utils/tracker'
 import type { Codebase } from '~/composables/useCodebase'
 import type { BatchHandoff, CodebasePrompts, PromptKind, PromptOverrides } from '~/utils/prompts'
 

@@ -2,7 +2,7 @@
 // The queue itself is auto mode with `queue: 'figure-out'` set, driven on the server
 // (server/plugins/autoLoop.ts); every change lands in project.auto and
 // reaches the page over /api/stream.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import type { AutoLoop } from '~/utils/autoLoop'
 import { isPlanFigureOut } from '~/utils/decisionDocs'
 import { FIGURE_OUT_RUN_LABEL, figureOutRunPick, type FigureOutRunTicket } from '~/utils/figureOutRun'

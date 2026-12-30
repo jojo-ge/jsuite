@@ -2,7 +2,7 @@
 name: jslice-report
 description: Write a run plan's slice report — a facts-only record of what one slice built and decided, for the next implement step to read — and report back to the auto loop. Dispatched by jTicket's run plan.
 disable-model-invocation: true
-argument-hint: "[PROJ-n step=n from=sha to=sha previous=DOC-m]"
+argument-hint: "[PROJ-n step=n from=sha to=sha previous=DOC-m job=id]"
 ---
 
 # jslice-report
@@ -18,7 +18,8 @@ the loop waits on it.
 
 Arguments: the project key; `step=` the implement step about to start (its
 sessions are your readers); `from=` and `to=` the integration branch
-commits the slice spans; `previous=` the last slice report, if any. The
+commits the slice spans; `previous=` the last slice report, if any; `job=` this
+job's id, which your report echoes (§3). The
 hand-off then names the integration branch, the repo, and last the tickets
 the slice landed and the reviews it ran. If it ends with "This hand-off continues: run
 `jt get /api/handoffs/…`", run that first: it is the rest of the same message.
@@ -128,8 +129,11 @@ least useful bullets.
 The loop waits on this; send it only once the doc exists:
 
 ```bash
-jt post /api/projects/$P/auto/slice-report '{"doc": "DOC-n"}'
+jt post /api/projects/$P/auto/slice-report '{"doc": "DOC-n", "job": "<job= from the hand-off, exactly as given>"}'
 ```
+
+Leave `job` out when the hand-off gave none. A 409 saying your session was
+replaced means another one is writing this report: stop there.
 
 Reply with one line — the doc key and its word count — and stop. Don't ask
 questions; nobody is watching this pane.

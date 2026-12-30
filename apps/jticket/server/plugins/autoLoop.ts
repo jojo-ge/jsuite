@@ -4,6 +4,10 @@
 // builds started one after another: server/utils/graphRun.ts). Server-side on purpose, like jReview's review watcher: the
 // loop runs whether or not a browser is open. All state is on the project in
 // jticket.json, so a restart just picks the loop back up.
+//
+// The same tick keeps the Mac awake while any of those runs is on
+// (server/utils/keepAwake.ts).
+import { createKeepAwake, noteBeat, runIsOn } from '../utils/keepAwake'
 
 const TICK_MS = 5_000
 const CAPTURE_MS = 10 * 60_000
@@ -12,11 +16,14 @@ export default defineNitroPlugin((nitroApp) => {
   // A sandbox runs over a copy of real projects — its engines stay off unless asked for.
   if (!enginesEnabled()) return console.log('[jticket] auto loop off (sandbox / JTICKET_ENGINES=off)')
   let running = false
+  const awake = createKeepAwake()
 
   async function tick() {
+    noteBeat()
     if (running) return
     running = true
     try {
+      awake.sync(runIsOn(loadStore()))
       const ids = loadStore()
         .projects.filter((p) => p.auto?.enabled)
         .map((p) => p.id)
@@ -62,5 +69,6 @@ export default defineNitroPlugin((nitroApp) => {
   nitroApp.hooks.hook('close', () => {
     clearInterval(timer)
     clearInterval(captureTimer)
+    awake.stop()
   })
 })

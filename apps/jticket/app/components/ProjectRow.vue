@@ -10,7 +10,7 @@
 // moves the project one place. Hide parks it under Hidden. An
 // `awaitsMark` row — every ticket finished, nobody marked it done — carries the
 // Mark done button instead: that mark is the only thing left to do about it.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { lastActivity, shortAge } from '~/utils/projectOrder'
 import { readinessText, type ProjectReadiness, type ReadinessState } from '~/utils/projectRuns'
 

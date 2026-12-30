@@ -297,14 +297,20 @@ export function moveOnRefusal(node: { mode: string; proposed: boolean }): string
 
 // ── Lookups ─────────────────────────────────────────────────────────────────
 
+/** Which nodes a graph has and how they join, all that walking or drawing one needs — a stored graph and the API's view of one alike. */
+export interface GraphShape {
+  nodes: ReadonlyArray<Pick<GraphNode, 'id'>>
+  edges: readonly GraphEdge[]
+}
+
 /** The nodes with an edge into `nodeId`, in node order. */
-export function upstreamIds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): string[] {
+export function upstreamIds(graph: GraphShape, nodeId: string): string[] {
   const from = new Set(graph.edges.filter((e) => e.to === nodeId).map((e) => e.from))
   return graph.nodes.filter((n) => from.has(n.id)).map((n) => n.id)
 }
 
 /** The nodes `nodeId` has an edge into, in node order. */
-export function downstreamIds(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): string[] {
+export function downstreamIds(graph: GraphShape, nodeId: string): string[] {
   const to = new Set(graph.edges.filter((e) => e.from === nodeId).map((e) => e.to))
   return graph.nodes.filter((n) => to.has(n.id)).map((n) => n.id)
 }
@@ -460,7 +466,7 @@ export function graphProblems(
 // ── Drawing ─────────────────────────────────────────────────────────────────
 
 /** nodeId → layer: 0 for a node nothing leads into, else one past its furthest upstream. Cycle-safe. */
-export function graphLayers(graph: Pick<Graph, 'nodes' | 'edges'>): Record<string, number> {
+export function graphLayers(graph: GraphShape): Record<string, number> {
   const layer: Record<string, number> = {}
   const visiting = new Set<string>()
   const layerOf = (id: string): number => {
@@ -477,7 +483,7 @@ export function graphLayers(graph: Pick<Graph, 'nodes' | 'edges'>): Record<strin
 }
 
 /** The node ids layer by layer (a row per layer — the drawing's columns), in node order within a layer. */
-export function graphRows(graph: Pick<Graph, 'nodes' | 'edges'>): string[][] {
+export function graphRows(graph: GraphShape): string[][] {
   const layer = graphLayers(graph)
   const rows: string[][] = []
   for (const n of graph.nodes) (rows[layer[n.id] ?? 0] ??= []).push(n.id)
@@ -533,6 +539,8 @@ export interface GraphNodeView extends Omit<GraphNode, 'enteredBriefing'> {
   state: GraphNodeState
   project: { id: string; key: string; title: string; mode: string; url: string; integrationBranch: string } | null
   tickets: { total: number; done: number; inProgress: number }
+  /** Build nodes: the keys of its open HITL tickets, advisory notes left out (openHitlTickets). */
+  hitlOpen?: string[]
   running: boolean
   outcomeDoc: string | null
   /** Build nodes, on the single-graph view: the slice's size (undefined on the list). */
@@ -743,10 +751,13 @@ export interface Briefing {
   base: { stackOn: string | null; branch: string; label: string; options: Array<{ nodeId: string; title: string; projectKey: string | null; branch: string }> } | null
   /**
    * Build nodes with no slot variable, in a codebase that has slots: the slot
-   * Move on proposes (free, else idle), and every slot with who holds it
-   * (moveOnSlot, TICK-1252). null = nothing to propose.
+   * its run would take now (free, else idle; while the graph's own run is on,
+   * the one that run would give it, graphLease.ts), and every slot with who
+   * holds it, to pick one that is kept for this build (moveOnSlot). null = nothing to say about slots.
    */
   slot: MoveOnSlot | null
+  /** Why Move on takes no pick among those slots (runPicksSlot); '' = nothing against it. */
+  slotByRun: string
   flags: BriefingFlag[]
   /** Some GitHub or git fact had no answer yet ('unknown' above) — ask again shortly. */
   incomplete: boolean
@@ -818,6 +829,16 @@ function finalReviewFlags(
 const BAD_VERDICTS: Record<string, string> = { 'request-changes': 'changes needed', 'needs-discussion': 'needs discussion' }
 
 /**
+ * Why no slot can be picked for a build in Move on: while its graph's run is
+ * on, that run gives every build of the graph one of its own slots, whatever
+ * the build's variable says (takeGraphSlot, server/utils/graphLease.ts), so a
+ * pick wouldn't last (TICK-2125). '' = the run doesn't stand in the way: it is
+ * off, or `offer` has no slots to pick from.
+ */
+export const runPicksSlot = (graph: Pick<Graph, 'key' | 'run'>, offer: Pick<MoveOnSlot, 'slots'> | null): string =>
+  graph.run?.enabled && offer?.slots.length ? `${graph.key}'s run is on and gives this build one of its own slots — change those on ${graph.key}'s page (Change).` : ''
+
+/**
  * Assemble the briefing in front of a node from facts already fetched.
  * `facts` holds the facts of every node project it may need (keyed by
  * project id); `stackOn` overrides the node's stored choice (the Move on
@@ -829,7 +850,7 @@ export function assembleBriefing(input: {
   facts: Map<string, ProjectFacts>
   titleOf?: (node: GraphNode) => string
   stackOn?: string | null
-  /** The slot to propose, read on the server (moveOnSlot); kept for build nodes only. */
+  /** What the briefing says about the build's slot, read on the server (moveOnSlot); kept for build nodes only. */
   slot?: MoveOnSlot | null
   at: string
 }): Briefing {
@@ -998,7 +1019,9 @@ export function assembleBriefing(input: {
   if (!node.projectId) info(node.id, `Moving on creates the ${projectTypeLabel(node.mode).toLowerCase()} project.`)
   if (node.enteredAt) info(node.id, `You moved on into this on ${node.enteredAt.slice(0, 10)}.`)
   if (!upstreams.length) info(node.id, 'Nothing comes before this in the graph.')
-  const slot = node.mode === 'standard' ? (input.slot ?? null) : null
+  const offer = node.mode === 'standard' ? (input.slot ?? null) : null
+  const slotByRun = runPicksSlot(graph, offer)
+  const slot = offer?.proposed && !slotByRun ? { ...offer, summary: `${offer.summary} Pick one here only to keep it for this build.` } : offer
   if (slot) info(node.id, slot.summary)
 
   return {
@@ -1008,6 +1031,7 @@ export function assembleBriefing(input: {
     upstreams,
     base,
     slot,
+    slotByRun,
     flags,
     incomplete,
     at: input.at,
@@ -1165,7 +1189,7 @@ const stepLabel = (step: GraphChainStep) => step.map((p) => `${p.type}${p.count 
 export function graphChain(graph: { nodes: Array<Pick<GraphNode, 'id' | 'mode'>>; edges: GraphEdge[] }): GraphChainStep[] {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]))
   const steps: GraphChainStep[] = []
-  for (const row of graphRows(graph as Pick<Graph, 'nodes' | 'edges'>)) {
+  for (const row of graphRows(graph)) {
     const step: GraphChainStep = []
     for (const id of row) {
       const mode = byId.get(id)!.mode
@@ -1186,14 +1210,14 @@ export function graphSummary(
 ): GraphSummary {
   const states = { proposed: 0, waiting: 0, ready: 0, entered: 0, finished: 0 } as Record<GraphNodeState, number>
   for (const n of graph.nodes) states[n.state]++
-  const layer = graphLayers(graph as unknown as Pick<Graph, 'nodes' | 'edges'>)
+  const layer = graphLayers(graph)
   const byFlow = graph.nodes.map((n, i) => ({ n, i })).sort((a, b) => (layer[a.n.id] ?? 0) - (layer[b.n.id] ?? 0) || a.i - b.i).map((x) => x.n)
   const brief = (n: SummaryNode) => ({ nodeId: n.id, title: n.title, state: n.state, projectKey: n.project?.key ?? null })
   const done = graph.nodes.length > 0 && states.finished === graph.nodes.length
   const finished = new Set(graph.nodes.filter((n) => n.state === 'finished').map((n) => n.id))
   let now = byFlow.filter((n) => n.state === 'entered' || n.state === 'ready').map(brief)
   if (!now.length && !done) {
-    now = byFlow.filter((n) => n.state === 'proposed' && upstreamIds(graph as unknown as Pick<Graph, 'nodes' | 'edges'>, n.id).every((u) => finished.has(u))).map(brief)
+    now = byFlow.filter((n) => n.state === 'proposed' && upstreamIds(graph, n.id).every((u) => finished.has(u))).map(brief)
   }
   const chain = graphChain(graph)
   const times = [graph.createdAt, graph.updatedAt, ...graph.nodes.map((n) => n.enteredAt ?? ''), ...activity].filter(Boolean)
@@ -1218,7 +1242,7 @@ export function graphSummary(
  * in grid units — `cols` wide (the layers), `rows` tall (the tallest layer);
  * a node's x/y is the centre of its cell.
  */
-export function graphThumbnail(graph: Pick<Graph, 'nodes' | 'edges'>): {
+export function graphThumbnail(graph: GraphShape): {
   cols: number
   rows: number
   nodes: Array<{ id: string; x: number; y: number }>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Ticket } from '~/composables/useTracker'
+import type { Ticket } from '~/utils/tracker'
 
 const props = defineProps<{
   ticket: Ticket

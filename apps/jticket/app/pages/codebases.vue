@@ -3,7 +3,7 @@
 // in, cheapest first (same ladder as the project form used to offer): a repo
 // you've used before, the native folder picker, or a typed path probed as you
 // stop typing. Selecting also get-or-creates the codebase's TODO project.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 
 useHead({ title: 'Codebases' })
 

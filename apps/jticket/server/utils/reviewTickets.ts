@@ -6,8 +6,8 @@
 //   - the human's "Add N to KEY" for a triage review     → fileTriageFindings
 //   - an agreement review's hand-back (POST /findings)    → fileAgreementFindings
 //   - a consensus review's hand-back (POST /consensus
-//     with `findings`) — a regular pass's, and an
-//     architecture pass's mandatory and advisory ones     → fileConsensusFindings
+//     with `findings`) — a regular pass's, its questions
+//     for the operator, and an architecture pass's mandatory and advisory ones     → fileConsensusFindings
 //   - a Post to PR press                                  → stampPosted
 // A consensus review's out-of-scope follow-ups are filed by its own session,
 // through /api/import.
@@ -15,11 +15,11 @@
 // Explicit imports, no Nitro globals: tests/reviewTickets.test.ts runs these
 // over a plain Store object.
 import {
-  FINDING_ACCEPTANCE,
   FINDING_LABEL,
   FINDING_KINDS,
   POSTED_LABEL,
   PROVED_LABEL,
+  findingAcceptance,
   findingLabels,
   findingRecord,
   findingReviews,
@@ -27,8 +27,10 @@ import {
   findingWhere,
   isFindingTicket,
   planFindingTickets,
+  questionDescription,
   ticketFindingOf,
   type ConsensusFindingKind,
+  type OperatorQuestion,
 } from '../../app/utils/reviewFindings'
 import { raisedByAll, reviewPath, type Finding, type Review } from '../../app/utils/reviewTypes'
 import { PLAN_FINDING_ACCEPTANCE } from '../../app/utils/planReview'
@@ -178,7 +180,7 @@ export function fileTriageFindings(store: Store, project: Project, review: Revie
       {
         title: f.title,
         description: triageTicketDescription(review, f, base),
-        acceptanceCriteria: [FINDING_ACCEPTANCE],
+        acceptanceCriteria: [findingAcceptance(f)],
         labels: findingLabels(f, { recordOnly: false }),
         finding: findingRecord(review.key, f),
       },
@@ -272,7 +274,9 @@ export function fileAgreementFindings(store: Store, project: Project, review: Re
  * back: the facts the matcher reads, plus the ticket text the session wrote
  * (it stands on its own — the implementer reads nothing else). An
  * architecture pass's carry their `kind`: `mandatory` (AFK, the loop fixes it)
- * or `advisory` (HITL, the human's); a regular pass's carry none.
+ * or `advisory` (HITL, the human's); a regular pass's carry none, but a
+ * `question` only the operator can answer (HITL), which comes with its
+ * `question`. `otherFiles` are the files its fix changes besides `file`.
  *
  * A finding with a `proof` lost the vote and a prover proved it: `reviewers`
  * are the slots that raised it, and its ticket carries PROVED_LABEL. It is
@@ -282,13 +286,16 @@ export type ConsensusFinding = Pick<Finding, 'id' | 'title' | 'severity' | 'cate
   description: string
   acceptanceCriteria?: string[]
   kind?: Exclude<ConsensusFindingKind, 'finding'>
+  question?: OperatorQuestion
+  otherFiles?: string[]
   reviewers?: number[]
   proof?: string
 }
 
 /**
  * A consensus finding ticket's labels, tagged with the loop that raised it: a
- * regular pass's is AFK work for the loop (a triage finding's); an
+ * regular pass's is AFK work for the loop (a triage finding's), its question
+ * for the operator HITL `review:question`; an
  * architecture pass's mandatory one AFK `review:architecture`, its advisory
  * one HITL `review:advisory`.
  */
@@ -308,7 +315,11 @@ export interface ConsensusFiling {
   matched: string[]
   /** The advisory findings' tickets (new or matched) — in `byFinding` too, but the human's, never the loop's to fix. */
   advisory: string[]
-  /** The tickets the loop fixes: every finding's (new or matched) but an advisory one's, in the order sent. */
+  /**
+   * The loop's fix tickets: every finding's (new or matched) but an advisory
+   * one's, in the order sent. A question's is among them, so the review that
+   * raised it reads as having a finding open; being HITL, it is never dispatched.
+   */
   forLoop: string[]
 }
 
@@ -316,7 +327,8 @@ type ConsensusReview = Pick<Review, 'key' | 'title'> & { consensus?: { loop?: nu
 
 /**
  * File a consensus review's agreed, in-scope findings on the loop's project:
- * each becomes a ticket — a regular pass's an AFK bug, an architecture pass's
+ * each becomes a ticket — a regular pass's an AFK bug, or a HITL
+ * `review:question` decision for the operator, an architecture pass's
  * an AFK `review:architecture` task (mandatory) or a HITL `review:advisory`
  * one (advisory) — or, when the project already holds an OPEN ticket of the
  * same kind for the same problem (a slice review's finding a later review
@@ -333,7 +345,7 @@ export function fileConsensusFindings(store: Store, project: Project, review: Co
   const projectTickets = store.tickets.filter((t) => t.projectId === project.id)
   const byKey = new Map(projectTickets.map((t) => [t.key, t]))
   const link = new Map<string, string>()
-  for (const kind of ['finding', 'mandatory', 'advisory'] as const) {
+  for (const kind of Object.keys(FINDING_KINDS) as ConsensusFindingKind[]) {
     const these = findings.filter((f) => (f.kind ?? 'finding') === kind)
     if (!these.length) continue
     const plan = planFindingTickets({
@@ -348,6 +360,7 @@ export function fileConsensusFindings(store: Store, project: Project, review: Co
   const created: string[] = []
   const matched: string[] = []
   for (const f of findings) {
+    const description = f.question ? questionDescription(f.question, f.description) : f.description
     const ticket = byKey.get(link.get(f.id) ?? '')
     if (!ticket) {
       const fresh = mintTicket(
@@ -355,11 +368,11 @@ export function fileConsensusFindings(store: Store, project: Project, review: Co
         project,
         {
           title: f.title,
-          description: f.description,
-          acceptanceCriteria: f.acceptanceCriteria?.length ? f.acceptanceCriteria : [FINDING_ACCEPTANCE],
+          description,
+          acceptanceCriteria: f.acceptanceCriteria?.length ? f.acceptanceCriteria : [findingAcceptance(f)],
           labels: consensusFindingLabels(f, loop),
           finding: findingRecord(review.key, f),
-          ...(f.kind ? { type: 'task' as const } : {}),
+          type: FINDING_KINDS[f.kind ?? 'finding'].type,
         },
         ts,
       )
@@ -386,7 +399,7 @@ export function fileConsensusFindings(store: Store, project: Project, review: Co
           `Raised again by the review [${review.title}](${base}${reviewPath(review.key)})${loop ? ` (loop ${loop})` : ''} — **${f.severity}**, ${findingWhere(f)}. ` +
             'This ticket was updated instead of filing a duplicate; how the review put it this time:',
           '',
-          f.description,
+          description,
         ].join('\n'),
         createdAt: ts,
         ...entityOwnership(project.share),

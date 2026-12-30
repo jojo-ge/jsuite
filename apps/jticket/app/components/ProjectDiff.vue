@@ -17,7 +17,7 @@
 // A target can carry a guided tour (GET /api/projects/:id/diff/tour): Build
 // tour dispatches one /jdiff-tour session, and the tour is walked here with
 // the floating tour bar (useTourWalk — keys, resume, `?stop=` links).
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { DiffFile } from '~/utils/diffRows'
 import type { TourStop, TourView } from '~/utils/tour'
 import { diffTargetParams, localPrRefs, parseDiffTarget, sameDiffTarget, type DiffTargetQuery } from '~/utils/diffTarget'

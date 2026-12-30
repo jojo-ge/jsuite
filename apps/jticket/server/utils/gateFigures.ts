@@ -18,7 +18,9 @@ import { loadSessions, type SessionRecord } from './sessions'
 import { findTranscriptPath, readTranscript } from './transcripts'
 import { sessionReport, type SessionReport } from './sessionMetrics'
 import { loadPrices } from './pricing'
-import { DEFAULT_VERIFICATION_RULES, type VerificationRun, type VerificationRule } from './verification'
+import { commandFamilies } from './shellLine'
+import { DEFAULT_VERIFICATION_RULES, type VerificationRun } from './verification'
+import type { VerificationRule } from './verificationRules'
 import { readJournal } from './runJournal'
 import { readLockRuns } from './fleetLocks'
 import { loadStore, newId, nextKey, saveStore, type Store } from './store'
@@ -61,14 +63,15 @@ async function reportOf(row: SessionRecord, rules: VerificationRule[], prices: R
 
 const WHO: Record<string, GateRun['who']> = { implement: 'ticket', research: 'ticket', batch: 'ticket', merge: 'sweep' }
 
-function toGateRun(r: VerificationRun, sessionId: string, row: SessionRecord, who: GateRun['who'], ticketKey: string): GateRun {
+function toGateRun(r: VerificationRun, sessionId: string, row: SessionRecord, who: GateRun['who'], ticketKey: string, required: ReadonlySet<string>): GateRun {
   const endAt = r.wallMs !== null ? new Date(Date.parse(r.at) + r.wallMs).toISOString() : r.at
   return {
-    id: `${sessionId}/${r.toolUseId}`,
+    id: `${sessionId}/${r.toolUseId}${r.call ? `#${r.call.n}` : ''}`,
     sessionId,
     at: r.at,
     endAt,
     wallMs: r.wallMs,
+    ...(r.call ? { call: r.call } : {}),
     gate: r.category as Gate,
     scope: r.scope,
     command: r.command,
@@ -82,6 +85,7 @@ function toGateRun(r: VerificationRun, sessionId: string, row: SessionRecord, wh
     cwd: row.cwd,
     loop: row.loop,
     editsBefore: typeof r.editsBefore === 'number' ? r.editsBefore : null,
+    required: commandFamilies(r.command).some((f) => required.has(f)),
     causes: r.causes ?? [],
   }
 }
@@ -91,6 +95,7 @@ export async function gateRunsFor(store: Pick<Store, 'repos'>, repo: string, fro
   const lead = new Date(Date.parse(from) - LEAD_MS).toISOString()
   const rows = sessions.filter((s) => s.repo === repo && s.dispatchedAt >= lead && s.dispatchedAt <= to)
   const rules = rulesFor(store, repo)
+  const required = new Set((store.repos.find((r) => r.path === repo)?.requiredInAuto ?? []).flatMap(commandFamilies))
   const prices = loadPrices()
   const runs: GateRun[] = []
   let missing = 0
@@ -102,11 +107,11 @@ export async function gateRunsFor(store: Pick<Store, 'repos'>, repo: string, fro
     }
     const own = WHO[row.role] ?? 'other'
     const ticket = row.ticketKey || row.tickets[0] || ''
-    for (const r of report.session.verification.runs) runs.push(toGateRun(r, row.id, row, own, ticket))
+    for (const r of report.session.verification.runs) runs.push(toGateRun(r, row.id, row, own, ticket, required))
     for (const sub of report.subagents) {
       // An orchestrator's subagents carry its tickets; anyone else's are part of its own work.
       const who = row.role === 'orchestrate' ? (sub.ticketKey ? 'ticket' : 'other') : own
-      for (const r of sub.verification.runs) runs.push(toGateRun(r, `${row.id}/${sub.agentId}`, row, who, sub.ticketKey || ticket))
+      for (const r of sub.verification.runs) runs.push(toGateRun(r, `${row.id}/${sub.agentId}`, row, who, sub.ticketKey || ticket, required))
     }
   }
   return { runs: runs.filter((r) => r.at >= from && r.at <= to).sort((a, b) => a.at.localeCompare(b.at)), sessions: rows.length, missing }

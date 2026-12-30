@@ -3,12 +3,14 @@
 // project type is read (projectRun decides, per type, what counts as a run:
 // review projects too, never a monitor or the TODO list), so this reads the
 // scoped projects, not the board's.
-import type { Ticket } from '~/composables/useTracker'
-import { isDraftTicket } from '~/utils/ticketPlan'
+import type { Ticket } from '~/utils/tracker'
+import { isDraftTicket } from '~/utils/ticketDraft'
 import { projectRun, sortRuns, type ProjectRun } from '~/utils/projectRuns'
 
 export function useRuns() {
   const { scopedProjects, scopedTickets, scopedPrs } = useCodebase()
+  // Blockers may sit in any project, of any codebase.
+  const { tickets: allTickets } = useTracker()
 
   // A plan's ticket-plan drafts aren't work yet — they count nowhere until approve moves them.
   const ticketsByProject = computed(() => {
@@ -25,7 +27,7 @@ export function useRuns() {
 
   // The ones standing still for the human first, then the manual order.
   const runs = computed<ProjectRun[]>(() =>
-    sortRuns(scopedProjects.value.flatMap((p) => projectRun(p, ticketsFor(p.id), scopedPrs.value) ?? [])),
+    sortRuns(scopedProjects.value.flatMap((p) => projectRun(p, ticketsFor(p.id), scopedPrs.value, allTickets.value) ?? [])),
   )
   const waitingOnYou = computed(() => runs.value.filter((r) => r.needsYou).length)
 

@@ -24,7 +24,14 @@ POST, as §3 describes, with one more field — its `kind`:
   `review:architecture`, `severity:…`, `category:architecture`,
   `auto-loop:<n>`; no `blockedBy`). The loop implements and merges these
   before the regular reviewers run.
-- Every finding with `**Category:** technical` is **advisory**
+- **A proven bug is mandatory too**, whatever its category: a finding of
+  `medium` severity or higher that describes a wrong outcome, and whose proof
+  is in the report (a command and what it printed, or the lines that take the
+  scenario from its input to that outcome) or in the lines you read yourself
+  in this checkout. Send it with `"kind": "mandatory"` and its own category,
+  and put the proof in its `description`. Filed as advisory, nobody would fix
+  it. A `low` one, or one with no proof, stays advisory.
+- Every other finding with `**Category:** technical` is **advisory**
   (`"kind": "advisory"`, `"category": "technical"`): jTicket files it as a
   HITL `task` the loop leaves alone (labels `hitl`, `jreview`,
   `review:advisory`, `severity:…`, `category:technical`, `auto-loop:<n>`) on
@@ -53,8 +60,8 @@ POST, as §3 describes, with one more field — its `kind`:
 ## 3. The in-scope findings — jTicket files them
 
 You don't file the agreed **in-scope** findings yourself: you hand them back
-in §4's POST, and jTicket files each as an AFK bug ticket on
-`consensus.projectKey` (labels `afk`, `jreview`, `review:finding`,
+in §4's POST, and jTicket files each — but a question for the operator, below — as an AFK
+bug ticket on `consensus.projectKey` (labels `afk`, `jreview`, `review:finding`,
 `severity:…`, `category:…`, `auto-loop:<consensus.loop>`; no `blockedBy`, so
 it lands on the loop's frontier) — **or**, when the project already holds an
 OPEN `review:finding` ticket for the same problem, updates that ticket
@@ -85,13 +92,18 @@ Each finding you hand back:
   "category": "correctness",
   "file": "src/client/retry.ts",
   "line": 42,
+  "otherFiles": ["src/client/errors.ts"],
   "description": "…",
   "ticketKey": "TICK-41"
 }
 ```
 
-`acceptanceCriteria` is optional (default: "The failure scenario described
-above no longer occurs, and a test covers it"). The `description` is the
+`acceptanceCriteria` is optional: leave it out unless the finding needs
+something more specific. jTicket's default depends on the category. For
+`docs` it is "The document no longer says what the failure scenario
+describes, and the codebase's doc checks pass; add no test that pins its
+wording". For any other it is "The failure scenario described above no longer
+occurs, and a test covers it". The `description` is the
 ticket's text — markdown that must stand on its own, the implementer reads
 nothing else:
 
@@ -130,12 +142,60 @@ reviewer saw. So, with the agreed in-scope findings in hand:
 3. **Doc-only and comment-only findings** — a stale doc, a wrong comment, a
    misleading name in prose — become **one** finding together, whatever
    files they sit in: category `docs`, the highest severity among them, the
-   `file` and `line` of the first, and a description listing each one with
-   its own **Where:**.
-4. Findings in different functions of the same file stay separate. The loop
-   orders them for you: a fix ticket whose `file` matches an earlier one's
-   goes out only after that one has merged, so it branches from the new tip.
-   Never set `blockedBy` for that — the loop does the ordering.
+   `file` and `line` of the first, every other file in `otherFiles`, and a
+   description listing each one with its own **Where:**.
+4. Findings in different functions of the same file stay separate, and so do
+   findings on different files whose fixes meet in one. The loop orders them
+   for you: a fix ticket that shares any path with an earlier one goes out
+   only after that one has merged, so it branches from the new tip. It knows a
+   ticket's paths from `file` and `otherFiles` alone. So when a fix has to
+   change other files too — the caller and the callee of one contract, a type
+   and its reader, a rule and the page that states it — list them in
+   `otherFiles`. Never set `blockedBy` for that — the loop does the ordering.
+
+**A bug that an architecture pass left advisory** may have an open
+`review:advisory` ticket. A finding never matches that one: hand the bug back
+as a finding of its own, and say in its `description` that the fix closes
+TICK-n too, so the implementer marks both done.
+
+**A question only the operator can answer is not a fix.** The reviewers agree
+that something is off, but no code, spec or recorded decision says which way
+is right: the change rests on somebody's reading of the ticket, and each
+answer leads to a different change. Hand it back as a question, apart from
+the findings you group:
+
+```json
+{
+  "kind": "question",
+  "title": "Does the task check in to Sentry while its settings are off?",
+  "severity": "low",
+  "category": "spec",
+  "file": "server/tasks/reset.ts",
+  "line": 30,
+  "description": "…",
+  "question": {
+    "ask": "With the settings off, should the task still send its Sentry check-in?",
+    "answers": [
+      { "answer": "Yes, keep the check-in", "changes": "Nothing in the code; the ADR records it as your decision." },
+      { "answer": "No, stay silent", "changes": "The sweep adapter gets a disabled reason, and a spec covers it." }
+    ]
+  }
+}
+```
+
+jTicket files it as a HITL `decision` ticket labelled `review:question`, the
+question and its answers first, and no agent is ever sent to it. It takes two
+answers or more, each with what it changes (400 otherwise). Leave
+`acceptanceCriteria` out. When part of the finding is wrong whatever the
+answer, hand that part back as a finding of its own. Before you ask, read
+what was asked before: an open one is matched like any finding
+(`ticketKey`), and one already answered, in its `resolution`, is not asked
+again.
+
+```sh
+jt ls projectId=<consensus.projectKey> --json \
+  | jq '[.[] | select(.labels | index("review:question")) | {key, title, status, description, resolution}]'
+```
 
 No agreed in-scope findings → nothing to hand back here.
 
@@ -184,6 +244,8 @@ Then file them yourself — write the JSON to a file and post it:
 }
 ```
 
+For a finding of category `docs`, the criterion is §3's `docs` one instead.
+
 ```sh
 jt post /api/import @tickets.json
 ```
@@ -201,7 +263,9 @@ open ticket there adds a comment to it (`jt comment`) instead of a duplicate.
 
 This POST flips the review to *ticketed*, which is what the auto loop waits
 on, so send it last — after the out-of-scope tickets (§3a) exist. A regular pass sends
-its in-scope findings (§3), most severe first; write the JSON to a file:
+its in-scope findings (§3), most severe first; write the JSON to a file with the
+Write tool — never a Bash heredoc, which is refused when its text names a denied
+command:
 
 ```json
 { "findings": [ { "title": "…", "severity": "high", "category": "correctness", "file": "…", "line": 42, "description": "…" } ], "considered": 9, "kept": 2 }
@@ -211,7 +275,8 @@ its in-scope findings (§3), most severe first; write the JSON to a file:
 jt post /api/reviews/<key>/consensus @consensus.json
 ```
 
-The answer's `ticketKeys` are the loop's fix tickets, and `tickets: {created,
+The answer's `ticketKeys` are the loop's fix tickets (a question's is among
+them, but it is the operator's and is never dispatched), and `tickets: {created,
 matched}` says which were filed new and which open tickets were updated.
 
 An architecture pass (§2a) sends every kept finding, mandatory and advisory,
@@ -219,7 +284,7 @@ each with its `kind` — `{"findings": [{"kind": "mandatory", "category":
 "architecture", …}, {"kind": "advisory", "category": "technical", …}],
 "considered": 9, "kept": 1}`; the answer's `tickets.advisory` names the
 advisory ones, which stay out of `ticketKeys`. A regular pass's findings
-carry no `kind` (refused there).
+carry no `kind` but `question` (§3); the others are refused there.
 
 Zero agreed findings is a normal outcome — POST `{"findings": [],
 "considered": <n>, "kept": 0}` so the loop moves on.

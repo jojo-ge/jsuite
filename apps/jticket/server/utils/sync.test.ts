@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { Explainer, DocNotes } from '@jsuite/documents/store'
-import type { Project, Ticket, Doc, TicketComment } from './store'
+import type { Project, ProjectMode, Store, Ticket, Doc, TicketComment } from './store'
+import { setTicketRetroFindings } from './retroBacklog'
 import {
   applySyncSnapshot,
   buildSyncExport,
@@ -26,7 +27,11 @@ function makeProject(over: Partial<Project> = {}): Project {
     mode: 'standard',
     repo: '/home/me/code/thing',
     integrationBranch: 'proj/shared-effort',
+    integrationBase: '',
     starred: true,
+    position: null,
+    hidden: false,
+    prompts: {},
     share: { key: 'AB', side: 'creator', peerName: 'sam' },
     createdAt: AT,
     updatedAt: AT,
@@ -382,7 +387,7 @@ describe('applySyncSnapshot — wholesale replace and deletion by absence', () =
     const t = theirTicket()
     const local = Object.fromEntries(
       Object.entries({ ...t, projectId: 'proj_local' }).sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0)),
-    ) as Ticket
+    ) as unknown as Ticket
     const res = applySyncSnapshot(applyInput({
       tickets: [local],
       snapshot: makeSnapshot({ tickets: [t] }),
@@ -400,6 +405,26 @@ describe('applySyncSnapshot — wholesale replace and deletion by absence', () =
       snapshot: makeSnapshot({ tickets: [t] }),
     }))
     expect(res.summary.tickets).toEqual({ added: [], changed: [], deleted: [] })
+  })
+
+  it('keeps the retro findings a peer ticket is linked to here: they are never on the wire', () => {
+    const t = theirTicket()
+    const linked = { ...t, projectId: 'proj_local', retroFindings: ['RF-1'] }
+    const res = applySyncSnapshot(applyInput({ tickets: [linked], snapshot: makeSnapshot({ tickets: [t] }) }))
+    expect(res.tickets.find((x) => x.id === t.id)?.retroFindings).toEqual(['RF-1'])
+    expect(res.summary.tickets).toEqual({ added: [], changed: [], deleted: [] })
+    expect(buildSyncExport(exportInput({ tickets: [makeTicket({ retroFindings: ['RF-1'] })] })).snapshot.tickets[0]).not.toHaveProperty('retroFindings')
+  })
+
+  it('a peer ticket whose retro finding moved to a ticket of ours is not reported as changed', () => {
+    const t = theirTicket()
+    const linked = { ...t, projectId: 'proj_local', retroFindings: ['RF-1'] }
+    const mine = makeTicket({ id: 'tick_mine', key: 'AB-1', projectId: 'proj_local' })
+    const input = applyInput({ tickets: [linked, mine], snapshot: makeSnapshot({ tickets: [t] }) })
+    const store = { projects: [input.project], tickets: input.tickets, retroFindings: [{ id: 'rf_1', key: 'RF-1' }] } as unknown as Store
+    setTicketRetroFindings(store, mine, ['RF-1'], '2026-12-30T00:00:00.000Z')
+    expect([linked.retroFindings, mine.retroFindings]).toEqual([[], ['RF-1']])
+    expect(applySyncSnapshot(input).summary.tickets).toEqual({ added: [], changed: [], deleted: [] })
   })
 
   it('an unchanged peer ticket is not reported as changed', () => {
@@ -476,7 +501,7 @@ describe('applySyncSnapshot — project metadata', () => {
       snapshot: makeSnapshot({
         side: 'creator',
         // A peer from before the rename still sends plan mode's old name.
-        projectMeta: { title: 'Renamed', description: 'new plan', mode: 'wayfinder' },
+        projectMeta: { title: 'Renamed', description: 'new plan', mode: 'wayfinder' as ProjectMode },
       }),
     }))
     expect(res.project).toMatchObject({

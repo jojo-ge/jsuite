@@ -19,7 +19,8 @@ import { loadSessions, type SessionRecord, type SessionRole } from './sessions'
 import { readSessionTranscript, type TranscriptSession } from './transcripts'
 import { metricsOf, sessionReport, sumCosts, type SessionCost, type SessionMetrics, type SessionReport, type SubagentMetrics, type VerificationSummary } from './sessionMetrics'
 import { loadPrices } from './pricing'
-import { DEFAULT_VERIFICATION_RULES, type VerificationRun, type VerificationRule } from './verification'
+import { DEFAULT_VERIFICATION_RULES, type VerificationRun } from './verification'
+import type { VerificationRule } from './verificationRules'
 import { assertCommandAllowed } from './sandbox'
 
 const pExecFile = promisify(execFile)
@@ -301,7 +302,8 @@ export async function buildAnalytics(store: Store, filter: AnalyticsFilter = {},
 
   const heavy = (runs: VerificationRun[], sessionId: string, ticketKey: string, row: SessionRecord) => {
     for (const r of runs) {
-      if (!(r.scope === 'whole' || (r.wallMs ?? 0) >= 30_000)) continue
+      // Several gates in one call: the call's time decides, not each one's share of it.
+      if (!(r.scope === 'whole' || ((r.call ?? r).wallMs ?? 0) >= 30_000)) continue
       const endAt = r.wallMs != null ? new Date(Date.parse(r.at) + r.wallMs).toISOString() : r.at
       heavyRuns.push({ ...r, endAt, sessionId, ticketKey, projectKey: row.projectKey, repo: row.repo })
     }

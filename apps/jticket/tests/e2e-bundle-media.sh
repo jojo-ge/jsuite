@@ -6,43 +6,17 @@
 # Runs a real jTicket dev server against throwaway JSUITE_DATA_DIR stores —
 # never touches the suite's .data/. Usage: apps/jticket/tests/e2e-bundle-media.sh
 set -euo pipefail
-set -m # background jobs get their own process group, so we can kill the whole server tree
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-PORT=43990
-BASE="http://localhost:$PORT"
 TMP="$(mktemp -d)"
 # 1x1 transparent PNG
 PNG_B64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
-SERVER_PID=''
-
-stop_server() {
-  if [[ -n $SERVER_PID ]]; then
-    kill -- "-$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
-    SERVER_PID=''
-  fi
-}
+# Two gates may run at once on one machine: each talks only to its own server.
+source "$ROOT/apps/jticket/tests/e2e-dev-server.sh"
 trap 'stop_server; rm -rf "$TMP"' EXIT
-
-start_server() { # $1 = data dir
-  JSUITE_DATA_DIR="$1" pnpm --dir "$ROOT/apps/jticket" dev --port "$PORT" >"$TMP/server.log" 2>&1 &
-  SERVER_PID=$!
-  for _ in $(seq 1 120); do
-    curl -sf --max-time 2 "$BASE/api/projects" >/dev/null 2>&1 && return 0
-    sleep 1
-  done
-  echo "FAIL: server did not come up on :$PORT"
-  tail -50 "$TMP/server.log"
-  exit 1
-}
 
 fail() { echo "FAIL: $1"; exit 1; }
 ok() { echo "  ok: $1"; }
-
-if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-  fail "port $PORT already in use"
-fi
 
 # ── Seed store A: a doc with an image block + note attachments ────────────────
 A="$TMP/a"

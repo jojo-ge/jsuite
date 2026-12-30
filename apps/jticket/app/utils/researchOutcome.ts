@@ -24,9 +24,9 @@
 // Client-safe and import-light: the server (server/utils/researchOutcome.ts),
 // the confirmation modal and the Overview tab read it alike. See
 // tests/researchOutcome.test.ts.
-import { byTicketKey as byKey, isTicketFinished } from './autoLoop'
+import { byTicketKey as byKey, isTicketFinished } from './ticketState'
 import type { CopySource } from './planningWork'
-import { isDraftTicket } from './ticketPlan'
+import { isDraftTicket } from './ticketDraft'
 
 /** The outcome session out — what Cancel closes. */
 export interface OutcomeSession {

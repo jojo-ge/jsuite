@@ -31,6 +31,7 @@ import { appDataFile } from '@jsuite/data'
 import { herdrConfigDir, herdrJson, herdrRequest, herdrSessionName, herdrSocketPath, subscribeHerdr, type HerdrPushedEvent } from '@jsuite/herdr'
 import { agentPaneKey, agentStatusSubscriptions, applyAgentList, applyHerdrEvent, emptyMirror, MIRROR_SUBSCRIPTIONS, mirrorAgents, mirrorFromSnapshot, mirrorKnowsAgents, type HerdrMirror } from '../../app/utils/herdrMirror'
 import {
+  agentSession,
   AGENT_VIEWS,
   coerceLinks,
   emptyLinks,
@@ -48,7 +49,7 @@ import {
   type WorkspaceMeta,
 } from '../../app/utils/herdrProjection'
 import { projectRun, type ProjectRun } from '../../app/utils/projectRuns'
-import { isDraftTicket } from '../../app/utils/ticketPlan'
+import { isDraftTicket } from '../../app/utils/ticketDraft'
 import { IN_SANDBOX, JTICKET_BASE } from './sandbox'
 import { loadSessions, SESSIONS_FILE } from './sessions'
 import { loadStore, type Store } from './store'
@@ -98,7 +99,7 @@ export function ledgerMap(): Map<string, LedgerRow> {
   } catch { /* no ledger yet */ }
   if (ledgerCache && ledgerCache.mtimeMs === mtimeMs) return ledgerCache.map
   const map = new Map<string, LedgerRow>()
-  for (const s of mtimeMs ? loadSessions() : []) map.set(s.id, { id: s.id, role: s.role, ticketKey: s.ticketKey, tickets: s.tickets, projectKey: s.projectKey, dispatchedAt: s.dispatchedAt })
+  for (const s of mtimeMs ? loadSessions() : []) map.set(s.id, { id: s.id, role: s.role, ticketKey: s.ticketKey, tickets: s.tickets, projectKey: s.projectKey, dispatchedAt: s.dispatchedAt, agent: s.agent })
   ledgerCache = { mtimeMs, map }
   return map
 }
@@ -166,6 +167,11 @@ export function joinedPanes(): JoinedPane[] {
   const ledger = ledgerMap()
   const links = readLinks()
   return liveMirrors().flatMap((m) => joinMirror(m, ledger, links))
+}
+
+/** The claude session id a ticket's agent runs under in the dispatch session, '' when unknown (agentSession). */
+export function agentSessionId(agent: string, ticketKey: string): string {
+  return agentSession(agent, ticketKey, joinedPanes().filter((p) => p.session === herdrSessionName()), ledgerMap())
 }
 
 /**
@@ -356,7 +362,7 @@ function runsByProject(store: Store): Map<string, ProjectRun> {
   const runs = new Map<string, ProjectRun>()
   for (const p of store.projects) {
     try {
-      const run = projectRun(p as any, (byProject.get(p.id) ?? []) as any, store.prs as any)
+      const run = projectRun(p as any, (byProject.get(p.id) ?? []) as any, store.prs as any, store.tickets as any)
       if (run) runs.set(p.id, run)
     } catch { /* one project's odd state never sinks the rest */ }
   }

@@ -1,7 +1,7 @@
 // The backlog's actions, shared by its page and an item's own page: write one
 // down, reword it, copy it to take it elsewhere, drop it. None of them starts
 // anything; promoting is the `jpromote` skill's. Rules: ~/utils/backlog.ts.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 
 export function useBacklog() {
   const { createProject, updateProject, deleteProject } = useTracker()

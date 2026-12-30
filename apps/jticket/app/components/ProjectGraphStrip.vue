@@ -5,7 +5,7 @@
 // The project can still be run without it: nothing here gates anything.
 // Renders nothing for a project in no graph.
 import { graphUrl, NODE_STATE_LABEL, type GraphNodeState, type GraphNodeView } from '~/utils/graphs'
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 
 const props = defineProps<{ project: Project }>()
 
@@ -17,7 +17,7 @@ interface Neighbour {
   project: { key: string; url: string } | null
 }
 interface Place {
-  graph: { id: string; key: string; name: string; url: string } | null
+  graph: { id: string; key: string; name: string; url: string; runOn: boolean } | null
   node?: GraphNodeView
   upstream?: Neighbour[]
   downstream?: Neighbour[]
@@ -73,7 +73,7 @@ const linkOf = (n: Neighbour) => n.project?.url ?? (graph.value ? graphUrl(graph
     >
       <template #description>
         <p class="mb-2 text-sm">It can still run. Here's what its graph says about the work before it — or <NuxtLink :to="nodeUrl" class="underline">open the full briefing</NuxtLink> to pick its base and leave a note.</p>
-        <GraphBriefing :graph-key="graph.key" :node-id="node.id" compact @entered="refresh()" />
+        <GraphBriefing :graph-key="graph.key" :node-id="node.id" :run-on="graph.runOn" compact @entered="refresh()" />
       </template>
     </UAlert>
   </div>

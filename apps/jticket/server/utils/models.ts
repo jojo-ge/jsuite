@@ -5,7 +5,7 @@ import { PLAN_MODELS, type PlanModel } from '../../app/utils/runPlan'
 /** Auto-loop implementation and fix sessions — the latest Opus. */
 export const IMPLEMENT_MODEL = process.env.JTICKET_IMPLEMENT_MODEL?.trim() || 'claude-opus-5-6'
 
-/** Auto-loop merge sweeps — Sonnet 5.6 at high effort: rebasing, POSTing merges, then the full gate on the merged tip. */
+/** Auto-loop merge sweeps — Sonnet 5.6 at high effort: rebasing, POSTing merges, then the check of the merged tip (up to the full gate). */
 export const MERGE_MODEL = process.env.JTICKET_MERGE_MODEL?.trim() || 'claude-sonnet-5-6'
 export const MERGE_EFFORT = process.env.JTICKET_MERGE_EFFORT?.trim() || 'high'
 
@@ -37,11 +37,15 @@ export function modelIdFor(model: PlanModel): string {
 export const RUNPLAN_MODEL = process.env.JTICKET_RUNPLAN_MODEL?.trim() || 'claude-fable-5-2'
 export const RUNPLAN_EFFORT = process.env.JTICKET_RUNPLAN_EFFORT?.trim() || 'high'
 
+/** The questions before a graph's run — Opus 5.6 at high effort: it judges what words can settle, and recommends an answer to each. */
+export const GRAPH_QUESTIONS_MODEL = process.env.JTICKET_GRAPH_QUESTIONS_MODEL?.trim() || 'claude-opus-5-6'
+export const GRAPH_QUESTIONS_EFFORT = process.env.JTICKET_GRAPH_QUESTIONS_EFFORT?.trim() || 'high'
+
 /** A plan project's Ticket plan button — Fable 5.2 at high effort: it cuts a whole plan into builds, one per capability — judgment all the way down. */
 export const TICKETPLAN_MODEL = process.env.JTICKET_TICKETPLAN_MODEL?.trim() || 'claude-fable-5-2'
 export const TICKETPLAN_EFFORT = process.env.JTICKET_TICKETPLAN_EFFORT?.trim() || 'high'
 
-/** A plan's readying session after Approve — Opus 5.6 at medium effort: it writes an ADR per decision doc and asks the slot question; the git is jTicket's. */
+/** A plan's readying session after Approve — Opus 5.6 at medium effort: it writes an ADR per decision doc and amends the build tickets; the git is jTicket's. */
 export const PLANREADY_MODEL = process.env.JTICKET_PLANREADY_MODEL?.trim() || 'claude-opus-5-6'
 export const PLANREADY_EFFORT = process.env.JTICKET_PLANREADY_EFFORT?.trim() || 'medium'
 

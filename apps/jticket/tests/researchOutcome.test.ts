@@ -1,6 +1,6 @@
 import { createError } from 'h3'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Project as ClientProject, Ticket as ClientTicket } from '../app/composables/useTracker'
+import type { Project as ClientProject, Ticket as ClientTicket } from '../app/utils/tracker'
 import { newAutoLoop } from '../app/utils/autoLoop'
 import { projectRun, runSource } from '../app/utils/projectRuns'
 import { outcomeSessionNote, resolveResearchOutcomePrompt } from '../app/utils/prompts'

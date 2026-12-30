@@ -10,11 +10,12 @@
 // rule, and an engine change can't forget to log.
 //
 // Pure: two states in, events out. See tests/runJournal.test.ts.
-import { SWEEP_LEVEL_LABELS, reviewFixes, type AutoLoop, type AutoOrchestrator, type PlanStepRecord } from './autoLoop'
+import { SWEEP_LEVEL_LABELS, awaitedAgent, awaitedJob, phaseJob, reviewFixes, type AutoLoop, type AutoOrchestrator, type PlanStepRecord } from './autoLoop'
 import { groupRunnerOf, runnerOf, type RunPlan, type Runner, type TicketPrediction } from './runPlan'
 
 export type RunEventKind =
   | 'run-started'
+  /** Why is `detail`; `data.hitl` names the HITL tickets still open, which the run went past (a review's advisory notes left out). */
   | 'run-ended'
   | 'loop-started'
   | 'loop-finished'
@@ -36,14 +37,26 @@ export type RunEventKind =
   | 'ticket-stopped'
   /** The watchdog prompted a stopped session to finish. */
   | 'nudged'
+  /** The watchdog interrupted a working session that had gone silent, and told it to continue. */
+  | 'unstuck'
   /** The watchdog closed the ticket itself. */
   | 'forced'
   | 'orchestrator-dispatched'
   /** A fresh orchestrator took over a slot whose session stalled or died. */
   | 'orchestrator-replaced'
   | 'orchestrator-nudged'
+  /**
+   * The session a merge, review or report phase waited on died with nothing
+   * reported, and the loop dispatched it again by itself (jobStep) — `data.job`
+   * names it, `data.why` how it was seen dead, `data.agent` who it ran as.
+   */
+  | 'job-retried'
   | 'paused'
-  /** A pause cleared (Retry step, or the HITL ticket it waited on closed); `data.ms` = how long it stood. */
+  /**
+   * A pause cleared (Retry step, or the HITL ticket it waited on closed);
+   * `data.ms` = how long it stood. `data.lateReport` = the job whose report
+   * (a review: its verdict) landed after the run had given up on it, and cleared the pause itself.
+   */
   | 'resumed'
   | 'gate-passed'
   /**
@@ -61,6 +74,31 @@ export type RunEventKind =
    * more fixing round, rather than ship with them still todo.
    */
   | 'strays-picked-up'
+  /**
+   * A run plan set tickets aside (auto.aside): each waits behind an open HITL
+   * ticket, or for a finished blocker's PR to land, so the run goes past it — `data.tickets`, also named in `detail`,
+   * and `data.behind`: ticket → what it waits behind ([] = the HITL ticket
+   * itself). A continued run says it again for what it carries over.
+   */
+  | 'tickets-set-aside'
+  /**
+   * A run plan, past its last step, took work up again (auto.takenUp, takeUp):
+   * set-aside tickets their answer freed, or an answered ticket whose PR lands
+   * first — `data.tickets`, also named in `detail` — in a round of their own.
+   * Or any run took in a finished ticket whose PR it lands before a stray that
+   * waits for that code (pickUpStrays).
+   */
+  | 'tickets-taken-up'
+  /**
+   * A run plan's implement step took tickets in (auto.takenIn, outsideBlockers):
+   * open AFK tickets of the project, outside the step, that its tickets waited
+   * behind — added to the step and run there. `data.tickets`, also named in
+   * `detail`, `data.blocks`: ticket → the step's tickets it was taken in for,
+   * and `stepId`. A continued run says it again for what it carries over.
+   * (The other result — a blocker the run can't start — is a `paused` event
+   * with reason `blocked-outside`.)
+   */
+  | 'tickets-taken-in'
   | 'merge-dispatched'
   /** The sweep reported back; `data.unmerged` lists what it couldn't land. */
   | 'merge-reported'
@@ -156,6 +194,8 @@ function stepRecordData(r: PlanStepRecord): Record<string, unknown> {
     tickets: r.tickets,
     fixTickets: r.fixTickets,
     strays: r.strays ?? [],
+    aside: r.aside ?? [],
+    takenIn: r.takenIn ?? [],
     prs: r.prs,
     reviewKey: r.reviewKey,
     archReviewKey: r.archReviewKey ?? null,
@@ -214,7 +254,7 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
       'run-ended',
       {
         detail: after.ended?.reason ?? '',
-        data: { reason: after.ended?.reason ?? '', pausedAs: before!.paused?.reason ?? '', pausedDetail: before!.paused?.detail ?? '', resumable: !!after.resume, phaseAtEnd: journalPhase(before!) },
+        data: { reason: after.ended?.reason ?? '', pausedAs: before!.paused?.reason ?? '', pausedDetail: before!.paused?.detail ?? '', resumable: !!after.resume, phaseAtEnd: journalPhase(before!), hitl: after.ended?.hitl ?? [] },
       },
       before!,
     )
@@ -269,8 +309,10 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   }
   for (const [key, w] of Object.entries(after.watch)) {
     const was = b?.watch[key]
-    if (stamped(was?.stoppedSince, w.stoppedSince)) ev('ticket-stopped', { ticket: key })
-    if (stamped(was?.nudgedAt, w.nudgedAt)) ev('nudged', { ticket: key, data: { stoppedMs: msBetween(w.stoppedSince, w.nudgedAt) } })
+    // Its background task ending restarts the clock of a stop already told.
+    if (stamped(was?.stoppedSince, w.stoppedSince) && !(was?.stoppedSince && was.background)) ev('ticket-stopped', { ticket: key })
+    if (stamped(was?.nudgedAt, w.nudgedAt)) ev('nudged', { ticket: key, data: { stoppedMs: msBetween(w.stoppedSince, w.nudgedAt), checkIns: w.checkIns ?? 0 } })
+    if (stamped(was?.unstuckAt, w.unstuckAt)) ev('unstuck', { ticket: key })
   }
   for (const key of added(b?.forced, after.forced)) ev('forced', { ticket: key })
 
@@ -283,12 +325,23 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
     if (stamped(was?.watch.nudgedAt, o.watch.nudgedAt)) ev('orchestrator-nudged', { orchestrator: i + 1, data: { tickets: o.tickets } })
   })
 
+  // ── The one session a phase waits on, dispatched again. ──
+  const retry = after.jobWatch
+  if (b && retry && stamped(b.jobWatch?.retriedAt, retry.retriedAt)) {
+    const job = awaitedJob(b) ?? ''
+    ev('job-retried', { detail: `${job}: ${retry.why}`, data: { job, why: retry.why, agent: awaitedAgent(b), ...(job === 'review' ? { reviewKey: b.reviewKey } : {}) } })
+  }
+
   // ── Pauses. ──
   const wasPaused = b?.paused ?? null
   if (after.paused && (wasPaused?.reason !== after.paused.reason || wasPaused.detail !== after.paused.detail)) {
     ev('paused', { detail: after.paused.detail, data: { reason: after.paused.reason } })
   }
-  if (wasPaused && !after.paused) ev('resumed', { detail: wasPaused.reason, data: { reason: wasPaused.reason, ms: msBetween(wasPaused.at, at) } })
+  if (b && wasPaused && !after.paused) {
+    // What the stalled job was waited on for came in, and the tick cleared the pause (resumeStalled). Retry step restarts the phase's clock as well, and turning the run off ends the phase.
+    const late = wasPaused.reason === 'phase-stalled' && after.enabled && after.phase === b.phase && after.phaseStartedAt === b.phaseStartedAt ? phaseJob(b.phase) : null
+    ev('resumed', { detail: late ? `${wasPaused.reason} — cleared by the late ${late}` : wasPaused.reason, data: { reason: wasPaused.reason, ms: msBetween(wasPaused.at, at), ...(late ? { lateReport: late } : {}) } })
+  }
   if (b && !b.gatePassed && after.gatePassed) ev('gate-passed', { data: { ms: msBetween(after.phaseStartedAt, at) } })
   // ── Standing still on the human's tickets. ──
   const wasWaiting = b?.hitlWait ?? null
@@ -299,7 +352,7 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   if (!b?.stopRequested && after.stopRequested) ev('stop-requested')
 
   // ── Merges. ──
-  if (stamped(b?.mergeDispatchedAt, after.mergeDispatchedAt)) ev('merge-dispatched', { detail: after.gateSweep ? (after.endSweep ? 'gate sweep — full gate on the tip the run ends on' : 'gate sweep — full gate on the reviewed tip') : after.mergeVerify && after.mergeVerify !== 'full' ? SWEEP_LEVEL_LABELS[after.mergeVerify] : '', data: { prs: after.prs, verify: after.mergeVerify || 'full', ...(after.gateSweep ? { gate: true } : {}) } })
+  if (stamped(b?.mergeDispatchedAt, after.mergeDispatchedAt)) ev('merge-dispatched', { detail: after.gateSweep ? (after.endSweep ? `gate sweep — full gate on the tip the ${after.plan || after.final ? 'run' : 'loop'} ends on` : 'gate sweep — full gate on the reviewed tip') : after.mergeVerify && after.mergeVerify !== 'full' ? SWEEP_LEVEL_LABELS[after.mergeVerify] : '', data: { prs: after.prs, verify: after.mergeVerify || 'full', ...(after.gateSweep ? { gate: true } : {}) } })
   if (stamped(b?.mergeReportedAt, after.mergeReportedAt)) {
     const unmerged = after.mergeReport?.unmerged ?? []
     const verify = after.mergeReport?.verify ?? null
@@ -315,6 +368,14 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   if (stamped(b?.reviewKey, after.reviewKey)) ev('review-requested', { detail: after.reviewKey, data: { reviewKey: after.reviewKey, pass: 'consensus', ...finalTag } })
   const strays = added(b?.strays, after.strays)
   if (strays.length) ev('strays-picked-up', { detail: strays.join(', '), data: { tickets: strays, ...finalTag } })
+  // ── A run plan's work behind a HITL ticket: set aside, and taken up again after its last step. ──
+  const aside = added(Object.keys(b?.aside ?? {}), Object.keys(after.aside ?? {}))
+  if (aside.length) ev('tickets-set-aside', { detail: aside.join(', '), data: { tickets: aside, behind: Object.fromEntries(aside.map((k) => [k, after.aside[k]])) } })
+  // ── A step took in the tickets that blocked it. ──
+  const takenIn = added(Object.keys(b?.takenIn ?? {}), Object.keys(after.takenIn ?? {}))
+  if (takenIn.length) ev('tickets-taken-in', { detail: takenIn.join(', '), data: { tickets: takenIn, blocks: Object.fromEntries(takenIn.map((k) => [k, after.takenIn[k]])) } })
+  const takenUp = added(b?.takenUp, after.takenUp ?? [])
+  if (takenUp.length) ev('tickets-taken-up', { detail: takenUp.join(', '), data: { tickets: takenUp } })
   const archFixes = added(b?.archTickets, after.archTickets)
   if (archFixes.length) ev('fix-tickets-filed', { detail: archFixes.join(', '), data: { tickets: archFixes, reviewKey: after.archReviewKey, pass: 'architecture', ...finalTag } })
   // A stray joining the fix list was filed by a session, not by the review: strays-picked-up names it.

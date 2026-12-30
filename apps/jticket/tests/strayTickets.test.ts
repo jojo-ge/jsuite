@@ -16,6 +16,7 @@ import {
   pickUpStrays,
   planStep,
   strayTickets,
+  straysToLand,
   type AutoLoop,
   type AutoWorld,
   type AutoWorldPr,
@@ -32,7 +33,7 @@ function loop(patch: Partial<AutoLoop> = {}): AutoLoop {
   return { ...newAutoLoop(AT), enabled: true, ...patch }
 }
 function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
-  return { key, status: 'todo', frontier: true, hitl: false, claimed: false, createdAt: iso(-60), ...patch }
+  return { key, status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false, createdAt: iso(-60), ...patch }
 }
 const done = (key: string, patch: Partial<AutoWorldTicket> = {}) => t(key, { status: 'done', frontier: false, ...patch })
 /** Filed while the run went on — a session's follow-up. */
@@ -49,7 +50,7 @@ describe('which tickets are strays', () => {
   const state = loop({ phase: 'fixing', plan: plan(['implement', 'merge', 'review', 'implement']), cursor: 2, tickets: [], fixTickets: ['T-5'], planLog: [] })
 
   it('is an AFK frontier ticket filed since the run started that none of its lists holds', () => {
-    expect(strayTickets(state, { tickets: [done('T-5'), filed('T-8')] })).toEqual(['T-8'])
+    expect(strayTickets(state, { tickets: [done('T-5'), filed('T-8')], prs: [] })).toEqual(['T-8'])
   })
 
   it('is never one filed before the run, HITL, paused, blocked or claimed, or one with no filing time', () => {
@@ -60,20 +61,20 @@ describe('which tickets are strays', () => {
       filed('T-23', { frontier: false }), // blocked, or claimed
       filed('T-24', { createdAt: undefined }),
     ]
-    expect(strayTickets(state, { tickets })).toEqual([])
+    expect(strayTickets(state, { tickets, prs: [] })).toEqual([])
   })
 
   it('is never one the run already holds — its fix list, a plan step, one it dispatched or picked up already', () => {
     const holding = { ...state, fixTickets: ['T-5', 'T-30'], dispatched: { 'T-31': iso(100) }, strays: ['T-32'], plan: { steps: [...state.plan!.steps.slice(0, 3), { ...state.plan!.steps[3]!, tickets: ['T-33'] }] } as RunPlan }
-    expect(strayTickets(holding, { tickets: ['T-30', 'T-31', 'T-32', 'T-33'].map((k) => filed(k)) })).toEqual([])
+    expect(strayTickets(holding, { tickets: ['T-30', 'T-31', 'T-32', 'T-33'].map((k) => filed(k)), prs: [] })).toEqual([])
   })
 
   it('is in key order', () => {
-    expect(strayTickets(state, { tickets: [filed('T-10'), filed('T-9')] })).toEqual(['T-9', 'T-10'])
+    expect(strayTickets(state, { tickets: [filed('T-10'), filed('T-9')], prs: [] })).toEqual(['T-9', 'T-10'])
   })
 
   it('is none for a queue run, whose set is frozen by design', () => {
-    expect(strayTickets({ ...state, queue: 'research' }, { tickets: [filed('T-8')] })).toEqual([])
+    expect(strayTickets({ ...state, queue: 'research' }, { tickets: [filed('T-8')], prs: [] })).toEqual([])
   })
 })
 
@@ -105,6 +106,41 @@ describe('a ticket filed mid-fixing goes out before the run ships (PROJ-73)', ()
   })
 })
 
+describe('a stray whose finished blocker has a PR still to land (TICK-2141)', () => {
+  // A session filed H (T-8, HITL) and R (T-9, behind H); H was answered with code while the same round worked.
+  const fixing = loop({ phase: 'fixing', fixTickets: ['T-5'], dispatched: { 'T-5': iso(100) } })
+  const H = done('T-8', { hitl: true, createdAt: iso(110) })
+  const tickets = [done('T-5'), H, filed('T-9', { blockedBy: ['T-8'] })]
+  const prs = [pr('PR-5', 'T-5'), pr('PR-8', 'T-8')]
+
+  it('is no stray yet: the round takes the blocker in, and its merge lands that PR', () => {
+    const w = world({ tickets, prs })
+    expect(strayTickets(fixing, w)).toEqual([])
+    expect(planStep(fixing, w)).toEqual({ kind: 'pickUpStrays', tickets: [], landing: ['T-8'] })
+    const picked = pickUpStrays(fixing, [], iso(120), ['T-8'])
+    expect(picked).toMatchObject({ fixTickets: ['T-5', 'T-8'], strays: [], takenUp: ['T-8'] })
+    expect(straysToLand(picked, w)).toEqual([])
+    expect(planStep(picked, w)).toEqual({ kind: 'enterMerge', prs: ['PR-5', 'PR-8'] })
+    // Landed: R goes out from the tip that holds it.
+    const landed = world({ tickets, prs: prs.map((p) => ({ ...p, status: 'merged' as const })) })
+    const reported = { ...picked, phase: 'merging-fixes' as const, prs: ['PR-5', 'PR-8'], mergeDispatchedAt: iso(121), mergeReportedAt: iso(122) }
+    expect(planStep(reported, landed)).toEqual({ kind: 'pickUpStrays', tickets: ['T-9'] })
+  })
+
+  it('goes beside the strays that can start', () => {
+    expect(planStep(fixing, world({ tickets: [...tickets, filed('T-10')], prs }))).toEqual({ kind: 'pickUpStrays', tickets: ['T-10'], landing: ['T-8'] })
+  })
+
+  it('the landed ticket is journaled as taken up, and is no finding — unless a review filed it', () => {
+    const picked = pickUpStrays(fixing, [], iso(120), ['T-8'])
+    expect(journalEvents(fixing, picked, iso(120)).map((e) => [e.kind, e.detail])).toEqual([['tickets-taken-up', 'T-8']])
+    expect(finishLoop(picked, iso(130)).history.at(-1)).toMatchObject({ fixTickets: ['T-5'], takenUp: ['T-8'] })
+    // A review's own HITL finding, answered with code after its round's merge went out.
+    const own = loop({ phase: 'merging-fixes', fixTickets: ['T-5', 'T-8'] })
+    expect(finishLoop(pickUpStrays(own, [], iso(120), ['T-8']), iso(130)).history.at(-1)).toMatchObject({ fixTickets: ['T-5', 'T-8'] })
+  })
+})
+
 describe('before a loop or a final review ends', () => {
   it('a plain loop whose review filed nothing goes into fixing for a stray instead of finishing the loop', () => {
     const reviewed = loop({ phase: 'reviewing', phaseStartedAt: iso(110), tickets: ['T-1'], reviewRequestedAt: iso(110), reviewKey: 'r-1', baseSha: 'sha-base' })
@@ -122,7 +158,7 @@ describe('before a loop or a final review ends', () => {
       prs: ['PR-5'],
       mergeDispatchedAt: iso(110),
       mergeReportedAt: iso(115),
-      mergeReport: { unmerged: [], verify: { status: 'green', summary: '', tickets: [], scope: 'full' } },
+      mergeReport: { unmerged: [], verify: { status: 'green', summary: '', tickets: [], failed: [], scope: 'full' } },
     })
     const w = world({ tickets: [done('T-5'), filed('T-8')], prs: [pr('PR-5', 'T-5', 'merged')] })
     expect(planStep(merging, w)).toEqual({ kind: 'pickUpStrays', tickets: ['T-8'] })
@@ -157,7 +193,7 @@ describe('before a run plan ends', () => {
       prs: ['PR-8'],
       mergeDispatchedAt: iso(130),
       mergeReportedAt: iso(140),
-      mergeReport: { unmerged: [], verify: { status: 'green' as const, summary: '', tickets: [], scope: 'full' as const } },
+      mergeReport: { unmerged: [], verify: { status: 'green' as const, summary: '', tickets: [], failed: [], scope: 'full' as const } },
     }
     const after = world({ tickets: [done('T-1'), filed('T-8', { status: 'done', frontier: false })], prs: [pr('PR-8', 'T-8', 'merged')] })
     expect(planStep(sweptAt, after)).toEqual({ kind: 'gateSwept' })
@@ -202,7 +238,7 @@ describe('records keep strays apart from review fixes', () => {
     // The plan's record carries the run's strays — T-9 came from a strays round between steps, in no step.
     expect(planHistoryRecord(after, iso(160))).toMatchObject({ fixTickets: ['T-5'], strays: ['T-8', 'T-9'] })
     // A step's strays stay held by the run: they are never strays again.
-    expect(strayTickets({ ...after, strays: [] }, { tickets: [filed('T-8')] })).toEqual([])
+    expect(strayTickets({ ...after, strays: [] }, { tickets: [filed('T-8')], prs: [] })).toEqual([])
   })
 })
 
@@ -211,7 +247,7 @@ describe('a stray filed while the outcome report is written', () => {
   const w = world({ tickets: [done('T-1'), filed('T-8')] })
 
   it('waits for the report, then is picked up before the run ships', () => {
-    expect(planStep(reporting, w)).toMatchObject({ kind: 'wait' })
+    expect(planStep(reporting, { ...w, now: Date.parse(iso(105)) })).toMatchObject({ kind: 'wait' })
     const reported = { ...reporting, reportedAt: iso(115) }
     expect(planStep(reported, w)).toEqual({ kind: 'pickUpStrays', tickets: ['T-8'] })
     expect(planStep(reported, world({ tickets: [done('T-1')] }))).toEqual({ kind: 'complete' })
@@ -226,7 +262,7 @@ describe('a stray filed while the outcome report is written', () => {
       prs: ['PR-8'],
       mergeDispatchedAt: iso(130),
       mergeReportedAt: iso(140),
-      mergeReport: { unmerged: [], verify: { status: 'green' as const, summary: '', tickets: [], scope: 'full' as const } },
+      mergeReport: { unmerged: [], verify: { status: 'green' as const, summary: '', tickets: [], failed: [], scope: 'full' as const } },
     }
     const after = world({ tickets: [done('T-1'), filed('T-8', { status: 'done', frontier: false })], prs: [pr('PR-8', 'T-8', 'merged')] })
     expect(planStep(merged, after)).toEqual({ kind: 'complete' })

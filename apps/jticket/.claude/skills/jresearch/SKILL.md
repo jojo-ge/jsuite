@@ -179,6 +179,13 @@ hold for what it did find.
 **Dispatched by a research run** (the hand-off says so: "Dispatched by
 PROJ-n's research run"): the run waits on this ticket, so it ends `done`.
 
+- **Decide, record, do not ask.** At a choice nobody settled, take the option
+  you would recommend, at once, and write it with the reason in a comment on
+  the ticket that starts `**Decided during the run:**`. Three kinds are never
+  yours: what is hard to undo; money, accounts and secrets; facts only the
+  operator knows. For those, file a HITL ticket in the project with the
+  question and your recommendation (`"labels": ["hitl", "review:question"]`),
+  say in the findings what is not established without it, and do the rest.
 - If the question can't be fully answered, publish what you found — what is
   established and what is not — record it on the ticket and still mark it done.
 - Done is refused until the findings pass the sources check (§5): run the

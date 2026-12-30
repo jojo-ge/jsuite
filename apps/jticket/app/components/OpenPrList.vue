@@ -15,7 +15,7 @@
 // request yet (made from the create modal): a row's button attaches that PR
 // to the project (POST /api/projects/:id/pr-review) instead of making a new
 // one; a PR another project already reviews still only offers to open that.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import { authorChips, DEFAULT_PR_QUERY, filterByAuthors, PR_PAGE_SIZE, projectsByPr, verdictBadge, type OpenPr } from '~/utils/prList'
 import { prReviewRunState, prReviewVerdict } from '~/utils/prReview'
 

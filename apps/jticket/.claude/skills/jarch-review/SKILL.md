@@ -71,7 +71,10 @@ Each finding gets exactly one category:
 
 - `architecture` — fixing it changes the structure of the change (where
   code lives, what owns what, what an interface is). Mandatory.
-- `technical` — fixing it changes code inside the structure. Advisory.
+- `technical` — fixing it changes code inside the structure. Advisory, but
+  for a bug you proved: at `medium` severity or higher it is fixed in this
+  run like an `architecture` one. So give such a finding its `evidence:` line
+  (what you ran, or the lines from input to outcome), a `medium` one too.
 
 When in doubt it is `technical`. An `architecture` finding states the
 structural rule it breaks (the codebase's, or a named principle) and what

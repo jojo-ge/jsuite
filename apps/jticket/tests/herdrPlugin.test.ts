@@ -1,10 +1,11 @@
-import { execFile, spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 // jTicket's herdr plugin (apps/jticket/herdr-plugin, DOC-92): the manifest herdr
 // links, the scripts that talk to jTicket, and `./jsuite herdr` / setup, which
@@ -126,7 +127,15 @@ describe('the plugin scripts', () => {
   const seen: Seen[] = []
   let replies: Record<string, (s: Seen) => Reply> = {}
   const tmp: string[] = []
+  /** Fires `news` whenever something a wait may be for has happened: the stub took a request in, a started process printed or exited. */
+  const events = new EventEmitter()
+  const children: ChildProcess[] = []
+  /** When a wait gives up: just inside the running test's own limit, so its error is the one reported. */
+  let deadline = 0
 
+  beforeEach(({ task }) => {
+    deadline = Date.now() + task.timeout - 1_000
+  })
   beforeAll(async () => {
     server = createServer((req, res) => {
       let raw = ''
@@ -139,6 +148,7 @@ describe('the plugin scripts', () => {
         res.statusCode = reply.status ?? 200
         res.setHeader('content-type', 'application/json')
         res.end(JSON.stringify(reply.json))
+        events.emit('news')
       })
     })
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
@@ -146,6 +156,7 @@ describe('the plugin scripts', () => {
   })
   afterAll(() => new Promise<void>((r) => server.close(() => r())))
   afterEach(() => {
+    for (const child of children.splice(0)) child.kill()
     seen.splice(0)
     replies = {}
     for (const d of tmp.splice(0)) rmSync(d, { recursive: true, force: true })
@@ -180,12 +191,9 @@ describe('the plugin scripts', () => {
   }
 
   /** Run a bin script to completion (async: the stub answers from this process). */
-  function runScript(script: string, env: Record<string, string>, args: string[] = []) {
-    return new Promise<{ code: number; stderr: string }>((resolve) => {
-      execFile('node', [join(PLUGIN, 'bin', script), ...args], { env, timeout: 15_000 }, (err, _out, stderr) =>
-        resolve({ code: err ? Number((err as any).code ?? 1) : 0, stderr: String(stderr) }),
-      )
-    })
+  async function runScript(script: string, env: Record<string, string>, args: string[] = []) {
+    const p = start([join(PLUGIN, 'bin', script), ...args], env)
+    return { code: await p.exits(), stderr: p.errors() }
   }
 
   it('hello tells jTicket which herdr session restarted', async () => {
@@ -273,17 +281,67 @@ describe('the plugin scripts', () => {
 
   // ── The popups, driven with keys on a pipe ──
 
-  /** Start a popup; resolve `until` waits for the stub to have seen a request. */
-  function popup(script: string, env: Record<string, string>) {
-    const child = spawn('node', [join(PLUGIN, 'bin', script)], { env, stdio: ['pipe', 'pipe', 'pipe'] })
-    let out = ''
-    child.stdout.on('data', (d) => (out += d))
-    const exited = new Promise<number>((r) => child.on('exit', (code) => r(code ?? 1)))
-    async function until(pred: () => boolean) {
-      for (let i = 0; i < 200 && !pred(); i++) await new Promise((r) => setTimeout(r, 25))
-      expect(pred(), `waited for the stub; popup printed:\n${out}`).toBe(true)
+  const popup = (script: string, env: Record<string, string>) => start([join(PLUGIN, 'bin', script)], env)
+
+  /**
+   * Start a node process and wait on what it does: a request reaching the
+   * stub, text on its screen, its exit. Every wait is woken by the event it is
+   * for and bounded by the test's own limit — how long a process takes to
+   * start on a loaded machine is not for a wait to guess.
+   */
+  function start(args: string[], env: Record<string, string>) {
+    const child = spawn('node', args, { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    children.push(child)
+    let stdout = ''
+    let stderr = ''
+    let exit: number | undefined
+    child.stdout.on('data', (d) => {
+      stdout += d
+      events.emit('news')
+    })
+    child.stderr.on('data', (d) => {
+      stderr += d
+      events.emit('news')
+    })
+    // 'close', not 'exit': its output is all in by then.
+    child.on('close', (code) => {
+      exit = code ?? 1
+      events.emit('news')
+    })
+
+    /** Resolve once `look` finds something. Fails naming `what`, with all the process printed: at `until`, or as soon as it has exited without it. */
+    function wait<T>(what: string, look: () => T | undefined, until = deadline) {
+      return new Promise<T>((resolve, reject) => {
+        const settle = (then: () => void) => {
+          clearTimeout(timer)
+          events.off('news', check)
+          then()
+        }
+        const fail = (why: string) => settle(() => reject(new Error(`${why} waiting for ${what}\n── stdout ──\n${stdout}\n── stderr ──\n${stderr}`)))
+        const check = () => {
+          const found = look()
+          if (found !== undefined) settle(() => resolve(found))
+          else if (exit !== undefined) fail(`the process exited (${exit})`)
+        }
+        const timer = setTimeout(() => fail('timed out'), Math.max(0, until - Date.now()))
+        events.on('news', check)
+        check()
+      })
     }
-    return { child, exited, until, output: () => out }
+
+    return {
+      child,
+      output: () => stdout,
+      errors: () => stderr,
+      request: (method: string, path: string, until?: number) => wait(`${method} ${path}`, () => seen.find((s) => s.method === method && s.path === path), until),
+      /**
+       * Wait for the screen to say `text`. A popup drops the keys it gets before
+       * its first reply is in, and the stub sees the request earlier than that:
+       * type only once the loaded screen shows.
+       */
+      shows: (text: string) => wait(`${JSON.stringify(text)} on the screen`, () => stdout.includes(text) || undefined),
+      exits: () => wait('its exit', () => exit),
+    }
   }
 
   const ROWS = [
@@ -296,12 +354,13 @@ describe('the plugin scripts', () => {
     replies['GET /api/herdr/inbox'] = () => ({ json: { rows: ROWS } })
     replies['POST /api/herdr/inbox/act'] = () => ({ json: { ok: true, message: 'Continued' } })
     const p = popup('inbox.mjs', { ...env, JTICKET_PANE: 'w1:p2' })
-    await p.until(() => seen.some((s) => s.path === '/api/herdr/inbox'))
+    await p.request('GET', '/api/herdr/inbox')
+    await p.shows(ROWS[0]!.title)
     p.child.stdin.write('j2') // second row, its 2nd action — it has only one: nothing is sent
     p.child.stdin.write('k\r') // back to the first row, Enter = its first action
-    await p.until(() => seen.some((s) => s.path === '/api/herdr/inbox/act'))
+    await p.request('POST', '/api/herdr/inbox/act')
     p.child.stdin.end('q')
-    expect(await p.exited).toBe(0)
+    expect(await p.exits()).toBe(0)
     const acts = seen.filter((s) => s.path === '/api/herdr/inbox/act')
     expect(acts.map((s) => s.body)).toEqual([{ socket: SOCKET, rowId: 'r1', action: 'continue' }])
     expect(seen.filter((s) => s.path === '/api/herdr/inbox')).toHaveLength(2) // loaded, then refreshed after the action
@@ -313,9 +372,10 @@ describe('the plugin scripts', () => {
     replies['GET /api/herdr/inbox'] = () => ({ json: { rows: ROWS } })
     replies['POST /api/herdr/inbox/act'] = () => ({ json: { ok: true, close: true } })
     const p = popup('inbox.mjs', env)
-    await p.until(() => seen.some((s) => s.path === '/api/herdr/inbox'))
+    await p.request('GET', '/api/herdr/inbox')
+    await p.shows(ROWS[0]!.title)
     p.child.stdin.write('2') // first row's second action: Focus
-    expect(await p.exited).toBe(0)
+    expect(await p.exits()).toBe(0)
     expect(seen.find((s) => s.path === '/api/herdr/inbox/act')!.body.action).toBe('focus')
   })
 
@@ -333,13 +393,14 @@ describe('the plugin scripts', () => {
     replies['GET /api/herdr/track'] = () => ({ json: TRACK })
     replies['POST /api/herdr/track'] = () => ({ json: { ok: true, message: 'PROJ-12 made', project: 'PROJ-12' } })
     const p = popup('track.mjs', { ...env, JTICKET_PANE: 'w1:p2' })
-    await p.until(() => seen.some((s) => s.path === '/api/herdr/track'))
+    await p.request('GET', '/api/herdr/track')
+    await p.shows('Make project')
     expect(seen[0]!.query).toEqual({ socket: SOCKET, pane: 'w1:p2' })
     // Make project → (Plan preselected) → title: append " v2" → scope: the whole workspace.
     p.child.stdin.write('\r\r v2\r\r')
-    await p.until(() => seen.some((s) => s.method === 'POST'))
+    await p.request('POST', '/api/herdr/track')
     p.child.stdin.end('x')
-    expect(await p.exited).toBe(0)
+    expect(await p.exits()).toBe(0)
     expect(seen.find((s) => s.method === 'POST')!.body).toEqual({
       socket: SOCKET, pane: 'w1:p2', as: 'project', mode: 'plan', title: 'Content plan v2', repo: '/code/kraken', scope: 'workspace',
     })
@@ -349,21 +410,37 @@ describe('the plugin scripts', () => {
     const { env } = rig({})
     replies['GET /api/herdr/track'] = () => ({ json: TRACK })
     const attach = popup('track.mjs', { ...env, JTICKET_PANE: 'w1:p2' })
-    await attach.until(() => seen.some((s) => s.path === '/api/herdr/track'))
+    await attach.request('GET', '/api/herdr/track')
+    await attach.shows('Attach to ticket')
     attach.child.stdin.write('j\r1142\r')
-    await attach.until(() => seen.some((s) => s.method === 'POST'))
+    await attach.request('POST', '/api/herdr/track')
     attach.child.stdin.end('x')
-    await attach.exited
+    await attach.exits()
     expect(seen.find((s) => s.method === 'POST')!.body).toEqual({ socket: SOCKET, pane: 'w1:p2', as: 'ticket', ticket: 'TICK-1142' })
 
     seen.splice(0)
     const ignore = popup('track.mjs', { ...env, JTICKET_PANE: 'w1:p2' })
-    await ignore.until(() => seen.some((s) => s.path === '/api/herdr/track'))
+    await ignore.request('GET', '/api/herdr/track')
+    await ignore.shows('Ignore')
     ignore.child.stdin.write('jj\r')
-    await ignore.until(() => seen.some((s) => s.method === 'POST'))
+    await ignore.request('POST', '/api/herdr/track')
     ignore.child.stdin.end('x')
-    await ignore.exited
+    await ignore.exits()
     expect(seen.find((s) => s.method === 'POST')!.body).toEqual({ socket: SOCKET, pane: 'w1:p2', as: 'ignore' })
+  })
+
+  it('a wait that runs out, or outlives its process, names the request and prints what the process said', async () => {
+    const { env } = rig({})
+    const talk = "console.error('a warning'); console.log('on screen');"
+    const silent = start(['-e', `${talk} setInterval(() => {}, 1000)`], env)
+    await silent.shows('on screen')
+    await expect(silent.request('POST', '/api/herdr/track', Date.now() + 100)).rejects.toThrow(
+      /^timed out waiting for POST \/api\/herdr\/track\n── stdout ──\non screen\n\n── stderr ──\na warning\n$/,
+    )
+    const gone = start(['-e', `${talk} process.exitCode = 3`], env)
+    await expect(gone.request('GET', '/api/herdr/inbox')).rejects.toThrow(
+      /^the process exited \(3\) waiting for GET \/api\/herdr\/inbox\n── stdout ──\non screen\n\n── stderr ──\na warning\n$/,
+    )
   })
 
   it('a popup in an unwatched session shows the note, calls nothing and closes on q', async () => {
@@ -371,7 +448,7 @@ describe('the plugin scripts', () => {
     for (const script of ['inbox.mjs', 'track.mjs']) {
       const p = popup(script, env)
       p.child.stdin.end('q')
-      expect(await p.exited).toBe(0)
+      expect(await p.exits()).toBe(0)
       expect(p.output()).toContain("jTicket isn't watching this herdr session")
     }
     expect(seen).toEqual([])

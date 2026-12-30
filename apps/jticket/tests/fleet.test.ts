@@ -22,8 +22,11 @@ import {
   type FleetAction,
   type FleetEnvironment,
 } from '../app/utils/fleet'
+import { slotCandidates, type SlotProject } from '../app/utils/fleetSlots'
+import { slotHandover } from '../app/utils/slotGate'
 import { PROMPT_KIND_META, resolveFleetSetupPrompt } from '../app/utils/prompts'
 import { buildFleetRecord, fleetRecordState, introspectFleet, readContractState } from '../server/utils/fleet'
+import { landedBranches } from '../server/utils/slotReads'
 import { composeLogArgs, followFleetLog, tailFile, type LogBatch } from '../server/utils/fleetLogs'
 
 const env = (over: Record<string, unknown> = {}) => ({ id: 'slot-1', name: 'slot 1', ...over })
@@ -240,6 +243,76 @@ describe("the join to jTicket's records", () => {
     const stale = [{ branch: 'proj/PROJ-2-old', path: '/r/.worktrees/slot-2' }]
     const links = liveLinks(stale, [{ path: '/r/.worktrees/slot-2', branch: 'email-sender' }])
     expect(joinFleet(moved, { ...input, links })[0]).toMatchObject({ project: null, flags: [] })
+  })
+})
+
+// TICK-1853: which slots a run may take, from the state a codebase reports to the choice.
+describe('a slot that is free to take', () => {
+  const BRANCH = 'proj/PROJ-1-build'
+  const slot = (over: Record<string, unknown> = {}, tickets: Array<{ key: string; title: string; status: string; branch: string; projectKey: string }> = []) =>
+    joinFleet(clean([env({ kind: 'slot', dir: '/r/.worktrees/slot-1', branch: BRANCH, dirty: 0, ...over })]) as FleetEnvironment[], {
+      projects: [{ key: 'PROJ-1', title: 'Build', integrationBranch: BRANCH, done: false }],
+      tickets,
+      links: [],
+    })
+  const proj = (over: Partial<SlotProject> = {}): SlotProject => ({ key: 'PROJ-1', done: false, vars: { slot_environment: '1' }, ...over })
+  const choose = (envs: ReturnType<typeof slot>, p: SlotProject, landed: (b: string) => boolean = () => true) => slotCandidates(envs, [p], 'slot_environment', { landed })
+
+  it('is one whose project shipped, though nobody marked it done: the reason is named, and the fleet still shows whose it was', () => {
+    const envs = slot()
+    const choice = choose(envs, proj({ shipped: true }))
+    expect(choice.proposed).toMatchObject({ value: '1', state: 'idle', why: 'idle: PROJ-1 has shipped', holder: 'PROJ-1' })
+    expect(envs[0]!.project).toMatchObject({ key: 'PROJ-1', done: false })
+    expect(choose(envs, proj()).proposed).toBeNull()
+  })
+
+  it('is one whose branch no project owns, once its tip is an ancestor of origin/<default>', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'jt-landed-')))
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: 'pipe' })
+    git('init', '-b', 'master')
+    git('commit', '--allow-empty', '-m', 'one')
+    git('checkout', '-b', 'landed-work')
+    git('commit', '--allow-empty', '-m', 'two')
+    // Landed on origin only: the local default branch is still behind.
+    git('update-ref', 'refs/remotes/origin/master', 'landed-work')
+    git('branch', 'open-work')
+    git('checkout', 'open-work')
+    git('commit', '--allow-empty', '-m', 'three')
+
+    const at = async (branch: string) => {
+      const envs = slot({ branch })
+      return choose(envs, proj({ vars: {} }), await landedBranches(root, envs, 'master'))
+    }
+    expect((await at('landed-work')).proposed).toMatchObject({ value: '1', why: 'idle: landed-work is already in the default branch' })
+    const open = await at('open-work')
+    expect(open.proposed).toBeNull()
+    expect(open.slots[0]).toMatchObject({ state: 'held', block: 'branch' })
+  })
+
+  it('is never one with uncommitted changes, or with a worktree of open work inside it, whatever its project', () => {
+    const sandbox = { children: [env({ id: 's/a', branch: 'scratch' })] }
+    for (const p of [proj({ done: true }), proj({ shipped: true }), proj({ vars: {} })]) {
+      expect(choose(slot({ dirty: 2 }), p).slots[0]).toMatchObject({ state: 'held', dirty: 2 })
+      expect(choose(slot({ dirty: 2 }), p).proposed).toBeNull()
+      expect(choose(slot(sandbox), p).proposed).toBeNull()
+    }
+    expect(choose(slot({ dirty: 2 }), proj({ shipped: true })).slots[0]!.block).toBe('dirty')
+    expect(choose(slot(sandbox), proj({ shipped: true })).slots[0]!.block).toBe('sandboxes')
+    expect(choose(slot({ branch: 'gone', dirty: 1 }), proj({ vars: {} }), () => true).proposed).toBeNull()
+  })
+
+  it('is never one whose project has a run on, shipped before or marked done', () => {
+    for (const p of [proj({ running: true }), proj({ running: true, shipped: true }), proj({ running: true, done: true })]) {
+      expect(choose(slot(), p)).toMatchObject({ proposed: null, slots: [{ state: 'held', block: 'run' }] })
+    }
+  })
+
+  it('is told to the connect session with the reason switching it is safe', () => {
+    expect(slotHandover(slot()[0]!, { done: true, shipped: false })).toContain('PROJ-1, whose branch it holds, is done, so switching it is approved')
+    expect(slotHandover(slot()[0]!, { done: false, shipped: true })).toContain('has shipped and that branch is pushed, so switching it is approved')
+    expect(slotHandover(slot({ branch: 'landed-work' })[0]!, null, true)).toBe('landed-work, the branch it holds, is already in the default branch, so switching it is approved.')
+    const merged = slot({ branch: 'tick/TICK-5-x' }, [{ key: 'TICK-5', title: 'x', status: 'merged', branch: 'tick/TICK-5-x', projectKey: 'PROJ-1' }])
+    expect(slotHandover(merged[0]!, null)).toBe('TICK-5, whose branch it holds, is merged, so switching it is approved.')
   })
 })
 

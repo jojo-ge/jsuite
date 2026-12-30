@@ -1,5 +1,3 @@
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { configDefaults, defineConfig } from 'vitest/config'
 
 // Unit-level tests: fast, in-process — the server's pure logic (server/utils),
@@ -22,11 +20,11 @@ export default defineConfig({
     testTimeout: 20_000,
     hookTimeout: 20_000,
     // Store modules resolve .data through @jsuite/data at import time, so every
-    // test runs against a throwaway data root instead of the real .data/. The
-    // setup file re-scopes it per worker so parallel test files never share a
-    // root (TICK-305); this env value is the fallback for anything reading it
-    // outside a worker.
-    env: { JSUITE_DATA_DIR: join(tmpdir(), 'jticket-vitest-data') },
+    // test runs against a throwaway data root instead of the real .data/: the
+    // global setup makes one per vitest process, so two runs on the machine
+    // never share it (TICK-1855), and the setup file scopes it per worker, so
+    // parallel test files don't either (TICK-305).
+    globalSetup: ['tests/setup/data-root.ts'],
     setupFiles: ['tests/setup/per-worker-data-dir.ts'],
   },
 })

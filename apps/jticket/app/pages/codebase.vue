@@ -26,7 +26,7 @@ const { current, refreshCodebases, label, scopedProjects, saveCodebaseVerifyCeil
 const toast = useToast()
 // The most any check here may run. Saved on pick; a run reads it at every sweep, so a change applies from the next one.
 const ceilingItems: Array<{ value: VerifyCeiling; label: string; hint: string }> = [
-  { value: 'full', label: VERIFY_CEILING_LABELS.full, hint: "A merge step picks full or light; the plan's last merge, a review's fix merge and the jButton's loop run the codebase's whole gate." },
+  { value: 'full', label: VERIFY_CEILING_LABELS.full, hint: "A merge step picks full or light; a review's last fix merge, or one gate sweep when there is none, runs the codebase's whole gate before the run ships." },
   { value: 'light', label: VERIFY_CEILING_LABELS.light, hint: 'Lint, typecheck and the tests of what changed, filtered down — never a whole suite, at any merge, gate sweep or hand-off.' },
 ]
 const savingCeiling = ref(false)

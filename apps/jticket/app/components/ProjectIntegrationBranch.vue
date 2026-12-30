@@ -11,7 +11,7 @@
 //
 // Reads: GET /github for the repo side (slug, links, the suggested name), and
 // GET /integration-branch for the branch measured against its base.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { SlotCandidate } from '~/utils/fleetSlots'
 import { stackCandidates, type SliceSize, type SyncCase, type UpstreamPr } from '~/utils/stacking'
 

@@ -35,7 +35,7 @@ function loop(patch: Partial<AutoLoop> = {}): AutoLoop {
   return { ...newAutoLoop(AT), enabled: true, ...patch }
 }
 function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
-  return { key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch }
+  return { key, status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false, ...patch }
 }
 const done = (key: string) => t(key, { status: 'merged', frontier: false })
 function world(patch: Partial<AutoWorld> = {}): AutoWorld {
@@ -95,7 +95,7 @@ describe('the final review — when a finished build gets one', () => {
     expect(planStep(loop(), world({ tickets, base: null }))).toEqual({ kind: 'enterReport' })
     expect(planStep(loop(), world({ tickets, base: 'sha-tip' }))).toEqual({ kind: 'enterReport' })
     expect(planStep(loop(), world({ tickets, tip: null }))).toEqual({ kind: 'enterReport' })
-    const reviewed = { base: 'sha-base', tip: 'sha-tip', reviewKey: 'R-2', archReviewKey: 'R-1', fixTickets: [], startedAt: AT, endedAt: AT }
+    const reviewed = { base: 'sha-base', tip: 'sha-tip', head: 'sha-tip', reviewKey: 'R-2', archReviewKey: 'R-1', fixTickets: [], startedAt: AT, endedAt: AT }
     expect(planStep(loop({ finalReview: reviewed }), world({ tickets }))).toEqual({ kind: 'enterReport' })
     // The branch moved since: the build is reviewed whole again.
     expect(planStep(loop({ finalReview: reviewed }), world({ tickets, tip: 'sha-newer' }))).toEqual(ENTER)
@@ -115,7 +115,8 @@ describe('the final review — when a finished build gets one', () => {
     expect(finalReviewDue(loop(), { tickets })).toBe(true)
     expect(finalReviewDue(loop({ phase: 'merging-fixes' }), { tickets })).toBe(false)
     expect(finalReviewDue(loop({ enabled: false }), { tickets })).toBe(false)
-    expect(finalReviewDue(loop(), { tickets: [done('T-1'), t('T-2', { hitl: true })] })).toBe(false)
+    expect(finalReviewDue(loop(), { tickets: [done('T-1'), t('T-2', { hitl: true })] })).toBe(true)
+    expect(finalReviewDue(loop(), { tickets: [done('T-1'), t('T-2', { hitl: true }), t('T-3', { frontier: false, blockers: ['T-2'] })] })).toBe(false)
     expect(finalReviewDue(planAtEnd(), { tickets: [done('T-1'), t('T-2', { hitl: true })] })).toBe(true)
     expect(finalReviewDue(planAtEnd({ cursor: 1 }), { tickets })).toBe(false)
   })
@@ -180,11 +181,11 @@ describe('the final review — its phases', () => {
   it('ends at once when the reviewers agree on nothing, and its fix merges run the full gate', () => {
     const asked = final({ phase: 'reviewing', reviewRequestedAt: AT, reviewKey: 'R-2', archReviewKey: 'R-1' })
     expect(planStep(asked, world({ review: reviewed([]) }))).toEqual(END)
-    expect(sweepVerify(final({ phase: 'merging-fixes' }))).toBe('full')
+    expect(sweepVerify(final({ phase: 'merging-fixes' }), { tickets: [] })).toBe('full')
   })
 
   it('a red tip after its fix merge goes back into the fix phase, like any review\'s', () => {
-    const red = final({ phase: 'merging-fixes', fixTickets: ['T-8'], prs: ['PR-2'], mergeDispatchedAt: AT, mergeReportedAt: AT, mergeReport: { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'unit', tickets: ['T-12'] } } })
+    const red = final({ phase: 'merging-fixes', fixTickets: ['T-8'], prs: ['PR-2'], mergeDispatchedAt: AT, mergeReportedAt: AT, mergeReport: { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'unit', tickets: ['T-12'], failed: ['unit'] } } })
     const w = world({ tickets: [done('T-8'), t('T-12')], prs: [{ key: 'PR-2', ticketKey: 'T-8', status: 'merged' }] })
     expect(planStep(red, w)).toEqual({ kind: 'enterFix', tickets: ['T-12'], tip: true })
   })

@@ -10,7 +10,9 @@
 import type { Project } from './store'
 import { findByRef } from './ids'
 import { RETRO_SUMMARY_CAP, cleanRetroFindings, doneBlocker, openAtDone, retroBlocker, type OpenAtDone, type ProjectRetro, type RetroSession } from '../../app/utils/projectDone'
-import { recordSightings, type RecordedSightings } from './retroBacklog'
+import { recordSightings, type RecordedSightings, type SessionStart } from './retroBacklog'
+import { loadSessions } from './sessions'
+import { readSessionDigest } from './harnessCapture'
 
 export interface RetroStart {
   started: boolean
@@ -111,13 +113,31 @@ export function reopenProject(projectRef: string): { project: Project; wasDone: 
 }
 
 /**
+ * When the sessions in the ledger started, read once and only when asked. A
+ * hand-started session tracked into a project is ledgered as it is tracked,
+ * so its start is read off its digest, and unknown without one.
+ */
+function sessionStarts(): SessionStart {
+  let rows: Map<string, ReturnType<typeof loadSessions>[number]> | null = null
+  return (id) => {
+    rows ??= new Map(loadSessions().map((s) => [s.id, s]))
+    const row = rows.get(id)
+    if (!row) return null
+    return row.source === 'adopted' ? (readSessionDigest(id)?.transcript.startedAt ?? '') : row.dispatchedAt
+  }
+}
+
+/**
  * The retro session's report: `{summary?, findings: [...]}` replaces what the
  * project held and clears the running mark. Taken with no retro out too (a
  * cancelled session that finished anyway, a `/retro` run by hand). Each
- * finding is matched into the codebase's retro backlog — another sighting of
- * one an earlier retro reported, or a new entry (server/utils/retroBacklog.ts)
- * — on `store`, which holds `project`. 400 when `findings` isn't a list. Mutates `project`
- * and `store`; the caller saves.
+ * finding is matched into the retro backlog of the codebase that owns its fix
+ * — another sighting of one an earlier retro reported, or a new entry
+ * (server/utils/retroBacklog.ts) — on `store`, which holds `project`; a fixed
+ * entry opens again when the finding names a ledgered session that started
+ * after its ticket finished. 400,
+ * with nothing changed, when `findings` isn't a list or one names an owner
+ * jTicket doesn't know. Mutates `project` and `store`; the caller saves.
  */
 export function recordRetroFindings(
   project: Project,
@@ -128,9 +148,11 @@ export function recordRetroFindings(
     throw createError({ statusCode: 400, statusMessage: 'findings must be a list — [] when the retro found nothing worth changing' })
   }
   const was = project.retro?.running ?? null
-  const { findings, dropped } = cleanRetroFindings(body.findings, () => newId('finding'))
+  const { findings: reported, dropped } = cleanRetroFindings(body.findings, () => newId('finding'))
   const at = now()
-  const backlog = recordSightings(store, project, findings, at)
+  const recorded = recordSightings(store, project, reported, at, sessionStarts())
+  if (!recorded.ok) throw createError({ statusCode: recorded.status, statusMessage: recorded.error })
+  const { findings, backlog } = recorded.value
   const retro: ProjectRetro = {
     running: null,
     reportedAt: at,

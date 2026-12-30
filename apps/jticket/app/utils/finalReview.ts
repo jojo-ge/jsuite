@@ -18,7 +18,8 @@
 // "Reviewed at an older head": the branch tip is no longer the tip the review
 // ended on (its fixes merged) — work landed after it that nobody reviewed whole.
 
-import { byTicketKey, isTicketFinished, TIP_RED_LABEL, type AutoLoop, type FinalReviewRecord } from './autoLoop'
+import { TIP_RED_LABEL, type AutoLoop, type FinalReviewRecord } from './autoLoop'
+import { byTicketKey, isTicketFinished } from './ticketState'
 
 export type FinalReviewVerdict = 'clean' | 'fixed' | 'findings-open'
 

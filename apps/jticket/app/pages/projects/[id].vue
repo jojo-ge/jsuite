@@ -27,9 +27,7 @@ const projectTickets = computed(() =>
 )
 // An auto-mode run that is waiting on this human's HITL tickets marks the
 // browser tab too — the page is usually in the background while a run works.
-const needsHuman = computed(() =>
-  humanWait(project.value?.auto, projectTickets.value.map((t) => ({ key: t.key, status: t.status, hitl: heldFromAgents(project.value?.mode, t) }))),
-)
+const needsHuman = computed(() => projectHumanWait(project.value, projectTickets.value, tickets.value))
 useHead(() => ({
   title: project.value ? `${needsHuman.value ? '✋ ' : ''}${project.value.key} ${project.value.title}` : projectRef.value,
 }))
@@ -444,6 +442,8 @@ async function removeProject() {
         <FigureOutRunStrip v-else-if="project.mode === 'plan'" :project="project" :tickets="projectTickets" :all-tickets="tickets" />
         <!-- Auto mode's loop — phase, what it's waiting on, the stop button -->
         <AutoLoopPanel v-else :project="project" :tickets="projectTickets" />
+        <!-- A build pushed with HITL tickets open: each one, still to walk -->
+        <StillToWalk :project="project" :tickets="projectTickets" />
 
         <!-- Pending pull approvals — the serving side's per-pull human gate -->
         <SyncPullRequests :project-id="project.id" class="mb-6" />

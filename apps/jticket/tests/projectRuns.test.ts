@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { LocalPr, Project, Ticket } from '../app/composables/useTracker'
+import type { LocalPr, Project, Ticket } from '../app/utils/tracker'
 import { newAutoLoop, type AutoLoop } from '../app/utils/autoLoop'
 import { newPlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 import { elapsed, projectReadiness, projectRun, readinessText, runSource, sortRuns } from '../app/utils/projectRuns'
@@ -91,8 +91,12 @@ describe('projectRun — what counts as running', () => {
     const build = { agent: 'runplan', paneId: 'p', startedAt: AT }
     expect(projectRun(project({ runPlanBuild: build }), [], [])).toMatchObject({ kind: 'job', kindLabel: 'Building run plan', since: AT })
     expect(projectRun(project({ ticketPlanBuild: build }), [], [])).toMatchObject({ kind: 'job', kindLabel: 'Drafting ticket plan' })
-    const ready = { startedAt: AT, finishedAt: null, session: { agent: 'ready', paneId: 'p', startedAt: AT }, cuttingSince: null, sessionWhy: '', builds: [], adrs: [], summary: '' }
+    const ready = { startedAt: AT, finishedAt: null, session: { agent: 'ready', paneId: 'p', startedAt: AT }, cuttingSince: null, sessionWhy: '', builds: [], adrs: [], sources: [], amended: [], summary: '' }
     expect(projectRun(project({ ticketPlanReady: ready }), [], [])).toMatchObject({ kind: 'job', kindLabel: 'Readying builds', since: AT })
+    // It asks nothing: a build takes its slot when its run starts (TICK-2122).
+    const doing = projectRun(project({ ticketPlanReady: ready }), [], [])!.doing
+    expect(doing).toContain('amending the build tickets')
+    expect(doing).not.toMatch(/slot|asks/)
     expect(projectRun(project({ ticketPlanReady: { ...ready, session: null, finishedAt: AT } }), [], [])).toBeNull()
     const retro = { running: { agent: 'retro', paneId: 'p', sessionId: 's', startedAt: AT }, reportedAt: null, sessionId: '', summary: '', findings: [] }
     expect(projectRun(project({ doneAt: AT, retro }), [ticket('T-1', { status: 'done' })], [])).toMatchObject({ kind: 'job', kindLabel: 'Retro' })
@@ -193,6 +197,8 @@ describe('projectRun — the jButton loop', () => {
     ticket('T-3'),
     ticket('T-4', { status: 'done' }),
     ticket('T-5', { labels: ['hitl'] }),
+    // What makes the run wait for T-5: AFK work behind it.
+    ticket('T-6', { blockedBy: ['t-5'] }),
   ]
   const implementing = auto({
     loop: 3,
@@ -208,6 +214,9 @@ describe('projectRun — the jButton loop', () => {
     expect(run).toMatchObject({ kind: 'loop', kindLabel: 'jButton', where: 'Loop 3', phaseLabel: 'Implementing', since: '2026-11-27T21:40:00.000Z' })
     expect(run.inFlight.map((f) => [f.ticket.key, f.state])).toEqual([['T-1', 'working'], ['T-2', 'stopped']])
     expect(run.inFlight[1]!.stoppedSince).toBe('2026-11-27T21:55:00.000Z')
+    // One waiting on its own background task says so: it isn't checked in with.
+    const waiting = { ...implementing, watch: { 'T-2': { ...implementing.watch['T-2']!, background: true } } }
+    expect([run, projectRun(project({ auto: waiting }), tickets, [])!].map((r) => r.inFlight[1]!.background)).toEqual([undefined, true])
     expect(run.queued.map((q) => q.ticket.key)).toEqual(['T-3'])
     expect(run.waiting.map((w) => w.ticket.key)).toEqual(['T-5'])
     expect(run.doing).toBe('2 running, 1 queued, 1 waiting on you of 5 tickets.')
@@ -241,7 +250,7 @@ describe('projectRun — the jButton loop', () => {
   })
 
   it('stands still once only HITL tickets are left in the phase', () => {
-    const left = tickets.map((t) => (t.labels.includes('hitl') ? t : { ...t, status: 'done' as const }))
+    const left = tickets.map((t) => (t.labels.includes('hitl') || t.key === 'T-6' ? t : { ...t, status: 'done' as const }))
     const run = projectRun(project({ auto: implementing }), left, [])!
     expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', blocking: true })
     expect(run.needsYou).toBe(true)
@@ -258,8 +267,35 @@ describe('projectRun — the jButton loop', () => {
     expect(still.needsYou).toBe(true)
   })
 
+  it('does not wait on a HITL ticket nothing is blocked by', () => {
+    const run = projectRun(project({ auto: implementing }), tickets.filter((t) => t.key !== 'T-6'), [])!
+    expect(run).toMatchObject({ attention: null, needsYou: false, waiting: [] })
+  })
+
+  it('shows a HITL ticket the run goes past once someone works it by hand', () => {
+    const byHand = tickets.filter((t) => t.key !== 'T-6').map((t) => (t.key === 'T-5' ? { ...t, status: 'in_progress' as const } : t))
+    const run = projectRun(project({ auto: implementing }), byHand, [])!
+    expect(run.inFlight.map((f) => f.ticket.key)).toContain('T-5')
+    expect(run.attention).toBeNull()
+  })
+
+  it('offers no launch for a holder another project\'s ticket still blocks', () => {
+    const left = [ticket('T-5', { labels: ['hitl'], blockedBy: ['x-1'] }), ticket('T-6', { blockedBy: ['t-5'] })]
+    const paused = auto({ phase: 'idle', paused: { reason: 'waiting-human', detail: 'x', at: AT } })
+    expect(projectRun(project({ auto: paused }), left, [], [...left, ticket('X-1', { projectId: 'p2' })])!.attention).toMatchObject({ kind: 'paused' })
+  })
+
+  it('between loops, paused on the HITL ticket that holds the work left, offers its launch', () => {
+    const left = tickets.slice(3)
+    const paused = auto({ phase: 'idle', paused: { reason: 'waiting-human', detail: 'T-6 waits behind T-5 (HITL)', at: AT } })
+    const run = projectRun(project({ auto: paused }), left, [])!
+    expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', detail: 'T-6 waits behind T-5 (HITL)', blocking: true, retryable: false })
+    expect(run.waiting.map((w) => w.ticket.key)).toEqual(['T-5'])
+    expect(run.needsYou).toBe(true)
+  })
+
   it('an AFK "Figure out: …" ticket waits on you like a HITL one — the loop never takes it (TICK-1223)', () => {
-    const figureOut = [ticket('T-1', { status: 'done' }), ticket('T-2', { title: 'Figure out: account deletion', labels: ['afk'] })]
+    const figureOut = [ticket('T-1', { status: 'done' }), ticket('T-2', { title: 'Figure out: account deletion', labels: ['afk'] }), ticket('T-3', { blockedBy: ['t-2'] })]
     const run = projectRun(project({ auto: auto({ phase: 'implementing', tickets: ['T-1', 'T-2'] }) }), figureOut, [])!
     expect(run.waiting.map((w) => w.ticket.key)).toEqual(['T-2'])
     expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', blocking: true })
@@ -293,6 +329,12 @@ describe('projectRun — the jButton loop', () => {
     expect(run.stopRequested).toBe(true)
     expect(run.orchestratorsStopped).toBe(1)
   })
+
+  it('counts only the orchestrators with a session: a group that waits for the human has none yet', () => {
+    const out = { tickets: ['T-1'], dispatchedAt: AT, agent: 'orch-1', paneId: 'p', runs: 1, watch: { stoppedSince: '', nudgedAt: '' } }
+    const run = projectRun(project({ auto: auto({ ...implementing, orchestrators: [out, { ...out, dispatchedAt: '', agent: '', paneId: '', runs: 0 }] }) }), tickets, [])!
+    expect(run.doing).toContain('through 1 orchestrator.')
+  })
 })
 
 describe('projectRun — a run plan', () => {
@@ -316,6 +358,42 @@ describe('projectRun — a run plan', () => {
     expect(run.attention).toEqual({ kind: 'gate', title: 'Gate — waiting for Continue', detail: 'Check the migration first.', since: '2026-11-08T12:39:43.198Z', blocking: true, retryable: false })
     expect(run.needsYou).toBe(true)
     expect(projectRun(project({ auto: { ...at, gatePassed: true } }), [], [])!.attention).toBeNull()
+  })
+
+  describe('work set aside behind a HITL ticket (TICK-2079)', () => {
+    // T-2 waits for T-9, which waits for the HITL ticket T-8; T-3 is another step's and independent.
+    const two = { steps: [newPlanStep({ steps: [] }, 'implement', { id: 's1', tickets: ['T-2'] }), newPlanStep({ steps: [] }, 'merge', { id: 's2' }), newPlanStep({ steps: [] }, 'implement', { id: 's3', tickets: ['T-3'] }), newPlanStep({ steps: [] }, 'merge', { id: 's4' })] }
+    const board = (h: Ticket['status'] = 'todo') => [ticket('T-8', { labels: ['hitl'], status: h }), ticket('T-9', { blockedBy: ['t-8'] }), ticket('T-2', { blockedBy: ['t-9'] }), ticket('T-3', { status: 'in_progress' })]
+    const aside = { 'T-2': ['T-8'], 'T-9': ['T-8'] }
+
+    it('while later steps run, the card names the HITL ticket and the tickets that wait behind it — and asks for nobody', () => {
+      const run = projectRun(project({ auto: auto({ plan: two, cursor: 2, phase: 'implementing', tickets: ['T-3'], dispatched: { 'T-3': AT }, aside }) }), board(), [])!
+      expect(run.aside).toBe('T-2, T-9 wait behind T-8 (HITL): the run does everything else first, and waits for it after its last step.')
+      expect(run).toMatchObject({ where: 'Step 3 of 4', needsYou: false, attention: null })
+    })
+
+    it('past the last step it waits on you, with the HITL ticket\'s launch', () => {
+      const detail = 'every step of the plan is done: T-2, T-9 wait behind T-8 (HITL): work it and the run takes them up'
+      const waiting = auto({ plan: two, cursor: 4, phase: 'idle', aside, paused: { reason: 'waiting-human', detail, at: AT } })
+      const run = projectRun(project({ auto: waiting }), board().slice(0, 3), [])!
+      expect(run).toMatchObject({ where: 'After the last step', needsYou: true, doing: detail })
+      expect(run.attention).toMatchObject({ kind: 'hitl', title: 'Waiting on you', detail, blocking: true })
+      expect(run.waiting.map((w) => w.ticket.key)).toEqual(['T-8'])
+      // The pause already says it: no second sentence.
+      expect(run.aside).toBeUndefined()
+      expect(run.track.every((s) => s.state === 'done')).toBe(true)
+    })
+
+    it('after the answer, the card says which set-aside tickets the round is running', () => {
+      const round = auto({ plan: two, cursor: 4, phase: 'fixing', strayRound: true, fixTickets: ['T-9'], takenUp: ['T-9'], dispatched: { 'T-9': AT }, aside })
+      const run = projectRun(project({ auto: round }), [ticket('T-8', { labels: ['hitl'], status: 'done' }), ticket('T-9', { status: 'in_progress' }), ticket('T-2', { blockedBy: ['t-9'] })], [])!
+      expect(run).toMatchObject({ where: 'After the last step', doing: 'After the last step: a round of its own over T-9, taken up again — run, then merged.', needsYou: false })
+      expect(run.aside).toBeUndefined()
+    })
+
+    it('a run with nothing set aside carries no such sentence', () => {
+      expect(projectRun(project({ auto: auto({ plan: two, cursor: 2, phase: 'implementing', tickets: ['T-3'] }) }), [ticket('T-3', { status: 'in_progress' })], [])!.aside).toBeUndefined()
+    })
   })
 
   it('shows the outcome report as the one last phase, without the plan\'s steps', () => {

@@ -11,8 +11,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { appDataFile } from '@jsuite/data'
-import { splitHandoff } from '../../app/utils/handoff'
+import { HANDOFF_TYPED_MAX, skillFallback, splitHandoff, withFallback } from '../../app/utils/handoff'
 import { uuidv7 } from './ids'
+import { skillFile } from './skillFiles'
 
 const KEEP_DAYS = 30
 
@@ -40,16 +41,19 @@ function prune(): void {
 }
 
 /**
- * The prompt as it is typed into a session's pane. One that opens with a
- * command and is too long to run as one is cut: the rest is stored under the
- * session's id (or a fresh id when the dispatch gave none) and the typed part
- * ends by naming it. Any other prompt comes back as it was. Storing never
- * fails a dispatch: if the rest can't be kept, the whole prompt is typed, as
- * it was before hand-offs were cut.
+ * The prompt as it is typed into a session's pane. One that names a skill gets
+ * the sentence saying where that skill's file is (skillFallback); `cwd` is
+ * where the session runs, for a skill the codebase carries itself. One that
+ * opens with a command and is too long to run as one is cut: the rest is
+ * stored under the session's id (or a fresh id when the dispatch gave none)
+ * and the typed part ends by naming it. Any other prompt comes back as it was.
+ * Storing never fails a dispatch: if the rest can't be kept, the whole prompt
+ * is typed, as it was before hand-offs were cut.
  */
-export function typedHandoff(prompt: string, sessionId = ''): string {
+export function typedHandoff(prompt: string, sessionId = '', cwd = ''): string {
   const id = sessionId || uuidv7()
-  const { typed, rest } = splitHandoff(prompt, id)
+  const note = skillFallback(prompt, (name) => skillFile(name, cwd))
+  const { typed, rest } = splitHandoff(prompt, id, HANDOFF_TYPED_MAX, note)
   if (!rest) return typed
   try {
     mkdirSync(dir(), { recursive: true })
@@ -59,7 +63,7 @@ export function typedHandoff(prompt: string, sessionId = ''): string {
     return typed
   } catch (err) {
     console.error(`[jticket] could not keep the rest of a hand-off (${id}) — typing it whole:`, (err as Error)?.message ?? err)
-    return prompt
+    return withFallback(prompt, note)
   }
 }
 

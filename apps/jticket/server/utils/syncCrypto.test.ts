@@ -61,7 +61,7 @@ describe('sealFrame / openFrame', () => {
   it('returns null for a tampered frame — the auth tag is what forbids forgery', () => {
     const key = roomKey(secret())
     const raw = Buffer.from(sealFrame(key, 'the original message'), 'base64')
-    raw[raw.length - 1] ^= 0xff // flip a bit of ciphertext
+    raw[raw.length - 1]! ^= 0xff // flip a bit of ciphertext
     expect(openFrame(key, raw.toString('base64'))).toBeNull()
   })
 

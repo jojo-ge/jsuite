@@ -75,7 +75,7 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
           <h1 class="text-2xl font-bold">Gate health</h1>
           <p class="max-w-3xl text-sm text-muted">
             How {{ codebaseName }}'s gates are running, and what is wrong with them — each flaky test, timeout or broken environment once, however often it was hit.
-            Every session reruns a failing test's file alone up to three times: a pass on a rerun is a flake, reported here; one still failing is a real failure, fixed before the work is finished.
+            Every session reruns a failing test's file alone up to three times, unless the codebase's gate does that itself: a pass on a rerun is a flake, reported here; one still failing is a real failure, fixed before the work is finished.
           </p>
         </div>
 

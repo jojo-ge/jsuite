@@ -2,11 +2,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { HANDOFF_TYPED_MAX, PASTE_COLLAPSE_CHARS, handoffRestPointer, isCommandHandoff, runsSkill, splitHandoff } from '../app/utils/handoff'
+import { HANDOFF_TYPED_MAX, PASTE_COLLAPSE_CHARS, handoffRestPointer, isCommandHandoff, runsSkill, skillFallback, splitHandoff } from '../app/utils/handoff'
 import {
   PROMPT_KIND_META,
   resolveBuildPlanPrompt,
   resolveDeployPrompt,
+  resolveGraphQuestionsPrompt,
   resolveMonitorPrompt,
   resolveTicketPlanPrompt,
   resolveTicketPrompt,
@@ -16,6 +17,7 @@ import { sliceReportPrompt } from '../server/utils/sliceReport'
 import { tourPrompt } from '../server/utils/tours'
 import { GRAPH_RUN_PLAN_RIDER } from '../server/utils/graphRun'
 import * as store from '../server/utils/store'
+import { skillFile } from '../server/utils/skillFiles'
 import * as ownership from '../server/utils/ownership'
 
 // A hand-off is typed into a claude pane, and Claude Code collapses a typed
@@ -134,12 +136,15 @@ describe('the stored rest', () => {
     expect(typed.length).toBeLessThanOrEqual(HANDOFF_TYPED_MAX)
     const kept = handoffs.readHandoff(ID)!
     expect(kept.typed).toBe(typed)
-    expect(`${typed.slice(0, -handoffRestPointer(ID).length).trimEnd()} ${kept.rest}`).toBe(long)
+    const note = skillFallback(long, skillFile)
+    const head = typed.slice(0, -handoffRestPointer(ID).length).trimEnd()
+    expect(`${(note ? head.slice(0, -note.length) : head).trimEnd()} ${kept.rest}`).toBe(long)
   })
 
   it('keeps nothing for a hand-off typed whole', () => {
     const other = '0198a7c2-4d7e-7abc-8def-00000000beef'
-    expect(handoffs.typedHandoff('/jplan TICK-1', other)).toBe('/jplan TICK-1')
+    expect(handoffs.typedHandoff('/no-such-skill TICK-1', other)).toBe('/no-such-skill TICK-1')
+    expect(handoffs.typedHandoff('/jplan TICK-1', other)).toMatch(/^\/jplan TICK-1 \(If the skill didn't load, read and follow \/\S+\/jplan\/SKILL\.md\.\)$/)
     expect(handoffs.readHandoff(other)).toBeNull()
     expect(handoffs.readHandoff('../../etc/passwd')).toBeNull()
     expect(handoffs.readHandoff('')).toBeNull()
@@ -182,7 +187,12 @@ describe('the built-in command hand-offs fit the typed budget', () => {
     expect(text.startsWith('/'), `${name} opens with its command`).toBe(true)
     expect(text, `${name} is one line`).not.toContain('\n')
     expect(text.length, `${name} is ${text.length} characters: ${text}`).toBeLessThanOrEqual(HANDOFF_TYPED_MAX)
-    expect(splitHandoff(text, ID).rest, `${name} is typed whole`).toBe('')
+    // With the sentence naming its skill's file, as installed under a home folder.
+    const note = skillFallback(text, (skill) => `/Users/some-longer-name/.claude/skills/${skill}/SKILL.md`)
+    expect(note, `${name} names its skill's file`).toContain('/SKILL.md')
+    const sent = splitHandoff(text, ID, HANDOFF_TYPED_MAX, note)
+    expect(sent.rest, `${name} is typed whole: ${text.length} + ${note.length}`).toBe('')
+    expect(sent.typed).toBe(`${text} ${note}`)
   }
 
   it('a ticket by hand: every target, a PR review fix, research, a Figure-out, a reproduction', () => {
@@ -209,7 +219,7 @@ describe('the built-in command hand-offs fit the typed budget', () => {
     fits('runplan:build', resolveBuildPlanPrompt(project as never, {}))
     fits("runplan:build under a graph's run", `${resolveBuildPlanPrompt(project as never, {})} ${GRAPH_RUN_PLAN_RIDER}`)
     fits('ticketplan:build', resolveTicketPlanPrompt(project as never, {}))
-    fits('a slice report', sliceReportPrompt({ project, step: 12, from: SHA_A, tip: SHA_B, tickets: ['TICK-12345', 'TICK-12346', 'TICK-12347', 'TICK-12348'], reviews: ['proj-1234-loop-3'], previousDoc: 'DOC-1233' } as never))
+    fits('a slice report', sliceReportPrompt({ project, step: 12, from: SHA_A, tip: SHA_B, tickets: ['TICK-12345', 'TICK-12346', 'TICK-12347', 'TICK-12348'], reviews: ['proj-1234-loop-3'], previousDoc: 'DOC-1233', job: '2026-12-30T01:23:45.678Z' } as never))
     const review = { key: 'plan-proj-1234-2026-12-27-1', subject: { kind: 'plan', projectKey: project.key, title: project.title }, reviewers: [{ n: 3, docKey: 'jreview-plan-proj-1234-2026-12-27-1-r3' }], workdir: '/Users/someone/code/some-company/the-monorepo', project: project.key, context: { brief: 'DOC-1234' } }
     fits('a plan reviewer', planReviewerPrompt(review as never, 3, '/Users/someone/code/jsuite/apps/jticket/.claude/skills/jreview-report/SKILL.md'))
     fits('a tour', tourPrompt(project.key, { head: branch, base: project.integrationBranch } as never, SHA_A, SHA_B))
@@ -218,6 +228,7 @@ describe('the built-in command hand-offs fit the typed budget', () => {
     fits('monitor:discover', resolveMonitorPrompt('monitor:discover', { codebase: cb } as never, {}))
     fits('monitor:setup', resolveMonitorPrompt('monitor:setup', { codebase: cb, monitor } as never, {}))
     fits('monitor:run', resolveMonitorPrompt('monitor:run', { codebase: cb, monitor, run: { key: 'PROJ-1234', title: 'x' } } as never, {}))
+    fits('graph:questions', resolveGraphQuestionsPrompt({ codebase: cb, graph: { key: 'G-123', title: project.title } }, {}))
     const deploy = { codebase: cb, deploy: { key: 'DEP-123', base: SHA_A, head: SHA_B }, project: { key: 'PROJ-1234', title: 'Post-deploy' } }
     fits('deploy:inspect', resolveDeployPrompt('deploy:inspect', deploy as never, {}))
     fits('deploy:notes', resolveDeployPrompt('deploy:notes', deploy as never, {}))
@@ -232,5 +243,17 @@ describe('the built-in command hand-offs fit the typed budget', () => {
     expect(typed).toContain('Change no files and open no PR, and ask nothing')
     expect(typed.length).toBeLessThanOrEqual(HANDOFF_TYPED_MAX)
     expect(rest).toContain('/retro/findings')
+    // The owner rules reach the session: name it, match by key whoever owns it, check its code, one finding per codebase.
+    expect(rest).toContain('Name the owner of each finding')
+    expect(rest).toContain('whichever codebase owns it')
+    expect(rest).toContain('check it against the code of its owner')
+    expect(rest).toContain('A fix that needs a change in two codebases is two findings')
+    // And the rules for a fixed finding: a new one already fixed is dropped, one seen again never, and only a session that had the fix is named.
+    expect(rest).toContain('drop any whose fix is already there')
+    expect(rest).toContain('Never drop a fixed finding whose problem these sessions hit again')
+    expect(rest).toContain('It ran with the fix: put that session\'s id in `session`')
+    expect(rest).toContain('the fix\'s pull request was not on the default branch yet, or you can\'t tell: leave `session` out')
+    expect(rest).toContain('names the other in its detail')
+    expect(rest).toContain('"owner"')
   })
 })

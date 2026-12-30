@@ -157,6 +157,23 @@ describe('buildAnalytics', () => {
   })
 })
 
+describe('heavy runs', () => {
+  it("weighs a gate of a several-gate call by the call's time, not by its share of it", async () => {
+    const st = store({ projects: [project('p1', 'PROJ-1')], tickets: [ticket('t1', 'TICK-1', 'p1', {})] })
+    const heavy = async (id: string, seconds: number) => {
+      new TranscriptBuilder(id, REPO)
+        .prompt(T(10), 'Implement TICK-1')
+        .assistant(T(20), { tools: [{ id: 'g', name: 'Bash', input: { command: 'pnpm vitest run a.test.ts; pnpm eslint src/a.ts' } }] })
+        .result(T(20 + seconds), 'g', '')
+        .write(dir)
+      const row = sessionRow({ id, role: 'implement', ticketKey: 'TICK-1', projectId: 'p1', projectKey: 'PROJ-1', repo: REPO, cwd: REPO, dispatchedAt: T(5) })
+      return (await buildAnalytics(st, {}, [row])).heavyRuns.map((h) => [h.category, h.wallMs, h.call?.wallMs])
+    }
+    expect(await heavy('heavy-1', 40)).toEqual([['test', 20_000, 40_000], ['lint', 20_000, 40_000]])
+    expect(await heavy('heavy-2', 20)).toEqual([])
+  })
+})
+
 describe('rollup helpers', () => {
   it('median, week, compare', () => {
     expect(median([3, 1, 2])).toBe(2)
@@ -175,6 +192,8 @@ describe('rollup helpers', () => {
     expect(v.inflation).toEqual({ overlappedMs: 100_000, aloneMs: 30_000, overlapped: 2, alone: 1 })
     expect(v.overlapShare).toBeCloseTo(100 / 230, 6)
     expect(concurrencyView([]).points).toEqual([])
+    // A share of a several-gate call's time is not how long a run took.
+    expect(concurrencyView([run(1000, 30), { ...run(2000, 500), call: { at: T(2000), wallMs: 1_000_000, n: 1, of: 2 } }]).inflation).toMatchObject({ aloneMs: 30_000, alone: 1 })
     // Many short runs that never overlap all land in one long bucket: the
     // bucket's figure is the true peak in flight (1), not how many touched it.
     const serial = Array.from({ length: 40 }, (_, i) => run(i * 5, 2))

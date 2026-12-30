@@ -15,6 +15,8 @@ import {
   mergeDownsOwed,
   newGraphRun,
   newGraphRunNode,
+  ownSlotBuilds,
+  replacedSlotsText,
   runNodeOf,
   type GraphRun,
   type RunBuildFact,
@@ -81,7 +83,7 @@ describe('each build starts when the one before it has shipped', () => {
   })
   it('a build whose own run is paused or waiting on a HITL ticket needs the operator, on its own page', () => {
     const g = chain()
-    const paused = viewOf(g, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: false } }), fact('b'), fact('c')), 'a')
+    const paused = viewOf(g, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: true } }), fact('b'), fact('c')), 'a')
     expect(paused).toMatchObject({ state: 'running', needsYou: true, why: 'the tip is red', action: null })
     // Waiting for its slot is the run's own business, not the operator's.
     expect(viewOf(g, facts(fact('a', { auto: { enabled: true, paused: 'waiting-slot', pausedDetail: 'waiting for the slot', waitingOnYou: false } }), fact('b'), fact('c')), 'a').needsYou).toBe(false)
@@ -106,14 +108,9 @@ describe('where the run stops', () => {
     const g = chain(run(), [['plan', 'a'], ['a', 'b', 'verify'], ['b', 'c']])
     expect(stateOf(g, facts(fact('a', { auto: { enabled: true, paused: '', pausedDetail: '', waitingOnYou: false } }), fact('b'), fact('c'))).b).toBe('waiting')
   })
-  it('goes on past a build that shipped with tickets still open, and stops only when one of the next build\'s is blocked by them', () => {
-    const g = chain()
+  it('says what a shipped build left open — which tickets stop the run is tests/graphHitl.test.ts', () => {
     const left = shipped('a', undefined, { tickets: { total: 4, open: ['TICK-9'], afkOpen: 0 } })
-    expect(viewOf(g, facts(left, fact('b'), fact('c')), 'b').state).toBe('starting')
-    expect(viewOf(g, facts(left, fact('b'), fact('c')), 'a').why).toContain('still open: TICK-9')
-    const v = viewOf(g, facts(left, fact('b', { blockedBy: ['TICK-9'] }), fact('c')), 'b')
-    expect(v).toMatchObject({ state: 'stopped', action: 'continue' })
-    expect(v.stops).toEqual([{ kind: 'upstream-open', detail: 'tickets of PROJ-B are blocked by TICK-9, still open on a build before it' }])
+    expect(viewOf(chain(), facts(left, fact('b'), fact('c')), 'a').why).toContain('still open: TICK-9')
   })
   it('stops when the build before it ended without a push, naming why — and that build itself asks for Retry', () => {
     const g = chain(run())
@@ -157,8 +154,8 @@ describe('the steps that start a build, in the order the operator did them', () 
   })
   it('gives it one of the run\'s slots before anything is planned — in a codebase with slots, whatever slot it had', () => {
     const synced = (r: GraphRun) => { runNodeOf(r, 'b').syncedAt = 't' }
-    expect(step({}, 'slot_environment', synced)).toEqual({ kind: 'slot', upstream: '2' })
-    expect(step({ slot: '3' }, 'slot_environment', synced)).toEqual({ kind: 'slot', upstream: '2' })
+    expect(step({}, 'slot_environment', synced)).toEqual({ kind: 'slot' })
+    expect(step({ slot: '3' }, 'slot_environment', synced)).toEqual({ kind: 'slot' })
     expect(step({}, '', synced)).toEqual({ kind: 'plan' })
   })
   it('sends a run-plan session, waits for it, and holds when it left no plan', () => {
@@ -214,6 +211,40 @@ describe('forks', () => {
   it('starts both sides of a fork at once in a codebase with no slots', () => {
     const g = fork()
     expect(stateOf(g, facts(shipped('a'), fact('b'), fact('c'), fact('d'), fact('e')))).toMatchObject({ b: 'starting', c: 'starting' })
+  })
+})
+
+describe('starting a run says which slots it replaces (TICK-2127)', () => {
+  const on = { enabled: true, paused: '', pausedDetail: '', waitingOnYou: false }
+  it('lists the builds it will give a slot that have one set: not a shipped one, one running, or one two builds lead into', () => {
+    const g = graph(['a', 'b', 'c', 'd', 'e', 'f'].map((id) => node(id)), [['a', 'b'], ['b', 'c'], ['a', 'd'], ['c', 'e'], ['d', 'e']])
+    const f = facts(shipped('a', undefined, { slot: '1' }), fact('b', { slot: '3', auto: on }), fact('c', { slot: '2' }), fact('d'), fact('e', { slot: '3' }), fact('f', { slot: '3', done: true }))
+    expect(ownSlotBuilds(g, f, (v) => ({ value: v, name: `slot ${v}` }))).toEqual([{ nodeId: 'c', key: 'PROJ-C', value: '2', name: 'slot 2', known: true }])
+    // A value no slot of the codebase has is replaced all the same.
+    expect(ownSlotBuilds(g, f, () => null)).toEqual([{ nodeId: 'c', key: 'PROJ-C', value: '2', name: '2', known: false }])
+  })
+
+  const own = [{ nodeId: 'b', key: 'PROJ-B', value: '3', name: 'slot 3', known: true }, { nodeId: 'c', key: 'PROJ-C', value: '1', name: 'slot 1', known: true }]
+  const names = (v: string) => `slot ${v}`
+  it('names those set to another slot than the one picked, and where they go instead', () => {
+    expect(replacedSlotsText(own, { slot: '2', second: 'none' }, names)).toBe('The run replaces the slot already set for PROJ-B (slot 3), PROJ-C (slot 1). It puts each build in slot 2.')
+    expect(replacedSlotsText(own, { slot: '1', second: 'none' }, names)).toBe('The run replaces the slot already set for PROJ-B (slot 3). It puts each build in slot 1.')
+  })
+  it('says "may" where it isn\'t known yet: a fork\'s build gets whichever of the two is idle, and any slot may come free', () => {
+    // C is set to the run's own slot, which B may be in first.
+    expect(replacedSlotsText(own, { slot: '1', second: '2' }, names)).toBe('The run replaces the slot already set for PROJ-B (slot 3). The run may replace the slot already set for PROJ-C (slot 1). It puts each build in slot 1, or in slot 2 while two builds have work side by side.')
+    expect(replacedSlotsText(own.slice(0, 1), { slot: '1', second: '3' }, names)).toMatch(/^The run may replace the slot already set for PROJ-B \(slot 3\)\. It puts/)
+    expect(replacedSlotsText(own.slice(0, 1), { slot: '1', second: 'auto' }, names)).toBe('The run may replace the slot already set for PROJ-B (slot 3). It puts each build in slot 1, or in a second slot while two builds have work side by side.')
+    expect(replacedSlotsText(own.slice(0, 1), { slot: '', second: 'none' }, names)).toBe('The run may replace the slot already set for PROJ-B (slot 3). It puts each build in the slot that comes free.')
+  })
+  it('is sure of one set to no slot of the codebase, whatever is picked', () => {
+    const main = [{ nodeId: 'b', key: 'PROJ-B', value: 'main', name: 'main', known: false }]
+    expect(replacedSlotsText(main, { slot: '1', second: 'auto' }, names)).toMatch(/^The run replaces the slot already set for PROJ-B \(main\)\. It puts/)
+    expect(replacedSlotsText(main, { slot: '', second: 'none' }, names)).toMatch(/^The run replaces/)
+  })
+  it('says nothing when no build has one set, or the only one set is the one picked', () => {
+    expect(replacedSlotsText([], { slot: '2', second: 'auto' }, names)).toBe('')
+    expect(replacedSlotsText(own.slice(1), { slot: '1', second: 'none' }, names)).toBe('')
   })
 })
 
@@ -311,7 +342,7 @@ describe('telling the operator: each standstill once', () => {
   })
   it('leaves a build whose own run is paused to that run\'s notifications', () => {
     const g = chain()
-    const nodes = graphRunNodes(g, g.run, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: false } }), fact('b'), fact('c')), { slotVar: '' })
+    const nodes = graphRunNodes(g, g.run, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: true } }), fact('b'), fact('c')), { slotVar: '' })
     expect(nodes.find((n) => n.nodeId === 'a')).toMatchObject({ state: 'running', needsYou: true })
     expect(graphRunTellings('G-1', nodes, {}).tell).toEqual([])
   })

@@ -20,6 +20,7 @@ import {
   excludeNote,
   firstCommit,
   gitInit,
+  INSTALLED_LOCKFILE,
   jsuiteCommit,
   LOCKFILE,
   nameProblem,
@@ -185,6 +186,14 @@ describe('the wizard and the stub agree', () => {
     const from = sweep.indexOf('export const SUITES')
     const list = sweep.slice(from, sweep.indexOf('\n]', from))
     expect([...list.matchAll(/\{ name: '([a-z0-9]+)', script:/g)].map((m) => m[1])).toEqual(SWEEP_SUITES)
+  })
+
+  // TICK-2096: `jsuite stub unit` asks of the stub what an app's runners ask of its container.
+  it('on when an install is the lockfile\'s', () => {
+    const freshness = readFileSync(join(ROOT, 'stub/bin/lib/install-freshness.ts'), 'utf8')
+    expect(freshness).toContain(`export const LOCKFILE = '${LOCKFILE}'`)
+    expect(freshness).toContain(`export const INSTALLED_LOCKFILE = '${INSTALLED_LOCKFILE}'`)
+    expect(freshness).toContain(`return probe.lockfile === probe.installed ? 'match' : 'mismatch'`)
   })
 })
 
@@ -871,10 +880,11 @@ describe('the Nuxt UI option', () => {
     const steps = startSteps('brain')
     expect(steps[0]).toEqual({ step: 'install', cmd: 'pnpm', args: ['install', '--frozen-lockfile'] })
     expect(steps.filter((s) => s.cmd === 'pnpm')).toHaveLength(1)
-    // The wizard's code runs pnpm in two places: that install, and `jsuite stub test`'s suite. Nothing adds a package.
+    // This code runs pnpm in three places: that install, `jsuite stub test`'s suite, and `jsuite stub unit`'s install of the stub itself. Nothing adds a package.
     const code = ['bin/stub.mjs', 'bin/lib/stub.mjs'].map((file) => readFileSync(join(ROOT, file), 'utf8')).join('\n')
     expect([...code.matchAll(/'pnpm',? ([^\n]{0,80})/g)].map((m) => m[1]!.split(']')[0])).toEqual([
       "['--dir', path.join(ROOT, 'apps', 'jticket'), 'run', 'test:stub'",
+      "['install', '--frozen-lockfile', '--config.confirm-modules-purge=false'",
       "args: ['install', '--frozen-lockfile'",
     ])
   })
@@ -961,6 +971,23 @@ function topLevelMap(text: string, key: string): Record<string, string> {
   return Object.fromEntries([...block.matchAll(/^ {2}(\S+): (.+)$/gm)].map((m) => [m[1]!, m[2]!]))
 }
 
+/**
+ * A block this process listens on: the first from 42700 down whose port base + 55 binds.
+ * Ports are the whole machine's, so a fixed one would fail another run of this spec; here
+ * the bind decides which run owns a block. 42800 and 42900 stay free: cases make apps on them.
+ */
+async function heldBlock() {
+  for (let base = 42700; base >= 41000; base -= 100) {
+    const server = createTcpServer()
+    const bound = await new Promise<boolean>((r) => {
+      server.once('error', () => r(false))
+      server.listen(base + 55, '127.0.0.1', () => r(true))
+    })
+    if (bound) return { server, base }
+  }
+  throw new Error('no block to listen on')
+}
+
 describe('`jsuite stub new` asks, and checks before it writes', () => {
   // TICK-1683. Every run here is --no-start: Docker is not asked, nothing is installed.
   const DOWN = 'http://127.0.0.1:9'
@@ -1045,16 +1072,28 @@ describe('`jsuite stub new` asks, and checks before it writes', () => {
   })
 
   it('refuses a block something listens on when it is typed', async () => {
-    const server = createTcpServer().listen(42955, '127.0.0.1')
-    await new Promise((r) => server.once('listening', r))
+    const { server, base } = await heldBlock()
     try {
       const parent = tempDir('stub-listen-')
-      const res = await ask(['brain', '--dir', join(parent, 'app'), '--no-nuxt-ui', '--without-jticket', '--base', '42900'], '')
+      const res = await ask(['brain', '--dir', join(parent, 'app'), '--no-nuxt-ui', '--without-jticket', '--base', String(base)], '')
       expect(res.code).toBe(1)
-      expect(res.stderr).toMatch(/Something listens on a port from 42900 to 42999/)
+      expect(res.stderr).toContain(`Something listens on a port from ${base} to ${base + 99}`)
       expect(readdirSync(parent)).toEqual([])
     } finally {
       await new Promise((r) => server.close(r))
+    }
+  })
+
+  it('holds another block while one is held, and never one a case makes an app on', async () => {
+    // TICK-2105: what a second run of this spec on the machine meets.
+    const held = [await heldBlock()]
+    try {
+      held.push(await heldBlock())
+      const [first, second] = held.map((h) => h.base)
+      expect(second).not.toBe(first)
+      for (const base of [first, second]) expect([42800, 42900]).not.toContain(base)
+    } finally {
+      for (const { server } of held) await new Promise((r) => server.close(r))
     }
   })
 

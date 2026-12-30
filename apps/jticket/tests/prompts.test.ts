@@ -30,7 +30,7 @@ import {
   type PromptOverrides,
 } from '../app/utils/prompts'
 import { gateRetryRule, knownFlakesText, type KnownFlake } from '../app/utils/gateIssues'
-import type { Project, Ticket } from '../app/composables/useTracker'
+import type { Project, Ticket } from '../app/utils/tracker'
 
 // The prompt layering is the whole feature: which kind a hand-off is, which of
 // the four layers answers for it, and — critically — that an unconfigured
@@ -242,8 +242,8 @@ describe('the built-in prompts', () => {
 
   it('is the PR review fix — a local PR onto the mirror of the pull request', () => {
     expect(resolve({ mode: 'prreview', project: { integrationBranch: 'jreview/pr-7' } }).text).toBe(
-      "/jimplement TICK-42 in a worktree — a PR review finding, fixed locally on jreview/pr-7, the local mirror of the pull request's head. " +
-        'Open a LOCAL PR in jTicket onto it (no push, no GitHub), mark the ticket done only once it exists, then tear down the worktree.',
+      "/jimplement TICK-42 in a worktree — a PR review finding, fixed on jreview/pr-7, the local mirror of the PR's head. " +
+        'Open a LOCAL PR in jTicket (no push, no GitHub), mark the ticket done only once it exists, then tear down the worktree.',
     )
   })
 

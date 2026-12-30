@@ -7,15 +7,20 @@
 // (server/utils/slotGate.ts) is nudged to check again straight away.
 //
 // The slot it ended up in is recorded as the project's slot variable, whatever
-// the variable said: what the project says is where its branch is.
+// the variable said: what the project says is where its branch is. When that
+// changed it, the answer's `slot` says so: { slotVar, was, value, note }.
 //
-// Body { blocked: "<one sentence>" } instead: the session can't connect it —
-// uncommitted changes in the slot, say. A run waiting on it settles another
-// slot (or tells the operator, for a slot set by hand); with no run waiting,
-// the operator is told.
+// Body { blocked: "<one sentence>", slot? } instead: the session can't connect
+// it — uncommitted changes in the slot, say. `slot` is the one it was sent to:
+// a late report on a slot the run has moved on from refuses nothing. A run waiting on it settles another
+// slot (or tells the operator, for a slot set by hand, giving this reason in its
+// pause); with no run waiting, nothing changes and the operator is told. The
+// answer says which: { blocked, state, report: refused | late | none, note }.
+import { slotReportNote } from '../../../../app/utils/slotGate'
+
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
-  const body = await readBody<{ path?: string; notes?: string; author?: string; blocked?: string }>(event)
+  const body = await readBody<{ path?: string; notes?: string; author?: string; blocked?: string; slot?: string }>(event)
   const store = loadStore()
   const project = findByRef(store.projects, id)
   if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
@@ -25,12 +30,14 @@ export default defineEventHandler(async (event) => {
   if (!branch) throw createError({ statusCode: 400, statusMessage: `${project.key} has no integration branch` })
   const blocked = String(body?.blocked ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
   if (blocked) {
-    const waiting = slotBlocked(project.id, blocked)
-    if (waiting) void advanceAutoLoop(project.id)
+    const slot = String(body?.slot ?? '').trim()
+    const report = slotBlocked(project.id, blocked, slot)
+    if (report !== 'none') void advanceAutoLoop(project.id)
     else notifyNow([{ category: 'waiting', title: `${project.key} wasn't connected`, subtitle: project.title, body: blocked, group: `project-${project.key}`, attention: true, click: { path: `/projects/${project.key}` } }])
-    return { blocked, state: 'blocked' as const }
+    return { blocked, state: 'blocked' as const, report, note: slotReportNote(report, project.key, slot) }
   }
   const wanted = expandHome(String(body?.path ?? ''))
+  if (!wanted && body?.blocked !== undefined) throw createError({ statusCode: 400, statusMessage: 'blocked needs a reason — one sentence on what stops the connection' })
   if (!wanted) throw createError({ statusCode: 400, statusMessage: 'path is required — the worktree directory' })
 
   const entries = await listWorktrees(repoPath)
@@ -59,8 +66,8 @@ export default defineEventHandler(async (event) => {
   }
   repo.worktreeLinks = [...repo.worktreeLinks.filter((l) => l.branch !== branch), link]
   saveStore(store)
-  await recordSlotUsed(project.id, hit.path)
+  const slot = await recordSlotUsed(project.id, hit.path)
   // A run held until its slot is connected (TICK-1308) checks again now, not on its next tick.
   if (project.auto?.enabled && project.auto.slotGate) void advanceAutoLoop(project.id)
-  return { link, state: 'linked' as const }
+  return { link, state: 'linked' as const, slot }
 })

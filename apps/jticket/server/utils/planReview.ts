@@ -18,7 +18,7 @@ import {
 } from '../../app/utils/planReview'
 import { REVIEW_RUNNER, REVIEW_RUNS_CAP, reviewerCount } from '../../app/utils/prReview'
 import { graphOfProject, type PlanFact } from '../../app/utils/graphs'
-import { isDraftTicket } from '../../app/utils/ticketPlan'
+import { isDraftTicket } from '../../app/utils/ticketDraft'
 import { findByRef } from './ids'
 import { modelIdFor } from './models'
 import { readReview, sanitizeReviewKey } from './reviewStore'

@@ -26,7 +26,7 @@
 // from there on are checked — Start from the top is the other button. The Build
 // button hands the whole job to one Fable 5.2 session (`/jrunplan`): while
 // it works (project.runPlanBuild) the tab is read-only too.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import type { GraphTicketInfo } from '~/utils/runPlanGraph'
 import {
   ARCH_DEFAULT,
@@ -50,10 +50,8 @@ import {
   coerceRunPlan,
   implementSummary,
   mergeVerifyFloor,
-  mergeVerifyOf,
   mergeVerifyFloorNote,
   newPlanStep,
-  planProblems,
   reviewBaseOptions,
   reviewSummary,
   runnerLabel,
@@ -69,7 +67,9 @@ import {
   coerceVerifyCeiling,
 } from '~/utils/runPlan'
 import { SWEEP_LEVEL_LABELS } from '~/utils/autoLoop'
-import { minutesText, planRunState, runSetupView, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
+import { holdTickets } from '~/utils/hitlHold'
+import { asideView } from '~/utils/setAside'
+import { asideTicketText, minutesText, planRunState, runHolds, runSetupView, setupProblems, stepsTakenIn, takenInKeys, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; allTickets: Ticket[] }>()
 // The codebase's cap on every check (Codebase settings → Verification): 'light' makes every merge light.
@@ -140,10 +140,17 @@ const canResume = computed(() => run.value.canResume)
 // re-checked either: Continue skips them, and their tickets have moved on.
 const frozen = computed(() => run.value.frozen)
 const locked = (i: number) => !editable.value || (planRunning.value && i < frozen.value)
-// The running step's HITL tickets: the engine waits on them and never starts
-// them, so the step says it is waiting on the human and launches them.
+// The HITL tickets that hold the run, and the running step's paused ones: the
+// engine waits on them and never starts them, so the step says it is waiting on the human and launches them.
 const { wait: needsYou, rows: humanRows, rowOf: humanRow, unlaunched, herdrUp, herdrDown, launching, launch, focusTab, unpause } = useHitlLauncher(() => props.project, () => props.tickets)
-const needsYouAt = computed(() => (planRunning.value && needsYou.value ? auto.value!.cursor : -1))
+// Past the last step there is no step to stand at: the run waits there for the answer to what it set aside.
+const pastLast = computed(() => run.value.pastLast)
+const needsYouAt = computed(() => (planRunning.value && needsYou.value && !pastLast.value ? auto.value!.cursor : -1))
+const needsYouPast = computed(() => planRunning.value && pastLast.value && !!needsYou.value)
+// The plan's set-aside work, in the words the strip and the Running card use (asideView).
+// The project's tickets as the HITL rule reads them.
+const ruleTickets = computed(() => holdTickets(props.project.mode, props.tickets, props.allTickets, props.project.share))
+const asideNow = computed(() => asideView(auto.value, ruleTickets.value))
 // The gate the run is standing at.
 const atGate = (i: number) => planRunning.value && auto.value!.cursor === i && auto.value!.phase === 'gate'
 
@@ -180,6 +187,7 @@ const graphStates = computed(() => planView.value.steps.map((s) => (s.stateLabel
 const graphFinalState = computed(() => (planView.value.final?.state === 'running' ? { label: planView.value.final.stateLabel, color: 'info' as const } : null))
 const graphRecords = computed(() => planView.value.steps.map((s) => s.record ?? undefined))
 const graphSliceDocs = computed(() => planView.value.steps.map((s) => s.sliceDoc))
+const graphTakenIn = computed(() => stepsTakenIn(planView.value))
 function editAt(i: number) {
   const step = draft.value.steps[i]
   if (!step) return
@@ -211,7 +219,8 @@ const planTickets = computed<PlanTicket[]>(() => {
     blockedBy: t.blockedBy.map((id) => byId.value.get(id)?.key).filter((k): k is string => !!k),
   }))
 })
-const problems = computed(() => planProblems(draft.value, planTickets.value, { frozen: frozen.value }))
+const problems = computed(() => setupProblems(draft.value, run.value, planTickets.value, ruleTickets.value))
+const runHeld = computed(() => runHolds(auto.value, run.value, ruleTickets.value))
 const problemsOf = (id: string) => problems.value.filter((p) => p.stepId === id)
 const problemsForTicket = (key: string) => problems.value.filter((p) => p.message.startsWith(`${key} `))
 const planWide = computed(() => problems.value.filter((p) => !p.stepId))
@@ -229,18 +238,20 @@ onMounted(() => {
   tick = setInterval(() => (clock.value = Date.now()), 30_000)
 })
 onBeforeUnmount(() => clearInterval(tick))
+// …and the tickets the run's steps took in, which no step of the plan names (runTakenIn, a finished step's record).
+const tookIn = computed(() => takenInKeys(auto.value, run.value))
 const viewTickets = computed<RunSetupTicketInput[]>(() =>
-  [...new Set(draft.value.steps.flatMap((s) => s.tickets))].flatMap((k) => {
+  [...new Set([...draft.value.steps.flatMap((s) => s.tickets), ...tookIn.value])].flatMap((k) => {
     const t = byKey.value.get(k)
     return t ? [{ key: t.key, title: t.title, status: t.status, hitl: heldFromAgents(props.project.mode, t), pickedUpAt: t.pickedUpAt, completedAt: t.completedAt, blockers: openBlockers(t).map((b) => b.key) }] : []
   }),
 )
-const planView = computed(() => runSetupView({ plan: draft.value, auto: auto.value, tickets: viewTickets.value, problems: problems.value, wait: needsYou.value, runDefault: runDefault.value, now: clock.value, ceiling: ceiling.value }))
+const planView = computed(() => runSetupView({ plan: draft.value, auto: auto.value, tickets: viewTickets.value, problems: problems.value, wait: needsYou.value, runDefault: runDefault.value, now: clock.value, ceiling: ceiling.value, aside: asideNow.value }))
 
 // The step on the right: the one picked, else the one the run is in (or would
 // continue at), else the first. Picking nothing follows the run.
 const pickedId = ref('')
-const selected = computed<RunSetupStep | null>(() => planView.value.steps.find((s) => s.id === pickedId.value) ?? planView.value.steps[planView.value.cursor] ?? planView.value.steps[0] ?? null)
+const selected = computed<RunSetupStep | null>(() => planView.value.steps.find((s) => s.id === pickedId.value) ?? planView.value.steps[planView.value.cursor] ?? (pastLast.value ? planView.value.steps.at(-1) : planView.value.steps[0]) ?? null)
 const following = computed(() => !planView.value.steps.some((s) => s.id === pickedId.value))
 function showStep(i: number) {
   const s = planView.value.steps[i]
@@ -267,8 +278,10 @@ const TICKET_STATE: Record<RunSetupTicketState, { icon: string; tone: string; la
   stalled: { icon: 'i-lucide-alarm-clock', tone: 'text-warning', label: 'session stopped — the run checks in with it' },
   queued: { icon: 'i-lucide-list-ordered', tone: 'text-amber-600', label: 'queued' },
   you: { icon: 'i-lucide-hand', tone: 'text-warning', label: 'waiting on you' },
+  aside: { icon: 'i-lucide-corner-down-right', tone: 'text-warning', label: 'set aside' },
   todo: { icon: 'i-lucide-circle-dashed', tone: 'text-dimmed', label: 'to do' },
 }
+const ticketStateText = (t: RunSetupTicket) => (t.state === 'aside' ? asideTicketText(t, pausedOnly(t.key)) : TICKET_STATE[t.state].label)
 const MODEL_TONE: Record<PlanModel, string> = {
   fable: 'bg-violet-500/15 text-violet-600 dark:text-violet-300',
   opus: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
@@ -506,16 +519,16 @@ const previewPlan = computed<RunPlan>(() => {
   steps.splice(Math.min(position.value, steps.length), 0, built.value)
   return { steps }
 })
-// Where the merge being edited would sit: on the floor it runs a level whatever is picked — light right before a review, full as the plan's last merge.
+// Where the merge being edited would sit: on the floor it runs a level whatever is picked — light right before a review, and as the plan's last merge.
 const previewFloor = computed(() => mergeVerifyFloor(previewPlan.value, previewPlan.value.steps.findIndex((s) => s.id === built.value.id), ceiling.value))
 const previewFloorNote = computed(() => mergeVerifyFloorNote(previewFloor.value))
-// The level picked here is overridden where the step sits: light right before a review, full as the plan's last merge.
-const previewFloorOverrides = computed(() => !!previewFloor.value && mergeVerifyOf({ steps: previewPlan.value.steps.map((s) => (s.id === built.value.id ? { ...s, verify: verify.value } : s)) }, previewPlan.value.steps.findIndex((s) => s.id === built.value.id), ceiling.value) !== verify.value)
+// The floor is always light, so it overrides only a full pick.
+const previewFloorOverrides = computed(() => !!previewFloor.value && verify.value !== 'light')
 const verifyItems: Array<{ value: MergeVerify; label: string; hint: string }> = [
   { value: 'full', label: 'Full gate', hint: "The codebase's whole pre-PR gate on the merged tip — every suite." },
-  { value: 'light', label: 'Light check', hint: "Lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs at a later merge." },
+  { value: 'light', label: 'Light check', hint: "Lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs later in the run." },
 ]
-const previewProblems = computed(() => planProblems(previewPlan.value, planTickets.value, { frozen: frozen.value }).filter((p) => p.stepId === built.value.id))
+const previewProblems = computed(() => setupProblems(previewPlan.value, run.value, planTickets.value, ruleTickets.value).filter((p) => p.stepId === built.value.id))
 const summary = computed(() => (kind.value === 'implement' ? implementSummary(built.value, runDefault.value) : reviewSummary(built.value)))
 const builtShapeLabel = computed(() => stepShapeLabel(built.value, runDefault.value))
 const positionItems = computed(() => {
@@ -611,7 +624,14 @@ const startBlocker = computed(() => {
   if (problems.value.length) return 'Fix the problems on the steps first.'
   return ''
 })
-const resumeLabel = computed(() => (canResume.value ? `Continue plan · step ${resumeStart.value!.cursor + 1}` : 'Continue plan'))
+const resumeLabel = computed(() => (!canResume.value ? 'Continue plan' : pastLast.value ? 'Continue plan · set-aside work' : `Continue plan · step ${resumeStart.value!.cursor + 1}`))
+const resumeHint = computed(() =>
+  !canResume.value
+    ? ''
+    : pastLast.value
+      ? `Pick the plan up where the run stopped ${stoppedAgo.value}: every step stays done, and the run finishes what it set aside${planView.value.aside ? ` — ${planView.value.aside.tickets.join(', ')}` : ''}, then ends with the final review and the push; the plan locks until the run ends`
+      : `Pick the plan up where the run stopped ${stoppedAgo.value}: steps ${resumeStart.value!.cursor} and before stay done, step ${resumeStart.value!.cursor + 1} runs next; the plan locks until the run ends`,
+)
 const stoppedAgo = computed(() => (resume.value?.stoppedAt ? new Date(resume.value.stoppedAt).toLocaleString() : ''))
 async function start() {
   if (startBlocker.value) return
@@ -624,6 +644,11 @@ async function resumeRun() {
   if (startBlocker.value || !canResume.value) return
   const { cursor } = resumeStart.value!
   const left = draft.value.steps.length - cursor
+  if (pastLast.value) {
+    if (!window.confirm(`Continue ${props.project.key}'s plan past its last step? Every step stays done; the run finishes ${planView.value.aside?.tickets.join(', ') || 'what it set aside'} — waiting for the HITL ticket that holds it, when one still does — then ends with the final review and the push. Hand dispatch of AFK tickets is off while it runs.`)) return
+    await resumePlan(props.project).catch(() => {})
+    return
+  }
   if (!window.confirm(`Continue ${props.project.key}'s plan from step ${cursor + 1} — ${left} step${left === 1 ? '' : 's'} left? The steps before it stay done; its checkpoints carry over. Hand dispatch of AFK tickets is off while it runs.`)) return
   await resumePlan(props.project).catch(() => {})
 }
@@ -652,6 +677,19 @@ async function resumeRun() {
         <button v-if="needsYouAt >= 0" type="button" class="mt-2 flex w-full items-center gap-1.5 rounded-md border border-warning bg-warning/10 px-2 py-1 text-left text-xs font-medium" @click="showStep(needsYouAt)">
           <UIcon name="i-lucide-hand" class="size-3.5 shrink-0 text-warning" />Step {{ needsYouAt + 1 }} {{ needsYou!.only ? 'is waiting on you' : 'needs you' }}
         </button>
+        <!-- past the last step: the run waits for the answer to what it set aside, and launches from here -->
+        <div v-if="needsYouPast" class="mt-2 rounded-md border border-warning bg-warning/10 px-2 py-1.5" role="alert" data-testid="run-setup-aside-wait">
+          <p class="flex items-center gap-1.5 text-xs font-medium"><UIcon name="i-lucide-hand" class="size-3.5 shrink-0 text-warning" />Every step is done — the run {{ needsYou!.only ? 'is waiting on you' : 'needs you' }}</p>
+          <p v-if="planView.aside" class="mt-1 text-xs text-muted">{{ planView.aside.line }}</p>
+          <p v-if="herdrDown" class="mt-1 text-xs text-warning">herdr isn't running — start it to launch.</p>
+          <ul class="mt-1.5 flex flex-col gap-1">
+            <li v-for="r in humanRows" :key="r.ticket.key" class="flex items-center gap-1.5 text-xs">
+              <NuxtLink :to="`/tickets/${r.ticket.key}`" class="font-mono text-muted hover:underline">{{ r.ticket.key }}</NuxtLink>
+              <span class="min-w-0 flex-1 truncate">{{ r.ticket.title }}</span>
+              <HitlLaunchButton :row="r" :herdr-up="herdrUp" :launching="launching" @launch="launch([r.ticket.key])" @focus="focusTab(r.tab!)" @unpause="unpause(r.ticket)" />
+            </li>
+          </ul>
+        </div>
 
         <!-- running: the one way to edit is to stop -->
         <UTooltip v-if="planRunning" text="Stops the run now and unlocks the plan. To finish the step in progress first, use Stop after this step on the strip above.">
@@ -663,7 +701,7 @@ async function resumeRun() {
           <p class="mt-1.5 text-xs text-muted">since {{ new Date(project.runPlanBuild!.startedAt).toLocaleTimeString() }} · pane {{ project.runPlanBuild!.agent }}</p>
         </template>
         <template v-else>
-          <UTooltip v-if="canResume" :text="startBlocker || `Pick the plan up where the run stopped ${stoppedAgo}: steps ${resumeStart!.cursor} and before stay done, step ${resumeStart!.cursor + 1} runs next; the plan locks until the run ends`">
+          <UTooltip v-if="canResume" :text="startBlocker || resumeHint">
             <UButton block class="mt-3" icon="i-lucide-step-forward" color="success" size="sm" :loading="busy === 'resume'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="resumeRun">{{ resumeLabel }}</UButton>
           </UTooltip>
           <UTooltip v-else :text="startBlocker || 'Start the plan — the jButton turns on and walks it; the plan locks until the run ends, and the run ends by pushing the branch and opening its roll-up PR'">
@@ -674,7 +712,7 @@ async function resumeRun() {
             <UTooltip v-if="canResume" :text="startBlocker || `Start the plan again from step 1 — the run stopped ${stoppedAgo} is forgotten`">
               <UButton size="xs" variant="ghost" color="neutral" icon="i-lucide-rotate-ccw" :loading="busy === 'plan'" :disabled="!!startBlocker || !!busy || !!buildBusy" @click="start">Start from the top</UButton>
             </UTooltip>
-            <UTooltip :text="buildBlocker || 'One Fable 5.2 session (high effort) reads the project, its docs, every open ticket and the code, and writes the plan — who runs what, on which model and effort, with merges, reviews and gates where they belong'">
+            <UTooltip :text="buildBlocker || 'One Fable 5.2 session (high effort) reads the project, its docs, every open ticket and the code, and writes the plan — who runs what, on which model and effort, with merges and reviews where they belong. It adds no gate: that is yours to add'">
               <UButton size="xs" variant="ghost" color="neutral" icon="i-lucide-wand-sparkles" :loading="buildBusy === 'build'" :disabled="!!buildBlocker || !!busy" @click="buildWithAgent">Build with Fable</UButton>
             </UTooltip>
             <UButton v-if="draft.steps.length" size="xs" variant="ghost" color="neutral" icon="i-lucide-eraser" @click="clearPlan">Clear</UButton>
@@ -705,6 +743,17 @@ async function resumeRun() {
             <UIcon v-if="s.problems.length && !locked(s.index)" name="i-lucide-triangle-alert" class="size-3.5 shrink-0 text-error" />
             <span class="shrink-0 text-[11px] tabular-nums text-dimmed">{{ rowTime(s) }}</span>
           </button>
+        </li>
+        <!-- the work set aside behind a HITL ticket: after the last step, before the final review -->
+        <li v-if="planView.aside" class="mt-1 border-t border-dashed border-default pt-1" data-testid="run-setup-aside">
+          <div class="flex w-full items-center gap-2 px-2 py-1.5 text-sm" :title="planView.aside.line">
+            <span class="w-4 shrink-0" />
+            <UIcon v-if="planView.aside.state === 'running'" name="i-lucide-loader-circle" class="size-3.5 shrink-0 animate-spin text-info" />
+            <UIcon v-else :name="planView.aside.state === 'waiting' ? 'i-lucide-hand' : 'i-lucide-corner-down-right'" class="size-3.5 shrink-0 text-warning" />
+            <span class="min-w-0 flex-1 truncate" :class="planView.aside.state === 'steps' ? 'text-muted' : 'font-medium'">{{ planView.aside.title }}</span>
+            <span class="shrink-0 text-[11px] text-dimmed">{{ planView.aside.stateLabel }}</span>
+          </div>
+          <p class="px-2 pb-1 pl-8 text-[11px] leading-snug text-dimmed">{{ planView.aside.line }}</p>
         </li>
         <!-- the engine's final review: after the last step, not a step of the plan -->
         <li v-if="planView.final" class="mt-1 border-t border-dashed border-default pt-1">
@@ -758,6 +807,8 @@ async function resumeRun() {
           :slice-docs="graphSliceDocs"
           :final-state="graphFinalState"
           :ceiling="ceiling"
+          :held="runHeld"
+          :taken-in="graphTakenIn"
           :editable="editable"
           @edit="editAt"
           @open="openKey"
@@ -774,7 +825,7 @@ async function resumeRun() {
             <p class="flex flex-wrap items-center gap-2 text-xs text-muted">
               Step {{ selected.index + 1 }} of {{ planView.steps.length }}
               <span v-if="selected.stateLabel" class="flex items-center gap-1 font-medium" :class="STATE_TONE[selected.state].text"><span class="size-1.5 rounded-full" :class="STATE_TONE[selected.state].dot" />{{ selected.stateLabel }}</span>
-              <button v-if="!following && planView.cursor >= 0" type="button" class="underline decoration-dotted underline-offset-2 hover:text-default" @click="pickedId = ''">back to step {{ planView.cursor + 1 }}</button>
+              <button v-if="!following && planView.cursor >= 0 && planView.cursor < planView.steps.length" type="button" class="underline decoration-dotted underline-offset-2 hover:text-default" @click="pickedId = ''">back to step {{ planView.cursor + 1 }}</button>
             </p>
             <h2 class="mt-0.5 flex items-center gap-2 text-xl font-semibold"><UIcon :name="STEP_ICONS[selected.kind]" class="size-5 shrink-0 text-muted" />{{ selected.title }}</h2>
             <p class="mt-1 text-sm text-muted">{{ selected.line }}</p>
@@ -830,25 +881,27 @@ async function resumeRun() {
           <ul class="mt-2 divide-y divide-default rounded-lg border border-default">
             <li v-for="t in sec.tickets" :key="t.key" class="flex gap-3 px-3 py-2.5" :class="t.waits && t.state === 'todo' && 'bg-elevated/30'">
               <span class="flex w-5 shrink-0 flex-col items-center gap-1 pt-0.5">
-                <UTooltip :text="TICKET_STATE[t.state].label"><UIcon :name="TICKET_STATE[t.state].icon" class="size-4" :class="[TICKET_STATE[t.state].tone, t.state === 'running' && 'animate-spin']" /></UTooltip>
+                <UTooltip :text="ticketStateText(t)"><UIcon :name="TICKET_STATE[t.state].icon" class="size-4" :class="[TICKET_STATE[t.state].tone, t.state === 'running' && 'animate-spin']" /></UTooltip>
                 <span v-if="sec.queue" class="text-[10px] tabular-nums" :class="t.waits ? 'text-amber-600' : 'text-dimmed'">{{ t.place }}</span>
               </span>
               <div class="min-w-0 flex-1">
                 <p class="text-sm"><NuxtLink :to="`/tickets/${t.key}`" class="mr-1.5 font-mono text-xs text-muted hover:underline">{{ t.key }}</NuxtLink><span class="font-medium" :class="t.state === 'done' && 'text-muted'">{{ t.title }}</span></p>
                 <p class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
-                  <span :class="TICKET_STATE[t.state].tone">{{ TICKET_STATE[t.state].label }}</span>
+                  <span :class="TICKET_STATE[t.state].tone">{{ ticketStateText(t) }}</span>
                   <span>· {{ ticketTime(t) }}</span>
                   <template v-if="t.prediction"><span>· {{ t.prediction.weight }}</span><span :class="RISK_TONE[t.prediction.risk]">· {{ t.prediction.risk }} risk</span></template>
                   <span v-if="t.waits && t.state !== 'done'" class="text-amber-600">· starts as a session frees</span>
                   <span v-if="t.blockers.length">· after {{ t.blockers.join(', ') }}</span>
                 </p>
+                <p v-if="t.takenIn" class="mt-1 text-xs leading-relaxed text-muted" data-testid="run-setup-taken-in">Not in the plan: the run took it into this step because {{ t.blocks.length ? t.blocks.join(', ') : 'a ticket of it' }} {{ t.blocks.length > 1 ? 'wait' : 'waits' }} behind it. Its pull request lands inside this step.</p>
                 <p v-if="t.prediction?.why" class="mt-1 text-xs leading-relaxed text-muted">{{ t.prediction.why }}</p>
                 <template v-if="!locked(selected.index)"><p v-for="(m, n) in t.problems" :key="n" class="mt-1 text-xs text-error">⚠ {{ m }}</p></template>
               </div>
               <div class="flex shrink-0 flex-col items-end gap-1">
                 <span v-if="!t.group" class="rounded px-1.5 py-0.5 text-[11px]" :class="MODEL_TONE[t.runner.model]">{{ t.runnerText }}</span>
                 <HitlLaunchButton v-if="selected.index === needsYouAt && humanRow(t.key)" :row="humanRow(t.key)!" :herdr-up="herdrUp" :launching="launching" @launch="launch([t.key])" @focus="focusTab(humanRow(t.key)!.tab!)" @unpause="unpause(humanRow(t.key)!.ticket)" />
-                <UBadge v-else-if="t.hitl && t.state !== 'done'" color="warning" variant="subtle" size="xs">{{ pausedOnly(t.key) ? 'paused · the run waits' : 'HITL · waits on you' }}</UBadge>
+                <UBadge v-else-if="t.hitl && t.state !== 'done'" color="warning" variant="subtle" size="xs">{{ pausedOnly(t.key) ? 'paused · the run waits' : 'HITL · for you' }}</UBadge>
+                <UBadge v-if="t.takenIn" color="info" variant="subtle" size="xs" data-testid="run-setup-taken-in-badge">taken in</UBadge>
               </div>
             </li>
           </ul>
@@ -867,9 +920,10 @@ async function resumeRun() {
           </div>
           <div>
             <h3 class="text-sm font-semibold">Then checks the merged tip</h3>
-            <p class="mt-2 text-sm text-muted">{{ selected.merge.level === 'light' ? (ceiling === 'light' ? "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite, at this merge or any other." : "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs at a later merge.") : "Full gate: the codebase's whole pre-PR gate on the merged tip — every suite." }}</p>
+            <p class="mt-2 text-sm text-muted">{{ selected.merge.level === 'light' ? (ceiling === 'light' ? "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite, at this merge or any other." : "Light check: lint, typecheck and the merged PRs' own tests, filtered down — no whole suite. The full gate runs later in the run.") : "Full gate: the codebase's whole pre-PR gate on the merged tip — every suite." }}</p>
             <p v-if="selected.merge.asked !== selected.merge.level && selected.merge.floorNote" class="mt-1.5 text-sm text-warning">Set to {{ MERGE_VERIFY_LABELS[selected.merge.asked] }}, but — {{ selected.merge.floorNote }}</p>
-            <p v-else-if="selected.merge.why" class="mt-1.5 border-l-2 border-default pl-2 text-sm">{{ selected.merge.why }}</p>
+            <p v-else-if="selected.merge.floorNote && ceiling !== 'light'" class="mt-1.5 text-sm text-muted">{{ selected.merge.floorNote }}</p>
+            <p v-if="selected.merge.why && selected.merge.asked === selected.merge.level" class="mt-1.5 border-l-2 border-default pl-2 text-sm">{{ selected.merge.why }}</p>
           </div>
         </div>
 
@@ -891,7 +945,7 @@ async function resumeRun() {
             <p v-if="selected.review.archReviewKey || selected.review.reviewKey || selected.review.fixTickets.length" class="mt-2 flex flex-wrap gap-x-3 text-sm">
               <NuxtLink v-if="selected.review.archReviewKey" :to="reviewPath(selected.review.archReviewKey)" class="text-primary hover:underline">architectural review ↗</NuxtLink>
               <NuxtLink v-if="selected.review.reviewKey" :to="reviewPath(selected.review.reviewKey)" class="text-primary hover:underline">review room ↗</NuxtLink>
-              <span v-if="selected.review.fixTickets.length">fixed: {{ selected.review.fixTickets.join(', ') }}</span>
+              <span v-if="selected.review.fixTickets.length">filed: {{ selected.review.fixTickets.join(', ') }}</span>
             </p>
           </div>
         </div>
@@ -1072,7 +1126,7 @@ async function resumeRun() {
                 <p class="text-sm font-medium">Architectural &amp; technical reviewer first</p>
                 <p class="text-xs text-muted">
                   One reviewer (the <span class="font-mono">jarch-review</span> skill) reads the diff for structure — boundaries, abstractions, data flow, debt. Its <strong>architectural</strong> findings are not up for a vote:
-                  they become tickets, are fixed and merged, and only then do the regular reviewers read the result, with its report in hand. Its technical findings are filed as advisory HITL tickets.
+                  they become tickets, are fixed and merged, and only then do the regular reviewers read the result, with its report in hand. Its technical findings are filed as advisory HITL tickets, except a proven bug, which is fixed with them.
                 </p>
               </div>
             </div>

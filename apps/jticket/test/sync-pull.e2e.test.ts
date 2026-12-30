@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { startLocalRelay, type LocalRelay } from '@jsuite/relay'
+import type { PullAttemptView } from '../server/utils/syncPull'
+import type { PendingPullView } from '../server/utils/syncServe'
 import { sleep, waitFor } from './helpers'
 import { startInstance, type Instance } from './harness/instance'
 
@@ -65,13 +67,13 @@ const terminal = (state: string) => ['applied', 'denied', 'expired', 'failed'].i
 
 async function runPull(importerProjectId: string) {
   const { pull } = await api(B, 'POST', `/api/projects/${importerProjectId}/pull`)
-  return pull as { id: string; state: string }
+  return pull as PullAttemptView
 }
 
 function waitForPull(importerProjectId: string, pullId: string, label: string) {
   return waitFor(
     async () => (await api(B, 'GET', `/api/projects/${importerProjectId}/pull/${pullId}`)).pull,
-    (p: { state: string }) => terminal(p.state),
+    (p: PullAttemptView) => terminal(p.state),
     { label, timeoutMs: 30_000, intervalMs: 150 },
   )
 }
@@ -102,21 +104,21 @@ describe('pull flow end-to-end', () => {
     // A sees a pending approval naming who is asking and for what.
     const pending = await waitFor(
       async () => (await api(A, 'GET', '/api/sync/pulls')).pulls,
-      (p: Array<{ id: string }>) => p.length === 1,
+      (p: PendingPullView[]) => p.length === 1,
       { label: 'pending approval on A', timeoutMs: 30_000, intervalMs: 150 },
     )
-    expect(pending[0].id).toBe(pull.id)
-    expect(pending[0].requester).toBe('Blake')
-    expect(pending[0].projectId).toBe(projectA.id)
-    expect(pending[0].projectKey).toBe(projectA.key)
-    expect(pending[0].projectTitle).toBe('Cart rework')
+    expect(pending[0]!.id).toBe(pull.id)
+    expect(pending[0]!.requester).toBe('Blake')
+    expect(pending[0]!.projectId).toBe(projectA.id)
+    expect(pending[0]!.projectKey).toBe(projectA.key)
+    expect(pending[0]!.projectTitle).toBe('Cart rework')
 
     // Approve on A — the snapshot travels and B applies it.
     await api(A, 'POST', `/api/sync/pulls/${pull.id}/approve`)
     const done = await waitForPull(projectB.id, pull.id, 'pull applied on B')
     expect(done.state).toBe('applied')
-    expect(done.summary.tickets.added).toHaveLength(2)
-    expect(done.summary.docs.added).toHaveLength(1)
+    expect(done.summary!.tickets.added).toHaveLength(2)
+    expect(done.summary!.docs.added).toHaveLength(1)
 
     // The board updated: the creator's half landed, project metadata included.
     const updated = await api(B, 'GET', `/api/projects/${projectB.id}`)
@@ -148,15 +150,15 @@ describe('pull flow end-to-end', () => {
     const again = await runPull(projectB.id)
     await waitFor(
       async () => (await api(A, 'GET', '/api/sync/pulls')).pulls,
-      (p: Array<{ id: string }>) => p.some((x) => x.id === again.id),
+      (p: PendingPullView[]) => p.some((x) => x.id === again.id),
       { label: 'second pending on A', timeoutMs: 30_000, intervalMs: 150 },
     )
     await api(A, 'POST', `/api/sync/pulls/${again.id}/approve`)
     const secondDone = await waitForPull(projectB.id, again.id, 'second pull applied')
     expect(secondDone.state).toBe('applied')
-    expect(secondDone.summary.tickets.added).toHaveLength(0)
-    expect(secondDone.summary.tickets.changed).toHaveLength(0)
-    expect(secondDone.summary.docs.added).toHaveLength(0)
+    expect(secondDone.summary!.tickets.added).toHaveLength(0)
+    expect(secondDone.summary!.tickets.changed).toHaveLength(0)
+    expect(secondDone.summary!.docs.added).toHaveLength(0)
   })
 
   // "Zero project data" for AC 2: everything a pull could move — tickets,
@@ -178,7 +180,7 @@ describe('pull flow end-to-end', () => {
     const pull = await runPull(projectB.id)
     await waitFor(
       async () => (await api(A, 'GET', '/api/sync/pulls')).pulls,
-      (p: Array<{ id: string }>) => p.some((x) => x.id === pull.id),
+      (p: PendingPullView[]) => p.some((x) => x.id === pull.id),
       { label: 'pending deny on A', timeoutMs: 30_000, intervalMs: 150 },
     )
     await api(A, 'POST', `/api/sync/pulls/${pull.id}/deny`)
@@ -218,7 +220,7 @@ describe('pull flow end-to-end', () => {
     const pull = await runPull(projectB.id)
     await waitFor(
       async () => (await api(A, 'GET', '/api/sync/pulls')).pulls,
-      (p: Array<{ id: string }>) => p.some((x) => x.id === pull.id),
+      (p: PendingPullView[]) => p.some((x) => x.id === pull.id),
       { label: 'pending before expiry', timeoutMs: 30_000, intervalMs: 150 },
     )
 

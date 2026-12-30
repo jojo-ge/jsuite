@@ -24,7 +24,7 @@
 // Pure: no Nuxt, no I/O — tests/reviewFindings.test.ts. The store side is
 // server/utils/reviewTickets.ts.
 import { SEVERITIES, UNDECIDED_FATES, type Finding, type Review, type Severity, type UndecidedFate, type UndecidedFinding } from './reviewTypes'
-import { draftError, isDraftTicket } from './ticketPlan'
+import { draftError, isDraftTicket } from './ticketDraft'
 import { monitorRecordError } from './monitors'
 
 /** The label every finding ticket carries. */
@@ -35,6 +35,17 @@ export const POSTED_LABEL = 'pr:posted'
 export const PROVED_LABEL = 'review:proved'
 /** The acceptance criterion a finding ticket filed as work carries when nothing more specific was sent. */
 export const FINDING_ACCEPTANCE = 'The failure scenario described above no longer occurs, and a test covers it'
+/** The same for a finding about a document (category `docs`): a test that pins its wording proves nothing and has to be deleted later. */
+export const DOCS_FINDING_ACCEPTANCE =
+  "The document no longer says what the failure scenario describes, and the codebase's doc checks pass; add no test that pins its wording"
+/** The same for a question only the operator can answer: its ticket ends in an answer, never in a change. */
+export const QUESTION_ACCEPTANCE = 'The operator has answered the question, the resolution gives the answer and its date, and a change the answer calls for is a ticket of its own'
+
+/** The default acceptance criterion of a finding ticket filed as work, by its category (and its kind, for a question). */
+export function findingAcceptance(f: { category: string; kind?: ConsensusFindingKind }): string {
+  if (f.kind === 'question') return QUESTION_ACCEPTANCE
+  return f.category === 'docs' ? DOCS_FINDING_ACCEPTANCE : FINDING_ACCEPTANCE
+}
 
 /** What a finding ticket records about its finding (`ticket.finding`). */
 export interface TicketFinding {
@@ -51,6 +62,8 @@ export interface TicketFinding {
   category: string
   file?: string
   line?: number
+  /** The other files its fix changes too (a consensus review's) — fix tickets that share any path run one after another (fileHolds). */
+  otherFiles?: string[]
   /** Whether the PR introduced it ('in') or it was there before ('out'). */
   scope?: 'in' | 'out'
   /** Adversarial verification's verdict, and the evidence in one line. */
@@ -78,19 +91,24 @@ export const isFindingTicket = (t: Labelled) => !!t.finding || t.labels.includes
 export const ARCHITECTURE_LABEL = 'review:architecture'
 /** An architecture pass's advisory finding (`category: technical`): HITL, for the human to decide; the loop leaves it alone. */
 export const ADVISORY_LABEL = 'review:advisory'
+/** A regular pass's question that only the operator can answer: a HITL decision, never an agent's to fix. */
+export const QUESTION_LABEL = 'review:question'
 
 /**
  * Which kind of finding a consensus review's ticket is: a regular pass's
- * (`finding`), or an architecture pass's `mandatory` or `advisory` one. A
- * finding only ever matches an open ticket of its own kind.
+ * (`finding`, or a `question` only the operator can answer), or an
+ * architecture pass's `mandatory` or `advisory` one. A finding only ever
+ * matches an open ticket of its own kind.
  */
-export type ConsensusFindingKind = 'finding' | 'mandatory' | 'advisory'
+export type ConsensusFindingKind = 'finding' | 'question' | 'mandatory' | 'advisory'
 
-/** Each kind's tickets: the label that marks them, and their agency when filed — only an advisory one is the human's. */
-export const FINDING_KINDS: Record<ConsensusFindingKind, { label: string; agency: 'afk' | 'hitl' }> = {
-  finding: { label: FINDING_LABEL, agency: 'afk' },
-  mandatory: { label: ARCHITECTURE_LABEL, agency: 'afk' },
-  advisory: { label: ADVISORY_LABEL, agency: 'hitl' },
+/** Each kind's tickets: the label that marks them, and their agency and type when filed — an advisory one and a question are the human's. */
+export const FINDING_KINDS: Record<ConsensusFindingKind, { label: string; agency: 'afk' | 'hitl'; type: 'bug' | 'task' | 'decision' }> = {
+  finding: { label: FINDING_LABEL, agency: 'afk', type: 'bug' },
+  // A HITL decision's hand-off is a grilling: no branch, no PR.
+  question: { label: QUESTION_LABEL, agency: 'hitl', type: 'decision' },
+  mandatory: { label: ARCHITECTURE_LABEL, agency: 'afk', type: 'task' },
+  advisory: { label: ADVISORY_LABEL, agency: 'hitl', type: 'task' },
 }
 
 /**
@@ -106,10 +124,46 @@ export function architectureFindingKind(sent: unknown, category: string): 'manda
   return category === 'architecture' ? 'mandatory' : 'advisory'
 }
 
-/** A ticket's consensus finding kind, by its label — null when it is no finding ticket. The architecture labels win over a finding record. */
+/** A question only the operator can answer, as a regular pass hands it back: what is asked, and what each answer changes. */
+export interface OperatorQuestion {
+  ask: string
+  answers: { answer: string; changes: string }[]
+}
+
+/**
+ * A hand-back's `question`, cleaned — null unless it asks something and gives
+ * at least two answers, each with what it changes: the operator picks from
+ * the ticket alone, so a question short of that is refused, not filed.
+ */
+export function parseOperatorQuestion(raw: unknown): OperatorQuestion | null {
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ').slice(0, 1000) : '')
+  const q = (raw ?? {}) as { ask?: unknown; answers?: unknown }
+  const ask = str(q.ask)
+  const answers = (Array.isArray(q.answers) ? q.answers : []).map((a) => ({ answer: str(a?.answer), changes: str(a?.changes) }))
+  return ask && answers.length >= 2 && answers.every((a) => a.answer && a.changes) ? { ask, answers } : null
+}
+
+/** A question ticket's text: the question and what each answer changes, then what the review saw. */
+export const questionDescription = (q: OperatorQuestion, description: string): string =>
+  [`**Question for the operator:** ${q.ask}`, '', ...q.answers.map((a) => `- **${a.answer}** — ${a.changes}`), '', description].join('\n')
+
+/** How many other files one finding may name. */
+export const MAX_OTHER_FILES = 20
+
+/** A finding's path as the holds compare it: trimmed, with no leading `./`. */
+export const normalizeFindingPath = (file: unknown): string => (typeof file === 'string' ? file.trim().replace(/^\.\//, '').slice(0, 300) : '')
+
+/** A hand-back's `otherFiles`, cleaned: each path once, the finding's own `file` left out. */
+export function cleanOtherFiles(raw: unknown, file?: string): string[] {
+  const paths = (Array.isArray(raw) ? raw : []).map(normalizeFindingPath).filter((p) => p && p !== normalizeFindingPath(file))
+  return [...new Set(paths)].slice(0, MAX_OTHER_FILES)
+}
+
+/** A ticket's consensus finding kind, by its label — null when it is no finding ticket. The other kinds' labels win over a finding record. */
 export function findingTicketKind(t: Labelled): ConsensusFindingKind | null {
   if (t.labels.includes(ARCHITECTURE_LABEL)) return 'mandatory'
   if (t.labels.includes(ADVISORY_LABEL)) return 'advisory'
+  if (t.labels.includes(QUESTION_LABEL)) return 'question'
   return isFindingTicket(t) ? 'finding' : null
 }
 
@@ -265,16 +319,18 @@ export const findingReviews = (f: Pick<TicketFinding, 'review' | 'reviews'>): st
 
 /**
  * The record a ticket keeps of its finding. `was` is the ticket's earlier
- * record: its posted stamp survives a rerun, and the reviews that raised it
- * before are kept, this one appended.
+ * record: its posted stamp survives a rerun, the reviews that raised it
+ * before are kept, this one appended, and so are its other files when this
+ * review names none (leaving them out must not drop a hold).
  */
 export function findingRecord(
   reviewKey: string,
-  f: Pick<Finding, 'id' | 'severity' | 'category' | 'file' | 'line' | 'scope' | 'verdict' | 'verification'> & { unsettled?: boolean },
-  was?: Pick<TicketFinding, 'review' | 'reviews' | 'postedAt' | 'postedUrl'>,
+  f: Pick<Finding, 'id' | 'severity' | 'category' | 'file' | 'line' | 'scope' | 'verdict' | 'verification'> & { unsettled?: boolean; otherFiles?: string[] },
+  was?: Pick<TicketFinding, 'review' | 'reviews' | 'otherFiles' | 'postedAt' | 'postedUrl'>,
 ): TicketFinding {
   const before = was ? findingReviews(was) : []
   const reviews = before.includes(reviewKey) ? before : [...before, reviewKey]
+  const otherFiles = f.otherFiles?.length ? f.otherFiles : cleanOtherFiles(was?.otherFiles, f.file)
   return {
     review: reviewKey,
     id: f.id,
@@ -283,6 +339,7 @@ export function findingRecord(
     category: f.category,
     ...(f.file ? { file: f.file } : {}),
     ...(f.line ? { line: f.line } : {}),
+    ...(otherFiles.length ? { otherFiles } : {}),
     ...(f.scope ? { scope: f.scope } : {}),
     ...(f.verdict ? { verdict: f.verdict } : {}),
     ...(f.verification ? { verification: f.verification } : {}),
@@ -345,11 +402,12 @@ export function findingLabels(f: Pick<Finding, 'severity' | 'category' | 'scope'
  * HITL from when its board held only records becomes AFK. Only an open,
  * in-scope finding changes — an out-of-scope one (there before the PR) stays
  * HITL, as findingLabels files it, and so does one its prover could not
- * settle (`unsettled`); a paused ticket keeps its pause. The same array when
+ * settle (`unsettled`) and a question only the operator can answer
+ * (QUESTION_LABEL); a paused ticket keeps its pause. The same array when
  * nothing changes.
  */
 export function releasedFindingLabels(t: { labels: readonly string[]; status: string; finding?: Pick<TicketFinding, 'scope' | 'unsettled'> | null }): readonly string[] {
-  if (!t.finding || !isOpen(t.status) || t.finding.scope === 'out' || t.finding.unsettled || !t.labels.includes('hitl')) return t.labels
+  if (!t.finding || !isOpen(t.status) || t.finding.scope === 'out' || t.finding.unsettled || t.labels.includes(QUESTION_LABEL) || !t.labels.includes('hitl')) return t.labels
   return ['afk', ...t.labels.filter((l) => l !== 'hitl' && l !== 'afk')]
 }
 

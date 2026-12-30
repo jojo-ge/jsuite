@@ -8,7 +8,7 @@
 // `groups` holds the orchestrated tickets, every other ticket of the step
 // runs in its own session (the shipped model can't say that yet — see the
 // note at the bottom of the file).
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { PLAN_MODELS, PLAN_MODEL_KEYS, PLAN_ORCHESTRATORS_MAX, newPlanStep, planProblems, type PlanDispatch, type PlanModel, type PlanStep, type PlanStepKind } from '~/utils/runPlan'
 import { STEP_ICON, useRunDraft } from '~/utils/prototypeRunDraft'
 

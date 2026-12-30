@@ -71,9 +71,9 @@ describe('the plan review record', () => {
     expect(isReviewProject({ mode: 'planreview' })).toBe(true)
     expect(reviewNeedsPr({ mode: 'planreview', prReview: null })).toBe(false)
     expect(projectTypeLabel('planreview')).toBe('Plan review')
-    expect(isRecordOnly({ key: 'TICK-8', labels: [] }, 'planreview')).toBe(true)
+    expect(isRecordOnly({ labels: [] }, 'planreview')).toBe(true)
     // A plan's own finding tickets are decisions, not records.
-    expect(isRecordOnly({ key: 'TICK-9', labels: ['hitl', 'review:finding'] }, 'plan')).toBe(false)
+    expect(isRecordOnly({ labels: ['hitl', 'review:finding'] }, 'plan')).toBe(false)
   })
 })
 

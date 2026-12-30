@@ -11,6 +11,7 @@ import {
   sendsSourceFields,
   shortCommit,
   sourceFieldsFrom,
+  type SourcedDocument,
 } from '@jsuite/documents/sources'
 import { readDoc, setDocSources } from '@jsuite/documents/store'
 
@@ -152,7 +153,8 @@ describe('sourceFieldsFrom', () => {
     expect(sourceFieldsFrom({ sources: [], noSourcesReason: '' }, existing)).toEqual({ fields: {} })
   })
   it('leaves both out of a document that never had them', () => {
-    expect(sourceFieldsFrom({ title: 'x' })).toEqual({ fields: {} })
+    const body: SourcedDocument & { title: string } = { title: 'x' }
+    expect(sourceFieldsFrom(body)).toEqual({ fields: {} })
   })
   it('errors on a malformed source or a non-string reason', () => {
     expect(sourceFieldsFrom({ sources: [{}] }).error).toMatch(/^sources\[0\]/)

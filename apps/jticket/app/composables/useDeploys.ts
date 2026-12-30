@@ -90,7 +90,7 @@ export function useDeploys(repo: MaybeRefOrGetter<string | null | undefined>) {
 
   async function remove(deploy: Pick<DeployView, 'key'>) {
     if (!confirm(`Delete ${deploy.key}? Its tickets, the audit's report and any release notes stay.`)) return false
-    return attempt(`delete:${deploy.key}`, `Could not delete ${deploy.key}`, () => $fetch(`/api/deploys/${deploy.key}`, { method: 'DELETE' }))
+    return attempt(`delete:${deploy.key}`, `Could not delete ${deploy.key}`, () => $fetch<{ ok: boolean }>(`/api/deploys/${deploy.key}`, { method: 'DELETE' }))
   }
 
   async function foldIn() {

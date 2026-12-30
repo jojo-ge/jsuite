@@ -40,7 +40,7 @@ afterEach(() => {
 })
 
 function emptyStore(): Store {
-  return { projects: [], tickets: [], docs: [], prs: [], repos: [], shares: [], counters: { project: 0, ticket: 0, doc: 0, pr: 0 } }
+  return { projects: [], tickets: [], docs: [], prs: [], repos: [], shares: [], promptDefaults: {}, graphs: [], monitors: [], counters: { project: 0, ticket: 0, doc: 0, pr: 0, graph: 0, monitor: 0 } }
 }
 
 const ts = () => new Date().toISOString()
@@ -62,7 +62,10 @@ function makeTicket(overrides: Partial<Ticket>): Ticket {
     blockedBy: [],
     comments: [],
     branch: '',
+    prompt: '',
+    promptMode: '',
     completedAt: null,
+    pickedUpAt: null,
     origin: '',
     owner: '',
     transfer: '',
@@ -101,7 +104,11 @@ function makeFixture({ expiresInMs = 60 * 60 * 1000 } = {}): Fixture {
     mode: 'standard',
     repo: '/home/creator/code/cart',
     integrationBranch: 'proj/cart',
+    integrationBase: '',
     starred: false,
+    position: null,
+    hidden: false,
+    prompts: {},
     share: { key: 'AB', side: 'creator', peerName: 'Blake' },
     createdAt: at,
     updatedAt: at,
@@ -138,7 +145,11 @@ function makeFixture({ expiresInMs = 60 * 60 * 1000 } = {}): Fixture {
     mode: 'standard',
     repo: '',
     integrationBranch: '',
+    integrationBase: '',
     starred: false,
+    position: null,
+    hidden: false,
+    prompts: {},
     share: { key: 'AB', side: 'importer', peerName: 'Avery' },
     createdAt: at,
     updatedAt: at,

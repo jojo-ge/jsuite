@@ -65,7 +65,7 @@ afterEach(() => {
 const ts = () => new Date().toISOString()
 
 function emptyStore(): Store {
-  return { projects: [], tickets: [], docs: [], prs: [], repos: [], shares: [], counters: { project: 0, ticket: 0, doc: 0, pr: 0 } }
+  return { projects: [], tickets: [], docs: [], prs: [], repos: [], shares: [], promptDefaults: {}, graphs: [], monitors: [], counters: { project: 0, ticket: 0, doc: 0, pr: 0, graph: 0, monitor: 0 } }
 }
 
 function makeTicket(overrides: Partial<Ticket>): Ticket {
@@ -85,7 +85,10 @@ function makeTicket(overrides: Partial<Ticket>): Ticket {
     blockedBy: [],
     comments: [],
     branch: '',
+    prompt: '',
+    promptMode: '',
     completedAt: null,
+    pickedUpAt: null,
     origin: '',
     owner: '',
     transfer: '',
@@ -121,7 +124,11 @@ function addSharedProject(
     mode: 'standard',
     repo: REPO_PATH,
     integrationBranch: INTEGRATION_BRANCH,
+    integrationBase: '',
     starred: false,
+    position: null,
+    hidden: false,
+    prompts: {},
     share: { key: sharedKey, side: 'creator', peerName: 'Blake' },
     createdAt: at,
     updatedAt: at,
@@ -159,7 +166,11 @@ function addImportedProject(store: Store, source: SharedProject, { id, key }: { 
     mode: 'standard',
     repo: '/home/importer/somewhere-else',
     integrationBranch: 'proj/importer-own-branch',
+    integrationBase: '',
     starred: false,
+    position: null,
+    hidden: false,
+    prompts: {},
     share: { key: source.share.sharedKey, side: 'importer', peerName: 'Avery' },
     createdAt: at,
     updatedAt: at,
@@ -411,7 +422,7 @@ describe('no data without approval', () => {
 
     // Denying it sends a refusal and still moves no data.
     server!.deny('atk-2')
-    await waitFor(() => attacker.firstOf('pull-denied'), (m) => !!m, { label: 'denied' })
+    await waitFor(() => attacker!.firstOf('pull-denied'), (m) => !!m, { label: 'denied' })
     expect(attacker.kinds()).not.toContain('snapshot-chunk')
     expect(server!.pending()).toHaveLength(0)
   })
@@ -549,7 +560,7 @@ describe('the relay is data-blind', () => {
         super(...args)
         this.addEventListener('message', (event: MessageEvent) => relayFrames.push(String(event.data)))
       }
-      send(data: Parameters<WebSocket['send']>[0]) {
+      override send(data: Parameters<WebSocket['send']>[0]) {
         relayFrames.push(String(data))
         return super.send(data)
       }

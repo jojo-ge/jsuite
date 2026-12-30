@@ -25,6 +25,7 @@ import {
   titleFingerprint,
   withFindingPriority,
   type PreviousFinding,
+  type TicketMonitorFinding,
 } from '../app/utils/monitors'
 import { isRecordOnly, recordOnlyError } from '../app/utils/reviewFindings'
 import { projectTypeLabel, projectTypeNoun } from '../app/utils/projectType'
@@ -215,7 +216,7 @@ describe("a finding's priority", () => {
   })
 
   it('is filled in on a finding ticket filed before runs triaged, tag and all', () => {
-    const old = { key: 'TICK-1', labels: ['hitl', 'monitor:finding', 'monitor:new', 'severity:info', 'mine'], monitorFinding: { monitor: 'MON-1', fingerprint: 'a', severity: 'info' as const, state: 'new' as const, firstSeenAt: 't', firstSeenRun: 'PROJ-1' } }
+    const old: { key: string; labels: string[]; monitorFinding: TicketMonitorFinding } = { key: 'TICK-1', labels: ['hitl', 'monitor:finding', 'monitor:new', 'severity:info', 'mine'], monitorFinding: { monitor: 'MON-1', fingerprint: 'a', severity: 'info', state: 'new', firstSeenAt: 't', firstSeenRun: 'PROJ-1' } }
     const read = withFindingPriority(old)
     expect(read.monitorFinding.priority).toBe('low')
     expect(read.labels).toEqual(['hitl', 'monitor:finding', 'monitor:new', 'priority:low', 'severity:info', 'mine'])

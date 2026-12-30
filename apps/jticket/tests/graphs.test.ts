@@ -28,6 +28,7 @@ import {
   cleanEdges,
   edgeStops,
   type Graph,
+  type GraphEdge,
   type GraphNode,
   type GraphNodeState,
   type ProjectFacts,
@@ -46,6 +47,7 @@ const node = (id: string, mode: string, projectId: string | null = null, extra: 
   stackOn: null,
   ...extra,
 })
+const edge = (from: string, to: string): GraphEdge => ({ from, to, reason: '', why: '' })
 const graph = (nodes: GraphNode[], edges: Array<[string, string]>, extra: Partial<Graph> = {}): Graph => ({
   id: 'g1',
   key: 'G-1',
@@ -53,7 +55,7 @@ const graph = (nodes: GraphNode[], edges: Array<[string, string]>, extra: Partia
   description: '',
   repo: '/r',
   nodes,
-  edges: edges.map(([from, to]) => ({ from, to, reason: '' as const, why: '' })),
+  edges: edges.map(([from, to]) => edge(from, to)),
   run: null,
   createdAt: '',
   updatedAt: '',
@@ -100,7 +102,7 @@ describe('graphProblems', () => {
 
   it('finds a cycle', () => {
     const g = chain()
-    g.edges.push({ from: 'b', to: 'plan' })
+    g.edges.push(edge('b', 'plan'))
     expect(findCycle(g)).toEqual(['plan', 'a', 'b', 'plan'])
     expect(graphProblems(g, ctx).map((p) => p.message)).toEqual([expect.stringContaining('is a cycle')])
   })
@@ -138,7 +140,7 @@ describe('shape and layout', () => {
     const g = chain()
     expect(graphLayers(g)).toEqual({ plan: 0, a: 1, ra: 2, b: 2 })
     expect(graphRows(g)).toEqual([['plan'], ['a'], ['ra', 'b']])
-    g.edges.push({ from: 'b', to: 'plan' })
+    g.edges.push(edge('b', 'plan'))
     expect(Object.keys(graphLayers(g))).toHaveLength(4)
   })
 
@@ -423,7 +425,7 @@ describe('the menu', () => {
   })
   const view = (nodes: ReturnType<typeof vn>[], edges: Array<[string, string]>) => ({
     nodes,
-    edges: edges.map(([from, to]) => ({ from, to })),
+    edges: edges.map(([from, to]) => edge(from, to)),
     createdAt: '2026-11-01T00:00:00.000Z',
     updatedAt: '2026-11-02T00:00:00.000Z',
   })

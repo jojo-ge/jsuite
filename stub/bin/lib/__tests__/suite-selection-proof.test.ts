@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { importClosure, readSourceTree } from '../import-graph.js'
 import { DISK_READS, diskReadSigns, proofFailures, skippedUnder, suiteRoots } from '../suite-selection-proof.js'
-import { decideSuites, SELECTION_RULES, SKIPPABLE_SUITES } from '../suite-selection.js'
+import { BE_SKIP_FOLDERS, decideSuites, FE_SKIP_FOLDERS, forcedBy, SELECTION_RULES, SKIPPABLE_SUITES } from '../suite-selection.js'
 
 /**
  * The selection rules skip a suite only for files the suite cannot
@@ -522,6 +522,12 @@ describe('the selection rules on the real tree', () => {
     // A failure names its own fix: an import to remove, a list in
     // `suite-selection.ts` to extend, or a `DISK_READS` entry to add.
     expect(failures).toEqual([])
+  })
+
+  it('never skips be and fe for one path, so each change runs a suite that loads the Nuxt config', () => {
+    // The walk cannot follow that load, and `unit` loads no Nuxt: see the header of `suite-selection.ts`.
+    const paths = [...tree.keys(), ...[...BE_SKIP_FOLDERS, ...FE_SKIP_FOLDERS].map(folder => `${folder}/any-file`)]
+    expect(paths.filter(file => forcedBy('be', file) === null && forcedBy('fe', file) === null)).toEqual([])
   })
 
   it('names disk-read roots that exist', () => {

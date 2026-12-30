@@ -26,24 +26,31 @@
 //   slot    — the slot to keep for this build (GET …/slot lists them): set as
 //             the slot variable and connected after the cut. 400 for one that
 //             can't be picked, before anything is cut.
+//
+// 409 when the project was deleted while the branch was being cut: the branch
+// stays in git, recorded nowhere.
 import { unknownSlotProblem } from '../../../../app/utils/fleetSlots'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const body = await readBody<{ branch?: string; base?: string; connect?: boolean; slot?: string }>(event)
-  const store = loadStore()
-  const project = findByRef(store.projects, id)
-  if (!project) throw createError({ statusCode: 404, statusMessage: 'project not found' })
+  const target = findByRef(loadStore().projects, id)
+  if (!target) throw createError({ statusCode: 404, statusMessage: 'project not found' })
 
   const slot = String(body?.slot ?? '').trim()
   if (slot) {
-    const read = await readSlots(project.repo)
-    const choice = read.choose(store, { exclude: project.key })
+    const read = await readSlots(target.repo)
+    const choice = read.choose(loadStore(), { exclude: target.key })
     const problem = choice ? unknownSlotProblem(choice, slot) : `no slot can be picked: ${read.why}`
     if (problem) throw createError({ statusCode: 400, statusMessage: problem })
   }
 
-  const { record, ...answer } = await cutIntegrationBranch(project, { branch: body?.branch, base: body?.base })
+  const { record, ...answer } = await cutIntegrationBranch(target, { branch: body?.branch, base: body?.base })
+  // The fleet read and the git take seconds and others save meanwhile: record
+  // the cut on the store as it is now, never on the one the target came from.
+  const store = loadStore()
+  const project = store.projects.find((p) => p.id === target.id)
+  if (!project) throw createError({ statusCode: 409, statusMessage: `${target.key} is gone` })
   applyCut(project, record, now())
   saveStore(store)
   if (slot) {

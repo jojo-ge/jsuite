@@ -3,7 +3,7 @@
 // compact ordered step strip on the left defines the run; a table of every
 // open ticket on the right assigns each to a step and an orchestrator with
 // selects, with its blocker constraints read inline. Bulk-assign the ticked.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { PLAN_MODELS, PLAN_MODEL_KEYS, PLAN_ORCHESTRATORS_MAX, type PlanStep } from '~/utils/runPlan'
 import { STEP_ICON, useRunDraft } from '~/utils/prototypeRunDraft'
 

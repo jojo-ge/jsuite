@@ -30,7 +30,7 @@ export default defineEventHandler(async (event) => {
     }
     await renamePane(paneId, `fleet setup · ${label}`)
     const sessionId = newSessionId()
-    const agent = await startClaudeIn(paneId, 'fleet-setup', prompt, { args: ['--session-id', sessionId] })
+    const agent = await startClaudeIn(paneId, 'fleet-setup', prompt, { args: ['--session-id', sessionId], cwd })
     try {
       recordSession(sessionRow({ id: sessionId, role: 'worktree', projectId: '', projectKey: '', repo: cwd, cwd, agent }))
     } catch {

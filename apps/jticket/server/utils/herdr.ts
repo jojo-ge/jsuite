@@ -69,14 +69,16 @@ function sessionIdOf(args: string[] | undefined): string {
   return i >= 0 ? String(args![i + 1] ?? '') : ''
 }
 
-export async function startClaudeIn(paneId: string, name: string, prompt: string, opts: { args?: string[] } = {}) {
+export async function startClaudeIn(paneId: string, name: string, prompt: string, opts: { args?: string[]; cwd?: string } = {}) {
   // A hand-off that opens with a command and is too long to run as one is typed
   // in part, the rest kept for the session to fetch (handoffs.ts) — here, the
   // one door every dispatch goes through, so no caller can type a long one whole.
-  const typed = typedHandoff(sessionPrompt(prompt), sessionIdOf(opts.args))
-  const agent = await herdr.startClaudeIn(paneId, name, typed, { ...opts, args: [...(opts.args ?? []), ...sessionClaudeArgs()] })
+  // It also names the file of the skill the hand-off asks for; `cwd` finds one the codebase carries.
+  const { args = [], cwd } = opts
+  const typed = typedHandoff(sessionPrompt(prompt), sessionIdOf(args), cwd)
+  const agent = await herdr.startClaudeIn(paneId, name, typed, { args: [...args, ...sessionClaudeArgs()] })
   // The join key (DOC-92): which pane this session lives in, before any token lands.
-  noteDispatch(sessionIdOf(opts.args), paneId)
+  noteDispatch(sessionIdOf(args), paneId)
   return agent
 }
 

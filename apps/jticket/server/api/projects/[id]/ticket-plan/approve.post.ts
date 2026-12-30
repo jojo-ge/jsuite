@@ -5,7 +5,7 @@
 //
 // Then the plan's last step readies the builds: every approved build's
 // integration branch is cut (later ones stacked on their upstream) and one
-// session writes the ADRs and asks for the slots (server/utils/planReady.ts).
+// session writes the ADRs and amends the build tickets copied up (server/utils/planReady.ts).
 //
 // Body: { nodes?: [nodeId], ready?: boolean }   // nodes: only these builds;
 //   omitted = every build with drafts. ready: false skips the readying.

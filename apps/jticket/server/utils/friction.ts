@@ -12,7 +12,9 @@
 // matter: transcripts are deleted after a month, and a count without the error
 // text behind it can't be acted on. See tests/friction.test.ts.
 import type { TranscriptSession, TranscriptToolCall } from './transcripts'
-import { compileRules, verificationRunsOf, DEFAULT_VERIFICATION_RULES, type VerificationRule } from './verification'
+import { commandFamilies } from './shellLine'
+import { compileRules, verificationRunsOf, DEFAULT_VERIFICATION_RULES } from './verification'
+import type { VerificationRule } from './verificationRules'
 
 /** Why a tool call failed — heuristic, from the result text. */
 export type ToolErrorClass =
@@ -61,7 +63,8 @@ export interface Intervention {
   /**
    * 'human' = someone typed into the session after its dispatch prompt;
    * 'interrupt' = they stopped it mid-turn; 'nudge' = the auto loop's watchdog
-   * typed (a stopped session prompted to finish).
+   * typed (a stopped session prompted to finish, or a silent one interrupted
+   * and told to continue).
    */
   kind: 'human' | 'interrupt' | 'nudge'
   text: string
@@ -105,7 +108,7 @@ export interface Friction {
   }
   /** Grep and Glob calls. */
   searches: number
-  /** Bash commands run verbatim three times or more. */
+  /** Commands run three times or more, by family — the same script or runner whatever its arguments (`commandFamilies`); a line that only reads or moves things (cat, git, jt) counts verbatim. */
   repeatedCommands: { command: string; count: number }[]
   /** Non-verification tool calls that took two minutes or more. */
   slowCalls: { at: string; tool: string; subject: string; ms: number }[]
@@ -126,6 +129,9 @@ const oneLine = (s: string, max: number) => s.replace(/\s+/g, ' ').trim().slice(
 /** The auto loop's own prompts into a stopped session (autoNudgePrompt / orchestratorNudgePrompt). */
 const NUDGE = /^jTicket's auto loop (?:is still waiting on |checking in: )/
 const INTERRUPT = /^\[Request interrupted by user/
+/** The watchdog's way with a turn gone silent (unstickTicket): esc, then this about a second later — sooner than a person types it. */
+const UNSTICK = /^continue$/
+const UNSTICK_WITHIN_MS = 5_000
 /** A tool result too big for the context is written here and read back. */
 const OVERFLOW_READ = /\/\.claude\/projects\/[^/]+\/[^/]+\/tool-results\//
 const WORKTREE_DIR = /^(?:.*\/)?\.?worktrees\/[^/]+\//
@@ -218,7 +224,7 @@ export function frictionOf(t: TranscriptSession, rules: VerificationRule[] = DEF
   const { byCall } = verificationRunsOf(t.toolCalls, compiled)
   for (const call of t.toolCalls) {
     if (!call.resultAt && !call.background) unfinishedCalls++
-    const verification = byCall.get(call.id) ?? null
+    const verification = byCall.has(call.id)
     if (EDIT_TOOLS.has(call.name)) edited = true
     if (call.name === 'Read') {
       readCalls++
@@ -232,8 +238,10 @@ export function frictionOf(t: TranscriptSession, rules: VerificationRule[] = DEF
     }
     if (call.name === 'Grep' || call.name === 'Glob') searches++
     if (call.name === 'Bash' && typeof call.input?.command === 'string') {
-      const key = oneLine(call.input.command, 300)
-      if (key) commandCounts.set(key, (commandCounts.get(key) ?? 0) + 1)
+      const families = commandFamilies(call.input.command)
+      for (const key of families.length ? families : [oneLine(call.input.command, 300)]) {
+        if (key) commandCounts.set(key, (commandCounts.get(key) ?? 0) + 1)
+      }
     }
     if (!verification && (call.durationMs ?? 0) >= SLOW_CALL_MS && call.name !== 'Agent') {
       slowCalls.push({ at: call.at, tool: call.name, subject: callSubject(call), ms: call.durationMs! })
@@ -256,7 +264,16 @@ export function frictionOf(t: TranscriptSession, rules: VerificationRule[] = DEF
   // has already set aside skill bodies and other sessions' messages.
   const typed = t.turns.filter((x) => x.kind === 'human').slice(1)
   const agentMessages = t.turns.filter((x) => x.kind === 'agent').length
-  const interventions: Intervention[] = typed.map((x) => ({ at: x.at, kind: NUDGE.test(x.text) ? 'nudge' : INTERRUPT.test(x.text) ? 'interrupt' : 'human', text: oneLine(x.text, 300) }))
+  const unstuck = (i: number) => {
+    const [esc, next] = [typed[i], typed[i + 1]]
+    return !!esc && !!next && INTERRUPT.test(esc.text) && UNSTICK.test(next.text) && Date.parse(next.at) - Date.parse(esc.at) <= UNSTICK_WITHIN_MS
+  }
+  const interventions = typed.flatMap((x, i): Intervention[] => {
+    // The esc and its "continue" are one act of the watchdog's.
+    if (unstuck(i)) return []
+    const kind = NUDGE.test(x.text) || unstuck(i - 1) ? 'nudge' : INTERRUPT.test(x.text) ? 'interrupt' : 'human'
+    return [{ at: x.at, kind, text: oneLine(x.text, 300) }]
+  })
   const nudges = interventions.filter((i) => i.kind === 'nudge').length
 
   return {

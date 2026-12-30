@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TicketType } from '~/composables/useTracker'
+import type { TicketType } from '~/utils/tracker'
 
 // A ticket's main type as a coloured icon tile — the glyph and hue together
 // make the type readable at a glance (TICKET_TYPE_META). `label` adds the

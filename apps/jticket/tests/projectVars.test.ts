@@ -25,7 +25,7 @@ import {
   resolveTicketPrompt,
   ticketPromptVars,
 } from '../app/utils/prompts'
-import type { Project, Ticket } from '../app/composables/useTracker'
+import type { Project, Ticket } from '../app/utils/tracker'
 
 // Project variables are free-form on purpose — jTicket gives them no meaning.
 // What it does promise: a variable is stored as one line of text under a name
@@ -155,7 +155,7 @@ describe('the form rows', () => {
 })
 
 describe("knownProjectVars (what a codebase's other projects use)", () => {
-  const projects = [
+  const projects: Parameters<typeof knownProjectVars>[0] = [
     { id: 'p1', repoPath: '/code/tnt', vars: { slot_environment: '1' } },
     { id: 'p2', repoPath: '/code/tnt', vars: { slot_environment: 'main', region: 'eu' } },
     { id: 'p3', repoPath: '/code/tnt', vars: { slot_environment: '1' } },
