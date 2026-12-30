@@ -31,7 +31,7 @@
 //
 // Pure — tests/graphSlots.test.ts. The server half is server/utils/graphLease.ts
 // (who is in which slot) and graphRun.ts (the run).
-import { type MoveOnSlot, type SlotCandidate, type SlotChoice, type SlotLease, slotsTaken, uncommittedFiles } from './fleetSlots'
+import { holdsOwnBranch, type MoveOnSlot, type SlotCandidate, type SlotChoice, type SlotLease, slotsTaken, uncommittedFiles } from './fleetSlots'
 
 /** What the run may use when two builds are ready at once: any slot that is free, none, or the one named. */
 export type SecondSlot = 'auto' | 'none' | (string & {})
@@ -123,10 +123,6 @@ export interface RunSlotInput {
   refused?: readonly RefusedSlot[]
 }
 
-/** Is the build's own branch in this slot, with nothing in the way but what it left there itself? */
-const holdsOwnBranch = (c: SlotCandidate, input: RunSlotInput): boolean =>
-  !!input.build && c.holder === input.build && ['', 'dirty', 'sandboxes'].includes(c.block)
-
 /** Can the run move a build into this slot? 'yes', 'wait' (someone's run ends first) or 'no' (it must go elsewhere). */
 function usable(c: SlotCandidate | undefined, input: RunSlotInput): { ok: 'yes' | 'wait' | 'no'; why: string } {
   if (!c) return { ok: 'no', why: "it is not in the codebase's fleet any more" }
@@ -134,7 +130,7 @@ function usable(c: SlotCandidate | undefined, input: RunSlotInput): { ok: 'yes' 
   if (refused) return { ok: 'no', why: refused.why }
   if (c.block === 'reserved') return { ok: 'no', why: c.why }
   if (c.block === 'run' || c.block === 'graph') return { ok: 'wait', why: c.why }
-  if (holdsOwnBranch(c, input)) return { ok: 'yes', why: c.why }
+  if (holdsOwnBranch(c, input.build)) return { ok: 'yes', why: c.why }
   if (c.dirty) return { ok: 'no', why: `${uncommittedFiles(c.dirty)} in it` }
   const picked = input.slots.picked.includes(c.value)
   if (!c.block || picked || (c.block === 'sandboxes' && input.own.includes(c.holder))) return { ok: 'yes', why: c.why }
@@ -153,21 +149,21 @@ const movingOut = (slots: GraphRunSlots, using: readonly string[]): boolean =>
 /** The slot a build of the run gets now. Changes nothing: the answer carries the run's record as it would be. */
 export function pickRunSlot(input: RunSlotInput): RunSlotPick {
   const { choice, using } = input
-  const own = choice.slots.find((s) => holdsOwnBranch(s, input))?.value ?? ''
+  const own = choice.slots.find((s) => holdsOwnBranch(s, input.build))?.value ?? ''
   const slots = own !== input.slots.extra && movingOut(input.slots, using) ? { ...input.slots, extra: '' } : input.slots
   const find = (v: string) => choice.slots.find((s) => s.value === v)
   const take = (c: SlotCandidate, next: GraphRunSlots, moved = ''): RunSlotPick => ({
     kind: 'take',
     value: c.value,
     name: c.name,
-    why: holdsOwnBranch(c, input) ? 'its branch is there' : c.why,
+    why: holdsOwnBranch(c, input.build) ? 'its branch is there' : c.why,
     moved,
     slots: { ...next, picked: next.picked.filter((v) => v !== c.value) },
   })
   // Another slot, never one the run holds or was refused: where the build's branch is, else the first to be had.
   const other = () => {
     const open = choice.slots.filter((s) => !slotsKept(slots).includes(s.value) && !using.includes(s.value) && !input.refused?.some((r) => r.value === s.value))
-    return open.find((s) => holdsOwnBranch(s, input)) ?? open.find((s) => !s.block)
+    return open.find((s) => holdsOwnBranch(s, input.build)) ?? open.find((s) => !s.block)
   }
 
   const kept = slotsKept(slots)

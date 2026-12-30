@@ -17,6 +17,10 @@
 // - reserved — the operator marked it on the Fleet page: never offered, never
 //              picked.
 //
+// What a build left in the slot its own branch is in holds nothing against it:
+// holdsOwnBranch, asked for a lone run (pickSlot) and a graph's (pickRunSlot,
+// graphSlots.ts) alike.
+//
 // A project lets go of its slot when it SHIPS — its run ended with the branch
 // pushed — not when it is marked done: the branch is safe on origin, its PR
 // may still be open. A run started on it again takes a slot again — or the one
@@ -209,6 +213,21 @@ export function slotCandidates(
   const order: Record<SlotState, number> = { free: 0, idle: 1, held: 2, reserved: 3 }
   const sorted = slots.map((s, i) => ({ s, i })).sort((a, b) => order[a.s.state] - order[b.s.state] || a.i - b.i).map((x) => x.s)
   return { slotVar: name, slots: sorted, proposed: sorted.find((s) => s.state === 'free' || s.state === 'idle') ?? null }
+}
+
+/** Is the build's own branch in this slot, with nothing in the way but what it left there itself? */
+export const holdsOwnBranch = (slot: SlotCandidate, build: string | undefined): boolean =>
+  !!build && slot.holder === build && ['', 'dirty', 'sandboxes'].includes(slot.block)
+
+/**
+ * The slot a build's own run takes, in no graph's run: where its branch still
+ * is — what is in there is its own — else the one it `had`, else the next one
+ * to be had. Never one it was `refused`. null = none.
+ */
+export function pickSlot({ choice, build, had, refused }: { choice: Pick<SlotChoice, 'slots'>; build: string; had: string; refused: ReadonlyArray<{ value: string }> }): SlotCandidate | null {
+  const open = choice.slots.filter((s) => !refused.some((r) => r.value === s.value))
+  const free = open.filter((s) => !s.block)
+  return open.find((s) => holdsOwnBranch(s, build)) ?? free.find((s) => s.value === had) ?? free[0] ?? null
 }
 
 /** Every slot that isn't to be had, in one line: "slot 1: held by PROJ-97 …; slot 4: reserved". */
