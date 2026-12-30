@@ -1,3 +1,5 @@
+import { dropContractPage } from '../../utils/contractFile'
+
 export default defineEventHandler((event) => {
   const id = getRouterParam(event, 'id')
   const store = loadStore()
@@ -17,6 +19,7 @@ export default defineEventHandler((event) => {
   if (project.standing && store.tickets.some((t) => t.projectId === project.id)) {
     throw createError({ statusCode: 409, statusMessage: `${project.key} is its codebase's standing ${project.standing === 'predeploy' ? 'pre-deploy' : 'post-deploy'} project and still holds tickets — move or delete them first` })
   }
+  dropContractPage(project.id)
   store.projects = store.projects.filter((p) => p.id !== project.id)
   // Orphan the project's tickets and docs rather than deleting them.
   for (const t of store.tickets) {

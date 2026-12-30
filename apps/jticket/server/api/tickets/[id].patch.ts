@@ -1,6 +1,7 @@
 import { backlogHoldsNothing } from '../../../app/utils/backlog'
 import { followUpPatchKind } from '../../../app/utils/researchTickets'
 import { ticketListProblem } from '../../../app/utils/ticketFields'
+import { assertContractCanFinish } from '../../utils/contractGate'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
@@ -133,6 +134,8 @@ export default defineEventHandler(async (event) => {
   // A plan's Figure-out ticket finishes only with its decision doc
   // (decisionGate, decisionDocs.ts) — recording it and marking done in one PATCH passes.
   await assertDecisionCanFinish(store, ticket, before)
+  // A contract's decisions are closed by settling them, and it is approved only after that (contractGate.ts).
+  assertContractCanFinish(store, ticket, before)
 
   ticket.updatedAt = now()
   saveStore(store)

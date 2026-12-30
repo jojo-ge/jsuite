@@ -166,6 +166,7 @@ const ring = computed(() => {
       </template>
 
       <!-- The hand-off, right on the card -->
+      <UButton v-if="frontier && project && isDecisionsTicket(ticket)" size="xs" variant="soft" icon="i-lucide-file-signature" class="ml-auto" :to="`/projects/${project.key}?tab=contract`" @click.stop>Open the contract</UButton>
       <div v-if="dispatch && frontier" class="ml-auto flex items-center gap-1.5">
         <!-- The hand-off text isn't the stock one — the command label alone
              would not say so. See the project's Prompts panel / the ticket. -->

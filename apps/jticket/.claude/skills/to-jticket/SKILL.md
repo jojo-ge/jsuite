@@ -80,7 +80,8 @@ then tickets from that spec. Ask if it is genuinely a coin flip.
     the operator's hands, secrets or eyes, and the ticket names that criterion and which of
     the three; every other one is `afk`, and its resolution holds the proof of each
     criterion. One walkthrough is one ticket (reference/to-tickets.md §3).
-    Two labels mean something to a graph's run, both beside `hitl`: `contract:approval`
+    Three labels mean something to a run, each beside `hitl`: `contract:decisions` is
+    settled by the operator on the Contract tab before the build's code, `contract:approval`
     makes its build a contract, and `release:check` holds the pull request its build goes
     out in until the ticket is finished (reference/contracts.md).
   - `status`: `todo` · `in_progress` · `done` · `merged` (`merged` = its local PR landed;

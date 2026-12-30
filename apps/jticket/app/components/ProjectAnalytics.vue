@@ -43,6 +43,7 @@ const ROLE_LABEL: Record<string, string> = {
   'outcome-report': 'outcome report',
   'runplan-build': 'run plan build',
   'graph-questions': 'graph questions',
+  contract: 'contract decisions',
   'ticketplan-build': 'ticket plan',
   'plan-ready': 'ready builds',
   retro: 'retro',

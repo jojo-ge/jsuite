@@ -26,6 +26,7 @@
 //
 // Pure: a project, its tickets and the PRs in — a reading out. Nothing here
 // advances a run. See tests/projectRuns.test.ts.
+import { decidingNow, decisionsDue, type ContractSummary } from './contractPage'
 import { bucketOf, isFinished, isFrontier, type LocalPr, type Project, type Ticket } from './tracker'
 import { AUTO_PHASES, FINAL_REVIEW_PHASES, autoPending, humanWait, pauseClearsItself, pauseNeedsYou, pauseTitle, type AutoLoop, type AutoPhase } from './autoLoop'
 import { holdTickets } from './hitlHold'
@@ -54,7 +55,7 @@ export const RUN_PHASE_LABEL: Record<AutoPhase, string> = {
 }
 
 /** What drives the run: a run plan, the jButton's loop, a research project's Run research, a plan's Figure-out queue, a one-off session of jTicket's own, a review out, or sessions launched by hand. */
-export type RunKind = 'plan' | 'loop' | 'research' | 'figure-out' | 'job' | 'review' | 'sessions'
+export type RunKind = 'contract' | 'plan' | 'loop' | 'research' | 'figure-out' | 'job' | 'review' | 'sessions'
 
 export interface RunTrackStep {
   label: string
@@ -77,8 +78,8 @@ export interface RunTicket {
 
 /** Why the run wants the human. */
 export interface RunAttention {
-  /** `gate` → Continue; `hitl` → launch its tickets; `paused` → Retry step, unless it clears itself; `follow-ups` → a research run ended with tickets filed during it: Run research again, or dismiss; `standing-still` → a research run or Figure-out queue with nothing left it can start: Stop it; `asking` → a Figure-out queue's grilling is asking you in its herdr pane. */
-  kind: 'gate' | 'hitl' | 'paused' | 'follow-ups' | 'standing-still' | 'asking'
+  /** `contract` → settle its decisions on the Contract tab; `gate` → Continue; `hitl` → launch its tickets; `paused` → Retry step, unless it clears itself; `follow-ups` → a research run ended with tickets filed during it: Run research again, or dismiss; `standing-still` → a research run or Figure-out queue with nothing left it can start: Stop it; `asking` → a Figure-out queue's grilling is asking you in its herdr pane. */
+  kind: 'contract' | 'gate' | 'hitl' | 'paused' | 'follow-ups' | 'standing-still' | 'asking'
   title: string
   detail: string
   since: string
@@ -165,6 +166,7 @@ const working = (t: Ticket) => runTicket(t, 'working', t.pickedUpAt ?? t.updated
 
 /** Why a project counts as a run right now. */
 export type RunSource =
+  | { kind: 'contract'; summary: ContractSummary | null }
   | { kind: 'auto'; auto: AutoLoop }
   | { kind: 'research-ended'; last: ResearchRunEnded }
   | ({ kind: 'review' } & ReviewOut)
@@ -177,6 +179,10 @@ export type RunSource =
  */
 export function runSource(project: Project, tickets: Ticket[]): RunSource | null {
   if (project.mode === 'todo' || project.mode === 'monitor' || project.mode === 'backlog') return null
+  // A contract still to be decided: its run, when one is on, starts nothing before that, and an agent may be on it with none.
+  if (project.mode === 'standard' && decisionsDue(tickets) && (project.auto?.enabled || (project.contract && (project.contract.session || project.contract.preparedAt || project.contract.problem)))) {
+    return { kind: 'contract', summary: project.contract ?? null }
+  }
   // A review out and the jButton never overlap (each is 409 while the other
   // runs); the jButton reads first should a record ever say both.
   if (project.auto?.enabled) return { kind: 'auto', auto: project.auto }
@@ -210,6 +216,25 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], 
   // Tickets in progress beside a job or a review, launched by hand.
   const byHand = () => inProgressByHand(project, tickets).map(working)
 
+  if (source.kind === 'contract') {
+    const s = source.summary
+    const { text, needsYou } = decidingNow(s)
+    const doing = `${text[0]!.toUpperCase()}${text.slice(1)}.`
+    const since = (needsYou && !s?.problem ? s?.preparedAt : s?.toldAt) || project.auto?.phaseStartedAt || ''
+    return {
+      project,
+      kind: 'contract',
+      kindLabel: 'Contract',
+      where: s?.preparedAt ? `${s.settled} of ${s.total} decided` : '',
+      phase: null,
+      phaseLabel: needsYou && !s?.problem ? 'Your decisions' : 'Preparing the decisions',
+      doing,
+      since,
+      inFlight: byHand(),
+      ...idle,
+      ...(needsYou ? { needsYou, attention: { kind: 'contract' as const, title: s?.problem ? 'Needs you' : 'Your contract is ready', detail: doing, since, blocking: true, retryable: false } } : {}),
+    }
+  }
   if (source.kind === 'job') {
     return { project, kind: 'job', kindLabel: source.label, where: '', phase: null, phaseLabel: source.label, doing: source.doing, since: source.since, inFlight: byHand(), ...idle }
   }

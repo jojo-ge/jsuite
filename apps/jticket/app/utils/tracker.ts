@@ -14,6 +14,7 @@ import type { PromotedTo } from './backlog'
 import type { MonitorRun, TicketMonitorFinding } from './monitors'
 import type { ProjectResearch } from './research'
 import type { ResearchOutcomes } from './researchOutcome'
+import type { ContractSummary } from './contractPage'
 import type { PromptOverrides, TicketPromptMode } from './prompts'
 import type { ProjectVars } from './projectVars'
 import { isRecordOnly, type TicketFinding } from './reviewFindings'
@@ -93,6 +94,8 @@ export interface Project {
   research?: ProjectResearch | null
   // Its Produce outcome: the session out, and every outcome reported — see ~/utils/researchOutcome.ts.
   researchOutcomes?: ResearchOutcomes | null
+  /** A contract build's decisions, summed up (contractPage.ts); the page itself is GET /api/projects/:id/contract. */
+  contract?: ContractSummary | null
   // The explicit Done mark and the retro it launches — see ~/utils/projectDone.ts.
   // Set through POST / DELETE /api/projects/:id/done, never PATCH.
   doneAt?: string | null

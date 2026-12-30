@@ -11,9 +11,11 @@
 //
 // Pure: states in, notices out. Delivery is server/utils/notify.ts.
 // See tests/notifications.test.ts.
+import { isDecisionsTicket, YOU_STOPPED } from './contractPage'
 import { hitlStandstill, humanWait, pauseClearsItself, pauseNeedsYou, type AutoLoop } from './autoLoop'
 import { holdTickets, type HoldTicket } from './hitlHold'
 import { waitsOnHuman } from './prompts'
+import type { ContractSummary } from './contractPage'
 import type { ProjectMode, TicketStatus } from './tracker'
 
 // ── Settings ────────────────────────────────────────────────────────────────
@@ -82,6 +84,8 @@ export interface SnapProject {
   /** Why the last run ended ('' = none has). */
   ended: string
   shipped: { ok: boolean; url: string; created: boolean; why: string; refused?: boolean } | null
+  /** A contract's decisions: when they were ready to be made (contractPage.ts), how many, and what keeps an agent from preparing them. */
+  contract: { preparedAt: string; total: number; problem: string }
 }
 
 export interface SnapTicket {
@@ -106,6 +110,7 @@ export interface SnapshotProjectInput {
   auto?: AutoLoop | null
   /** Null for a project that is not shared. Never optional: without it a peer's ticket reads as the run's own work, and a wait goes untold. */
   share: { side: string } | null
+  contract?: ContractSummary | null
 }
 
 export interface SnapshotTicketInput {
@@ -153,6 +158,7 @@ export function noticeSnapshot(projects: readonly SnapshotProjectInput[], ticket
     const mine = tickets.filter((t) => t.projectId === p.id)
     return holdTickets(p.mode, mine, tickets, p.share).map((t, i) => ({ ...t, hitl: waitsOnHuman(p.mode, mine[i]!), held: t.hitl }))
   }
+  const byContract = new Set(tickets.filter((t) => isDecisionsTicket(t)).map((t) => t.key))
   return {
     projects: projects.map((p) => {
       const auto = p.auto ?? null
@@ -167,11 +173,13 @@ export function noticeSnapshot(projects: readonly SnapshotProjectInput[], ticket
         phase: auto?.phase ?? 'idle',
         // A run waiting its turn for a slot starts by itself: nothing to tell until it can't.
         pause: on && pauseNeedsYou(auto!) ? { reason: auto!.paused!.reason, detail: auto!.paused!.detail } : null,
-        wait: [...(wait?.tickets ?? [])],
-        waitAsStandstill: on && wait ? standstillWait(auto!, wait.tickets, world) : [],
-        stuck: on ? [...(auto!.hitlWait?.tickets ?? [])] : [],
+        // A contract's decisions have a notice of their own, once they are ready.
+        wait: (wait?.tickets ?? []).filter((k) => !byContract.has(k)),
+        waitAsStandstill: on && wait ? standstillWait(auto!, wait.tickets, world).filter((k) => !byContract.has(k)) : [],
+        stuck: on ? (auto!.hitlWait?.tickets ?? []).filter((k) => !byContract.has(k)) : [],
         ended: auto?.ended?.reason ?? '',
         shipped: auto?.shipped ? { ok: auto.shipped.ok, url: auto.shipped.url, created: auto.shipped.created, why: auto.shipped.why, refused: auto.shipped.refused } : null,
+        contract: { preparedAt: p.contract?.preparedAt ?? '', total: p.contract?.total ?? 0, problem: p.contract?.problem ?? '' },
       }
     }),
     tickets: tickets.map((t) => ({
@@ -187,7 +195,7 @@ export function noticeSnapshot(projects: readonly SnapshotProjectInput[], ticket
 
 // ── Events: what changed between two snapshots ──────────────────────────────
 
-export type NoticeEventKind = 'ticket-started' | 'ticket-finished' | 'ticket-waiting' | 'hitl-waiting' | 'gate' | 'paused' | 'run-ended'
+export type NoticeEventKind = 'ticket-started' | 'ticket-finished' | 'ticket-waiting' | 'hitl-waiting' | 'gate' | 'paused' | 'run-ended' | 'contract-ready' | 'contract-problem'
 
 export interface NoticeEvent {
   kind: NoticeEventKind
@@ -239,6 +247,12 @@ export function storeEvents(before: NoticeSnapshot, after: NoticeSnapshot): Noti
   for (const p of after.projects) {
     const was = projectsBefore.get(p.id)
     const run = (kind: NoticeEventKind, reason: string, detail: string) => out.push({ kind, ...of(p), ticketKey: '', ticketTitle: '', reason, detail })
+
+    // Told whether or not a run is on: a graph's run has its contract decided before the build's own run starts.
+    if (was && p.contract.total && p.contract.preparedAt !== was.contract.preparedAt && p.contract.preparedAt) {
+      run('contract-ready', '', `${p.contract.total} decision${p.contract.total === 1 ? '' : 's'} to make, each with an example. You can stop and come back.`)
+    }
+    if (was && p.contract.problem && !was.contract.problem && p.contract.problem !== YOU_STOPPED) run('contract-problem', '', p.contract.problem)
 
     if (was?.on && !p.on) {
       // Turned off by hand: the human was there, and nothing is pushed.
@@ -369,6 +383,9 @@ export function noticesFor(events: readonly NoticeEvent[]): Notice[] {
         if (human && waitingOnTickets) continue
         const title = human ? `${projectKey} is waiting on you` : e.reason === 'waiting-slot' ? `${projectKey} is waiting for its slot` : `${projectKey} paused`
         out.push({ category: 'waiting', title, subtitle: projectTitle, body: e.detail, group, attention: true, click: { path: projectPath } })
+      } else if (e.kind === 'contract-ready' || e.kind === 'contract-problem') {
+        const ready = e.kind === 'contract-ready'
+        out.push({ category: 'waiting', title: ready ? `${projectKey}'s contract is ready for you` : `${projectKey}'s contract needs you`, subtitle: projectTitle, body: e.detail, group, attention: true, click: { path: `${projectPath}?tab=contract` } })
       } else if (e.kind === 'run-ended') {
         out.push({ category: 'run', title: `${projectKey} run ended`, subtitle: projectTitle, body: e.detail, group, attention: false, click: { path: projectPath } })
       }

@@ -220,6 +220,24 @@ case), a member project's key, or an old `G-PROJ-n`.
   later build's release, never the build. A `PUT` edge sent without `reason`/`why` keeps the ones
   it has. A build node's `role` is read off the graph: `contract` (it holds a
   `contract:approval` ticket), `lane`, `convergence` or `build`.
+- **A contract build's page** (rules `app/utils/contractPage.ts`):
+  `GET /api/projects/:id/contract` → `{project, ticket, page, summary, phase,
+  facts, changes, work, blocked, tickets, branch, graph, lanes, earlier}` —
+  `phase` one of `none`, `preparing`, `problem`, `deciding`, `writing`,
+  `approve`, `approved`; `work` what a session has to do (`prepare`, `read` or
+  `''`). The operator's: `POST …/contract/act {decision, do, …}` (`do` one of
+  `say {text}`, `ask {text}` (a question or an objection beside the answer),
+  `unsay`, `pick {pick}`, `choose`, `accept`, `gap {gap, value}`,
+  `acceptGap {gap}`, `reopenGap {gap}`, `edit`, `settle {small?}`,
+  `keepClash {clash}`, `leave` and `stay` (yes or no to leaving the question
+  out), `bringBack`, `note {text}`), `POST …/contract/prepare`, `DELETE …/contract` (stops the
+  session; the page stays). The `/jcontract` session's: `PUT …/contract
+  {session, why, decisions, clashes, base}` (400 with `data.problems`; 409 from
+  a session that is not the one out, or once the operator has begun on the
+  page), `GET …/contract/asks`, `POST …/contract/reading {decision, ask, pick |
+  own | gaps | unsure, clashes?, reply?, source?, change?: {decisions?,
+  clashes?, drop?}}` → `{ok, late}`; a change to a decision settled elsewhere is
+  a 400.
 - **Graph runs** — `GET /api/graphs/:id/run` → `{graph, on, run, nodes,
   summary: {total, shipped, running, needsYou, complete}, plannedStops,
   contracts, releases, blocked, slotVar, forks, questions}` (`contracts` =
@@ -231,7 +249,8 @@ case), a member project's key, or an old `G-PROJ-n`.
   one of `shipped`, `running`, `starting`, `waiting`, `stopped`, `held`,
   `unshipped`, `queued` (four builds are running, or no slot is free yet: it
   starts by itself), and `approve: {projectKey, tickets}` while it waits for a
-  contract to be approved. `stops` is `[{kind, detail}]`, `kind` one of
+  contract to be approved, `decide: true` while the operator settles its
+  decisions. `stops` is `[{kind, detail}]`, `kind` one of
   `upstream-unshipped`, `upstream-open` (an AFK ticket left open),
   `hitl` (a HITL ticket left open that later AFK work is blocked by);
   `plannedStops` is `[{nodeId, name, reason, why}]`, the

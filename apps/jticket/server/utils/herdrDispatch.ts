@@ -15,6 +15,7 @@ import {
   resolvePlanReadyPrompt,
   resolveMergePrompt,
   resolveRetroPrompt,
+  resolveContractPrompt,
   resolveResearchOutcomePrompt,
   resolveConnectPrompt,
   resolveMonitorPrompt,
@@ -26,6 +27,7 @@ import {
   type CodebasePrompts,
 } from '../../app/utils/prompts'
 import { recordOnlyError } from '../../app/utils/reviewFindings'
+import { decisionsHandoffError } from '../../app/utils/contractPage'
 import { knownFlakesFor } from './gateIssues'
 import { basename } from 'node:path'
 import { newSessionId, recordSession, sessionRow, type SessionRecord, type SessionRole } from './sessions'
@@ -123,7 +125,7 @@ export async function dispatchTicketSession(
   // A plan review project's ticket (and a ticket-plan draft) is a record, not
   // work: this is the one door every ticket dispatch goes through (the card's
   // button, Run all, the loop), so the rule is enforced here.
-  const record = recordOnlyError(ticket, project)
+  const record = recordOnlyError(ticket, project) ?? decisionsHandoffError(ticket, project.key)
   if (record) throw createError({ statusCode: 409, statusMessage: record })
   const research = researchHandoffError(project, prompt)
   if (research) throw createError({ statusCode: 409, statusMessage: research })
@@ -368,7 +370,7 @@ export async function dispatchBatchSession(
     if (frozen) throw createError({ statusCode: 409, statusMessage: frozen })
     const refused = peerDispatchError(ticket, project.share)
     if (refused) throw createError({ statusCode: 403, statusMessage: refused })
-    const record = recordOnlyError(ticket, project)
+    const record = recordOnlyError(ticket, project) ?? decisionsHandoffError(ticket, project.key)
     if (record) throw createError({ statusCode: 409, statusMessage: record })
   }
   const research = researchHandoffError(project, prompt)
@@ -491,6 +493,11 @@ export function retroPrompt(store: Store, project: Project): string {
 /** A research project's Produce outcome hand-off (`research:outcome`), layers 2–5 applied, telling the session its id. */
 export function researchOutcomePrompt(store: Store, project: Project, sessionId: string, sources: readonly CopySource[] = []): string {
   return resolveResearchOutcomePrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project), sessionId, sources)
+}
+
+/** A contract's page (`contract:write`), layers 2–5 applied, telling the session its id. */
+export function contractPrompt(store: Store, project: Project, sessionId: string): string {
+  return resolveContractPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project), sessionId)
 }
 
 /** The integration branch's connect hand-off (`worktree:connect`), layers 2–5 applied. */

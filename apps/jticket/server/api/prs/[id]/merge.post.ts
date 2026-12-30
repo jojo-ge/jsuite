@@ -13,6 +13,8 @@
 // A conflict refuses cleanly: the repo is left exactly as it was, the PR is
 // marked 'conflicted' with the files recorded, and the answer is a 409 —
 // rebase the head branch onto the base, then merge again.
+import { assertContractCanFinish } from '../../../utils/contractGate'
+
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const store = loadStore()
@@ -32,6 +34,7 @@ export default defineEventHandler(async (event) => {
   if (gated && !isFinishedStatus(gated.status)) {
     await assertResearchCanFinish(store, { ...gated, status: 'merged' }, gated)
     await assertDecisionCanFinish(store, { ...gated, status: 'merged' }, gated)
+    assertContractCanFinish(store, { ...gated, status: 'merged' }, gated)
   }
 
   // A PR with no commit its base lacks has nothing to land: closed as a

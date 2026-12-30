@@ -38,6 +38,7 @@ import { coerceGateIssue, coerceGatePass, type GateIssue, type GatePass } from '
 import { coerceDeploy, coerceStanding, type Deploy, type Standing } from '../../app/utils/deploys'
 import { coerceResearch, type ProjectResearch } from '../../app/utils/research'
 import { coerceResearchOutcomes, type ResearchOutcomes } from '../../app/utils/researchOutcome'
+import { coerceContractSummary, type ContractSummary } from '../../app/utils/contractPage'
 
 export type { ProjectShare, ShareSide } from './ownership'
 // Graphs (app/utils/graphs.ts): stored, hand-built chains of plan, build and
@@ -221,6 +222,10 @@ export interface Project {
   // server/utils/researchOutcome.ts). Absent/null on every other mode, and on
   // a research project that never produced one. Machine-local.
   researchOutcomes?: ResearchOutcomes | null
+  // A contract build's decisions, summed up: its session, how many are settled
+  // (app/utils/contractPage.ts). The page itself is a file beside the store
+  // (server/utils/contractPage.ts). Absent/null until one is asked for. Machine-local.
+  contract?: ContractSummary | null
   // The explicit Done mark (app/utils/projectDone.ts): when the human pressed
   // Mark done; null/absent = not marked (its type page still infers
   // "finished" from tickets for those). Set and cleared only through
@@ -579,6 +584,7 @@ export function loadStore(): Store {
         monitorRun: coerceMonitorRun(p.monitorRun),
         research: p.mode === 'research' ? (coerceResearch(p.research) ?? { outcome: '' }) : null,
         researchOutcomes: p.mode === 'research' ? coerceResearchOutcomes(p.researchOutcomes) : null,
+        contract: coerceContractSummary(p.contract),
         doneAt: coerceDoneAt(p.doneAt),
         retro: coerceProjectRetro(p.retro),
         promotedTo: coercePromotedTo(p.promotedTo),
@@ -742,7 +748,7 @@ function previousNotifyStore(): NotifyStore {
   if (!existsSync(DATA_FILE)) return { projects: [], tickets: [] }
   const parsed = JSON.parse(readFileSync(DATA_FILE, 'utf8')) as LegacyStore
   return {
-    projects: (parsed.projects ?? []).map((p) => ({ id: p.id, key: p.key, title: p.title ?? '', mode: coerceProjectMode(p.mode), share: p.share ?? null, auto: coerceAutoLoop(p.auto) })),
+    projects: (parsed.projects ?? []).map((p) => ({ id: p.id, key: p.key, title: p.title ?? '', mode: coerceProjectMode(p.mode), share: p.share ?? null, auto: coerceAutoLoop(p.auto), contract: coerceContractSummary(p.contract) })),
     tickets: (parsed.tickets ?? []).map((t) => ({
       id: t.id,
       key: t.key,

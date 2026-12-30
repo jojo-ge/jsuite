@@ -56,7 +56,9 @@ import {
   type OwnSlotBuild,
   type RunBuildFact,
 } from '../../app/utils/graphRun'
-import { CONTRACT_LABEL } from '../../app/utils/contractMarks'
+import { CONTRACT_LABEL, DECISIONS_LABEL } from '../../app/utils/contractMarks'
+import { decidingNow, decisionsDue } from '../../app/utils/contractPage'
+import { advanceContract } from './contractPage'
 import { alsoTakes, graphUrl, holdsRelease, lanesInto, noSharedBase, stackBase, type Graph, type GraphNode } from '../../app/utils/graphs'
 import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'
@@ -126,6 +128,9 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
     const plan = p.runPlan
     const planReady = !!plan?.steps.some((s) => s.kind === 'implement') && runPlanProblems(store, p, plan).length === 0
     const auto = p.auto
+    const deciding = decisionsDue(mine) ? decidingNow(p.contract) : null
+    // Decisions opened again after the contract was written hold what comes after it, as its approval does.
+    const unsettled = open.filter((t) => t.labels.includes(DECISIONS_LABEL))
     facts.set(node.id, {
       nodeId: node.id,
       key: p.key,
@@ -135,17 +140,18 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
       tickets: {
         total: mine.length,
         // A review's advisory note (review:advisory) is for the human to read: not in what they are told is open.
-        // Nor is a contract's approval, which has a notice of its own.
-        open: open.filter((t) => !t.labels.includes(ADVISORY_LABEL) && !t.labels.includes(CONTRACT_LABEL)).map((t) => t.key),
+        // Nor are a contract's decisions and approval, which have notices of their own.
+        open: open.filter((t) => !t.labels.includes(ADVISORY_LABEL) && !t.labels.includes(CONTRACT_LABEL) && !t.labels.includes(DECISIONS_LABEL)).map((t) => t.key),
         afkOpen: open.filter((t) => !heldFromAgents(p.mode, t)).length,
       },
       auto: {
         enabled: !!auto?.enabled,
         paused: auto?.enabled ? (auto.paused?.reason ?? '') : '',
         pausedDetail: auto?.enabled ? (auto.paused?.detail ?? '') : '',
-        waitingOnYou: !!auto?.enabled && (!!auto.hitlWait || (auto.phase === 'gate' && !auto.gatePassed) || pauseNeedsYou(auto)),
+        waitingOnYou: !!auto?.enabled && (!!deciding?.needsYou || !!auto.hitlWait || (auto.phase === 'gate' && !auto.gatePassed) || pauseNeedsYou(auto)),
       },
-      ...(approvals.length ? { contract: approvals.filter((t) => !isFinishedStatus(t.status)).map((t) => t.key) } : {}),
+      ...(approvals.length || unsettled.length ? { contract: [...unsettled, ...approvals.filter((t) => !isFinishedStatus(t.status))].map((t) => t.key) } : {}),
+      ...(deciding ? { deciding } : {}),
       openTickets,
       // What another project of the graph left open that this one's own work waits on.
       waitsBehind: [...new Set(openTickets.flatMap((t) => t.blockers))].flatMap((key) => {
@@ -712,6 +718,8 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
 
     if (step.kind === 'converge') return await convergeStep(graphId, nodeId, step.lane, got)
 
+    if (step.kind === 'decide') return await advanceContract(project.id, true)
+
     if (step.kind === 'slot') return await giveSlot(graphId, nodeId)
 
     if (step.kind === 'plan') {
@@ -775,7 +783,7 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
       void advanceAutoLoop(fresh.id)
     }
   } catch (err) {
-    const reason: GraphRunHoldReason = step.kind === 'cut' ? 'branch' : step.kind === 'wait-plan' ? 'plan' : step.kind === 'slot' ? 'no-slot' : step.kind
+    const reason: GraphRunHoldReason = step.kind === 'cut' ? 'branch' : step.kind === 'wait-plan' ? 'plan' : step.kind === 'slot' ? 'no-slot' : step.kind === 'decide' ? 'start' : step.kind
     holdNode(graphId, nodeId, reason, errText(err))
   }
 }
@@ -947,20 +955,20 @@ function endIfComplete(graphId: string): void {
     if (!run.enabled) return false
     const nodes = graphRunNodes(graph, run, runBuildFacts(store, graph), { slotVar: graphSlotVar(store, graph) })
     const path = graphUrl(graph.key)
-    const notice = (title: string, body: string, attention: boolean, nodeId = ''): Notice => ({
+    const notice = (title: string, body: string, attention: boolean, nodeId = '', to = ''): Notice => ({
       category: attention ? 'waiting' : 'run',
       title,
       subtitle: graph.title || graph.key,
       body,
       group: `graph-${graph.key}`,
       attention,
-      click: { path: nodeId ? graphUrl(graph.key, nodeId) : path },
+      click: { path: to || (nodeId ? graphUrl(graph.key, nodeId) : path) },
     })
     const facts = runBuildFacts(store, graph)
     const { tell, told } = graphRunTellings(graph.key, nodes, run.told, new Map([...facts].map(([id, f]) => [id, f.tickets.open])))
     const toldChanged = JSON.stringify(told) !== JSON.stringify(run.told)
     run.told = told
-    for (const t of tell) notices.push(notice(t.title, t.body, !t.fyi, t.nodeId))
+    for (const t of tell) notices.push(notice(t.title, t.body, !t.fyi, t.nodeId, t.path))
     if (!graphRunSummary(nodes).complete) return toldChanged ? undefined : false
     const at = now()
     run.enabled = false

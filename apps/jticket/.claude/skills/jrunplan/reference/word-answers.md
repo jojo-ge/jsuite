@@ -17,6 +17,8 @@ criteria and comments, and the code it names.
 
 A ticket that needs both stays HITL: an agent could not finish it. So does an
 approval of a contract: there is nothing to read until the contract is written.
+A contract's decisions (`contract:decisions`) are asked on its Contract tab, when
+the run gets there: leave that ticket as it is.
 
 ## Ask
 

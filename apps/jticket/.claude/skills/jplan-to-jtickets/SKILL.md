@@ -228,8 +228,9 @@ that criterion and say which of the three it needs. Every other walkthrough is
 `afk`, a `verification` ticket included, and its description says that the
 resolution holds the proof of each criterion. One walkthrough is one ticket.
 
-**A contract build** holds the contract ticket and its approval
-(`["hitl", "contract:approval"]`); **a convergence** holds what is left once
+**A contract build** holds a ticket for its open decisions
+(`["hitl", "contract:decisions"]`, blocking its `afk` drafts), the contract
+ticket and its approval (`["hitl", "contract:approval"]`); **a convergence** holds what is left once
 its lanes are merged. What goes in each:
 [contracts.md](../to-jticket/reference/contracts.md). No lane's draft is
 blocked by the approval: the run holds the lanes itself.

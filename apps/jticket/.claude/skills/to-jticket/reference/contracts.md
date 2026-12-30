@@ -1,5 +1,7 @@
 # Contracts: cutting work so it runs side by side
 
+Contents: The stub mark · The contract ticket · The human settles what it says · The human approves every contract · Inside one build · Across builds, in a graph
+
 Two pieces of work wait on each other for one of two reasons. Either the second needs
 the first one's **finished code** (it moves real data, or it can only be tried against
 the real thing), or it only needs to know **what that code will look like**. The second
@@ -42,6 +44,19 @@ Criteria: it compiles, lint and typecheck pass, every existing test passes, and 
 carries its mark. Migrations belong to the contract, additive ones only, so no two lanes
 write one.
 
+## The human settles what it says
+
+A contract is decided before it is written. Give every contract build a decisions
+ticket: `type: decision`, `labels: ["hitl", "contract:decisions"]`, titled "Settle the
+decisions", and have it block each of the build's `afk` tickets. Its description names
+what you know to be open, with the doc or ticket each point comes from; leave the
+answers to the operator.
+
+When a run gets there, an agent prepares the questions and the operator settles them on
+the project's **Contract** tab. That closes the ticket and puts the answers in the
+description of the tickets it blocks, so write those without guessing at an answer. A
+contract with nothing open still has the ticket: the agent says so and the run goes on.
+
 ## The human approves every contract
 
 A contract is followed by an approval ticket: `type: verification`, `labels: ["hitl"]`, blocked
@@ -51,7 +66,8 @@ through it. Finishing it is the approval.
 
 ## Inside one build
 
-Four kinds of ticket, wired with `blockedBy`:
+The decisions ticket belongs to a build that is a contract by itself. Inside one build, settle
+what is open when you cut it. Four kinds of ticket, wired with `blockedBy`:
 
 | Ticket | Type | Labels | Blocked by |
 | --- | --- | --- | --- |
@@ -67,7 +83,7 @@ waits for it.
 
 The same shape one level up, each box a build. jTicket reads the roles off the graph:
 
-- **Contract build** — holds the contract ticket and an approval ticket labelled
+- **Contract build** — holds the decisions ticket, the contract ticket and an approval ticket labelled
   **`contract:approval`** (`["hitl", "contract:approval"]`). That label is what makes the
   build a contract. The approval blocks no ticket: the run holds the lanes by itself.
 - **Lane builds** — each comes after the contract build.

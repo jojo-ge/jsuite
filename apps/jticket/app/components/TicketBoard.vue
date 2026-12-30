@@ -330,6 +330,8 @@ async function runAsLoop() {
 const autoOn = computed(() => !!props.project?.auto?.enabled)
 
 function dispatchFor(t: Ticket) {
+  // A contract's decisions are settled on the Contract tab: nothing to hand off.
+  if (isDecisionsTicket(t)) return null
   return {
     commandLabel: commandLabel(mode.value, t),
     // Badged when anything above the built-in template shaped this prompt —

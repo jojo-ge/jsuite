@@ -7,7 +7,7 @@ import {
   PROMPT_KIND_META,
   resolveBuildPlanPrompt,
   resolveDeployPrompt,
-  resolveGraphQuestionsPrompt,
+  resolveContractPrompt, resolveGraphQuestionsPrompt,
   resolveMonitorPrompt,
   resolveTicketPlanPrompt,
   resolveTicketPrompt,
@@ -229,6 +229,7 @@ describe('the built-in command hand-offs fit the typed budget', () => {
     fits('monitor:setup', resolveMonitorPrompt('monitor:setup', { codebase: cb, monitor } as never, {}))
     fits('monitor:run', resolveMonitorPrompt('monitor:run', { codebase: cb, monitor, run: { key: 'PROJ-1234', title: 'x' } } as never, {}))
     fits('graph:questions', resolveGraphQuestionsPrompt({ codebase: cb, graph: { key: 'G-123', title: project.title } }, {}))
+    fits('contract:write', resolveContractPrompt(project as never, {}, undefined, '0191e1c4-9d2c-7c1f-a6a1-0a1b2c3d4e5f'))
     const deploy = { codebase: cb, deploy: { key: 'DEP-123', base: SHA_A, head: SHA_B }, project: { key: 'PROJ-1234', title: 'Post-deploy' } }
     fits('deploy:inspect', resolveDeployPrompt('deploy:inspect', deploy as never, {}))
     fits('deploy:notes', resolveDeployPrompt('deploy:notes', deploy as never, {}))
