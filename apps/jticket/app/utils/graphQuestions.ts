@@ -11,6 +11,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/graphQuestions.test.ts.
 import { AGENT_GONE_MS } from './autoLoop'
+import { CONTRACT_LABEL, RELEASE_LABEL } from './contractMarks'
 import { isReproduction } from './deploys'
 import { ADVISORY_LABEL } from './reviewFindings'
 
@@ -86,11 +87,13 @@ export const questionsOpen = (q: GraphRunQuestions | null | undefined): q is Gra
 /**
  * May this open HITL ticket be put to the operator? Not a review's advisory
  * note, which the graph never waits for; not one paused by hand, parked on
- * purpose; not a reproduction, which no answer turns into an agent's work.
+ * purpose; not a reproduction, which no answer turns into an agent's work; not a
+ * contract's approval, given once the contract is written, nor a release check,
+ * which holds a pull request and no build.
  */
 export function mayAsk(ticket: { labels?: readonly string[] }): boolean {
   const labels = ticket.labels ?? []
-  return !labels.includes(ADVISORY_LABEL) && !labels.includes('paused') && !isReproduction({ labels })
+  return ![ADVISORY_LABEL, 'paused', CONTRACT_LABEL, RELEASE_LABEL].some((l) => labels.includes(l)) && !isReproduction({ labels })
 }
 
 /** What the tick does about the questions. */

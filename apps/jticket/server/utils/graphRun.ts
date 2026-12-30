@@ -6,14 +6,17 @@
 //   enter   Move on into the node (enterGraphNode), stacked on the build before
 //   cut     its integration branch, from the upstream's, when it has none
 //   sync    Sync from upstream (syncIntegrationBranch): a local merge
-//   slot    one of the run's: the one it keeps, or a second beside a build still running
+//   converge  a build that brings several together: the next lane's pull request merged into its branch (converge.ts)
+//   slot    one of the run's: the one it keeps, or another beside the builds still running
 //   plan    one `/jrunplan` session writes its run plan, told nobody is there
 //   start   its run plan (or the jButton's loop) is started
 //
 // From there the build is its own run's: it ends with its whole-branch final
 // review, its push and its stacked roll-up PR, and the next tick reads that it
 // shipped. The run pushes nothing itself except a merge-down — a build below a
-// fix, re-merged, gated and pushed.
+// fix, re-merged, gated and pushed — and a convergence's branch, which GitHub
+// merges its lanes into. What each pull request says of its release is kept
+// right by releaseTick (releases.ts), after the run has ended too.
 //
 // Before any of it, for a run with open HITL tickets to ask about: the
 // questions (questionsTick) — one session asks the operator, and no build is
@@ -40,6 +43,7 @@ import {
   ownSlotBuilds,
   questionTickets,
   runNodeOf,
+  takesIn,
   upstreamBuilds,
   type GraphHoldTicket,
   type GraphRun,
@@ -52,7 +56,8 @@ import {
   type OwnSlotBuild,
   type RunBuildFact,
 } from '../../app/utils/graphRun'
-import { edgeStops, graphUrl, type Graph, type GraphNode } from '../../app/utils/graphs'
+import { CONTRACT_LABEL } from '../../app/utils/contractMarks'
+import { alsoTakes, graphUrl, holdsRelease, lanesInto, noSharedBase, stackBase, type Graph, type GraphNode } from '../../app/utils/graphs'
 import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'
 import { notifyNow } from './notify'
@@ -69,11 +74,13 @@ import { closeQuestionsPane, sendGraphQuestions } from './graphQuestions'
 import { enterGraphNode, findGraph, findGraphNode, guideOf, projectOfNode } from './graphs'
 import { projectRepoPath, verifyCeilingFor } from './codebases'
 import type { VerifyCeiling } from '../../app/utils/runPlan'
-import { dispatchMergeSession } from './herdrDispatch'
+import { dispatchMergeSession, dispatchProjectSession } from './herdrDispatch'
+import { convergeLane, convergePrompt, mergeLane } from './converge'
 import { applyCut, cutIntegrationBranch } from './integrationCut'
 import { syncIntegrationBranch } from './integrationBase'
 import { MERGE_EFFORT, MERGE_MODEL } from './models'
 import { openRollupPr } from './rollupPr'
+import { graphReleases, noticeSignature, rollupNotice, writeNotice, type GraphRelease } from './releases'
 import { clearRunPlanBuild, startRunPlanBuild } from './runPlanBuild'
 import { graphRunsWithoutSlot, graphSlotsInUse, placeInSlot, takeGraphSlot } from './graphLease'
 import { tellSlotMove } from './slotGate'
@@ -115,6 +122,7 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
     const mine = store.tickets.filter((t) => t.projectId === p.id && !isDraftTicket(t))
     const open = mine.filter((t) => !isFinishedStatus(t.status))
     const openTickets = open.map((t) => holdTicket(p, t))
+    const approvals = mine.filter((t) => t.labels.includes(CONTRACT_LABEL))
     const plan = p.runPlan
     const planReady = !!plan?.steps.some((s) => s.kind === 'implement') && runPlanProblems(store, p, plan).length === 0
     const auto = p.auto
@@ -127,7 +135,8 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
       tickets: {
         total: mine.length,
         // A review's advisory note (review:advisory) is for the human to read: not in what they are told is open.
-        open: open.filter((t) => !t.labels.includes(ADVISORY_LABEL)).map((t) => t.key),
+        // Nor is a contract's approval, which has a notice of its own.
+        open: open.filter((t) => !t.labels.includes(ADVISORY_LABEL) && !t.labels.includes(CONTRACT_LABEL)).map((t) => t.key),
         afkOpen: open.filter((t) => !heldFromAgents(p.mode, t)).length,
       },
       auto: {
@@ -136,6 +145,7 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
         pausedDetail: auto?.enabled ? (auto.paused?.detail ?? '') : '',
         waitingOnYou: !!auto?.enabled && (!!auto.hitlWait || (auto.phase === 'gate' && !auto.gatePassed) || pauseNeedsYou(auto)),
       },
+      ...(approvals.length ? { contract: approvals.filter((t) => !isFinishedStatus(t.status)).map((t) => t.key) } : {}),
       openTickets,
       // What another project of the graph left open that this one's own work waits on.
       waitsBehind: [...new Set(openTickets.flatMap((t) => t.blockers))].flatMap((key) => {
@@ -164,17 +174,22 @@ export interface GraphRunView {
   summary: GraphRunSummary
   /**
    * Where the run stops, for builds still to ship, as far as it can be known
-   * before anything runs — what the Start confirmation names: the cuts it stops
-   * on, the open HITL tickets that hold later work (`hitl`), and what an AFK
-   * ticket already stops (`upstream-open`: its build has shipped, or is none).
+   * before anything runs — what the Start confirmation names: the open HITL
+   * tickets that hold later work (`hitl`), and what an AFK ticket already stops
+   * (`upstream-open`: its build has shipped, or is none). A contract to approve
+   * is in `contracts`; what holds a release holds no build (`releases`).
    * `why` names the tickets, which stop it only if still open by then.
    */
   plannedStops: Array<{ nodeId: string; name: string; reason: Exclude<GraphRunStop['kind'], 'upstream-unshipped'>; why: string }>
+  /** The contracts the operator has still to approve: the build, and the tickets that say so. */
+  contracts: Array<{ nodeId: string; name: string; title: string; tickets: string[] }>
+  /** The pull requests the graph goes out in, each after what it is built on, with what holds each. */
+  releases: GraphRelease[]
   /** Why Start is refused ('' = it would start). */
   blocked: string
   /** The codebase's slot variable ('' = it has no slots). */
   slotVar: string
-  /** Two of its builds can be ready at once: what a second slot is for. */
+  /** Several of its builds can be ready at once: what slots beside the run's own are for. */
   forks: boolean
   /** The questions before the first build. */
   questions: GraphQuestionsNow
@@ -192,19 +207,16 @@ export function graphRunView(store: Store, graph: Graph): GraphRunView {
     nodes,
     summary: graphRunSummary(nodes),
     plannedStops: [
-      ...graph.edges
-        .filter((e) => edgeStops(e))
-        .map((e) => ({ e, n: toStart.find((n) => n.nodeId === e.to) }))
-        .filter((x): x is { e: (typeof graph.edges)[number]; n: GraphRunNodeView } => !!x.n)
-        .map(({ e, n }) => ({ nodeId: n.nodeId, name: n.projectKey ?? n.title, reason: e.reason as 'verify' | 'risk', why: e.why })),
-      // Not a build two builds lead into: the run never starts it.
+      // Not a build whose upstreams share none: the run never starts it.
       ...toStart
-        .filter((n) => upstreamBuilds(graph, n.nodeId).length < 2)
+        .filter((n) => !noSharedBase(graph, n.nodeId))
         .flatMap((n) => openTicketStops(graph, graph.nodes.find((x) => x.id === n.nodeId)!, facts)
           // AFK work still to be done by a run is no stop yet.
           .filter((s) => s.kind === 'hitl' || n.state === 'stopped')
           .map((s) => ({ nodeId: n.nodeId, name: n.projectKey ?? n.title, reason: s.kind as 'hitl' | 'upstream-open', why: s.detail }))),
     ],
+    contracts: nodes.flatMap((n) => { const f = facts.get(n.nodeId); return f?.contract?.length ? [{ nodeId: n.nodeId, name: f.key, title: f.title, tickets: f.contract }] : [] }),
+    releases: graphReleases(store, graph),
     blocked: graphRunBlocker(graph, nodes),
     slotVar,
     forks: graphForks(graph, facts),
@@ -293,7 +305,7 @@ const bad = (statusMessage: string) => createError({ statusCode: 400, statusMess
  * POST /api/graphs/:id/run — one of:
  *   {}  or {planner?: 'runplan' | 'loop', slot?, second?}   start (409 with why when it can't): `slot` the slot the
  *                                           run keeps ('' or left out = the first that is free), `second` what it may use
- *                                           beside it when two builds are ready: 'auto', 'none' or a slot
+ *                                           beside it when several builds are ready: 'auto', 'none' or a slot
  *                                           With open HITL tickets to ask about, the questions come first (questionsTick)
  *   {stop: true}                            off now: nothing further is started; builds whose runs are on finish by themselves;
  *                                           questions still being asked end, their pane closed
@@ -301,14 +313,15 @@ const bad = (statusMessage: string) => createError({ statusCode: 400, statusMess
  *   {retry: nodeId, slot?}                  clear what that build is held on, or run again a build that ended without a push;
  *                                           on the build the questions are held on, send another session to ask them
  *   {slot?, second?} while it is on         use this slot from the next build on
+ *   {checked: nodeId}                       the `verify` or `risk` cut before that build is checked: it holds its release no longer
  *   {mergeDown: nodeId}                     that build moved: every build below it takes it in, is gated and pushed
  * Anything else in the body is a 400.
  */
 export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphRunView {
   const body = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  const known = ['planner', 'stop', 'continue', 'retry', 'mergeDown', 'slot', 'second']
+  const known = ['planner', 'stop', 'continue', 'retry', 'checked', 'mergeDown', 'slot', 'second']
   const stray = Object.keys(body).filter((k) => !known.includes(k))
-  if (stray.length) throw bad(`unknown field${stray.length === 1 ? '' : 's'} ${stray.join(', ')} — send {} to start (with slot and second), or one of {stop}, {continue: nodeId}, {retry: nodeId}, {mergeDown: nodeId}`)
+  if (stray.length) throw bad(`unknown field${stray.length === 1 ? '' : 's'} ${stray.join(', ')} — send {} to start (with slot and second), or one of {stop}, {continue: nodeId}, {retry: nodeId}, {checked: nodeId}, {mergeDown: nodeId}`)
   const store = loadStore()
   const graph = findGraph(store, graphRef)
   const at = now()
@@ -367,9 +380,18 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
     rn.waiting = null
     rn.slot = null
     rn.slotChecked = false
+    // A conflict still there gets a session of its own again.
+    rn.converging = null
     repick(graph.run)
     if (rn.planning && !projectOfNode(store, node)?.runPlanBuild) rn.planning = null
     logGraphRun(graph.run, at, node.id, 'retried', view.why)
+  } else if (body.checked !== undefined) {
+    const node = nodeOf(body.checked)
+    const name = projectOfNode(store, node)?.key ?? node.title
+    if (!graph.edges.some((e) => e.to === node.id && holdsRelease(e))) throw conflict(`nothing before ${name} is to be checked first`)
+    const run = (graph.run ??= { ...newGraphRun(at, 'runplan'), enabled: false, ended: null })
+    run.checked[node.id] = at
+    logGraphRun(run, at, node.id, 'checked', `the check before ${name} is done — it holds its release no longer`)
   } else if (body.mergeDown !== undefined) {
     const node = nodeOf(body.mergeDown)
     const from = projectOfNode(store, node)
@@ -383,8 +405,8 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
       if (!p?.integrationBranch.trim()) continue
       const rn = runNodeOf(run, b.id)
       if (rn.mergeDown) continue
-      const up = upstreamBuilds(graph, b.id)[0]
-      rn.mergeDown = { from: (up && projectOfNode(store, up)?.key) || from.key, at, step: 'owed', sweep: '' }
+      const ups = takesIn(graph, b.id).flatMap((up) => projectOfNode(store, up)?.key ?? [])
+      rn.mergeDown = { from: ups.join(' and ') || from.key, at, step: 'owed', sweep: '' }
       rn.hold = null
       marked.push(p.key)
     }
@@ -528,9 +550,62 @@ function withAnswered(store: Store, graph: Graph, project: Project, plan: RunPla
 
 // ── The tick ────────────────────────────────────────────────────────────────
 
-/** The graphs the tick has something to do for: a run on, or a merge-down in flight. */
+const inFlight = (run: GraphRun): boolean => run.enabled || Object.values(run.nodes).some((n) => n.mergeDown)
+
+/** The graphs whose run is on, or has a merge-down in flight: what the Running page lists. */
+export const graphsRunning = (store: Store): string[] => store.graphs.filter((g) => g.run && inFlight(g.run)).map((g) => g.id)
+
+/** The graphs the tick has something to do for: those, and one whose pull requests no longer say what holds them. */
 export function graphsToAdvance(store: Store): string[] {
-  return store.graphs.filter((g) => g.run && (g.run.enabled || Object.values(g.run.nodes).some((n) => n.mergeDown))).map((g) => g.id)
+  return store.graphs.filter((g) => g.run && (inFlight(g.run) || noticesOwed(store, g).length > 0)).map((g) => g.id)
+}
+
+// ── What its pull requests say of their release ─────────────────────────────
+
+/** A try that failed (GitHub can't be reached) is not made again at once. */
+const NOTICE_RETRY_MS = 60_000
+const noticeFailed = new Map<string, number>()
+/** Stands on a build whose notice could not be written, so the tick comes back to it after the run has ended. */
+const NOTICE_OWED = 'owed'
+
+/**
+ * The shipped builds whose pull request says something else than what holds its
+ * release now. Once the run is off, only those the tick wrote before: a graph
+ * that ended before releases were kept has its pull requests left alone.
+ */
+function noticesOwed(store: Store, graph: Graph): Array<{ nodeId: string; project: Project; signature: string }> {
+  const run = graph.run
+  if (!run) return []
+  return buildNodesInOrder(graph).flatMap((node) => {
+    const project = projectOfNode(store, node)
+    const last = run.nodes[node.id]?.release ?? ''
+    if (!project || project.auto?.enabled || !project.auto?.shipped?.ok || (!run.enabled && !last)) return []
+    if (Date.now() - (noticeFailed.get(project.id) ?? 0) < NOTICE_RETRY_MS) return []
+    const signature = noticeSignature(rollupNotice(store, project))
+    return signature === last ? [] : [{ nodeId: node.id, project, signature }]
+  })
+}
+
+async function releaseTick(graphId: string): Promise<void> {
+  const store = loadStore()
+  const graph = store.graphs.find((g) => g.id === graphId)
+  if (!graph) return
+  for (const { nodeId, project, signature } of noticesOwed(store, graph)) {
+    let wrote = signature
+    try {
+      await writeNotice(store, project)
+      noticeFailed.delete(project.id)
+    } catch (err) {
+      noticeFailed.set(project.id, Date.now())
+      wrote = NOTICE_OWED
+      console.error(`[jticket] ${project.key}'s pull request could not be told what holds its release:`, errText(err))
+    }
+    updateRun(graphId, (run) => {
+      const rn = runNodeOf(run, nodeId)
+      if (rn.release === wrote) return false
+      rn.release = wrote
+    })
+  }
 }
 
 /** Mutate a graph's run under a fresh store and save. False from `fn` = nothing to save. */
@@ -560,6 +635,7 @@ export async function advanceGraphRun(graphId: string): Promise<void> {
   try {
     await mergeDownTick(graphId)
     if (!(await questionsTick(graphId))) await startTick(graphId)
+    await releaseTick(graphId)
     giveBackExtra(graphId)
     endIfComplete(graphId)
   } catch (err) {
@@ -610,8 +686,8 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
         const fresh = store.projects.find((p) => p.id === project.id)
         if (fresh) applyCut(fresh, answer.record, at())
         const node = graph.nodes.find((n) => n.id === nodeId)
-        const up = upstreamBuilds(graph, nodeId)[0]
-        if (node && up && !node.stackOn) node.stackOn = up.id
+        const ups = upstreamBuilds(graph, nodeId)
+        if (node && ups.length === 1 && !node.stackOn) node.stackOn = ups[0]!.id
         // Cut from the upstream's tip: there is nothing more to take in.
         const rn = runNodeOf(run, nodeId)
         rn.syncedAt = at()
@@ -622,6 +698,7 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
     }
 
     if (step.kind === 'sync') {
+      stackAsDrawn(graphId, nodeId)
       const answer = await syncIntegrationBranch(project.id)
       if (!answer.ok) return holdNode(graphId, nodeId, 'sync', syncProblem(project.key, answer))
       updateRun(graphId, (run) => {
@@ -632,6 +709,8 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
       })
       return
     }
+
+    if (step.kind === 'converge') return await convergeStep(graphId, nodeId, step.lane, got)
 
     if (step.kind === 'slot') return await giveSlot(graphId, nodeId)
 
@@ -701,7 +780,95 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
   }
 }
 
-function syncProblem(key: string, answer: Awaited<ReturnType<typeof syncIntegrationBranch>>): string {
+/**
+ * A branch cut before its graph was drawn anew is recorded on the build it
+ * used to follow: put it on the one the graph says, so Sync takes that in. Only
+ * from another build of the graph — a base Sync itself moved on, past an
+ * upstream that was merged, stays.
+ */
+function stackAsDrawn(graphId: string, nodeId: string): void {
+  const store = loadStore()
+  const graph = store.graphs.find((g) => g.id === graphId)
+  const project = graph && projectOfNode(store, graph.nodes.find((n) => n.id === nodeId)!)
+  const base = graph && stackBase(graph, nodeId)
+  const branch = (base && projectOfNode(store, base)?.integrationBranch.trim()) || ''
+  const recorded = project?.integrationBase?.trim() ?? ''
+  if (!graph || !project || !branch || !recorded || recorded === branch) return
+  if (!buildNodesInOrder(graph).some((n) => n.id !== nodeId && projectOfNode(store, n)?.integrationBranch.trim() === recorded)) return
+  project.integrationBase = branch
+  project.updatedAt = now()
+  if (graph.run) logGraphRun(graph.run, now(), nodeId, 'restacked', `${project.key} is on ${branch} now, not ${recorded}`)
+  saveStore(store)
+}
+
+// ── Converging ──────────────────────────────────────────────────────────────
+
+/** Tries at a lane GitHub won't merge yet, a tick apart, before the build is held. */
+const CONVERGE_TRIES = 12
+/** How long a session that stopped with the conflict still there is given. */
+const CONVERGE_STOPPED_MS = 2 * 60_000
+
+/** Merge one lane into a convergence's branch (converge.ts), or see to its conflict: one session, then held. */
+async function convergeStep(graphId: string, nodeId: string, laneId: string, got: NonNullable<ReturnType<typeof load>>): Promise<void> {
+  const project = got.project!
+  const laneNode = got.graph.nodes.find((n) => n.id === laneId)
+  const lane = laneNode && projectOfNode(got.store, laneNode)
+  if (!lane) return holdNode(graphId, nodeId, 'converge', 'a build it brings together has no project')
+  // One that is released by itself keeps its pull request and its branch as they are: only its code comes in.
+  if (alsoTakes(got.graph, nodeId).some((n) => n.id === laneId)) {
+    const outcome = await mergeLane(projectRepoPath(project), project.integrationBranch.trim(), lane)
+    if (!outcome.ok) return holdNode(graphId, nodeId, 'converge', syncProblem(project.key, { ok: false, from: lane.integrationBranch, outcome }))
+    return updateRun(graphId, (run) => {
+      runNodeOf(run, nodeId).converged[laneId] = now()
+      logGraphRun(run, now(), nodeId, 'converged', `took ${lane.key}'s code in; ${lane.key} still goes out by itself`)
+    })
+  }
+  const stored = got.graph.run?.nodes[nodeId]?.converging
+  const was = stored?.lane === laneId ? stored : null
+  const status = was?.agent ? ((await herdrAgents())?.get(was.agent) ?? 'gone') : ''
+  // Its session is at work: nothing to merge before it has pushed.
+  if (status === 'working') {
+    if (was!.stoppedSince) updateRun(graphId, (run) => { runNodeOf(run, nodeId).converging = { ...was!, stoppedSince: '' } })
+    return
+  }
+  const answer = await convergeLane(project, lane)
+  if (answer.ok) {
+    updateRun(graphId, (run) => {
+      const rn = runNodeOf(run, nodeId)
+      rn.converged[laneId] = now()
+      rn.converging = null
+      logGraphRun(run, now(), nodeId, 'converged', answer.pr ? `merged ${lane.key} in: ${answer.pr}` : `${lane.key} is in ${project.integrationBranch}`)
+    })
+    if (was?.paneId) await closeQuestionsPane(was.paneId)
+    return
+  }
+  const since = was?.since || now()
+  if (answer.reason === 'dirty') return holdNode(graphId, nodeId, 'converge', `${lane.key} can't be merged in: ${answer.detail}, then Retry`)
+  if (answer.reason === 'failed') {
+    const tries = (was?.tries ?? 0) + 1
+    if (tries >= CONVERGE_TRIES) return holdNode(graphId, nodeId, 'converge', `${lane.key}'s pull request couldn't be merged into ${project.integrationBranch}: ${answer.detail}`)
+    return updateRun(graphId, (run) => { runNodeOf(run, nodeId).converging = { ...(was ?? { agent: '', paneId: '', stoppedSince: '' }), lane: laneId, since, tries } })
+  }
+  const files = `${answer.files.slice(0, 8).join(', ')}${answer.files.length > 8 ? ` and ${answer.files.length - 8} more` : ''}`
+  if (!was?.agent) {
+    const contract = stackBase(got.graph, nodeId)
+    const contractProject = contract ? (projectOfNode(got.store, contract) ?? null) : null
+    const prompt = convergePrompt({ into: project, lane, contract: contractProject, repo: projectRepoPath(project), files: answer.files })
+    const { agent, paneId } = await dispatchProjectSession(project, 'converge', prompt, { model: MERGE_MODEL, effort: MERGE_EFFORT })
+    return updateRun(graphId, (run) => {
+      runNodeOf(run, nodeId).converging = { lane: laneId, agent, paneId, since: now(), stoppedSince: '', tries: 0 }
+      logGraphRun(run, now(), nodeId, 'converge-conflict', `${lane.key} conflicts in ${files} — a session (${agent}) settles it on ${lane.integrationBranch}`)
+    })
+  }
+  const stoppedSince = was.stoppedSince || now()
+  if (status !== 'gone' && Date.now() - Date.parse(stoppedSince) < CONVERGE_STOPPED_MS) {
+    if (!was.stoppedSince) updateRun(graphId, (run) => { runNodeOf(run, nodeId).converging = { ...was, stoppedSince } })
+    return
+  }
+  holdNode(graphId, nodeId, 'converge', `${lane.key} still conflicts with ${project.key}'s branch in ${files}, and the session sent to settle it has ${status === 'gone' ? 'gone' : 'stopped'}. Merge ${project.integrationBranch} into ${lane.integrationBranch} and push it, or Retry sends another`)
+}
+
+function syncProblem(key: string, answer: Pick<Awaited<ReturnType<typeof syncIntegrationBranch>>, 'ok' | 'from' | 'outcome'>): string {
   const o = answer.outcome
   if (o.ok) return ''
   if (o.reason === 'conflict') return `taking ${answer.from} into ${key}'s branch conflicts in ${o.conflictFiles.slice(0, 8).join(', ')}${o.conflictFiles.length > 8 ? ` and ${o.conflictFiles.length - 8} more` : ''} — nothing was moved; merge it by hand, then Retry`
@@ -755,17 +922,22 @@ async function giveSlot(graphId: string, nodeId: string): Promise<void> {
 /** How old a fleet read a waiting build may reuse: the codebase's state command isn't run every tick for it. */
 const SLOT_POLL_MS = 15_000
 
-/** The second slot goes back once nothing runs in it and nothing is waiting for one; one the run moved out of, once nothing runs in it. */
+/** A slot beside the run's own goes back once nothing runs in it and nothing is waiting for one; one the run moved out of, once nothing runs in it. */
 function giveBackExtra(graphId: string): void {
   updateRun(graphId, (run, graph, store) => {
-    if (!run.enabled || !run.slots?.extra) return false
+    if (!run.enabled || !run.slots?.extras.length) return false
     const slotVar = graphSlotVar(store, graph)
     const starting = graphRunNodes(graph, run, runBuildFacts(store, graph), { slotVar }).filter((n) => (n.state === 'starting' || (n.state === 'queued' && n.step)) && !run.nodes[n.nodeId]?.slotChecked).length
     const next = releaseExtra(run.slots, graphSlotsInUse(store, graph, slotVar), starting + graphRunsWithoutSlot(store, graph))
     if (next === run.slots) return false
-    logGraphRun(run, now(), '', 'slots', `slot ${run.slots.extra} given back: no build is in it, and the run has no more use for it`)
+    logGraphRun(run, now(), '', 'slots', `slot ${run.slots.extras.filter((v) => !next.extras.includes(v)).join(' and ')} given back: no build is in it, and the run has no more use for it`)
     run.slots = next
   })
+}
+
+const shippedWords = (releases: GraphRelease[]): string => {
+  const held = releases.filter((r) => r.holds.length).length
+  return `${releases.length} pull request${releases.length === 1 ? '' : 's'} to merge${held ? `, ${held} of them after a check` : ''}`
 }
 
 /** The tick's last word: tell the operator what the run newly stands still on, and end a run whose builds have all shipped. */
@@ -795,7 +967,7 @@ function endIfComplete(graphId: string): void {
     endQuestions(run)
     run.ended = { reason: 'complete', at }
     logGraphRun(run, at, '', 'complete', `every build of ${graph.key} has shipped`)
-    notices.push(notice(`${graph.key} finished`, `Every build has shipped — ${nodes.length} stacked PR${nodes.length === 1 ? '' : 's'} open.`, false))
+    notices.push(notice(`${graph.key} finished`, `Every build has shipped — ${shippedWords(graphReleases(store, graph))}.`, false))
   })
   notifyNow(notices)
 }
@@ -843,12 +1015,11 @@ async function mergeDownTick(graphId: string): Promise<void> {
     const rn = graph.run.nodes[node.id]
     if (!rn?.mergeDown || rn.hold) continue
     // Top down: a build takes its upstream in only once the upstream has taken its own.
-    const up = upstreamBuilds(graph, node.id)[0]
-    if (up && graph.run.nodes[up.id]?.mergeDown) continue
+    const ups = takesIn(graph, node.id)
+    if (ups.some((up) => graph.run!.nodes[up.id]?.mergeDown)) continue
     const project = projectOfNode(store, node)
-    const upProject = up ? projectOfNode(store, up) : undefined
-    // Never under a live run: its own, or the one still moving the branch it would take in.
-    if (!project || project.auto?.enabled || upProject?.auto?.enabled) continue
+    // Never under a live run: its own, or one still moving a branch it would take in.
+    if (!project || project.auto?.enabled || ups.some((up) => projectOfNode(store, up)?.auto?.enabled)) continue
     await mergeDownStep(graphId, node.id, project, rn)
   }
 }
@@ -874,8 +1045,21 @@ async function mergeDownStep(graphId: string, nodeId: string, project: Project, 
     if (md.step === 'owed') {
       const answer = await syncIntegrationBranch(project.id)
       if (!answer.ok) return holdNode(graphId, nodeId, 'sync', syncProblem(project.key, answer))
-      if (answer.outcome.ok && answer.outcome.before === answer.outcome.after) return finish(`${project.key} already had ${answer.from}`, false)
-      updateRun(graphId, (run) => logGraphRun(run, now(), nodeId, 'merge-down-merged', `took ${answer.from} into ${project.integrationBranch}`))
+      let moved = answer.outcome.ok && answer.outcome.before !== answer.outcome.after
+      // A convergence takes its lanes in too: every one it holds already. One its run has still to merge is that step's.
+      const fresh = loadStore()
+      const graph = fresh.graphs.find((g) => g.id === graphId)!
+      const lanes = [...lanesInto(graph, nodeId), ...alsoTakes(graph, nodeId)]
+        .filter((l) => project.auto?.shipped || rn.converged[l.id])
+        .flatMap((l) => projectOfNode(fresh, l) ?? [])
+        .filter((l) => l.integrationBranch.trim())
+      for (const lane of lanes) {
+        const outcome = await mergeLane(projectRepoPath(project), project.integrationBranch.trim(), lane)
+        if (!outcome.ok) return holdNode(graphId, nodeId, 'sync', syncProblem(project.key, { ...answer, ok: false, from: lane.integrationBranch, outcome }))
+        if (outcome.before !== outcome.after) moved = true
+      }
+      if (!moved) return finish(`${project.key} already had ${md.from}`, false)
+      updateRun(graphId, (run) => logGraphRun(run, now(), nodeId, 'merge-down-merged', `took ${md.from} into ${project.integrationBranch}`))
       return step('check')
     }
     if (md.step === 'check') {

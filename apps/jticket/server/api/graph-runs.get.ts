@@ -6,7 +6,7 @@ export default defineEventHandler((event) => {
   const repo = String(getQuery(event).repo ?? '').trim()
   const store = loadStore()
   const path = repo ? resolveRepoDir(repo) : ''
-  const live = new Set(graphsToAdvance(store))
+  const live = new Set(graphsRunning(store))
   return store.graphs
     .filter((g) => live.has(g.id) && (!path || resolveRepoDir(g.repo) === path))
     .map((g) => ({ ...graphRunView(store, g), name: graphView(store, g).name, url: `/graphs/${g.key}` }))

@@ -130,7 +130,7 @@ describe('parsing git', () => {
 describe('gh arguments', () => {
   it('builds the PR reads and writes', () => {
     expect(upstreamPrListArgs('proj/up')).toEqual(['pr', 'list', '--head', 'proj/up', '--state', 'all', '--json', 'number,state,url,headRefOid,baseRefName,mergedAt', '--limit', '10'])
-    expect(rollupPrListArgs('proj/b')).toEqual(['pr', 'list', '--head', 'proj/b', '--state', 'open', '--json', 'number,url,baseRefName,body', '--limit', '1'])
+    expect(rollupPrListArgs('proj/b')).toEqual(['pr', 'list', '--head', 'proj/b', '--state', 'open', '--json', 'number,url,baseRefName,body,isDraft', '--limit', '1'])
     expect(rollupPrCreateArgs({ branch: 'proj/b', base: 'proj/up', title: 'T', body: 'B' })).toEqual([
       'pr', 'create', '--head', 'proj/b', '--base', 'proj/up', '--title', 'T', '--body', 'B',
     ])

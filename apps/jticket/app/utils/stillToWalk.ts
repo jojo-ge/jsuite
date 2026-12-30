@@ -6,6 +6,7 @@
 // node in the graph (GraphNodeView.hitlOpen). Pure.
 import type { ProjectMode } from './tracker'
 import { keyNumber } from './projectOrder'
+import { prSection, sectionLine } from './prSections'
 import { waitsOnHuman } from './prompts'
 import { ADVISORY_LABEL } from './reviewFindings'
 
@@ -57,47 +58,14 @@ export function hitlOpenLabel(keys: readonly string[] | undefined): string {
 }
 
 // ── The roll-up PR's section ────────────────────────────────────────────────
-// Held between two HTML comments GitHub doesn't show, so a later push finds
-// its own section again and leaves every other word of the description alone.
 
-const SECTION_START = '<!-- jticket:still-to-walk (jTicket writes this section again at each push) -->'
-const SECTION_END = '<!-- /jticket:still-to-walk -->'
-// From a start mark to the nearest end mark with no other start between them: a start whose end
-// was deleted by hand must not take the text after it along. The blank line before it goes with it.
-const SECTION = /((?:\r?\n){0,2})(<!-- jticket:still-to-walk[^>]*-->(?:(?!<!-- jticket:still-to-walk)[\s\S])*?<!-- \/jticket:still-to-walk -->)/g
+const SECTION = prSection('still-to-walk')
 
 /** The section as markdown, its marks included ('' = nothing is open, so no section). */
 export function stillToWalkSection(tickets: ReadonlyArray<{ key: string; title: string }>): string {
   if (!tickets.length) return ''
-  // One line each, and no comment mark that could hide the rest of the section.
-  const title = (s: string) => s.replace(/<!--|-->/g, '').replace(/\s+/g, ' ').trim()
-  return [
-    SECTION_START,
-    '## Still to walk',
-    '',
-    'HITL tickets still open:',
-    '',
-    ...tickets.map((t) => `- ${t.key} ${title(t.title)}`),
-    '',
-    SECTION_END,
-  ].join('\n')
+  return SECTION.wrap(['## Still to walk', '', 'HITL tickets still open:', '', ...tickets.map((t) => `- ${t.key} ${sectionLine(t.title)}`), ''])
 }
 
-/**
- * A PR description with its Still to walk section set to `section`: written
- * over where it stands, added at the end when there is none, taken out when
- * `section` is ''. Everything else stays as it is, and a description whose
- * section already says this comes back untouched.
- */
-export function withStillToWalk(body: string, section: string): string {
-  const lf = (s: string) => s.replace(/\r\n/g, '\n')
-  let written = false
-  const out = body.replace(SECTION, (_all, before: string, old: string) => {
-    if (written || !section) return ''
-    written = true
-    // GitHub's own editor saves CRLF: the same words are no change.
-    return before + (lf(old) === section ? old : section)
-  })
-  if (written || !section) return out
-  return out.trim() ? `${out.replace(/\s+$/, '')}\n\n${section}` : section
-}
+/** A PR description with its Still to walk section set to `section` (prSections.ts). */
+export const withStillToWalk = SECTION.write

@@ -154,7 +154,7 @@ describe('the roll-up PR', () => {
       if (args[1] === 'create') return 'https://github.com/o/r/pull/7\n'
       return ''
     })
-    vi.doMock('../server/utils/integrationSync', () => ({ countRange: async () => 3 }))
+    vi.doMock('../server/utils/integrationSync', () => ({ countRange: async () => 3, filesMatching: async () => [] }))
   })
   afterEach(() => {
     vi.doUnmock('../server/utils/integrationSync')

@@ -1,30 +1,45 @@
 <script setup lang="ts">
 // A graph's run, above its drawing (PROJ-126). Off: one button, **Run graph**,
-// whose confirmation says what the press does — each build starts when the one
-// before it has shipped, and where the run will stop — and asks which slot the
-// run keeps, and which it may use beside it when the graph forks (GET …/slots,
-// SlotPicker). On: every build as a chip in the order work flows (shipped,
+// whose confirmation says what the press does — each build starts when those
+// before it have shipped, the contracts you approve, and where the run will
+// stop — and asks which slot the run keeps, and which it may use beside it when
+// the graph forks (GET …/slots, SlotPicker). On: every build as a chip in the order work flows (shipped,
 // running, starting, waiting, stopped, held, ended without a push, waiting its
 // turn), where the questions before the start are (with a button to the pane
 // that asks them), the run's slots with **Change**, the builds the run stands
 // still on for you with their one button — **Continue** past a stop, **Retry**
-// on a hold — and **Stop**, which starts nothing further and leaves the builds
-// already running to finish by themselves.
+// on a hold, **Approve** on a contract written — and **Stop**, which starts nothing further and leaves the builds
+// already running to finish by themselves. Either way, the pull requests the
+// graph goes out in, each after what it is built on, with what holds each and
+// **Checked** once you have looked.
 //
 // It reads GET /api/graphs/:key/run and drives POST …/run; the rules are
 // ~/utils/graphRun.ts and nothing here advances the run — the server's tick does.
+import type { ReleaseHold } from '~/utils/contracts'
 import type { SlotCandidate } from '~/utils/fleetSlots'
 import type { GraphQuestionsNow } from '~/utils/graphQuestions'
-import type { GraphRunSlots } from '~/utils/graphSlots'
+import { GRAPH_BUILDS_MAX, type GraphRunSlots } from '~/utils/graphSlots'
 import { GRAPH_RUN_STATE_LABEL, replacedSlotsText, type GraphRun, type GraphRunNodeState, type GraphRunNodeView, type GraphRunSummary, type OwnSlotBuild } from '~/utils/graphRun'
 
+interface Release {
+  nodeId: string
+  name: string
+  title: string
+  carries: string[]
+  after: string
+  url: string
+  shipped: boolean
+  holds: ReleaseHold[]
+}
 interface RunView {
   graph: { id: string; key: string; title: string }
   on: boolean
   run: GraphRun | null
   nodes: GraphRunNodeView[]
   summary: GraphRunSummary
-  plannedStops: Array<{ nodeId: string; name: string; reason: 'verify' | 'risk' | 'hitl' | 'upstream-open'; why: string }>
+  plannedStops: Array<{ nodeId: string; name: string; reason: 'hitl' | 'upstream-open'; why: string }>
+  contracts: Array<{ nodeId: string; name: string; title: string; tickets: string[] }>
+  releases: Release[]
   blocked: string
   slotVar: string
   forks: boolean
@@ -78,8 +93,26 @@ const { focus } = useHerdr()
 async function goToQuestions() {
   await focus({ agent: view.value!.questions.agent }).catch((err) => toast.add({ title: 'herdr', description: herdrErrorText(err), color: 'error', icon: 'i-lucide-triangle-alert' }))
 }
-const cutStops = computed(() => (view.value?.plannedStops ?? []).filter((s) => s.reason === 'verify' || s.reason === 'risk'))
-const ticketStops = computed(() => (view.value?.plannedStops ?? []).filter((s) => s.reason === 'hitl' || s.reason === 'upstream-open'))
+const ticketStops = computed(() => view.value?.plannedStops ?? [])
+const heldReleases = computed(() => (view.value?.releases ?? []).filter((r) => r.holds.length))
+// Shown once there is something to say of them: a run, a hold, or builds that go out together.
+const showReleases = computed(() => !!view.value && (!!view.value.run || view.value.releases.some((r) => r.holds.length || r.carries.length)))
+
+/** Closing a contract's approval tickets is what starts the builds after it. */
+async function approve(n: GraphRunNodeView) {
+  const { projectKey, tickets } = n.approve!
+  if (!window.confirm(`Approve ${projectKey}'s contract? ${tickets.join(' and ')} ${tickets.length === 1 ? 'is' : 'are'} marked done, and every build after it starts.`)) return
+  busy.value = n.nodeId
+  try {
+    for (const key of tickets) await $fetch(`/api/tickets/${key}`, { method: 'PATCH', body: { status: 'done' } })
+    await refresh()
+    emit('changed')
+  } catch (err: any) {
+    toast.add({ title: "Couldn't approve the contract", description: String(err?.data?.statusMessage ?? err?.message ?? err), color: 'error' })
+  } finally {
+    busy.value = ''
+  }
+}
 // ── The run's slots: read from the fleet when a modal that asks for one opens ──
 const slotsView = ref<SlotsView | null>(null)
 const slotsLoading = ref(false)
@@ -87,7 +120,7 @@ const pick = ref({ slot: '', second: 'auto' })
 const FIRST_FREE = { value: '', label: 'The next one that comes free', hint: 'None is free now: the run waits and starts by itself.' }
 const slotExtras = computed(() => (slotsView.value?.proposed ? [] : [FIRST_FREE]))
 const SECOND_EXTRAS = [
-  { value: 'auto', label: 'Automatic', hint: 'Takes another slot that is free when two builds are ready, and gives it back after.' },
+  { value: 'auto', label: 'Automatic', hint: `Takes other slots that are free when several builds are ready, up to ${GRAPH_BUILDS_MAX} in all, and gives them back after.` },
   { value: 'none', label: "Don't use one", hint: 'One build runs at a time.' },
 ]
 async function loadSlots() {
@@ -165,7 +198,7 @@ const CHIP: Record<GraphRunNodeState, { icon: string; tone: string }> = {
 const nameOf = (n: GraphRunNodeView) => n.projectKey ?? n.title
 const needsYou = computed(() => (view.value?.nodes ?? []).filter((n) => n.needsYou))
 // Each with its own row and button; a build waiting for the questions is told by their line above.
-const standing = computed(() => needsYou.value.filter((n) => n.state !== 'waiting'))
+const standing = computed(() => needsYou.value.filter((n) => n.state !== 'waiting' || n.approve))
 const mergingDown = computed(() => (view.value?.nodes ?? []).filter((n) => n.mergeDown))
 const lastEvent = computed(() => view.value?.run?.log.at(-1) ?? null)
 const ended = computed(() => (!view.value?.on && view.value?.run?.ended ? view.value.run.ended : null))
@@ -189,7 +222,7 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
       <div class="ml-auto flex items-center gap-2">
         <UButton v-if="view.run?.log.length" size="xs" color="neutral" variant="ghost" :icon="showLog ? 'i-lucide-chevron-up' : 'i-lucide-list'" @click="showLog = !showLog">{{ showLog ? 'Hide log' : 'Log' }}</UButton>
         <UButton v-if="view.on" size="xs" color="neutral" variant="soft" icon="i-lucide-square" :loading="busy === 'stop'" @click="stop">Stop</UButton>
-        <UTooltip v-else :text="view.blocked || 'Start each build when the one before it has shipped'">
+        <UTooltip v-else :text="view.blocked || 'Start each build when those before it have shipped'">
           <UButton size="xs" icon="i-lucide-play" :disabled="!!view.blocked" @click="openStart">Run graph</UButton>
         </UTooltip>
       </div>
@@ -207,7 +240,7 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
       <UIcon name="i-lucide-server" class="size-3.5" />
       <span>
         <template v-if="runSlots.primary">Keeps <strong class="font-medium text-default">slot {{ runSlots.primary }}</strong> until it ends</template>
-        <template v-else>No slot yet: takes the next one that comes free</template><template v-if="runSlots.extra">, and <strong class="font-medium text-default">slot {{ runSlots.extra }}</strong> while a build is in it</template><template v-else-if="view.forks">{{ runSlots.second === 'none' ? ' · one build at a time' : ` · second slot: ${runSlots.second === 'auto' ? 'automatic' : `slot ${runSlots.second}`}` }}</template>
+        <template v-else>No slot yet: takes the next one that comes free</template><template v-if="runSlots.extras.length">, and <strong class="font-medium text-default">slot{{ runSlots.extras.length === 1 ? '' : 's' }} {{ runSlots.extras.join(', ') }}</strong> while a build is in {{ runSlots.extras.length === 1 ? 'it' : 'them' }}</template><template v-else-if="view.forks">{{ runSlots.second === 'none' ? ' · one build at a time' : ` · other slots: ${runSlots.second === 'auto' ? 'automatic' : `slot ${runSlots.second}`}` }}</template>
       </span>
       <UButton size="xs" color="neutral" variant="link" @click="openRepick()">Change</UButton>
     </div>
@@ -238,12 +271,39 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
           <p class="text-muted">{{ n.why }}</p>
         </div>
         <UButton v-if="noSlot(n)" size="xs" icon="i-lucide-server" @click="openRepick(n.why, { retry: n.nodeId })">Pick a slot</UButton>
-        <UButton v-if="n.action" size="xs" :color="n.action === 'continue' ? 'primary' : 'neutral'" :variant="n.action === 'continue' ? 'solid' : 'soft'" :loading="busy === n.nodeId" @click="act(n)">
+        <template v-if="n.approve">
+          <UButton size="xs" color="neutral" variant="soft" :to="`/projects/${n.approve.projectKey}?tab=docs`">Read it</UButton>
+          <UButton size="xs" icon="i-lucide-check" :loading="busy === n.nodeId" data-testid="graph-run-approve" @click="approve(n)">Approve</UButton>
+        </template>
+        <UButton v-else-if="n.action" size="xs" :color="n.action === 'continue' ? 'primary' : 'neutral'" :variant="n.action === 'continue' ? 'solid' : 'soft'" :loading="busy === n.nodeId" @click="act(n)">
           {{ n.action === 'continue' ? 'Continue' : n.state === 'unshipped' ? 'Run it again' : 'Retry' }}
         </UButton>
         <UButton v-else-if="n.projectKey" size="xs" color="neutral" variant="soft" :to="`/projects/${n.projectKey}`">Open {{ n.projectKey }}</UButton>
       </li>
     </ul>
+    <!-- What it goes out in -->
+    <details v-if="showReleases" class="mt-3 text-xs" :open="heldReleases.length > 0" data-testid="graph-releases">
+      <summary class="cursor-pointer text-muted">
+        {{ view.releases.length }} pull request{{ view.releases.length === 1 ? '' : 's' }} to merge<template v-if="heldReleases.length"> · <span class="text-warning">{{ heldReleases.length }} held for a check</span></template>
+      </summary>
+      <ul class="mt-1.5 space-y-1.5">
+        <li v-for="r in view.releases" :key="r.nodeId" class="rounded-md bg-elevated/50 px-2.5 py-1.5">
+          <p class="flex flex-wrap items-baseline gap-x-2">
+            <button type="button" class="font-mono font-medium hover:underline" @click="emit('select', r.nodeId)">{{ r.name }}</button>
+            <span v-if="r.name !== r.title" class="min-w-0 truncate">{{ r.title }}</span>
+            <span v-if="r.carries.length" class="text-muted">with {{ r.carries.join(', ') }}</span>
+            <span v-if="r.after" class="text-dimmed">after {{ r.after }}</span>
+            <a v-if="r.url" :href="r.url" target="_blank" rel="noopener" class="ml-auto text-primary hover:underline">Pull request</a>
+            <span v-else class="ml-auto text-dimmed">{{ r.shipped ? 'pushed' : 'not built yet' }}</span>
+          </p>
+          <div v-for="h in r.holds" :key="`${h.nodeId}-${h.ticket}-${h.text}`" class="mt-1 flex items-start gap-2 text-warning">
+            <UIcon name="i-lucide-hand" class="mt-0.5 size-3.5 shrink-0" />
+            <span class="min-w-0 flex-1">Not before {{ h.text }}</span>
+            <UButton v-if="h.kind !== 'ticket'" size="xs" color="neutral" variant="soft" :loading="busy === `checked-${h.nodeId}`" @click="post({ checked: h.nodeId }, 'mark it checked', `checked-${h.nodeId}`)">Checked</UButton>
+          </div>
+        </li>
+      </ul>
+    </details>
     <p v-if="mergingDown.length" class="mt-2 text-xs text-info">
       Merging down: <span v-for="(n, i) in mergingDown" :key="n.nodeId">{{ i ? '; ' : '' }}{{ nameOf(n) }} — {{ n.mergeDown }}</span>
     </p>
@@ -262,22 +322,23 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
       <template #body>
         <div class="space-y-3 text-sm">
           <p>
-            Each build starts when the build before it has <strong>shipped</strong> — its own run ended with its whole-branch review, its push and its stacked PR.
-            Nothing merges into the default branch, and every build keeps its own PR.
+            Each build starts when the builds before it have <strong>shipped</strong> — their own runs ended with a whole-branch review, a push and a pull request.
+            Nothing merges into the default branch. A build that brings others together merges their pull requests into its own.
           </p>
           <ul class="list-disc space-y-1 pl-5 text-muted">
-            <li><strong class="text-default">{{ toStart.length }}</strong> build{{ toStart.length === 1 ? '' : 's' }} to go<template v-if="first.length">, starting with {{ first.map(nameOf).join(', ') }}</template><template v-if="queuedCount">; {{ queuedCount }} more wait{{ queuedCount === 1 ? 's' : '' }} its turn, two running at most</template>.</li>
+            <li><strong class="text-default">{{ toStart.length }}</strong> build{{ toStart.length === 1 ? '' : 's' }} to go<template v-if="first.length">, starting with {{ first.map(nameOf).join(', ') }}</template><template v-if="queuedCount">; {{ queuedCount }} more wait{{ queuedCount === 1 ? 's' : '' }} its turn, {{ GRAPH_BUILDS_MAX }} running at most</template>.</li>
             <li v-if="toAsk.length" data-testid="graph-run-asks-first">
               First a session asks you about <strong class="text-default">{{ toAsk.length }}</strong> open HITL ticket{{ toAsk.length === 1 ? '' : 's' }} ({{ toAsk.map((t) => `${t.key} of ${t.project}`).join(', ') }}): what words can settle becomes an agent's work, and what you skip stays yours. No build starts before it reports, and nothing is asked after.
             </li>
-            <li v-for="s in cutStops" :key="s.nodeId">
-              It stops before <strong class="text-default">{{ s.name }}</strong> until you continue —
-              {{ s.reason === 'verify' ? 'production verifies the build before it first' : 'the build before it is a high-risk step, checked first' }}<template v-if="s.why">: {{ s.why }}</template>.
+            <li v-for="c in view.contracts" :key="c.nodeId" data-testid="graph-run-contract">
+              It waits for you to approve <strong class="text-default">{{ c.name }}</strong>'s contract ({{ c.tickets.join(', ') }}) once it is written; the builds after it then start side by side.
+            </li>
+            <li v-if="heldReleases.length">
+              It builds on without waiting for a check. The pull request{{ heldReleases.length === 1 ? '' : 's' }} of <strong class="text-default">{{ heldReleases.map((r) => r.name).join(', ') }}</strong> stay{{ heldReleases.length === 1 ? 's a draft' : ' drafts' }} until you have checked what {{ heldReleases.length === 1 ? 'it waits' : 'they wait' }} for.
             </li>
             <li v-for="s in ticketStops" :key="`${s.nodeId}-${s.why}`" data-testid="graph-run-ticket-stop">
               It stops before <strong class="text-default">{{ s.name }}</strong> if this still holds by then: {{ s.why }}.
             </li>
-            <li v-if="!cutStops.length">No cut in this graph is marked as a stop.</li>
             <li data-testid="graph-run-stop-rule">It also stops when a build ends without a push, leaves an AFK ticket open, or leaves a HITL ticket open that an AFK ticket of a later build is blocked by.</li>
             <li>Any other open HITL ticket doesn't stop it: you are told (a review's advisory notes aside), and later builds stack on work nobody has walked. A fix you make then is merged down into them.</li>
           </ul>
@@ -288,8 +349,8 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
               <UFormField label="Slot" hint="kept from the first build to the last">
                 <SlotPicker v-model="pick.slot" :slots="slotsView.slots" :extras="slotExtras" label="Slot" />
               </UFormField>
-              <UFormField v-if="slotsView.forks" label="Second slot" hint="only while two builds have work side by side">
-                <SlotPicker v-model="pick.second" :slots="slotsView.slots" :extras="SECOND_EXTRAS" :except="pick.slot" label="Second slot" />
+              <UFormField v-if="slotsView.forks" label="Other slots" hint="only while several builds have work side by side">
+                <SlotPicker v-model="pick.second" :slots="slotsView.slots" :extras="SECOND_EXTRAS" :except="pick.slot" label="Other slots" />
               </UFormField>
               <p v-if="replaced" class="text-warning" data-testid="graph-run-replaced-slots">{{ replaced }}</p>
             </template>
@@ -318,8 +379,8 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
             <UFormField label="Slot">
               <SlotPicker v-model="pick.slot" :slots="slotsView.slots" :extras="slotExtras" label="Slot" />
             </UFormField>
-            <UFormField v-if="slotsView.forks" label="Second slot">
-              <SlotPicker v-model="pick.second" :slots="slotsView.slots" :extras="SECOND_EXTRAS" :except="pick.slot" label="Second slot" />
+            <UFormField v-if="slotsView.forks" label="Other slots">
+              <SlotPicker v-model="pick.second" :slots="slotsView.slots" :extras="SECOND_EXTRAS" :except="pick.slot" label="Other slots" />
             </UFormField>
           </template>
         </div>

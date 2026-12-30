@@ -135,8 +135,9 @@ describe('which tickets the run asks about', () => {
     ['a build with its own run on', [['PROJ-A', open, { auto: { ...newAutoLoop('t'), enabled: true } as never }], rest]],
     ['only advisory notes', [['PROJ-A', { 'TICK-1': { labels: ['hitl', 'review:advisory'] } }], rest]],
     ['only a ticket paused by hand', [['PROJ-A', { 'TICK-1': { labels: ['hitl', 'paused'] }, 'TICK-2': {} }], rest]],
+    ['only a contract to approve and a release check', [['PROJ-A', { 'TICK-1': { labels: ['hitl', 'contract:approval'] }, 'TICK-3': { labels: ['hitl', 'release:check'] }, 'TICK-2': {} }], rest]],
     ['only a reproduction', [['PROJ-A', { 'TICK-1': { labels: ['hitl', 'reproduce'] }, 'TICK-2': {} }], rest]],
-    ['a build two builds lead into, which the run never starts', [['PROJ-A', { 'TICK-2': {} }], rest, ['PROJ-C', open]], [['PROJ-A', 'PROJ-C'], ['PROJ-B', 'PROJ-C']]],
+    ['a build whose two upstreams share none, which the run never starts', [['PROJ-A', { 'TICK-2': {} }], rest, ['PROJ-C', open]], [['PROJ-A', 'PROJ-C'], ['PROJ-B', 'PROJ-C']]],
     ['no HITL ticket at all', [['PROJ-A', { 'TICK-2': {} }], rest]],
   ])('%s: none, and no session starts', async (_, builds, edges) => {
     seed(builds, edges)

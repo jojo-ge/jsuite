@@ -15,7 +15,8 @@ criteria and comments, and the code it names.
   device, a login or a secret, a purchase, a call to a person, a deploy only
   they may run. Do not ask about it. It stays HITL.
 
-A ticket that needs both stays HITL: an agent could not finish it.
+A ticket that needs both stays HITL: an agent could not finish it. So does an
+approval of a contract: there is nothing to read until the contract is written.
 
 ## Ask
 

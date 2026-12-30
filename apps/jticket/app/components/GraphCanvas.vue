@@ -7,11 +7,13 @@
 // and — for a build — its open HITL tickets and the size of its slice (a fact,
 // never a flag). An arrow
 // into a build says why it is a build of its own when the plan said so, and
-// marks the cuts a run stops on. Clicking a card selects it (the
+// marks the cuts that hold a release until you have checked. A build that is a
+// contract, a lane or a convergence says so. Clicking a card selects it (the
 // page opens its briefing); in connect mode two clicks draw an edge, and an
 // edge's × removes it. Nothing here starts anything.
 import { hitlOpenLabel } from '~/utils/stillToWalk'
-import { CUT_REASON_LABEL, edgeStops, NODE_STATE_LABEL, sliceDisplay, type CutReason, type GraphNodeState, type GraphNodeView, type GraphView } from '~/utils/graphs'
+import { ROLE_HINT, ROLE_LABEL } from '~/utils/contractMarks'
+import { CUT_REASON_LABEL, holdsRelease, NODE_STATE_LABEL, sliceDisplay, type CutReason, type GraphNodeState, type GraphNodeView, type GraphView } from '~/utils/graphs'
 
 const props = defineProps<{
   graph: GraphView
@@ -53,7 +55,7 @@ const layout = computed(() => {
       const y2 = b.y + nodeH.value / 2
       const dx = Math.max(40, Math.abs(x2 - x1) / 2)
       const stacked = props.graph.nodes.find((n) => n.id === e.to)?.stackOn === e.from
-      return { ...e, stops: edgeStops(e), key: `${e.from}>${e.to}`, d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2 - 6} ${y2}`, lx: (x1 + x2) / 2, ly: (y1 + y2) / 2, stacked }
+      return { ...e, holds: holdsRelease(e), key: `${e.from}>${e.to}`, d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2 - 6} ${y2}`, lx: (x1 + x2) / 2, ly: (y1 + y2) / 2, stacked }
     })
   return { width, height, pos, edges }
 })
@@ -149,10 +151,10 @@ function click(id: string) {
           <UIcon name="i-lucide-x" class="size-3.5" />
         </button>
         <span
-          v-else-if="e.stops"
+          v-else-if="e.holds"
           class="absolute flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-warning/60 bg-default px-2 py-0.5 text-[11px] text-warning"
           :style="{ left: `${e.lx}px`, top: `${e.ly}px` }"
-          :title="`${CUT_REASON_LABEL[e.reason as CutReason]}${e.why ? ` — ${e.why}` : ''}. A run of this graph stops here until you continue.`"
+          :title="`${CUT_REASON_LABEL[e.reason as CutReason]}${e.why ? ` — ${e.why}` : ''}. It is built right away; its pull request waits until you have checked.`"
         >
           <UIcon name="i-lucide-hand" class="size-3" /> {{ e.reason === 'verify' ? 'verify first' : 'check first' }}
         </span>
@@ -180,7 +182,8 @@ function click(id: string) {
       >
         <div class="flex items-center gap-1.5">
           <UIcon :name="TYPE_ICON[n.mode] ?? 'i-lucide-folder'" class="size-3.5 shrink-0 text-muted" />
-          <span class="text-[11px] font-medium text-muted">{{ n.type }}</span>
+          <span v-if="n.role && n.role !== 'build'" class="text-[11px] font-semibold text-primary" :title="ROLE_HINT[n.role]">{{ ROLE_LABEL[n.role] }}</span>
+          <span v-else class="text-[11px] font-medium text-muted">{{ n.type }}</span>
           <span v-if="n.project" class="whitespace-nowrap font-mono text-[11px] text-dimmed">{{ n.project.key }}</span>
           <UBadge :color="STATE_COLOR[n.state]" :icon="STATE_ICON[n.state]" variant="subtle" size="sm" class="ml-auto max-w-36 truncate">
             {{ NODE_STATE_LABEL[n.state] }}

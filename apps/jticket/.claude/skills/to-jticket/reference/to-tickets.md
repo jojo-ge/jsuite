@@ -47,6 +47,12 @@ easy, then make the easy change."
 Give each ticket its **blocking edges** — the other tickets that must complete before it
 can start. A ticket with no blockers can start immediately.
 
+**Look for the seam behind each edge.** A ticket that waits only to know what another's
+code will look like, not for the code itself, can run beside it once that seam is written
+down. When two or more tickets wait like that, read [contracts.md](contracts.md) and cut a
+contract, its approval, the lanes and one ticket that brings them together. In the quiz,
+say what runs side by side because of it.
+
 Set each ticket's **`type`** — the kind of work it is: `story` (a user-facing slice —
 most vertical slices), `task` (technical work with no user-visible change, e.g. a
 prefactor or a refactor batch), `bug`, `review`, `verification` (QA / acceptance /

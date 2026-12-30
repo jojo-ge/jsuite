@@ -20,7 +20,7 @@ import {
   CUT_REASONS,
   CUT_REASON_HINT,
   CUT_REASON_LABEL,
-  edgeStops,
+  holdsRelease,
   graphRows,
   graphSummary,
   graphUrl,
@@ -36,6 +36,7 @@ import {
   type GraphProblem,
   type GraphView,
 } from '~/utils/graphs'
+import { ROLE_LABEL } from '~/utils/contractMarks'
 import { projectTypeLabel } from '~/utils/projectType'
 import { hitlOpenLabel } from '~/utils/stillToWalk'
 import { prReviewVerdict } from '~/utils/prReview'
@@ -161,7 +162,7 @@ function saveNodeText() {
 
 // ── Why a build is cut from the one before it (the edge's reason) ──
 // One row per edge into the selected node. The reason is what a run of the
-// graph reads: `verify` and `risk` are where it stops for you.
+// graph reads: `verify` and `risk` hold the build's pull request until you have checked.
 const NO_REASON = 'none'
 const REASON_ITEMS = [{ label: 'Not said', value: NO_REASON }, ...CUT_REASONS.map((value) => ({ label: CUT_REASON_LABEL[value], value }))]
 const cutsInto = computed(() => (node.value && graph.value ? graph.value.edges.filter((e) => e.to === node.value!.id) : []))
@@ -206,7 +207,7 @@ const nameOf = (id: string) => {
   return n ? (n.project ? n.project.key : n.title) : ''
 }
 const upstreamOf = (n: GraphNodeView) =>
-  graph.value!.edges.filter((e) => e.to === n.id).map((e) => `${nameOf(e.from)}${e.reason ? ` (${CUT_REASON_LABEL[e.reason].toLowerCase()}${edgeStops(e) ? ' — a run stops here' : ''})` : ''}`)
+  graph.value!.edges.filter((e) => e.to === n.id).map((e) => `${nameOf(e.from)}${e.reason ? ` (${CUT_REASON_LABEL[e.reason].toLowerCase()}${holdsRelease(e) ? ' — holds its pull request' : ''})` : ''}`)
 const STATE_COLOR: Record<GraphNodeState, 'neutral' | 'info' | 'success' | 'warning' | 'primary'> = {
   proposed: 'neutral',
   waiting: 'warning',
@@ -423,7 +424,7 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
               :class="selectedNode === n.id && 'bg-elevated/60'"
               @click="toggle(n.id)"
             >
-              <span class="w-20 shrink-0 text-xs text-muted">{{ n.type }}</span>
+              <span class="w-24 shrink-0 text-xs text-muted">{{ n.role && n.role !== 'build' ? ROLE_LABEL[n.role] : n.type }}</span>
               <div class="min-w-0 flex-1">
                 <div class="flex items-baseline gap-2">
                   <NuxtLink v-if="n.project" :to="n.project.url" class="shrink-0 font-mono text-xs text-muted hover:underline" @click.stop>{{ n.project.key }}</NuxtLink>

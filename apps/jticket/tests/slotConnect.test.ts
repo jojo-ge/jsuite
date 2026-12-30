@@ -333,7 +333,7 @@ describe('PATCH /api/projects/:id {vars}', () => {
     const p = seed({ vars: { slot_environment: '1' }, auto: { ...newAutoLoop('t'), enabled: true, slotGate: { connect: null, settled: '1', by: 'graph' } } })
     const run = inGraphRun({ startedAt: 't' })
     expect((await patch(p.key, { vars: { slot_environment: '3' } })).connect).toMatchObject({ dispatched: true })
-    expect(run()).toMatchObject({ slots: { primary: '3', extra: '' }, nodes: { a: { slot: { value: '3' } } } })
+    expect(run()).toMatchObject({ slots: { primary: '3', extras: [] }, nodes: { a: { slot: { value: '3' } } } })
     const { slotLeases } = await import('../server/utils/slotReads')
     expect(slotLeases(storeMod.loadStore(), REPO)).toEqual([{ graph: 'G-1', value: '3' }])
     expect(storeMod.loadStore().projects[0]!.auto!.slotGate).toMatchObject({ settled: '3', by: 'hand', connect: { sent: '3' } })

@@ -187,6 +187,12 @@ for `jimplement`.
   the worktree under it to close the ticket sooner; never file a ticket whose only job
   is to run a check.
 
+### Contracts and stubs
+
+Your ticket writes a contract, brings lanes together, or you meet `CONTRACT-STUB(TICK-n)`
+in the code: read [reference/contracts.md](reference/contracts.md) before you edit. Others
+are building against those seams at this moment.
+
 ### A failing test: the retry rule (Gate health)
 
 Any check — a whole run or a filtered one — that fails on a test is retried the same

@@ -56,6 +56,8 @@ import { planFactOf } from './planReview'
 import { readFinalReview, storedFinalReview } from './finalReview'
 import { isDraftTicket } from '../../app/utils/ticketDraft'
 import { openHitlTickets } from '../../app/utils/stillToWalk'
+import { buildRole } from '../../app/utils/contracts'
+import { contractNodes } from './releases'
 import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'
 import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
@@ -117,6 +119,7 @@ function finishedOf(store: Store) {
 export function graphView(store: Store, graph: Graph, opts: { slices?: Map<string, SliceFact>; records?: boolean } = {}): GraphView {
   const layers = graphLayers(graph)
   const states = nodeStates(graph, finishedOf(store))
+  const isContract = contractNodes(store, graph)
   const nodes = graph.nodes.map((n): GraphNodeView => {
     const { enteredBriefing, ...rest } = n
     const p = projectOfNode(store, n)
@@ -135,6 +138,7 @@ export function graphView(store: Store, graph: Graph, opts: { slices?: Map<strin
       outcomeDoc: p ? (outcomeDocOf(store.docs, p.id)?.key ?? null) : null,
       ...(opts.slices && n.projectId && opts.slices.has(n.projectId) ? { slice: opts.slices.get(n.projectId) } : {}),
       ...(p?.mode === 'standard' ? { sharedWith: branchSharers(store.projects, p), hitlOpen: openHitlTickets(p.mode, mine).map((t) => t.key) } : {}),
+      ...(n.mode === 'standard' ? { role: buildRole(graph, n.id, isContract) } : {}),
       ...(opts.records ? { enteredBriefing } : {}),
     }
   })

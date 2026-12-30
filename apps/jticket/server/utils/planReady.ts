@@ -37,7 +37,7 @@
 // why, and the rest are readied all the same.
 import type { Project, Store } from './store'
 import { isFinishedStatus } from './store'
-import { graphOfProject } from '../../app/utils/graphs'
+import { graphOfProject, upstreamNodes } from '../../app/utils/graphs'
 import { planDecisionRows } from '../../app/utils/decisionDocs'
 import { planCopySources, type PlanCopySource } from '../../app/utils/planningWork'
 import { projectTypeNoun } from '../../app/utils/projectType'
@@ -213,7 +213,7 @@ export async function startPlanReadying(planRef: string): Promise<{ ready: PlanR
       // The graph remembers what the build stacks on, so Move on keeps it.
       const g = store.graphs.find((x) => x.id === hit!.graph.id)
       const node = g?.nodes.find((n) => n.id === row.nodeId)
-      if (node && b.upstream && !node.stackOn) node.stackOn = b.upstream.nodeId
+      if (node && b.upstream && !node.stackOn && upstreamNodes(g!, node.id, { mode: 'standard' }).length === 1) node.stackOn = b.upstream.nodeId
       saveStore(store)
       row.branch = answer.branch
       row.base = answer.record.integrationBase ?? fresh?.integrationBase ?? ''

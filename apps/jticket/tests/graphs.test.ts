@@ -26,7 +26,7 @@ import {
   upstreamNodes,
   downstreamNodes,
   cleanEdges,
-  edgeStops,
+  holdsRelease,
   type Graph,
   type GraphEdge,
   type GraphNode,
@@ -627,20 +627,25 @@ describe('why a build is cut from the one before it', () => {
     g.edges[0] = stored[0]!
     expect(mergeGraphShape(g, { nodes: [{ id: 'b' }, { id: 'a' }], edges: [{ from: 'a', to: 'b' }] }, () => 'x').edges).toEqual(stored)
   })
-  it('stops a run only on verify and risk', () => {
-    expect((['depends', 'improvement', 'verify', 'risk', ''] as const).map((reason) => edgeStops({ reason }))).toEqual([false, false, true, true, false])
+  it('holds a release only on verify and risk', () => {
+    expect((['depends', 'improvement', 'verify', 'risk', ''] as const).map((reason) => holdsRelease({ reason }))).toEqual([false, false, true, true, false])
   })
-  it('says the cut in the briefing — a stop as a warning, the others as info', () => {
+  it('says the cut in the briefing — one that holds the release as a warning, the others as info', () => {
     const g = graph([node('a', 'standard', 'p1', { enteredAt: 't' }), node('b', 'standard', 'p2')], [['a', 'b']])
     g.edges[0] = { from: 'a', to: 'b', reason: 'verify', why: 'the username backfill must be seen on production' }
     const b = assembleBriefing({ graph: g, nodeId: 'b', facts: new Map(), at: 'now' })
-    expect(b.upstreams[0]!.cut).toEqual({ reason: 'verify', why: 'the username backfill must be seen on production', stops: true })
+    expect(b.upstreams[0]!.cut).toEqual({ reason: 'verify', why: 'the username backfill must be seen on production', holds: true })
     expect(b.flags.find((f) => f.message.startsWith('Cut from'))).toMatchObject({ level: 'warning' })
     g.edges[0] = { from: 'a', to: 'b', reason: 'improvement', why: '' }
     expect(assembleBriefing({ graph: g, nodeId: 'b', facts: new Map(), at: 'now' }).flags.find((f) => f.message.startsWith('Cut from'))).toMatchObject({ level: 'info' })
   })
-  it('calls a build two builds lead into a problem: no joins', () => {
+  it('calls a build whose upstreams share no build a problem, and one with a shared or a named base none', () => {
     const g = graph([node('a', 'standard'), node('b', 'standard'), node('c', 'standard')], [['a', 'c'], ['b', 'c']])
-    expect(graphProblems(g, { projects: [], otherGraphs: [] }).some((p) => p.nodeId === 'c' && p.message.includes('exactly one upstream build'))).toBe(true)
+    const said = (x: Graph) => graphProblems(x, { projects: [], otherGraphs: [] }).filter((p) => p.nodeId === 'c').map((p) => p.message)
+    expect(said(g)).toEqual([expect.stringContaining('come from no build in common')])
+    g.nodes[2]!.stackOn = 'a'
+    expect(said(g)).toEqual([])
+    const shared = graph([node('k', 'standard'), node('a', 'standard'), node('b', 'standard'), node('c', 'standard')], [['k', 'a'], ['k', 'b'], ['a', 'c'], ['b', 'c']])
+    expect(said(shared)).toEqual([])
   })
 })
