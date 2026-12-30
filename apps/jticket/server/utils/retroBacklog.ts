@@ -30,7 +30,8 @@ import {
 import { mintTicket } from './reviewTickets'
 import { findKnownCodebase, knownCodebases, projectIdsForRepo, projectRepoPath } from './codebases'
 import { findByRef } from './ids'
-import { cleanLabels, isFinishedStatus, newId, nextKey, type Project, type Store, type Ticket } from './store'
+import { peerWriteError, transferFreezeError } from './ownership'
+import { cleanLabels, isFinishedStatus, newId, nextKey, shareForTicket, type Project, type Store, type Ticket } from './store'
 
 const backlogOf = (store: Store): RetroBacklogFinding[] => (store.retroFindings ??= [])
 
@@ -300,8 +301,11 @@ export function retroLinksProblem(store: Store, refs: unknown): string {
 /**
  * Make `refs` the findings a ticket lists, replacing its list (the caller has
  * refused what retroLinksProblem names, and saves). A finding another ticket
- * lists leaves that one. A dismissed finding newly linked to a ticket that
- * holds it is taken off the dismissed pile: its ticket is where it is decided.
+ * lists leaves that one, whoever owns it: the list is this machine's own record.
+ * But only sync writes the rest of a ticket the peer owns or one mid-transfer,
+ * so its `updatedAt` stays, or the next pull would report it changed by the
+ * peer. A dismissed finding newly linked to a ticket that holds it is taken off
+ * the dismissed pile: its ticket is where it is decided.
  */
 export function setTicketRetroFindings(store: Store, ticket: Ticket, refs: readonly unknown[], ts: string): void {
   const entries = [...new Set(refs.flatMap((r) => findRetroFinding(store, r) ?? []))]
@@ -310,7 +314,8 @@ export function setTicketRetroFindings(store: Store, ticket: Ticket, refs: reado
   for (const other of store.tickets) {
     if (other === ticket || !other.retroFindings?.some((k) => after.includes(k))) continue
     other.retroFindings = other.retroFindings.filter((k) => !after.includes(k))
-    other.updatedAt = ts
+    const share = shareForTicket(store, other)
+    if (!transferFreezeError(other, share) && !peerWriteError(other, share)) other.updatedAt = ts
   }
   ticket.retroFindings = after
   for (const e of backlogOf(store)) {

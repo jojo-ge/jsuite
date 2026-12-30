@@ -149,6 +149,24 @@ describe('PATCH /api/tickets/:id {retroFindings}', () => {
     expect(await standing()).toMatchObject({ 'RF-1': ['filed', 'TICK-1'], 'RF-2': ['filed', 'TICK-2'] })
   })
 
+  it.each([
+    ['the peer owns', 403, { origin: 'importer', owner: 'importer' }],
+    ['offered to the peer', 409, { origin: 'creator', owner: 'importer', transfer: 'pending', transferAt: TS }],
+    ['the peer offers here', 409, { origin: 'importer', owner: 'creator', transfer: 'pending', transferAt: TS }],
+  ] as const)('moves a finding off a ticket %s without touching the rest of it: only sync writes that', async (_, refusal, held) => {
+    const theirs = ticket('AB-2', { ...held, projectId: 'id-PROJ-2', retroFindings: ['RF-1', 'RF-2'] })
+    seed([ticket('TICK-1'), theirs], ['RF-1', 'RF-2'].map((k) => finding(k)))
+    const store = storeMod.loadStore()
+    store.projects.push({ ...store.projects[0]!, id: 'id-PROJ-2', key: 'PROJ-2', share: { key: 'AB', side: 'creator', peerName: 'Peer' } })
+    storeMod.saveStore(store)
+    const before = structuredClone(storeMod.loadStore().tickets.find((t) => t.key === 'AB-2')!)
+    await expect(patch('AB-2', { retroFindings: [] })).rejects.toMatchObject({ statusCode: refusal })
+
+    await patch('TICK-1', { retroFindings: ['RF-1'] })
+    expect(storeMod.loadStore().tickets.find((t) => t.key === 'AB-2')).toEqual({ ...before, retroFindings: ['RF-2'] })
+    expect(await standing()).toEqual({ 'RF-1': ['filed', 'TICK-1'], 'RF-2': ['filed', 'AB-2'] })
+  })
+
   it('holds nothing once the ticket is deleted, or its project is', async () => {
     await patch('TICK-1', { retroFindings: ['RF-1'], status: 'done' })
     await patch('TICK-2', { retroFindings: ['RF-2'] })
