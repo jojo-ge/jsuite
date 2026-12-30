@@ -268,7 +268,11 @@ and the run goes past it to its final review, its push and its end
 note). For one that holds, the
 loop first does and merges everything that is not blocked, then waits between
 loops (pause `waiting-human`) with the ticket's **Launch** button, and starts
-the blocked work once it is finished. A one-loop run, a run asked to stop, a
+the blocked work once it is finished. AFK work filed behind a HITL ticket
+during the final review or the outcome report sends the run back to that wait,
+also when the answer is already in and something else still blocks the work
+(`heldAtEnd`): the pause names the ticket in the way — paused by hand, in
+progress, or one the run can't start. A one-loop run, a run asked to stop, a
 PR review project and a queue run keep their own ends.
 Watchdog: a
 session stopped with its ticket open 10m is checked in with — it chooses:

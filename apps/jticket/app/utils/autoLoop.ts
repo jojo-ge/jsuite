@@ -40,7 +40,9 @@
 // One that holds nothing is passed by: the loop, or a plan's step, ends with it
 // still open. One that holds AFK work is waited on last: 'idle' starts every
 // ticket that can start first, then pauses on the human (`waiting-human`, with
-// its Launch button), and starts what waited behind it after the answer.
+// its Launch button), and starts what waited behind it after the answer. Work
+// filed so late that the answer came before the run's end, and that something
+// else still blocks, is waited for there too (heldAtEnd).
 //
 // The final review: a build whose run is about to end with nothing left to do
 // — the jButton or a run plan past its last step, with no open AFK ticket —
@@ -1890,7 +1892,7 @@ export type AutoStep =
   | { kind: 'finishLoop' }
   /** A finished build: review the whole branch (base…tip) before the run ends. `report`: the outcome report follows it. */
   | { kind: 'enterFinalReview'; base: string; report: boolean }
-  /** The final review is over — its fixes merged, or nothing to fix: on to the outcome report, the run's end, or (`loop`) the AFK work a HITL ticket still holds. */
+  /** The final review is over — its fixes merged, or nothing to fix: on to the outcome report, the run's end, or (`loop`) the AFK work a HITL ticket holds, or held until its answer came (heldAtEnd). */
   | { kind: 'finishFinalReview'; tip: string; then: AfterFinalReview }
   | { kind: 'enterReport' }
   | { kind: 'dispatchReport' }
@@ -1982,7 +1984,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // Where a loop would end and the next begin, the final review ends — and the run with it. Strays first.
   // Strays picked up after the outcome report was in: their merge is the run's last word, and it ends (and ships) there.
   // The tip never had the full gate — only light sweeps landed on it: one gate sweep first (loopOwesGate).
-  // A session of that last stretch may have filed AFK work behind a HITL ticket: the run isn't over, 'idle' waits on it.
+  // A session of that last stretch may have filed AFK work behind a HITL ticket, answered since or not: the run isn't over, 'idle' waits on it.
   const held = heldAtEnd(state, world)
   const endLoop: AutoStep = strays
     ? strays
@@ -2309,13 +2311,17 @@ function askedFor(state: Pick<AutoLoop, 'takenIn' | 'dispatched'>, open: readonl
 /**
  * Where a run would end — its final review over, its outcome report in — is
  * there AFK work left behind a HITL ticket? Then it goes on between loops
- * instead: waits for the answer, runs the work, and ends after that. After a
+ * instead: waits for the answer, runs the work, and ends after that. Also when
+ * the answer came while that last stretch still ran and something else blocks
+ * the work (answeredHolders): idleWait then names what does. After a
  * run plan too: its final review has dropped `state.plan` (enterFinalReview),
  * so the plain loop takes it from there, and a plan still set is one mid-step.
  * Not a run asked to stop, which ends where it was told to, nor a PR review project's.
  */
 function heldAtEnd(state: AutoLoop, world: AutoWorld): boolean {
-  return !state.plan && !state.stopRequested && !world.reviewProject && world.tickets.some((t) => hitlHoldsRun(t.key, world.tickets))
+  if (state.plan || state.stopRequested || world.reviewProject) return false
+  const holds = world.tickets.some((t) => hitlHoldsRun(t.key, world.tickets))
+  return holds || world.tickets.some((t) => answeredHolders(t, world.tickets, state.runStartedAt).length > 0)
 }
 
 /** Why the plain loop, between loops with nothing it can start, waits on the human. */
@@ -2333,8 +2339,15 @@ function idleWait(state: AutoLoop, world: AutoWorld, open: AutoWorldTicket[]): s
     const behind = behindHolders(holders, world.tickets)
     return `nothing else can start: ${behind.join(', ')} ${behind.length === 1 ? 'waits' : 'wait'} behind ${holders.join(', ')} (HITL) — work ${holders.length === 1 ? 'it' : 'them'} and the loop carries on`
   }
-  const paused = open.filter((t) => t.paused && t.frontier).map((t) => t.key).sort(byKey)
-  if (paused.length) return `${paused.join(', ')} ${paused.length === 1 ? 'is' : 'are'} paused by hand, and nothing else can start — unpause and the loop carries on`
+  // What the open work waits behind, named: a ticket paused by hand, one this run can never start, one somebody is on.
+  const other = otherHolds(open.filter((t) => !t.paused).map((t) => t.key), world.tickets)
+  const paused = [...new Set([...open.filter((t) => t.paused && t.frontier).map((t) => t.key), ...other.paused.by])].sort(byKey)
+  const waits = [
+    paused.length ? `${paused.join(', ')} ${paused.length === 1 ? 'is' : 'are'} paused by hand, and nothing else can start — unpause and the loop carries on` : '',
+    other.elsewhere.keys.length ? untilFinished(other.elsewhere, "which this run can't start", 'the loop carries on') : '',
+    other.working.keys.length ? untilFinished(other.working, 'in progress or claimed', 'the loop carries on') : '',
+  ].filter(Boolean)
+  if (waits.length) return waits.join('; ')
   return `no AFK ticket is on the frontier — ${open.length} open ticket${open.length === 1 ? '' : 's'} are claimed or blocked`
 }
 
@@ -2621,7 +2634,7 @@ function finalReviewStep(state: AutoLoop, world: AutoWorld): AutoStep | null {
 /**
  * What follows a final review: the outcome report, the run's end, or 'loop' —
  * back between loops, because AFK work filed while it ran waits behind a HITL
- * ticket (heldAtEnd). The build is then reviewed again once that work landed.
+ * ticket, or did until its answer came and something else still blocks it (heldAtEnd). The build is then reviewed again once that work landed.
  */
 export type AfterFinalReview = 'report' | 'loop' | Extract<RunEndReason, 'complete' | 'plan-finished'>
 
@@ -3333,7 +3346,7 @@ function lastStretch(state: AutoLoop, world: AutoWorld): AutoStep | null {
     holders.length ? `${behind.join(', ')} ${behind.length === 1 ? 'waits' : 'wait'} behind ${holders.join(', ')} (HITL) — work ${holders.length === 1 ? 'it' : 'them'} and the run takes ${behind.length === 1 ? 'it' : 'them'} up` : '',
     paused.length ? `${paused.join(', ')}, set aside earlier, ${paused.length === 1 ? 'is' : 'are'} paused by hand — unpause and the run takes ${paused.length === 1 ? 'it' : 'them'} up` : '',
     other.paused.keys.length ? `${waitBehind(other.paused)}, paused by hand — unpause ${other.paused.by.length === 1 ? 'it' : 'them'} and the run goes on` : '',
-    other.elsewhere.keys.length ? `${waitBehind(other.elsewhere)}, which this run can't start — the run goes on once ${other.elsewhere.by.length === 1 ? 'it is' : 'they are'} finished` : '',
+    other.elsewhere.keys.length ? untilFinished(other.elsewhere, "which this run can't start", 'the run goes on') : '',
     other.stuck.length ? `${other.stuck.join(', ')}, set aside earlier, can't be started by this run — change what blocks ${other.stuck.length === 1 ? 'it' : 'them'}, or stop the run` : '',
   ].filter(Boolean)
   if (human.length) {
@@ -3356,6 +3369,11 @@ function lastStretch(state: AutoLoop, world: AutoWorld): AutoStep | null {
 /** Which tickets wait behind which, for a pause's sentence. */
 function waitBehind({ keys, by }: HeldBy): string {
   return `${keys.join(', ')} ${keys.length === 1 ? 'waits' : 'wait'} behind ${by.join(', ')}`
+}
+
+/** …and what ends that wait: the tickets in front (`what` they are) being finished. `then` — how the run, or the loop, says it goes on. */
+function untilFinished(held: HeldBy, what: string, then: string): string {
+  return `${waitBehind(held)}, ${what} — ${then} once ${held.by.length === 1 ? 'it is' : 'they are'} finished`
 }
 
 /**

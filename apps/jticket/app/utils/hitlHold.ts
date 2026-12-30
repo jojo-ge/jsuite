@@ -8,7 +8,8 @@
 // Beside it, the other question every reader shares: what an open blocker is to
 // a run (blockerKind) — asked for a step's tickets (autoLoop.ts) and, for the
 // work a run plan set aside, to say what it still waits behind once that answer
-// is in (otherHolds). A plan never ends without that work.
+// is in, and for the plain loop's wait between loops (otherHolds). A plan never
+// ends without that work.
 //
 // Pure: no Nuxt, no I/O — tests/hitlHold.test.ts.
 import type { ProjectMode, TicketStatus } from '../composables/useTracker'
@@ -141,9 +142,10 @@ export const isOutOfReach = (kind: BlockerKind): kind is OutOfReach => kind === 
 
 /**
  * Of these open AFK tickets, what each waits for that is no open HITL ticket's
- * answer — asked of the tickets a run plan set aside once their answer is in.
- * The run waits for it, or names it, and never ends without them (lastStretch,
- * autoLoop.ts); the pages say it in the same terms (setAside.ts).
+ * answer — asked of the tickets a run plan set aside once their answer is in:
+ * the run waits for it, or names it, and never ends without them (lastStretch,
+ * autoLoop.ts). Asked too of the open tickets between the plain loop's loops,
+ * for its pause to name (idleWait); the pages say it in the same terms (setAside.ts).
  */
 export function otherHolds(keys: readonly string[], tickets: readonly HoldTicket[]): OtherHolds {
   const byKey = new Map(tickets.map((t) => [t.key, t]))

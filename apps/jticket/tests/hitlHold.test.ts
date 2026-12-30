@@ -189,6 +189,48 @@ describe('work filed behind a HITL ticket where a run would end', () => {
     expect(finishLoop(reported, AT)).toMatchObject({ enabled: true, phase: 'idle', reportedAt: '', history: [] })
     expect(planStep(reported, world(tickets.slice(0, 1)))).toEqual({ kind: 'complete' })
   })
+
+  // Filed and answered inside that last stretch (TICK-2159): by its end no HITL ticket is open, and something else still blocks the work.
+  describe('answered before that end, when something else still blocks the work', () => {
+    const FILED = '2026-12-30T10:05:00.000Z'
+    const A8 = done('T-8', { hitl: true, completedAt: '2026-12-30T10:10:00.000Z' })
+    const T2 = (patch: Partial<AutoWorldTicket> = {}) => t('T-2', { blockers: ['T-5'], blockedBy: ['T-8', 'T-5'], createdAt: FILED, ...patch })
+    const T5 = human('T-5', { paused: true, pausedAfk: true })
+    const reported = loop({ phase: 'reporting', reportDispatchedAt: AT, reportedAt: AT })
+
+    it.each([
+      { name: 'a ticket paused by hand', five: [T5], says: 'T-5 is paused by hand, and nothing else can start — unpause and the loop carries on' },
+      { name: 'one paused by hand and claimed', five: [{ ...T5, frontier: false, claimed: true }], says: 'T-5 is paused by hand, and nothing else can start — unpause and the loop carries on' },
+      { name: "another project's ticket", five: [], says: "T-2 waits behind T-5, which this run can't start — the loop carries on once it is finished" },
+      { name: "the other side of a share's ticket", five: [t('T-5', { frontier: false })], says: "T-2 waits behind T-5, which this run can't start — the loop carries on once it is finished" },
+      { name: 'one in progress by hand', five: [t('T-5', { status: 'in_progress', frontier: false })], says: 'T-2 waits behind T-5, in progress or claimed — the loop carries on once it is finished' },
+      {
+        name: 'a paused one and the one in progress in front of it',
+        five: [{ ...T5, frontier: false, blockers: ['T-4'] }, t('T-4', { status: 'in_progress', frontier: false })],
+        patch: { blockers: ['T-5', 'T-4'] },
+        says: 'T-5 is paused by hand, and nothing else can start — unpause and the loop carries on; T-2 waits behind T-4, in progress or claimed — the loop carries on once it is finished',
+      },
+    ] as Array<{ name: string; five: AutoWorldTicket[]; patch?: Partial<AutoWorldTicket>; says: string }>)('the run goes on, and its wait names $name', ({ five, patch, says }) => {
+      const board = [done('T-1'), A8, ...five, T2(patch)]
+      for (const after of ['plan', 'loop'] as const) {
+        const state = reviewing({ final: { base: 'sha-base', after, report: true, startedAt: AT } })
+        expect(planStep(state, world(board, clean))).toMatchObject({ kind: 'finishFinalReview', then: 'loop' })
+        const next = finishFinalReview(state, 'sha-tip', AT, '', 'loop')
+        expect(planStep(next, world(board))).toEqual({ kind: 'pause', reason: 'waiting-human', detail: says })
+      }
+      expect(planStep(reported, world(board))).toEqual({ kind: 'finishLoop' })
+      expect(planStep(finishLoop(reported, AT), world(board))).toEqual({ kind: 'pause', reason: 'waiting-human', detail: says })
+    })
+
+    it('ends as before when asked to stop, on a PR review project, and past work no HITL ticket held', () => {
+      const board = [done('T-1'), A8, T5, T2()]
+      expect(planStep(reviewing({ stopRequested: true }), world(board, clean))).toMatchObject({ then: 'report' })
+      expect(planStep(reviewing(), world(board, { ...clean, reviewProject: true }))).toMatchObject({ then: 'report' })
+      const unheld = [done('T-1'), A8, T5, T2({ blockedBy: ['T-5'] })]
+      expect(planStep(reviewing(), world(unheld, clean))).toMatchObject({ then: 'report' })
+      expect(planStep(reported, world(unheld))).toEqual({ kind: 'complete' })
+    })
+  })
 })
 
 describe('a run plan\'s step', () => {

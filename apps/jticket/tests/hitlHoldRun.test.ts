@@ -504,6 +504,27 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     expect(sim.log.slice(2)).toEqual(['start T-9', 'merge T-9', 'final review', 'final review', 'outcome report', 'ship'])
   })
 
+  it('the same during the final review, which is no step of the plan: the run waits and names X, then runs R and ships (TICK-2159)', async () => {
+    sim.meanwhile = (job) => {
+      if (job !== 'review' || store().tickets.some((t) => t.key === 'T-8')) return
+      const at = new Date().toISOString()
+      edit((s) => void s.tickets.push(hitl('T-8', { createdAt: at }), { ...behind('T-9', 'T-8', 'T-5'), createdAt: at }))
+      edit((s) => void Object.assign(s.tickets.find((t) => t.key === 'T-8')!, { status: 'done', completedAt: at }))
+    }
+    const id = seed({ steps: [implement('T-1'), merge()] }, () => [ticket('T-1'), ticket('T-5', { labels: ['afk', 'paused'] })])
+    for (let n = 0; n < 60 && auto(id).enabled && !auto(id).paused; n++) {
+      vi.setSystemTime(T0 + ++clock * 5_000)
+      await engine.advanceAutoLoop(id)
+      await answer(id)
+    }
+    expect(auto(id)).toMatchObject({ enabled: true, plan: null, paused: { reason: 'waiting-human', detail: 'T-5 is paused by hand, and nothing else can start — unpause and the loop carries on' } })
+    expect(sim.log).not.toContain('ship')
+    finish('T-5')
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(statusOf('T-9')).toBe('merged')
+    expect(sim.log.at(-1)).toBe('ship')
+  })
+
   it('past the last step it waits only while a HITL ticket holds AFK work', async () => {
     // H holds nothing: the plan ends past it, reviewed and pushed.
     const id = seed({ steps: [implement('T-1'), merge()] }, () => [ticket('T-1'), hitl('T-8')])
