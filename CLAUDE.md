@@ -119,7 +119,7 @@ another.
   `bin/stub-nuxt-ui/` included), the test itself, `fleet.ts`,
   `fleetLocks.ts` or `fleetSlots.ts` under jTicket's `app/utils/`, or `fleet.ts`
   or `worktrees.ts` under its `server/utils/`. `./jsuite verify` applies this
-  rule (`STUB_TEST_PATHS` in `bin/verify.mjs`). Any other change skips it.
+  rule (`STUB_TEST_PATHS` in `bin/lib/verify-lists.mjs`). Any other change skips it.
   Its command at each check level (DOC-305). Every level makes an app with
   `jsuite stub new`, checks the rename, and has the wizard's own smoke test
   run the app's `verification-sweep` at the level — the whole gate at the full
@@ -305,8 +305,10 @@ that table is not named here):
 
 | A change under | Also runs (in `apps/jticket`) |
 | --- | --- |
-| `stub/` | `tests/stubNew.test.ts` |
+| `stub/`, `bin/stub.mjs`, `bin/lib/stub.` (any ending), `bin/stub-nuxt-ui/` | `tests/stubNew.test.ts` |
 | `CLAUDE.md`, `.claude/skills/`, `apps/jticket/.claude/skills/`, `www/`, `docs/`, `apps/jticket/server/api/` | `tests/suiteDocs.test.ts`, `tests/suiteWiring.test.ts` |
+| `README.md` | `tests/suiteDocs.test.ts` |
+| `jsuite`, `Caddyfile`, `docker-compose.yml`, `package.json` (the root's), `apps/jticket/j-setup`, `bin/stub.mjs`, `bin/lib/stub.` (any ending) | `tests/suiteWiring.test.ts` |
 
 **Host shell.** Commands run in zsh on macOS. There is no `timeout` (nor
 `gtimeout`): bound a command with its own flag or the tool's timeout. Quote
@@ -325,7 +327,7 @@ apps/jticket/     # the app — and every skill but jsuite (apps/jticket/.claude
 packages/         # @jsuite/charting + @jsuite/documents (Nuxt layers), @jsuite/data (.data resolver), @jsuite/herdr (herdr dispatch adapter), @jsuite/relay (sync setup wizard + local broadcast relay)
 .data/<area>/     # ALL state, gitignored
 bin/jt            # the jTicket CLI
-bin/verify.mjs    # `jsuite verify`: the one gate (its companion table: bin/lib/companion-specs.mjs)
+bin/verify.mjs    # `jsuite verify`: the one gate (its companion table: bin/lib/companion-specs.mjs; its lists: bin/lib/verify-lists.mjs)
 bin/stub.mjs      # `jsuite stub`: make an app from stub/ (plain node, no jTicket import; bin/lib/stub.mjs)
 bin/stub-nuxt-ui/ # the wizard's Nuxt UI option: its marked lines, its own lockfile, how to refresh it
 stub/             # jStub: only what is copied into a made app, placeholder `stubapp`
