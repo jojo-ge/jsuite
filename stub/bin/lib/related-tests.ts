@@ -28,8 +28,8 @@ import { formatElapsed } from './ui.js'
 
 /**
  * The suites a light sweep narrows to their related spec files, each with the
- * vitest project its script runs (`--project` in `bin/test-unit`, `bin/test-be`
- * and `bin/test-fe`).
+ * vitest project its script runs (`--project` in `bin/test-be` and `bin/test-fe`;
+ * `bin/test-unit` runs `unit` from vitest.unit.config.ts).
  */
 export const RELATED_PROJECTS = { unit: 'unit', be: 'server', fe: 'nuxt' } as const satisfies Partial<Record<SuiteName, string>>
 export type RelatedSuite = keyof typeof RELATED_PROJECTS

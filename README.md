@@ -341,6 +341,8 @@ Always include the scheme: `https://jticket.local`.
 ./jsuite stub test [--keep] [--only <suites>]
                           # make a throwaway app in ~/code/jstub-test, check it, remove it
                           # (`./jsuite stub` alone lists new's flags)
+./jsuite stub unit <spec…> [<vitest args>]
+                          # run named specs of the stub's own unit suite, making no app
 ```
 
 State lives beside the script: `logs/<app>.log`, `run/<app>.pid`.
