@@ -3210,8 +3210,11 @@ function blockersToLand(world: Pick<AutoWorld, 'tickets' | 'prs'>, key: string):
 
 /**
  * In a run plan's implement step, what a ticket can't start before
- * (blockersToLand): nothing lands within the step, so it is neither dispatched
- * nor claimable, and is set aside as the step ends. [] in any other phase.
+ * (blockersToLand): until those PRs land it is neither dispatched nor
+ * claimable, and it is set aside as the step ends (setAsideOf) — unless it
+ * waits only for PRs the step lands itself, for a ticket it took in
+ * (landsInStep): then it starts within the step once they have landed
+ * (waitsForStepLanding). [] in any other phase.
  */
 export function unlandedInStep(state: Pick<AutoLoop, 'plan' | 'phase'>, world: Pick<AutoWorld, 'tickets' | 'prs'>, key: string): string[] {
   return state.plan && state.phase === 'implementing' ? blockersToLand(world, key) : []
