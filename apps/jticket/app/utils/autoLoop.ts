@@ -163,7 +163,8 @@
 // another project's, the other side of a share's) holds the step); a step with nothing
 // left to start is skipped with a reason naming the HITL ticket; and between
 // steps, held work no step still to come holds — a ticket the plan left out,
-// one filed before the run — is recorded too (heldWork, 'setAside'), so it is
+// one filed before the run, one whose HITL ticket was answered inside the step it
+// was filed in and that something else still blocks (answeredHolders) — is recorded too (heldWork, 'setAside'), so it is
 // never a stray; so is held work whose own step comes too late for a ticket it
 // blocks: an early answer lets it run in that step, and the ticket it blocks
 // waits for it to land. Merges, reviews and the operator's gates go on over
@@ -1780,6 +1781,8 @@ export interface AutoWorldTicket {
   pausedAfk?: boolean
   /** When it was filed — a ticket filed since the run started may be a stray (strayTickets). Left out = never one. */
   createdAt?: string
+  /** When it was finished, null while it is open — a HITL ticket answered after a ticket it blocks was filed held that one (answeredHolders). Left out = not known. */
+  completedAt?: string | null
   /** A review finding's file (`finding.file`) — fix tickets on one file run one after another (fileHolds). Left out = none. */
   file?: string
   /** The other files its fix changes (`finding.otherFiles`): any path two fix tickets share holds the later one. */
@@ -2819,7 +2822,7 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // Work that waits behind an open HITL ticket and that no step still to come
   // holds, or holds too late for what it blocks, is set aside the moment the
   // run sees it, so it is the run's whenever the answer comes — also a ticket
-  // the plan left out, or one filed before the run (heldWork).
+  // the plan left out, one filed before the run, or one whose answer came before this look while something else still blocks it (heldWork).
   const held = heldWork(state, world)
   // …and a set-aside ticket that is finished, with no PR of its own still to land, is the run's no longer.
   const settled = Object.keys(state.aside).filter((k) => finished(world.tickets.find((t) => t.key === k)) && !prOwed(world, k))
@@ -3191,7 +3194,9 @@ function setAsideReason(aside: AsideRecord, tickets: readonly AutoWorldTicket[])
  * its last step whenever the answer comes — also when it waits behind a ticket
  * the run can't start as well (blockedElsewhere): no step will pause over it,
  * so with the answer in early nothing else would name that one before the run
- * ends. A ticket of a step still to come is that step's to set aside: an early
+ * ends. So is work filed while a step ran whose answer came before that step
+ * ended, and that something else still blocks (answeredHolders): no look
+ * between steps saw it held. A ticket of a step still to come is that step's to set aside: an early
  * answer lets it run there instead — unless that step is too late for a ticket
  * it blocks (comesTooLate). That one
  * is recorded as well: an early answer still lets it run in its step, and the
@@ -3201,7 +3206,7 @@ function setAsideReason(aside: AsideRecord, tickets: readonly AutoWorldTicket[])
  * (setAutoMode), before the first tick: an answer that comes in between must
  * not leave it to nobody.
  */
-export function heldWork(state: Pick<AutoLoop, 'plan' | 'cursor' | 'aside'>, world: Pick<AutoWorld, 'tickets'>): AsideRecord {
+export function heldWork(state: Pick<AutoLoop, 'plan' | 'cursor' | 'aside' | 'runStartedAt'>, world: Pick<AutoWorld, 'tickets'>): AsideRecord {
   const upcoming = state.plan ? ticketSteps(state.plan, state.cursor) : new Map<string, number>()
   const out: AsideRecord = {}
   for (const t of world.tickets) {
@@ -3210,7 +3215,8 @@ export function heldWork(state: Pick<AutoLoop, 'plan' | 'cursor' | 'aside'>, wor
     // The HITL ticket itself, its step too late: recorded, so what it blocks is set aside behind it even if it is handed to agents after all.
     if (late && hitlHoldsRun(t.key, world.tickets) && !blockedElsewhere(t, world.tickets)) out[t.key] = []
     // In no step still to come: whatever else it waits behind too, which the last stretch names (otherHolds).
-    const holders = heldBehind(t, world.tickets, !upcoming.has(t.key))
+    const openHolders = heldBehind(t, world.tickets, !upcoming.has(t.key))
+    const holders = openHolders.length ? openHolders : answeredHolders(t, world.tickets, state.runStartedAt)
     if (holders.length) out[t.key] = holders.sort(byKey)
   }
   return out
@@ -3233,6 +3239,30 @@ function comesTooLate(key: string, plan: RunPlan, upcoming: ReadonlyMap<string, 
 /** The open HITL tickets an AFK ticket nobody is working waits behind, when their answer alone would free it (or, `beside`, whatever else it waits behind) — [] when none does. */
 function heldBehind(t: HoldTicket, tickets: readonly HoldTicket[], beside = false): string[] {
   return t.hitl || t.paused || t.status !== 'todo' || (!beside && blockedElsewhere(t, tickets)) ? [] : holdersOf(t.key, tickets)
+}
+
+/**
+ * The HITL tickets, answered since the run started, that held this AFK ticket
+ * while something else still blocks it — [] for any other. A step can see both
+ * the hold and its answer come and go; what is left of it is the finished
+ * ticket in the chain of what this one is blocked by, finished after this one
+ * was filed. One answered before that never held it, and work no HITL ticket
+ * held is not the run's to wait for (DOC-415, Decision 1). With nothing in
+ * front of it any more it is a stray (strayTickets).
+ */
+function answeredHolders(t: AutoWorldTicket, tickets: readonly AutoWorldTicket[], runStartedAt: string): string[] {
+  if (t.hitl || t.paused || t.status !== 'todo' || !t.blockers.length) return []
+  const since = Math.max(Date.parse(runStartedAt), Date.parse(t.createdAt ?? ''))
+  const answered: string[] = []
+  // Blockers and theirs: each still open, or finished while this one waited.
+  const chain = [...(t.blockedBy ?? [])]
+  for (let i = 0; i < chain.length; i++) {
+    const b = tickets.find((x) => x.key === chain[i])
+    if (!b || (finished(b) && !(Date.parse(b.completedAt ?? '') >= since))) continue
+    if (finished(b) && b.hitl && !b.paused) answered.push(b.key)
+    chain.push(...(b.blockedBy ?? []).filter((k) => !chain.includes(k)))
+  }
+  return answered
 }
 
 /**

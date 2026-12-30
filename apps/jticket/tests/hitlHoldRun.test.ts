@@ -483,6 +483,27 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     expect(sim.log.slice(2)).toEqual(['start T-9', 'merge T-9', 'final review', 'final review', 'outcome report', 'ship'])
   })
 
+  it('H and R filed, and H answered, while the last step works, R also behind X, paused by hand: the run does not end or push without R (TICK-2158)', async () => {
+    // Both while the plan's last merge is out: no look between steps ever sees H open.
+    sim.meanwhile = (job) => {
+      if (job !== 'merge sweep' || store().tickets.some((t) => t.key === 'T-8')) return
+      const at = new Date().toISOString()
+      edit((s) => void s.tickets.push(hitl('T-8', { createdAt: at }), { ...behind('T-9', 'T-8', 'T-5'), createdAt: at }))
+      edit((s) => void Object.assign(s.tickets.find((t) => t.key === 'T-8')!, { status: 'done', completedAt: at }))
+    }
+    const id = seed({ steps: [implement('T-1'), merge()] }, () => [ticket('T-1'), ticket('T-5', { labels: ['afk', 'paused'] })])
+    for (let n = 0; n < 40 && auto(id).enabled && !auto(id).paused; n++) {
+      vi.setSystemTime(T0 + ++clock * 5_000)
+      await engine.advanceAutoLoop(id)
+      await answer(id)
+    }
+    expect(auto(id)).toMatchObject({ enabled: true, cursor: 2, paused: { reason: 'waiting-human', detail: 'every step of the plan is done: T-9 waits behind T-5, paused by hand — unpause it and the run goes on' } })
+    expect(sim.log).toEqual(['start T-1', 'merge T-1'])
+    finish('T-5')
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(sim.log.slice(2)).toEqual(['start T-9', 'merge T-9', 'final review', 'final review', 'outcome report', 'ship'])
+  })
+
   it('past the last step it waits only while a HITL ticket holds AFK work', async () => {
     // H holds nothing: the plan ends past it, reviewed and pushed.
     const id = seed({ steps: [implement('T-1'), merge()] }, () => [ticket('T-1'), hitl('T-8')])

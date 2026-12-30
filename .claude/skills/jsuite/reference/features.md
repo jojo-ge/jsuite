@@ -354,7 +354,9 @@ the HITL ticket is open, and a
 step with nothing left to start is skipped with a reason naming the HITL
 ticket. Held AFK work no step still to come holds (left out of the plan, or
 filed before the run) is set aside between steps, whatever else it waits behind
-(no step would ever pause over it, so the run's end names that), and so is held work whose
+(no step would ever pause over it, so the run's end names that) — also one filed while a
+step ran whose HITL ticket was answered before that step ended, when something else still
+blocks it (`answeredHolders`) — and so is held work whose
 own step comes too late for a ticket it blocks (a later step, the same one, or
 no merge between): the ticket it blocks waits until it has landed. An early
 answer stops nothing: the freed work waits for the end of the plan, unless a

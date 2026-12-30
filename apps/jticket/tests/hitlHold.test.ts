@@ -299,9 +299,9 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
     expect(planStep(state, world(tickets))).toMatchObject({ kind: 'pause', reason: 'blocked-outside', detail: expect.stringContaining('T-2 waits behind T-5') })
     // Between steps it is not skipped, nor recorded while its step is still to come, nor held for Continue plan's check.
     expect(planStep(at(0), world([...tickets, t('T-3')])).kind).toBe('enterPlanStep')
-    expect(heldWork({ plan, cursor: 0, aside: {} }, { tickets })).toEqual({})
+    expect(heldWork({ plan, cursor: 0, aside: {}, runStartedAt: AT }, { tickets })).toEqual({})
     // In no step still to come, nothing else would ever name it: recorded (TICK-2157).
-    expect(heldWork({ plan: { steps: [step('m', 'merge')] }, cursor: 0, aside: {} }, { tickets })).toEqual({ 'T-2': ['T-8'] })
+    expect(heldWork({ plan: { steps: [step('m', 'merge')] }, cursor: 0, aside: {}, runStartedAt: AT }, { tickets })).toEqual({ 'T-2': ['T-8'] })
     expect(heldAtResume({}, tickets)).toEqual(['T-8'])
     // Recorded by the stopped run, it is held there: a later step it blocks is let through, and pauses over what is in front of it.
     expect(heldAtResume({ 'T-2': ['T-8'] }, tickets)).toEqual(['T-8', 'T-2'])
@@ -646,9 +646,9 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
         for (const tickets of [[human('T-8'), t('T-5', paused), r('T-8', 'T-5')], [human('T-8'), r('T-8', 'X-1')]]) {
           // Past the last step, and before it when no step still to come holds it.
           expect(planStep(at(4), world(tickets))).toEqual({ kind: 'setAside', tickets: { 'T-9': ['T-8'] } })
-          expect(heldWork({ plan, cursor: 0, aside: {} }, { tickets })).toEqual({ 'T-9': ['T-8'] })
+          expect(heldWork({ plan, cursor: 0, aside: {}, runStartedAt: AT }, { tickets })).toEqual({ 'T-9': ['T-8'] })
           // A step still to come holds it: that step pauses over it.
-          expect(heldWork({ plan: inPlan, cursor: 0, aside: {} }, { tickets })).toEqual({})
+          expect(heldWork({ plan: inPlan, cursor: 0, aside: {}, runStartedAt: AT }, { tickets })).toEqual({})
         }
       })
 
@@ -664,6 +664,73 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
         // T-8 is answered while T-1 runs; then the last step ends.
         const past = loop({ plan: only, cursor: 1, checkpoints: { start: 'sha-0' }, aside: withAside({}, recorded) })
         expect(planStep(past, world([H8, done('T-1'), ...five, r('T-5')]))).toEqual({ kind: 'pause', reason: 'waiting-human', detail: `every step of the plan is done: ${says}` })
+      })
+
+      // Filed and answered inside the last step (TICK-2158): no look between steps saw the hold, but the answered ticket is still in the work's chain of blockers, finished after it was filed.
+      describe('filed while the last step runs, its HITL ticket answered before that step ends', () => {
+        const only: RunPlan = { steps: [step('s1', 'implement', ['T-1'])] }
+        const DURING = '2026-12-30T10:05:00.000Z'
+        const LATER = '2026-12-30T10:10:00.000Z'
+        const answered = (at: string) => done('T-8', { hitl: true, completedAt: at })
+        const A8 = answered(LATER)
+        const past = (patch: Partial<AutoLoop> = {}) => loop({ plan: only, cursor: 1, checkpoints: { start: 'sha-0' }, ...patch })
+        /** Filed during the run behind T-8, and still behind `open`. */
+        const filed = (open: string[], patch: Partial<AutoWorldTicket> = {}) => t('T-9', { blockers: open, blockedBy: ['T-8', ...open], frontier: false, createdAt: DURING, ...patch })
+        const T5 = t('T-5', paused)
+
+        it.each([
+          { name: 'a ticket paused by hand', five: [T5], says: 'T-9 waits behind T-5, paused by hand — unpause it and the run goes on' },
+          { name: "another project's ticket", five: [], says: "T-9 waits behind T-5, which this run can't start — the run goes on once it is finished" },
+          { name: "the other side of a share's ticket", five: [t('T-5', { frontier: false })], says: "T-9 waits behind T-5, which this run can't start — the run goes on once it is finished" },
+        ])('the plan ends in the pause that names $name', ({ five, says }) => {
+          const board = world([A8, done('T-1'), ...five, filed(['T-5'])])
+          const recorded = planStep(past(), board)
+          expect(recorded).toEqual({ kind: 'setAside', tickets: { 'T-9': ['T-8'] } })
+          const aside = recorded.kind === 'setAside' ? recorded.tickets : {}
+          expect(planStep(past({ aside }), board)).toEqual({ kind: 'pause', reason: 'waiting-human', detail: `every step of the plan is done: ${says}` })
+        })
+
+        it('through a ticket filed with it, too', () => {
+          const between = t('T-7', { blockers: ['T-5'], blockedBy: ['T-8', 'T-5'], frontier: false, createdAt: DURING })
+          const last = filed(['T-7', 'T-5'], { blockedBy: ['T-7'] })
+          expect(heldWork(past(), { tickets: [A8, T5, between, last] })).toEqual({ 'T-7': ['T-8'], 'T-9': ['T-8'] })
+          // …finished itself by then.
+          const over = done('T-7', { blockedBy: ['T-8'], completedAt: LATER })
+          expect(heldWork(past(), { tickets: [A8, T5, over, filed(['T-5'], { blockedBy: ['T-7', 'T-5'] })] })).toEqual({ 'T-9': ['T-8'] })
+        })
+
+        it('as the run is turned off inside that step, for Continue plan', () => {
+          expect(heldWork(past({ cursor: 0 }), { tickets: [A8, t('T-1', { status: 'in_progress' }), T5, filed(['T-5'])] })).toEqual({ 'T-9': ['T-8'] })
+        })
+
+        it.each([
+          { name: 'no HITL ticket ever held', nine: filed(['T-5'], { blockedBy: ['T-5'] }) },
+          { name: 'only a finished AFK ticket was in front of', nine: filed(['T-5'], { blockedBy: ['T-1', 'T-5'] }) },
+          { name: 'is HITL itself', nine: filed(['T-5'], { hitl: true }) },
+        ])('never work that $name: the plan ends as before', ({ nine }) => {
+          const board = world([A8, done('T-1', { completedAt: LATER }), T5, nine])
+          expect(heldWork(past(), board)).toEqual({})
+          expect(['finishPlan', 'enterFinalReview']).toContain(planStep(past(), board).kind)
+        })
+
+        it('nor work whose HITL ticket was answered before it was filed, or before the run: that one never held it here', () => {
+          const old = '2026-12-29T10:00:00.000Z'
+          expect(planStep(past(), world([answered(old), done('T-1'), T5, filed(['T-5'])])).kind).toBe('finishPlan')
+          expect(heldWork(past(), { tickets: [answered(DURING), T5, filed(['T-5'], { createdAt: LATER })] })).toEqual({})
+          expect(heldWork(past(), { tickets: [answered(old), T5, filed(['T-5'], { createdAt: '2026-12-28T10:00:00.000Z' })] })).toEqual({})
+          // Nor through a blocker that was finished before it was filed.
+          const over = done('T-7', { blockedBy: ['T-8'], completedAt: old })
+          expect(heldWork(past(), { tickets: [A8, T5, over, filed(['T-5'], { blockedBy: ['T-7', 'T-5'] })] })).toEqual({})
+        })
+
+        it('work the answer freed is a stray, as ever', () => {
+          expect(planStep(past(), world([A8, done('T-1'), filed([], { frontier: true })]))).toEqual({ kind: 'pickUpStrays', tickets: ['T-9'] })
+        })
+
+        it('and a ticket of a step still to come is that step\'s', () => {
+          const inPlan: RunPlan = { steps: [step('s1', 'merge'), step('s2', 'implement', ['T-9'])] }
+          expect(heldWork(past({ plan: inPlan, cursor: 0 }), { tickets: [A8, T5, filed(['T-5'])] })).toEqual({})
+        })
       })
 
       it('takes it up once that is finished, and a run asked to stop does not wait', () => {
@@ -735,7 +802,7 @@ describe('Continue plan\'s check — the work the continued run holds (TICK-2143
 
   it('records held work of a step still to come only when that step is too late for a ticket it blocks (TICK-2147)', () => {
     const b = t('B', { blockers: ['R', 'H'], blockedBy: ['R'] })
-    const recorded = (steps: RunPlan['steps'], tickets = [human('H'), r, b]) => heldWork({ plan: { steps }, cursor: 0, aside: {} }, { tickets })
+    const recorded = (steps: RunPlan['steps'], tickets = [human('H'), r, b]) => heldWork({ plan: { steps }, cursor: 0, aside: {}, runStartedAt: AT }, { tickets })
     const [inR, inB, m] = [step('r', 'implement', ['R']), step('b', 'implement', ['B']), step('m', 'merge')]
     expect(recorded([inB, m, inR])).toEqual({ R: ['H'] })
     expect(recorded([step('rb', 'implement', ['R', 'B'])])).toEqual({ R: ['H'] })

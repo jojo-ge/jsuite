@@ -354,6 +354,7 @@ export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tic
       paused: t.labels.includes('paused'),
       pausedAfk: t.labels.includes('paused') && !waitsOnHuman(project.mode, t),
       createdAt: t.createdAt,
+      completedAt: t.completedAt,
       ...findingFiles(t),
     })),
     prs: store.prs
