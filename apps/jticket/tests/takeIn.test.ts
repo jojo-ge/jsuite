@@ -252,7 +252,18 @@ describe('the blocker\'s code lands first', () => {
     // A finished blocker no step took in is the next merge step's to land: held, and the claim is refused for good.
     const plain = { ...state, tickets: own, takenIn: {} }
     expect(waitsForStepLanding(plain, w, 'T-84')).toBe(false)
-    expect(claimVerdict(plain, w, 'T-84', 0)).toMatchObject({ ok: false, wait: false, message: expect.stringContaining('nothing lands within this step') })
+    expect(claimVerdict(plain, w, 'T-84', 0)).toMatchObject({ ok: false, status: 409, wait: false, message: expect.stringContaining('the pull request of T-97 to land, which does not happen within this step') })
+  })
+
+  it('names only the pull requests the step does not land, when it lands one of the two the ticket waits for (TICK-2163)', () => {
+    const own = ['T-84', 'T-85', 'T-86', 'T-87']
+    const grouped: RunPlan = { steps: [{ ...step('s1', 'implement', own), groups: [own] }, step('s2', 'merge')] }
+    const state = loop({ plan: grouped, phase: 'implementing', tickets: [...own, 'T-97'], takenIn: { 'T-97': ['T-84'] }, checkpoints: { start: 'sha-0' } })
+    // T-97 was taken in; T-98 finished outside the step, and its PR is a later merge's.
+    const tickets = [t('T-84', { blockedBy: ['T-97', 'T-98'] }), done('T-97'), done('T-98'), ...own.slice(1).map((k) => t(k))]
+    const verdict = claimVerdict(state, world(tickets, { prs: [pr('PR-97', 'T-97'), pr('PR-98', 'T-98')] }), 'T-84', 0)
+    expect(verdict).toMatchObject({ ok: false, status: 409, wait: false, message: expect.stringContaining('the pull request of T-98 to land, which does not happen within this step') })
+    expect(verdict).not.toMatchObject({ message: expect.stringContaining('T-97') })
   })
 })
 

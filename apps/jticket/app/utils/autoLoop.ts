@@ -3210,11 +3210,11 @@ function blockersToLand(world: Pick<AutoWorld, 'tickets' | 'prs'>, key: string):
 
 /**
  * In a run plan's implement step, what a ticket can't start before
- * (blockersToLand): until those PRs land it is neither dispatched nor
- * claimable, and it is set aside as the step ends (setAsideOf) — unless it
- * waits only for PRs the step lands itself, for a ticket it took in
- * (landsInStep): then it starts within the step once they have landed
- * (waitsForStepLanding). [] in any other phase.
+ * (blockersToLand): it is neither dispatched nor claimable until those PRs
+ * land. The step lands some itself, for a ticket it took in (landsInStep): a
+ * ticket waiting only for those starts within the step once they have landed
+ * (waitsForStepLanding); behind any other it is set aside as the step ends
+ * (setAsideOf). [] in any other phase.
  */
 export function unlandedInStep(state: Pick<AutoLoop, 'plan' | 'phase'>, world: Pick<AutoWorld, 'tickets' | 'prs'>, key: string): string[] {
   return state.plan && state.phase === 'implementing' ? blockersToLand(world, key) : []
@@ -4164,7 +4164,9 @@ export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<Aut
   const unlanded = unlandedInStep(state, world, key)
   // A taken-in ticket's PR is landed inside the step (landTakenIn): the claim clears itself.
   if (waitsForStepLanding(state, world, key)) return no(409, `${key} waits for the pull request of ${unlanded.join(', ')} to land — the run lands it within this step; claim it once it has`, true)
-  if (unlanded.length) return no(409, `${key} waits for the pull request of ${unlanded.join(', ')} to land, and nothing lands within this step — the run takes it up later; not yours this step`)
+  // Only the PRs that hold it past the step are named: the step may land another it waits for itself.
+  const later = unlanded.filter((b) => !landsInStep(state, key, b))
+  if (later.length) return no(409, `${key} waits for the pull request of ${later.join(', ')} to land, which does not happen within this step — the run takes it up later; not yours this step`)
   const slot = slotOf(state, key)
   if (orchestrator !== undefined && orchestrator !== slot) {
     return no(409, `${key} is orchestrator ${slot + 1}'s, not orchestrator ${orchestrator + 1}'s — claim only tickets your queue lists as yours`)
