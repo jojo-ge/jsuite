@@ -269,9 +269,14 @@ export function findRetroFinding(store: Store, ref: unknown): RetroBacklogFindin
   return findByRef(backlogOf(store), ref)
 }
 
+/** GET /api/retros?findings= — the findings named (RF-n or id), whatever their status, in that order, each once; one that no longer exists is left out. */
+export function namedRetroFindings(store: Store, refs: readonly string[]): RetroFindingView[] {
+  return [...new Set(refs.flatMap((ref) => findRetroFinding(store, ref) ?? []))].map((e) => retroFindingView(store, e))
+}
+
 /** GET /api/retros?ticket= — the findings a ticket lists, whatever their status, in the order it lists them. */
 export function ticketRetroFindings(store: Store, ticket: Pick<Ticket, 'retroFindings'>): RetroFindingView[] {
-  return (ticket.retroFindings ?? []).flatMap((key) => findRetroFinding(store, key) ?? []).map((e) => retroFindingView(store, e))
+  return namedRetroFindings(store, ticket.retroFindings ?? [])
 }
 
 /** Why `refs` can't be a ticket's `retroFindings` ('' = they can): a list of findings (RF-n or id) that all exist. */

@@ -14,8 +14,8 @@
 // the same `fingerprint`) adds a **sighting** to that entry — "seen again in
 // PROJ-n" — instead of a new one; the entry keeps the owner it has. The retro
 // session reads every codebase's open and fixed entries first
-// (GET /api/retros?project=) so it can name the match and reuse the
-// fingerprint.
+// (GET /api/retros?project=), as short rows (RetroFindingRow) since that list
+// only grows, so it can name the match and reuse the fingerprint.
 //
 // The operator can move a finding to another owner (PATCH /api/retros/:id
 // {owner}), and that holds: the entry remembers the owners it had, so a report
@@ -317,7 +317,7 @@ export function withdrawSighting(entry: RetroBacklogFinding, projectId: string, 
   entry.updatedAt = at
 }
 
-/** One entry as GET /api/retros answers it. */
+/** One entry whole, as GET /api/retros answers it with `&full=1`. */
 export interface RetroFindingView extends RetroBacklogFinding {
   status: RetroFindingStatus
   /** How many projects' retros reported it. */
@@ -325,6 +325,19 @@ export interface RetroFindingView extends RetroBacklogFinding {
   /** The ticket that holds it, as it stands now — null when none does. */
   ticketNow: { key: string; status: string; projectKey: string; /** null while it is open */ finishedAt: string | null } | null
 }
+
+/** One entry as GET /api/retros lists it: enough to match a finding against, a few hundred bytes however often it was seen. */
+export type RetroFindingRow = Pick<RetroFindingView, 'key' | 'owner' | 'status' | 'category' | 'fingerprint' | 'title' | 'projects' | 'ticketNow'>
+
+export const retroFindingRow = ({ key, owner, status, category, fingerprint, title, projects, ticketNow }: RetroFindingRow): RetroFindingRow =>
+  ({ key, owner, status, category, fingerprint, title, projects, ticketNow })
+
+/** What a page shows of the backlog: a codebase's (the Retros page), or the entries named by key or id (a project's Retro tab: those its report links). */
+export type RetroBacklogScope = { repo: string } | { findings: readonly string[] }
+
+/** The page's GET /api/retros query: whole entries, since both show the sightings, and a codebase's in every status, since that page filters. */
+export const retroBacklogQuery = (of: RetroBacklogScope): Record<string, string> =>
+  'repo' in of ? { repo: of.repo, all: '1', full: '1' } : { findings: of.findings.join(','), full: '1' }
 
 /**
  * The backlog as the pages list it: open ones first (the most-seen first,

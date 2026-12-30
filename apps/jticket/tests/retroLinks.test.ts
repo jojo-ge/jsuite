@@ -145,7 +145,7 @@ describe('PATCH /api/tickets/:id {retroFindings}', () => {
     await patch('TICK-2', { retroFindings: ['RF-2', 'RF-3'] })
     expect([await links('TICK-1'), await links('TICK-2')]).toEqual([['RF-1'], ['RF-2', 'RF-3']])
     // Both tickets changed.
-    expect((await getTicket({ id: 'TICK-1' })).updatedAt).toBe((await getRetros({ query: { ticket: 'TICK-2' } })).findings[0]!.updatedAt)
+    expect((await getTicket({ id: 'TICK-1' })).updatedAt).toBe((await getRetros({ query: { ticket: 'TICK-2', full: '1' } })).findings[0]!.updatedAt)
     expect(await standing()).toMatchObject({ 'RF-1': ['filed', 'TICK-1'], 'RF-2': ['filed', 'TICK-2'] })
   })
 

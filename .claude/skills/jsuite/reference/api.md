@@ -504,9 +504,15 @@ own retros reported that another codebase owns (every status); `?project=` every
 with its `owner`, plus `codebases: [{path, slug}]`, the ones a
 retro can name as owner (what the session reads before it reports). Both list
 the open ones, and `?project=` the fixed ones after them (`&all=1` every one,
-`&status=open|filed|fixed|dismissed`), most-seen first, each with `status`,
-`projects`, `cameBack` and `ticketNow` (`{key, status, projectKey, finishedAt}`,
-`finishedAt` null while it is open), plus `counts`; `?ticket=TICK-n` lists the findings one ticket lists, every status.
+`&status=open|filed|fixed|dismissed`), most-seen first, plus `counts`;
+`?ticket=TICK-n` lists the findings one ticket lists, and `?findings=RF-n,…` those
+named (one that no longer exists left out), every status. Each finding is a short
+row: `key`, `owner`, `status`, `category`, `fingerprint`, `title`, `projects` (how
+many projects' retros reported it) and `ticketNow` (`{key, status, projectKey,
+finishedAt}`, `finishedAt` null while it is open) — enough to match one. `&full=1`
+answers whole entries, with `detail`, `suggestion`, `severity`, `sightings` (each
+project's evidence) and `cameBack`: read one whole with
+`GET /api/retros?findings=RF-n&full=1`.
 The link is the ticket's field: `PATCH /api/tickets/:id {retroFindings:
 ["RF-n", …]}` sets the whole list on any ticket (an unknown key is a 400
 naming it, nothing changed; `[]` removes every link), never read from a
