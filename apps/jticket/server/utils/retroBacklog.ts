@@ -28,7 +28,7 @@ import {
   type RetroFindingView,
 } from '../../app/utils/retroBacklog'
 import { mintTicket } from './reviewTickets'
-import { projectIdsForRepo, projectRepoPath, resolveRepoParam } from './codebases'
+import { findKnownCodebase, knownCodebases, projectIdsForRepo, projectRepoPath } from './codebases'
 import { findByRef } from './ids'
 import { cleanLabels, isFinishedStatus, newId, nextKey, type Project, type Store, type Ticket } from './store'
 
@@ -57,28 +57,10 @@ function statusOf(store: Store, entry: RetroBacklogFinding, ticket = ticketOf(st
   return retroFindingStatus(entry, ticket ? { finishedAt: finishedAtOf(ticket) } : null)
 }
 
-/** A codebase a retro can name as a finding's owner. */
-export interface RetroCodebase {
-  path: string
-  /** `owner/name`, '' when jTicket doesn't know it. */
-  slug: string
-}
-
-/** The codebases a project's retro can name as owner: every one jTicket remembers, and the project's own. */
-export function retroCodebases(store: Store, project: Pick<Project, 'repo'>): RetroCodebase[] {
-  const known = store.repos.map((r) => ({ path: r.path, slug: r.slug }))
-  const own = projectRepoPath(project)
-  return !own || known.some((c) => c.path === own) ? known : [...known, { path: own, slug: '' }]
-}
-
-/** A codebase named by path, `~/…` or slug, as the path it is remembered under. */
-const codebasePath = (store: Store, ref: string) => resolveRepoParam(store, ref.trim().replace(/(?<=.)\/+$/, ''))
-
 /** The codebase a report's finding names as owner — the project's own when it names none, null for one jTicket doesn't know. */
 function ownerPath(store: Store, project: Pick<Project, 'repo'>, finding: Pick<RetroFinding, 'owner'>): string | null {
   if (!finding.owner) return projectRepoPath(project)
-  const path = codebasePath(store, finding.owner)
-  return retroCodebases(store, project).some((c) => c.path === path) ? path : null
+  return findKnownCodebase(store, finding.owner)?.path ?? null
 }
 
 /** The first owner a report names that is no codebase jTicket knows, as sent — null when every one is. The report is refused whole for it, before recordSightings. */
@@ -294,9 +276,9 @@ export function retroBacklogCounts(store: Store, repo: string): Record<RetroFind
  * as a new finding. The whole backlog, a forgotten codebase's findings included:
  * those can still be matched by key.
  */
-export function retroBacklogForProject(store: Store, project: Pick<Project, 'repo'>, opts: RetroListOptions = {}) {
+export function retroBacklogForProject(store: Store, opts: RetroListOptions = {}) {
   const entries = backlogOf(store)
-  return { codebases: retroCodebases(store, project), findings: listed(store, entries, opts, (s) => isOpenRetroStatus(s) || s === 'fixed'), counts: counted(store, entries) }
+  return { codebases: knownCodebases(store), findings: listed(store, entries, opts, (s) => isOpenRetroStatus(s) || s === 'fixed'), counts: counted(store, entries) }
 }
 
 export function findRetroFinding(store: Store, ref: unknown): RetroBacklogFinding | undefined {
@@ -428,8 +410,8 @@ export function changeRetroOwner(store: Store, ref: unknown, owner: unknown, ts:
   const entry = findRetroFinding(store, ref)
   if (!entry) return { ok: false, status: 404, error: 'retro finding not found' }
   if (typeof owner !== 'string' || !owner.trim()) return { ok: false, status: 400, error: 'owner is the codebase that must make the fix, by path or slug' }
-  const path = codebasePath(store, owner)
-  if (!store.repos.some((r) => r.path === path)) return { ok: false, status: 400, error: `${owner} is not a codebase jTicket knows` }
+  const path = findKnownCodebase(store, owner)?.path
+  if (!path) return { ok: false, status: 400, error: `${owner} is not a codebase jTicket knows` }
   if (path === entry.owner) return { ok: true, value: retroFindingView(store, entry) }
   const held = openTicketOf(store, entry)
   if (held) return { ok: false, status: 409, error: `${entry.key} is filed as ${held.key}, still open — its owner can't change until that ticket is finished` }

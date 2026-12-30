@@ -7,7 +7,7 @@
 //              what its own retros reported that another codebase owns, every
 //              status — the Retros page
 //   ?project=  a project (PROJ-n or id): every codebase's findings, and
-//              `codebases`, those its retro can name as owner — what a retro
+//              `codebases`, those a retro can name as owner — what a retro
 //              session reads before it reports, so the fixed ones are listed
 //              too, after the open ones — and the project's Retro tab
 //   ?ticket=   a ticket (TICK-n or id): the findings it lists, every status, in
@@ -44,5 +44,5 @@ export default defineEventHandler((event) => {
   if (!q.project) throw createError({ statusCode: 400, statusMessage: 'missing ?repo= (or ?project= or ?ticket=)' })
   const project = findByRef(store.projects, String(q.project))
   if (!project) throw createError({ statusCode: 404, statusMessage: `project ${q.project} not found` })
-  return { repo: projectRepoPath(project), ...retroBacklogForProject(store, project, opts) }
+  return { repo: projectRepoPath(project), ...retroBacklogForProject(store, opts) }
 })

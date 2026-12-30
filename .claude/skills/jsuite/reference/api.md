@@ -463,7 +463,9 @@ codebase that must make the fix (`store.retroFindings`, key `RF-n`; rules
 codebase is the finding's `owner` (a path; `repo` stays the codebase whose
 retro first reported it). A report's finding names it as `owner`, by path or
 slug — left out, it is the project's own codebase; one jTicket doesn't know is
-a 400 that names it and stores nothing. A codebase's own settings in jTicket
+a 400 that names it and stores nothing. jTicket knows every remembered repo, and
+one that was forgotten while a project still points at it (`knownCodebases` in
+`server/utils/codebases.ts`; Gate health's reports go by the same rule). A codebase's own settings in jTicket
 (its worktree guide, say) count as that codebase, and a fix that needs two
 codebases is two findings, each naming the other in its detail. A finding may
 also carry `fingerprint`
@@ -499,7 +501,7 @@ counted.
 `GET /api/retros?repo=`
 lists the open findings that codebase owns, plus `reportedForOthers`, what its
 own retros reported that another codebase owns (every status); `?project=` every codebase's, each
-with its `owner`, plus `codebases: [{path, slug}]`, the ones the project's
+with its `owner`, plus `codebases: [{path, slug}]`, the ones a
 retro can name as owner (what the session reads before it reports). Both list
 the open ones, and `?project=` the fixed ones after them (`&all=1` every one,
 `&status=open|filed|fixed|dismissed`), most-seen first, each with `status`,

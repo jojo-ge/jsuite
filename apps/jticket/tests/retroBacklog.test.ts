@@ -338,14 +338,14 @@ describe('the owner — the codebase that must make the fix', () => {
     recordSightings(s, tnt, report([{ ...PASTE, owner: JSUITE }, FIX_TICKETS]), TS)
     recordSightings(s, jsuite, report([SLOT]), TS)
     dismissRetroFinding(s, 'RF-3', true, TS)
-    const res = retroBacklogForProject(s, tnt)
+    const res = retroBacklogForProject(s)
     expect(res.findings.map((f) => [f.key, f.owner])).toEqual([['RF-1', JSUITE], ['RF-2', REPO]])
     expect(res.codebases).toEqual([{ path: REPO, slug: 'acme/tnt' }, { path: JSUITE, slug: 'acme/jsuite' }])
     expect(res.counts).toEqual({ open: 2, filed: 0, fixed: 0, dismissed: 1 })
-    expect(retroBacklogForProject(s, tnt, { all: true }).findings).toHaveLength(3)
-    // Its own codebase is listed even when jTicket has forgotten it.
+    expect(retroBacklogForProject(s, { all: true }).findings).toHaveLength(3)
+    // A forgotten codebase is listed while a project still points at it.
     s.repos = s.repos.filter((r) => r.path !== REPO)
-    expect(retroBacklogForProject(s, tnt).codebases).toEqual([{ path: JSUITE, slug: 'acme/jsuite' }, { path: REPO, slug: '' }])
+    expect(retroBacklogForProject(s).codebases).toEqual([{ path: JSUITE, slug: 'acme/jsuite' }, { path: REPO, slug: '' }])
   })
 
   it('a finding stored before owners is owned by the codebase that reported it', () => {
@@ -495,6 +495,20 @@ describe('the operator changes the owner', () => {
     for (const owner of ['/repo/nowhere', 'acme/nope', '', 42, null]) expect(changeRetroOwner(s, 'RF-1', owner, TS)).toMatchObject({ ok: false, status: 400 })
     expect(changeRetroOwner(s, 'RF-9', REPO, TS)).toMatchObject({ ok: false, status: 404 })
     expect(changeRetroOwner(s, 'RF-1', JSUITE, TS)).toMatchObject({ ok: true, value: { owner: JSUITE, pastOwners: [REPO], updatedAt: 'later' } })
+  })
+
+  it('can be a forgotten codebase a project still points at: the finding moves back to it, and any retro can name it', () => {
+    const { s, tnt, jsuite } = moved()
+    s.repos = s.repos.filter((r) => r.path !== REPO)
+    expect(retroBacklogForProject(s).codebases.map((c) => c.path)).toEqual([JSUITE, THIRD, REPO])
+    for (const p of [tnt, jsuite]) {
+      expect(unknownRetroOwner(s, p, report([{ ...SLOT, owner: REPO }]))).toBeNull()
+      expect(unknownRetroOwner(s, p, report([{ ...SLOT, owner: '/repo/nowhere' }]))).toBe('/repo/nowhere')
+    }
+    recordSightings(s, jsuite, report([{ ...SLOT, owner: REPO }]), TS)
+    expect(rows(s)[1]).toEqual(['RF-2', REPO, ['PROJ-2']])
+    expect(changeRetroOwner(s, 'RF-1', '/repo/nowhere', TS)).toMatchObject({ ok: false, status: 400 })
+    expect(changeRetroOwner(s, 'RF-1', `${REPO}/`, TS)).toMatchObject({ ok: true, value: { owner: REPO, pastOwners: [JSUITE] } })
   })
 
   it('is one of the two changes PATCH takes, one at a time', () => {

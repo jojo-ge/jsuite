@@ -3,8 +3,10 @@
 // A "codebase" is not a new entity: it IS a remembered repo (store.repos),
 // identified by its resolved absolute path. Membership is derived, never
 // stored: a project belongs to the codebase whose path its `repo` field
-// expands to. These helpers make that one rule — and the `?repo=` query param
-// the list endpoints accept — canonical.
+// expands to. A repo that was forgotten while projects still point at it is a
+// codebase jTicket knows all the same (knownCodebases). These helpers make
+// those rules — and the `?repo=` query param the list endpoints accept —
+// canonical.
 import type { Project, Store } from './store'
 import { expandHome } from './github'
 import { coerceVerifyCeiling, type VerifyCeiling } from '../../app/utils/runPlan'
@@ -30,6 +32,32 @@ export function resolveRepoParam(store: Store, raw: unknown): string {
   if (!s) return ''
   if (s.startsWith('/') || s.startsWith('~')) return expandHome(s)
   return store.repos.find((r) => r.slug === s)?.path ?? s
+}
+
+export interface KnownCodebase {
+  path: string
+  /** `owner/name`, '' when jTicket doesn't know it. */
+  slug: string
+}
+
+/** The codebases jTicket knows: every remembered repo, then each one only a project points at (its repo was forgotten). */
+export function knownCodebases(store: Store): KnownCodebase[] {
+  const known = new Map(store.repos.map((r) => [r.path, { path: r.path, slug: r.slug }]))
+  for (const p of store.projects) {
+    const path = projectRepoPath(p)
+    if (path && !known.has(path)) known.set(path, { path, slug: '' })
+  }
+  return [...known.values()]
+}
+
+/** A path or slug without its trailing slashes ('/' stays). */
+const bare = (ref: string) => ref.replace(/(?<=.)\/+$/, '')
+
+/** The codebase jTicket knows that `ref` names — by path, `~/…` or slug, a trailing slash or not — or undefined for a stranger. */
+export function findKnownCodebase(store: Store, ref: unknown): KnownCodebase | undefined {
+  const path = resolveRepoParam(store, bare(String(ref ?? '').trim()))
+  const known = knownCodebases(store)
+  return known.find((c) => c.path === path) ?? known.find((c) => bare(c.path) === bare(path))
 }
 
 /** Ids of the codebase's projects — the set every ?repo= filter reduces to. */
