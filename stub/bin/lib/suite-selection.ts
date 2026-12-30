@@ -7,11 +7,13 @@
  * to the real import graph by `suite-selection-proof.ts` and its spec: a new
  * import or file read that crosses a boundary fails `bin/test-unit`.
  *
- * One thing the proof cannot follow: the vitest config builds the Nuxt app's
+ * One thing the proof cannot follow: `vitest.config.ts` builds the Nuxt app's
  * templates when it loads, and a module's template may scan `app/` and
- * `layers/` (the icon bundle does, and throws over its size limit). That load
- * is the same for every vitest project, so `unit`, which is never skipped,
- * fails on it whatever the selection says.
+ * `layers/` (the icon bundle does, and throws over its size limit). `be` and
+ * `fe` both load that config, and the proof's spec holds that no path is
+ * inside the skip lists of both. So every change runs at least one of them,
+ * and it fails on the load. `unit` is no cover for it: it is never skipped,
+ * but `vitest.unit.config.ts` loads no Nuxt.
  *
  * Pure: no git, no disk. The caller finds the changed files.
  */
