@@ -475,6 +475,11 @@ const outputOf = (call: TranscriptToolCall): Output => ({ text: call.resultText,
 function readOutcomes(launch: Launch, output: Output, code: number | 'cut' | null, printed: number[], readBy: ShellPart[] = []) {
   const { parts, gates, runs, exits } = launch
   const settle = (exit: Exit, status: number) => {
+    if (exit.gates.length === 1 && refused(runs[exit.gates[0]!]!, status)) {
+      // Known, and no result: a later command's exit is not taken for it.
+      exits.add(runs[exit.gates[0]!]!)
+      return
+    }
     if (status === 0) {
       for (const run of exit.gates.map((g) => runs[g]!)) {
         if (!exits.has(run)) run.passed = true
@@ -532,12 +537,15 @@ function readOutcomes(launch: Launch, output: Output, code: number | 'cut' | nul
 /** Whether a line may run a command more than once: in a loop, or a function. */
 const mayRepeat = (parts: ShellPart[]) => parts.some((p) => /^(?:for|while|until)\s|^[\w-]+\s*\(\)/.test(p.text))
 
+/** jSuite's gate exits 2 when it refused to run — the main checkout, a stale install, a spec that isn't there: nothing was checked, so neither green nor red. */
+const refused = (run: VerificationRun, status: number) => run.rule === 'jsuite-verify' && status === 2
+
 /** Fill in what an output that is one gate's alone says of it: the exit its log ends on (`[exit 1]`), and its summaries. */
 function readOwnOutput({ parts, exits }: Launch, run: VerificationRun, { text, truncated }: Output) {
   const marked = [...text.matchAll(/\[exit (\d+)\]/g)].at(-1)
   // jSuite's gate ends on its own verdict over every step: the summary of one suite in it says nothing of the rest.
   const verdict = run.rule === 'jsuite-verify' ? [...text.matchAll(/^(GREEN: \d+ of \d+ steps|RED: \S.*)$/gm)].at(-1) : undefined
-  if ((marked || verdict) && !exits.has(run)) {
+  if ((marked || verdict) && !exits.has(run) && !(marked && refused(run, Number(marked[1])))) {
     run.passed = marked ? marked[1] === '0' : verdict![1]!.startsWith('GREEN')
     exits.add(run)
   }

@@ -347,6 +347,11 @@ describe('verification', () => {
     expect(call('./jsuite verify 2>&1 | tail -40', RED)).toMatchObject({ rule: 'jsuite-verify', scope: 'whole', passed: false })
     expect(call('./jsuite verify 2>&1 | tail -40', 'GREEN: 6 of 6 steps\n')).toMatchObject({ passed: true })
     expect(call('./jsuite verify 2>&1 | head -5', 'jsuite verify: /wt\n')).toMatchObject({ passed: null })
+    // Refused (exit 2): nothing was checked, so it is no red run.
+    const NO = 'jsuite verify: /code/jsuite is the main checkout\n'
+    expect(call('./jsuite verify', `Exit code 2\n${NO}`, { isError: true })).toMatchObject({ rule: 'jsuite-verify', passed: null })
+    expect(call('./jsuite verify > v.log 2>&1; echo "[exit $?]"; cat v.log', `[exit 2]\n${NO}`)).toMatchObject({ passed: null })
+    expect(call('./jsuite verify', `Exit code 1\n${RED}`, { isError: true })).toMatchObject({ passed: false })
   })
 
   it('reads a runner wrapper as the script it runs', () => {
