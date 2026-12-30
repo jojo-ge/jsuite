@@ -147,7 +147,7 @@ export async function writeNotice(store: Store, project: Project): Promise<void>
 
 // ── What the graph's page shows ─────────────────────────────────────────────
 
-/** One pull request of the graph that goes out by itself, in the order they are merged. */
+/** One pull request of the graph that goes out by itself. */
 export interface GraphRelease {
   nodeId: string
   name: string

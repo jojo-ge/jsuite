@@ -54,7 +54,7 @@
 import { coerceGraphRunSlots, graphBuildsMax, type GraphRunSlots, type SecondSlot } from './graphSlots'
 import { coerceGraphRunQuestions, mayAsk, questionsOpen, questionsText, type GraphQuestion, type GraphRunQuestions } from './graphQuestions'
 import { CONTRACT_LABEL } from './contractMarks'
-import { graphLayers, lanesInto, noSharedBase, stackBase, upstreamIds, downstreamIds, type Graph, type GraphNode } from './graphs'
+import { alsoTakes, graphLayers, lanesInto, noSharedBase, stackBase, upstreamIds, downstreamIds, type Graph, type GraphNode } from './graphs'
 import { afkBehind, hitlHoldsRun, type HoldTicket } from './hitlHold'
 
 // ── The stored shape (graph.run) ────────────────────────────────────────────
@@ -655,7 +655,7 @@ export function graphRunNodes(
     }
 
     // Starting: the next step, in the order the operator did them by hand.
-    const lane = lanesInto(graph, node.id).find((l) => !rn.converged[l.id])
+    const lane = [...lanesInto(graph, node.id), ...alsoTakes(graph, node.id)].find((l) => !rn.converged[l.id])
     let step: GraphRunStep
     if (!f || !f.key || !f.entered) step = { kind: 'enter', stackOn: up && ups.some((u) => u.id === up.id) ? up.id : null }
     else if (!f.tickets.total) step = { kind: 'hold', reason: 'no-tickets', detail: `${f.key} has no tickets — nothing to run` }
@@ -737,10 +737,10 @@ export function movedAt(f: RunBuildFact | undefined, rn: GraphRunNode | undefine
   return a > b ? a : b
 }
 
-/** The builds whose branches a build holds: the one it stacks on, and a convergence's lanes. */
+/** The builds whose branches a build holds: the one it stacks on, a convergence's lanes, and what it takes in beside them. */
 export function takesIn(graph: Pick<Graph, 'nodes' | 'edges'>, nodeId: string): GraphNode[] {
   const base = stackBase(graph, nodeId)
-  return base ? [base, ...lanesInto(graph, nodeId)] : []
+  return base ? [base, ...lanesInto(graph, nodeId), ...alsoTakes(graph, nodeId)] : []
 }
 
 /**

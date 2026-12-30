@@ -224,7 +224,7 @@ case), a member project's key, or an old `G-PROJ-n`.
   summary: {total, shipped, running, needsYou, complete}, plannedStops,
   contracts, releases, blocked, slotVar, forks, questions}` (`contracts` =
   `[{nodeId, name, title, tickets}]` still to approve; `releases` = the pull
-  requests in merge order, `[{nodeId, name, carries, after, holds}]`; `questions` = `{tickets, text, held, agent}`: the
+  requests, each after what it is built on, `[{nodeId, name, carries, after, holds}]`; `questions` = `{tickets, text, held, agent}`: the
   open HITL tickets a start asks about, and, while the run asks, where that
   is); each node `{nodeId, projectKey, title, state, why, stops,
   step, action: 'continue' | 'retry' | null, needsYou, mergeDown}` with `state`

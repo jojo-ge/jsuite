@@ -78,6 +78,9 @@ The same shape one level up, each box a build. jTicket reads the roles off the g
 
 The lanes of a convergence must come from one contract (or another build they share); a
 build after two that share nothing has no base to be cut from, and the graph says so.
+A build that also needs the code of one released on its own names its contract as
+`stackOn` and comes after both: that code is merged in, and the other build's pull request
+stays its own.
 
 A contract and its lanes go out in the convergence's pull request: one release. To let one
 lane go out by itself first, name it as the convergence's `stackOn`; the contract then
@@ -89,4 +92,5 @@ goes out with that lane.
 - a ticket labelled **`release:check`** (`["hitl", "release:check"]`) in a build of that
   release, for anything else a person does before it goes out. Finishing it clears it.
 
-The release's pull request stays a draft that lists what holds it.
+The release's pull request stays a draft that lists what holds it. Two releases that share
+no edge have no order: where one must go out first, a `release:check` on the other says so.

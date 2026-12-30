@@ -10,7 +10,7 @@
 // still on for you with their one button — **Continue** past a stop, **Retry**
 // on a hold, **Approve** on a contract written — and **Stop**, which starts nothing further and leaves the builds
 // already running to finish by themselves. Either way, the pull requests the
-// graph goes out in, in the order they are merged, with what holds each and
+// graph goes out in, each after what it is built on, with what holds each and
 // **Checked** once you have looked.
 //
 // It reads GET /api/graphs/:key/run and drives POST …/run; the rules are
@@ -281,15 +281,14 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
         <UButton v-else-if="n.projectKey" size="xs" color="neutral" variant="soft" :to="`/projects/${n.projectKey}`">Open {{ n.projectKey }}</UButton>
       </li>
     </ul>
-    <!-- What it goes out in, in the order it is merged -->
+    <!-- What it goes out in -->
     <details v-if="showReleases" class="mt-3 text-xs" :open="heldReleases.length > 0" data-testid="graph-releases">
       <summary class="cursor-pointer text-muted">
-        {{ view.releases.length }} pull request{{ view.releases.length === 1 ? '' : 's' }} to merge, in this order<template v-if="heldReleases.length"> · <span class="text-warning">{{ heldReleases.length }} held for a check</span></template>
+        {{ view.releases.length }} pull request{{ view.releases.length === 1 ? '' : 's' }} to merge<template v-if="heldReleases.length"> · <span class="text-warning">{{ heldReleases.length }} held for a check</span></template>
       </summary>
-      <ol class="mt-1.5 space-y-1.5">
-        <li v-for="(r, i) in view.releases" :key="r.nodeId" class="rounded-md bg-elevated/50 px-2.5 py-1.5">
+      <ul class="mt-1.5 space-y-1.5">
+        <li v-for="r in view.releases" :key="r.nodeId" class="rounded-md bg-elevated/50 px-2.5 py-1.5">
           <p class="flex flex-wrap items-baseline gap-x-2">
-            <span class="text-dimmed">{{ i + 1 }}.</span>
             <button type="button" class="font-mono font-medium hover:underline" @click="emit('select', r.nodeId)">{{ r.name }}</button>
             <span v-if="r.name !== r.title" class="min-w-0 truncate">{{ r.title }}</span>
             <span v-if="r.carries.length" class="text-muted">with {{ r.carries.join(', ') }}</span>
@@ -303,7 +302,7 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
             <UButton v-if="h.kind !== 'ticket'" size="xs" color="neutral" variant="soft" :loading="busy === `checked-${h.nodeId}`" @click="post({ checked: h.nodeId }, 'mark it checked', `checked-${h.nodeId}`)">Checked</UButton>
           </div>
         </li>
-      </ol>
+      </ul>
     </details>
     <p v-if="mergingDown.length" class="mt-2 text-xs text-info">
       Merging down: <span v-for="(n, i) in mergingDown" :key="n.nodeId">{{ i ? '; ' : '' }}{{ nameOf(n) }} — {{ n.mergeDown }}</span>

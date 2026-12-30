@@ -15,7 +15,7 @@ import {
   type ReleaseMember,
 } from '../app/utils/contracts'
 import { STUB_PATTERN } from '../app/utils/contractMarks'
-import { lanesInto, stackBase, stackChain, type CutReason, type Graph, type GraphNode } from '../app/utils/graphs'
+import { alsoTakes, lanesInto, stackBase, stackChain, type CutReason, type Graph, type GraphNode } from '../app/utils/graphs'
 import { graphRunNodes, graphRunTellings, mergeDownsOwed, newGraphRun, runNodeOf, takesIn, type GraphHoldTicket, type GraphRun, type RunBuildFact } from '../app/utils/graphRun'
 import { withStillToWalk, stillToWalkSection } from '../app/utils/stillToWalk'
 
@@ -40,6 +40,16 @@ describe('what a build is and what it is cut from', () => {
     expect(ids(lanesInto(G(), 'v2'))).toEqual(['d', 'e'])
     expect(ids(stackChain(G(), 'v2'))).toEqual(['c', 'k2', 'v1', 'k1', 'base'])
     expect(stackBase(graph([node('x'), node('y'), node('z')], [['x', 'z'], ['y', 'z']]), 'z')).toBeNull()
+  })
+  it("takes the code of a build cut from elsewhere, and leaves its release its own", () => {
+    // notice comes off the default branch; c stacks on its contract and needs notice's code too.
+    const g = graph([node('notice'), ...nodes().map((n) => (n.id === 'c' ? node('c', 'k2') : n))], [['notice', 'c'], ...EDGES])
+    expect([ids(lanesInto(g, 'c')), ids(alsoTakes(g, 'c'))]).toEqual([[], ['notice']])
+    expect([buildRole(g, 'c', isContract), mayKeepStubs(g, 'c', isContract)]).toEqual(['lane', true])
+    expect([releaseOf(g, 'notice', isContract), pullRequestBase(g, 'notice', isContract)]).toEqual(['notice', null])
+    expect(ids(releaseContents(g, 'c', isContract))).toEqual(['k2', 'c'])
+    expect(ids(lanesInto(g, 'v2'))).toEqual(['d', 'e'])
+    expect(ids(takesIn(g, 'c'))).toEqual(['k2', 'notice'])
   })
   it('never loops on a graph drawn in a circle', () => {
     const g = graph([node('x'), node('y'), node('z')], [['x', 'z'], ['y', 'z'], ['z', 'x'], ['z', 'y']])

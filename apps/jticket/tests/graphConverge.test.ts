@@ -11,6 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { newAutoLoop } from '../app/utils/autoLoop'
 import { newGraphRun } from '../app/utils/graphRun'
 import type { Graph, GraphNode } from '../app/utils/graphs'
+import { mergeLane } from '../server/utils/converge'
 import type { Project, Ticket } from '../server/utils/store'
 
 const world = vi.hoisted(() => ({ agents: new Map<string, string>(), merged: [] as string[], conflict: new Set<string>(), sent: [] as string[], closed: [] as string[], synced: [] as string[] }))
@@ -21,6 +22,7 @@ vi.mock('../server/utils/integrationBase', async (actual) => ({
 }))
 vi.mock('../server/utils/converge', async (actual) => ({
   ...(await actual<object>()),
+  mergeLane: vi.fn(async () => ({ ok: true, before: 'a', after: 'b' })),
   convergeLane: vi.fn(async (_into: Project, lane: Project) => {
     if (world.conflict.has(lane.key)) return { ok: false, reason: 'conflict', files: ['shared.ts'] }
     world.merged.push(lane.key)
@@ -147,6 +149,27 @@ describe('a contract, its lanes and their convergence', () => {
     graphRun.postGraphRun('G-1', { retry: 'V' })
     await tick()
     expect(world.sent).toHaveLength(2)
+  })
+})
+
+describe('a build cut from elsewhere', () => {
+  it("has only its code merged in: its pull request is left alone, and a conflict holds the build", async () => {
+    seed()
+    // B is cut from the default branch and named by no lane; V stacks on A.
+    edit((s) => {
+      const g = s.graphs[0]!
+      g.edges = g.edges.filter((e) => e.to !== 'B')
+      g.nodes.find((n) => n.id === 'V')!.stackOn = 'A'
+      for (const p of s.projects) if (p.id === 'B') p.integrationBase = ''; else if (p.id === 'V') p.integrationBase = 'proj/A'
+    })
+    vi.mocked(mergeLane).mockResolvedValueOnce({ ok: false, reason: 'conflict', conflictFiles: ['shared.ts'] } as never)
+    await start()
+    await ship('B'); await ship('K'); finish('TICK-8'); await tick(); await ship('A')
+    expect(view('V')).toMatchObject({ state: 'held', action: 'retry', why: expect.stringContaining('conflicts in shared.ts') })
+    graphRun.postGraphRun('G-1', { retry: 'V' })
+    await tick()
+    expect([world.merged, world.sent, proj('V').auto?.enabled]).toEqual([[], [], true])
+    expect(Object.keys(run().nodes.V!.converged)).toEqual(['B'])
   })
 })
 

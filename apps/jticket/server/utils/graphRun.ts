@@ -57,7 +57,7 @@ import {
   type RunBuildFact,
 } from '../../app/utils/graphRun'
 import { CONTRACT_LABEL } from '../../app/utils/contractMarks'
-import { graphUrl, holdsRelease, lanesInto, noSharedBase, stackBase, type Graph, type GraphNode } from '../../app/utils/graphs'
+import { alsoTakes, graphUrl, holdsRelease, lanesInto, noSharedBase, stackBase, type Graph, type GraphNode } from '../../app/utils/graphs'
 import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'
 import { notifyNow } from './notify'
@@ -183,7 +183,7 @@ export interface GraphRunView {
   plannedStops: Array<{ nodeId: string; name: string; reason: Exclude<GraphRunStop['kind'], 'upstream-unshipped'>; why: string }>
   /** The contracts the operator has still to approve: the build, and the tickets that say so. */
   contracts: Array<{ nodeId: string; name: string; title: string; tickets: string[] }>
-  /** The pull requests the graph goes out in, in the order they are merged, with what holds each. */
+  /** The pull requests the graph goes out in, each after what it is built on, with what holds each. */
   releases: GraphRelease[]
   /** Why Start is refused ('' = it would start). */
   blocked: string
@@ -814,6 +814,15 @@ async function convergeStep(graphId: string, nodeId: string, laneId: string, got
   const laneNode = got.graph.nodes.find((n) => n.id === laneId)
   const lane = laneNode && projectOfNode(got.store, laneNode)
   if (!lane) return holdNode(graphId, nodeId, 'converge', 'a build it brings together has no project')
+  // One that is released by itself keeps its pull request and its branch as they are: only its code comes in.
+  if (alsoTakes(got.graph, nodeId).some((n) => n.id === laneId)) {
+    const outcome = await mergeLane(projectRepoPath(project), project.integrationBranch.trim(), lane)
+    if (!outcome.ok) return holdNode(graphId, nodeId, 'converge', syncProblem(project.key, { ok: false, from: lane.integrationBranch, outcome }))
+    return updateRun(graphId, (run) => {
+      runNodeOf(run, nodeId).converged[laneId] = now()
+      logGraphRun(run, now(), nodeId, 'converged', `took ${lane.key}'s code in; ${lane.key} still goes out by itself`)
+    })
+  }
   const stored = got.graph.run?.nodes[nodeId]?.converging
   const was = stored?.lane === laneId ? stored : null
   const status = was?.agent ? ((await herdrAgents())?.get(was.agent) ?? 'gone') : ''
@@ -859,7 +868,7 @@ async function convergeStep(graphId: string, nodeId: string, laneId: string, got
   holdNode(graphId, nodeId, 'converge', `${lane.key} still conflicts with ${project.key}'s branch in ${files}, and the session sent to settle it has ${status === 'gone' ? 'gone' : 'stopped'}. Merge ${project.integrationBranch} into ${lane.integrationBranch} and push it, or Retry sends another`)
 }
 
-function syncProblem(key: string, answer: Awaited<ReturnType<typeof syncIntegrationBranch>>): string {
+function syncProblem(key: string, answer: Pick<Awaited<ReturnType<typeof syncIntegrationBranch>>, 'ok' | 'from' | 'outcome'>): string {
   const o = answer.outcome
   if (o.ok) return ''
   if (o.reason === 'conflict') return `taking ${answer.from} into ${key}'s branch conflicts in ${o.conflictFiles.slice(0, 8).join(', ')}${o.conflictFiles.length > 8 ? ` and ${o.conflictFiles.length - 8} more` : ''} — nothing was moved; merge it by hand, then Retry`
@@ -1040,7 +1049,7 @@ async function mergeDownStep(graphId: string, nodeId: string, project: Project, 
       // A convergence takes its lanes in too: every one it holds already. One its run has still to merge is that step's.
       const fresh = loadStore()
       const graph = fresh.graphs.find((g) => g.id === graphId)!
-      const lanes = lanesInto(graph, nodeId)
+      const lanes = [...lanesInto(graph, nodeId), ...alsoTakes(graph, nodeId)]
         .filter((l) => project.auto?.shipped || rn.converged[l.id])
         .flatMap((l) => projectOfNode(fresh, l) ?? [])
         .filter((l) => l.integrationBranch.trim())

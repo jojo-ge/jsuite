@@ -415,15 +415,27 @@ export function stackChain(graph: Shape, nodeId: string, walked: ReadonlySet<str
   return out
 }
 
-/** The builds a convergence merges into its branch: those directly before it that its base doesn't hold already. [] = it is none. */
-export function lanesInto(graph: Shape, nodeId: string): GraphNode[] {
+/**
+ * The builds directly before one that its base doesn't hold already. `lanes` =
+ * cut from what it stands on: a convergence takes their pull requests in.
+ * `others` = cut from somewhere else, the default branch say: only their code is
+ * merged in, and each still goes out by itself.
+ */
+function besidesBase(graph: Shape, nodeId: string): { lanes: GraphNode[]; others: GraphNode[] } {
   const ups = upstreamNodes(graph, nodeId, { mode: 'standard' })
-  if (ups.length < 2) return []
-  const base = stackBase(graph, nodeId)
-  if (!base) return []
+  const base = ups.length > 1 ? stackBase(graph, nodeId) : null
+  if (!base) return { lanes: [], others: [] }
   const held = new Set([base, ...stackChain(graph, base.id)].map((n) => n.id))
-  return ups.filter((u) => !held.has(u.id))
+  const rest = ups.filter((u) => !held.has(u.id))
+  const isLane = (u: GraphNode) => stackChain(graph, u.id).some((n) => held.has(n.id))
+  return { lanes: rest.filter(isLane), others: rest.filter((u) => !isLane(u)) }
 }
+
+/** The builds a convergence merges into its branch by their pull requests. [] = it is none. */
+export const lanesInto = (graph: Shape, nodeId: string): GraphNode[] => besidesBase(graph, nodeId).lanes
+
+/** The builds whose code a build takes in though they are released by themselves (besidesBase). */
+export const alsoTakes = (graph: Shape, nodeId: string): GraphNode[] => besidesBase(graph, nodeId).others
 
 /** Two or more builds lead into it that share no build to cut its branch from: it can't be started. */
 export const noSharedBase = (graph: Shape, nodeId: string): boolean =>
