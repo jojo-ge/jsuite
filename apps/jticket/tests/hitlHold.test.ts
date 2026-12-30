@@ -4,8 +4,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { advancePlan, claimVerdict, finishFinalReview, finishLoop, heldAtResume, heldWork, hitlStandstill, humanWait, newAutoLoop, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
-import { behindHolders, hitlHoldsRun, holdersNow, holdersOf, holdTickets, openBlockerKeys, ticketsBehind } from '../app/utils/hitlHold'
+import { advancePlan, claimVerdict, finishFinalReview, finishLoop, heldAtResume, heldWork, hitlStandstill, humanWait, newAutoLoop, outsideBlockers, planResumePoint, planStep, resumeHasWork, resumePlanRun, withAside, runnerFor, setAsideOf, strayTickets, takeUp, type AutoLoop, type AutoWorld, type AutoWorldTicket } from '../app/utils/autoLoop'
+import { behindHolders, blockerKind, hitlHoldsRun, holdersNow, holdersOf, holdTickets, openBlockerKeys, otherHolds, ticketsBehind } from '../app/utils/hitlHold'
 import { newPlanStep, planProblems, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 
 const AT = '2026-12-30T10:00:00.000Z'
@@ -68,6 +68,25 @@ describe('hitlHoldsRun — does this open HITL ticket hold the run?', () => {
     // The other side of a share's, or on its way there: never this side's to start.
     const theirs = (patch: object) => holdTickets('standard', [{ ...all[0]!, ...patch }], all, { side: 'creator' })[0]!.frontier
     expect([theirs({ owner: 'importer' }), theirs({ transfer: 'offered' }), theirs({ owner: 'creator' }), theirs({})]).toEqual([false, false, undefined, undefined])
+  })
+})
+
+describe('blockerKind — what is this open blocker to a run?', () => {
+  it.each([
+    ['another project\'s ticket', undefined, 'elsewhere'],
+    ['the other side of a share\'s', t('X', { frontier: false }), 'elsewhere'],
+    ['one paused by hand', t('X', { hitl: true, paused: true, frontier: false }), 'paused'],
+    ['a HITL ticket', human('X', { frontier: false }), 'human'],
+    ['a HITL ticket in progress', human('X', { status: 'in_progress', frontier: false }), 'human'],
+    ['one in progress', t('X', { status: 'in_progress', frontier: false }), 'working'],
+    ['one claimed', t('X', { claimed: true, frontier: false }), 'working'],
+    ['one that can start', t('X'), 'run'],
+    ['one that waits for its own blockers', t('X', { blockers: ['Y'] }), 'run'],
+    ['one claimed that waits for its own blockers', t('X', { claimed: true, blockers: ['Y'] }), 'run'],
+    // A page knows no frontier but a share's: not known is not "never".
+    ['one whose frontier is not known', t('X', { frontier: undefined }), 'run'],
+  ] as const)('%s', (_name, blocker, kind) => {
+    expect(blockerKind(blocker)).toBe(kind)
   })
 })
 
@@ -264,6 +283,28 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
     const caught = t('T-3', { status: 'in_progress', frontier: false, blockers: ['T-8'] })
     expect(planStep(inStep(['T-2', 'T-3'], { dispatched: { 'T-3': AT } }), world(tickets(caught))).kind).toBe('wait')
     expect(setAsideOf(inStep(['T-2', 'T-3'], { dispatched: { 'T-3': AT } }), world(tickets({ ...caught, status: 'todo' })), ['T-3'])).toEqual({})
+  })
+
+  // One answer to what the other blocker is, whoever asks (TICK-2151): the run can't start it, so the ticket is not set aside and its step pauses over it.
+  it.each([
+    ['another project\'s ticket', [], 'elsewhere'],
+    ['a ticket paused by hand', [t('T-5', { hitl: true, paused: true, frontier: false })], 'paused'],
+    ['a ticket that is the other side of a share\'s', [t('T-5', { frontier: false })], 'elsewhere'],
+  ] as const)('behind the HITL ticket and %s: every reader says the run can\'t start it', (_name, five, why) => {
+    const T2 = t('T-2', { blockers: ['T-8', 'T-5'], blockedBy: ['T-8', 'T-5'] })
+    const tickets = [H, T2, ...five]
+    const state = inStep(['T-2'])
+    expect(outsideBlockers(state, world(tickets), ['T-2'])).toEqual({ take: {}, held: [{ ticket: 'T-2', by: 'T-5', why }] })
+    expect(setAsideOf(state, world(tickets), ['T-2'])).toEqual({})
+    expect(planStep(state, world(tickets))).toMatchObject({ kind: 'pause', reason: 'blocked-outside', detail: expect.stringContaining('T-2 waits behind T-5') })
+    // Between steps it is not skipped, nor recorded, nor held for Continue plan's check.
+    expect(planStep(at(0), world([...tickets, t('T-3')])).kind).toBe('enterPlanStep')
+    expect(heldWork({ plan: { steps: [step('m', 'merge')] }, cursor: 0, aside: {} }, { tickets })).toEqual({})
+    expect(heldAtResume({}, tickets)).toEqual(['T-8'])
+    // For a HITL ticket of the step it is not taken in.
+    expect(outsideBlockers(inStep(['T-7']), world([human('T-7', { blockers: ['T-5'] }), ...five]), ['T-7'])).toEqual({ take: {}, held: [] })
+    // …and what waits after the last step names it.
+    expect(otherHolds(['T-2'], tickets)[why]).toEqual({ keys: ['T-2'], by: ['T-5'] })
   })
 
   it('skips a step with nothing left to start, and the reason names the HITL ticket', () => {

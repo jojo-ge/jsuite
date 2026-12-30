@@ -5,8 +5,10 @@
 // human. The jButton's loop, a run plan's steps, a graph's run (between its
 // builds: graphRun.ts) and the pages all ask here; nobody repeats the test.
 //
-// Beside it, for the work a run plan set aside: what it still waits behind once
-// that answer is in (otherHolds). A plan never ends without that work.
+// Beside it, the other question every reader shares: what an open blocker is to
+// a run (blockerKind) — asked for a step's tickets (autoLoop.ts) and, for the
+// work a run plan set aside, to say what it still waits behind once that answer
+// is in (otherHolds). A plan never ends without that work.
 //
 // Pure: no Nuxt, no I/O — tests/hitlHold.test.ts.
 import type { ProjectMode, TicketStatus } from '../composables/useTracker'
@@ -112,14 +114,30 @@ export interface OtherHolds {
 /** Someone is on it. A claimed ticket that is itself blocked waits for its blockers, which are read on their own. */
 const isTaken = (t: HoldTicket) => t.status === 'in_progress' || (!!t.claimed && !t.blockers.length)
 
-/** What this open blocker (undefined: another project's) keeps a ticket waiting for — null when that is a HITL ticket's answer, a ticket the run can start, or the blocker's own blockers. */
-function holdOf(blocker: HoldTicket | undefined): 'working' | 'paused' | 'elsewhere' | null {
+/**
+ * What an open blocker is to a run:
+ * - `run`: the project's AFK work, the run's to start — now, or once its own blockers are finished;
+ * - `working`: AFK work in progress or claimed, which finishes by itself;
+ * - `human`: a HITL ticket, waiting for its answer;
+ * - `paused`: paused by hand, waiting for Unpause;
+ * - `elsewhere`: never the run's to start — another project's, or the other side of a share's.
+ *   (The other side's is known by the frontier alone: in work it reads `working`, and one that is itself blocked reads `run` until its blockers are finished.)
+ */
+export type BlockerKind = 'run' | 'working' | 'human' | 'paused' | 'elsewhere'
+
+/** The one answer to what an open blocker is to a run. `blocker`: its ticket among the project's own — undefined when it is not one of them. */
+export function blockerKind(blocker: HoldTicket | undefined): BlockerKind {
   if (!blocker) return 'elsewhere'
   if (blocker.paused) return 'paused'
-  if (blocker.hitl) return null
+  if (blocker.hitl) return 'human'
   if (isTaken(blocker)) return 'working'
-  return !blocker.blockers.length && blocker.frontier === false ? 'elsewhere' : null
+  // Free, unclaimed and still not on the frontier: not this side's to start.
+  return !blocker.blockers.length && blocker.frontier === false ? 'elsewhere' : 'run'
 }
+
+/** The kinds that neither the run's own work nor a HITL ticket's answer ever clears. */
+export type OutOfReach = Extract<BlockerKind, 'paused' | 'elsewhere'>
+export const isOutOfReach = (kind: BlockerKind): kind is OutOfReach => kind === 'paused' || kind === 'elsewhere'
 
 /**
  * Of these open AFK tickets, what each waits for that is no open HITL ticket's
@@ -139,8 +157,9 @@ export function otherHolds(keys: readonly string[], tickets: readonly HoldTicket
       continue
     }
     const holds = own.blockers.flatMap((by) => {
-      const kind = holdOf(byKey.get(by))
-      return kind ? [{ by, kind }] : []
+      const kind = blockerKind(byKey.get(by))
+      // The run starts it, or an answer frees it: no hold of its own.
+      return kind === 'run' || kind === 'human' ? [] : [{ by, kind }]
     })
     for (const { by, kind } of holds) {
       held[kind].keys.push(key)

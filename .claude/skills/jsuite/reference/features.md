@@ -340,7 +340,9 @@ run (chains included), or are that ticket, ends with them set aside
 once answered, the tickets set aside before it, or a finished blocker whose PR
 has not landed; a ticket finished with nothing left to land is dropped from it); one ticket that can
 still start or is in work, a paused one, or one that also waits behind a
-paused ticket or another project's (`blockedElsewhere`) holds the step — and
+paused ticket, another project's or the other side of a share's (`blockerKind`
+in `app/utils/hitlHold.ts`, the one answer to what an open blocker is to a
+run) holds the step — and
 the last pauses the run once nothing of the step can move (`blocked-outside`,
 below). A ticket whose blockers are all finished, but one's PR has not landed
 (`blockersToLand`: say a HITL ticket answered with code while the run went on), is

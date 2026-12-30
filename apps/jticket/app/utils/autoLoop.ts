@@ -158,8 +158,9 @@
 // or behind a finished ticket whose PR has not landed (blockersToLand): its
 // branch would be cut from a tip without that code.
 // An implement step whose open tickets are all such ends there (nextPlanStep
-// with `aside`; one ticket that can still start, is in work, is paused or is
-// blocked by something else holds the step); a step with nothing
+// with `aside`; one ticket that can still start, is in work, is paused, or also
+// waits behind a ticket out of the run's reach (blockerKind, hitlHold.ts: paused,
+// another project's, the other side of a share's) holds the step); a step with nothing
 // left to start is skipped with a reason naming the HITL ticket; and between
 // steps, held work no step still to come holds — a ticket the plan left out,
 // one filed before the run — is recorded too (heldWork, 'setAside'), so it is
@@ -289,7 +290,7 @@
 // The state lives on the project (project.auto in jticket.json), so the loop
 // survives a restart and every change reaches the page over /api/stream.
 
-import { behindHolders, hitlHoldsRun, holdersNow, holdersOf, otherHolds, type HeldBy, type HoldTicket } from './hitlHold'
+import { behindHolders, blockerKind, hitlHoldsRun, holdersNow, holdersOf, isOutOfReach, otherHolds, type HeldBy, type HoldTicket, type OutOfReach } from './hitlHold'
 import { normalizeFindingPath } from './reviewFindings'
 import { coerceSlotGate, type SlotGateState } from './slotGate'
 import {
@@ -405,7 +406,7 @@ export type AutoPauseReason =
   | 'tip-red'
   /** The run hasn't started: the slot its slot variable names doesn't hold the integration branch yet (app/utils/slotGate.ts) — clears itself once the connect session records the link. */
   | 'waiting-slot'
-  /** A run plan's step can start nothing: one of its tickets waits behind a ticket the run can't start — paused by hand, or another project's (outsideBlockers). The pause names both — Retry step goes on once that ticket is finished. */
+  /** A run plan's step can start nothing: one of its tickets waits behind a ticket the run can't start — paused by hand, another project's, or the other side of a share's (outsideBlockers). The pause names both — Retry step goes on once that ticket is finished. */
   | 'blocked-outside'
 
 /** A pause the engine clears by itself — no Retry step: the human's tickets, or the slot being connected. */
@@ -2911,9 +2912,10 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
  *   after the last step ([] — it waits behind nothing).
  * Never a ticket in work (dispatched, or in progress), which the step waits
  * for, nor one paused by hand, whose way on is Unpause, nor one that also
- * waits behind another project's ticket or a paused one (blockedElsewhere):
- * the answer alone would not free it, so it holds its step as before. A step
- * ends, or is skipped, once all it still holds is in here.
+ * waits behind another project's ticket, a paused one or one that is the other
+ * side of a share's (blockedElsewhere): the answer alone would not free it, so
+ * it holds its step as before. A step ends, or is skipped, once all it still
+ * holds is in here.
  */
 export function setAsideOf(state: Pick<AutoLoop, 'dispatched'> & Partial<Pick<AutoLoop, 'takenIn'>>, world: Pick<AutoWorld, 'tickets' | 'prs'>, keys: readonly string[]): AsideRecord {
   const out: AsideRecord = {}
@@ -2946,25 +2948,13 @@ export function setAsideOf(state: Pick<AutoLoop, 'dispatched'> & Partial<Pick<Au
 
 /**
  * Does this ticket also wait behind something the operator's answer cannot
- * clear — another project's ticket (not among `tickets`), or one paused by
- * hand? Then it is not set aside: it holds its step, or stays blocked, as
- * before (TICK-2058's ground).
+ * clear — a ticket paused by hand, or one never the run's to start: another
+ * project's, or the other side of a share's (blockerKind)? Then it is not set
+ * aside: it holds its step, which pauses over it (outsideBlockers), or stays
+ * blocked.
  */
 function blockedElsewhere(t: Pick<HoldTicket, 'blockers'>, tickets: readonly HoldTicket[]): boolean {
-  return t.blockers.some((b) => {
-    const x = tickets.find((y) => y.key === b)
-    return !x || !!x.paused
-  })
-}
-
-/** What an open ticket in another's chain of blockers is to a run: work it can do or wait for (`run`), the human's (`human`), paused by hand, or not its to start (`elsewhere`: another project's — not among the world's tickets — or the other side of a share's). */
-type ChainLink = 'run' | 'human' | 'paused' | 'elsewhere'
-function chainLink(b: HoldTicket | undefined): ChainLink {
-  if (!b) return 'elsewhere'
-  if (b.paused) return 'paused'
-  if (b.hitl) return 'human'
-  // Free, unclaimed and still not on the frontier: not this side's to start.
-  return b.status === 'todo' && !b.blockers.length && !b.claimed && b.frontier === false ? 'elsewhere' : 'run'
+  return t.blockers.some((b) => isOutOfReach(blockerKind(tickets.find((x) => x.key === b))))
 }
 
 /**
@@ -2983,7 +2973,7 @@ function landsInStep(state: Partial<Pick<AutoLoop, 'takenIn'>>, key: string, blo
 export interface OutsideHold {
   ticket: string
   by: string
-  why: 'paused' | 'elsewhere'
+  why: OutOfReach
 }
 
 /** What outsideBlockers found: `take` — the tickets to take into the step, each with the step's tickets it blocks; `held` — the step's tickets behind one the run can't start. */
@@ -3026,15 +3016,15 @@ export function outsideBlockers(state: Pick<AutoLoop, 'tickets' | 'dispatched' |
       t.blockers.filter((b) => runsToItsEnd(b, world.tickets)).forEach(addToTake)
       continue
     }
-    const links = t.blockers.map((b) => ({ by: b, link: chainLink(find(b)) }))
+    const waits = t.blockers.map((by) => ({ by, kind: blockerKind(find(by)) }))
     // (A paused ticket of the step itself is the step's own wait, as ever: Unpause frees it.)
-    const cant = links.filter((l): l is { by: string; link: 'paused' | 'elsewhere' } => (l.link === 'paused' || l.link === 'elsewhere') && !state.tickets.includes(l.by))
+    const cant = waits.flatMap(({ by, kind }) => (isOutOfReach(kind) && !state.tickets.includes(by) ? [{ ticket: key, by, why: kind }] : []))
     if (cant.length) {
-      held.push(...cant.map((l) => ({ ticket: key, by: l.by, why: l.link })))
+      held.push(...cant)
       continue
     }
-    if (links.some((l) => l.link === 'human')) continue
-    links.forEach(({ by }) => addToTake(by))
+    if (waits.some((w) => w.kind === 'human')) continue
+    waits.forEach(({ by }) => addToTake(by))
   }
   return { take, held: held.sort((a, b) => byKey(a.ticket, b.ticket) || byKey(a.by, b.by)) }
 }
@@ -3049,7 +3039,8 @@ function runsToItsEnd(key: string, tickets: readonly HoldTicket[]): boolean {
   const find = (k: string) => tickets.find((t) => t.key === k)
   return [key, ...(find(key)?.blockers ?? [])].every((k) => {
     const b = find(k)
-    return chainLink(b) === 'run' && !(b!.claimed && b!.status === 'todo')
+    const kind = blockerKind(b)
+    return (kind === 'run' || kind === 'working') && !(b!.claimed && b!.status === 'todo')
   })
 }
 
