@@ -418,6 +418,9 @@ export type AutoPauseReason =
 /** A pause the engine clears by itself — no Retry step: the human's tickets, or the slot being connected. */
 export const pauseClearsItself = (reason: AutoPauseReason | string): boolean => reason === 'waiting-human' || reason === 'waiting-slot'
 
+/** Is the run paused on something that needs the operator? A wait for a slot does only once it is stuck: until then it ends by itself. */
+export const pauseNeedsYou = (auto: Pick<AutoLoop, 'paused' | 'slotGate'>): boolean => !!auto.paused && (auto.paused.reason !== 'waiting-slot' || !!auto.slotGate?.stuck)
+
 /** A pause's title, on the strip and on Running. */
 export function pauseTitle(reason: AutoPauseReason | string): string {
   return reason === 'waiting-human' ? 'Waiting on you' : reason === 'waiting-slot' ? 'Waiting for the slot' : 'Paused'

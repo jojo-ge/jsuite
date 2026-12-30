@@ -260,10 +260,8 @@ export interface RunBuildFact {
     /** Its pause's reason ('' = not paused) and detail. */
     paused: string
     pausedDetail: string
-    /** Standing still on HITL tickets or at a gate. */
+    /** Standing still on HITL tickets, at a gate, or on a pause that needs the operator (pauseNeedsYou). */
     waitingOnYou: boolean
-    /** Waiting for its slot, and only the operator can help. */
-    slotStuck?: boolean
   }
   /** Its own open tickets, as the stops read them. */
   openTickets?: GraphHoldTicket[]
@@ -551,9 +549,8 @@ export function graphRunNodes(
       continue
     }
     if (f?.auto.enabled) {
-      const paused = f.auto.paused && (f.auto.paused !== 'waiting-slot' || f.auto.slotStuck)
       const why = f.auto.paused ? f.auto.pausedDetail || `paused: ${f.auto.paused}` : f.auto.waitingOnYou ? 'its run is waiting on you' : 'its run is on'
-      set(view('running', why, { needsYou: !!paused || f.auto.waitingOnYou }))
+      set(view('running', why, { needsYou: f.auto.waitingOnYou }))
       continue
     }
     if (f && rn.startedAt) {

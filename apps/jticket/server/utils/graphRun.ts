@@ -56,7 +56,7 @@ import { edgeStops, graphUrl, type Graph, type GraphNode } from '../../app/utils
 import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'
 import { notifyNow } from './notify'
-import { MERGE_STALL_MS, newAutoLoop, shipBlocker, sweepOutGate } from '../../app/utils/autoLoop'
+import { MERGE_STALL_MS, newAutoLoop, pauseNeedsYou, shipBlocker, sweepOutGate } from '../../app/utils/autoLoop'
 import { guideSlotVar, unknownSlotProblem, findSlot, uncommittedFiles, type SlotCandidate } from '../../app/utils/fleetSlots'
 import { newGraphRunSlots, releaseExtra, repickSlot, type GraphRunSlots } from '../../app/utils/graphSlots'
 import { openBlockerKeys } from '../../app/utils/hitlHold'
@@ -133,8 +133,7 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
         enabled: !!auto?.enabled,
         paused: auto?.enabled ? (auto.paused?.reason ?? '') : '',
         pausedDetail: auto?.enabled ? (auto.paused?.detail ?? '') : '',
-        waitingOnYou: !!auto?.enabled && (!!auto.hitlWait || (auto.phase === 'gate' && !auto.gatePassed)),
-        slotStuck: !!auto?.enabled && auto.paused?.reason === 'waiting-slot' && !!auto.slotGate?.stuck,
+        waitingOnYou: !!auto?.enabled && (!!auto.hitlWait || (auto.phase === 'gate' && !auto.gatePassed) || pauseNeedsYou(auto)),
       },
       openTickets,
       // What another project of the graph left open that this one's own work waits on.

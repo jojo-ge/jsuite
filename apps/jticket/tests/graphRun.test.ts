@@ -83,7 +83,7 @@ describe('each build starts when the one before it has shipped', () => {
   })
   it('a build whose own run is paused or waiting on a HITL ticket needs the operator, on its own page', () => {
     const g = chain()
-    const paused = viewOf(g, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: false } }), fact('b'), fact('c')), 'a')
+    const paused = viewOf(g, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: true } }), fact('b'), fact('c')), 'a')
     expect(paused).toMatchObject({ state: 'running', needsYou: true, why: 'the tip is red', action: null })
     // Waiting for its slot is the run's own business, not the operator's.
     expect(viewOf(g, facts(fact('a', { auto: { enabled: true, paused: 'waiting-slot', pausedDetail: 'waiting for the slot', waitingOnYou: false } }), fact('b'), fact('c')), 'a').needsYou).toBe(false)
@@ -342,7 +342,7 @@ describe('telling the operator: each standstill once', () => {
   })
   it('leaves a build whose own run is paused to that run\'s notifications', () => {
     const g = chain()
-    const nodes = graphRunNodes(g, g.run, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: false } }), fact('b'), fact('c')), { slotVar: '' })
+    const nodes = graphRunNodes(g, g.run, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: true } }), fact('b'), fact('c')), { slotVar: '' })
     expect(nodes.find((n) => n.nodeId === 'a')).toMatchObject({ state: 'running', needsYou: true })
     expect(graphRunTellings('G-1', nodes, {}).tell).toEqual([])
   })
