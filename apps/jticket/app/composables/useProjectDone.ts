@@ -2,7 +2,7 @@
 // button, the ⋯ menu's Reopen and the Retro tab all go through here, so each
 // toasts and refreshes the same way. The rules are ~/utils/projectDone.ts;
 // the server half is server/utils/projectRetro.ts.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { OpenAtDone } from '~/utils/projectDone'
 
 interface DoneResult {

@@ -2,7 +2,7 @@
 // The project page's Prompts panel: what this project's tickets actually say
 // when they're handed to an agent. Folded closed by default — most projects
 // fire the defaults forever, and the page is for the tickets.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 
 // pinnedOpen: it's the project page's Agents tab, so it starts open.
 const props = defineProps<{ project: Project; pinnedOpen?: boolean }>()

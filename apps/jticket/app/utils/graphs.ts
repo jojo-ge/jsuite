@@ -539,6 +539,8 @@ export interface GraphNodeView extends Omit<GraphNode, 'enteredBriefing'> {
   state: GraphNodeState
   project: { id: string; key: string; title: string; mode: string; url: string; integrationBranch: string } | null
   tickets: { total: number; done: number; inProgress: number }
+  /** Build nodes: the keys of its open HITL tickets, advisory notes left out (openHitlTickets). */
+  hitlOpen?: string[]
   running: boolean
   outcomeDoc: string | null
   /** Build nodes, on the single-graph view: the slice's size (undefined on the list). */

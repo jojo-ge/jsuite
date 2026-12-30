@@ -7,7 +7,7 @@
 // Retro tab. Once done the button is a badge; Reopen lives in the ⋯ menu.
 // `row` is the same button on a Recently finished row of its type's page:
 // smaller, inside the row's link, and the page stays where it is afterwards.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { doneBlocker, openAtDone, openAtDoneWarning, retroBlocker } from '~/utils/projectDone'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; row?: boolean }>()

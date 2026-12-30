@@ -5,7 +5,7 @@
 // environment (pointers, checks, standards, steering files, tooling), most
 // severe first. They are kept on project.retro; a rerun replaces them when
 // its report lands.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import { RETRO_CATEGORY_META, RETRO_SEVERITIES, retroBlocker, type RetroFinding, type RetroSeverity } from '~/utils/projectDone'
 import type { RetroFindingView } from '~/utils/retroBacklog'
 
@@ -13,28 +13,31 @@ const props = defineProps<{ project: Project }>()
 const { busy, runRetro, cancelRetro } = useProjectDone()
 const toast = useToast()
 
-// Each finding as the codebase's retro backlog keeps it (~/utils/retroBacklog.ts):
-// how many projects' retros raised it, its ticket, File as ticket / Dismiss.
+const retro = computed(() => props.project.retro ?? null)
+const findings = computed<RetroFinding[]>(() => retro.value?.findings ?? [])
+
+// Each finding as the retro backlog keeps it (~/utils/retroBacklog.ts): the
+// codebase that must fix it when that isn't this project's, how many projects'
+// retros raised it, its ticket, File as ticket / Dismiss.
 const { revision } = useLiveStatus()
-const backlog = useRetroBacklog(() => props.project.repoPath)
+/** The entries this report links — all the tab reads of the backlog. */
+const linked = computed(() => (props.project.repoPath ? findings.value.flatMap((f) => f.backlog?.id ?? []) : []))
+const backlog = useRetroBacklog(() => (linked.value.length ? { findings: linked.value } : null))
 onMounted(backlog.refresh)
-watch([revision, () => props.project.repoPath], backlog.refresh)
+watch([revision, () => linked.value.join()], backlog.refresh)
 const entryOf = (f: RetroFinding): RetroFindingView | null => (f.backlog ? backlog.byId(f.backlog.id) : null)
 const seenElsewhere = computed(() => findings.value.filter((f) => f.backlog?.seenBefore).length)
-const filing = ref<RetroFindingView | null>(null)
+const filing = ref<RetroFindingView[]>([])
 const fileOpen = ref(false)
 function openFile(entry: RetroFindingView) {
-  filing.value = entry
+  filing.value = [entry]
   fileOpen.value = true
 }
 async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
-  if (!filing.value) return
   if (await backlog.fileTicket(filing.value, body)) fileOpen.value = false
 }
 
-const retro = computed(() => props.project.retro ?? null)
 const running = computed(() => retro.value?.running ?? null)
-const findings = computed<RetroFinding[]>(() => retro.value?.findings ?? [])
 const blocker = computed(() => retroBlocker(props.project))
 
 const SEVERITY: Record<RetroSeverity, { label: string; color: 'error' | 'warning' | 'neutral' }> = {
@@ -65,6 +68,8 @@ function asMarkdown(): string {
     if (f.detail) lines.push(f.detail, '')
     if (f.evidence) lines.push(`**Evidence:** ${f.evidence}`, '')
     if (f.suggestion) lines.push(`**Suggestion:** ${f.suggestion}`, '')
+    const owner = entryOf(f)?.owner
+    if (owner && owner !== props.project.repoPath) lines.push(`**For ${owner} to fix**`, '')
   }
   return lines.join('\n').trimEnd() + '\n'
 }
@@ -86,7 +91,7 @@ async function copy() {
         <p class="text-sm text-muted">
           What {{ project.key }}'s sessions say should change in the agents' environment — pointers, checks, standards, steering files, tooling.
           Launched when the project is marked done; nothing here is applied for you.
-          Every finding is kept once in the codebase's <NuxtLink to="/retros" class="underline hover:text-highlighted">retro backlog</NuxtLink>, with the projects whose retros raised it.
+          Every finding is kept once in the <NuxtLink to="/retros" class="underline hover:text-highlighted">retro backlog</NuxtLink> of the codebase that must fix it, with the projects whose retros raised it.
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -149,6 +154,7 @@ async function copy() {
               :finding="entryOf(f)!"
               :busy="backlog.busy.value"
               :current-project="project.key"
+              :codebase="project.repoPath"
               @file="openFile(entryOf(f)!)"
               @dismiss="(d) => backlog.setDismissed(entryOf(f)!, d)"
             />
@@ -157,6 +163,6 @@ async function copy() {
       </ul>
     </template>
 
-    <RetroFileModal v-model:open="fileOpen" :finding="filing" :busy="!!filing && backlog.busy.value === `file:${filing.key}`" @file="submitFile" />
+    <RetroFileModal v-model:open="fileOpen" :findings="filing" :busy="backlog.busy.value.startsWith('file:')" @file="submitFile" />
   </div>
 </template>

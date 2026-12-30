@@ -2,7 +2,7 @@
 // loop is waiting on. The loop itself runs on the server
 // (server/plugins/autoLoop.ts); every change it makes lands in
 // project.auto and reaches the page over /api/stream.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import type { AutoLoop, AutoOrchestration } from '~/utils/autoLoop'
 import { forecastLoops, type AutoForecast } from '~/utils/autoForecast'
 

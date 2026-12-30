@@ -3,7 +3,7 @@
 // each with its way on — Launch into a herdr tab of its own, go to that tab,
 // or unpause (useHitlLauncher, the same launcher the project's strip uses).
 // Its own component so only a card that has such tickets watches herdr.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()
 const { rows, unlaunched, herdrUp, herdrDown, launching, launch, focusTab, unpause } = useHitlLauncher(() => props.project, () => props.tickets)

@@ -3,7 +3,7 @@
 // the project; after that it shows the ticket it became, live from the tracker.
 // "Posted to the PR" is the ticket's stamp (finding.postedAt) — the finding's
 // own mirror of it covers a ticket the tracker hasn't loaded.
-import type { Ticket } from '~/composables/useTracker'
+import type { Ticket } from '~/utils/tracker'
 import type { Finding } from '~/utils/reviewTypes'
 
 // `sentBack` is the ticket a Send back turned the finding's ticket into: on a plan review's plan, or on a

@@ -30,7 +30,7 @@ import {
   type PromptOverrides,
 } from '../app/utils/prompts'
 import { gateRetryRule, knownFlakesText, type KnownFlake } from '../app/utils/gateIssues'
-import type { Project, Ticket } from '../app/composables/useTracker'
+import type { Project, Ticket } from '../app/utils/tracker'
 
 // The prompt layering is the whole feature: which kind a hand-off is, which of
 // the four layers answers for it, and — critically — that an unconfigured

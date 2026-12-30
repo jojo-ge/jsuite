@@ -6,7 +6,7 @@
 // tickets it waits on. Everything it shows is read off project.auto (or, for a
 // review out, the review project's record), which the server keeps current;
 // the buttons are the project strip's own calls.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import type { AutoPhase } from '~/utils/autoLoop'
 import { STALL_NUDGE_MS } from '~/utils/autoLoop'
 import { elapsed, type ProjectRun, type RunKind, type RunTicket } from '~/utils/projectRuns'
@@ -209,6 +209,12 @@ async function act(what: 'continue' | 'retry') {
     <p v-else class="text-sm text-muted">
       {{ run.doing }}
       <NuxtLink v-if="run.reviewKey" :to="`/reviews/${run.reviewKey}`" class="whitespace-nowrap text-primary hover:underline">Open the review room</NuxtLink>
+    </p>
+
+    <!-- A run plan's set-aside work: the HITL ticket and what waits behind it -->
+    <p v-if="run.aside" class="flex items-start gap-1.5 text-xs text-muted" data-testid="run-aside">
+      <UIcon name="i-lucide-corner-down-right" class="mt-0.5 size-3.5 shrink-0" />
+      <span>{{ run.aside }}</span>
     </p>
 
     <!-- In flight: the sessions out, the PRs landing, what is still queued -->

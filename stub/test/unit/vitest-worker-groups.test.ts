@@ -3,7 +3,7 @@ import config from '~~/vitest.config'
 
 // vitest 4 schedules the projects of one run in groups by
 // `sequence.groupOrder`, and refuses to start when two projects in one group
-// resolve different `maxWorkers`. The bin/ runners pass `--project`, so only a
+// resolve different `maxWorkers`. Each bin/ runner runs one project, so only a
 // run that schedules two projects (a bare `vitest`, a path list that hits both)
 // sees the error. This spec holds the config to the rule without running one.
 

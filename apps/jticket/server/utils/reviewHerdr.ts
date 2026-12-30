@@ -136,7 +136,8 @@ export function reviewerPrompt(review: Review, n: number, priorDocs: string[] = 
     ...(priorDocs.length
       ? [
           `An architectural review of this same diff ran before you — its report${priorDocs.length > 1 ? 's' : ''}: ${priorDocs.join(', ')} (GET http://localhost:43000/api/documents/<key>). ` +
-            'Its architectural findings have already been fixed in what you are reading: do not raise them again, but do check the fixes.',
+            'Its architectural findings have already been fixed in what you are reading: do not raise them again, but do check the fixes. ' +
+            'Its technical findings are advisory: most are still open, and nobody in this run fixes them. When one of them is a bug this code still has and you can prove it, raise it again as a finding of your own, with the evidence; leave the rest.',
         ]
       : []),
     ...(review.context?.brief

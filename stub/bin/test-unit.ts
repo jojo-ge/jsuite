@@ -10,11 +10,12 @@ banner('Unit Tests')
 assertInstallMatchesLockfile()
 
 // The `unit` project covers plain-node specs: test/unit/* and bin/**/__tests__/*.
+// It runs from a config of its own, which loads no Nuxt (vitest.unit.config.ts).
 // No database, no Nuxt environment — safe to run before anything else, and it
 // takes no lock in any form: it finishes in seconds. Since nothing queues it,
 // it runs on `UNIT_WORKERS` workers (bin/lib/vitest-workers.ts). Extra arguments
 // go to vitest (a spec path, `-t`).
-runInApp('pnpm', ['exec', 'vitest', 'run', '--project', 'unit', ...process.argv.slice(2)], { env: workerEnv(UNIT_WORKERS) })
+runInApp('pnpm', ['exec', 'vitest', 'run', '--config', 'vitest.unit.config.ts', ...process.argv.slice(2)], { env: workerEnv(UNIT_WORKERS) })
 
 console.log()
 success('All unit tests passed!')

@@ -33,6 +33,7 @@
 import { slotNames, slotReleased, type SlotCandidate, type SlotProject } from './fleetSlots'
 import { samePath, type FleetEnvView } from './fleet'
 import type { ProjectVars } from './projectVars'
+import { connectDecideRule } from './runDecisions'
 
 /** The herdr agent a project's connect session runs under — the cut's, the Connect worktree button's and the gate's. */
 export const connectAgentName = (projectKey: string): string => `worktree-${projectKey}`
@@ -47,7 +48,16 @@ export interface SlotConnect {
   why: string
   /** The slot this run sent it to, by value; not set = it was out already, on whatever it was told then. */
   sent?: string
+  /** Since when herdr has it stopped (idle or done); not set = it wasn't when last seen. */
+  idleSince?: string
 }
+
+/** A connect session sitting stopped this long, with no link and no report, isn't connecting any more. */
+export const CONNECT_IDLE_MS = 2 * 60_000
+
+/** Has the connect session stopped without connecting anything — not just ended a turn? */
+export const connectStopped = (connect: SlotConnect | null, at: number): boolean =>
+  !!connect?.idleSince && at - Date.parse(connect.idleSince) >= CONNECT_IDLE_MS
 
 /** A run still to pass its slot check (`auto.slotGate`); null = passed, or a run that never had one. */
 export interface SlotGateState {
@@ -131,12 +141,17 @@ export function gateForChosenSlot(gate: SlotGateState, connect: SlotConnect | nu
   return { connect, settled: gate.settled, by: gate.by, spent: spentWith(gate) }
 }
 
+/** The gate of a waiting run once Connect worktree has a session (`agent`) on its slot, started or told: that is the one it waits on now, not what an earlier one reported — herdr hands a closed session's name out again. */
+export function gateForSentConnect(gate: SlotGateState, value: string, agent: string, at: string): SlotGateState {
+  return { ...gate, connect: { agent, at, why: '', sent: value }, spent: (gate.spent ?? []).filter((a) => a !== agent), stuck: false }
+}
+
 export function coerceSlotGate(raw: any): SlotGateState | null {
   if (!raw || typeof raw !== 'object') return null
   const c = raw.connect
   const str = (v: unknown) => (typeof v === 'string' ? v : '')
   return {
-    connect: c && typeof c === 'object' ? { agent: str(c.agent), at: str(c.at), why: str(c.why), ...(str(c.sent) ? { sent: str(c.sent) } : {}) } : null,
+    connect: c && typeof c === 'object' ? { agent: str(c.agent), at: str(c.at), why: str(c.why), ...(str(c.sent) ? { sent: str(c.sent) } : {}), ...(str(c.idleSince) ? { idleSince: str(c.idleSince) } : {}) } : null,
     ...(str(raw.settled) ? { settled: str(raw.settled) } : {}),
     ...(['hand', 'jticket', 'graph'].includes(raw.by) ? { by: raw.by as SlotSettler } : {}),
     ...(raw.released === true ? { released: true } : {}),
@@ -252,25 +267,37 @@ export function slotConnectAction(prev: SlotConnect | null, out: readonly string
   return prev ? { kind: 'gone' } : { kind: 'dispatch' }
 }
 
+/** What a connect session's report that it can't connect did: `refused` = a waiting run took it; `late` = the run has moved on from that slot; `none` = no run is waiting for its slot. Only the first changes the run; on `none` the operator is told. */
+export type SlotReport = 'refused' | 'late' | 'none'
+
+/** The report's answer, in one sentence for the session that sent it. */
+export function slotReportNote(report: SlotReport, projectKey: string, slot = ''): string {
+  if (report === 'refused') return `${projectKey}'s run was waiting on this: its pause gives your reason, or it takes another slot. Stop here.`
+  if (report === 'late') return `${projectKey}'s run has moved on from slot ${slot}: nothing was changed.`
+  return `${projectKey} is not waiting for its slot: nothing was changed, and the operator was told.`
+}
+
 /**
  * The pause's detail — the reason, then where the connect stands and what
  * starts the run. `gone`: the gate's connect session is no longer listed;
+ * `stopped`: it is, but has stopped for good (connectStopped);
  * `status`: herdr's word for the one out (`blocked` = asking the human).
  */
 export function slotWaitDetail(
   reason: string,
   branch: string,
   connect: SlotConnect | null,
-  opts: { gone?: boolean; status?: string; starting?: boolean; holderRunning?: string } = {},
+  opts: { gone?: boolean; stopped?: boolean; status?: string; starting?: boolean; holderRunning?: string } = {},
 ): string {
   const head = capital(reason)
   const starts = 'the run starts by itself once the link is recorded.'
   const press = 'press Connect worktree on the Overview tab'
-  if (opts.holderRunning) return `${head}, and ${opts.holderRunning}'s run is on — no connect session is sent into it while that run lasts; ${starts}`
+  if (opts.holderRunning) return `${head}, and ${opts.holderRunning}'s run is on${connect?.why ? `. ${capital(connect.why)}` : ''} — no connect session is sent into it while that run lasts; ${starts}`
   if (connect?.why) return `${head}. ${capital(connect.why)} — ${press}; ${starts}`
   if (!connect) return `${head}. Nothing has been dispatched; ${starts}`
   if (opts.starting) return `${head}. Starting a connect session to put ${branch} there; ${starts}`
   if (opts.gone) return `${head}. The connect session ended without connecting it — ${press}; ${starts}`
+  if (opts.stopped) return `${head}. The connect session (${connect.agent}) stopped without connecting ${branch} and didn't say why — look in its herdr pane, or ${press}; ${starts}`
   const asking = opts.status === 'blocked' ? ' — it is asking you in its herdr pane' : ''
   return `${head}. The connect session (${connect.agent}) is connecting ${branch} there${asking}; ${starts}`
 }
@@ -288,6 +315,8 @@ export interface SettledSlot {
   by: string
   /** What the slot holds now, and why switching it is fine ('' = nothing to say). */
   holds: string
+  /** A run's slot wait started this connection: it asks nothing (connectDecideRule). Anything else's asks in its pane. */
+  inRun?: boolean
   api?: string
 }
 
@@ -315,16 +344,20 @@ export function slotHandover(
 
 /**
  * Added to the connect hand-off once the slot is settled: which one, and that
- * nothing about it is the session's to ask. What stops it goes back to
- * jTicket, which takes another slot or tells the operator.
+ * which one is not the session's to ask. When something else stops it, it asks
+ * in its pane. One that a run's slot wait started (`inRun`) asks nothing: it
+ * reports, and jTicket takes another slot or tells the operator.
  */
 export function settledSlotText(s: SettledSlot): string {
   const url = `${s.api ?? 'http://localhost:43000'}/api/projects/${s.projectKey}/worktree`
   return [
-    `The slot is settled, and this overrides the guide and everything above on choosing one or asking me: ${s.by} ${s.name} (${s.slotVar} = ${s.value}) for ${s.projectKey}. Switch it to ${s.branch}, in that slot and no other.`,
+    `The slot is settled, and this overrides the guide and everything above on choosing one: ${s.by} ${s.name} (${s.slotVar} = ${s.value}) for ${s.projectKey}. Switch it to ${s.branch}, in that slot and no other.`,
     s.holds,
     `Don't ask which slot to use or whether to switch it. If ${s.branch} is checked out in another worktree with nothing uncommitted, free it there first (git switch --detach).`,
-    `Never discard, stash or commit changes you find: if the slot has uncommitted changes, or anything else stops you, ask nothing — POST ${url} with JSON {"blocked": "<one sentence: what stops it>", "slot": "${s.value}"} and stop; jTicket takes it from there.`,
+    'Never discard, stash or commit changes you find.',
+    s.inRun
+      ? connectDecideRule(s.projectKey, s.value)
+      : `If the slot has uncommitted changes, or anything else stops you, ask me in this pane with the AskUserQuestion tool: what stops it and the choices, your recommendation first. If it still can't be connected after that, POST ${url} with JSON {"blocked": "<one sentence: what stops it>", "slot": "${s.value}"} and stop.`,
   ].filter(Boolean).join(' ')
 }
 

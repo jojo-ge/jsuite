@@ -6,7 +6,7 @@
 // (TicketBoard.vue). Nothing on the build changes: the copies record where
 // they came from, and the plan's last step amends each original still open
 // with the decision that covers it. See ~/utils/planningWork.ts.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { copyTargetProblem, isPlanningTarget, planningCopyTitle, type PlanningCopyResult as Result, type PlanningTarget } from '~/utils/planningWork'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()

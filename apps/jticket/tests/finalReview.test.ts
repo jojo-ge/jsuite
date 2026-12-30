@@ -35,7 +35,7 @@ function loop(patch: Partial<AutoLoop> = {}): AutoLoop {
   return { ...newAutoLoop(AT), enabled: true, ...patch }
 }
 function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
-  return { key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch }
+  return { key, status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false, ...patch }
 }
 const done = (key: string) => t(key, { status: 'merged', frontier: false })
 function world(patch: Partial<AutoWorld> = {}): AutoWorld {
@@ -115,7 +115,8 @@ describe('the final review — when a finished build gets one', () => {
     expect(finalReviewDue(loop(), { tickets })).toBe(true)
     expect(finalReviewDue(loop({ phase: 'merging-fixes' }), { tickets })).toBe(false)
     expect(finalReviewDue(loop({ enabled: false }), { tickets })).toBe(false)
-    expect(finalReviewDue(loop(), { tickets: [done('T-1'), t('T-2', { hitl: true })] })).toBe(false)
+    expect(finalReviewDue(loop(), { tickets: [done('T-1'), t('T-2', { hitl: true })] })).toBe(true)
+    expect(finalReviewDue(loop(), { tickets: [done('T-1'), t('T-2', { hitl: true }), t('T-3', { frontier: false, blockers: ['T-2'] })] })).toBe(false)
     expect(finalReviewDue(planAtEnd(), { tickets: [done('T-1'), t('T-2', { hitl: true })] })).toBe(true)
     expect(finalReviewDue(planAtEnd({ cursor: 1 }), { tickets })).toBe(false)
   })
@@ -180,7 +181,7 @@ describe('the final review — its phases', () => {
   it('ends at once when the reviewers agree on nothing, and its fix merges run the full gate', () => {
     const asked = final({ phase: 'reviewing', reviewRequestedAt: AT, reviewKey: 'R-2', archReviewKey: 'R-1' })
     expect(planStep(asked, world({ review: reviewed([]) }))).toEqual(END)
-    expect(sweepVerify(final({ phase: 'merging-fixes' }))).toBe('full')
+    expect(sweepVerify(final({ phase: 'merging-fixes' }), { tickets: [] })).toBe('full')
   })
 
   it('a red tip after its fix merge goes back into the fix phase, like any review\'s', () => {

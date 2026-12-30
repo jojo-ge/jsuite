@@ -94,7 +94,7 @@ jt set TICK-7 assignee=claude status=in_progress
   its description — say in the resolution what you held it to.
 - The ticket's `comments` — the human leaves direction there before handing a ticket
   over. A comment can narrow, extend, or override the description; if a comment and the
-  description conflict, the newer comment wins (raise it if that's ambiguous).
+  description conflict, the newer comment wins (ambiguous → §5, "A choice nobody settled").
 - The `resolution` of every ticket in its `blockedBy` — that's where the decisions this
   ticket rests on were recorded.
 - Any doc the description links. `/api/docs/DOC-n` is only the tracker record; the
@@ -113,8 +113,8 @@ jt show TICK-3 | jq -r '.resolution'
 ```
 
 If the ticket contradicts the codebase, or the acceptance criteria can't be met as
-written, **stop and raise it** rather than quietly reinterpreting the ticket. Record what
-you found and hand it back (§6).
+written, never reinterpret the ticket quietly. With a person at the pane, **stop and raise
+it**. In a session that a run dispatched, decide and record (§5, "A choice nobody settled").
 
 ## 4. Build it
 
@@ -177,10 +177,11 @@ for `jimplement`.
   criteria say the full gate or a full run, run lint, typecheck and the tests of the
   files you touched, filtered to them, the way the worktree guide says. No exceptions.
 - **Dispatched by jTicket's auto loop** (the hand-off says so): skip the full gate
-  altogether, unless the ticket's acceptance criteria ask for a full run. The loop's
-  merge sweep runs it once on the integration branch, where the tickets' work meets, and
-  a red tip becomes a fix ticket there. Your checks are the ones your change needs.
-  This takes precedence over a codebase rule that asks for the full gate before every PR.
+  altogether, unless the ticket's acceptance criteria ask for a full run. The full
+  gate runs on the integration branch later in the run, before it ships; the merge that
+  lands your PR usually runs only a light check. A red integration tip becomes a fix
+  ticket. Your checks are the ones your change needs. This takes precedence over a
+  codebase rule that asks for the full gate before every PR.
 - **A check that is running is never cut short.** Wait for it — in the foreground, or by
   ending your turn until its notification arrives. Never stop it, skip it, or tear down
   the worktree under it to close the ticket sooner; never file a ticket whose only job
@@ -348,6 +349,66 @@ with its code removed proves nothing — fix it before you claim the criterion. 
 criterion you can't prove that way goes under **Left**, with the reason, and becomes a
 follow-up ticket (§6) named beside it. Leave out **Left** when nothing is left.
 
+**A criterion about a document's text is proved without a spec.** For a wording fix
+(category `docs` on a review finding), quote what the document says now and run the
+codebase's doc checks. Never write a test that pins the wording: it proves nothing, and
+the next edit has to delete it.
+
+### A choice nobody settled: decide, record, do not ask
+
+This is the rule of every session that a run dispatched: the hand-off says "Dispatched by
+jTicket's auto loop", or an orchestrator sent you. Nobody is at the pane. A session a
+person started, and a **`hitl`** ticket the human launched, ask in the pane instead.
+
+A choice is yours when the ticket and its decision docs do not settle it, or cannot be
+followed as written, and another answer would build something else. **Take the option you
+would recommend, at once.** Product direction is included: what a feature does or is
+called. Record it as a comment on the ticket, in this form, and put the same lines in the
+pull request's description:
+
+```bash
+jt comment TICK-7 "**Decided during the run:** the task checks in while its settings are off. Why: <the reason>. The other answer would give the adapter a disabled reason."
+```
+
+A detail of the code that changes nothing the ticket talks about is only a line under
+**Notes**.
+
+**Three kinds of choice are never yours:**
+
+1. **Hard to undo** — it deletes or overwrites data, changes production, or cannot be put
+   back with a revert.
+2. **Money, accounts, secrets** — a purchase, a login, a credential, or anything sent or
+   published outside this Mac under the operator's name.
+3. **Facts only the operator knows** — company details, legal text, contact addresses, real
+   names.
+
+For any of the three, file a HITL ticket with the question and your recommendation, then do
+the rest of your work. Name the ticket in the resolution. File no other question this way.
+The label lets a review find it and not ask again:
+
+```bash
+jt post /api/tickets '{"projectId": "PROJ-2", "type": "decision", "labels": ["hitl", "review:question"],
+  "title": "Which address do the receipts go out from?",
+  "description": "**Question for the operator:** …\n\n- **<answer>** (recommended: <why>) — <what it changes>\n- **<answer>** — <what it changes>"}'
+```
+
+**When a part of your ticket cannot go on without that answer**, close your ticket out, in
+this order. A run dispatches no ticket twice, so what is left has to be a new one:
+
+1. File what is left as a new AFK ticket in the same project, blocked by the HITL ticket:
+   `"labels": ["afk"], "blockedBy": ["TICK-12"]`.
+2. Add that new ticket (TICK-13 here) as a blocker to each open ticket that yours blocks, in
+   any project:
+   ```bash
+   ID="$(jt show TICK-7 | jq -r .id)"
+   jt ls --json | jq -r --arg id "$ID" '.[] | select(.status != "done" and .status != "merged") | select(.blockedBy | index($id)) | .key'
+   jt set TICK-9 blockedBy="$(jt show TICK-9 | jq -r '.blockedBy + ["TICK-13"] | join(",")')"   # each key it printed
+   ```
+3. Open the pull request of the work that is done, if there is any, and mark your own ticket
+   done. An orchestrator's subagent reports back instead: the orchestrator marks it done.
+
+### Close the ticket
+
 ```bash
 jt set TICK-7 status=done resolution=@resolution.md assignee=claude
 ```
@@ -358,13 +419,14 @@ before sending `status:"done"`. Recording the resolution earlier is fine; send i
 `status` until the PR exists.
 
 Only mark `done` when the acceptance criteria are actually met and your checks are green.
-If they aren't, leave it `in_progress` — with its PR open, if you opened one — record
-what's left in the resolution, and say so.
+If they aren't, and a person started this session, leave it `in_progress` — with its PR
+open, if you opened one — record what's left in the resolution, and say so.
 
-**Dispatched by jTicket's auto loop** (the hand-off says so): nobody is watching the pane,
-and the loop waits on this ticket, so it ends `done` and never with a question pending. If
+**Dispatched by jTicket's auto loop** (the hand-off says so): the loop waits on this
+ticket, so it ends `done` and never with a question pending. If
 the criteria can't be met, record what's done and what's left in the resolution, file the
-remainder as a new AFK ticket in the same project (§6), and mark this one `done` anyway.
+remainder as a new AFK ticket in the same project (§6), and mark this one `done` anyway —
+with the three steps above when what is missing is the operator's answer.
 That is for work that cannot be finished — **not** for a check that is still running or
 queued: wait for it. A session that stops with its ticket open is checked in with every
 10 minutes ("jTicket's auto loop checking in…") and the choice is yours each time: still
@@ -388,8 +450,8 @@ jt ls projectId=PROJ-2 --json \
 ```
 
 Report back by **key and title** with the URL — `TICK-7 — Persist the cart` — plus what
-the frontier is now. Then ask whether to take the next ticket; default to one ticket per
-invocation rather than draining the project unasked.
+the frontier is now. One ticket per invocation: with a person at the pane, ask whether to
+take the next; in a session that a run dispatched, stop there.
 
 ## Gotchas
 

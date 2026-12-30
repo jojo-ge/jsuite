@@ -2,14 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   approvableBuilds,
   assembleTicketPlan,
-  draftError,
-  isDraftTicket,
   namedDocs,
   plannedForProblem,
   type DraftTicketLike,
 } from '../app/utils/ticketPlan'
+import { draftError, isDraftTicket } from '../app/utils/ticketDraft'
 import { isRecordOnly, recordOnlyError } from '../app/utils/reviewFindings'
-import { isFrontier, type Ticket } from '../app/composables/useTracker'
+import { isFrontier, type Ticket } from '../app/utils/tracker'
 import { PROMPT_KIND_META, TICKET_PROMPT_KINDS, resolveTicketPlanPrompt } from '../app/utils/prompts'
 import { ticketIsFrontier, ticketIsRecordOnly, type Ticket as StoreTicket } from '../server/utils/store'
 import { ticketPlanBuildBlocker } from '../server/utils/ticketPlan'

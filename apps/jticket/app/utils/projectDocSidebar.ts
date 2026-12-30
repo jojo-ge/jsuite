@@ -6,7 +6,7 @@
 // A document's kind is the first tag on its POOL document (`@jsuite/documents/tags`),
 // not a DOC-n's `labels` — the same kind the All documents library files it under.
 import { searchWords } from '@jsuite/documents/tags'
-import type { DocStatus } from '~/composables/useTracker'
+import type { DocStatus } from '~/utils/tracker'
 import { DOCUMENT_KIND_META, documentKindMeta } from './documentLibrary'
 
 /** The slice of a tracker doc (DOC-n) the sidebar needs. */

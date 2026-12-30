@@ -25,7 +25,7 @@ import {
   resolveTicketPrompt,
   ticketPromptVars,
 } from '../app/utils/prompts'
-import type { Project, Ticket } from '../app/composables/useTracker'
+import type { Project, Ticket } from '../app/utils/tracker'
 
 // Project variables are free-form on purpose — jTicket gives them no meaning.
 // What it does promise: a variable is stored as one line of text under a name

@@ -26,13 +26,15 @@
 //
 // Pure: a project, its tickets and the PRs in — a reading out. Nothing here
 // advances a run. See tests/projectRuns.test.ts.
-import { bucketOf, isFinished, isFrontier, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
-import { AUTO_PHASES, FINAL_REVIEW_PHASES, autoPending, humanWait, pauseClearsItself, pauseTitle, type AutoLoop, type AutoPhase } from './autoLoop'
+import { bucketOf, isFinished, isFrontier, type LocalPr, type Project, type Ticket } from './tracker'
+import { AUTO_PHASES, FINAL_REVIEW_PHASES, autoPending, humanWait, pauseClearsItself, pauseNeedsYou, pauseTitle, type AutoLoop, type AutoPhase } from './autoLoop'
+import { holdTickets } from './hitlHold'
 import { heldFromAgents } from './prompts'
 import { PLAN_STEP_LABELS } from './runPlan'
 import { sortByOrder } from './projectOrder'
 import { coercePrReview } from './prReview'
 import { coercePlanReview } from './planReview'
+import { asideView, pastLastStepText } from './setAside'
 import { FIGURE_OUT_RUN_KIND, figureOutHeldText, figureOutRunSummary, figureOutRunView, figureOutStandingStillText } from './figureOutRun'
 import { lastResearchRun, researchRunEndText, researchRunSummary, researchRunView, researchStandingStillText, type ResearchRunEnded } from './researchRun'
 
@@ -107,7 +109,7 @@ export interface ProjectRun {
   needsYou: boolean
   inFlight: RunTicket[]
   queued: RunTicket[]
-  /** HITL or paused tickets of the phase: the run waits on them and never starts them. */
+  /** What it waits on the human for (humanWait): the HITL tickets that hold it, in the phase or between loops, and the phase's paused ones. */
   waiting: RunTicket[]
   /** The PRs the merge sweep in progress is landing. */
   prs: LocalPr[]
@@ -118,6 +120,8 @@ export interface ProjectRun {
   reviewKey: string
   /** attention `follow-ups`: the tickets filed during the research run that ended ([] otherwise). */
   followUps: string[]
+  /** A run plan's set-aside work: the HITL tickets and what waits behind them, in words (asideView). Left out = none. */
+  aside?: string
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
@@ -198,7 +202,7 @@ export function runSource(project: Project, tickets: Ticket[]): RunSource | null
  * `project` read as a run — null when nothing is running in it. `tickets` are
  * the project's own (a plan's ticket-plan drafts left out, as everywhere).
  */
-export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]): ProjectRun | null {
+export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], all: readonly Ticket[] = tickets): ProjectRun | null {
   const source = runSource(project, tickets)
   if (!source) return null
   const open = tickets.filter((t) => !isFinished(t.status))
@@ -276,30 +280,40 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
   const pending = autoPending(auto)
   const byKey = new Map(tickets.map((t) => [t.key, t]))
 
+  // What it waits on the human for: the HITL tickets that hold it.
+  const held = holdTickets(project.mode, tickets, all, project.share)
+  const wait = humanWait(auto, held)
+  // A run plan's set-aside work — and, past its last step, the round that takes it up or the wait for its answer.
+  const aside = asideView(auto, held)
+  const pastLastStep = !!plan && auto.cursor >= plan.steps.length
   const inFlight: RunTicket[] = []
   const queued: RunTicket[] = []
   const waiting: RunTicket[] = []
-  for (const key of pending.tickets) {
+  for (const key of new Set([...pending.tickets, ...(wait?.tickets ?? [])])) {
     const t = byKey.get(key)
     if (!t || isFinished(t.status)) continue
     // `dispatched` holds a ticket's own session and an orchestrator's claim alike.
     const since = auto.dispatched[key] ?? ''
     const watch = auto.watch[key]
-    if (heldFromAgents(project.mode, t)) waiting.push(runTicket(t, 'waiting'))
+    if (wait?.tickets.includes(key)) waiting.push(runTicket(t, 'waiting'))
+    // HITL, and nothing behind it: the run goes past it, so it is on no list of the run's until someone works it.
+    else if (heldFromAgents(project.mode, t) && t.status !== 'in_progress') continue
     else if (since || t.status === 'in_progress') inFlight.push(runTicket(t, watch?.stoppedSince ? 'stopped' : 'working', since || (t.pickedUpAt ?? ''), watch?.stoppedSince ?? '', watch?.nudgedAt ?? '', watch?.background))
     else queued.push(runTicket(t, 'queued'))
   }
   // Anything else in progress on the project — launched by hand beside the run.
-  const phaseKeys = new Set(pending.tickets)
+  const phaseKeys = new Set([...pending.tickets, ...(wait?.tickets ?? [])])
   for (const t of open) {
     if (t.status === 'in_progress' && !phaseKeys.has(t.key)) inFlight.push(working(t))
   }
 
-  const wait = humanWait(auto, tickets.map((t) => ({ key: t.key, status: t.status, hitl: heldFromAgents(project.mode, t) })))
   let attention: RunAttention | null = null
-  if (auto.paused) {
+  if (auto.paused?.reason === 'waiting-human' && wait) {
+    // Between loops, the AFK work left behind HITL tickets: the pause says which, and each has its Launch button.
+    attention = { kind: 'hitl', title: pauseTitle(auto.paused.reason), detail: auto.paused.detail, since: auto.paused.at, blocking: true, retryable: false }
+  } else if (auto.paused) {
     const self = pauseClearsItself(auto.paused.reason)
-    attention = { kind: 'paused', title: pauseTitle(auto.paused.reason), detail: auto.paused.detail, since: auto.paused.at, blocking: auto.paused.reason !== 'waiting-slot' || !!auto.slotGate?.stuck, retryable: !self || auto.paused.reason === 'waiting-slot' }
+    attention = { kind: 'paused', title: pauseTitle(auto.paused.reason), detail: auto.paused.detail, since: auto.paused.at, blocking: pauseNeedsYou(auto), retryable: !self || auto.paused.reason === 'waiting-slot' }
   } else if (auto.phase === 'gate' && !auto.gatePassed) {
     attention = { kind: 'gate', title: 'Gate — waiting for Continue', detail: step?.note ?? '', since: auto.phaseStartedAt, blocking: true, retryable: false }
   } else if (wait) {
@@ -418,10 +432,14 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     }
   }
 
+  // Only those with a session: a slot whose tickets all wait for the human has none yet.
+  const orchestrators = auto.orchestrators.filter((o) => o.dispatchedAt).length
   const orchestratorsStopped = auto.orchestrators.filter((o) => o.watch.stoppedSince).length
   const sweep = auto.phase === 'merging' ? 'PR' : 'fix PR'
   const doing = (() => {
     if (auto.paused) return auto.paused.detail
+    // Past the last step, a round over what the plan set aside: the sentence names it.
+    if (aside?.state === 'running' && auto.phase === 'fixing') return aside.text
     switch (auto.phase) {
       case 'gate':
         return step?.note || 'Waiting for you to press Continue.'
@@ -431,13 +449,14 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
         const what = plural(pending.tickets.length, auto.phase === 'implementing' ? 'ticket' : 'finding')
         if (!inFlight.length && !queued.length && !waiting.length) return `Every one of its ${what} is finished — looking for the PRs to merge.`
         const parts = [`${inFlight.length} running`, queued.length ? `${queued.length} queued` : '', waiting.length ? `${waiting.length} waiting on you` : ''].filter(Boolean)
-        return `${parts.join(', ')} of ${what}${auto.orchestrators.length ? `, through ${plural(auto.orchestrators.length, 'orchestrator')}` : ''}.`
+        return `${parts.join(', ')} of ${what}${orchestrators ? `, through ${plural(orchestrators, 'orchestrator')}` : ''}.`
       }
       case 'merging':
       case 'merging-fixes':
       case 'arch-merging':
+        if (auto.gateSweep) return `Gate sweep: nothing to merge, the full gate on the tip${auto.mergeDispatchedAt ? ' is running' : ' is about to run'}.`
         return auto.mergeDispatchedAt
-          ? `Merge sweep landing ${plural(auto.prs.length, sweep)}, then the full gate on the tip.`
+          ? `Merge sweep landing ${plural(auto.prs.length, sweep)}, then ${auto.mergeVerify === 'light' ? 'a light check of' : auto.mergeVerify === 'failed' ? 'the suites that failed on' : 'the full gate on'} the tip.`
           : `Starting the merge sweep for ${plural(auto.prs.length, sweep)}.`
       case 'reviewing':
       case 'arch-reviewing':
@@ -448,7 +467,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
       case 'reporting':
         return auto.reportedAt ? `Outcome report ${auto.reportDoc} is in — finishing up.` : 'Every ticket is finished — writing the project\'s outcome report.'
       default:
-        return plan ? 'Between steps — starting the next one.' : 'Between loops — picking up the next frontier.'
+        return pastLastStep ? pastLastStepText(aside) : plan ? 'Between steps — starting the next one.' : 'Between loops — picking up the next frontier.'
     }
   })()
 
@@ -458,9 +477,10 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     project,
     kind: ofPlan ? 'plan' : 'loop',
     kindLabel: ofPlan ? 'Run plan' : 'jButton',
-    where: auto.final ? 'Final review' : plan ? `Step ${Math.min(auto.cursor + 1, plan.steps.length)} of ${plan.steps.length}` : auto.plan ? '' : `Loop ${auto.loop}`,
+    where: auto.final ? 'Final review' : pastLastStep ? 'After the last step' : plan ? `Step ${auto.cursor + 1} of ${plan.steps.length}` : auto.plan ? '' : `Loop ${auto.loop}`,
     phase: auto.phase,
-    phaseLabel: RUN_PHASE_LABEL[auto.phase] ?? auto.phase,
+    // Past a plan's last step there is no step to be between: it waits for the answer, or works what it set aside.
+    phaseLabel: pastLastStep && auto.phase === 'idle' ? (auto.paused?.reason === 'waiting-human' ? 'Waiting for the answer' : 'Finishing up') : aside?.state === 'running' && auto.phase === 'fixing' ? 'Set-aside work' : (RUN_PHASE_LABEL[auto.phase] ?? auto.phase),
     doing,
     since: auto.phaseStartedAt,
     track,
@@ -474,6 +494,8 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[]):
     stopRequested: auto.stopRequested,
     reviewKey: '',
     followUps: [],
+    // While it waits past the last step the pause says it (attention); a round over it is what the card is doing.
+    ...(aside && aside.state !== 'waiting' && aside.text !== doing ? { aside: aside.text } : {}),
   }
 }
 

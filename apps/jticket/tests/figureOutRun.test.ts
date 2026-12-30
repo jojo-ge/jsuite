@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import type { Project, Ticket } from '../app/composables/useTracker'
+import type { Project, Ticket } from '../app/utils/tracker'
 import {
   AGENT_GONE_MS,
   STALL_NUDGE_MS,
@@ -42,7 +42,7 @@ const KEYS = ['T-1', 'T-2', 'T-3']
 
 // A Figure-out is HITL: the world reads it as held from agents, which this queue starts anyway.
 function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
-  return { key, status: 'todo', frontier: true, hitl: true, claimed: false, ...patch }
+  return { key, status: 'todo', frontier: true, hitl: true, blockers: [], claimed: false, ...patch }
 }
 function world(tickets: AutoWorldTicket[], patch: Partial<AutoWorld> = {}): AutoWorld {
   return { tickets, prs: [], tip: null, review: null, now: Date.parse(AT), ...patch }
@@ -106,7 +106,7 @@ describe('the Figure-out queue — the engine', () => {
     expect(planStep(held, world([t('T-1'), t('T-2')]))).toEqual({ kind: 'dispatchTickets', keys: ['T-2'] })
     // …but launched again by the human it is in progress, and holds the queue: one grilling at a time.
     expect(planStep(held, world([working('T-1'), t('T-2')]))).toMatchObject({ kind: 'wait' })
-    expect(humanWait(held, [{ key: 'T-1', status: 'in_progress', hitl: true }])).toBeNull()
+    expect(humanWait(held, [{ key: 'T-1', status: 'in_progress', hitl: true, blockers: [] }])).toBeNull()
   })
 
   it('Stop starts nothing further and ends once the grilling in flight is finished', () => {
@@ -132,7 +132,7 @@ describe('the Figure-out queue — the engine', () => {
     expect(adoptQueueSession(relaunched, 'T-1', 'tick-1-2', LATER)).toBe(false)
     expect(adoptQueueSession(relaunched, 'T-9', 'tick-9', LATER)).toBe(false)
     // In flight: no Launch button, the queue holds, and a Stop waits for it.
-    expect(humanWait(relaunched, [{ key: 'T-1', status: 'todo', hitl: true }])).toBeNull()
+    expect(humanWait(relaunched, [{ key: 'T-1', status: 'todo', hitl: true, blockers: [] }])).toBeNull()
     expect(planStep(relaunched, world([working('T-1'), t('T-2')]))).toMatchObject({ kind: 'wait' })
     expect(planStep({ ...relaunched, stopRequested: true }, world([working('T-1'), t('T-2')]))).toMatchObject({ kind: 'wait', pending: ['T-1'] })
     // Watched: a grilling that asks is recorded as asking…
@@ -155,7 +155,7 @@ describe('the Figure-out queue — the engine', () => {
   })
 
   it('waits on the human only for a held ticket — never the ones it starts itself', () => {
-    const tickets = KEYS.map((k) => ({ key: k, status: 'todo' as const, hitl: true }))
+    const tickets = KEYS.map((k) => ({ key: k, status: 'todo' as const, hitl: true, blockers: [] }))
     expect(humanWait(dispatched(run(), ['T-1']), tickets)).toBeNull()
     expect(humanWait({ ...dispatched(run(), ['T-1']), gated: ['T-1'] }, tickets)).toEqual({ tickets: ['T-1'], only: false })
   })
@@ -176,7 +176,7 @@ describe('QUEUE_POLICY — what the engine reads instead of the kind', () => {
   })
 
   it('soloQueue holds a queue run to its kind\'s sessions and the frontier', () => {
-    const tickets = ['T-1', 'T-2', 'T-3'].map((key) => ({ key, status: 'todo' as const, frontier: key !== 'T-3', hitl: false, claimed: false }))
+    const tickets = ['T-1', 'T-2', 'T-3'].map((key) => ({ key, status: 'todo' as const, frontier: key !== 'T-3', hitl: false, blockers: [], claimed: false }))
     expect(soloQueue(run(['T-1', 'T-2', 'T-3']), { tickets }, ['T-1', 'T-2', 'T-3'])).toEqual({ ready: ['T-1'], queued: ['T-2'] })
     expect(soloQueue(startQueueRun('research', null, ['T-1', 'T-2', 'T-3'], AT), { tickets }, ['T-1', 'T-2', 'T-3'])).toEqual({ ready: ['T-1', 'T-2'], queued: [] })
   })

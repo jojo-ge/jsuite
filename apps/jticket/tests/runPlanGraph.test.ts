@@ -111,6 +111,91 @@ describe('layoutRunPlan — a horizontal pipeline', () => {
     expect(two.tickets.filter((t) => t.group === null).every((t) => t.queued)).toBe(true)
   })
 
+  it('draws no wrong order for a blocker the run already holds (TICK-2147)', () => {
+    const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge'), s('s3', 'implement', { tickets: ['T-2'] }))
+    const tickets = info(['T-1', 'T-2'], { 'T-1': { blockedBy: ['T-2'] } })
+    expect(layoutRunPlan(p, tickets, run).blockers).toMatchObject([{ from: 'T-2', to: 'T-1', ok: false }])
+    expect(layoutRunPlan(p, tickets, run, 'full', ['T-2']).blockers).toMatchObject([{ from: 'T-2', to: 'T-1', ok: true }])
+  })
+
+  describe('a ticket a step took in (TICK-2149)', () => {
+    const p = plan(s('s1', 'implement', { tickets: ['T-1', 'T-2'] }), s('s2', 'merge'), s('s3', 'implement', { tickets: ['T-3'] }))
+    const tickets = info(['T-1', 'T-2', 'T-3', 'T-9'], { 'T-1': { blockedBy: ['T-9'] } })
+
+    it('is a card in that step\'s band, after its own agents, marked — and nothing else changes', () => {
+      const bare = layoutRunPlan(p, tickets, run)
+      const l = layoutRunPlan(p, tickets, run, 'full', [], [['T-9'], [], []])
+      expect(l.tickets.map((t) => [t.key, t.step, t.group, t.order, t.takenIn])).toEqual([['T-1', 0, null, 1, false], ['T-2', 0, null, 2, false], ['T-9', 0, null, 3, true], ['T-3', 2, null, 1, false]])
+      // Inside the step's own-agent box, below its last own ticket.
+      const box = l.boxes.find((b) => b.step === 0)!
+      const card = l.tickets.find((t) => t.key === 'T-9')!
+      const above = l.tickets.find((t) => t.key === 'T-2')!
+      expect(box).toMatchObject({ tickets: ['T-1', 'T-2', 'T-9'], label: 'Own agents' })
+      expect(card.y).toBe(above.y + above.h + GRAPH.cardGap)
+      expect(card.y + card.h).toBeLessThanOrEqual(box.y + box.h)
+      expect(l.height).toBeGreaterThan(bare.height)
+      expect(l.nodes[0]!.summary).toBe('2 own agents · 1 taken in')
+      // The other steps are where they were.
+      expect(l.nodes.slice(1)).toEqual(bare.nodes.slice(1))
+      expect(l.boxes.filter((b) => b.step === 2)).toEqual(bare.boxes.filter((b) => b.step === 2))
+    })
+
+    it('has the blocker arrow to the ticket it blocks, down the side of the band and in no wrong order', () => {
+      const l = layoutRunPlan(p, tickets, run, 'full', [], [['T-9'], [], []])
+      const from = l.tickets.find((t) => t.key === 'T-9')!
+      const to = l.tickets.find((t) => t.key === 'T-1')!
+      expect(l.blockers).toEqual([{ from: 'T-9', to: 'T-1', x1: from.x + from.w, y1: from.y + from.h / 2, x2: to.x + to.w, y2: to.y + to.h / 2, ok: true, side: true }])
+    })
+
+    it('a step that took nothing in, and a plan with no run, are drawn as before', () => {
+      const bare = layoutRunPlan(p, tickets, run)
+      expect(layoutRunPlan(p, tickets, run, 'full', [], [[], [], []])).toEqual(bare)
+      expect(bare.tickets.map((t) => t.key)).toEqual(['T-1', 'T-2', 'T-3'])
+      expect(bare.tickets.some((t) => t.takenIn)).toBe(false)
+      expect(bare.blockers).toEqual([])
+      expect(bare.nodes[0]!.summary).toBe('2 own agents')
+      expect(bare.boxes[0]!.label).toBe('Own agents')
+    })
+
+    it('a chain: an arrow for each link', () => {
+      const chain = info(['T-1', 'T-2', 'T-3', 'T-8', 'T-9'], { 'T-1': { blockedBy: ['T-9'] }, 'T-9': { blockedBy: ['T-8'] } })
+      const l = layoutRunPlan(p, chain, run, 'full', [], [['T-8', 'T-9'], [], []])
+      expect(l.blockers.map((b) => [b.from, b.to, b.ok, b.side])).toEqual([['T-9', 'T-1', true, true], ['T-8', 'T-9', true, true]])
+    })
+
+    it('one a later step of the plan holds too: the arrow leaves the card in the step that took it in', () => {
+      const both = info(['T-1', 'T-2', 'T-3'], { 'T-1': { blockedBy: ['T-3'] } })
+      const l = layoutRunPlan(p, both, run, 'full', [], [['T-3'], [], []])
+      expect(l.tickets.filter((t) => t.key === 'T-3').map((t) => [t.step, t.takenIn])).toEqual([[0, true], [2, false]])
+      const card = l.tickets.find((t) => t.key === 'T-3' && t.takenIn)!
+      expect(l.blockers).toMatchObject([{ from: 'T-3', to: 'T-1', x1: card.x + card.w, y1: card.y + card.h / 2, ok: true, side: true }])
+    })
+
+    it('…and every other edge of it joins that card, once', () => {
+      const later = plan(s('s1', 'implement', { tickets: ['T-1', 'T-2'] }), s('s2', 'merge'), s('s3', 'implement', { tickets: ['T-3', 'T-4'] }))
+      const both = info(['T-1', 'T-2', 'T-3', 'T-4'], { 'T-1': { blockedBy: ['T-3'] }, 'T-3': { blockedBy: ['T-2'] }, 'T-4': { blockedBy: ['T-3'] } })
+      const l = layoutRunPlan(later, both, run, 'full', [], [['T-3'], [], []])
+      const card = l.tickets.find((t) => t.key === 'T-3' && t.takenIn)!
+      expect(l.blockers.map((b) => [b.from, b.to, b.ok, b.side])).toEqual([['T-3', 'T-1', true, true], ['T-2', 'T-3', true, true], ['T-3', 'T-4', true, false]])
+      expect(l.blockers[2]).toMatchObject({ x1: card.x + card.w, y1: card.y + card.h / 2 })
+    })
+
+    it('what it waits on in an earlier step is in no wrong order, with no merge between', () => {
+      const noMerge = plan(s('s1', 'implement', { tickets: ['T-2'] }), s('s2', 'implement', { tickets: ['T-1'] }))
+      const behind = info(['T-1', 'T-2', 'T-9'], { 'T-1': { blockedBy: ['T-9'] }, 'T-9': { blockedBy: ['T-2'] } })
+      const l = layoutRunPlan(noMerge, behind, run, 'full', [], [[], ['T-9']])
+      expect(l.blockers.map((b) => [b.from, b.to, b.ok, b.side])).toEqual([['T-9', 'T-1', true, true], ['T-2', 'T-9', true, false]])
+    })
+
+    it('beside two orchestrators it has the one session the engine gives it', () => {
+      const keys = ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8']
+      const two = plan(s('s1', 'implement', { tickets: keys, groups: [keys.slice(0, 4), keys.slice(4)] }))
+      const l = layoutRunPlan(two, info([...keys, 'T-9', 'T-10'], { 'T-1': { blockedBy: ['T-9', 'T-10'] } }), run, 'full', [], [['T-9', 'T-10']])
+      expect(l.tickets.filter((t) => t.takenIn).map((t) => [t.key, t.queued])).toEqual([['T-9', false], ['T-10', true]])
+      expect(l.boxes.find((b) => b.group === null)!.label).toBe('Own agents · 1 at once, 1 queued')
+    })
+  })
+
   it('a ticket the project lacks is drawn as unknown', () => {
     const l = layoutRunPlan(plan(s('s1', 'implement', { tickets: ['T-9'] })), {}, run)
     expect(l.tickets[0]).toMatchObject({ key: 'T-9', unknown: true, title: '(unknown ticket)' })

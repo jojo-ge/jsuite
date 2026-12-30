@@ -13,6 +13,8 @@
 //
 // A connect session already out is sent the slot instead of a second one being
 // started: { agent, told: true }; 409 when it can't be told (it is asking).
+// Either way a run waiting for that slot waits on this session from now on: what
+// an earlier one reported comes off its pause (connectSentAgain).
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const body = await readBody<{ prompt?: string }>(event)
@@ -39,7 +41,11 @@ export default defineEventHandler(async (event) => {
   // 'PROJ-n · worktree' tab, locked and logged like every other project session.
   const res = await connectOnce(project, repoSlotVar(store, project.repo), settled.text, () =>
     dispatchProjectSession(project, 'worktree', settled.text ? `${prompt} ${settled.text}` : prompt, { agent: `worktree-${project.key}`, model: CONNECT_MODEL }))
-  if (!res.live) return res.started
+  if (!res.live) {
+    connectSentAgain(project.id, res.started.agent)
+    return res.started
+  }
   if (res.live.why) throw createError({ statusCode: 409, statusMessage: res.live.why })
+  connectSentAgain(project.id, res.live.agent)
   return { agent: res.live.agent, project: project.key, told: true as const }
 })

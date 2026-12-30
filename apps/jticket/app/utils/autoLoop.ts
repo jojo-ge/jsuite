@@ -35,9 +35,20 @@
 //                  'outcome'-labelled doc, then reports back
 //                  (POST …/auto/outcome-report); the Graphs page shows it
 //
+// An open HITL ticket holds a run only while an open AFK ticket is blocked by
+// it, directly or through others (hitlHoldsRun, hitlHold.ts — the one rule).
+// One that holds nothing is passed by: the loop, or a plan's step, ends with it
+// still open. One that holds AFK work is waited on last: 'idle' starts every
+// ticket that can start first, then pauses on the human (`waiting-human`, with
+// its Launch button), and starts what waited behind it after the answer. Work
+// filed so late that the answer came before the run's end, and that something
+// else still blocks, is waited for there too (heldAtEnd). A run that came from
+// a plan (`afterPlan`) waits there for held work alone: a ticket the plan left
+// out — paused by hand, say — is passed by, as the plan passed it (holdsLoop).
+//
 // The final review: a build whose run is about to end with nothing left to do
-// — the jButton out of work, a run plan past its last step with no open AFK
-// ticket — is reviewed whole first (finalReviewDue). One review of the
+// — the jButton or a run plan past its last step, with no open AFK ticket —
+// is reviewed whole first (finalReviewDue). One review of the
 // integration branch against its base (`world.base`: where the branch's own
 // work starts, the slice base for a stacked build), the kind a run plan's
 // review step runs with the architecture pass on (FINAL_REVIEW): arch-reviewing
@@ -83,8 +94,8 @@
 // has landed, since the tip check is what it never reported (`resweep`).
 //
 // The tip check: tickets run only the checks their own change needs; the
-// codebase's full gate runs once per merge sweep, on the merged integration
-// tip, by the sweep's own session, which reports it with the merge report
+// codebase's full gate runs on the merged integration tip, once a later merge
+// won't cover it again (below), by the merge sweep's own session, which reports it with the merge report
 // (`mergeReport.verify`). Green or skipped → on as before. Red → the sweep
 // has filed a fix ticket per failure (TIP_RED_LABEL) and the run fixes them
 // before it builds on the tip: a plain loop's own merge carries them into
@@ -100,23 +111,31 @@
 // requests tab's roll-up PR button ships it anyway.
 //
 // How much the check runs is the sweep's level (sweepVerify): 'full' — the
-// whole gate — for the plain loop, a review's fix merges, and a plan's merge
-// steps unless one says 'light' (lint, typecheck, the merged PRs' own tests;
-// app/utils/runPlan.ts has the floor: the merge a review reads is light, the
-// plan's last merge full). A run plan's merge of a red tip's fix tickets runs
-// 'failed' — only the suites that failed, plus the codebase's check — when a
-// full sweep is still to come in the plan (fullSweepAhead). A light or failed
+// whole gate — for a review's last fix merge, and a plan's merge steps unless
+// one says 'light' (lint, typecheck, the merged PRs' own tests;
+// app/utils/runPlan.ts has the floor: the merge a review reads and the plan's
+// last merge are light). Every merge a later full sweep covers again is light:
+// an architectural pass's fix merge (the regular review follows), a fix round
+// that leaves held same-file fixes for another, a plan's strays round, and
+// the plain loop's own merge (its review follows). A merge of a red tip's fix
+// tickets, in a run plan or a final review, runs 'failed' — only the suites
+// that failed, plus the codebase's check — while a full sweep is still to
+// come (fullSweepAhead). A light or failed
 // sweep defers the gate: the PRs it lands are kept in `ungated` and handed to
-// the next full sweep, which clears them. A review step that files no fix
+// the next full sweep, which clears them. A plain loop that would end with
+// PRs still owed the gate — its review filed nothing to merge — runs one gate
+// sweep first (loopOwesGate). A review step that files no fix
 // tickets after the plan's last merge, with PRs still owed the gate, runs one
 // full sweep on the reviewed tip (`gateSweep`, owesGateSweep); so does a run
 // that ends between steps (a stop, or past its last step) on a tip still
 // owed the gate — once, from idle, without moving the cursor (`endSweep`) —
 // so every tip a plan ships had one full sweep, and the push reads that
-// (shipBlocker). When the review is the plan's last step, its gate waits for
+// (shipBlocker). The debt is the branch's: a run turned off before its full
+// sweep leaves it to the next one, whatever the tip has moved to since
+// (`tipGate.owed`). When the review is the plan's last step, its gate waits for
 // the run's end (gateWaitsForRunEnd): the final review starts first and
 // carries it, so its fix merge is the one full sweep — or, merging nothing, it
-// runs the gate sweep at its own end (finalOwesGate). A red light check is
+// runs the gate sweep at its own end (loopOwesGate). A red light check is
 // fixed the same way as a red gate.
 //
 // Strays: a session may file work into the project as it goes — a follow-up
@@ -127,7 +146,75 @@
 // the end of every fixing round, before a loop or the final review ends, and
 // before a run plan ends — there in a strays round of its own (`strayRound`)
 // that, like the end-of-run gate sweep, returns between steps with the cursor
-// unmoved. So a run never ships with one still todo.
+// unmoved. So a run never ships with one still todo. One whose finished
+// blocker still has a PR to land (blockersToLand) waits for it: the round
+// lands that PR first (straysToLand), and the stray goes out in a later one.
+//
+// Set aside (run plans): a plan does not stand at the step whose work waits
+// behind an open HITL ticket — it does everything else first and waits last.
+// `aside` is the record: ticket → what it waited behind ([] for the HITL
+// ticket itself): the HITL tickets, the tickets set aside before it, or the
+// finished blockers whose PRs were still to land. A ticket is set aside
+// (setAsideOf) when it is AFK, nobody is working it, and it waits behind an open HITL ticket by the one
+// rule, chains included (holdersOf) — or behind a ticket of its step that is
+// set aside (one set aside before that is free again, the answer in early, is
+// taken into the step it blocks: below) —
+// or behind a finished ticket whose PR has not landed (blockersToLand): its
+// branch would be cut from a tip without that code.
+// An implement step whose open tickets are all such ends there (nextPlanStep
+// with `aside`; one ticket that can still start, is in work, is paused, or also
+// waits behind a ticket out of the run's reach (blockerKind, hitlHold.ts: paused,
+// another project's, the other side of a share's) holds the step); a step with nothing
+// left to start is skipped with a reason naming the HITL ticket; and between
+// steps, held work no step still to come holds — a ticket the plan left out,
+// one filed before the run, one whose HITL ticket was answered inside the step it
+// was filed in and that something else still blocks (answeredHolders) — is recorded too (heldWork, 'setAside'), so it is
+// never a stray; so is held work whose own step comes too late for a ticket it
+// blocks: an early answer lets it run in that step, and the ticket it blocks
+// waits for it to land. Merges, reviews and the operator's gates go on over
+// what landed. Past the last step (lastStretch): an answered HITL ticket's own PR,
+// and a taken-up ticket's, land first; set-aside tickets on the frontier go
+// out in a round of their own (takeUp: 'fixing' with `strayRound`, back
+// between steps with the cursor unmoved, `takenUp` naming them) — a round per
+// layer of a chain, each merged before the next starts; with none ready and a
+// HITL ticket still holding AFK work, the run pauses 'waiting-human' with its
+// Launch button. Set-aside work still open is never left behind: once its
+// answer is in, a blocker in progress or claimed is waited for, and one the
+// run can't start — paused by hand, another project's — is named in the same
+// pause (otherHolds). Then the build ends as ever: the final review, one green
+// full sweep of the tip, the push. A run asked to stop neither waits nor
+// takes work up: it turns off, and its resume point keeps `aside`, so
+// Continue plan finishes it (planResumePoint past the last step).
+//
+// Taken in (run plans; DOC-415 Decision 6, DOC-419 Decision 3): a step's
+// ticket that waits behind an open ticket outside the step never waits in
+// silence (outsideBlockers). Either the blocker is an open AFK ticket of the
+// project the run can start — the whole chain behind it too: the step takes
+// each in ('takeIn': it joins `tickets`, and `takenIn` records ticket → the
+// step's tickets it was taken in for; the plan copy is not rewritten, so
+// Continue plan still matches its steps), runs it as its own agent, and, once
+// it is finished with a PR open and nothing else of the step is in work or
+// able to start, lands that PR inside the step ('landTakenIn': phase
+// 'merging' with `landing`, a light sweep whose PRs go into `ungated`, the
+// step's idle orchestrators closed for it; then 'resumeStep', back to
+// 'implementing' in the same step, or past it when nothing of it is left: landedStep) before the blocked ticket starts — a chain
+// one PR at a time, and a finished blocker's open PR that a taken-in ticket
+// waits for too (landsInStep). Or the run can't start it — outside the step
+// and paused by hand, another project's, not this side's: once nothing of the
+// step can move (and it is not waiting on you for a HITL ticket of its own)
+// the run pauses 'blocked-outside', naming the blocker and what it blocks,
+// and Retry step goes on once it is finished, or unpaused. A chain that reaches an open HITL
+// ticket of the project is neither: its tickets are set aside, above.
+// A step's HITL ticket gets the first result only (TICK-2150): the AFK tickets
+// it waits behind that the run can bring to their end (runsToItsEnd) are taken
+// in, run and landed — also by a step with nothing else left, which is entered
+// for them — and the step then goes past it, or sets it aside when AFK work
+// waits behind it, as ever. It never pauses the run: what a HITL ticket waits
+// behind that the run can't start is the operator's to see on it, and a ticket
+// taken in for it alone that gains such a blocker is let go (letGo). Nobody is
+// asked for the HITL ticket before that code has landed (askedFor).
+// `takenIn` is kept for the whole run and in the resume point: the validator
+// accepts those blockers at Continue plan (runPlanProblems), and only there.
 //
 // Orchestration: how implementing / fixing hand their tickets to herdr.
 // 'sessions' (the default) is the above — one session per ticket,
@@ -155,9 +242,9 @@
 // `plan`, the run copies the project's Run setup plan into `plan` and walks it
 // step by step instead of looping — `cursor` is the step in progress. Each step
 // is one of the phases above with the human's parameters: implement is
-// 'implementing' over the step's tickets (HITL ones are waited on, never
-// dispatched; one not on the frontier yet waits) under the step's concurrency
-// rule — the step's ticket list is a queue, and own-agent tickets go out in
+// 'implementing' over the step's tickets (HITL ones are never dispatched, and
+// AFK ones behind them are set aside, above; one not on the frontier yet
+// waits) under the step's concurrency rule — the step's ticket list is a queue, and own-agent tickets go out in
 // that order only while fewer than `stepSoloSlots` of them are running
 // (`soloQueue`); the plain loop holds its implementing phase to the same
 // STEP_SESSIONS_MAX and its fixing phase to FIX_SESSIONS_MAX — merge is 'merging' over the
@@ -208,7 +295,13 @@
 // The state lives on the project (project.auto in jticket.json), so the loop
 // survives a restart and every change reaches the page over /api/stream.
 
+import type { ProjectMode } from './tracker'
+import { behindHolders, blockerKind, hitlHoldsRun, holdersNow, holdersOf, holdTickets, isOutOfReach, otherHolds, type HeldBy, type HoldTicket, type OutOfReach } from './hitlHold'
+import { NO_OUTSIDE, answeredHolders, asideLeft, blockedOutsideDetail, blockersToLand, heldInStep, heldWork, landsInStep, letGo, outsideBlockers, prOwed, setAsideOf, setAsideReason, sweepable, takenInAgain, takenInToLand, unlandedInStep, waitsForStepLanding } from './asideRules'
+import { asideWaits } from './setAside'
+import { normalizeFindingPath } from './reviewFindings'
 import { coerceSlotGate, type SlotGateState } from './slotGate'
+import { byTicketKey as byKey, isPrLanded as landed, isTicketFinished as finished } from './ticketState'
 import {
   ARCH_DEFAULT,
   DEFAULT_DISPATCH,
@@ -225,12 +318,14 @@ import {
   groupRunnerOf,
   groupShares,
   liveGroups,
+  mergeBetween,
   mergeVerifyOf,
   reviewBaseSha,
   VERIFY_CEILING_DEFAULT,
   runnerOf,
   stepGroups,
   stepSoloSlots,
+  ticketSteps,
   type DispatchMode,
   type MergeVerify,
   type PlanDispatch,
@@ -314,20 +409,28 @@ export type AutoPauseReason =
   | 'no-branch'
   /** ORCHESTRATOR_MAX_RUNS orchestrators in a row went away with tickets open — Retry step starts a fresh one. */
   | 'orchestrator-failed'
-  /** A merge sweep, review, slice or outcome report went silent past its stall limit (phaseStall), or its session died twice (jobStep) — a merge, slice or outcome report landing late clears it; Retry step runs the job again. */
+  /** A merge sweep, review, slice or outcome report went silent past its stall limit (phaseStall), or its session died twice (jobStep) — its report or verdict landing late clears it; Retry step runs the job again. */
   | 'phase-stalled'
   /** The merge sweep found the integration tip red and the run's fix rounds are spent (or it filed no fix ticket) — Retry step carries on from the tip as it is. */
   | 'tip-red'
   /** The run hasn't started: the slot its slot variable names doesn't hold the integration branch yet (app/utils/slotGate.ts) — clears itself once the connect session records the link. */
   | 'waiting-slot'
+  /** A run plan's step can start nothing: one of its tickets waits behind a ticket the run can't start — paused by hand, another project's, or the other side of a share's (outsideBlockers). The pause names both — Retry step goes on once that ticket is finished. */
+  | 'blocked-outside'
 
 /** A pause the engine clears by itself — no Retry step: the human's tickets, or the slot being connected. */
 export const pauseClearsItself = (reason: AutoPauseReason | string): boolean => reason === 'waiting-human' || reason === 'waiting-slot'
+
+/** Is the run paused on something that needs the operator? A wait for a slot does only once it is stuck: until then it ends by itself. */
+export const pauseNeedsYou = (auto: Pick<AutoLoop, 'paused' | 'slotGate'>): boolean => !!auto.paused && (auto.paused.reason !== 'waiting-slot' || !!auto.slotGate?.stuck)
 
 /** A pause's title, on the strip and on Running. */
 export function pauseTitle(reason: AutoPauseReason | string): string {
   return reason === 'waiting-human' ? 'Waiting on you' : reason === 'waiting-slot' ? 'Waiting for the slot' : 'Paused'
 }
+
+/** How much of a pause's detail is kept. */
+export const PAUSE_DETAIL_MAX = 500
 
 export interface AutoPause {
   reason: AutoPauseReason
@@ -413,7 +516,12 @@ export function orchestratedKeys(state: OrchestrationView, keys: string[]): stri
 export function runnerFor(state: OrchestrationView, key: string): Runner {
   const step = implementStep(state)
   const eff = effectiveOrchestration(state)
-  return step ? runnerOf(step, key, eff) : { model: eff.model, effort: eff.effort }
+  if (step) return runnerOf(step, key, eff)
+  // Past the plan's last step, a ticket set aside from its step and taken up again runs as that step said.
+  const past = !!state.plan && state.cursor >= state.plan.steps.length && state.phase === 'fixing'
+  const home = past ? state.plan!.steps.find((s) => s.kind === 'implement' && s.tickets.includes(key)) : undefined
+  if (home) return home.groups.some((g) => g.includes(key)) ? groupRunnerOf(home, key, eff) : runnerOf(home, key, eff)
+  return { model: eff.model, effort: eff.effort }
 }
 
 /**
@@ -468,6 +576,10 @@ export interface PlanStepRecord {
   prs: string[]
   reviewKey: string | null
   forced?: string[]
+  /** An implement step's tickets the run set aside as it ended or skipped it — each waits behind an open HITL ticket, or for a finished blocker's PR to land (setAsideOf). Left out = none. */
+  aside?: string[]
+  /** An implement step's tickets the engine took in: open AFK tickets outside the step that its own tickets waited behind (outsideBlockers). Named in `tickets` too. Left out = none. */
+  takenIn?: string[]
   /** How an implement step that ran dispatched its tickets. */
   dispatch?: PlanDispatch
   /** The slice report an implement step's sessions read first (DOC-n), when there was one. */
@@ -496,6 +608,10 @@ export interface PlanResume {
   lastSliceDoc: string
   /** The PRs light merges had landed with no full gate yet when it stopped. */
   ungated: string[]
+  /** The tickets it had set aside (`AutoLoop.aside`): still the continued run's to finish. */
+  aside: AsideRecord
+  /** The tickets its steps had taken in (`AutoLoop.takenIn`): the continued run still lands them first, and the plan's check takes them as blockers no step has to hold. Left out (a run stored before) = none. */
+  takenIn?: TakenInRecord
   stoppedAt: string
 }
 
@@ -512,6 +628,10 @@ export interface AutoLoopRecord {
   orchestrated?: boolean
   /** Set when this was a run plan, not a loop: what each of its steps did. */
   plan?: PlanStepRecord[]
+  /** A run plan: the tickets it took up again after its last step — set-aside work, and an answered ticket whose PR it landed first. A loop or a final review: the finished tickets whose PRs it landed for a stray (pickUpStrays). Left out = none. (What each step set aside is on its own record, `plan[].aside`.) */
+  takenUp?: string[]
+  /** A run plan: the tickets its steps took in (`AutoLoop.takenIn`). Left out = none. */
+  takenIn?: string[]
   /** Set when this was a queue run — Run research, or a plan's Grill Figure-outs: `tickets` is the set it was started over. */
   queue?: QueueKind
   /** A research run: when the operator dismissed the tickets filed during it (researchFollowUps). */
@@ -644,7 +764,7 @@ export interface AutoLoop {
    * Run plan: a review step that filed no fix tickets after the plan's last
    * merge, with PRs still owed the full gate (owesGateSweep): a sweep with
    * nothing to merge goes out to run it on the reviewed tip. Cleared by the
-   * next phase. Also the end-of-run gate sweep's (endSweep).
+   * next phase. Also the gate sweep's at a run's or a plain loop's end (endSweep).
    */
   gateSweep: boolean
   /**
@@ -653,7 +773,14 @@ export interface AutoLoop {
    * from there. Every "next step" after it (the sweep, or a red tip's fixes)
    * goes back between steps without moving the cursor (`gateSwept`), where
    * the run ends; owesGateSweep is false from then on, so it never goes out
-   * twice — even when its check could not run. Never cleared within a run.
+   * twice — even when its check could not run. Cleared within
+   * a plan's run only when the stop is taken back (gateSwept).
+   * A plain loop or a final review ending on an owed tip sets it the same way
+   * (loopOwesGate); it outlives the loop (finishLoop), so idle doesn't send
+   * the sweep again, until a loop starts new work ('startLoop') or a final
+   * review begins: each may land work, and runs the gate it owes at its own
+   * end — on an unmoved tip too, so a gate that can't run is tried once by the
+   * loop and once more by the final review.
    */
   endSweep: boolean
   /** The integration tip's last merge report — what the push at the run's end reads (shipBlocker). The branch's, not the run's: every later run carries it. */
@@ -674,7 +801,57 @@ export interface AutoLoop {
    * moving the cursor (gateSwept), where the run ends.
    */
   strayRound: boolean
-  /** Run plan: the PRs light merge steps landed since the last full gate — the next full sweep is told about them (ungatedAfter). */
+  /**
+   * Run plan: the tickets set aside (DOC-420, Decision 1) — work that waits
+   * behind an open HITL ticket, which the run goes past and takes up again
+   * after its last step, once the answer is in. ticketKey → what it waited
+   * behind when it was set aside: the HITL tickets that held it, the
+   * set-aside tickets that block it, or the finished blockers whose PRs were
+   * still to land ([] for the HITL ticket itself). A step's
+   * tickets land here as the step ends or is skipped (setAsideOf); a ticket no
+   * step still to come holds, or holds too late for one it blocks, as soon as
+   * the run is between steps and sees it held (heldWork). The plan run's:
+   * carried step to step and into its resume point, gone when the plan ends.
+   * The journal's `tickets-set-aside` is read off it.
+   */
+  aside: AsideRecord
+  /**
+   * Run plan: what the run took up again past its last step (takeUp) — the
+   * set-aside tickets it ran, and an answered HITL ticket whose PR it landed
+   * first. Any run: a finished ticket whose PR it landed before a stray that
+   * waited for it (pickUpStrays). The journal's `tickets-taken-up` is read off it.
+   */
+  takenUp: string[]
+  /**
+   * Run plan: the tickets its implement steps took in (DOC-415, Decision 6) —
+   * open AFK tickets of the project, outside the step, that a ticket of the
+   * step waited behind (outsideBlockers). ticketKey → the step's tickets it
+   * was taken in for. Added to the step's `tickets` and run there; its pull
+   * request is landed inside the step (`landing`) before a ticket it blocks
+   * starts. The plan run's, like `aside`: carried step to step and into its
+   * resume point. The journal's `tickets-taken-in` is read off it.
+   */
+  takenIn: TakenInRecord
+  /**
+   * Set once a run plan's steps are over and `plan` is dropped (its final
+   * review, its outcome report), null for a run that never had one. Sent back
+   * between loops after that (heldAtEnd), the run is still a plan's in what it
+   * waits for: only work a HITL ticket held (DOC-415, Decision 1), never what
+   * the plan left out. That work, recorded as soon as it is seen held
+   * (heldAfterPlan): ticketKey → the HITL tickets that held it — so it is
+   * known as the run's when it is paused, or its answer is in.
+   */
+  afterPlan: AsideRecord | null
+  /**
+   * Run plan, inside an implement step: the merge sweep in progress lands the
+   * pull requests of tickets the step took in (landTakenIn) — a light check —
+   * and goes back to 'implementing' in the same step (resumeStep), where the
+   * tickets they blocked start from the merged tip — or ends the step, when
+   * nothing of it is left to do (landedStep). A red tip is fixed on the
+   * way, as after any sweep.
+   */
+  landing: boolean
+  /** The PRs light and failed-suites sweeps landed since the last full gate — the next full sweep is told about them (ungatedAfter). */
   ungated: string[]
   /** When jReview was asked for this loop's review ('' = not yet). */
   reviewRequestedAt: string
@@ -722,7 +899,12 @@ export interface AutoLoop {
   finalReview: FinalReviewRecord | null
   history: AutoLoopRecord[]
   /** Why auto mode last turned itself off. */
-  ended: null | { reason: RunEndReason; at: string }
+  ended: null | {
+    reason: RunEndReason
+    at: string
+    /** The HITL tickets open as it ended, by key — the run went past them; a review's advisory notes are not named (openHitlTickets, stillToWalk.ts). Left out by runs from before it was kept. */
+    hitl?: string[]
+  }
   /**
    * What the run's end did with the integration branch (server/utils/rollupPr.ts):
    * pushed, and the roll-up PR opened or found. null = nothing was tried (the
@@ -790,6 +972,8 @@ export interface RunShipped {
   why: string
   /** The push was never tried: the tip's last merge report is not green (shipBlocker); `why` says so. Left out = it was tried. */
   refused?: boolean
+  /** Pushed, but the PR's Still to walk section couldn't be written: why. Left out = written, or already right. */
+  sectionError?: string
 }
 
 /**
@@ -803,7 +987,7 @@ export const shipsOnEnd = (reason: RunEndReason): boolean => reason !== 'turned-
 export function coerceShipped(raw: any): RunShipped | null {
   if (!raw || typeof raw !== 'object' || typeof raw.at !== 'string') return null
   const s = (v: unknown) => (typeof v === 'string' ? v : '')
-  return { at: raw.at, ok: raw.ok === true, branch: s(raw.branch), base: s(raw.base), url: s(raw.url), created: raw.created === true, why: s(raw.why), ...(raw.refused === true ? { refused: true } : {}) }
+  return { at: raw.at, ok: raw.ok === true, branch: s(raw.branch), base: s(raw.base), url: s(raw.url), created: raw.created === true, why: s(raw.why), ...(raw.refused === true ? { refused: true } : {}), ...(s(raw.sectionError) ? { sectionError: s(raw.sectionError) } : {}) }
 }
 
 /** The integration tip's last merge report, kept past its phase (`tipGate`) — and whether a sweep is out since. */
@@ -816,6 +1000,14 @@ export interface TipGate {
   summary: string
   /** Red: the suites or checks that failed — what a 'failed' sweep after the fix runs again. */
   failed: string[]
+  /**
+   * PRs landed on the branch under a light or failed-suites check, or none, and
+   * no full sweep has run since. The branch's debt, not this tip's: it stands when the
+   * tip moves outside a sweep (a sync, a commit or merge by hand) and from run
+   * to run, until a full sweep runs — what the next run reads once the one that
+   * landed them, and its `ungated`, is gone.
+   */
+  owed: boolean
   at: string
   /**
    * When a merge sweep went out that has not reported back ('' = none): it may
@@ -841,17 +1033,25 @@ export function coerceTipGate(raw: any): TipGate | null {
   const status = raw.status === 'green' || raw.status === 'red' || raw.status === 'skipped' ? raw.status : 'none'
   const out = str(raw.sweepOut)
   const level = out && (raw.sweepOutLevel === 'light' || raw.sweepOutLevel === 'full' || raw.sweepOutLevel === 'failed') ? raw.sweepOutLevel : ''
-  return { tip: str(raw.tip), status, scope: coerceSweepLevel(raw.scope), summary: str(raw.summary), failed: strs(raw.failed), at: raw.at, sweepOut: out, sweepOutTip: out ? str(raw.sweepOutTip) : '', sweepOutLevel: level }
+  const scope = coerceSweepLevel(raw.scope)
+  // Stored before the debt was: a check narrower than full left one.
+  const owed = typeof raw.owed === 'boolean' ? raw.owed : scope !== 'full'
+  return { tip: str(raw.tip), status, scope, summary: str(raw.summary), failed: strs(raw.failed), owed, at: raw.at, sweepOut: out, sweepOutTip: out ? str(raw.sweepOutTip) : '', sweepOutLevel: level }
 }
 
 /**
  * A merge sweep went out at `at`, from the integration tip `tip` ('' = it
  * could not be read), asked to check at `level`: the tip's gate stands as it
- * was, marked unchecked until the sweep reports.
+ * was, marked unchecked until the sweep reports. One that never reported and
+ * moved the tip is forgotten here, but not what it landed: that is owed.
  */
 export function sweepOutGate(prev: TipGate | null, at: string, tip = '', level: SweepLevel | '' = ''): TipGate {
-  return { ...(prev ?? { tip: '', status: 'none', scope: 'full', summary: '', failed: [], at }), sweepOut: at, sweepOutTip: tip, sweepOutLevel: level }
+  const owed = !!prev?.owed || (!!prev?.sweepOut && !sweepOutUnmoved(prev, tip))
+  return { ...(prev ?? { tip: '', status: 'none', scope: 'full', summary: '', failed: [], at }), owed, sweepOut: at, sweepOutTip: tip, sweepOutLevel: level }
 }
+
+/** The sweep out is still on the tip it went out from: it has moved nothing. Unread, either way, is not known to be. */
+const sweepOutUnmoved = (gate: TipGate, tip: string | null) => !!gate.sweepOutTip && !!tip && gate.sweepOutTip === tip
 
 /** No sweep out: what a report leaves on the tip's gate. */
 const SWEEP_IN = { sweepOut: '', sweepOutTip: '', sweepOutLevel: '' } as const
@@ -861,12 +1061,20 @@ const SWEEP_IN = { sweepOut: '', sweepOutTip: '', sweepOutLevel: '' } as const
  * made on. A sweep that ran no check (skipped, or none) on a tip already seen
  * green leaves it green — nothing landed since for it to check — and a green
  * narrower check on a tip a full sweep already passed leaves that full pass.
+ * `level` is what the sweep was asked to run, and settles what the branch owes
+ * (`owed`): a narrower one leaves it owing the full gate, a full one that ran
+ * (green or red) clears that, and a full one that could not run leaves it as it
+ * was, or owing when it moved the tip — what it landed had no gate at all. A
+ * codebase capped at light checks owes none: its readers say so (tipOwesGate,
+ * shipBlocker), not this.
  */
-export function tipGateAfter(prev: TipGate | null, report: AutoMergeReport, tip: string | null, at: string): TipGate {
+export function tipGateAfter(prev: TipGate | null, report: AutoMergeReport, tip: string | null, at: string, level: SweepLevel): TipGate {
   const v = report.verify
-  const next: TipGate = { tip: tip ?? '', status: v?.status ?? 'none', scope: v?.scope ?? 'full', summary: v?.summary ?? '', failed: v?.failed ?? [], at, ...SWEEP_IN }
+  const unchecked = !v || v.status === 'skipped'
+  const landed = !!prev?.sweepOutTip && !!tip && prev.sweepOutTip !== tip
+  const owed = level !== 'full' || (unchecked && (!!prev?.owed || landed))
+  const next: TipGate = { tip: tip ?? '', status: v?.status ?? 'none', scope: v?.scope ?? 'full', summary: v?.summary ?? '', failed: v?.failed ?? [], owed, at, ...SWEEP_IN }
   const sameTip = !!next.tip && prev?.tip === next.tip && prev.status === 'green'
-  const unchecked = next.status === 'skipped' || next.status === 'none'
   const narrower = next.status === 'green' && next.scope !== 'full' && prev?.scope === 'full'
   return sameTip && (unchecked || narrower) ? { ...prev!, ...SWEEP_IN } : next
 }
@@ -878,20 +1086,22 @@ export function tipGateAfter(prev: TipGate | null, report: AutoMergeReport, tip:
  * light or failed-suites check only — so the roll-up PR would carry a tip
  * nobody saw pass the whole gate. null = push. A sweep that never reported
  * holds only a tip it may have moved: on the tip it went out from, the report
- * before it is read as usual (`sweepOutTip`). No sweep ever, or a report
- * made on another commit (the tip moved since by hand, or a sync), holds
- * nothing: there is no report of this tip's to be red.
+ * before it is read as usual (`sweepOutTip`). No sweep ever holds nothing. A
+ * report made on another commit (the tip moved since by hand, or a sync) says
+ * nothing of this tip, so it holds only for the full gate the branch still
+ * owes (`owed`): the PRs landed under a light check are in the moved tip too.
  */
 export function shipBlocker(gate: TipGate | null, tip: string | null, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): string | null {
   if (!gate) return null
   // A sweep still on the tip it went out from moved nothing: the report above stands for that tip.
-  const unmoved = !!gate.sweepOutTip && !!tip && gate.sweepOutTip === tip
-  if (gate.sweepOut && !unmoved) {
+  if (gate.sweepOut && !sweepOutUnmoved(gate, tip)) {
     return `a merge sweep went out at ${gate.sweepOut} and never reported its tip check, and the tip has moved since — the next merge sweep's report clears this, or the Pull requests tab pushes it anyway`
   }
   // A codebase capped at light checks has no fuller gate: green on any check it ran is its gate.
   if (gate.status === 'green' && (gate.scope === 'full' || ceiling === 'light')) return null
-  if (gate.tip && tip && gate.tip !== tip) return null
+  if (gate.tip && tip && gate.tip !== tip) {
+    return gate.owed && ceiling !== 'light' ? 'the integration branch holds PRs merged with no full gate run on it since (the tip has moved since its last merge check)' : null
+  }
   const said = gate.summary ? ` (${gate.summary})` : ''
   const what =
     gate.status === 'green'
@@ -930,7 +1140,7 @@ export interface SessionPulse {
   turnOver: boolean
 }
 
-/** The sweep's one run of the codebase's full gate on the merged integration tip. */
+/** The sweep's one check of the merged integration tip, at its level (`scope`): the codebase's full gate, or less. */
 export interface TipVerify {
   /** 'skipped' = it could not be run (no gate the sweep could find, nothing merged). */
   status: 'green' | 'red' | 'skipped'
@@ -1006,7 +1216,7 @@ export const AGENT_GONE_MS = 60_000
 export const FIX_SESSIONS_MAX = 3
 /** A slice report or outcome report silent this long after its dispatch → the loop pauses (phaseStall). The slowest seen took 3 minutes; a dead one is retried long before this (jobStep). */
 export const JOB_STALL_MS = 10 * 60_000
-/** A merge sweep silent this long → the loop pauses: longer than the other jobs, since it ends with the codebase's full gate on the tip. */
+/** A merge sweep silent this long → the loop pauses: longer than the other jobs, since it can end with the codebase's full gate on the tip. */
 export const MERGE_STALL_MS = 90 * 60_000
 /** A review with no verdict this long after it was asked for → the loop pauses (phaseStall). */
 export const REVIEW_STALL_MS = 90 * 60_000
@@ -1099,7 +1309,14 @@ export function newAutoLoop(at: string, prev?: AutoLoop | null): AutoLoop {
     runStartedAt: prev?.enabled && prev.runStartedAt ? prev.runStartedAt : at,
     strays: prev?.enabled ? prev.strays : [],
     strayRound: false,
-    // Carried step to step like lastSliceDoc (not one of stepFields), never run to run.
+    // The plan run's: carried step to step (advancePlan spreads the state) and by its resume point, never past the plan's end. (A plain loop's `takenUp` is that loop's.)
+    aside: {},
+    takenUp: [],
+    takenIn: {},
+    // The run's, like `strays`: carried while it is on.
+    afterPlan: prev?.enabled ? prev.afterPlan : null,
+    landing: false,
+    // Carried step to step like lastSliceDoc (not one of stepFields), never run to run: that the gate is owed at all is the branch's (tipGate.owed).
     ungated: [],
     reviewRequestedAt: '',
     reviewKey: null,
@@ -1206,6 +1423,22 @@ export function coerceHitlWait(raw: any): HitlWait | null {
 function coercePlanLog(raw: unknown): PlanStepRecord[] {
   return Array.isArray(raw) ? raw.filter((r: any) => r && typeof r === 'object' && typeof r.stepId === 'string') : []
 }
+/**
+ * What a run plan set aside: ticket key → what it waited behind when it was
+ * set aside (setAsideOf): the HITL tickets that held it, or, with their answer
+ * in, the AFK tickets set aside before it ([] for a HITL ticket itself). Only
+ * tickets still open, or finished with a PR still to land — the run drops the
+ * rest as it goes (`settled`).
+ */
+export type AsideRecord = Record<string, string[]>
+
+/** What a run plan's steps took in: ticket key → the step's tickets it was taken in for (outsideBlockers). */
+export type TakenInRecord = Record<string, string[]>
+
+/** `aside` off disk: ticketKey → the keys it waited behind. (`takenIn` has the same shape.) */
+export function coerceAside(raw: unknown): AsideRecord {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, strs(v)])) : {}
+}
 function coerceCheckpoints(raw: unknown): Record<string, string> {
   return raw && typeof raw === 'object' ? Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string')) : {}
 }
@@ -1220,6 +1453,8 @@ export function coercePlanResume(raw: any): PlanResume | null {
     checkpoints: coerceCheckpoints(raw.checkpoints),
     lastSliceDoc: str(raw.lastSliceDoc),
     ungated: strs(raw.ungated),
+    aside: coerceAside(raw.aside),
+    takenIn: coerceAside(raw.takenIn),
     stoppedAt: str(raw.stoppedAt),
   }
 }
@@ -1294,6 +1529,12 @@ export function coerceAutoLoop(raw: any): AutoLoop | null {
     runStartedAt: str(raw.runStartedAt) || str(raw.loopStartedAt) || base.runStartedAt,
     strays: strs(raw.strays),
     strayRound: raw.strayRound === true,
+    aside: coerceAside(raw.aside),
+    takenUp: strs(raw.takenUp),
+    takenIn: coerceAside(raw.takenIn),
+    // A plan's final review stored before this field: still a plan's run.
+    afterPlan: raw.afterPlan && typeof raw.afterPlan === 'object' ? coerceAside(raw.afterPlan) : raw.final?.after === 'plan' ? {} : null,
+    landing: raw.landing === true,
     ungated: strs(raw.ungated),
     reviewRequestedAt: str(raw.reviewRequestedAt),
     reviewKey: str(raw.reviewKey) || null,
@@ -1401,26 +1642,48 @@ export function coerceTipVerify(raw: any): TipVerify | null {
 
 /**
  * How much the sweep now out (or about to go out) checks on the merged tip.
- * Only a run plan's sweeps can be narrower than full: a merge step at its
- * level (mergeVerifyOf — the floor pins the merge a review reads light), and
- * a merge of a red tip's fix tickets runs only the failed suites plus check
- * while a full sweep is still to come in the plan (fullSweepAhead) — a merge
- * step's or a review step's alike. A review step's merge of its own findings,
- * the gate sweep on a reviewed tip, and the plain loop's sweeps are always
- * full. A run asked to stop after this step ends — and
- * pushes — on this tip, so its sweep is full too.
+ * Narrower than full only where a full sweep still covers the tip before the
+ * run ships.
+ *
+ * The plain loop: its own merge is light — its review comes next, and that
+ * review's fix merge is full, or, with nothing to merge, the loop's end runs a
+ * gate sweep (loopOwesGate). A stop asked for (a one-loop run is one) changes
+ * nothing there: the loop still ends past its review, on that full sweep. Its
+ * fix merges are always full, held same-file tickets or not.
+ *
+ * A run plan or a final review, whose end runs an owed gate (fullSweepAhead;
+ * asked to stop, in a gate sweep, or past its last one, it is full): a red
+ * tip's fix tickets run only the failed suites plus check; the architectural
+ * pass's fix merge (the regular review follows), a strays round at the plan's
+ * end, and a round that leaves held fixes for another (`tickets`, the
+ * project's: fixesLeft) are light; a merge step runs at its level
+ * (mergeVerifyOf); a review's last fix merge is full.
  */
-export function sweepVerify(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested' | 'phase' | 'tipRound' | 'tipGate' | 'gateSweep'>, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): SweepLevel {
-  if (ceiling === 'light') return lightSweepLevel(state)
-  if (!state.plan || state.stopRequested || state.gateSweep) return 'full'
-  // Only a round of a red tip's fixes, and only with the suites that failed
-  // named: a review's own fixes (held same-file ones included) and strays
-  // merge full, whatever tip rounds the step went through before them.
-  const redNamed = state.tipGate?.status === 'red' && state.tipGate.failed.length > 0
-  if (state.phase !== 'merging' && isMergePhase(state.phase) && state.tipRound && redNamed) {
-    return fullSweepAhead(state.plan, state.cursor) ? 'failed' : 'full'
-  }
-  return mergeVerifyOf(state.plan, state.cursor)
+export function sweepVerify(
+  state: Pick<AutoLoop, 'plan' | 'final' | 'cursor' | 'stopRequested' | 'phase' | 'tipRound' | 'tipGate' | 'gateSweep' | 'endSweep' | 'strayRound' | 'fixTickets' | 'dispatched'> & Partial<Pick<AutoLoop, 'landing'>>,
+  world: { tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl'>> } & Pick<AutoWorld, 'verifyCeiling'>,
+): SweepLevel {
+  if (world.verifyCeiling === 'light') return lightSweepLevel(state)
+  if (!state.plan && !state.final) return state.phase === 'merging' ? 'light' : 'full'
+  // The merge that lands a taken-in ticket inside an implement step is light, a stop asked for or not: the step goes on
+  // after it, and its PRs stay owed the gate (`ungated`) until the step's own merge, or the run's end, has run it.
+  if (state.landing && state.phase === 'merging') return 'light'
+  if (!fullSweepAhead(state)) return 'full'
+  if (mergesNamedRedFixes(state)) return 'failed'
+  // …and so is the merge of a red tip's fixes that sweep left (no suites named), inside the same step.
+  if (state.phase === 'arch-merging' || state.strayRound || state.landing) return 'light'
+  if (state.phase === 'merging-fixes' && fixesLeft(state, world).length) return 'light'
+  return state.plan ? mergeVerifyOf(state.plan, state.cursor) : 'full'
+}
+
+/**
+ * Whether the merge lands a round of a red tip's fixes and nothing else, with
+ * the suites that failed named — what a 'failed' sweep needs. A review's own
+ * fixes (held same-file ones included) and strays are none, whatever tip
+ * rounds the step went through before them.
+ */
+function mergesNamedRedFixes(state: Pick<AutoLoop, 'phase' | 'tipRound' | 'tipGate'>): boolean {
+  return state.phase !== 'merging' && isMergePhase(state.phase) && state.tipRound && state.tipGate?.status === 'red' && state.tipGate.failed.length > 0
 }
 
 /**
@@ -1430,33 +1693,52 @@ export function sweepVerify(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopReque
  * check those fixes must pass.
  */
 function lightSweepLevel(state: Pick<AutoLoop, 'phase' | 'tipRound' | 'tipGate'>): SweepLevel {
-  const redNamed = state.tipGate?.status === 'red' && state.tipGate.failed.length > 0
-  return state.phase !== 'merging' && isMergePhase(state.phase) && state.tipRound && redNamed ? 'failed' : 'light'
+  return mergesNamedRedFixes(state) ? 'failed' : 'light'
 }
 
 /**
- * Whether a full sweep is still to come in the plan after the step at
- * `cursor`: a later merge step (the plan's last merge is full, or is read by
- * a review), or a later review (its fix merge is full, and when it files none
- * the reviewed tip gets a gate sweep — owesGateSweep).
+ * Whether a full sweep still comes after the one going out now, so this one
+ * may defer the gate. The run's end is that sweep for every run plan and
+ * final review, wherever the cursor is: PRs still owed the gate there
+ * (`ungated`) go into the final review's fix merge, or get one gate sweep
+ * before the push (owesGateSweep, loopOwesGate). Not when the run was asked to
+ * stop (it may end on this tip, so each of its sweeps is full), when this is the gate sweep itself, or once the
+ * run's last one has gone out (`endSweep`: it never goes out twice).
  */
-export function fullSweepAhead(plan: RunPlan, cursor: number): boolean {
-  return plan.steps.slice(cursor + 1).some((s) => s.kind === 'merge' || s.kind === 'review')
+export function fullSweepAhead(state: Pick<AutoLoop, 'plan' | 'final' | 'stopRequested' | 'gateSweep' | 'endSweep'>): boolean {
+  return (!!state.plan || !!state.final) && !state.stopRequested && !state.gateSweep && !state.endSweep
+}
+
+/** What the owed-gate rules read of the world: the tip as it is, and the codebase's cap. */
+type GateWorld = Pick<Partial<AutoWorld>, 'tip' | 'verifyCeiling'>
+
+/**
+ * Whether the integration tip is still owed the full gate: PRs landed under a
+ * light or failed-suites check with no full sweep since — the run's own
+ * (`ungated`), or an earlier run's (`tipGate.owed`). The second is what a run
+ * turned off after its light merge leaves the next one, wherever the tip has
+ * moved meanwhile: `ungated` is the run's, the tip's gate is the branch's, and
+ * shipBlocker refuses the push for it. Never a tip a full sweep already passed, nor
+ * in a codebase capped at light checks, which has no fuller gate to owe.
+ */
+function tipOwesGate(state: Pick<AutoLoop, 'ungated' | 'tipGate'>, { tip, verifyCeiling }: GateWorld): boolean {
+  if (verifyCeiling === 'light') return false
+  const gate = state.tipGate
+  const passed = !!tip && gate?.tip === tip && gate.status === 'green' && gate.scope === 'full'
+  return !passed && (state.ungated.length > 0 || !!gate?.owed)
 }
 
 /**
  * Does the tip owe the full gate before the step at the cursor ends? Yes when
- * PRs landed under a light or failed-suites check with no full sweep since
- * (`ungated`) and nothing later will run it before the run ships: no merge
+ * it is owed one (tipOwesGate) and nothing later will run it before the run ships: no merge
  * step follows, or the run was asked to stop after this step. Read where a
  * review step ends with nothing to merge (no fix tickets, only HITL ones, or
  * fixes that closed with no PR), where a stopping run's merge step ends, and
  * between steps where the run ends — a stop, or past the last step (planIdleStep).
  * Never once the run's end-of-run gate sweep has gone out (`endSweep`).
  */
-export function owesGateSweep(state: Pick<AutoLoop, 'plan' | 'cursor' | 'ungated' | 'stopRequested' | 'endSweep'>, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): boolean {
-  // A codebase capped at light checks has no fuller gate to owe.
-  if (ceiling === 'light' || !state.plan || !state.ungated.length || state.endSweep) return false
+export function owesGateSweep(state: Pick<AutoLoop, 'plan' | 'cursor' | 'ungated' | 'tipGate' | 'stopRequested' | 'endSweep'>, world: GateWorld = {}): boolean {
+  if (!state.plan || state.endSweep || !tipOwesGate(state, world)) return false
   return state.stopRequested || !state.plan.steps.slice(state.cursor + 1).some((s) => s.kind === 'merge')
 }
 
@@ -1467,7 +1749,7 @@ export function owesGateSweep(state: Pick<AutoLoop, 'plan' | 'cursor' | 'ungated
  * fixes' merge runs the full gate anyway — a gate sweep before it would be a
  * second full sweep for nothing (TICK-1331). So the gate is carried into the
  * final review (enterFinalReview keeps `ungated`), which runs it once at its
- * end when it merged nothing that ran it (finalOwesGate); with no final review,
+ * end when it merged nothing that ran it (loopOwesGate); with no final review,
  * the end-of-run gate sweep runs it between steps as before (planIdleStep).
  */
 export function gateWaitsForRunEnd(state: Pick<AutoLoop, 'plan' | 'cursor' | 'stopRequested'>): boolean {
@@ -1475,14 +1757,16 @@ export function gateWaitsForRunEnd(state: Pick<AutoLoop, 'plan' | 'cursor' | 'st
 }
 
 /**
- * A final review carrying a plan's owed gate is ending with PRs that never
- * had a full sweep: none of its merges ran one (it filed nothing, its fixes
- * left nothing to merge, or the sweep could not run). One gate sweep goes out
- * before its outcome report and push — once (`endSweep`) — so shipBlocker
- * reads a green full sweep, not the plan's light one.
+ * A plain loop or a final review is ending on a tip still owed the full gate
+ * (tipOwesGate): the loop's own light merge's PRs, a plan's the final review
+ * carried, the architectural fixes', or an earlier run's. No later merge ran one (the review filed nothing,
+ * its fixes left nothing to merge, or the sweep could not run). One gate sweep
+ * goes out before the loop ends, or before the final review's outcome report
+ * and push — once (`endSweep`) — so shipBlocker reads a green full sweep, not
+ * a light one. (A run plan's own steps: owesGateSweep.)
  */
-export function finalOwesGate(state: Pick<AutoLoop, 'final' | 'ungated' | 'endSweep'>, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT): boolean {
-  return ceiling !== 'light' && !!state.final && state.ungated.length > 0 && !state.endSweep
+export function loopOwesGate(state: Pick<AutoLoop, 'plan' | 'ungated' | 'tipGate' | 'endSweep'>, world: GateWorld = {}): boolean {
+  return !state.plan && !state.endSweep && tipOwesGate(state, world)
 }
 
 /**
@@ -1508,15 +1792,25 @@ export interface AutoWorldTicket {
   status: 'todo' | 'in_progress' | 'done' | 'merged'
   /** ticketIsFrontier — todo, unclaimed, unblocked, ours. */
   frontier: boolean
+  /** Every open ticket it waits behind, by key: its blockers and theirs, of any project — what the HITL rule reads (hitlHoldsRun). */
+  blockers: readonly string[]
+  /** What it is directly blocked by in this project, finished tickets too: an answered HITL one's PR lands before it starts. Left out = none. */
+  blockedBy?: readonly string[]
   hitl: boolean
   /** Assigned — an agent claimed it. */
   claimed: boolean
   /** Paused by hand — a Figure-out queue starts it only once the label comes off (left out = not paused). */
   paused?: boolean
+  /** An agent's ticket, `hitl` only because it is paused by hand: AFK work still to do, so the jButton's loop doesn't end past it. */
+  pausedAfk?: boolean
   /** When it was filed — a ticket filed since the run started may be a stray (strayTickets). Left out = never one. */
   createdAt?: string
+  /** When it was finished, null while it is open — a HITL ticket answered after a ticket it blocks was filed held that one (answeredHolders). Left out = not known. */
+  completedAt?: string | null
   /** A review finding's file (`finding.file`) — fix tickets on one file run one after another (fileHolds). Left out = none. */
   file?: string
+  /** The other files its fix changes (`finding.otherFiles`): any path two fix tickets share holds the later one. */
+  otherFiles?: string[]
 }
 
 export interface AutoWorldPr {
@@ -1583,7 +1877,8 @@ export interface AutoWorld {
 export type AutoAgentSeen = 'working' | 'stopped' | 'gone'
 
 export type AutoStep =
-  | { kind: 'wait'; pending: string[]; note?: string }
+  /** `clearsPause`: the run was paused on the human, who has nothing left to do for it — the pause comes off, and the run waits on. */
+  | { kind: 'wait'; pending: string[]; note?: string; clearsPause?: true }
   | { kind: 'pause'; reason: AutoPauseReason; detail: string }
   | { kind: 'complete' }
   | { kind: 'turnOff' }
@@ -1599,21 +1894,28 @@ export type AutoStep =
    * tickets, or a stopping run's merge step after a narrower sweep — and its
    * tip owes the full gate (owesGateSweep): one sweep with nothing to merge
    * runs it. `end`: the run
-   * is ending between steps (a stop, or past its last step) — the sweep is its
-   * end-of-run one (endSweep).
+   * is ending between steps (a stop, or past its last step), or a plain loop
+   * or final review is ending (loopOwesGate) — the sweep is its last (endSweep).
    */
   | { kind: 'gateSweep'; end?: true }
   /** The end-of-run gate sweep is over (and any red tip it found fixed): back between steps, cursor unmoved, where the run ends. */
   | { kind: 'gateSwept' }
-  /** `tip`: these are (or include) a red tip's fix tickets — the round counts against TIP_FIX_ROUNDS_MAX. */
-  | { kind: 'enterFix'; tickets: string[]; tip?: boolean }
-  /** AFK tickets filed into the project during the run, outside its lists (strayTickets): one more fixing round over them (pickUpStrays). */
-  | { kind: 'pickUpStrays'; tickets: string[] }
+  /**
+   * `tip`: these are (or include) a red tip's fix tickets — the round counts
+   * against TIP_FIX_ROUNDS_MAX. `withHeld`: held same-file fixes go out in the
+   * same round, so its merge lands more than the tip's fixes (`tipRound`).
+   */
+  | { kind: 'enterFix'; tickets: string[]; tip?: boolean; withHeld?: boolean }
+  /**
+   * AFK tickets filed into the project during the run, outside its lists (strayTickets): one more fixing round over them
+   * (pickUpStrays). `landing`: finished tickets whose PRs the round's merge lands, for the strays that wait for them (straysToLand).
+   */
+  | { kind: 'pickUpStrays'; tickets: string[]; landing?: string[] }
   | { kind: 'finishLoop' }
   /** A finished build: review the whole branch (base…tip) before the run ends. `report`: the outcome report follows it. */
   | { kind: 'enterFinalReview'; base: string; report: boolean }
-  /** The final review is over — its fixes merged, or nothing to fix: on to the outcome report, or the run's end. */
-  | { kind: 'finishFinalReview'; tip: string; then: ReturnType<typeof afterFinalReview> }
+  /** The final review is over — its fixes merged, or nothing to fix: on to the outcome report, the run's end, or (`loop`) the AFK work a HITL ticket holds, or held until its answer came (heldAtEnd). */
+  | { kind: 'finishFinalReview'; tip: string; then: AfterFinalReview }
   | { kind: 'enterReport' }
   | { kind: 'dispatchReport' }
   /** What the watchdog now knows of a ticket's session: `set` is written over its watch. */
@@ -1623,38 +1925,48 @@ export type AutoStep =
   /** Working, and silent for WORK_SILENT_MS: interrupt it and tell it to continue. */
   | { kind: 'unstick'; key: string; silentSince: string }
   | { kind: 'forceClose'; key: string; reason: string }
-  /** A fresh phase: make its orchestrator slots, one per share, and dispatch each. */
-  | { kind: 'dispatchOrchestrators'; shares: string[][] }
-  /** A replaced slot gets a fresh session with the same share. */
+  /** A fresh phase: make its orchestrator slots, one per share, and dispatch each — but the slots in `later`, whose tickets can't be claimed yet (dispatchOrchestrator, once one can). */
+  | { kind: 'dispatchOrchestrators'; shares: string[][]; later?: number[] }
+  /** A replaced slot gets a fresh session with the same share — or one made without a session gets its first. */
   | { kind: 'dispatchOrchestrator'; index: number }
   | { kind: 'watchOrchestrator'; index: number; stoppedSince: string }
   | { kind: 'nudgeOrchestrator'; index: number }
   | { kind: 'restartOrchestrator'; index: number; reason: string }
   /** The session a merge, review or report phase waits on was seen dead — or ('') alive again. */
   | { kind: 'watchJob'; deadSince: string }
+  /** Paused over a silent job whose report or verdict is in after all (jobLanded): the pause clears, and the next tick applies it. */
+  | { kind: 'resumeStalled' }
   /** It stayed dead with nothing reported: close its pane and dispatch it again (retryJob), once per phase. */
   | { kind: 'retryJob'; why: string }
   | { kind: 'enterPlanStep'; phase: 'implementing' | 'merging' | 'reviewing' | 'arch-reviewing' | 'gate'; tickets: string[]; prs: string[]; baseSha: string; tip: string }
-  | { kind: 'skipPlanStep'; reason: string; tip: string }
+  /** `aside`: the step is skipped because all it has left waits behind an open HITL ticket, or for a finished blocker's PR — those tickets are set aside (setAsideOf). */
+  | { kind: 'skipPlanStep'; reason: string; tip: string; aside?: AsideRecord }
+  /**
+   * Run plan, between steps: work no step still to come holds (or one too late for what it blocks) waits behind an open HITL ticket — recorded as set aside
+   * (heldWork), nothing else moves. `settled`: set-aside tickets that are finished with nothing left to land, dropped from the record.
+   */
+  | { kind: 'setAside'; tickets: AsideRecord; settled?: string[] }
+  /** The same once a run plan's steps are over, in any phase (heldAfterPlan): recorded in `afterPlan`, nothing else moves. */
+  | { kind: 'holdAfterPlan'; tickets: AsideRecord }
+  /** Run plan, past its last step: a round of its own over `tickets` — set-aside work its answer freed, or an answered ticket whose PR lands first (takeUp). */
+  | { kind: 'takeUp'; tickets: string[] }
+  /**
+   * Run plan, in an implement step: these open AFK tickets of the project, outside the step, block tickets of it — added to the step and
+   * run there (takeIn). ticket → the step's tickets that wait behind it.
+   */
+  | { kind: 'takeIn'; tickets: TakenInRecord }
+  /** Run plan, in an implement step with nothing in flight: a merge sweep lands the PRs of finished taken-in tickets (light), before the tickets they block start. */
+  | { kind: 'landTakenIn'; prs: string[] }
+  /** That merge is over (and any red tip it found fixed): back to 'implementing' in the same step. */
+  | { kind: 'resumeStep' }
   /** Run plan: write the slice report (from…tip) before the implement step at the cursor. */
   | { kind: 'enterSlice'; from: string; tip: string }
   | { kind: 'dispatchSlice' }
   /** The slice report is in: checkpoint the tip it covered and go on to the step. */
   | { kind: 'sliceDone'; tip: string }
-  | { kind: 'nextPlanStep'; tip: string }
+  /** `aside`: the implement step ends with these tickets still open — each waits behind an open HITL ticket, and is set aside. */
+  | { kind: 'nextPlanStep'; tip: string; aside?: AsideRecord }
   | { kind: 'finishPlan'; report: boolean }
-
-const finished = (t: { status: string } | undefined) => !t || t.status === 'done' || t.status === 'merged'
-const landed = (p: AutoWorldPr | undefined) => !p || p.status === 'merged' || p.status === 'closed'
-const byKey = (a: string, b: string) => {
-  const n = (k: string) => Number(k.split('-').pop())
-  return n(a) - n(b) || a.localeCompare(b)
-}
-
-/** Finished: done or merged — a ticket that no longer exists counts as finished. */
-export { finished as isTicketFinished }
-/** Ticket keys in key order, by number (TICK-9 before TICK-10). */
-export { byKey as byTicketKey }
 
 /**
  * The one decision a tick makes: given the loop's state and the world, what
@@ -1666,46 +1978,69 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // the human's own tickets re-checks itself below.
   // A queue run is one implementing phase with its own ending — and its own reading of a pause.
   if (state.queue) return QUEUE_POLICY[state.queue].step(state, world)
-  if (state.paused && state.paused.reason !== 'waiting-human') return { kind: 'wait', pending: [], note: state.paused.detail }
+  // …but the pause over a silent job clears itself once what it waited for is in after all.
+  const landedLate = jobLanded(state, world)
+  if (state.paused && state.paused.reason !== 'waiting-human') {
+    return state.paused.reason === 'phase-stalled' && landedLate ? { kind: 'resumeStalled' } : { kind: 'wait', pending: [], note: state.paused.detail }
+  }
   // A phase that is waiting on one session (sweep, review, report) runs it
   // again, once, when that session is dead…
-  const job = jobStep(state, world)
+  const job = landedLate ? null : jobStep(state, world)
   if (job) return job
   // …and pauses when it has heard nothing for too long, so a lost session costs minutes, not a night.
-  const stalled = phaseStall(state, world.now)
+  const stalled = landedLate ? null : phaseStall(state, world)
   if (stalled) return stalled
 
   const ticket = (k: string) => world.tickets.find((t) => t.key === k)
+  // A plan's steps are over: work a HITL ticket holds is the run's from the moment it is seen, whatever phase it is in.
+  const heldSince = heldAfterPlan(state, world)
+  if (Object.keys(heldSince).length) return { kind: 'holdAfterPlan', tickets: heldSince }
   // Where the loop would move on to its next phase, a run plan moves on to its next step.
   const plan = !!state.plan
   // …except after the end-of-run gate sweep or strays round, which belong to no step: back between steps, where the run ends.
-  const nextStep: AutoStep = state.endSweep || state.strayRound ? { kind: 'gateSwept' } : { kind: 'nextPlanStep', tip: world.tip ?? '' }
+  // …and the merge that lands a taken-in ticket inside an implement step: back into that step (resumeStep), or past it when it has nothing left (landedStep).
+  const nextStep: AutoStep = state.landing ? landedStep(state, world) : state.endSweep || state.strayRound ? { kind: 'gateSwept' } : { kind: 'nextPlanStep', tip: world.tip ?? '' }
   // AFK work filed into the project while the run went on, held by none of its lists (a fix session's follow-up): fixed before the round, loop or run ends.
-  const strays = strayTickets(state, world)
+  const strays = strayStep(state, world)
   // Where a loop would end and the next begin, the final review ends — and the run with it. Strays first.
   // Strays picked up after the outcome report was in: their merge is the run's last word, and it ends (and ships) there.
-  // A final review that carries a plan's owed gate and merged nothing that ran it: its one gate sweep first (finalOwesGate).
-  const endLoop: AutoStep = strays.length
-    ? { kind: 'pickUpStrays', tickets: strays }
-    : state.final
-      ? finalOwesGate(state, world.verifyCeiling)
-        ? { kind: 'gateSweep', end: true }
-        : { kind: 'finishFinalReview', tip: world.tip ?? '', then: afterFinalReview(state.final) }
-      : state.reportedAt
-        ? { kind: 'complete' }
-        : { kind: 'finishLoop' }
+  // The tip never had the full gate — only light sweeps landed on it: one gate sweep first (loopOwesGate).
+  // A session of that last stretch may have filed AFK work behind a HITL ticket, answered since or not: the run isn't over, 'idle' waits on it.
+  const held = heldAtEnd(state, world)
+  const endLoop: AutoStep = strays
+    ? strays
+    : loopOwesGate(state, world)
+      ? { kind: 'gateSweep', end: true }
+      : state.final
+        ? { kind: 'finishFinalReview', tip: world.tip ?? '', then: held ? 'loop' : afterFinalReview(state.final) }
+        : state.reportedAt && !held
+          ? { kind: 'complete' }
+          : { kind: 'finishLoop' }
 
   switch (state.phase) {
     case 'idle': {
       if (plan) return planIdleStep(state, world)
+      const open = world.tickets.filter((t) => !finished(t))
+      // A HITL ticket was answered with code: its PR lands, as a loop of its
+      // own, before the work that waited behind it starts (answeredWithCode).
+      // So does the PR of a ticket one had held after a plan, finished by hand (lastStretch does the same).
+      const byHand = Object.keys(state.afterPlan ?? {}).filter((k) => prOwed(world, k))
+      const answered = state.once || state.stopRequested || world.reviewProject ? [] : [...new Set([...answeredWithCode(world), ...byHand])].sort(byKey)
+      if (answered.length && world.tip) return { kind: 'startLoop', tickets: answered, baseSha: world.tip }
       // No open ticket left: the project is finished — write its outcome
       // report, whether or not a stop was asked for (an empty project has
-      // nothing to report).
-      const open = world.tickets.filter((t) => !finished(t))
+      // nothing to report). Only the human's tickets left, with no AFK ticket
+      // behind them: they hold nothing, so the run ends the same way — without
+      // the report, which is written once every ticket is finished.
       // …once the build as a whole has been reviewed (finalReviewStep).
-      if (!open.length) return finalReviewStep(state, world) ?? (world.tickets.length && !world.reviewProject ? { kind: 'enterReport' } : { kind: 'complete' })
-      // Between loops: nothing is in flight, so a stop takes effect now.
-      if (state.stopRequested) return { kind: 'turnOff' }
+      // …and a tip an earlier run left with only a light check has had its full gate (a review project never pushes).
+      const owed: AutoStep | null = !world.reviewProject && loopOwesGate(state, world) ? { kind: 'gateSweep', end: true } : null
+      const over: AutoStep = state.afterPlan ? { kind: 'finishPlan', report: false } : { kind: 'complete' }
+      if (!open.length || finalReviewDue(state, world)) {
+        return finalReviewStep(state, world) ?? owed ?? (world.tickets.length && !open.length && !world.reviewProject ? { kind: 'enterReport' } : over)
+      }
+      // Between loops: nothing is in flight, so a stop takes effect now — on a tip that has had its full gate, as a plan's does (planIdleStep).
+      if (state.stopRequested) return owed ?? { kind: 'turnOff' }
       if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
       const picked = (t: AutoWorldTicket) => !state.only.length || state.only.includes(t.key)
       const afk = world.tickets.filter((t) => t.frontier && !t.hitl && picked(t)).map((t) => t.key).sort(byKey)
@@ -1713,34 +2048,26 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // A review project's remaining tickets are findings nobody is asked to
       // work: with nothing left for an agent, the run is over.
       if (world.reviewProject) return { kind: 'complete' }
-      if (state.paused?.reason === 'waiting-human') return { kind: 'wait', pending: open.map((t) => t.key), note: state.paused.detail }
-      if (state.only.length) {
-        return {
-          kind: 'pause',
-          reason: 'waiting-human',
-          detail: `none of the picked tickets (${state.only.join(', ')}) is on the AFK frontier any more — turn auto off and pick again`,
-        }
-      }
-      const hitl = open.filter((t) => t.frontier && t.hitl).map((t) => t.key)
-      return {
-        kind: 'pause',
-        reason: 'waiting-human',
-        detail: hitl.length
-          ? `only HITL tickets are on the frontier (${hitl.join(', ')}) — work them and the loop carries on`
-          : `no AFK ticket is on the frontier — ${open.length} open ticket${open.length === 1 ? '' : 's'} are claimed or blocked`,
-      }
+      // Nothing to wait for, after a run plan: no HITL ticket held what is left — the plan left it out, or it waits behind one the plan left out. The run ends past it, as the plan would have.
+      const waitsFor = open.filter((t) => holdsLoop(state, t))
+      if (!waitsFor.length) return owed ?? over
+      const detail = idleWaitDetail(state, world, waitsFor)
+      // The pause re-checks itself; it is written again only when what it waits on changed (the first of two HITL tickets answered).
+      if (state.paused?.reason === 'waiting-human' && state.paused.detail === detail) return { kind: 'wait', pending: open.map((t) => t.key), note: detail }
+      return { kind: 'pause', reason: 'waiting-human', detail }
     }
 
     case 'implementing':
     case 'fixing':
     case 'arch-fixing': {
       const keys = phaseTickets(state)
-      const pending = keys.filter((k) => !finished(ticket(k)))
-      // A fix ticket on the same file as an earlier one waits for that one to
+      // …less one the step took in for a HITL ticket alone and can no longer bring to its end (letGo): it holds nothing.
+      const pending = keys.filter((k) => !finished(ticket(k)) && !(plan && state.phase === 'implementing' && letGo(state, k, world.tickets)))
+      // A fix ticket that shares a file with an earlier one waits for that one to
       // merge: this round neither runs nor waits on it, and the merge sweep
       // sends it out in the next (fileHolds).
       const holds = fileHolds(state, world)
-      // A run plan's HITL tickets are the human's: waited on, never dispatched.
+      // HITL tickets are the human's: never dispatched, and waited on only while they hold the run (waitedOn).
       const afk = pending.filter((k) => !ticket(k)?.hitl && !holds.has(k))
       // Who runs what: the orchestrators' tickets, and everyone else's own agent — side by side.
       const orch = orchestratedKeys(state, afk)
@@ -1748,10 +2075,49 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // A run plan's ticket goes out once it's on the frontier — one still
       // blocked, or claimed by hand, waits its turn — and only while the
       // step has a session free for it (the plain loop runs them all at once).
-      const { ready: toDispatch, queued } = soloQueue(state, world, solo)
+      // …nor one whose finished blocker still has a PR to land: its branch would be cut without that code (unlandedInStep).
+      const unlanded = afk.filter((k) => !state.dispatched[k] && unlandedInStep(state, world, k).length)
+      const { ready: toDispatch, queued } = soloQueue(state, world, solo.filter((k) => !unlanded.includes(k)))
       if (toDispatch.length) return { kind: 'dispatchTickets', keys: toDispatch }
-      if (orch.length) {
-        const step = orchestratorStep(state, world, orch)
+      // A run plan's step whose ticket waits behind an open AFK ticket of the
+      // project outside the step takes that ticket in and runs it — a chain
+      // whole (outsideBlockers). Behind a ticket the run can't start it pauses
+      // instead, below, once nothing of the step can move.
+      const inStep = plan && state.phase === 'implementing'
+      // For its HITL tickets too: no other step would run what they wait behind.
+      const outside = inStep ? outsideBlockers(state, world, pending) : NO_OUTSIDE
+      if (Object.keys(outside.take).length) return { kind: 'takeIn', tickets: outside.take }
+      // Busy: an AFK ticket of the step in work — a session of the run's out, or in progress by hand — or able to start:
+      // on the frontier with nothing to land first (an own agent queued for a session, an orchestrator's nobody has claimed yet).
+      const busy = pending.some((k) => {
+        const t = ticket(k)
+        return !!t && !t.hitl && (!!state.dispatched[k] || t.status === 'in_progress' || (t.frontier && !t.paused && !unlanded.includes(k)))
+      })
+      // A taken-in ticket is finished and its PR open: it lands here, inside the
+      // step, before the ticket it blocks starts — once the step is not busy,
+      // so no session is left unwatched, and no orchestrator mid-claim, while the sweep runs.
+      const toLand = inStep && !busy ? takenInToLand(state, world, unlanded) : []
+      if (toLand.length) return { kind: 'landTakenIn', prs: toLand }
+      // A run plan's step, all it still holds waiting behind an open HITL
+      // ticket (or being that ticket): those are set aside and the step ends —
+      // the later steps go on, and the run waits for the answer after its last
+      // one (setAsideOf). One ticket that can still start, or is in work, and it doesn't.
+      const human = waitedOn(pending, world.tickets)
+      // …and those the human can be asked for now: not before what the step took in for them has landed.
+      const asked = askedFor(state, pending, world.tickets)
+      const holding = state.phase === 'implementing' ? pending.filter((k) => !ticket(k)?.hitl || human.includes(k)) : afk
+      const aside = plan && state.phase === 'implementing' ? setAsideOf(state, world, holding) : {}
+      const allAside = holding.length > 0 && holding.every((k) => k in aside)
+      const stepEnd: AutoStep = allAside ? { kind: 'nextPlanStep', tip: world.tip ?? '', aside } : nextStep
+      // An orchestrator is started, watched and replaced only for tickets it may claim (claimVerdict refuses an unlanded one).
+      const claimable = orch.filter((k) => !unlanded.includes(k))
+      // …nor for one that waits behind an open HITL ticket (heldInStep).
+      const behindHuman = claimable.filter((k) => heldInStep(state, world, aside, k).length)
+      // …nor for one that waits behind a ticket the step took in, or one the run can't start (outsideBlockers).
+      const behindOutside = (k: string) => outside.held.some((h) => h.ticket === k) || !!ticket(k)?.blockers.some((b) => b in state.takenIn)
+      const startable = claimable.filter((k) => !behindHuman.includes(k) && !behindOutside(k))
+      if (startable.length && !allAside) {
+        const step = orchestratorStep(state, world, startable, orch)
         if (step) return step
       }
       const watched = watchStep(state, world, pending.filter((k) => !orch.includes(k)))
@@ -1759,30 +2125,39 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // A review's HITL finding (a decision for the human) never holds the
       // AFK fixes beside it: once those are done they merge and the run moves
       // on, and the decision stays open for the human — a plain loop then
-      // waits on it between loops, a plan at its next gate or its end. An
-      // implement step's HITL tickets are different: the human put them in
-      // the step, so the step waits.
-      const holding = state.phase === 'implementing' ? pending : afk
-      if (holding.length) {
-        const human = pending.filter((k) => ticket(k)?.hitl)
+      // waits on it between loops only when AFK work is blocked by it, as an
+      // implementing phase does on a HITL ticket of its own (waitedOn): one
+      // that holds nothing is left open, and the step ends without it.
+      if (holding.length && !allAside) {
+        // Nothing of the step can move, and a ticket of it waits behind one the
+        // run can't start: the run says so and stops there, rather than stand
+        // with no message (DOC-415, Decision 6). Not while the step waits on
+        // you for a HITL ticket of its own, which is said already and clears
+        // itself with the answer, nor while a ticket someone claimed by hand is theirs to finish.
+        const moving = busy || pending.some((k) => !ticket(k)?.hitl && !!ticket(k)?.claimed)
+        if (outside.held.length && !moving && !asked.length) return { kind: 'pause', reason: 'blocked-outside', detail: blockedOutsideDetail(outside.held).slice(0, PAUSE_DETAIL_MAX) }
         const held = solo.filter((k) => !state.dispatched[k] && !ticket(k)?.frontier && !queued.includes(k))
         const note = [
-          human.length ? `waiting on you for ${human.join(', ')} (HITL)` : '',
+          asked.length ? `waiting on you for ${asked.join(', ')} (HITL)` : '',
           queued.length ? `${queued.join(', ')} queued — ${queued.length === 1 ? 'starts' : 'start'} as a session frees` : '',
           held.length ? `${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} blocked or claimed — dispatched once free` : '',
+          ...unlanded.filter((k) => !held.includes(k)).map((k) => `${k} waits for the pull request of ${unlandedInStep(state, world, k).join(', ')} to land — ${k in aside || !inStep ? 'set aside when the step ends' : 'the run lands it once nothing else of the step is in work'}`),
+          ...behindHuman.map((k) => `${k} waits behind ${heldInStep(state, world, aside, k).join(', ')}${k in aside ? ' — set aside when the step ends' : ''}`),
           holds.size ? fileHoldNote(holds) : '',
         ].filter(Boolean).join('; ')
         return { kind: 'wait', pending, ...(note ? { note } : {}) }
       }
       // The end of a fixing round: strays filed meanwhile go out in it before its merge.
-      if (state.phase !== 'implementing' && strays.length) return { kind: 'pickUpStrays', tickets: strays }
+      if (state.phase !== 'implementing' && strays) return strays
       const prs = world.prs
-        .filter((p) => keys.includes(p.ticketKey) && (p.status === 'open' || p.status === 'conflicted'))
+        .filter((p) => keys.includes(p.ticketKey) && sweepable(p, world.tickets))
         .map((p) => p.key)
         .sort(byKey)
       // A run plan merges only where the human put a merge step — except a
       // review step's own fixes, which land inside the step.
-      if (prs.length) return plan && state.phase === 'implementing' ? nextStep : { kind: 'enterMerge', prs }
+      if (prs.length) return plan && state.phase === 'implementing' ? stepEnd : { kind: 'enterMerge', prs }
+      // Nothing of the step ran — it only set its tickets aside: no PR is on its way.
+      if (allAside && !Object.keys(state.dispatched).length) return stepEnd
       // No PR yet. Look again NO_PR_RETRIES times, NO_PR_RECHECK_MS apart,
       // before deciding this phase had nothing to merge.
       // (first look at 0s, retries at 20s and 40s; the 40s one skips).
@@ -1792,8 +2167,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // The architectural fixes are in (or there were none to merge): on to the regular reviewers.
       if (state.phase === 'arch-fixing') return { kind: 'enterReview' }
       // A review whose findings left nothing to merge (HITL only, or closed with no PR): its tip owes the gate as if it had filed none.
-      if (plan && state.phase === 'fixing' && !state.strayRound && currentPlanStep(state)?.kind === 'review' && owesGateSweep(state, world.verifyCeiling) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
-      if (plan) return nextStep
+      if (plan && state.phase === 'fixing' && !state.strayRound && currentPlanStep(state)?.kind === 'review' && owesGateSweep(state, world) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
+      if (plan) return state.phase === 'implementing' ? stepEnd : nextStep
       return state.phase === 'implementing' ? { kind: 'enterReview' } : endLoop
     }
 
@@ -1838,7 +2213,9 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
           // A plain loop's review is next and has a fix phase of its own: the
           // tickets ride along with its findings (enterReview keeps them).
           if (!plan && state.phase === 'merging') return next
-          return { kind: 'enterFix', tickets: red, tip: true }
+          // Fixes this round had held for the same file are still in its list, so they go out beside the tip's.
+          const held = state.phase === 'merging' ? [] : fixesLeft(state, world).filter((k) => !red.includes(k))
+          return { kind: 'enterFix', tickets: red, tip: true, ...(held.length ? { withHeld: true } : {}) }
         }
       }
       // Fix tickets held for an earlier fix on the same file (fileHolds): that
@@ -1848,7 +2225,8 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // A stop was asked after this sweep went out narrower than full: the run
       // ends on this tip, so it gets the full gate first (once — a gate sweep
       // that could not run doesn't go round again).
-      if (plan && state.phase !== 'arch-merging' && !state.gateSweep && state.stopRequested && owesGateSweep(state, world.verifyCeiling)) return { kind: 'gateSweep' }
+      // (Not inside an implement step, where the sweep only landed a taken-in ticket: the step goes on, and the run's end runs the gate.)
+      if (plan && state.phase !== 'arch-merging' && !state.gateSweep && !state.landing && state.stopRequested && owesGateSweep(state, world)) return { kind: 'gateSweep' }
       return next
     }
 
@@ -1876,7 +2254,7 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // Nothing to fix, so no fix merge runs the full gate: when no merge step
       // follows either, the reviewed tip gets one full sweep before the run
       // ships — at the run's end when this is its last step (gateWaitsForRunEnd).
-      if (plan && owesGateSweep(state, world.verifyCeiling) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
+      if (plan && owesGateSweep(state, world) && !gateWaitsForRunEnd(state)) return { kind: 'gateSweep' }
       return plan ? nextStep : endLoop
     }
 
@@ -1900,10 +2278,127 @@ export function planStep(state: AutoLoop, world: AutoWorld): AutoStep {
       // sweep) before the run ships. The report is in and stays as written;
       // with `reportedAt` kept, the strays round ends the run (endLoop), with
       // no second final review or report.
-      if (strays.length) return { kind: 'pickUpStrays', tickets: strays }
-      return { kind: 'complete' }
+      if (strays) return strays
+      // …and one behind a HITL ticket is waited for between loops, like any other.
+      return held ? { kind: 'finishLoop' } : { kind: 'complete' }
     }
   }
+}
+
+/** The finished HITL tickets with a PR still to land that open work was blocked by — AFK work, or a HITL ticket that holds the run. */
+function answeredWithCode(world: Pick<AutoWorld, 'tickets' | 'prs'>): string[] {
+  const waiting = world.tickets.filter((t) => !finished(t) && (!t.hitl || hitlHoldsRun(t.key, world.tickets)))
+  return world.tickets
+    .filter((t) => t.hitl && finished(t) && world.prs.some((p) => p.ticketKey === t.key && !landed(p)) && waiting.some((w) => w.blockedBy?.includes(t.key)))
+    .map((t) => t.key)
+    .sort(byKey)
+}
+
+/** What a one-loop run between loops names as the human's: the HITL tickets on the frontier. It ends where it was told to, so the hold rule isn't asked. */
+function hitlOnFrontier(tickets: ReadonlyArray<HoldTicket & Pick<AutoWorldTicket, 'frontier'>>): string[] {
+  return tickets.filter((t) => !finished(t) && t.frontier && t.hitl && !t.paused).map((t) => t.key).sort(byKey)
+}
+
+/**
+ * Of a phase's open tickets, the ones it waits on the human for: a HITL ticket
+ * that holds the run (hitlHoldsRun), and one paused by hand, which the phase
+ * can't finish without and Unpause sets going.
+ */
+function waitedOn(open: readonly string[], tickets: readonly HoldTicket[]): string[] {
+  return open.filter((k) => {
+    const t = tickets.find((x) => x.key === k)
+    return !!t?.hitl && (!!t.paused || hitlHoldsRun(k, tickets))
+  })
+}
+
+/**
+ * Of those (waitedOn), the ones the human can be asked for now. Not a HITL
+ * ticket the step took a ticket in for that has not merged yet: the run is
+ * working on what it waits behind, and its branch would be cut without that
+ * code. (Taken in, finished with no PR, it never merges — the step then goes
+ * past the HITL ticket as soon as nothing else of it is in work.) What the
+ * step's note, the pages (humanWait) and the standstill (hitlStandstill) all read.
+ */
+function askedFor(state: Pick<AutoLoop, 'takenIn' | 'dispatched'>, open: readonly string[], tickets: readonly HoldTicket[]): string[] {
+  const find = (k: string) => tickets.find((t) => t.key === k)
+  const worksOn = (key: string) =>
+    Object.keys(state.takenIn).some((k) => {
+      const t = find(k)
+      return !!t && t.status !== 'merged' && (state.takenIn[k]!.includes(key) || find(key)!.blockers.includes(k)) && !letGo(state, k, tickets)
+    })
+  return waitedOn(open, tickets).filter((k) => !worksOn(k))
+}
+
+/**
+ * Where a run would end — its final review over, its outcome report in — is
+ * there AFK work left behind a HITL ticket? Then it goes on between loops
+ * instead: waits for the answer, runs the work, and ends after that. Also when
+ * the answer came while that last stretch still ran and something else blocks
+ * the work (answeredHolders): idleWait then names what does. After a
+ * run plan too: its final review has dropped `state.plan` (enterFinalReview),
+ * so the plain loop takes it from there, and a plan still set is one mid-step.
+ * Not a run asked to stop, which ends where it was told to, nor a PR review project's.
+ */
+function heldAtEnd(state: AutoLoop, world: AutoWorld): boolean {
+  if (state.plan || state.stopRequested || world.reviewProject) return false
+  const holds = world.tickets.some((t) => hitlHoldsRun(t.key, world.tickets))
+  // After a plan: work seen held earlier, paused or picked up since.
+  const recorded = !!state.afterPlan && world.tickets.some((t) => !finished(t) && holdsLoop(state, t))
+  return holds || recorded || world.tickets.some((t) => answeredHolders(t, world.tickets, state.runStartedAt).length > 0)
+}
+
+/**
+ * After a run plan (`afterPlan`): the open AFK work a HITL ticket holds, or
+ * held until its answer came (answeredHolders), not recorded yet — {} for any
+ * other run. In progress too: the run waited for its HITL ticket, so it does
+ * not end past the work once that is answered.
+ */
+function heldAfterPlan(state: Pick<AutoLoop, 'afterPlan' | 'runStartedAt'>, world: Pick<AutoWorld, 'tickets'>): AsideRecord {
+  const out: AsideRecord = {}
+  if (!state.afterPlan) return out
+  for (const t of world.tickets) {
+    if (finished(t) || t.hitl || t.key in state.afterPlan) continue
+    const open = holdersOf(t.key, world.tickets)
+    const holders = open.length ? open : answeredHolders(t, world.tickets, state.runStartedAt)
+    if (holders.length) out[t.key] = holders.sort(byKey)
+  }
+  return out
+}
+
+/**
+ * Is this open ticket one the run waits for between loops, when it can't be
+ * started? Any, for the jButton's loop — and only what a HITL ticket held, for
+ * a run that came from a plan (`afterPlan`).
+ */
+function holdsLoop(state: Pick<AutoLoop, 'afterPlan'>, t: AutoWorldTicket): boolean {
+  return !state.afterPlan || (t.key in state.afterPlan && (!t.hitl || !!t.pausedAfk))
+}
+
+/** Why the plain loop, between loops with nothing it can start, waits on the human. `open`: the tickets it waits for (holdsLoop). */
+function idleWaitDetail(state: AutoLoop, world: AutoWorld, open: AutoWorldTicket[]): string {
+  // Cut to what a pause keeps: compared whole on the next tick, a longer one would never read as unchanged.
+  return idleWait(state, world, open).slice(0, PAUSE_DETAIL_MAX)
+}
+
+function idleWait(state: AutoLoop, world: AutoWorld, open: AutoWorldTicket[]): string {
+  if (state.only.length) return `none of the picked tickets (${state.only.join(', ')}) is on the AFK frontier any more — turn auto off and pick again`
+  const once = state.once ? hitlOnFrontier(world.tickets) : []
+  if (once.length) return `only HITL tickets are on the frontier (${once.join(', ')}) — work them and the loop carries on`
+  const holders = state.once ? [] : holdersNow(world.tickets)
+  if (holders.length) {
+    const behind = behindHolders(holders, world.tickets)
+    return `nothing else can start: ${behind.join(', ')} ${behind.length === 1 ? 'waits' : 'wait'} behind ${holders.join(', ')} (HITL) — work ${holders.length === 1 ? 'it' : 'them'} and the loop carries on`
+  }
+  // What the open work waits behind, named: a ticket paused by hand, one this run can never start, one somebody is on.
+  const other = otherHolds(open.filter((t) => !t.paused).map((t) => t.key), world.tickets)
+  const paused = [...new Set([...open.filter((t) => t.paused && t.frontier).map((t) => t.key), ...other.paused.by])].sort(byKey)
+  const waits = [
+    paused.length ? `${paused.join(', ')} ${paused.length === 1 ? 'is' : 'are'} paused by hand, and nothing else can start — unpause and the loop carries on` : '',
+    other.elsewhere.keys.length ? untilFinished(other.elsewhere, "which this run can't start", 'the loop carries on') : '',
+    other.working.keys.length ? untilFinished(other.working, 'in progress or claimed', 'the loop carries on') : '',
+  ].filter(Boolean)
+  if (waits.length) return waits.join('; ')
+  return `no AFK ticket is on the frontier — ${open.length} open ticket${open.length === 1 ? '' : 's'} are claimed or blocked`
 }
 
 /**
@@ -2154,10 +2649,12 @@ export function queuePolicy(auto: Pick<AutoLoop, 'queue'> | null | undefined): Q
 }
 
 /**
- * Is this run about to end on a finished build? The jButton's loop with no
- * open ticket left, or a run plan past its last step with no open AFK ticket
- * (a HITL one — or one paused by hand — is the human's, and holds nothing:
- * the plan ends past it either way). Never a one-loop run or a
+ * Is this run about to end on a finished build? The jButton's loop between
+ * loops, or a run plan past its last step, with no open AFK ticket (a HITL
+ * one with no AFK ticket behind it is the human's and holds nothing: the run
+ * ends past it). An AFK ticket paused by hand is still AFK work: the loop
+ * waits for Unpause; a plan, which left it out, ends past it — also once its
+ * steps are over, unless a HITL ticket had held that ticket (holdsLoop). Never a one-loop run or a
  * run asked to stop — it ends where it was told to, not because the build is
  * done — nor a PR review project, a research run, or a project with no ticket.
  * The server reads this to know when `world.base` is worth resolving.
@@ -2165,8 +2662,8 @@ export function queuePolicy(auto: Pick<AutoLoop, 'queue'> | null | undefined): Q
 export function finalReviewDue(state: AutoLoop, world: Pick<AutoWorld, 'tickets' | 'reviewProject'>): boolean {
   if (!state.enabled || state.phase !== 'idle' || state.queue || world.reviewProject) return false
   if (state.stopRequested || state.once || !world.tickets.length) return false
-  if (state.plan) return state.cursor >= state.plan.steps.length && !world.tickets.some((t) => !finished(t) && !t.hitl)
-  return world.tickets.every(finished)
+  if (state.plan && state.cursor < state.plan.steps.length) return false
+  return !world.tickets.some((t) => !finished(t) && (!t.hitl || (!state.plan && !!t.pausedAfk && holdsLoop(state, t))))
 }
 
 /**
@@ -2185,8 +2682,16 @@ function finalReviewStep(state: AutoLoop, world: AutoWorld): AutoStep | null {
   return { kind: 'enterFinalReview', base, report: world.tickets.every(finished) }
 }
 
+/**
+ * What follows a final review: the outcome report, the run's end, or 'loop' —
+ * back between loops, because AFK work filed while it ran waits behind a HITL
+ * ticket, or did until its answer came and something else still blocks it (heldAtEnd). The build is then reviewed again once that work landed
+ * and no AFK ticket is open (finalReviewDue).
+ */
+export type AfterFinalReview = 'report' | 'loop' | Extract<RunEndReason, 'complete' | 'plan-finished'>
+
 /** Where the run goes once its final review is over: the outcome report, or its end — under the reason it would have had. */
-export function afterFinalReview(final: FinalReviewRun): 'report' | Extract<RunEndReason, 'complete' | 'plan-finished'> {
+export function afterFinalReview(final: FinalReviewRun): Exclude<AfterFinalReview, 'loop'> {
   return final.report ? 'report' : final.after === 'plan' ? 'plan-finished' : 'complete'
 }
 
@@ -2202,10 +2707,11 @@ export function enterFinalReview(state: AutoLoop, step: Extract<AutoStep, { kind
     enabled: true,
     ended: null,
     phase: 'arch-reviewing',
-    // A gate the plan's tip still owes rides along: the review's full fix merge clears it, or it runs at the review's end (finalOwesGate).
+    // A gate the plan's tip still owes rides along: the review's full fix merge clears it, or it runs at the review's end (loopOwesGate).
     ungated: [...state.ungated],
     baseSha: step.base,
-    final: { base: step.base, after: state.plan ? 'plan' : 'loop', report: step.report, startedAt: at },
+    afterPlan: state.plan ? {} : state.afterPlan,
+    final: { base: step.base, after: state.plan || state.afterPlan ? 'plan' : 'loop', report: step.report, startedAt: at },
   }
 }
 
@@ -2215,8 +2721,9 @@ export function enterFinalReview(state: AutoLoop, step: Extract<AutoStep, { kind
  * report (the state stays on), or its end (the caller pushes first).
  * `head` is the commit its regular reviewers read (the review record's
  * headSha), kept so the record says what was reviewed (finalReview.ts).
+ * `next` is the planned step's own word on where it goes ('loop').
  */
-export function finishFinalReview(state: AutoLoop, tip: string, at: string, head = ''): AutoLoop {
+export function finishFinalReview(state: AutoLoop, tip: string, at: string, head = '', next?: AfterFinalReview): AutoLoop {
   const final = state.final
   if (!final) return state
   // Its findings — strays fixed alongside them were filed by sessions, not by the review.
@@ -2226,6 +2733,7 @@ export function finishFinalReview(state: AutoLoop, tip: string, at: string, head
     tickets: [],
     fixTickets,
     ...straysOf(strayFixes(state, state.fixTickets)),
+    ...(state.takenUp.length ? { takenUp: [...state.takenUp] } : {}),
     ...(state.forced.length ? { forced: state.forced } : {}),
     final: true,
     archReviewKey: state.archReviewKey,
@@ -2233,16 +2741,23 @@ export function finishFinalReview(state: AutoLoop, tip: string, at: string, head
     startedAt: final.startedAt,
     endedAt: at,
   }
-  const next: AutoLoop = {
+  const over: AutoLoop = {
     ...newAutoLoop(at, { ...state, history: [...state.history, record].slice(-AUTO_HISTORY_CAP) }),
     finalReview: { base: final.base, tip, head, reviewKey: state.reviewKey, archReviewKey: state.archReviewKey, fixTickets, startedAt: final.startedAt, endedAt: at },
   }
-  const then = afterFinalReview(final)
-  return then === 'report' ? { ...next, enabled: true, ended: null, phase: 'reporting', phaseStartedAt: at } : { ...next, enabled: false, ended: { reason: then, at } }
+  const then = next ?? afterFinalReview(final)
+  if (then === 'loop') return { ...over, enabled: true, ended: null }
+  return then === 'report' ? { ...over, enabled: true, ended: null, phase: 'reporting', phaseStartedAt: at } : { ...over, enabled: false, ended: { reason: then, at } }
 }
 
 /** The jobs a phase waits on one session for, as the pause, the journal and the notes name them. */
 export type AwaitedJob = 'merge sweep' | 'review' | 'slice report' | 'outcome report'
+
+/** The job a phase waits on one session for — null for any other phase. */
+export function phaseJob(phase: AutoPhase): AwaitedJob | null {
+  if (isMergePhase(phase)) return 'merge sweep'
+  return phase === 'reviewing' || phase === 'arch-reviewing' ? 'review' : phase === 'slice-reporting' ? 'slice report' : phase === 'reporting' ? 'outcome report' : null
+}
 
 /** The one job the phase in progress waits on — null when nothing is out, or its report is in. */
 export function awaitedJob(state: AutoLoop): AwaitedJob | null {
@@ -2260,6 +2775,29 @@ export function awaitedJob(state: AutoLoop): AwaitedJob | null {
       return state.reportDispatchedAt && !state.reportedAt ? 'outcome report' : null
     default:
       return null
+  }
+}
+
+/**
+ * Is what the phase in progress waits for in — the sweep's or the session's
+ * report stamped, or the review's verdict in the review store? Then its job is
+ * neither dead nor silent, and a pause over it clears by itself (planStep).
+ */
+export function jobLanded(state: AutoLoop, world: Pick<AutoWorld, 'review'>): boolean {
+  switch (state.phase) {
+    case 'merging':
+    case 'merging-fixes':
+    case 'arch-merging':
+      return !!state.mergeDispatchedAt && !!state.mergeReportedAt
+    case 'reviewing':
+    case 'arch-reviewing':
+      return !!state.reviewKey && !!world.review && world.review !== 'missing' && world.review.status === 'ticketed'
+    case 'slice-reporting':
+      return !!state.sliceDispatchedAt && !!state.slicedAt
+    case 'reporting':
+      return !!state.reportDispatchedAt && !!state.reportedAt
+    default:
+      return false
   }
 }
 
@@ -2323,15 +2861,16 @@ function clearJobDispatch(state: AutoLoop): AutoLoop {
  * tickets: a merge sweep, slice report or outcome report that was dispatched
  * and hasn't reported back in JOB_STALL_MS (a sweep: MERGE_STALL_MS), or a review asked for
  * REVIEW_STALL_MS ago with no verdict, pauses the loop with the phase named.
- * The report landing after all clears the pause (the server's record*Report);
+ * What it waited for landing after all clears the pause (jobLanded, in planStep);
  * Retry step clears the dispatch and the clock (retryStep) and runs it again.
  * The ticket phases have the ticket watchdog; idle and gate don't wait on anything.
+ * The machine's own sleep is no silence (awakeSince).
  */
-export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
+export function phaseStall(state: AutoLoop, world: Pick<AutoWorld, 'now' | 'wokeAt'>): AutoStep | null {
   const started = Date.parse(state.phaseStartedAt)
   if (!Number.isFinite(started)) return null
-  const age = now - started
-  const mins = `${Math.round(age / 60_000)} min`
+  const age = awakeSince(started, world)
+  const mins = `${Math.round((world.now - started) / 60_000)} min`
   const pause = (detail: string): AutoStep => ({ kind: 'pause', reason: 'phase-stalled', detail })
   switch (state.phase) {
     case 'merging':
@@ -2343,7 +2882,7 @@ export function phaseStall(state: AutoLoop, now: number): AutoStep | null {
     case 'reviewing':
     case 'arch-reviewing':
       return state.reviewRequestedAt && age > REVIEW_STALL_MS
-        ? pause(`${state.reviewKey ? `review ${state.reviewKey}` : 'the review'} was asked for ${mins} ago and has no verdict yet — Retry step asks again`)
+        ? pause(`${state.reviewKey ? `review ${state.reviewKey}` : 'the review'} was asked for ${mins} ago and has no verdict yet — its verdict still resumes the run if it lands; Retry step asks again`)
         : null
     case 'slice-reporting':
       return state.sliceDispatchedAt && !state.slicedAt && age > JOB_STALL_MS
@@ -2368,16 +2907,32 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   // The run ends here — past its last step, or a stop between steps. When PRs
   // landed under a light check with no full sweep since, the tip it would
   // push owes the full gate: one gate sweep first (once — endSweep).
-  const endRunSweep = (): AutoStep | null => (owesGateSweep(state, world.verifyCeiling) ? { kind: 'gateSweep', end: true } : null)
-  // …and AFK tickets filed into the project while it ran, in no step, are fixed first (a strays round; its merge runs the full gate).
-  const strays = strayTickets(state, world)
-  const strayRound = (): AutoStep | null => (strays.length ? { kind: 'pickUpStrays', tickets: strays } : null)
+  const endRunSweep = (): AutoStep | null => (owesGateSweep(state, world) ? { kind: 'gateSweep', end: true } : null)
+  // …and AFK tickets filed into the project while it ran, in no step, are fixed first (a strays round; its light merge leaves the gate to the run's end).
+  const strayRound = (): AutoStep | null => strayStep(state, world)
   // Past the last step. A build with no open AFK ticket left is reviewed whole
   // before the plan's end — and that review carries a gate the tip still owes
   // (enterFinalReview), so its fix merge is the one full sweep, or, when it
-  // merges nothing, its own gate sweep at its end (finalOwesGate). With no
+  // merges nothing, its own gate sweep at its end (loopOwesGate). With no
   // final review, the gate sweep runs here.
-  if (!step) return strayRound() ?? finalReviewStep(state, world) ?? endRunSweep() ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
+  // Work that waits behind an open HITL ticket and that no step still to come
+  // holds, or holds too late for what it blocks, is set aside the moment the
+  // run sees it, so it is the run's whenever the answer comes — also a ticket
+  // the plan left out, one filed before the run, or one whose answer came before this look while something else still blocks it (heldWork).
+  const held = heldWork(state, world)
+  // …and a set-aside ticket that is finished, with no PR of its own still to land, is the run's no longer.
+  const settled = Object.keys(state.aside).filter((k) => finished(world.tickets.find((t) => t.key === k)) && !prOwed(world, k))
+  if (Object.keys(held).length || settled.length) return { kind: 'setAside', tickets: held, ...(settled.length ? { settled } : {}) }
+  if (!step) {
+    // Past the last step: what was set aside comes first — the work an answer
+    // freed runs in rounds of its own, and the run waits for the HITL tickets
+    // that still hold work (lastStretch). A run asked to stop ends where it
+    // was told to, and leaves that work to Continue plan (planResumePoint).
+    const last = strayRound() ?? (state.stopRequested ? null : lastStretch(state, world))
+    if (last) return last
+    if (state.stopRequested && Object.keys(state.aside).length) return endRunSweep() ?? { kind: 'turnOff' }
+    return finalReviewStep(state, world) ?? endRunSweep() ?? { kind: 'finishPlan', report: !!world.tickets.length && world.tickets.every(finished) }
+  }
   // Between steps nothing is in flight, so a stop takes effect now.
   if (state.stopRequested) return strayRound() ?? endRunSweep() ?? { kind: 'turnOff' }
   if (!world.tip) return { kind: 'pause', reason: 'no-branch', detail: 'the integration branch does not resolve in the repo' }
@@ -2393,12 +2948,27 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
   switch (step.kind) {
     case 'implement': {
       const open = step.tickets.filter((k) => !finished(world.tickets.find((t) => t.key === k)))
-      if (!open.length) return { kind: 'skipPlanStep', reason: 'every ticket in it was already finished', tip }
+      // Taken in for its HITL tickets before the run was stopped, and in work still or its PR not landed: the step's again, whatever became of those tickets.
+      const again = takenInAgain(state, world, step.tickets)
+      if (!open.length && !again.length) return { kind: 'skipPlanStep', reason: 'every ticket in it was already finished', tip }
+      // Only HITL tickets that hold nothing: the plan goes past them, and they stay open for the human.
+      // …once nothing they wait behind is left for the step to take in and run, or to land.
+      const hitl = open.filter((k) => world.tickets.find((t) => t.key === k)!.hitl)
+      const takesIn = again.length > 0 || Object.keys(outsideBlockers({ ...state, tickets: open, dispatched: {} }, world, hitl).take).length > 0
+      const waits = waitedOn(open, world.tickets)
+      const passed = open.filter((k) => world.tickets.find((t) => t.key === k)!.hitl && !waits.includes(k))
+      if (passed.length === open.length && !takesIn) {
+        return { kind: 'skipPlanStep', reason: `no AFK ticket waits behind ${open.join(', ')} (HITL) — left open for you`, tip }
+      }
+      // All it has left waits behind an open HITL ticket, or is one that holds
+      // work: nothing of it can start. Set aside, and on to the next step.
+      const aside = setAsideOf(state, world, open)
+      if (!takesIn && open.every((k) => k in aside || passed.includes(k))) return { kind: 'skipPlanStep', reason: setAsideReason(aside, world.tickets), tip, aside }
       // Not the plan's first implement step, and something landed since the
       // last slice report: write one for this step's sessions to read first.
       const from = sliceReportFrom(state)
       if (plan.steps.slice(0, state.cursor).some((s) => s.kind === 'implement') && from !== tip) return { kind: 'enterSlice', from, tip }
-      return enter('implementing', { tickets: open })
+      return enter('implementing', { tickets: [...open, ...again] })
     }
     case 'merge': {
       // Every open PR of the plan's tickets so far: the implement steps before
@@ -2410,7 +2980,7 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
         ...state.planLog.flatMap(recordTickets),
       ])
       const prs = world.prs
-        .filter((p) => ours.has(p.ticketKey) && (p.status === 'open' || p.status === 'conflicted'))
+        .filter((p) => ours.has(p.ticketKey) && sweepable(p, world.tickets))
         .map((p) => p.key)
         .sort(byKey)
       return prs.length ? enter('merging', { prs }) : { kind: 'skipPlanStep', reason: 'no open PR to merge', tip }
@@ -2424,6 +2994,131 @@ function planIdleStep(state: AutoLoop, world: AutoWorld): AutoStep {
     case 'gate':
       return enter('gate')
   }
+}
+
+/**
+ * The sweep that landed taken-in tickets is over: back into the step — or, when
+ * that merge left it nothing to do (what it still holds is the human's, or set
+ * aside), straight on to the next one. Going back would look for PRs that have
+ * landed already (NO_PR_RECHECK_MS), and tell the operator meanwhile that the
+ * run stands still on a HITL ticket the step is about to go past. So the step
+ * is asked what it would do with every look for a PR used up (`prChecks`).
+ */
+function landedStep(state: AutoLoop, world: AutoWorld): AutoStep {
+  const back = { ...resumeStep(state, new Date(world.now).toISOString()), prChecks: NO_PR_RETRIES }
+  const on = planStep(back, world)
+  return on.kind === 'nextPlanStep' ? on : { kind: 'resumeStep' }
+}
+
+/**
+ * A run plan past its last step, before it ends: the work it set aside.
+ * - A finished ticket with a PR still to land — a HITL ticket answered with
+ *   code (answeredWithCode), a set-aside ticket's blocker, or a set-aside or
+ *   taken-up ticket's own, left open by a round cut short (prOwed) — lands
+ *   first, in a round of its own.
+ * - Set-aside tickets the answer freed (AFK, on the frontier) run in a round
+ *   of their own (takeUp), its merge returning here: what that merge frees
+ *   runs in the next round, so a PR is merged before the ticket it blocks starts.
+ * - Nothing can start, and a HITL ticket that can be answered now still holds
+ *   AFK work: the run waits on the human for it (`waiting-human`, with its
+ *   Launch button), the pause naming it and what waits behind it. The same
+ *   pause names what else only the human can clear (otherHolds): a set-aside
+ *   ticket paused by hand, or one that waits behind a paused ticket, another
+ *   project's, or one the run can't start.
+ * - Nothing for the human, and what is left is in progress or claimed — by
+ *   hand, or a session an earlier run left out — or waits behind a ticket that
+ *   is: waited for, with no pause.
+ * Null = no set-aside AFK work is open: the build ends as it always did —
+ * final review, the gate its tip owes, the push. A set-aside HITL ticket with
+ * no work behind it holds nothing, and stays open for the human.
+ */
+function lastStretch(state: AutoLoop, world: AutoWorld): AutoStep | null {
+  const ticket = (k: string) => world.tickets.find((t) => t.key === k)
+  const left = asideLeft(state, world)
+  // Finished, its PR still open: an answered HITL ticket's, a blocker's, or a set-aside or taken-up ticket's own — a round cut short left it.
+  const own = [...Object.keys(state.aside), ...state.takenUp].filter((k) => prOwed(world, k))
+  const landing = [...new Set([...answeredWithCode(world), ...left.flatMap((k) => blockersToLand(world, k)), ...own])].sort(byKey)
+  if (landing.length) return { kind: 'takeUp', tickets: landing }
+  // What can start now: the set-aside tickets on the frontier — and an AFK ticket one of them waits behind that
+  // nobody else would run (the HITL ticket handed to agents after all, a blocker filed before the run).
+  const need = left.flatMap((k) => ticket(k)!.blockers).filter((b) => ticket(b)?.frontier && !ticket(b)!.hitl)
+  const ready = [...new Set([...left.filter((k) => ticket(k)!.frontier && !ticket(k)!.hitl), ...need])].sort(byKey)
+  if (ready.length) return { kind: 'takeUp', tickets: ready }
+  // What is left waits: for the operator, or for work somebody is on. What it waits for is said by the pages' own
+  // sentences (asideWaits), so the pause, the strip, the tab and the Running card can't word one wait two ways.
+  const waits = asideWaits(left, world.tickets)
+  const human = waits.filter((w) => w.human)
+  if (human.length) {
+    const detail = `every step of the plan is done: ${human.map((w) => w.text).join('; ')}`.slice(0, PAUSE_DETAIL_MAX)
+    // The pause re-checks itself; it is written again only when what it waits on changed.
+    if (state.paused?.reason === 'waiting-human' && state.paused.detail === detail) return { kind: 'wait', pending: holdersNow(world.tickets), note: detail }
+    return { kind: 'pause', reason: 'waiting-human', detail }
+  }
+  // In work already — launched by hand, or a session an earlier run left out: waited for, never dispatched twice.
+  const { taken, working } = otherHolds(left, world.tickets)
+  const pending = taken.length ? taken : working.by
+  if (!pending.length) return null
+  return { kind: 'wait', pending, note: waits.map((w) => w.text).join('; '), ...(state.paused ? { clearsPause: true as const } : {}) }
+}
+
+/** Which tickets wait behind which, for a pause's sentence. */
+function waitBehind({ keys, by }: HeldBy): string {
+  return `${keys.join(', ')} ${keys.length === 1 ? 'waits' : 'wait'} behind ${by.join(', ')}`
+}
+
+/** …and what ends that wait: the tickets in front (`what` they are) being finished. `then` — how the run, or the loop, says it goes on. */
+function untilFinished(held: HeldBy, what: string, then: string): string {
+  return `${waitBehind(held)}, ${what} — ${then} once ${held.by.length === 1 ? 'it is' : 'they are'} finished`
+}
+
+/**
+ * Into a round of its own over `tickets`, past the plan's last step
+ * (lastStretch): they go out as fixing work, like a strays round — its merge
+ * (light: the run's end still runs the full gate) returns between steps with
+ * the cursor unmoved (`strayRound`, gateSwept), where the next round, the wait
+ * or the run's end follows. Named in `takenUp`, which the journal reads.
+ */
+export function takeUp(state: AutoLoop, tickets: string[], at: string): AutoLoop {
+  return {
+    ...state,
+    ...stepFields(newAutoLoop(at, state)),
+    phase: 'fixing',
+    phaseStartedAt: at,
+    paused: null,
+    fixTickets: [...tickets],
+    strayRound: true,
+    takenUp: [...new Set([...state.takenUp, ...tickets])],
+  }
+}
+
+/** A step takes tickets in (outsideBlockers): they join its tickets, at the end of its queue, and the run's record of what it took in. */
+export function takeIn(state: AutoLoop, tickets: TakenInRecord): AutoLoop {
+  const fresh = Object.keys(tickets).filter((k) => !state.tickets.includes(k)).sort(byKey)
+  const takenIn = { ...state.takenIn }
+  for (const k of Object.keys(tickets).sort(byKey)) takenIn[k] = [...new Set([...(takenIn[k] ?? []), ...tickets[k]!])].sort(byKey)
+  return { ...state, tickets: [...state.tickets, ...fresh], takenIn }
+}
+
+/**
+ * Inside an implement step: into the merge sweep that lands taken-in tickets'
+ * PRs. The step's tickets stay as they are. Its orchestrators have nothing in
+ * work and nothing to claim by now (the step is not busy), so their sessions
+ * are closed (the server's part) and their slots dropped: back in the step,
+ * fresh ones start for the tickets the merge freed — with no run counted
+ * against them.
+ */
+export function landTakenIn(state: AutoLoop, prs: string[], at: string): AutoLoop {
+  return { ...state, ...mergeReset(prs), phase: 'merging', phaseStartedAt: at, landing: true, orchestrators: [] }
+}
+
+/** That sweep is over, and the step has more to do (landedStep): back to 'implementing' in it, where the tickets it freed start from the merged tip. */
+export function resumeStep(state: AutoLoop, at: string): AutoLoop {
+  return { ...state, ...mergeReset(), phase: 'implementing', phaseStartedAt: at, landing: false, tipRound: false, prChecks: 0, prCheckAt: '' }
+}
+
+/** Of a step's tickets, the ones the engine took in — what its record names. */
+function takenInOf(state: Pick<AutoLoop, 'tickets' | 'takenIn'>): string[] {
+  return state.tickets.filter((k) => k in state.takenIn)
 }
 
 /** The run plan's step in progress (or about to start), if a plan is running. */
@@ -2489,6 +3184,7 @@ export function planStepRecord(state: AutoLoop, at: string, skipped = ''): PlanS
     reviewKey: ran && step.kind === 'review' ? state.reviewKey : null,
     ...(ran && step.kind === 'review' && step.review.arch ? { archReviewKey: state.archReviewKey } : {}),
     ...(ran && state.forced.length ? { forced: state.forced } : {}),
+    ...(ran && step.kind === 'implement' && takenInOf(state).length ? { takenIn: takenInOf(state) } : {}),
     ...(ran && step.kind === 'implement' ? { dispatch: { ...effectiveOrchestration({ ...state, phase: 'implementing' }) } } : {}),
     ...(ran && step.kind === 'implement' && state.lastSliceDoc ? { sliceDoc: state.lastSliceDoc } : {}),
     ...(ran && step.kind === 'merge' && state.mergeReport?.verify ? { tip: { scope: state.mergeReport.verify.scope, status: state.mergeReport.verify.status } } : {}),
@@ -2499,13 +3195,19 @@ export function planStepRecord(state: AutoLoop, at: string, skipped = ''): PlanS
 }
 
 /** A run plan's step is over: log it, checkpoint the tip, and move the cursor on. */
-export function advancePlan(state: AutoLoop, at: string, tip: string, skipped = ''): AutoLoop {
-  const record = planStepRecord(state, at, skipped)
+export function advancePlan(from: AutoLoop, at: string, tip: string, skipped = '', aside: AsideRecord = {}): AutoLoop {
+  // From the sweep inside an implement step (landedStep): the step's record is the step's, not that sweep's.
+  const state = from.landing ? resumeStep(from, at) : from
+  const set = Object.keys(aside).sort(byKey)
+  const made = planStepRecord(state, at, skipped)
+  // The tickets it leaves open, set aside behind a HITL ticket: on its record, and the run's to take up after its last step.
+  const record = made && set.length ? { ...made, aside: set } : made
   const step = currentPlanStep(state)
   const cleared = newAutoLoop(at, state)
   return {
     ...state,
     ...stepFields(cleared),
+    aside: withAside(state.aside, aside),
     phase: 'idle',
     phaseStartedAt: at,
     paused: null,
@@ -2517,12 +3219,30 @@ export function advancePlan(state: AutoLoop, at: string, tip: string, skipped = 
   }
 }
 
-/** Into a gate sweep (owesGateSweep): a sweep with nothing to merge, out for the full gate on the tip alone. */
+/**
+ * Continue plan has something to do: a step left after where the run got to —
+ * or, past its last step, tickets it set aside, which it goes on to take up
+ * or wait for. The Run setup tab's button and the route's 409 both ask here.
+ */
+export function resumeHasWork(start: Pick<PlanResumeStart, 'cursor' | 'aside'>, plan: RunPlan): boolean {
+  return start.cursor < plan.steps.length || Object.keys(start.aside).length > 0
+}
+
+/** `aside` with `more` set aside too — a ticket already there keeps what it was first set aside behind — and the `settled` ones dropped. */
+export function withAside(aside: AsideRecord, more: AsideRecord, settled: readonly string[] = []): AsideRecord {
+  const kept = settled.length ? Object.fromEntries(Object.entries(aside).filter(([k]) => !settled.includes(k))) : aside
+  const fresh = Object.entries(more).filter(([k]) => !(k in kept))
+  return fresh.length ? { ...kept, ...Object.fromEntries(fresh) } : kept
+}
+
+/** Into a gate sweep (owesGateSweep, loopOwesGate): a sweep with nothing to merge, out for the full gate on the tip alone. */
 export function enterGateSweep(state: AutoLoop, step: Extract<AutoStep, { kind: 'gateSweep' }>, at: string): AutoLoop {
   return {
     ...state,
     phase: 'merging-fixes',
     phaseStartedAt: at,
+    // From a wait on the human that is over: nothing is dispatched while a pause stands.
+    paused: null,
     ...mergeReset([], true),
     endSweep: state.endSweep || step.end === true,
   }
@@ -2553,9 +3273,33 @@ export function gateSwept(state: AutoLoop, at: string): AutoLoop {
  * round, before a loop or a final review ends, and before a run plan ends
  * (planStep, planIdleStep); picked up as fixing work (pickUpStrays), in key
  * order. A queue run has none — its set is frozen by design — and a ticket
- * with no filing time is never one.
+ * with no filing time is never one. One whose finished blocker still has a PR
+ * to land is not picked up yet: that PR lands first (straysToLand).
  */
-export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>): string[] {
+export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets' | 'prs'>): string[] {
+  return strayCandidates(state, world).filter((k) => !blockersToLand(world, k).length)
+}
+
+/**
+ * The finished tickets whose PRs the run lands before the strays they blocked
+ * can go out (blockersToLand) — a HITL ticket a session filed, answered with
+ * code while the same loop or step still worked. Less the ones the fixing
+ * round in progress already holds: its merge lands them.
+ */
+export function straysToLand(state: AutoLoop, world: Pick<AutoWorld, 'tickets' | 'prs'>): string[] {
+  const inHand = phaseTickets(state)
+  return [...new Set(strayCandidates(state, world).flatMap((k) => blockersToLand(world, k)))].filter((k) => !inHand.includes(k)).sort(byKey)
+}
+
+/** The round the run's strays need now, or null: the ones that can start, and the PRs the others wait for. */
+function strayStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets' | 'prs'>): Extract<AutoStep, { kind: 'pickUpStrays' }> | null {
+  const tickets = strayTickets(state, world)
+  const landing = straysToLand(state, world)
+  return tickets.length || landing.length ? { kind: 'pickUpStrays', tickets, ...(landing.length ? { landing } : {}) } : null
+}
+
+/** The run's strays, whether or not they can start yet. */
+function strayCandidates(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>): string[] {
   if (state.queue) return []
   const since = Date.parse(state.runStartedAt)
   if (!Number.isFinite(since)) return []
@@ -2565,6 +3309,11 @@ export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>)
     ...state.archTickets,
     ...state.tipTickets,
     ...state.strays,
+    // Set aside behind a HITL ticket: the run's already, taken up after its last step (takeUp) — not a stray.
+    ...Object.keys(state.aside),
+    ...state.takenUp,
+    // Taken into a step: the run's already.
+    ...Object.keys(state.takenIn),
     ...Object.keys(state.dispatched),
     ...(state.plan?.steps.filter((s) => s.kind === 'implement').flatMap((s) => s.tickets) ?? []),
     ...state.planLog.flatMap(recordTickets),
@@ -2581,26 +3330,32 @@ export function strayTickets(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>)
  * review or a merge sweep (where a loop or final review would have ended)
  * the run goes back into fixing with them, its merge then ending the loop as
  * before; a run plan between steps, about to end, goes into a strays round
- * (`strayRound`) whose merge — always full — returns it between steps with
- * the cursor unmoved. Either way they are named in `strays`, which the
- * journal reads.
+ * (`strayRound`) whose merge — light, unless a stop was asked — returns it
+ * between steps with the cursor unmoved. Either way they are named in `strays`, which the
+ * journal reads. `landing` (straysToLand) are finished: they join the round
+ * only for its merge to land their PRs, and are named in `takenUp`, as an
+ * answered ticket is in the last stretch — unless a review or a red tip filed
+ * them, whose record keeps them as its findings.
  */
-export function pickUpStrays(state: AutoLoop, tickets: string[], at: string): AutoLoop {
+export function pickUpStrays(state: AutoLoop, tickets: string[], at: string, landing: readonly string[] = []): AutoLoop {
   const strays = [...new Set([...state.strays, ...tickets])]
-  const joined = [...new Set([...state.fixTickets, ...tickets])]
-  // Strays' PRs are no tip fix: the round's merge runs full (sweepVerify).
-  const reset = { prChecks: 0, prCheckAt: '', orchestrators: [], gateSweep: false, tipRound: false }
+  const joined = [...new Set([...state.fixTickets, ...tickets, ...landing])]
+  const filed = [...state.fixTickets, ...state.archTickets, ...state.tipTickets]
+  const takenUp = [...new Set([...state.takenUp, ...landing.filter((k) => !filed.includes(k))])]
+  // Strays' PRs are no tip fix: the round's merge never runs just the failed suites (sweepVerify).
+  const reset = { prChecks: 0, prCheckAt: '', orchestrators: [], gateSweep: false, tipRound: false, takenUp }
   if (state.phase === 'fixing' || state.phase === 'arch-fixing') return { ...state, ...reset, fixTickets: joined, strays }
   if (state.phase === 'idle') {
-    return { ...state, ...stepFields(newAutoLoop(at, state)), ...reset, phase: 'fixing', phaseStartedAt: at, paused: null, fixTickets: [...tickets], strays, strayRound: !!state.plan }
+    return { ...state, ...stepFields(newAutoLoop(at, state)), ...reset, phase: 'fixing', phaseStartedAt: at, paused: null, fixTickets: [...new Set([...tickets, ...landing])], strays, strayRound: !!state.plan }
   }
   // Off a review or a merge sweep: its merge state is spent — the round's own merge starts from nothing.
   return { ...state, ...reset, ...mergeReset(), phase: 'fixing', phaseStartedAt: at, fixTickets: joined, strays }
 }
 
 /** Of a run's fix tickets, the ones a review (or a red tip) filed — strays are a session's, not findings. */
-export function reviewFixes(state: Pick<AutoLoop, 'strays'>, keys: readonly string[]): string[] {
-  return keys.filter((k) => !(state.strays ?? []).includes(k))
+export function reviewFixes(state: Pick<AutoLoop, 'strays'> & Partial<Pick<AutoLoop, 'takenUp'>>, keys: readonly string[]): string[] {
+  // Nor is set-aside work the run took up again, or a finished ticket whose PR it landed for a stray: no review filed it.
+  return keys.filter((k) => !(state.strays ?? []).includes(k) && !(state.takenUp ?? []).includes(k))
 }
 
 /** Of a run's fix tickets, its strays — the other side of reviewFixes, for a record's `strays`. */
@@ -2641,6 +3396,7 @@ export function stepFields(s: AutoLoop): Partial<AutoLoop> {
     tipRound: s.tipRound,
     resweep: s.resweep,
     gateSweep: s.gateSweep,
+    landing: s.landing,
     reviewRequestedAt: s.reviewRequestedAt,
     reviewKey: s.reviewKey,
     archReviewKey: s.archReviewKey,
@@ -2673,11 +3429,12 @@ export function enterPlanStep(state: AutoLoop, step: Extract<AutoStep, { kind: '
 
 /**
  * Past the run plan's last step: its history record goes in, then either the
- * outcome report runs (no open ticket left) or auto mode turns off.
+ * outcome report runs (no open ticket left) or auto mode turns off. Also the
+ * end of a run sent back between loops after that (`afterPlan`), its record in already.
  */
 export function finishPlan(state: AutoLoop, at: string, report: boolean): AutoLoop {
   // Nothing left to continue: the plan ran to its end.
-  const next = { ...newAutoLoop(at, withPlanHistory(state, at)), resume: null }
+  const next = { ...newAutoLoop(at, withPlanHistory(state, at)), resume: null, afterPlan: state.afterPlan ?? {} }
   return report
     ? { ...next, enabled: true, phase: 'reporting', phaseStartedAt: at, ended: null }
     : { ...next, enabled: false, ended: { reason: 'plan-finished', at } }
@@ -2703,8 +3460,10 @@ export function withPlanHistory(state: AutoLoop, at: string): AutoLoop {
 
 /** Where a plan run is up to, for Continue plan — null past its last step (nothing left). */
 export function planResumePoint(state: AutoLoop, at: string): PlanResume | null {
-  // Never entered a step (no start checkpoint yet), or past the last one: a fresh start is the same thing.
-  if (!state.plan || !state.checkpoints.start || state.cursor >= state.plan.steps.length) return null
+  // Never entered a step (no start checkpoint yet), or past the last one: a fresh start is the same thing —
+  // unless it set work aside: past its last step it was taking that up, or waiting for the answer, and Continue plan goes on there.
+  if (!state.plan || !state.checkpoints.start) return null
+  if (state.cursor >= state.plan.steps.length && !Object.keys(state.aside).length) return null
   return {
     plan: structuredClone(state.plan),
     cursor: state.cursor,
@@ -2712,6 +3471,8 @@ export function planResumePoint(state: AutoLoop, at: string): PlanResume | null 
     checkpoints: { ...state.checkpoints },
     lastSliceDoc: state.lastSliceDoc,
     ungated: [...state.ungated],
+    aside: { ...state.aside },
+    takenIn: { ...state.takenIn },
     stoppedAt: at,
   }
 }
@@ -2725,6 +3486,10 @@ export interface PlanResumeStart {
   checkpoints: Record<string, string>
   lastSliceDoc: string
   ungated: string[]
+  /** What the stopped run had set aside — still the continued run's to finish. */
+  aside: AsideRecord
+  /** What its steps had taken in — the continued run lands them first, and the plan's check lets them block (planProblems' `held`). */
+  takenIn: TakenInRecord
 }
 
 /**
@@ -2747,7 +3512,7 @@ export function resumePlanRun(resume: PlanResume, plan: RunPlan): PlanResumeStar
     if (!r || ran.get(step.id) !== JSON.stringify(step)) break
     planLog.push(r)
   }
-  return { cursor: planLog.length, planLog, checkpoints: { ...resume.checkpoints }, lastSliceDoc: resume.lastSliceDoc, ungated: [...resume.ungated] }
+  return { cursor: planLog.length, planLog, checkpoints: { ...resume.checkpoints }, lastSliceDoc: resume.lastSliceDoc, ungated: [...resume.ungated], aside: { ...(resume.aside ?? {}) }, takenIn: { ...(resume.takenIn ?? {}) } }
 }
 
 /**
@@ -2762,6 +3527,8 @@ export function planHistoryRecord(state: AutoLoop, at: string): AutoLoopRecord {
     fixTickets: log.flatMap((r) => r.fixTickets),
     // The run's, not only its steps': a strays round between steps belongs to no step.
     ...straysOf([...new Set([...log.flatMap((r) => r.strays ?? []), ...state.strays])]),
+    ...(state.takenUp.length ? { takenUp: [...state.takenUp] } : {}),
+    ...(Object.keys(state.takenIn).length ? { takenIn: Object.keys(state.takenIn).sort(byKey) } : {}),
     ...(log.some((r) => r.forced?.length) ? { forced: log.flatMap((r) => r.forced ?? []) } : {}),
     ...(state.orchestration.mode === 'orchestrated' ? { orchestrated: true } : {}),
     plan: log,
@@ -2818,15 +3585,22 @@ export function watchStep(state: AutoLoop, world: AutoWorld, pending: string[], 
 }
 
 /**
+ * How long a session has had since `since`, in ms: counted from the machine's
+ * last wake when that came later, as nothing ran while it slept. Every clock
+ * that calls a session silent reads this one.
+ */
+export const awakeSince = (since: number, { now, wokeAt = 0 }: Pick<AutoWorld, 'now' | 'wokeAt'>): number => now - Math.max(since, wokeAt)
+
+/**
  * Whether a working session's turn is hung: nothing written for
  * WORK_SILENT_MS, and not interrupted for as long. herdr also reads a session
  * as working while its turn is over and its background agents run: that one
  * waits on them, not on a request. The machine's own sleep is no silence.
  */
-function isHung(pulse: SessionPulse, w: AutoWatch, { now, wokeAt = 0 }: Pick<AutoWorld, 'now' | 'wokeAt'>): boolean {
+function isHung(pulse: SessionPulse, w: AutoWatch, world: Pick<AutoWorld, 'now' | 'wokeAt'>): boolean {
   if (pulse.turnOver && pulse.background) return false
-  if (now - Math.max(Date.parse(pulse.lastEntryAt), wokeAt) < WORK_SILENT_MS) return false
-  return !w.unstuckAt || now - Date.parse(w.unstuckAt) >= WORK_SILENT_MS
+  if (awakeSince(Date.parse(pulse.lastEntryAt), world) < WORK_SILENT_MS) return false
+  return !w.unstuckAt || world.now - Date.parse(w.unstuckAt) >= WORK_SILENT_MS
 }
 
 /** Stopped STALL_NUDGE_MS, and not checked in with for as long. */
@@ -2836,18 +3610,26 @@ function checkInDue(w: AutoWatch, stoppedFor: number, now: number): boolean {
 }
 
 /**
- * Orchestrated mode's step while the phase has open AFK tickets (`pending`):
+ * Orchestrated mode's step while the phase has AFK tickets an orchestrator may
+ * claim, or has claimed (`startable`):
  * a fresh phase gets its orchestrators (the tickets shared out between as
  * many as the setting says, never more than there are tickets); then each
  * slot with tickets still open is watched the way watchStep watches a
  * ticket's session — stopped → noted → checked in with (again every
  * STALL_NUDGE_MS); gone → replaced.
  * The first slot that needs something is the tick's step.
+ * The shares are cut from every open AFK ticket of the orchestrators (`open`),
+ * so one that can be claimed only later is still its own group's; a slot with
+ * none to claim yet is made without a session (`later`).
  */
-export function orchestratorStep(state: AutoLoop, world: AutoWorld, pending: string[]): AutoStep | null {
-  if (!state.orchestrators.length) return { kind: 'dispatchOrchestrators', shares: phaseShares(state, pending) }
+export function orchestratorStep(state: AutoLoop, world: AutoWorld, startable: string[], open: string[]): AutoStep | null {
+  if (!state.orchestrators.length) {
+    const shares = phaseShares(state, open)
+    const later = shares.flatMap((share, i) => (share.some((k) => startable.includes(k)) ? [] : [i]))
+    return { kind: 'dispatchOrchestrators', shares, ...(later.length ? { later } : {}) }
+  }
   for (const [index, o] of state.orchestrators.entries()) {
-    const mine = slotTickets(state, index, pending)
+    const mine = slotTickets(state, index, startable)
     if (!mine.length) continue
     const step = slotStep(o, index, world, mine, state.orchestrators.length)
     if (step) return step
@@ -2901,28 +3683,29 @@ export function soloQueue(state: AutoLoop, world: Pick<AutoWorld, 'tickets'>, so
   const eligible = step || state.queue ? waiting.filter((k) => ticket(k)?.frontier) : waiting
   // A queue ticket held after its session went has no session left: it holds no slot.
   const running = solo.filter((k) => state.dispatched[k] && !finished(ticket(k)) && !state.gated.includes(k)).length
-  const slots = step ? stepSoloSlots(stepGroups(step).length) : state.queue ? QUEUE_POLICY[state.queue].sessions : fixing ? FIX_SESSIONS_MAX : STEP_SESSIONS_MAX
+  const tookIn = solo.some((k) => k in state.takenIn)
+  const slots = step ? stepSoloSlots(stepGroups(step).length, tookIn) : state.queue ? QUEUE_POLICY[state.queue].sessions : fixing ? FIX_SESSIONS_MAX : STEP_SESSIONS_MAX
   const free = Math.max(0, slots - running)
   return { ready: eligible.slice(0, free), queued: eligible.slice(free) }
 }
 
-/** Why a fix ticket waits: an earlier fix on the same file that has not landed. */
+/** Why a fix ticket waits: an earlier fix that shares `file` with it and has not landed. */
 export interface FileHold {
   holder: string
   file: string
 }
 
-const normalizeFindingPath = (file: string | undefined) => (file ?? '').trim().replace(/^\.\//, '')
-
 /**
  * Fix tickets that change the same file run one after another (TICK-1309).
- * In a fixing phase, an AFK fix ticket whose finding names the same file as
- * another that has not landed — still open, or finished with its PR still
- * open — is held, so it branches from the tip that one's merge leaves
- * instead of beside it: two fixes on one file side by side are a 409 at the
- * merge, and the merge session then writes code no implementer or reviewer
- * saw. Which one goes first: a ticket already dispatched or in progress
- * holds its file (it is running and is never held), else the lowest key. A
+ * A ticket's files are its finding's `file` and `otherFiles`. In a fixing
+ * phase, an AFK fix ticket that shares one with another that has not landed —
+ * still open, or finished with its PR still open — is held, so it branches
+ * from the tip that one's merge leaves instead of beside it: two fixes on one
+ * file side by side are a 409 at the merge, and the merge session then writes
+ * code no implementer or reviewer saw. Which one goes first: a ticket already
+ * dispatched or in progress holds its files (it is running and is never
+ * held), else the lowest key. A held ticket holds none of its own files: it
+ * does not run this round, so it keeps nobody else out of it. A
  * HITL ticket holds nothing (the human's decision never holds the AFK
  * fixes), nor does one finished with no PR. A held ticket is neither
  * dispatched nor claimable: the round merges what it has, and the sweep
@@ -2937,16 +3720,16 @@ export function fileHolds(state: Pick<AutoLoop, 'phase' | 'fixTickets' | 'dispat
     .sort(byKey)
     .flatMap((key) => {
       const t = world.tickets.find((x) => x.key === key)
-      const file = normalizeFindingPath(t?.file)
-      if (!t || !file || t.hitl || t.status === 'merged' || (finished(t) && !prOpen(key))) return []
-      return [{ key, file, running: t.status !== 'todo' || !!state.dispatched[key] }]
+      const files = [...new Set([t?.file, ...(t?.otherFiles ?? [])].map(normalizeFindingPath).filter(Boolean))]
+      if (!t || !files.length || t.hitl || t.status === 'merged' || (finished(t) && !prOpen(key))) return []
+      return [{ key, files, running: t.status !== 'todo' || !!state.dispatched[key] }]
     })
   const holderOf = new Map<string, string>()
-  // Running tickets claim their file first; then the rest, in key order.
-  for (const { key, file, running } of [...onFile.filter((x) => x.running), ...onFile.filter((x) => !x.running)]) {
-    const holder = holderOf.get(file)
-    if (!holder) holderOf.set(file, key)
-    else if (!running) holds.set(key, { holder, file })
+  // Running tickets claim their files first; then the rest, in key order.
+  for (const { key, files, running } of [...onFile.filter((x) => x.running), ...onFile.filter((x) => !x.running)]) {
+    const shared = running ? undefined : files.find((f) => holderOf.has(f))
+    if (shared) holds.set(key, { holder: holderOf.get(shared)!, file: shared })
+    else for (const f of files) if (!holderOf.has(f)) holderOf.set(f, key)
   }
   return holds
 }
@@ -2963,7 +3746,7 @@ export function fileHoldNote(holds: ReadonlyMap<string, FileHold>): string {
  * which has landed now (and any HITL finding made AFK meanwhile) — for a new
  * round from the merged tip. HITL tickets are the human's and stay out of it.
  */
-export function fixesLeft(state: Pick<AutoLoop, 'fixTickets' | 'dispatched'>, world: Pick<AutoWorld, 'tickets'>): string[] {
+export function fixesLeft(state: Pick<AutoLoop, 'fixTickets' | 'dispatched'>, world: { tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl'>> }): string[] {
   return [...new Set(state.fixTickets)]
     .filter((k) => {
       const t = world.tickets.find((x) => x.key === k)
@@ -3001,6 +3784,8 @@ export type ClaimVerdict =
 export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<AutoWorld, 'tickets' | 'prs'>, key: string, orchestrator?: number): ClaimVerdict {
   const no = (status: 404 | 409, message: string, wait = false): ClaimVerdict => ({ ok: false, status, wait, message })
   if (!state?.enabled) return no(409, 'auto mode is off')
+  // The sweep that lands a taken-in ticket inside the step: the step goes on after it, so the refusal clears itself.
+  if (state.landing && isMergePhase(state.phase)) return no(409, `the run is landing a pull request inside this step — claim ${key} again once it has`, true)
   if (state.phase !== 'implementing' && state.phase !== 'fixing' && state.phase !== 'arch-fixing') return no(409, `the loop is ${state.phase} — there is nothing to claim`)
   const { mode, budget } = effectiveOrchestration(state)
   if (mode !== 'orchestrated') return no(409, 'this phase is not running orchestrated — the loop dispatches its own sessions')
@@ -3010,10 +3795,17 @@ export function claimVerdict(state: AutoLoop | null | undefined, world: Pick<Aut
   const t = world.tickets.find((x) => x.key === key)
   if (finished(t)) return no(409, `${key} is already finished`)
   if (state.dispatched[key]) return { ok: true, again: true }
-  if (t?.hitl) return no(409, `${key} is HITL — the human works it; the loop waits for them`)
+  if (t?.pausedAfk) return no(409, `${key} is paused by hand — not yours to claim until it is unpaused`)
+  if (t?.hitl) return no(409, `${key} is HITL — the human works it, so never claim it; the run waits on it only while AFK work is blocked by it`)
   const hold = fileHolds(state, world).get(key)
   if (hold) return no(409, `${key} changes ${hold.file}, as ${hold.holder} does — it goes out in the next fix round, once ${hold.holder} has merged; not yours this round`)
   if (state.plan && t && !t.frontier) return no(409, `${key} is blocked or claimed by someone else — claim it once it's free`, true)
+  const unlanded = unlandedInStep(state, world, key)
+  // A taken-in ticket's PR is landed inside the step (landTakenIn): the claim clears itself.
+  if (waitsForStepLanding(state, world, key)) return no(409, `${key} waits for the pull request of ${unlanded.join(', ')} to land — the run lands it within this step; claim it once it has`, true)
+  // Only the PRs that hold it past the step are named: the step may land another it waits for itself.
+  const later = unlanded.filter((b) => !landsInStep(state, key, b))
+  if (later.length) return no(409, `${key} waits for the pull request of ${later.join(', ')} to land, which does not happen within this step — the run takes it up later; not yours this step`)
   const slot = slotOf(state, key)
   if (orchestrator !== undefined && orchestrator !== slot) {
     return no(409, `${key} is orchestrator ${slot + 1}'s, not orchestrator ${orchestrator + 1}'s — claim only tickets your queue lists as yours`)
@@ -3070,6 +3862,9 @@ export function retryStep(state: AutoLoop, world: Pick<AutoWorld, 'tickets'> & {
  * Close the loop in progress into history and set up the next one. A stop
  * request carries over into 'idle', which honours it — unless the loop just
  * finished the project, in which case the outcome report runs first.
+ * `endSweep` carries over too: a gate sweep that could not run its check
+ * leaves the tip still owed one, and idle would send it out again, loop after
+ * empty loop.
  */
 export function finishLoop(state: AutoLoop, at: string): AutoLoop {
   const record: AutoLoopRecord = {
@@ -3080,12 +3875,14 @@ export function finishLoop(state: AutoLoop, at: string): AutoLoop {
     ...straysOf(strayFixes(state, state.fixTickets)),
     ...(state.forced.length ? { forced: state.forced } : {}),
     ...(state.orchestration.mode === 'orchestrated' ? { orchestrated: true } : {}),
+    ...(state.takenUp.length ? { takenUp: [...state.takenUp] } : {}),
     reviewKey: state.reviewKey,
     startedAt: state.loopStartedAt,
     endedAt: at,
   }
-  const history = [...state.history, record].slice(-AUTO_HISTORY_CAP)
-  return { ...newAutoLoop(at, { ...state, history }), enabled: true, stopRequested: state.stopRequested }
+  // Back between loops straight from the outcome report (heldAtEnd): no loop ran, so none is recorded.
+  const history = state.phase === 'reporting' ? state.history : [...state.history, record].slice(-AUTO_HISTORY_CAP)
+  return { ...newAutoLoop(at, { ...state, history }), enabled: true, stopRequested: state.stopRequested, endSweep: state.endSweep }
 }
 
 /** What's still outstanding in the current phase, for the page's chips. */
@@ -3097,10 +3894,13 @@ export function autoPending(state: AutoLoop): { tickets: string[]; prs: string[]
 }
 
 /**
- * What the phase in progress is waiting on the human for: its open HITL
- * tickets, which the engine waits on and never dispatches. `only` = nothing
- * else is open in the phase — or the engine found nothing else of it able to
- * move (`hitlWait`, hitlStandstill) — so the run stands still until they're done.
+ * What the run is waiting on the human for: the open HITL tickets of the phase
+ * in progress that hold the run (waitedOn), which the engine waits on and never
+ * dispatches — or, between loops with nothing left to start, the ones the
+ * plain loop pauses on. `only` = nothing else is open in the phase — or the
+ * engine found nothing else of it able to move (`hitlWait`, hitlStandstill) —
+ * so the run stands still until they're done. A HITL ticket that holds nothing
+ * is not waited on, nor one the step is still working for (askedFor). A queue run waits on every HITL ticket of its set.
  * A Figure-out queue dispatches its HITL tickets itself, so it waits on the
  * human only for one held after its session went (`gated`) — the human
  * launches that one again. Null when auto is off or the phase has none.
@@ -3109,17 +3909,45 @@ export interface HumanWait {
   tickets: string[]
   only: boolean
 }
-export function humanWait(state: AutoLoop | null | undefined, tickets: Array<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl'>>): HumanWait | null {
+export function humanWait(state: AutoLoop | null | undefined, tickets: readonly HoldTicket[]): HumanWait | null {
   if (!state?.enabled) return null
+  if (betweenLoops(state)) {
+    const holders = state.once ? [] : holdersNow(tickets)
+    return holders.length ? { tickets: holders, only: true } : null
+  }
   const byTicket = new Map(tickets.map((t) => [t.key, t]))
   // A ticket that no longer exists counts as finished, as it does for the engine.
   const open = phaseTickets(state).filter((k) => !finished(byTicket.get(k)))
   // A queue that starts its HITL tickets itself (a Figure-out queue) waits on the human only for one held
   // after its session went. (Launched again, it is in progress: no longer waiting on a launch.)
-  const mine = queuePolicy(state)?.waitsOn === 'held' ? open.filter((k) => state.gated.includes(k) && byTicket.get(k)!.status !== 'in_progress') : open.filter((k) => byTicket.get(k)!.hitl)
+  const queue = queuePolicy(state)
+  const waits = () => {
+    if (!queue) return askedFor(state, open, tickets)
+    if (queue.waitsOn === 'held') return open.filter((k) => state.gated.includes(k) && byTicket.get(k)!.status !== 'in_progress')
+    return open.filter((k) => byTicket.get(k)!.hitl)
+  }
+  const mine = waits()
   // The engine saw nothing else of the step able to move (hitlStandstill) — the rest open, but blocked behind these.
   const still = state.hitlWait?.tickets ?? []
   return mine.length ? { tickets: mine, only: mine.length === open.length || (!!still.length && mine.every((k) => still.includes(k))) } : null
+}
+
+/** humanWait as a page asks it, of a project and its tickets off the tracker: the launcher (useHitlLauncher) and the project page's title. */
+export function projectHumanWait(
+  project: { auto?: AutoLoop | null; mode?: ProjectMode; share: { side: string } | null } | null | undefined,
+  mine: Parameters<typeof holdTickets>[1],
+  all: Parameters<typeof holdTickets>[2],
+): HumanWait | null {
+  return project ? humanWait(project.auto, holdTickets(project.mode, mine, all, project.share)) : null
+}
+
+/**
+ * The run paused with nothing in flight because only the human can set it
+ * going again: the plain loop between loops, or a run plan past its last
+ * step, waiting for the HITL tickets that hold the work it set aside (lastStretch).
+ */
+function betweenLoops(state: AutoLoop): boolean {
+  return state.phase === 'idle' && !state.queue && !state.only.length && state.paused?.reason === 'waiting-human'
 }
 
 /**
@@ -3128,27 +3956,28 @@ export function humanWait(state: AutoLoop | null | undefined, tickets: Array<Pic
  * of it is in flight (its session or an orchestrator's claim out, or in
  * progress by hand) or able to start (on the frontier). [] when it isn't
  * standing still on the human. It is:
- * - an implement step (or a plain loop's implementing phase) whose open
- *   tickets are HITL ones, the rest unable to start (blocked or claimed —
- *   the world doesn't say by what, so behind the HITL ones or not);
- * - the plain loop between loops, paused because only HITL tickets are left
- *   on the frontier.
+ * - an implement step (or a plain loop's implementing phase) with an open
+ *   HITL ticket that holds the run (hitlHoldsRun), the rest of its tickets
+ *   unable to start (blocked or claimed);
+ * - the plain loop between loops, paused because the AFK work left is behind
+ *   HITL tickets — or, a one-loop run, because only HITL tickets are on the
+ *   frontier.
  * Never a fix phase (a review's HITL finding holds nothing), a queue run (a
  * research run and a Figure-out queue tell their own standstill), or a
  * phase paused for something else (the pause says it). A ticket merely
  * paused by hand is not the human's work: it is never named here (Unpause
  * is its way on, not an answer), and it moves nothing either.
  */
-export function hitlStandstill(state: AutoLoop, tickets: ReadonlyArray<Pick<AutoWorldTicket, 'key' | 'status' | 'hitl' | 'frontier' | 'paused'>>): string[] {
+export function hitlStandstill(state: AutoLoop, tickets: ReadonlyArray<HoldTicket & Pick<AutoWorldTicket, 'frontier'>>): string[] {
   if (!state.enabled || state.queue) return []
   const byTicket = new Map(tickets.map((t) => [t.key, t]))
   if (state.phase === 'idle') {
-    if (state.plan || state.only.length || state.paused?.reason !== 'waiting-human') return []
-    return tickets.filter((t) => !finished(t) && t.frontier && t.hitl && !t.paused).map((t) => t.key).sort(byKey)
+    if (!betweenLoops(state)) return []
+    return state.once ? hitlOnFrontier(tickets) : holdersNow(tickets)
   }
   if (state.phase !== 'implementing' || state.paused) return []
   const open = state.tickets.filter((k) => !finished(byTicket.get(k)))
-  const human = open.filter((k) => byTicket.get(k)!.hitl && !byTicket.get(k)!.paused)
+  const human = askedFor(state, open, tickets).filter((k) => hitlHoldsRun(k, tickets))
   if (!human.length) return []
   const moving = open.some((k) => {
     const t = byTicket.get(k)!
@@ -3184,6 +4013,8 @@ export const CLEANUP_STEPS: ReadonlySet<AutoStep['kind']> = new Set<AutoStep['ki
   'enterReview',
   'enterFix',
   'pickUpStrays',
+  'takeUp',
+  'landTakenIn',
   'finishLoop',
   'enterFinalReview',
   'finishFinalReview',

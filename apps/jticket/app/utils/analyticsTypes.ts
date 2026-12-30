@@ -18,10 +18,19 @@ export interface TicketPhases {
   sessionMs: number
 }
 
+/** What was measured of a call that ran several gates, kept on each of them. */
+export interface CallSpan {
+  at: string
+  wallMs: number | null
+  n: number
+  of: number
+}
+
 export interface VerificationRun {
   toolUseId: string
   at: string
   wallMs: number | null
+  call?: CallSpan
   category: VerificationCategory
   rule: string
   runner: string
@@ -280,6 +289,7 @@ export interface BackfillResult {
   added: number
   skipped: { known: number; unmatched: number; unreadable: number }
   byRole: Record<string, number>
+  digests: { refrozen: number; live: number; missing: number }
 }
 
 /** The phase strip's fixed slots, in timeline order. Colours are the --jt-phase-* tokens in main.css. */

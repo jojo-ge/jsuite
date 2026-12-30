@@ -508,7 +508,7 @@ export async function fleetBranches(repoPath: string): Promise<string[]> {
   return res.ok ? res.stdout.trim().split('\n').filter(Boolean) : []
 }
 
-/** `?repo=` resolved to a codebase jTicket knows — 400 without one, 404 for a stranger. */
+/** `?repo=` resolved to a remembered repo — 400 without one, 404 for a stranger. */
 export function fleetRepoParam(store: Store, raw: unknown): string {
   const path = resolveRepoParam(store, raw)
   if (!path) throw createError({ statusCode: 400, statusMessage: 'missing ?repo=' })

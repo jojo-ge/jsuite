@@ -6,7 +6,7 @@
 // open so the button itself costs nothing. On a project this machine IMPORTED
 // (share.side 'importer') the panel is informational only — it names the
 // creator; the share is theirs to rotate or revoke.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { ShareViewDto as ShareView } from '~~/server/utils/shares'
 
 const props = defineProps<{ project: Project }>()

@@ -3,7 +3,7 @@
 // attempt — ask the coworker's machine, wait for their approval, apply the
 // snapshot, show the change summary. The board itself refreshes over the
 // store's SSE once the pull lands.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { PullAttemptView } from '~~/server/utils/syncPull'
 
 const props = defineProps<{ project: Project }>()

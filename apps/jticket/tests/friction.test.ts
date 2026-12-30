@@ -96,6 +96,13 @@ describe('frictionOf', () => {
     expect(f.unfinishedCalls).toBe(1)
   })
 
+  it('counts one command run with different arguments as one family', () => {
+    const b = new TranscriptBuilder('fam').prompt(T(0), 'Implement TICK-7')
+    const commands = ['./tnt test-be apps/api/a.test.ts', 'cd /wt && ./tnt test-be apps/api/b.test.ts 2>&1 | tail -20', './tnt test-be apps/api/a.test.ts -t "adds an item"', 'cat a.ts', 'cat b.ts', 'cat c.ts', './tnt check']
+    commands.forEach((command, i) => b.assistant(T(10 + i), { tools: [{ id: `c${i}`, name: 'Bash', input: { command } }] }).result(T(10.5 + i), `c${i}`, 'ok'))
+    expect(frictionOf(parse(b)).repeatedCommands).toEqual([{ command: 'bin/test-be', count: 3 }])
+  })
+
   it('a silent turn the watchdog interrupted and told to continue is its doing, not a human\'s', () => {
     const t = new TranscriptBuilder('s')
       .prompt(T(0), '/jimplement TICK-1')

@@ -83,7 +83,7 @@ describe('each build starts when the one before it has shipped', () => {
   })
   it('a build whose own run is paused or waiting on a HITL ticket needs the operator, on its own page', () => {
     const g = chain()
-    const paused = viewOf(g, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: false } }), fact('b'), fact('c')), 'a')
+    const paused = viewOf(g, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: true } }), fact('b'), fact('c')), 'a')
     expect(paused).toMatchObject({ state: 'running', needsYou: true, why: 'the tip is red', action: null })
     // Waiting for its slot is the run's own business, not the operator's.
     expect(viewOf(g, facts(fact('a', { auto: { enabled: true, paused: 'waiting-slot', pausedDetail: 'waiting for the slot', waitingOnYou: false } }), fact('b'), fact('c')), 'a').needsYou).toBe(false)
@@ -108,14 +108,9 @@ describe('where the run stops', () => {
     const g = chain(run(), [['plan', 'a'], ['a', 'b', 'verify'], ['b', 'c']])
     expect(stateOf(g, facts(fact('a', { auto: { enabled: true, paused: '', pausedDetail: '', waitingOnYou: false } }), fact('b'), fact('c'))).b).toBe('waiting')
   })
-  it('goes on past a build that shipped with tickets still open, and stops only when one of the next build\'s is blocked by them', () => {
-    const g = chain()
+  it('says what a shipped build left open — which tickets stop the run is tests/graphHitl.test.ts', () => {
     const left = shipped('a', undefined, { tickets: { total: 4, open: ['TICK-9'], afkOpen: 0 } })
-    expect(viewOf(g, facts(left, fact('b'), fact('c')), 'b').state).toBe('starting')
-    expect(viewOf(g, facts(left, fact('b'), fact('c')), 'a').why).toContain('still open: TICK-9')
-    const v = viewOf(g, facts(left, fact('b', { blockedBy: ['TICK-9'] }), fact('c')), 'b')
-    expect(v).toMatchObject({ state: 'stopped', action: 'continue' })
-    expect(v.stops).toEqual([{ kind: 'upstream-open', detail: 'tickets of PROJ-B are blocked by TICK-9, still open on a build before it' }])
+    expect(viewOf(chain(), facts(left, fact('b'), fact('c')), 'a').why).toContain('still open: TICK-9')
   })
   it('stops when the build before it ended without a push, naming why — and that build itself asks for Retry', () => {
     const g = chain(run())
@@ -159,8 +154,8 @@ describe('the steps that start a build, in the order the operator did them', () 
   })
   it('gives it one of the run\'s slots before anything is planned — in a codebase with slots, whatever slot it had', () => {
     const synced = (r: GraphRun) => { runNodeOf(r, 'b').syncedAt = 't' }
-    expect(step({}, 'slot_environment', synced)).toEqual({ kind: 'slot', upstream: '2' })
-    expect(step({ slot: '3' }, 'slot_environment', synced)).toEqual({ kind: 'slot', upstream: '2' })
+    expect(step({}, 'slot_environment', synced)).toEqual({ kind: 'slot' })
+    expect(step({ slot: '3' }, 'slot_environment', synced)).toEqual({ kind: 'slot' })
     expect(step({}, '', synced)).toEqual({ kind: 'plan' })
   })
   it('sends a run-plan session, waits for it, and holds when it left no plan', () => {
@@ -347,7 +342,7 @@ describe('telling the operator: each standstill once', () => {
   })
   it('leaves a build whose own run is paused to that run\'s notifications', () => {
     const g = chain()
-    const nodes = graphRunNodes(g, g.run, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: false } }), fact('b'), fact('c')), { slotVar: '' })
+    const nodes = graphRunNodes(g, g.run, facts(fact('a', { auto: { enabled: true, paused: 'tip-red', pausedDetail: 'the tip is red', waitingOnYou: true } }), fact('b'), fact('c')), { slotVar: '' })
     expect(nodes.find((n) => n.nodeId === 'a')).toMatchObject({ state: 'running', needsYou: true })
     expect(graphRunTellings('G-1', nodes, {}).tell).toEqual([])
   })

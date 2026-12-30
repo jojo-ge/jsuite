@@ -26,7 +26,7 @@
 //
 // Reports (triage + each reviewer's) are jExplain documents in the shared
 // pool, which jTicket serves too — they open inline.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { Explainer } from '@jsuite/documents/types'
 import { raisedByAll, reviewTargetLabel, unticketedFindings, type Review, type ReviewMeta, type ReviewStatus } from '~/utils/reviewTypes'
 import { undecidedSummary } from '~/utils/reviewFindings'

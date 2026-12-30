@@ -34,7 +34,7 @@ function loop(patch: Partial<AutoLoop> = {}): AutoLoop {
   return { ...newAutoLoop(AT), enabled: true, ...patch }
 }
 function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
-  return { key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch }
+  return { key, status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false, ...patch }
 }
 function world(patch: Partial<AutoWorld> = {}): AutoWorld {
   return { tickets: [], prs: [], tip: 'sha-merged', base: null, review: null, now: min(0), ...patch }
@@ -69,12 +69,19 @@ function stall(state: AutoLoop): AutoLoop {
   return { ...state, paused: { reason: 'phase-stalled', detail: (step as any).detail, at: iso(91) } }
 }
 
+/** The tick over a late report: it clears the pause, and the next one applies the report. */
+function planLate(reported: AutoLoop, w: AutoWorld) {
+  expect(planStep(reported, w)).toEqual({ kind: 'resumeStalled' })
+  return planStep({ ...reported, paused: null }, w)
+}
+
 describe('a merge report that lands during a stall pause resumes the run', () => {
-  it('clears the pause as it is recorded, and survives a Retry step pressed all the same', () => {
+  it('is kept as it is recorded, clears the pause on the next tick, and survives a Retry step pressed all the same', () => {
     const paused = stall(sweeping())
     clock = iso(99)
     const reported = recordMergeReport(project(paused), { unmerged: [], verify: { status: 'red', summary: 'unit: 2 failed', tickets: ['T-9'] } }, 'sha-merged')
-    expect(reported).toMatchObject({ paused: null, mergeReportedAt: iso(99), mergeReport: { verify: { status: 'red', tickets: ['T-9'] } } })
+    expect(reported).toMatchObject({ paused: paused.paused, mergeReportedAt: iso(99), mergeReport: { verify: { status: 'red', tickets: ['T-9'] } } })
+    expect(planLate(reported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toMatchObject({ kind: 'enterFix' })
 
     const resumed = retryStep(reported, { tickets: [fixTicket] }, iso(220))
     expect(resumed).toMatchObject({ paused: null, mergeDispatchedAt: AT, mergeReportedAt: iso(99), resweep: false })
@@ -84,21 +91,21 @@ describe('a merge report that lands during a stall pause resumes the run', () =>
   it('a red one starts a fix round — the step is not finished', () => {
     clock = iso(99)
     const reported = recordMergeReport(project(stall(sweeping())), { unmerged: [], verify: { status: 'red', summary: 'unit: 2 failed', tickets: ['T-9'] } }, 'sha-merged')
-    expect(planStep(reported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    expect(planLate(reported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
     // A plain loop's merge of a review's fixes goes back into its fix phase the same way.
     const plain = loop({ phase: 'merging-fixes', prs: ['PR-478'], mergeDispatchedAt: AT })
     const plainReported = recordMergeReport(project(stall(plain)), { unmerged: [], verify: { status: 'red', summary: 'e2e', tickets: ['T-9'] } }, 'sha-merged')
-    expect(planStep(plainReported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    expect(planLate(plainReported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
   })
 
   it('a green one finishes the step as it would have on time; one with a PR left pauses as merge-incomplete', () => {
     clock = iso(99)
     const green = recordMergeReport(project(stall(sweeping())), { unmerged: [], verify: { status: 'green', summary: 'gate', tickets: [] } }, 'sha-merged')
-    expect(planStep(green, world({ prs: merged, now: min(99) }))).toMatchObject({ kind: 'nextPlanStep' })
+    expect(planLate(green, world({ prs: merged, now: min(99) }))).toMatchObject({ kind: 'nextPlanStep' })
 
     const stuck = recordMergeReport(project(stall(sweeping())), { unmerged: [{ pr: 'PR-479', reason: 'conflict' }], verify: { status: 'green', summary: 'gate', tickets: [] } }, 'sha-merged')
     const prs: AutoWorldPr[] = [merged[0]!, { key: 'PR-479', ticketKey: 'T-2', status: 'conflicted' }]
-    expect(planStep(stuck, world({ prs, now: min(99) }))).toMatchObject({ kind: 'pause', reason: 'merge-incomplete' })
+    expect(planLate(stuck, world({ prs, now: min(99) }))).toMatchObject({ kind: 'pause', reason: 'merge-incomplete' })
   })
 
   it('a report already in when the pause came is a merge-incomplete or tip-red pause: Retry step still clears it', () => {
@@ -164,7 +171,7 @@ describe('a resume with no merge report reruns the merge step', () => {
 })
 
 describe('the run does not ship while the tip\'s last merge report is not green', () => {
-  const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '', ...patch })
+  const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], owed: false, at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '', ...patch })
 
   it('shipBlocker: red, skipped or no check on this tip holds the push; green, another tip or no report does not', () => {
     expect(shipBlocker(gate(), 'sha-tip')).toBe("the integration tip's last merge check is red (unit: 2 failed)")
@@ -185,7 +192,7 @@ describe('the run does not ship while the tip\'s last merge report is not green'
     expect(shipBlocker(out, 'sha-after-the-sweep-merged')).toBe(`a merge sweep went out at ${iso(5)} and never reported its tip check, and the tip has moved since — the next merge sweep's report clears this, or the Pull requests tab pushes it anyway`)
     expect(shipBlocker(sweepOutGate(null, iso(5)), null)).toContain('never reported')
     // Its report settles it.
-    const settled = tipGateAfter(out, { unmerged: [], verify: { status: 'green', scope: 'full', summary: 'gate', tickets: [], failed: [] } }, 'sha-after-the-sweep-merged', iso(50))
+    const settled = tipGateAfter(out, { unmerged: [], verify: { status: 'green', scope: 'full', summary: 'gate', tickets: [], failed: [] } }, 'sha-after-the-sweep-merged', iso(50), 'full')
     expect(settled.sweepOut).toBe('')
     expect(shipBlocker(settled, 'sha-after-the-sweep-merged')).toBeNull()
   })
@@ -232,17 +239,17 @@ describe('the run does not ship while the tip\'s last merge report is not green'
   it('a sweep that ran no check on a tip already seen green leaves it green; on a new tip, or after red, it holds', () => {
     const green = gate({ status: 'green', summary: 'gate' })
     const skipped = { unmerged: [], verify: { status: 'skipped' as const, scope: 'full' as const, summary: 'nothing merged', tickets: [], failed: [] } }
-    expect(tipGateAfter(green, skipped, 'sha-tip', iso(9))).toMatchObject({ status: 'green', summary: 'gate', sweepOut: '' })
-    expect(tipGateAfter(green, { unmerged: [] }, 'sha-tip', iso(9))).toMatchObject({ status: 'green' })
-    expect(tipGateAfter(green, skipped, 'sha-new', iso(9))).toMatchObject({ status: 'skipped', tip: 'sha-new' })
-    expect(tipGateAfter(gate(), skipped, 'sha-tip', iso(9))).toMatchObject({ status: 'skipped' })
-    expect(tipGateAfter(green, { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'e2e', tickets: ['T-9'], failed: ['e2e'] } }, 'sha-tip', iso(9))).toMatchObject({ status: 'red' })
+    expect(tipGateAfter(green, skipped, 'sha-tip', iso(9), 'full')).toMatchObject({ status: 'green', summary: 'gate', sweepOut: '' })
+    expect(tipGateAfter(green, { unmerged: [] }, 'sha-tip', iso(9), 'full')).toMatchObject({ status: 'green' })
+    expect(tipGateAfter(green, skipped, 'sha-new', iso(9), 'full')).toMatchObject({ status: 'skipped', tip: 'sha-new' })
+    expect(tipGateAfter(gate(), skipped, 'sha-tip', iso(9), 'full')).toMatchObject({ status: 'skipped' })
+    expect(tipGateAfter(green, { unmerged: [], verify: { status: 'red', scope: 'full', summary: 'e2e', tickets: ['T-9'], failed: ['e2e'] } }, 'sha-tip', iso(9), 'full')).toMatchObject({ status: 'red' })
   })
 
   it('the merge report is kept as the tip\'s gate — past its phase, and into the next run', () => {
     clock = iso(10)
     const reported = recordMergeReport(project(sweeping()), { unmerged: [], verify: { status: 'red', summary: 'unit: 2 failed', tickets: ['T-9'] } }, 'sha-tip')
-    expect(reported.tipGate).toEqual({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], at: iso(10), sweepOut: '', sweepOutTip: '', sweepOutLevel: '' })
+    expect(reported.tipGate).toEqual({ tip: 'sha-tip', status: 'red', scope: 'full', summary: 'unit: 2 failed', failed: [], owed: false, at: iso(10), sweepOut: '', sweepOutTip: '', sweepOutLevel: '' })
     // A report with no tip check is no check.
     expect(recordMergeReport(project(sweeping()), { unmerged: [] }, 'sha-tip').tipGate).toMatchObject({ status: 'none' })
     // The next run on the same branch starts from it, and it survives the disk.

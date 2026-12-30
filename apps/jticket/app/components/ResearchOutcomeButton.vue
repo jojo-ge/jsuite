@@ -7,7 +7,7 @@
 // questions were copied up from), the model — read from the server, and only
 // Confirm dispatches the session. While one is out the button is a badge with
 // Cancel.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { OUTCOME_MISSING_LABEL, outcomeConfirmation } from '~/utils/researchOutcome'
 import { shortModel } from '~/utils/analyticsFormat'
 import type { OutcomeView } from '~/composables/useResearchOutcome'

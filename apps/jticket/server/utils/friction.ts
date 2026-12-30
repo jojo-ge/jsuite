@@ -12,7 +12,9 @@
 // matter: transcripts are deleted after a month, and a count without the error
 // text behind it can't be acted on. See tests/friction.test.ts.
 import type { TranscriptSession, TranscriptToolCall } from './transcripts'
-import { compileRules, verificationRunsOf, DEFAULT_VERIFICATION_RULES, type VerificationRule } from './verification'
+import { commandFamilies } from './shellLine'
+import { compileRules, verificationRunsOf, DEFAULT_VERIFICATION_RULES } from './verification'
+import type { VerificationRule } from './verificationRules'
 
 /** Why a tool call failed — heuristic, from the result text. */
 export type ToolErrorClass =
@@ -106,7 +108,7 @@ export interface Friction {
   }
   /** Grep and Glob calls. */
   searches: number
-  /** Bash commands run verbatim three times or more. */
+  /** Commands run three times or more, by family — the same script or runner whatever its arguments (`commandFamilies`); a line that only reads or moves things (cat, git, jt) counts verbatim. */
   repeatedCommands: { command: string; count: number }[]
   /** Non-verification tool calls that took two minutes or more. */
   slowCalls: { at: string; tool: string; subject: string; ms: number }[]
@@ -222,7 +224,7 @@ export function frictionOf(t: TranscriptSession, rules: VerificationRule[] = DEF
   const { byCall } = verificationRunsOf(t.toolCalls, compiled)
   for (const call of t.toolCalls) {
     if (!call.resultAt && !call.background) unfinishedCalls++
-    const verification = byCall.get(call.id) ?? null
+    const verification = byCall.has(call.id)
     if (EDIT_TOOLS.has(call.name)) edited = true
     if (call.name === 'Read') {
       readCalls++
@@ -236,8 +238,10 @@ export function frictionOf(t: TranscriptSession, rules: VerificationRule[] = DEF
     }
     if (call.name === 'Grep' || call.name === 'Glob') searches++
     if (call.name === 'Bash' && typeof call.input?.command === 'string') {
-      const key = oneLine(call.input.command, 300)
-      if (key) commandCounts.set(key, (commandCounts.get(key) ?? 0) + 1)
+      const families = commandFamilies(call.input.command)
+      for (const key of families.length ? families : [oneLine(call.input.command, 300)]) {
+        if (key) commandCounts.set(key, (commandCounts.get(key) ?? 0) + 1)
+      }
     }
     if (!verification && (call.durationMs ?? 0) >= SLOW_CALL_MS && call.name !== 'Agent') {
       slowCalls.push({ at: call.at, tool: call.name, subject: callSubject(call), ms: call.durationMs! })

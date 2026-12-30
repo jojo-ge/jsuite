@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createError } from 'h3'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FleetEnvView } from '../app/utils/fleet'
-import { connectSessionsOut, noSlotLeftDetail, slotConnectAction, settledSlotText, slotGateVerdict, slotHandover, slotHolding, slotWaitDetail } from '../app/utils/slotGate'
-import { newAutoLoop, pauseClearsItself, pauseTitle } from '../app/utils/autoLoop'
+import { coerceSlotGate, connectSessionsOut, noSlotLeftDetail, slotConnectAction, settledSlotText, slotGateVerdict, slotHandover, slotHolding, slotWaitDetail } from '../app/utils/slotGate'
+import { newAutoLoop, pauseClearsItself, pauseNeedsYou, pauseTitle } from '../app/utils/autoLoop'
 import { noticesFor, noticeSnapshot, storeEvents, type NoticeSnapshot, type SnapProject } from '../app/utils/notifications'
+import { projectRun } from '../app/utils/projectRuns'
 import type { Project, Store } from '../server/utils/store'
 
 // A run does not start until its slot is connected (TICK-1308): the pure rule
@@ -102,10 +105,24 @@ describe('the pause', () => {
     expect(pauseTitle('waiting-slot')).toBe('Waiting for the slot')
   })
 
-  it('is not told while the run only waits its turn — only once it needs the operator', () => {
-    const of = (stuck: boolean) => noticeSnapshot([{ id: 'p', key: 'PROJ-7', title: 'Build', mode: 'standard', auto: { ...newAutoLoop('t'), enabled: true, paused: { reason: 'waiting-slot', detail: 'd', at: 't' }, slotGate: { connect: null, stuck } } } as never], []).projects[0]!.pause
-    expect(of(false)).toBeNull()
-    expect(of(true)).toMatchObject({ reason: 'waiting-slot' })
+  // One rule (pauseNeedsYou) for the notice, Running's flag and the strip's colour (TICK-2115); a graph's run reads it too — tests/graphSlots.test.ts.
+  it.each([
+    ['waiting-slot', false, false],
+    ['waiting-slot', true, true],
+    ['waiting-human', false, true],
+    ['dispatch-failed', false, true],
+  ] as const)('%s, stuck %s: needs the operator %s, and every reader says the same', (reason, stuck, needs) => {
+    const auto = { ...newAutoLoop('t'), enabled: true, paused: { reason, detail: 'd', at: 't' }, slotGate: { connect: null, stuck } }
+    const project = { id: 'p', key: 'PROJ-7', title: 'Build', mode: 'standard', auto } as never
+    expect(pauseNeedsYou(auto)).toBe(needs)
+    expect(noticeSnapshot([project], []).projects[0]!.pause).toEqual(needs ? { reason, detail: 'd' } : null)
+    expect(projectRun(project, [], [])!.needsYou).toBe(needs)
+  })
+
+  it('is in the warning colour on the project\'s strip once it needs the operator', () => {
+    const strip = readFileSync(join(__dirname, '../app/components/AutoLoopPanel.vue'), 'utf8')
+    const alert = /<UAlert\s[^>]*v-if="auto\.paused[^>]*>/.exec(strip)?.[0]
+    expect(alert).toContain(`:color="pauseNeedsYou(auto) ? 'warning' : 'info'"`)
   })
 
   it('is told once as "waiting for its slot", not again as its detail follows the connect session', () => {
@@ -235,10 +252,142 @@ describe('holdForSlot', () => {
   it('refuses nothing on a late report about a slot the run has moved on from', async () => {
     const p = seed()
     await gate.holdForSlot(p.id)
-    expect(gate.slotBlocked(p.id, 'slot 1 is dirty', '1')).toBe(true)
+    expect(gate.slotBlocked(p.id, 'slot 1 is dirty', '1')).toBe('late')
     expect(autoOf(p.id).slotGate?.refused).toBeUndefined()
     gate.slotBlocked(p.id, 'slot 2 is dirty', '2')
     expect(autoOf(p.id).slotGate?.refused).toMatchObject([{ value: '2', why: 'slot 2 is dirty' }])
+  })
+
+  // TICK-2080: a connect session that fails says why, and one that only stopped doesn't read as connecting.
+  describe('a connect session that does not connect the branch', () => {
+    afterEach(() => { vi.useRealTimers() })
+    const detail = (id: string) => autoOf(id).paused!.detail
+    const reported = async () => {
+      const p = seed()
+      await gate.holdForSlot(p.id)
+      agents = new Map([['worktree-proj-7', 'working']])
+      await gate.holdForSlot(p.id)
+      expect(gate.slotBlocked(p.id, 'a merge is half done in it', '2')).toBe('refused')
+      return p
+    }
+
+    it('has its reason in the pause and on the Running card, tick after tick, while it is still listed — and no second one started', async () => {
+      const p = await reported()
+      for (const status of ['working', 'idle', 'done']) {
+        agents = new Map([['worktree-proj-7', status]])
+        expect(await gate.holdForSlot(p.id)).toBe(true)
+        expect(detail(p.id), status).toContain('A merge is half done in it — press Connect worktree')
+        expect(detail(p.id), status).not.toContain('is connecting')
+        expect(autoOf(p.id).slotGate!.stuck).toBe(true)
+      }
+      const store = storeMod.loadStore()
+      expect(projectRun(store.projects[0]!, [], [])!.attention).toMatchObject({ detail: expect.stringContaining('A merge is half done in it'), blocking: true })
+      expect(connectAfterCut).toHaveBeenCalledOnce()
+      expect(told).not.toHaveBeenCalled()
+    })
+
+    it('leaves the run to start by itself once the slot holds the branch, and Start anyway to start it at once', async () => {
+      const p = await reported()
+      await gate.holdForSlot(p.id)
+      fleetEnvs = [env({ branch: BRANCH })]
+      expect(await gate.holdForSlot(p.id)).toBe(false)
+      expect(autoOf(p.id)).toMatchObject({ enabled: true, slotGate: null, paused: null })
+
+      fleetEnvs = [env({ project: { key: 'PROJ-76' } as FleetEnvView['project'] })]
+      agents = new Map()
+      const q = await reported()
+      await gate.holdForSlot(q.id)
+      const { setAutoMode } = await import('../server/utils/autoLoop')
+      const store = storeMod.loadStore()
+      expect(setAutoMode(store, store.projects[0]!, { retry: true })).toMatchObject({ enabled: true, slotGate: null, paused: null })
+    })
+
+    it('is waited on again, its old reason gone, once Connect worktree sends a session', async () => {
+      const p = await reported()
+      await gate.holdForSlot(p.id)
+      gate.connectSentAgain(p.id, 'worktree-proj-7')
+      agents = new Map([['worktree-proj-7', 'working']])
+      await gate.holdForSlot(p.id)
+      expect(detail(p.id)).toContain('is connecting')
+      expect(autoOf(p.id).slotGate!.stuck).toBeFalsy()
+      expect(connectAfterCut).toHaveBeenCalledOnce()
+    })
+
+    it.each(['idle', 'done'])('reads as stopped after two minutes %s with no link and no report, however long it worked before', async (status) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      const p = seed()
+      await gate.holdForSlot(p.id)
+      const at = async (minutes: number, is: string) => {
+        vi.setSystemTime(Date.now() + minutes * 60_000)
+        agents = new Map([['worktree-proj-7', is]])
+        await gate.holdForSlot(p.id)
+        return detail(p.id)
+      }
+      expect(await at(1, status)).toContain('is connecting')
+      expect(await at(10, 'working')).toContain('is connecting')
+      expect(await at(10, status)).toContain('is connecting')
+      expect(await at(1, status)).toContain('is connecting')
+      expect(autoOf(p.id).slotGate!.stuck).toBeFalsy()
+      const stopped = await at(1, status)
+      expect(stopped).toContain(`The connect session (worktree-proj-7) stopped without connecting ${BRANCH}`)
+      expect(stopped).not.toContain('is connecting')
+      expect(autoOf(p.id).slotGate!.stuck).toBe(true)
+      expect(connectAfterCut).toHaveBeenCalledOnce()
+      // It takes the work up again.
+      expect(await at(1, 'working')).toContain('is connecting')
+    })
+
+    it('keeps its reason beside a stopped session left over from before, and types nothing into that one', async () => {
+      connectAfterCut.mockResolvedValue({ dispatched: true, why: '', agent: 'worktree-proj-7-2' })
+      const p = seed()
+      await gate.holdForSlot(p.id)
+      gate.slotBlocked(p.id, 'a merge is half done in it', '2')
+      agents = new Map([['worktree-proj-7', 'idle'], ['worktree-proj-7-2', 'idle']])
+      await gate.holdForSlot(p.id)
+      expect(detail(p.id)).toContain('A merge is half done in it')
+      expect(tellSettledSlot).not.toHaveBeenCalled()
+      // One at work there — a new one the operator started — is waited on.
+      agents.set('worktree-proj-7-3', 'working')
+      await gate.holdForSlot(p.id)
+      expect(detail(p.id)).toContain('(worktree-proj-7-3) is connecting')
+    })
+
+    it('keeps its reason in the pause while the slot holder’s run is on', async () => {
+      const p = await reported()
+      const store = storeMod.loadStore()
+      store.projects.push({ ...store.projects[0]!, id: storeMod.newId('proj'), key: 'PROJ-76', integrationBranch: 'proj/PROJ-76-other', vars: {}, auto: { ...newAutoLoop('t'), enabled: true } } as Project)
+      storeMod.saveStore(store)
+      await gate.holdForSlot(p.id)
+      expect(detail(p.id)).toContain("PROJ-76's run is on. A merge is half done in it")
+    })
+
+    it('is waited on again after Connect worktree in a PR review project too, whose slot is never settled', async () => {
+      const p = seed({ mode: 'prreview' })
+      await gate.holdForSlot(p.id)
+      gate.slotBlocked(p.id, 'a merge is half done in it', '2')
+      gate.connectSentAgain(p.id, 'worktree-proj-7')
+      agents = new Map([['worktree-proj-7', 'working']])
+      await gate.holdForSlot(p.id)
+      expect(detail(p.id)).toContain('is connecting')
+    })
+
+    it('does not read as stopped while herdr can’t be asked', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      const p = seed()
+      await gate.holdForSlot(p.id)
+      agents = new Map([['worktree-proj-7', 'idle']])
+      await gate.holdForSlot(p.id)
+      vi.setSystemTime(Date.now() + 5 * 60_000)
+      agents = null
+      await gate.holdForSlot(p.id)
+      expect(detail(p.id)).toContain('is connecting')
+      expect(autoOf(p.id).slotGate!.stuck).toBeFalsy()
+    })
+
+    it('keeps how long it has been stopped over a restart', () => {
+      const connect = { agent: 'worktree-proj-7', at: 't', why: '', idleSince: 't1' }
+      expect(coerceSlotGate({ connect })!.connect).toEqual(connect)
+    })
   })
 
   it('lets the run start once the slot holds the branch: the gate and its pause come off', async () => {
@@ -436,7 +585,7 @@ describe('holdForSlot', () => {
       const a = restarted({ enabled: false, slotGate: null, shipped })
       expect(await gate.holdForSlot(b.id)).toBe(true)
       expect(autoOf(b.id).slotGate).toMatchObject({ settled: '2', by: 'jticket' })
-      expect(gate.slotBlocked(b.id, 'a merge is half done in it', '2')).toBe(true)
+      expect(gate.slotBlocked(b.id, 'a merge is half done in it', '2')).toBe('refused')
       expect(await gate.holdForSlot(b.id)).toBe(true)
       expect(storeMod.loadStore().projects[0]!.vars).toEqual({ slot_environment: '2' })
       return { a, b }
@@ -671,7 +820,7 @@ describe('holdForSlot', () => {
     expect(await gate.holdForSlot(p.id)).toBe(true)
     expect(storeMod.loadStore().projects[0]!.vars).toEqual({ slot_environment: '2' })
     expect(autoOf(p.id).slotGate).toMatchObject({ settled: '2', by: 'jticket' })
-    expect(connectAfterCut.mock.calls[0]!.slice(2)).toEqual([true, 'jticket'])
+    expect(connectAfterCut.mock.calls[0]!.slice(2)).toEqual([true, 'jticket', true])
     fleetEnvs = [fleetEnvs[0]!, env({ branch: BRANCH })]
     expect(await gate.holdForSlot(p.id)).toBe(false)
   })
@@ -714,7 +863,7 @@ describe('holdForSlot', () => {
     fleetEnvs = [env({ branch: 'master' }), env({ id: 'slot-3', name: 'slot 3', dir: '/r/.worktrees/slot-3', branch: 'master' })]
     const p = seed({ vars: {} })
     await gate.holdForSlot(p.id)
-    expect(gate.slotBlocked(p.id, 'slot 2 has uncommitted changes')).toBe(true)
+    expect(gate.slotBlocked(p.id, 'slot 2 has uncommitted changes')).toBe('refused')
     agents = new Map([['worktree-proj-7', 'idle']])
     connectAfterCut.mockResolvedValue({ dispatched: true, why: '', agent: 'worktree-proj-7-2' })
     await gate.holdForSlot(p.id)
@@ -858,11 +1007,16 @@ describe('POST /api/projects/:id/worktree', () => {
     vi.stubGlobal('LINK_NOTES_CAP', 4000)
     vi.stubGlobal('recordSlotUsed', gate.recordSlotUsed)
     vi.stubGlobal('advanceAutoLoop', advanceAutoLoop)
+    vi.stubGlobal('slotBlocked', gate.slotBlocked)
+    vi.stubGlobal('notifyNow', (n: unknown[]) => told(...n))
   })
+  const send = async (body: object) => {
+    const handler = (await import('../server/api/projects/[id]/worktree.post')).default as unknown as (event: unknown) => Promise<{ slot: unknown }>
+    return handler({ id: 'PROJ-7', body })
+  }
   const post = async (path: string) => {
     worktrees = [{ path: '/r', branch: 'master' }, { path, branch: BRANCH }]
-    const handler = (await import('../server/api/projects/[id]/worktree.post')).default as unknown as (event: unknown) => Promise<{ slot: unknown }>
-    return handler({ id: 'PROJ-7', body: { path } })
+    return send({ path })
   }
   const varsNow = () => storeMod.loadStore().projects[0]!.vars
   // The slots sit inside the main checkout's directory, as tnt's do, and the main checkout comes first.
@@ -898,6 +1052,38 @@ describe('POST /api/projects/:id/worktree', () => {
     for (const path of ['/elsewhere/wt', '/r/.worktrees/mine', '/r/.worktrees/slot-2']) {
       expect((await post(path)).slot).toBeNull()
       expect(varsNow()).toEqual({ slot_environment: '2' })
+    }
+  })
+
+  // TICK-2080: the connect session's report that it can't.
+  it('takes a report from the session a waiting run sent, and answers what it did', async () => {
+    const p = seed()
+    await gate.holdForSlot(p.id)
+    advanceAutoLoop.mockClear()
+    expect(await send({ blocked: 'slot 1 is dirty', slot: '1' })).toMatchObject({ report: 'late', note: "PROJ-7's run has moved on from slot 1: nothing was changed." })
+    expect(autoOf(p.id).slotGate!.refused).toBeUndefined()
+    expect(await send({ blocked: ' a merge is\nhalf done in it ', slot: '2' })).toMatchObject({ report: 'refused', blocked: 'a merge is half done in it' })
+    expect(advanceAutoLoop).toHaveBeenCalledWith(p.id)
+    await gate.holdForSlot(p.id)
+    expect(autoOf(p.id).paused!.detail).toContain('A merge is half done in it')
+  })
+
+  it('refuses a report with no reason', async () => {
+    const p = seed()
+    await gate.holdForSlot(p.id)
+    const before = autoOf(p.id)
+    for (const blocked of ['', '  ', null]) await expect(send({ blocked, slot: '2' })).rejects.toMatchObject({ statusCode: 400, statusMessage: expect.stringContaining('needs a reason') })
+    expect(autoOf(p.id)).toEqual(before)
+  })
+
+  it('changes nothing for a project that is not waiting for its slot — its run on, or none — and says so', async () => {
+    for (const auto of [null, { ...newAutoLoop('t'), enabled: true }]) {
+      seed({ auto })
+      advanceAutoLoop.mockClear()
+      const before = structuredClone(storeMod.loadStore().projects[0])
+      expect(await send({ blocked: 'a merge is half done in it', slot: '2' })).toMatchObject({ report: 'none', note: 'PROJ-7 is not waiting for its slot: nothing was changed, and the operator was told.' })
+      expect(storeMod.loadStore().projects[0]).toEqual(before)
+      expect(advanceAutoLoop).not.toHaveBeenCalled()
     }
   })
 })

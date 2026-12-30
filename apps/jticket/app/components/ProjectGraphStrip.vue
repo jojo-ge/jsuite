@@ -5,7 +5,7 @@
 // The project can still be run without it: nothing here gates anything.
 // Renders nothing for a project in no graph.
 import { graphUrl, NODE_STATE_LABEL, type GraphNodeState, type GraphNodeView } from '~/utils/graphs'
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 
 const props = defineProps<{ project: Project }>()
 

@@ -23,7 +23,7 @@
 // was copied up from (PlanCopySources). No build starts.
 import type { TicketPlanBuild, TicketPlanProblem, TicketPlanReview, TicketPlanView, DraftView } from '~/utils/ticketPlan'
 import { noteMarkdown, type GraphView } from '~/utils/graphs'
-import type { Project, Ticket, TicketType } from '~/composables/useTracker'
+import type { Project, Ticket, TicketType } from '~/utils/tracker'
 import type { PlanReviewView } from '~/utils/planReview'
 import type { PlanReady, ReadyIssue } from '~/utils/planReady'
 import type { PlanCopySource } from '~/utils/planningWork'

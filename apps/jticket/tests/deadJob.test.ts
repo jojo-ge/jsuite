@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AGENT_GONE_MS,
   JOB_STALL_MS,
+  REVIEW_STALL_MS,
   coerceAutoLoop,
   jobStep,
   newAutoLoop,
@@ -351,15 +352,13 @@ describe('a dead session, through the loop', () => {
 
 describe('a report that lands after the run gave up on it', () => {
   const paused = { reason: 'phase-stalled' as const, detail: 'silent', at: iso(700) }
-  /** Land a report through the server's record function, as the route does: record, then save. */
+  /** Land a report through the server's record function, as the route does: record, then save. It only stamps the report. */
   function land(id: string, record: (store: Store, project: Project) => unknown) {
-    vi.setSystemTime(sec(900))
+    vi.setSystemTime(sec(899))
     const store = storeMod.loadStore() as Store
-    const project = store.projects.find((p) => p.id === id)!
-    const before = structuredClone(project.auto!)
-    record(store, project)
+    record(store, store.projects.find((p) => p.id === id)!)
     storeMod.saveStore(store)
-    return journalEvents(before, auto(id), iso(900))
+    expect(auto(id).paused).toEqual(paused)
   }
   function withDoc(id: string) {
     const store = storeMod.loadStore() as Store
@@ -370,8 +369,8 @@ describe('a report that lands after the run gave up on it', () => {
 
   it('a merge report clears the pause, the journal says it did, and the next tick moves on', async () => {
     const id = seed(merging({ paused }))
-    const events = land(id, (_s, p) => engine.recordMergeReport(p, { sweep: AT, unmerged: [], verify: { status: 'green', summary: 'gate', tickets: [] } }, 'sha-tip'))
-    expect(events).toEqual(cleared('merge sweep'))
+    land(id, (_s, p) => engine.recordMergeReport(p, { sweep: AT, unmerged: [], verify: { status: 'green', summary: 'gate', tickets: [] } }, 'sha-tip'))
+    expect(await tick(id, 900)).toEqual({ step: 'resumeStalled', events: cleared('merge sweep') })
     expect(auto(id).paused).toBeNull()
     expect(await tick(id, 901)).toMatchObject({ step: 'nextPlanStep' })
   })
@@ -379,19 +378,41 @@ describe('a report that lands after the run gave up on it', () => {
   it('so does a slice report', async () => {
     const id = seed(slicing({ paused }))
     withDoc(id)
-    const events = land(id, (s, p) => engine.recordSliceReport(s, p, { doc: 'DOC-5', job: AT }))
-    expect(events).toEqual(cleared('slice report'))
+    land(id, (s, p) => engine.recordSliceReport(s, p, { doc: 'DOC-5', job: AT }))
+    expect(await tick(id, 900)).toEqual({ step: 'resumeStalled', events: cleared('slice report') })
     expect(await tick(id, 901)).toMatchObject({ step: 'sliceDone' })
     expect(auto(id)).toMatchObject({ paused: null, lastSliceDoc: 'DOC-5', phase: 'idle' })
   })
 
-  it('and an outcome report', () => {
+  it('and an outcome report', async () => {
     const id = seed(reporting({ paused }))
     withDoc(id)
-    const events = land(id, (s, p) => engine.recordOutcomeReport(s, p, { doc: 'DOC-5', job: AT }))
-    expect(events).toEqual(cleared('outcome report'))
+    land(id, (s, p) => engine.recordOutcomeReport(s, p, { doc: 'DOC-5', job: AT }))
+    expect(await tick(id, 900)).toEqual({ step: 'resumeStalled', events: cleared('outcome report') })
     expect(auto(id)).toMatchObject({ paused: null, reportDoc: 'DOC-5' })
     expect(planStep(auto(id), world({ now: sec(901) }))).toEqual({ kind: 'complete' })
+  })
+
+  it("and a review's verdict, which lands in the review store: past the limit it is applied, not waited out again", async () => {
+    const reviews = await import('../server/utils/reviewStore')
+    const write = (status: string, ticketKeys: string[]) => reviews.writeReview({ format: 'j-review', key: 'r9', status, reviewers: [], triage: { docKey: 't', status: 'done' }, tickets: { ticketKeys } } as unknown as Review)
+    await write('triaging', [])
+    const id = seed(reviewing({ paused, reviewKey: 'r9' }))
+    const late = REVIEW_STALL_MS / 1000 + 600
+    expect(await tick(id, late)).toMatchObject({ step: 'wait' })
+    expect(auto(id).paused).toEqual(paused)
+    await write('ticketed', ['T-7'])
+    const { step, events } = await tick(id, late + 10)
+    expect(step).toBe('resumeStalled')
+    expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'resumed', data: expect.objectContaining({ lateReport: 'review' }) })]))
+    expect(await tick(id, late + 20)).toMatchObject({ step: 'enterFix' })
+    // The architectural pass waits on its review the same way; a pause of another kind is the human's.
+    const verdict = { review: { status: 'ticketed', ticketKeys: ['T-7'] }, now: sec(late) }
+    expect(planStep(reviewing({ paused, phase: 'arch-reviewing' }), world(verdict))).toEqual({ kind: 'resumeStalled' })
+    expect(planStep(reviewing({ paused: { ...paused, reason: 'review-failed' } }), world(verdict))).toMatchObject({ kind: 'wait' })
+    expect(planStep(reviewing({ paused }), world({ review: 'missing', now: sec(late) }))).toMatchObject({ kind: 'wait' })
+    // A verdict in just past the limit, with its reviewers' panes closed: neither the clock nor the dead session pauses over it.
+    expect(planStep(reviewing(deadSince(30, iso(20))), world({ ...verdict, job: 'gone' }))).toMatchObject({ kind: 'enterFix' })
   })
 
   it('Retry step with a landed report keeps its doc and dispatches nothing', () => {

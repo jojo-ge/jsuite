@@ -19,6 +19,7 @@ import {
   resolveConnectPrompt,
   resolveMonitorPrompt,
   resolveDeployPrompt,
+  resolveGraphQuestionsPrompt,
   resolveTicketPrompt,
   type MonitorPromptKind,
   type DeployPromptKind,
@@ -324,6 +325,12 @@ export function deployPrompt(
 ): string {
   const codebase = { path: repoPath, prompts: findKnownRepo(store, repoPath)?.prompts }
   return resolveDeployPrompt(kind, { codebase, ...input }, store.promptDefaults)
+}
+
+/** The questions before a graph's run (`graph:questions`), the codebase → global → built-in layers applied. */
+export function graphQuestionsPrompt(store: Store, graph: { key: string; title: string; repo: string }): string {
+  const path = resolveRepoDir(graph.repo)
+  return resolveGraphQuestionsPrompt({ codebase: { path, prompts: findKnownRepo(store, path)?.prompts }, graph }, store.promptDefaults)
 }
 
 /** How a batch names its tab: the first keys, then a count for the rest. */

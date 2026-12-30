@@ -72,7 +72,12 @@ const WHO = { ticket: 'ticket session', sweep: 'merge sweep', other: 'other sess
               <NuxtLink v-else-if="r.projectKey" :to="`/projects/${r.projectKey}`" class="ml-1 font-mono hover:underline">{{ r.projectKey }}</NuxtLink>
             </td>
             <td class="px-3 py-1.5" :class="OUTCOME_TONE[r.outcome]">{{ r.outcome }}<span v-if="r.outcome === 'failed' && r.failed" class="text-muted"> ({{ r.failed }})</span></td>
-            <td class="px-3 py-1.5 text-right tabular-nums">{{ dur(r.wallMs) }}</td>
+            <td class="px-3 py-1.5 text-right tabular-nums">
+              <UTooltip v-if="r.shared && r.wallMs !== null" text="One command ran several gates, and only its whole time is known: this is an even share of it">
+                <span class="text-muted">~{{ dur(r.wallMs) }}</span>
+              </UTooltip>
+              <template v-else>{{ dur(r.wallMs) }}</template>
+            </td>
             <td class="px-3 py-1.5 text-right tabular-nums">{{ r.lock ? dur(r.lock.waitMs) : '' }}</td>
             <td class="px-3 py-1.5 text-right tabular-nums">{{ r.lock ? dur(r.lock.heldMs) : '' }}</td>
           </tr>
