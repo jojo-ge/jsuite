@@ -823,6 +823,11 @@ export function stampCompletion(ticket: Ticket, nextStatus: TicketStatus, ts: st
   return ticket.completedAt ?? ts
 }
 
+/** When a ticket finished, null while it is open — what a retro finding's or a gate issue's fix is dated by. */
+export function finishedAtOf(ticket: Pick<Ticket, 'status' | 'completedAt' | 'updatedAt'>): string | null {
+  return isFinishedStatus(ticket.status) ? (ticket.completedAt ?? ticket.updatedAt) : null
+}
+
 // Accepts a project id, key, or exact title and returns the project (docs and
 // import both let callers reference projects loosely).
 export function findProjectRef(store: Store, ref: unknown): Project | undefined {

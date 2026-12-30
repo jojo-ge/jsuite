@@ -91,9 +91,9 @@ export async function linkRetroFindings({ base, dryRun, fetchFn = fetch, print =
 
   const projects = await read<Array<{ id: string; key: string }>>('/api/projects')
   if (!projects.length) throw new Error('this jTicket has no projects')
-  // Any project's list is the whole backlog, whoever owns each finding.
+  // Any project's list is the whole backlog, whoever owns each finding; whole entries, for `dismissedAt`.
   const readBacklog = () =>
-    read<{ findings: RetroFindingView[]; codebases?: Array<{ path: string; slug: string }> }>(`/api/retros?project=${projects[0]!.key}&all=1`)
+    read<{ findings: RetroFindingView[]; codebases?: Array<{ path: string; slug: string }> }>(`/api/retros?project=${projects[0]!.key}&all=1&full=1`)
   const { findings, codebases } = await readBacklog()
   if (!codebases) throw new Error('this jTicket runs the code from before findings had owners — restart it on the build of PROJ-214 first')
   const byKey = new Map(findings.map((f) => [f.key, f]))

@@ -52,11 +52,19 @@ export interface RetroFinding {
   fingerprint: string
   /** The backlog entry it was kept as, and whether an earlier retro had reported it — null before the backlog. */
   backlog: { id: string; key: string; seenBefore: boolean } | null
-  /** Report-only: the backlog entry (RF-n or id) the session says this is another sighting of. Consumed when recorded, never stored. */
+}
+
+/**
+ * A finding as a session reports it: with what only the backlog reads, to
+ * match it. Recording it (recordSightings) gives the RetroFinding the project
+ * keeps, which has none of this.
+ */
+export interface ReportedRetroFinding extends RetroFinding {
+  /** The backlog entry (RF-n or id) the session says this is another sighting of. */
   matches?: string
-  /** Report-only: the claude session that showed the problem of a fixed entry again, named only when it ran with the fix. Consumed when recorded, never stored — what it opened again keeps it (RetroComeback). */
+  /** The claude session that showed the problem of a fixed entry again, named only when it ran with the fix — what it opened again keeps it (RetroComeback). */
   session?: string
-  /** Report-only: the codebase that must make the fix, as the session named it (its path or slug); absent = the project's own. Consumed when recorded, never stored — the backlog entry holds the owner. */
+  /** The codebase that must make the fix, as the session named it (its path or slug); absent = the project's own. The backlog entry holds the owner. */
   owner?: string
 }
 
@@ -121,11 +129,13 @@ export function sortRetroFindings<T extends { severity: RetroSeverity }>(finding
  * 'other', and the list is capped and sorted most severe first. `newId` mints
  * an id for a finding that came without one. A report's `backlog` link is
  * never taken — the backlog sets it when the report is recorded; only a
- * stored retro (`stored: true`) keeps its own.
+ * stored retro (`stored: true`) keeps its own, and has no report-only field.
  */
-export function cleanRetroFindings(raw: unknown, newId: () => string, opts: { stored?: boolean } = {}): { findings: RetroFinding[]; dropped: number } {
+export function cleanRetroFindings(raw: unknown, newId: () => string): { findings: ReportedRetroFinding[]; dropped: number }
+export function cleanRetroFindings(raw: unknown, newId: () => string, opts: { stored: true }): { findings: RetroFinding[]; dropped: number }
+export function cleanRetroFindings(raw: unknown, newId: () => string, opts: { stored?: boolean } = {}): { findings: ReportedRetroFinding[]; dropped: number } {
   if (!Array.isArray(raw)) return { findings: [], dropped: 0 }
-  const kept: RetroFinding[] = []
+  const kept: ReportedRetroFinding[] = []
   let dropped = 0
   for (const item of raw) {
     const f = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
@@ -144,12 +154,16 @@ export function cleanRetroFindings(raw: unknown, newId: () => string, opts: { st
       suggestion: str(f.suggestion, TEXT_CAP),
       fingerprint: str(f.fingerprint, RETRO_FINGERPRINT_CAP * 2),
       backlog: opts.stored ? coerceBacklogLink(f.backlog) : null,
-      ...(!opts.stored && str(f.matches, 64) ? { matches: str(f.matches, 64) } : {}),
-      ...(!opts.stored && str(f.session, 200) ? { session: str(f.session, 200) } : {}),
-      ...(!opts.stored && ownerText(f.owner) ? { owner: ownerText(f.owner) } : {}),
+      ...(opts.stored ? {} : reportOnly(f)),
     })
   }
   return { findings: sortRetroFindings(kept), dropped }
+}
+
+/** What a report's finding carries for the backlog alone, each only when it was sent. */
+function reportOnly(f: Record<string, unknown>): Omit<ReportedRetroFinding, keyof RetroFinding> {
+  const [matches, session, owner] = [str(f.matches, 64), str(f.session, 200), ownerText(f.owner)]
+  return { ...(matches && { matches }), ...(session && { session }), ...(owner && { owner }) }
 }
 
 function coerceBacklogLink(raw: unknown): RetroFinding['backlog'] {

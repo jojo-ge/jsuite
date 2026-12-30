@@ -50,7 +50,7 @@ import {
 import { mintTicket } from './reviewTickets'
 import { findKnownCodebase, projectRepoPath } from './codebases'
 import { findByRef } from './ids'
-import { cleanLabels, isFinishedStatus, newId, nextKey, type Project, type Store, type Ticket } from './store'
+import { cleanLabels, finishedAtOf, newId, nextKey, type Project, type Store, type Ticket } from './store'
 
 type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: string }
 
@@ -71,7 +71,8 @@ function ticketOf(store: Store, e: GateIssue): Ticket | undefined {
 
 export function gateTicketStateOf(store: Store, e: GateIssue, ticket = ticketOf(store, e)): TicketState {
   if (!ticket) return { state: null }
-  return isFinishedStatus(ticket.status) ? { state: 'finished', finishedAt: ticket.completedAt ?? ticket.updatedAt } : { state: 'open' }
+  const finishedAt = finishedAtOf(ticket)
+  return finishedAt === null ? { state: 'open' } : { state: 'finished', finishedAt }
 }
 
 export function gateStatusOf(store: Store, e: GateIssue): GateIssueStatus {
