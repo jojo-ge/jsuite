@@ -1,21 +1,22 @@
 // The retro backlog (~/utils/retroBacklog.ts), as the Retros page (a
 // codebase's: the findings it owns, and those its own retros reported for
-// others) and a project's Retro tab (a project's:
-// every codebase's, since its retro reports for others too) use it: load the
-// findings, file one or several as one ticket, dismiss or restore one, give one another owner. Every change arrives
+// others) and a project's Retro tab (the entries its report's findings were
+// kept as, by id) use it: load the findings whole, file one or several as one
+// ticket, dismiss or restore one, give one another owner. Every change arrives
 // over the live stream too — a retro reporting, a ticket finishing — so callers
 // refetch on useLiveStatus().revision.
-import { keyList, type RetroFindingStatus, type RetroFindingView } from '~/utils/retroBacklog'
+import { keyList, retroBacklogQuery, type RetroBacklogScope, type RetroFindingStatus, type RetroFindingView } from '~/utils/retroBacklog'
 
 export interface RetroBacklog {
-  repo: string
   findings: RetroFindingView[]
-  counts: Record<RetroFindingStatus, number>
-  /** A codebase's only: what its own retros reported that another codebase owns, every status. */
+  /** The rest is a codebase's only. */
+  repo?: string
+  counts?: Record<RetroFindingStatus, number>
+  /** What its own retros reported that another codebase owns, every status. */
   reportedForOthers?: RetroFindingView[]
 }
 
-export function useRetroBacklog(scope: MaybeRefOrGetter<{ repo: string } | { project: string } | null>) {
+export function useRetroBacklog(scope: MaybeRefOrGetter<RetroBacklogScope | null>) {
   const toast = useToast()
   const { refresh: refreshTracker } = useTracker()
 
@@ -31,8 +32,7 @@ export function useRetroBacklog(scope: MaybeRefOrGetter<{ repo: string } | { pro
     const load = ++latest
     if (!of) return void (loaded.value = null)
     try {
-      // Every status: the callers filter, and the counts need the whole list anyway.
-      const res = await $fetch<RetroBacklog>('/api/retros', { query: { ...of, all: 1 } })
+      const res = await $fetch<RetroBacklog>('/api/retros', { query: retroBacklogQuery(of) })
       if (load !== latest) return
       loaded.value = res
       error.value = ''

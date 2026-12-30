@@ -2,27 +2,27 @@
 // (a sighting on an entry seen before, a new entry otherwise) under the
 // codebase that owns each fix, the lists GET /api/retros answers, a ticket's
 // links to findings, filing findings as a ticket, Dismiss and the change of owner. The
-// rules — the owner, the fingerprint, the match, the status — are
-// app/utils/retroBacklog.ts.
+// rules — the owner, the fingerprint, the match, the status, when a fixed one
+// opens again and what a rerun takes back — are app/utils/retroBacklog.ts.
 //
 // Explicit imports, no Nitro globals: tests/retroBacklog.test.ts runs these
 // over a plain Store object. Errors come back as values so the handler owns
 // the status code.
-import type { RetroFinding } from '../../app/utils/projectDone'
+import type { ReportedRetroFinding, RetroFinding } from '../../app/utils/projectDone'
 import {
   addSighting,
+  applySighting,
   isOpenRetroStatus,
   keyList,
   matchRetroFinding,
   mixedOwnersProblem,
   moveToOwner,
-  outlivesFix,
   retroFindingStatus,
   retroFingerprint,
   retroTicketDraft,
   retroTicketTargetBlocker,
   sortRetroBacklog,
-  whyStillFixed,
+  withdrawSighting,
   type RetroBacklogFinding,
   type RetroFindingStatus,
   type RetroFindingView,
@@ -31,7 +31,9 @@ import { mintTicket } from './reviewTickets'
 import { findKnownCodebase, knownCodebases, projectIdsForRepo, projectRepoPath } from './codebases'
 import { findByRef } from './ids'
 import { peerWriteError, transferFreezeError } from './ownership'
-import { cleanLabels, isFinishedStatus, newId, nextKey, shareForTicket, type Project, type Store, type Ticket } from './store'
+import { cleanLabels, finishedAtOf, isFinishedStatus, newId, nextKey, shareForTicket, type Project, type Store, type Ticket } from './store'
+
+type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: string }
 
 const backlogOf = (store: Store): RetroBacklogFinding[] => (store.retroFindings ??= [])
 
@@ -51,22 +53,17 @@ function reportedBy(store: Store, repo: string): (entry: RetroBacklogFinding) =>
   return (e) => e.repo === repo || e.sightings.some((s) => own.has(s.projectId))
 }
 
-/** When a ticket finished; null while it is open. */
-const finishedAtOf = (ticket: Ticket): string | null => (isFinishedStatus(ticket.status) ? (ticket.completedAt ?? ticket.updatedAt) : null)
+/** That ticket as the rules read it. */
+const heldBy = (ticket: Ticket | undefined) => (ticket ? { key: ticket.key, finishedAt: finishedAtOf(ticket) } : null)
 
 function statusOf(store: Store, entry: RetroBacklogFinding, ticket = ticketOf(store, entry)): RetroFindingStatus {
-  return retroFindingStatus(entry, ticket ? { finishedAt: finishedAtOf(ticket) } : null)
+  return retroFindingStatus(entry, heldBy(ticket))
 }
 
 /** The codebase a report's finding names as owner — the project's own when it names none, null for one jTicket doesn't know. */
-function ownerPath(store: Store, project: Pick<Project, 'repo'>, finding: Pick<RetroFinding, 'owner'>): string | null {
+function ownerPath(store: Store, project: Pick<Project, 'repo'>, finding: Pick<ReportedRetroFinding, 'owner'>): string | null {
   if (!finding.owner) return projectRepoPath(project)
   return findKnownCodebase(store, finding.owner)?.path ?? null
-}
-
-/** The first owner a report names that is no codebase jTicket knows, as sent — null when every one is. The report is refused whole for it, before recordSightings. */
-export function unknownRetroOwner(store: Store, project: Pick<Project, 'repo'>, findings: readonly RetroFinding[]): string | null {
-  return findings.find((f) => ownerPath(store, project, f) === null)?.owner ?? null
 }
 
 export interface RecordedSightings {
@@ -85,89 +82,78 @@ export type SessionStart = (sessionId: string) => string | null
 
 /**
  * Match a project's freshly reported findings into the backlog (the caller
- * saves). Each finding gets its fingerprint and the entry it was kept as
- * (`finding.backlog`): another sighting of an entry — the one the session
- * named in `matches` (resolved by findByRef), whichever codebase owns it, else
- * the one of the finding's owner with its fingerprint, else one the operator
- * moved away from that owner, a fixed one last (matchRetroFinding)
- * — or a new `RF-n` entry under that owner. A matched entry keeps the owner
- * it has. Findings of one report that land on one entry make one sighting,
- * their evidence joined.
+ * saves) and answer them as the project keeps them. Each gets its fingerprint
+ * and the entry it was kept as (`finding.backlog`): another sighting of an
+ * entry — the one the session named in `matches` (resolved by findByRef),
+ * whichever codebase owns it, else the one of the finding's owner with its
+ * fingerprint, else one the operator moved away from that owner, a fixed one
+ * last (matchRetroFinding) — or a new `RF-n` entry under that owner. A
+ * matched entry keeps the owner it has. Findings of one report that land on
+ * one entry make one sighting, their evidence joined.
  *
  * An entry whose ticket is finished opens again when the finding names a
  * `session` that `sessionStart` says began after that; otherwise it stays
- * fixed with the sighting counted, and `stillFixed` says why.
+ * fixed with the sighting counted, and `stillFixed` says why (applySighting).
  *
  * A rerun of the project's retro takes the project's sighting off every entry
  * it no longer reports, whichever codebase owns it, and an entry left with none
  * — on no ticket's list, never dismissed — goes; one that was open again on
- * this project's word alone is fixed. An entry it still reports stays open,
+ * this project's word alone is fixed (withdrawSighting). An entry it still reports stays open,
  * session named or not: it is an open finding by then.
- * A project with no repo keeps no backlog (its retro can't run anyway). The
- * caller has refused a report with an unknown owner (unknownRetroOwner).
- * Mutates `findings` and the store.
+ * A project with no repo keeps no backlog (its retro can't run anyway). A
+ * report naming an owner that is no codebase jTicket knows is refused whole
+ * (400), changing nothing. Mutates the store.
  */
 export function recordSightings(
   store: Store,
   project: Pick<Project, 'id' | 'key' | 'repo'>,
-  findings: RetroFinding[],
+  reported: readonly ReportedRetroFinding[],
   ts: string,
   sessionStart: SessionStart = () => null,
-): RecordedSightings {
+): Result<{ findings: RetroFinding[]; backlog: RecordedSightings }> {
+  const owned: Array<{ f: ReportedRetroFinding; owner: string }> = []
+  for (const f of reported) {
+    const owner = ownerPath(store, project, f)
+    if (owner === null) {
+      return { ok: false, status: 400, error: `owner "${f.owner!.slice(0, 300)}" is not a codebase jTicket knows — name one by its path or slug (codebases in GET /api/retros?project=${project.key}), or leave it out for the project's own` }
+    }
+    owned.push({ f, owner })
+  }
+  const findings: RetroFinding[] = []
   const out: RecordedSightings = { created: [], seenAgain: [], reopened: [], stillFixed: [] }
   const repo = projectRepoPath(project)
   const backlog = backlogOf(store)
   const reportedHere = reportedBy(store, repo)
   const rows = (repo ? backlog : []).map((entry) => {
-    const ticket = ticketOf(store, entry)
-    const finishedAt = ticket ? finishedAtOf(ticket) : null
-    const fix = ticket && finishedAt !== null ? { ticket: ticket.key, finishedAt } : null
-    return { entry, fix, status: statusOf(store, entry, ticket) }
+    const ticket = heldBy(ticketOf(store, entry))
+    return { entry, ticket, status: retroFindingStatus(entry, ticket) }
   })
   /** Entries this report landed on — once each. */
   const touched = new Set<string>()
   /** Fixed entries it landed on: the finding's title, and why it didn't open the entry. */
   const unopened = new Map<string, { title: string; why: string }>()
-  for (const f of findings) {
-    f.fingerprint = retroFingerprint(f)
-    const named = f.matches ? (findByRef(backlog, f.matches) ?? null) : null
-    const owner = ownerPath(store, project, f)
-    if (owner === null) throw new Error(`retro finding owner ${f.owner} is not a known codebase — refuse the report with unknownRetroOwner first`)
-    const ownerNamed = !!f.owner
-    const session = f.session
-    delete f.matches
-    delete f.owner
-    delete f.session
-    f.backlog = null
+  for (const { f, owner } of owned) {
+    const { id, category, severity, title, detail, evidence, suggestion, session } = f
+    const fingerprint = retroFingerprint(f)
+    const finding: RetroFinding = { id, category, severity, title, detail, evidence, suggestion, fingerprint, backlog: null }
+    findings.push(finding)
     if (!repo) continue
-    const sighting = { projectId: project.id, projectKey: project.key, findingId: f.id, at: ts, evidence: f.evidence }
-    const hit = matchRetroFinding(rows, { fingerprint: f.fingerprint, owner, named, ...(ownerNamed ? {} : { reportedHere }) })
+    const named = f.matches ? (findByRef(backlog, f.matches) ?? null) : null
+    const sighting = { projectId: project.id, projectKey: project.key, findingId: id, at: ts, evidence }
+    const hit = matchRetroFinding(rows, { fingerprint, owner, named, ...(f.owner ? {} : { reportedHere }) })
     if (hit) {
       // Seen before = reported by some other project's retro (a rerun of this one's own retro is not "again").
       const seenBefore = hit.sightings.some((s) => s.projectId !== project.id)
-      if (touched.has(hit.id)) {
-        const own = hit.sightings.find((s) => s.projectId === project.id)!
-        addSighting(hit, { ...own, evidence: [own.evidence, f.evidence].filter(Boolean).join('\n') }, f.severity)
-      } else {
-        addSighting(hit, sighting, f.severity)
-        if (seenBefore) out.seenAgain.push({ title: f.title, key: hit.key, projects: hit.sightings.length })
-      }
-      touched.add(hit.id)
-      f.backlog = { id: hit.id, key: hit.key, seenBefore }
       const row = rows.find((r) => r.entry === hit)!
-      if (row.fix) {
-        const { ticket, finishedAt } = row.fix
-        const startedAt = session ? sessionStart(session) : null
-        const why = whyStillFixed(ticket, finishedAt, session, startedAt)
-        if (why) {
-          if (!unopened.has(hit.id) || session) unopened.set(hit.id, { title: f.title, why })
-        } else if (!hit.cameBack.some((c) => c.projectId === project.id && outlivesFix(c, finishedAt))) {
-          hit.cameBack.push({ ticketKey: ticket, fixedAt: finishedAt, projectId: project.id, projectKey: project.key, sessionId: session!, sessionAt: startedAt!, at: ts })
-          const was = row.status
-          row.status = statusOf(store, hit)
-          if (was === 'fixed' && row.status === 'open') out.reopened.push({ title: f.title, key: hit.key, ticket, fixedAt: finishedAt })
-        }
-      }
+      const own = touched.has(hit.id) ? hit.sightings.find((s) => s.projectId === project.id)! : null
+      const seen = own ? { ...own, evidence: [own.evidence, evidence].filter(Boolean).join('\n') } : sighting
+      const res = applySighting(hit, { sighting: seen, severity, session: session ? { id: session, startedAt: sessionStart(session) } : null }, row.ticket)
+      row.status = res.status
+      if (!own && seenBefore) out.seenAgain.push({ title, key: hit.key, projects: hit.sightings.length })
+      if (res.reopened) out.reopened.push({ title, key: hit.key, ticket: row.ticket!.key, fixedAt: row.ticket!.finishedAt! })
+      if (res.stillFixed && (!unopened.has(hit.id) || session)) unopened.set(hit.id, { title, why: res.stillFixed })
+      touched.add(hit.id)
+      finding.backlog = { id: hit.id, key: hit.key, seenBefore }
       continue
     }
     const entry: RetroBacklogFinding = {
@@ -176,39 +162,36 @@ export function recordSightings(
       repo,
       owner,
       pastOwners: [],
-      fingerprint: f.fingerprint,
-      category: f.category,
-      severity: f.severity,
-      title: f.title,
-      detail: f.detail,
-      suggestion: f.suggestion,
+      fingerprint,
+      category,
+      severity,
+      title,
+      detail,
+      suggestion,
       sightings: [],
       cameBack: [],
       dismissedAt: null,
       createdAt: ts,
       updatedAt: ts,
     }
-    addSighting(entry, sighting, f.severity)
+    addSighting(entry, sighting, severity)
     backlog.push(entry)
-    rows.push({ entry, fix: null, status: 'open' })
+    rows.push({ entry, ticket: null, status: 'open' })
     touched.add(entry.id)
-    f.backlog = { id: entry.id, key: entry.key, seenBefore: false }
-    out.created.push({ title: f.title, key: entry.key })
+    finding.backlog = { id: entry.id, key: entry.key, seenBefore: false }
+    out.created.push({ title, key: entry.key })
   }
-  for (const { entry, fix, status } of rows) {
-    const left = unopened.get(entry.id)
-    if (fix && left && status === 'fixed') out.stillFixed.push({ title: left.title, key: entry.key, ticket: fix.ticket, why: left.why })
-    // What this project's earlier report raised and this one doesn't: no longer its sighting.
-    if (touched.has(entry.id) || !entry.sightings.some((s) => s.projectId === project.id)) continue
-    entry.sightings = entry.sightings.filter((s) => s.projectId !== project.id)
-    // Nor its word that the fix there is now did not hold — unless the operator dismissed it since. A comeback after an earlier fix is history.
-    if (fix && !entry.dismissedAt) entry.cameBack = entry.cameBack.filter((c) => c.projectId !== project.id || !outlivesFix(c, fix.finishedAt))
-    entry.updatedAt = ts
+  for (const { entry, ticket, status } of rows) {
+    // A later finding of the report may have opened it after all.
+    const left = status === 'fixed' ? unopened.get(entry.id) : undefined
+    if (left) out.stillFixed.push({ title: left.title, key: entry.key, ticket: ticket!.key, why: left.why })
+    // What this project's earlier report raised and this one doesn't.
+    if (!touched.has(entry.id)) withdrawSighting(entry, project.id, ticket, ts)
   }
   // A list on a ticket with no project keeps its entries too: the key it holds has to keep naming one.
   const linked = new Set(store.tickets.flatMap((t) => t.retroFindings ?? []))
   store.retroFindings = backlog.filter((e) => e.sightings.length || linked.has(e.key) || e.dismissedAt)
-  return out
+  return { ok: true, value: { findings, backlog: out } }
 }
 
 /** One entry as the API answers it. */
@@ -286,9 +269,14 @@ export function findRetroFinding(store: Store, ref: unknown): RetroBacklogFindin
   return findByRef(backlogOf(store), ref)
 }
 
+/** GET /api/retros?findings= — the findings named (RF-n or id), whatever their status, in that order, each once; one that no longer exists is left out. */
+export function namedRetroFindings(store: Store, refs: readonly string[]): RetroFindingView[] {
+  return [...new Set(refs.flatMap((ref) => findRetroFinding(store, ref) ?? []))].map((e) => retroFindingView(store, e))
+}
+
 /** GET /api/retros?ticket= — the findings a ticket lists, whatever their status, in the order it lists them. */
 export function ticketRetroFindings(store: Store, ticket: Pick<Ticket, 'retroFindings'>): RetroFindingView[] {
-  return (ticket.retroFindings ?? []).flatMap((key) => findRetroFinding(store, key) ?? []).map((e) => retroFindingView(store, e))
+  return namedRetroFindings(store, ticket.retroFindings ?? [])
 }
 
 /** Why `refs` can't be a ticket's `retroFindings` ('' = they can): a list of findings (RF-n or id) that all exist. */
@@ -324,8 +312,6 @@ export function setTicketRetroFindings(store: Store, ticket: Ticket, refs: reado
     if (ticketOf(store, e) === ticket) e.dismissedAt = null
   }
 }
-
-type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: string }
 
 export interface FiledTicket {
   id: string

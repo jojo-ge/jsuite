@@ -69,12 +69,19 @@ function stall(state: AutoLoop): AutoLoop {
   return { ...state, paused: { reason: 'phase-stalled', detail: (step as any).detail, at: iso(91) } }
 }
 
+/** The tick over a late report: it clears the pause, and the next one applies the report. */
+function planLate(reported: AutoLoop, w: AutoWorld) {
+  expect(planStep(reported, w)).toEqual({ kind: 'resumeStalled' })
+  return planStep({ ...reported, paused: null }, w)
+}
+
 describe('a merge report that lands during a stall pause resumes the run', () => {
-  it('clears the pause as it is recorded, and survives a Retry step pressed all the same', () => {
+  it('is kept as it is recorded, clears the pause on the next tick, and survives a Retry step pressed all the same', () => {
     const paused = stall(sweeping())
     clock = iso(99)
     const reported = recordMergeReport(project(paused), { unmerged: [], verify: { status: 'red', summary: 'unit: 2 failed', tickets: ['T-9'] } }, 'sha-merged')
-    expect(reported).toMatchObject({ paused: null, mergeReportedAt: iso(99), mergeReport: { verify: { status: 'red', tickets: ['T-9'] } } })
+    expect(reported).toMatchObject({ paused: paused.paused, mergeReportedAt: iso(99), mergeReport: { verify: { status: 'red', tickets: ['T-9'] } } })
+    expect(planLate(reported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toMatchObject({ kind: 'enterFix' })
 
     const resumed = retryStep(reported, { tickets: [fixTicket] }, iso(220))
     expect(resumed).toMatchObject({ paused: null, mergeDispatchedAt: AT, mergeReportedAt: iso(99), resweep: false })
@@ -84,21 +91,21 @@ describe('a merge report that lands during a stall pause resumes the run', () =>
   it('a red one starts a fix round — the step is not finished', () => {
     clock = iso(99)
     const reported = recordMergeReport(project(stall(sweeping())), { unmerged: [], verify: { status: 'red', summary: 'unit: 2 failed', tickets: ['T-9'] } }, 'sha-merged')
-    expect(planStep(reported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    expect(planLate(reported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
     // A plain loop's merge of a review's fixes goes back into its fix phase the same way.
     const plain = loop({ phase: 'merging-fixes', prs: ['PR-478'], mergeDispatchedAt: AT })
     const plainReported = recordMergeReport(project(stall(plain)), { unmerged: [], verify: { status: 'red', summary: 'e2e', tickets: ['T-9'] } }, 'sha-merged')
-    expect(planStep(plainReported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
+    expect(planLate(plainReported, world({ prs: merged, tickets: [fixTicket], now: min(99) }))).toEqual({ kind: 'enterFix', tickets: ['T-9'], tip: true })
   })
 
   it('a green one finishes the step as it would have on time; one with a PR left pauses as merge-incomplete', () => {
     clock = iso(99)
     const green = recordMergeReport(project(stall(sweeping())), { unmerged: [], verify: { status: 'green', summary: 'gate', tickets: [] } }, 'sha-merged')
-    expect(planStep(green, world({ prs: merged, now: min(99) }))).toMatchObject({ kind: 'nextPlanStep' })
+    expect(planLate(green, world({ prs: merged, now: min(99) }))).toMatchObject({ kind: 'nextPlanStep' })
 
     const stuck = recordMergeReport(project(stall(sweeping())), { unmerged: [{ pr: 'PR-479', reason: 'conflict' }], verify: { status: 'green', summary: 'gate', tickets: [] } }, 'sha-merged')
     const prs: AutoWorldPr[] = [merged[0]!, { key: 'PR-479', ticketKey: 'T-2', status: 'conflicted' }]
-    expect(planStep(stuck, world({ prs, now: min(99) }))).toMatchObject({ kind: 'pause', reason: 'merge-incomplete' })
+    expect(planLate(stuck, world({ prs, now: min(99) }))).toMatchObject({ kind: 'pause', reason: 'merge-incomplete' })
   })
 
   it('a report already in when the pause came is a merge-incomplete or tip-red pause: Retry step still clears it', () => {

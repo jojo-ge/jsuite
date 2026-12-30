@@ -3,7 +3,7 @@
 // the list is for, where its deploys are, and — on Post-deploy — which open
 // tickets are due for a deploy that already went out (they hold the next
 // audit) and which wait for the next one. See ~/utils/deploys.ts.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { STANDING_META, dueFor, type DeploysSnapshot } from '~/utils/deploys'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()

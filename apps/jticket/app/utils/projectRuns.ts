@@ -26,8 +26,8 @@
 //
 // Pure: a project, its tickets and the PRs in — a reading out. Nothing here
 // advances a run. See tests/projectRuns.test.ts.
-import { bucketOf, isFinished, isFrontier, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
-import { AUTO_PHASES, FINAL_REVIEW_PHASES, autoPending, humanWait, pauseClearsItself, pauseTitle, type AutoLoop, type AutoPhase } from './autoLoop'
+import { bucketOf, isFinished, isFrontier, type LocalPr, type Project, type Ticket } from './tracker'
+import { AUTO_PHASES, FINAL_REVIEW_PHASES, autoPending, humanWait, pauseClearsItself, pauseNeedsYou, pauseTitle, type AutoLoop, type AutoPhase } from './autoLoop'
 import { holdTickets } from './hitlHold'
 import { heldFromAgents } from './prompts'
 import { PLAN_STEP_LABELS } from './runPlan'
@@ -313,7 +313,7 @@ export function projectRun(project: Project, tickets: Ticket[], prs: LocalPr[], 
     attention = { kind: 'hitl', title: pauseTitle(auto.paused.reason), detail: auto.paused.detail, since: auto.paused.at, blocking: true, retryable: false }
   } else if (auto.paused) {
     const self = pauseClearsItself(auto.paused.reason)
-    attention = { kind: 'paused', title: pauseTitle(auto.paused.reason), detail: auto.paused.detail, since: auto.paused.at, blocking: auto.paused.reason !== 'waiting-slot' || !!auto.slotGate?.stuck, retryable: !self || auto.paused.reason === 'waiting-slot' }
+    attention = { kind: 'paused', title: pauseTitle(auto.paused.reason), detail: auto.paused.detail, since: auto.paused.at, blocking: pauseNeedsYou(auto), retryable: !self || auto.paused.reason === 'waiting-slot' }
   } else if (auto.phase === 'gate' && !auto.gatePassed) {
     attention = { kind: 'gate', title: 'Gate — waiting for Continue', detail: step?.note ?? '', since: auto.phaseStartedAt, blocking: true, retryable: false }
   } else if (wait) {

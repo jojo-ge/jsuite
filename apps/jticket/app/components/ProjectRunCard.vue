@@ -6,7 +6,7 @@
 // tickets it waits on. Everything it shows is read off project.auto (or, for a
 // review out, the review project's record), which the server keeps current;
 // the buttons are the project strip's own calls.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import type { AutoPhase } from '~/utils/autoLoop'
 import { STALL_NUDGE_MS } from '~/utils/autoLoop'
 import { elapsed, type ProjectRun, type RunKind, type RunTicket } from '~/utils/projectRuns'

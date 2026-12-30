@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Doc } from '~/composables/useTracker'
+import type { Doc } from '~/utils/tracker'
 
 const props = defineProps<{ doc: Doc }>()
 

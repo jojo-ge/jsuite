@@ -11,10 +11,10 @@
 //
 // Pure: states in, notices out. Delivery is server/utils/notify.ts.
 // See tests/notifications.test.ts.
-import { hitlStandstill, humanWait, pauseClearsItself, type AutoLoop } from './autoLoop'
+import { hitlStandstill, humanWait, pauseClearsItself, pauseNeedsYou, type AutoLoop } from './autoLoop'
 import { holdTickets, type HoldTicket } from './hitlHold'
 import { waitsOnHuman } from './prompts'
-import type { ProjectMode, TicketStatus } from '../composables/useTracker'
+import type { ProjectMode, TicketStatus } from './tracker'
 
 // ── Settings ────────────────────────────────────────────────────────────────
 
@@ -166,7 +166,7 @@ export function noticeSnapshot(projects: readonly SnapshotProjectInput[], ticket
         on,
         phase: auto?.phase ?? 'idle',
         // A run waiting its turn for a slot starts by itself: nothing to tell until it can't.
-        pause: on && auto!.paused && (auto!.paused.reason !== 'waiting-slot' || auto!.slotGate?.stuck) ? { reason: auto!.paused.reason, detail: auto!.paused.detail } : null,
+        pause: on && pauseNeedsYou(auto!) ? { reason: auto!.paused!.reason, detail: auto!.paused!.detail } : null,
         wait: [...(wait?.tickets ?? [])],
         waitAsStandstill: on && wait ? standstillWait(auto!, wait.tickets, world) : [],
         stuck: on ? [...(auto!.hitlWait?.tickets ?? [])] : [],

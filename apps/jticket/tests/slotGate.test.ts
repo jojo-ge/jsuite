@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createError } from 'h3'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FleetEnvView } from '../app/utils/fleet'
 import { coerceSlotGate, connectSessionsOut, noSlotLeftDetail, slotConnectAction, settledSlotText, slotGateVerdict, slotHandover, slotHolding, slotWaitDetail } from '../app/utils/slotGate'
-import { newAutoLoop, pauseClearsItself, pauseTitle } from '../app/utils/autoLoop'
+import { newAutoLoop, pauseClearsItself, pauseNeedsYou, pauseTitle } from '../app/utils/autoLoop'
 import { noticesFor, noticeSnapshot, storeEvents, type NoticeSnapshot, type SnapProject } from '../app/utils/notifications'
 import { projectRun } from '../app/utils/projectRuns'
 import type { Project, Store } from '../server/utils/store'
@@ -103,10 +105,24 @@ describe('the pause', () => {
     expect(pauseTitle('waiting-slot')).toBe('Waiting for the slot')
   })
 
-  it('is not told while the run only waits its turn — only once it needs the operator', () => {
-    const of = (stuck: boolean) => noticeSnapshot([{ id: 'p', key: 'PROJ-7', title: 'Build', mode: 'standard', auto: { ...newAutoLoop('t'), enabled: true, paused: { reason: 'waiting-slot', detail: 'd', at: 't' }, slotGate: { connect: null, stuck } } } as never], []).projects[0]!.pause
-    expect(of(false)).toBeNull()
-    expect(of(true)).toMatchObject({ reason: 'waiting-slot' })
+  // One rule (pauseNeedsYou) for the notice, Running's flag and the strip's colour (TICK-2115); a graph's run reads it too — tests/graphSlots.test.ts.
+  it.each([
+    ['waiting-slot', false, false],
+    ['waiting-slot', true, true],
+    ['waiting-human', false, true],
+    ['dispatch-failed', false, true],
+  ] as const)('%s, stuck %s: needs the operator %s, and every reader says the same', (reason, stuck, needs) => {
+    const auto = { ...newAutoLoop('t'), enabled: true, paused: { reason, detail: 'd', at: 't' }, slotGate: { connect: null, stuck } }
+    const project = { id: 'p', key: 'PROJ-7', title: 'Build', mode: 'standard', auto } as never
+    expect(pauseNeedsYou(auto)).toBe(needs)
+    expect(noticeSnapshot([project], []).projects[0]!.pause).toEqual(needs ? { reason, detail: 'd' } : null)
+    expect(projectRun(project, [], [])!.needsYou).toBe(needs)
+  })
+
+  it('is in the warning colour on the project\'s strip once it needs the operator', () => {
+    const strip = readFileSync(join(__dirname, '../app/components/AutoLoopPanel.vue'), 'utf8')
+    const alert = /<UAlert\s[^>]*v-if="auto\.paused[^>]*>/.exec(strip)?.[0]
+    expect(alert).toContain(`:color="pauseNeedsYou(auto) ? 'warning' : 'info'"`)
   })
 
   it('is told once as "waiting for its slot", not again as its detail follows the connect session', () => {

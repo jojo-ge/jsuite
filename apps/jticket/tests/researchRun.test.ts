@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { Project, Ticket } from '../app/composables/useTracker'
+import type { Project, Ticket } from '../app/utils/tracker'
 import {
   AGENT_GONE_MS,
   STALL_NUDGE_MS,

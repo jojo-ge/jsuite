@@ -7,7 +7,7 @@
 // or unpause a ticket that is only paused. Call it once per component and
 // give each row to a <HitlLaunchButton>.
 import type { MaybeRefOrGetter } from 'vue'
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import type { HerdrTab } from '~/composables/useHerdr'
 import { projectHumanWait } from '~/utils/autoLoop'
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { Ticket, TicketStatus } from '~/composables/useTracker'
-import { RETRO_STATUS_META, type RetroFindingView } from '~/utils/retroBacklog'
+import type { Ticket, TicketStatus } from '~/utils/tracker'
+import { RETRO_STATUS_META, type RetroFindingRow } from '~/utils/retroBacklog'
 
 const props = defineProps<{
   open: boolean
@@ -96,7 +96,7 @@ const decisionTitle = computed(() => {
 // The retro findings it fixes: the ticket holds their keys, the backlog the
 // rest. Read again on every change — a finding's status follows this ticket's.
 const { revision } = useLiveStatus()
-const retroFindings = ref<RetroFindingView[]>([])
+const retroFindings = ref<RetroFindingRow[]>([])
 watch(
   () => [props.open ? (live.value?.retroFindings ?? []).join() : '', live.value?.id, live.value?.status, revision.value] as const,
   async ([keys, id], before) => {
@@ -104,7 +104,7 @@ watch(
     if (!keys || id !== before?.[1]) retroFindings.value = []
     if (!keys) return
     try {
-      const res = await $fetch<{ findings: RetroFindingView[] }>('/api/retros', { query: { ticket: id } })
+      const res = await $fetch<{ findings: RetroFindingRow[] }>('/api/retros', { query: { ticket: id } })
       if (live.value?.id === id) retroFindings.value = res.findings
     } catch {
       // Unreachable for a moment: what was shown stays, and the next change reads it again.
@@ -397,7 +397,7 @@ const statusOptions = [
           <h3 class="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
             <UIcon name="i-lucide-history" class="size-3.5" />Retro findings · {{ retroFindings.length }}
           </h3>
-          <p v-for="f in retroFindings" :key="f.id" class="flex items-center gap-2">
+          <p v-for="f in retroFindings" :key="f.key" class="flex items-center gap-2">
             <UBadge :color="RETRO_STATUS_META[f.status].color" variant="soft" size="sm" class="shrink-0">{{ RETRO_STATUS_META[f.status].label }}</UBadge>
             <NuxtLink :to="{ path: '/retros', query: { repo: f.owner, finding: f.key } }" class="shrink-0 font-mono text-primary hover:underline" @click="emit('update:open', false)">{{ f.key }}</NuxtLink>
             <span class="truncate text-muted">{{ f.title }}</span>

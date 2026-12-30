@@ -8,8 +8,9 @@
 #   ./jsuite sandbox [--port N] [--fresh] [--repos A:B] [--engines]
 #   ./jsuite verify [--light [spec…] | --only <step,…>] [--base <ref>] [--dry-run]
 #                     (bin/verify.mjs: the one gate, over the worktree it is called from)
-#   ./jsuite stub [new [<name>] [<flags>] | test [--keep] [--only <suites>]]
+#   ./jsuite stub [new [<name>] [<flags>] | test [--keep] [--only <suites>] | unit <spec…>]
 #                     (bin/stub.mjs: ask, check, make an app from stub/ and start it; test that the stub still makes one;
+#                      run named specs of the stub's own unit suite, making no app;
 #                      `./jsuite stub` alone lists new's flags)
 #
 # jTicket runs natively on a fixed port (it needs host git/gh/claude and the

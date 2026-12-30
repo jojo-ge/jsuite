@@ -3,7 +3,8 @@
 // target rule, the port block, the generated secrets, and the start step that
 // follows the copy (its steps, the OrbStack check before the copy, the
 // addresses it ends with), and the Nuxt UI option's shape of the files it
-// changes (nuxtUiFiles, over bin/stub-nuxt-ui). Plain node, no
+// changes (nuxtUiFiles, over bin/stub-nuxt-ui); and, for `jsuite stub unit`,
+// whether the stub's own install is current. Plain node, no
 // dependencies and no import from jTicket or from stub/ (DOC-305): stub/ holds
 // only what is copied into an app.
 //
@@ -1009,4 +1010,23 @@ export function nuxtUiFiles(stubDir, name, dir = NUXT_UI_DIR) {
   }
   files.set(LOCKFILE, Buffer.from(renameText(lockfile, name)))
   return files
+}
+
+// ── The stub's own install (`jsuite stub unit`) ─────────────────────────────
+
+/** Pnpm's copy of the lockfile it last installed from, in the folder it installed in. */
+export const INSTALLED_LOCKFILE = 'node_modules/.pnpm/lock.yaml'
+
+/**
+ * Whether the install in the stub's folder is the one its lockfile describes:
+ * pnpm's copy holds the same bytes as the lockfile, until the lockfile moves.
+ * False when nothing is installed; throws when the folder has no lockfile.
+ * An app holds its container's install to the same rule, in
+ * stub/bin/lib/install-freshness.ts, which this file does not import (above):
+ * a change to one is a change to both.
+ */
+export function installMatchesLockfile(stubDir) {
+  const lockfile = fs.readFileSync(path.join(stubDir, LOCKFILE))
+  const installed = path.join(stubDir, INSTALLED_LOCKFILE)
+  return fs.existsSync(installed) && lockfile.equals(fs.readFileSync(installed))
 }

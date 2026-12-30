@@ -4,7 +4,7 @@
 // merge. In the roll-up PR's description (the "Still to walk" section, written by
 // server/utils/rollupPr.ts), on the build's page (StillToWalk.vue) and on its
 // node in the graph (GraphNodeView.hitlOpen). Pure.
-import type { ProjectMode } from '../composables/useTracker'
+import type { ProjectMode } from './tracker'
 import { keyNumber } from './projectOrder'
 import { waitsOnHuman } from './prompts'
 import { ADVISORY_LABEL } from './reviewFindings'

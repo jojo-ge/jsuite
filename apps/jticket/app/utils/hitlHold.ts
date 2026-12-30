@@ -12,7 +12,7 @@
 // ends without that work.
 //
 // Pure: no Nuxt, no I/O — tests/hitlHold.test.ts.
-import type { ProjectMode, TicketStatus } from '../composables/useTracker'
+import type { ProjectMode, TicketStatus } from './tracker'
 import { keyNumber } from './projectOrder'
 import { heldFromAgents } from './prompts'
 
@@ -83,7 +83,7 @@ export function behindHolders(holders: readonly string[], tickets: readonly Hold
 /**
  * The rule asked from the other side: the open HITL tickets that hold the run
  * and that this open ticket waits behind, by key — [] when none does. A run
- * plan sets such a ticket aside (setAsideOf, autoLoop.ts).
+ * plan sets such a ticket aside (setAsideOf, asideRules.ts).
  */
 export function holdersOf(key: string, tickets: readonly HoldTicket[]): string[] {
   const t = tickets.find((x) => x.key === key)

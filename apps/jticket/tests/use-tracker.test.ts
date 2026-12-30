@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { blockerTone, bucketCountsOf, bucketOf, isFrontier, isNextFrontier, type Project, type ProjectShare, type Ticket } from '../app/composables/useTracker'
+import { blockerTone, bucketCountsOf, bucketOf, isFrontier, isNextFrontier, type Project, type ProjectShare, type Ticket } from '../app/utils/tracker'
 
 // The client twin of server/utils/store.test.ts's ticketIsFrontier suite. The
 // two rules have to agree ticket-for-ticket: the board rings and dispatches

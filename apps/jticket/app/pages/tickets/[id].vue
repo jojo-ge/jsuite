@@ -4,7 +4,7 @@
 // project board (or the homepage for loose tickets) and opens the edit
 // modal there — the modal state is global (useTrackerModals), so it survives
 // the navigation.
-import type { Ticket } from '~/composables/useTracker'
+import type { Ticket } from '~/utils/tracker'
 
 const route = useRoute()
 const router = useRouter()

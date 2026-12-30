@@ -1,212 +1,15 @@
 // Whole runs with a HITL ticket in them (TICK-2053): the run goes past one that
 // holds nothing, and waits last for one that AFK work is blocked by. Each case
 // drives the real tick (advanceAutoLoop) over the real store, the sessions
-// played by `answer`, as in tests/oneFullSweepRun.test.ts.
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { awaitedJob, humanWait, newAutoLoop, shipBlocker, type AutoLoop } from '../app/utils/autoLoop'
-import { newPlanStep, type PlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
+// played as tests/fixtures/wholeRun.ts says.
+import { describe, expect, it } from 'vitest'
+import { humanWait, shipBlocker, type AutoLoop } from '../app/utils/autoLoop'
+import { type PlanStep, type RunPlan } from '../app/utils/runPlan'
 import { holdTickets } from '../app/utils/hitlHold'
 import { planRunState, setupProblems } from '../app/utils/runSetupView'
 import { openHitlTickets } from '../app/utils/stillToWalk'
-import type { Project, Store, Ticket } from '../server/utils/store'
-
-const AT = '2026-12-30T10:00:00.000Z'
-const T0 = Date.parse(AT)
-/** Filed while the run is on. */
-const DURING = '2026-12-30T10:00:01.000Z'
-
-/** What the case scripts, and what the run did, in order. */
-const sim = {
-  tip: 0,
-  /** What a ticket's session does beside its own work, by ticket. */
-  sessions: {} as Record<string, (store: Store) => void>,
-  /** Tickets whose session is still working when dispatch returns: in progress, no PR yet, until `sessionEnds`. */
-  slow: new Set<string>(),
-  /** The findings each review files, in the order the reviews are asked for — none left = it files nothing. */
-  reviews: [] as string[][],
-  /** The fix ticket each merge sweep files for a red tip, in the order the sweeps go out — none left, or '' = green. */
-  red: [] as string[],
-  asked: new Map<string, string[]>(),
-  /** What happens while the run waits on a job (awaitedJob), before that job answers. */
-  meanwhile: null as null | ((job: string, run: AutoLoop) => void),
-  /** `start T-1`, `merge T-1`, `review`, `final review`, `outcome report`, `ship`. */
-  log: [] as string[],
-  /** The hand-off each ticket's session was sent. */
-  prompts: {} as Record<string, string>,
-}
-const tipSha = () => `sha-${sim.tip}`
-
-vi.mock('../server/utils/reviewActions', () => ({
-  createReview: vi.fn(async () => {
-    const key = `r-${sim.asked.size + 1}`
-    sim.asked.set(key, sim.reviews.shift() ?? [])
-    sim.log.push(auto(projectId).final ? 'final review' : 'review')
-    return { key }
-  }),
-  retryReviewer: vi.fn(),
-  retryTriage: vi.fn(),
-}))
-vi.mock('../server/utils/reviewStore', async (actual) => ({
-  ...(await actual<object>()),
-  readReview: async (key: string) => ({ key, status: 'ticketed', reviewers: [], triage: {}, tickets: { ticketKeys: sim.asked.get(key) ?? [] } }),
-  reviewHead: async () => '',
-}))
-vi.mock('../server/utils/integrationBase', async (actual) => ({ ...(await actual<object>()), integrationDiffBase: async () => ({ ref: 'base' }) }))
-vi.mock('../server/utils/integrationSync', async (actual) => ({ ...(await actual<object>()), commitOid: async () => 'sha-base' }))
-vi.mock('../server/utils/herdr', () => ({ herdrJson: async () => ({ result: { panes: [], tabs: [] } }), invalidateHerdrState: () => {} }))
-
-let storeMod: typeof import('../server/utils/store')
-let engine: typeof import('../server/utils/autoLoop')
-let journal: typeof import('../server/utils/runJournal')
-const session = async () => ({ agent: 'a-1', paneId: 'p-1' })
-
-beforeAll(async () => {
-  storeMod = await import('../server/utils/store')
-  vi.useFakeTimers({ toFake: ['Date'] })
-  vi.stubGlobal('createError', (e: { statusCode: number; statusMessage: string }) => Object.assign(new Error(e.statusMessage), e))
-  vi.stubGlobal('loadStore', storeMod.loadStore)
-  vi.stubGlobal('saveStore', storeMod.saveStore)
-  vi.stubGlobal('now', storeMod.now)
-  vi.stubGlobal('branchOid', async () => tipSha())
-  vi.stubGlobal('bridgeAgents', async () => [{ name: 'a-1', agent_status: 'working' }])
-  vi.stubGlobal('herdrJson', async () => ({ result: { panes: [], tabs: [] } }))
-  vi.stubGlobal('invalidateHerdrState', () => {})
-  vi.stubGlobal('dispatchProjectSession', session)
-  vi.stubGlobal('dispatchMergeSession', session)
-  vi.stubGlobal('mergeSweepPrompt', () => 'Sweep.')
-  vi.stubGlobal('localPrPrompt', () => '/jimplement')
-  vi.stubGlobal('cutTicketBranch', async () => null)
-  vi.stubGlobal('entityOwnership', () => ({}))
-  for (const k of ['newId', 'nextKey', 'stampCompletion'] as const) vi.stubGlobal(k, storeMod[k])
-  // A ticket's session: the work done, its PR open.
-  vi.stubGlobal('dispatchTicketSession', async (_store: Store, { key }: Ticket, prompt: string) => {
-    sim.log.push(`start ${key}`)
-    sim.prompts[key] = prompt
-    if (sim.slow.has(key)) edit((store) => void (store.tickets.find((x) => x.key === key)!.status = 'in_progress'))
-    else sessionEnds(key)
-    return { agent: 'a-1' }
-  })
-  // The run's end: what it would push, and whether the tip's gate lets it.
-  vi.stubGlobal('shipRun', async (id: string) => {
-    sim.log.push(shipBlocker(auto(id).tipGate, tipSha()) ?? 'ship')
-    return null
-  })
-  for (const [k, v] of Object.entries(await import('../server/utils/models'))) vi.stubGlobal(k, v)
-  engine = await import('../server/utils/autoLoop')
-  // The jButton's route (auto.post.ts), for Continue plan: the ticks are the test's own.
-  vi.stubGlobal('defineEventHandler', (h: unknown) => h)
-  vi.stubGlobal('getRouterParam', (event: { id: string }) => event.id)
-  vi.stubGlobal('readBody', async (event: { body: unknown }) => event.body)
-  vi.stubGlobal('findByRef', (await import('../server/utils/ids')).findByRef)
-  for (const k of ['autoModeBlocker', 'runPlanProblems', 'releaseReviewFindings', 'reviewInFor', 'setAutoMode'] as const) vi.stubGlobal(k, engine[k])
-  vi.stubGlobal('advanceAutoLoop', async () => {})
-  journal = await import('../server/utils/runJournal')
-  return () => vi.useRealTimers()
-})
-
-beforeEach(() => {
-  Object.assign(sim, { tip: 0, sessions: {}, slow: new Set(), reviews: [], red: [], asked: new Map(), meanwhile: null, log: [], prompts: {} })
-  vi.setSystemTime(T0)
-})
-
-/** A ticket's session ends: the work done, its PR open. */
-function sessionEnds(key: string) {
-  edit((store) => {
-    const t = store.tickets.find((x) => x.key === key)!
-    t.status = 'done'
-    sim.sessions[key]?.(store)
-    store.prs.push({ id: `pr-${key}`, key: `PR-${store.prs.length + 1}`, ticketId: t.id, projectId: t.projectId, status: 'open' } as Store['prs'][number])
-  })
-}
-
-/** **Continue plan**, as the Run setup tab presses it: the route's own checks, then the run picked up where it stopped. */
-async function continuePlan(id: string): Promise<AutoLoop> {
-  const handler = (await import('../server/api/projects/[id]/auto.post')).default as unknown as (event: unknown) => Promise<AutoLoop>
-  const auto = await handler({ id, body: { enabled: true, plan: true, resume: true } })
-  // No fleet here: the run does not wait for a slot.
-  edit((s) => void (s.projects[0]!.auto!.slotGate = null))
-  return auto
-}
-
-function edit(fn: (store: Store) => void) {
-  const store = storeMod.loadStore() as Store
-  fn(store)
-  storeMod.saveStore(store)
-}
-const auto = (id: string) => (storeMod.loadStore() as Store).projects.find((p) => p.id === id)!.auto!
-
-let projectId = ''
-function ticket(key: string, patch: Partial<Ticket> = {}): Ticket {
-  return {
-    id: `id-${key}`, key, title: key, description: '', acceptanceCriteria: [], type: 'task', status: 'todo', projectId, assignee: '', labels: ['afk'],
-    resolution: '', blockedBy: [], comments: [], branch: '', prompt: '', promptMode: '', completedAt: null, pickedUpAt: null, origin: '', owner: '',
-    transfer: '', transferAt: '', createdAt: '2026-12-01T00:00:00.000Z', updatedAt: AT, ...patch,
-  } as Ticket
-}
-
-/** A run about to start: a plan (or null: the plain loop) over `tickets`. */
-function seed(plan: RunPlan | null, tickets: () => Ticket[]): string {
-  projectId = storeMod.newId('proj')
-  edit((store) => {
-    store.tickets = tickets()
-    store.prs = []
-    store.docs = []
-    store.projects = [{ id: projectId, key: 'PROJ-9', title: 'Build', description: '', mode: 'standard', repo: '/tmp', integrationBranch: 'proj/PROJ-9', integrationBase: '', share: null, prompts: {}, vars: {}, createdAt: AT, updatedAt: AT, runPlan: plan, auto: { ...newAutoLoop(AT), enabled: true, plan } } as unknown as Project]
-  })
-  return projectId
-}
-
-const step = (kind: PlanStepKind, patch: Partial<PlanStep> = {}): PlanStep => newPlanStep({ steps: [] }, kind, { id: `s-${Math.random().toString(36).slice(2)}`, ...patch })
-const implement = (...tickets: string[]) => step('implement', { tickets })
-const merge = () => step('merge')
-/** Whatever the run waits on answers: a sweep merges and reports, a report session reports, a review's tickets are filed. */
-async function answer(id: string) {
-  const a = auto(id)
-  const job = awaitedJob(a)
-  if (job) sim.meanwhile?.(job, a)
-  if (job === 'merge sweep') {
-    const prs = [...a.prs]
-    edit((store) => {
-      for (const p of store.prs) {
-        if (!prs.includes(p.key)) continue
-        p.status = 'merged'
-        const t = store.tickets.find((x) => x.id === p.ticketId)!
-        t.status = 'merged'
-        sim.log.push(`merge ${t.key}`)
-      }
-    })
-    if (prs.length) sim.tip += 1
-    const red = sim.red.shift()
-    if (red) edit((store) => void store.tickets.push(ticket(red, { labels: ['afk', 'auto-loop:tip-red'], createdAt: DURING })))
-    const verify = red ? { status: 'red', summary: 'be: 1 failed', tickets: [red], failed: ['be'] } : { status: 'green', summary: 'ok' }
-    edit((store) => void engine.recordMergeReport(store.projects[0]!, { unmerged: [], verify }, tipSha()))
-  } else if (job === 'slice report') {
-    edit((store) => void Object.assign(store.projects[0]!.auto!, { slicedAt: AT, sliceDoc: 'DOC-1' }))
-  } else if (job === 'outcome report') {
-    sim.log.push('outcome report')
-    edit((store) => void Object.assign(store.projects[0]!.auto!, { reportedAt: AT, reportDoc: 'DOC-2' }))
-  } else if (job === 'review') {
-    edit((store) => {
-      for (const key of sim.asked.get(a.reviewKey!) ?? []) {
-        if (!store.tickets.some((t) => t.key === key)) store.tickets.push(ticket(key, { labels: ['afk', 'review:finding'] }))
-      }
-    })
-  }
-}
-
-let clock = 0
-/** The run, tick by tick, until it turns itself off, or stands waiting on the human. */
-async function walk(id: string): Promise<AutoLoop> {
-  for (let n = 1; n < 300; n++) {
-    vi.setSystemTime(T0 + ++clock * 5_000)
-    await engine.advanceAutoLoop(id)
-    const a = auto(id)
-    if (!a.enabled || a.hitlWait || (a.phase === 'gate' && !a.gatePassed)) return a
-    if (a.paused && a.paused.reason !== 'waiting-human') throw new Error(`paused: ${a.paused.reason} — ${a.paused.detail}`)
-    await answer(id)
-  }
-  throw new Error(`the run never ended (phase ${auto(id).phase}): ${sim.log.join(', ')}`)
-}
+import type { Store, Ticket } from '../server/utils/store'
+import { AT, DURING, answer, auto, continuePlan, edit, engine, implement, journal, merge, passTime, projectId, seed, sessionEnds, sim, step, storeMod, ticket, tipSha, walk } from './fixtures/wholeRun'
 
 const store = () => storeMod.loadStore() as Store
 const statusOf = (key: string) => store().tickets.find((t) => t.key === key)!.status
@@ -321,7 +124,7 @@ describe('the jButton\'s loop with AFK work behind a HITL ticket', () => {
     const id = seed(null, () => [hitl('T-2'), hitl('T-3', { blockedBy: ['id-T-2'] }), behind('T-4', 'T-3')])
     expect((await walk(id)).hitlWait!.tickets).toEqual(['T-2'])
     finish('T-2')
-    vi.setSystemTime(T0 + ++clock * 5_000)
+    passTime()
     await engine.advanceAutoLoop(id)
     expect(auto(id).hitlWait!.tickets).toEqual(['T-3'])
     finish('T-3')
@@ -400,7 +203,7 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     expect(waiting).toMatchObject({ enabled: true, phase: 'idle', cursor: 6, paused: { reason: 'waiting-human' }, hitlWait: { tickets: ['T-8'] }, aside: { 'T-2': ['T-8'], 'T-9': ['T-8'] } })
     expect(sim.log).toEqual(['start T-1', 'merge T-1', 'start T-3', 'merge T-3'])
     expect(statusOf('T-8')).toBe('todo')
-    expect(waiting.paused!.detail).toBe('every step of the plan is done: T-2, T-9 wait behind T-8 (HITL) — work it and the run takes them up')
+    expect(waiting.paused!.detail).toBe('every step of the plan is done: T-2, T-9 wait behind T-8 (HITL): work it and the run takes them up')
     // B's step was skipped, and the reason names the HITL ticket.
     expect(waiting.planLog[2]).toMatchObject({ kind: 'implement', aside: ['T-2'], skipped: 'T-2 waits behind T-8 (HITL) — set aside; the run takes it up after its last step' })
     expect(waitsOn(id)).toEqual({ tickets: ['T-8'], only: true })
@@ -474,7 +277,7 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     for (let n = 0; n < 5; n++) await engine.advanceAutoLoop(id)
     expect(auto(id)).toMatchObject({ enabled: true, phase: 'idle', hitlWait: null, aside: { 'T-9': ['T-8'] } })
     // Waiting on the hand-launched ticket asks nothing of the operator; the paused one is named.
-    if (pauses) expect(auto(id).paused).toMatchObject({ reason: 'waiting-human', detail: 'every step of the plan is done: T-9 waits behind T-5, paused by hand — unpause it and the run goes on' })
+    if (pauses) expect(auto(id).paused).toMatchObject({ reason: 'waiting-human', detail: 'every step of the plan is done: T-9 was set aside, and waits behind T-5, paused by hand: unpause it first' })
     else expect(auto(id).paused).toBeNull()
     expect(sim.log).toEqual(['start T-1', 'merge T-1'])
     // X finishes: R runs and merges, and only then is the build reviewed and pushed.
@@ -493,11 +296,11 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     }
     const id = seed({ steps: [implement('T-1'), merge()] }, () => [ticket('T-1'), ticket('T-5', { labels: ['afk', 'paused'] })])
     for (let n = 0; n < 40 && auto(id).enabled && !auto(id).paused; n++) {
-      vi.setSystemTime(T0 + ++clock * 5_000)
+      passTime()
       await engine.advanceAutoLoop(id)
       await answer(id)
     }
-    expect(auto(id)).toMatchObject({ enabled: true, cursor: 2, paused: { reason: 'waiting-human', detail: 'every step of the plan is done: T-9 waits behind T-5, paused by hand — unpause it and the run goes on' } })
+    expect(auto(id)).toMatchObject({ enabled: true, cursor: 2, paused: { reason: 'waiting-human', detail: 'every step of the plan is done: T-9 was set aside, and waits behind T-5, paused by hand: unpause it first' } })
     expect(sim.log).toEqual(['start T-1', 'merge T-1'])
     finish('T-5')
     expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
@@ -513,7 +316,7 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     }
     const id = seed({ steps: [implement('T-1'), merge()] }, () => [ticket('T-1'), ticket('T-5', { labels: ['afk', 'paused'] })])
     for (let n = 0; n < 60 && auto(id).enabled && !auto(id).paused; n++) {
-      vi.setSystemTime(T0 + ++clock * 5_000)
+      passTime()
       await engine.advanceAutoLoop(id)
       await answer(id)
     }
@@ -585,7 +388,7 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     it('and the jButton\'s loop still waits for Unpause on T-7', async () => {
       const id = seed(null, () => [ticket('T-1'), paused('T-7')])
       for (let n = 0; n < 60 && !auto(id).paused; n++) {
-        vi.setSystemTime(T0 + ++clock * 5_000)
+        passTime()
         await engine.advanceAutoLoop(id)
         await answer(id)
       }
@@ -886,7 +689,7 @@ describe('a HITL ticket answered with code while the run works: its PR lands bef
   const passGate = () => edit((s) => void engine.setAutoMode(s, s.projects[0]!, { continueGate: true }))
   const tick = async (n: number) => {
     for (; n > 0; n--) {
-      vi.setSystemTime(T0 + ++clock * 5_000)
+      passTime()
       await engine.advanceAutoLoop(projectId)
     }
   }
@@ -999,7 +802,7 @@ describe('a HITL ticket answered with code while the run works: its PR lands bef
     edit((s) => void Object.assign(s.projects[0]!.auto!, { phase: 'implementing', tickets: [...one, ...two] }))
     const ticks = async (n: number) => {
       while (n--) {
-        vi.setSystemTime(T0 + ++clock * 5_000)
+        passTime()
         await engine.advanceAutoLoop(id)
       }
       return auto(id).orchestrators.map((o) => ({ tickets: o.tickets, runs: o.runs }))
@@ -1040,7 +843,7 @@ describe('a step takes in the ticket that blocks it, or the run pauses and names
   /** One tick at a time, for a run `walk` would refuse to go past: a pause. */
   const ticks = async (id: string, until: (a: AutoLoop) => boolean) => {
     for (let n = 0; n < 12; n++) {
-      vi.setSystemTime(T0 + ++clock * 5_000)
+      passTime()
       await engine.advanceAutoLoop(id)
       if (until(auto(id))) break
     }
@@ -1086,7 +889,7 @@ describe('a step takes in the ticket that blocks it, or the run pauses and names
 
   it('a red tip after that merge is fixed on the path every sweep has, and the step goes on from the fixed tip', async () => {
     const sent = sweeps()
-    sim.red = ['T-99']
+    sim.red = { 1: 'T-99' }
     const id = seed(plan(), () => [behind('T-84', 'T-97'), ticket('T-97')])
     expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
     expect(work().slice(0, 6)).toEqual(['start T-97', 'merge T-97', 'start T-99', 'merge T-99', 'start T-84', 'merge T-84'])

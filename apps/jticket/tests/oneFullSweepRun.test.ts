@@ -1,191 +1,25 @@
 // Whole runs, counted by their merge sweeps (TICK-1846): a run pays for the
 // codebase's full gate once per tip it ships, not at every merge a later full
 // sweep covers again. Each case drives the real tick (advanceAutoLoop) over the
-// real store, from the first dispatch to the push. The sessions are played by
-// `answer` below: a ticket's session finishes it with a PR, a sweep merges what
-// it was handed, a review files what the case scripted.
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { awaitedJob, newAutoLoop, shipBlocker, type AutoLoop } from '../app/utils/autoLoop'
-import { newPlanStep, type PlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
-import type { Project, Store, Ticket } from '../server/utils/store'
+// real store, from the first dispatch to the push. The sessions are played
+// as tests/fixtures/wholeRun.ts says.
+import { beforeEach, describe, expect, it } from 'vitest'
+import { newAutoLoop, shipBlocker, type AutoLoop } from '../app/utils/autoLoop'
+import { type PlanStep, type RunPlan } from '../app/utils/runPlan'
+import { AT, auto, edit, implement, merge as mergeStep, seed as seedRun, sim, step, ticket, tipSha, walk as walkRun } from './fixtures/wholeRun'
 
-const AT = '2026-12-30T10:00:00.000Z'
-const T0 = Date.parse(AT)
-
-interface Sweep {
-  level: string
-  phase: string
-  gate: boolean
-  prs: string[]
-  /** The integration tip its report was made on. */
-  tip: string
-}
-/** What the case scripts, and what the run did. */
-const sim = {
-  tip: 0,
-  base: 'sha-base' as string | null,
-  /** The findings each review files, in the order the reviews are asked for — none left = it files nothing. */
-  reviews: [] as Array<Array<{ key: string; file?: string }>>,
-  asked: new Map<string, Array<{ key: string; file?: string }>>(),
-  /** Sweeps (by number, from 1) that report red, with the fix ticket they file. */
-  red: {} as Record<number, string>,
-  /** Full sweeps report `skipped`: the codebase's gate can't run here. */
-  noGate: false,
-  /** Called before each tick. */
-  before: null as null | ((id: string) => void),
-  sweeps: [] as Sweep[],
-  shipped: [] as Array<{ tip: string; blocker: string | null }>,
-}
-const tipSha = () => `sha-${sim.tip}`
-
-vi.mock('../server/utils/reviewActions', () => ({
-  createReview: vi.fn(async () => {
-    const key = `r-${sim.asked.size + 1}`
-    sim.asked.set(key, sim.reviews.shift() ?? [])
-    return { key }
-  }),
-  retryReviewer: vi.fn(),
-  retryTriage: vi.fn(),
-}))
-vi.mock('../server/utils/reviewStore', async (actual) => ({
-  ...(await actual<object>()),
-  readReview: async (key: string) => ({ key, status: 'ticketed', reviewers: [], triage: {}, tickets: { ticketKeys: (sim.asked.get(key) ?? []).map((f) => f.key) } }),
-  reviewHead: async () => '',
-}))
-vi.mock('../server/utils/integrationBase', async (actual) => ({ ...(await actual<object>()), integrationDiffBase: async () => ({ ref: 'base' }) }))
-vi.mock('../server/utils/integrationSync', async (actual) => ({ ...(await actual<object>()), commitOid: async () => sim.base }))
-vi.mock('../server/utils/herdr', () => ({ herdrJson: async () => ({ result: { panes: [], tabs: [] } }), invalidateHerdrState: () => {} }))
-
-let storeMod: typeof import('../server/utils/store')
-let engine: typeof import('../server/utils/autoLoop')
-const session = async () => ({ agent: 'a-1', paneId: 'p-1' })
-
-beforeAll(async () => {
-  storeMod = await import('../server/utils/store')
-  vi.useFakeTimers({ toFake: ['Date'] })
-  vi.stubGlobal('createError', (e: { statusCode: number; statusMessage: string }) => Object.assign(new Error(e.statusMessage), e))
-  vi.stubGlobal('loadStore', storeMod.loadStore)
-  vi.stubGlobal('saveStore', storeMod.saveStore)
-  vi.stubGlobal('now', storeMod.now)
-  vi.stubGlobal('branchOid', async () => tipSha())
-  vi.stubGlobal('bridgeAgents', async () => [{ name: 'a-1', agent_status: 'working' }])
-  vi.stubGlobal('herdrJson', async () => ({ result: { panes: [], tabs: [] } }))
-  vi.stubGlobal('invalidateHerdrState', () => {})
-  vi.stubGlobal('dispatchProjectSession', session)
-  vi.stubGlobal('dispatchMergeSession', session)
-  vi.stubGlobal('mergeSweepPrompt', () => 'Sweep.')
-  vi.stubGlobal('localPrPrompt', () => '/jimplement')
-  vi.stubGlobal('cutTicketBranch', async () => null)
-  vi.stubGlobal('entityOwnership', () => ({}))
-  // A ticket's session: the work done, its PR open.
-  vi.stubGlobal('dispatchTicketSession', async (_store: Store, { key }: Ticket) => {
-    edit((store) => {
-      const t = store.tickets.find((x) => x.key === key)!
-      t.status = 'done'
-      store.prs.push({ id: `pr-${key}`, key: `PR-${store.prs.length + 1}`, ticketId: t.id, projectId: t.projectId, status: 'open' } as Store['prs'][number])
-    })
-    return { agent: 'a-1' }
-  })
-  // The run's end: what it would push, and whether the tip's gate lets it.
-  vi.stubGlobal('shipRun', async (id: string) => {
-    sim.shipped.push({ tip: tipSha(), blocker: shipBlocker(auto(id).tipGate, tipSha()) })
-    return null
-  })
-  for (const [k, v] of Object.entries(await import('../server/utils/models'))) vi.stubGlobal(k, v)
-  engine = await import('../server/utils/autoLoop')
-  return () => vi.useRealTimers()
-})
-
-beforeEach(() => {
-  Object.assign(sim, { tip: 0, base: 'sha-base', reviews: [], asked: new Map(), red: {}, noGate: false, before: null, sweeps: [], shipped: [] })
-  vi.setSystemTime(T0)
-})
-
-function edit(fn: (store: Store) => void) {
-  const store = storeMod.loadStore() as Store
-  fn(store)
-  storeMod.saveStore(store)
-}
-const auto = (id: string) => (storeMod.loadStore() as Store).projects.find((p) => p.id === id)!.auto!
-
-let projectId = ''
-function ticket(key: string, patch: Partial<Ticket> = {}): Ticket {
-  return {
-    id: `id-${key}`, key, title: key, description: '', acceptanceCriteria: [], type: 'task', status: 'todo', projectId, assignee: '', labels: ['afk'],
-    resolution: '', blockedBy: [], comments: [], branch: '', prompt: '', promptMode: '', completedAt: null, pickedUpAt: null, origin: '', owner: '',
-    transfer: '', transferAt: '', createdAt: '2026-12-01T00:00:00.000Z', updatedAt: AT, ...patch,
-  } as Ticket
-}
-
-/** A run about to start: a plan (or null: the plain loop) over `tickets`. */
-function seed(plan: RunPlan | null, tickets: string[], patch: Partial<AutoLoop> = {}): string {
-  projectId = storeMod.newId('proj')
-  edit((store) => {
-    store.tickets = tickets.map((k) => ticket(k))
-    store.prs = []
-    store.docs = []
-    store.projects = [{ id: projectId, key: 'PROJ-9', title: 'Build', description: '', mode: 'standard', repo: '/tmp', integrationBranch: 'proj/PROJ-9', integrationBase: '', share: null, prompts: {}, vars: {}, createdAt: AT, updatedAt: AT, auto: { ...newAutoLoop(AT), enabled: true, plan, ...patch } } as unknown as Project]
-  })
-  return projectId
-}
-
-const step = (kind: PlanStepKind, patch: Partial<PlanStep> = {}): PlanStep => newPlanStep({ steps: [] }, kind, { id: `s-${Math.random().toString(36).slice(2)}`, ...patch })
-const implement = (...tickets: string[]) => step('implement', { tickets })
-const merge = (verify: 'light' | 'full' = 'light') => step('merge', { verify })
+/** A run about to start: a plan (or null: the plain loop) over these tickets. */
+const seed = (plan: RunPlan | null, keys: string[], patch: Partial<AutoLoop> = {}) => seedRun(plan, () => keys.map((k) => ticket(k)), patch)
+const merge = (verify: 'light' | 'full' = 'light') => mergeStep(verify)
 function review(): PlanStep {
   const s = step('review')
   return { ...s, review: { ...s.review, arch: { model: 'opus', effort: 'high' } } }
 }
 
-/** Whatever the run waits on answers: a sweep merges and reports, a report session reports, a review's tickets are filed. */
-async function answer(id: string) {
-  const a = auto(id)
-  const job = awaitedJob(a)
-  if (job === 'merge sweep') {
-    const prs = [...a.prs]
-    const red = sim.red[sim.sweeps.length + 1]
-    edit((store) => {
-      for (const p of store.prs) {
-        if (!prs.includes(p.key)) continue
-        p.status = 'merged'
-        store.tickets.find((t) => t.id === p.ticketId)!.status = 'merged'
-      }
-      if (red) store.tickets.push(ticket(red))
-    })
-    if (prs.length) sim.tip += 1
-    sim.sweeps.push({ level: a.mergeVerify, phase: a.phase, gate: a.gateSweep, prs, tip: tipSha() })
-    edit((store) => {
-      const ran = red ? { status: 'red', summary: 'be: 1 failed', tickets: [red], failed: ['be'] } : { status: 'green', summary: 'ok' }
-      const verify = sim.noGate && a.mergeVerify === 'full' ? { status: 'skipped', summary: 'docker down' } : ran
-      engine.recordMergeReport(store.projects[0]!, { unmerged: [], verify }, tipSha())
-    })
-  } else if (job === 'slice report') {
-    edit((store) => void Object.assign(store.projects[0]!.auto!, { slicedAt: AT, sliceDoc: 'DOC-1' }))
-  } else if (job === 'outcome report') {
-    edit((store) => void Object.assign(store.projects[0]!.auto!, { reportedAt: AT, reportDoc: 'DOC-2' }))
-  } else if (job === 'review') {
-    const findings = sim.asked.get(a.reviewKey!) ?? []
-    edit((store) => {
-      for (const f of findings) {
-        if (store.tickets.some((t) => t.key === f.key)) continue
-        store.tickets.push(ticket(f.key, { labels: ['afk', 'review:finding'], ...(f.file ? { finding: { file: f.file } as Ticket['finding'] } : {}) }))
-      }
-    })
-  }
-}
-
-/** The run, tick by tick, until it turns itself off — or is where `until` says. */
-async function walk(id: string, until?: (a: AutoLoop) => boolean): Promise<string[]> {
-  for (let n = 1; n < 300; n++) {
-    vi.setSystemTime(T0 + n * 5_000)
-    sim.before?.(id)
-    await engine.advanceAutoLoop(id)
-    const a = auto(id)
-    if (!a.enabled || until?.(a)) return sim.sweeps.map((s) => s.level)
-    if (a.paused) throw new Error(`paused: ${a.paused.reason} — ${a.paused.detail}`)
-    await answer(id)
-  }
-  throw new Error(`the run never ended (phase ${auto(id).phase}, sweeps ${sim.sweeps.map((s) => s.level).join(', ')})`)
+/** The run, until it turns itself off — or is where `until` says: the level of each of its sweeps. */
+async function walk(id: string, until: (a: AutoLoop) => boolean = () => false): Promise<string[]> {
+  await walkRun(id, until)
+  return sim.sweeps.map((s) => s.level)
 }
 
 /** The run shipped, on a tip whose own last sweep was full and green — and that was its only full one. */

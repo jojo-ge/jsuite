@@ -6,7 +6,7 @@
 // agents; Backfill scans the codebase's transcripts for sessions dispatched
 // before the ledger existed, and measures the stored ones again with today's
 // verification rules.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { BackfillResult, ProjectAnalyticsResponse } from '~/utils/analyticsTypes'
 import { fmtDuration, fmtUsd, fmtWhen, shortModel } from '~/utils/analyticsFormat'
 

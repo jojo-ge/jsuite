@@ -10,7 +10,7 @@
 // rule, and an engine change can't forget to log.
 //
 // Pure: two states in, events out. See tests/runJournal.test.ts.
-import { SWEEP_LEVEL_LABELS, awaitedAgent, awaitedJob, reviewFixes, type AutoLoop, type AutoOrchestrator, type PlanStepRecord } from './autoLoop'
+import { SWEEP_LEVEL_LABELS, awaitedAgent, awaitedJob, phaseJob, reviewFixes, type AutoLoop, type AutoOrchestrator, type PlanStepRecord } from './autoLoop'
 import { groupRunnerOf, runnerOf, type RunPlan, type Runner, type TicketPrediction } from './runPlan'
 
 export type RunEventKind =
@@ -55,7 +55,7 @@ export type RunEventKind =
   /**
    * A pause cleared (Retry step, or the HITL ticket it waited on closed);
    * `data.ms` = how long it stood. `data.lateReport` = the job whose report
-   * landed after the run had given up on it, and cleared the pause itself.
+   * (a review: its verdict) landed after the run had given up on it, and cleared the pause itself.
    */
   | 'resumed'
   | 'gate-passed'
@@ -338,9 +338,8 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
     ev('paused', { detail: after.paused.detail, data: { reason: after.paused.reason } })
   }
   if (b && wasPaused && !after.paused) {
-    // The stalled job's report is stamped in the very save that cleared the pause: it did it, not Retry step.
-    const reported = stamped(b.mergeReportedAt, after.mergeReportedAt) || stamped(b.slicedAt, after.slicedAt) || stamped(b.reportedAt, after.reportedAt)
-    const late = wasPaused.reason === 'phase-stalled' && reported ? awaitedJob(b) : null
+    // What the stalled job was waited on for came in, and the tick cleared the pause (resumeStalled). Retry step restarts the phase's clock as well, and turning the run off ends the phase.
+    const late = wasPaused.reason === 'phase-stalled' && after.enabled && after.phase === b.phase && after.phaseStartedAt === b.phaseStartedAt ? phaseJob(b.phase) : null
     ev('resumed', { detail: late ? `${wasPaused.reason} — cleared by the late ${late}` : wasPaused.reason, data: { reason: wasPaused.reason, ms: msBetween(wasPaused.at, at), ...(late ? { lateReport: late } : {}) } })
   }
   if (b && !b.gatePassed && after.gatePassed) ev('gate-passed', { data: { ms: msBetween(after.phaseStartedAt, at) } })

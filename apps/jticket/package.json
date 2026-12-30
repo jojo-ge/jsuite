@@ -9,7 +9,7 @@
     "generate": "nuxt generate",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare && node ../../packages/charting/scripts/copy-excalidraw-assets.mjs",
-    "typecheck": "[ -f .nuxt/tsconfig.json ] || nuxt prepare; node scripts/typecheck.mjs",
+    "typecheck": "if [ -f .nuxt/tsconfig.json ]; then echo 'typecheck: on the .nuxt that is here; run pnpm exec nuxt prepare first when it is older than the branch (./jsuite verify does)'; else nuxt prepare; fi; node scripts/typecheck.mjs",
     "test": "vitest run",
     "test:e2e": "vitest run -c vitest.e2e.config.ts",
     "test:stub": "vitest run -c vitest.stub.config.ts",

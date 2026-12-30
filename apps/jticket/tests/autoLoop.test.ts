@@ -319,6 +319,23 @@ describe('phaseStall — the watchdog for phases that wait on one session', () =
     expect(retryStep(loop({ phase: 'arch-merging', mergeDispatchedAt: AT, mergeReportedAt: AT, paused: { reason: 'merge-incomplete', detail: 'x', at: AT } }), { tickets: [] })).toMatchObject({ mergeDispatchedAt: '', mergeReportedAt: '' })
   })
 
+  it('does not count the time the machine slept', () => {
+    // The lid shut at minute 1 and opened at 300: each session has had a minute.
+    const woke = (m: number, over = {}) => world({ now: at(m), wokeAt: at(300), ...over })
+    const review = { review: { status: 'reviewing', ticketKeys: [] } }
+    const merging = loop({ phase: 'merging', prs: ['PR-3'], mergeDispatchedAt: AT })
+    const asked = loop({ phase: 'reviewing', baseSha: 'sha-base', reviewRequestedAt: AT, reviewKey: 'r1' })
+    const slice = loop({ phase: 'slice-reporting', sliceDispatchedAt: AT, sliceFrom: 'sha-0' })
+    const outcome = loop({ phase: 'reporting', reportDispatchedAt: AT })
+    for (const [state, limit, over] of [[merging, 90, { prs: open }], [asked, 90, review], [slice, 10, {}], [outcome, 10, {}]] as const) {
+      expect(planStep(state, woke(301, over)).kind, state.phase).toBe('wait')
+      expect(planStep(state, woke(300 + limit, over)).kind, state.phase).toBe('wait')
+      expect(planStep(state, woke(301 + limit, over)), state.phase).toMatchObject({ kind: 'pause', reason: 'phase-stalled' })
+      // A sleep before the phase began changes nothing.
+      expect(planStep(state, world({ now: at(limit + 1), wokeAt: at(-5), ...over })), state.phase).toMatchObject({ kind: 'pause' })
+    }
+  })
+
   it('pauses a slice or outcome report session silent past JOB_STALL_MS; nothing dispatched means no clock', () => {
     const slice = loop({ phase: 'slice-reporting', sliceDispatchedAt: AT, sliceFrom: 'sha-0' })
     expect(JOB_STALL_MS).toBe(10 * min)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { LocalPr, Project, Ticket } from '../app/composables/useTracker'
+import type { LocalPr, Project, Ticket } from '../app/utils/tracker'
 import { newAutoLoop, type AutoLoop } from '../app/utils/autoLoop'
 import { mirrorFromSnapshot } from '../app/utils/herdrMirror'
 import { projectRun, type ProjectRun } from '../app/utils/projectRuns'

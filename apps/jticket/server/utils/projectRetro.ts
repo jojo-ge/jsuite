@@ -10,7 +10,7 @@
 import type { Project } from './store'
 import { findByRef } from './ids'
 import { RETRO_SUMMARY_CAP, cleanRetroFindings, doneBlocker, openAtDone, retroBlocker, type OpenAtDone, type ProjectRetro, type RetroSession } from '../../app/utils/projectDone'
-import { recordSightings, unknownRetroOwner, type RecordedSightings, type SessionStart } from './retroBacklog'
+import { recordSightings, type RecordedSightings, type SessionStart } from './retroBacklog'
 import { loadSessions } from './sessions'
 import { readSessionDigest } from './harnessCapture'
 
@@ -148,13 +148,11 @@ export function recordRetroFindings(
     throw createError({ statusCode: 400, statusMessage: 'findings must be a list — [] when the retro found nothing worth changing' })
   }
   const was = project.retro?.running ?? null
-  const { findings, dropped } = cleanRetroFindings(body.findings, () => newId('finding'))
-  const unknown = unknownRetroOwner(store, project, findings)
-  if (unknown !== null) {
-    throw createError({ statusCode: 400, statusMessage: `owner "${unknown.slice(0, 300)}" is not a codebase jTicket knows — name one by its path or slug (codebases in GET /api/retros?project=${project.key}), or leave it out for the project's own` })
-  }
+  const { findings: reported, dropped } = cleanRetroFindings(body.findings, () => newId('finding'))
   const at = now()
-  const backlog = recordSightings(store, project, findings, at, sessionStarts())
+  const recorded = recordSightings(store, project, reported, at, sessionStarts())
+  if (!recorded.ok) throw createError({ statusCode: recorded.status, statusMessage: recorded.error })
+  const { findings, backlog } = recorded.value
   const retro: ProjectRetro = {
     running: null,
     reportedAt: at,

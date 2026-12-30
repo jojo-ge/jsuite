@@ -11,7 +11,7 @@
 // 400 with neither, both, or an unknown owner; 404 for an unknown finding; 409
 // when dismissing or moving one that is filed — its ticket is where it is
 // decided — or moving it to a codebase that has the same finding, not fixed.
-// Returns the finding as GET /api/retros lists it.
+// Returns the finding whole, as GET /api/retros?full=1 lists it.
 export default defineEventHandler(async (event) => {
   const body = (await readBody<{ dismissed?: unknown; owner?: unknown }>(event)) ?? {}
   const store = loadStore()

@@ -5,7 +5,7 @@
 // environment (pointers, checks, standards, steering files, tooling), most
 // severe first. They are kept on project.retro; a rerun replaces them when
 // its report lands.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import { RETRO_CATEGORY_META, RETRO_SEVERITIES, retroBlocker, type RetroFinding, type RetroSeverity } from '~/utils/projectDone'
 import type { RetroFindingView } from '~/utils/retroBacklog'
 
@@ -13,13 +13,18 @@ const props = defineProps<{ project: Project }>()
 const { busy, runRetro, cancelRetro } = useProjectDone()
 const toast = useToast()
 
+const retro = computed(() => props.project.retro ?? null)
+const findings = computed<RetroFinding[]>(() => retro.value?.findings ?? [])
+
 // Each finding as the retro backlog keeps it (~/utils/retroBacklog.ts): the
 // codebase that must fix it when that isn't this project's, how many projects'
 // retros raised it, its ticket, File as ticket / Dismiss.
 const { revision } = useLiveStatus()
-const backlog = useRetroBacklog(() => (props.project.repoPath ? { project: props.project.key } : null))
+/** The entries this report links — all the tab reads of the backlog. */
+const linked = computed(() => (props.project.repoPath ? findings.value.flatMap((f) => f.backlog?.id ?? []) : []))
+const backlog = useRetroBacklog(() => (linked.value.length ? { findings: linked.value } : null))
 onMounted(backlog.refresh)
-watch([revision, () => props.project.repoPath], backlog.refresh)
+watch([revision, () => linked.value.join()], backlog.refresh)
 const entryOf = (f: RetroFinding): RetroFindingView | null => (f.backlog ? backlog.byId(f.backlog.id) : null)
 const seenElsewhere = computed(() => findings.value.filter((f) => f.backlog?.seenBefore).length)
 const filing = ref<RetroFindingView[]>([])
@@ -32,9 +37,7 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
   if (await backlog.fileTicket(filing.value, body)) fileOpen.value = false
 }
 
-const retro = computed(() => props.project.retro ?? null)
 const running = computed(() => retro.value?.running ?? null)
-const findings = computed<RetroFinding[]>(() => retro.value?.findings ?? [])
 const blocker = computed(() => retroBlocker(props.project))
 
 const SEVERITY: Record<RetroSeverity, { label: string; color: 'error' | 'warning' | 'neutral' }> = {

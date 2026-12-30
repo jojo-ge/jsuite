@@ -5,7 +5,7 @@
 // where a save lands and what an empty box falls through to, which is the
 // whole point of the layering.
 import type { Codebase } from '~/composables/useCodebase'
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { PromptKind, PromptLayer, PromptOverrides, PromptVars } from '~/utils/prompts'
 
 const props = defineProps<{

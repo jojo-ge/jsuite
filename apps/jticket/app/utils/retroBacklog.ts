@@ -14,8 +14,8 @@
 // the same `fingerprint`) adds a **sighting** to that entry — "seen again in
 // PROJ-n" — instead of a new one; the entry keeps the owner it has. The retro
 // session reads every codebase's open and fixed entries first
-// (GET /api/retros?project=) so it can name the match and reuse the
-// fingerprint.
+// (GET /api/retros?project=), as short rows (RetroFindingRow) since that list
+// only grows, so it can name the match and reuse the fingerprint.
 //
 // The operator can move a finding to another owner (PATCH /api/retros/:id
 // {owner}), and that holds: the entry remembers the owners it had, so a report
@@ -159,7 +159,7 @@ export interface RetroTicketState {
 }
 
 /** Whether a comeback stands against a fix that finished at `finishedAt`: its session started after it. */
-export const outlivesFix = (c: Pick<RetroComeback, 'sessionAt'>, finishedAt: string) => c.sessionAt > finishedAt
+const outlivesFix = (c: Pick<RetroComeback, 'sessionAt'>, finishedAt: string) => c.sessionAt > finishedAt
 
 /**
  * Where an entry stands, given the ticket that holds it (null when none does).
@@ -176,12 +176,18 @@ export function retroFindingStatus(f: Pick<RetroBacklogFinding, 'dismissedAt' | 
   return f.dismissedAt ? 'dismissed' : 'open'
 }
 
-/** Why a report leaves an entry fixed by `ticket` as it is — '' when the session it names opens it again. `startedAt` is '' when the session's start isn't known, null when it isn't in the ledger. */
-export function whyStillFixed(ticket: string, finishedAt: string, session: string | undefined, startedAt: string | null): string {
+/** The session a report names as having hit the problem with the fix in its code. `startedAt` is '' when its start isn't known, null when it isn't in the ledger. */
+export interface RetroWitness {
+  id: string
+  startedAt: string | null
+}
+
+/** Why a report leaves an entry fixed by `ticket` as it is — '' when the session it names opens it again. */
+function whyStillFixed(ticket: string, finishedAt: string, session: RetroWitness | null): string {
   if (!session) return `the report names no session that ran with the fix of ${ticket}`
-  if (startedAt === null) return `session ${session} is not in jTicket's ledger`
-  if (!startedAt) return `jTicket does not know when session ${session} started`
-  if (!outlivesFix({ sessionAt: startedAt }, finishedAt)) return `session ${session} started ${startedAt}, before ${ticket} finished (${finishedAt})`
+  if (session.startedAt === null) return `session ${session.id} is not in jTicket's ledger`
+  if (!session.startedAt) return `jTicket does not know when session ${session.id} started`
+  if (!outlivesFix({ sessionAt: session.startedAt }, finishedAt)) return `session ${session.id} started ${session.startedAt}, before ${ticket} finished (${finishedAt})`
   return ''
 }
 
@@ -263,7 +269,55 @@ export function addSighting(entry: RetroBacklogFinding, sighting: RetroSighting,
   return 'added'
 }
 
-/** One entry as GET /api/retros answers it. */
+/** What a sighting did to an entry: where it stands now, whether that opened it again, and why it didn't when it is still fixed ('' when it isn't). */
+export interface SightingOutcome {
+  status: RetroFindingStatus
+  reopened: boolean
+  stillFixed: string
+}
+
+/**
+ * Record a report's sighting on the entry it matched (addSighting), and open
+ * the entry again when it was fixed by `ticket` (the one that holds it, null
+ * for none) and `session` started after that: a comeback, one per project and
+ * fix. On one that is open already the project's own word is kept beside the
+ * others', and a dismissed one stays dismissed. Mutates `entry`.
+ */
+export function applySighting(
+  entry: RetroBacklogFinding,
+  seen: { sighting: RetroSighting; severity: RetroSeverity; session: RetroWitness | null },
+  ticket: (RetroTicketState & { key: string }) | null,
+): SightingOutcome {
+  const { sighting, session } = seen
+  addSighting(entry, sighting, seen.severity)
+  const was = retroFindingStatus(entry, ticket)
+  if (!ticket || ticket.finishedAt === null) return { status: was, reopened: false, stillFixed: '' }
+  const { key: ticketKey, finishedAt: fixedAt } = ticket
+  const { projectId, projectKey, at } = sighting
+  const why = whyStillFixed(ticketKey, fixedAt, session)
+  if (!why && !entry.cameBack.some((c) => c.projectId === projectId && outlivesFix(c, fixedAt))) {
+    entry.cameBack.push({ ticketKey, fixedAt, projectId, projectKey, sessionId: session!.id, sessionAt: session!.startedAt!, at })
+  }
+  const status = retroFindingStatus(entry, ticket)
+  return { status, reopened: was === 'fixed' && status === 'open', stillFixed: status === 'fixed' ? why : '' }
+}
+
+/**
+ * Take back what a project's earlier report said of an entry its rerun no
+ * longer reports: its sighting, and its word that the fix there is now
+ * (`ticket`) did not hold — unless the operator dismissed the entry since. A
+ * comeback after an earlier fix is history and stays. An entry it has no
+ * sighting on is left as it is. Mutates `entry`.
+ */
+export function withdrawSighting(entry: RetroBacklogFinding, projectId: string, ticket: RetroTicketState | null, at: string): void {
+  if (!entry.sightings.some((s) => s.projectId === projectId)) return
+  entry.sightings = entry.sightings.filter((s) => s.projectId !== projectId)
+  const fixedAt = ticket?.finishedAt ?? null
+  if (fixedAt !== null && !entry.dismissedAt) entry.cameBack = entry.cameBack.filter((c) => c.projectId !== projectId || !outlivesFix(c, fixedAt))
+  entry.updatedAt = at
+}
+
+/** One entry whole, as GET /api/retros answers it with `&full=1`. */
 export interface RetroFindingView extends RetroBacklogFinding {
   status: RetroFindingStatus
   /** How many projects' retros reported it. */
@@ -271,6 +325,19 @@ export interface RetroFindingView extends RetroBacklogFinding {
   /** The ticket that holds it, as it stands now — null when none does. */
   ticketNow: { key: string; status: string; projectKey: string; /** null while it is open */ finishedAt: string | null } | null
 }
+
+/** One entry as GET /api/retros lists it: enough to match a finding against, a few hundred bytes however often it was seen. */
+export type RetroFindingRow = Pick<RetroFindingView, 'key' | 'owner' | 'status' | 'category' | 'fingerprint' | 'title' | 'projects' | 'ticketNow'>
+
+export const retroFindingRow = ({ key, owner, status, category, fingerprint, title, projects, ticketNow }: RetroFindingRow): RetroFindingRow =>
+  ({ key, owner, status, category, fingerprint, title, projects, ticketNow })
+
+/** What a page shows of the backlog: a codebase's (the Retros page), or the entries named by key or id (a project's Retro tab: those its report links). */
+export type RetroBacklogScope = { repo: string } | { findings: readonly string[] }
+
+/** The page's GET /api/retros query: whole entries, since both show the sightings, and a codebase's in every status, since that page filters. */
+export const retroBacklogQuery = (of: RetroBacklogScope): Record<string, string> =>
+  'repo' in of ? { repo: of.repo, all: '1', full: '1' } : { findings: of.findings.join(','), full: '1' }
 
 /**
  * The backlog as the pages list it: open ones first (the most-seen first,

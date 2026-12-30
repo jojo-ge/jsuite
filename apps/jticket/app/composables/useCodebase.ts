@@ -10,7 +10,7 @@
 // Nothing here is persisted server-side: a codebase IS a remembered repo
 // (GET /api/repos), and membership is derived from each project's resolved
 // repoPath — the same rule the server's ?repo= filters apply.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { PromptOverrides } from '~/utils/prompts'
 import { isReviewProject } from '~/utils/prReview'
 import { isMonitorProject } from '~/utils/monitors'

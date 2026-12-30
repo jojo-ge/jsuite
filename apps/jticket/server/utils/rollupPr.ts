@@ -10,7 +10,7 @@
 import type { Project, Store, Ticket } from './store'
 import { editPrBodyArgs, effectiveBase, rollupPrCreateArgs, rollupPrListArgs } from '../../app/utils/stacking'
 import { openHitlTickets, stillToWalkSection, withStillToWalk } from '../../app/utils/stillToWalk'
-import { isDraftTicket } from '../../app/utils/ticketPlan'
+import { isDraftTicket } from '../../app/utils/ticketDraft'
 import { branchSharers } from '../../app/utils/graphs'
 import { shipBlocker, shipsOnEnd, type RunEndReason, type RunShipped } from '../../app/utils/autoLoop'
 import { projectTypeNoun } from '../../app/utils/projectType'

@@ -3,7 +3,7 @@
 // of TicketBoard. A todo is a lightweight ticket: one human-written
 // line, added inline, ticked done inline, and exercised with Grill (a herdr
 // terminal interview whose decisions land back in the ticket's resolution).
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()
 

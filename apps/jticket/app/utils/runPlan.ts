@@ -631,7 +631,7 @@ const finished = (s: PlanTicket['status'] | undefined) => s === 'done' || s === 
  * in a step: the engine skips it, so a plan that already ran part-way (or a
  * stopped one) starts again as it is. `frozen` steps (already run, or
  * running — or, continuing a stopped plan, the steps it finished) aren't
- * re-checked at all. `held` (continuing only: heldAtResume, autoLoop.ts) is
+ * re-checked at all. `held` (continuing only: heldAtResume, asideRules.ts) is
  * the open work the continued run already holds: a ticket it blocks is set
  * aside behind it and starts only once it has landed, so it is no problem that
  * no step still to come runs it, or that one runs it too late.

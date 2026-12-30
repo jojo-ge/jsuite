@@ -5,9 +5,9 @@
 // (<AutoLoopHistory>). When auto mode is off it shows only how the last
 // run ended (if there was one). Everything reads project.auto, which the
 // server's loop keeps current; nothing here advances the loop.
-import type { LocalPr, Project, Ticket } from '~/composables/useTracker'
-import { localStamp } from '~/composables/useTracker'
-import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, pauseClearsItself, pauseTitle, reviewFixes, type AutoLoop } from '~/utils/autoLoop'
+import type { LocalPr, Project, Ticket } from '~/utils/tracker'
+import { localStamp } from '~/utils/tracker'
+import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, pauseClearsItself, pauseNeedsYou, pauseTitle, reviewFixes, type AutoLoop } from '~/utils/autoLoop'
 import { outcomeDocOf } from '~/utils/graphs'
 import { holdTickets } from '~/utils/hitlHold'
 import { PLAN_MODELS, PLAN_STEP_LABELS, runnerLabel, soloTickets, stepShape } from '~/utils/runPlan'
@@ -506,7 +506,7 @@ async function turnOffNow() {
     <UAlert
       v-if="auto.paused && !waitsBetweenLoops"
       class="mt-3"
-      :color="pauseClearsItself(auto.paused.reason) ? 'info' : 'warning'"
+      :color="pauseNeedsYou(auto) ? 'warning' : 'info'"
       variant="subtle"
       :icon="auto.paused.reason === 'waiting-human' ? 'i-lucide-hand' : auto.paused.reason === 'waiting-slot' ? 'i-lucide-plug' : 'i-lucide-circle-pause'"
       :title="pauseTitle(auto.paused.reason)"
