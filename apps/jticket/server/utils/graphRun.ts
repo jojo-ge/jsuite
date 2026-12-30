@@ -15,13 +15,19 @@
 // shipped. The run pushes nothing itself except a merge-down — a build below a
 // fix, re-merged, gated and pushed.
 //
+// Before any of it, for a run with open HITL tickets to ask about: the
+// questions (questionsTick) — one session asks the operator, and no build is
+// touched until it reports (postGraphQuestions).
+//
 // Every step re-reads the store before it writes (git, gh and herdr take
 // seconds, and other writers save meanwhile) and is safe to repeat: a tick cut
 // short by a restart is the next tick's reading. A step that fails holds the
 // build (`hold`, cleared by Retry) and never the builds beside it.
+import { newGraphRunQuestions, questionsOpen, questionsStep, questionsText, readQuestionsReport, type GraphQuestion, type GraphQuestionsNow } from '../../app/utils/graphQuestions'
 import {
   buildNodesInOrder,
   buildsBelow,
+  buildsToStart,
   graphForks,
   graphRunBlocker,
   graphRunNodes,
@@ -32,6 +38,7 @@ import {
   newGraphRun,
   openTicketStops,
   ownSlotBuilds,
+  questionTickets,
   runNodeOf,
   upstreamBuilds,
   type GraphHoldTicket,
@@ -54,8 +61,10 @@ import { guideSlotVar, unknownSlotProblem, findSlot, uncommittedFiles, type Slot
 import { newGraphRunSlots, releaseExtra, repickSlot, type GraphRunSlots } from '../../app/utils/graphSlots'
 import { openBlockerKeys } from '../../app/utils/hitlHold'
 import { heldFromAgents, waitsOnHuman } from '../../app/utils/prompts'
+import { ticketSteps, withTicketsAtEnd, type RunPlan } from '../../app/utils/runPlan'
 import { isDraftTicket } from '../../app/utils/ticketPlan'
-import { advanceAutoLoop, autoModeBlocker, herdrAgents, integrationTip, mergeReportInstruction, runPlanProblems, setAutoMode } from './autoLoop'
+import { advanceAutoLoop, autoModeBlocker, herdrAgents, integrationTip, mergeReportInstruction, planTickets, runPlanProblems, setAutoMode } from './autoLoop'
+import { closeQuestionsPane, sendGraphQuestions } from './graphQuestions'
 import { enterGraphNode, findGraph, findGraphNode, guideOf, projectOfNode } from './graphs'
 import { projectRepoPath, verifyCeilingFor } from './codebases'
 import type { VerifyCeiling } from '../../app/utils/runPlan'
@@ -94,7 +103,7 @@ export function runBuildFacts(store: Store, graph: Graph): Map<string, RunBuildF
   const members = new Map(graph.nodes.flatMap((n) => projectOfNode(store, n) ?? []).map((p) => [p.id, p]))
   const byId = new Map(store.tickets.map((t) => [t.id, t]))
   // `paused` is left out on purpose (GraphHoldTicket).
-  const holdTicket = (p: Project, t: Ticket): GraphHoldTicket => ({ key: t.key, project: p.key, status: t.status, hitl: waitsOnHuman(p.mode, t), blockers: openBlockerKeys(t, byId) })
+  const holdTicket = (p: Project, t: Ticket): GraphHoldTicket => ({ key: t.key, project: p.key, status: t.status, hitl: waitsOnHuman(p.mode, t), blockers: openBlockerKeys(t, byId), title: t.title, labels: t.labels })
   const memberTickets = new Map(store.tickets.filter((t) => members.has(t.projectId ?? '')).map((t) => [t.key, t]))
   for (const node of buildNodesInOrder(graph)) {
     const p = projectOfNode(store, node)
@@ -167,6 +176,8 @@ export interface GraphRunView {
   slotVar: string
   /** Two of its builds can be ready at once: what a second slot is for. */
   forks: boolean
+  /** The questions before the first build. */
+  questions: GraphQuestionsNow
 }
 
 export function graphRunView(store: Store, graph: Graph): GraphRunView {
@@ -197,6 +208,19 @@ export function graphRunView(store: Store, graph: Graph): GraphRunView {
     blocked: graphRunBlocker(graph, nodes),
     slotVar,
     forks: graphForks(graph, facts),
+    questions: questionsView(graph, facts),
+  }
+}
+
+function questionsView(graph: Graph, facts: Map<string, RunBuildFact>): GraphQuestionsNow {
+  const q = graph.run?.enabled ? graph.run.questions : null
+  const open = questionsOpen(q)
+  return {
+    // Once a run's questions are over it asks nothing more.
+    tickets: graph.run?.enabled && !open ? [] : questionTickets(graph, facts),
+    text: questionsText(q),
+    held: open && !!q.hold,
+    agent: open && !q.hold ? (q.session?.agent ?? '') : '',
   }
 }
 
@@ -270,9 +294,12 @@ const bad = (statusMessage: string) => createError({ statusCode: 400, statusMess
  *   {}  or {planner?: 'runplan' | 'loop', slot?, second?}   start (409 with why when it can't): `slot` the slot the
  *                                           run keeps ('' or left out = the first that is free), `second` what it may use
  *                                           beside it when two builds are ready: 'auto', 'none' or a slot
- *   {stop: true}                            off now: nothing further is started; builds whose runs are on finish by themselves
+ *                                           With open HITL tickets to ask about, the questions come first (questionsTick)
+ *   {stop: true}                            off now: nothing further is started; builds whose runs are on finish by themselves;
+ *                                           questions still being asked end, their pane closed
  *   {continue: nodeId, slot?}               pass the stop standing before that build
- *   {retry: nodeId, slot?}                  clear what that build is held on, or run again a build that ended without a push
+ *   {retry: nodeId, slot?}                  clear what that build is held on, or run again a build that ended without a push;
+ *                                           on the build the questions are held on, send another session to ask them
  *   {slot?, second?} while it is on         use this slot from the next build on
  *   {mergeDown: nodeId}                     that build moved: every build below it takes it in, is gated and pushed
  * Anything else in the body is a 400.
@@ -311,6 +338,7 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
 
   if (body.stop === true) {
     if (!graph.run?.enabled) throw conflict(`${graph.key}'s run is off`)
+    endQuestions(graph.run)
     graph.run.enabled = false
     graph.run.ended = { reason: 'stopped', at }
     logGraphRun(graph.run, at, '', 'stopped', 'stopped by hand — builds whose runs are on finish by themselves')
@@ -332,6 +360,7 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
       // Run it again from the top of the start: its branch takes the upstream in once more, its plan is checked, its run started.
       Object.assign(rn, { startedAt: '', syncedAt: '', planning: null })
     }
+    if (questionsOpen(graph.run.questions) && buildsToStart(graph, runBuildFacts(store, graph)).some((n) => n.id === node.id)) graph.run.questions = newGraphRunQuestions()
     // A red or unreported gate runs again; a failed push is pushed again.
     if (rn.mergeDown && rn.hold?.reason === 'checks') rn.mergeDown.step = 'check'
     rn.hold = null
@@ -368,12 +397,133 @@ export function postGraphRun(graphRef: string | undefined, raw: unknown): GraphR
     const view = graphRunView(store, graph)
     if (view.blocked) throw conflict(view.blocked)
     graph.run = newGraphRun(at, body.planner === 'loop' ? 'loop' : 'runplan', graph.run, graphSlotVar(store, graph) ? newGraphRunSlots(slot, second || 'auto') : null)
+    if (view.questions.tickets.length) graph.run.questions = newGraphRunQuestions()
     logGraphRun(graph.run, at, '', 'started', `${view.summary.total - view.summary.shipped} build${view.summary.total - view.summary.shipped === 1 ? '' : 's'} to go, planned by ${graph.run.planner === 'loop' ? 'the plain loop' : 'a run-plan session each'}`)
   }
   graph.updatedAt = at
   saveStore(store)
   void advanceGraphRun(graph.id)
   return graphRunView(store, graph)
+}
+
+// ── The questions before the first build (GET and POST /api/graphs/:id/questions) ──
+
+export interface GraphQuestionsView {
+  graph: { key: string; title: string; repo: string }
+  /** The run is waiting for this report. */
+  open: boolean
+  /** The tickets to ask about now: the list that made the session due (questionTickets). */
+  tickets: GraphQuestion[]
+}
+
+export function graphQuestionsView(graphRef: string | undefined): GraphQuestionsView {
+  const store = loadStore()
+  const graph = findGraph(store, graphRef)
+  const { tickets } = questionsView(graph, runBuildFacts(store, graph))
+  return { graph: { key: graph.key, title: graph.title, repo: graph.repo }, open: !!graph.run?.enabled && questionsOpen(graph.run.questions), tickets }
+}
+
+const commentedSince = (t: Ticket, since: string) => (t.comments ?? []).some((c) => c.createdAt >= since)
+
+/**
+ * The session's report: {answered, skipped, handsOn, summary?}, ticket keys.
+ * 400 while it doesn't hold (readQuestionsReport), 409 with no questions out.
+ * The first build starts on it.
+ */
+export function postGraphQuestions(graphRef: string | undefined, raw: unknown): GraphRunView {
+  const store = loadStore()
+  const graph = findGraph(store, graphRef)
+  const run = graph.run
+  if (!run?.enabled) throw conflict(`${graph.key}'s run is off — there is nothing to report to`)
+  if (!questionsOpen(run.questions)) throw conflict(`${graph.key}'s run is asking nothing${run.questions ? ' — its questions were reported already' : ''}`)
+  const at = now()
+  const since = run.questions.session?.since ?? ''
+  const facts = runBuildFacts(store, graph)
+  // A ticket that came to be asked about while the session was out is on no list of ours, but it read it there.
+  const toStart = new Set(buildsToStart(graph, facts).map((n) => n.projectId))
+  const late = store.tickets.filter((t) => t.projectId && toStart.has(t.projectId) && commentedSince(t, since)).map((t) => t.key)
+  const { report, problem } = readQuestionsReport(raw, at, [...Object.keys(run.asked), ...late], questionTickets(graph, facts).map((t) => t.key), (key) => {
+    const t = store.tickets.find((x) => x.key === key)
+    const mode = store.projects.find((p) => p.id === t?.projectId)?.mode
+    return t ? { key, hitl: !isFinishedStatus(t.status) && waitsOnHuman(mode, t), commented: commentedSince(t, since) } : null
+  })
+  if (!report) throw bad(problem)
+  for (const key of report.answered) run.asked[key] ??= since
+  run.questions = { ...run.questions, hold: null, report }
+  const names = (label: string, keys: string[]) => (keys.length ? `${label}: ${keys.join(', ')}` : '')
+  logGraphRun(run, at, '', 'questions-reported', [names('answered', report.answered), names('skipped', report.skipped), names('hands-on', report.handsOn)].filter(Boolean).join(' · ') || 'nothing left to ask')
+  graph.updatedAt = at
+  saveStore(store)
+  void advanceGraphRun(graph.id)
+  return graphRunView(store, graph)
+}
+
+/** The run is off with its questions still open: they are over, and their pane goes. */
+function endQuestions(run: GraphRun): void {
+  if (!questionsOpen(run.questions)) return
+  const pane = run.questions.session?.paneId
+  run.questions = null
+  if (pane) void closeQuestionsPane(pane)
+}
+
+/** The questions' part of the tick. True while they stand before the builds. */
+async function questionsTick(graphId: string): Promise<boolean> {
+  const store = loadStore()
+  const graph = store.graphs.find((g) => g.id === graphId)
+  const run = graph?.run
+  if (!graph || !run?.enabled || !questionsOpen(run.questions)) return false
+  const facts = runBuildFacts(store, graph)
+  const due = questionTickets(graph, facts)
+  // Held with every build it would have started on its way by hand: nothing waits for the answers any more.
+  const over = !!run.questions.hold && !buildsToStart(graph, facts).length
+  const step = over ? 'settle' : questionsStep(run.questions, due.length, run.questions.session ? await herdrAgents() : null, Date.now())
+  const startedAt = run.startedAt
+  /** Still the same run, still asking? A Stop or a report may land while herdr is asked. */
+  const update = (fn: (run: GraphRun) => void) => {
+    let done = false
+    updateRun(graphId, (r) => {
+      if (!r.enabled || r.startedAt !== startedAt || !questionsOpen(r.questions)) return false
+      fn(r)
+      done = true
+    })
+    return done
+  }
+  const hold = (detail: string) =>
+    update((r) => {
+      r.questions!.hold = { detail: detail.slice(0, 500), at: now() }
+      logGraphRun(r, now(), '', 'held', `questions: ${detail}`)
+    })
+
+  if (step === 'settle') return !update((r) => { r.questions = null })
+  if (step === 'gone') hold(`the session asking the questions before the start is gone and never reported — Retry sends another, for the tickets that are still HITL`)
+  if (step === 'send') {
+    const since = now()
+    try {
+      const session = await sendGraphQuestions(store, graph)
+      const kept = update((r) => {
+        r.questions!.session = { ...session, since }
+        for (const t of due) r.asked[t.key] ??= since
+        logGraphRun(r, now(), '', 'asking', `a session (${session.agent}) asks about ${due.map((t) => t.key).join(', ')}`)
+      })
+      if (!kept) await closeQuestionsPane(session.paneId)
+    } catch (err) {
+      hold(`the session that asks the questions before the start could not be sent: ${errText(err)}`)
+    }
+  }
+  return true
+}
+
+/**
+ * A build's plan with what the questions got answered at its end (every ticket
+ * this graph's runs asked about that got a comment since and is an agent's now,
+ * with the work behind it) — null when there is nothing to add. Nobody else
+ * would run them: the plan left them out as the human's.
+ */
+function withAnswered(store: Store, graph: Graph, project: Project, plan: RunPlan): RunPlan | null {
+  const asked = graph.run?.asked ?? {}
+  const free = store.tickets.filter((t) => t.projectId === project.id && !isFinishedStatus(t.status) && !heldFromAgents(project.mode, t))
+  const answered = free.filter((t) => asked[t.key] && commentedSince(t, asked[t.key]!)).map((t) => t.key)
+  return withTicketsAtEnd(plan, answered, planTickets(store, project), new Set(free.map((t) => t.key)), `answered before ${graph.key}'s run started, and added when it started this build`)
 }
 
 // ── The tick ────────────────────────────────────────────────────────────────
@@ -403,13 +553,13 @@ const holdNode = (graphId: string, nodeId: string, reason: GraphRunHoldReason, d
 
 const advancing = new Set<string>()
 
-/** One tick of a graph's run: merge-downs first (they hold nothing else), then one step for each build the run is starting, then the end. Never throws. */
+/** One tick of a graph's run: merge-downs first (they hold nothing else), then the questions before the start, then one step for each build the run is starting, then the end. Never throws. */
 export async function advanceGraphRun(graphId: string): Promise<void> {
   if (advancing.has(graphId)) return
   advancing.add(graphId)
   try {
     await mergeDownTick(graphId)
-    await startTick(graphId)
+    if (!(await questionsTick(graphId))) await startTick(graphId)
     giveBackExtra(graphId)
     endIfComplete(graphId)
   } catch (err) {
@@ -523,10 +673,16 @@ async function runStep(graphId: string, nodeId: string, step: Exclude<GraphRunSt
       // The checks the jButton's own start makes (server/api/projects/[id]/auto.post.ts).
       const blocked = autoModeBlocker(store, fresh)
       if (blocked) return holdNode(graphId, nodeId, 'start', blocked)
-      const plan = step.plan ? fresh.runPlan : undefined
+      // Kept only once it runs: a plan with a problem is left as its builder made it, for Retry to add to again.
+      const added = step.plan && fresh.runPlan ? withAnswered(store, graph, fresh, fresh.runPlan) : null
+      const plan = step.plan ? (added ?? fresh.runPlan) : undefined
       if (plan) {
         const problems = runPlanProblems(store, fresh, plan)
-        if (problems.length) return holdNode(graphId, nodeId, 'start', `${fresh.key}'s run plan can't run as built: ${problems.map((p) => p.message).join(' ')}`)
+        if (problems.length) return holdNode(graphId, nodeId, 'start', `${fresh.key}'s run plan can't run ${added ? 'with the tickets you answered at its end' : 'as built'}: ${problems.map((p) => p.message).join(' ')}`)
+      }
+      if (added) {
+        logGraphRun(graph.run, at(), nodeId, 'plan-added', `${[...ticketSteps(added, fresh.runPlan!.steps.length).keys()].join(', ')}, answered before the start, at the end of its run plan`)
+        fresh.runPlan = added
       }
       setAutoMode(store, fresh, { enabled: true, plan: plan ?? undefined })
       const rn = runNodeOf(graph.run, nodeId)
@@ -636,6 +792,7 @@ function endIfComplete(graphId: string): void {
     if (!graphRunSummary(nodes).complete) return toldChanged ? undefined : false
     const at = now()
     run.enabled = false
+    endQuestions(run)
     run.ended = { reason: 'complete', at }
     logGraphRun(run, at, '', 'complete', `every build of ${graph.key} has shipped`)
     notices.push(notice(`${graph.key} finished`, `Every build has shipped — ${nodes.length} stacked PR${nodes.length === 1 ? '' : 's'} open.`, false))

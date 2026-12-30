@@ -2,7 +2,8 @@
 // past a HITL one, and stops for one that AFK work of a later build is blocked
 // by — the rule a build's own run goes by (hitlHoldsRun). Every case is the
 // graph's own tick over the real store, in a codebase with no slots; no build's
-// own run is ever advanced.
+// own run is ever advanced. The operator answers none of the questions asked
+// before the start (tests/graphQuestions.test.ts), so every HITL ticket stays one.
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,8 +13,9 @@ import { newAutoLoop } from '../app/utils/autoLoop'
 import type { CutReason, Graph, GraphNode } from '../app/utils/graphs'
 import type { Project, Ticket } from '../server/utils/store'
 
-vi.mock('../server/utils/autoLoop', async (actual) => ({ ...(await actual<object>()), advanceAutoLoop: vi.fn(), autoModeBlocker: () => '' }))
+vi.mock('../server/utils/autoLoop', async (actual) => ({ ...(await actual<object>()), advanceAutoLoop: vi.fn(), autoModeBlocker: () => '', herdrAgents: async () => new Map([['asks', 'blocked']]) }))
 vi.mock('../server/utils/integrationBase', async (actual) => ({ ...(await actual<object>()), syncIntegrationBranch: vi.fn(async () => ({ ok: true, from: 'up', outcome: { ok: true, before: 'a', after: 'a' } })) }))
+vi.mock('../server/utils/graphQuestions', () => ({ sendGraphQuestions: vi.fn(async () => ({ agent: 'asks', paneId: 'p', sessionId: 's' })), closeQuestionsPane: vi.fn() }))
 const told = vi.fn()
 vi.mock('../server/utils/notify', async (actual) => ({ ...(await actual<object>()), notifyNow: (n: unknown[]) => n.length && told(n) }))
 
@@ -61,7 +63,13 @@ function seed(builds: Build[], opts: { cuts?: Record<string, CutReason>; edges?:
   storeMod.saveStore(store)
 }
 const tick = async (n = 6) => { for (let i = 0; i < n; i++) await graphRun.advanceGraphRun('g') }
-const start = async () => { graphRun.postGraphRun('G-10', { planner: 'loop' }); await tick() }
+const start = async () => {
+  graphRun.postGraphRun('G-10', { planner: 'loop' })
+  await tick()
+  const { open, tickets } = graphRun.graphQuestionsView('G-10')
+  if (open) graphRun.postGraphQuestions('G-10', { skipped: tickets.map((t) => t.key) })
+  await tick()
+}
 const goOn = async (key: string) => { graphRun.postGraphRun('G-10', { continue: key }); await tick() }
 /** A build's run ended: pushed (or not), its tickets finished but the ones named. */
 async function ship(key: string, leaving: string[] = [], ok = true) {

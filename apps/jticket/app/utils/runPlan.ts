@@ -762,6 +762,42 @@ export function samePrefix(a: RunPlan, b: RunPlan, n: number): boolean {
   return JSON.stringify(a.steps.slice(0, n)) === JSON.stringify(b.steps.slice(0, n))
 }
 
+/**
+ * The plan with `keys` run at its end — the tickets answered before a graph's
+ * run started, which its builder left out as the human's — and with them the
+ * work that waited behind them (`free` = the tickets an agent may take): it was
+ * left out for their sake, and nothing else would run it now. What a step holds
+ * already is not added again, and work that waits on something else too stays
+ * out. Every step that is there stays as it is: a merge goes in when the plan
+ * doesn't end with one, then an implement step and a merge — once more for a
+ * ticket another of them blocks, which can't share its step. `null` = nothing
+ * to add. The caller checks it (planProblems).
+ */
+export function withTicketsAtEnd(plan: RunPlan, keys: readonly string[], tickets: readonly PlanTicket[], free: ReadonlySet<string>, why: string): RunPlan | null {
+  const placed = ticketSteps(plan)
+  let left = [...new Set(keys)].filter((k) => !placed.has(k))
+  const blockers = new Map(tickets.map((t) => [t.key, t.blockedBy]))
+  const open = new Set(tickets.filter((t) => !finished(t.status)).map((t) => t.key))
+  const behind = () => tickets.filter((t) => free.has(t.key) && open.has(t.key) && !placed.has(t.key) && !left.includes(t.key)
+    && t.blockedBy.some((b) => left.includes(b) || (keys.includes(b) && open.has(b)))
+    && t.blockedBy.every((b) => !open.has(b) || left.includes(b) || placed.has(b)))
+  for (let more = behind(); more.length; more = behind()) left = [...left, ...more.map((t) => t.key)]
+  if (!left.length) return null
+  const steps = [...plan.steps]
+  const add = (kind: PlanStepKind, patch: Partial<PlanStep>) => steps.push(newPlanStep({ steps }, kind, patch))
+  const merge = () => add('merge', { verify: 'light', verifyWhy: why })
+  if (steps.at(-1)?.kind !== 'merge') merge()
+  while (left.length) {
+    const ready = left.filter((k) => !blockers.get(k)?.some((b) => left.includes(b)))
+    // Tickets that block each other go in as they are: planProblems says why that can't run.
+    const now = ready.length ? ready : left
+    add('implement', { tickets: now })
+    merge()
+    left = left.filter((k) => !now.includes(k))
+  }
+  return { steps }
+}
+
 // ── Building a plan with an agent ───────────────────────────────────────────
 
 /**

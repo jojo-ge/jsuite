@@ -5,7 +5,8 @@
 // run keeps, and which it may use beside it when the graph forks (GET …/slots,
 // SlotPicker). On: every build as a chip in the order work flows (shipped,
 // running, starting, waiting, stopped, held, ended without a push, waiting its
-// turn), the run's slots with **Change**, the builds the run stands
+// turn), where the questions before the start are (with a button to the pane
+// that asks them), the run's slots with **Change**, the builds the run stands
 // still on for you with their one button — **Continue** past a stop, **Retry**
 // on a hold — and **Stop**, which starts nothing further and leaves the builds
 // already running to finish by themselves.
@@ -13,6 +14,7 @@
 // It reads GET /api/graphs/:key/run and drives POST …/run; the rules are
 // ~/utils/graphRun.ts and nothing here advances the run — the server's tick does.
 import type { SlotCandidate } from '~/utils/fleetSlots'
+import type { GraphQuestionsNow } from '~/utils/graphQuestions'
 import type { GraphRunSlots } from '~/utils/graphSlots'
 import { GRAPH_RUN_STATE_LABEL, replacedSlotsText, type GraphRun, type GraphRunNodeState, type GraphRunNodeView, type GraphRunSummary, type OwnSlotBuild } from '~/utils/graphRun'
 
@@ -26,6 +28,7 @@ interface RunView {
   blocked: string
   slotVar: string
   forks: boolean
+  questions: GraphQuestionsNow
 }
 interface SlotsView {
   slotVar: string
@@ -69,6 +72,12 @@ const PLANNERS = [
 const toStart = computed(() => (view.value?.nodes ?? []).filter((n) => n.state !== 'shipped'))
 const first = computed(() => toStart.value.filter((n) => n.state === 'starting' || n.state === 'held'))
 const queuedCount = computed(() => toStart.value.filter((n) => n.state === 'queued').length)
+// The questions the run asks before its first build: what a start would ask, and the pane that asks now.
+const toAsk = computed(() => view.value?.questions.tickets ?? [])
+const { focus } = useHerdr()
+async function goToQuestions() {
+  await focus({ agent: view.value!.questions.agent }).catch((err) => toast.add({ title: 'herdr', description: herdrErrorText(err), color: 'error', icon: 'i-lucide-triangle-alert' }))
+}
 const cutStops = computed(() => (view.value?.plannedStops ?? []).filter((s) => s.reason === 'verify' || s.reason === 'risk'))
 const ticketStops = computed(() => (view.value?.plannedStops ?? []).filter((s) => s.reason === 'hitl' || s.reason === 'upstream-open'))
 // ── The run's slots: read from the fleet when a modal that asks for one opens ──
@@ -155,6 +164,8 @@ const CHIP: Record<GraphRunNodeState, { icon: string; tone: string }> = {
 }
 const nameOf = (n: GraphRunNodeView) => n.projectKey ?? n.title
 const needsYou = computed(() => (view.value?.nodes ?? []).filter((n) => n.needsYou))
+// Each with its own row and button; a build waiting for the questions is told by their line above.
+const standing = computed(() => needsYou.value.filter((n) => n.state !== 'waiting'))
 const mergingDown = computed(() => (view.value?.nodes ?? []).filter((n) => n.mergeDown))
 const lastEvent = computed(() => view.value?.run?.log.at(-1) ?? null)
 const ended = computed(() => (!view.value?.on && view.value?.run?.ended ? view.value.run.ended : null))
@@ -182,6 +193,13 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
           <UButton size="xs" icon="i-lucide-play" :disabled="!!view.blocked" @click="openStart">Run graph</UButton>
         </UTooltip>
       </div>
+    </div>
+
+    <!-- The questions before the first build -->
+    <div v-if="view.questions.text && !view.questions.held" class="mt-2 flex items-start gap-2 text-xs" data-testid="graph-run-questions">
+      <UIcon name="i-lucide-message-circle-question-mark" class="mt-0.5 size-3.5 shrink-0 text-warning" />
+      <span class="min-w-0 flex-1">{{ view.graph.key }} is {{ view.questions.text }}<template v-if="toAsk.length"> · {{ toAsk.map((t) => t.key).join(', ') }}</template></span>
+      <UButton v-if="view.questions.agent" size="xs" color="neutral" variant="soft" icon="i-lucide-square-terminal" @click="goToQuestions">Go to questions</UButton>
     </div>
 
     <!-- The slots the run keeps -->
@@ -212,8 +230,8 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
     </ul>
 
     <!-- Where the run stands still, each with its way on -->
-    <ul v-if="view.on && needsYou.length" class="mt-3 space-y-1.5">
-      <li v-for="n in needsYou" :key="n.nodeId" class="flex flex-wrap items-start gap-2 rounded-md bg-elevated/50 px-2.5 py-1.5 text-xs">
+    <ul v-if="view.on && standing.length" class="mt-3 space-y-1.5">
+      <li v-for="n in standing" :key="n.nodeId" class="flex flex-wrap items-start gap-2 rounded-md bg-elevated/50 px-2.5 py-1.5 text-xs">
         <UIcon :name="CHIP[n.state].icon" class="mt-0.5 size-3.5 shrink-0" :class="CHIP[n.state].tone" />
         <div class="min-w-0 flex-1">
           <p><span class="font-mono font-medium">{{ nameOf(n) }}</span> <span class="text-muted">{{ GRAPH_RUN_STATE_LABEL[n.state].toLowerCase() }}</span></p>
@@ -249,6 +267,9 @@ const logName = (nodeId: string) => (nodeId ? nameOf(view.value!.nodes.find((n) 
           </p>
           <ul class="list-disc space-y-1 pl-5 text-muted">
             <li><strong class="text-default">{{ toStart.length }}</strong> build{{ toStart.length === 1 ? '' : 's' }} to go<template v-if="first.length">, starting with {{ first.map(nameOf).join(', ') }}</template><template v-if="queuedCount">; {{ queuedCount }} more wait{{ queuedCount === 1 ? 's' : '' }} its turn, two running at most</template>.</li>
+            <li v-if="toAsk.length" data-testid="graph-run-asks-first">
+              First a session asks you about <strong class="text-default">{{ toAsk.length }}</strong> open HITL ticket{{ toAsk.length === 1 ? '' : 's' }} ({{ toAsk.map((t) => `${t.key} of ${t.project}`).join(', ') }}): what words can settle becomes an agent's work, and what you skip stays yours. No build starts before it reports, and nothing is asked after.
+            </li>
             <li v-for="s in cutStops" :key="s.nodeId">
               It stops before <strong class="text-default">{{ s.name }}</strong> until you continue —
               {{ s.reason === 'verify' ? 'production verifies the build before it first' : 'the build before it is a high-risk step, checked first' }}<template v-if="s.why">: {{ s.why }}</template>.

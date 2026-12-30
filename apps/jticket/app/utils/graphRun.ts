@@ -8,6 +8,10 @@
 //    local merge), give it its slot, have its run plan written, start it.
 //  - Nothing merges to the default branch, and every build still has its own
 //    PR: the run only removes the waits between builds.
+//  - Questions come before the start (graphQuestions.ts): while a build it will
+//    still start has an open HITL ticket the operator may be asked about, one
+//    session asks first and no build is touched until it reports. From then on
+//    the run asks nothing.
 //  - It stops only where a stop was planned or something is wrong: a cut
 //    whose reason is `verify` (production must verify the build before) or
 //    `risk` (the build before is a step in a high-risk change) — edgeStops in
@@ -41,6 +45,7 @@
 // Pure: no Nuxt, no I/O — tests/graphRun.test.ts. The server half (the facts,
 // the steps, the tick) is server/utils/graphRun.ts.
 import { coerceGraphRunSlots, graphBuildsMax, type GraphRunSlots, type SecondSlot } from './graphSlots'
+import { coerceGraphRunQuestions, mayAsk, questionsOpen, questionsText, type GraphQuestion, type GraphRunQuestions } from './graphQuestions'
 import { CUT_REASON_LABEL, edgeStops, graphLayers, upstreamIds, downstreamIds, type Graph, type GraphNode } from './graphs'
 import { afkBehind, hitlHoldsRun, type HoldTicket } from './hitlHold'
 
@@ -122,6 +127,10 @@ export interface GraphRun {
   planner: GraphRunPlanner
   /** The slots the run keeps; null = the codebase has none, or a run stored before it had any. */
   slots: GraphRunSlots | null
+  /** What it asks before its first build; null = nothing to ask, or a run stored before runs asked. */
+  questions: GraphRunQuestions | null
+  /** Every ticket a run of this graph has asked about: its key → since when. Kept from run to run, so an answer is not lost to a Stop (withAnswered). */
+  asked: Record<string, string>
   /** The stops the operator continued past: nodeId → when. */
   passed: Record<string, string>
   nodes: Record<string, GraphRunNode>
@@ -181,6 +190,8 @@ export function coerceGraphRun(raw: any): GraphRun | null {
     startedAt: str(raw.startedAt),
     planner: raw.planner === 'loop' ? 'loop' : 'runplan',
     slots: coerceGraphRunSlots(raw.slots),
+    questions: coerceGraphRunQuestions(raw.questions),
+    asked: Object.fromEntries(Object.entries(raw.asked && typeof raw.asked === 'object' ? raw.asked : {}).filter((e): e is [string, string] => typeof e[1] === 'string')),
     passed,
     nodes,
     ended: raw.ended && typeof raw.ended === 'object' && str(raw.ended.at) ? { reason: raw.ended.reason === 'complete' ? 'complete' : 'stopped', at: str(raw.ended.at) } : null,
@@ -197,7 +208,7 @@ export function newGraphRun(at: string, planner: GraphRunPlanner, prev: GraphRun
   for (const [id, n] of Object.entries(prev?.nodes ?? {})) {
     if (n.mergeDown || n.mergedDownAt) nodes[id] = { ...newGraphRunNode(), mergeDown: n.mergeDown, mergedDownAt: n.mergedDownAt }
   }
-  return { enabled: true, startedAt: at, planner, slots, passed: {}, nodes, ended: null, told: {}, log: (prev?.log ?? []).slice(-GRAPH_RUN_LOG_CAP) }
+  return { enabled: true, startedAt: at, planner, slots, questions: null, asked: { ...prev?.asked }, passed: {}, nodes, ended: null, told: {}, log: (prev?.log ?? []).slice(-GRAPH_RUN_LOG_CAP) }
 }
 
 /** Append one event to the run's log (mutates). */
@@ -222,6 +233,9 @@ export function runNodeOf(run: GraphRun, nodeId: string): GraphRunNode {
 export type GraphHoldTicket = HoldTicket & {
   /** Its project's key. */
   project: string
+  /** What the questions before the start read (questionTickets). */
+  title?: string
+  labels?: readonly string[]
 }
 
 /** One build node's project as the run reads it, already fetched. */
@@ -375,6 +389,25 @@ export function buildBefore(graph: Pick<Graph, 'nodes' | 'edges'>, node: Pick<Gr
 export const runBegan = (rn: GraphRunNode | undefined, f: RunBuildFact | undefined): boolean =>
   !!rn && !!f && !f.auto.enabled && !factShipped(f) && !rn.startedAt && !rn.hold && (rn.slotChecked || !!rn.planning)
 
+/** The builds a run started now would still start: not shipped or marked done, no run of their own on, and not one two builds lead into, which it never starts. */
+export function buildsToStart(graph: Pick<Graph, 'nodes' | 'edges'>, facts: ReadonlyMap<string, RunBuildFact>): GraphNode[] {
+  return buildNodesInOrder(graph).filter((node) => {
+    const f = facts.get(node.id)
+    return !(f && (f.auto.enabled || factShipped(f))) && upstreamBuilds(graph, node.id).length < 2
+  })
+}
+
+/**
+ * The tickets a run asks the operator about before its first build: the open
+ * HITL ones of the builds it will still start (mayAsk leaves out advisory
+ * notes, paused ones and reproductions), build by build. Any = a session is
+ * due, and this is the list it reads (GET /api/graphs/:id/questions).
+ */
+export function questionTickets(graph: Pick<Graph, 'nodes' | 'edges'>, facts: ReadonlyMap<string, RunBuildFact>): GraphQuestion[] {
+  return buildsToStart(graph, facts).flatMap((node) =>
+    (facts.get(node.id)?.openTickets ?? []).filter((t) => t.hitl && mayAsk(t)).map((t) => ({ key: t.key, title: t.title ?? '', project: t.project })))
+}
+
 /** Could two builds still to ship ever be ready at once — neither coming after the other? What a second slot is for. */
 export function graphForks(graph: Pick<Graph, 'nodes' | 'edges'>, facts: ReadonlyMap<string, RunBuildFact>): boolean {
   const left = buildNodesInOrder(graph).filter((n) => { const f = facts.get(n.id); return !f || !factShipped(f) })
@@ -404,9 +437,9 @@ export function ownSlotBuilds(
   facts: ReadonlyMap<string, RunBuildFact>,
   find: (value: string) => { value: string; name: string } | null,
 ): OwnSlotBuild[] {
-  return buildNodesInOrder(graph).flatMap((node) => {
+  return buildsToStart(graph, facts).flatMap((node) => {
     const f = facts.get(node.id)
-    if (!f?.slot || f.auto.enabled || factShipped(f) || upstreamBuilds(graph, node.id).length > 1) return []
+    if (!f?.slot) return []
     const slot = find(f.slot)
     return [{ nodeId: node.id, key: f.key, value: slot?.value ?? f.slot, name: slot?.name ?? f.slot, known: !!slot }]
   })
@@ -485,6 +518,9 @@ export function graphRunNodes(
   const out = new Map<string, GraphRunNodeView>()
   const max = graphBuildsMax(run?.slots, !!slotVar)
   const begun = (nodeId: string) => runBegan(run?.nodes[nodeId], facts.get(nodeId))
+  // The questions before the start hold every build to come; the first one shows it.
+  const asking = run?.enabled && questionsOpen(run.questions) ? run.questions : null
+  let askShown = false
   let places = max - buildNodesInOrder(graph).filter((n) => facts.get(n.id)?.auto.enabled || begun(n.id)).length
   for (const node of buildNodesInOrder(graph)) {
     const f = facts.get(node.id)
@@ -528,6 +564,14 @@ export function graphRunNodes(
     }
     if (ups.length > 1) {
       set(view('held', `${ups.length} builds lead into it — a build stacks on exactly one upstream build, so the run doesn't start it`, { needsYou: true }))
+      continue
+    }
+
+    if (asking) {
+      const first = !askShown
+      askShown = true
+      if (asking.hold && first) set(view('held', asking.hold.detail, { needsYou: true, action: 'retry' }))
+      else set(view('waiting', asking.hold ? 'the questions before the start are held' : questionsText(asking), { needsYou: first && !!asking.session && !asking.hold }))
       continue
     }
 

@@ -48,6 +48,7 @@ export const PROMPT_KINDS = [
   'worktree:connect',
   'fleet:setup',
   'runplan:build',
+  'graph:questions',
   'ticketplan:build',
   'ticketplan:ready',
   'retro',
@@ -96,6 +97,10 @@ export interface PromptVars {
   deployKey: string
   deployUrl: string
   deployWindow: string
+  /** The questions before a graph's run: the graph's key (G-4), its title, and its open questions on jTicket's API. */
+  graphKey: string
+  graphTitle: string
+  graphQuestions: string
 }
 
 /** The variables a given kind's editor advertises, in the order they read best. */
@@ -105,6 +110,7 @@ const KICKOFF_VARS = ['repo', 'worktreeGuide'] as const
 const FLEET_SETUP_VARS = ['repo', 'fleetRecord', 'worktreeGuide'] as const
 const CONNECT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide', 'connectVars'] as const
 const BUILD_PLAN_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
+const GRAPH_QUESTIONS_VARS = ['graphKey', 'graphTitle', 'graphQuestions', 'repo'] as const
 const TICKET_PLAN_VARS = ['projectKey', 'projectTitle', 'repo'] as const
 const PLAN_READY_VARS = ['projectKey', 'projectTitle', 'repo', 'worktreeGuide'] as const
 const RETRO_VARS = ['projectKey', 'projectTitle', 'repo'] as const
@@ -138,11 +144,19 @@ export const PROMPT_VAR_HINTS: Record<keyof PromptVars, string> = {
   deployKey: "the deploy's key, e.g. DEP-4",
   deployUrl: "the deploy's record on jTicket's API — GET for its window, its due tickets and what its audit said",
   deployWindow: "the deploy's commit window, e.g. 'a1b2c3d..e4f5a6b'",
+  graphKey: "the graph's key, e.g. G-4",
+  graphTitle: "the graph's title",
+  graphQuestions: "the graph's open questions on jTicket's API — GET for the tickets to ask about, POST the report",
 }
 
 /** Where one deploy lives on jTicket's API. */
 export function deployApiUrl(key: string): string {
   return key ? `http://localhost:43000/api/deploys/${key}` : ''
+}
+
+/** Where the questions before a graph's run live on jTicket's API: GET lists them, POST reports. */
+export function graphQuestionsApiUrl(key: string): string {
+  return key ? `http://localhost:43000/api/graphs/${key}/questions` : ''
 }
 
 /** Where one monitor lives on jTicket's API. */
@@ -432,6 +446,17 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       "/jrunplan {projectKey} — build {projectKey} ({projectTitle})'s run plan, in {repo}. " +
       'Nobody is watching this pane: ask only what the skill says you may, with the question tool — that is what flags it for me.',
   },
+  // Run graph, before its first build: the questions the run would otherwise
+  // stand still on. The operator has just pressed the button, so it asks.
+  'graph:questions': {
+    label: "Ask a graph's questions",
+    hint: "Run graph, when a build it will still start has an open HITL ticket — one Opus 5.6 session asks you what words can settle, writes each answer on its ticket and makes it AFK; the first build starts once it reports. A codebase override is where to say what it should never ask, or what to read first.",
+    group: 'Run setup',
+    level: 'codebase',
+    command: '/jgraph-questions',
+    vars: GRAPH_QUESTIONS_VARS,
+    template: '/jgraph-questions {graphKey} — ask me the open questions of the graph {graphKey} ({graphTitle}) of this codebase ({repo}), before its run starts the first build.',
+  },
   // A plan project's Ticket plan button: one session turns the resolved plan
   // into draft build tickets and a proposed graph shape. It proposes only —
   // the human edits the drafts and approves; nothing is created or started.
@@ -646,8 +671,8 @@ function withVarsNote(text: string, project: VarsProject | null | undefined): st
   return note ? `${text} ${note}` : text
 }
 
-/** The monitor and deploy variables of a hand-off that has neither. */
-const NO_MONITOR_VARS = { monitorKey: '', monitorName: '', monitorPurpose: '', monitorUrl: '', monitorsUrl: '', deployKey: '', deployUrl: '', deployWindow: '' } as const
+/** The variables of a hand-off about no monitor, deploy or graph. */
+const NO_SUBJECT_VARS = { graphKey: '', graphTitle: '', graphQuestions: '', monitorKey: '', monitorName: '', monitorPurpose: '', monitorUrl: '', monitorsUrl: '', deployKey: '', deployUrl: '', deployWindow: '' } as const
 
 /** A project's repo as the API should see it: the resolved path when the tracker derived one. */
 function projectRepo(project: (Pick<Project, 'repo'> & { repoPath?: string }) | null | undefined): string {
@@ -676,7 +701,7 @@ export function ticketPromptVars(
     fleetRecord: fleetRecordUrl(projectRepo(project)),
     keys: '',
     handoffs: '',
-    ...NO_MONITOR_VARS,
+    ...NO_SUBJECT_VARS,
     connectVars: '',
   }
 }
@@ -908,7 +933,7 @@ function projectLevelVars(project: ProjectForPrompt | null, repo: string, prs = 
     fleetRecord: fleetRecordUrl(project ? projectRepo(project) : repo),
     keys: '',
     handoffs: '',
-    ...NO_MONITOR_VARS,
+    ...NO_SUBJECT_VARS,
     connectVars: '',
   }
 }
@@ -1137,6 +1162,20 @@ export function resolveDeployPrompt(
     deployKey: input.deploy.key,
     deployUrl: deployApiUrl(input.deploy.key),
     deployWindow: `${input.deploy.base.slice(0, 7)}..${input.deploy.head.slice(0, 7)}`,
+  })
+}
+
+/** The questions before a graph's run — layers 3–5, like a deploy's: a graph belongs to a codebase. */
+export function resolveGraphQuestionsPrompt(
+  input: { codebase: { path: string; prompts?: PromptOverrides }; graph: { key: string; title: string } },
+  defaults: PromptOverrides,
+): string {
+  const { template } = promptTemplateFor('graph:questions', null, defaults, input.codebase)
+  return renderPrompt(template, {
+    ...projectLevelVars(null, input.codebase.path),
+    graphKey: input.graph.key,
+    graphTitle: input.graph.title.replace(/\s+/g, ' ').trim(),
+    graphQuestions: graphQuestionsApiUrl(input.graph.key),
   })
 }
 

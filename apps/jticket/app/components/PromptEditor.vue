@@ -109,6 +109,9 @@ const sampleVars = computed<PromptVars>(() => ({
   deployKey: 'DEP-4',
   deployUrl: deployApiUrl('DEP-4'),
   deployWindow: '3f2a91c..b7d04e2',
+  graphKey: 'G-4',
+  graphTitle: 'Checkout, build by build',
+  graphQuestions: graphQuestionsApiUrl('G-4'),
 }))
 
 // What this kind fires today, at this scope — the draft if you've typed one,

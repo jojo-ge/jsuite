@@ -220,7 +220,9 @@ case), a member project's key, or an old `G-PROJ-n`.
   it has. A build with two upstream builds (a join) is a `problems` entry.
 - **Graph runs** — `GET /api/graphs/:id/run` → `{graph, on, run, nodes,
   summary: {total, shipped, running, needsYou, complete}, plannedStops,
-  blocked, slotVar, forks}`; each node `{nodeId, projectKey, title, state, why, stops,
+  blocked, slotVar, forks, questions}` (`questions` = `{tickets, text, held, agent}`: the
+  open HITL tickets a start asks about, and, while the run asks, where that
+  is); each node `{nodeId, projectKey, title, state, why, stops,
   step, action: 'continue' | 'retry' | null, needsYou, mergeDown}` with `state`
   one of `shipped`, `running`, `starting`, `waiting`, `stopped`, `held`,
   `unshipped`, `queued` (two builds are running, or no slot is free yet: it
@@ -245,6 +247,14 @@ case), a member project's key, or an old `G-PROJ-n`.
   slot set, which a run replaces with one of its own, `chosen` what a run that is on
   keeps, `lost` why its slot can't be used now.
   `GET /api/graph-runs?repo=` lists the graphs whose run is on or merging down.
+  **The questions before the first build** — `GET /api/graphs/:id/questions` →
+  `{graph: {key, title, repo}, open, tickets: [{key, title, project}]}`: the
+  open HITL tickets of every build the run will still start, `open` while it
+  waits for the report. `POST` is the session's report, `{answered, skipped,
+  handsOn, summary?}` (ticket keys), and starts the first build: 400 while an
+  answered ticket reads HITL or has no comment written since the session went
+  out, or a ticket still HITL is in neither other list; 409 when the run is off
+  or asks nothing.
 - **Decision register** — per codebase, key `REG-n`: `GET
   /api/repos/register?repo=` → `{repo, entries, markdown}`; `POST` `{kind?:
   risk | scoping | gate | other, statement, why?, source?}` → 201 `{entry,
@@ -518,7 +528,7 @@ review's panes close.
 
 **Prompt kinds** (`app/utils/prompts.ts`; resolution ticket → project →
 codebase → global → built-in): hand-offs per ticket kind, `batch`,
-`worktree:kickoff`, `worktree:connect`, `runplan:build`, `ticketplan:build`. Codebase settings
+`worktree:kickoff`, `worktree:connect`, `runplan:build`, `graph:questions`, `ticketplan:build`. Codebase settings
 (`/codebase`) hold a codebase's overrides.
 
 **Planning warning and Copy up**: a build's page warns when at least 3 of its

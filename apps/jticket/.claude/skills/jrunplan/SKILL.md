@@ -206,9 +206,10 @@ plan was approved (`jt get /api/projects/$P/graph`): propose again only when
 it plainly holds two capabilities. When your hand-off says the graph's run is
 planning this build and nobody is at the keyboard, ask nothing and propose no
 split: the cut into builds was settled when the ticket plan was approved.
-Plan every open AFK ticket as it stands. No HITL ticket's questions are asked
-now, so every one stays HITL and follows §4's rule for those: left out and
-named in your closing line, unless it blocks AFK work. The plan has no gate.
+Plan every open AFK ticket as it stands. The run asked its questions before
+its first build, so every HITL ticket left stays HITL and follows §4's rule
+for those: left out and named in your closing line, unless it blocks AFK work.
+The plan has no gate.
 
 Done when the project holds exactly one capability's work.
 
@@ -331,33 +332,13 @@ Done when the project holds exactly one capability's work.
   nothing: the run ends with it still open. Runs have sat for hours waiting on
   a question nobody saw, so before you shape any step, settle each open HITL
   ticket (next paragraph): most only need the human's words, and you collect
-  those now. Only a ticket that needs a **hands-on act** stays HITL — a
-  manual test on a device, a login or a secret, a purchase, a call to a
-  person, a deploy only they may run. Paused tickets stay out.
+  those now. Only a ticket that needs a **hands-on act** stays HITL. Paused
+  tickets stay out.
 
-  **Ask a HITL ticket's word answers during the build.** For each open HITL
-  ticket, read what it waits on (its description, acceptance criteria and
-  comments). When the human can unblock it by *saying* something — a choice
-  between options, a name, a value, a yes or no, a priority — ask it with the
-  `AskUserQuestion` tool: one call per ticket (up to 4 questions in it), the
-  `header` the ticket key, each `question` standing on its own (name the
-  ticket and what the answer changes), 2–4 concrete options with your
-  recommendation first and marked `(Recommended)` — the tool adds **Other**
-  for an answer in their own words. Wait for the answer, then:
-
-  ```bash
-  jt comment TICK-n "**Answered while building the run plan:**
-  - <question> — <answer>"
-  # labels are replaced wholesale: swap hitl for afk, keep the rest
-  jt set TICK-n labels="$(jt show TICK-n | jq -r '[.labels[] | if . == "hitl" then "afk" else . end] | unique | join(",")')"
-  ```
-
-  A ticket titled `Figure out: …` is the human's whatever its label: retitle
-  it without the prefix too (`jt set TICK-n title="…"`), so its agent
-  records the decision from your comment. Now it is AFK: weigh it and
-  predict it (§2) and place it like any other. When the human can't answer
-  yet, or the answer turns out to need their hands, it stays HITL — say
-  which in your closing line.
+  **Ask a HITL ticket's word answers during the build**, following
+  [word-answers.md](reference/word-answers.md): which tickets words can
+  settle, how to ask, and what to write on the ticket. An answered ticket is
+  AFK: weigh it and predict it (§2) and place it like any other.
 
   **Leave a ticket that stays HITL out of the plan, and name it in your
   closing line** (§6). The run then goes to its final review and its push,

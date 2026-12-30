@@ -285,7 +285,7 @@ small WebSocket broadcast server with the same topic fan-out semantics, and
 
 jTicket owns its Claude skills in `apps/jticket/.claude/skills`: the board's
 (`to-jticket`, `to-jdoc`, `jplan`, `jimplement`,
-`jorchestrate`, `jrunplan`, `jslice-report`, `jreproduce`), research's
+`jorchestrate`, `jrunplan`, `jgraph-questions`, `jslice-report`, `jreproduce`), research's
 (`to-jresearch`, `jresearch`), documents' and
 charts' (`j-explain`, `j-chart`), reviews' (`jreview-report`, `jreview-triage`, `jreview-consensus`,
 `jarch-review`, `jplan-review`), the

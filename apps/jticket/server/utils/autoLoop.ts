@@ -2259,7 +2259,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
  * outside it they wait on (those can't be placed in the plan, so an open one
  * is a problem).
  */
-function planTickets(store: Store, project: Project): PlanTicket[] {
+export function planTickets(store: Store, project: Project): PlanTicket[] {
   const mine = store.tickets.filter((t) => t.projectId === project.id)
   const byId = new Map(store.tickets.map((t) => [t.id, t]))
   const inProject = new Set(mine.map((t) => t.id))
