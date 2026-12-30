@@ -83,22 +83,22 @@ describe('a run plan on a light-capped codebase', () => {
   })
 
   it('every sweep the engine sends is light — a stop, a gate sweep, a review\'s fixes, the plain loop', () => {
-    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging' }), 'light')).toBe('light')
-    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }), 'light')).toBe('light')
-    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }), 'light')).toBe('light')
-    expect(sweepVerify(running(plan(['implement', 'merge', 'review']), { cursor: 2, phase: 'merging-fixes' }), 'light')).toBe('light')
-    expect(sweepVerify(running(null, { phase: 'merging' }), 'light')).toBe('light')
-    expect(sweepVerify(running(null, { phase: 'merging-fixes' }), 'light')).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(plan(['implement', 'merge', 'review']), { cursor: 2, phase: 'merging-fixes' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(null, { phase: 'merging' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(null, { phase: 'merging-fixes' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
     // Uncapped, those that nothing later covers run full.
-    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }))).toBe('full')
-    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }))).toBe('full')
-    expect(sweepVerify(running(null, { phase: 'merging-fixes' }))).toBe('full')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }), { tickets: [] })).toBe('full')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }), { tickets: [] })).toBe('full')
+    expect(sweepVerify(running(null, { phase: 'merging-fixes' }), { tickets: [] })).toBe('full')
   })
 
   it('a red tip\'s named failures are run again on their fix merge', () => {
     const red = gate({ status: 'red', failed: ['SpotlightTest'] })
-    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: red }), 'light')).toBe('failed')
-    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: gate({ status: 'red' }) }), 'light')).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: red }), { tickets: [], verifyCeiling: 'light' })).toBe('failed')
+    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: gate({ status: 'red' }) }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
   })
 })
 
@@ -133,7 +133,7 @@ describe('nothing is ever owed a fuller gate', () => {
   it('a final review that files nothing ends without a gate sweep', () => {
     const last = running(p, { phase: 'reviewing', cursor: 2, reviewRequestedAt: AT, reviewKey: 'R-1', baseSha: 'sha-base', ungated: ['PR-1'], checkpoints: { start: 'sha-0' } })
     const final: AutoLoop = { ...enterFinalReview(advancePlan(last, AT, 'sha-tip'), { kind: 'enterFinalReview', base: 'sha-base', report: true }, AT), phase: 'reviewing', reviewRequestedAt: AT, reviewKey: 'R-final' }
-    const done = { key: 'T-1', status: 'done', frontier: false, hitl: false, claimed: false } as const
+    const done = { key: 'T-1', status: 'done', frontier: false, hitl: false, blockers: [], claimed: false } as const
     expect(loopOwesGate(final, { verifyCeiling: 'light' })).toBe(false)
     expect(planStep(final, world({ tickets: [done], review: { status: 'ticketed', ticketKeys: [] } }))).toMatchObject({ kind: 'finishFinalReview', then: 'report' })
     expect(loopOwesGate(final)).toBe(true)

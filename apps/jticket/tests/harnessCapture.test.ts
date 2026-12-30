@@ -319,6 +319,17 @@ describe('capture', () => {
     expect(await roles([line('strays-picked-up', { tickets: ['TICK-3'] }), line('loop-finished', { tickets: ['TICK-1'], fixTickets: ['TICK-3', 'TICK-4'] })])).toMatchObject({ 'TICK-3': 'stray', 'TICK-4': 'fix' })
   })
 
+  // TICK-2058: a ticket a step took in — it blocked one of the step's — is no ticket of the plan's own.
+  it('gives a ticket a step took in a role of its own, though the step\'s record lists it among its tickets', async () => {
+    const line = (kind: any, data: any) => ({ kind, at: later(5), data, detail: '', projectId: 'cp1' }) as any
+    const run = (events: any[]) => ({ runId: 'r', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/repo', kind: 'plan', startedAt: AT, endedAt: later(60), endReason: 'complete', events }) as any
+    const roles = async (events: any[]) => Object.fromEntries((await buildRunSnapshot(store(), run(events), [], Date.parse(later(200)))).tickets.map((t) => [t.key, t.role]))
+    const finished = line('step-finished', { tickets: ['TICK-1', 'TICK-3'], fixTickets: [], takenIn: ['TICK-3'] })
+    expect(await roles([line('tickets-taken-in', { tickets: ['TICK-3'], blocks: { 'TICK-3': ['TICK-1'] } }), finished])).toMatchObject({ 'TICK-1': 'implement', 'TICK-3': 'taken-in' })
+    // Without the event the step's record alone reads it as the step's own.
+    expect(await roles([finished])).toMatchObject({ 'TICK-1': 'implement', 'TICK-3': 'implement' })
+  })
+
   it('captureHarness snapshots ended, settled runs and leaves a complete one alone', async () => {
     recordSession(sessionRow({ id: 'cap-1', role: 'implement', ticketKey: 'TICK-1', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/repo', cwd: '/repo', dispatchedAt: later(1), harness: 'h1' }))
     const now = Date.parse(later(200))

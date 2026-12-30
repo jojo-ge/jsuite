@@ -23,7 +23,7 @@
 // The client twin of server/utils/prompts.ts (which owns storage and the same
 // PROMPT_KINDS list); tests/prompts.test.ts holds the two lists together.
 
-import type { Project, ProjectMode, Ticket } from '../composables/useTracker'
+import type { Project, ProjectMode, Ticket } from './tracker'
 import type { ProjectVars } from './projectVars'
 import type { CopySource } from './planningWork'
 import type { VerifyCeiling } from './runPlan'
@@ -48,6 +48,7 @@ export const PROMPT_KINDS = [
   'worktree:connect',
   'fleet:setup',
   'runplan:build',
+  'graph:questions',
   'ticketplan:build',
   'ticketplan:ready',
   'retro',
@@ -96,6 +97,10 @@ export interface PromptVars {
   deployKey: string
   deployUrl: string
   deployWindow: string
+  /** The questions before a graph's run: the graph's key (G-4), its title, and its open questions on jTicket's API. */
+  graphKey: string
+  graphTitle: string
+  graphQuestions: string
 }
 
 /** The variables a given kind's editor advertises, in the order they read best. */
@@ -105,6 +110,7 @@ const KICKOFF_VARS = ['repo', 'worktreeGuide'] as const
 const FLEET_SETUP_VARS = ['repo', 'fleetRecord', 'worktreeGuide'] as const
 const CONNECT_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide', 'connectVars'] as const
 const BUILD_PLAN_VARS = ['projectKey', 'projectTitle', 'repo', 'integrationBranch', 'worktreeGuide'] as const
+const GRAPH_QUESTIONS_VARS = ['graphKey', 'graphTitle', 'graphQuestions', 'repo'] as const
 const TICKET_PLAN_VARS = ['projectKey', 'projectTitle', 'repo'] as const
 const PLAN_READY_VARS = ['projectKey', 'projectTitle', 'repo', 'worktreeGuide'] as const
 const RETRO_VARS = ['projectKey', 'projectTitle', 'repo'] as const
@@ -138,11 +144,19 @@ export const PROMPT_VAR_HINTS: Record<keyof PromptVars, string> = {
   deployKey: "the deploy's key, e.g. DEP-4",
   deployUrl: "the deploy's record on jTicket's API — GET for its window, its due tickets and what its audit said",
   deployWindow: "the deploy's commit window, e.g. 'a1b2c3d..e4f5a6b'",
+  graphKey: "the graph's key, e.g. G-4",
+  graphTitle: "the graph's title",
+  graphQuestions: "the graph's open questions on jTicket's API — GET for the tickets to ask about, POST the report",
 }
 
 /** Where one deploy lives on jTicket's API. */
 export function deployApiUrl(key: string): string {
   return key ? `http://localhost:43000/api/deploys/${key}` : ''
+}
+
+/** Where the questions before a graph's run live on jTicket's API: GET lists them, POST reports. */
+export function graphQuestionsApiUrl(key: string): string {
+  return key ? `http://localhost:43000/api/graphs/${key}/questions` : ''
 }
 
 /** Where one monitor lives on jTicket's API. */
@@ -332,9 +346,11 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       'GET http://localhost:43000/api/projects/{projectKey}/outcome is what to read: the outcome instruction (verbatim), every findings document by key, and the tickets still open or never run — the outcome is missing those, so say so where it matters. GET http://localhost:43000/api/projects/{projectKey} is the brief (its description).',
       'Read every findings document in full, its Sources section included (GET http://localhost:43000/api/documents/<DOC-n>), and the code in {repo} where the instruction needs it — read-only.',
       'Then do exactly what the outcome instruction asks: a summary document, a PRD, a plan project, a build project with tickets, or anything else it describes — documents with /to-jdoc (on {projectKey} unless the instruction names another project), projects and tickets with /to-jticket.',
+      'In a graph, a plan comes before every build that one of its open decisions touches. A build that no open decision touches can start at once.',
       'Every document you write that states facts carries sources, drawn from the findings documents (their URLs, or file:line at a commit) — never a claim the findings do not support.',
       'A project you create is created and nothing more: start no run, turn on no auto mode, cut no branch, dispatch none of its tickets. Change no files in {repo}, commit nothing and open no PR.',
       'Decide what the findings and the instruction settle for yourself; if something only I can decide comes up, ask with the AskUserQuestion tool (it flags this pane) rather than guess. When you are done, POST http://localhost:43000/api/projects/{projectKey}/outcome/report with JSON {"session": "<your session id — given at the end of this prompt>", "summary": "<two or three sentences: what you produced and what it is missing>", "documents": ["DOC-n", ...], "projects": ["PROJ-n", ...]} — every document and project you made.',
+      'If you made a plan, one step is left after the report. jTicket has put each plan and build you made directly after this research, side by side, and the report\'s answer lists them as "linked" ({graph, nodeId, project}). GET http://localhost:43000/api/graphs/<graph>, add an edge {"from": "<the plan\'s node id>", "to": "<the build\'s node id>"} for each build in that graph that an open decision of the plan touches, and PUT every node and edge back there.',
     ].join(' '),
   },
   merge: {
@@ -430,6 +446,17 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
       "/jrunplan {projectKey} — build {projectKey} ({projectTitle})'s run plan, in {repo}. " +
       'Nobody is watching this pane: ask only what the skill says you may, with the question tool — that is what flags it for me.',
   },
+  // Run graph, before its first build: the questions the run would otherwise
+  // stand still on. The operator has just pressed the button, so it asks.
+  'graph:questions': {
+    label: "Ask a graph's questions",
+    hint: "Run graph, when a build it will still start has an open HITL ticket — one Opus 5.6 session asks you what words can settle, writes each answer on its ticket and makes it AFK; the first build starts once it reports. A codebase override is where to say what it should never ask, or what to read first.",
+    group: 'Run setup',
+    level: 'codebase',
+    command: '/jgraph-questions',
+    vars: GRAPH_QUESTIONS_VARS,
+    template: '/jgraph-questions {graphKey} — ask me the open questions of the graph {graphKey} ({graphTitle}) of this codebase ({repo}), before its run starts the first build.',
+  },
   // A plan project's Ticket plan button: one session turns the resolved plan
   // into draft build tickets and a proposed graph shape. It proposes only —
   // the human edits the drafts and approves; nothing is created or started.
@@ -477,11 +504,12 @@ export const PROMPT_KIND_META: Record<PromptKind, PromptKindMeta> = {
     vars: RETRO_VARS,
     template: [
       '/retro the sessions jTicket ran for project {projectKey} ({projectTitle}) in {repo}, which has just been marked done — every session of the project, not this one.',
-      'Change no files and open no PR, and ask nothing: nobody is watching this pane, and the findings go to jTicket for me to act on.',
+      'Change no files and open no PR, and ask nothing: nobody is watching this pane, and the findings go to jTicket for me to act on. Never file a ticket and never propose one: I choose which findings become tickets, and which go together.',
       "GET http://localhost:43000/api/harness/sessions?project={projectKey}&full=1 lists them, each with its role, ticket, model, metrics, friction (failed tool calls with their error text, refused API calls, human turns, watchdog nudges, reads before the first edit, most-read files, repeated commands, compactions) and its transcript's path; GET http://localhost:43000/api/harness/journal?project={projectKey} is what its auto-mode runs did (nudges, forced closes, pauses), and GET http://localhost:43000/api/projects/{projectKey} is the project with its tickets.",
       'Start from those digests and open a transcript only where one shows friction worth explaining; skip sessions whose role is retro. A session with no digest yet still has its transcript under ~/.claude/projects/.',
-      "Then GET http://localhost:43000/api/retros?project={projectKey} — the codebase's open retro findings (RF-n), each with its fingerprint and how many projects' retros reported it. Before you report a finding, check it against the code as it stands in {repo} now: drop any whose fix has already landed (the pointer, check, rule or file it asks for is there), and name what you dropped in the summary. A finding that is one of those open ones again goes in with that finding's key as `matches` and its fingerprint, so jTicket counts this project as another sighting instead of filing a duplicate.",
-      "Don't present the candidates to me: report them to jTicket instead — POST http://localhost:43000/api/projects/{projectKey}/retro/findings with JSON {\"summary\": \"<two or three sentences: how the project's sessions went and the one change that would help most>\", \"findings\": [{\"category\": \"navigation|checks|standards|agents-md|tool-economy|no-ops|information-access|other\", \"severity\": \"high|medium|low\", \"title\": \"<one line: what to change>\", \"detail\": \"<what happened and what it cost>\", \"evidence\": \"<session ids, ticket keys, files, quoted errors>\", \"suggestion\": \"<the concrete change, and the file it goes in>\", \"fingerprint\": \"<the file and the rule it names, specific enough that two different changes to one file differ, e.g. apps/web/server/routes.ts:fix-tickets-pile-up>\", \"matches\": \"<RF-n when it is an open finding seen again; else leave it out>\"}]}, most severe first.",
+      "Then GET http://localhost:43000/api/retros?project={projectKey} — the open and the fixed retro findings (RF-n) of every codebase jTicket knows, one short row each: its `key`, `title`, `category`, `fingerprint`, `status`, `owner` (the codebase that must make the fix) and how many projects' retros reported it (`projects`), a fixed one also with the ticket that fixed it and when that finished (`ticketNow`: `key`, `finishedAt`); `codebases` in the answer lists the ones you can name as owner. Read every row: `counts` says how many there are (open, filed and fixed). When a row may be what you found but its title and fingerprint don't settle it, read that finding whole before you decide, with its detail, its proposed change and every project's evidence: GET http://localhost:43000/api/retros?findings=RF-n&full=1 (several keys, comma-separated). Name the owner of each finding: the path of the codebase where the change goes, which is often not {repo} (a codebase's own settings in jTicket, such as its worktree guide, count as that codebase). A fix that needs a change in two codebases is two findings, one per owner: each has its own change and names the other in its detail. Before you report a new finding, check it against the code of its owner as it stands now, at that codebase's path: drop any whose fix is already there (the pointer, check, rule or file it asks for), and name what you dropped in the summary. Never drop a fixed finding whose problem these sessions hit again: always report it, with its key as `matches`. A finding that is one of those open ones again, whichever codebase owns it, goes in with that finding's key as `matches` and its fingerprint, so jTicket counts this project as another sighting instead of filing a duplicate; it keeps the owner it has. When an open and a fixed finding both fit, match the open one.",
+      "For a fixed finding seen again, judge whether the session that hit the problem ran with the fix: a ticket finishes when it merges into its build's branch, so until that build's pull request is on the default branch other sessions still run the old code. Compare when the session started (`record.dispatchedAt`) and the code it ran on (its branch or worktree, its skills and tools) with where the fix had landed by then. It ran with the fix: put that session's id in `session`, and the finding opens again. It ran on the old code, for example because the fix's pull request was not on the default branch yet, or you can't tell: leave `session` out and say so in the evidence; the finding stays fixed and jTicket counts the sighting. jTicket itself checks only that the session started after the ticket finished.",
+      "Don't present the candidates to me: report them to jTicket instead — POST http://localhost:43000/api/projects/{projectKey}/retro/findings with JSON {\"summary\": \"<two or three sentences: how the project's sessions went and the one change that would help most>\", \"findings\": [{\"category\": \"navigation|checks|standards|agents-md|tool-economy|no-ops|information-access|other\", \"severity\": \"high|medium|low\", \"title\": \"<one line: what to change>\", \"detail\": \"<what happened and what it cost>\", \"evidence\": \"<session ids, ticket keys, files, quoted errors>\", \"suggestion\": \"<the concrete change, and the file it goes in>\", \"owner\": \"<the path of the codebase that must make the fix; left out, it is {repo}>\", \"fingerprint\": \"<the file and the rule it names, specific enough that two different changes to one file differ, e.g. apps/web/server/routes.ts:fix-tickets-pile-up>\", \"matches\": \"<RF-n when it is one of those findings seen again, open or fixed, whoever owns it; else leave it out>\", \"session\": \"<only with a fixed finding: the id of the session that hit the problem with the fix in its code; else leave it out>\"}]}, most severe first.",
       'Report only what the sessions show; with no sessions on record, or nothing worth changing, post an empty findings list and say so in the summary.',
     ].join(' '),
   },
@@ -644,8 +672,8 @@ function withVarsNote(text: string, project: VarsProject | null | undefined): st
   return note ? `${text} ${note}` : text
 }
 
-/** The monitor and deploy variables of a hand-off that has neither. */
-const NO_MONITOR_VARS = { monitorKey: '', monitorName: '', monitorPurpose: '', monitorUrl: '', monitorsUrl: '', deployKey: '', deployUrl: '', deployWindow: '' } as const
+/** The variables of a hand-off about no monitor, deploy or graph. */
+const NO_SUBJECT_VARS = { graphKey: '', graphTitle: '', graphQuestions: '', monitorKey: '', monitorName: '', monitorPurpose: '', monitorUrl: '', monitorsUrl: '', deployKey: '', deployUrl: '', deployWindow: '' } as const
 
 /** A project's repo as the API should see it: the resolved path when the tracker derived one. */
 function projectRepo(project: (Pick<Project, 'repo'> & { repoPath?: string }) | null | undefined): string {
@@ -674,7 +702,7 @@ export function ticketPromptVars(
     fleetRecord: fleetRecordUrl(projectRepo(project)),
     keys: '',
     handoffs: '',
-    ...NO_MONITOR_VARS,
+    ...NO_SUBJECT_VARS,
     connectVars: '',
   }
 }
@@ -713,8 +741,9 @@ export function isDecisionGrilling(ticket: GrillingTicket): boolean {
 
 /**
  * The human's to work, never the auto loop's: a HITL ticket, or a Figure-out
- * ticket even when it is tagged AFK — a build waits on it, with its Launch
- * button, as it does on any HITL ticket, and never hands it to /jimplement.
+ * ticket even when it is tagged AFK. A build never hands it to /jimplement,
+ * and waits on it, with its Launch button, while it holds the run, as on any
+ * HITL ticket (hitlHold.ts).
  */
 export function isHumanWork(ticket: { labels?: readonly string[]; title?: string }): boolean {
   return (ticket.labels ?? []).includes('hitl') || isFigureOut(ticket)
@@ -735,8 +764,9 @@ export function waitsOnHuman(mode: ProjectMode | null | undefined, ticket: { lab
 }
 
 /**
- * What a run never hands an agent and waits on instead: the human's work
- * (`waitsOnHuman`), or a ticket paused by hand until the label comes off.
+ * What a run never hands an agent: the human's work (`waitsOnHuman`), which a
+ * build's run waits on only while AFK work is blocked by it (hitlHold.ts), or
+ * a ticket paused by hand until the label comes off.
  */
 export function heldFromAgents(mode: ProjectMode | null | undefined, ticket: { labels?: readonly string[]; title?: string }): boolean {
   return waitsOnHuman(mode, ticket) || (ticket.labels ?? []).includes('paused')
@@ -904,7 +934,7 @@ function projectLevelVars(project: ProjectForPrompt | null, repo: string, prs = 
     fleetRecord: fleetRecordUrl(project ? projectRepo(project) : repo),
     keys: '',
     handoffs: '',
-    ...NO_MONITOR_VARS,
+    ...NO_SUBJECT_VARS,
     connectVars: '',
   }
 }
@@ -1133,6 +1163,20 @@ export function resolveDeployPrompt(
     deployKey: input.deploy.key,
     deployUrl: deployApiUrl(input.deploy.key),
     deployWindow: `${input.deploy.base.slice(0, 7)}..${input.deploy.head.slice(0, 7)}`,
+  })
+}
+
+/** The questions before a graph's run — layers 3–5, like a deploy's: a graph belongs to a codebase. */
+export function resolveGraphQuestionsPrompt(
+  input: { codebase: { path: string; prompts?: PromptOverrides }; graph: { key: string; title: string } },
+  defaults: PromptOverrides,
+): string {
+  const { template } = promptTemplateFor('graph:questions', null, defaults, input.codebase)
+  return renderPrompt(template, {
+    ...projectLevelVars(null, input.codebase.path),
+    graphKey: input.graph.key,
+    graphTitle: input.graph.title.replace(/\s+/g, ' ').trim(),
+    graphQuestions: graphQuestionsApiUrl(input.graph.key),
   })
 }
 

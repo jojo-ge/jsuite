@@ -5,7 +5,7 @@
 // make, so the bar cannot say something the board contradicts. Only the order
 // is the bar's own: finished on the left, unstarted on the right, so the bar
 // fills as a project lands.
-import type { Project, Ticket, TicketBucket } from '~/composables/useTracker'
+import type { Project, Ticket, TicketBucket } from '~/utils/tracker'
 
 const props = defineProps<{
   // The tickets being summarised…

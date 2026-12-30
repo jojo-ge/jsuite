@@ -49,7 +49,6 @@ beforeAll(async () => {
   vi.stubGlobal('submitPrompt', submitPrompt)
   vi.stubGlobal('herdrAgents', async () => agents)
   vi.stubGlobal('getFleet', async () => fleet)
-  vi.stubGlobal('connectWorktreePrompt', (_s: Store, p: Project) => `connect ${p.key}`)
   vi.stubGlobal('CONNECT_MODEL', 'claude-sonnet-5-6')
   cut = await import('../server/utils/cutConnect')
   vi.stubGlobal('connectOnSlotChange', cut.connectOnSlotChange)
@@ -75,6 +74,7 @@ function seed(over: Partial<Project> = {}, guide: string | null = GUIDE): Projec
 }
 
 beforeEach(() => {
+  vi.stubGlobal('connectWorktreePrompt', (_s: Store, p: Project) => `connect ${p.key}`)
   linked = false
   fleet = { source: 'introspected', environments: [] }
   agents = new Map()
@@ -162,6 +162,8 @@ describe('a connect session already out', () => {
     vi.stubGlobal('settledConnect', cut.settledConnect)
     vi.stubGlobal('repoSlotVar', reads.repoSlotVar)
     vi.stubGlobal('connectOnce', live.connectOnce)
+    const connectSentAgain = vi.fn()
+    vi.stubGlobal('connectSentAgain', connectSentAgain)
     const handler = (await import('../server/api/projects/[id]/herdr-worktree.post')).default as unknown as (event: unknown) => Promise<unknown>
     const press = () => handler({ id: 'PROJ-7', body: { prompt: 'connect it' } })
     seed({ vars: { slot_environment: '2' } })
@@ -173,6 +175,8 @@ describe('a connect session already out', () => {
     await expect(press()).rejects.toMatchObject({ statusCode: 409 })
     agents = new Map()
     expect(await press()).toEqual({ agent: 'worktree-PROJ-7' })
+    // A run waiting for its slot waits on that session now (TICK-2080); one that couldn't be told is not it.
+    expect(connectSentAgain.mock.calls.map((c) => c[1])).toEqual(['worktree-proj-7', 'worktree-PROJ-7'])
     expect(dispatchProjectSession.mock.calls[0]![2]).toBe('connect it')
   })
 })
@@ -505,6 +509,63 @@ describe('PATCH /api/projects/:id {vars}', () => {
       expect((await run.tick()).slotGate).toMatchObject({ settled: '2', connect: { sent: '2', why: '' } })
       expect(dispatchProjectSession).toHaveBeenCalledOnce()
     }
+  })
+
+  // TICK-2057: a run's own slot wait starts a connection that asks nothing; every other one asks in its pane.
+  const theHandOff = async (set: (p: Project) => Promise<unknown>, tick = false) => {
+    const { resolveConnectPrompt } = await import('../app/utils/prompts')
+    vi.stubGlobal('connectWorktreePrompt', (_s: Store, p: Project, settled: string) => resolveConnectPrompt(p, {}, undefined, settled))
+    const run = await waitingRun(false, tick ? { vars: { slot_environment: '2' } } : {}, set)
+    if (tick) await run.tick()
+    return dispatchProjectSession.mock.calls[0]?.[2] as string
+  }
+  const asksNothing = (text: string) => {
+    expect(text).toContain("PROJ-7's run started this connection")
+    expect(text).toContain('wherever the guide or the text above says to stop, to ask me or only to say so, this holds instead')
+    expect(text).toContain('Decide, record, do not ask')
+    expect(text).toContain('file a HITL ticket in PROJ-7 with the question and your recommendation')
+    expect(text).toContain('/api/projects/PROJ-7/worktree with JSON {"blocked": "<one sentence: what stops it>", "slot": "2"} and stop')
+    expect(text).not.toContain('ask me in this pane')
+    expect(text).not.toContain('\n')
+  }
+  const byHand: Array<[string, (p: Project) => Promise<unknown>]> = [
+    ['the cut', (p) => cut.connectAfterCut(storeMod.loadStore(), { ...p, vars: { slot_environment: '2' } }, true)],
+    ['a change of the variables', (p) => patch(p.key, { vars: { slot_environment: '2' } })],
+    ['Move on', () => moveOn()],
+    ['the plan’s readying step', async (p) => (await import('../server/utils/fleetSlots')).assignSlot(p, { slotVar: 'slot_environment', value: '2', connect: true })],
+  ]
+
+  it.each(byHand)('asks in its pane when %s starts it', async (_by, set) => {
+    const text = await theHandOff(set)
+    expect(text).toContain('ask me in this pane with the AskUserQuestion tool')
+    expect(text).not.toContain('Decide, record, do not ask')
+  })
+
+  it('asks in its pane when Connect worktree starts it, a run waiting or not', async () => {
+    const live = await import('../server/utils/connectLive')
+    const reads = await import('../server/utils/slotReads')
+    for (const [k, v] of Object.entries({ settledConnect: cut.settledConnect, repoSlotVar: reads.repoSlotVar, connectOnce: live.connectOnce, connectSentAgain: vi.fn() })) vi.stubGlobal(k, v)
+    const handler = (await import('../server/api/projects/[id]/herdr-worktree.post')).default as unknown as (event: unknown) => Promise<unknown>
+    await waitingRun(false, { vars: { slot_environment: '2' } }, () => handler({ id: 'PROJ-7', body: { prompt: 'connect it' } }))
+    const text = dispatchProjectSession.mock.calls[0]![2]
+    expect(text).toContain('ask me in this pane with the AskUserQuestion tool')
+    expect(text).not.toContain('Decide, record, do not ask')
+  })
+
+  it('decides, records and asks nothing when a run’s slot wait starts it; one already out, which something else started, still asks', async () => {
+    asksNothing(await theHandOff(async () => {}, true))
+    dispatchProjectSession.mockClear()
+    agents = new Map([['worktree-proj-7', 'working']])
+    await theHandOff(async () => {}, true)
+    expect(dispatchProjectSession).not.toHaveBeenCalled()
+    expect(submitPrompt.mock.calls[0]![1]).toContain('ask me in this pane with the AskUserQuestion tool')
+    expect(submitPrompt.mock.calls[0]![1]).not.toContain('Decide, record, do not ask')
+  })
+
+  it('asks nothing for a run even when jTicket cannot read the slot any more', async () => {
+    const p = seed({ vars: { slot_environment: '2' } })
+    expect((await cut.settledConnect(storeMod.loadStore(), p)).text).toBe('')
+    asksNothing((await cut.settledConnect(storeMod.loadStore(), p, 'hand', true)).text)
   })
 
   it('moves it for a build the run has given its slot and not started yet too, so it starts in the new one', async () => {

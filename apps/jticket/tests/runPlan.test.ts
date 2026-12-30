@@ -63,6 +63,7 @@ import {
   type PlanTicket,
   type RunPlan,
 } from '../app/utils/runPlan'
+import { GRAPH_RUN_PLAN_RIDER } from '../server/utils/graphRun'
 
 const AT = '2026-09-30T00:00:00.000Z'
 
@@ -90,7 +91,7 @@ function running(p: RunPlan, patch: Partial<AutoLoop> = {}): AutoLoop {
   return { ...newAutoLoop(AT), enabled: true, plan: p, ...patch }
 }
 function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
-  return { key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch }
+  return { key, status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false, ...patch }
 }
 function world(patch: Partial<AutoWorld> = {}): AutoWorld {
   // base: null — no final review in this suite (tests/finalReview.test.ts has it).
@@ -111,6 +112,13 @@ describe('planProblems — strict order', () => {
     expect(later[0]!.message).toContain('later')
     const noMerge = planProblems(plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'review'), s('s3', 'implement', { tickets: ['T-2'] })), tickets)
     expect(noMerge[0]!.message).toContain('merge step between')
+  })
+
+  it('accepts a gate the operator added, wherever it stands', () => {
+    const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge'), s('s3', 'gate', { note: 'try it' }), s('s4', 'implement', { tickets: ['T-2'] }), s('s5', 'merge'), s('s6', 'gate'))
+    const saved = coerceRunPlan(p)!
+    expect(saved.steps.map((x) => x.kind)).toEqual(['implement', 'merge', 'gate', 'implement', 'merge', 'gate'])
+    expect(planProblems(saved, [pt('T-1'), pt('T-2', { blockedBy: ['T-1'] })])).toEqual([])
   })
 
   it('refuses an open blocker left out of the plan, but not a finished one', () => {
@@ -227,7 +235,7 @@ describe('planStep — walking a plan', () => {
 
   it('dispatches only frontier AFK tickets and waits on HITL / blocked ones', () => {
     const st = running(p, { phase: 'implementing', tickets: ['T-1', 'T-2', 'T-3'] })
-    const w = world({ tickets: [t('T-1'), t('T-2', { hitl: true }), t('T-3', { frontier: false })] })
+    const w = world({ tickets: [t('T-1'), t('T-2', { hitl: true }), t('T-3', { frontier: false, blockers: ['T-2'] })] })
     expect(planStep(st, w)).toEqual({ kind: 'dispatchTickets', keys: ['T-1'] })
     const after = planStep({ ...st, dispatched: { 'T-1': AT } }, w)
     expect(after).toMatchObject({ kind: 'wait', pending: ['T-1', 'T-2', 'T-3'] })
@@ -461,6 +469,9 @@ describe('orchestrator groups — the human says which tickets go together', () 
     expect(stepSoloSlots(0)).toBe(4)
     expect(stepSoloSlots(1)).toBe(3)
     expect(stepSoloSlots(2)).toBe(0)
+    // A ticket the step took in runs as nothing else: one session, and no more than the step had otherwise.
+    expect(stepSoloSlots(2, true)).toBe(1)
+    expect(stepSoloSlots(1, true)).toBe(3)
     const six = ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6']
     expect(stepShape({ tickets: six, groups: [] })).toEqual({ solo: six, orchestrators: 0, soloSlots: 4, sessions: 4, queued: ['T-5', 'T-6'] })
     expect(stepShape({ tickets: six, groups: [['T-6']] })).toEqual({ solo: six.slice(0, 5), orchestrators: 1, soloSlots: 3, sessions: 4, queued: ['T-4', 'T-5'] })
@@ -814,15 +825,15 @@ describe('merge steps — how much the sweep checks on the merged tip', () => {
 
   it('the run reads the level at its cursor — and a stop asked for makes the sweep full', () => {
     const p = plan(s('s1', 'implement', { tickets: ['T-1'] }), light('s2'), s('s3', 'implement', { tickets: ['T-2'] }), light('s4'), s('s5', 'review'))
-    expect(sweepVerify(running(p, { cursor: 1 }))).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 1 }), { tickets: [] })).toBe('light')
     // The merge the review reads.
-    expect(sweepVerify(running(p, { cursor: 3 }))).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 3 }), { tickets: [] })).toBe('light')
     // A review step's own fix merges.
-    expect(sweepVerify(running(p, { cursor: 4 }))).toBe('full')
+    expect(sweepVerify(running(p, { cursor: 4 }), { tickets: [] })).toBe('full')
     // Stop after this step: the run ends — and pushes — on this tip.
-    expect(sweepVerify(running(p, { cursor: 1, stopRequested: true }))).toBe('full')
+    expect(sweepVerify(running(p, { cursor: 1, stopRequested: true }), { tickets: [] })).toBe('full')
     // The plain loop.
-    expect(sweepVerify(newAutoLoop(AT))).toBe('full')
+    expect(sweepVerify(newAutoLoop(AT), { tickets: [] })).toBe('full')
   })
 
   it('a light merge\'s PRs are owed a full gate, carried step to step until one runs', () => {
@@ -856,5 +867,46 @@ describe('planProblems — a closing review', () => {
   })
   it('and so does one that ends without a review', () => {
     expect(planProblems(plan(s('s1', 'implement', { tickets: ['T-1'] }), s('s2', 'merge')), [pt('T-1')])).toEqual([])
+  })
+})
+
+describe('what a planning session does with HITL tickets and gates', () => {
+  it('/jrunplan and /jorchestrate say a HITL ticket holds a run only while AFK work is blocked by it', () => {
+    const skill = (name: string) => readFileSync(join(__dirname, `../.claude/skills/${name}/SKILL.md`), 'utf8').replace(/\s+/g, ' ')
+    const planning = skill('jrunplan')
+    expect(planning).toContain('The run waits on one only while AFK work is blocked by it: it sets the ticket and that work aside, does every other step, and waits after the last one')
+    expect(planning).toContain('One that blocks no AFK work holds nothing: the run ends with it still open')
+    expect(planning).not.toContain('a step holding one stands still')
+    const orchestrating = skill('jorchestrate')
+    expect(orchestrating).toContain('the run waits on a HITL ticket only while AFK work is blocked by it')
+    expect(orchestrating).not.toContain('the loop waits for them')
+  })
+
+  // DOC-415, Decisions 1 and 7: the skill and the sentence a graph's run adds say the same.
+  it('/jrunplan and a graph run\'s rider leave a hands-on HITL ticket out, and add no gate', () => {
+    const skill = readFileSync(join(__dirname, '../.claude/skills/jrunplan/SKILL.md'), 'utf8').replace(/\s+/g, ' ')
+    expect(skill).toContain('**Leave a ticket that stays HITL out of the plan, and name it in your closing line**')
+    expect(skill).toContain('**One exception: it blocks AFK work.**')
+    expect(skill).toContain('the HITL ticket goes last: first every step of work it does not block, then an implement step holding the HITL ticket, then a step with the tickets it blocks')
+    expect(skill).toContain('add no gate step and propose none')
+    expect(skill).not.toMatch(/followed by a gate|step of its own|gate goes only where|Gates\*\* only where/)
+    // No example step is a gate: the one shape shown is the operator's, its note theirs to fill.
+    expect([...skill.matchAll(/"kind": "gate", "note": "([^"]*)"/g)].map((m) => m[1])).toEqual(['<what they check>'])
+
+    expect(GRAPH_RUN_PLAN_RIDER).toContain('add no gate')
+    expect(GRAPH_RUN_PLAN_RIDER).toContain('HITL tickets stay out, named in your closing line; one that blocks AFK work goes last, then what it blocks')
+    expect(GRAPH_RUN_PLAN_RIDER).not.toContain('step of its own')
+  })
+
+  it('the Run setup and Graph run rows say only the operator adds a gate', () => {
+    const root = join(__dirname, '../../..')
+    const rows = readFileSync(join(root, 'CLAUDE.md'), 'utf8').split('\n')
+    const sections = readFileSync(join(root, '.claude/skills/jsuite/reference/features.md'), 'utf8').split(/^## /m)
+    for (const text of [
+      rows.find((r) => r.includes('| **Run setup** tab |')),
+      rows.find((r) => r.includes('| **Graph run** |')),
+      sections.find((x) => x.includes('**Run setup / run plans**')),
+      sections.find((x) => x.startsWith('Graph run\n')),
+    ]) expect(text?.replace(/\s+/g, ' ')).toMatch(/only the operator adds (a gate|one)/i)
   })
 })

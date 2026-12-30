@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Project create/edit fields, shared by ProjectModal and the tabbed create
 // modal. The parent owns the save button (save()/saving/canSave).
-import type { Project, ProjectMode } from '~/composables/useTracker'
+import type { Project, ProjectMode } from '~/utils/tracker'
 import type { ProjectVarRow } from '~/utils/projectVars'
 
 const props = withDefaults(

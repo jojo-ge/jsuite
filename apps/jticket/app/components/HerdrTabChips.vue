@@ -3,7 +3,7 @@
 // open tab (dotted by agent status), and the brush that closes them all. Shared
 // by the board's recap banner and the project page's Agents tab; renders
 // nothing while herdr is down or the project has no workspace yet.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 
 const props = defineProps<{ project: Project }>()
 

@@ -48,9 +48,9 @@ import {
   type TicketState,
 } from '../../app/utils/gateIssues'
 import { mintTicket } from './reviewTickets'
-import { expandHome } from './github'
+import { findKnownCodebase, projectRepoPath } from './codebases'
 import { findByRef } from './ids'
-import { cleanLabels, isFinishedStatus, newId, nextKey, type Project, type Store, type Ticket } from './store'
+import { cleanLabels, finishedAtOf, newId, nextKey, type Project, type Store, type Ticket } from './store'
 
 type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: string }
 
@@ -60,19 +60,6 @@ const passesOf = (store: Store): GatePass[] => (store.gatePasses ??= [])
 const PASSES_KEPT = 30
 
 const str = (v: unknown, cap: number) => (typeof v === 'string' ? v.trim().slice(0, cap) : '')
-const repoOf = (p: Pick<Project, 'repo'>) => expandHome(p.repo ?? '')
-
-/** A codebase jTicket knows: a remembered repo, or one a project points at. */
-export function knownCodebase(store: Store, path: string): boolean {
-  return !!path && (store.repos.some((r) => r.path === path) || store.projects.some((p) => p.repo && repoOf(p) === path))
-}
-
-function resolveRepo(store: Store, raw: unknown): string {
-  const s = String(raw ?? '').trim()
-  if (!s) return ''
-  if (s.startsWith('/') || s.startsWith('~')) return expandHome(s).replace(/\/+$/, '')
-  return store.repos.find((r) => r.slug === s)?.path ?? ''
-}
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 
@@ -84,7 +71,8 @@ function ticketOf(store: Store, e: GateIssue): Ticket | undefined {
 
 export function gateTicketStateOf(store: Store, e: GateIssue, ticket = ticketOf(store, e)): TicketState {
   if (!ticket) return { state: null }
-  return isFinishedStatus(ticket.status) ? { state: 'finished', finishedAt: ticket.completedAt ?? ticket.updatedAt } : { state: 'open' }
+  const finishedAt = finishedAtOf(ticket)
+  return finishedAt === null ? { state: 'open' } : { state: 'finished', finishedAt }
 }
 
 export function gateStatusOf(store: Store, e: GateIssue): GateIssueStatus {
@@ -171,8 +159,8 @@ function placeOf(store: Store, body: Record<string, unknown>): Place | string {
     if (!p || p.mode !== 'monitor') return `monitorRun ${body.monitorRun} is not a monitor run's project`
     monitorRun = p
   }
-  const repo = (project && repoOf(project)) || (monitorRun && repoOf(monitorRun)) || resolveRepo(store, body.repo)
-  if (!repo || !knownCodebase(store, repo)) {
+  const repo = (project && projectRepoPath(project)) || (monitorRun && projectRepoPath(monitorRun)) || findKnownCodebase(store, body.repo)?.path
+  if (!repo) {
     return body.repo ? `repo ${body.repo} is no codebase jTicket knows` : 'name the ticket, project or repo the report ran for — none of those given names a codebase jTicket knows'
   }
   return { repo, ticket, project, monitorRun }
@@ -398,7 +386,7 @@ export function fileGateTicket(
   if (body.agency !== undefined && body.agency !== 'afk' && body.agency !== 'hitl') return { ok: false, status: 400, error: 'agency is afk (agents pick the ticket up) or hitl (a human looks first)' }
   const project = findByRef(store.projects, body.project.trim())
   if (!project) return { ok: false, status: 404, error: `project ${body.project} not found` }
-  if (repoOf(project) !== entry.repo) return { ok: false, status: 400, error: `${project.key} is in another codebase — ${entry.key} is ${entry.repo}'s` }
+  if (projectRepoPath(project) !== entry.repo) return { ok: false, status: 400, error: `${project.key} is in another codebase — ${entry.key} is ${entry.repo}'s` }
   const blocked = gateTicketTargetBlocker(project)
   if (blocked) return { ok: false, status: 409, error: blocked }
   const status = gateStatusOf(store, entry)
@@ -443,7 +431,7 @@ export function recordGatePass(store: Store, raw: unknown, now: string): Result<
   const ref = body.project ?? body.monitorRun
   const project = ref ? findByRef(store.projects, String(ref)) : undefined
   if (!project || project.mode !== 'monitor') return { ok: false, status: 400, error: "project is the monitor run's own project (PROJ-n) — a pass is a monitor's" }
-  const repo = repoOf(project)
+  const repo = projectRepoPath(project)
   if (!repo) return { ok: false, status: 400, error: `${project.key} has no codebase` }
   if (!Array.isArray(body.runs)) return { ok: false, status: 400, error: `runs is the list of the pass's runs, ${MONITOR_PASS_RUNS.min} to ${MONITOR_PASS_RUNS.max}: [{outcome: passed|failed, failed?, ms?}]` }
   if (body.runs.length < MONITOR_PASS_RUNS.min || body.runs.length > MONITOR_PASS_RUNS.max) {
@@ -509,7 +497,7 @@ export function recordSweepFlakes(store: Store, project: Project, raw: unknown, 
     out.dropped.push({ index: -1, why: 'verify.flakes is a list of {file, test, kind?, reruns, error?}' })
     return out
   }
-  const repo = repoOf(project)
+  const repo = projectRepoPath(project)
   if (!repo) return { recorded: [], dropped: raw.map((_, index) => ({ index, why: `${project.key} has no codebase` })) }
   const place: Place = { repo, ticket: null, project, monitorRun: null }
   raw.slice(0, 50).forEach((item, index) => {

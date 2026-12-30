@@ -84,6 +84,7 @@ describe('the built-in prompts', () => {
       'worktree:connect': [],
       'fleet:setup': [],
       'runplan:build': ['jrunplan'],
+      'graph:questions': ['jgraph-questions'],
       'ticketplan:build': ['jplan-to-jtickets'],
       'ticketplan:ready': [],
       retro: ['retro'],

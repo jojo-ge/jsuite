@@ -5,7 +5,7 @@
 // what confirming would do, and creates the local shared project on confirm.
 // Every refusal (expired link, malformed blob, shared-key clash, own link) is
 // the server's message, shown verbatim.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { ImportPreviewDto as Preview } from '~~/server/utils/importLink'
 
 useHead({ title: 'Import a shared project' })

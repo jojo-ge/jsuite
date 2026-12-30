@@ -13,8 +13,11 @@
 // Body { blocked: "<one sentence>", slot? } instead: the session can't connect
 // it — uncommitted changes in the slot, say. `slot` is the one it was sent to:
 // a late report on a slot the run has moved on from refuses nothing. A run waiting on it settles another
-// slot (or tells the operator, for a slot set by hand); with no run waiting,
-// the operator is told.
+// slot (or tells the operator, for a slot set by hand, giving this reason in its
+// pause); with no run waiting, nothing changes and the operator is told. The
+// answer says which: { blocked, state, report: refused | late | none, note }.
+import { slotReportNote } from '../../../../app/utils/slotGate'
+
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
   const body = await readBody<{ path?: string; notes?: string; author?: string; blocked?: string; slot?: string }>(event)
@@ -27,12 +30,14 @@ export default defineEventHandler(async (event) => {
   if (!branch) throw createError({ statusCode: 400, statusMessage: `${project.key} has no integration branch` })
   const blocked = String(body?.blocked ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
   if (blocked) {
-    const waiting = slotBlocked(project.id, blocked, String(body?.slot ?? '').trim())
-    if (waiting) void advanceAutoLoop(project.id)
+    const slot = String(body?.slot ?? '').trim()
+    const report = slotBlocked(project.id, blocked, slot)
+    if (report !== 'none') void advanceAutoLoop(project.id)
     else notifyNow([{ category: 'waiting', title: `${project.key} wasn't connected`, subtitle: project.title, body: blocked, group: `project-${project.key}`, attention: true, click: { path: `/projects/${project.key}` } }])
-    return { blocked, state: 'blocked' as const }
+    return { blocked, state: 'blocked' as const, report, note: slotReportNote(report, project.key, slot) }
   }
   const wanted = expandHome(String(body?.path ?? ''))
+  if (!wanted && body?.blocked !== undefined) throw createError({ statusCode: 400, statusMessage: 'blocked needs a reason — one sentence on what stops the connection' })
   if (!wanted) throw createError({ statusCode: 400, statusMessage: 'path is required — the worktree directory' })
 
   const entries = await listWorktrees(repoPath)

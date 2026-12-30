@@ -31,27 +31,35 @@ async function freePort(): Promise<number> {
   })
 }
 
+/**
+ * What a harness server runs with. pnpm run sets NODE_PATH to its hidden hoist
+ * dir, which would let modules the build failed to package resolve from the
+ * workspace store anyway. Strip the inherited value so instances boot exactly
+ * like a deployed `node .output/server/index.mjs` from a clean shell
+ * (TICK-306). It reaches neither the live herdr sessions nor the person's
+ * notifications. What a test passes via `env` wins over all of it.
+ */
+export function instanceEnv({ port, dataDir, env = {} }: { port: number; dataDir: string; env?: Record<string, string> }): Record<string, string | undefined> {
+  const { NODE_PATH: _, ...inherited } = process.env
+  return {
+    ...inherited,
+    PORT: String(port),
+    HOST: '127.0.0.1',
+    JSUITE_DATA_DIR: dataDir,
+    JTICKET_HERDR_BRIDGE: 'off',
+    JTICKET_NOTIFY: 'off',
+    ...env,
+  }
+}
+
 export async function startInstance({
   label = 'jticket',
   env = {} as Record<string, string>,
 } = {}): Promise<Instance> {
   const port = await freePort()
   const dataDir = mkdtempSync(join(tmpdir(), `jticket-harness-${label}-`))
-  // pnpm run sets NODE_PATH to its hidden hoist dir, which would let modules
-  // the build failed to package resolve from the workspace store anyway.
-  // Strip the inherited value so instances boot exactly like a deployed
-  // `node .output/server/index.mjs` from a clean shell (TICK-306); a test that
-  // passes its own NODE_PATH via `env` still wins.
-  const childEnv: Record<string, string | undefined> = { ...process.env }
-  delete childEnv.NODE_PATH
-  Object.assign(childEnv, {
-    PORT: String(port),
-    HOST: '127.0.0.1',
-    JSUITE_DATA_DIR: dataDir,
-    ...env,
-  })
   const child: ChildProcess = spawn('node', [serverEntry], {
-    env: childEnv,
+    env: instanceEnv({ port, dataDir, env }),
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let output = ''

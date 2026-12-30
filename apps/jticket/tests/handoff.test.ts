@@ -7,6 +7,7 @@ import {
   PROMPT_KIND_META,
   resolveBuildPlanPrompt,
   resolveDeployPrompt,
+  resolveGraphQuestionsPrompt,
   resolveMonitorPrompt,
   resolveTicketPlanPrompt,
   resolveTicketPrompt,
@@ -227,6 +228,7 @@ describe('the built-in command hand-offs fit the typed budget', () => {
     fits('monitor:discover', resolveMonitorPrompt('monitor:discover', { codebase: cb } as never, {}))
     fits('monitor:setup', resolveMonitorPrompt('monitor:setup', { codebase: cb, monitor } as never, {}))
     fits('monitor:run', resolveMonitorPrompt('monitor:run', { codebase: cb, monitor, run: { key: 'PROJ-1234', title: 'x' } } as never, {}))
+    fits('graph:questions', resolveGraphQuestionsPrompt({ codebase: cb, graph: { key: 'G-123', title: project.title } }, {}))
     const deploy = { codebase: cb, deploy: { key: 'DEP-123', base: SHA_A, head: SHA_B }, project: { key: 'PROJ-1234', title: 'Post-deploy' } }
     fits('deploy:inspect', resolveDeployPrompt('deploy:inspect', deploy as never, {}))
     fits('deploy:notes', resolveDeployPrompt('deploy:notes', deploy as never, {}))
@@ -241,5 +243,17 @@ describe('the built-in command hand-offs fit the typed budget', () => {
     expect(typed).toContain('Change no files and open no PR, and ask nothing')
     expect(typed.length).toBeLessThanOrEqual(HANDOFF_TYPED_MAX)
     expect(rest).toContain('/retro/findings')
+    // The owner rules reach the session: name it, match by key whoever owns it, check its code, one finding per codebase.
+    expect(rest).toContain('Name the owner of each finding')
+    expect(rest).toContain('whichever codebase owns it')
+    expect(rest).toContain('check it against the code of its owner')
+    expect(rest).toContain('A fix that needs a change in two codebases is two findings')
+    // And the rules for a fixed finding: a new one already fixed is dropped, one seen again never, and only a session that had the fix is named.
+    expect(rest).toContain('drop any whose fix is already there')
+    expect(rest).toContain('Never drop a fixed finding whose problem these sessions hit again')
+    expect(rest).toContain('It ran with the fix: put that session\'s id in `session`')
+    expect(rest).toContain('the fix\'s pull request was not on the default branch yet, or you can\'t tell: leave `session` out')
+    expect(rest).toContain('names the other in its detail')
+    expect(rest).toContain('"owner"')
   })
 })

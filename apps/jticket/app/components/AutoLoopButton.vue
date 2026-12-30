@@ -3,7 +3,7 @@
 // on goes through a confirmation modal (it will spend real sessions); turning
 // it off is immediate and leaves any running herdr sessions alone. The
 // "Stop at the end of next loop" button lives in <AutoLoopPanel>.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { DEFAULT_ORCHESTRATION, ORCHESTRATION_BUDGET_MAX, type AutoMode } from '~/utils/autoLoop'
 import { BUDGET_MIN, EFFORTS, PLAN_MODELS, PLAN_MODEL_KEYS, PLAN_ORCHESTRATORS_MAX, STEP_SESSIONS_MAX, type Effort, type PlanModel } from '~/utils/runPlan'
 

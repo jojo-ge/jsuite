@@ -334,7 +334,10 @@ The loop, per ticket:
    (`POST /api/projects/:id/integration-pr`) pushes the integration branch to
    origin — the only remote write in the flow — and then opens, or finds, the
    one real GitHub PR, integration branch → its base (the default branch, or
-   the upstream build's integration branch when stacked), via `gh`.
+   the upstream build's integration branch when stacked), via `gh`. Each push
+   writes the PR description's *Still to walk* section again — the HITL tickets
+   still open — and leaves the rest of the description alone; once the PR is
+   open the button reads *Push to roll-up PR*.
 
 The project page's *Pull requests* tab shows both lists: **Local pull
 requests** (with per-PR commit fold-outs, merge/close buttons) above **On
@@ -735,10 +738,11 @@ ticket facts and make no graph.
   by hand between builds: Move on, cut or sync the branch from the upstream,
   put the build in the graph's slot, have one `/jrunplan` session write the
   run plan, start it. It stops (**Continue**) before a build cut for `verify`
-  or `risk`, when the build before it ended without a push, and when one of
-  the build's own tickets is blocked by a ticket a build before it left open;
-  any other ticket left open, advisory review notes aside, is told to you and
-  the run carries on. A step that fails holds that build (**Retry**).
+  or `risk`, when the build before it ended without a push or left an AFK
+  ticket open, and when that build left a HITL ticket open that an AFK ticket
+  of a later build is blocked by (`hitlHoldsRun`, `app/utils/hitlHold.ts`, asked
+  by `openTicketStops`); any other HITL ticket left open, advisory review notes
+  aside, is told to you and the run carries on. A step that fails holds that build (**Retry**).
   **The graph keeps its slot** (`graph.run.slots`; `app/utils/graphSlots.ts`,
   `server/utils/graphLease.ts`): picked in the Run graph modal, used by build
   after build, through the stops too, and let go when the run ends or is

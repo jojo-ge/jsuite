@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { instanceEnv } from '../test/harness/instance'
 
 // The dev server e2e-bundle-media.sh starts (e2e-dev-server.sh), with two gates
 // at once on one machine (TICK-2106). The shell code runs for real; `pnpm` is a
@@ -79,5 +80,20 @@ describe('the dev server of the bundle-media e2e', () => {
     const { status, out } = await gate('one', 'start_server "$TMP/a"', 1)
     expect(status).toBe(1)
     expect(out).toContain('FAIL: server did not come up\nno such module')
+  })
+
+  it('stays off the live herdr sessions and the notifications, whatever it is started from', async () => {
+    writePnpm('echo "bridge=$JTICKET_HERDR_BRIDGE notify=$JTICKET_NOTIFY"\nexit 1')
+    const { out } = await gate('one', 'export JTICKET_HERDR_BRIDGE=on JTICKET_NOTIFY=on\nstart_server "$TMP/a"', 1)
+    expect(out).toContain('\nbridge=off notify=off')
+  })
+})
+
+describe('a server of the two-instance harness', () => {
+  it('is cut off the same way, on its own store, with what the test passes on top', () => {
+    const env = instanceEnv({ port: 4567, dataDir: '/tmp/store', env: { JTICKET_NOTIFY: 'on', EXTRA: '1' } })
+    expect(env).toMatchObject({ PORT: '4567', JSUITE_DATA_DIR: '/tmp/store', JTICKET_HERDR_BRIDGE: 'off', JTICKET_NOTIFY: 'on', EXTRA: '1', PATH: process.env.PATH })
+    expect(instanceEnv({ port: 1, dataDir: '/x' })).toMatchObject({ JTICKET_NOTIFY: 'off' })
+    expect('NODE_PATH' in instanceEnv({ port: 1, dataDir: '/x' })).toBe(false)
   })
 })

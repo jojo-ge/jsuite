@@ -37,12 +37,17 @@ import {
   finishPlan,
   enterGateSweep,
   gateSwept,
+  landTakenIn,
+  resumeStep,
+  takeIn,
   withPlanHistory,
   withQueueHistory,
   queuePolicy,
   type QueueKind,
   finishLoop,
   pickUpStrays,
+  takeUp,
+  withAside,
   humanWait,
   hitlStandstill,
   hitlWaitAfter,
@@ -62,6 +67,8 @@ import {
   AGENT_GONE_MS,
   STALL_NUDGE_MS,
   TIP_RED_LABEL,
+  type AsideRecord,
+  type TakenInRecord,
   type AutoAgentSeen,
   type AutoLoop,
   type AutoOrchestration,
@@ -74,7 +81,7 @@ import {
   type SessionPulse,
   type HerdrPaneSeen,
   type RunEndReason,
-  isTicketFinished,
+  PAUSE_DETAIL_MAX,
   adoptQueueSession,
   queueByHand,
   shipBlocker,
@@ -88,7 +95,11 @@ import {
   jobWatchOf,
   retryJob,
 } from '../../app/utils/autoLoop'
+import { unlandedInStep, waitsForStepLanding, heldAtResume, heldWork } from '../../app/utils/asideRules'
+import { isTicketFinished } from '../../app/utils/ticketState'
+import { openBlockerKeys } from '../../app/utils/hitlHold'
 import { heldFromAgents, isDecisionGrilling, waitsOnHuman } from '../../app/utils/prompts'
+import { openHitlTickets } from '../../app/utils/stillToWalk'
 import { isReproduction } from '../../app/utils/deploys'
 import { ticketIsFrontier, type Project, type Store, type Ticket } from './store'
 import { dropRefusedSlot } from './graphLease'
@@ -117,6 +128,7 @@ import { prReviewRunState } from '../../app/utils/prReview'
 import { gateHealthUrl, knownFlakesText, sweepFlakeRule, type KnownFlake } from '../../app/utils/gateIssues'
 import { GATE_HEALTH_API } from '../../app/utils/prompts'
 import { isCommandHandoff, runsSkill } from '../../app/utils/handoff'
+import { closeOutSteps, DECIDED_MARK, decideRule, sweepDecideRule, ticketRecord } from '../../app/utils/runDecisions'
 import { knownFlakesFor, recordSweepFlakes, type SweepFlakes } from './gateIssues'
 import type { SightingLoad } from '../../app/utils/gateIssues'
 
@@ -147,7 +159,7 @@ function updateAuto(projectId: string, fn: (auto: AutoLoop, store: Store, projec
 function pause(projectId: string, reason: AutoPause['reason'], detail: string) {
   updateAuto(projectId, (auto) => {
     if (auto.paused?.reason === reason && auto.paused.detail === detail) return false
-    auto.paused = { reason, detail: detail.slice(0, 500), at: now() }
+    auto.paused = { reason, detail: detail.slice(0, PAUSE_DETAIL_MAX), at: now() }
   })
 }
 
@@ -326,15 +338,20 @@ export function storeWorld(store: Store, project: Project): Pick<AutoWorld, 'tic
   const all = store.tickets
   const mine = all.filter((t) => t.projectId === project.id)
   const keyOf = new Map(mine.map((t) => [t.id, t.key]))
+  const byId = new Map(all.map((t) => [t.id, t]))
   return {
     tickets: mine.map((t) => ({
       key: t.key,
       status: t.status,
       frontier: ticketIsFrontier(t, all, project.share),
+      blockers: openBlockerKeys(t, byId),
+      blockedBy: t.blockedBy.flatMap((id) => keyOf.get(id) ?? []),
       hitl: heldFromAgents(project.mode, t),
       claimed: !!t.assignee,
       paused: t.labels.includes('paused'),
+      pausedAfk: t.labels.includes('paused') && !waitsOnHuman(project.mode, t),
       createdAt: t.createdAt,
+      completedAt: t.completedAt,
       ...findingFiles(t),
     })),
     prs: store.prs
@@ -451,6 +468,13 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
   const at = now()
   switch (step.kind) {
     case 'wait':
+      // What the human was asked for is in, and the run waits for something else: it no longer reads as waiting on them.
+      if (step.clearsPause) {
+        updateAuto(projectId, (auto) => {
+          if (auto.paused?.reason !== 'waiting-human') return false
+          auto.paused = null
+        })
+      }
       return
 
     case 'pause':
@@ -471,7 +495,30 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
 
     case 'skipPlanStep':
       updateAuto(projectId, (auto) => {
-        Object.assign(auto, advancePlan(auto, at, step.tip, step.reason))
+        Object.assign(auto, advancePlan(auto, at, step.tip, step.reason, step.aside))
+      })
+      return
+
+    case 'setAside':
+      // Work that waits behind an open HITL ticket, in no step still to come or
+      // in one too late for what it blocks: the run's to finish (heldWork) —
+      // and set-aside tickets since finished are dropped (`settled`). Nothing
+      // else moves.
+      updateAuto(projectId, (auto) => {
+        auto.aside = withAside(auto.aside, step.tickets, step.settled)
+      })
+      return
+
+    case 'holdAfterPlan':
+      updateAuto(projectId, (auto) => {
+        auto.afterPlan = withAside(auto.afterPlan ?? {}, step.tickets)
+      })
+      return
+
+    case 'takeUp':
+      // Past the last step: a round of its own over what an answer freed.
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, takeUp(auto, step.tickets, at))
       })
       return
 
@@ -481,9 +528,34 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       })
       return
 
+    case 'takeIn':
+      // Open AFK tickets outside the step that block its tickets: they join it, and go out like its own (DOC-415, Decision 6).
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, takeIn(auto, step.tickets))
+      })
+      return
+
+    case 'landTakenIn': {
+      // A taken-in ticket is finished: its PR lands inside the step, before the ticket it blocks starts.
+      // The step's orchestrators have nothing in work and nothing to claim: their sessions are closed for the sweep, and fresh ones start after it.
+      let panes: string[] = []
+      updateAuto(projectId, (auto) => {
+        panes = orchestratorPanes(auto)
+        Object.assign(auto, landTakenIn(auto, step.prs, at))
+      })
+      void closeOrchestratorPanes(panes)
+      return
+    }
+
+    case 'resumeStep':
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, resumeStep(auto, at))
+      })
+      return
+
     case 'nextPlanStep':
       updateAuto(projectId, (auto) => {
-        Object.assign(auto, advancePlan(auto, at, step.tip))
+        Object.assign(auto, advancePlan(auto, at, step.tip, '', step.aside))
       })
       return
 
@@ -622,9 +694,10 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
 
     case 'pickUpStrays':
       // AFK tickets filed into the project during the run, outside its lists:
-      // one more fixing round, so the run never ships with them still todo.
+      // one more fixing round, so the run never ships with them still todo —
+      // and the PRs some of them wait for, landed by that round's merge.
       updateAuto(projectId, (auto) => {
-        Object.assign(auto, pickUpStrays(auto, step.tickets, at))
+        Object.assign(auto, pickUpStrays(auto, step.tickets, at, step.landing))
       })
       return
 
@@ -644,10 +717,12 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       // The commit its regular reviewers read, kept on the record (finalReview.ts).
       const head = await reviewHead(findProject(loadStore(), projectId)?.auto?.reviewKey ?? null)
       // With a report to write the run goes on (it ends, and is pushed, once
-      // the report is in — 'complete'); without one it ends here, pushed.
-      if (step.then !== 'report') return endRun(projectId, step.then, (auto, at) => finishFinalReview(auto, step.tip, at, head))
+      // the report is in — 'complete'), and so it does with AFK work left
+      // behind a HITL ticket ('loop'); otherwise it ends here, pushed.
+      const then = step.then
+      if (then !== 'report' && then !== 'loop') return endRun(projectId, then, (auto, at) => finishFinalReview(auto, step.tip, at, head, then))
       updateAuto(projectId, (auto) => {
-        Object.assign(auto, finishFinalReview(auto, step.tip, at, head))
+        Object.assign(auto, finishFinalReview(auto, step.tip, at, head, then))
       })
       return
     }
@@ -682,7 +757,7 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       return unstickTicket(projectId, step.key, step.silentSince)
 
     case 'dispatchOrchestrators':
-      return dispatchOrchestrators(projectId, step.shares)
+      return dispatchOrchestrators(projectId, step.shares, step.later)
 
     case 'dispatchOrchestrator':
       return dispatchOrchestrator(projectId, step.index)
@@ -705,6 +780,13 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
       updateAuto(projectId, (auto) => {
         if (!awaitedJob(auto)) return false
         auto.jobWatch = { ...jobWatchOf(auto), deadSince: step.deadSince }
+      })
+      return
+
+    case 'resumeStalled':
+      updateAuto(projectId, (auto) => {
+        if (auto.paused?.reason !== 'phase-stalled') return false
+        auto.paused = null
       })
       return
 
@@ -747,12 +829,20 @@ async function endRun(projectId: string, reason: Exclude<RunEndReason, 'turned-o
   const shipped = queue && !queue.ships ? null : await shipRun(projectId, reason)
   const at = now()
   let panes: string[] = []
-  updateAuto(projectId, (auto) => {
+  updateAuto(projectId, (auto, store, project) => {
     if (!auto.enabled) return false
     panes = orchestratorPanes(auto)
-    Object.assign(auto, next(auto, at), { enabled: false, ended: { reason, at }, shipped })
+    Object.assign(auto, next(auto, at), { enabled: false, ended: { reason, at, hitl: hitlLeftOpen(store, project) }, shipped })
   })
   return closeOrchestratorPanes(panes)
+}
+
+/**
+ * What a run that ends leaves for the human, by key (the strip and the journal's `run-ended` name them): the
+ * project's open HITL tickets by the Still to walk box's own rule, so a review's advisory notes are left out.
+ */
+function hitlLeftOpen(store: Store, project: Project): string[] {
+  return openHitlTickets(project.mode, store.tickets.filter((t) => t.projectId === project.id)).map((t) => t.key)
 }
 
 function loopSessionMeta(auto: AutoLoop): SessionMeta {
@@ -961,7 +1051,7 @@ async function dispatchMerge(projectId: string, prs: string[]) {
   const state = updateAuto(projectId, (auto, store, p) => {
     if (!auto.enabled || auto.paused || auto.mergeDispatchedAt) return false
     // The level is fixed here: a stop asked for while the sweep is out doesn't change what it was told to run.
-    const level = sweepVerify(auto, verifyCeilingFor(store, p), storeWorld(store, p).tickets)
+    const level = sweepVerify(auto, { tickets: storeWorld(store, p).tickets, verifyCeiling: verifyCeilingFor(store, p) })
     // A failed-suites sweep runs again what the red tip's last report said failed.
     const failed = level === 'failed' && auto.tipGate?.status === 'red' ? { failed: auto.tipGate.failed, failedSummary: auto.tipGate.summary } : {}
     // The dispatch time is the sweep's id: its report echoes it, so a replaced sweep's report is never taken for this one's.
@@ -1094,7 +1184,8 @@ function ticketChecks(ticketKey: string, ceiling: VerifyCeiling, verb: string): 
  * check-ins leave a waiting session alone. The full gate runs on the
  * integration tip later in the run, before it ships (sweepVerify), so a ticket
  * runs only the checks its own change needs. One line — herdr submits the
- * prompt as typed input.
+ * prompt as typed input. A choice nobody settled is the session's
+ * (decideRule); what is never its to choose becomes a HITL ticket.
  *
  * After `handoff` that runs /jimplement it is one sentence: the skill's
  * "Dispatched by jTicket's auto loop" rules say the rest, and a hand-off that
@@ -1102,12 +1193,13 @@ function ticketChecks(ticketKey: string, ceiling: VerifyCeiling, verb: string): 
  */
 export function autoTicketInstruction(ticketKey: string, projectKey: string, ceiling: VerifyCeiling = VERIFY_CEILING_DEFAULT, handoff = ''): string {
   if (runsSkill(handoff, 'jimplement')) {
-    return `Dispatched by jTicket's auto loop — nobody is watching this pane: finish with ${ticketKey} marked done, and ask nothing.`
+    return `Dispatched by jTicket's auto loop, nobody watching: decide, record, do not ask; finish with ${ticketKey} marked done.`
   }
   return (
     `This ticket was dispatched by jTicket's auto loop, which is waiting on it and has nobody watching this pane: ` +
     `finish with ${ticketKey} marked done, and never end your turn with a question for the human. If you can't complete it, record what's done and what's left in its resolution, ` +
     `file the remainder as a new AFK ticket in ${projectKey}, and still mark ${ticketKey} done. ` +
+    `${decideRule(projectKey, ticketRecord(ticketKey), closeOutSteps(ticketKey, projectKey))} ` +
     `${ticketChecks(ticketKey, ceiling, 'before your PR run')}; this takes precedence over a codebase rule that asks for the full gate before every PR. ` +
     `While a check or subagent you started is still running or queued, wait for it — ending your turn to wait for its notification is fine: the loop checks in every ${STALL_MINUTES} minutes and leaves a waiting session alone. Never stop a running check, skip it, or tear down its worktree to close ${ticketKey} sooner, and never file a ticket whose only job is to run a check.`
   )
@@ -1124,13 +1216,14 @@ export function autoNudgePrompt(ticketKey: string, projectKey: string): string {
     `If something you started is still running or queued — a test run, a gate, a subagent — keep waiting for it and carry on when it ends; do not stop it, skip it, or tear down its worktree to finish sooner. ` +
     `If the work is complete, make sure its local PR is open and mark ${ticketKey} done. ` +
     `If you are stuck and it can't be completed, record what's done and what's left in its resolution, file the remainder as a new AFK ticket in ${projectKey}, and mark ${ticketKey} done. ` +
+    `A choice nobody settled does not make you stuck: decide it and record it. Only what is hard to undo, money, accounts or secrets, and facts only the operator knows need the operator's answer: file that question as a HITL ticket, with your recommendation, unless one asks it already. ${closeOutSteps(ticketKey, projectKey)} ` +
     `Don't ask a question — nobody is watching this pane. The loop will not close ${ticketKey} for you; it checks in again in ${STALL_MINUTES} minutes if you are still stopped with it open.`
   )
 }
 
 /**
  * Appended to every ticket a research run dispatches (Run research): the same
- * "nobody is watching, finish with the ticket done" as the loop's rider, in
+ * "nobody is watching, decide and record, finish with the ticket done" as the loop's rider, in
  * research's terms — there is no PR and no check to run, the ticket ends with
  * its findings document, and a follow-up it files is not this run's. One line.
  * After `handoff` that runs /jresearch it is one sentence: the skill's
@@ -1138,11 +1231,12 @@ export function autoNudgePrompt(ticketKey: string, projectKey: string): string {
  */
 export function researchTicketInstruction(ticketKey: string, projectKey: string, handoff = ''): string {
   if (runsSkill(handoff, 'jresearch')) {
-    return `Dispatched by ${projectKey}'s research run — nobody is watching this pane: finish with ${ticketKey} marked done, and ask nothing.`
+    return `Dispatched by ${projectKey}'s research run, nobody watching: decide, record, do not ask; finish with ${ticketKey} marked done.`
   }
   return (
     `This ticket was dispatched by ${projectKey}'s research run, which is waiting on it and has nobody watching this pane: ` +
     `finish with ${ticketKey} marked done, and never end your turn with a question for the human. ` +
+    `${decideRule(projectKey, `Write it in a comment on ${ticketKey} that starts "${DECIDED_MARK}", with the choice and the reason.`, 'What cannot be answered without the operator is part of what the findings document says is not established.')} ` +
     `If the question can't be fully answered, publish what you found as the findings document — saying what is established and what is not — record it on ${ticketKey} and still mark it done. ` +
     `${ticketKey} can only be marked done once its findings document passes the sources check — at least one source, or a real reason for having none: run the jresearch skill's check script first, and if marking done is refused, fix what the refusal names and mark it done again. ` +
     `A follow-up research ticket you file is not picked up by this run: it waits for the operator, so don't wait on it. ` +
@@ -1297,7 +1391,8 @@ export function forceCloseOrHold(
  * ticket done with a comment saying why, and file what it may have left as a
  * carryover ticket in the same project — which inherits the closed ticket's
  * place in front of anything it blocked, so dependents (in this project or
- * another) still wait for the real work. A carryover that itself gets closed
+ * another) still wait for the real work — and its own open blockers, so what
+ * is left doesn't start before them. A carryover that itself gets closed
  * this way files its own as HITL: the loop stops retrying and waits on you.
  */
 export function forceCloseTicket(store: Store, project: Project, key: string, reason: string): Ticket | null {
@@ -1330,7 +1425,8 @@ export function forceCloseTicket(store: Store, project: Project, key: string, re
     assignee: '',
     labels: [...ticket.labels.filter((l) => l !== 'afk' && l !== 'hitl' && l !== CARRYOVER_LABEL), repeat ? 'hitl' : 'afk', CARRYOVER_LABEL],
     resolution: '',
-    blockedBy: [],
+    // Its open ones: a session that needed the operator put its HITL ticket in front of the work.
+    blockedBy: ticket.blockedBy.filter((id) => store.tickets.some((t) => t.id === id && !isTicketFinished(t))),
     comments: [],
     branch: '',
     prompt: ticket.prompt,
@@ -1378,6 +1474,7 @@ export function mergeReportInstruction(projectKey: string, check: TipCheck = {})
     again +
     beside +
     `${tipVerifyInstruction(projectKey, check)} ` +
+    `Nobody is watching this pane. ${sweepDecideRule(projectKey)} ` +
     `When you are finished — every PR merged or stopped on, and the tip checked — report back to jTicket's auto loop: ` +
     `POST http://localhost:43000/api/projects/${projectKey}/auto/merge-report with JSON {${id}"unmerged": [{"pr": "<PR key>", "reason": "<why it did not land>"}], "verify": {"status": "green" | "red" | "skipped", "summary": "<what you ran and how it went>", "tickets": ["<the fix tickets you filed, when red>"], "failed": ["<when red: each suite or check that failed, by the name the codebase's gate gives it>"], "flakes": [{"file": "<test file>", "test": "<test name>", "kind": "flake" | "timeout" | "infra", "suite": "<infra: the suite>", "reruns": <n>, "error": "<its first lines>"}]}} ` +
     `("unmerged" is an empty list when everything landed, "flakes" an empty list when nothing passed only on a rerun — a green tip with flakes is still green${check.sweep ? '; "sweep" is this sweep\'s id, exactly as given' : ''}). The loop waits for this report before it moves on.`
@@ -1478,8 +1575,8 @@ export function tipVerifyInstruction(projectKey: string, check: TipCheck = {}): 
 /**
  * The sweep's "I'm finished" (POST /api/projects/:id/auto/merge-report).
  * Throws 409 when no sweep is waiting on a report; a repeat report is a no-op.
- * A report that lands while the run stands paused for that stalled sweep
- * clears the pause (resumeStalled): the next tick applies it. `tip` is the
+ * One that lands while the run stands paused for that stalled sweep is only
+ * stamped here too: the next tick sees it is in and clears the pause (jobLanded). `tip` is the
  * integration tip as the report came in — what its check was made on, kept
  * as the tip's gate for the push at the run's end (shipBlocker).
  */
@@ -1517,14 +1614,8 @@ export function recordMergeReport(project: Project, raw: unknown, tip: string | 
   auto.ungated = ungatedAfter(auto, level, auto.mergeReport, ceiling)
   auto.tipGate = tipGateAfter(auto.tipGate, auto.mergeReport, tip, auto.mergeReportedAt, level)
   auto.resweep = false
-  resumeStalled(auto)
   project.updatedAt = auto.mergeReportedAt
   return auto
-}
-
-/** The report a run stood paused on ('phase-stalled') has landed after all: the pause clears, and the next tick moves on. Any other pause is the human's. */
-function resumeStalled(auto: AutoLoop): void {
-  if (auto.paused?.reason === 'phase-stalled') auto.paused = null
 }
 
 /**
@@ -1715,7 +1806,7 @@ function latestCheckpoint(auto: AutoLoop): string {
  * project's, or one with no project (linked to it here); it gets the 'slice'
  * and 'slice:step-<n>' labels. 400 for another project's doc, 409 when no
  * report is being waited on or it is a replaced session's; a repeat report is
- * a no-op. It clears the pause of a run that gave up waiting for it.
+ * a no-op. In, it clears the pause of a run that gave up waiting for it (jobLanded, on the next tick).
  */
 export function recordSliceReport(store: Store, project: Project, raw: any): AutoLoop {
   const auto = project.auto
@@ -1739,7 +1830,6 @@ export function recordSliceReport(store: Store, project: Project, raw: any): Aut
   doc.updatedAt = at
   auto.slicedAt = at
   auto.sliceDoc = doc.key
-  resumeStalled(auto)
   project.updatedAt = at
   return auto
 }
@@ -1749,7 +1839,7 @@ export function recordSliceReport(store: Store, project: Project, raw: any): Aut
  * /api/projects/:id/auto/outcome-report, body {doc, job?}). The doc must be one of
  * the project's; it becomes the project's one 'outcome'-labelled doc. Throws
  * 409 when no report is being waited on or it is a replaced session's; a
- * repeat report is a no-op. It clears the pause of a run that gave up waiting.
+ * repeat report is a no-op. In, it clears the pause of a run that gave up waiting (jobLanded, on the next tick).
  */
 export function recordOutcomeReport(store: Store, project: Project, raw: any): AutoLoop {
   const auto = project.auto
@@ -1774,7 +1864,6 @@ export function recordOutcomeReport(store: Store, project: Project, raw: any): A
   doc.updatedAt = at
   auto.reportedAt = at
   auto.reportDoc = doc.key
-  resumeStalled(auto)
   project.updatedAt = at
   return auto
 }
@@ -1903,7 +1992,7 @@ export function orchestratorPrompt(projectKey: string, phase: string, keys: stri
   const who = of > 1 ? `you are orchestrator ${slot} of ${of} (orchestrator=${slot} on the queue and every claim), your tickets: ` : ''
   return (
     `/jorchestrate ${projectKey} — jTicket's auto loop, ${phase} phase: ${who}${keys.join(', ')}, at most ${budget} in flight, subagents with model: "${model}", effort: "${effort}". ` +
-    `Don't ask questions — record each one as a follow-up HITL ticket in ${projectKey} — and end your turn between subagent reports: the watchdog counts that as working.`
+    `Decide, record, do not ask — and end your turn between subagent reports: the watchdog counts that as working.`
   )
 }
 
@@ -1913,7 +2002,7 @@ export function orchestratorNudgePrompt(projectKey: string, pending: string[], s
   return (
     `jTicket's auto loop checking in: ${pending.join(', ')} in ${projectKey} ${pending.length === 1 ? 'is' : 'are'} still open and this session has been stopped for ${STALL_MINUTES} minutes${who}. You choose what happens next. ` +
     `If a subagent or a check one of them started is still running or queued, keep waiting for it — do not stop it or close a ticket with its checks unrun. ` +
-    `Otherwise carry on with /jorchestrate: GET the queue, finish what's in flight, claim what's left. Don't ask questions — record each one as a follow-up HITL ticket in ${projectKey}. ` +
+    `Otherwise carry on with /jorchestrate: GET the queue, finish what's in flight, claim what's left. Decide, record, do not ask, as that skill says: a ticket that cannot go on without the operator's answer is closed out, and the new AFK ticket for what is left of it is blocked by the HITL ticket that asks. ` +
     `The loop will not replace a session that is still here; it checks in again in ${STALL_MINUTES} minutes if you are still stopped.`
   )
 }
@@ -1930,7 +2019,8 @@ export function orchestratedTicketInstruction(ticketKey: string, projectKey: str
     `Skip /jimplement's /code-review step: your orchestrator spec-checks the work against ${ticketKey}'s acceptance criteria, and the loop reviews the whole diff at the end. ` +
     `${ticketChecks(ticketKey, ceiling, 'run')}. Run them in the foreground and wait for them: your turn ending is your hand-back, so never report back while a check is still running or queued. ` +
     `Do NOT mark ${ticketKey} done — stop once its local PR is open, the acceptance criteria are met and those checks are green, and report back the PR key, what you built, and anything left undone. ` +
-    `If you can't complete it, record what's done and what's left in its resolution, file the remainder as a new AFK ticket in ${projectKey}, and say so. Don't ask questions — record each one as a follow-up HITL ticket in ${projectKey} and carry on.`
+    `If you can't complete it, record what's done and what's left in its resolution, file the remainder as a new AFK ticket in ${projectKey}, and say so. ` +
+    decideRule(projectKey, ticketRecord(ticketKey), closeOutSteps(ticketKey, projectKey, 'orchestrator'))
   )
 }
 
@@ -1938,14 +2028,15 @@ export function orchestratedTicketInstruction(ticketKey: string, projectKey: str
  * A fresh phase's orchestrators: one slot per share, made all at once so the
  * shares are fixed before any session starts, then dispatched one after
  * another (pane packing reads the tab's layout, so parallel splits would race).
+ * A slot in `later` has no ticket to claim yet: a later tick dispatches it.
  */
-async function dispatchOrchestrators(projectId: string, shares: string[][]) {
+async function dispatchOrchestrators(projectId: string, shares: string[][], later: number[] = []) {
   const state = updateAuto(projectId, (auto) => {
     if (!auto.enabled || auto.paused || auto.orchestrators.length) return false
     auto.orchestrators = shares.map((tickets) => newOrchestrator(0, tickets))
   })
   if (!state?.enabled) return
-  for (let i = 0; i < shares.length; i++) await dispatchOrchestrator(projectId, i)
+  for (let i = 0; i < shares.length; i++) if (!later.includes(i)) await dispatchOrchestrator(projectId, i)
 }
 
 /** Hand slot `index` a fresh session for its share — the first run, or a replacement after a restart. */
@@ -2135,7 +2226,8 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
     throw createError({ statusCode: 400, statusMessage: `orchestrator must be 1…${count}` })
   }
   const orch = new Set(orchestratedKeys(auto, phaseTickets(auto)))
-  const holds = fileHolds(auto, storeWorld(store, project))
+  const world = storeWorld(store, project)
+  const holds = fileHolds(auto, world)
   const tickets = phaseTickets(auto).map((k) => {
     const t = store.tickets.find((x) => x.key === k && x.projectId === project.id)
     const status = t?.status ?? 'done'
@@ -2149,11 +2241,15 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
       branch: t?.branch ?? '',
       // Which orchestrator it belongs to (1-based); null = it runs as its own agent.
       orchestrator: slot === null ? null : slot + 1,
-      // 'human' = HITL: not yours to claim; the loop waits for the human to
-      // finish it. 'solo' = the loop runs it as its own agent beside you.
+      // 'human' = HITL, or paused by hand: not yours to claim or wait on; the
+      // run waits on a HITL one only while AFK work is blocked by it, and on a
+      // paused one until it is unpaused.
+      // 'solo' = the loop runs it as its own agent beside you.
       // 'other' = another orchestrator's — not yours either. 'held' = a fix
       // that shares a file with an earlier one that hasn't merged: it goes out
-      // in the next fix round, never this one — don't claim it or wait on it.
+      // in the next fix round, never this one — or a run plan's ticket whose
+      // finished blocker has a PR still to land. Don't claim it or wait on it.
+      // (One whose blocker the step took in is 'waiting': that PR lands inside the step, and the claim is refused with wait until it has.)
       state: done
         ? 'finished'
         : solo
@@ -2164,7 +2260,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
               ? 'in-flight'
               : t && heldFromAgents(project.mode, t)
                 ? 'human'
-                : holds.has(k)
+                : holds.has(k) || (unlandedInStep(auto, world, k).length && !waitsForStepLanding(auto, world, k))
                   ? 'held'
                   : 'waiting',
     }
@@ -2197,7 +2293,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
  * outside it they wait on (those can't be placed in the plan, so an open one
  * is a problem).
  */
-function planTickets(store: Store, project: Project): PlanTicket[] {
+export function planTickets(store: Store, project: Project): PlanTicket[] {
   const mine = store.tickets.filter((t) => t.projectId === project.id)
   const byId = new Map(store.tickets.map((t) => [t.id, t]))
   const inProject = new Set(mine.map((t) => t.id))
@@ -2212,11 +2308,16 @@ function planTickets(store: Store, project: Project): PlanTicket[] {
 /**
  * What stops `plan` from running on `project` — [] when nothing does. Steps
  * a running plan has already started are frozen: not re-checked. Tickets from
- * outside the project can't be placed in it.
+ * outside the project can't be placed in it. `aside` — continuing a stopped
+ * plan — is what that run had set aside: work the continued run holds is no
+ * problem as a blocker (heldAtResume). `takenIn` — continuing too — is what
+ * its steps had taken in: the engine put those blockers in the step itself,
+ * and lands each before the ticket it blocks starts. A plan a person or a
+ * planner saves is checked with neither, so the same shape is refused there.
  */
-export function runPlanProblems(store: Store, project: Project, plan: RunPlan, frozen = 0): PlanProblem[] {
+export function runPlanProblems(store: Store, project: Project, plan: RunPlan, frozen = 0, aside?: AsideRecord, takenIn: TakenInRecord = {}): PlanProblem[] {
   const mine = new Set(store.tickets.filter((t) => t.projectId === project.id).map((t) => t.key))
-  const problems = planProblems(plan, planTickets(store, project), { frozen })
+  const problems = planProblems(plan, planTickets(store, project), { frozen, held: aside ? [...heldAtResume(aside, storeWorld(store, project).tickets), ...Object.keys(takenIn)] : [] })
   plan.steps.forEach((s, i) => {
     if (i < frozen) return
     for (const k of s.tickets) {
@@ -2305,6 +2406,11 @@ export function releaseReviewFindings(store: Store, project: Project): string[] 
   return released
 }
 
+/** What a plan run has set aside, with what waits for the operator as the board stands now (heldWork). */
+function withHeldWork(store: Store, project: Project, auto: AutoLoop): AsideRecord {
+  return withAside(auto.aside, heldWork(auto, storeWorld(store, project)))
+}
+
 export function setAutoMode(
   store: Store,
   project: Project,
@@ -2338,7 +2444,9 @@ export function setAutoMode(
     // way the resume point is spent: this run leaves its own when it stops.
     if (patch.plan) auto = { ...auto, once: false, only: [], plan: structuredClone(patch.plan), cursor: 0, resume: null }
     if (patch.plan && patch.resumeAt) {
-      auto = { ...auto, cursor: patch.resumeAt.cursor, planLog: [...patch.resumeAt.planLog], checkpoints: { ...patch.resumeAt.checkpoints }, lastSliceDoc: patch.resumeAt.lastSliceDoc, ungated: [...(patch.resumeAt.ungated ?? [])] }
+      auto = { ...auto, cursor: patch.resumeAt.cursor, planLog: [...patch.resumeAt.planLog], checkpoints: { ...patch.resumeAt.checkpoints }, lastSliceDoc: patch.resumeAt.lastSliceDoc, ungated: [...(patch.resumeAt.ungated ?? [])], aside: { ...(patch.resumeAt.aside ?? {}) }, takenIn: { ...(patch.resumeAt.takenIn ?? {}) } }
+      // The work the plan's check took as held (heldAtResume) is the run's from here, whenever the answer comes.
+      auto.aside = withHeldWork(store, project, auto)
     }
     // How this run dispatches — fixed while it runs, remembered for the next.
     if (patch.orchestration) auto.orchestration = coerceOrchestration(patch.orchestration) ?? auto.orchestration
@@ -2348,7 +2456,9 @@ export function setAutoMode(
     // no loop to answer to they'd keep a Fable session going for nothing.
     void closeOrchestratorPanes(orchestratorPanes(auto))
     dropRefusedSlot(store, project)
-    auto = { ...newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at } }
+    // What waits for the operator now goes into the resume point: the answer may come while the run is off.
+    if (auto.plan) auto = { ...auto, aside: withHeldWork(store, project, auto) }
+    auto = { ...newAutoLoop(at, withQueueHistory(withPlanHistory(auto, at), at)), enabled: false, ended: { reason: 'turned-off', at, hitl: hitlLeftOpen(store, project) } }
   }
   if (patch.continueGate && auto.enabled && auto.phase === 'gate') auto = { ...auto, gatePassed: true }
   if (typeof patch.stopRequested === 'boolean' && auto.enabled) auto = { ...auto, stopRequested: patch.stopRequested }

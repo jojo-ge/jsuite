@@ -3,7 +3,7 @@
 // ticket beside the decision doc its grilling ended in — or "no decision doc
 // yet" while it is open (planDecisionRows, ~/utils/decisionDocs.ts). The doc
 // opens in the project's Docs tab, the ticket in its modal.
-import type { Doc, Project, Ticket } from '~/composables/useTracker'
+import type { Doc, Project, Ticket } from '~/utils/tracker'
 import { planDecisionRows } from '~/utils/decisionDocs'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; docs: Doc[] }>()

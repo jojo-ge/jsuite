@@ -23,7 +23,7 @@ describe('auto loop hand-off lines', () => {
 
   it('says it in one sentence after /jimplement, whose skill says the rest', () => {
     const line = mod.autoTicketInstruction('TICK-7', 'PROJ-2', 'full', '/jimplement TICK-7 in a worktree.')
-    expect(line).toBe("Dispatched by jTicket's auto loop — nobody is watching this pane: finish with TICK-7 marked done, and ask nothing.")
+    expect(line).toBe("Dispatched by jTicket's auto loop, nobody watching: decide, record, do not ask; finish with TICK-7 marked done.")
     // Any other hand-off — an override that runs no /jimplement — still gets the rule in full.
     expect(mod.autoTicketInstruction('TICK-7', 'PROJ-2', 'full', 'Build TICK-7 my way.')).toContain('Never stop a running check')
   })
@@ -137,6 +137,13 @@ describe('forceCloseTicket', () => {
     expect(s.tickets.find((t) => t.key === 'TICK-2')!.blockedBy).toEqual(['t1', carry.id])
     expect(s.tickets.find((t) => t.key === 'TICK-3')!.blockedBy).toEqual(['t1', carry.id])
     expect(s.tickets.find((t) => t.key === 'TICK-4')!.blockedBy).toEqual(['t1'])
+  })
+
+  it('hands its open blockers to the carryover — a finished or deleted one is left out', () => {
+    const s = world()
+    s.tickets[0]!.blockedBy = ['t2', 't4', 'gone']
+    s.tickets[1]!.blockedBy = []
+    expect(mod.forceCloseTicket(s, project, 'TICK-1', 'x')!.blockedBy).toEqual(['t2'])
   })
 
   it('files a second carryover of the same work as HITL', () => {

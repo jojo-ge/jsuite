@@ -5,7 +5,8 @@
                                    prints TSV rows: key status type assignee title
   jt show KEY                      one ticket as JSON
   jt new PROJECT "title" [field=value ...]   prints the new ticket's key, nothing else
-  jt set KEY field=value ...       patch a ticket (labels=a,b  blockedBy=TICK-1,TICK-2)
+  jt set KEY field=value ...       patch a ticket (labels=a,b  blockedBy=TICK-1,TICK-2
+                                   retroFindings=RF-1,RF-2)
                                    prints the updated ticket as JSON (what jt show prints)
   jt comment KEY "body" [author]   author defaults to $JT_AUTHOR or "claude"; prints nothing
   jt branch KEY [branch]           cut / adopt the ticket's work branch; prints JSON
@@ -44,7 +45,7 @@ import urllib.parse
 import urllib.request
 
 BASE = os.environ.get('JTICKET_URL', 'http://localhost:43000').rstrip('/')
-LIST_FIELDS = {'labels', 'blockedBy', 'acceptanceCriteria'}
+LIST_FIELDS = {'labels', 'blockedBy', 'acceptanceCriteria', 'retroFindings'}
 
 
 def call(method, path, body=None):

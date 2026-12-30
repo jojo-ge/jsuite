@@ -28,7 +28,10 @@
 //                     at step 1: the steps that run finished stay finished,
 //                     its checkpoints and slice report carry over, and only
 //                     the steps from there on are validated (409 with the
-//                     problems). 409 when there is nothing to continue
+//                     problems) — a blocker the stopped run had set aside, or
+//                     that is or waits behind an open HITL ticket, is none:
+//                     the run sets the ticket it blocks aside too. 409 when there is
+//                     nothing to continue
 //   enabled: false  — off now; sessions already running in herdr carry on
 //   stopRequested   — true = finish the loop in progress, then turn off;
 //                     false = keep going after all
@@ -39,7 +42,7 @@
 //
 // Returns the project's loop state. The loop itself is advanced by
 // server/plugins/autoLoop.ts; enabling nudges the first tick straight away.
-import { coerceOrchestration, resumePlanRun, type PlanResumeStart } from '../../../../app/utils/autoLoop'
+import { coerceOrchestration, resumeHasWork, resumePlanRun, type PlanResumeStart } from '../../../../app/utils/autoLoop'
 import { PLAN_STEP_LABELS } from '../../../../app/utils/runPlan'
 import { waitsOnHuman } from '../../../../app/utils/prompts'
 
@@ -87,11 +90,12 @@ export default defineEventHandler(async (event) => {
       const resume = project.auto?.resume
       if (!resume) throw createError({ statusCode: 409, statusMessage: `${project.key}'s plan has nothing to continue — Start plan runs it from the top` })
       resumeAt = resumePlanRun(resume, plan)
-      if (resumeAt.cursor >= plan.steps.length) {
+      // Every step ran, but work it set aside is still the run's: Continue plan goes on past the last step, taking it up or waiting for its answer.
+      if (!resumeHasWork(resumeAt, plan)) {
         throw createError({ statusCode: 409, statusMessage: `every step of ${project.key}'s plan already ran — Start plan runs it again from the top` })
       }
     }
-    const problems = runPlanProblems(store, project, plan, resumeAt?.cursor ?? 0)
+    const problems = runPlanProblems(store, project, plan, resumeAt?.cursor ?? 0, resumeAt?.aside, resumeAt?.takenIn)
     if (problems.length) throw createError({ statusCode: 409, statusMessage: problems.map((p) => p.message).join(' '), data: { problems } })
     if (!resumeAt && !plan.steps.some((s) => s.kind === 'implement')) {
       throw createError({ statusCode: 409, statusMessage: `the plan has no ${PLAN_STEP_LABELS.implement} step — nothing would run` })

@@ -194,12 +194,17 @@ export function upstreamPrListArgs(base: string): string[] {
 
 /** The project's open roll-up PR, if any. */
 export function rollupPrListArgs(branch: string): string[] {
-  return ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url,baseRefName', '--limit', '1']
+  return ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url,baseRefName,body', '--limit', '1']
 }
 
 /** Open the roll-up PR against the project's base (not always the default branch). */
 export function rollupPrCreateArgs(i: { branch: string; base: string; title: string; body: string }): string[] {
   return ['pr', 'create', '--head', i.branch, '--base', i.base, '--title', i.title, '--body', i.body]
+}
+
+/** An open PR's description, written over. */
+export function editPrBodyArgs(number: number, body: string): string[] {
+  return ['pr', 'edit', String(number), '--body', body]
 }
 
 /** Point an open PR at a new base. */

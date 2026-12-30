@@ -35,17 +35,22 @@ const props = defineProps<{
   editable: boolean
   /** The codebase's verifyCeiling — 'light' draws every merge light. */
   ceiling?: VerifyCeiling
+  /** The open work the run holds (runHolds): a ticket it blocks is in no wrong order. */
+  held?: string[]
+  /** Per step: the tickets the run took into it (stepsTakenIn) — in its band, though the plan has them in no step or another. */
+  takenIn?: string[][]
 }>()
 const emit = defineEmits<{ edit: [index: number]; open: [key: string] }>()
 
-const layout = computed(() => layoutRunPlan(props.plan, props.info, props.runDefault, props.ceiling))
+const layout = computed(() => layoutRunPlan(props.plan, props.info, props.runDefault, props.ceiling, props.held, props.takenIn))
 
 // Blocker edges: a long plan has dozens, so by default only the wrong-order
-// ones draw; hovering a card shows what it waits on and what waits on it.
+// ones draw, and those of a ticket its step took in (they say why it is there);
+// hovering a card shows what it waits on and what waits on it.
 // "All" draws every one.
 const allDeps = ref(false)
 const hover = ref<string | null>(null)
-const showBlocker = (b: { from: string; to: string; ok: boolean }) => !b.ok || allDeps.value || hover.value === b.from || hover.value === b.to
+const showBlocker = (b: { from: string; to: string; ok: boolean; side: boolean }) => !b.ok || b.side || allDeps.value || hover.value === b.from || hover.value === b.to
 const hot = (b: { from: string; to: string }) => hover.value === b.from || hover.value === b.to
 
 // Each kind has a colour; the node's accent, icon and box tint follow it.
@@ -77,7 +82,9 @@ const arcD = (a: { fromX: number; toX: number; laneY: number; nodeTop: number })
   const r = Math.min(18, (a.toX - a.fromX) / 2)
   return `M ${a.fromX} ${a.nodeTop} V ${a.laneY + r} Q ${a.fromX} ${a.laneY} ${a.fromX + r} ${a.laneY} H ${a.toX - r} Q ${a.toX} ${a.laneY} ${a.toX} ${a.laneY + r} V ${a.nodeTop - 6}`
 }
-const blockerD = (b: { x1: number; y1: number; x2: number; y2: number }) => {
+const blockerD = (b: { x1: number; y1: number; x2: number; y2: number; side: boolean }) => {
+  // Two cards of one column, right edge to right edge: out into the gap beside the column and back.
+  if (b.side) return `M ${b.x1} ${b.y1} C ${b.x1 + 40} ${b.y1}, ${b.x2 + 40} ${b.y2}, ${b.x2 + 6} ${b.y2}`
   const horizontal = Math.abs(b.x2 - b.x1) > Math.abs(b.y2 - b.y1)
   const dx = Math.max(28, (b.x2 - b.x1) / 2)
   const dy = Math.max(20, (b.y2 - b.y1) / 2)
@@ -110,7 +117,7 @@ const px = (n: number) => `${n}px`
         <!-- who waits on whom -->
         <path
           v-for="b in layout.blockers.filter(showBlocker)"
-          :key="`b${b.from}>${b.to}`"
+          :key="`b${b.from}>${b.to}@${b.x2}`"
           :d="blockerD(b)"
           fill="none"
           stroke="currentColor"
@@ -216,12 +223,12 @@ const px = (n: number) => `${n}px`
       <!-- ticket cards -->
       <button
         v-for="t in layout.tickets"
-        :key="`t${t.key}`"
+        :key="`t${t.step}-${t.key}`"
         type="button"
         class="absolute flex flex-col overflow-hidden rounded-md border bg-default px-2 py-1.5 text-left shadow-sm transition hover:border-primary hover:shadow"
         :class="[t.unknown ? 'border-error/60' : t.hitl || t.paused ? 'border-warning/60' : 'border-default', t.finished && 'opacity-55', t.queued && !t.finished && 'border-dashed bg-elevated/40']"
         :style="{ left: px(t.x), top: px(t.y), width: px(t.w), height: px(t.h) }"
-        :title="`${t.key} — ${t.title}\n${t.group === null ? `own agent · ${t.order} in the queue${t.queued ? ' (starts as a session frees)' : ''}` : `orchestrator ${t.group + 1}`} · ${t.runner}`"
+        :title="`${t.key} — ${t.title}\n${t.group === null ? `own agent · ${t.order} in the queue${t.queued ? ' (starts as a session frees)' : ''}` : `orchestrator ${t.group + 1}`} · ${t.runner}${t.takenIn ? '\nNot in this step of the plan: the run took it in because a ticket of the step waits behind it' : ''}`"
         @click.stop="emit('open', t.key)"
         @mouseenter="hover = t.key"
         @mouseleave="hover = null"
@@ -230,6 +237,7 @@ const px = (n: number) => `${n}px`
           <span v-if="t.order !== null" class="rounded px-1 text-[9.5px] tabular-nums" :class="t.queued ? 'bg-amber-500/15 text-amber-600' : 'bg-elevated text-dimmed'">{{ t.order }}</span>
           <span class="font-mono text-muted">{{ t.key }}</span>
           <UIcon v-if="t.finished" name="i-lucide-circle-check" class="size-3 text-success" />
+          <span v-if="t.takenIn" class="rounded bg-info/15 px-1 text-[9.5px] font-medium text-info" data-testid="run-graph-taken-in">taken in</span>
           <span v-if="t.hitl" class="ml-auto rounded bg-warning/15 px-1 text-[9.5px] font-medium text-warning">HITL</span>
           <span v-else-if="t.paused" class="ml-auto rounded bg-warning/15 px-1 text-[9.5px] font-medium text-warning">paused</span>
           <span v-else-if="t.unknown" class="ml-auto rounded bg-error/15 px-1 text-[9.5px] font-medium text-error">unknown</span>
@@ -274,7 +282,7 @@ const px = (n: number) => `${n}px`
       <span class="flex items-center gap-1.5"><span class="inline-block size-2 rounded-sm bg-violet-500" /> review</span>
       <span class="flex items-center gap-1.5"><span class="inline-block size-2 rounded-sm bg-amber-500" /> gate</span>
       <span class="ml-2 flex items-center gap-1.5"><span class="inline-block h-0 w-5 border-t-2 border-dashed border-violet-500/70" /> what a review reads</span>
-      <button type="button" class="flex items-center gap-1.5 rounded px-1 hover:bg-elevated" :class="allDeps && 'text-amber-600'" :title="allDeps ? 'Showing every dependency — click to show only wrong-order ones (hover a card for its own)' : 'Showing wrong-order dependencies only — hover a card for its own, or click to show all'" @click="allDeps = !allDeps">
+      <button type="button" class="flex items-center gap-1.5 rounded px-1 hover:bg-elevated" :class="allDeps && 'text-amber-600'" :title="allDeps ? 'Showing every dependency — click to show only wrong-order and taken-in ones (hover a card for its own)' : 'Showing wrong-order and taken-in dependencies only — hover a card for its own, or click to show all'" @click="allDeps = !allDeps">
         <span class="inline-block h-0 w-5 border-t-2 border-amber-500/80" /> waits on · {{ allDeps ? 'all' : 'hover a card' }}
       </button>
       <span class="flex items-center gap-1.5"><span class="inline-block h-0 w-5 border-t-2 border-error" /> wrong order</span>

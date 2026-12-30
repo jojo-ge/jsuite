@@ -49,6 +49,8 @@
  *   dev environments (codebase-level; no project)
  * - `runplan:build` — the Run setup tab's Build button: one Fable 5.2 session
  *   writes the project's run plan (project-level; not a ticket)
+ * - `graph:questions` — Run graph, before its first build: one session asks the
+ *   operator what the builds' open HITL tickets wait on (codebase-level)
  * - `ticketplan:build` — a plan project's Ticket plan button: one session
  *   drafts the build tickets and proposes the graph's shape (project-level)
  * - `ticketplan:ready` — after a plan's Approve: one session writes the ADRs
@@ -81,6 +83,7 @@ export const PROMPT_KINDS = [
   'worktree:connect',
   'fleet:setup',
   'runplan:build',
+  'graph:questions',
   'ticketplan:build',
   'ticketplan:ready',
   'retro',

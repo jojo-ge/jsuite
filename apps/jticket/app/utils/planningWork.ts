@@ -29,7 +29,7 @@
 //
 // Pure: no Nuxt, no store, no I/O — tests/planningWork.test.ts. The store
 // side is server/utils/planningCopy.ts.
-import type { TicketType } from '../composables/useTracker'
+import type { TicketType } from './tracker'
 import { isFigureOut } from './prompts'
 import { keyNumber } from './projectOrder'
 import { QUESTION_LABEL } from './reviewFindings'

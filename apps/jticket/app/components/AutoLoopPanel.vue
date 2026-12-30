@@ -5,14 +5,18 @@
 // (<AutoLoopHistory>). When auto mode is off it shows only how the last
 // run ended (if there was one). Everything reads project.auto, which the
 // server's loop keeps current; nothing here advances the loop.
-import type { LocalPr, Project, Ticket } from '~/composables/useTracker'
-import { localStamp } from '~/composables/useTracker'
-import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, pauseClearsItself, pauseTitle, reviewFixes, type AutoLoop } from '~/utils/autoLoop'
+import type { LocalPr, Project, Ticket } from '~/utils/tracker'
+import { localStamp } from '~/utils/tracker'
+import { AUTO_PHASES, FINAL_REVIEW, FINAL_REVIEWERS, FINAL_REVIEW_PHASES, NO_PR_RETRIES, OUTCOME_WORD_LIMIT, REPORT_PHASE, STALL_NUDGE_MS, autoPending, effectiveOrchestration, inFlight, orchestratedKeys, pauseClearsItself, pauseNeedsYou, pauseTitle, reviewFixes, type AutoLoop } from '~/utils/autoLoop'
 import { outcomeDocOf } from '~/utils/graphs'
+import { holdTickets } from '~/utils/hitlHold'
 import { PLAN_MODELS, PLAN_STEP_LABELS, runnerLabel, soloTickets, stepShape } from '~/utils/runPlan'
+import { asideView, pastLastStepText } from '~/utils/setAside'
+import { takenInView } from '~/utils/takenIn'
+import { endedWithText } from '~/utils/stillToWalk'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()
-const { prs, docs } = useTracker()
+const { prs, docs, tickets: allTickets } = useTracker()
 const { busy, requestStop, retry, turnOff, continueGate } = useAutoLoop()
 
 const auto = computed<AutoLoop | null>(() => props.project.auto ?? null)
@@ -47,7 +51,11 @@ const phases = computed(() => {
 const phaseIndex = computed(() =>
   plan.value ? auto.value!.cursor : phases.value.findIndex((p) => p.phase === auto.value?.phase),
 )
-const planStepNo = computed(() => (plan.value ? `Step ${auto.value!.cursor + 1}` : ''))
+// Past its last step a plan has no step in progress: it takes up what it set aside, or waits for the answer (lastStretch).
+const pastLastStep = computed(() => !!plan.value && auto.value!.cursor >= plan.value.steps.length)
+const planStepNo = computed(() => (!plan.value ? '' : pastLastStep.value ? 'After the last step' : `Step ${auto.value!.cursor + 1}`))
+// What the plan set aside behind a HITL ticket, in the words the Run setup tab and the Running card use (asideView).
+const aside = computed(() => asideView(auto.value, holdTickets(props.project.mode, props.tickets, allTickets.value, props.project.share)))
 const reviewStep = computed(() => {
   const s = plan.value?.steps[auto.value!.cursor]
   return s?.kind === 'review' ? s : null
@@ -91,6 +99,9 @@ const soloQueue = computed(() => {
   return { slots: shape.soloSlots, running, waiting }
 })
 const queuedKeys = computed(() => new Set(soloQueue.value?.waiting ?? []))
+// The tickets the step in progress took in (outsideBlockers): marked on their chips, and said in one sentence.
+const takenIn = computed(() => takenInView(auto.value))
+const takenInKeys = computed(() => new Set(takenIn.value?.tickets ?? []))
 const queueText = (q: NonNullable<typeof soloQueue.value>) => `${q.running.length} of ${q.slots} own-agent session${q.slots === 1 ? '' : 's'} running${q.waiting.length ? `, ${q.waiting.length} queued (${q.waiting.join(', ')})` : ''}`
 
 const phaseText = computed(() => {
@@ -102,6 +113,8 @@ const phaseText = computed(() => {
   }
   if ((a.phase === 'merging' || a.phase === 'merging-fixes' || a.phase === 'arch-merging') && a.mergeDispatchedAt && !a.mergeReportedAt) {
     const n = a.prs.length
+    // Inside an implement step: the sweep lands what the step took in, and the step goes on.
+    if (a.landing && takenIn.value) return `${planStepNo.value}: ${takenIn.value.text} The step goes on when the sweep reports back.`
     if (a.gateSweep && a.endSweep && !a.plan && !a.final) return "Gate sweep on Sonnet 5.6 high — PRs landed on the branch with no full gate run since, and nothing is left to merge, so the codebase's full gate runs once on the tip before the loop ends."
     if (a.gateSweep && a.endSweep) return "Gate sweep on Sonnet 5.6 high — the run ends on a branch with PRs landed and no full gate run since, so the codebase's full gate runs once on it before the run ships; the run ends when the sweep reports back."
     if (a.gateSweep) return "Gate sweep on Sonnet 5.6 high — the review filed nothing to fix, so the codebase's full gate runs once on the reviewed tip before the run ships; moves on when the sweep reports back."
@@ -124,18 +137,25 @@ const phaseText = computed(() => {
     const at = plan.value ? `${planStepNo.value}: ` : ''
     const q = soloQueue.value
     const beside = solo ? ` ${solo} other${solo === 1 ? '' : 's'} run as their own agents beside it${q ? ` — ${queueText(q)}` : ''}.` : ''
-    const count = Math.max(1, a.orchestrators.length)
+    // A slot with no session yet counts for nothing: its tickets wait for the human, or it is about to be dispatched.
     const started = a.orchestrators.filter((x) => x.dispatchedAt).length
     if (!started) return `${at}Starting ${o.orchestrators > 1 ? `${o.orchestrators} Fable 5.2 orchestrators` : 'a Fable 5.2 orchestrator'} for ${what}.${beside}`
-    const who = count > 1 ? `${count} Fable 5.2 orchestrators are` : 'A Fable 5.2 orchestrator is'
-    const cap = count > 1 ? `${flying.value.length} of ${o.budget * count} in flight (${o.budget} each)` : `${flying.value.length} of ${o.budget} in flight`
+    const who = started > 1 ? `${started} Fable 5.2 orchestrators are` : 'A Fable 5.2 orchestrator is'
+    const cap = started > 1 ? `${flying.value.length} of ${o.budget * started} in flight (${o.budget} each)` : `${flying.value.length} of ${o.budget} in flight`
     return `${at}${who} working ${what} through ${model} subagents at ${o.effort} effort — ${cap}, each spec-checked before it's done.${beside}`
   }
   // Strays: AFK tickets filed into the project while the run went on, picked up as fixing work (strayTickets).
   const findings = reviewFixes(a, a.fixTickets).length
   const strays = a.fixTickets.filter((k) => a.strays.includes(k))
-  const strayText = strays.length ? ` — with ${strays.join(', ')}, filed while the run went on` : ''
-  if (a.phase === 'fixing' && a.strayRound) return `Before the run ends: fixing ${strays.join(', ')}, filed into the project while it ran; then a merge sweep.`
+  // …and finished tickets the round only lands: a stray waits for their code (straysToLand), or an earlier round was cut short.
+  const landing = a.fixTickets.filter((k) => a.takenUp.includes(k))
+  const landingText = landing.length ? `landing the pull request of ${landing.join(', ')} first` : ''
+  const strayText = `${strays.length ? ` — with ${strays.join(', ')}, filed while the run went on` : ''}${landingText ? ` — ${landingText}` : ''}`
+  // …or the work the plan set aside behind a HITL ticket, taken up again after its last step (takeUp): asideView's sentence.
+  if (a.phase === 'fixing' && a.strayRound && aside.value?.state === 'running') {
+    return `${aside.value.text}${strays.length ? ` With ${strays.join(', ')}, filed into the project while it ran.` : ''}`
+  }
+  if (a.phase === 'fixing' && a.strayRound) return `Before the run ends: ${[strays.length ? `fixing ${strays.join(', ')}, filed into the project while it ran` : '', landingText].filter(Boolean).join('; ')}; then a merge sweep.`
   // The final review: the whole branch against its base, before the run ends and pushes.
   if (a.final) {
     const n = findings
@@ -162,7 +182,7 @@ const phaseText = computed(() => {
     const n = a.tickets.length
     switch (a.phase) {
       case 'idle':
-        return 'Between steps — starting the next one.'
+        return pastLastStep.value ? pastLastStepText(aside.value) : 'Between steps — starting the next one.'
       case 'implementing': {
         const q = soloQueue.value
         return `${planStepNo.value}: implementing ${n} ticket${n === 1 ? '' : 's'}, each as its own agent${q && (q.waiting.length || n > q.slots) ? ` — ${queueText(q)}` : ''}${a.lastSliceDoc ? ` — every session read ${a.lastSliceDoc} first` : ''}.`
@@ -212,23 +232,27 @@ const phaseText = computed(() => {
 
 const ticketDone = (t: Ticket) => t.status === 'done' || t.status === 'merged'
 
-// The phase's HITL tickets: the run waits on them and never dispatches them,
+// The HITL tickets that hold the run: it waits on them and never dispatches them,
 // so the strip says so loudly and carries their launcher (useHitlLauncher).
 const { wait: needsYou, rows: humanRows, unlaunched, herdrUp, herdrDown, launching, launch, focusTab, unpause } = useHitlLauncher(() => props.project, () => props.tickets)
 const humanKeys = computed(() => new Set(needsYou.value?.tickets ?? []))
+// The plain loop paused on them between loops — the banner tells the pause, so its own alert isn't shown too.
+const waitsBetweenLoops = computed(() => !!needsYou.value && auto.value?.paused?.reason === 'waiting-human')
 const needsYouTitle = computed(() => {
   const w = needsYou.value
   if (!w) return ''
   const hitl = humanRows.value.filter((r) => !r.pausedOnly).length
   const paused = humanRows.value.length - hitl
   const what = [hitl ? `${hitl} HITL ticket${hitl === 1 ? '' : 's'}` : '', paused ? `${paused} paused ticket${paused === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')
-  const where = auto.value?.final ? 'The final review' : plan.value ? planStepNo.value : `Loop ${auto.value?.loop ?? ''}`.trim()
+  const where = auto.value?.final ? 'The final review' : pastLastStep.value ? 'The run, past its last step,' : plan.value ? planStepNo.value : `Loop ${auto.value?.loop ?? ''}`.trim()
   return w.only ? `${where} is waiting on you — ${what}` : `${where} needs you — ${what}`
 })
 const needsYouText = computed(() => {
   const w = needsYou.value
   if (!w) return ''
   const hitl = humanRows.value.some((r) => !r.pausedOnly)
+  // Between loops: the pause itself says what waits behind them.
+  if (waitsBetweenLoops.value) return `${auto.value!.paused!.detail}. Launch ${w.tickets.length === 1 ? 'it' : 'each'} into a herdr tab of its own and work it there.${herdrDown.value ? ' herdr isn\'t running — start it to launch.' : ''}`
   const rest = w.only ? `Nothing else is left in this ${plan.value ? 'step' : 'phase'}: the run stands still until ${w.tickets.length === 1 ? 'it is' : 'they are'} done.` : 'Its other tickets are still running; the run moves on once these are done too.'
   if (!hitl) return `Paused by hand — unpause and the run dispatches ${w.tickets.length === 1 ? 'it' : 'them'}. ${rest}`
   return `The run never starts a HITL ticket itself. Launch ${w.tickets.length === 1 ? 'it' : 'each'} into a herdr tab of its own and work it there. ${rest}${herdrDown.value ? ' herdr isn\'t running — start it to launch.' : ''}`
@@ -238,7 +262,7 @@ const needsYouText = computed(() => {
 const flying = computed(() => {
   const a = auto.value
   if (!a) return []
-  return inFlight(a, { tickets: props.tickets.map((t) => ({ key: t.key, status: t.status, frontier: false, hitl: false, claimed: !!t.assignee })) })
+  return inFlight(a, { tickets: props.tickets.map((t) => ({ key: t.key, status: t.status, frontier: false, hitl: false, blockers: [], claimed: !!t.assignee })) })
 })
 
 // The watchdog's view of the orchestrators — as stallOf, per session; the first stalled one is reported.
@@ -274,9 +298,11 @@ const endedText = computed(() => {
   const e = auto.value?.ended
   if (!e) return ''
   const when = localStamp(e.at)
+  // It went past the human's tickets nothing waits behind: with one open when it came to end, no outcome report is written.
+  const { work, report } = endedWithText(e.hitl ?? [], props.tickets, !!outcomeDoc.value)
   // A run that ended on its final review may leave findings for the human open.
-  if (e.reason === 'complete' && auto.value?.history.at(-1)?.final) return `Auto mode finished — the build's final review ran, and what it could fix is merged (${when}).${outcomeDoc.value ? '' : ' No outcome report was recorded.'}`
-  if (e.reason === 'complete') return `Auto mode finished — no open work left (${when}).${outcomeDoc.value ? '' : ' No outcome report was recorded.'}`
+  if (e.reason === 'complete' && auto.value?.history.at(-1)?.final) return `Auto mode finished — the build's final review ran, and what it could fix is merged (${when}).${report}`
+  if (e.reason === 'complete') return `Auto mode finished — no ${work} work left (${when}).${report}`
   if (e.reason === 'stopped') return `Auto mode stopped at the end of a ${auto.value?.history.at(-1)?.plan ? 'plan step' : 'loop'}, as asked (${when}).`
   if (e.reason === 'plan-finished') return `The run plan finished (${when}) — open tickets remain; plan the next run in the Run setup tab.`
   return `Auto mode was turned off (${when}).`
@@ -292,7 +318,7 @@ const shippedText = computed(() => {
   if (s.refused) return `The branch was not pushed: ${s.why}.`
   if (!s.ok) return `The branch was not pushed: ${s.why} — the Pull requests tab's roll-up PR button tries again.`
   if (!s.url) return `Pushed ${s.branch}; no pull request was opened (${s.why}).`
-  return s.created ? `Pushed ${s.branch} and opened its roll-up PR.` : `Pushed ${s.branch} to its open roll-up PR.`
+  return `${s.created ? `Pushed ${s.branch} and opened its roll-up PR.` : `Pushed ${s.branch} to its open roll-up PR.`}${s.sectionError ? ` Its Still to walk section was not written: ${s.sectionError}.` : ''}`
 })
 
 async function turnOffNow() {
@@ -309,7 +335,8 @@ async function turnOffNow() {
         <UIcon name="i-lucide-infinity" class="size-4" :class="needsYou ? 'text-warning' : 'text-success'" />
         <h2 class="text-sm font-semibold">
           <template v-if="auto.final">Final review</template>
-          <template v-else-if="plan">Run plan · step {{ Math.min(auto.cursor + 1, plan.steps.length) }} of {{ plan.steps.length }}</template>
+          <template v-else-if="plan && pastLastStep">Run plan · after its last step</template>
+          <template v-else-if="plan">Run plan · step {{ auto.cursor + 1 }} of {{ plan.steps.length }}</template>
           <template v-else>Loop {{ auto.loop }}</template>
         </h2>
         <UBadge v-if="auto.paused" color="warning" variant="subtle" size="sm">
@@ -366,7 +393,7 @@ async function turnOffNow() {
             :text="plan ? 'Auto mode turns off once the step in progress is finished; the rest of the plan stays in Run setup.' : 'Auto mode turns off once this loop\'s fixes are merged (or after the outcome report, if this loop finishes the project).'"
           >
             <UBadge color="warning" variant="subtle" icon="i-lucide-octagon-pause">
-              {{ plan ? `Stopping after step ${auto.cursor + 1}` : `Stopping after loop ${auto.loop}` }}
+              {{ pastLastStep ? 'Stopping' : plan ? `Stopping after step ${auto.cursor + 1}` : `Stopping after loop ${auto.loop}` }}
             </UBadge>
           </UTooltip>
           <UButton size="xs" color="neutral" variant="soft" :loading="busy === 'stop'" @click="requestStop(project, false).catch(() => {})">
@@ -407,6 +434,7 @@ async function turnOffNow() {
         />
         <span class="font-mono">{{ t.key }}</span>
         <span class="max-w-48 truncate text-muted">{{ t.title }}</span>
+        <span v-if="takenInKeys.has(t.key)" class="rounded bg-info/10 px-1 text-[10px] text-info" data-testid="auto-taken-in-chip" :title="`Not in the plan: taken into this step because ${takenIn!.blocks[t.key]!.join(', ')} waited behind it`">taken in</span>
         <UTooltip v-if="stallOf(t)" :text="stallOf(t)!.hint">
           <UIcon :name="stallOf(t)!.icon" class="size-3.5 text-warning" />
         </UTooltip>
@@ -433,6 +461,17 @@ async function turnOffNow() {
         This {{ plan ? 'step' : 'loop' }}'s review
       </NuxtLink>
     </div>
+
+    <!-- What the step in progress took in: the tickets outside it that its own waited behind -->
+    <p v-if="takenIn && auto.phase === 'implementing'" class="mt-2 flex items-start gap-1.5 text-xs text-muted" data-testid="auto-taken-in">
+      <UIcon name="i-lucide-corner-down-right" class="mt-0.5 size-3.5 shrink-0" />
+      <span>{{ takenIn.text }}</span>
+    </p>
+    <!-- A run plan's set-aside work: the HITL ticket and what waits behind it (the wait itself is the banner below) -->
+    <p v-if="aside && aside.state !== 'running' && !waitsBetweenLoops" class="mt-2 flex items-start gap-1.5 text-xs text-muted" data-testid="auto-aside">
+      <UIcon name="i-lucide-corner-down-right" class="mt-0.5 size-3.5 shrink-0" />
+      <span>{{ aside.text }}</span>
+    </p>
 
     <!-- The run is waiting on the human's own tickets: say so loudly, and launch them from here -->
     <div v-if="needsYou" class="mt-3 rounded-md border border-warning bg-warning/10 px-3 py-2.5" role="alert">
@@ -465,9 +504,9 @@ async function turnOffNow() {
 
     <!-- A pause, and the way out of it -->
     <UAlert
-      v-if="auto.paused"
+      v-if="auto.paused && !waitsBetweenLoops"
       class="mt-3"
-      :color="pauseClearsItself(auto.paused.reason) ? 'info' : 'warning'"
+      :color="pauseNeedsYou(auto) ? 'warning' : 'info'"
       variant="subtle"
       :icon="auto.paused.reason === 'waiting-human' ? 'i-lucide-hand' : auto.paused.reason === 'waiting-slot' ? 'i-lucide-plug' : 'i-lucide-circle-pause'"
       :title="pauseTitle(auto.paused.reason)"

@@ -13,7 +13,7 @@
 // Plus the readings the herdr plugin asks for: untracked claude panes, what
 // is waiting on the human (the inbox), and the next pane to jump to.
 // See tests/herdrProjection.test.ts.
-import { isPaused, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
+import { isPaused, type LocalPr, type Project, type Ticket } from './tracker'
 import type { HerdrMirror, MirrorPane } from './herdrMirror'
 import { projectTypeLabel } from './projectType'
 import type { ProjectRun } from './projectRuns'
@@ -173,6 +173,7 @@ const ROLE_WORD: Record<string, string> = {
   'slice-report': 'slice report',
   'outcome-report': 'outcome',
   'runplan-build': 'run plan',
+  'graph-questions': 'questions',
   'ticketplan-build': 'ticket plan',
   'plan-ready': 'ready builds',
   worktree: 'worktree',
@@ -199,6 +200,7 @@ const ROLE_WORKING: Record<string, string> = {
   'slice-report': 'writing the slice report',
   'outcome-report': 'writing the outcome report',
   'runplan-build': 'building the run plan',
+  'graph-questions': 'asking before the graph runs',
   'ticketplan-build': 'drafting the ticket plan',
   'plan-ready': 'readying the builds',
   worktree: 'setting up worktrees',

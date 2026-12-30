@@ -3,7 +3,7 @@
 // Figure-out tickets and grills them one at a time, in key order, each in its
 // own herdr session (~/utils/figureOutRun.ts). Named apart from a build's run
 // plan. While a queue is on it is a badge — the strip below the header has Stop.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { FIGURE_OUT_RUN_LABEL, figureOutRunBlocker, figureOutRunConfirm } from '~/utils/figureOutRun'
 import { projectTypeNoun } from '~/utils/projectType'
 

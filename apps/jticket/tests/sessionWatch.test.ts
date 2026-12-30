@@ -21,7 +21,7 @@ const iso = (m: number) => new Date(min(m)).toISOString()
 
 const implementing = (watch?: AutoWatch): AutoLoop => ({ ...newAutoLoop(AT), enabled: true, phase: 'implementing', tickets: ['TICK-1'], dispatched: { 'TICK-1': AT }, agents: { 'TICK-1': 'tick-1' }, ...(watch ? { watch: { 'TICK-1': watch } } : {}) })
 const world = (m: number, seen: 'working' | 'stopped' | 'gone', pulse?: Partial<SessionPulse>, tip?: string): AutoWorld => ({
-  tickets: [{ key: 'TICK-1', status: 'in_progress', frontier: false, hitl: false, claimed: true }],
+  tickets: [{ key: 'TICK-1', status: 'in_progress', frontier: false, hitl: false, blockers: [], claimed: true }],
   prs: [],
   tip: 'sha-tip',
   review: null,

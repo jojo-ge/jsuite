@@ -336,6 +336,24 @@ describe('verification', () => {
     expect(call('cd "$(tnt slot path 2)" && ls')).toBeNull()
   })
 
+  it("knows jSuite's own gate, which a session runs in place of the separate commands", () => {
+    expect(call('./jsuite verify')).toMatchObject({ category: 'guards', rule: 'jsuite-verify', runner: 'jsuite verify', scope: 'whole' })
+    expect(call('cd /wt && ./jsuite verify --base proj/PROJ-7-tests/x > verify.log 2>&1')).toMatchObject({ rule: 'jsuite-verify', scope: 'whole' })
+    expect(call('./jsuite verify --light tests/graphs.test.ts')).toMatchObject({ rule: 'jsuite-verify', scope: 'filtered' })
+    expect(call('./jsuite verify --only unit,e2e')).toMatchObject({ rule: 'jsuite-verify', scope: 'filtered' })
+    for (const other of ['./jsuite verify --dry-run', './jsuite verify --light --dry-run', './jsuite status', 'cat jsuite-verify.log', 'git commit -m "ran jsuite verify"']) expect(call(other), other).toBeNull()
+    // Piped, the exit is the tail's: the gate's own last line says how it went, not the summary of one suite in it.
+    const RED = `${VITEST_ONE}\n── jsuite verify: summary\n  green  unit  40s\n  RED    typecheck  9s  exit 1\nRED: typecheck\n`
+    expect(call('./jsuite verify 2>&1 | tail -40', RED)).toMatchObject({ rule: 'jsuite-verify', scope: 'whole', passed: false })
+    expect(call('./jsuite verify 2>&1 | tail -40', 'GREEN: 6 of 6 steps\n')).toMatchObject({ passed: true })
+    expect(call('./jsuite verify 2>&1 | head -5', 'jsuite verify: /wt\n')).toMatchObject({ passed: null })
+    // Refused (exit 2): nothing was checked, so it is no red run.
+    const NO = 'jsuite verify: /code/jsuite is the main checkout\n'
+    expect(call('./jsuite verify', `Exit code 2\n${NO}`, { isError: true })).toMatchObject({ rule: 'jsuite-verify', passed: null })
+    expect(call('./jsuite verify > v.log 2>&1; echo "[exit $?]"; cat v.log', `[exit 2]\n${NO}`)).toMatchObject({ passed: null })
+    expect(call('./jsuite verify', `Exit code 1\n${RED}`, { isError: true })).toMatchObject({ passed: false })
+  })
+
   it('reads a runner wrapper as the script it runs', () => {
     expect(call('./tnt check')).toMatchObject({ category: 'guards', rule: 'guards', runner: 'bin/check', scope: 'whole', command: './tnt check' })
     expect(call('tnt check > /tmp/check.log 2>&1')).toMatchObject({ rule: 'guards', scope: 'whole' })
@@ -485,6 +503,10 @@ describe('verificationRunsOf', () => {
       const e2e = `Running 120 tests using 2 workers\n${LONG.slice(0, 7000)}\n  80 failed\n${LONG}\n  40 passed (3.0m)`
       expect(run('npx playwright test 2>&1 | tee e2e.log', e2e)).toMatchObject({ passed: null, failed: null })
       expect(run('npx playwright test > e2e.log 2>&1; echo "e2e $?"; cat e2e.log', `e2e 1\n${e2e}`)).toMatchObject({ passed: false, failed: null })
+      // An output that prints the marker's own sentence is whole all the same.
+      expect(callOf('pnpm test 2>&1 | cat', LONG).truncated).toBe(true)
+      expect(callOf('pnpm test 2>&1 | cat', `${RESULT_GAP}\n${VITEST_OK}`).truncated).toBe(false)
+      expect(run('pnpm test 2>&1 | cat', `${RESULT_GAP}\n${VITEST_OK}`)).toMatchObject({ passed: true, tests: 12 })
       // Two gates in a loop: their second round's reds are left out.
       const both = classifyVerification(callOf('for s in a b; do ./tnt test-unit $s | cat; ./tnt test-fe $s | cat; done', `${VITEST_OK}${LONG}${VITEST_OK}`))
       expect(both.map((r) => r.passed)).toEqual([null, null])

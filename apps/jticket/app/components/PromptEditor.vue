@@ -5,7 +5,7 @@
 // where a save lands and what an empty box falls through to, which is the
 // whole point of the layering.
 import type { Codebase } from '~/composables/useCodebase'
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { PromptKind, PromptLayer, PromptOverrides, PromptVars } from '~/utils/prompts'
 
 const props = defineProps<{
@@ -109,6 +109,9 @@ const sampleVars = computed<PromptVars>(() => ({
   deployKey: 'DEP-4',
   deployUrl: deployApiUrl('DEP-4'),
   deployWindow: '3f2a91c..b7d04e2',
+  graphKey: 'G-4',
+  graphTitle: 'Checkout, build by build',
+  graphQuestions: graphQuestionsApiUrl('G-4'),
 }))
 
 // What this kind fires today, at this scope — the draft if you've typed one,

@@ -19,6 +19,7 @@
 import { guideSlotVar, isMainCheckout, slotNames, uncommittedFiles } from '../../app/utils/fleetSlots'
 import { connectAgentName, gateForChosenSlot, settledSlotText, slotHandover, type SlotSettler } from '../../app/utils/slotGate'
 import { cutConnectPlan, hasProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
+import { connectDecideRule } from '../../app/utils/runDecisions'
 import { isRecordOnlyMode } from '../../app/utils/reviewFindings'
 import { connectOnce, tellConnectSession, type ToldConnect } from './connectLive'
 import { runningGraphOf } from './graphLease'
@@ -45,16 +46,18 @@ export type SlotInTheWay = 'run' | 'operator'
  * names, now that it is settled (settledSlotText) — or why nothing is sent
  * into it. Both '' when there is no slot to speak of, or jTicket can't read it:
  * the session then goes by the guide and asks, as it always did. `waits` = the
- * refusal is only for as long as that is in the way.
+ * refusal is only for as long as that is in the way. `inRun` = a run's slot
+ * wait starts it: whatever is known of the slot, it is told to ask nothing.
  */
-export async function settledConnect(store: Store, project: Project, by: SlotSettler = 'hand'): Promise<{ text: string; refusal: string; waits?: SlotInTheWay }> {
+export async function settledConnect(store: Store, project: Project, by: SlotSettler = 'hand', inRun = false): Promise<{ text: string; refusal: string; waits?: SlotInTheWay }> {
   const slotVar = repoSlotVar(store, project.repo)
   const value = (project.vars?.[slotVar] ?? '').trim()
   const branch = project.integrationBranch.trim()
-  if (!slotVar || !value || !branch) return { text: '', refusal: '' }
+  const unread = { text: inRun ? connectDecideRule(project.key, value) : '', refusal: '' }
+  if (!slotVar || !value || !branch) return unread
   const read = await readSlots(project.repo)
   const env = read.environments.find((e) => slotNames(e, value))
-  if (!env) return { text: '', refusal: '' }
+  if (!env) return unread
   const name = env.name || env.id
   const held = store.projects.find((p) => p.key === env.project?.key)
   const holder = held ? { ...slotProject(store, held), inProgress: ticketsInProgress(store).filter((t) => t.projectId === held.id).map((t) => t.key) } : null
@@ -76,11 +79,13 @@ export async function settledConnect(store: Store, project: Project, by: SlotSet
       name,
       by: graph ? `${graph}'s run uses` : by === 'jticket' ? 'jTicket took' : 'the operator chose',
       holds: env.branch === branch ? '' : slotHandover(env, holder, read.landed(env.branch)),
+      inRun,
     }),
   }
 }
 
-export async function connectAfterCut(store: Store, project: Project, asked: boolean | undefined, by: SlotSettler = 'hand'): Promise<CutConnectAnswer> {
+/** `inRun`: the run's own slot wait asks for it (holdForSlot), so its session asks nothing; every other caller's asks in its pane. */
+export async function connectAfterCut(store: Store, project: Project, asked: boolean | undefined, by: SlotSettler = 'hand', inRun = false): Promise<CutConnectAnswer> {
   const path = projectRepoPath(project)
   const branch = project.integrationBranch.trim()
   const repo = path ? findKnownRepo(store, path) : undefined
@@ -106,7 +111,7 @@ export async function connectAfterCut(store: Store, project: Project, asked: boo
   // A build takes its slot when its run starts: a cut with none set, and nothing asked, connects nothing.
   const slotVar = repoSlotVar(store, project.repo)
   if (asked === undefined && project.mode === 'standard' && slotVar && repo?.fleet && !(project.vars?.[slotVar] ?? '').trim()) return { dispatched: false, why: '', agent: null }
-  const settled = await settledConnect(store, project, by)
+  const settled = await settledConnect(store, project, by, inRun)
   if (settled.refusal) return { dispatched: false, why: settled.refusal, agent: null, ...(settled.waits ? { waits: settled.waits } : {}) }
   try {
     const res = await connectOnce(project, slotVar, settled.text, () => dispatchProjectSession(project, 'worktree', connectWorktreePrompt(store, project, settled.text), {
@@ -121,7 +126,7 @@ export async function connectAfterCut(store: Store, project: Project, asked: boo
   }
 }
 
-/** Send a connect session that is out the slot a waiting run has settled on since (server/utils/slotGate.ts). null = none is out, or the slot can't be switched now. */
+/** Send a connect session that is out the slot a waiting run has settled on since (server/utils/slotGate.ts). Something other than this run's wait started it (a session of its own is never sent another slot), so it still asks in its pane. null = none is out, or the slot can't be switched now. */
 export async function tellSettledSlot(store: Store, project: Project, by?: SlotSettler): Promise<ToldConnect | null> {
   const settled = await settledConnect(store, project, by)
   return settled.refusal ? null : tellConnectSession(project, repoSlotVar(store, project.repo), settled.text)

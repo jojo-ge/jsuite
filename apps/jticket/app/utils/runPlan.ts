@@ -15,7 +15,10 @@
 //               concurrency rule (STEP_SESSIONS_MAX below): the ticket list
 //               is a queue, and own-agent tickets past the free sessions
 //               start as earlier ones finish. A HITL ticket is never
-//               dispatched — the step waits for the human to finish it
+//               dispatched, and holds the run only while AFK work is
+//               blocked by it (hitlHold.ts): the run sets both aside, goes
+//               on, and after its last step waits for the human, then runs
+//               the AFK work (setAsideOf). A paused one holds its step
 //   merge       the merge sweep over every open PR the plan's tickets have so
 //               far; skipped when there's none. Its `verify` says how much the
 //               sweep checks on the merged tip: 'full' (the codebase's whole
@@ -145,9 +148,13 @@ export function liveGroups(groups: string[][], open: readonly string[]): string[
   })
 }
 
-/** How many own-agent sessions a step with `orchestrators` groups may run at once. */
-export function stepSoloSlots(orchestrators: number): number {
-  return orchestrators >= STEP_ORCHESTRATORS_MAX ? 0 : Math.max(0, STEP_SESSIONS_MAX - Math.max(0, orchestrators))
+/**
+ * How many own-agent sessions a step with `orchestrators` groups may run at
+ * once. Two orchestrators leave none — but a ticket the step took in (`tookIn`)
+ * runs as nothing else, so it gets one all the same.
+ */
+export function stepSoloSlots(orchestrators: number, tookIn = false): number {
+  return orchestrators >= STEP_ORCHESTRATORS_MAX ? (tookIn ? 1 : 0) : Math.max(0, STEP_SESSIONS_MAX - Math.max(0, orchestrators))
 }
 
 /** A review step's reviewers — and the optional architectural pass that runs before them. */
@@ -624,9 +631,12 @@ const finished = (s: PlanTicket['status'] | undefined) => s === 'done' || s === 
  * in a step: the engine skips it, so a plan that already ran part-way (or a
  * stopped one) starts again as it is. `frozen` steps (already run, or
  * running — or, continuing a stopped plan, the steps it finished) aren't
- * re-checked at all.
+ * re-checked at all. `held` (continuing only: heldAtResume, asideRules.ts) is
+ * the open work the continued run already holds: a ticket it blocks is set
+ * aside behind it and starts only once it has landed, so it is no problem that
+ * no step still to come runs it, or that one runs it too late.
  */
-export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { frozen?: number } = {}): PlanProblem[] {
+export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { frozen?: number; held?: readonly string[] } = {}): PlanProblem[] {
   const problems: PlanProblem[] = []
   const byKey = new Map(tickets.map((t) => [t.key, t]))
   const frozen = opts.frozen ?? 0
@@ -642,7 +652,6 @@ export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { froze
       } else placedAt.set(k, i)
     }
   })
-  const mergeBetween = (from: number, to: number) => plan.steps.slice(from + 1, to).some((s) => s.kind === 'merge')
 
   plan.steps.forEach((s, i) => {
     const at = `Step ${i + 1}`
@@ -673,12 +682,14 @@ export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { froze
         for (const b of t.blockedBy) {
           const blocker = byKey.get(b)
           if (!blocker || finished(blocker.status)) continue
+          // Held by the continued run: `k` is set aside behind it, wherever the plan runs it.
+          if (opts.held?.includes(b)) continue
           const j = placedAt.get(b)
           if (j === undefined) {
             problems.push({ stepId: s.id, message: `${k} is blocked by ${b}, which is open and not in the plan — add ${b} to an earlier step, or take ${k} out.` })
           } else if (j >= i) {
             problems.push({ stepId: s.id, message: `${k} is blocked by ${b}, which runs ${j === i ? 'in the same step' : 'later'} — move ${b} to an earlier step.` })
-          } else if (!mergeBetween(j, i)) {
+          } else if (!mergeBetween(plan, j, i)) {
             problems.push({ stepId: s.id, message: `${k} builds on ${b} (step ${j + 1}) — put a merge step between them so ${b}'s work is on the integration branch first.` })
           }
         }
@@ -690,6 +701,20 @@ export function planProblems(plan: RunPlan, tickets: PlanTicket[], opts: { froze
     }
   })
   return problems
+}
+
+/** A merge step sits between steps `from` and `to`: what `from` did is on the integration branch when `to` starts. */
+export function mergeBetween(plan: RunPlan, from: number, to: number): boolean {
+  return plan.steps.slice(from + 1, to).some((s) => s.kind === 'merge')
+}
+
+/** The tickets of the plan's implement steps from step `from` on — ticket → its step. */
+export function ticketSteps(plan: RunPlan, from = 0): Map<string, number> {
+  const at = new Map<string, number>()
+  plan.steps.forEach((s, i) => {
+    if (s.kind === 'implement' && i >= from) for (const k of s.tickets) if (!at.has(k)) at.set(k, i)
+  })
+  return at
 }
 
 /** Steps that may be a review's base: every step before it (their end is the checkpoint). */
@@ -739,6 +764,42 @@ export function planStepSummary(s: PlanStep): string {
 export function samePrefix(a: RunPlan, b: RunPlan, n: number): boolean {
   if (a.steps.length < n || b.steps.length < n) return false
   return JSON.stringify(a.steps.slice(0, n)) === JSON.stringify(b.steps.slice(0, n))
+}
+
+/**
+ * The plan with `keys` run at its end — the tickets answered before a graph's
+ * run started, which its builder left out as the human's — and with them the
+ * work that waited behind them (`free` = the tickets an agent may take): it was
+ * left out for their sake, and nothing else would run it now. What a step holds
+ * already is not added again, and work that waits on something else too stays
+ * out. Every step that is there stays as it is: a merge goes in when the plan
+ * doesn't end with one, then an implement step and a merge — once more for a
+ * ticket another of them blocks, which can't share its step. `null` = nothing
+ * to add. The caller checks it (planProblems).
+ */
+export function withTicketsAtEnd(plan: RunPlan, keys: readonly string[], tickets: readonly PlanTicket[], free: ReadonlySet<string>, why: string): RunPlan | null {
+  const placed = ticketSteps(plan)
+  let left = [...new Set(keys)].filter((k) => !placed.has(k))
+  const blockers = new Map(tickets.map((t) => [t.key, t.blockedBy]))
+  const open = new Set(tickets.filter((t) => !finished(t.status)).map((t) => t.key))
+  const behind = () => tickets.filter((t) => free.has(t.key) && open.has(t.key) && !placed.has(t.key) && !left.includes(t.key)
+    && t.blockedBy.some((b) => left.includes(b) || (keys.includes(b) && open.has(b)))
+    && t.blockedBy.every((b) => !open.has(b) || left.includes(b) || placed.has(b)))
+  for (let more = behind(); more.length; more = behind()) left = [...left, ...more.map((t) => t.key)]
+  if (!left.length) return null
+  const steps = [...plan.steps]
+  const add = (kind: PlanStepKind, patch: Partial<PlanStep>) => steps.push(newPlanStep({ steps }, kind, patch))
+  const merge = () => add('merge', { verify: 'light', verifyWhy: why })
+  if (steps.at(-1)?.kind !== 'merge') merge()
+  while (left.length) {
+    const ready = left.filter((k) => !blockers.get(k)?.some((b) => left.includes(b)))
+    // Tickets that block each other go in as they are: planProblems says why that can't run.
+    const now = ready.length ? ready : left
+    add('implement', { tickets: now })
+    merge()
+    left = left.filter((k) => !now.includes(k))
+  }
+  return { steps }
 }
 
 // ── Building a plan with an agent ───────────────────────────────────────────
