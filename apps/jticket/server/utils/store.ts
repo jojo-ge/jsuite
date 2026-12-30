@@ -733,8 +733,21 @@ function previousNotifyStore(): NotifyStore {
   if (!existsSync(DATA_FILE)) return { projects: [], tickets: [] }
   const parsed = JSON.parse(readFileSync(DATA_FILE, 'utf8')) as LegacyStore
   return {
-    projects: (parsed.projects ?? []).map((p) => ({ id: p.id, key: p.key, title: p.title ?? '', auto: coerceAutoLoop(p.auto) })),
-    tickets: (parsed.tickets ?? []).map((t) => ({ id: t.id, key: t.key, title: t.title ?? '', projectId: t.projectId ?? null, status: t.status ?? 'todo', labels: t.labels ?? [], pickedUpAt: t.pickedUpAt ?? null })),
+    projects: (parsed.projects ?? []).map((p) => ({ id: p.id, key: p.key, title: p.title ?? '', mode: coerceProjectMode(p.mode), share: p.share ?? null, auto: coerceAutoLoop(p.auto) })),
+    tickets: (parsed.tickets ?? []).map((t) => ({
+      id: t.id,
+      key: t.key,
+      title: t.title ?? '',
+      projectId: t.projectId ?? null,
+      status: t.status ?? 'todo',
+      labels: t.labels ?? [],
+      // What a wait is read from (holdTickets): without them, one that already stood before the restart is told again.
+      blockedBy: t.blockedBy ?? [],
+      assignee: t.assignee ?? '',
+      owner: t.owner ?? '',
+      transfer: t.transfer ?? '',
+      pickedUpAt: t.pickedUpAt ?? null,
+    })),
   }
 }
 

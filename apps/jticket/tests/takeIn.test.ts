@@ -493,7 +493,7 @@ describe('the run pauses and names a blocker it cannot start', () => {
   })
 
   it('sends the notice every pause sends, and no new kind', () => {
-    const snap = (auto: AutoLoop) => noticeSnapshot([{ id: 'p1', key: 'PROJ-9', title: 'Build', auto }], [])
+    const snap = (auto: AutoLoop) => noticeSnapshot([{ id: 'p1', key: 'PROJ-9', title: 'Build', share: null, auto }], [])
     const told = (reason: 'blocked-outside' | 'merge-incomplete') => storeEvents(snap(inStep()), snap(inStep({ paused: { reason, detail: 'T-84 waits behind X-5', at: AT } })))
     expect(told('blocked-outside')).toMatchObject([{ kind: 'paused', reason: 'blocked-outside', detail: 'T-84 waits behind X-5' }])
     expect(told('blocked-outside').map((e) => e.kind)).toEqual(told('merge-incomplete').map((e) => e.kind))
