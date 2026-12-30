@@ -2,7 +2,7 @@
 // A research project's outcomes, on its Overview tab: every report a Produce
 // outcome session made (~/utils/researchOutcome.ts), latest first — its
 // summary and what it made, each linked — and the session out, with Cancel.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 
 const props = defineProps<{ project: Project }>()
 const { cancel, isBusy } = useResearchOutcome()

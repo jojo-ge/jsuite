@@ -295,7 +295,7 @@
 // The state lives on the project (project.auto in jticket.json), so the loop
 // survives a restart and every change reaches the page over /api/stream.
 
-import type { ProjectMode } from '../composables/useTracker'
+import type { ProjectMode } from './tracker'
 import { behindHolders, blockerKind, hitlHoldsRun, holdersNow, holdersOf, holdTickets, isOutOfReach, otherHolds, type HeldBy, type HoldTicket, type OutOfReach } from './hitlHold'
 import { NO_OUTSIDE, answeredHolders, asideLeft, blockedOutsideDetail, blockersToLand, heldInStep, heldWork, landsInStep, letGo, outsideBlockers, prOwed, setAsideOf, setAsideReason, sweepable, takenInAgain, takenInToLand, unlandedInStep, waitsForStepLanding } from './asideRules'
 import { asideWaits } from './setAside'

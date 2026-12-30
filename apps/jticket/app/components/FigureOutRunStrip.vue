@@ -5,8 +5,8 @@
 // and Stop, which starts no further Figure-out and lets the grilling in
 // flight finish. Everything reads project.auto (the queue is auto mode with
 // `queue: 'figure-out'`), which the server keeps current; nothing here advances it.
-import type { Project, Ticket } from '~/composables/useTracker'
-import { localStamp } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
+import { localStamp } from '~/utils/tracker'
 import { FIGURE_OUT_RUN_KIND, figureOutRunSummary, figureOutRunView, figureOutStandingStillText } from '~/utils/figureOutRun'
 import { elapsed } from '~/utils/projectRuns'
 

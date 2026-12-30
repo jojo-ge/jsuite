@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Ticket, TicketStatus } from '~/composables/useTracker'
+import type { Ticket, TicketStatus } from '~/utils/tracker'
 import { RETRO_STATUS_META, type RetroFindingRow } from '~/utils/retroBacklog'
 
 const props = defineProps<{

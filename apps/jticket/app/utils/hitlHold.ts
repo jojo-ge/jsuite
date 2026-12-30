@@ -12,7 +12,7 @@
 // ends without that work.
 //
 // Pure: no Nuxt, no I/O — tests/hitlHold.test.ts.
-import type { ProjectMode, TicketStatus } from '../composables/useTracker'
+import type { ProjectMode, TicketStatus } from './tracker'
 import { keyNumber } from './projectOrder'
 import { heldFromAgents } from './prompts'
 

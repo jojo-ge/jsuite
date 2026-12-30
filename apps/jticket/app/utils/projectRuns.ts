@@ -26,7 +26,7 @@
 //
 // Pure: a project, its tickets and the PRs in — a reading out. Nothing here
 // advances a run. See tests/projectRuns.test.ts.
-import { bucketOf, isFinished, isFrontier, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
+import { bucketOf, isFinished, isFrontier, type LocalPr, type Project, type Ticket } from './tracker'
 import { AUTO_PHASES, FINAL_REVIEW_PHASES, autoPending, humanWait, pauseClearsItself, pauseNeedsYou, pauseTitle, type AutoLoop, type AutoPhase } from './autoLoop'
 import { holdTickets } from './hitlHold'
 import { heldFromAgents } from './prompts'

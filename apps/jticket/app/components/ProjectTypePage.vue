@@ -8,7 +8,7 @@
 // latest first; the hidden projects; and Done, the ones you marked,
 // folded at the bottom. A project with a run on stays in its section, marked
 // Running, the mark leading to its card on the Running page.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import { mergeOrder, moveBy, moveTo, sortByOrder } from '~/utils/projectOrder'
 import { isDraftTicket } from '~/utils/ticketDraft'
 import { projectDoneState, sortRecentlyFinished } from '~/utils/projectDone'

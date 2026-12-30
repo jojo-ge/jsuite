@@ -3,7 +3,7 @@
 // still to walk, with its link — the same tickets its roll-up PR lists. Shows
 // nothing while a run is on (the run's own strip says what it waits for) or
 // once none is open. See ~/utils/stillToWalk.ts.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { stillToWalk } from '~/utils/stillToWalk'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()

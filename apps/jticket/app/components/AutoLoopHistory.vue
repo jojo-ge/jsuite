@@ -3,8 +3,8 @@
 // A finished build's final review is a row of its own.
 // Reads project.auto.history, which the server's loop appends to as each loop
 // ends; the live loop itself is <AutoLoopPanel>'s.
-import type { Project } from '~/composables/useTracker'
-import { localStamp } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
+import { localStamp } from '~/utils/tracker'
 
 const props = defineProps<{ project: Project }>()
 

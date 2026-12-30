@@ -2,7 +2,7 @@
 // PROTOTYPE — throwaway. Variant A: "Timeline board". The plan reads left to
 // right as columns on a timeline; an implement column stacks one box per
 // orchestrator; a shelf of unplaced tickets sits above. Everything is drag.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { PLAN_MODELS, PLAN_MODEL_KEYS, PLAN_ORCHESTRATORS_MAX, type PlanStep } from '~/utils/runPlan'
 import { STEP_ICON, useRunDraft } from '~/utils/prototypeRunDraft'
 

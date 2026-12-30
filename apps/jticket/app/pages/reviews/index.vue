@@ -8,7 +8,7 @@
 // with Make review project. Last, the codebase's reviews that no project's Review
 // tab shows — they predate projects, or their project was deleted — so they
 // can still be opened and forgotten.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import { prReviewDone, prReviewRunState, prReviewVerdict, reviewNeedsPr, type PrReviewRunState } from '~/utils/prReview'
 import { planReviewDone, planReviewRunState, planReviewVerdict } from '~/utils/planReview'
 import { verdictBadge } from '~/utils/prList'

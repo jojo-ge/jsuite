@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { LocalPr, Project, Ticket } from '../app/composables/useTracker'
+import type { LocalPr, Project, Ticket } from '../app/utils/tracker'
 import { newAutoLoop, type AutoLoop } from '../app/utils/autoLoop'
 import { newPlanStep, type PlanStepKind, type RunPlan } from '../app/utils/runPlan'
 import { elapsed, projectReadiness, projectRun, readinessText, runSource, sortRuns } from '../app/utils/projectRuns'

@@ -23,7 +23,7 @@
 // The client twin of server/utils/prompts.ts (which owns storage and the same
 // PROMPT_KINDS list); tests/prompts.test.ts holds the two lists together.
 
-import type { Project, ProjectMode, Ticket } from '../composables/useTracker'
+import type { Project, ProjectMode, Ticket } from './tracker'
 import type { ProjectVars } from './projectVars'
 import type { CopySource } from './planningWork'
 import type { VerifyCeiling } from './runPlan'

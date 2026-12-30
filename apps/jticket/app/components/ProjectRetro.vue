@@ -5,7 +5,7 @@
 // environment (pointers, checks, standards, steering files, tooling), most
 // severe first. They are kept on project.retro; a rerun replaces them when
 // its report lands.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import { RETRO_CATEGORY_META, RETRO_SEVERITIES, retroBlocker, type RetroFinding, type RetroSeverity } from '~/utils/projectDone'
 import type { RetroFindingView } from '~/utils/retroBacklog'
 

@@ -10,7 +10,7 @@
 // GET /api/projects/:id/worktree re-checks the recorded path against `git
 // worktree list` on every read, and the live stream refetches it the moment an
 // agent writes the link.
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 import type { GuideState, WorktreeLink } from '~/composables/useCodebase'
 
 const props = defineProps<{ project: Project }>()

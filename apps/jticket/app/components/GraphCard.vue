@@ -3,7 +3,7 @@
 // glance — its key and title, the project types it chains in flow order, how
 // far along it is (a segment per node state), where it is now, a thumbnail of
 // its shape and when it last changed. The whole card opens the graph.
-import { agoLabel } from '~/composables/useTracker'
+import { agoLabel } from '~/utils/tracker'
 import { graphSummary, graphThumbnail, graphUrl, NODE_STATE_LABEL, type GraphNodeState, type GraphView } from '~/utils/graphs'
 
 const props = defineProps<{

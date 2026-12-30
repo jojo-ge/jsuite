@@ -2,7 +2,7 @@
 // project's tickets read the way the run reads them. The run itself is auto
 // mode with `queue: 'research'` set, driven on the server (server/plugins/autoLoop.ts);
 // every change lands in project.auto and reaches the page over /api/stream.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import type { AutoLoop } from '~/utils/autoLoop'
 import type { ResearchRunTicket } from '~/utils/researchRun'
 

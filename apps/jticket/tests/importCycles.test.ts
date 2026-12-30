@@ -1,5 +1,5 @@
-import { readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { importPath } from './fixtures/imports'
 
@@ -28,5 +28,18 @@ describe('app/utils imports one way', () => {
   it('the set-aside and take-in rules, and their words, load without the engine (TICK-2153)', () => {
     for (const name of ['hitlHold', 'asideRules', 'setAside', 'takenIn']) expect(importPath(`${dir}/${name}.ts`, `${dir}/autoLoop.ts`), name).toBeNull()
     expect(importPath(`${dir}/autoLoop.ts`, `${dir}/asideRules.ts`)).toHaveLength(2)
+  })
+})
+
+describe('app/utils/tracker.ts, which server code reads (TICK-2102)', () => {
+  const files = (root: string): string[] =>
+    readdirSync(join(__dirname, '..', root), { recursive: true, withFileTypes: true })
+      .filter((f) => f.isFile() && f.name.endsWith('.ts'))
+      .map((f) => relative(join(__dirname, '..'), join(f.parentPath, f.name)))
+
+  it("no server file, and nothing in app/utils, imports a composable: Nuxt's app-side auto-imports are not there", () => {
+    const reads = [...files('server'), ...modules].filter((f) => /from '[^']*composables\//.test(readFileSync(join(__dirname, '..', f), 'utf8')))
+    expect(reads).toEqual([])
+    expect(files('server').length).toBeGreaterThan(100)
   })
 })

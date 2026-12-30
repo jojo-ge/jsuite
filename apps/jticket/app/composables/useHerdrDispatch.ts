@@ -3,7 +3,7 @@
 // every board (board header + ticket cards) drives the same controls: one
 // prompt-target preference, one dispatch queue, one set of loading states,
 // whichever page they are driven from.
-import type { Project, ProjectMode, Ticket } from '~/composables/useTracker'
+import type { Project, ProjectMode, Ticket } from '~/utils/tracker'
 import type { BatchHandoff } from '~/utils/prompts'
 
 // Where the PR lands is a rhythm, not a constant: work that ships on its own

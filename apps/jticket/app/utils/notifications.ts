@@ -14,7 +14,7 @@
 import { hitlStandstill, humanWait, pauseClearsItself, pauseNeedsYou, type AutoLoop } from './autoLoop'
 import { holdTickets, type HoldTicket } from './hitlHold'
 import { waitsOnHuman } from './prompts'
-import type { ProjectMode, TicketStatus } from '../composables/useTracker'
+import type { ProjectMode, TicketStatus } from './tracker'
 
 // ── Settings ────────────────────────────────────────────────────────────────
 
