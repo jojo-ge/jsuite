@@ -54,6 +54,8 @@ export interface RetroFinding {
   backlog: { id: string; key: string; seenBefore: boolean } | null
   /** Report-only: the backlog entry (RF-n or id) the session says this is another sighting of. Consumed when recorded, never stored. */
   matches?: string
+  /** Report-only: the codebase that must make the fix, as the session named it (its path or slug); absent = the project's own. Consumed when recorded, never stored — the backlog entry holds the owner. */
+  owner?: string
 }
 
 /** The session collecting a retro, while one is out. */
@@ -86,6 +88,8 @@ export const RETRO_SUMMARY_CAP = 2000
 export const RETRO_FINGERPRINT_CAP = 160
 
 const str = (v: unknown, cap: number) => (typeof v === 'string' ? v.trim().slice(0, cap) : '')
+/** A reported owner as text: one that isn't a string is kept, so it is refused by name rather than read as none. */
+const ownerText = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim())
 
 function coerceCategory(v: unknown): RetroCategory {
   const s = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s_]+/g, '-') : ''
@@ -138,7 +142,8 @@ export function cleanRetroFindings(raw: unknown, newId: () => string, opts: { st
       suggestion: str(f.suggestion, TEXT_CAP),
       fingerprint: str(f.fingerprint, RETRO_FINGERPRINT_CAP * 2),
       backlog: opts.stored ? coerceBacklogLink(f.backlog) : null,
-      ...(str(f.matches, 64) ? { matches: str(f.matches, 64) } : {}),
+      ...(!opts.stored && str(f.matches, 64) ? { matches: str(f.matches, 64) } : {}),
+      ...(!opts.stored && ownerText(f.owner) ? { owner: ownerText(f.owner) } : {}),
     })
   }
   return { findings: sortRetroFindings(kept), dropped }

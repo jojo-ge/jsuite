@@ -243,5 +243,12 @@ describe('the built-in command hand-offs fit the typed budget', () => {
     expect(typed).toContain('Change no files and open no PR, and ask nothing')
     expect(typed.length).toBeLessThanOrEqual(HANDOFF_TYPED_MAX)
     expect(rest).toContain('/retro/findings')
+    // The owner rules reach the session: name it, match by key whoever owns it, check its code, one finding per codebase.
+    expect(rest).toContain('Name the owner of each finding')
+    expect(rest).toContain('whichever codebase owns it')
+    expect(rest).toContain('check it against the code of its owner')
+    expect(rest).toContain('A fix that needs a change in two codebases is two findings')
+    expect(rest).toContain('names the other in its detail')
+    expect(rest).toContain('"owner"')
   })
 })

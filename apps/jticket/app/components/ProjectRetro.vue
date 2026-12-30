@@ -13,10 +13,11 @@ const props = defineProps<{ project: Project }>()
 const { busy, runRetro, cancelRetro } = useProjectDone()
 const toast = useToast()
 
-// Each finding as the codebase's retro backlog keeps it (~/utils/retroBacklog.ts):
-// how many projects' retros raised it, its ticket, File as ticket / Dismiss.
+// Each finding as the retro backlog keeps it (~/utils/retroBacklog.ts): the
+// codebase that must fix it when that isn't this project's, how many projects'
+// retros raised it, its ticket, File as ticket / Dismiss.
 const { revision } = useLiveStatus()
-const backlog = useRetroBacklog(() => props.project.repoPath)
+const backlog = useRetroBacklog(() => (props.project.repoPath ? { project: props.project.key } : null))
 onMounted(backlog.refresh)
 watch([revision, () => props.project.repoPath], backlog.refresh)
 const entryOf = (f: RetroFinding): RetroFindingView | null => (f.backlog ? backlog.byId(f.backlog.id) : null)
@@ -65,6 +66,8 @@ function asMarkdown(): string {
     if (f.detail) lines.push(f.detail, '')
     if (f.evidence) lines.push(`**Evidence:** ${f.evidence}`, '')
     if (f.suggestion) lines.push(`**Suggestion:** ${f.suggestion}`, '')
+    const owner = entryOf(f)?.owner
+    if (owner && owner !== props.project.repoPath) lines.push(`**For ${owner} to fix**`, '')
   }
   return lines.join('\n').trimEnd() + '\n'
 }
@@ -86,7 +89,7 @@ async function copy() {
         <p class="text-sm text-muted">
           What {{ project.key }}'s sessions say should change in the agents' environment — pointers, checks, standards, steering files, tooling.
           Launched when the project is marked done; nothing here is applied for you.
-          Every finding is kept once in the codebase's <NuxtLink to="/retros" class="underline hover:text-highlighted">retro backlog</NuxtLink>, with the projects whose retros raised it.
+          Every finding is kept once in the <NuxtLink to="/retros" class="underline hover:text-highlighted">retro backlog</NuxtLink> of the codebase that must fix it, with the projects whose retros raised it.
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -149,6 +152,7 @@ async function copy() {
               :finding="entryOf(f)!"
               :busy="backlog.busy.value"
               :current-project="project.key"
+              :codebase="project.repoPath"
               @file="openFile(entryOf(f)!)"
               @dismiss="(d) => backlog.setDismissed(entryOf(f)!, d)"
             />

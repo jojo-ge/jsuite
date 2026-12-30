@@ -10,7 +10,7 @@ import {
   sortRetroBacklog,
   type RetroBacklogFinding,
 } from '../app/utils/retroBacklog'
-import { dismissRetroFinding, fileRetroTicket, listRetroFindings, recordSightings, retroBacklogCounts } from '../server/utils/retroBacklog'
+import { dismissRetroFinding, fileRetroTicket, listRetroFindings, recordSightings, retroBacklogCounts, retroBacklogForProject, unknownRetroOwner } from '../server/utils/retroBacklog'
 import type { Project, Store } from '../server/utils/store'
 
 // The retro backlog: a codebase's retro findings kept once however many
@@ -77,18 +77,21 @@ describe('an entry’s status', () => {
 })
 
 describe('matching a reported finding', () => {
-  const e = (id: string, fingerprint: string) => ({ id, key: `RF-${id}`, fingerprint })
+  const e = (id: string, fingerprint: string) => ({ id, key: `RF-${id}`, fingerprint, owner: REPO })
   it('takes the entry the session named, then the one with its fingerprint — never a fixed one', () => {
     const backlog = [
       { entry: e('1', 'checks:a'), status: 'open' as const },
       { entry: e('2', 'checks:b'), status: 'fixed' as const },
       { entry: e('3', 'checks:c'), status: 'dismissed' as const },
     ]
-    expect(matchRetroFinding(backlog, { fingerprint: 'checks:zzz', named: backlog[0]!.entry })?.id).toBe('1')
-    expect(matchRetroFinding(backlog, { fingerprint: 'checks:a' })?.id).toBe('1')
-    expect(matchRetroFinding(backlog, { fingerprint: 'checks:b' })).toBeNull()
-    expect(matchRetroFinding(backlog, { fingerprint: 'checks:zzz', named: backlog[1]!.entry })).toBeNull()
-    expect(matchRetroFinding(backlog, { fingerprint: 'checks:c' })?.id).toBe('3')
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:zzz', owner: REPO, named: backlog[0]!.entry })?.id).toBe('1')
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:a', owner: REPO })?.id).toBe('1')
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:b', owner: REPO })).toBeNull()
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:zzz', owner: REPO, named: backlog[1]!.entry })).toBeNull()
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:c', owner: REPO })?.id).toBe('3')
+    // A fingerprint matches within one owner; a named entry matches whoever owns it.
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:a', owner: '/repo/other' })).toBeNull()
+    expect(matchRetroFinding(backlog, { fingerprint: 'checks:zzz', owner: '/repo/other', named: backlog[0]!.entry })?.id).toBe('1')
   })
 
   it('counts a project once, keeping its latest report, and keeps the most severe severity', () => {
@@ -210,6 +213,120 @@ describe('recording a retro report into the backlog', () => {
     recordSightings(s, a, findings, TS)
     const kept = coerceProjectRetro({ running: null, reportedAt: TS, sessionId: '', summary: '', findings })
     expect(kept!.findings[0]).toMatchObject({ fingerprint: 'checks:apps/web/server/routes.ts', backlog: { key: 'RF-1', seenBefore: false } })
+  })
+})
+
+describe('the owner — the codebase that must make the fix', () => {
+  const JSUITE = '/repo/jsuite'
+  const PASTE = { category: 'tool-economy', severity: 'high', title: 'A long hand-off never runs its command', evidence: 'sess-1', fingerprint: 'app/utils/handoff.ts:typed-length' }
+  /** tnt and jSuite, both known, with a project each. */
+  const two = () => {
+    const s = store()
+    s.repos = [
+      { path: REPO, slug: 'acme/tnt', prompts: {} },
+      { path: JSUITE, slug: 'acme/jsuite', prompts: {} },
+    ] as unknown as Store['repos']
+    return { s, tnt: project(s, 'PROJ-1'), jsuite: project(s, 'PROJ-2', { repo: JSUITE }) }
+  }
+  const rows = (s: Store) => s.retroFindings!.map((e) => [e.key, e.owner, e.sightings.map((x) => x.projectKey)])
+
+  it('is the codebase the report names, by path or slug: the finding lists there, not where it was reported', () => {
+    const { s, tnt } = two()
+    const findings = report([{ ...PASTE, owner: JSUITE }, { ...SLOT, owner: 'acme/jsuite' }, FIX_TICKETS])
+    recordSightings(s, tnt, findings, TS)
+    expect(listRetroFindings(s, JSUITE).map((f) => [f.key, f.owner, f.repo])).toEqual([['RF-1', JSUITE, REPO], ['RF-3', JSUITE, REPO]])
+    expect(listRetroFindings(s, REPO).map((f) => f.key)).toEqual(['RF-2'])
+    expect(retroBacklogCounts(s, JSUITE)).toEqual({ open: 2, filed: 0, fixed: 0, dismissed: 0 })
+    expect(retroBacklogCounts(s, REPO)).toEqual({ open: 1, filed: 0, fixed: 0, dismissed: 0 })
+    // Report-only: the backlog entry holds the owner, the project's own report doesn't.
+    expect(findings.some((f) => 'owner' in f)).toBe(false)
+  })
+
+  it('is the reporting codebase when none is named', () => {
+    const { s, tnt } = two()
+    recordSightings(s, tnt, report([PASTE, { ...SLOT, owner: null }, { ...FIX_TICKETS, owner: '  ' }]), TS)
+    expect(s.retroFindings!.map((e) => e.owner)).toEqual([REPO, REPO, REPO])
+  })
+
+  it('must be a codebase jTicket knows', () => {
+    const { s, tnt } = two()
+    expect(unknownRetroOwner(s, tnt, report([{ ...PASTE, owner: JSUITE }, { ...SLOT, owner: 'acme/tnt' }, FIX_TICKETS]))).toBeNull()
+    expect(unknownRetroOwner(s, tnt, report([{ ...PASTE, owner: `${JSUITE}/` }]))).toBeNull()
+    expect(unknownRetroOwner(s, tnt, report([PASTE, { ...SLOT, owner: '/repo/nowhere' }]))).toBe('/repo/nowhere')
+    expect(unknownRetroOwner(s, tnt, report([{ ...PASTE, owner: 42 }]))).toBe('42')
+    // A key doesn't excuse it.
+    expect(unknownRetroOwner(s, tnt, report([{ ...PASTE, matches: 'RF-1', owner: 'acme/nope' }]))).toBe('acme/nope')
+    // Recording one unchecked never files it under the reporter.
+    expect(() => recordSightings(s, tnt, report([{ ...PASTE, owner: '/repo/nowhere' }]), TS)).toThrow('/repo/nowhere')
+    // The project's own codebase is always one, remembered or not.
+    s.repos = []
+    expect(unknownRetroOwner(s, tnt, report([{ ...PASTE, owner: REPO }]))).toBeNull()
+  })
+
+  it('one problem seen from two codebases is one finding: same owner, same fingerprint', () => {
+    const { s, tnt, jsuite } = two()
+    recordSightings(s, tnt, report([{ ...PASTE, owner: JSUITE }]), TS)
+    const again = report([PASTE])
+    const r = recordSightings(s, jsuite, again, TS)
+    expect(r.created).toEqual([])
+    expect(rows(s)).toEqual([['RF-1', JSUITE, ['PROJ-1', 'PROJ-2']]])
+    expect(again[0]!.backlog).toMatchObject({ key: 'RF-1', seenBefore: true })
+    // And the other way round: a later tnt report finds jSuite's entry by the owner it names, no key needed.
+    recordSightings(s, project(s, 'PROJ-3'), report([{ ...PASTE, owner: 'acme/jsuite' }]), TS)
+    expect(rows(s)).toEqual([['RF-1', JSUITE, ['PROJ-1', 'PROJ-2', 'PROJ-3']]])
+  })
+
+  it('a fix in two codebases is two findings, even with one fingerprint', () => {
+    const { s, tnt } = two()
+    recordSightings(s, tnt, report([{ ...PASTE, owner: JSUITE }, { ...PASTE, title: 'The guide half' }]), TS)
+    expect(rows(s)).toEqual([['RF-1', JSUITE, ['PROJ-1']], ['RF-2', REPO, ['PROJ-1']]])
+  })
+
+  it('a finding named by its key is found whoever owns it, and keeps its owner', () => {
+    const { s, tnt } = two()
+    recordSightings(s, tnt, report([{ ...PASTE, owner: JSUITE }]), TS)
+    const other = project(s, 'PROJ-3')
+    recordSightings(s, other, report([{ category: 'checks', title: 'Other words', matches: 'RF-1', owner: REPO }]), TS)
+    const none = project(s, 'PROJ-4')
+    recordSightings(s, none, report([{ category: 'checks', title: 'No owner given', matches: 'RF-1' }]), TS)
+    expect(rows(s)).toEqual([['RF-1', JSUITE, ['PROJ-1', 'PROJ-3', 'PROJ-4']]])
+  })
+
+  it('a rerun takes the sighting off another codebase’s finding it leaves out, and keeps it on one it names', () => {
+    const { s, tnt, jsuite } = two()
+    recordSightings(s, tnt, report([{ ...PASTE, owner: JSUITE }, { ...SLOT, owner: JSUITE }, { ...FIX_TICKETS, owner: JSUITE }]), TS)
+    recordSightings(s, jsuite, report([SLOT]), TS)
+    // The rerun names the first by its key alone and leaves the other two out.
+    recordSightings(s, tnt, report([{ category: 'other', title: 'Same again', matches: 'RF-1' }]), TS)
+    expect(rows(s)).toEqual([['RF-1', JSUITE, ['PROJ-1']], ['RF-3', JSUITE, ['PROJ-2']]])
+  })
+
+  it('files on a project of the owner, not of the codebase that reported it', () => {
+    const { s, tnt } = two()
+    recordSightings(s, tnt, report([{ ...PASTE, owner: JSUITE }]), TS)
+    expect(fileRetroTicket(s, 'RF-1', { project: 'PROJ-1' }, TS, BASE)).toMatchObject({ ok: false, status: 400, error: expect.stringContaining(JSUITE) })
+    expect(fileRetroTicket(s, 'RF-1', { project: 'PROJ-2' }, TS, BASE)).toMatchObject({ ok: true })
+  })
+
+  it('a retro reads every codebase’s open findings with their owners, and the codebases it can name', () => {
+    const { s, tnt, jsuite } = two()
+    recordSightings(s, tnt, report([{ ...PASTE, owner: JSUITE }, FIX_TICKETS]), TS)
+    recordSightings(s, jsuite, report([SLOT]), TS)
+    dismissRetroFinding(s, 'RF-3', true, TS)
+    const res = retroBacklogForProject(s, tnt)
+    expect(res.findings.map((f) => [f.key, f.owner])).toEqual([['RF-1', JSUITE], ['RF-2', REPO]])
+    expect(res.codebases).toEqual([{ path: REPO, slug: 'acme/tnt' }, { path: JSUITE, slug: 'acme/jsuite' }])
+    expect(res.counts).toEqual({ open: 2, filed: 0, fixed: 0, dismissed: 1 })
+    expect(retroBacklogForProject(s, tnt, { all: true }).findings).toHaveLength(3)
+    // Its own codebase is listed even when jTicket has forgotten it.
+    s.repos = s.repos.filter((r) => r.path !== REPO)
+    expect(retroBacklogForProject(s, tnt).codebases).toEqual([{ path: JSUITE, slug: 'acme/jsuite' }, { path: REPO, slug: '' }])
+  })
+
+  it('a finding stored before owners is owned by the codebase that reported it', () => {
+    const old = { id: 'x', key: 'RF-1', repo: REPO, title: 'T', sightings: [{ projectId: 'p', projectKey: 'PROJ-1' }] }
+    expect(coerceRetroBacklogFinding(old)!.owner).toBe(REPO)
+    expect(coerceRetroBacklogFinding({ ...old, owner: JSUITE })).toMatchObject({ owner: JSUITE, repo: REPO })
   })
 })
 

@@ -10,8 +10,8 @@ import { expandHome } from './github'
 import { coerceVerifyCeiling, type VerifyCeiling } from '../../app/utils/runPlan'
 
 /** The membership rule: a project's repo, resolved — '' when unset. */
-export function projectRepoPath(p: Project): string {
-  return p.repo.trim() ? expandHome(p.repo) : ''
+export function projectRepoPath(p: Pick<Project, 'repo'>): string {
+  return p.repo?.trim() ? expandHome(p.repo) : ''
 }
 
 /** The project's codebase's verifyCeiling — 'full' when it has no codebase or never set one. */

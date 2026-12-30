@@ -253,6 +253,25 @@ describe('the retro session', () => {
     expect(stored().retro!.findings[0]!.backlog).toMatchObject({ key: res.backlog.created[0]!.key, seenBefore: false })
   })
 
+  it('a report naming a codebase jTicket does not know is a 400 that names it, and stores nothing', () => {
+    seed()
+    const store = storeMod.loadStore()
+    store.retroFindings = []
+    storeMod.saveStore(store)
+    const body = { findings: [{ title: 'Good one' }, { title: 'Lost one', owner: '/repo/nowhere' }] }
+    expect(() => retro.recordRetroFindings(store.projects[0]!, body, store)).toThrowError(expect.objectContaining({ statusCode: 400, statusMessage: expect.stringContaining('/repo/nowhere') }))
+    expect(store.retroFindings).toEqual([])
+    expect(store.projects[0]!.retro ?? null).toBeNull()
+  })
+
+  it('a store saved before owners loads with each finding owned by the codebase that reported it', () => {
+    seed()
+    const store = storeMod.loadStore()
+    store.retroFindings = [{ id: 'rf-old', key: 'RF-7', repo: '/tmp/shop', title: 'Old', sightings: [{ projectId: 'p', projectKey: 'PROJ-1' }] }] as any
+    storeMod.saveStore(store)
+    expect(storeMod.loadStore().retroFindings!.map((f) => [f.key, f.owner])).toEqual([['RF-7', '/tmp/shop']])
+  })
+
   it('a report without a findings list is refused', () => {
     seed()
     const store = storeMod.loadStore()

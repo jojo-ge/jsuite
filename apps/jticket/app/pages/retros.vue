@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// Retros: the codebase's retro backlog. Every finding its projects' retros
-// reported, kept once however many retros raised it — a retro that reports
-// one seen before adds its project as a sighting instead of a new finding.
+// Retros: the codebase's retro backlog. Every finding this codebase must fix,
+// whichever codebase's retro reported it, kept once however many retros raised
+// it — a retro that reports one seen before adds its project as a sighting
+// instead of a new finding.
 // The open ones (nobody has acted on them, or their ticket is still open)
 // list first, the most-seen first. File as ticket puts one on a project you
 // pick; finishing that ticket marks it fixed. See ~/utils/retroBacklog.ts.
@@ -10,9 +11,9 @@ import { RETRO_FINDING_STATUSES, RETRO_STATUS_META, isOpenRetroStatus, type Retr
 
 useHead({ title: 'Retros' })
 
-const { selectedPath, label } = useCodebase()
+const { selectedPath, current, label } = useCodebase()
 const { revision } = useLiveStatus()
-const { loaded, error, busy, refresh, fileTicket, setDismissed } = useRetroBacklog(selectedPath)
+const { loaded, error, busy, refresh, fileTicket, setDismissed } = useRetroBacklog(() => (selectedPath.value ? { repo: selectedPath.value } : null))
 
 onMounted(refresh)
 // A retro reporting, a ticket finishing — both land in the store.
@@ -56,7 +57,7 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
         <div>
           <h1 class="text-2xl font-bold">Retros</h1>
           <p class="max-w-3xl text-sm text-muted">
-            What {{ label || 'this codebase' }}'s retros say should change in the agents' environment — each finding once, however many projects' retros raised it.
+            What retros say {{ current ? label(current) : 'this codebase' }} should change in the agents' environment, whichever codebase's retro said it. Each finding is here once, however many projects' retros raised it.
             A retro that reports one again adds its project here instead of a new finding. File one as a ticket and finishing the ticket marks it fixed.
           </p>
         </div>
@@ -77,7 +78,7 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
           <p v-if="error" class="text-sm text-error">{{ error }}</p>
           <div v-else-if="!ready" class="text-sm text-muted">Loading…</div>
           <div v-else-if="!shown.length" class="rounded-lg border border-dashed border-default px-4 py-10 text-center text-sm text-muted">
-            <template v-if="view === 'open' && !all.length">No retro has reported a finding in this codebase yet. Marking a project done runs its retro.</template>
+            <template v-if="view === 'open' && !all.length">No retro has reported a finding for this codebase yet. Marking a project done runs its retro.</template>
             <template v-else>Nothing here.</template>
           </div>
 

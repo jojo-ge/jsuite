@@ -11,18 +11,22 @@
 //     detail?: string,         // what happened and what it cost
 //     evidence?: string,       // session ids, ticket keys, files, quoted errors
 //     suggestion?: string,     // the concrete change
+//     owner?: string,          // the codebase that must make the fix, by path
+//                              // or slug; left out = the project's own
 //     fingerprint?: string,    // the file or rule it names — matched, with
-//                              // the category, against the codebase's backlog
-//     matches?: string,        // RF-n: the open backlog finding this is
-//                              // another sighting of (GET /api/retros)
+//                              // the category, against the owner's backlog
+//     matches?: string,        // RF-n: the open backlog finding this is another
+//                              // sighting of, whichever codebase owns it (it
+//                              // keeps its owner; GET /api/retros?project=)
 //   }]                         // [] = nothing worth changing
 // }
 //
 // A finding with no title is dropped (counted in `dropped`); the list is
-// stored most severe first. Each finding is matched into the codebase's retro
-// backlog (server/utils/retroBacklog.ts): one seen before adds this project as
-// a sighting of that entry instead of a new one.
-// 400 when `findings` isn't a list.
+// stored most severe first. Each finding is matched into the retro backlog of
+// the codebase that owns its fix (server/utils/retroBacklog.ts): one seen
+// before adds this project as a sighting of that entry instead of a new one.
+// 400, storing nothing, when `findings` isn't a list or an `owner` is no
+// codebase jTicket knows.
 // Returns { wasRunning, dropped, retro, backlog: {created, seenAgain} }.
 export default defineEventHandler(async (event) => {
   const body = (await readBody<{ summary?: unknown; findings?: unknown }>(event)) ?? {}

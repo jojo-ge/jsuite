@@ -10,7 +10,7 @@
 import type { Project } from './store'
 import { findByRef } from './ids'
 import { RETRO_SUMMARY_CAP, cleanRetroFindings, doneBlocker, openAtDone, retroBlocker, type OpenAtDone, type ProjectRetro, type RetroSession } from '../../app/utils/projectDone'
-import { recordSightings, type RecordedSightings } from './retroBacklog'
+import { recordSightings, unknownRetroOwner, type RecordedSightings } from './retroBacklog'
 
 export interface RetroStart {
   started: boolean
@@ -114,10 +114,11 @@ export function reopenProject(projectRef: string): { project: Project; wasDone: 
  * The retro session's report: `{summary?, findings: [...]}` replaces what the
  * project held and clears the running mark. Taken with no retro out too (a
  * cancelled session that finished anyway, a `/retro` run by hand). Each
- * finding is matched into the codebase's retro backlog — another sighting of
- * one an earlier retro reported, or a new entry (server/utils/retroBacklog.ts)
- * — on `store`, which holds `project`. 400 when `findings` isn't a list. Mutates `project`
- * and `store`; the caller saves.
+ * finding is matched into the retro backlog of the codebase that owns its fix
+ * — another sighting of one an earlier retro reported, or a new entry
+ * (server/utils/retroBacklog.ts) — on `store`, which holds `project`. 400,
+ * with nothing changed, when `findings` isn't a list or one names an owner
+ * jTicket doesn't know. Mutates `project` and `store`; the caller saves.
  */
 export function recordRetroFindings(
   project: Project,
@@ -129,6 +130,10 @@ export function recordRetroFindings(
   }
   const was = project.retro?.running ?? null
   const { findings, dropped } = cleanRetroFindings(body.findings, () => newId('finding'))
+  const unknown = unknownRetroOwner(store, project, findings)
+  if (unknown !== null) {
+    throw createError({ statusCode: 400, statusMessage: `owner "${unknown.slice(0, 300)}" is not a codebase jTicket knows — name one by its path or slug (codebases in GET /api/retros?project=${project.key}), or leave it out for the project's own` })
+  }
   const at = now()
   const backlog = recordSightings(store, project, findings, at)
   const retro: ProjectRetro = {

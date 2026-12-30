@@ -105,8 +105,8 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/ticket-plan/ready/report` | The readying session reports back `{summary?}` |
 | POST / DELETE | `/api/projects/:id/done` | Mark done `{retro?}` — stamps `project.doneAt` and launches the retro (one `/retro` session over the project's sessions) unless `retro: false` / reopen |
 | POST / DELETE | `/api/projects/:id/retro` | Run (or rerun) the retro / cancel it |
-| POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?, fingerprint?, matches?}]}` — each finding matched into the codebase's retro backlog (a repeat adds a sighting) |
-| GET | `/api/retros?repo=\|project=` | The codebase's retro backlog — open findings (`&all=1`, `&status=`), most-seen first, each with `status`, `projects`, `ticketNow` |
+| POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?, owner?, fingerprint?, matches?}]}` — each finding matched into the retro backlog of its `owner`, the codebase that must make the fix (path or slug; default the project's own, an unknown one 400); a repeat adds a sighting |
+| GET | `/api/retros?repo=\|project=` | `repo=`: the findings that codebase must fix; `project=`: every codebase's, plus `codebases`, the owners its retro can name — open findings (`&all=1`, `&status=`), most-seen first, each with `owner`, `status`, `projects`, `ticketNow` |
 | POST | `/api/retros/:id/ticket` | File as ticket `{project, agency?}` — a `retro:finding` task; finishing it marks the finding fixed |
 | PATCH | `/api/retros/:id` | `{dismissed: bool}` — dismiss or restore |
 | GET | `/api/gate-health?repo=\|project=` | **Gate health** — the codebase's gate issues (`GI-n`), unsolved first (`&all=1`, `&status=open\|filed\|fixed\|dismissed`, `&counts=1`), with `counts.unsolved`, `lastPass`, `thresholds`; and the figures unless `&figures=0` (`&days=7\|14\|30`) |

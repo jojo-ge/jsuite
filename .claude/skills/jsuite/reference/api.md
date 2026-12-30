@@ -446,7 +446,8 @@ its tickets say; 409 for a TODO list or a project in auto mode) and, unless
 `/retro` skill (prompt kind `retro`) that reads the project's sessions through
 the harness capture below and answers with
 `POST /api/projects/:id/retro/findings {summary?, findings: [{category,
-severity, title, detail?, evidence?, suggestion?}]}` — `category` one of
+severity, title, detail?, evidence?, suggestion?, owner?, fingerprint?,
+matches?}]}` — `category` one of
 `navigation`, `checks`, `standards`, `agents-md`, `tool-economy`, `no-ops`,
 `information-access`, `other`; `severity` `high|medium|low`. The answer is
 `{project, already, retro: {started, why}}`: the mark stands when the session
@@ -456,25 +457,38 @@ findings}`. `DELETE /api/projects/:id/done` reopens (findings stay);
 out), `DELETE /api/projects/:id/retro` cancels. Rules
 `app/utils/projectDone.ts`, server `server/utils/projectRetro.ts`.
 
-**The retro backlog.** Every finding a codebase's retros reported, kept once
-(`store.retroFindings`, key `RF-n`; rules `app/utils/retroBacklog.ts`, server
-`server/utils/retroBacklog.ts`). A report's finding may carry `fingerprint`
+**The retro backlog.** Every finding the retros reported, kept once, on the
+codebase that must make the fix (`store.retroFindings`, key `RF-n`; rules
+`app/utils/retroBacklog.ts`, server `server/utils/retroBacklog.ts`). That
+codebase is the finding's `owner` (a path; `repo` stays the codebase whose
+retro first reported it). A report's finding names it as `owner`, by path or
+slug — left out, it is the project's own codebase; one jTicket doesn't know is
+a 400 that names it and stores nothing. A codebase's own settings in jTicket
+(its worktree guide, say) count as that codebase, and a fix that needs two
+codebases is two findings, each naming the other in its detail. A finding may
+also carry `fingerprint`
 (the file and rule it names — stored as `<category>:<subject>`; left out, its
 title, never a path it mentions) and `matches` (`RF-n`, the open
 entry it is another sighting of). When the report lands each finding is
-matched — the named entry, else the one with its fingerprint, never a fixed
+matched — the named entry, whichever codebase owns it, else the one of the
+same owner with its fingerprint, whichever codebase reported it, never a fixed
 one — and a match adds the project as a sighting (one per project) instead
-of a new entry (a rerun takes the project's sighting off what it no longer
-reports); `finding.backlog` = `{id, key, seenBefore}`, and the answer
-carries `backlog: {created, seenAgain}`. `GET /api/retros?repo=|project=`
-lists the open ones (`&all=1` every one, `&status=open|filed|fixed|dismissed`),
+of a new entry, the entry keeping the owner it has (a rerun takes the
+project's sighting off what it no longer reports, whoever owns it); `finding.backlog` = `{id, key, seenBefore}`, and the answer
+carries `backlog: {created, seenAgain}`. `GET /api/retros?repo=`
+lists the open findings that codebase owns; `?project=` every codebase's, each
+with its `owner`, plus `codebases: [{path, slug}]`, the ones the project's
+retro can name as owner (what the session reads before it reports). Both list
+the open ones (`&all=1` every one, `&status=open|filed|fixed|dismissed`),
 most-seen first, each with `status`, `projects` and `ticketNow`, plus
 `counts`. Status is derived: a filed entry whose ticket is finished is
 `fixed`. `POST /api/retros/:id/ticket {project, agency?: afk|hitl}` files it
-as a `task` labelled `retro:finding` on a project of its codebase (400 for
+as a `task` labelled `retro:finding` on a project of its owner (400 for
 another codebase, 409 for a record-only, research or done project, while it
 is filed, or once fixed); `PATCH /api/retros/:id {dismissed: bool}` dismisses or restores it
-(409 while filed). The Retro tab and the **Retros** page (`/retros`) show it.
+(409 while filed). The Retro tab shows it, naming the owner when it isn't the
+project's codebase; the **Retros** page (`/retros`) lists what the codebase
+must fix, with the projects that saw it.
 
 **Harness capture** (mechanical — no session reports anything; its only reader
 is a done project's retro; kept under `.data/jticket/harness/` so it outlives claude's 30-day

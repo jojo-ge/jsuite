@@ -459,8 +459,9 @@ export interface Store {
   // Each codebase's monitors (app/utils/monitors.ts) — the recipes; their runs
   // are projects of mode 'monitor'. Machine-local, never synced.
   monitors: Monitor[]
-  // Each codebase's retro backlog (app/utils/retroBacklog.ts) — every finding
-  // its projects' retros reported, kept once however often it recurs.
+  // The retro backlog (app/utils/retroBacklog.ts) — every finding a retro
+  // reported, kept once however often it recurs, under the codebase that owns
+  // its fix.
   // Machine-local, never synced. Optional: absent reads as none.
   retroFindings?: RetroBacklogFinding[]
   // Each codebase's gate issues (app/utils/gateIssues.ts) — flaky tests,

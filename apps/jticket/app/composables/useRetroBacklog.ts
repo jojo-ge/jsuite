@@ -1,8 +1,9 @@
-// A codebase's retro backlog (~/utils/retroBacklog.ts), as the Retros page and
-// a project's Retro tab use it: load the findings, file one as a ticket,
-// dismiss or restore one. Every change arrives over the live stream too — a
-// retro reporting, a ticket finishing — so callers refetch on
-// useLiveStatus().revision.
+// The retro backlog (~/utils/retroBacklog.ts), as the Retros page (a
+// codebase's: the findings it owns) and a project's Retro tab (a project's:
+// every codebase's, since its retro reports for others too) use it: load the
+// findings, file one as a ticket, dismiss or restore one. Every change arrives
+// over the live stream too — a retro reporting, a ticket finishing — so callers
+// refetch on useLiveStatus().revision.
 import type { RetroFindingStatus, RetroFindingView } from '~/utils/retroBacklog'
 
 export interface RetroBacklog {
@@ -11,7 +12,7 @@ export interface RetroBacklog {
   counts: Record<RetroFindingStatus, number>
 }
 
-export function useRetroBacklog(repo: MaybeRefOrGetter<string | null | undefined>) {
+export function useRetroBacklog(scope: MaybeRefOrGetter<{ repo: string } | { project: string } | null>) {
   const toast = useToast()
   const { refresh: refreshTracker } = useTracker()
 
@@ -21,11 +22,11 @@ export function useRetroBacklog(repo: MaybeRefOrGetter<string | null | undefined
   const busy = ref('')
 
   async function refresh() {
-    const path = toValue(repo)
-    if (!path) return void (loaded.value = null)
+    const of = toValue(scope)
+    if (!of) return void (loaded.value = null)
     try {
       // Every status: the callers filter, and the counts need the whole list anyway.
-      loaded.value = await $fetch<RetroBacklog>('/api/retros', { query: { repo: path, all: 1 } })
+      loaded.value = await $fetch<RetroBacklog>('/api/retros', { query: { ...of, all: 1 } })
       error.value = ''
     } catch (err) {
       error.value = herdrErrorText(err)

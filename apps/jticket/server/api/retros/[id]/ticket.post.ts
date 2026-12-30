@@ -1,7 +1,7 @@
 // File as ticket — a retro backlog finding (RF-n or id) becomes a `task` on
 // the project the operator picked. Body:
 //
-//   project:  string          PROJ-n or id — in the finding's codebase
+//   project:  string          PROJ-n or id — in the codebase that owns the finding
 //   agency?:  'afk' | 'hitl'  afk (default): agents pick it up
 //
 // The ticket carries the finding's detail, suggestion and every project's

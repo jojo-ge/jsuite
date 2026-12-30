@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // File as ticket — one retro backlog finding becomes a task on a project the
-// operator picks, in the finding's codebase. The ticket carries the finding's
-// detail, its proposed change and every project's evidence; finishing it is
-// what marks the finding fixed. Starts nothing. See ~/utils/retroBacklog.ts.
+// operator picks, in the codebase that owns the finding. The ticket carries the
+// finding's detail, its proposed change and every project's evidence; finishing
+// it is what marks the finding fixed. Starts nothing. See ~/utils/retroBacklog.ts.
 import { retroTicketTargetBlocker, type RetroFindingView } from '~/utils/retroBacklog'
 import { projectTypeLabel } from '~/utils/projectType'
 
@@ -16,7 +16,7 @@ const { projects } = useTracker()
 // finish as plain tasks — the server's own rule (retroTicketTargetBlocker).
 const targets = computed(() =>
   projects.value
-    .filter((p) => p.repoPath === props.finding?.repo && !retroTicketTargetBlocker(p))
+    .filter((p) => p.repoPath === props.finding?.owner && !retroTicketTargetBlocker(p))
     .sort((a, b) => Number(a.hidden) - Number(b.hidden) || b.updatedAt.localeCompare(a.updatedAt)),
 )
 const items = computed(() => targets.value.map((p) => ({ label: `${p.key} · ${p.title} (${p.mode === 'todo' ? 'TODO list' : projectTypeLabel(p.mode)})`, value: p.key })))
@@ -49,9 +49,9 @@ function submit() {
           </p>
         </div>
         <UFormField label="Project" help="A task is filed there with the finding's detail, its change and each project's evidence.">
-          <USelect v-model="project" :items="items" value-key="value" class="w-full" placeholder="A project in this codebase" :disabled="!items.length" />
+          <USelect v-model="project" :items="items" value-key="value" class="w-full" placeholder="A project in the codebase that must fix it" :disabled="!items.length" />
         </UFormField>
-        <p v-if="!items.length" class="text-sm text-muted">No open project in this codebase to file it on.</p>
+        <p v-if="!items.length" class="text-sm text-muted">No open project in {{ finding.owner }} to file it on.</p>
         <USwitch v-model="afk" :label="afk ? 'AFK — agents pick it up' : 'HITL — a human looks first'" />
       </div>
     </template>

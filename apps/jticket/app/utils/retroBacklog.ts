@@ -1,14 +1,20 @@
-// A codebase's retro backlog: every finding its projects' retros reported,
-// kept once however many retros raise it.
+// The retro backlog: every finding the projects' retros reported, kept once
+// however many retros raise it, on the codebase that must make the fix.
+//
+// That codebase is the finding's **owner**. The session names it in its report
+// (a tnt retro often finds what jSuite has to change); with none named it is
+// the codebase that reported the finding. A codebase's backlog is the findings
+// it owns, whichever codebase's retros saw them.
 //
 // A retro (app/utils/projectDone.ts) reports what should change in the
 // agents' environment. The same change comes up retro after retro — the tnt
 // retros raised one finding nine times — so each reported finding is matched
-// against the codebase's backlog before it is kept: a finding seen before
-// (same `fingerprint`, or the backlog entry the session named in `matches`)
-// adds a **sighting** to that entry — "seen again in PROJ-n" — instead of a
-// new one. The retro session reads the open entries first
-// (GET /api/retros?repo=|project=) so it can name the match and reuse the
+// against the backlog before it is kept: a finding seen before (the entry the
+// session named in `matches`, whoever owns it, or one of the same owner with
+// the same `fingerprint`) adds a **sighting** to that entry — "seen again in
+// PROJ-n" — instead of a new one; the entry keeps the owner it has. The retro
+// session reads every codebase's open entries first
+// (GET /api/retros?project=) so it can name the match and reuse the
 // fingerprint.
 //
 // An entry is worked like an inbox: **File as ticket** makes a ticket on a
@@ -46,8 +52,10 @@ export interface RetroBacklogFinding {
   id: string
   /** `RF-n` — what people and prompts use. */
   key: string
-  /** The codebase, by path. */
+  /** The codebase whose retro first reported it, by path. */
   repo: string
+  /** The codebase that must make the fix, by path — whose backlog it is in. */
+  owner: string
   /** `<category>:<the file or rule it names>` — how a later report is matched to it (retroFingerprint). */
   fingerprint: string
   category: RetroCategory
@@ -135,21 +143,22 @@ export const moreSevere = (a: RetroSeverity, b: RetroSeverity): RetroSeverity =>
  * The entry a reported finding is another sighting of, or null for a new
  * one. A finding is matched to an entry that isn't fixed — a fix that didn't
  * hold is a new finding — first by the entry the session named (`named`:
- * the one its `matches` resolved to, by the caller's findByRef), then by
- * fingerprint. A dismissed entry still matches: dismissing it means "don't
+ * the one its `matches` resolved to, by the caller's findByRef), whichever
+ * codebase owns it, then by fingerprint among the entries of `owner`, the
+ * codebase the report says must make the fix. A dismissed entry still matches: dismissing it means "don't
  * bring this up", and a new sighting is counted on it rather than raised
  * afresh.
  */
-export function matchRetroFinding<E extends Pick<RetroBacklogFinding, 'id' | 'fingerprint'>>(
+export function matchRetroFinding<E extends Pick<RetroBacklogFinding, 'id' | 'fingerprint' | 'owner'>>(
   backlog: ReadonlyArray<{ entry: E; status: RetroFindingStatus }>,
-  finding: { fingerprint: string; named?: E | null },
+  finding: { fingerprint: string; owner: string; named?: E | null },
 ): E | null {
   const live = backlog.filter((b) => b.status !== 'fixed')
   if (finding.named) {
     const hit = live.find((b) => b.entry.id === finding.named!.id)
     if (hit) return hit.entry
   }
-  return live.find((b) => b.entry.fingerprint === finding.fingerprint)?.entry ?? null
+  return live.find((b) => b.entry.owner === finding.owner && b.entry.fingerprint === finding.fingerprint)?.entry ?? null
 }
 
 /**
@@ -248,7 +257,7 @@ function coerceTicket(raw: unknown): RetroFindingTicket | null {
   return { ticketId: r.ticketId, ticketKey: str(r.ticketKey, 64), projectId: str(r.projectId, 64), at: str(r.at, 64) }
 }
 
-/** The stored shape, defaults filled; null for a record with no id, key or repo. */
+/** The stored shape, defaults filled — one stored before owners is owned by the codebase that reported it; null for a record with no id, key or repo. */
 export function coerceRetroBacklogFinding(raw: unknown): RetroBacklogFinding | null {
   const r = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null
   if (!r || typeof r.id !== 'string' || !r.id || typeof r.key !== 'string' || !r.key || typeof r.repo !== 'string' || !r.repo) return null
@@ -258,6 +267,7 @@ export function coerceRetroBacklogFinding(raw: unknown): RetroBacklogFinding | n
     id: r.id,
     key: r.key,
     repo: r.repo,
+    owner: typeof r.owner === 'string' && r.owner ? r.owner : r.repo,
     fingerprint: str(r.fingerprint, STORED_FINGERPRINT_CAP) || retroFingerprint({ category, title: str(r.title, 200) }),
     category,
     severity,
