@@ -25,25 +25,28 @@ export function useIntegrationBranch() {
    * branch; omitted, it is cut from the default branch. `connect` also
    * dispatches the connect session that checks the branch out where the
    * codebase's worktree guide and the project's variables say; left
-   * undefined, the server connects too — only false skips it.
+   * undefined, the server connects too — only false skips it — but for a
+   * build with no slot in a codebase that has them, which takes one when its
+   * run starts. `slot` keeps one for it now.
    */
-  async function createBranch(projectId: string, branch?: string, base?: string, connect?: boolean): Promise<boolean> {
+  async function createBranch(projectId: string, branch?: string, base?: string, connect?: boolean, slot?: string): Promise<boolean> {
     creating.value = projectId
     try {
       const res = await $fetch<{ branch: string; base: string; created: boolean; pushed?: boolean; pushWhy?: string; connect?: { dispatched: boolean; why: string; agent: string | null } }>(
         `/api/projects/${projectId}/integration-branch`,
-        { method: 'POST', body: { branch: branch?.trim() || undefined, base: base?.trim() || undefined, connect } },
+        { method: 'POST', body: { branch: branch?.trim() || undefined, base: base?.trim() || undefined, connect, slot: slot || undefined } },
       )
       const cutText = res.created
         ? res.pushed === false && res.pushWhy
           ? `Empty branch off ${res.base}, not pushed: ${res.pushWhy}.`
           : `Empty branch off ${res.base}, pushed to origin.`
         : 'The branch already existed — it is now this project’s.'
+      const slotsWait = connect === undefined && !slot && !!res.connect && !res.connect.dispatched && !res.connect.why
       toast.add({
         title: res.created ? `Cut ${res.branch}` : `Adopted ${res.branch}`,
         description: res.connect?.dispatched
           ? `${cutText} Agent ${res.connect.agent} is connecting it to a worktree in herdr — the link shows on the card once it records it.`
-          : cutText,
+          : slotsWait ? `${cutText} It takes a slot when its run starts.` : cutText,
         color: 'success',
         icon: 'i-lucide-git-branch',
       })

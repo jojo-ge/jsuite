@@ -76,6 +76,10 @@ then tickets from that spec. Ask if it is genuinely a coin flip.
   - `labels`: free-form, plus the **tags** — exactly one of `afk` (an agent can take it
     cold) or `hitl` (needs a human; gets its own herdr tab); the server adds `afk` if
     neither. Optional `prototype` = throwaway work that must never ship, on any type.
+    A walkthrough (a `verification` ticket included) is `hitl` only when a criterion needs
+    the operator's hands, secrets or eyes, and the ticket names that criterion and which of
+    the three; every other one is `afk`, and its resolution holds the proof of each
+    criterion. One walkthrough is one ticket (reference/to-tickets.md §3).
   - `status`: `todo` · `in_progress` · `done` · `merged` (`merged` = its local PR landed;
     set by `POST /api/prs/:id/merge`, not by hand)
   - `assignee`: free-form name; `""` = unassigned. **The assignee is the claim.**

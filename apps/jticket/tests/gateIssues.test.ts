@@ -5,6 +5,7 @@ import {
   gateFingerprint,
   gateIssueStatus,
   gateRetryRule,
+  sweepFlakeRule,
   gateTicketDraft,
   knownFlakesText,
   loadReading,
@@ -141,6 +142,13 @@ describe('reporting', () => {
     }
     expect(s.gateIssues ?? []).toEqual([])
     expect(s.counters.gateIssue ?? 0).toBe(0)
+  })
+
+  it('takes a repo that is forgotten while a project still points at it, trailing slash or not', () => {
+    const { s } = setup()
+    s.repos = []
+    expect(report(s, { repo: `${REPO}/`, file: 'apps/web/tests/c.test.ts' }).issue.repo).toBe(REPO)
+    expect(gateReportRepo(s, { repo: '/repo/nowhere', file: 'a.test.ts' }, T0).ok).toBe(false)
   })
 
   it('gives one entry two sightings for the same test reported twice, and says it already existed', () => {
@@ -404,6 +412,9 @@ describe('a merge sweep', () => {
   })
 })
 
+// A gate that reruns failed files itself has the last word (RF-28).
+const VERDICT_STANDS = 'prints a verdict (`failed alone`, `passed alone`), that verdict stands and nothing is rerun by hand: failed alone is a real failure, passed alone is a flake.'
+
 describe('the hand-off', () => {
   it('states the retry rule, how to report a flake and how to report one fixed', () => {
     const rule = gateRetryRule('http://localhost:43000/api/gate-health')
@@ -411,6 +422,8 @@ describe('the hand-off', () => {
     expect(rule).toMatch(/jt flake <TICKET>/)
     expect(rule).toMatch(/jt flake fixed/)
     expect(rule).toMatch(/fix it before finishing/)
+    expect(rule).toContain(VERDICT_STANDS)
+    expect(sweepFlakeRule()).toContain(VERDICT_STANDS)
     expect(rule).not.toMatch(/\n/)
   })
   it('names up to ten unsolved test issues, most seen first, and where the rest are', () => {

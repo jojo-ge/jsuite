@@ -4,7 +4,7 @@
 // opens an editor for that step on the right, with a searchable picker that
 // adds tickets straight into an orchestrator. Below, the run read as a
 // script — the same thing the strip would narrate while it runs.
-import type { Project, Ticket } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
 import { PLAN_MODELS, PLAN_MODEL_KEYS, PLAN_ORCHESTRATORS_MAX, type PlanStep } from '~/utils/runPlan'
 import { STEP_ICON, useRunDraft } from '~/utils/prototypeRunDraft'
 

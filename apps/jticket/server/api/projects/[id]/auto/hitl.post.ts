@@ -1,7 +1,7 @@
 // The human starting the HITL tickets an auto-mode run is waiting on — the
 // Run setup tab's and the strip's Launch buttons. The engine never dispatches
-// a HITL ticket; it waits (humanWait in app/utils/autoLoop.ts), and this is
-// how the human starts them without leaving the run: each gets the hand-off
+// a HITL ticket; it waits on one that holds AFK work (humanWait in
+// app/utils/autoLoop.ts), and this is how the human starts them without leaving the run: each gets the hand-off
 // the run gives its other tickets, in a herdr tab of its own.
 //
 // Body: { tickets?: ["TICK-7", …] } — which of the waited-on tickets; left

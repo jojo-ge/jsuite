@@ -13,7 +13,7 @@
 // Plus the readings the herdr plugin asks for: untracked claude panes, what
 // is waiting on the human (the inbox), and the next pane to jump to.
 // See tests/herdrProjection.test.ts.
-import { isPaused, type LocalPr, type Project, type Ticket } from '../composables/useTracker'
+import { isPaused, type LocalPr, type Project, type Ticket } from './tracker'
 import type { HerdrMirror, MirrorPane } from './herdrMirror'
 import { projectTypeLabel } from './projectType'
 import type { ProjectRun } from './projectRuns'
@@ -39,6 +39,8 @@ export interface LedgerRow {
   tickets: string[]
   projectKey: string
   dispatchedAt: string
+  /** The herdr agent it was started as ('' when none was recorded). */
+  agent?: string
 }
 
 /** jTicket's machine-local record of herdr ids (.data/jticket/herdr.json). */
@@ -108,6 +110,19 @@ export function joinMirror(mirror: HerdrMirror, ledger: Map<string, LedgerRow>, 
   return Object.values(mirror.panes).map((p) => joinPane(mirror.session, p, ledger, links))
 }
 
+/**
+ * The claude session id a ticket's agent runs under, '' when unknown: what its
+ * pane holds now, or, when no mirrored pane has that name (the bridge is down),
+ * the last session dispatched for the ticket under it. A session dispatched for
+ * no ticket (a merge sweep) is asked for with ''.
+ */
+export function agentSession(agent: string, ticketKey: string, panes: JoinedPane[], ledger: Map<string, LedgerRow>): string {
+  const pane = panes.find((p) => p.pane.name === agent)
+  if (pane) return pane.sessionId
+  const rows = [...ledger.values()].filter((r) => r.agent === agent && (r.ticketKey === ticketKey || r.tickets.includes(ticketKey)))
+  return rows.sort((a, b) => b.dispatchedAt.localeCompare(a.dispatchedAt))[0]?.id ?? ''
+}
+
 /** Which project a workspace is: the recorded link, else jTicket's own `project` token on it. */
 export function workspaceProjectKey(session: string, workspaceId: string, mirror: HerdrMirror, links: HerdrLinks): string {
   for (const [key, w] of Object.entries(links.workspaces)) if (w.session === session && w.workspaceId === workspaceId) return key
@@ -158,6 +173,7 @@ const ROLE_WORD: Record<string, string> = {
   'slice-report': 'slice report',
   'outcome-report': 'outcome',
   'runplan-build': 'run plan',
+  'graph-questions': 'questions',
   'ticketplan-build': 'ticket plan',
   'plan-ready': 'ready builds',
   worktree: 'worktree',
@@ -184,6 +200,7 @@ const ROLE_WORKING: Record<string, string> = {
   'slice-report': 'writing the slice report',
   'outcome-report': 'writing the outcome report',
   'runplan-build': 'building the run plan',
+  'graph-questions': 'asking before the graph runs',
   'ticketplan-build': 'drafting the ticket plan',
   'plan-ready': 'readying the builds',
   worktree: 'setting up worktrees',

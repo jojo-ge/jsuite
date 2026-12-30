@@ -1,11 +1,14 @@
 import { backlogHoldsNothing } from '../../../app/utils/backlog'
 import { withFollowUpLabel } from '../../../app/utils/researchTickets'
+import { ticketListProblem } from '../../../app/utils/ticketFields'
 
 export default defineEventHandler(async (event) => {
   const body = await readBody<Partial<Ticket>>(event)
   if (!body?.title?.trim()) {
     throw createError({ statusCode: 400, statusMessage: 'title is required' })
   }
+  const badList = ticketListProblem(body)
+  if (badList) throw createError({ statusCode: 400, statusMessage: badList })
   const store = loadStore()
 
   // Resolve the project ref (id or key) if provided: `projectId`, or its alias

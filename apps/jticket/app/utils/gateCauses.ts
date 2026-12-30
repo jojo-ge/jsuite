@@ -31,7 +31,7 @@ const EXCERPT_CAP = 240
 
 // Strip ANSI colours: runners colour their output in a terminal-like pane.
 // eslint-disable-next-line no-control-regex
-const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g
+export const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g
 
 const clean = (p: string) => p.trim().replace(/^\.\//, '')
 
@@ -48,10 +48,14 @@ export function gateCausesOf(output: string): GateCause[] {
     out.push({ kind, id, file: clean(file), excerpt: line.trim().slice(0, EXCERPT_CAP) })
   }
 
-  // ESLint's stylish format names the file on a line of its own, then its problems under it.
+  // ESLint's stylish format names the file on a line of its own, then its problems under it, up to a blank line.
   let eslintFile = ''
   for (const line of text.split('\n')) {
     let m: RegExpExecArray | null
+    if (!line.trim()) {
+      eslintFile = ''
+      continue
+    }
 
     // ── Lint ──
     // ESLint stylish: a file header, then "  12:5  error  message  rule-id".

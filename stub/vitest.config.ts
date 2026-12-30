@@ -1,39 +1,14 @@
-import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineVitestProject } from '@nuxt/test-utils/config'
 import { defineConfig } from 'vitest/config'
+import { TEST_TIMEOUT_MS, unitProject } from './vitest.unit.config.ts'
 
-const rootDir = path.dirname(fileURLToPath(import.meta.url))
-
-// The time limit of one test in the `nuxt` project. The limit is there to stop
-// a hung test. vitest's default, 5 s, also stopped tests that were only slow:
-// a sweep runs suites side by side, and a test there runs at half its speed.
-// Beside the runs of other sessions, tests that take 0.5 s took more than 5 s.
-const TEST_TIMEOUT_MS = 20_000
-
-// The projects of the app's suites: `bin/test-unit` runs `unit`, `bin/test-be`
-// runs `server`.
+// The projects of the app's suites: `bin/test-be` runs `server` and `bin/test-fe`
+// runs `nuxt` from here. `bin/test-unit` runs `unit` from its own file.
 export default defineConfig({
   test: {
     projects: [
-      {
-        // Plain node — no Nuxt, so nothing teaches Vite the repo's path aliases.
-        // Mirror Nuxt's own mapping (`~~`/`@@` → rootDir, `~`/`@` → srcDir) so a
-        // unit spec can import by alias like every other layer does.
-        resolve: {
-          alias: {
-            '~~': rootDir,
-            '@@': rootDir,
-            '~': path.join(rootDir, 'app'),
-            '@': path.join(rootDir, 'app'),
-          },
-        },
-        test: {
-          name: 'unit',
-          include: ['test/unit/*.{test,spec}.ts', 'bin/**/__tests__/*.{test,spec}.ts'],
-          environment: 'node',
-        },
-      },
+      unitProject,
       await defineVitestProject({
         test: {
           name: 'nuxt',

@@ -6,6 +6,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { coerceTipVerify, newAutoLoop, type AutoLoop } from '../app/utils/autoLoop'
 import { sweepFlakeRule } from '../app/utils/gateIssues'
+import { resolveMergePrompt } from '../app/utils/prompts'
 import { journalEvents } from '../app/utils/runJournal'
 import type { Project, Store } from '../server/utils/store'
 
@@ -53,8 +54,17 @@ describe('the tip check', () => {
       expect(text).toContain('The sweep fixes nothing itself')
       expect(text).toContain('a green tip with flakes is still green')
       expect(text).not.toContain('load flake')
+      // How to wait for it: no poll loop (RF-39).
+      expect(text).toContain('To wait for it, start it in the background and end your turn: its task notification wakes you when it finishes. Arm no Monitor, and run no sleep or placeholder command to wait.')
       expect(text).not.toContain('\n')
     }
+  })
+
+  it('says how to wait after an override of the merge prompt too', () => {
+    const { project } = world(sweeping())
+    const sweep = resolveMergePrompt(project, ['PR-1'], {}, { prompts: { merge: 'Land {prs} our own way.' } } as never)
+    expect(sweep).toMatch(/^Land PR-1 our own way\./)
+    expect(`${sweep} ${mod.mergeReportInstruction(project.key)}`).toContain('Arm no Monitor')
   })
 
   it("names the codebase's known flakes when it has some", () => {

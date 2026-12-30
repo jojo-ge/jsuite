@@ -15,8 +15,12 @@ import type { Finding } from '../app/utils/reviewTypes'
 import { attributeFindings, blamedCommit } from '../server/utils/findingAttribution'
 import { codebaseSetupId, harnessId, readGitHarnessState, stableJson } from '../server/utils/harnessVersion'
 import { journalStoreSave, readJournal, resetJournalState, type JournalProject } from '../server/utils/runJournal'
-import { loadSessions, recordSession, sessionRow } from '../server/utils/sessions'
+import { loadSessions, recordSession, saveSessions, sessionRow } from '../server/utils/sessions'
 import { loadStore, saveStore } from '../server/utils/store'
+import { matchLockRuns, wastedRuns } from '../app/utils/gateFigures'
+import { backfillSessions } from '../server/utils/analyticsBackfill'
+import { gateRunsFor } from '../server/utils/gateFigures'
+import { cleanRequiredCommands } from '../server/utils/verificationRules'
 import { buildRunSnapshot, captureHarness, freezeSession, readRunSnapshot, readSessionDigest, runPauses, QUIET_MS } from '../server/utils/harnessCapture'
 
 const AT = '2026-11-08T10:00:00.000Z'
@@ -187,6 +191,80 @@ describe('capture', () => {
     expect(await freezeSession(store(), row, now)).toBe('frozen')
   })
 
+  const tntRepo = (over: Record<string, unknown> = {}) => ({ path: '/tnt', verificationRules: [], ...over }) as any
+  const tntSession = (id: string) =>
+    new TranscriptBuilder(id, '/tnt')
+      .prompt(later(1), '/jimplement TICK-1 in a worktree')
+      .assistant(later(2), { tools: [{ id: 'u', name: 'Bash', input: { command: 'cd /tnt/.worktrees/a && ./tnt test-unit 2>&1 | tail -5' } }] })
+      .result(later(3), 'u', ' Test Files  90 passed (90)\n      Tests  900 passed (900)')
+      .assistant(later(4), { tools: [{ id: 'b', name: 'Bash', input: { command: './tnt test-be' } }] })
+      .result(later(9), 'b', ' Test Files  400 passed (400)\n      Tests  4000 passed (4000)')
+
+  it("Gate health leaves a whole suite the codebase requires out of an auto run's wasted runs", async () => {
+    tntSession('req-1').write(join(dir, '-elsewhere'))
+    const row = sessionRow({ id: 'req-1', role: 'implement', ticketKey: 'TICK-1', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/tnt', cwd: '/tnt', loop: 1, dispatchedAt: later(1) })
+    const wasted = async (repo: any) => wastedRuns((await gateRunsFor({ repos: [repo] }, '/tnt', later(0), later(60), [row])).runs).map((w) => [w.run.command, w.reason])
+    expect(await wasted(tntRepo())).toEqual([['./tnt test-unit 2>&1', 'whole-in-auto'], ['./tnt test-be', 'whole-in-auto']])
+    // However it is written there; the whole suite nobody asked for still counts.
+    expect(await wasted(tntRepo({ requiredInAuto: ['bin/test-unit.ts'] }))).toEqual([['./tnt test-be', 'whole-in-auto']])
+  })
+
+  it('Gate health reads a line of several gates as a run of each, under an id of its own', async () => {
+    new TranscriptBuilder('several-1', '/tnt')
+      .prompt(later(1), '/jimplement TICK-1 in a worktree')
+      .assistant(later(2), { tools: [{ id: 'g', name: 'Bash', input: { command: './tnt test-unit > a.log 2>&1; ./tnt check --scoped > b.log 2>&1' } }] })
+      .result(later(4), 'g', '')
+      .write(join(dir, '-elsewhere'))
+    const row = sessionRow({ id: 'several-1', role: 'implement', ticketKey: 'TICK-1', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/tnt', cwd: '/tnt', loop: 1, dispatchedAt: later(1) })
+    const { runs } = await gateRunsFor({ repos: [tntRepo()] }, '/tnt', later(0), later(60), [row])
+    expect(runs.map((r) => [r.id, r.gate, r.call?.of, r.passed])).toEqual([['several-1/g#1', 'test', 2, null], ['several-1/g#2', 'guards', 2, true]])
+    // The whole suite in an auto run is seen, though a check follows it.
+    expect(wastedRuns(runs).map((w) => [w.run.gate, w.reason])).toEqual([['test', 'whole-in-auto']])
+  })
+
+  it('Gate health joins a gate a wait loop polled to its own lock run, not to one from before its call', async () => {
+    new TranscriptBuilder('several-2', '/tnt')
+      .prompt(later(1), '/jimplement TICK-1 in a worktree')
+      .assistant(later(20), { tools: [{ id: 'g', name: 'Bash', input: { command: './tnt test-unit > a.log 2>&1 & ./tnt check > b.log 2>&1 &' } }] })
+      .result(later(20.02), 'g', '')
+      .assistant(later(20.1), { tools: [{ id: 'w', name: 'Bash', input: { command: 'until grep -q exit b.log; do sleep 5; done' } }] })
+      .result(later(30.1), 'w', '')
+      .write(join(dir, '-elsewhere'))
+    const row = sessionRow({ id: 'several-2', role: 'implement', ticketKey: 'TICK-1', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/tnt', cwd: '/tnt', loop: 1, dispatchedAt: later(1) })
+    const { runs } = await gateRunsFor({ repos: [tntRepo()] }, '/tnt', later(0), later(60), [row])
+    const lock = (pid: number, from: number, to: number) => ({ lock: 'verify', lockName: 'Verification', pid, command: 'check', dir: '/tnt', project: '', ticket: '', queuedAt: later(from), acquiredAt: later(from), endedAt: later(to), waitMs: 0, heldMs: (to - from) * 60_000 })
+    const [earlier, own] = [lock(1, 11, 14), lock(2, 20.02, 30)]
+    expect([...matchLockRuns(runs, [earlier, own])]).toEqual([['several-2/g#2', own]])
+    expect(matchLockRuns(runs, [earlier]).size).toBe(0)
+  })
+
+  it('keeps the required commands that run something, once each', () => {
+    expect(cleanRequiredCommands([' ./tnt test-unit ', 'bin/test-unit.ts', 'pnpm test', 'git status', '', 7])).toEqual(['./tnt test-unit', 'pnpm test'])
+    expect(cleanRequiredCommands('./tnt test-unit')).toEqual([])
+  })
+
+  it('a backfill measures the stored sessions again with the rules of the day', async () => {
+    const path = tntSession('again-1').write(join(dir, '-tnt'))
+    utimesSync(path, new Date(AT), new Date(AT))
+    const before = loadSessions()
+    const row = (id: string, projectId: string) => sessionRow({ id, role: 'implement', ticketKey: 'TICK-1', projectId, projectKey: 'PROJ-7', repo: '/tnt', cwd: '/tnt', dispatchedAt: later(1) })
+    saveSessions([row('again-1', 'cp1'), row('again-gone', 'cp1'), row('again-1', 'elsewhere')])
+    const st = (repo: any) => ({ ...store(), repos: [repo], projects: [{ id: 'cp1', key: 'PROJ-7', repo: '/tnt' } as any] })
+    const categories = () => readSessionDigest('again-1')!.report.session.verification.runs.map((r) => r.category)
+    try {
+      await freezeSession(st(tntRepo()), row('again-1', 'cp1'))
+      expect(categories()).toEqual(['test', 'test'])
+      // A rule added since: the capture pass sees an unchanged transcript, the backfill reads it again.
+      const ruled = st(tntRepo({ verificationRules: [{ id: 'unit', category: 'guards', pattern: 'tnt test-unit' }] }))
+      expect(await freezeSession(ruled, row('again-1', 'cp1'))).toBe('fresh')
+      const r = await backfillSessions(ruled, { projectIds: new Set(['cp1']) })
+      expect(r.digests).toEqual({ refrozen: 1, live: 0, missing: 1 })
+      expect(categories()).toEqual(['guards', 'test'])
+    } finally {
+      saveSessions(before)
+    }
+  })
+
   it('reads pauses off the events, open ones included', () => {
     const line = (kind: any, at: string, data: any = {}, detail = '') => ({ kind, at, data, detail }) as any
     expect(runPauses([line('paused', later(5), { reason: 'merge-incomplete' }, 'PR-3'), line('resumed', later(35), { ms: 1_800_000 }), line('paused', later(50), { reason: 'phase-stalled' }, 'silent')])).toEqual([
@@ -239,6 +317,17 @@ describe('capture', () => {
     expect(await roles([line('loop-finished', { tickets: ['TICK-1'], fixTickets: [], strays: ['TICK-3'] })])).toMatchObject({ 'TICK-1': 'implement', 'TICK-3': 'stray' })
     // Recorded before strays were kept apart: in fixTickets, named by strays-picked-up.
     expect(await roles([line('strays-picked-up', { tickets: ['TICK-3'] }), line('loop-finished', { tickets: ['TICK-1'], fixTickets: ['TICK-3', 'TICK-4'] })])).toMatchObject({ 'TICK-3': 'stray', 'TICK-4': 'fix' })
+  })
+
+  // TICK-2058: a ticket a step took in — it blocked one of the step's — is no ticket of the plan's own.
+  it('gives a ticket a step took in a role of its own, though the step\'s record lists it among its tickets', async () => {
+    const line = (kind: any, data: any) => ({ kind, at: later(5), data, detail: '', projectId: 'cp1' }) as any
+    const run = (events: any[]) => ({ runId: 'r', projectId: 'cp1', projectKey: 'PROJ-7', repo: '/repo', kind: 'plan', startedAt: AT, endedAt: later(60), endReason: 'complete', events }) as any
+    const roles = async (events: any[]) => Object.fromEntries((await buildRunSnapshot(store(), run(events), [], Date.parse(later(200)))).tickets.map((t) => [t.key, t.role]))
+    const finished = line('step-finished', { tickets: ['TICK-1', 'TICK-3'], fixTickets: [], takenIn: ['TICK-3'] })
+    expect(await roles([line('tickets-taken-in', { tickets: ['TICK-3'], blocks: { 'TICK-3': ['TICK-1'] } }), finished])).toMatchObject({ 'TICK-1': 'implement', 'TICK-3': 'taken-in' })
+    // Without the event the step's record alone reads it as the step's own.
+    expect(await roles([finished])).toMatchObject({ 'TICK-1': 'implement', 'TICK-3': 'implement' })
   })
 
   it('captureHarness snapshots ended, settled runs and leaves a complete one alone', async () => {

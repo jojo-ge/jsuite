@@ -33,7 +33,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/promote` | Promote a **backlog item** `{mode: 'research'\|'plan'\|'standard', title, description, research?: {outcome}}` (the `jpromote` skill): makes a NEW project in its codebase and marks the item done with `promotedTo`, its own words kept → 201 `{project, item}`. Starts nothing. 400 without a mode, title or description; 409 for a project that isn't a backlog item, or one promoted already |
 | GET / POST / PATCH / DELETE | `/api/repos` | Known repos = **codebases** (POST remembers a path after probing it; PATCH `?path=` `{prompts}` sets the codebase's prompt overrides; DELETE `?path=` forgets it and its settings) |
 | GET / PUT / DELETE | `/api/repos/worktree?repo=` | The codebase's **worktree guide** — how it creates, sets up, runs and tears down worktrees. Read it before making any worktree |
-| GET / POST / DELETE | `/api/projects/:id/worktree` | The integration branch's **worktree link** (status re-checked against git; POST `{path, notes, author}` records it) |
+| GET / POST / DELETE | `/api/projects/:id/worktree` | The integration branch's **worktree link** (status re-checked against git; POST `{path, notes, author}` records it, `{blocked, slot}` reports why it can't be connected) |
 | GET | `/api/repos/probe?path=` | Is this path a usable git clone? (answers, never errors) |
 | GET / POST | `/api/tickets` | List / create tickets |
 | GET / PATCH / DELETE | `/api/tickets/:id` | One ticket (id or key) |
@@ -55,7 +55,7 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | GET | `/api/projects/:id/diff/file` | One file at a commit, highlighted (`?oid=<headOid>&path=`) → `{ lines }` |
 | GET / POST / DELETE | `/api/projects/:id/diff/tour` | A target's guided tour (same target params; POST body = the target) — read `{ key, tour, createdAt, headOid, job, failure }`, Build tour (one Opus `/jdiff-tour` session, no focus), cancel |
 | POST | `/api/projects/:id/diff/tour/artifact` · `…/complete` | The `/jdiff-tour` session hands back `{ ...target, artifact: { overview, stops } }`, then signs off `{ ...target, failures? }` |
-| POST | `/api/projects/:id/integration-pr` | Push + open (or find) the GitHub roll-up PR, integration branch → its base, via `gh` (the only remote write) |
+| POST | `/api/projects/:id/integration-pr` | Push + open (or find) the GitHub roll-up PR, integration branch → its base, via `gh` (the only remote write); its description's **Still to walk** section — the build's open HITL tickets — is written again on every call |
 | POST | `/api/projects/:id/auto` | The jButton: `{enabled, once?, tickets?, plan?, continue?, stopRequested?, retry?}` — auto mode / run plan on or off |
 | GET | `/api/projects/:id/auto/queue?orchestrator=n` | An orchestrated loop's phase as the orchestrator sees it (409 unless orchestrated) |
 | POST | `/api/projects/:id/auto/claim` | Orchestrator claims `{ticket, orchestrator?}` for a subagent; refused past the budget |
@@ -69,9 +69,9 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | POST | `/api/projects/:id/outcome/report` | The outcome session's report `{session?, summary?, documents?: [DOC-n], projects?: [PROJ-n]}` — appended to `project.researchOutcomes.records`. Only when `session` (the id the outcome prompt hands over) is the running mark's: mark off, and a plan or build project it made since it started joins the research's graph directly after it (research in no graph has one made around it)  → `linked`; any other report (a cancelled session, none out) is kept but leaves the mark alone and links nothing (`wasRunning: false`); 400 for an unknown ref, 409 when a project the live session made has auto mode on, its integration branch cut, or a ticket in progress or picked up |
 | POST | `/api/projects/:id/outcome/amend` | `{ticket, comment, description?, acceptanceCriteria?}` — amend one of the outcome's `sources` from the findings: a comment linking the copy's findings document, description / criteria replaced only when sent; status, labels and blockers untouched. 400 for a ticket none of its questions was copied from, 409 for a finished one or one on a build marked done |
 | DELETE | `/api/projects/:id/outcome` | Cancel the outcome session: mark off, pane closed; reports stay → `{cancelled}` |
-| POST | `/api/projects/:id/auto/slice-report` | `/jslice-report` reports its slice doc back to the engine (a doc with no project is linked to this one; another project's is a 400) |
-| POST | `/api/projects/:id/auto/merge-report` | The merge sweep reports what landed / couldn't, and its one run of the codebase's full gate on the merged tip: `{unmerged: [{pr, reason}], verify: {status: green\|red\|skipped, summary, tickets}}` |
-| POST | `/api/projects/:id/auto/outcome-report` | The outcome-report session reports its doc back; auto then turns off |
+| POST | `/api/projects/:id/auto/slice-report` | `/jslice-report` reports its slice doc back to the engine (`{doc, job?}`; a doc with no project is linked to this one; another project's is a 400; a replaced session's `job` is a 409) |
+| POST | `/api/projects/:id/auto/merge-report` | The merge sweep reports what landed / couldn't, and its check of the merged tip (light, only the failed suites, or the codebase's full gate — as its hand-off says): `{unmerged: [{pr, reason}], verify: {status: green\|red\|skipped, summary, tickets}}` |
+| POST | `/api/projects/:id/auto/outcome-report` | The outcome-report session reports its doc back (`{doc, job?}`; a replaced session's `job` is a 409); auto then turns off |
 | PUT | `/api/projects/:id/run-plan` | Save the Run setup tab's plan `{steps}` (409 while it runs) |
 | POST / DELETE | `/api/projects/:id/run-plan/build` | Dispatch / cancel the Fable `/jrunplan` session that writes the plan |
 | POST | `/api/projects/:id/run-plan/built` | `/jrunplan` reports the plan written `{summary?}` → `{plan, problems}` |
@@ -84,30 +84,32 @@ every example here is a `jt` call (`jt get|post|patch|put|delete PATH [JSON|@fil
 | GET / POST | `/api/graphs` | Stored graphs of research, plan and build nodes — a save adding a review or plan-review node is a 400; an older graph's still load (`?repo=`) / create one `{title, repo, description?, nodes?, edges?}` |
 | GET / PATCH / PUT / DELETE | `/api/graphs/:id` | One graph — `:id` is its id, `G-n`, or a member project's key. PATCH `{title?, description?}`; PUT the whole shape `{nodes, edges}` → `{graph, problems}`; DELETE leaves its projects alone |
 | POST | `/api/graphs/:id/nodes` | Add a node: `{projectId}` or a proposed `{mode, title, note?}`, plus `after?: [nodeId]`, `stackOn?` and `cut?: {reason, why?}` — why it is a build of its own, kept on its `after` edges (`reason`: `depends`, `improvement`, `verify`, `risk`; anything else is a 400). Edges are `{from, to, reason, why}`; a PUT edge sent without `reason`/`why` keeps the ones it has |
-| GET | `/api/graphs/:id/run` | The graph's run: `{on, run, nodes, summary, plannedStops, blocked, slotVar}` — each build's `state` (`shipped`, `running`, `starting`, `waiting`, `stopped`, `held`, `unshipped`, `skipped`), `why`, and `action` (`continue`, `retry` or null) |
-| POST | `/api/graphs/:id/run` | Drive it, one of: `{}` or `{planner: 'runplan' \| 'loop'}` starts (each build when the one before it has shipped; 409 with why), `{stop: true}`, `{continue: nodeId}` past a stop (a `verify` or `risk` cut, an upstream that ended without a push or left non-advisory tickets open), `{retry: nodeId}` on a hold, `{mergeDown: nodeId}` (every build below takes it in, is gated in full, pushed once green). Any other field is a 400 |
+| GET | `/api/graphs/:id/run` | The graph's run: `{on, run, nodes, summary, plannedStops, blocked, slotVar}` — each build's `state` (`shipped`, `running`, `starting`, `waiting`, `stopped`, `held`, `unshipped`, `queued`), `why`, and `action` (`continue`, `retry` or null); `/api/graphs/:id/slots` lists the slots its run can use |
+| POST | `/api/graphs/:id/run` | Drive it, one of: `{}` or `{planner: 'runplan' \| 'loop'}` starts (each build when the one before it has shipped; 409 with why), `{stop: true}`, `{continue: nodeId}` past a stop (a `verify` or `risk` cut, an upstream that ended without a push, left an AFK ticket open, or left a HITL ticket open that a later build's AFK ticket is blocked by), `{retry: nodeId}` on a hold, `{mergeDown: nodeId}` (every build below takes it in, is gated in full, pushed once green). Any other field is a 400 |
+| GET / POST | `/api/graphs/:id/questions` | The questions a graph's run asks before its first build: `{graph, open, tickets}`, the open HITL tickets of every build it will still start / its session's report `{answered, skipped, handsOn, summary?}` (ticket keys), on which the first build starts |
 | GET | `/api/graph-runs` | The graphs whose run is on or merging down (`?repo=`) |
 | GET / POST | `/api/projects/:id/register` | The decision register of the project's codebase — what the operator decided about risk, scoping and stops: `{entries, markdown}` / record one `{kind?: risk \| scoping \| gate \| other, statement, why?, source?}` (source defaults to the project; the same words again answer `existing: true`). Read it before asking about risk; record only what the operator decided |
 | GET / POST / PATCH / DELETE | `/api/repos/register?repo=` | The same register by codebase; PATCH and DELETE take `&key=REG-n` |
-| GET | `/api/graphs/:id/nodes/:nodeId/briefing` | What stands before a node — every upstream's state (a research upstream's `project.research`: instruction, findings, outcomes, missing tickets, run/outcome still out) and `flags` (warnings only, never a gate); before a build with no slot variable in a codebase with slots, `slot` — the proposed free/idle slot with why, and the held ones with who holds them; `?stackOn=` previews a base |
-| POST | `/api/graphs/:id/nodes/:nodeId/enter` | **Move on** `{note?, stackOn?, slot?}`: starts nothing — creates a proposed node's project, records the base, sets a build's confirmed `slot` as the codebase's slot variable (`''` = none; never refused for it), keeps the briefing; 409 only for a proposed review or plan-review node an older graph still holds |
+| GET | `/api/graphs/:id/nodes/:nodeId/briefing` | What stands before a node — every upstream's state (a research upstream's `project.research`: instruction, findings, outcomes, missing tickets, run/outcome still out) and `flags` (warnings only, never a gate); before a build with no slot variable in a codebase with slots, `slot` — the one its run would take now with why, and the taken ones with who holds them; `?stackOn=` previews a base |
+| POST | `/api/graphs/:id/nodes/:nodeId/enter` | **Move on** `{note?, stackOn?, slot?}`: starts nothing — creates a proposed node's project, records the base, sets a build's `slot` when one is picked (`''` = its run takes one when it starts; never refused for it), keeps the briefing; 409 only for a proposed review or plan-review node an older graph still holds |
 | GET | `/api/projects/:id/graph` | The graph and node a project sits in, with the projects before and after it (`{graph: null}` when none) |
 | GET | `/api/projects/:id/ticket-plan` | A plan project's ticket plan: its graph, proposed builds with their drafts (each with the decision docs it names, `decisions`), any review nodes an older graph holds after them, the plan's `decisions` (each Figure-out with its decision doc or none yet), problems, and `review` — the plan's review of its spec and ticket plan: `status` (`none`, `running`, `stale` — read an older draft — or `current`), `run`, `warning`, `findings: {open, total}` |
 | POST | `/api/projects/:id/ticket-plan/graph` | Get-or-create the plan's graph → `{graph, planNodeId, created}` |
 | POST / DELETE | `/api/projects/:id/ticket-plan/build` | Dispatch / cancel the Fable `/jplan-to-jtickets` session that drafts the ticket plan |
 | POST | `/api/projects/:id/ticket-plan/built` | That session reports back `{summary?}` |
 | POST | `/api/projects/:id/ticket-plan/approve` | `{nodes?, ready?}` — give each build node with drafts its project and move the drafts in; starts no build. Answers `warning` when the plan's review hasn't run, is still out, or read an older draft — it never refuses for it. Then readies the builds unless `ready: false` (answer's `ready: {started, why, issues}`) |
-| GET / POST / DELETE | `/api/projects/:id/ticket-plan/ready` | The plan's readied builds `?slotVar=&slots=` (each build's branch, base, slot, connect, the ADRs, `issues`; with `slotVar` the slots to offer each build that starts now) / ready again (cut every approved build's integration branch, upstream first, stacked on its upstream, then dispatch the `ticketplan:ready` session) / cancel that session |
-| POST | `/api/projects/:id/ticket-plan/ready/adrs` | `{files: [{doc, path, content}]}` — one ADR per decision doc, each linking back to it; committed onto every build that starts now and each pushed (each build's commit and push recorded; a decision already committed by an earlier round keeps that ADR's path and content, named in `reused`; any other clash on a branch is a 409 and commits nothing) |
-| POST | `/api/projects/:id/ticket-plan/ready/slot` | `{project, slotVar, value, why?}` — set a starting build's slot variable and connect its worktree (`value: ""` = no slot yet, why recorded) |
+| GET / POST / DELETE | `/api/projects/:id/ticket-plan/ready` | The plan's readied builds → `{plan, ready, decisions, adrBuilds, sources, issues}` (each build's branch, base, slot, connect and ADRs; `sources` = the build tickets to amend) / ready again (cut every approved build's integration branch, upstream first, stacked on its upstream, then dispatch the `ticketplan:ready` session) / cancel that session |
+| POST | `/api/projects/:id/ticket-plan/ready/adrs` | `{files: [{doc, path, content}], register?: {path, content}}` — one ADR per decision doc, each linking back to it, and optionally the codebase's ADR index, whole, with their rows added (same commit; one that loses a line a branch holds is a 409); committed onto every build that starts now and each pushed (each build's commit and push recorded; a decision already committed by an earlier round keeps that ADR's path and content, named in `reused`; any other clash on a branch is a 409 and commits nothing) |
+| POST | `/api/projects/:id/ticket-plan/ready/slot` | `{project, slotVar, value, why?}` — set a starting build's slot variable and connect its worktree; `slotVar` is the one the worktree guide names, `value` one of the codebase's slots (never its main checkout; 400 otherwise, 409 when it has no slots) (`value: ""` = no slot yet, why recorded) |
 | POST | `/api/projects/:id/ticket-plan/ready/amend` | `{ticket, comment, description?, acceptanceCriteria?}` — amend a build ticket still open that the plan was copied up from (one of the GET's `sources`) with the decision that covers it: the comment gets a link to the decision doc; description and criteria replace the whole, sent only where the decision changes the work. Never status, labels or blockers. 400 not a listed source, 409 finished |
 | POST | `/api/projects/:id/ticket-plan/ready/report` | The readying session reports back `{summary?}` |
 | POST / DELETE | `/api/projects/:id/done` | Mark done `{retro?}` — stamps `project.doneAt` and launches the retro (one `/retro` session over the project's sessions) unless `retro: false` / reopen |
 | POST / DELETE | `/api/projects/:id/retro` | Run (or rerun) the retro / cancel it |
-| POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?, fingerprint?, matches?}]}` — each finding matched into the codebase's retro backlog (a repeat adds a sighting) |
-| GET | `/api/retros?repo=\|project=` | The codebase's retro backlog — open findings (`&all=1`, `&status=`), most-seen first, each with `status`, `projects`, `ticketNow` |
-| POST | `/api/retros/:id/ticket` | File as ticket `{project, agency?}` — a `retro:finding` task; finishing it marks the finding fixed |
-| PATCH | `/api/retros/:id` | `{dismissed: bool}` — dismiss or restore |
+| POST | `/api/projects/:id/retro/findings` | The retro reports back `{summary?, findings: [{category, severity, title, detail?, evidence?, suggestion?, owner?, fingerprint?, matches?, session?}]}` — each finding matched into the retro backlog of its `owner`, the codebase that must make the fix (path or slug; default the project's own; a remembered repo or one a project points at, else 400); a repeat adds a sighting, and a fixed finding opens again only when `session` names a ledgered session that started after its ticket finished |
+| GET | `/api/retros?repo=\|project=\|ticket=\|findings=` | `ticket=`: the findings a ticket lists, every status; `findings=RF-n,…`: those named; `repo=`: the findings that codebase must fix, plus `reportedForOthers`, what its own retros reported that another codebase owns; `project=`: every codebase's, plus `codebases`, the owners its retro can name — open findings, with `project=` the fixed ones too (`&all=1`, `&status=`), most-seen first. Each is a short row (`key`, `owner`, `status`, `category`, `fingerprint`, `title`, `projects`, `ticketNow` with `finishedAt`); `&full=1` answers it whole, with `detail`, `suggestion`, `sightings` and `cameBack`, each time a fixed one was seen again on code that had the fix |
+| POST | `/api/retros/:id/ticket` | File as ticket `{project, agency?}` — a `retro:finding` task with the finding in its `retroFindings`; finishing it marks the finding fixed. One that came back can be filed again |
+| POST | `/api/retros/ticket` | File several findings as ONE ticket `{findings: ["RF-n", …], project, agency?}` — a section and an acceptance criterion each, all in its `retroFindings`. 400 for an unknown finding, different owners, or a project of another codebase than theirs; 409 naming each that is filed or fixed; refused, no ticket is made |
+| PATCH | `/api/retros/:id` | `{dismissed: bool}` — dismiss or restore (409 while filed); or `{owner}` — the codebase that must fix it (path or slug; a remembered repo or one a project points at, else 400), 409 while its ticket is open or when that codebase has the same finding unfixed |
 | GET | `/api/gate-health?repo=\|project=` | **Gate health** — the codebase's gate issues (`GI-n`), unsolved first (`&all=1`, `&status=open\|filed\|fixed\|dismissed`, `&counts=1`), with `counts.unsolved`, `lastPass`, `thresholds`; and the figures unless `&figures=0` (`&days=7\|14\|30`) |
 | GET | `/api/gate-health/figures?repo=&days=` | The figures alone: a row per gate and the last 50 gate runs |
 | POST | `/api/gate-health/issues` | Report a flake `{ticket\|project\|repo, file, test?, reruns?, gate?, kind?: flake\|timeout\|infra, suite?, error?, command?, scope?}` → `{issue, sighting, existed}` — `jt flake TICK-n file=… test="…" reruns=n` |
@@ -357,7 +359,8 @@ POST /api/tickets
   "plannedFor": null,                   // ticket-plan drafts only: a build node id in the plan's graph
   "followUpOf": null,                   // research follow-ups only: the research ticket (id or KEY) it came from
   "findingsDoc": null,                  // PATCH only, research tickets: the findings doc (DOC-n) on its project
-  "decisionDoc": null }                 // PATCH only, a plan's Figure-out tickets: the decision doc (DOC-n) on the plan
+  "decisionDoc": null,                  // PATCH only, a plan's Figure-out tickets: the decision doc (DOC-n) on the plan
+  "retroFindings": [] }                 // PATCH only: the retro findings (RF-n) this ticket fixes
 ```
 
 `PATCH /api/tickets/:id` — same fields, all optional.
@@ -398,6 +401,17 @@ recording it and `status: "done"` in one PATCH is fine. A ticket labelled
 `plan:out-of-scope`, a ticket-plan draft and a supporting ticket (research, task) are exempt.
 The `/jplan` skill does this.
 
+**Retro findings a ticket fixes.** `PATCH {retroFindings: ["RF-1", "RF-16"]}` links retro
+findings to any ticket that exists (`jt set TICK-7 retroFindings=RF-1,RF-16`), and all of
+them read `fixed` once the ticket is `done` or `merged`. It replaces the whole list — read
+it first to add one, `[]` removes every link — and a key that names no finding is a 400
+naming it, with nothing changed. A finding is in the list of one ticket at a time: linking
+it to a second takes it off the first. A ticket that is deleted or has no project holds no
+finding, so its findings read `open` again. Only the field links: an `RF-n` in a ticket's
+text does nothing. **A session that merges one ticket into another moves the links**: PATCH
+the ticket that stays with its own list plus the other's, before the other loses its project
+or is closed.
+
 **Type vs tags.** `type` is what kind of work the ticket is:
 
 | `type` | For |
@@ -423,8 +437,10 @@ is still accepted and folded into this shape; don't send it.
   upload with [`POST /api/attachments`](#attachments) and embed the returned `markdown`
   (`![name](/attachments/<name>)`). The UI's paste / drop / **Attach image** does the same.
 
-- Array fields (`acceptanceCriteria`, `labels`, `blockedBy`) are **replaced wholesale**.
-  Read-modify-write to append.
+- Array fields (`acceptanceCriteria`, `labels`, `blockedBy`) are **replaced wholesale**;
+  one sent as anything but an array is a 400 naming it, on POST too.
+  Read-modify-write to append. `retroFindings` is the same on PATCH; POST and import ignore it,
+  so link a new ticket's findings with a PATCH after it exists.
 - `assignee: ""` unassigns. `resolution: ""` clears.
 - `projectId: null` detaches (→ no project). A self-blocking edge is dropped.
 - Labels are trimmed, emptied-out, and de-duplicated on the way in. A PATCHed `labels`
@@ -523,7 +539,23 @@ jt get /api/projects/PROJ-2/worktree
 # with the integration branch checked out:
 jt post /api/projects/PROJ-2/worktree \
   '{ "path": "/Users/you/code/checkout-worktrees/proj-2", "notes": "pnpm dev --port 3102", "author": "claude" }'
+# → { "state": "linked", "link": {…}, "slot": null }
+# "slot" is { slotVar, was, value, note } when the path is in another slot than the
+# project's slot variable said: jTicket has set the variable to that slot.
+
+# It can't be connected — say why, in one sentence, instead of a path. "slot" is the
+# slot variable's value you were sent to. 400 when "blocked" is empty.
+jt post /api/projects/PROJ-2/worktree '{ "blocked": "a merge is half done in it", "slot": "2" }'
+# → { "state": "blocked", "blocked": "…", "report": "refused" | "late" | "none", "note": "…" }
+# refused: a run was waiting for that slot. Set by hand, the run stays paused and its
+#          pause gives your reason; chosen by jTicket, the run takes another slot.
+# late:    the run has moved on from that slot; nothing changed.
+# none:    no run of the project is waiting for its slot; nothing changed, and the operator is told.
 ```
+
+After a report on a slot set by hand the run still starts by itself once that slot holds
+the branch, and **Start anyway** starts it at once. No second connect session is started
+for a slot that was reported.
 
 jTicket squash-merges local PRs into the integration branch and resets a checked-out
 integration worktree to each merge — it refuses while that worktree is dirty, so keep
@@ -636,6 +668,8 @@ that resolves references by **title**, which is what makes it usable before any 
 
 - Every project entry names its `mode`, as `POST /api/projects` does: one with no mode
   or an unknown one refuses the whole import (400) and creates nothing.
+- So does a ticket whose `acceptanceCriteria`, `labels` or `blockedBy` is not an array:
+  the 400 names the ticket and the field.
 - Both arrays are optional. Order within the call does not matter: projects are
   created, then tickets, then `blockedBy` edges are wired in a second pass — so a
   ticket may block-reference one declared later in the same array.

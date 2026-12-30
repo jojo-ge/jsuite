@@ -1,5 +1,5 @@
 import { SEVERITIES, type Severity } from '../../../../app/utils/reviewTypes'
-import { architectureFindingKind, cleanSlots, filedUndecided, mergeUndecided, parseUndecided, undecidedSummary } from '../../../../app/utils/reviewFindings'
+import { architectureFindingKind, cleanOtherFiles, cleanSlots, filedUndecided, mergeUndecided, parseOperatorQuestion, parseUndecided, undecidedSummary } from '../../../../app/utils/reviewFindings'
 import type { ConsensusFinding } from '../../../utils/reviewTickets'
 
 /** A ticket key as people write it (TICK-n, or a shared project's prefix). */
@@ -11,21 +11,29 @@ const TICKET_KEY = /^[A-Za-z][A-Za-z0-9]*-\d+$/
  * considered?: number, kept?: number } — at least one of the two lists.
  *
  * `findings` are the agreed, in-scope findings of a regular pass, each
- * { title, severity, category, file?, line?, description,
- * acceptanceCriteria?, ticketKey? }: the SERVER files them on
+ * { title, severity, category, file?, line?, otherFiles?, description,
+ * acceptanceCriteria?, ticketKey?, kind?, question? }: the SERVER files them on
  * `consensus.projectKey` (fileConsensusTickets) — a finding matching an open
  * `review:finding` ticket on the project updates that ticket (noting this
  * review) instead of filing a duplicate; `ticketKey` is the session's own
- * match, for the ones only a reader can tell are the same.
+ * match, for the ones only a reader can tell are the same. `otherFiles` are
+ * the files its fix changes besides `file`: two fix tickets that share any
+ * path run one after another. With no criteria sent, the category picks one
+ * (findingAcceptance).
+ *
+ * A finding that only the operator can decide is sent with `kind: 'question'`
+ * and `question: { ask, answers: [{ answer, changes }, …] }` (two answers or
+ * more): filed as a HITL `review:question` decision, which nothing dispatches.
  *
  * An architecture pass sends its findings the same way, each with a `kind`:
- * `mandatory` (its `architecture` findings — AFK `review:architecture` tasks
+ * `mandatory` (its `architecture` findings, and a proven bug — AFK `review:architecture` tasks
  * the loop fixes before the regular reviewers run) or `advisory` (its
  * `technical` ones — HITL `review:advisory` tasks, the human's); without one,
  * the category decides (`architecture` → mandatory, anything else advisory).
  * Each is matched against the project's open tickets of its own kind the
  * same way. Advisory tickets are filed but are not the loop's: they stay out
- * of the review's ticket keys. A regular pass's findings carry no kind.
+ * of the review's ticket keys. A regular pass's findings carry no kind but
+ * `question`.
  *
  * A finding that lost the vote and that a prover proved comes in `findings`
  * too, with `proof` (the prover's evidence, one line) and `reviewers` (the
@@ -107,7 +115,7 @@ export default defineEventHandler(async (event) => {
  * The hand-back's findings, validated wholesale — null when none were sent.
  * Ids are reassigned f1…fn in the order sent. An architecture pass's each
  * get a kind (sent, else read off the category — architectureFindingKind); a
- * regular pass's may carry none. `slots` is the review's reviewer count, for
+ * regular pass's may carry none but `question`. `slots` is the review's reviewer count, for
  * the `reviewers` of a proved finding.
  */
 function parseFindings(raw: unknown, architecture: boolean, slots: number): ConsensusFinding[] | null {
@@ -133,21 +141,30 @@ function parseFindings(raw: unknown, architecture: boolean, slots: number): Cons
     if (architecture && !kind) {
       throw createError({ statusCode: 400, message: `finding "${title}" has kind "${String(f?.kind)}" — an architecture pass's findings are mandatory or advisory` })
     }
-    if (!architecture && f?.kind !== undefined && f?.kind !== null && f?.kind !== '') {
-      throw createError({ statusCode: 400, message: `finding "${title}" has a kind — only an architecture pass's findings are mandatory or advisory` })
+    const asks = !architecture && f?.kind === 'question'
+    if (!architecture && !asks && f?.kind !== undefined && f?.kind !== null && f?.kind !== '') {
+      throw createError({ statusCode: 400, message: `finding "${title}" has kind "${String(f.kind)}" — a regular pass's findings carry none but "question"; only an architecture pass's are mandatory or advisory` })
     }
+    const question = asks ? parseOperatorQuestion(f?.question) : null
+    if (asks && !question) {
+      throw createError({ statusCode: 400, message: `finding "${title}" is a question for the operator — send question: { ask, answers: [{ answer, changes }, { answer, changes }] }, two answers or more, each with what it changes` })
+    }
+    const file = str(f?.file, 300) || undefined
+    const otherFiles = cleanOtherFiles(f?.otherFiles, file)
     out.push({
       id: `f${out.length + 1}`,
       title,
       severity: SEVERITIES.includes(f?.severity) ? (f.severity as Severity) : 'medium',
       category,
-      file: str(f?.file, 300) || undefined,
+      file,
       line: Number.isInteger(line) && line > 0 ? line : undefined,
+      ...(otherFiles.length ? { otherFiles } : {}),
       description,
       ...(criteria.length ? { acceptanceCriteria: criteria } : {}),
       ...(f?.scope === 'in' || f?.scope === 'out' ? { scope: f.scope } : {}),
       ...(TICKET_KEY.test(ticketKey) ? { ticketKey } : {}),
       ...(architecture && kind ? { kind } : {}),
+      ...(question ? { kind: 'question' as const, question } : {}),
       ...(reviewers.length ? { reviewers } : {}),
       ...(proof ? { proof, verdict: 'confirmed' as const, verification: proof } : {}),
     })

@@ -9,7 +9,6 @@
 // reads 'unknown' (and the fetch carries on into the cache, so asking again
 // shortly gets it) — never a guess.
 import { backlogHoldsNothing } from '../../app/utils/backlog'
-import { realpathSync } from 'node:fs'
 import {
   assembleBriefing,
   branchSharers,
@@ -30,6 +29,7 @@ import {
   OUTCOME_NODE_MODES,
   projectWorkFinished,
   resolveGraph,
+  runPicksSlot,
   graphOfProject,
   upstreamNodes,
   downstreamNodes,
@@ -54,12 +54,15 @@ import { integrationBranchState, type IntegrationBranchState } from './integrati
 import { currentId, findByRef } from './ids'
 import { planFactOf } from './planReview'
 import { readFinalReview, storedFinalReview } from './finalReview'
-import { isDraftTicket } from '../../app/utils/ticketPlan'
+import { isDraftTicket } from '../../app/utils/ticketDraft'
+import { openHitlTickets } from '../../app/utils/stillToWalk'
 import { outcomeFindings, outcomeMissing, researchTicketsOf } from '../../app/utils/researchOutcome'
 import { createResearchProject } from './research'
 import { findKnownRepo, isFinishedStatus, loadStore, newId, nextKey, now, rememberRepo, saveStore, type Project, type Store } from './store'
-import { guideSlotVar, moveOnSlot, type MainCheckout, type MoveOnSlot } from '../../app/utils/fleetSlots'
-import { setSlotVar, slotProjects, type AssignedSlot } from './fleetSlots'
+import { guideSlotVar, moveOnSlot, type MoveOnSlot } from '../../app/utils/fleetSlots'
+import { moveOnRunSlot } from '../../app/utils/graphSlots'
+import { nextGraphSlot, setSlotVar, type AssignedSlot } from './graphLease'
+import { readSlots, repoSlotVar } from './slotReads'
 import { connectChosenSlot, type CutConnectAnswer } from './cutConnect'
 import { expandHome } from './github'
 
@@ -131,7 +134,7 @@ export function graphView(store: Store, graph: Graph, opts: { slices?: Map<strin
       running: inProgress > 0 || !!p?.auto?.enabled || !!p?.researchOutcomes?.running,
       outcomeDoc: p ? (outcomeDocOf(store.docs, p.id)?.key ?? null) : null,
       ...(opts.slices && n.projectId && opts.slices.has(n.projectId) ? { slice: opts.slices.get(n.projectId) } : {}),
-      ...(p?.mode === 'standard' ? { sharedWith: branchSharers(store.projects, p) } : {}),
+      ...(p?.mode === 'standard' ? { sharedWith: branchSharers(store.projects, p), hitlOpen: openHitlTickets(p.mode, mine).map((t) => t.key) } : {}),
       ...(opts.records ? { enteredBriefing } : {}),
     }
   })
@@ -360,7 +363,7 @@ export async function projectFacts(store: Store, graph: Graph, project: Project,
       done: mine.length - open.length,
       open: open.length,
       inProgress: open.filter((t) => t.status === 'in_progress').map((t) => t.key),
-      hitlOpen: open.filter((t) => t.labels.includes('hitl')).map((t) => t.key),
+      hitlOpen: openHitlTickets(project.mode, open).map((t) => t.key),
     },
     auto: !!project.auto?.enabled,
     integrationBranch: project.integrationBranch,
@@ -426,38 +429,26 @@ export function guideOf(store: Store, graph: Graph): string {
 }
 
 /**
- * The slot Move on proposes for a build node (moveOnSlot): read only when the
- * codebase's worktree guide names a slot variable the build hasn't set, so a
- * codebase with no slots never runs its fleet command here. A fleet that
- * can't be read, or hasn't answered in SLOT_WAIT_MS, proposes nothing.
+ * What a briefing says about a build node's slot: the one its run would
+ * take now — while the graph's own run is on, the one that run would give it
+ * (nextGraphSlot, graphLease.ts) — and the slots Move on can keep for it instead (readSlots,
+ * worded by moveOnSlot). Read only when the codebase's worktree guide names a
+ * slot variable the build hasn't set, so a codebase with no slots never runs
+ * its fleet command here. A fleet that can't be read, or hasn't answered in
+ * SLOT_WAIT_MS, says nothing.
  */
 export async function buildSlot(store: Store, graph: Graph, node: GraphNode): Promise<MoveOnSlot | null> {
-  const guide = guideOf(store, graph)
   const project = projectOfNode(store, node) ?? null
-  const slotVar = guideSlotVar(guide)
-  if (!slotVar || !graph.repo || (project?.vars?.[slotVar] ?? '').trim()) return null
-  // resolveRepoDir throws for a codebase that's gone: inside the async, so it reads as no fleet.
-  const fleet = await within((async () => getFleet(resolveRepoDir(graph.repo)))().catch(() => null), SLOT_WAIT_MS, null)
-  if (!fleet) return null
-  // Each environment by its real path too, so a symlinked dir still reads as the main checkout.
-  const environments = fleet.environments.map((e) => ({ ...e, dir: realOr(e.dir) }))
-  return moveOnSlot({ guide, fleet: { ...fleet, environments }, projects: slotProjects(store, graph.repo), build: project, main: mainCheckoutOf(store, graph.repo) })
+  const slotVar = repoSlotVar(store, graph.repo)
+  if (!slotVar || (project?.vars?.[slotVar] ?? '').trim()) return null
+  const read = await readSlots(graph.repo, undefined, SLOT_WAIT_MS)
+  const next = nextGraphSlot(store, graph, node, read)
+  if (next) return moveOnRunSlot(graph.key, next.current, next.pick)
+  // Environments read, yet no choice: none of them is a slot, and `why` says so. No environments: no fleet to speak of.
+  return moveOnSlot(slotVar, read.choose(store, { exclude: project?.key }), read.environments.length ? read.why : '')
 }
 
-/** A path's real path; the path as given when it can't be resolved (or is ''). */
-function realOr(path: string): string {
-  if (!path) return path
-  try { return realpathSync(path) } catch { return path }
-}
-
-/** The codebase's main checkout — its root (as given and real) and default branch — which Move on never proposes as a slot. */
-function mainCheckoutOf(store: Store, repo: string): MainCheckout {
-  let dir = ''
-  try { dir = resolveRepoDir(repo) } catch { return {} }
-  return { dirs: [...new Set([dir, realOr(dir)])], branch: findKnownRepo(store, expandHome(repo))?.defaultBranch ?? '' }
-}
-
-/** How long a briefing waits on the fleet's state command for a slot proposal. */
+/** How long a briefing waits on the fleet's state command for the build's slot. */
 const SLOT_WAIT_MS = 5000
 
 // ── Creating a proposed node's project ──────────────────────────────────────
@@ -550,12 +541,13 @@ export async function createNodeProject(graphRef: string, nodeId: string): Promi
  * shown. Starts nothing. `stackOn` omitted keeps the node's stored choice;
  * null or '' means the default branch.
  *
- * `slot` (a build): the slot the human confirmed from the briefing's
- * proposal (TICK-1252), set as the codebase's slot variable — the one its
- * worktree guide names — on the build; '' or null = none. It connects
- * nothing (the cut does, once the build has its variable) and never refuses:
- * a slot that can't be set is a warning flag, and Move on goes ahead without
- * it. Omitted, no slot is set.
+ * `slot` (a build): a slot the human picked in the briefing, kept for this
+ * build — set as the codebase's slot variable, the one its worktree guide
+ * names. '', null or omitted = automatic: nothing is set, and the build takes
+ * a slot when its run starts (server/utils/slotGate.ts). A build whose branch
+ * is cut already is connected there now, any other when it is cut. It never
+ * refuses: a slot that can't be set is a warning flag, and Move on goes ahead
+ * without it.
  */
 export async function enterGraphNode(graphRef: string, nodeId: string, body: { note?: unknown; stackOn?: unknown; slot?: unknown }) {
   let store = loadStore()
@@ -605,22 +597,26 @@ export async function enterGraphNode(graphRef: string, nodeId: string, body: { n
   const branch = project.integrationBranch.trim()
   if (slot && branch) {
     connect = await connectChosenSlot(store, project)
-    flags.push(connect.dispatched
-      ? { level: 'info', nodeId: node.id, message: `${project.key}'s ${slot.slotVar} is now ${slot.value} — a connect session is checking ${branch} out there.` }
-      : { level: 'warning', nodeId: node.id, message: `${project.key}'s ${slot.slotVar} is now ${slot.value}, but ${branch} wasn't connected: ${connect.why || 'the connect session did not start'} — press Connect worktree on its Overview tab.` })
+    const set = `${project.key}'s ${slot.slotVar} is now ${slot.value}`
+    const tell = (level: BriefingFlag['level'], message: string) => flags.push({ level, nodeId: node.id, message })
+    if (connect.dispatched) tell('info', `${set} — a connect session is checking ${branch} out there.`)
+    // A run waiting for its slot connects by itself once it can: `why` says so, and there is nothing to press.
+    else if (connect.waits && project.auto?.enabled) tell(connect.waits === 'run' ? 'info' : 'warning', `${set}: ${connect.why}.`)
+    else tell('warning', `${set}, but ${branch} wasn't connected: ${connect.why || 'the connect session did not start'} — press Connect worktree on its Overview tab.`)
   }
   const view = graphView(store, graph)
   return { graph: view, node: view.nodes.find((n) => n.id === node.id)!, project, created: !!made?.created, briefing, slot, connect, flags }
 }
 
 /**
- * Move on's slot: set `asked` (the human's confirmed pick) as the codebase's
- * slot variable on `project`, in `store` — the caller saves. Checked against
- * the slots the briefing just offered (`briefing.slot`), so the fleet isn't
- * read twice; a held slot may be picked deliberately. Only a build with no
+ * Move on's slot: set `asked` (the human's pick, '' = automatic) as the
+ * codebase's slot variable on `project`, in `store` — the caller saves.
+ * Checked against the slots the briefing just offered (`briefing.slot`), so
+ * the fleet isn't read twice; a held slot may be picked deliberately. Only a build with no
  * slot variable is offered one, so a set slot is never overwritten. Connects
  * nothing itself — enterGraphNode does, after the save, for a build whose
- * branch is cut. Never throws: what went wrong is a warning flag.
+ * branch is cut. While the graph's own run is on nothing is set (runPicksSlot).
+ * Never throws: what went wrong is a warning flag.
  */
 function enterSlot(store: Store, graph: Graph, project: Project, briefing: Briefing, asked: unknown, flag: (level: BriefingFlag['level'], message: string) => void): AssignedSlot | null {
   if (asked === undefined) return null
@@ -636,10 +632,16 @@ function enterSlot(store: Store, graph: Graph, project: Project, briefing: Brief
     return null
   }
   if (!value) {
-    flag('info', `${project.key} has no slot yet — set ${offer.slotVar} on it when it needs one.`)
+    flag('info', `${project.key} takes a slot when its run starts.`)
     return null
   }
-  const { slot, problem } = setSlotVar(project, offer, value)
+  // Asked of the graph as it is now: its run may have been started since the briefing was read.
+  const byRun = runPicksSlot(graph, offer)
+  if (byRun) {
+    flag('warning', `No slot set: ${byRun}`)
+    return null
+  }
+  const { slot, problem } = setSlotVar(store, project, offer, value, { by: 'hand' })
   if (!slot) {
     flag('warning', `No slot set: ${problem} — ${project.key} moved on without one.`)
     return null
@@ -697,7 +699,7 @@ export function projectGraphPlace(store: Store, project: Project) {
   const link = (n: GraphNode) => view.nodes.find((x) => x.id === n.id)!
   const brief = (n: GraphNodeView) => ({ nodeId: n.id, title: n.title, type: n.type, state: n.state, project: n.project && { key: n.project.key, url: n.project.url } })
   return {
-    graph: { id: graph.id, key: graph.key, name: view.name, url: view.url },
+    graph: { id: graph.id, key: graph.key, name: view.name, url: view.url, runOn: !!graph.run?.enabled },
     node: nodeView,
     upstream: upstreamNodes(graph, node.id).map(link).map(brief),
     downstream: downstreamNodes(graph, node.id).map(link).map(brief),

@@ -10,6 +10,39 @@ const later = (min: number) => new Date(Date.parse(AT) + min * 60_000).toISOStri
 const on = (patch: Partial<AutoLoop> = {}): AutoLoop => ({ ...newAutoLoop(AT), enabled: true, ...patch })
 const kinds = (before: AutoLoop | null, after: AutoLoop | null, at = later(1)) => journalEvents(before, after, at).map((e) => e.kind)
 
+describe('journalEvents — a run plan\'s set-aside work (TICK-2079)', () => {
+  const plan = coerceRunPlan({ steps: [{ id: 's1', kind: 'implement', tickets: ['T-2'] }, { id: 's2', kind: 'merge' }] })!
+
+  it('names the tickets set aside, and what each waits behind — once', () => {
+    const a = on({ plan })
+    const b = { ...a, aside: { 'T-9': ['T-8'] } }
+    expect(journalEvents(a, b, later(1))).toMatchObject([{ kind: 'tickets-set-aside', detail: 'T-9', data: { tickets: ['T-9'], behind: { 'T-9': ['T-8'] } } }])
+    expect(kinds(b, { ...b })).toEqual([])
+    // A later one joins: only it is said.
+    const c = { ...b, aside: { ...b.aside, 'T-2': ['T-8'], 'T-8': [] } }
+    expect(journalEvents(b, c, later(2)).filter((e) => e.kind === 'tickets-set-aside')).toMatchObject([{ detail: 'T-2, T-8', data: { tickets: ['T-2', 'T-8'], behind: { 'T-2': ['T-8'], 'T-8': [] } } }])
+  })
+
+  it('a step skipped with its tickets set aside keeps them on its record', () => {
+    const a = on({ plan, stepStartedAt: AT })
+    const rec: PlanStepRecord = { stepId: 's1', kind: 'implement', tickets: ['T-2'], fixTickets: [], prs: [], reviewKey: null, skipped: 'T-2 waits behind T-8 (HITL)', aside: ['T-2'], startedAt: AT, endedAt: later(1) }
+    const evs = journalEvents(a, { ...a, cursor: 1, planLog: [rec], aside: { 'T-2': ['T-8'] } }, later(1))
+    expect(evs.map((e) => e.kind)).toEqual(['step-finished', 'tickets-set-aside'])
+    expect(evs[0]).toMatchObject({ detail: 'skipped: T-2 waits behind T-8 (HITL)', data: { aside: ['T-2'] } })
+  })
+
+  it('names the tickets taken up again, round by round — and never as review findings or strays', () => {
+    const a = on({ plan, cursor: 2, aside: { 'T-9': ['T-8'], 'T-2': ['T-8'] } })
+    const b = { ...a, phase: 'fixing' as const, strayRound: true, fixTickets: ['T-9'], takenUp: ['T-9'], phaseStartedAt: later(1) }
+    const evs = journalEvents(a, b, later(1))
+    expect(evs.filter((e) => e.kind === 'tickets-taken-up')).toMatchObject([{ detail: 'T-9', data: { tickets: ['T-9'] } }])
+    expect(evs.map((e) => e.kind)).not.toContain('fix-tickets-filed')
+    expect(evs.map((e) => e.kind)).not.toContain('strays-picked-up')
+    const c = { ...b, fixTickets: ['T-2'], takenUp: ['T-9', 'T-2'] }
+    expect(journalEvents(b, c, later(2)).filter((e) => e.kind === 'tickets-taken-up')).toMatchObject([{ detail: 'T-2' }])
+  })
+})
+
 describe('journalEvents', () => {
   it('says nothing while auto mode is off', () => {
     expect(journalEvents(null, null, AT)).toEqual([])
@@ -131,10 +164,10 @@ describe('journalEvents', () => {
 
   it('closes a run from the state it left behind, whatever reset it', () => {
     const running = on({ phase: 'merging', loop: 2, paused: { reason: 'phase-stalled', detail: 'the sweep went silent', at: later(50) }, dispatched: { 'T-1': AT } })
-    const off: AutoLoop = { ...newAutoLoop(later(60), running), ended: { reason: 'turned-off', at: later(60) } }
+    const off: AutoLoop = { ...newAutoLoop(later(60), running), ended: { reason: 'turned-off', at: later(60), hitl: ['T-7'] } }
     const evs = journalEvents(running, off, later(60))
     expect(evs.map((e) => e.kind)).toEqual(['run-ended'])
-    expect(evs[0]).toMatchObject({ detail: 'turned-off', loop: 2, phase: 'merging', data: { pausedAs: 'phase-stalled', phaseAtEnd: 'merging', resumable: false } })
+    expect(evs[0]).toMatchObject({ detail: 'turned-off', loop: 2, phase: 'merging', data: { pausedAs: 'phase-stalled', phaseAtEnd: 'merging', resumable: false, hitl: ['T-7'] } })
   })
 
   it('records the push that ended the run, just before the end', () => {

@@ -334,7 +334,10 @@ The loop, per ticket:
    (`POST /api/projects/:id/integration-pr`) pushes the integration branch to
    origin — the only remote write in the flow — and then opens, or finds, the
    one real GitHub PR, integration branch → its base (the default branch, or
-   the upstream build's integration branch when stacked), via `gh`.
+   the upstream build's integration branch when stacked), via `gh`. Each push
+   writes the PR description's *Still to walk* section again — the HITL tickets
+   still open — and leaves the rest of the description alone; once the PR is
+   open the button reads *Push to roll-up PR*.
 
 The project page's *Pull requests* tab shows both lists: **Local pull
 requests** (with per-PR commit fold-outs, merge/close buttons) above **On
@@ -590,7 +593,8 @@ it asks the codebase, and keeps the answer as the codebase's **worktree guide**
    project's GitHub panel shows **Connect worktree**: it fires
    `worktree:connect`, whose agent checks the branch out the guide's way (or
    adopts the worktree it's already in), sets it up and `POST`s the link to
-   `/api/projects/:id/worktree`. "Linked" is re-checked against
+   `/api/projects/:id/worktree`. With a connect session already out, that one
+   is sent the slot instead of a second being started. "Linked" is re-checked against
    `git worktree list` on every read, and the row refreshes itself when the
    agent writes. Keep that worktree clean — local PR merges reset it to each
    squash commit and refuse while it's dirty.
@@ -699,15 +703,23 @@ ticket facts and make no graph.
   creates a proposed node's project, records the stacking choice, and keeps
   the briefing on the node. Before a build with no slot, in a codebase with
   slots (a fleet record and a slot variable named in its worktree guide), the
-  briefing proposes one — the first free slot, else the first idle one — and
-  lists the held ones with who holds them; Move on sets the one the human
-  confirms as the codebase's slot variable, or none. A graph takes no new review or plan-review node
+  briefing says the build takes one when its run starts, and which that would
+  be now — while the graph's own run is on, the one that run would give it
+  (Graph run, below). **Automatic** is the default: Move on sets nothing.
+  Picking a slot there only keeps it for this build — Move on sets it as the codebase's slot
+  variable and, when the build's branch is cut already, connects it there; a
+  slot already set is never overwritten and a reserved one can't be picked
+  (`moveOnSlot`, `app/utils/fleetSlots.ts`; the run's own pick is
+  `server/utils/slotGate.ts`). A graph takes no new review or plan-review node
   (a save adding one is a 400, Move on into a proposed one a 409): a build is
   reviewed whole by its own run's final review, and a plan reviews itself.
   An older graph's review nodes still load, draw and save. A project
   whose node wasn't entered still runs; its page shows the graph strip
   (`ProjectGraphStrip.vue`, `GET /api/projects/:id/graph`) and the briefing as
-  a banner with Move on.
+  a banner with Move on. While the graph's own run is on, Move on takes no slot
+  for a build: the run gives it one of its own whatever was picked, so the
+  briefing points at the graph's page instead of offering a picker, and a slot
+  sent anyway is a warning (`runPicksSlot`, `app/utils/graphs.ts`).
 - **Stacked builds.** A build may stack on one upstream build: its
   `integrationBase` is that build's integration branch, its roll-up PR targets
   it, and the Diff tab, slice size and Review tab measure from where the two
@@ -724,15 +736,24 @@ ticket facts and make no graph.
   whole-branch review, its push and its stacked PR. The tick
   (`server/utils/graphRun.ts`, on the auto loop's plugin) does what was done
   by hand between builds: Move on, cut or sync the branch from the upstream,
-  hand the upstream's slot down, have one `/jrunplan` session write the run
-  plan, start it. It stops before a build cut for `verify` or `risk`, after a
-  build that ended without a push, and after one that left non-advisory
-  tickets open (**Continue**); a step that fails holds that build
-  (**Retry**). A fork takes a free or idle slot or is left unstarted; a build
-  with two upstream builds is never started. A build that ships again is
-  **merged down** into every build below it, each gated in full and pushed
-  once green. The rules are pure (`app/utils/graphRun.ts`): every state is
-  read off the builds' projects, so a restart loses nothing.
+  put the build in the graph's slot, have one `/jrunplan` session write the
+  run plan, start it. It stops (**Continue**) before a build cut for `verify`
+  or `risk`, when the build before it ended without a push or left an AFK
+  ticket open, and when that build left a HITL ticket open that an AFK ticket
+  of a later build is blocked by (`hitlHoldsRun`, `app/utils/hitlHold.ts`, asked
+  by `openTicketStops`); any other HITL ticket left open, advisory review notes
+  aside, is told to you and the run carries on. A step that fails holds that build (**Retry**).
+  **The graph keeps its slot** (`graph.run.slots`; `app/utils/graphSlots.ts`,
+  `server/utils/graphLease.ts`): picked in the Run graph modal, used by build
+  after build, through the stops too, and let go when the run ends or is
+  stopped. A second slot is taken only while two builds have work side by
+  side, then given back. At most two builds run at once (`GRAPH_BUILDS_MAX`;
+  one with no second slot): a third, or one with no slot free, is queued and
+  starts by itself. A build with two upstream builds is never started.
+  A build that ships again is **merged down** into every build below it, each
+  gated in full and pushed once green. The rules are pure
+  (`app/utils/graphRun.ts`): every state is read off the builds' projects, so
+  a restart loses nothing.
 - **Decision register.** Per codebase (`repo.register`, `REG-n`;
   `app/utils/register.ts`; Codebase settings): what the operator decided about
   risk, scoping and stops. Planning sessions read it before they ask and
@@ -753,10 +774,9 @@ ticket facts and make no graph.
   cut — later ones stacked on their upstream — and one `ticketplan:ready`
   session writes an ADR per decision doc (jTicket commits them onto every
   build that starts now and pushes each, recording each commit and push, so
-  stacked builds take them in when they sync from upstream), then, as its last question, asks for a slot for each build
-  that can start now (a free slot proposed, else an idle one —
-  `app/utils/fleetSlots.ts`), sets it as the project variable and connects the
-  worktree. The tab shows what was readied and, build by build, what wasn't
+  stacked builds take them in when they sync from upstream) and amends the build tickets the plan was copied up from. It asks
+  nothing: each build takes its slot when its run starts
+  (`server/utils/slotGate.ts`). The tab shows what was readied and, build by build, what wasn't
   and why.
 - **Plan review.** A plan reviews its own spec and ticket plan before
   Approve: the Ticket plan tab's **Start review** (also on its Review tab;

@@ -15,7 +15,7 @@
 //
 // The API resolves a graph by key, id, a member project's key or the old
 // derived id (G-PROJ-48); this page redirects any of those to the graph's key.
-import { agoLabel } from '~/composables/useTracker'
+import { agoLabel } from '~/utils/tracker'
 import {
   CUT_REASONS,
   CUT_REASON_HINT,
@@ -37,6 +37,7 @@ import {
   type GraphView,
 } from '~/utils/graphs'
 import { projectTypeLabel } from '~/utils/projectType'
+import { hitlOpenLabel } from '~/utils/stillToWalk'
 import { prReviewVerdict } from '~/utils/prReview'
 import { planReviewVerdict } from '~/utils/planReview'
 import { verdictBadge } from '~/utils/prList'
@@ -408,7 +409,7 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
             <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-git-merge" @click="runStrip?.mergeDown(node.id, node.project.key)">Merge down</UButton>
             <span>{{ node.project.key }} changed after the builds below took it in? Each of them merges it in, is gated on the merged tip and pushed once green.</span>
           </div>
-          <GraphBriefing :key="node.id" :graph-key="graph.key" :node-id="node.id" @entered="reload" />
+          <GraphBriefing :key="node.id" :graph-key="graph.key" :node-id="node.id" :run-on="!!graph.run?.enabled" @entered="reload" />
         </section>
 
         <!-- Every node in detail, in the order work flows -->
@@ -433,6 +434,7 @@ const reportOf = (n: GraphNodeView) => (n.project ? outcomeDocOf(docs.value, n.p
                     <span>{{ n.tickets.done }}/{{ n.tickets.total }} tickets</span>
                     <span v-if="n.tickets.inProgress" class="text-info">· {{ n.tickets.inProgress }} in progress</span>
                     <span v-else-if="n.running" class="text-info">· running</span>
+                    <span v-if="n.hitlOpen?.length" class="text-warning">· {{ hitlOpenLabel(n.hitlOpen) }}</span>
                   </template>
                   <span v-else>no project yet</span>
                   <span v-if="upstreamOf(n).length" class="text-dimmed">· after {{ upstreamOf(n).join(', ') }}</span>

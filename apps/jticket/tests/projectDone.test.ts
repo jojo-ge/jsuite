@@ -218,6 +218,7 @@ describe("the retro's hand-off", () => {
   it('runs /retro over the project, reads the harness capture and reports back to the project', () => {
     const text = resolveRetroPrompt(project, {})
     expect(text.startsWith('/retro ')).toBe(true)
+    expect(text).toContain('Never file a ticket and never propose one')
     expect(text).toContain('/api/harness/sessions?project=PROJ-7&full=1')
     expect(text).toContain('/api/harness/journal?project=PROJ-7')
     expect(text).toContain('POST http://localhost:43000/api/projects/PROJ-7/retro/findings')

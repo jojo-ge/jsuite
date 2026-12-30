@@ -12,6 +12,7 @@ import {
   findConflictHunks,
   isScannableFile,
 } from '../conflict-marker-guard.js'
+import { listRepoFiles } from './line-scan-fixtures.js'
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
 
@@ -113,11 +114,7 @@ describe('assertNoConflictMarkers', () => {
   })
 
   it('is green over the repo\'s Markdown, setext underlines and all', () => {
-    const docs = fs.readdirSync(repoRoot, { recursive: true, withFileTypes: true })
-      .filter(entry => entry.isFile() && entry.name.endsWith('.md'))
-      .map(entry => path.relative(repoRoot, path.join(entry.parentPath, entry.name)).split(path.sep))
-      .filter(parts => !parts.includes('node_modules') && !parts.some(part => part.startsWith('.')))
-      .map(parts => parts.join('/'))
+    const docs = listRepoFiles(repoRoot, ['.']).filter(file => file.endsWith('.md'))
     expect(docs).toContain('README.md')
     expect(() => assertNoConflictMarkers(repoRoot, docs)).not.toThrow()
   })

@@ -11,11 +11,9 @@
 //    doc — the server commits the same ADRs onto every build that starts now
 //    (each with no build of the plan upstream of it) and pushes each branch,
 //    so the stacked builds take them in when they sync from upstream —
-//    then, as its last question, asks the human for a slot for each build
-//    that can start now (TICK-1230: proposing a free slot, else an idle one,
-//    app/utils/fleetSlots.ts), sets it as the project variable the worktree
-//    guide names and connects the worktree through the cut-and-connect path.
-//    Before the slots it amends the plan's **sources** — each build ticket
+//    and asks nothing: a build takes its slot when its run starts
+//    (app/utils/fleetSlots.ts). One can still be set through POST …/ready/slot.
+//    Then it amends the plan's **sources** — each build ticket
 //    still open that one of the plan's tickets was copied up from
 //    (planCopySources, app/utils/planningWork.ts): a comment with the decision
 //    doc that covers it, the description rewritten where the decision changes
@@ -44,7 +42,7 @@ export interface ReadyBuild {
   cut: ReadyCut
   /** Why the cut failed or was skipped; '' otherwise. */
   cutWhy: string
-  /** The slot the human picked (value '' = none), with why — null = not asked yet. */
+  /** A slot set for it by hand (value '' = none), with why — null = none: its run takes one when it starts. */
   slot: { value: string; why: string; at: string } | null
   /** The cut-and-connect path's answer once the slot was set — null = not tried. */
   connect: { dispatched: boolean; why: string } | null
@@ -271,24 +269,34 @@ export interface AdrFile {
 
 export const ADR_CONTENT_MAX = 64_000
 
+/** The codebase's ADR index, sent whole beside the ADRs with a row added for each. */
+export interface RegisterFile {
+  path: string
+  content: string
+}
+
+/** An index holds a row for every ADR the codebase ever took, so it outgrows one ADR's limit. */
+export const REGISTER_CONTENT_MAX = 512_000
+
 /** A repo-relative path that stays inside the repo: no leading /, no `..`, no `.git`, a .md file. */
-export function adrPathProblem(path: string): string {
+export function adrPathProblem(path: string, what = 'an ADR'): string {
   const p = path.trim()
-  if (!p) return 'an ADR needs a path'
+  if (!p) return `${what} needs a path`
   if (p.startsWith('/') || p.includes('\\')) return `${p}: give the path relative to the repo root`
   const parts = p.split('/')
   if (parts.some((s) => !s || s === '.' || s === '..')) return `${p}: no empty, . or .. segments`
   if (parts.some((s) => s === '.git')) return `${p}: not inside .git`
-  if (!/\.md$/i.test(p)) return `${p}: an ADR is a .md file`
+  if (!/\.md$/i.test(p)) return `${p}: ${what} is a .md file`
   return ''
 }
 
 /**
  * Everything wrong with a set of ADRs for these decision docs — [] when it is
  * one ADR per decision doc, each linking back to its doc (its URL or its
- * DOC key in the text), at distinct, safe paths.
+ * DOC key in the text), at distinct, safe paths — and, when the codebase
+ * keeps one, its register at a safe path of its own.
  */
-export function adrFilesProblems(files: readonly AdrFile[], decisions: ReadonlyArray<{ docKey: string; url: string }>): string[] {
+export function adrFilesProblems(files: readonly AdrFile[], decisions: ReadonlyArray<{ docKey: string; url: string }>, register: RegisterFile | null = null): string[] {
   const problems: string[] = []
   const wanted = new Map(decisions.map((d) => [d.docKey.toUpperCase(), d]))
   const seenDoc = new Set<string>()
@@ -297,7 +305,7 @@ export function adrFilesProblems(files: readonly AdrFile[], decisions: ReadonlyA
     const doc = f.doc.trim().toUpperCase()
     const d = wanted.get(doc)
     if (!d) {
-      problems.push(`${f.doc || '(no doc)'} is not one of the plan's decision docs`)
+      problems.push(f.doc.trim() ? `${f.doc} is not one of the plan's decision docs` : `${f.path || '(no path)'} names no decision doc — the one file beside the ADRs is the ADR register, sent as register`)
       continue
     }
     if (seenDoc.has(doc)) problems.push(`${d.docKey} has more than one ADR`)
@@ -311,7 +319,33 @@ export function adrFilesProblems(files: readonly AdrFile[], decisions: ReadonlyA
     else if (!(d.url && f.content.includes(d.url)) && !f.content.toUpperCase().includes(d.docKey.toUpperCase())) problems.push(`${d.docKey}'s ADR doesn't link back to its doc (${d.url || d.docKey})`)
   }
   for (const d of decisions) if (!seenDoc.has(d.docKey.toUpperCase())) problems.push(`${d.docKey} has no ADR`)
+  if (register) {
+    const pathWhy = adrPathProblem(register.path, 'the ADR register')
+    if (pathWhy) problems.push(pathWhy)
+    else if (seenPath.has(register.path)) problems.push(`${register.path} is used by an ADR and the register`)
+    if (!register.content.trim()) problems.push('the ADR register is empty')
+    else if (register.content.length > REGISTER_CONTENT_MAX) problems.push(`the ADR register is over ${REGISTER_CONTENT_MAX} characters`)
+  }
   return problems
+}
+
+/**
+ * The first line of the register a branch holds that the sent one lost or
+ * moved ('' = it only adds lines). The sent file replaces the branch's, so
+ * one written from an older copy would drop rows without a word. Blank lines
+ * and spacing don't count: a table padded to its widest row re-pads them all.
+ */
+export function registerLostLine(current: string, sent: string): string {
+  const bare = (line: string) => line.replace(/\s+/g, '').replace(/-{3,}/g, '---')
+  const lines = (s: string) => s.split('\n').filter((l) => l.trim())
+  const next = lines(sent).map(bare)
+  let at = 0
+  for (const line of lines(current)) {
+    const found = next.indexOf(bare(line), at)
+    if (found < 0) return line.trim()
+    at = found + 1
+  }
+  return ''
 }
 
 // ── What the plan shows ─────────────────────────────────────────────────────
@@ -324,8 +358,7 @@ export interface ReadyIssue {
 
 /**
  * What did not get readied, build by build, with why: a cut that failed or
- * was skipped, a build that starts now left with no slot or no worktree
- * connect, the ADRs not committed or not pushed, and no session started.
+ * was skipped, a worktree connect that failed, the ADRs not committed or not pushed, and no session started.
  */
 export function readyIssues(r: PlanReady): ReadyIssue[] {
   const out: ReadyIssue[] = []
@@ -334,9 +367,7 @@ export function readyIssues(r: PlanReady): ReadyIssue[] {
     if (b.cut === 'failed') out.push({ key: b.key, message: `branch not cut: ${b.cutWhy}` })
     else if (b.cut === 'skipped') out.push({ key: b.key, message: `branch not cut: ${b.cutWhy || 'skipped'}` })
     if (!b.startsNow) continue
-    if (b.slot && !b.slot.value) out.push({ key: b.key, message: `no slot: ${b.slot.why || 'none picked'}` })
     if (b.connect && !b.connect.dispatched) out.push({ key: b.key, message: `worktree not connected: ${b.connect.why}` })
-    if (r.finishedAt && !b.slot && b.branch) out.push({ key: b.key, message: 'no slot was asked for' })
   }
   const targets = adrBuilds(r.builds)
   const records = targets.map((b) => adrsOf(r, b.key))

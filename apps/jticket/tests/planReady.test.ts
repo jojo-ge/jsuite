@@ -9,13 +9,14 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { findSlot, slotCandidates, slotValueOf, unknownSlotProblem, type SlotProject } from '../app/utils/fleetSlots'
+import { findSlot, slotCandidates, slotValueOf, unknownSlotProblem, type SlotOptions, type SlotProject } from '../app/utils/fleetSlots'
 import type { FleetEnvView } from '../app/utils/fleet'
 import {
   adrBuilds,
   adrFilesProblems,
   adrsOf,
   adrPathProblem,
+  registerLostLine,
   amendProblem,
   coercePlanReady,
   cuttingNow,
@@ -63,6 +64,9 @@ const env = (id: string, over: Partial<FleetEnvView> = {}): FleetEnvView => ({
 })
 const proj = (key: string, slot: string | null, done = false): SlotProject => ({ key, done, vars: slot === null ? {} : { slot_environment: slot } })
 
+/** slotCandidates, every unowned branch landed unless a case says otherwise. */
+const choose = (envs: FleetEnvView[], projects: SlotProject[], slotVar: string, opts: Partial<SlotOptions> = {}) => slotCandidates(envs, projects, slotVar, { landed: () => true, ...opts })
+
 describe('slotCandidates — free, idle or held (TICK-1230)', () => {
   it('reads a slot variable value off the environment id', () => {
     expect(slotValueOf({ id: 'slot-1', kind: 'slot' })).toBe('1')
@@ -77,7 +81,7 @@ describe('slotCandidates — free, idle or held (TICK-1230)', () => {
       env('slot-2', { exists: false, status: 'free' }),
       env('slot-3', { branch: 'proj/PROJ-90-y', project: { key: 'PROJ-90', title: 'y', done: false } }),
     ]
-    const choice = slotCandidates(fleet, [], 'slot_environment')
+    const choice = choose(fleet, [], 'slot_environment')
     expect(choice.proposed?.env).toBe('slot-2')
     expect(choice.slots.map((s) => [s.value, s.state])).toEqual([
       ['2', 'free'],
@@ -91,40 +95,57 @@ describe('slotCandidates — free, idle or held (TICK-1230)', () => {
 
   it('treats an open project\'s slot variable as a reservation, whatever the environment shows', () => {
     const fleet = [env('slot-1', { branch: 'master' }), env('slot-2', { branch: 'master' })]
-    const choice = slotCandidates(fleet, [proj('PROJ-97', '1'), proj('PROJ-75', '2', true)], 'slot_environment')
+    const choice = choose(fleet, [proj('PROJ-97', '1'), proj('PROJ-75', '2', true)], 'slot_environment')
     expect(choice.slots.find((s) => s.value === '1')).toMatchObject({ state: 'held', heldBy: ['PROJ-97'] })
     // A done project reserves nothing.
     expect(choice.proposed?.value).toBe('2')
     // The build being asked for doesn't reserve against itself.
-    expect(slotCandidates(fleet, [proj('PROJ-97', '1')], 'slot_environment', { exclude: 'PROJ-97' }).proposed?.value).toBe('1')
+    expect(choose(fleet, [proj('PROJ-97', '1')], 'slot_environment', { exclude: 'PROJ-97' }).proposed?.value).toBe('1')
   })
 
   it('holds a slot whose branch is an open ticket\'s, and idles one whose ticket is finished', () => {
     const t = (status: string, finished: boolean) => ({ key: 'TICK-5', title: 't', status, finished, projectKey: 'PROJ-1' })
-    expect(slotCandidates([env('slot-1', { branch: 'tick/TICK-5', ticket: t('in_progress', false) })], [], 'v').slots[0]!.state).toBe('held')
-    expect(slotCandidates([env('slot-1', { branch: 'tick/TICK-5', ticket: t('merged', true) })], [], 'v').slots[0]).toMatchObject({ state: 'idle', why: 'idle: TICK-5 is merged' })
+    expect(choose([env('slot-1', { branch: 'tick/TICK-5', ticket: t('in_progress', false) })], [], 'v').slots[0]!.state).toBe('held')
+    expect(choose([env('slot-1', { branch: 'tick/TICK-5', ticket: t('merged', true) })], [], 'v').slots[0]).toMatchObject({ state: 'idle', why: 'idle: TICK-5 is merged' })
+  })
+
+  it('lets go of a slot when its project ships, and holds it again once work is back on it', () => {
+    const fleet = [env('slot-1', { branch: 'proj/PROJ-9-x', project: { key: 'PROJ-9', title: 'x', done: false } })]
+    const of = (over: Partial<SlotProject>) => choose(fleet, [{ ...proj('PROJ-9', '1'), ...over }], 'v').slots[0]!
+    expect(of({ shipped: true })).toMatchObject({ state: 'idle', why: 'idle: PROJ-9 has shipped', block: '' })
+    expect(of({})).toMatchObject({ state: 'held', block: 'claim', heldBy: ['PROJ-9'] })
+    expect(of({ shipped: true, working: true })).toMatchObject({ state: 'held', block: 'claim' })
+    expect(of({ running: true })).toMatchObject({ state: 'held', block: 'run' })
+  })
+
+  it('never offers a slot with something in it that would be lost or trodden on', () => {
+    const one = (over: Partial<FleetEnvView>, opts = {}) => choose([env('slot-1', over)], [], 'v', opts).slots[0]!
+    expect(one({ branch: 'master', dirty: 2 })).toMatchObject({ state: 'held', block: 'dirty', dirty: 2 })
+    const child = (finished: boolean) => env('slot-1/wt', { ticket: { key: 'TICK-5', title: 't', status: finished ? 'merged' : 'todo', finished, projectKey: 'PROJ-1' } })
+    expect(one({ children: [child(false)] })).toMatchObject({ state: 'held', block: 'sandboxes', heldBy: ['TICK-5'] })
+    expect(one({ children: [child(true)] }).state).toBe('idle')
+    // A branch nothing in jTicket owns: only one already in the default branch may be switched away from.
+    expect(one({ branch: 'metrics' }, { landed: () => false })).toMatchObject({ state: 'held', block: 'branch' })
+    expect(one({ branch: 'metrics' }, { landed: () => true }).state).toBe('idle')
+  })
+
+  it('never offers a reserved slot, nor lets one be picked; a graph run keeps its own from everyone else', () => {
+    const fleet = [env('slot-1', { reserved: { why: 'metrics' } }), env('slot-2'), env('slot-3')]
+    const choice = choose(fleet, [], 'v', { leases: [{ graph: 'G-1', value: '2' }] })
+    expect(choice.slots.map((s) => [s.value, s.state, s.block])).toEqual([['3', 'idle', ''], ['2', 'held', 'graph'], ['1', 'reserved', 'reserved']])
+    expect(unknownSlotProblem(choice, '1')).toContain('reserved: metrics')
+    expect(choose(fleet, [], 'v', { leases: [{ graph: 'G-1', value: '2' }], graph: 'G-1' }).proposed?.value).toBe('2')
   })
 
   it('offers only the values the worktree guide accepts, and proposes none when nothing is free or idle', () => {
     const fleet = [env('main', { branch: 'master' }), env('slot-1', { project: { key: 'PROJ-1', title: '', done: false }, branch: 'b' })]
-    const choice = slotCandidates(fleet, [], 'slot_environment', { allowed: ['1', '2'] })
+    const choice = choose(fleet, [], 'slot_environment', { allowed: ['1', '2'] })
     expect(choice.slots.map((s) => s.env)).toEqual(['slot-1'])
     expect(choice.proposed).toBeNull()
   })
 
-  it('never proposes two builds asked in the same round the same slot', () => {
-    const fleet = [env('slot-1', { exists: false }), env('slot-2', { exists: false })]
-    const first = slotCandidates(fleet, [], 'v', { exclude: 'B1' })
-    expect(first.proposed?.value).toBe('1')
-    const second = slotCandidates(fleet, [], 'v', { exclude: 'B2', pending: [{ key: 'B1', value: '1' }] })
-    expect(second.proposed?.value).toBe('2')
-    expect(second.slots.find((s) => s.value === '1')).toMatchObject({ state: 'held', heldBy: ['B1'], why: 'proposed to B1 in the same questions' })
-    // A build's own proposal doesn't hold against itself.
-    expect(slotCandidates(fleet, [], 'v', { exclude: 'B1', pending: [{ key: 'B1', value: '1' }] }).proposed?.value).toBe('1')
-  })
-
   it('knows a slot by value, id or name — and says which slots there are when it doesn\'t', () => {
-    const choice = slotCandidates([env('slot-1'), env('slot-2')], [], 'v')
+    const choice = choose([env('slot-1'), env('slot-2')], [], 'v')
     expect(unknownSlotProblem(choice, '1')).toBe('')
     expect(unknownSlotProblem(choice, 'slot-2')).toBe('')
     expect(unknownSlotProblem(choice, '')).toBe('')
@@ -255,6 +276,30 @@ describe('the ADRs', () => {
     expect(adrFilesProblems([adr('DOC-7', 'docs/adr/a.md')], decisions)).toEqual(['DOC-9 has no ADR'])
   })
 
+  it('take one register beside them, at a safe path of its own', () => {
+    const files = [adr('DOC-7', 'docs/adr/a.md'), adr('DOC-9', 'docs/adr/b.md')]
+    const withRegister = (path: string, content = '| a |') => adrFilesProblems(files, decisions, { path, content })
+    expect(withRegister('docs/adr/README.md')).toEqual([])
+    expect(withRegister('../README.md')).toEqual(['../README.md: no empty, . or .. segments'])
+    expect(withRegister('/etc/README.md')).toEqual(['/etc/README.md: give the path relative to the repo root'])
+    expect(withRegister('package.json')).toEqual(['package.json: the ADR register is a .md file'])
+    expect(withRegister('docs/adr/a.md')).toEqual(['docs/adr/a.md is used by an ADR and the register'])
+    expect(withRegister('docs/adr/README.md', ' ')).toEqual(['the ADR register is empty'])
+    // A second extra file has nowhere to go but `files`, where every file is a decision doc's.
+    expect(adrFilesProblems([...files, adr('', 'docs/README.md')], decisions, { path: 'docs/adr/README.md', content: '| a |' })).toEqual([
+      'docs/README.md names no decision doc — the one file beside the ADRs is the ADR register, sent as register',
+    ])
+  })
+
+  it('a register only adds lines: the first one lost or moved is named', () => {
+    const current = '# ADRs\n\n| # | Decision |\n|---|---|\n| 1 | One |\n| 2 | Two |\n\nEnd\n'
+    expect(registerLostLine(current, current.replace('| 2 | Two |\n', '| 2 | Two |\n| 3 | Three |\n'))).toBe('')
+    expect(registerLostLine(current, '# ADRs\n| #   | Decision |\n| --- | -------- |\n| 1   | One      |\n| 2   | Two      |\nEnd')).toBe('')
+    expect(registerLostLine(current, current.replace('| 1 | One |\n', ''))).toBe('| 1 | One |')
+    expect(registerLostLine(current, current.replace('| 1 | One |\n| 2 | Two |', '| 2 | Two |\n| 1 | One |'))).toBe('| 2 | Two |')
+    expect(registerLostLine('', '| 1 | One |')).toBe('')
+  })
+
   it('keep ADR paths inside the repo', () => {
     expect(adrPathProblem('docs/adr/0001-x.md')).toBe('')
     expect(adrPathProblem('/etc/x.md')).toContain('relative')
@@ -286,7 +331,7 @@ describe('readyIssues — which build, and why', () => {
   const record = (over: Partial<PlanReady> = {}): PlanReady => ({ startedAt: 'T', finishedAt: null, session: null, cuttingSince: null, sessionWhy: '', builds: [], adrs: [], sources: [], amended: [], summary: '', ...over })
   const source = (key: string, docKey = 'DOC-5') => ({ ticketId: `id-${key}`, ticketKey: key, buildKey: 'PROJ-4', copyKey: `C-${key}`, docKey })
 
-  it('names each build left without a branch, a slot or a connect, and the rest are not flagged', () => {
+  it('names each build left without a branch or a connect — never one with no slot, which it takes when its run starts', () => {
     const issues = readyIssues(
       record({
         finishedAt: 'T2',
@@ -303,7 +348,6 @@ describe('readyIssues — which build, and why', () => {
       }),
     )
     expect(issues).toEqual([
-      { key: 'B1', message: 'no slot: no slot free — slots 1 and 2 held by PROJ-a, PROJ-b' },
       { key: 'B2', message: 'worktree not connected: the codebase has no worktree guide yet' },
       { key: 'B3', message: 'branch not cut: its upstream B1 has no integration branch to stack on' },
       { key: 'B1', message: 'ADRs: the push to origin failed: offline' },
@@ -322,10 +366,9 @@ describe('readyIssues — which build, and why', () => {
     expect(mergeAdrs(r.adrs, [], adrBuilds(r.builds))).toEqual([kept])
   })
 
-  it('says when the session never started, or finished without asking for a slot or committing ADRs', () => {
+  it('says when the session never started, or finished without committing ADRs', () => {
     expect(readyIssues(record({ sessionWhy: 'herdr is down', builds: [row('B1')] }))).toEqual([{ key: '', message: 'No readying session: herdr is down' }])
     expect(readyIssues(record({ finishedAt: 'T2', builds: [row('B1')] }))).toEqual([
-      { key: 'B1', message: 'no slot was asked for' },
       { key: '', message: 'no ADRs were committed' },
     ])
   })
@@ -379,19 +422,20 @@ describe('the ticketplan:ready prompt', () => {
     expect(PROMPT_KIND_META['ticketplan:ready']).toMatchObject({ group: 'Plan', level: 'project' })
   })
 
-  it('points the session at the readying endpoints and asks for the slot last', () => {
+  it('points the session at the readying endpoints and has it ask nothing', () => {
     const text = resolvePlanReadyPrompt({ key: 'PROJ-1', title: 'Cart plan', repo: '~/code/cart', integrationBranch: '', prompts: {} } as never, {})
     expect(text).toContain('/api/projects/PROJ-1/ticket-plan/ready')
     expect(text).toContain('/ticket-plan/ready/adrs')
     // A 409 is never a reason to re-path an ADR a build already carries (TICK-1292).
     expect(text).toContain('never renumber or re-path an ADR to get past a 409')
-    expect(text).toContain('/ticket-plan/ready/slot')
+    expect(text).toContain('when the codebase keeps an ADR index')
+    expect(text).toContain('send it with one row per new ADR')
+    expect(text).toContain('with rows only added, at the place the index\'s own rule gives')
+    expect(text).not.toContain('/ticket-plan/ready/slot')
+    expect(text).toContain('each build takes one when its run starts')
     expect(text).toContain('/ticket-plan/ready/report')
-    expect(text).toContain('AskUserQuestion')
-    expect(text.indexOf('/ready/adrs')).toBeLessThan(text.indexOf('AskUserQuestion'))
-    // The build tickets the plan was copied up from are amended before the slot questions, which stay last.
+    expect(text).not.toContain('AskUserQuestion')
     expect(text).toContain('/ticket-plan/ready/amend')
-    expect(text.indexOf('/ready/amend')).toBeLessThan(text.indexOf('AskUserQuestion'))
     expect(resolvePlanReadyPrompt({ key: 'PROJ-1', title: 'T', repo: '/r', integrationBranch: '', prompts: { 'ticketplan:ready': 'ready {projectKey}' } } as never, {})).toBe('ready PROJ-1')
   })
 })

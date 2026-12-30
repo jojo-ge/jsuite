@@ -3,7 +3,7 @@
 // modal and the ticket detail modal fill in the same fields the same way.
 // The parent owns the save button (modal footers are sticky) and drives it
 // through the exposed save()/saving/canSave.
-import type { AgencyTag, Project, ProjectMode, Ticket, TicketType, TicketStatus } from '~/composables/useTracker'
+import type { AgencyTag, Project, ProjectMode, Ticket, TicketType, TicketStatus } from '~/utils/tracker'
 import type { TicketPromptMode } from '~/utils/prompts'
 
 const props = withDefaults(

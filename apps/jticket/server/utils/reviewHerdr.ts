@@ -18,6 +18,7 @@ import { isPlanReview, isReviewTab, reviewPath, votes, type Review } from '../..
 import { planReviewerPrompt } from '../../app/utils/planReview'
 import { JTICKET_PUBLIC } from './sandbox'
 import { loadStore } from './store'
+import type { ReviewSession } from './reviewWatch'
 import { newSessionId, recordSession, sessionRow, type SessionRole } from './sessions'
 
 // The publish step reviewers read by path (jreview-report is typed-only, so it cannot be invoked mid-task).
@@ -135,7 +136,8 @@ export function reviewerPrompt(review: Review, n: number, priorDocs: string[] = 
     ...(priorDocs.length
       ? [
           `An architectural review of this same diff ran before you — its report${priorDocs.length > 1 ? 's' : ''}: ${priorDocs.join(', ')} (GET http://localhost:43000/api/documents/<key>). ` +
-            'Its architectural findings have already been fixed in what you are reading: do not raise them again, but do check the fixes.',
+            'Its architectural findings have already been fixed in what you are reading: do not raise them again, but do check the fixes. ' +
+            'Its technical findings are advisory: most are still open, and nobody in this run fixes them. When one of them is a bug this code still has and you can prove it, raise it again as a finding of your own, with the evidence; leave the rest.',
         ]
       : []),
     ...(review.context?.brief
@@ -301,6 +303,28 @@ export async function dispatchTriage(key: string): Promise<void> {
       Object.assign(fresh.triage, { status: 'failed', error })
     }).catch(() => {})
   }
+}
+
+/**
+ * Close the pane of one of the review's sessions that is gone (claude exited,
+ * its shell left behind), before a fresh one takes its slot. Only a pane still
+ * in this review's own tabs, and never one with an agent working or blocked in it. A triage
+ * session's pane isn't recorded: its tab is its own. Best-effort.
+ */
+export async function closeReviewSessionPane(key: string, session: ReviewSession): Promise<void> {
+  try {
+    const [tabList, paneList] = await Promise.all([herdrJson<any>(['tab', 'list']), herdrJson<any>(['pane', 'list'])])
+    const tabLabel = new Map<string, string>((tabList?.result?.tabs ?? []).map((t: any) => [t.tab_id, String(t.label ?? '')]))
+    let closed = 0
+    for (const p of paneList?.result?.panes ?? []) {
+      const tab = tabLabel.get(p.tab_id) ?? ''
+      const mine = session.n === null ? tab === `triage ${key}` : p.pane_id === session.paneId && isReviewTab(tab, key)
+      if (!mine || p.agent_status === 'working' || p.agent_status === 'blocked') continue
+      await herdrJson(['pane', 'close', p.pane_id])
+      closed++
+    }
+    if (closed) invalidateHerdrState()
+  } catch { /* already gone, or herdr refused */ }
 }
 
 /**

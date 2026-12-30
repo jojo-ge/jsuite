@@ -1,10 +1,14 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, matchesGlob, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { COMPANION_SPECS, companionsOf } from '../../../bin/lib/companion-specs.mjs'
+import { APP, OWNERSHIP, SPEC_RUNNERS, STUB_TEST_PATHS } from '../../../bin/lib/verify-lists.mjs'
 import { tipVerifyInstruction } from '../server/utils/autoLoop'
+import unitConfig from '../vitest.config'
+import e2eConfig from '../vitest.e2e.config'
+import stubConfig from '../vitest.stub.config'
 
 // `./jsuite verify`, the one gate (TICK-1856). The companion table is checked
 // as data; the command itself runs for real, from the launcher down, in a
@@ -15,6 +19,35 @@ const STUB_NEW = 'tests/stubNew.test.ts'
 const SUITE_DOCS = 'tests/suiteDocs.test.ts'
 const SUITE_WIRING = 'tests/suiteWiring.test.ts'
 
+/** A path of the lists: a file, a folder, or the start of a file's name (`bin/lib/stub.`). */
+const onDisk = (path: string) => (path.endsWith('.') ? readdirSync(join(ROOT, dirname(path))).some((f) => join(dirname(path), f).startsWith(path)) : existsSync(join(ROOT, path)))
+
+describe('the lists that decide what the gate runs', () => {
+  const tracked = (...paths: string[]) => spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', ...paths], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\n').filter((f) => f && existsSync(join(ROOT, f)))
+
+  it('the stub test is called for by paths that exist, and by all it imports from the app', () => {
+    expect(STUB_TEST_PATHS.filter((p) => !onDisk(p))).toEqual([])
+    const imported = ['stubTest.ts', 'jstub.stub.test.ts'].flatMap((file) =>
+      [...readFileSync(join(ROOT, APP, 'tests/stub', file), 'utf8').matchAll(/\bfrom '(\.[^']+)'/g)].map((m) => `${join(APP, 'tests/stub', m[1]!)}.ts`))
+    expect(imported).toContain(`${APP}/server/utils/worktrees.ts`)
+    expect(imported.filter((f) => !STUB_TEST_PATHS.some((p) => f.startsWith(p)))).toEqual([])
+  })
+
+  it('each spec on disk is taken by the runner whose vitest config includes it', () => {
+    const includes = ({ test }: typeof unitConfig, file: string) =>
+      test!.include!.some((glob) => matchesGlob(file, glob)) && !(test!.exclude ?? []).some((glob) => matchesGlob(file, glob))
+    const configs = Object.entries({ specs: unitConfig, 'e2e-specs': e2eConfig, 'the stub test': stubConfig })
+    const wrong = tracked(`${APP}/*.test.ts`).map((f) => relative(APP, f)).flatMap((file) => {
+      const wanted = file === OWNERSHIP ? ['ownership'] : configs.filter(([, config]) => includes(config, file)).map(([name]) => name)
+      // The first that takes it runs it.
+      const taken = SPEC_RUNNERS.filter((r) => r.dir === APP && r.takes(file)).map((r) => r.name).slice(0, 1)
+      // The stub test's spec runs in `./jsuite stub test` alone.
+      return JSON.stringify(taken) === JSON.stringify(wanted.filter((name) => name !== 'the stub test')) && wanted.length === 1 ? [] : [{ file, wanted, taken }]
+    })
+    expect(wrong).toEqual([])
+  })
+})
+
 describe('the companion table', () => {
   const specsFor = (...paths: string[]) => companionsOf(paths).map((c) => c.spec)
 
@@ -23,22 +56,26 @@ describe('the companion table', () => {
     for (const file of ['CLAUDE.md', '.claude/skills/jsuite/SKILL.md', 'apps/jticket/.claude/skills/jplan/SKILL.md', 'www/index.html', 'docs/adr/0001-x.md', 'apps/jticket/server/api/prs/index.get.ts']) {
       expect(specsFor(file), file).toEqual([SUITE_DOCS, SUITE_WIRING])
     }
+    expect(specsFor('bin/stub-nuxt-ui/pnpm-lock.yaml')).toEqual([STUB_NEW])
+    for (const file of ['bin/stub.mjs', 'bin/lib/stub.mjs']) expect(specsFor(file), file).toEqual([STUB_NEW, SUITE_WIRING])
+    for (const file of ['jsuite', 'Caddyfile', 'docker-compose.yml', 'package.json', 'apps/jticket/j-setup']) expect(specsFor(file), file).toEqual([SUITE_WIRING])
+    expect(specsFor('README.md')).toEqual([SUITE_DOCS])
   })
 
   it('calls for nothing on any other path, a look-alike included', () => {
     expect(specsFor()).toEqual([])
-    expect(specsFor('apps/jticket/app/pages/index.vue', 'bin/stub.mjs', 'apps/jticket/tests/stub/stubTest.ts', 'apps/jticket/docs/x.md')).toEqual([])
+    expect(specsFor('apps/jticket/app/pages/index.vue', 'jsuite-notes.md', 'package.json.bak', 'apps/jticket/package.json', 'packages/relay/README.md', 'apps/jticket/tests/stub/stubTest.ts', 'apps/jticket/docs/x.md')).toEqual([])
   })
 
   it('names each spec once, with the first changed file that called for it and the reason', () => {
-    const found = companionsOf(['README.md', 'www/a.html', 'CLAUDE.md', 'stub/b', 'stub/a'])
+    const found = companionsOf(['LICENSE', 'www/a.html', 'CLAUDE.md', 'stub/b', 'stub/a'])
     expect(found.map((c) => [c.spec, c.file])).toEqual([[STUB_NEW, 'stub/b'], [SUITE_DOCS, 'CLAUDE.md'], [SUITE_WIRING, 'CLAUDE.md']])
     for (const c of found) expect(COMPANION_SPECS.filter((row) => row.spec === c.spec).map((row) => row.why)).toContain(c.why)
   })
 
   it('holds only paths and specs that exist, each row with a reason', () => {
     for (const { changedPrefix, spec, why } of COMPANION_SPECS) {
-      expect(existsSync(join(ROOT, changedPrefix)), changedPrefix).toBe(true)
+      expect(onDisk(changedPrefix), changedPrefix).toBe(true)
       expect(existsSync(join(ROOT, 'apps/jticket', spec)), spec).toBe(true)
       expect(why).not.toBe('')
     }
@@ -67,7 +104,7 @@ describe('jsuite verify', () => {
     tmp.push(dir)
     const main = join(dir, 'main')
     mkdirSync(main)
-    for (const file of ['jsuite', 'bin/verify.mjs', 'bin/lib/companion-specs.mjs']) cpSync(join(ROOT, file), join(main, file))
+    for (const file of ['jsuite', 'bin/verify.mjs', 'bin/lib/companion-specs.mjs', 'bin/lib/verify-lists.mjs']) cpSync(join(ROOT, file), join(main, file))
     write(main, '.gitignore', 'node_modules/\n.nuxt/\n')
     write(main, 'pnpm-lock.yaml', 'lock 1\n')
     write(main, 'stub/README.md')
@@ -85,7 +122,7 @@ describe('jsuite verify', () => {
     write(tree, 'node_modules/.pnpm/lock.yaml', 'lock 1\n')
     const calls = join(dir, 'calls.log')
     write(dir, 'path/pnpm', `#!/bin/sh
-echo "\${PWD#${tree}/} $* data=$JSUITE_DATA_DIR bridge=$JTICKET_HERDR_BRIDGE" >> '${calls}'
+echo "\${PWD#${tree}/} $* data=$JSUITE_DATA_DIR" >> '${calls}'
 for red in $RED; do [ "$1" = "$red" ] && exit 1; done
 exit 0
 `)
@@ -158,9 +195,10 @@ exit 0
     const { dir, run } = suite()
     const { status, out, err, called, commands } = run([])
     expect(status, out + err).toBe(0)
+    // A fresh .nuxt first: a unit spec reads it too (TICK-2103).
     expect(commands).toEqual([
-      'apps/jticket test',
       'apps/jticket exec nuxt prepare',
+      'apps/jticket test',
       'apps/jticket typecheck',
       'packages/relay test',
       'apps/jticket test:e2e',
@@ -174,7 +212,6 @@ exit 0
       expect(root.startsWith(dir)).toBe(false)
       expect(existsSync(root)).toBe(false)
     }
-    expect(called.filter((line) => line.endsWith('bridge=off'))).toHaveLength(2)
   })
 
   it('exits non-zero when any step fails, names each failed one, and still runs the rest', () => {
@@ -184,9 +221,14 @@ exit 0
     expect(one.out).toMatch(/^RED: typecheck$/m)
     expect(one.commands).toContain('apps/jticket test:e2e:bundle-media')
 
-    const pnpmRed = run([], { red: 'test exec test:e2e test:e2e:bundle-media' })
+    const pnpmRed = run([], { red: 'test typecheck test:e2e test:e2e:bundle-media' })
     expect(pnpmRed.status).toBe(1)
     expect(pnpmRed.out).toMatch(/^RED: unit, typecheck, relay, e2e, e2e-bundle-media$/m)
+
+    // No unit run on a .nuxt that could not be made; the other steps still run.
+    const unprepared = run([], { red: 'exec' })
+    expect(unprepared.out).toMatch(/^RED: unit$/m)
+    expect(unprepared.commands).toEqual(['apps/jticket exec nuxt prepare', 'apps/jticket typecheck', 'packages/relay test', 'apps/jticket test:e2e', 'apps/jticket test:e2e:bundle-media'])
 
     write(tree, 'apps/jticket/server/utils/ownership.test.ts', "import { test } from 'node:test'\ntest('owns', () => { throw new Error('no') })\n")
     const nodeRed = run([])
@@ -203,9 +245,9 @@ exit 0
     const { status, commands, out, err } = run(['--light', 'tests/thing.test.ts', `apps/jticket/${SUITE_DOCS}`, 'packages/relay/test/relay.test.mjs'])
     expect(status, out + err).toBe(0)
     expect(commands).toEqual([
+      'apps/jticket exec nuxt prepare',
       `apps/jticket exec vitest run tests/thing.test.ts ${SUITE_DOCS} ${SUITE_WIRING}`,
       'packages/relay exec vitest run test/relay.test.mjs',
-      'apps/jticket exec nuxt prepare',
       'apps/jticket typecheck',
     ])
     const red = run(['--light', 'tests/thing.test.ts'], { red: 'typecheck' })
@@ -223,7 +265,7 @@ exit 0
     const { status, out, err, called, commands } = run(['--only', example.replace('<failed>', failed.join(','))])
     expect(status, out + err).toBe(0)
     expect(commands).toEqual(['apps/jticket exec nuxt prepare', 'apps/jticket typecheck', 'apps/jticket test:e2e:bundle-media'])
-    expect(called.at(-1)).toMatch(/data=\S*jsuite-verify-\S* bridge=off$/)
+    expect(called.at(-1)).toMatch(/data=\S*jsuite-verify-\S*$/)
     expect(called.at(-1)).not.toContain(dir)
     expect(out).toMatch(/^GREEN: 2 of 2 steps$/m)
     expect(out).toContain('Note: a narrowed run, never the full gate')

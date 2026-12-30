@@ -26,7 +26,8 @@
 // Pure: the server's start/stop (server/utils/figureOutRun.ts), the plan
 // page's button and strip, and the Running page's card read it alike. See
 // tests/figureOutRun.test.ts.
-import { byTicketKey as byKey, figureOutNext, isTicketFinished, queueByHand, queueInFlight, type AutoLoop, type AutoPause, type AutoWorldTicket } from './autoLoop'
+import { figureOutNext, queueByHand, queueInFlight, type AutoLoop, type AutoPause, type AutoWorldTicket } from './autoLoop'
+import { byTicketKey as byKey, isTicketFinished } from './ticketState'
 
 /** The button's name — never "plan" or "run": a build's run plan is Start plan. */
 export const FIGURE_OUT_RUN_LABEL = 'Grill Figure-outs'

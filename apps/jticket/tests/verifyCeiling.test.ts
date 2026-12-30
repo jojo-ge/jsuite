@@ -2,11 +2,12 @@
 // settings → Verification): no check jTicket asks for there runs a whole
 // suite. Every merge is light whatever it or the floor says, no gate sweep is
 // ever owed, a green light check lets the tip ship, and every hand-off says so.
+import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   advancePlan,
   enterFinalReview,
-  finalOwesGate,
+  loopOwesGate,
   newAutoLoop,
   owesGateSweep,
   planStep,
@@ -39,7 +40,7 @@ const report = (status: 'green' | 'red' | 'skipped', scope: 'full' | 'light' | '
   unmerged: [],
   verify: { status, scope, summary: '', tickets: [], failed: [] },
 })
-const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'green', scope: 'light', summary: '', failed: [], at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '', ...patch })
+const gate = (patch: Partial<TipGate> = {}): TipGate => ({ tip: 'sha-tip', status: 'green', scope: 'light', summary: '', failed: [], owed: true, at: AT, sweepOut: '', sweepOutTip: '', sweepOutLevel: '', ...patch })
 
 let recordMergeReport: typeof import('../server/utils/autoLoop').recordMergeReport
 let autoTicketInstruction: typeof import('../server/utils/autoLoop').autoTicketInstruction
@@ -61,11 +62,11 @@ describe('the setting', () => {
 })
 
 describe('a run plan on a light-capped codebase', () => {
-  // implement, merge (asks full), implement, merge (the last: full on the floor)
+  // implement, merge (asks full), implement, merge (the last: light on the floor)
   const p = plan(['implement', 'merge', 'implement', 'merge'])
 
   it('runs every merge light, the last one included, whatever it asked', () => {
-    expect([1, 3].map((i) => mergeVerifyOf(p, i))).toEqual(['full', 'full'])
+    expect([1, 3].map((i) => mergeVerifyOf(p, i))).toEqual(['full', 'light'])
     expect([1, 3].map((i) => mergeVerifyOf(p, i, 'light'))).toEqual(['light', 'light'])
     expect([1, 3].map((i) => mergeVerifyFloor(p, i, 'light'))).toEqual(['codebase', 'codebase'])
     expect(mergeVerifyFloor(p, 0, 'light')).toBe('')
@@ -82,20 +83,22 @@ describe('a run plan on a light-capped codebase', () => {
   })
 
   it('every sweep the engine sends is light — a stop, a gate sweep, a review\'s fixes, the plain loop', () => {
-    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging' }), 'light')).toBe('light')
-    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }), 'light')).toBe('light')
-    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }), 'light')).toBe('light')
-    expect(sweepVerify(running(plan(['implement', 'merge', 'review']), { cursor: 2, phase: 'merging-fixes' }), 'light')).toBe('light')
-    expect(sweepVerify(running(null, { phase: 'merging' }), 'light')).toBe('light')
-    // Uncapped, the same states run full, as before.
-    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging' }))).toBe('full')
-    expect(sweepVerify(running(null, { phase: 'merging' }))).toBe('full')
+    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(plan(['implement', 'merge', 'review']), { cursor: 2, phase: 'merging-fixes' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(null, { phase: 'merging' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    expect(sweepVerify(running(null, { phase: 'merging-fixes' }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
+    // Uncapped, those that nothing later covers run full.
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging', stopRequested: true }), { tickets: [] })).toBe('full')
+    expect(sweepVerify(running(p, { cursor: 1, phase: 'merging-fixes', gateSweep: true }), { tickets: [] })).toBe('full')
+    expect(sweepVerify(running(null, { phase: 'merging-fixes' }), { tickets: [] })).toBe('full')
   })
 
   it('a red tip\'s named failures are run again on their fix merge', () => {
     const red = gate({ status: 'red', failed: ['SpotlightTest'] })
-    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: red }), 'light')).toBe('failed')
-    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: gate({ status: 'red' }) }), 'light')).toBe('light')
+    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: red }), { tickets: [], verifyCeiling: 'light' })).toBe('failed')
+    expect(sweepVerify(running(p, { cursor: 3, phase: 'merging-fixes', tipRounds: 1, tipRound: true, tipGate: gate({ status: 'red' }) }), { tickets: [], verifyCeiling: 'light' })).toBe('light')
   })
 })
 
@@ -120,7 +123,7 @@ describe('nothing is ever owed a fuller gate', () => {
   it('no gate sweep — not after a clean review, a stop, or at the run\'s end — even with PRs left over from before the cap', () => {
     const reviewed = running(plan(['implement', 'merge', 'review', 'gate']), { phase: 'reviewing', cursor: 2, reviewRequestedAt: AT, reviewKey: 'R-1', baseSha: 'sha-base', ungated: ['PR-1'] })
     const clean = { review: { status: 'ticketed', ticketKeys: [] as string[] } }
-    expect(owesGateSweep(reviewed, 'light')).toBe(false)
+    expect(owesGateSweep(reviewed, { verifyCeiling: 'light' })).toBe(false)
     expect(planStep(reviewed, world(clean))).toMatchObject({ kind: 'nextPlanStep' })
     expect(planStep({ ...reviewed, stopRequested: true }, world(clean))).toMatchObject({ kind: 'nextPlanStep' })
     // Uncapped, the same tick sends one.
@@ -130,10 +133,10 @@ describe('nothing is ever owed a fuller gate', () => {
   it('a final review that files nothing ends without a gate sweep', () => {
     const last = running(p, { phase: 'reviewing', cursor: 2, reviewRequestedAt: AT, reviewKey: 'R-1', baseSha: 'sha-base', ungated: ['PR-1'], checkpoints: { start: 'sha-0' } })
     const final: AutoLoop = { ...enterFinalReview(advancePlan(last, AT, 'sha-tip'), { kind: 'enterFinalReview', base: 'sha-base', report: true }, AT), phase: 'reviewing', reviewRequestedAt: AT, reviewKey: 'R-final' }
-    const done = { key: 'T-1', status: 'done', frontier: false, hitl: false, claimed: false } as const
-    expect(finalOwesGate(final, 'light')).toBe(false)
+    const done = { key: 'T-1', status: 'done', frontier: false, hitl: false, blockers: [], claimed: false } as const
+    expect(loopOwesGate(final, { verifyCeiling: 'light' })).toBe(false)
     expect(planStep(final, world({ tickets: [done], review: { status: 'ticketed', ticketKeys: [] } }))).toMatchObject({ kind: 'finishFinalReview', then: 'report' })
-    expect(finalOwesGate(final)).toBe(true)
+    expect(loopOwesGate(final)).toBe(true)
   })
 })
 
@@ -156,11 +159,28 @@ describe('the hand-offs', () => {
     for (const text of [autoTicketInstruction('TICK-1', 'PROJ-141', 'light'), orchestratedTicketInstruction('TICK-1', 'PROJ-141', 'light')]) {
       expect(text).toContain('never runs a whole test suite')
       expect(text).toContain("even if TICK-1's acceptance criteria")
-      expect(text).not.toContain('full gate once')
+      expect(text).not.toContain('full gate runs')
       expect(text).not.toContain('\n')
     }
-    expect(autoTicketInstruction('TICK-1', 'PROJ-141')).toContain("the loop runs the codebase's full gate once")
-    expect(autoTicketInstruction('TICK-1', 'PROJ-141')).toContain('unless TICK-1')
+  })
+
+  // The merge that lands a ticket's PR is usually light (sweepVerify): a session
+  // told the gate runs there expects whole-suite failures sooner than they come.
+  it('tell a ticket the full gate runs later in the run, before it ships — not at the merge that lands its PR', () => {
+    for (const text of [autoTicketInstruction('TICK-1', 'PROJ-141'), orchestratedTicketInstruction('TICK-1', 'PROJ-141')]) {
+      expect(text).toContain("the codebase's full gate runs on the integration branch later in the run, before it ships")
+      expect(text).toContain("the merge that lands this ticket's PR usually runs only a light check")
+      expect(text).not.toContain('after its merge sweep')
+      expect(text).toContain('unless TICK-1')
+      expect(text).not.toContain('\n')
+    }
+  })
+
+  it('/jimplement says the same to a ticket the loop dispatched', () => {
+    const skill = readFileSync(new URL('../.claude/skills/jimplement/SKILL.md', import.meta.url), 'utf8')
+    const rule = skill.split(/\n(?=- \*\*)/).find((b) => b.startsWith("- **Dispatched by jTicket's auto loop** (the hand-off says so): skip the full gate"))?.replace(/\s+/g, ' ')
+    expect(rule).toContain('The full gate runs on the integration branch later in the run, before it ships')
+    expect(rule).not.toContain('merge sweep runs it once')
   })
 
   it('a graph\'s merge-down asks for a light check of what the merge brought in', () => {

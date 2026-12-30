@@ -160,7 +160,7 @@ describe('the research run\'s watchdog and the gate', () => {
     }
   })
 
-  const t = (key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket => ({ key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch })
+  const t = (key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket => ({ key, status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false, ...patch })
   const world = (tickets: AutoWorldTicket[], patch: Partial<AutoWorld> = {}): AutoWorld => ({ tickets, prs: [], tip: null, review: null, now: Date.parse(AT) + 60 * 60_000, ...patch })
   const held = (patch: Partial<AutoLoop> = {}): AutoLoop => ({
     ...startQueueRun('research', null, ['T-1', 'T-2', 'T-3', 'T-4', 'T-5'], AT),

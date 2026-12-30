@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Project create/edit fields, shared by ProjectModal and the tabbed create
 // modal. The parent owns the save button (save()/saving/canSave).
-import type { Project, ProjectMode } from '~/composables/useTracker'
+import type { Project, ProjectMode } from '~/utils/tracker'
 import type { ProjectVarRow } from '~/utils/projectVars'
 
 const props = withDefaults(
@@ -17,7 +17,7 @@ const { createProject, updateProject, projects } = useTracker()
 // Codebase-first: a new project belongs to the selected codebase, so its repo
 // is prefilled and shown as a static row. "Use a different repo" opens the
 // old probe/browse field as the escape hatch. Editing keeps the field as-is.
-const { selectedPath, current, label: codebaseLabel } = useCodebase()
+const { selectedPath, current, codebaseOf, label: codebaseLabel } = useCodebase()
 const customRepo = ref(false)
 const showRepoField = computed(() => !!props.project || customRepo.value || !selectedPath.value)
 
@@ -55,6 +55,9 @@ const outcome = ref('')
 // before the branch is cut. A review project cuts nothing and has none.
 const varRows = ref<ProjectVarRow[]>([])
 const varState = computed(() => varsFromRows(varRows.value))
+// A slot its waiting run was refused isn't shown as set: picking that one again is then a change, and is sent (~/utils/slotGate.ts).
+// Kept as the form opened with it, so a slot settled meanwhile is not taken for a row the operator removed.
+let varsShown: Record<string, string> = {}
 const showVars = computed(() => form.mode !== 'prreview' && form.mode !== 'planreview' && form.mode !== 'monitor')
 
 const canSave = computed(() => {
@@ -173,7 +176,8 @@ function reset() {
   // A new project starts in the selected codebase.
   form.repo = props.project?.repo ?? selectedPath.value ?? ''
   form.integrationBranch = props.project?.integrationBranch ?? ''
-  varRows.value = rowsFromVars(props.project?.vars)
+  varsShown = withoutRefusedSlot(props.project?.vars, props.project?.auto?.slotGate, guideSlotVar(codebaseOf(props.project)?.worktreeGuide?.body))
+  varRows.value = rowsFromVars(varsShown)
   outcome.value = props.project?.research?.outcome ?? ''
 }
 reset()
@@ -192,7 +196,7 @@ async function save() {
     if (props.project) {
       const saved = await updateProject(props.project.id, {
         ...form,
-        ...(showVars.value ? { vars: projectVarsPatch(props.project.vars, varState.value.vars) } : {}),
+        ...(showVars.value ? { vars: projectVarsPatch(varsShown, varState.value.vars) } : {}),
         ...(editingResearch.value ? { research: { outcome: outcome.value } } : {}),
       })
       // A slot variable set or changed connects the integration branch there.

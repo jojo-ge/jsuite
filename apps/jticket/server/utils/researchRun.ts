@@ -9,7 +9,8 @@
 // Each function mutates the store it is handed and leaves the save — and the
 // first tick's nudge — to the endpoint (server/api/projects/[id]/research-run.*).
 import { createError } from 'h3'
-import { isTicketFinished, type AutoLoop } from '../../app/utils/autoLoop'
+import { type AutoLoop } from '../../app/utils/autoLoop'
+import { isTicketFinished } from '../../app/utils/ticketState'
 import {
   dismissResearchFollowUps,
   lastResearchRun,

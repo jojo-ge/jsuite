@@ -7,10 +7,12 @@
 // place): it creates the project of a proposed node, records the stacking
 // choice and keeps this briefing on the node; it starts nothing.
 //
-// A build with no slot variable, in a codebase with slots, is proposed one
-// (TICK-1252): the first free slot, else the first idle one, with why; the
-// held ones are listed with who holds them. Move on sets the pick as the
-// codebase's slot variable — or none, on "No slot yet".
+// A build with no slot variable, in a codebase with slots, takes one when its
+// run starts (Automatic, the default). One can be kept for it here instead
+// (TICK-1252): the slots that can be had, then the held ones with who holds
+// them. Move on sets the pick as the codebase's slot variable. While the
+// graph's own run is on there is no picker: that run gives the build one of
+// its slots whatever was picked (TICK-2125), so it points at the graph's page.
 //
 // A research upstream shows what it delivered: its outcome instruction, every
 // outcome with what it made, its findings documents and the tickets an outcome
@@ -23,7 +25,7 @@ import { verdictBadge } from '~/utils/prList'
 import { finalReviewChip } from '~/utils/finalReview'
 import { OUTCOME_MISSING_LABEL } from '~/utils/researchOutcome'
 
-const props = defineProps<{ graphKey: string; nodeId: string; compact?: boolean }>()
+const props = defineProps<{ graphKey: string; nodeId: string; compact?: boolean; runOn?: boolean }>()
 const emit = defineEmits<{ entered: [projectKey: string] }>()
 
 const toast = useToast()
@@ -35,7 +37,7 @@ const stackOn = ref<string>('')
 const picked = ref(false)
 const note = ref('')
 const entering = ref(false)
-// The slot to set on Move on: the proposal until the human picks another.
+// The slot to set on Move on: none (its run takes one) until the human picks.
 const NO_SLOT = '__none'
 const slotPick = ref(NO_SLOT)
 const slotPicked = ref(false)
@@ -50,7 +52,7 @@ async function load(again = false) {
     const q = picked.value ? `?stackOn=${encodeURIComponent(stackOn.value)}` : ''
     briefing.value = await $fetch<Briefing>(`/api/graphs/${props.graphKey}/nodes/${props.nodeId}/briefing${q}`)
     error.value = ''
-    if (!slotPicked.value) slotPick.value = briefing.value.slot?.proposed?.value ?? NO_SLOT
+    if (!slotPicked.value) slotPick.value = NO_SLOT
     if (briefing.value.incomplete && polls++ < 3) timer = setTimeout(() => load(true), 2500)
   } catch (err: any) {
     error.value = String(err?.data?.statusMessage ?? err?.message ?? err)
@@ -75,6 +77,8 @@ watch(
   },
   { immediate: true },
 )
+// Whether a slot can be picked turns on the graph's run: started or ended with the briefing open, it is read again.
+watch(() => props.runOn, () => load())
 function pickBase(v: string) {
   stackOn.value = v === DEFAULT_BASE ? '' : v
   picked.value = true
@@ -91,15 +95,15 @@ const baseItems = computed(() => [
   })),
 ])
 
-// Proposed first, the other free or idle slots, "No slot yet", then the held
-// ones with who holds them — "No slot yet" first when nothing is free or idle.
+// Automatic first, the slots that can be had, then the held ones with who
+// holds them; a reserved one isn't on offer.
 const slotItems = computed(() => {
   const s = briefing.value?.slot
   if (!s) return []
-  const open = s.slots.filter((x) => x.state !== 'held')
+  const open = s.slots.filter((x) => !x.block)
   const held = s.slots.filter((x) => x.state === 'held')
-  const item = (x: (typeof s.slots)[number]) => ({ label: `${x.name} — ${x.why}${x.value === s.proposed?.value ? ' (proposed)' : ''}`, value: x.value })
-  return [...open.map(item), { label: 'No slot yet', value: NO_SLOT }, ...held.map(item)]
+  const item = (x: (typeof s.slots)[number]) => ({ label: `${x.name} — ${x.why}`, value: x.value })
+  return [{ label: 'Automatic — its run takes a slot when it starts', value: NO_SLOT }, ...open.map(item), ...held.map(item)]
 })
 function pickSlot(v: string) {
   slotPick.value = v || NO_SLOT
@@ -117,7 +121,7 @@ async function moveOn() {
         body: {
           note: note.value,
           ...(briefing.value.base ? { stackOn: stackOn.value || null } : {}),
-          ...(briefing.value.slot ? { slot: slotPick.value === NO_SLOT ? '' : slotPick.value } : {}),
+          ...(briefing.value.slot ? { slot: briefing.value.slotByRun || slotPick.value === NO_SLOT ? '' : slotPick.value } : {}),
         },
       },
     )
@@ -256,7 +260,11 @@ function rollupText(p: ProjectFacts): string {
       </template>
 
       <!-- A build's slot: shown compact too, since Move on sets it -->
-      <UFormField v-if="briefing.slot && !noMoveOn" label="Slot" :hint="`set as ${briefing.slot.slotVar} — the proposal is free, else idle`">
+      <p v-if="briefing.slotByRun && !noMoveOn" class="flex items-start gap-2 text-sm text-muted" data-testid="slot-by-run">
+        <UIcon name="i-lucide-server" class="mt-0.5 size-4 shrink-0" />
+        <span>No slot to pick: {{ briefing.slotByRun }} <NuxtLink :to="`/graphs/${briefing.graph.key}`" class="text-default hover:underline">Open {{ briefing.graph.key }}</NuxtLink></span>
+      </p>
+      <UFormField v-else-if="briefing.slot && !noMoveOn" label="Slot" :hint="`a slot picked here is kept for it (${briefing.slot.slotVar})`">
         <USelect :model-value="slotPick" :items="slotItems" value-key="value" class="w-full" @update:model-value="pickSlot(String($event ?? ''))" />
       </UFormField>
 

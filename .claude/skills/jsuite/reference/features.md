@@ -172,6 +172,13 @@ plan, a stop honoured; never a run turned off by hand, never a PR review
 project). `project.auto.shipped` says how it went. The Overview tab cuts or sets the
 integration branch and connects its worktree.
 
+**Still to walk** — a build can ship with a HITL ticket open, and its run's own
+notice doesn't name it. Its open HITL tickets show in three places: the roll-up PR's
+description (a **Still to walk** section, written again at every such push and from the tab's button;
+the rest of the description is left alone), the build's page once its run
+ended with a push, and the build's node in its graph. A review's
+`review:advisory` notes are in none of them.
+
 **Stacked builds** — `project.integrationBase` is the branch a build was cut
 from and its roll-up PR targets (`''` = the default branch, else another
 build's integration branch; at most one upstream). A stacked build shows only
@@ -184,7 +191,7 @@ retargeted); a conflict answers `ok: false` with nothing moved.
 
 **The request:** per-project settings an agent must know — which environment/slot a project's integration branch lives in
 
-**Use:** **project variables**: free-form name → value on the project (`vars`, e.g. `{"slot_environment": "1"}`) — the create/edit modal's **Variables** section, `POST /api/projects {…, vars}`, `PATCH /api/projects/:id {vars}` (per name; `''` drops one). jTicket gives them no meaning: `{name}` renders in any hand-off template and every hand-off of the project ends by naming them; the codebase's worktree guide says what each means. Cutting the integration branch (`POST …/integration-branch {connect?}`) also dispatches the connect session that checks it out where the guide and the variables say — by default only for a project with variables
+**Use:** **project variables**: free-form name → value on the project (`vars`, e.g. `{"slot_environment": "1"}`) — the create/edit modal's **Variables** section, `POST /api/projects {…, vars}`, `PATCH /api/projects/:id {vars}` (per name; `''` drops one). jTicket gives them no meaning: `{name}` renders in any hand-off template and every hand-off of the project ends by naming them; the codebase's worktree guide says what each means. Cutting the integration branch (`POST …/integration-branch {connect?}`) also dispatches the connect session that checks it out where the guide and the variables say. A build with no slot set takes one when its run starts — a free slot, else an idle one — and lets it go when it ships; with every slot taken the run waits and starts by itself; refused every one, it tells you, and naming a slot (a refused one too) puts it there. A connect session that can't connect the branch says why (`POST …/worktree {blocked: "why", slot?}`): the run's pause gives that reason, or the run takes another slot when jTicket chose this one; one that stopped for two minutes without a word reads as stopped, not as connecting. Setting the variable by hand still works; **Reserve** on the Fleet page keeps a slot out of it
 
 ## TODO inbox
 
@@ -223,33 +230,72 @@ Fable 5.2 `/jorchestrate` session per phase working tickets through Opus 5.6
 subagents in pooled worktrees, claiming each via `POST …/auto/claim` (budget
 2–4 in flight, never 1, enforced server-side) and spec-checking it before marking it
 done; an orchestrator that is gone is replaced — waits for every ticket, runs the
-merge sweep on Sonnet 5.6 high (only the PRs it was handed; it then runs the
-codebase's full gate once on the merged tip and reports back via
+merge sweep on Sonnet 5.6 high (only the PRs it was handed; it then checks the
+merged tip — a light check after the loop's own merge, the codebase's full gate
+after the review's fixes, or in a gate sweep when it files none — and reports back via
 `…/auto/merge-report {unmerged, verify}` — `verify.flakes` lists what passed
 only when rerun alone, Gate health sightings; the sweep fixes nothing; an unlandable PR pauses the loop, a
 red tip's fix tickets are worked before the run builds on it), starts a 2-reviewer **consensus review** on Opus 5.6 high
 (Sonnet 5.6 high `/jreview-consensus` files only findings BOTH raised — in-scope, or
 any critical break, as tickets in the project (handed back to jTicket, which
-updates the open finding ticket a finding matches instead of filing a duplicate); out-of-scope into the
+updates the open finding ticket a finding matches instead of filing a duplicate; a point only the
+operator can decide becomes a HITL `review:question` decision); out-of-scope into the
 codebase's standing Pre-deploy or Post-deploy project; reviewers mark `scope: in|out`), implements
-+ merges those, loops again. HITL is never auto-dispatched. Watchdog: a
++ merges those, loops again. HITL is never auto-dispatched.
+**A session in a run decides and records** (`decideRule` in
+`app/utils/runDecisions.ts`; `/jimplement` §5 and `/jorchestrate` state it for
+theirs): every session a run starts — a ticket's, an orchestrator and its
+subagents, a merge sweep, the connection the run's own slot wait starts — takes
+the option it would recommend at a choice nobody settled, product direction
+included, and asks nothing. It records the choice as a comment on the ticket
+starting `**Decided during the run:**`, with the same lines in the PR's
+description (a slot connection: in its link's `notes`). Three kinds are never a
+session's: hard to undo; money, accounts, secrets; facts only the operator
+knows. For those it files a HITL ticket with the question and its
+recommendation, and does the rest of its work. A ticket that can't go on
+without the answer is closed out: what is left becomes a new AFK ticket blocked
+by the HITL one, that ticket blocks each open ticket the closed one blocked,
+then the PR is opened and the ticket marked done. A sweep that can't go on
+reports it; a run's slot connection posts `{blocked}` to `…/worktree`. A HITL
+ticket the operator launches, a Figure-out, and a connection anything else
+starts still ask in their pane.
+**When a HITL ticket holds a run** (the HITL hold rule, `hitlHoldsRun` in
+`app/utils/hitlHold.ts`; the jButton's loop, a run plan and a graph's run all ask it): an
+open HITL ticket holds the run only while an open AFK ticket is blocked by
+it, directly or through other blockers. One that blocks nothing stays open
+and the run goes past it to its final review, its push and its end
+(`ended.hitl` and the journal's `run-ended` name it, but no `review:advisory`
+note). For one that holds, the
+loop first does and merges everything that is not blocked, then waits between
+loops (pause `waiting-human`) with the ticket's **Launch** button, and starts
+the blocked work once it is finished. AFK work filed behind a HITL ticket
+during the final review or the outcome report sends the run back to that wait,
+also when the answer is already in and something else still blocks the work
+(`heldAtEnd`): the pause names the ticket in the way — paused by hand, in
+progress, or one the run can't start. A run that came from a plan waits there
+only for work a HITL ticket held (`auto.afterPlan`), never for what the plan
+left out, a ticket paused by hand say: it ends past that. A one-loop run, a run asked to stop, a
+PR review project and a queue run keep their own ends.
+Watchdog: a
 session stopped with its ticket open 10m is checked in with — it chooses:
 keep waiting on a running check, finish, or close out as stuck — and again
-every 10m; only a session that is gone (1m) has its ticket marked done by
-the loop and the rest filed as `auto-loop:carryover` (inherits blocks; a
-second carryover is HITL). Loop tickets run only the checks their own change
-needs; the full gate is the merge sweep's (a run plan's merge step may ask
-for a light check instead — next bullet). Pane cleanup after each phase never
+every 10m, but not while its transcript shows a background task of its own
+still running; one working with nothing written for 20m is sent esc and
+"continue"; only a session that is gone (1m) has its ticket marked done by
+the loop and the rest filed as `auto-loop:carryover` (inherits its blocks
+and its open blockers; a second carryover is HITL). Loop tickets run only the checks their own change
+needs; the full gate is a merge sweep's (a merge a later full sweep covers
+runs a light check — next bullet). Pane cleanup after each phase never
 closes a working/blocked agent, an open ticket's pane or an unlabelled pane;
 a review's tabs are the review watcher's to close.
 **The final review**: a build whose run is about to end with nothing left
-to do (the jButton out of work; a run plan past its last step with no open
-AFK ticket) is reviewed whole first — the integration branch against its
+to do (the jButton, or a run plan past its last step, with no open AFK
+ticket) is reviewed whole first — the integration branch against its
 base (the slice base for a stacked build), architecture pass first, then 2
 reviewers; its AFK findings are fixed and merged, a HITL finding stays open
 and holds nothing — and only then does the run end and push (it pushes
-nothing while the tip's last merge report is not green, or a sweep never
-reported: `shipBlocker`, journal `ship-refused`). A one-loop
+nothing while the tip's last merge report is not green, a sweep never
+reported, or the branch owes a full gate (`tipGate.owed`): `shipBlocker`, journal `ship-refused`). A one-loop
 run, a run asked to stop and a PR review project end without it. Kept on
 `project.auto.finalReview`; `project.auto.final` is set while it runs.
 With nothing open left, a last Opus 5.6 session writes the ≤500-word
@@ -257,8 +303,8 @@ With nothing open left, a last Opus 5.6 session writes the ≤500-word
 finishes the loop in progress. **Strays** — AFK tickets filed into the
 project during a run (a session's follow-up) that none of its lists holds —
 are picked up as fixing work at the end of each fixing round, before a loop
-or final review ends and before a run plan ends, so a run never ships with
-them todo (`strayTickets`, journal `strays-picked-up`). State `project.auto`.
+or final review ends and before a run plan ends — the PR of a finished blocker
+landed first (`straysToLand`) — so a run never ships with them todo (`strayTickets`, journal `strays-picked-up`). State `project.auto`.
 
 ## Run setup / run plans
 
@@ -270,12 +316,15 @@ them todo (`strayTickets`, journal `strays-picked-up`). State `project.auto`.
 running — **Unlock & stop** / **Stop after this step**). Steps: **implement**
 (each ticket its own `/jimplement` agent, Opus 5.6 high by default, or a
 Fable 5.2 `/jorchestrate` group with its own model/effort and budget;
-`GET …/auto/queue?orchestrator=n`, a solo ticket's claim is refused),
+`GET …/auto/queue?orchestrator=n`, a solo ticket's claim is refused;
+which HITL tickets hold a run is the HITL hold rule, in the jButton
+section above; a plan goes past the step they hold — **Set aside**, below),
 **merge** (its tip check is `step.verify`: `full`, the codebase's whole
 gate, or `light` — lint, typecheck and the merged PRs' own tests, no whole
-suite; the merge a review reads is light and the plan's last merge is
-full whatever they say, a review that files no fix tickets gets one full
-gate sweep on its tip before the run ships, a tip-red fix merge runs only
+suite; the merge a review reads and the plan's last merge are light
+whatever they say, as is an architectural pass's fix merge: the full gate is
+the last fix merge of a review, or one gate sweep when it files nothing to
+merge, before the run ships; a tip-red fix merge runs only
 the failed suites plus check while a full sweep is still to come, and the
 PRs light merges landed are named to the next full sweep; `/jrunplan`
 chooses per merge; a codebase whose `verifyCeiling` is `light` — Codebase
@@ -285,6 +334,110 @@ no gate sweep, and ships on a green light check), **review** from a checkpoint (
 consensus review, Opus 5.6 medium by default — placed between slices only:
 the engine's final review closes a finished build, and the tab draws it
 after the last step), **gate** (`{continue: true}`).
+Only the operator adds a gate: `/jrunplan` adds none and proposes none, and it
+leaves a hands-on HITL ticket out of the plan unless the ticket blocks AFK
+work, which puts it last with the tickets it blocks after it.
+**Set aside** — a plan goes past a step that waits for the operator, and
+finishes that work last (`setAsideOf`, `heldWork` in
+`app/utils/asideRules.ts`; `lastStretch`, `takeUp` in
+`app/utils/autoLoop.ts`; `holdersOf` in `app/utils/hitlHold.ts`). An implement
+step whose open tickets all wait behind an open HITL ticket that holds the
+run (chains included), or are that ticket, ends with them set aside
+(`project.auto.aside`: ticket → what it waits behind, the HITL tickets or,
+once answered, the tickets set aside before it, or a finished blocker whose PR
+has not landed; a ticket finished with nothing left to land is dropped from it); one ticket that can
+still start or is in work, a paused one, or one that also waits behind a
+paused ticket, another project's or the other side of a share's (`blockerKind`
+in `app/utils/hitlHold.ts`, the one answer to what an open blocker is to a
+run) holds the step — and
+the last pauses the run once nothing of the step can move (`blocked-outside`,
+below). A ticket whose blockers are all finished, but one's PR has not landed
+(`blockersToLand`: say a HITL ticket answered with code while the run went on), is
+set aside too — neither dispatched nor claimable in the step, since its branch
+would lack that code; the next merge step or the last stretch lands the PR first. The later steps go on — a merge lands
+the PRs that exist, a review reads what landed, the operator's gate holds — a
+later step's ticket that a set-aside ticket blocks is set aside too while
+the HITL ticket is open, and a
+step with nothing left to start is skipped with a reason naming the HITL
+ticket. Held AFK work no step still to come holds (left out of the plan, or
+filed before the run) is set aside between steps, whatever else it waits behind
+(no step would ever pause over it, so the run's end names that) — also one filed while a
+step ran whose HITL ticket was answered before that step ended, when something else still
+blocks it (`answeredHolders`) — and so is held work whose
+own step comes too late for a ticket it blocks (a later step, the same one, or
+no merge between): the ticket it blocks waits until it has landed. An early
+answer stops nothing: the freed work waits for the end of the plan, unless a
+step still to come holds it and runs it there, or a step it blocks takes it
+in (below). Past the last step the
+run waits for you only while an open HITL ticket holds AFK work (pause
+`waiting-human`, the ticket's **Launch** button) or set-aside work needs an
+Unpause or a ticket it can't start; after the answer it runs
+what was freed in rounds of their own (`auto.takenUp`; a light merge, the
+cursor unmoved), each PR merged before the ticket it blocks starts — a
+set-aside ticket already in progress is waited for, one paused by hand waits
+for Unpause, a PR a round cut short left open lands first. It never ends
+without set-aside AFK work still open: when the answer is in and the work still
+waits behind another ticket (`otherHolds`, `app/utils/hitlHold.ts`), one in
+progress or claimed is waited for with no pause, and one paused by hand,
+another project's, or that the run can't start is named in the pause. Then it ends as
+ever: final review, one green full sweep of the tip, the push. A run asked
+to stop turns off instead; `auto.resume.aside` keeps the tickets and
+**Continue plan**, offered past the last step while any are left, finishes
+them. Journal: `tickets-set-aside` (`data.behind`), `tickets-taken-up`. The
+strip, the tab (a **Set aside** row after the last step) and the Running card
+name the HITL ticket and what waits behind it (`asideView`,
+`app/utils/setAside.ts`).
+**A step takes in the ticket that blocks it, or the run pauses and names it**
+(`outsideBlockers` in `app/utils/asideRules.ts`; `takeIn`, `landTakenIn`,
+`resumeStep` in `app/utils/autoLoop.ts`) — a ticket of an implement step that waits behind an
+open ticket outside the step has one of two results, never a silent wait.
+*Taken in*: the blocker is an open AFK ticket of the same project that the run
+can start, the whole chain behind it too. The engine adds each to the step
+(`project.auto.takenIn`: ticket taken in → the step's tickets it was taken in
+for; the saved plan is not rewritten) and runs it there as its own agent (one
+session for it even beside two orchestrators); one
+already in progress is waited for. Its pull request lands inside the step:
+once nothing else of the step is in work or able to start, one merge sweep
+merges the finished taken-in tickets' PRs — and a finished blocker's open PR
+that a taken-in ticket itself waits for (`landsInStep`) — (`auto.landing`;
+phase `merging`, then back to `implementing` in the same step, cursor
+unmoved — or, with nothing of the step left to do, on to the next: `landedStep`) at the `light` level, a stop asked for or not — its
+PRs named to the next full sweep (`auto.ungated`), a red tip fixed on the path
+every sweep has — and only then does the blocked ticket start, its branch cut
+from the merged tip. Each PR of a chain lands before the next ticket of the
+chain starts; an orchestrator's claim of the blocked ticket is told to wait
+meanwhile and its queue lists the ticket as `waiting`; the step's
+orchestrators, idle by then, are closed for the sweep and fresh ones start
+after it; a taken-in ticket finished with no PR frees the blocked one at
+once. A chain that reaches an open HITL ticket of the project takes nothing
+in — its tickets are set aside as above — and a set-aside ticket that is free
+again, the answer in early, is taken into a later step it blocks. *Paused*:
+the blocker is outside the step and paused by hand or another project's (or
+one this run can't start). Once nothing of the step can move — and the step is
+not waiting on you for a HITL ticket of its own, which is said already — the
+run pauses with reason
+`blocked-outside`, the detail naming the blocker and each ticket it blocks,
+told by the notice every pause sends; **Retry step** goes on once the blocker
+is finished (a paused one: unpaused is enough — it is then taken in), and
+pauses again while it is not. A paused ticket of the step itself is the
+step's own wait, as ever: Unpause frees it. A HITL ticket of the step gets the
+first result only: each AFK ticket it waits behind that the run can bring to
+its end (`runsToItsEnd`: with its whole chain, and not one somebody claimed and
+has not started) is taken in, run and landed — a step with only HITL tickets
+left is entered for it — then the step goes past the HITL ticket as ever, or
+sets it aside when AFK work waits behind it; you are not asked for it before
+that code has landed (`askedFor`). What it waits behind that the run can't
+start never pauses the run, and a ticket taken in for it alone that gains such
+a blocker is let go (`letGo`). A run stopped after a take-in
+keeps it (`auto.resume.takenIn`) and **Continue plan** accepts that blocker;
+the same shape in a plan a person or a planner saves is still a validator
+problem. Journal: `tickets-taken-in` (`data.blocks`; a continued run says it
+again); a step's record and the plan's history record keep `takenIn`; the run
+snapshot gives the ticket the role `taken-in`. The tab shows it in its step,
+marked **taken in** with what it blocks (`runTakenIn`,
+`app/utils/runSetupView.ts`), and its graph draws it as a card in that step's
+band, with the arrow to the ticket it blocks (`stepsTakenIn`); the strip marks its chip and says so in one
+sentence (`takenInView`, `app/utils/takenIn.ts`).
 Before every implement step after the first, when the tip moved, a
 `/jslice-report` session writes a ≤300-word `slice` doc (`…/auto/slice-report`)
 that the step's agents read first. Strict ordering: open blockers must sit in
@@ -295,7 +448,11 @@ to); **Continue plan** = `{enabled: true, plan: true, resume: true}` picks the
 saved plan up at that step (matched by step id, so edits since are allowed
 for), keeps the finished steps' records and checkpoints, and validates only
 the steps from there on — finished tickets in a step are never a problem,
-they're skipped. **Build with Fable** = `POST …/run-plan/build` (`DELETE` cancels):
+they're skipped, nor is an open blocker the stopped run had set aside or
+taken into a step (`resume.takenIn`), or one
+that is or waits behind an open HITL ticket, wherever the plan has it
+(`heldAtResume`): the ticket it blocks starts once it has landed. Turning a
+run off records held work too, so the answer may come while it is off. **Build with Fable** = `POST …/run-plan/build` (`DELETE` cancels):
 one Fable 5.2 high `/jrunplan` session (prompt kind `runplan:build`) PUTs the
 plan until `problems` is `[]` and reports via `…/run-plan/built`. When the
 project holds a second capability with a named reason to be a build of its
@@ -312,10 +469,11 @@ group — fewer is a `problems` entry, and a group that has shrunk under 4 by
 step time runs as own agents. A step may hold more tickets
 than that: its ticket list is a **queue** in the builder's order, and the
 engine starts the next own-agent ticket as a session frees. A review's fix
-tickets go out 3 at a time; a merge sweep, review or report that goes
-silent (45 min; reviews and sweeps 90) pauses the run — Retry step re-runs
-it; a sweep's report that landed during the pause is applied instead, and
-with none the sweep runs again even when its PRs all landed.
+tickets go out 3 at a time; a merge sweep, review or report whose
+session died (for a report, also stopped) is dispatched again once by itself; a
+second death, or silence (reports 10 min; reviews and sweeps 90), pauses the
+run. A merge, slice or outcome report that lands during that pause resumes it;
+Retry step re-runs the job — a sweep even when its PRs all landed.
 
 ## Run research
 
@@ -339,7 +497,7 @@ with none the sweep runs again even when its PRs all landed.
 
 **The request:** run a whole graph hands-off — each build started when the one before it has shipped; where it stops; a fix that must go into the builds below
 
-**Use:** the graph page's **Run graph** (`POST /api/graphs/:id/run` — `{}` or `{planner: 'runplan' | 'loop'}` starts, `{stop: true}`, `{continue: nodeId}` past a stop, `{retry: nodeId}` on a hold, `{mergeDown: nodeId}`; `GET` reads it): each build is entered, cut or synced from its upstream, given the upstream's slot, planned by one `/jrunplan` session and started, then runs as its own run — final review, push, stacked PR; nothing merges to the default branch. It stops before a `verify` or `risk` cut, after a build that ended without a push, or one that left non-advisory tickets open. A fork takes a free or idle slot or is left unstarted; a build with two upstream builds is never started. Merge-down: a build that ships again is merged into every build below, each gated in full and pushed once green. See reference/api.md → Graph runs
+**Use:** the graph page's **Run graph** (`POST /api/graphs/:id/run` — `{planner?: 'runplan' | 'loop', slot?, second?}` starts, `{stop: true}`, `{continue: nodeId}` past a stop, `{retry: nodeId}` on a hold, `{mergeDown: nodeId}`; `GET` reads it). It asks before it starts and never after: with open HITL tickets on the builds it will still start, one session (skill `jgraph-questions`, prompt kind `graph:questions`) first asks the operator in its pane what words can settle, writes each answer on its ticket and makes it AFK, and reports (`GET`/`POST /api/graphs/:id/questions`); the first build starts on that report. Skipped and hands-on tickets stay HITL, a session gone without a report holds the run with Retry, and an answered ticket that a build's ready run plan doesn't hold is added at the plan's end, with the work that waited behind it. Then each build is entered, cut or synced from its upstream, given the run's slot (picked in the Run graph modal, kept from the first build to the last), planned by one `/jrunplan` session (no gate — only the operator adds one — and a HITL ticket left out unless it blocks AFK work) and started, then runs as its own run — final review, push, stacked PR; nothing merges to the default branch. It stops before a `verify` or `risk` cut, after a build that ended without a push or left an AFK ticket open, or after one that left a HITL ticket open that an AFK ticket of a later build is blocked by (the jButton section's rule, asked over the builds still to come; the stop names both tickets), or before a build whose own AFK ticket is blocked by one still open further up. Any other open HITL ticket is only told (a review's advisory notes aside): the graph goes on, and a late fix is merged down. At most two builds run at once, the second in a second slot taken only while it is needed; one with no slot yet waits and starts by itself; a build with two upstream builds is never started. Merge-down: a build that ships again is merged into every build below, each gated in full and pushed once green. See reference/api.md → Graph runs
 
 ## Decision register
 
@@ -365,8 +523,9 @@ at most one node; a **proposed** node has no project yet. A graph takes no
 new review or plan-review node (a save that adds one is a 400) — a build is
 reviewed whole by its own run's final review; an older graph's review nodes
 (G-2's) still load, draw and save. Each node shows its
-project's progress and outcome report, and each build its slice size
-(a fact; no size is flagged). **No
+project's progress and outcome report, and each build its open HITL tickets
+(how many, and their keys — also on the build's page and in its roll-up PR's
+**Still to walk** section) and its slice size (a fact; no size is flagged). **No
 hard gates**: before each node is a briefing over all its upstreams (tickets,
 running work, roll-up PRs and CI, each upstream build's final review — its
 verdict, open findings, and whether the branch moved since — the base) whose
@@ -383,7 +542,7 @@ its node is entered. Machine-local; cross-project blockers make no graph.
 
 **The request:** turn a finished plan into build tickets and a proposed graph; ready the builds to start
 
-**Use:** a Plan project's **Ticket plan** tab: **Draft ticket plan** dispatches `jplan-to-jtickets` (spec doc citing the plan's decision docs, draft tickets with `plannedFor` each naming the decision docs it implements, proposed build nodes only — one per capability, each cut recorded with its reason (`depends`, `improvement`, `verify`, `risk`) after asking the operator which changes are high risk, no Review or Plan review node; a Figure-out still open is left out and named in the report back); the plan's own review (the plan review row) runs before **Approve**, which warns — never refuses — when it is missing, out or stale, then makes the build projects, moves the drafts in and readies them — branches cut, an ADR per decision doc on each build that starts now, a slot asked for each build that can start now (`POST /api/projects/:id/ticket-plan/approve`; `…/ticket-plan/ready`)
+**Use:** a Plan project's **Ticket plan** tab: **Draft ticket plan** dispatches `jplan-to-jtickets` (spec doc citing the plan's decision docs, draft tickets with `plannedFor` each naming the decision docs it implements, proposed build nodes only — one per capability, each cut recorded with its reason (`depends`, `improvement`, `verify`, `risk`) after asking the operator which changes are high risk, no Review or Plan review node; a Figure-out still open is left out and named in the report back); the plan's own review (the plan review row) runs before **Approve**, which warns — never refuses — when it is missing, out or stale, then makes the build projects, moves the drafts in and readies them — branches cut, an ADR per decision doc on each build that starts now; each takes its slot when its run starts (`POST /api/projects/:id/ticket-plan/approve`; `…/ticket-plan/ready`)
 
 **Ticket plan** (Plan projects' tab) — **Draft ticket plan** runs one Fable
 5.2 `/jplan-to-jtickets` session: the spec as a doc, draft build tickets on
@@ -392,8 +551,8 @@ frontier), and the proposed builds — builds only, no review nodes — in the
 plan's graph. The plan then reviews its own spec and ticket plan (below).
 **Approve** warns, never refuses, when that review is missing, out or
 stale; it creates the build projects and moves the drafts in, then readies
-them (branches cut, ADRs committed, a slot asked for each build that can
-start now); it starts no build and enters nothing.
+them (branches cut, ADRs committed; each build takes its slot when its run
+starts); it starts no build and enters nothing.
 
 ## Research projects
 
@@ -455,8 +614,17 @@ timing and cost per ticket, measured passively: dispatches run claude with
 under `~/.claude/projects/` is parsed for duration, research → first edit,
 verification runs (category + whole/filtered scope), PR time and token
 cost. Orchestrations are measured whole and per inner ticket. Agents report
-nothing; `POST /api/analytics/backfill` matches older transcripts to tickets.
+nothing; `POST /api/analytics/backfill` matches older transcripts to tickets
+and measures the stored sessions again with today's rules.
 The verification figures link to Gate health, which reads the same runs per gate.
+A command that runs several gates counts as a run of each: they share its time
+evenly (`call` on the run keeps the call's measured start and span). A run, of
+one gate or several, whose own exit or summary the command never showed has no outcome: `./tnt check | tail -5` exits
+with the tail's. `./tnt check > c.log 2>&1; echo "check $?"` shows it.
+Of a long output the first and last 6000 characters are read: an exit or a red
+summary there counts, a green summary only with a green exit, as a red one may
+be in the part left out. Vitest's `Tests` line alone (`… | grep "Tests "`)
+says a run failed, never that it passed: a file that failed to load has no tests.
 
 ## Gate health
 
@@ -472,7 +640,8 @@ at merge sweeps), each kept once by fingerprint with a sighting per
 occurrence; statuses open, filed, fixed, dismissed, read never stored; the
 sidebar's number is the unsolved ones. Sessions report with `jt flake` and
 `jt flake fixed`, merge sweeps in `verify.flakes`. Every ticket session follows **the retry
-rule** — rerun the failing test's file alone up to three times; a pass is a
+rule** — rerun the failing test's file alone up to three times, unless the
+codebase's gate does that itself and prints a verdict, which then stands; a pass is a
 flake to report, still failing is a real failure to fix inline (a sweep
 fixes nothing). `/jimplement` states it and reads the known flakes itself; a
 hand-off that runs the checks without that skill says the rule and names them. Above the
@@ -490,7 +659,7 @@ Detail in `reference/api.md`.
 
 **The request:** mark a project done / reopen it; a retro over how its sessions went
 
-**Use:** the project header's **Mark done** (`POST /api/projects/:id/done {retro?}`, `DELETE` reopens): stamps `project.doneAt` — done whatever its tickets say; the mark is the only way a project is done: an unmarked one whose tickets are all finished waits under its type page's **Recently finished**, each row with its own Mark done — and launches the **retro**, one Opus session on the global `/retro` skill (prompt kind `retro`) that reads the project's sessions via the harness capture and reports findings (`POST /api/projects/:id/retro/findings`), shown on the project's **Retro** tab. Rerun `POST /api/projects/:id/retro`, cancel with `DELETE`. Each finding is kept once in the codebase's **retro backlog** (`RF-n`; matched by fingerprint or the `matches` key the session sends, a repeat adding a sighting instead of a duplicate), listed on the **Retros** page (`/retros`; `GET /api/retros?repo= | project=`), filed as a ticket (`POST /api/retros/:id/ticket {project, agency?}` — finishing it marks the finding fixed) or dismissed (`PATCH /api/retros/:id {dismissed}`)
+**Use:** the project header's **Mark done** (`POST /api/projects/:id/done {retro?}`, `DELETE` reopens): stamps `project.doneAt` — done whatever its tickets say; the mark is the only way a project is done: an unmarked one whose tickets are all finished waits under its type page's **Recently finished**, each row with its own Mark done — and launches the **retro**, one Opus session on the global `/retro` skill (prompt kind `retro`) that reads the project's sessions via the harness capture and reports findings (`POST /api/projects/:id/retro/findings`), shown on the project's **Retro** tab. Rerun `POST /api/projects/:id/retro`, cancel with `DELETE`. Each finding is kept once in the **retro backlog** of its **owner**, the codebase that must make the fix (`RF-n`; the report names it as `owner`, else it is the project's own codebase; matched by the `matches` key the session sends, whoever owns the finding, or by fingerprint within the owner, one the operator moved away from it included, an unfixed one before a fixed one; a repeat adding a sighting instead of a duplicate), listed on the owner's **Retros** page (`/retros`, whose second, folded section lists what the codebase's own retros reported for other codebases, each with its owner and status; `GET /api/retros?repo=` what that codebase must fix, plus `reportedForOthers`, `?project=` every codebase's findings and the owners a retro can name, `?findings=RF-n,…` the ones named; short rows, `&full=1` for whole entries with their detail, suggestion and evidence), filed as a ticket by the operator (**File as ticket**, `POST /api/retros/:id/ticket {project, agency?}`), alone or several as one ticket (tick them on the page, then **File as one ticket**, `POST /api/retros/ticket {findings: ["RF-n", …], project, agency?}`: one owner for all, on a project of that codebase, none of them filed or fixed; a retro never files or proposes a ticket), linked to any ticket that exists (`PATCH /api/tickets/:id {retroFindings: ["RF-n", …]}`, the whole list; a finding has one ticket at a time, and finishing the ticket marks every finding it lists fixed), dismissed (`PATCH /api/retros/:id {dismissed}`), or given another owner with the page's **Change owner** (`PATCH /api/retros/:id {owner}`; 409 while its ticket is open or when that codebase has the same finding unfixed; later reports never move it back). A **fixed** finding opens again when a report matches it and names a `session` in jTicket's ledger that started after its ticket finished; the retro names one only when it judges that the session ran with the fix (a ticket finishes when it merges into its build's branch, so other sessions can still run the old code), and with none named the finding stays fixed and the sighting is counted. It then shows **Came back**, with the old ticket and the date of the fix (`cameBack`), and can be filed again; a dismissed finding stays dismissed
 
 ## Monitors
 
@@ -540,7 +709,9 @@ codebase → global → built-in), the **worktree guide** (agents take its
 cheapest fitting form, slim/test-only, and tear down once the PR is open),
 and **Verification**: the most any check may run there (`verifyCeiling`,
 `full` or `light` — `light` = lint, typecheck and the changed tests, never
-a whole suite, in every sweep, gate and hand-off).
+a whole suite, in every sweep, gate and hand-off). Its verification rules
+teach Analytics and Gate health the codebase's own runners, and `requiredInAuto`
+names the whole-suite commands it asks for before every PR (never "wasted").
 
 ## Worktrees
 

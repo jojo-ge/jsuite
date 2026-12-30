@@ -14,7 +14,7 @@ import { inboxRows, nextWaitingPane, paneRef, untrackedPanes, type InboxRow } fr
 import { backlogHoldsNothing, isBacklogItem } from '../../app/utils/backlog'
 import { projectTypeLabel } from '../../app/utils/projectType'
 import { sortRuns } from '../../app/utils/projectRuns'
-import { isPaused } from '../../app/composables/useTracker'
+import { isPaused } from '../../app/utils/tracker'
 import { joinedPanes, ledgerMap, linkWorkspace, mirrorOf, projectionContext, readLinks, scheduleProjection, watchedSessions, writeLinks } from './herdrBridge'
 import { notifierApp } from './notifierApp'
 import { JTICKET_BASE, JTICKET_PUBLIC } from './sandbox'

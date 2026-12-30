@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Ticket } from '~/composables/useTracker'
+import type { Ticket } from '~/utils/tracker'
 
 // The well-known tags on a ticket — its agency (AFK | HITL) and, if present,
 // Prototype — as small chips. `hideAfk` drops the default AFK chip where only

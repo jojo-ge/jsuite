@@ -1,6 +1,6 @@
 // A plan's last step on the server: ready its approved builds so each can
 // start the moment the plan is done. The rules and the record's shape are
-// app/utils/planReady.ts; the slot reading is app/utils/fleetSlots.ts.
+// app/utils/planReady.ts.
 //
 // startPlanReadying (Approve calls it; POST …/ticket-plan/ready reruns it)
 // cuts every approved build's integration branch, upstream first — the first
@@ -13,8 +13,10 @@
 //                         plumbing, nothing checked out) and pushes each, so
 //                         the stacked builds take them in when they sync from
 //                         upstream. Each build's commit and push is recorded.
-// - POST …/ready/slot   — the slot the human picked for a build that starts
-//                         now: set as the project variable the worktree guide
+// - POST …/ready/slot   — a slot set by hand for a build that starts now (the
+//                         session asks for none: a build with no slot takes
+//                         one when its run starts, server/utils/slotGate.ts):
+//                         set as the project variable the worktree guide
 //                         names, then connected through the cut-and-connect
 //                         path — assignSlot (server/utils/fleetSlots.ts), which
 //                         any project's slot goes through. '' = no slot yet,
@@ -39,7 +41,6 @@ import { graphOfProject } from '../../app/utils/graphs'
 import { planDecisionRows } from '../../app/utils/decisionDocs'
 import { planCopySources, type PlanCopySource } from '../../app/utils/planningWork'
 import { projectTypeNoun } from '../../app/utils/projectType'
-import { projectVarKeyProblem } from '../../app/utils/projectVars'
 import {
   adrBuilds,
   adrFilesProblems,
@@ -49,10 +50,12 @@ import {
   readyIssues,
   readyRow,
   recordedAdrs,
+  registerLostLine,
   stackProblem,
   mergeAdrs,
   READY_SUMMARY_MAX,
   type AdrFile,
+  type RegisterFile,
   type PlanReady,
   adrsOf,
   type ReadyAdrs,
@@ -61,9 +64,8 @@ import {
   type ReadySource,
   type ReadyIssue,
 } from '../../app/utils/planReady'
-import { slotCandidates, type SlotChoice } from '../../app/utils/fleetSlots'
 import { applyCut, cutIntegrationBranch } from './integrationCut'
-import { assignSlot, slotProjects } from './fleetSlots'
+import { assignSlot } from './fleetSlots'
 import { amendCopySource } from './planningCopy'
 import { branchFile, branchFileClashes, commitFilesOnBranch, pushBranch } from './branchCommit'
 import { findByRef } from './ids'
@@ -112,50 +114,18 @@ export interface PlanReadyView {
   adrBuilds: Array<{ key: string; branch: string }>
   /** The build tickets still open the plan was copied up from, each with its copy and decision doc — to amend. */
   sources: PlanCopySource[]
-  /**
-   * The slots for each build that starts now, by its key — only when asked
-   * with `slotVar`. `why` says why there are none to offer ('' = read).
-   */
-  slots: { slotVar: string; why: string; builds: Record<string, SlotChoice> } | null
   issues: ReadyIssue[]
 }
 
-/** GET …/ticket-plan/ready[?slotVar=&slots=1,2] — the record, the ADRs to write, and (asked) the slots to offer. */
-export async function planReadyOf(store: Store, plan: Project, opts: { slotVar?: string; slots?: string[] } = {}): Promise<PlanReadyView> {
+/** GET …/ticket-plan/ready — the record, the ADRs to write and the build tickets to amend. */
+export function planReadyOf(store: Store, plan: Project): PlanReadyView {
   const ready = plan.ticketPlanReady ?? null
-  let slots: PlanReadyView['slots'] = null
-  const slotVar = (opts.slotVar ?? '').trim()
-  if (slotVar && ready) {
-    const starting = ready.builds.filter((b) => b.startsNow)
-    slots = { slotVar, why: '', builds: {} }
-    const varProblem = projectVarKeyProblem(slotVar)
-    if (varProblem) slots.why = varProblem
-    else {
-      try {
-        const fleet = await getFleet(resolveRepoDir(plan.repo))
-        if (fleet.source !== 'contract') slots.why = fleet.error ? `the codebase's fleet record can't be read: ${fleet.error}` : 'the codebase has no fleet record, so jTicket knows none of its slots'
-        else {
-          const projects = slotProjects(store, plan.repo)
-          // One round of questions: what one build is proposed is held for the next, so no two are proposed the same slot.
-          const pending: Array<{ key: string; value: string }> = []
-          for (const b of starting) {
-            const choice = slotCandidates(fleet.environments, projects, slotVar, { allowed: opts.slots, exclude: b.key, pending })
-            slots.builds[b.key] = choice
-            if (choice.proposed) pending.push({ key: b.key, value: choice.proposed.value })
-          }
-        }
-      } catch (err) {
-        slots.why = `the fleet could not be read: ${errText(err)}`
-      }
-    }
-  }
   return {
     plan: { id: plan.id, key: plan.key, title: plan.title, repo: plan.repo },
     ready,
     decisions: decisionDocs(store, plan),
     adrBuilds: ready ? adrBuilds(ready.builds).map((b) => ({ key: b.key, branch: b.branch })) : [],
     sources: planSources(store, plan),
-    slots,
     issues: ready ? readyIssues(ready) : [],
   }
 }
@@ -255,7 +225,7 @@ export async function startPlanReadying(planRef: string): Promise<{ ready: PlanR
     save()
   }
 
-  // The rest is the session's: the ADRs, then the slot question, last.
+  // The rest is the session's: the ADRs, then the sources to amend.
   record.cuttingSince = null
   store = loadStore()
   plan = store.projects.find((p) => p.id === plan.id)!
@@ -290,9 +260,35 @@ function cleanAdrFiles(raw: unknown): AdrFile[] {
   return raw.map((f: any) => ({ doc: String(f?.doc ?? '').trim(), path: String(f?.path ?? '').trim(), content: typeof f?.content === 'string' ? f.content : '' }))
 }
 
+function cleanRegister(raw: unknown): RegisterFile | null {
+  if (raw === undefined || raw === null) return null
+  if (Array.isArray(raw)) {
+    const problem = `register is one file { path, content }, not a list — ${raw.length} sent`
+    throw createError({ statusCode: 400, statusMessage: problem, data: { problems: [problem] } })
+  }
+  if (typeof raw !== 'object') throw createError({ statusCode: 400, statusMessage: 'register is one file { path, content }' })
+  const r = raw as { path?: unknown; content?: unknown }
+  return { path: String(r.path ?? '').trim(), content: typeof r.content === 'string' ? r.content : '' }
+}
+
+const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+
+/** Why `register` can't take the place of the copy `target`'s branch holds: a line it loses, or a row for an ADR sent this round that the branch keeps at another path. */
+async function registerProblems(repo: string, target: ReadyBuild, register: RegisterFile, sent: readonly AdrFile[], going: readonly AdrFile[]): Promise<string[]> {
+  const out: string[] = []
+  const on = `${target.branch} (${target.key})`
+  const current = (await branchFile(repo, target.branch, register.path)) ?? ''
+  const lost = registerLostLine(current, register.content)
+  if (lost) out.push(`${register.path} loses or moves a line ${on} holds: "${lost.slice(0, 120)}" — only add rows to the copy there (git show ${target.branch}:${register.path}); when no one file fits every build, leave register out and say so in the report`)
+  const kept = new Set(going.map((f) => baseName(f.path)))
+  const stale = sent.map((f) => baseName(f.path)).filter((name) => !kept.has(name) && register.content.includes(name) && !current.includes(name))
+  if (stale.length) out.push(`${register.path} has a row for ${stale.join(', ')}, which ${on} won't hold — its ADRs keep the paths they were committed at: ${going.map((f) => `${f.doc.toUpperCase()} at ${f.path}`).join(', ')}`)
+  return out
+}
+
 /**
- * POST …/ticket-plan/ready/adrs {files: [{doc, path, content}]} — one ADR per
- * decision doc, each linking back to it (400 with `data.problems` otherwise),
+ * POST …/ticket-plan/ready/adrs {files: [{doc, path, content}], register?:
+ * {path, content}} — one ADR per decision doc, each linking back to it (400 with `data.problems` otherwise),
  * committed in one commit onto every build that starts now and each branch
  * pushed. A decision an earlier round recorded on a build keeps the ADR that
  * build's branch holds — its path and content, whatever is sent for it now,
@@ -303,16 +299,22 @@ function cleanAdrFiles(raw: unknown): AdrFile[] {
  * is left alone, so a retry commits nothing new onto a branch that carries
  * them. Each build's commit and push is recorded on the plan; one that failed
  * is recorded with its build and why, and the others go ahead all the same.
+ *
+ * `register` is the codebase's ADR index, whole, with a row added per ADR: it
+ * goes in the same commit and takes the place of the branch's copy. Only
+ * added lines are taken — one that loses a line a branch holds, or adds a row
+ * for an ADR set aside for the one already committed, is a 409 like a clash.
  */
-export async function commitPlanAdrs(planRef: string, body: { files?: unknown }) {
+export async function commitPlanAdrs(planRef: string, body: { files?: unknown; register?: unknown }) {
   const store = loadStore()
   const plan = loadPlan(store, planRef)
   assertOwnPlan(plan)
   const record = recordOf(plan)
   const sent = cleanAdrFiles(body.files)
+  const register = cleanRegister(body.register)
   const decisions = decisionDocs(store, plan)
   if (!decisions.length) throw createError({ statusCode: 409, statusMessage: `${plan.key} has no decision docs — there are no ADRs to write` })
-  const problems = adrFilesProblems(sent, decisions)
+  const problems = adrFilesProblems(sent, decisions, register)
   if (problems.length) throw createError({ statusCode: 400, statusMessage: problems[0], data: { problems } })
   const targets = adrBuilds(record.builds)
   if (!targets.length) throw createError({ statusCode: 409, statusMessage: `no build of ${plan.key} that starts now has an integration branch for the ADRs to go on` })
@@ -324,7 +326,7 @@ export async function commitPlanAdrs(planRef: string, body: { files?: unknown })
   const keptPaths = () => reused.map((r) => `${r.doc} at ${r.path}`).join(', ')
   if (reused.length) {
     for (const { target } of builds) {
-      const again = adrFilesProblems(forBuild.get(target.key) ?? files, decisions)
+      const again = adrFilesProblems(forBuild.get(target.key) ?? files, decisions, register)
       if (again.length) throw createError({ statusCode: 400, statusMessage: `${again[0]} on ${target.branch} (${target.key}) — the ADRs already committed keep their paths (${keptPaths()})`, data: { problems: again, reused } })
     }
   }
@@ -338,6 +340,13 @@ export async function commitPlanAdrs(planRef: string, body: { files?: unknown })
     if (paths.length) clashes.push(`already on ${target.branch} (${target.key}) with other content: ${paths.join(', ')}`)
   }
   if (clashes.length) throw createError({ statusCode: 409, statusMessage: `${clashes.join('; ')} — give those ADRs other paths${reused.length ? ` (not the ones already committed, which keep theirs: ${keptPaths()})` : ''}`, data: { problems: clashes, reused } })
+  if (register) {
+    const wrong: string[] = []
+    for (const { target, build } of builds) {
+      if (build) wrong.push(...(await registerProblems(resolveRepoDir(build.repo), target, register, sent, forBuild.get(target.key) ?? files)))
+    }
+    if (wrong.length) throw createError({ statusCode: 409, statusMessage: wrong[0], data: { problems: wrong, reused } })
+  }
 
   const results: AdrBuildResult[] = []
   for (const { target, build } of builds) {
@@ -351,8 +360,8 @@ export async function commitPlanAdrs(planRef: string, body: { files?: unknown })
       continue
     }
     const repo = resolveRepoDir(build.repo)
-    const message = [`${build.key} docs(adr): the decisions of the plan ${plan.key}`, '', ...buildFiles.map((f) => `- ${f.path} — ${f.doc}`)].join('\n')
-    const outcome = await commitFilesOnBranch(repo, target.branch, buildFiles, message)
+    const message = [`${build.key} docs(adr): the decisions of the plan ${plan.key}`, '', ...buildFiles.map((f) => `- ${f.path} — ${f.doc}`), ...(register ? [`- ${register.path} — the ADR register`] : [])].join('\n')
+    const outcome = await commitFilesOnBranch(repo, target.branch, [...buildFiles, ...(register ? [{ ...register, replace: true }] : [])], message)
     if (!outcome.ok) entry.why = `not committed onto ${target.branch}: ${outcome.detail}`
     else {
       // A retry commits nothing new: the branch keeps the commit that first carried them.
@@ -486,7 +495,7 @@ export async function setReadySlot(planRef: string, body: { project?: unknown; s
   const build = ref ? findByRef(store.projects, ref) : undefined
   const row = build ? record.builds.find((b) => b.projectId === build.id) : undefined
   if (!row) throw createError({ statusCode: 400, statusMessage: `${ref || '(no project)'} is not a build ${plan.key} readied — its builds are ${record.builds.map((b) => b.key).join(', ') || 'none'}` })
-  if (!row.startsNow) throw createError({ statusCode: 409, statusMessage: `${row.key} stacks on ${row.upstream} — it gets its slot when it is moved on into, not at plan time` })
+  if (!row.startsNow) throw createError({ statusCode: 409, statusMessage: `${row.key} stacks on ${row.upstream} — it takes its slot when its run starts, not at plan time` })
   const value = String(body.value ?? '').trim()
   const why = String(body.why ?? '').trim().slice(0, 300)
   const at = now()

@@ -45,6 +45,34 @@ export function pendingReportKeys(review: Pick<Review, 'status' | 'reviewers'>):
   return review.reviewers.filter((r) => r.status !== 'done' && r.status !== 'skipped').map((r) => r.docKey)
 }
 
+/** One herdr session a review is waiting on: reviewer `n`, or (null) its triage / consensus session. */
+export interface ReviewSession {
+  n: number | null
+  /** The herdr agent it runs as. */
+  agent: string
+  /** Its pane ('' = not recorded). */
+  paneId: string
+}
+
+/** The running sessions the review still needs something from. One queued, being dispatched, or whose dispatch failed is not among them: there is no session known to have died. */
+export function awaitedReviewSessions(review: Pick<Review, 'status' | 'reviewers' | 'triage'>): ReviewSession[] {
+  const of = (n: number | null, r: { status: string; agent?: string; paneId?: string }): ReviewSession[] =>
+    r.status === 'running' && r.agent ? [{ n, agent: r.agent, paneId: r.paneId ?? '' }] : []
+  if (review.status === 'reviewing') return review.reviewers.flatMap((r) => of(r.n, r))
+  return review.status === 'triaging' ? of(null, review.triage) : []
+}
+
+/** Of those, the ones that will never report: gone from herdr's list (`byName`: agent → status). */
+export function deadReviewSessions(review: Pick<Review, 'status' | 'reviewers' | 'triage'>, byName: ReadonlyMap<string, string>): ReviewSession[] {
+  return awaitedReviewSessions(review).filter((s) => !byName.has(s.agent))
+}
+
+/** The review as the auto loop's watchdog sees it (jobStep): 'gone' when a session it needs is — it can't finish without — else alive. undefined = it waits on no session. */
+export function reviewSessionsSeen(review: Pick<Review, 'status' | 'reviewers' | 'triage'>, byName: ReadonlyMap<string, string>): 'gone' | 'working' | undefined {
+  if (!awaitedReviewSessions(review).length) return undefined
+  return deadReviewSessions(review, byName).length ? 'gone' : 'working'
+}
+
 /**
  * Whether to sweep a finished review now: close its herdr panes and then
  * remove its worktree. Only a triaged/ticketed review with something left to

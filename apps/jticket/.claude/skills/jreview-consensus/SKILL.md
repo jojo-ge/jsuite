@@ -85,6 +85,16 @@ usually with `**Where:**` and `**Category:**` lines.
   out and it is pre-existing debt, an unrelated refactor or a nice-to-have.
   Reports without scope lines (older reviewers): in scope when the finding
   sits in the diff, out otherwise.
+- **Four rules decide what an agreed finding's ticket is** (a consensus
+  review; `reference/consensus.md` has each in full):
+  1. A fix that changes more files than its `file` names the others in
+     `otherFiles`, so two fixes that share a file never run side by side (§3).
+  2. A finding about a document has category `docs`. Its fix is held to the
+     text and the codebase's doc checks, never to a new test (§3).
+  3. A point only the operator can decide goes back as `"kind": "question"`,
+     with both answers and what each changes. It is not a fix (§3).
+  4. On an architecture pass, a proven bug of `medium` severity or higher is
+     `"kind": "mandatory"`, whatever its category (§2a).
 - Count the distinct findings you weighed (agreed or not) — that's
   `considered`.
 
@@ -100,6 +110,8 @@ in full, before you do anything else, and follow it to its hand-back:
 | `agreement` is set — a PR review, or a plan review (`subject.kind: plan`) | [reference/agreement.md](reference/agreement.md) | §A1 match · §A2 verify · §A3 assess · §A4 the summary document · §A5 hand back · §P a plan review |
 
 The two never mix: a consensus review POSTs to `/consensus` and an agreement
-review to `/findings`, and each file's last step is the POST its caller waits
-on. A session that stops after §2 leaves the loop, or the Review tab, waiting.
+review to `/findings`, and each file's last step (§4, §A5) is the POST its caller
+waits on. Write that JSON to a file with the Write tool, never a Bash heredoc — a
+heredoc whose text names a denied command is refused — and send it with
+`jt post … @file`. A session that stops after §2 leaves the loop, or the Review tab, waiting.
 

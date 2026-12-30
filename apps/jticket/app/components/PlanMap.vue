@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Project, Ticket, TicketBucket } from '~/composables/useTracker'
+import type { Project, Ticket, TicketBucket } from '~/utils/tracker'
 
 // The Graph view, on every project mode: tickets as nodes in dependency layers
 // flowing left → right toward the destination, blocking edges drawn between

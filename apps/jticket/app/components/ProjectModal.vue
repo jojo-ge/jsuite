@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Project, ProjectMode } from '~/composables/useTracker'
+import type { Project, ProjectMode } from '~/utils/tracker'
 
 const props = defineProps<{ open: boolean; project?: Project | null; mode?: ProjectMode | null }>()
 const emit = defineEmits<{ 'update:open': [boolean] }>()

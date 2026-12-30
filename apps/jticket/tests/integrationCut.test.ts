@@ -4,7 +4,8 @@
 // decision (DOC-304) — whose cut is made locally, recorded, and not pushed.
 // The route (POST /api/projects/:id/integration-branch) is driven too, with
 // its store and connect session stubbed, to show a no-origin cut still
-// records the branch and dispatches the connect.
+// records the branch and dispatches the connect — and over the real store, to
+// show the cut is recorded without undoing what was saved while it ran.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,6 +17,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { applyCut, cutIntegrationBranch, NO_ORIGIN_WHY } = await import('../server/utils/integrationCut')
 const { hasOrigin } = await import('../server/utils/github')
+const { loadStore, saveStore } = await import('../server/utils/store')
+const { readSlots, repoSlotVar } = await import('../server/utils/slotReads')
+const { assignSlot } = await import('../server/utils/fleetSlots')
 
 let root: string
 
@@ -107,6 +111,22 @@ describe('cutIntegrationBranch', () => {
 })
 
 describe('POST /api/projects/:id/integration-branch', () => {
+  /** Drive the route on PROJ-1, with these as its auto-imports. */
+  async function post(body: unknown, over: Record<string, unknown>) {
+    const globals: Record<string, unknown> = {
+      defineEventHandler: (fn: unknown) => fn,
+      getRouterParam: () => 'PROJ-1',
+      readBody: async () => body,
+      findByRef: (list: any[], ref: string) => list.find((x) => x.key === ref || x.id === ref),
+      now: () => '2026-12-26T00:00:00.000Z',
+      cutIntegrationBranch,
+      applyCut,
+      ...over,
+    }
+    for (const [name, value] of Object.entries(globals)) vi.stubGlobal(name, value)
+    const { default: handler } = await import('../server/api/projects/[id]/integration-branch.post')
+    return (handler as any)({})
+  }
   it('records a no-origin cut on the project and dispatches the connect', async () => {
     const repo = join(root, 'app')
     initRepo(repo)
@@ -115,26 +135,83 @@ describe('POST /api/projects/:id/integration-branch', () => {
     const connect = { dispatched: true, why: '', agent: 'claude-1' }
     const connectAfterCut = vi.fn(async () => connect)
     const saveStore = vi.fn()
-    const globals: Record<string, unknown> = {
-      defineEventHandler: (fn: unknown) => fn,
-      getRouterParam: () => 'PROJ-1',
-      readBody: async () => ({}),
-      loadStore: () => store,
-      saveStore,
-      findByRef: (list: any[], ref: string) => list.find((x) => x.key === ref || x.id === ref),
-      now: () => '2026-12-26T00:00:00.000Z',
-      cutIntegrationBranch,
-      applyCut,
-      connectAfterCut,
-    }
-    for (const [name, value] of Object.entries(globals)) vi.stubGlobal(name, value)
-    const { default: handler } = await import('../server/api/projects/[id]/integration-branch.post')
 
-    const answer = await (handler as any)({})
+    const answer = await post({}, { loadStore: () => store, saveStore, connectAfterCut })
 
     expect(answer).toMatchObject({ branch: 'proj/PROJ-1-cut-me', created: true, pushed: false, pushWhy: NO_ORIGIN_WHY, connect })
     expect(p.integrationBranch).toBe('proj/PROJ-1-cut-me')
     expect(saveStore).toHaveBeenCalledWith(store)
     expect(connectAfterCut).toHaveBeenCalledWith(store, p, undefined)
+  })
+  // TICK-2120: saveStore writes the whole file, so a store held across the
+  // fleet read or the git undoes every save made meanwhile.
+  describe('over the real store, with another save landing while it works', () => {
+    let repo: string
+    beforeEach(() => {
+      repo = join(root, 'app')
+      initRepo(repo)
+      const store = loadStore()
+      store.projects = [project(repo)]
+      store.tickets = [{ id: 't1', key: 'TICK-1', title: 'In flight', status: 'in_progress', projectId: 'p1' } as any]
+      store.counters.ticket = 1
+      store.repos = [{
+        path: repo, slug: '', defaultBranch: 'main', lastUsedAt: '', prompts: {}, worktreeLinks: [], fleet: null, verificationRules: [],
+        worktreeGuide: { body: '## Project variables\n\n`slot_environment`\n', root: '', sources: [], verified: true, author: '', updatedAt: '' },
+      } as any]
+      saveStore(store)
+    })
+
+    /** Someone else's load-change-save: TICK-1 finished, TICK-2 filed. */
+    function saveMeanwhile() {
+      const store = loadStore()
+      store.tickets.find((t) => t.key === 'TICK-1')!.status = 'done'
+      store.tickets.push({ id: 't2', key: 'TICK-2', title: 'Filed meanwhile', status: 'todo', projectId: 'p1' } as any)
+      store.counters.ticket = 2
+      saveStore(store)
+    }
+    /** The real cut, with `then` run before the route gets its answer. */
+    const cutThen = (then: () => void): typeof cutIntegrationBranch => async (...args) => {
+      const answer = await cutIntegrationBranch(...args)
+      then()
+      return answer
+    }
+    function expectBothSaves() {
+      const store = loadStore()
+      expect(store.tickets.map((t) => [t.key, t.status])).toEqual([['TICK-1', 'done'], ['TICK-2', 'todo']])
+      expect(store.counters.ticket).toBe(2)
+      expect(store.projects[0]!.integrationBranch).toBe('proj/PROJ-1-cut-me')
+      return store.projects[0]!
+    }
+
+    it('keeps what was saved during the fleet read of a slot picked with the cut', async () => {
+      const slot = { id: 'slot-1', name: 'slot 1', kind: 'slot', exists: false, dir: join(root, 'slot-1'), branch: '', project: null, ticket: null, flags: [], children: [] }
+      let reads = 0
+      const getFleet = async () => {
+        await new Promise((r) => setTimeout(r, 5))
+        if (reads++ === 0) saveMeanwhile()
+        return { source: 'contract', environments: [slot] }
+      }
+
+      await post({ slot: '1', connect: false }, { loadStore, saveStore, getFleet, resolveRepoDir: (r: string) => r, readSlots, repoSlotVar, assignSlot })
+
+      expect(expectBothSaves().vars).toEqual({ slot_environment: '1' })
+    })
+
+    it('keeps what was saved during the cut itself, with no slot picked', async () => {
+      await post({}, { loadStore, saveStore, cutIntegrationBranch: cutThen(saveMeanwhile), connectAfterCut: async () => null })
+
+      expectBothSaves()
+    })
+
+    it('is a 409, saving nothing, when the project was deleted during the cut', async () => {
+      const cut = cutThen(() => {
+        const store = loadStore()
+        store.projects = []
+        saveStore(store)
+      })
+
+      await expect(post({}, { loadStore, saveStore, cutIntegrationBranch: cut })).rejects.toMatchObject({ statusCode: 409, statusMessage: 'PROJ-1 is gone' })
+      expect(loadStore().projects).toEqual([])
+    })
   })
 })

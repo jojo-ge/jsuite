@@ -12,7 +12,8 @@
 // Returns { plan, problems: [{ stepId, message }], merges } — `merges` is
 // each merge step's tip check as it will run: { stepId, verify, asked, floor }
 // (`floor`: 'review' — the merge a review reads, light whatever it asked —
-// or 'last' — the plan's last merge, full whatever it asked — or 'codebase' —
+// or 'last' — the plan's last merge, light whatever it asked, as the run's
+// end runs the full gate — or 'codebase' —
 // the codebase's verifyCeiling is light, so every merge is; mergeVerifyFloor).
 import { coerceRunPlan, mergeVerifyFloor, mergeVerifyOf } from '../../../../app/utils/runPlan'
 

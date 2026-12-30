@@ -3,8 +3,8 @@
 // Three variants of the Run setup tab, switchable via ?variant= on the
 // existing /projects/:id?tab=run route (components/prototype/PrototypeSwitcher).
 import { computed, ref, toRaw } from 'vue'
-import type { Project, Ticket } from '~/composables/useTracker'
-import { isFinished, isHitl } from '~/composables/useTracker'
+import type { Project, Ticket } from '~/utils/tracker'
+import { isFinished, isHitl } from '~/utils/tracker'
 import {
   DEFAULT_DISPATCH,
   PLAN_MODELS,

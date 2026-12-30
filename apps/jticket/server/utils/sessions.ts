@@ -28,8 +28,9 @@ export type SessionRole =
   | 'slice-report'
   | 'outcome-report'
   | 'runplan-build'
+  | 'graph-questions' // the questions asked before a graph's run starts its first build (graphQuestions.ts)
   | 'ticketplan-build' // a plan project's /jplan-to-jtickets (the Ticket plan button)
-  | 'plan-ready' // a plan's readying session after Approve: ADRs and slots (planReady.ts)
+  | 'plan-ready' // a plan's readying session after Approve: ADRs and source amends (planReady.ts)
   | 'pr-assess' // a PR review project's /jreview-assess — retired; older ledger rows still carry it
   | 'worktree' // the codebase's worktree kickoff / connect
   | 'tour' // the Diff tab's Build tour (/jdiff-tour)
@@ -103,7 +104,7 @@ export function saveSessions(sessions: SessionRecord[]): void {
   writeFileSync(SESSIONS_FILE, JSON.stringify({ sessions }, null, 2) + '\n', 'utf8')
 }
 
-const ROLES: SessionRole[] = ['implement', 'research', 'batch', 'orchestrate', 'merge', 'slice-report', 'outcome-report', 'runplan-build', 'ticketplan-build', 'plan-ready', 'pr-assess', 'worktree', 'tour', 'review', 'arch-review', 'review-triage', 'review-consensus', 'retro', 'research-outcome', 'monitor-setup', 'monitor-run', 'deploy-inspect', 'deploy-notes', 'other']
+const ROLES: SessionRole[] = ['implement', 'research', 'batch', 'orchestrate', 'merge', 'slice-report', 'outcome-report', 'runplan-build', 'graph-questions', 'ticketplan-build', 'plan-ready', 'pr-assess', 'worktree', 'tour', 'review', 'arch-review', 'review-triage', 'review-consensus', 'retro', 'research-outcome', 'monitor-setup', 'monitor-run', 'deploy-inspect', 'deploy-notes', 'other']
 
 function coerceSession(raw: any): SessionRecord | null {
   if (!raw || typeof raw.id !== 'string' || !raw.id) return null

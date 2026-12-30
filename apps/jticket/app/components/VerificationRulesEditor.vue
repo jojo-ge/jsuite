@@ -4,12 +4,14 @@
 // test runner, a `make check`, a guards script), each with a category. The
 // built-in rules (vitest, jest, pytest, playwright, eslint, tsc, …) always
 // apply; these come first, so one can also recategorise a built-in match.
+// Below them, the whole-suite commands the codebase requires of every ticket
+// session (`requiredInAuto`): Gate health doesn't count those as wasted.
 import type { Codebase, VerificationRule } from '~/composables/useCodebase'
 import { VERIFICATION_CATEGORIES } from '~/composables/useCodebase'
 
 const props = defineProps<{ codebase: Codebase }>()
 const toast = useToast()
-const { saveCodebaseVerificationRules } = useCodebase()
+const { saveCodebaseVerificationRules, saveCodebaseRequiredInAuto } = useCodebase()
 
 const draft = ref<VerificationRule[]>([])
 watch(
@@ -54,6 +56,30 @@ async function save() {
   }
 }
 
+// One command a line.
+const required = ref('')
+watch(
+  () => props.codebase.requiredInAuto,
+  (commands) => {
+    required.value = (commands ?? []).join('\n')
+  },
+  { immediate: true },
+)
+const requiredList = computed(() => required.value.split('\n').map((c) => c.trim()).filter(Boolean))
+const requiredDirty = computed(() => requiredList.value.join('\n') !== (props.codebase.requiredInAuto ?? []).join('\n'))
+const savingRequired = ref(false)
+async function saveRequired() {
+  savingRequired.value = true
+  try {
+    await saveCodebaseRequiredInAuto(props.codebase.path, requiredList.value)
+    toast.add({ title: 'Required commands saved', color: 'success' })
+  } catch (e: any) {
+    toast.add({ title: 'Could not save', description: String(e?.data?.statusMessage ?? e?.message ?? e), color: 'error' })
+  } finally {
+    savingRequired.value = false
+  }
+}
+
 // A quick check: does a sample command hit one of the drafted rules?
 const sample = ref('')
 const sampleHit = computed(() => {
@@ -88,6 +114,12 @@ const sampleHit = computed(() => {
         <UInput v-model="sample" size="xs" placeholder="try a command…" class="w-64 font-mono" />
         <span v-if="sample.trim()" :class="sampleHit ? 'text-success' : 'text-muted'">{{ sampleHit ? `→ ${sampleHit.category}` : 'no codebase rule (built-ins may still match)' }}</span>
       </div>
+    </div>
+    <div class="space-y-2 border-t border-default pt-3">
+      <p class="text-sm font-medium">Required before every PR</p>
+      <p class="text-xs text-muted">Whole-suite commands this codebase asks every ticket session to run, in an auto run too. <NuxtLink to="/gate-health" class="text-primary hover:underline">Gate health</NuxtLink> doesn't count them as wasted runs. One per line, whatever way they are written: <code>./tnt test-unit</code> and <code>bin/test-unit.ts</code> are the same command.</p>
+      <UTextarea v-model="required" :rows="2" autoresize size="sm" placeholder="./tnt test-unit" aria-label="Commands required before every PR" class="w-full font-mono" />
+      <UButton size="xs" icon="i-lucide-save" :disabled="!requiredDirty" :loading="savingRequired" @click="saveRequired">Save</UButton>
     </div>
   </div>
 </template>

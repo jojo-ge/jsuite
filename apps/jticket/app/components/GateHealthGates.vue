@@ -56,8 +56,8 @@ const redTone = (g: GateStats) => (g.redRate === null ? '' : g.redRate >= 0.5 ? 
             <th class="px-3 py-2 font-medium">Gate</th>
             <th class="px-3 py-2 text-right font-medium">Runs</th>
             <th class="px-3 py-2 text-right font-medium"><UTooltip text="Failed runs over runs that said how they went">Red</UTooltip></th>
-            <th class="px-3 py-2 text-right font-medium"><UTooltip text="Median duration">Typical</UTooltip></th>
-            <th class="px-3 py-2 text-right font-medium"><UTooltip text="The 90th percentile">Slow</UTooltip></th>
+            <th class="px-3 py-2 text-right font-medium"><UTooltip text="Median duration, over the runs a command ran on their own">Typical</UTooltip></th>
+            <th class="px-3 py-2 text-right font-medium"><UTooltip text="The 90th percentile, over the same runs">Slow</UTooltip></th>
             <th class="px-3 py-2 text-right font-medium">Whole · filtered</th>
             <th class="px-3 py-2 text-right font-medium">Minutes · per ticket</th>
             <th class="px-3 py-2 text-right font-medium"><UTooltip text="A rerun after a pass with nothing edited, or a whole suite in an auto run's ticket session">Wasted</UTooltip></th>

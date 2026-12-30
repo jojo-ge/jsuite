@@ -354,6 +354,72 @@ describe('commitPlanAdrs — every build that starts now carries the ADRs', () =
     expect(recordOf(plan.id).adrs[0]).toMatchObject({ projectKey: 'PROJ-2', commit: '', pushed: false, why: 'not committed onto proj/a: proj/a is not in this clone' })
   })
 
+  // TICK-1862: an ADR with no row in the codebase's index turned the base of every ticket branch red.
+  const REGISTER = 'docs/adr/README.md'
+  const index = '# ADRs\n\n| # | Decision |\n|---|---|\n| [0000](0000-first.md) | First |\n\nHow to add one.\n'
+  const withRows = (...names: string[]) => index.replace('| First |\n', `| First |\n${names.map((n) => `| [${n.slice(0, 4)}](${n}) | ${n} |\n`).join('')}`)
+  const sentIndex = { path: REGISTER, content: withRows('0001-slots.md', '0002-branches.md') }
+  async function seedWithIndex() {
+    const seeded = seed()
+    const { commitFilesOnBranch } = await import('../server/utils/branchCommit')
+    for (const branch of ['proj/a', 'proj/b']) await commitFilesOnBranch(repo, branch, [{ path: REGISTER, content: index }], 'index')
+    return { ...seeded, before: { a: oid('proj/a'), b: oid('proj/b') } }
+  }
+
+  it('commits the register with the ADRs in one commit, in place of the copy each branch holds', async () => {
+    const { plan, before } = await seedWithIndex()
+    const out = await ready.commitPlanAdrs(plan.key, { files, register: sentIndex })
+    expect(out.ok).toBe(true)
+    for (const [branch, was] of [['proj/a', before.a], ['proj/b', before.b]] as const) {
+      expect(oid(`${branch}^`)).toBe(was)
+      expect(git('diff', '--name-only', was, branch).split('\n').sort()).toEqual([...files.map((f) => f.path), REGISTER].sort())
+      expect(`${git('show', `${branch}:${REGISTER}`)}\n`).toBe(sentIndex.content)
+      expect(gitIn(origin, 'rev-parse', branch)).toBe(oid(branch))
+    }
+    // The record counts ADRs; the register is not one.
+    expect(recordOf(plan.id).adrs[0]!.files).toHaveLength(2)
+
+    const after = oid('proj/a')
+    const again = await ready.commitPlanAdrs(plan.key, { files, register: sentIndex })
+    expect(again.builds.map((x) => x.written)).toEqual([[], []])
+    expect(oid('proj/a')).toBe(after)
+  })
+
+  it('refuses a register outside the repo, or a second extra file, naming what is wrong and committing nothing', async () => {
+    const { plan, before } = await seedWithIndex()
+    const refusal = (body: object) => ready.commitPlanAdrs(plan.key, body).then(() => null, (e) => e)
+    expect(await refusal({ files, register: { ...sentIndex, path: '../README.md' } })).toMatchObject({ statusCode: 400, statusMessage: '../README.md: no empty, . or .. segments' })
+    expect(await refusal({ files, register: { ...sentIndex, path: '/etc/README.md' } })).toMatchObject({ statusCode: 400, statusMessage: '/etc/README.md: give the path relative to the repo root' })
+    expect(await refusal({ files, register: [sentIndex, { path: 'docs/README.md', content: 'x' }] })).toMatchObject({ statusCode: 400, statusMessage: 'register is one file { path, content }, not a list — 2 sent' })
+    expect(await refusal({ files: [...files, { path: 'docs/README.md', content: 'x' }], register: sentIndex })).toMatchObject({
+      statusCode: 400,
+      statusMessage: expect.stringContaining('docs/README.md names no decision doc'),
+    })
+    expect({ a: oid('proj/a'), b: oid('proj/b') }).toEqual(before)
+  })
+
+  it('refuses a register that loses a row a branch holds, naming the build, before writing onto either', async () => {
+    const { plan, before } = await seedWithIndex()
+    const { commitFilesOnBranch } = await import('../server/utils/branchCommit')
+    await commitFilesOnBranch(repo, 'proj/b', [{ path: REGISTER, content: withRows('0009-theirs.md'), replace: true }], 'their row')
+    const err = await ready.commitPlanAdrs(plan.key, { files, register: sentIndex }).catch((e) => e)
+    expect(err.statusCode).toBe(409)
+    expect(err.statusMessage).toContain('0009-theirs.md')
+    expect(err.statusMessage).toContain('proj/b (PROJ-3)')
+    expect(oid('proj/a')).toBe(before.a)
+  })
+
+  it('refuses a row for an ADR set aside for the one already committed; the row for the kept one goes on', async () => {
+    const { plan } = await seedWithIndex()
+    await ready.commitPlanAdrs(plan.key, { files })
+    const err = await ready.commitPlanAdrs(plan.key, { files: reworded, register: { path: REGISTER, content: withRows('0003-slots-again.md', '0002-branches.md') } }).catch((e) => e)
+    expect(err.statusCode).toBe(409)
+    expect(err.statusMessage).toContain('has a row for 0003-slots-again.md')
+    expect(err.statusMessage).toContain(`DOC-7 at ${files[0]!.path}`)
+    const out = await ready.commitPlanAdrs(plan.key, { files: reworded, register: sentIndex })
+    expect(out.builds.map((x) => x.written)).toEqual([[REGISTER], [REGISTER]])
+  })
+
   it('409s with no build that starts now and has a branch', async () => {
     const { plan } = seed()
     const store = storeMod.loadStore()

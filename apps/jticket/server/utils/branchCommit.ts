@@ -25,8 +25,15 @@ export type BranchCommitOutcome =
     }
   | { ok: false; reason: 'missing' | 'exists' | 'dirty-worktree' | 'failed'; detail: string }
 
+export interface BranchFile {
+  path: string
+  content: string
+  /** Take the place of what the branch holds at this path, instead of clashing with it. */
+  replace?: boolean
+}
+
 /** Which of `files` are on the branch at `oid` already, as given, and which with other content. */
-async function filesAgainstBranch(repo: string, oid: string, files: ReadonlyArray<{ path: string; content: string }>) {
+async function filesAgainstBranch(repo: string, oid: string, files: readonly BranchFile[]) {
   const written: string[] = []
   const unchanged: string[] = []
   const clashes: string[] = []
@@ -34,6 +41,7 @@ async function filesAgainstBranch(repo: string, oid: string, files: ReadonlyArra
     const current = await tryGit(repo, ['cat-file', 'blob', `${oid}:${f.path}`])
     if (current === null) written.push(f.path)
     else if (current === f.content) unchanged.push(f.path)
+    else if (f.replace) written.push(f.path)
     else clashes.push(f.path)
   }
   return { written, unchanged, clashes }
@@ -45,7 +53,7 @@ async function filesAgainstBranch(repo: string, oid: string, files: ReadonlyArra
  * commit says so itself). Lets a caller committing onto several branches
  * refuse before it writes onto any.
  */
-export async function branchFileClashes(repo: string, branch: string, files: ReadonlyArray<{ path: string; content: string }>): Promise<string[]> {
+export async function branchFileClashes(repo: string, branch: string, files: readonly BranchFile[]): Promise<string[]> {
   const oid = await branchOid(repo, branch)
   return oid ? (await filesAgainstBranch(repo, oid, files)).clashes : []
 }
@@ -57,14 +65,15 @@ export async function branchFile(repo: string, branch: string, path: string): Pr
 
 /**
  * Add `files` to `branch` in one commit. A file already on the branch with
- * other content is refused (reason `exists`) — nothing is overwritten; one
- * with the same content is left alone, so a retry is a no-op. A worktree
- * holding the branch must be clean, and is reset to the new commit.
+ * other content is refused (reason `exists`) — nothing is overwritten but a
+ * file sent with `replace`; one with the same content is left alone, so a
+ * retry is a no-op. A worktree holding the branch must be clean, and is reset
+ * to the new commit.
  */
 export async function commitFilesOnBranch(
   repo: string,
   branch: string,
-  files: ReadonlyArray<{ path: string; content: string }>,
+  files: readonly BranchFile[],
   message: string,
 ): Promise<BranchCommitOutcome> {
   const before = await branchOid(repo, branch)

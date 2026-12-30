@@ -19,6 +19,7 @@ import {
   resolveConnectPrompt,
   resolveMonitorPrompt,
   resolveDeployPrompt,
+  resolveGraphQuestionsPrompt,
   resolveTicketPrompt,
   type MonitorPromptKind,
   type DeployPromptKind,
@@ -168,7 +169,7 @@ export async function dispatchTicketSession(
     // each is working. Cosmetic and best-effort — never fails the dispatch.
     await renamePane(paneId, ticket.title ? `${ticket.key} · ${ticket.title}` : ticket.key)
     const sessionId = newSessionId()
-    const agent = await startClaudeIn(paneId, ticket.key, framedPrompt, claudeArgs(sessionId, opts.model, opts.effort))
+    const agent = await startClaudeIn(paneId, ticket.key, framedPrompt, { ...claudeArgs(sessionId, opts.model, opts.effort), cwd })
     ledger(sessionRow({
       id: sessionId,
       role: project.mode === 'research' ? 'research' : 'implement',
@@ -239,7 +240,7 @@ export async function dispatchProjectSession(
     await renamePane(paneId, opts.paneLabel ?? label)
     // A caller that put the id in its prompt (the research outcome) mints it first.
     const sessionId = opts.sessionId || newSessionId()
-    const agent = await startClaudeIn(paneId, opts.agent ?? `${job}-${project.key}`, prompt, claudeArgs(sessionId, opts.model, opts.effort))
+    const agent = await startClaudeIn(paneId, opts.agent ?? `${job}-${project.key}`, prompt, { ...claudeArgs(sessionId, opts.model, opts.effort), cwd })
     ledger(sessionRow({
       id: sessionId,
       role: roleForJob(job),
@@ -285,7 +286,7 @@ export async function dispatchCodebaseSession(
     }
     await renamePane(paneId, `${job} · ${label}`)
     const sessionId = newSessionId()
-    const agent = await startClaudeIn(paneId, opts.agent, prompt, claudeArgs(sessionId, opts.model, opts.effort))
+    const agent = await startClaudeIn(paneId, opts.agent, prompt, { ...claudeArgs(sessionId, opts.model, opts.effort), cwd })
     ledger(sessionRow({
       id: sessionId,
       role: opts.role,
@@ -324,6 +325,12 @@ export function deployPrompt(
 ): string {
   const codebase = { path: repoPath, prompts: findKnownRepo(store, repoPath)?.prompts }
   return resolveDeployPrompt(kind, { codebase, ...input }, store.promptDefaults)
+}
+
+/** The questions before a graph's run (`graph:questions`), the codebase → global → built-in layers applied. */
+export function graphQuestionsPrompt(store: Store, graph: { key: string; title: string; repo: string }): string {
+  const path = resolveRepoDir(graph.repo)
+  return resolveGraphQuestionsPrompt({ codebase: { path, prompts: findKnownRepo(store, path)?.prompts }, graph }, store.promptDefaults)
 }
 
 /** How a batch names its tab: the first keys, then a count for the rest. */
@@ -487,8 +494,8 @@ export function researchOutcomePrompt(store: Store, project: Project, sessionId:
 }
 
 /** The integration branch's connect hand-off (`worktree:connect`), layers 2–5 applied. */
-export function connectWorktreePrompt(store: Store, project: Project): string {
-  return resolveConnectPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project))
+export function connectWorktreePrompt(store: Store, project: Project, settled = ''): string {
+  return resolveConnectPrompt({ ...project, repoPath: projectRepoPath(project) }, store.promptDefaults, codebasePromptsFor(store, project), settled)
 }
 
 /** The project's merge sweep over `prKeys`, layers 2–5 applied. */

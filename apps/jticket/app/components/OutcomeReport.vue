@@ -3,8 +3,8 @@
 // 'outcome'-labelled doc (the auto loop's last session writes it). A
 // lightweight reader — no notes rail, no scroller — so a graph's reports
 // stack down one page. The full doc (notes, editing) is a click away.
-import type { Doc } from '~/composables/useTracker'
-import { localStamp } from '~/composables/useTracker'
+import type { Doc } from '~/utils/tracker'
+import { localStamp } from '~/utils/tracker'
 import type { Block, Explainer } from '@jsuite/documents/types'
 
 const props = defineProps<{ doc: Doc }>()

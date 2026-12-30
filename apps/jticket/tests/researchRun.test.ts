@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { Project, Ticket } from '../app/composables/useTracker'
+import type { Project, Ticket } from '../app/utils/tracker'
 import {
   AGENT_GONE_MS,
   STALL_NUDGE_MS,
@@ -45,7 +45,7 @@ const END = '2026-11-30T11:00:00.000Z'
 const KEYS = ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6']
 
 function t(key: string, patch: Partial<AutoWorldTicket> = {}): AutoWorldTicket {
-  return { key, status: 'todo', frontier: true, hitl: false, claimed: false, ...patch }
+  return { key, status: 'todo', frontier: true, hitl: false, blockers: [], claimed: false, ...patch }
 }
 /** A world with no integration branch — a research project has none. */
 function world(tickets: AutoWorldTicket[], patch: Partial<AutoWorld> = {}): AutoWorld {
@@ -670,9 +670,9 @@ describe('server — starting, stopping and reading a run', () => {
   })
 
   it('leaves a build waiting on an AFK Figure-out ticket, as on a HITL one', () => {
-    const { store, project } = fixture([tk('T-1', { title: 'Figure out: pricing model' }), tk('T-2')], 'standard')
+    const { store, project } = fixture([tk('T-1', { title: 'Figure out: pricing model' }), tk('T-2'), tk('T-3', { blockedBy: ['t-1'] })], 'standard')
     const seen = engine.storeWorld(store, project).tickets
-    expect(seen.map((x) => [x.key, x.hitl])).toEqual([['T-1', true], ['T-2', false]])
+    expect(seen.map((x) => [x.key, x.hitl])).toEqual([['T-1', true], ['T-2', false], ['T-3', false]])
     const build: AutoLoop = { ...newAutoLoop(AT), enabled: true, phase: 'implementing', tickets: ['T-1', 'T-2'] }
     expect(humanWait(build, seen)).toEqual({ tickets: ['T-1'], only: false })
   })

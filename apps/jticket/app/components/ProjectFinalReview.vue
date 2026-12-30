@@ -5,7 +5,7 @@
 // moved on since (reviewed at an older head). Read from
 // GET /api/projects/:id/final-review; refreshed on every live change.
 import { FINAL_VERDICT_LABEL, finalReviewChip, shortSha, staleSentence, type FinalReviewFact } from '~/utils/finalReview'
-import type { Project } from '~/composables/useTracker'
+import type { Project } from '~/utils/tracker'
 
 const props = defineProps<{ project: Project }>()
 

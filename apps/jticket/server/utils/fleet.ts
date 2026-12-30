@@ -251,6 +251,7 @@ export async function readFleet(store: Store, repoPath: string): Promise<FleetSn
     })),
     tickets: tickets.map((t) => ({ key: t.key, title: t.title, status: t.status, branch: t.branch, projectKey: keyById.get(t.projectId ?? '') ?? '' })),
     links: await currentLinks(repoPath, repo?.worktreeLinks ?? []),
+    reserved: repo?.reservedSlots ?? [],
   })
   return {
     repo: repoPath,
@@ -507,7 +508,7 @@ export async function fleetBranches(repoPath: string): Promise<string[]> {
   return res.ok ? res.stdout.trim().split('\n').filter(Boolean) : []
 }
 
-/** `?repo=` resolved to a codebase jTicket knows — 400 without one, 404 for a stranger. */
+/** `?repo=` resolved to a remembered repo — 400 without one, 404 for a stranger. */
 export function fleetRepoParam(store: Store, raw: unknown): string {
   const path = resolveRepoParam(store, raw)
   if (!path) throw createError({ statusCode: 400, statusMessage: 'missing ?repo=' })

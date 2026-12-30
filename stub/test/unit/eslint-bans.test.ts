@@ -5,7 +5,7 @@
 // linted as text at a path the ban covers, so no file is written.
 import { fileURLToPath } from 'node:url'
 import { ESLint } from 'eslint'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
 const eslint = new ESLint({ cwd: repoRoot })
@@ -17,6 +17,13 @@ async function restricted(file: string, source: string): Promise<string[]> {
     .filter(message => message.ruleId === 'ts/no-restricted-imports')
     .map(message => message.message)
 }
+
+// ESLint loads eslint.config.mjs, with every plugin it names, on its first
+// lint: seconds on a cold disk, which the first case used to pay. An empty file
+// loads the same config, under a limit of its own.
+beforeAll(async () => {
+  await eslint.lintText('', { filePath: 'layers/ui/app/utils/fixture.ts' })
+}, 30_000)
 
 describe('the UI layer ban', () => {
   it('refuses a server import in the layer', async () => {

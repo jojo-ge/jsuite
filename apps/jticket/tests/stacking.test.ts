@@ -15,6 +15,7 @@ import {
   retargetPrArgs,
   rollupPrCreateArgs,
   rollupPrListArgs,
+  editPrBodyArgs,
   stackCandidates,
   syncMergeMessage,
   upstreamLooksMerged,
@@ -129,10 +130,11 @@ describe('parsing git', () => {
 describe('gh arguments', () => {
   it('builds the PR reads and writes', () => {
     expect(upstreamPrListArgs('proj/up')).toEqual(['pr', 'list', '--head', 'proj/up', '--state', 'all', '--json', 'number,state,url,headRefOid,baseRefName,mergedAt', '--limit', '10'])
-    expect(rollupPrListArgs('proj/b')).toEqual(['pr', 'list', '--head', 'proj/b', '--state', 'open', '--json', 'number,url,baseRefName', '--limit', '1'])
+    expect(rollupPrListArgs('proj/b')).toEqual(['pr', 'list', '--head', 'proj/b', '--state', 'open', '--json', 'number,url,baseRefName,body', '--limit', '1'])
     expect(rollupPrCreateArgs({ branch: 'proj/b', base: 'proj/up', title: 'T', body: 'B' })).toEqual([
       'pr', 'create', '--head', 'proj/b', '--base', 'proj/up', '--title', 'T', '--body', 'B',
     ])
+    expect(editPrBodyArgs(12, 'B')).toEqual(['pr', 'edit', '12', '--body', 'B'])
     expect(retargetPrArgs(12, 'main')).toEqual(['pr', 'edit', '12', '--base', 'main'])
     expect(compareUrl('o/r', 'proj/up', 'proj/b')).toBe('https://github.com/o/r/compare/proj%2Fup...proj%2Fb?expand=1')
     expect(compareUrl(null, 'main', 'proj/b')).toBeNull()
