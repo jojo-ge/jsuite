@@ -2949,9 +2949,10 @@ export function setAsideOf(state: Pick<AutoLoop, 'dispatched'> & Partial<Pick<Au
 /**
  * Does this ticket also wait behind something the operator's answer cannot
  * clear — a ticket paused by hand, or one never the run's to start: another
- * project's, or the other side of a share's (blockerKind)? Then it is not set
- * aside: it holds its step, which pauses over it (outsideBlockers), or stays
- * blocked.
+ * project's, or the other side of a share's (blockerKind)? Then a step does not
+ * set it aside: it holds that step, which pauses over it (outsideBlockers). In
+ * no step still to come it is set aside all the same (heldWork), and the pause
+ * after the last step names what it waits behind.
  */
 function blockedElsewhere(t: Pick<HoldTicket, 'blockers'>, tickets: readonly HoldTicket[]): boolean {
   return t.blockers.some((b) => isOutOfReach(blockerKind(tickets.find((x) => x.key === b))))
@@ -3187,9 +3188,12 @@ function setAsideReason(aside: AsideRecord, tickets: readonly AutoWorldTicket[])
  * (holdersOf), not yet set aside and in no step still to come — a ticket the
  * plan left out, one filed before the run or during it, a finished step's
  * carryover. Set aside as soon as it is seen, so the run takes it up after
- * its last step whenever the answer comes. A ticket of a step still to come
- * is that step's to set aside: an early answer lets it run there instead —
- * unless that step is too late for a ticket it blocks (comesTooLate). That one
+ * its last step whenever the answer comes — also when it waits behind a ticket
+ * the run can't start as well (blockedElsewhere): no step will pause over it,
+ * so with the answer in early nothing else would name that one before the run
+ * ends. A ticket of a step still to come is that step's to set aside: an early
+ * answer lets it run there instead — unless that step is too late for a ticket
+ * it blocks (comesTooLate). That one
  * is recorded as well: an early answer still lets it run in its step, and the
  * ticket it blocks is set aside behind it (setAsideOf) instead of standing at
  * a step that can never start it.
@@ -3199,15 +3203,14 @@ function setAsideReason(aside: AsideRecord, tickets: readonly AutoWorldTicket[])
  */
 export function heldWork(state: Pick<AutoLoop, 'plan' | 'cursor' | 'aside'>, world: Pick<AutoWorld, 'tickets'>): AsideRecord {
   const upcoming = state.plan ? ticketSteps(state.plan, state.cursor) : new Map<string, number>()
-  // Past the last step no step can hold it, and the run waits for whatever else is in front of it too (lastStretch, otherHolds).
-  const past = !!state.plan && state.cursor >= state.plan.steps.length
   const out: AsideRecord = {}
   for (const t of world.tickets) {
     const late = upcoming.has(t.key) && comesTooLate(t.key, state.plan!, upcoming, world.tickets)
     if (t.key in state.aside || (upcoming.has(t.key) && !late)) continue
     // The HITL ticket itself, its step too late: recorded, so what it blocks is set aside behind it even if it is handed to agents after all.
     if (late && hitlHoldsRun(t.key, world.tickets) && !blockedElsewhere(t, world.tickets)) out[t.key] = []
-    const holders = heldBehind(t, world.tickets, past)
+    // In no step still to come: whatever else it waits behind too, which the last stretch names (otherHolds).
+    const holders = heldBehind(t, world.tickets, !upcoming.has(t.key))
     if (holders.length) out[t.key] = holders.sort(byKey)
   }
   return out
@@ -3235,7 +3238,8 @@ function heldBehind(t: HoldTicket, tickets: readonly HoldTicket[], beside = fals
 /**
  * The open tickets a plan run holds, by key — what it set aside (`aside`; the
  * stopped run's, for Continue plan), and what waits for the operator now,
- * though the run has not recorded it: the AFK work behind an open HITL ticket (heldWork's rule) and the HITL ticket itself.
+ * though the run has not recorded it: the AFK work behind an open HITL ticket whose answer alone would free it,
+ * and the HITL ticket itself. (heldWork records more: work in no step still to come, whatever else it waits behind.)
  * A ticket one of them blocks is set aside when its step comes (setAsideOf),
  * so the plan's check takes them as blockers no step has to run, or run in
  * time (planProblems' `held`). Unlike setAsideOf it leaves out a HITL ticket the
