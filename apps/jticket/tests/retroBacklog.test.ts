@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { cleanRetroFindings, coerceProjectRetro, type ProjectRetro, type ReportedRetroFinding } from '../app/utils/projectDone'
 import {
   addSighting,
+  applySighting,
   coerceRetroBacklogFinding,
   matchRetroFinding,
   mixedOwnersProblem,
@@ -9,6 +10,7 @@ import {
   retroFingerprint,
   retroTicketDraft,
   sortRetroBacklog,
+  withdrawSighting,
   type RetroBacklogFinding,
 } from '../app/utils/retroBacklog'
 import {
@@ -23,7 +25,8 @@ import {
   retroBacklogCounts,
   retroBacklogForProject,
 } from '../server/utils/retroBacklog'
-import type { Project, Store } from '../server/utils/store'
+import { gateTicketStateOf } from '../server/utils/gateIssues'
+import { finishedAtOf, type Project, type Store, type Ticket } from '../server/utils/store'
 
 // The retro backlog: a codebase's retro findings kept once however many
 // retros raise them, filed as tickets or dismissed. The rules are
@@ -144,6 +147,98 @@ describe('matching a reported finding', () => {
     expect(entry.sightings.map((s) => [s.projectKey, s.findingId])).toEqual([['PROJ-1', 'b'], ['PROJ-2', 'c']])
     expect(entry.severity).toBe('high')
     expect(entry.updatedAt).toBe('t3')
+  })
+})
+
+// The whole rule of a comeback, with no store: recordSightings only matches a
+// report's findings, calls these two and collects what they answer.
+describe('a sighting on an entry, and taking it back', () => {
+  const FIXED = '2026-12-10T12:00:00.000Z'
+  const AFTER = '2026-12-11T00:00:00.000Z'
+  const at = '2026-12-20T00:00:00.000Z'
+  const sighting = (n: number, evidence = '') => ({ projectId: `p${n}`, projectKey: `PROJ-${n}`, findingId: 'f', at, evidence })
+  const entry = (over: Partial<RetroBacklogFinding> = {}) =>
+    ({ ...coerceRetroBacklogFinding({ id: 'rf', key: 'RF-1', repo: REPO, title: 'T', sightings: [sighting(1)], updatedAt: 't' })!, ...over })
+  const fixed = { key: 'TICK-1', finishedAt: FIXED }
+  const see = (e: RetroBacklogFinding, n: number, startedAt?: string | null, ticket: Parameters<typeof applySighting>[2] = fixed) =>
+    applySighting(e, { sighting: sighting(n), severity: 'high', session: startedAt === undefined ? null : { id: 's', startedAt } }, ticket)
+
+  it('opens a fixed entry when the session started after the fix, and says why it did not otherwise', () => {
+    const e = entry()
+    expect(see(e, 2, AFTER)).toEqual({ status: 'open', reopened: true, stillFixed: '' })
+    expect(e).toMatchObject({ severity: 'high', updatedAt: at, sightings: [{ projectId: 'p1' }, { projectId: 'p2' }] })
+    expect(e.cameBack).toEqual([{ ticketKey: 'TICK-1', fixedAt: FIXED, projectId: 'p2', projectKey: 'PROJ-2', sessionId: 's', sessionAt: AFTER, at }])
+
+    for (const [startedAt, why] of [[undefined, 'names no session'], [null, 'ledger'], ['', 'does not know when'], [FIXED, 'before TICK-1 finished'], ['2026-12-09T00:00:00.000Z', 'before TICK-1 finished']] as const) {
+      const still = entry()
+      expect(see(still, 2, startedAt)).toEqual({ status: 'fixed', reopened: false, stillFixed: expect.stringContaining(why) })
+      expect(still).toMatchObject({ cameBack: [], sightings: [{ projectId: 'p1' }, { projectId: 'p2' }] })
+    }
+  })
+
+  it('opens it once: each project’s word is kept, one a fix, and only the first reopens', () => {
+    const e = entry()
+    see(e, 2, AFTER)
+    expect(see(e, 2, AFTER)).toEqual({ status: 'open', reopened: false, stillFixed: '' })
+    expect(see(e, 3, AFTER)).toEqual({ status: 'open', reopened: false, stillFixed: '' })
+    // Open by then: a report that names no session is asked for none.
+    expect(see(e, 4)).toEqual({ status: 'open', reopened: false, stillFixed: '' })
+    expect(e.cameBack.map((c) => c.projectId)).toEqual(['p2', 'p3'])
+    // A later fix is a new one to come back from.
+    expect(see(e, 2, '2026-12-19T00:00:00.000Z', { key: 'TICK-2', finishedAt: '2026-12-18T00:00:00.000Z' })).toMatchObject({ reopened: true })
+    expect(e.cameBack.map((c) => c.ticketKey)).toEqual(['TICK-1', 'TICK-1', 'TICK-2'])
+  })
+
+  it('only counts the sighting on one that is open, filed or dismissed', () => {
+    expect(see(entry(), 2, AFTER, null)).toEqual({ status: 'open', reopened: false, stillFixed: '' })
+    expect(see(entry(), 2, AFTER, { key: 'TICK-1', finishedAt: null })).toEqual({ status: 'filed', reopened: false, stillFixed: '' })
+    expect(see(entry({ dismissedAt: TS }), 2, AFTER, null)).toEqual({ status: 'dismissed', reopened: false, stillFixed: '' })
+    // Fixed and dismissed: it came back, and stays set aside.
+    expect(see(entry({ dismissedAt: TS }), 2, AFTER)).toEqual({ status: 'dismissed', reopened: false, stillFixed: '' })
+  })
+
+  it('takes back a project’s sighting and its own word against the fix there is now, nothing else', () => {
+    const e = entry()
+    see(e, 2, AFTER)
+    see(e, 3, AFTER)
+    withdrawSighting(e, 'p2', fixed, 'later')
+    expect(e).toMatchObject({ updatedAt: 'later', sightings: [{ projectId: 'p1' }, { projectId: 'p3' }], cameBack: [{ projectId: 'p3' }] })
+    withdrawSighting(e, 'p3', fixed, 'later')
+    expect(retroFindingStatus(e, fixed)).toBe('fixed')
+    // One it has no sighting on is left alone, its time of change too.
+    const before = structuredClone(e)
+    withdrawSighting(e, 'p9', fixed, 'even later')
+    expect(e).toEqual(before)
+  })
+
+  it('keeps the word that is history: after an earlier fix, on an open ticket, or once dismissed', () => {
+    const back = () => {
+      const e = entry()
+      see(e, 2, AFTER)
+      return e
+    }
+    for (const [e, ticket] of [
+      [back(), { finishedAt: '2026-12-15T00:00:00.000Z' }],
+      [back(), { finishedAt: null }],
+      [{ ...back(), dismissedAt: TS }, { finishedAt: FIXED }],
+    ] as const) {
+      withdrawSighting(e, 'p2', ticket, 'later')
+      expect(e).toMatchObject({ sightings: [{ projectId: 'p1' }], cameBack: [{ projectId: 'p2' }] })
+    }
+  })
+
+  it('a fix is dated by one rule here and in Gate health: when its ticket finished', () => {
+    const t = (over: Partial<Ticket>) => ({ id: 'id-TICK-1', key: 'TICK-1', projectId: 'id-PROJ-1', status: 'done', completedAt: FIXED, updatedAt: AFTER, retroFindings: ['RF-1'], ...over }) as Ticket
+    for (const [ticket, when] of [[t({}), FIXED], [t({ completedAt: null, status: 'merged' }), AFTER], [t({ status: 'in_progress' }), null]] as const) {
+      const s = store()
+      project(s, 'PROJ-1')
+      s.tickets = [ticket]
+      s.retroFindings = [entry()]
+      expect(finishedAtOf(ticket)).toBe(when)
+      expect(listRetroFindings(s, REPO, { all: true })[0]!.ticketNow!.finishedAt).toBe(when)
+      const issue = { tickets: [{ ticketId: ticket.id }] } as unknown as Parameters<typeof gateTicketStateOf>[1]
+      expect(gateTicketStateOf(s, issue)).toEqual(when ? { state: 'finished', finishedAt: when } : { state: 'open' })
+    }
   })
 })
 
