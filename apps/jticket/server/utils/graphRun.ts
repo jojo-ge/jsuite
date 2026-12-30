@@ -56,7 +56,7 @@ import {
   type OwnSlotBuild,
   type RunBuildFact,
 } from '../../app/utils/graphRun'
-import { CONTRACT_LABEL } from '../../app/utils/contracts'
+import { CONTRACT_LABEL } from '../../app/utils/contractMarks'
 import { graphUrl, holdsRelease, lanesInto, noSharedBase, stackBase, type Graph, type GraphNode } from '../../app/utils/graphs'
 import type { Notice } from '../../app/utils/notifications'
 import { ADVISORY_LABEL } from '../../app/utils/reviewFindings'

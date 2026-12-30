@@ -9,7 +9,8 @@
 // branch and opening the PR (shipRun). Nothing else in jTicket pushes.
 import type { Project, Store, Ticket } from './store'
 import { editPrBodyArgs, effectiveBase, retargetPrArgs, rollupPrCreateArgs, rollupPrListArgs } from '../../app/utils/stacking'
-import { STUB_PATTERN, withReleaseSection } from '../../app/utils/contracts'
+import { STUB_PATTERN } from '../../app/utils/contractMarks'
+import { withReleaseSection } from '../../app/utils/contracts'
 import { openHitlTickets, stillToWalkSection, withStillToWalk } from '../../app/utils/stillToWalk'
 import { isDraftTicket } from '../../app/utils/ticketDraft'
 import { branchSharers } from '../../app/utils/graphs'
@@ -139,7 +140,10 @@ export async function openRollupPr(store: Store, project: Project): Promise<Roll
 /** Why a build that must have replaced its contract's stubs may not ship yet ('' = it may). Unreadable = no answer: it holds nothing. */
 async function stubsLeft(store: Store, project: Project, branch: string): Promise<string> {
   if (!branch || !mustReplaceStubs(store, project)) return ''
-  const files = await filesMatching(resolveRepoDir(project.repo), branch, STUB_PATTERN).catch(() => [])
+  let files: string[] = []
+  try {
+    files = await filesMatching(resolveRepoDir(project.repo), branch, STUB_PATTERN)
+  } catch { /* the push says what is wrong with the repo */ }
   return files.length ? `a contract's stub is still in ${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}` : ''
 }
 

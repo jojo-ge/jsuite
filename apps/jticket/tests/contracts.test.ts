@@ -11,10 +11,10 @@ import {
   releaseHolds,
   releaseOf,
   releaseSection,
-  STUB_PATTERN,
   withReleaseSection,
   type ReleaseMember,
 } from '../app/utils/contracts'
+import { STUB_PATTERN } from '../app/utils/contractMarks'
 import { lanesInto, stackBase, stackChain, type CutReason, type Graph, type GraphNode } from '../app/utils/graphs'
 import { graphRunNodes, graphRunTellings, mergeDownsOwed, newGraphRun, runNodeOf, takesIn, type GraphHoldTicket, type GraphRun, type RunBuildFact } from '../app/utils/graphRun'
 import { withStillToWalk, stillToWalkSection } from '../app/utils/stillToWalk'

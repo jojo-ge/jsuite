@@ -11,7 +11,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/graphQuestions.test.ts.
 import { AGENT_GONE_MS } from './autoLoop'
-import { CONTRACT_LABEL, RELEASE_LABEL } from './contracts'
+import { CONTRACT_LABEL, RELEASE_LABEL } from './contractMarks'
 import { isReproduction } from './deploys'
 import { ADVISORY_LABEL } from './reviewFindings'
 

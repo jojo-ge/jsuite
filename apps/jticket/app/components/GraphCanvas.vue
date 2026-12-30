@@ -12,7 +12,7 @@
 // page opens its briefing); in connect mode two clicks draw an edge, and an
 // edge's × removes it. Nothing here starts anything.
 import { hitlOpenLabel } from '~/utils/stillToWalk'
-import { ROLE_HINT, ROLE_LABEL } from '~/utils/contracts'
+import { ROLE_HINT, ROLE_LABEL } from '~/utils/contractMarks'
 import { CUT_REASON_LABEL, holdsRelease, NODE_STATE_LABEL, sliceDisplay, type CutReason, type GraphNodeState, type GraphNodeView, type GraphView } from '~/utils/graphs'
 
 const props = defineProps<{

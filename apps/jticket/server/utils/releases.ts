@@ -9,7 +9,6 @@ import {
   isContractBuild,
   mayKeepStubs,
   pullRequestBase,
-  RELEASE_LABEL,
   releaseContents,
   releaseHolds,
   releaseOf,
@@ -17,6 +16,7 @@ import {
   withReleaseSection,
   type ReleaseHold,
 } from '../../app/utils/contracts'
+import { RELEASE_LABEL } from '../../app/utils/contractMarks'
 import { buildNodesInOrder } from '../../app/utils/graphRun'
 import { graphOfProject, type Graph, type GraphNode } from '../../app/utils/graphs'
 import { editPrBodyArgs, readyPrArgs, rollupPrListArgs } from '../../app/utils/stacking'

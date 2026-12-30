@@ -23,28 +23,11 @@
 //
 // Pure: no Nuxt, no I/O — tests/contracts.test.ts.
 import { downstreamIds, holdsRelease, lanesInto, stackBase, stackChain, upstreamNodes, type Graph, type GraphNode } from './graphs'
+import { CONTRACT_LABEL, RELEASE_LABEL, type BuildRole } from './contractMarks'
 import { prSection, sectionLine } from './prSections'
-
-/** The ticket on a contract build that the operator closes to approve it. */
-export const CONTRACT_LABEL = 'contract:approval'
-/** A HITL ticket that holds the release of the build it is on, and no build. */
-export const RELEASE_LABEL = 'release:check'
-/** What stands behind a seam nobody has built yet, in the code: `CONTRACT-STUB(TICK-n)`, naming the ticket that replaces it. */
-export const STUB_MARK = 'CONTRACT-STUB'
-/** The mark with its ticket, as `git grep -E` and a person reading find it: prose about stubs is none. */
-export const STUB_PATTERN = `${STUB_MARK}\\(TICK-[0-9]+\\)`
 
 type Shape = Pick<Graph, 'nodes' | 'edges'>
 type IsContract = (nodeId: string) => boolean
-
-export type BuildRole = 'contract' | 'lane' | 'convergence' | 'build'
-
-export const ROLE_LABEL: Record<Exclude<BuildRole, 'build'>, string> = { contract: 'Contract', lane: 'Lane', convergence: 'Convergence' }
-export const ROLE_HINT: Record<Exclude<BuildRole, 'build'>, string> = {
-  contract: 'Writes the shared interfaces first, with stubs. You approve it, and every lane after it starts at once.',
-  lane: 'Built against the contract, side by side with the other lanes.',
-  convergence: "Merges the lanes' pull requests, replaces the stubs and proves the pieces fit.",
-}
 
 /** Is a project a contract: does it hold an approval ticket, open or closed? */
 export const isContractBuild = (tickets: ReadonlyArray<{ labels: readonly string[] }>): boolean => tickets.some((t) => t.labels.includes(CONTRACT_LABEL))

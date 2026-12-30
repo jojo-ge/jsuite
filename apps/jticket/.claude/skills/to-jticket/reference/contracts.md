@@ -44,9 +44,10 @@ write one.
 
 ## The human approves every contract
 
-A contract is followed by an approval ticket: `type: decision`, `labels: ["hitl"]`, blocked
+A contract is followed by an approval ticket: `type: verification`, `labels: ["hitl"]`, blocked
 by the contract ticket. Its description lists what to read (the seams and the owners
-table) and what is hard to change afterwards. Finishing it is the approval.
+table) and what is hard to change afterwards. A session can walk them
+through it. Finishing it is the approval.
 
 ## Inside one build
 
@@ -55,7 +56,7 @@ Four kinds of ticket, wired with `blockedBy`:
 | Ticket | Type | Labels | Blocked by |
 | --- | --- | --- | --- |
 | The contract | `task` | `afk` | — |
-| Approve the contract | `decision` | `hitl` | the contract |
+| Approve the contract | `verification` | `hitl` | the contract |
 | One per lane | `story`/`task` | `afk` | the approval |
 | Bring the lanes together | `task` | `afk` | every lane |
 

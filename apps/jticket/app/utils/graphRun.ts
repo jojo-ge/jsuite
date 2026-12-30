@@ -53,7 +53,7 @@
 // the steps, the tick) is server/utils/graphRun.ts.
 import { coerceGraphRunSlots, graphBuildsMax, type GraphRunSlots, type SecondSlot } from './graphSlots'
 import { coerceGraphRunQuestions, mayAsk, questionsOpen, questionsText, type GraphQuestion, type GraphRunQuestions } from './graphQuestions'
-import { CONTRACT_LABEL } from './contracts'
+import { CONTRACT_LABEL } from './contractMarks'
 import { graphLayers, lanesInto, noSharedBase, stackBase, upstreamIds, downstreamIds, type Graph, type GraphNode } from './graphs'
 import { afkBehind, hitlHoldsRun, type HoldTicket } from './hitlHold'
 

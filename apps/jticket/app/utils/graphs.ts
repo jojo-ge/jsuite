@@ -25,7 +25,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/graphs.test.ts. The facts a briefing reads are
 // gathered by server/utils/graphs.ts and handed in already fetched.
-import type { BuildRole } from './contracts'
+import type { BuildRole } from './contractMarks'
 import { OUTCOME_LABEL } from './autoLoop'
 import { finalReviewSummary, staleLine, type FinalReviewFact } from './finalReview'
 import { projectTypeLabel } from './projectType'

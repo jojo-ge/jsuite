@@ -36,7 +36,7 @@ import {
   type GraphProblem,
   type GraphView,
 } from '~/utils/graphs'
-import { ROLE_LABEL } from '~/utils/contracts'
+import { ROLE_LABEL } from '~/utils/contractMarks'
 import { projectTypeLabel } from '~/utils/projectType'
 import { hitlOpenLabel } from '~/utils/stillToWalk'
 import { prReviewVerdict } from '~/utils/prReview'

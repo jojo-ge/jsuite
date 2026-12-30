@@ -21,7 +21,7 @@
 // import the connect path (cutConnect.ts imports this).
 import { findSlot, unknownSlotProblem, type SlotCandidate, type SlotChoice } from '../../app/utils/fleetSlots'
 import { buildNodesInOrder, downstreamBuilds, logGraphRun, runNodeOf, upstreamBuilds, type GraphRunNode } from '../../app/utils/graphRun'
-import { CONTRACT_LABEL } from '../../app/utils/contracts'
+import { CONTRACT_LABEL } from '../../app/utils/contractMarks'
 import { noSharedBase, stackBase, type Graph, type GraphNode } from '../../app/utils/graphs'
 import { graphBuildsMax, moveLease, newGraphRunSlots, pickRunSlot, releaseExtra, slotsKept, type GraphRunSlots, type RefusedSlot, type RunSlotPick } from '../../app/utils/graphSlots'
 import { mergeProjectVars, slotVarChanged, type ProjectVars } from '../../app/utils/projectVars'
