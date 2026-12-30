@@ -182,7 +182,7 @@ export interface RunTicket {
   status: string
   labels: string[]
   /** How the run came by it. */
-  role: 'implement' | 'fix' | 'stray' | 'carryover'
+  role: 'implement' | 'fix' | 'stray' | 'carryover' | 'taken-in'
   dispatched: number
   stopped: number
   nudged: number
@@ -294,7 +294,8 @@ function runTicketRoles(events: JournalLine[]): Map<string, RunTicket['role']> {
   // A fix outranks implement; a stray — a session's follow-up the run picked
   // up — outranks both, so a record from before strays were kept apart (its
   // fixTickets held them) still reads them as strays by strays-picked-up.
-  const rank = { implement: 0, fix: 1, stray: 2, carryover: 0 } as const
+  // A ticket a step took in (tickets-taken-in) is the run's by that alone, whatever it was before: it outranks them all.
+  const rank = { implement: 0, fix: 1, stray: 2, carryover: 0, 'taken-in': 3 } as const
   const note = (keys: string[], role: RunTicket['role']) => {
     for (const k of keys) if (k && (!roles.has(k) || rank[role] > rank[roles.get(k)!])) roles.set(k, role)
   }
@@ -309,6 +310,7 @@ function runTicketRoles(events: JournalLine[]): Map<string, RunTicket['role']> {
     if (e.kind === 'fix-tickets-filed') note(strings(e.data?.tickets), 'fix')
     if (e.kind === 'final-review-finished') note(strings(e.data?.fixTickets), 'fix')
     if (e.kind === 'strays-picked-up') note(strings(e.data?.tickets), 'stray')
+    if (e.kind === 'tickets-taken-in') note(strings(e.data?.tickets), 'taken-in')
   }
   return roles
 }

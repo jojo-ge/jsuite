@@ -8,7 +8,7 @@
 //
 // Pure: no Nuxt, no I/O — tests/runSetupView.test.ts. The tab owns the draft,
 // the modals and every button; nothing here changes anything.
-import { FINAL_REVIEW, FINAL_REVIEWERS, heldAtResume, planHasFinalReview, resumeHasWork, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord, type SweepLevel } from './autoLoop'
+import { FINAL_REVIEW, FINAL_REVIEWERS, heldAtResume, planHasFinalReview, resumeHasWork, resumePlanRun, type AutoLoop, type HumanWait, type PlanResumeStart, type PlanStepRecord, type SweepLevel, type TakenInRecord } from './autoLoop'
 import {
   MERGE_VERIFY_LABELS,
   mergeVerifyFloor,
@@ -71,17 +71,30 @@ export function planRunState(auto: AutoLoop | null | undefined, plan: RunPlan): 
  * What stops the plan from running as the tab's main button would run it, by
  * the rules the server checks it by (runPlanProblems): the steps the run is
  * past are settled, and with a stopped run to continue, the work it holds
- * blocks nothing (heldAtResume). `ruleTickets`: the project's tickets as the
+ * blocks nothing (heldAtResume) — nor do the tickets its steps took in, which
+ * the engine put there itself. `ruleTickets`: the project's tickets as the
  * HITL rule reads them (holdTickets).
  */
 export function setupProblems(plan: RunPlan, run: Pick<PlanRunState, 'frozen' | 'canResume' | 'resumeStart'>, tickets: PlanTicket[], ruleTickets: readonly HoldTicket[]): PlanProblem[] {
-  return planProblems(plan, tickets, { frozen: run.frozen, held: run.canResume ? heldAtResume(run.resumeStart!.aside, ruleTickets) : [] })
+  return planProblems(plan, tickets, { frozen: run.frozen, held: run.canResume ? [...heldAtResume(run.resumeStart!.aside, ruleTickets), ...Object.keys(run.resumeStart!.takenIn)] : [] })
+}
+
+/** What the run's steps took in (AutoLoop.takenIn) — the run walking the plan, or the stopped one Continue plan would pick up. */
+export function runTakenIn(auto: AutoLoop | null | undefined, run: Pick<PlanRunState, 'planRunning' | 'canResume' | 'resumeStart'>): TakenInRecord {
+  return run.planRunning ? auto!.takenIn : run.canResume ? run.resumeStart!.takenIn : {}
+}
+
+/** Every ticket a step of the run took in: the ones it still carries, and the ones its finished steps' records name — the tickets the tab needs beside the plan's own. */
+export function takenInKeys(auto: AutoLoop | null | undefined, run: Pick<PlanRunState, 'planRunning' | 'canResume' | 'resumeStart'>): string[] {
+  const log = run.planRunning ? auto!.planLog : run.canResume ? run.resumeStart!.planLog : []
+  return [...new Set([...Object.keys(runTakenIn(auto, run)), ...log.flatMap((r) => r.takenIn ?? [])])]
 }
 
 /** The open work the run holds — walking the plan, or stopped with something to continue: a ticket it blocks waits behind it wherever the plan has it, so the graph draws no wrong order there. */
 export function runHolds(auto: AutoLoop | null | undefined, run: Pick<PlanRunState, 'planRunning' | 'canResume' | 'resumeStart'>, ruleTickets: readonly HoldTicket[]): string[] {
   const aside = run.planRunning ? auto!.aside : run.canResume ? run.resumeStart!.aside : null
-  return aside ? heldAtResume(aside, ruleTickets) : []
+  // …and what a step took in: the engine runs and lands it before the ticket it blocks.
+  return aside ? [...new Set([...heldAtResume(aside, ruleTickets), ...Object.keys(runTakenIn(auto, run))])] : []
 }
 
 // ── The view ────────────────────────────────────────────────────────────────
@@ -116,6 +129,9 @@ export interface RunSetupTicket {
   /** An own agent past the step's free sessions: it starts when one frees. */
   waits: boolean
   hitl: boolean
+  /** The plan does not name it: the engine took it into the step, because tickets of the step (`blocks`) waited behind it. */
+  takenIn: boolean
+  blocks: string[]
   state: RunSetupTicketState
   prediction: TicketPrediction | null
   /** Minutes: predicted; taken, once finished; running for, while its step runs. */
@@ -333,6 +349,8 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
   const ranges = reviewRanges(plan)
   const iso = new Date(now).toISOString()
   const recordOf = (i: number): PlanStepRecord | null => (planRunning ? auto!.planLog[i] : canResume ? run.resumeStart!.planLog[i] : undefined) ?? null
+  // What the run's steps took in: each is drawn in the step that holds a ticket it was taken in for.
+  const takenIn = runTakenIn(auto, run)
   const open: RunSetupTicket[][] = []
 
   const steps: RunSetupStep[] = plan.steps.map((step, i) => {
@@ -370,7 +388,7 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
 
     const shape = stepShape(step)
     const budget = (step.dispatch ?? runDefault).budget
-    const ticketOf = (key: string, group: number, place: number, runner: Runner): RunSetupTicket => {
+    const ticketOf = (key: string, group: number, place: number, runner: Runner, taken = false): RunSetupTicket => {
       const ticket = byKey.get(key)
       const done = finished(ticket?.status)
       const hitl = !!ticket?.hitl
@@ -391,6 +409,8 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
         place,
         waits: group === 0 && place > shape.soloSlots,
         hitl,
+        takenIn: taken,
+        blocks: taken ? (takenIn[key] ?? []).filter((k) => step.tickets.includes(k)) : [],
         state: tState,
         prediction,
         est: prediction?.minutes ?? null,
@@ -401,7 +421,10 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
         problems: problems.filter((p) => p.message.startsWith(`${key} `)).map((p) => p.message),
       }
     }
-    const solo = soloTickets(step).map((k, n) => ticketOf(k, 0, n + 1, runnerOf(step, k, runDefault)))
+    const own = soloTickets(step).map((k, n) => ticketOf(k, 0, n + 1, runnerOf(step, k, runDefault)))
+    // The tickets the engine took into this step run as their own agents, after the step's own in its queue.
+    const took = step.kind === 'implement' ? [...new Set([...(record?.takenIn ?? []), ...Object.keys(takenIn).filter((k) => takenIn[k]!.some((b) => step.tickets.includes(b)))])].filter((k) => !step.tickets.includes(k)) : []
+    const solo = [...own, ...took.map((k, n) => ticketOf(k, 0, own.length + n + 1, runnerOf(step, k, runDefault), true))]
     const groups = stepGroupEntries(step, runDefault).map((g, gi) => ({ n: gi + 1, runnerText: runnerLabel(g.runner), budget, tickets: g.tickets.map((k, n) => ticketOf(k, gi + 1, n + 1, g.runner)) }))
     const all = [...solo, ...groups.flatMap((g) => g.tickets)]
     open.push(state === 'done' || state === 'skipped' ? [] : all.filter((t) => t.state !== 'done'))
@@ -414,7 +437,7 @@ export function runSetupView(input: RunSetupInput): RunSetupView {
     const lands = step.kind === 'merge' ? plan.steps.slice(prevMerge + 1, i).flatMap((s) => (s.kind === 'implement' ? s.tickets : [])) : []
     const n = step.tickets.length
     const title = implement
-      ? `Implement · ${n} ticket${n === 1 ? '' : 's'}`
+      ? `Implement · ${n} ticket${n === 1 ? '' : 's'}${took.length ? ` + ${took.length} taken in` : ''}`
       : step.kind === 'merge'
         ? `Merge · ${MERGE_VERIFY_LABELS[level]}`
         : isReview

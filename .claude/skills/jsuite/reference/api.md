@@ -765,7 +765,14 @@ goes on, and past its last step the run waits on that ticket (pause
 that still waits behind another ticket is never left behind: one in progress or
 claimed is waited for with no pause, one paused by hand or that the run can't
 start is named in the pause (`otherHolds`) — journal
-`tickets-set-aside`, `tickets-taken-up`. After every
+`tickets-set-aside`, `tickets-taken-up`. A plan step's ticket that waits
+behind an open AFK ticket of the project outside the step has that ticket
+**taken in** (`auto.takenIn`: ticket → the step's tickets it blocks; chains
+included; journal `tickets-taken-in`): it runs in the step, its PR is merged
+inside the step by a light sweep (`auto.landing`), then the blocked ticket
+starts. A blocker that is paused by hand or another project's pauses the run
+instead, reason `blocked-outside`, once nothing of the step can move;
+`{retry: true}` goes on once it is finished. After every
 phase-ending step `panesToClean` closes done tickets' panes and the loop's
 merge/report panes — never a working/blocked agent, an open ticket's pane, or
 an unlabelled pane. A review's tabs (`review

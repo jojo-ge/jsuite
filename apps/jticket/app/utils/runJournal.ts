@@ -89,6 +89,16 @@ export type RunEventKind =
    * waits for that code (pickUpStrays).
    */
   | 'tickets-taken-up'
+  /**
+   * A run plan's implement step took tickets in (auto.takenIn, outsideBlockers):
+   * open AFK tickets of the project, outside the step, that its tickets waited
+   * behind — added to the step and run there. `data.tickets`, also named in
+   * `detail`, `data.blocks`: ticket → the step's tickets it was taken in for,
+   * and `stepId`. A continued run says it again for what it carries over.
+   * (The other result — a blocker the run can't start — is a `paused` event
+   * with reason `blocked-outside`.)
+   */
+  | 'tickets-taken-in'
   | 'merge-dispatched'
   /** The sweep reported back; `data.unmerged` lists what it couldn't land. */
   | 'merge-reported'
@@ -185,6 +195,7 @@ function stepRecordData(r: PlanStepRecord): Record<string, unknown> {
     fixTickets: r.fixTickets,
     strays: r.strays ?? [],
     aside: r.aside ?? [],
+    takenIn: r.takenIn ?? [],
     prs: r.prs,
     reviewKey: r.reviewKey,
     archReviewKey: r.archReviewKey ?? null,
@@ -361,6 +372,9 @@ export function journalEvents(before: AutoLoop | null, after: AutoLoop | null, a
   // ── A run plan's work behind a HITL ticket: set aside, and taken up again after its last step. ──
   const aside = added(Object.keys(b?.aside ?? {}), Object.keys(after.aside ?? {}))
   if (aside.length) ev('tickets-set-aside', { detail: aside.join(', '), data: { tickets: aside, behind: Object.fromEntries(aside.map((k) => [k, after.aside[k]])) } })
+  // ── A step took in the tickets that blocked it. ──
+  const takenIn = added(Object.keys(b?.takenIn ?? {}), Object.keys(after.takenIn ?? {}))
+  if (takenIn.length) ev('tickets-taken-in', { detail: takenIn.join(', '), data: { tickets: takenIn, blocks: Object.fromEntries(takenIn.map((k) => [k, after.takenIn[k]])) } })
   const takenUp = added(b?.takenUp, after.takenUp ?? [])
   if (takenUp.length) ev('tickets-taken-up', { detail: takenUp.join(', '), data: { tickets: takenUp } })
   const archFixes = added(b?.archTickets, after.archTickets)

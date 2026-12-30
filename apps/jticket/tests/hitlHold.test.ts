@@ -247,13 +247,14 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
     const working = t('T-3', { status: 'in_progress', frontier: false })
     expect(planStep(inStep(['T-2', 'T-3'], { dispatched: { 'T-3': AT } }), world(tickets(working))).kind).toBe('wait')
     expect(planStep(inStep(['T-2', 'T-3']), world(tickets(working))).kind).toBe('wait')
-    // Blocked by something that is no HITL ticket, or paused by hand: the step waits as before.
-    expect(planStep(inStep(['T-2', 'T-3']), world(tickets(t('T-3', { blockers: ['X-1'], frontier: false })))).kind).toBe('wait')
+    // Blocked by another project's ticket: the step does not end, and with nothing able to move it pauses and names both (TICK-2058).
+    expect(planStep(inStep(['T-2', 'T-3']), world(tickets(t('T-3', { blockers: ['X-1'], frontier: false }))))).toMatchObject({ kind: 'pause', reason: 'blocked-outside', detail: expect.stringContaining('T-3 waits behind X-1') })
+    // Paused by hand itself: the step waits as before.
     expect(planStep(inStep(['T-2', 'T-3']), world(tickets(t('T-3', { hitl: true, paused: true })))).kind).toBe('wait')
     expect(setAsideOf(inStep(['T-2', 'T-3']), world(tickets(working)), ['T-2', 'T-3'])).toEqual({ 'T-2': ['T-8'] })
     // Also behind another project's ticket, or a paused one: the answer alone would not free it, so it holds its step as before.
     const elsewhere = t('T-3', { blockers: ['T-8', 'X-1'], frontier: false })
-    expect(planStep(inStep(['T-3']), world([H, elsewhere])).kind).toBe('wait')
+    expect(planStep(inStep(['T-3']), world([H, elsewhere]))).toMatchObject({ kind: 'pause', reason: 'blocked-outside' })
     expect(setAsideOf(inStep(['T-3']), world([H, elsewhere]), ['T-3'])).toEqual({})
     const behindPaused = [H, t('T-5', { hitl: true, paused: true }), t('T-3', { blockers: ['T-8', 'T-5'], frontier: false })]
     expect(setAsideOf(inStep(['T-3']), world(behindPaused), ['T-3'])).toEqual({})
@@ -278,14 +279,24 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
     expect(skipOwn).toMatchObject({ kind: 'skipPlanStep', aside: { 'T-8': [] }, reason: expect.stringContaining('T-8 (HITL) holds work that waits for you') })
   })
 
-  it('sets a later step\'s ticket aside too when a set-aside ticket blocks it — also once the answer is in', () => {
+  it('sets a later step\'s ticket aside too when a set-aside ticket blocks it — and takes that ticket in once the answer is in (TICK-2058)', () => {
     const L = (blockers: string[]) => t('T-3', { blockers, blockedBy: ['T-2'], frontier: false })
     // The HITL ticket still open: the chain reaches it.
     expect(planStep(at(2, { aside }), world([H, R, B, L(['T-2', 'T-9', 'T-8'])]))).toMatchObject({ kind: 'skipPlanStep', aside: { 'T-3': ['T-8'] }, reason: expect.stringContaining('T-3 waits behind T-8 (HITL)') })
-    // Answered early: the work it freed still waits for the end of the plan, so what it blocks does too.
+    // Answered early: the set-aside work is free again, so the step is not skipped. It starts, and takes that work in.
     const freed = [done('T-8'), t('T-9'), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'], frontier: false }), L(['T-2', 'T-9'])]
-    // …and the reason names the ticket set aside before it, not the HITL ticket that is answered.
-    expect(planStep(at(2, { aside }), world(freed))).toMatchObject({ kind: 'skipPlanStep', aside: { 'T-3': ['T-2'] }, reason: 'T-3 waits behind T-2, set aside before it — set aside; the run takes it up after its last step' })
+    expect(planStep(at(2, { aside }), world(freed))).toMatchObject({ kind: 'enterSlice' })
+    expect(setAsideOf(at(2, { aside }), world(freed), ['T-3'])).toEqual({})
+    expect(planStep(at(2, { aside, phase: 'implementing', tickets: ['T-3'] }), world(freed))).toEqual({ kind: 'takeIn', tickets: { 'T-2': ['T-3'], 'T-9': ['T-3'] } })
+    // …also when a finished blocker's PR is still to land in front of it: the step lands that for a ticket it took in.
+    const unlanded = [done('T-8'), done('T-9'), t('T-2', { blockedBy: ['T-9'] }), L(['T-2'])]
+    const pr9 = { prs: [{ key: 'PR-9', ticketKey: 'T-9', status: 'open' as const }] }
+    expect(planStep(at(2, { aside }), world(unlanded, pr9))).toMatchObject({ kind: 'enterSlice' })
+    expect(planStep(at(2, { aside, phase: 'implementing', tickets: ['T-3'] }), world(unlanded, pr9))).toEqual({ kind: 'takeIn', tickets: { 'T-2': ['T-3'] } })
+    expect(planStep(at(2, { aside, phase: 'implementing', tickets: ['T-3', 'T-2'], takenIn: { 'T-2': ['T-3'] } }), world(unlanded, pr9))).toEqual({ kind: 'landTakenIn', prs: ['PR-9'] })
+    // A set-aside ticket that still can't run — it waits behind a ticket paused by hand — is not taken in: the step says what it stands on.
+    const stuck = [done('T-8'), t('T-9', { hitl: true, paused: true }), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'], frontier: false }), L(['T-2', 'T-9'])]
+    expect(planStep(at(2, { aside, phase: 'implementing', tickets: ['T-3'] }), world(stuck))).toMatchObject({ kind: 'pause', reason: 'blocked-outside', detail: expect.stringContaining('T-3 waits behind T-9, which is paused by hand') })
     // …while a ticket of a step still to come that the early answer freed just runs there.
     expect(planStep(at(0), world([done('T-8'), done('T-9'), t('T-2'), t('T-3')]))).toMatchObject({ kind: 'enterPlanStep', tickets: ['T-2'] })
   })
@@ -417,9 +428,15 @@ describe('a run plan goes past a step that waits for the operator (TICK-2079)', 
       expect(planStep(state, world([H, { ...held, status: 'in_progress' }, ...rest], { orchestrators: { 0: 'stopped' } }))).toEqual({ kind: 'nudgeOrchestrator', index: 0 })
     })
 
-    it('starts none for a ticket behind one set aside earlier, the answer already in', () => {
-      const tickets = [done('T-8'), t('T-9'), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'] }), ...rest]
-      expect(planStep(loop({ ...base, aside: { 'T-9': ['T-8'] } }), world(tickets))).toMatchObject({ kind: 'wait', note: 'T-2 waits behind T-9 — set aside when the step ends' })
+    it('starts none for a ticket behind one set aside earlier, the answer already in: the step takes that one in (TICK-2058)', () => {
+      const tickets = [done('T-8'), t('T-9'), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'], frontier: false }), ...rest]
+      const state = { ...base, aside: { 'T-9': ['T-8'] } }
+      expect(planStep(loop(state), world(tickets))).toEqual({ kind: 'takeIn', tickets: { 'T-9': ['T-2'] } })
+      // Taken in, T-9 goes out as its own agent — and no orchestrator starts for the ticket that waits behind it.
+      const took = { ...state, tickets: [...base.tickets, 'T-9'], takenIn: { 'T-9': ['T-2'] } }
+      expect(planStep(loop(took), world(tickets))).toEqual({ kind: 'dispatchTickets', keys: ['T-9'] })
+      const out9 = [done('T-8'), t('T-9', { status: 'in_progress', frontier: false }), t('T-2', { blockers: ['T-9'], blockedBy: ['T-9'], frontier: false }), ...rest]
+      expect(planStep(loop({ ...took, dispatched: { 'T-9': AT } }), world(out9)).kind).toBe('wait')
     })
 
     it('keeps the ticket in its own group\'s share, and starts no session for a group that only waits', () => {

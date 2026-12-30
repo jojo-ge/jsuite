@@ -69,7 +69,7 @@ import {
 import { SWEEP_LEVEL_LABELS } from '~/utils/autoLoop'
 import { holdTickets } from '~/utils/hitlHold'
 import { asideView } from '~/utils/setAside'
-import { asideTicketText, minutesText, planRunState, runHolds, runSetupView, setupProblems, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
+import { asideTicketText, minutesText, planRunState, runHolds, runSetupView, setupProblems, takenInKeys, type RunSetupStep, type RunSetupStepState, type RunSetupTicket, type RunSetupTicketInput, type RunSetupTicketState } from '~/utils/runSetupView'
 
 const props = defineProps<{ project: Project; tickets: Ticket[]; allTickets: Ticket[] }>()
 // The codebase's cap on every check (Codebase settings → Verification): 'light' makes every merge light.
@@ -237,8 +237,10 @@ onMounted(() => {
   tick = setInterval(() => (clock.value = Date.now()), 30_000)
 })
 onBeforeUnmount(() => clearInterval(tick))
+// …and the tickets the run's steps took in, which no step of the plan names (runTakenIn, a finished step's record).
+const tookIn = computed(() => takenInKeys(auto.value, run.value))
 const viewTickets = computed<RunSetupTicketInput[]>(() =>
-  [...new Set(draft.value.steps.flatMap((s) => s.tickets))].flatMap((k) => {
+  [...new Set([...draft.value.steps.flatMap((s) => s.tickets), ...tookIn.value])].flatMap((k) => {
     const t = byKey.value.get(k)
     return t ? [{ key: t.key, title: t.title, status: t.status, hitl: heldFromAgents(props.project.mode, t), pickedUpAt: t.pickedUpAt, completedAt: t.completedAt, blockers: openBlockers(t).map((b) => b.key) }] : []
   }),
@@ -889,6 +891,7 @@ async function resumeRun() {
                   <span v-if="t.waits && t.state !== 'done'" class="text-amber-600">· starts as a session frees</span>
                   <span v-if="t.blockers.length">· after {{ t.blockers.join(', ') }}</span>
                 </p>
+                <p v-if="t.takenIn" class="mt-1 text-xs leading-relaxed text-muted" data-testid="run-setup-taken-in">Not in the plan: the run took it into this step because {{ t.blocks.length ? t.blocks.join(', ') : 'a ticket of it' }} {{ t.blocks.length > 1 ? 'wait' : 'waits' }} behind it. Its pull request lands before {{ t.blocks.length > 1 ? 'they start' : 'that one starts' }}.</p>
                 <p v-if="t.prediction?.why" class="mt-1 text-xs leading-relaxed text-muted">{{ t.prediction.why }}</p>
                 <template v-if="!locked(selected.index)"><p v-for="(m, n) in t.problems" :key="n" class="mt-1 text-xs text-error">⚠ {{ m }}</p></template>
               </div>
@@ -896,6 +899,7 @@ async function resumeRun() {
                 <span v-if="!t.group" class="rounded px-1.5 py-0.5 text-[11px]" :class="MODEL_TONE[t.runner.model]">{{ t.runnerText }}</span>
                 <HitlLaunchButton v-if="selected.index === needsYouAt && humanRow(t.key)" :row="humanRow(t.key)!" :herdr-up="herdrUp" :launching="launching" @launch="launch([t.key])" @focus="focusTab(humanRow(t.key)!.tab!)" @unpause="unpause(humanRow(t.key)!.ticket)" />
                 <UBadge v-else-if="t.hitl && t.state !== 'done'" color="warning" variant="subtle" size="xs">{{ pausedOnly(t.key) ? 'paused · the run waits' : 'HITL · for you' }}</UBadge>
+                <UBadge v-if="t.takenIn" color="info" variant="subtle" size="xs" data-testid="run-setup-taken-in-badge">taken in</UBadge>
               </div>
             </li>
           </ul>

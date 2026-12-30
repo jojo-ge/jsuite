@@ -131,7 +131,10 @@ agent beside you — not yours; never claim it or wait on it), `other` (another
 orchestrator's — not yours either), `held` (a fix that shares a file with an earlier fix that hasn't
 merged — the loop sends it out in its next fix round, after that merge — or a
 ticket whose finished blocker has a pull request still to land, which the run
-takes up after this step; never claim it or wait on it), or `finished`.
+takes up after this step; never claim it or wait on it), or `finished`. A
+ticket that waits behind one the step **took in** stays `waiting`: the run
+lands that pull request inside the step, and until it has, the claim answers
+exit 75 — come back to it.
 
 For each ticket not finished, read what you need to order them:
 
@@ -200,7 +203,8 @@ one.
    ```
 
    Exit 75 (a 409 with `data.wait: true`) means the budget is full — or, in a run plan,
-   the ticket is still blocked or claimed by hand: try the next ticket in the
+   the ticket is still blocked or claimed by hand, or the run is landing a pull
+   request it waits for inside this step: try the next ticket in the
    queue, and come back to this one the next time a lane frees. Any other
    refusal means the ticket is no longer yours to run — take it out of the queue.
 

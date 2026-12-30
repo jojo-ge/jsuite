@@ -37,6 +37,9 @@ import {
   finishPlan,
   enterGateSweep,
   gateSwept,
+  landTakenIn,
+  resumeStep,
+  takeIn,
   withPlanHistory,
   withQueueHistory,
   queuePolicy,
@@ -44,6 +47,7 @@ import {
   finishLoop,
   pickUpStrays,
   unlandedInStep,
+  waitsForStepLanding,
   takeUp,
   withAside,
   humanWait,
@@ -68,6 +72,7 @@ import {
   heldAtResume,
   heldWork,
   type AsideRecord,
+  type TakenInRecord,
   type AutoAgentSeen,
   type AutoLoop,
   type AutoOrchestration,
@@ -516,6 +521,31 @@ async function apply(projectId: string, step: AutoStep): Promise<void> {
     case 'gateSwept':
       updateAuto(projectId, (auto) => {
         Object.assign(auto, gateSwept(auto, at))
+      })
+      return
+
+    case 'takeIn':
+      // Open AFK tickets outside the step that block its tickets: they join it, and go out like its own (DOC-415, Decision 6).
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, takeIn(auto, step.tickets))
+      })
+      return
+
+    case 'landTakenIn': {
+      // A taken-in ticket is finished: its PR lands inside the step, before the ticket it blocks starts.
+      // The step's orchestrators have nothing in work and nothing to claim: their sessions are closed for the sweep, and fresh ones start after it.
+      let panes: string[] = []
+      updateAuto(projectId, (auto) => {
+        panes = orchestratorPanes(auto)
+        Object.assign(auto, landTakenIn(auto, step.prs, at))
+      })
+      void closeOrchestratorPanes(panes)
+      return
+    }
+
+    case 'resumeStep':
+      updateAuto(projectId, (auto) => {
+        Object.assign(auto, resumeStep(auto, at))
       })
       return
 
@@ -2216,6 +2246,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
       // that shares a file with an earlier one that hasn't merged: it goes out
       // in the next fix round, never this one — or a run plan's ticket whose
       // finished blocker has a PR still to land. Don't claim it or wait on it.
+      // (One whose blocker the step took in is 'waiting': that PR lands inside the step, and the claim is refused with wait until it has.)
       state: done
         ? 'finished'
         : solo
@@ -2226,7 +2257,7 @@ export function orchestratorQueue(store: Store, project: Project, orchestrator?:
               ? 'in-flight'
               : t && heldFromAgents(project.mode, t)
                 ? 'human'
-                : holds.has(k) || unlandedInStep(auto, world, k).length
+                : holds.has(k) || (unlandedInStep(auto, world, k).length && !waitsForStepLanding(auto, world, k))
                   ? 'held'
                   : 'waiting',
     }
@@ -2276,11 +2307,14 @@ export function planTickets(store: Store, project: Project): PlanTicket[] {
  * a running plan has already started are frozen: not re-checked. Tickets from
  * outside the project can't be placed in it. `aside` — continuing a stopped
  * plan — is what that run had set aside: work the continued run holds is no
- * problem as a blocker (heldAtResume).
+ * problem as a blocker (heldAtResume). `takenIn` — continuing too — is what
+ * its steps had taken in: the engine put those blockers in the step itself,
+ * and lands each before the ticket it blocks starts. A plan a person or a
+ * planner saves is checked with neither, so the same shape is refused there.
  */
-export function runPlanProblems(store: Store, project: Project, plan: RunPlan, frozen = 0, aside?: AsideRecord): PlanProblem[] {
+export function runPlanProblems(store: Store, project: Project, plan: RunPlan, frozen = 0, aside?: AsideRecord, takenIn: TakenInRecord = {}): PlanProblem[] {
   const mine = new Set(store.tickets.filter((t) => t.projectId === project.id).map((t) => t.key))
-  const problems = planProblems(plan, planTickets(store, project), { frozen, held: aside ? heldAtResume(aside, storeWorld(store, project).tickets) : [] })
+  const problems = planProblems(plan, planTickets(store, project), { frozen, held: aside ? [...heldAtResume(aside, storeWorld(store, project).tickets), ...Object.keys(takenIn)] : [] })
   plan.steps.forEach((s, i) => {
     if (i < frozen) return
     for (const k of s.tickets) {
@@ -2407,7 +2441,7 @@ export function setAutoMode(
     // way the resume point is spent: this run leaves its own when it stops.
     if (patch.plan) auto = { ...auto, once: false, only: [], plan: structuredClone(patch.plan), cursor: 0, resume: null }
     if (patch.plan && patch.resumeAt) {
-      auto = { ...auto, cursor: patch.resumeAt.cursor, planLog: [...patch.resumeAt.planLog], checkpoints: { ...patch.resumeAt.checkpoints }, lastSliceDoc: patch.resumeAt.lastSliceDoc, ungated: [...(patch.resumeAt.ungated ?? [])], aside: { ...(patch.resumeAt.aside ?? {}) } }
+      auto = { ...auto, cursor: patch.resumeAt.cursor, planLog: [...patch.resumeAt.planLog], checkpoints: { ...patch.resumeAt.checkpoints }, lastSliceDoc: patch.resumeAt.lastSliceDoc, ungated: [...(patch.resumeAt.ungated ?? [])], aside: { ...(patch.resumeAt.aside ?? {}) }, takenIn: { ...(patch.resumeAt.takenIn ?? {}) } }
       // The work the plan's check took as held (heldAtResume) is the run's from here, whenever the answer comes.
       auto.aside = withHeldWork(store, project, auto)
     }

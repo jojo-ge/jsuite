@@ -12,6 +12,7 @@ import { outcomeDocOf } from '~/utils/graphs'
 import { holdTickets } from '~/utils/hitlHold'
 import { PLAN_MODELS, PLAN_STEP_LABELS, runnerLabel, soloTickets, stepShape } from '~/utils/runPlan'
 import { asideView, pastLastStepText } from '~/utils/setAside'
+import { takenInView } from '~/utils/takenIn'
 import { endedWithText } from '~/utils/stillToWalk'
 
 const props = defineProps<{ project: Project; tickets: Ticket[] }>()
@@ -98,6 +99,9 @@ const soloQueue = computed(() => {
   return { slots: shape.soloSlots, running, waiting }
 })
 const queuedKeys = computed(() => new Set(soloQueue.value?.waiting ?? []))
+// The tickets the step in progress took in (outsideBlockers): marked on their chips, and said in one sentence.
+const takenIn = computed(() => takenInView(auto.value))
+const takenInKeys = computed(() => new Set(takenIn.value?.tickets ?? []))
 const queueText = (q: NonNullable<typeof soloQueue.value>) => `${q.running.length} of ${q.slots} own-agent session${q.slots === 1 ? '' : 's'} running${q.waiting.length ? `, ${q.waiting.length} queued (${q.waiting.join(', ')})` : ''}`
 
 const phaseText = computed(() => {
@@ -109,6 +113,8 @@ const phaseText = computed(() => {
   }
   if ((a.phase === 'merging' || a.phase === 'merging-fixes' || a.phase === 'arch-merging') && a.mergeDispatchedAt && !a.mergeReportedAt) {
     const n = a.prs.length
+    // Inside an implement step: the sweep lands what the step took in, and the step goes on.
+    if (a.landing && takenIn.value) return `${planStepNo.value}: ${takenIn.value.text} The step goes on when the sweep reports back.`
     if (a.gateSweep && a.endSweep && !a.plan && !a.final) return "Gate sweep on Sonnet 5.6 high — PRs landed on the branch with no full gate run since, and nothing is left to merge, so the codebase's full gate runs once on the tip before the loop ends."
     if (a.gateSweep && a.endSweep) return "Gate sweep on Sonnet 5.6 high — the run ends on a branch with PRs landed and no full gate run since, so the codebase's full gate runs once on it before the run ships; the run ends when the sweep reports back."
     if (a.gateSweep) return "Gate sweep on Sonnet 5.6 high — the review filed nothing to fix, so the codebase's full gate runs once on the reviewed tip before the run ships; moves on when the sweep reports back."
@@ -428,6 +434,7 @@ async function turnOffNow() {
         />
         <span class="font-mono">{{ t.key }}</span>
         <span class="max-w-48 truncate text-muted">{{ t.title }}</span>
+        <span v-if="takenInKeys.has(t.key)" class="rounded bg-info/10 px-1 text-[10px] text-info" data-testid="auto-taken-in-chip" :title="`Not in the plan: taken into this step because ${takenIn!.blocks[t.key]!.join(', ')} waited behind it`">taken in</span>
         <UTooltip v-if="stallOf(t)" :text="stallOf(t)!.hint">
           <UIcon :name="stallOf(t)!.icon" class="size-3.5 text-warning" />
         </UTooltip>
@@ -455,6 +462,11 @@ async function turnOffNow() {
       </NuxtLink>
     </div>
 
+    <!-- What the step in progress took in: the tickets outside it that its own waited behind -->
+    <p v-if="takenIn && auto.phase === 'implementing'" class="mt-2 flex items-start gap-1.5 text-xs text-muted" data-testid="auto-taken-in">
+      <UIcon name="i-lucide-corner-down-right" class="mt-0.5 size-3.5 shrink-0" />
+      <span>{{ takenIn.text }}</span>
+    </p>
     <!-- A run plan's set-aside work: the HITL ticket and what waits behind it (the wait itself is the banner below) -->
     <p v-if="aside && aside.state !== 'running' && !waitsBetweenLoops" class="mt-2 flex items-start gap-1.5 text-xs text-muted" data-testid="auto-aside">
       <UIcon name="i-lucide-corner-down-right" class="mt-0.5 size-3.5 shrink-0" />

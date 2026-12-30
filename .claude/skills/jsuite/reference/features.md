@@ -340,20 +340,23 @@ run (chains included), or are that ticket, ends with them set aside
 once answered, the tickets set aside before it, or a finished blocker whose PR
 has not landed; a ticket finished with nothing left to land is dropped from it); one ticket that can
 still start or is in work, a paused one, or one that also waits behind a
-paused ticket or another project's (`blockedElsewhere`) holds the step as
-before. A ticket whose blockers are all finished, but one's PR has not landed
+paused ticket or another project's (`blockedElsewhere`) holds the step — and
+the last pauses the run once nothing of the step can move (`blocked-outside`,
+below). A ticket whose blockers are all finished, but one's PR has not landed
 (`blockersToLand`: say a HITL ticket answered with code while the run went on), is
 set aside too — neither dispatched nor claimable in the step, since its branch
 would lack that code; the next merge step or the last stretch lands the PR first. The later steps go on — a merge lands
 the PRs that exist, a review reads what landed, the operator's gate holds — a
-later step's ticket that a set-aside ticket blocks is set aside too, and a
+later step's ticket that a set-aside ticket blocks is set aside too while
+the HITL ticket is open, and a
 step with nothing left to start is skipped with a reason naming the HITL
 ticket. Held AFK work no step still to come holds (left out of the plan, or
 filed before the run) is set aside between steps, and so is held work whose
 own step comes too late for a ticket it blocks (a later step, the same one, or
 no merge between): the ticket it blocks waits until it has landed. An early
 answer stops nothing: the freed work waits for the end of the plan, unless a
-step still to come holds it and runs it there. Past the last step the
+step still to come holds it and runs it there, or a step it blocks takes it
+in (below). Past the last step the
 run waits for you only while an open HITL ticket holds AFK work (pause
 `waiting-human`, the ticket's **Launch** button) or set-aside work needs an
 Unpause or a ticket it can't start; after the answer it runs
@@ -372,6 +375,48 @@ them. Journal: `tickets-set-aside` (`data.behind`), `tickets-taken-up`. The
 strip, the tab (a **Set aside** row after the last step) and the Running card
 name the HITL ticket and what waits behind it (`asideView`,
 `app/utils/setAside.ts`).
+**A step takes in the ticket that blocks it, or the run pauses and names it**
+(`outsideBlockers`, `takeIn`, `landTakenIn`, `resumeStep` in
+`app/utils/autoLoop.ts`) — a ticket of an implement step that waits behind an
+open ticket outside the step has one of two results, never a silent wait.
+*Taken in*: the blocker is an open AFK ticket of the same project that the run
+can start, the whole chain behind it too. The engine adds each to the step
+(`project.auto.takenIn`: ticket taken in → the step's tickets it was taken in
+for; the saved plan is not rewritten) and runs it there as its own agent (one
+session for it even beside two orchestrators); one
+already in progress is waited for. Its pull request lands inside the step:
+once nothing else of the step is in work or able to start, one merge sweep
+merges the finished taken-in tickets' PRs — and a finished blocker's open PR
+that a taken-in ticket itself waits for (`landsInStep`) — (`auto.landing`;
+phase `merging`, then back to `implementing` in the same step, cursor
+unmoved) at the `light` level, a stop asked for or not — its
+PRs named to the next full sweep (`auto.ungated`), a red tip fixed on the path
+every sweep has — and only then does the blocked ticket start, its branch cut
+from the merged tip. Each PR of a chain lands before the next ticket of the
+chain starts; an orchestrator's claim of the blocked ticket is told to wait
+meanwhile and its queue lists the ticket as `waiting`; the step's
+orchestrators, idle by then, are closed for the sweep and fresh ones start
+after it; a taken-in ticket finished with no PR frees the blocked one at
+once. A chain that reaches an open HITL ticket of the project takes nothing
+in — its tickets are set aside as above — and a set-aside ticket that is free
+again, the answer in early, is taken into a later step it blocks. *Paused*:
+the blocker is outside the step and paused by hand or another project's (or
+one this run can't start). Once nothing of the step can move — and the step is
+not waiting on you for a HITL ticket of its own, which is said already — the
+run pauses with reason
+`blocked-outside`, the detail naming the blocker and each ticket it blocks,
+told by the notice every pause sends; **Retry step** goes on once the blocker
+is finished (a paused one: unpaused is enough — it is then taken in), and
+pauses again while it is not. A paused ticket of the step itself is the
+step's own wait, as ever: Unpause frees it. A run stopped after a take-in
+keeps it (`auto.resume.takenIn`) and **Continue plan** accepts that blocker;
+the same shape in a plan a person or a planner saves is still a validator
+problem. Journal: `tickets-taken-in` (`data.blocks`; a continued run says it
+again); a step's record and the plan's history record keep `takenIn`; the run
+snapshot gives the ticket the role `taken-in`. The tab shows it in its step,
+marked **taken in** with what it blocks (`runTakenIn`,
+`app/utils/runSetupView.ts`); the strip marks its chip and says so in one
+sentence (`takenInView`, `app/utils/takenIn.ts`).
 Before every implement step after the first, when the tip moved, a
 `/jslice-report` session writes a ≤300-word `slice` doc (`…/auto/slice-report`)
 that the step's agents read first. Strict ordering: open blockers must sit in
@@ -382,7 +427,8 @@ to); **Continue plan** = `{enabled: true, plan: true, resume: true}` picks the
 saved plan up at that step (matched by step id, so edits since are allowed
 for), keeps the finished steps' records and checkpoints, and validates only
 the steps from there on — finished tickets in a step are never a problem,
-they're skipped, nor is an open blocker the stopped run had set aside or one
+they're skipped, nor is an open blocker the stopped run had set aside or
+taken into a step (`resume.takenIn`), or one
 that is or waits behind an open HITL ticket, wherever the plan has it
 (`heldAtResume`): the ticket it blocks starts once it has landed. Turning a
 run off records held work too, so the answer may come while it is off. **Build with Fable** = `POST …/run-plan/build` (`DELETE` cancels):

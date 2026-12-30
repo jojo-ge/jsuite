@@ -24,6 +24,8 @@ const sim = {
   slow: new Set<string>(),
   /** The findings each review files, in the order the reviews are asked for — none left = it files nothing. */
   reviews: [] as string[][],
+  /** The fix ticket each merge sweep files for a red tip, in the order the sweeps go out — none left, or '' = green. */
+  red: [] as string[],
   asked: new Map<string, string[]>(),
   /** What happens while the run waits on a job (awaitedJob), before that job answers. */
   meanwhile: null as null | ((job: string, run: AutoLoop) => void),
@@ -103,7 +105,7 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
-  Object.assign(sim, { tip: 0, sessions: {}, slow: new Set(), reviews: [], asked: new Map(), meanwhile: null, log: [], prompts: {} })
+  Object.assign(sim, { tip: 0, sessions: {}, slow: new Set(), reviews: [], red: [], asked: new Map(), meanwhile: null, log: [], prompts: {} })
   vi.setSystemTime(T0)
 })
 
@@ -174,7 +176,10 @@ async function answer(id: string) {
       }
     })
     if (prs.length) sim.tip += 1
-    edit((store) => void engine.recordMergeReport(store.projects[0]!, { unmerged: [], verify: { status: 'green', summary: 'ok' } }, tipSha()))
+    const red = sim.red.shift()
+    if (red) edit((store) => void store.tickets.push(ticket(red, { labels: ['afk', 'auto-loop:tip-red'], createdAt: DURING })))
+    const verify = red ? { status: 'red', summary: 'be: 1 failed', tickets: [red], failed: ['be'] } : { status: 'green', summary: 'ok' }
+    edit((store) => void engine.recordMergeReport(store.projects[0]!, { unmerged: [], verify }, tipSha()))
   } else if (job === 'slice report') {
     edit((store) => void Object.assign(store.projects[0]!.auto!, { slicedAt: AT, sliceDoc: 'DOC-1' }))
   } else if (job === 'outcome report') {
@@ -431,14 +436,18 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     expect(sim.log).toEqual(['start T-1', 'merge T-1', 'review', 'start T-3', 'merge T-3'])
   })
 
-  it('a later step\'s ticket that a set-aside ticket blocks is set aside too, and runs last in its turn', async () => {
+  it('a later step takes in the set-aside tickets that block it, once their answer is in (TICK-2058)', async () => {
     sim.sessions['T-1'] = asks
     // T-4 waits for B. The answer comes early — in words, while C runs — and stops nothing.
     sim.sessions['T-3'] = (s) => void (s.tickets.find((t) => t.key === 'T-8')!.status = 'done')
     const id = seed({ steps: [...example().steps, implement('T-4'), merge()] }, () => [...abc(), behind('T-4', 'T-2')])
     expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
     expect(work()).toEqual(['start T-1', 'merge T-1', 'start T-3', 'merge T-3', 'start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'start T-4', 'merge T-4', 'final review', 'final review', 'outcome report', 'ship'])
-    expect(auto(id).history.find((r) => r.plan)!.plan!.find((r) => r.aside?.includes('T-4'))).toMatchObject({ skipped: 'T-4 waits behind T-2, set aside before it — set aside; the run takes it up after its last step' })
+    // T-4's step ran them itself, each landed before the next started: nothing was left for after the last step.
+    const record = auto(id).history.find((r) => r.plan)!
+    expect(record.plan!.find((r) => r.tickets.includes('T-4'))).toMatchObject({ skipped: '', tickets: ['T-4', 'T-2', 'T-9'], takenIn: ['T-2', 'T-9'] })
+    expect(record).toMatchObject({ takenIn: ['T-2', 'T-9'] })
+    expect(record.takenUp).toBeUndefined()
   })
 
   it.each([
@@ -566,7 +575,8 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     expect(await continuePlan(id)).toMatchObject({ aside: { 'T-9': ['T-8'] } })
     finish('T-8')
     expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
-    expect(work()).toEqual(['merge T-1', 'start T-3', 'merge T-3', 'start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
+    // B's step takes R in, now that it is free (TICK-2058): R lands, then B starts — before C's step.
+    expect(work()).toEqual(['merge T-1', 'start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'start T-3', 'merge T-3', 'final review', 'final review', 'outcome report', 'ship'])
   })
 
   it('the same with H answered while the run was stopped (TICK-2143)', async () => {
@@ -575,7 +585,7 @@ describe('a run plan goes past a step that waits for the operator, and finishes 
     expect(tabProblems()).toEqual([])
     await continuePlan(id)
     expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
-    expect(work().filter((l) => l !== 'merge T-1')).toEqual(['start T-3', 'merge T-3', 'start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'final review', 'final review', 'outcome report', 'ship'])
+    expect(work().filter((l) => l !== 'merge T-1')).toEqual(['start T-9', 'merge T-9', 'start T-2', 'merge T-2', 'start T-3', 'merge T-3', 'final review', 'final review', 'outcome report', 'ship'])
   })
 
   it('still refuses Continue plan when a later step is blocked by open work nothing holds (TICK-2143)', async () => {
@@ -898,5 +908,207 @@ describe('a HITL ticket answered with code while the run works: its PR lands bef
     const id = seed(null, () => [ticket('T-1')])
     expect(await walk(id)).toMatchObject({ enabled: false })
     landsFirst('T-9')
+  })
+})
+
+describe('a step takes in the ticket that blocks it, or the run pauses and names it (TICK-2058)', () => {
+  // The run that stood for 3.8 hours (DOC-393): TICK-1084 (T-84) is in the plan; TICK-1097 (T-97) blocks it and is in no step.
+  const plan = (): RunPlan => ({ steps: [implement('T-84'), merge()] })
+  const work = () => sim.log.filter((l) => l !== 'review')
+  const events = (id: string, kind: string) => journal.readJournal().filter((l) => l.projectId === id && l.kind === kind)
+  /** Every merge sweep the run sends: its level, its PRs' tickets, and the PRs it names as not yet through the full gate. */
+  const sweeps = () => {
+    const out: Array<{ level: string; landing: boolean; tickets: string[]; ungated: number }> = []
+    sim.meanwhile = (job, run) => {
+      if (job !== 'merge sweep') return
+      const s = store()
+      const keys = run.prs.map((k) => s.tickets.find((t) => t.id === s.prs.find((p) => p.key === k)!.ticketId)!.key)
+      out.push({ level: run.mergeVerify, landing: run.landing, tickets: keys, ungated: run.ungated.length })
+    }
+    return out
+  }
+  /** One tick at a time, for a run `walk` would refuse to go past: a pause. */
+  const ticks = async (id: string, until: (a: AutoLoop) => boolean) => {
+    for (let n = 0; n < 12; n++) {
+      vi.setSystemTime(T0 + ++clock * 5_000)
+      await engine.advanceAutoLoop(id)
+      if (until(auto(id))) break
+    }
+    return auto(id)
+  }
+  const retry = () => edit((s) => void engine.setAutoMode(s, s.projects[0]!, { retry: true }))
+
+  it('the case of TICK-1097 and TICK-1084: the run starts the outside ticket, merges its pull request, then starts the blocked ticket', async () => {
+    const sent = sweeps()
+    let tipAtStart = -1
+    sim.sessions['T-84'] = () => void (tipAtStart = sim.tip)
+    const id = seed(plan(), () => [behind('T-84', 'T-97'), ticket('T-97')])
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work()).toEqual(['start T-97', 'merge T-97', 'start T-84', 'merge T-84', 'final review', 'final review', 'outcome report', 'ship'])
+    // The blocked ticket's branch is cut from a tip that holds the merged code.
+    expect(tipAtStart).toBe(1)
+    // That merge ran inside the step, at the light level; the next sweeps are told its pull request until a full one has run.
+    expect(sent[0]).toEqual({ level: 'light', landing: true, tickets: ['T-97'], ungated: 0 })
+    expect(sent[1]).toMatchObject({ landing: false, tickets: ['T-84'], ungated: 1 })
+    expect(sent.at(-1)).toMatchObject({ level: 'full', ungated: 2 })
+    expect(auto(id).ungated).toEqual([])
+    // The journal names the ticket taken in, with what it blocks, in its step; the run's record keeps it.
+    expect(events(id, 'tickets-taken-in')).toMatchObject([{ detail: 'T-97', data: { tickets: ['T-97'], blocks: { 'T-97': ['T-84'] } } }])
+    const record = auto(id).history.find((r) => r.plan)!
+    expect(record).toMatchObject({ takenIn: ['T-97'] })
+    expect(record.plan![0]).toMatchObject({ tickets: ['T-84', 'T-97'], takenIn: ['T-97'], skipped: '' })
+    // Nothing was set aside, and nobody was waited on.
+    expect(record.plan!.some((r) => r.aside?.length)).toBe(false)
+    expect(events(id, 'paused')).toEqual([])
+  })
+
+  it('the same for a chain of two: each pull request lands before the next ticket of the chain starts', async () => {
+    const sent = sweeps()
+    const id = seed(plan(), () => [behind('T-84', 'T-97'), behind('T-97', 'T-96'), ticket('T-96')])
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work()).toEqual(['start T-96', 'merge T-96', 'start T-97', 'merge T-97', 'start T-84', 'merge T-84', 'final review', 'final review', 'outcome report', 'ship'])
+    expect(sent.slice(0, 2)).toEqual([
+      { level: 'light', landing: true, tickets: ['T-96'], ungated: 0 },
+      { level: 'light', landing: true, tickets: ['T-97'], ungated: 1 },
+    ])
+    expect(events(id, 'tickets-taken-in')).toMatchObject([{ data: { tickets: ['T-96', 'T-97'], blocks: { 'T-96': ['T-84'], 'T-97': ['T-84'] } } }])
+  })
+
+  it('a red tip after that merge is fixed on the path every sweep has, and the step goes on from the fixed tip', async () => {
+    const sent = sweeps()
+    sim.red = ['T-99']
+    const id = seed(plan(), () => [behind('T-84', 'T-97'), ticket('T-97')])
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work().slice(0, 6)).toEqual(['start T-97', 'merge T-97', 'start T-99', 'merge T-99', 'start T-84', 'merge T-84'])
+    expect(sent.slice(0, 3).map((s) => s.tickets)).toEqual([['T-97'], ['T-99'], ['T-84']])
+    expect(sim.log.at(-1)).toBe('ship')
+    // The step's record keeps the fix beside the ticket taken in.
+    expect(auto(id).history.find((r) => r.plan)!.plan![0]).toMatchObject({ tickets: ['T-84', 'T-97'], takenIn: ['T-97'], fixTickets: ['T-99'] })
+  })
+
+  it('a ticket taken in that finishes with no pull request frees the blocked ticket at once', async () => {
+    sim.slow.add('T-97')
+    const id = seed(plan(), () => [behind('T-84', 'T-97'), ticket('T-97')])
+    await ticks(id, () => statusOf('T-97') === 'in_progress')
+    expect(auto(id)).toMatchObject({ phase: 'implementing', tickets: ['T-84', 'T-97'], takenIn: { 'T-97': ['T-84'] } })
+    // The step waits for it: the blocked ticket is not started beside it.
+    await ticks(id, () => false)
+    expect(sim.log).toEqual(['start T-97'])
+    finish('T-97')
+    expect(await walk(id)).toMatchObject({ enabled: false })
+    expect(work().slice(0, 3)).toEqual(['start T-97', 'start T-84', 'merge T-84'])
+  })
+
+  it('a chain that ends in a HITL ticket of the project: nothing is taken in, the tickets are set aside, and the plan goes on', async () => {
+    const steps = [implement('T-84'), merge(), implement('T-3'), merge()]
+    const id = seed({ steps }, () => [behind('T-84', 'T-97'), behind('T-97', 'T-8'), hitl('T-8'), ticket('T-3')])
+    expect(await walk(id)).toMatchObject({ enabled: true, hitlWait: { tickets: ['T-8'] }, aside: { 'T-84': ['T-8'], 'T-97': ['T-8'] }, takenIn: {} })
+    // The step did not pause the run: the rest of the plan ran, and the run waits last.
+    expect(work()).toEqual(['start T-3', 'merge T-3'])
+    expect(events(id, 'tickets-taken-in')).toEqual([])
+    expect(events(id, 'paused').map((e) => e.data?.reason)).toEqual(['waiting-human'])
+  })
+
+  it.each([
+    { name: 'paused by hand', blocker: () => ticket('T-97', { labels: ['afk', 'paused'] }), key: 'T-97', why: 'which is paused by hand', way: 'unpaused or finished' },
+    { name: 'in another project', blocker: () => ({ ...ticket('X-5'), projectId: 'other' }), key: 'X-5', why: "which this run can't start (another project's ticket, or not this side's)", way: 'finished' },
+  ])('a blocker $name: the run pauses with a reason of its own that names both tickets, and Retry step goes on once the blocker is finished', async ({ blocker, key, why, way }) => {
+    const id = seed(plan(), () => [behind('T-84', key), blocker()])
+    const paused = await ticks(id, (a) => !!a.paused)
+    expect(paused).toMatchObject({ enabled: true, phase: 'implementing', paused: { reason: 'blocked-outside', detail: `the step can start nothing: T-84 waits behind ${key}, ${why} — Retry step goes on once ${key} is ${way}` }, hitlWait: null, takenIn: {} })
+    expect(sim.log).toEqual([])
+    // The journal has the pause, with its reason.
+    expect(events(id, 'paused')).toMatchObject([{ detail: paused.paused!.detail, data: { reason: 'blocked-outside' } }])
+    // Retry step with the blocker still open: the same pause again.
+    retry()
+    expect(auto(id).paused).toBeNull()
+    expect(await ticks(id, (a) => !!a.paused)).toMatchObject({ paused: { reason: 'blocked-outside' } })
+    // …and with it finished, the run goes on to its end.
+    finish(key)
+    retry()
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work().slice(0, 2)).toEqual(['start T-84', 'merge T-84'])
+  })
+
+  it('a blocker paused by hand, then unpaused: Retry step takes it in', async () => {
+    const id = seed(plan(), () => [behind('T-84', 'T-97'), ticket('T-97', { labels: ['afk', 'paused'] })])
+    expect(await ticks(id, (a) => !!a.paused)).toMatchObject({ paused: { reason: 'blocked-outside' } })
+    edit((s) => void (s.tickets.find((t) => t.key === 'T-97')!.labels = ['afk']))
+    retry()
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work().slice(0, 4)).toEqual(['start T-97', 'merge T-97', 'start T-84', 'merge T-84'])
+  })
+
+  it('a stop asked while the taken-in ticket works: its merge is still light, the step finishes, and the run ends on the full gate', async () => {
+    const sent = sweeps()
+    sim.sessions['T-97'] = (s) => void engine.setAutoMode(s, s.projects[0]!, { stopRequested: true })
+    const id = seed(plan(), () => [behind('T-84', 'T-97'), ticket('T-97')])
+    const end = await walk(id)
+    expect(end).toMatchObject({ enabled: false })
+    expect(work().slice(0, 3)).toEqual(['start T-97', 'merge T-97', 'start T-84'])
+    expect(sent[0]).toEqual({ level: 'light', landing: true, tickets: ['T-97'], ungated: 0 })
+    // Whatever the run still sweeps before it ends is the full gate, and it ships only on that.
+    expect(sent.slice(1).map((s) => s.level)).toEqual(sent.slice(1).map(() => 'full'))
+    expect(sent.length).toBeGreaterThan(1)
+    expect(sim.log.at(-1)).toBe('ship')
+  })
+
+  it('a HITL ticket answered while the step works: the AFK ticket it freed is taken in, not left for the end of the plan', async () => {
+    // T-84 waits for T-97, which waits for H (T-8). T-1 is in the step too, and H is answered — in words — while it works.
+    sim.sessions['T-1'] = (s) => void (s.tickets.find((t) => t.key === 'T-8')!.status = 'done')
+    const id = seed({ steps: [implement('T-1', 'T-84'), merge()] }, () => [ticket('T-1'), behind('T-84', 'T-97'), behind('T-97', 'T-8'), hitl('T-8')])
+    expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+    expect(work()).toEqual(['start T-1', 'start T-97', 'merge T-97', 'start T-84', 'merge T-1', 'merge T-84', 'final review', 'final review', 'outcome report', 'ship'])
+    expect(auto(id).history.find((r) => r.plan)).toMatchObject({ takenIn: ['T-97'] })
+  })
+
+  describe('stopped after the step took a ticket in', () => {
+    const tabProblems = () => {
+      const { projects, tickets } = store()
+      const p = projects[0]!
+      const keyOf = new Map(tickets.map((t) => [t.id, t.key]))
+      return setupProblems(p.runPlan!, planRunState(p.auto, p.runPlan!), tickets.map((t) => ({ key: t.key, status: t.status, blockedBy: t.blockedBy.map((b) => keyOf.get(b)!) })), holdTickets(p.mode, tickets, tickets))
+    }
+    const stopped = async () => {
+      sim.slow.add('T-97')
+      const id = seed(plan(), () => [behind('T-84', 'T-97'), ticket('T-97')])
+      await ticks(id, () => statusOf('T-97') === 'in_progress')
+      edit((s) => void engine.setAutoMode(s, s.projects[0]!, { enabled: false }))
+      await engine.advanceAutoLoop(id)
+      return id
+    }
+
+    it('Continue plan goes on: the check does not refuse the step for the blocker the engine took in', async () => {
+      const id = await stopped()
+      expect(auto(id)).toMatchObject({ enabled: false, resume: { cursor: 0, takenIn: { 'T-97': ['T-84'] } } })
+      expect(tabProblems()).toEqual([])
+      sim.log.length = 0
+      expect(await continuePlan(id)).toMatchObject({ enabled: true, cursor: 0, takenIn: { 'T-97': ['T-84'] } })
+      // Its session is still out: the run waits for it, starts no second one, and does not start the blocked ticket.
+      await ticks(id, () => false)
+      expect(sim.log).toEqual([])
+      expect(auto(id)).toMatchObject({ phase: 'implementing', tickets: ['T-84', 'T-97'] })
+      sessionEnds('T-97')
+      expect(await walk(id)).toMatchObject({ enabled: false, ended: { reason: 'complete' } })
+      expect(work().slice(0, 3)).toEqual(['merge T-97', 'start T-84', 'merge T-84'])
+      // Each run's journal names it: the continued run says it again for what it carries over, as it does for set-aside work.
+      expect(events(id, 'tickets-taken-in').map((e) => e.data?.tickets)).toEqual([['T-97'], ['T-97']])
+      expect(new Set(events(id, 'tickets-taken-in').map((e) => e.runId)).size).toBe(2)
+    })
+
+    it('the same shape in a plan that a person or a planner saves is still refused', async () => {
+      const id = await stopped()
+      const s = store()
+      const p = s.projects[0]!
+      const refusal = [expect.objectContaining({ message: expect.stringContaining('T-84 is blocked by T-97, which is open and not in the plan') })]
+      // The check a save and Start plan run: no run holds the blocker.
+      expect(engine.runPlanProblems(s, p, p.runPlan!)).toEqual(refusal)
+      // …and Continue plan from a stop that took nothing in.
+      expect(engine.runPlanProblems(s, p, p.runPlan!, 0, {})).toEqual(refusal)
+      expect(engine.runPlanProblems(s, p, p.runPlan!, 0, {}, auto(id).resume!.takenIn)).toEqual([])
+      // Start from the top is the saved plan's own check too.
+      const handler = (await import('../server/api/projects/[id]/auto.post')).default as unknown as (event: unknown) => Promise<AutoLoop>
+      await expect(handler({ id, body: { enabled: true, plan: true } })).rejects.toMatchObject({ statusCode: 409, statusMessage: expect.stringContaining('T-84 is blocked by T-97') })
+    })
   })
 })

@@ -95,7 +95,7 @@ export default defineEventHandler(async (event) => {
         throw createError({ statusCode: 409, statusMessage: `every step of ${project.key}'s plan already ran — Start plan runs it again from the top` })
       }
     }
-    const problems = runPlanProblems(store, project, plan, resumeAt?.cursor ?? 0, resumeAt?.aside)
+    const problems = runPlanProblems(store, project, plan, resumeAt?.cursor ?? 0, resumeAt?.aside, resumeAt?.takenIn)
     if (problems.length) throw createError({ statusCode: 409, statusMessage: problems.map((p) => p.message).join(' '), data: { problems } })
     if (!resumeAt && !plan.steps.some((s) => s.kind === 'implement')) {
       throw createError({ statusCode: 409, statusMessage: `the plan has no ${PLAN_STEP_LABELS.implement} step — nothing would run` })
