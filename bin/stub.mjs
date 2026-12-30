@@ -78,7 +78,6 @@
 //
 // Plain node, no dependencies, no import from jTicket (DOC-305). The decisions
 // are in bin/lib/stub.mjs.
-import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { spawnSync } from 'node:child_process'
@@ -97,6 +96,7 @@ import {
   expandHome,
   headCommit,
   hasNote,
+  installMatchesLockfile,
   commitMessage,
   commitStep,
   jsuiteCommit,
@@ -421,16 +421,6 @@ function cmdTest(args) {
   return res.status ?? 1
 }
 
-/** The file's bytes, or null when there is no such file. */
-function readOrNull(file) {
-  try {
-    return readFileSync(file)
-  } catch (error) {
-    if (error.code === 'ENOENT') return null
-    throw error
-  }
-}
-
 /** Runs the named unit specs of the stub in stub/; vitest's exit code is the command's. */
 function cmdUnit(args) {
   // `stub/…`, as a path from the repo's root gives it, is the same spec. From the first flag on, all is vitest's.
@@ -442,9 +432,7 @@ function cmdUnit(args) {
     if (res.error) throw new Refusal(`could not run ${path.basename(command)}: ${res.error.message}`)
     return res.status ?? 1
   }
-  // pnpm keeps a copy of the lockfile it installed from: the same bytes, until the lockfile moves.
-  const installed = readOrNull(path.join(STUB, 'node_modules', '.pnpm', 'lock.yaml'))
-  if (!installed?.equals(readFileSync(path.join(STUB, 'pnpm-lock.yaml')))) {
+  if (!installMatchesLockfile(STUB)) {
     process.stdout.write('Installing the stub\'s dependencies in stub/, from its lockfile.\n')
     const status = run('pnpm', ['install', '--frozen-lockfile', '--config.confirm-modules-purge=false'])
     if (status !== 0) throw new Refusal(`the stub's install failed: pnpm exited ${status}.`)

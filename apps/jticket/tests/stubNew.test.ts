@@ -20,6 +20,7 @@ import {
   excludeNote,
   firstCommit,
   gitInit,
+  INSTALLED_LOCKFILE,
   jsuiteCommit,
   LOCKFILE,
   nameProblem,
@@ -185,6 +186,14 @@ describe('the wizard and the stub agree', () => {
     const from = sweep.indexOf('export const SUITES')
     const list = sweep.slice(from, sweep.indexOf('\n]', from))
     expect([...list.matchAll(/\{ name: '([a-z0-9]+)', script:/g)].map((m) => m[1])).toEqual(SWEEP_SUITES)
+  })
+
+  // TICK-2096: `jsuite stub unit` asks of the stub what an app's runners ask of its container.
+  it('on when an install is the lockfile\'s', () => {
+    const freshness = readFileSync(join(ROOT, 'stub/bin/lib/install-freshness.ts'), 'utf8')
+    expect(freshness).toContain(`export const LOCKFILE = '${LOCKFILE}'`)
+    expect(freshness).toContain(`export const INSTALLED_LOCKFILE = '${INSTALLED_LOCKFILE}'`)
+    expect(freshness).toContain(`return probe.lockfile === probe.installed ? 'match' : 'mismatch'`)
   })
 })
 
