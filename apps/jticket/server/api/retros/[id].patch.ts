@@ -1,14 +1,21 @@
-// Dismiss a retro backlog finding (RF-n or id), or restore it: {dismissed:
-// true | false}. A dismissed finding leaves the open list; a later retro that
-// reports it again adds a sighting to it rather than raising it afresh.
+// Change a retro backlog finding (RF-n or id). Body, one of:
 //
-// 400 without a boolean `dismissed`; 404 for an unknown finding; 409 when
-// dismissing one that is filed — its ticket is where it is decided.
+//   dismissed: boolean  dismiss it, or restore it. A dismissed finding leaves
+//                       the open list; a later retro that reports it again adds
+//                       a sighting to it rather than raising it afresh
+//   owner:     string   the codebase that must make the fix (path, ~/… or slug,
+//                       one jTicket knows). The finding moves to that
+//                       codebase's list with its sightings and stays there: a
+//                       later report naming an owner it had still finds it
+//
+// 400 with neither, both, or an unknown owner; 404 for an unknown finding; 409
+// when dismissing or moving one that is filed — its ticket is where it is
+// decided — or moving it to a codebase that has the same finding, not fixed.
 // Returns the finding as GET /api/retros lists it.
 export default defineEventHandler(async (event) => {
-  const body = (await readBody<{ dismissed?: unknown }>(event)) ?? {}
+  const body = (await readBody<{ dismissed?: unknown; owner?: unknown }>(event)) ?? {}
   const store = loadStore()
-  const res = dismissRetroFinding(store, getRouterParam(event, 'id'), body.dismissed, now())
+  const res = patchRetroFinding(store, getRouterParam(event, 'id'), body, now())
   if (!res.ok) throw createError({ statusCode: res.status, statusMessage: res.error })
   saveStore(store)
   return res.value

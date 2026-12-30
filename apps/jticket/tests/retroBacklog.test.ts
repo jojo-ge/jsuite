@@ -10,7 +10,18 @@ import {
   sortRetroBacklog,
   type RetroBacklogFinding,
 } from '../app/utils/retroBacklog'
-import { dismissRetroFinding, fileRetroTicket, listRetroFindings, recordSightings, retroBacklogCounts, retroBacklogForProject, unknownRetroOwner } from '../server/utils/retroBacklog'
+import {
+  changeRetroOwner,
+  dismissRetroFinding,
+  fileRetroTicket,
+  listReportedForOthers,
+  listRetroFindings,
+  patchRetroFinding,
+  recordSightings,
+  retroBacklogCounts,
+  retroBacklogForProject,
+  unknownRetroOwner,
+} from '../server/utils/retroBacklog'
 import type { Project, Store } from '../server/utils/store'
 
 // The retro backlog: a codebase's retro findings kept once however many
@@ -75,7 +86,7 @@ describe('an entry’s status', () => {
 })
 
 describe('matching a reported finding', () => {
-  const e = (id: string, fingerprint: string) => ({ id, key: `RF-${id}`, fingerprint, owner: REPO })
+  const e = (id: string, fingerprint: string) => ({ id, key: `RF-${id}`, fingerprint, owner: REPO, pastOwners: [] as string[], repo: REPO })
   it('takes the entry the session named, then the one with its fingerprint — never a fixed one', () => {
     const backlog = [
       { entry: e('1', 'checks:a'), status: 'open' as const },
@@ -325,6 +336,163 @@ describe('the owner — the codebase that must make the fix', () => {
     const old = { id: 'x', key: 'RF-1', repo: REPO, title: 'T', sightings: [{ projectId: 'p', projectKey: 'PROJ-1' }] }
     expect(coerceRetroBacklogFinding(old)!.owner).toBe(REPO)
     expect(coerceRetroBacklogFinding({ ...old, owner: JSUITE })).toMatchObject({ owner: JSUITE, repo: REPO })
+  })
+
+  it('lists what a codebase’s own retros reported for others apart from what it must fix itself', () => {
+    const { s, tnt, jsuite } = two()
+    recordSightings(s, tnt, report([{ ...PASTE, owner: JSUITE }, { ...FIX_TICKETS, owner: JSUITE }, SLOT]), TS)
+    recordSightings(s, jsuite, report([{ category: 'other', title: 'jSuite’s own' }]), TS)
+    dismissRetroFinding(s, 'RF-2', true, TS)
+    const keys = (rows: Array<{ key: string }>) => rows.map((f) => f.key)
+    // Every status, the open ones first; what tnt owns is in its first list only.
+    expect(listReportedForOthers(s, REPO).map((f) => [f.key, f.owner, f.status])).toEqual([['RF-1', JSUITE, 'open'], ['RF-2', JSUITE, 'dismissed']])
+    expect(keys(listRetroFindings(s, REPO, { all: true }))).toEqual(['RF-3'])
+    // The owner lists them as its own, never as reported for others.
+    expect(listReportedForOthers(s, JSUITE)).toEqual([])
+    expect(keys(listRetroFindings(s, JSUITE))).toEqual(['RF-1', 'RF-4'])
+    // Another codebase's retro sees it too: it reported it as well. And a deleted project's report still counts.
+    recordSightings(s, project(s, 'PROJ-3', { repo: '/repo/third' }), report([{ ...PASTE, owner: JSUITE }]), TS)
+    expect(keys(listReportedForOthers(s, '/repo/third'))).toEqual(['RF-1'])
+    s.projects = []
+    expect(keys(listReportedForOthers(s, REPO))).toEqual(['RF-1', 'RF-2'])
+  })
+})
+
+describe('the operator changes the owner', () => {
+  const JSUITE = '/repo/jsuite'
+  const THIRD = '/repo/third'
+  /** tnt's PROJ-1 reported FIX_TICKETS (RF-1, owner tnt), and the operator gave it to jSuite. */
+  const moved = () => {
+    const s = store()
+    s.repos = [
+      { path: REPO, slug: 'acme/tnt', prompts: {} },
+      { path: JSUITE, slug: 'acme/jsuite', prompts: {} },
+      { path: THIRD, slug: 'acme/third', prompts: {} },
+    ] as unknown as Store['repos']
+    const tnt = project(s, 'PROJ-1')
+    const jsuite = project(s, 'PROJ-2', { repo: JSUITE })
+    recordSightings(s, tnt, report([FIX_TICKETS]), TS)
+    const res = changeRetroOwner(s, 'RF-1', 'acme/jsuite', 'later')
+    if (!res.ok) throw new Error(res.error)
+    return { s, tnt, jsuite, res: res.value }
+  }
+  const rows = (s: Store) => s.retroFindings!.map((e) => [e.key, e.owner, e.sightings.map((x) => x.projectKey)])
+
+  it('lists it on the new owner’s page with its sightings, and among what the old one reported for others', () => {
+    const { s, res } = moved()
+    expect(res).toMatchObject({ key: 'RF-1', owner: JSUITE, pastOwners: [REPO], projects: 1, updatedAt: 'later' })
+    expect(listRetroFindings(s, JSUITE).map((f) => [f.key, f.sightings.map((x) => x.projectKey)])).toEqual([['RF-1', ['PROJ-1']]])
+    expect(listRetroFindings(s, REPO)).toEqual([])
+    expect(listReportedForOthers(s, REPO).map((f) => f.key)).toEqual(['RF-1'])
+  })
+
+  it.each([
+    ['its key and the old owner', { matches: 'RF-1', owner: REPO, fingerprint: 'other words' }],
+    ['the old owner and no key', { owner: REPO }],
+    ['no owner and no key', {}],
+  ])('holds when a tnt retro reports it again with %s', (_name, over) => {
+    const { s } = moved()
+    const other = project(s, 'PROJ-3')
+    const again = report([{ ...FIX_TICKETS, ...over }])
+    expect(recordSightings(s, other, again, TS).created).toEqual([])
+    expect(rows(s)).toEqual([['RF-1', JSUITE, ['PROJ-1', 'PROJ-3']]])
+    expect(again[0]!.backlog).toMatchObject({ key: 'RF-1', seenBefore: true })
+  })
+
+  it.each([
+    ['its key and the old owner', { matches: 'RF-1', owner: REPO, fingerprint: 'other words' }],
+    ['the old owner and no key', { owner: REPO }],
+    ['no owner and no key', {}],
+  ])('holds when the same retro runs again with %s', (_name, over) => {
+    const { s, tnt } = moved()
+    const again = report([{ ...FIX_TICKETS, ...over, evidence: 'the rerun' }])
+    expect(recordSightings(s, tnt, again, TS)).toEqual({ created: [], seenAgain: [] })
+    expect(rows(s)).toEqual([['RF-1', JSUITE, ['PROJ-1']]])
+    expect(s.retroFindings![0]!.sightings[0]!.evidence).toBe('the rerun')
+  })
+
+  it('remembers every owner it had, and forgets one that owns it again', () => {
+    const { s } = moved()
+    changeRetroOwner(s, 'RF-1', `${THIRD}/`, TS)
+    expect(s.retroFindings![0]).toMatchObject({ owner: THIRD, pastOwners: [REPO, JSUITE] })
+    recordSightings(s, project(s, 'PROJ-3'), report([{ ...FIX_TICKETS, owner: JSUITE }]), TS)
+    expect(rows(s)).toEqual([['RF-1', THIRD, ['PROJ-1', 'PROJ-3']]])
+    changeRetroOwner(s, 'RF-1', REPO, TS)
+    expect(s.retroFindings![0]).toMatchObject({ owner: REPO, pastOwners: [JSUITE, THIRD] })
+  })
+
+  it('a report naming no owner finds what its codebase reported, even when that never owned it', () => {
+    const { s } = moved()
+    recordSightings(s, project(s, 'PROJ-3'), report([{ ...SLOT, owner: JSUITE }]), TS)
+    changeRetroOwner(s, 'RF-2', THIRD, TS)
+    recordSightings(s, project(s, 'PROJ-4'), report([SLOT]), TS)
+    expect(rows(s)[1]).toEqual(['RF-2', THIRD, ['PROJ-3', 'PROJ-4']])
+    // Also when it was only the second to report it, its own rerun included.
+    const second = project(s, 'PROJ-6')
+    recordSightings(s, project(s, 'PROJ-7', { repo: JSUITE }), report([{ ...FIX_TICKETS, fingerprint: 'late', owner: JSUITE }]), TS)
+    recordSightings(s, second, report([{ ...FIX_TICKETS, fingerprint: 'late', owner: JSUITE }]), TS)
+    changeRetroOwner(s, 'RF-3', THIRD, TS)
+    recordSightings(s, second, report([{ ...FIX_TICKETS, fingerprint: 'late' }]), TS)
+    expect(rows(s)[2]).toEqual(['RF-3', THIRD, ['PROJ-7', 'PROJ-6']])
+    // Named, tnt is an owner it never had: a finding of its own.
+    recordSightings(s, project(s, 'PROJ-5'), report([{ ...SLOT, owner: REPO }]), TS)
+    expect(rows(s)[3]).toEqual(['RF-4', REPO, ['PROJ-5']])
+  })
+
+  it('a finding the reported codebase owns now is matched before one it used to own', () => {
+    const { s } = moved()
+    // jSuite's own finding with the fingerprint goes to tnt, which gave RF-1 away.
+    recordSightings(s, project(s, 'PROJ-3', { repo: THIRD }), report([FIX_TICKETS]), TS)
+    expect(changeRetroOwner(s, 'RF-2', REPO, TS)).toMatchObject({ ok: true })
+    recordSightings(s, project(s, 'PROJ-4'), report([FIX_TICKETS]), TS)
+    expect(rows(s)).toEqual([['RF-1', JSUITE, ['PROJ-1']], ['RF-2', REPO, ['PROJ-3', 'PROJ-4']]])
+  })
+
+  it('is refused while its ticket is open, and not once that is finished', () => {
+    const { s } = moved()
+    const filed = fileRetroTicket(s, 'RF-1', { project: 'PROJ-2' }, TS, BASE)
+    if (!filed.ok) throw new Error(filed.error)
+    expect(changeRetroOwner(s, 'RF-1', REPO, TS)).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/filed as TICK-51, still open/) })
+    expect(s.retroFindings![0]!.owner).toBe(JSUITE)
+    s.tickets[0]!.status = 'done'
+    expect(changeRetroOwner(s, 'RF-1', REPO, TS)).toMatchObject({ ok: true })
+  })
+
+  it('is refused when the new owner has the same finding open, filed or dismissed — a fixed one does not stop it', () => {
+    const { s, jsuite } = moved()
+    recordSightings(s, project(s, 'PROJ-3', { repo: THIRD }), report([FIX_TICKETS]), TS)
+    const refused = (status: string) =>
+      expect(changeRetroOwner(s, 'RF-2', JSUITE, TS)).toMatchObject({ ok: false, status: 409, error: expect.stringContaining(`RF-1 (${status})`) })
+    refused('open')
+    dismissRetroFinding(s, 'RF-1', true, TS)
+    refused('dismissed')
+    const filed = fileRetroTicket(s, 'RF-1', { project: jsuite.key }, TS, BASE)
+    if (!filed.ok) throw new Error(filed.error)
+    refused('filed')
+    expect(rows(s)[1]).toEqual(['RF-2', THIRD, ['PROJ-3']])
+    s.tickets[0]!.status = 'done'
+    expect(changeRetroOwner(s, 'RF-2', JSUITE, TS)).toMatchObject({ ok: true })
+  })
+
+  it('takes only a codebase jTicket knows, and changes nothing for the owner it has', () => {
+    const { s } = moved()
+    for (const owner of ['/repo/nowhere', 'acme/nope', '', 42, null]) expect(changeRetroOwner(s, 'RF-1', owner, TS)).toMatchObject({ ok: false, status: 400 })
+    expect(changeRetroOwner(s, 'RF-9', REPO, TS)).toMatchObject({ ok: false, status: 404 })
+    expect(changeRetroOwner(s, 'RF-1', JSUITE, TS)).toMatchObject({ ok: true, value: { owner: JSUITE, pastOwners: [REPO], updatedAt: 'later' } })
+  })
+
+  it('is one of the two changes PATCH takes, one at a time', () => {
+    const { s } = moved()
+    expect(patchRetroFinding(s, 'RF-1', { owner: REPO, dismissed: true }, TS)).toMatchObject({ ok: false, status: 400 })
+    expect(patchRetroFinding(s, 'RF-1', {}, TS)).toMatchObject({ ok: false, status: 400 })
+    expect(patchRetroFinding(s, 'RF-1', { owner: REPO }, TS)).toMatchObject({ ok: true, value: { owner: REPO, status: 'open' } })
+    expect(patchRetroFinding(s, 'RF-1', { dismissed: true }, TS)).toMatchObject({ ok: true, value: { status: 'dismissed' } })
+  })
+
+  it('is stored: the owners it had come back on load, and one saved before them had none', () => {
+    const { s } = moved()
+    expect(coerceRetroBacklogFinding(JSON.parse(JSON.stringify(s.retroFindings![0])))).toEqual(s.retroFindings![0])
+    expect(coerceRetroBacklogFinding({ id: 'x', key: 'RF-1', repo: REPO })!.pastOwners).toEqual([])
   })
 })
 

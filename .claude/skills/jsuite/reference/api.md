@@ -471,12 +471,14 @@ also carry `fingerprint`
 title, never a path it mentions) and `matches` (`RF-n`, the open
 entry it is another sighting of). When the report lands each finding is
 matched — the named entry, whichever codebase owns it, else the one of the
-same owner with its fingerprint, whichever codebase reported it, never a fixed
+same owner with its fingerprint, whichever codebase reported it, else one the
+operator moved away from that owner, never a fixed
 one — and a match adds the project as a sighting (one per project) instead
 of a new entry, the entry keeping the owner it has (a rerun takes the
 project's sighting off what it no longer reports, whoever owns it); `finding.backlog` = `{id, key, seenBefore}`, and the answer
 carries `backlog: {created, seenAgain}`. `GET /api/retros?repo=`
-lists the open findings that codebase owns; `?project=` every codebase's, each
+lists the open findings that codebase owns, plus `reportedForOthers`, what its
+own retros reported that another codebase owns (every status); `?project=` every codebase's, each
 with its `owner`, plus `codebases: [{path, slug}]`, the ones the project's
 retro can name as owner (what the session reads before it reports). Both list
 the open ones (`&all=1` every one, `&status=open|filed|fixed|dismissed`),
@@ -493,9 +495,18 @@ another moves the links to the ticket that stays. `POST /api/retros/:id/ticket {
 as a `task` labelled `retro:finding`, that field set, on a project of its owner (400 for
 another codebase, 409 for a record-only, research or done project, while it
 is filed, or once fixed); `PATCH /api/retros/:id {dismissed: bool}` dismisses or restores it
-(409 while filed). The Retro tab shows it, naming the owner when it isn't the
-project's codebase; the **Retros** page (`/retros`) lists what the codebase
-must fix, with the projects that saw it.
+(409 while filed), and `{owner}` instead (a codebase jTicket knows, by path or
+slug; else 400) makes that codebase the one that must fix it: the finding moves
+to its list with its sightings. 409 while the finding's ticket is open, or when
+the new owner has a finding with the same fingerprint that isn't fixed (named:
+dismiss one of the two). The change holds — `pastOwners` keeps the owners it
+had, and a later report that names one of them, or names none and comes from a
+codebase whose retros reported it, still lands on the finding and leaves its
+owner alone. The Retro tab shows it, naming the owner
+when it isn't the project's codebase; the **Retros** page (`/retros`) lists what
+the codebase must fix, with the projects that saw it, and in a second, folded
+section what its own retros reported for other codebases, each with its owner
+(linked to that codebase's page) and status; **Change owner** is in both.
 
 **Harness capture** (mechanical — no session reports anything; its only reader
 is a done project's retro; kept under `.data/jticket/harness/` so it outlives claude's 30-day

@@ -5,10 +5,13 @@
 // instead of a new finding.
 // The open ones (nobody has acted on them, or their ticket is still open)
 // list first, the most-seen first. File as ticket puts one on a project you
-// pick; finishing that ticket marks it fixed. See ~/utils/retroBacklog.ts.
+// pick; finishing that ticket marks it fixed. Change owner moves one to the
+// codebase that really has to fix it. A second, folded section lists what this
+// codebase's own retros reported for others. See ~/utils/retroBacklog.ts.
 //
 // /retros?repo=<path>&finding=RF-n opens on one finding, on the codebase that
-// owns it — where a ticket's window links the findings it fixes.
+// owns it — where a ticket's window links the findings it fixes, and the second
+// section each owner.
 import { RETRO_CATEGORY_META, type RetroSeverity } from '~/utils/projectDone'
 import { RETRO_FINDING_STATUSES, RETRO_STATUS_META, isOpenRetroStatus, type RetroFindingStatus, type RetroFindingView } from '~/utils/retroBacklog'
 
@@ -17,7 +20,7 @@ useHead({ title: 'Retros' })
 const route = useRoute()
 const { selectedPath, current, codebases, label } = useCodebase()
 const { revision } = useLiveStatus()
-const { loaded, error, busy, refresh, fileTicket, setDismissed } = useRetroBacklog(() => (selectedPath.value ? { repo: selectedPath.value } : null))
+const { loaded, error, busy, refresh, fileTicket, setDismissed, setOwner } = useRetroBacklog(() => (selectedPath.value ? { repo: selectedPath.value } : null))
 
 onMounted(refresh)
 // A retro reporting, a ticket finishing — both land in the store.
@@ -27,6 +30,9 @@ watch([revision, selectedPath], refresh)
 const view = ref<'open' | RetroFindingStatus>('open')
 const ready = computed(() => !!loaded.value && loaded.value.repo === selectedPath.value)
 const all = computed(() => (ready.value ? loaded.value!.findings : []))
+/** What this codebase's own retros reported for others — every status, whatever the chips say. */
+const forOthers = computed(() => (ready.value ? (loaded.value!.reportedForOthers ?? []) : []))
+const showForOthers = ref(false)
 const shown = computed(() => all.value.filter((f) => (view.value === 'open' ? isOpenRetroStatus(f.status) : f.status === view.value)))
 const counts = computed(() => loaded.value?.counts ?? { open: 0, filed: 0, fixed: 0, dismissed: 0 })
 const chips = computed(() => [
@@ -38,22 +44,31 @@ const expanded = ref<Record<string, boolean>>({})
 
 // ── Arriving on one finding (?repo=&finding=) ──
 const target = computed(() => (typeof route.query.finding === 'string' ? route.query.finding : ''))
-/** The finding already shown: once is enough, or a live refresh would jump back to it and a codebase picked since would be undone. */
-let arrivedAt = ''
+/** The finding arrived on, marked in its list. */
+const arrivedAt = ref('')
 function arrive() {
-  if (!target.value || target.value === arrivedAt) return
+  if (!target.value) return
   const repo = route.query.repo
+  if (repo && !codebases.value.length) return // opened straight on the link: not known yet which codebases there are
   if (typeof repo === 'string' && repo !== selectedPath.value && codebases.value.some((c) => c.path === repo)) {
     selectedPath.value = repo // its findings load next, and land back here
     return
   }
   if (!ready.value) return
-  arrivedAt = target.value
-  const f = all.value.find((x) => x.key === arrivedAt)
-  if (!f) return
-  view.value = isOpenRetroStatus(f.status) ? 'open' : f.status
-  expanded.value[f.id] = true
-  nextTick(() => document.getElementById(f.key)?.scrollIntoView({ block: 'center' }))
+  const key = (arrivedAt.value = target.value)
+  // Once is enough: left in the URL, a live refresh would jump back to it, and
+  // the same link pressed again would go nowhere.
+  navigateTo({ path: '/retros' }, { replace: true })
+  const f = all.value.find((x) => x.key === key)
+  if (f) {
+    view.value = isOpenRetroStatus(f.status) ? 'open' : f.status
+    expanded.value[f.id] = true
+  } else if (forOthers.value.some((x) => x.key === key)) {
+    showForOthers.value = true
+  } else {
+    return
+  }
+  nextTick(() => document.getElementById(key)?.scrollIntoView({ block: 'center' }))
 }
 onMounted(() => watch([target, codebases, loaded], arrive, { immediate: true }))
 
@@ -108,7 +123,7 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
           </div>
 
           <ul v-else class="space-y-3">
-            <li v-for="f in shown" :id="f.key" :key="f.id" class="rounded-lg border bg-elevated/30 p-4" :class="f.key === target ? 'border-primary' : 'border-default'">
+            <li v-for="f in shown" :id="f.key" :key="f.id" class="rounded-lg border bg-elevated/30 p-4" :class="f.key === arrivedAt ? 'border-primary' : 'border-default'">
               <div class="flex flex-wrap items-center gap-2">
                 <UBadge :color="SEVERITY[f.severity].color" variant="subtle" size="sm">{{ SEVERITY[f.severity].label }}</UBadge>
                 <UTooltip :text="RETRO_CATEGORY_META[f.category].hint">
@@ -134,10 +149,34 @@ async function submitFile(body: { project: string; agency: 'afk' | 'hitl' }) {
                 {{ expanded[f.id] ? 'Less' : 'Detail and evidence' }}
               </UButton>
               <div class="mt-3 border-t border-default pt-3">
-                <RetroBacklogStrip :finding="f" :busy="busy" @file="openFile(f)" @dismiss="(d) => setDismissed(f, d)" />
+                <RetroBacklogStrip :finding="f" :busy="busy" movable @file="openFile(f)" @dismiss="(d) => setDismissed(f, d)" @owner="(path) => setOwner(f, path)" />
               </div>
             </li>
           </ul>
+
+          <!-- What its own retros reported that another codebase must fix: listed on that one's page, never lost from here. -->
+          <section v-if="ready" class="border-t border-default pt-4">
+            <UButton
+              :icon="showForOthers ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+              variant="ghost"
+              color="neutral"
+              size="sm"
+              :aria-expanded="showForOthers"
+              @click="showForOthers = !showForOthers"
+            >Reported for other codebases · {{ forOthers.length }}</UButton>
+            <template v-if="showForOthers">
+              <p v-if="!forOthers.length" class="mt-2 px-2.5 text-sm text-muted">This codebase's retros have reported nothing for another codebase to fix.</p>
+              <ul v-else class="mt-2 divide-y divide-default rounded-lg border border-default">
+                <li v-for="f in forOthers" :id="f.key" :key="f.id" class="space-y-2 px-4 py-3" :class="f.key === arrivedAt ? 'bg-primary/5' : ''">
+                  <div class="flex items-start gap-2">
+                    <UBadge :color="SEVERITY[f.severity].color" variant="subtle" size="sm" class="shrink-0">{{ SEVERITY[f.severity].label }}</UBadge>
+                    <p class="text-sm font-medium text-balance">{{ f.title }}</p>
+                  </div>
+                  <RetroBacklogStrip :finding="f" :busy="busy" :codebase="selectedPath" movable @file="openFile(f)" @dismiss="(d) => setDismissed(f, d)" @owner="(path) => setOwner(f, path)" />
+                </li>
+              </ul>
+            </template>
+          </section>
         </template>
       </div>
     </UContainer>

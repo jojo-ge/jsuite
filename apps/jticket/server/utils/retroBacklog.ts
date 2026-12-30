@@ -1,8 +1,9 @@
 // The retro backlog, on the store: a retro report's findings matched into it
 // (a sighting on an entry seen before, a new entry otherwise) under the
 // codebase that owns each fix, the lists GET /api/retros answers, a ticket's
-// links to findings, File as ticket and Dismiss. The rules — the owner, the fingerprint, the match, the
-// status — are app/utils/retroBacklog.ts.
+// links to findings, File as ticket, Dismiss and the change of owner. The
+// rules — the owner, the fingerprint, the match, the status — are
+// app/utils/retroBacklog.ts.
 //
 // Explicit imports, no Nitro globals: tests/retroBacklog.test.ts runs these
 // over a plain Store object. Errors come back as values so the handler owns
@@ -12,6 +13,7 @@ import {
   addSighting,
   isOpenRetroStatus,
   matchRetroFinding,
+  moveToOwner,
   retroFindingStatus,
   retroFingerprint,
   retroTicketDraft,
@@ -22,7 +24,7 @@ import {
   type RetroFindingView,
 } from '../../app/utils/retroBacklog'
 import { mintTicket } from './reviewTickets'
-import { projectRepoPath, resolveRepoParam } from './codebases'
+import { projectIdsForRepo, projectRepoPath, resolveRepoParam } from './codebases'
 import { findByRef } from './ids'
 import { cleanLabels, isFinishedStatus, newId, nextKey, type Project, type Store, type Ticket } from './store'
 
@@ -31,6 +33,18 @@ const backlogOf = (store: Store): RetroBacklogFinding[] => (store.retroFindings 
 /** The ticket that holds an entry: the one that lists it, while that one is on a project. */
 const ticketOf = (store: Store, entry: RetroBacklogFinding): Ticket | undefined =>
   store.tickets.find((t) => t.projectId && t.retroFindings?.includes(entry.key))
+
+/** That ticket while it is still open — where the entry is decided. */
+function openTicketOf(store: Store, entry: RetroBacklogFinding): Ticket | undefined {
+  const ticket = ticketOf(store, entry)
+  return ticket && !isFinishedStatus(ticket.status) ? ticket : undefined
+}
+
+/** Whether a codebase's own retros ever reported an entry: they were the first to, or one of its projects is a sighting. */
+function reportedBy(store: Store, repo: string): (entry: RetroBacklogFinding) => boolean {
+  const own = projectIdsForRepo(store, repo)
+  return (e) => e.repo === repo || e.sightings.some((s) => own.has(s.projectId))
+}
 
 function statusOf(store: Store, entry: RetroBacklogFinding, ticket = ticketOf(store, entry)): RetroFindingStatus {
   return retroFindingStatus(entry, ticket ? (isFinishedStatus(ticket.status) ? 'finished' : 'open') : null)
@@ -50,10 +64,13 @@ export function retroCodebases(store: Store, project: Pick<Project, 'repo'>): Re
   return !own || known.some((c) => c.path === own) ? known : [...known, { path: own, slug: '' }]
 }
 
+/** A codebase named by path, `~/…` or slug, as the path it is remembered under. */
+const codebasePath = (store: Store, ref: string) => resolveRepoParam(store, ref.trim().replace(/(?<=.)\/+$/, ''))
+
 /** The codebase a report's finding names as owner — the project's own when it names none, null for one jTicket doesn't know. */
 function ownerPath(store: Store, project: Pick<Project, 'repo'>, finding: Pick<RetroFinding, 'owner'>): string | null {
   if (!finding.owner) return projectRepoPath(project)
-  const path = resolveRepoParam(store, finding.owner.replace(/(?<=.)\/+$/, ''))
+  const path = codebasePath(store, finding.owner)
   return retroCodebases(store, project).some((c) => c.path === path) ? path : null
 }
 
@@ -74,7 +91,8 @@ export interface RecordedSightings {
  * saves). Each finding gets its fingerprint and the entry it was kept as
  * (`finding.backlog`): another sighting of an entry that isn't fixed — the
  * one the session named in `matches` (resolved by findByRef), whichever
- * codebase owns it, else the one of the finding's owner with its fingerprint
+ * codebase owns it, else the one of the finding's owner with its fingerprint,
+ * else one the operator moved away from that owner (matchRetroFinding)
  * — or a new `RF-n` entry under that owner. A matched entry keeps the owner
  * it has. Findings of one report that land on one entry make one sighting,
  * their evidence joined. A rerun of the project's retro then takes the
@@ -88,6 +106,7 @@ export function recordSightings(store: Store, project: Pick<Project, 'id' | 'key
   const out: RecordedSightings = { created: [], seenAgain: [] }
   const repo = projectRepoPath(project)
   const backlog = backlogOf(store)
+  const reportedHere = reportedBy(store, repo)
   const rows = repo ? backlog.map((entry) => ({ entry, status: statusOf(store, entry) })) : []
   /** Entries this report landed on — once each. */
   const touched = new Set<string>()
@@ -96,12 +115,13 @@ export function recordSightings(store: Store, project: Pick<Project, 'id' | 'key
     const named = f.matches ? (findByRef(backlog, f.matches) ?? null) : null
     const owner = ownerPath(store, project, f)
     if (owner === null) throw new Error(`retro finding owner ${f.owner} is not a known codebase — refuse the report with unknownRetroOwner first`)
+    const ownerNamed = !!f.owner
     delete f.matches
     delete f.owner
     f.backlog = null
     if (!repo) continue
     const sighting = { projectId: project.id, projectKey: project.key, findingId: f.id, at: ts, evidence: f.evidence }
-    const hit = matchRetroFinding(rows, { fingerprint: f.fingerprint, owner, named })
+    const hit = matchRetroFinding(rows, { fingerprint: f.fingerprint, owner, named, ...(ownerNamed ? {} : { reportedHere }) })
     if (hit) {
       // Seen before = reported by some other project's retro (a rerun of this one's own retro is not "again").
       const seenBefore = hit.sightings.some((s) => s.projectId !== project.id)
@@ -121,6 +141,7 @@ export function recordSightings(store: Store, project: Pick<Project, 'id' | 'key
       key: nextKey(store, 'retroFinding'),
       repo,
       owner,
+      pastOwners: [],
       fingerprint: f.fingerprint,
       category: f.category,
       severity: f.severity,
@@ -190,6 +211,17 @@ const ownedBy = (store: Store, repo: string) => backlogOf(store).filter((e) => e
  */
 export function listRetroFindings(store: Store, repo: string, opts: RetroListOptions = {}): RetroFindingView[] {
   return listed(store, ownedBy(store, repo), opts)
+}
+
+/**
+ * What a codebase's own retros reported for others: the findings another
+ * codebase owns that its retros ever reported (reportedBy), a rerun that has
+ * since left one out included. Every status, the open ones first — the Retros
+ * page's second section.
+ */
+export function listReportedForOthers(store: Store, repo: string): RetroFindingView[] {
+  const reported = reportedBy(store, repo)
+  return listed(store, backlogOf(store).filter((e) => e.owner !== repo && reported(e)), { all: true })
 }
 
 /** Counts per status for a codebase — the page's filter chips. */
@@ -286,9 +318,45 @@ export function dismissRetroFinding(store: Store, ref: unknown, dismissed: unkno
   const entry = findRetroFinding(store, ref)
   if (!entry) return { ok: false, status: 404, error: 'retro finding not found' }
   if (typeof dismissed !== 'boolean') return { ok: false, status: 400, error: 'send {dismissed: true} to dismiss, {dismissed: false} to restore' }
-  const held = ticketOf(store, entry)
-  if (dismissed && held && !isFinishedStatus(held.status)) return { ok: false, status: 409, error: `${entry.key} is filed as ${held.key} — close or finish the ticket instead` }
+  const held = openTicketOf(store, entry)
+  if (dismissed && held) return { ok: false, status: 409, error: `${entry.key} is filed as ${held.key} — close or finish the ticket instead` }
   entry.dismissedAt = dismissed ? (entry.dismissedAt ?? ts) : null
   entry.updatedAt = ts
   return { ok: true, value: retroFindingView(store, entry) }
+}
+
+/**
+ * The operator's change of owner: the entry goes on the backlog of `owner`, a
+ * codebase jTicket knows (path, `~/…` or slug), with its sightings, and stays
+ * there whatever a later report says (moveToOwner). 400 for an unknown one;
+ * 409 while the entry's ticket is open, or when the new owner has a finding
+ * with its fingerprint that isn't fixed — the operator dismisses one of the
+ * two, nothing joins them. The owner it already has changes nothing. The
+ * caller saves.
+ */
+export function changeRetroOwner(store: Store, ref: unknown, owner: unknown, ts: string): Result<RetroFindingView> {
+  const entry = findRetroFinding(store, ref)
+  if (!entry) return { ok: false, status: 404, error: 'retro finding not found' }
+  if (typeof owner !== 'string' || !owner.trim()) return { ok: false, status: 400, error: 'owner is the codebase that must make the fix, by path or slug' }
+  const path = codebasePath(store, owner)
+  if (!store.repos.some((r) => r.path === path)) return { ok: false, status: 400, error: `${owner} is not a codebase jTicket knows` }
+  if (path === entry.owner) return { ok: true, value: retroFindingView(store, entry) }
+  const held = openTicketOf(store, entry)
+  if (held) return { ok: false, status: 409, error: `${entry.key} is filed as ${held.key}, still open — its owner can't change until that ticket is finished` }
+  const twin = ownedBy(store, path).find((e) => e.fingerprint === entry.fingerprint && statusOf(store, e) !== 'fixed')
+  if (twin) {
+    const status = statusOf(store, twin)
+    const way = status === 'dismissed' ? `restore it there, or dismiss ${entry.key} too` : 'dismiss one of the two'
+    return { ok: false, status: 409, error: `${twin.key} (${status}) is the same finding in ${path} already — ${way}` }
+  }
+  moveToOwner(entry, path)
+  entry.updatedAt = ts
+  return { ok: true, value: retroFindingView(store, entry) }
+}
+
+/** PATCH /api/retros/:id — one change at a time: `{dismissed}` or `{owner}`. The caller saves. */
+export function patchRetroFinding(store: Store, ref: unknown, body: { dismissed?: unknown; owner?: unknown }, ts: string): Result<RetroFindingView> {
+  if (body.owner === undefined) return dismissRetroFinding(store, ref, body.dismissed, ts)
+  if (body.dismissed !== undefined) return { ok: false, status: 400, error: 'send dismissed or owner, not both' }
+  return changeRetroOwner(store, ref, body.owner, ts)
 }

@@ -1,7 +1,8 @@
 // The retro backlog (~/utils/retroBacklog.ts), as the Retros page (a
-// codebase's: the findings it owns) and a project's Retro tab (a project's:
+// codebase's: the findings it owns, and those its own retros reported for
+// others) and a project's Retro tab (a project's:
 // every codebase's, since its retro reports for others too) use it: load the
-// findings, file one as a ticket, dismiss or restore one. Every change arrives
+// findings, file one as a ticket, dismiss or restore one, give one another owner. Every change arrives
 // over the live stream too — a retro reporting, a ticket finishing — so callers
 // refetch on useLiveStatus().revision.
 import type { RetroFindingStatus, RetroFindingView } from '~/utils/retroBacklog'
@@ -10,6 +11,8 @@ export interface RetroBacklog {
   repo: string
   findings: RetroFindingView[]
   counts: Record<RetroFindingStatus, number>
+  /** A codebase's only: what its own retros reported that another codebase owns, every status. */
+  reportedForOthers?: RetroFindingView[]
 }
 
 export function useRetroBacklog(scope: MaybeRefOrGetter<{ repo: string } | { project: string } | null>) {
@@ -68,5 +71,19 @@ export function useRetroBacklog(scope: MaybeRefOrGetter<{ repo: string } | { pro
     }
   }
 
-  return { loaded, error, busy, refresh, byId, fileTicket, setDismissed }
+  /** Make `owner` (a codebase's path) the one that must fix it. */
+  async function setOwner(finding: Pick<RetroFindingView, 'key'>, owner: string) {
+    busy.value = `owner:${finding.key}`
+    try {
+      await $fetch(`/api/retros/${finding.key}`, { method: 'PATCH', body: { owner } })
+      toast.add({ title: `${finding.key} has a new owner`, description: `It is on the Retros page of ${owner} now.`, icon: 'i-lucide-folder-git-2', color: 'success' })
+    } catch (err) {
+      toast.add({ title: `Could not change the owner of ${finding.key}`, description: herdrErrorText(err), icon: 'i-lucide-triangle-alert', color: 'error' })
+    } finally {
+      busy.value = ''
+      await refresh()
+    }
+  }
+
+  return { loaded, error, busy, refresh, byId, fileTicket, setDismissed, setOwner }
 }

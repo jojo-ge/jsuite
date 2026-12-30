@@ -17,6 +17,12 @@
 // (GET /api/retros?project=) so it can name the match and reuse the
 // fingerprint.
 //
+// The operator can move a finding to another owner (PATCH /api/retros/:id
+// {owner}), and that holds: the entry remembers the owners it had, so a report
+// that still names one of them finds it there instead of raising it afresh
+// under the old owner, and so does one that names none, from a codebase that
+// reported it.
+//
 // An entry is worked like an inbox: **File as ticket** makes a ticket on a
 // project the operator picks and links it; **Dismiss** sets it aside. The link
 // is the ticket's: `ticket.retroFindings` lists the keys of every finding it
@@ -51,6 +57,8 @@ export interface RetroBacklogFinding {
   repo: string
   /** The codebase that must make the fix, by path — whose backlog it is in. */
   owner: string
+  /** The codebases that owned it before the operator moved it, oldest first — a report naming one still finds it (matchRetroFinding). */
+  pastOwners: string[]
   /** `<category>:<the file or rule it names>` — how a later report is matched to it (retroFingerprint). */
   fingerprint: string
   category: RetroCategory
@@ -159,21 +167,36 @@ export const moreSevere = (a: RetroSeverity, b: RetroSeverity): RetroSeverity =>
  * one. A finding is matched to an entry that isn't fixed — a fix that didn't
  * hold is a new finding — first by the entry the session named (`named`:
  * the one its `matches` resolved to, by the caller's findByRef), whichever
- * codebase owns it, then by fingerprint among the entries of `owner`, the
- * codebase the report says must make the fix. A dismissed entry still matches: dismissing it means "don't
- * bring this up", and a new sighting is counted on it rather than raised
- * afresh.
+ * codebase owns it, then by fingerprint: among the entries `owner` (the
+ * codebase the report says must make the fix) owns now, then among those the
+ * operator moved away from it. For a report that named no owner (`owner` is
+ * then the reporting codebase) the caller sends `reportedHere`, whether that
+ * codebase's retros reported an entry: one they did and the operator moved is
+ * found too, whoever had owned it. A dismissed entry still matches: dismissing it means "don't bring this up", and a new sighting
+ * is counted on it rather than raised afresh.
  */
-export function matchRetroFinding<E extends Pick<RetroBacklogFinding, 'id' | 'fingerprint' | 'owner'>>(
+export function matchRetroFinding<E extends Pick<RetroBacklogFinding, 'id' | 'fingerprint' | 'owner' | 'pastOwners'>>(
   backlog: ReadonlyArray<{ entry: E; status: RetroFindingStatus }>,
-  finding: { fingerprint: string; owner: string; named?: E | null },
+  finding: { fingerprint: string; owner: string; named?: E | null; reportedHere?: (entry: E) => boolean },
 ): E | null {
   const live = backlog.filter((b) => b.status !== 'fixed')
   if (finding.named) {
     const hit = live.find((b) => b.entry.id === finding.named!.id)
     if (hit) return hit.entry
   }
-  return live.find((b) => b.entry.owner === finding.owner && b.entry.fingerprint === finding.fingerprint)?.entry ?? null
+  const same = live.map((b) => b.entry).filter((e) => e.fingerprint === finding.fingerprint)
+  return (
+    same.find((e) => e.owner === finding.owner) ??
+    same.find((e) => e.pastOwners.includes(finding.owner)) ??
+    same.find((e) => e.pastOwners.length && finding.reportedHere?.(e)) ??
+    null
+  )
+}
+
+/** Give an entry another owner, keeping the one it had in `pastOwners`. Mutates `entry`. */
+export function moveToOwner(entry: Pick<RetroBacklogFinding, 'owner' | 'pastOwners'>, owner: string): void {
+  entry.pastOwners = [...new Set([...entry.pastOwners, entry.owner])].filter((o) => o !== owner)
+  entry.owner = owner
 }
 
 /**
@@ -277,6 +300,7 @@ export function coerceRetroBacklogFinding(raw: unknown): RetroBacklogFinding | n
     key: r.key,
     repo: r.repo,
     owner: typeof r.owner === 'string' && r.owner ? r.owner : r.repo,
+    pastOwners: Array.isArray(r.pastOwners) ? [...new Set(r.pastOwners.filter((o): o is string => typeof o === 'string' && !!o))] : [],
     fingerprint: str(r.fingerprint, STORED_FINGERPRINT_CAP) || retroFingerprint({ category, title: str(r.title, 200) }),
     category,
     severity,

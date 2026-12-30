@@ -3,7 +3,9 @@
 // codebase that must make the fix.
 //
 //   ?repo=     a codebase (path, ~/… or slug): the findings it owns, whichever
-//              codebase's retros reported them — the Retros page
+//              codebase's retros reported them, and in `reportedForOthers`
+//              what its own retros reported that another codebase owns, every
+//              status — the Retros page
 //   ?project=  a project (PROJ-n or id): every codebase's findings, and
 //              `codebases`, those its retro can name as owner — what a retro
 //              session reads before it reports, and the project's Retro tab
@@ -15,7 +17,7 @@
 // A finding seen before is then sent as another sighting (`matches: RF-n`, the
 // same fingerprint) rather than a new one. Most-seen first.
 // Returns { repo, findings: [{...entry, status, projects, ticketNow}], counts },
-// and with ?project= { codebases: [{path, slug}] }; `repo` is then the project's.
+// with ?repo= { reportedForOthers }, and with ?project= { codebases: [{path, slug}] }; `repo` is then the project's.
 // ?ticket= returns { ticket, findings }.
 import { RETRO_FINDING_STATUSES, type RetroFindingStatus } from '../../../app/utils/retroBacklog'
 
@@ -33,7 +35,7 @@ export default defineEventHandler((event) => {
     return { ticket: ticket.key, findings: ticketRetroFindings(store, ticket) }
   }
   const repo = resolveRepoParam(store, q.repo)
-  if (repo) return { repo, findings: listRetroFindings(store, repo, opts), counts: retroBacklogCounts(store, repo) }
+  if (repo) return { repo, findings: listRetroFindings(store, repo, opts), counts: retroBacklogCounts(store, repo), reportedForOthers: listReportedForOthers(store, repo) }
   if (!q.project) throw createError({ statusCode: 400, statusMessage: 'missing ?repo= (or ?project= or ?ticket=)' })
   const project = findByRef(store.projects, String(q.project))
   if (!project) throw createError({ statusCode: 404, statusMessage: `project ${q.project} not found` })
