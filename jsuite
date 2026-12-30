@@ -511,7 +511,8 @@ cmd_setup() {
 #                         --repos (throwaway fixtures; none by default)
 #   JTICKET_ENGINES=off   no auto loop, review runner or share sync (--engines: on)
 #   JTICKET_URL           sessions it starts are pointed back at the sandbox
-#   HERDR_SESSION         its panes live in herdr session `jsuite-sandbox`
+#   HERDR_SESSION         its panes live in herdr session `jsuite-sandbox`,
+#                         whatever the shell it starts from has set
 #                         (start it with `herdr session attach jsuite-sandbox`;
 #                         until then dispatch is simply unavailable)
 cmd_sandbox() {
@@ -556,7 +557,8 @@ cmd_sandbox() {
   export JTICKET_ENGINES="$engines"
   export JTICKET_URL="http://localhost:$port"
   export JTICKET_SANDBOX_REPOS="$repos"
-  export HERDR_SESSION="${HERDR_SESSION:-jsuite-sandbox}"
+  # Never the inherited one: a shell in a dispatched pane has HERDR_SESSION=jticket.
+  export HERDR_SESSION=jsuite-sandbox
   unset JTICKET_SUPABASE_URL JTICKET_SUPABASE_KEY JSUITE_HERDR_LOCK
 
   bold "jTicket sandbox"
