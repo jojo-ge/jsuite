@@ -1,8 +1,9 @@
 // One connect session per project (TICK-1853). Before a cut, a chosen slot, the
 // slot gate or the Connect worktree button starts one, it asks herdr whether
 // one is out already — and then tells that one the slot instead: two sessions
-// switching slots for one branch undo each other. The one out is never closed:
-// that can cut a slot switch half way.
+// switching slots for one branch undo each other. The one out is never closed
+// for a new one: that can cut a slot switch half way. Its pane closes once the
+// branch is linked and it has stopped (jobPanes.ts).
 import { connectSessionToTell, connectUpdateText } from '../../app/utils/slotGate'
 import type { Project } from './store'
 
@@ -14,6 +15,10 @@ export interface ToldConnect {
   /** Why it could not be told; '' = it was. */
   why: string
 }
+
+/** Agent → when it was last told of a slot: a link from before that is not its answer. */
+const told = new Map<string, string>()
+export const connectToldAt = (agent: string): string => told.get(agent.toLowerCase()) ?? ''
 
 /**
  * Tell the project's connect session, when herdr lists one, which slot it is
@@ -30,6 +35,7 @@ export async function tellConnectSession(project: Connecting, slotVar: string, s
   // herdr types nothing into a session with a question open.
   if (out.asking) return { agent, why: `${project.key}'s connect session (${agent}) is asking you something in its herdr pane${value ? `, and hasn't been told ${slotVar} = ${value}` : ''} — answer it there` }
   try {
+    told.set(agent.toLowerCase(), now())
     await submitPrompt(agent, connectUpdateText({
       projectKey: project.key,
       branch: project.integrationBranch.trim(),
@@ -53,16 +59,27 @@ const connecting = new Map<string, Promise<unknown>>()
  * two askers at once would each find none.
  */
 export async function connectOnce<T>(project: Connecting, slotVar: string, settled: string, start: () => Promise<T>): Promise<{ live: ToldConnect } | { live: null; started: T }> {
-  const before = connecting.get(project.key)
-  const mine = (async () => {
-    await before?.catch(() => {})
+  return inTurn(project.key, async () => {
     const live = await tellConnectSession(project, slotVar, settled)
     return live ? { live } : { live: null, started: await start() }
+  })
+}
+
+/** Run `fn` unless a connect session is being sent or told for the project; one asked for meanwhile waits for `fn`. */
+export async function unlessConnecting(projectKey: string, fn: () => Promise<void>): Promise<void> {
+  if (!connecting.has(projectKey)) await inTurn(projectKey, fn)
+}
+
+async function inTurn<T>(projectKey: string, fn: () => Promise<T>): Promise<T> {
+  const before = connecting.get(projectKey)
+  const mine = (async () => {
+    await before?.catch(() => {})
+    return fn()
   })()
-  connecting.set(project.key, mine)
+  connecting.set(projectKey, mine)
   try {
     return await mine
   } finally {
-    if (connecting.get(project.key) === mine) connecting.delete(project.key)
+    if (connecting.get(projectKey) === mine) connecting.delete(projectKey)
   }
 }

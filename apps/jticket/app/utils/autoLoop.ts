@@ -4059,7 +4059,8 @@ const LOOP_JOBS = ['merge', 'outcome report', 'slice report', ...Array.from({ le
  * Closed: in the project's tabs ('KEY', 'KEY · …'), a done ticket's pane and
  * the merge / outcome-report panes. A review's tabs ('review K', 'triage K')
  * are never this sweep's: the review watcher (server/plugins/reviewWatcher.ts)
- * is the one sweep that closes them, once the review's hand-back lands.
+ * is the one sweep that closes them, once the review's hand-back lands. A run
+ * plan builder's and a connect session's close by themselves (jobPanes.ts).
  */
 export function panesToClean(
   panes: HerdrPaneSeen[],
