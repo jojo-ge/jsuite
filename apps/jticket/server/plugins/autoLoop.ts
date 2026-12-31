@@ -35,6 +35,8 @@ export default defineNitroPlugin((nitroApp) => {
       for (const id of graphsToAdvance(loadStore())) await advanceGraphRun(id)
       // And the sessions on a contract's decisions, a run waiting or not (contractPage.ts).
       for (const id of contractsToAdvance(loadStore())) await advanceContract(id, false)
+      // Last, the panes of run plan builders and connect sessions that are done (jobPanes.ts).
+      await closeFinishedJobPanes()
     } catch (err) {
       console.error('[jticket] auto loop tick failed:', err)
     } finally {

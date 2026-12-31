@@ -869,7 +869,11 @@ take-in too, never the pause. After every
 phase-ending step `panesToClean` closes done tickets' panes and the loop's
 merge/report panes — never a working/blocked agent, an open ticket's pane, or
 an unlabelled pane. A review's tabs (`review
-K`, `triage K`) are the review watcher's to close.
+K`, `triage K`) are the review watcher's to close. The panes of a run plan
+builder and of a connect session close by themselves (`app/utils/jobPanes.ts`),
+a run on or not: 2 minutes after the session stopped, once `run-plan/built` or
+the worktree link came in — never one asking, focused or with a background
+task running.
 
 On a **PR review project** the same loop fixes the review's findings on
 `jreview/pr-<n>`, the local mirror of the PR head (hand-off kind `review:fix`:

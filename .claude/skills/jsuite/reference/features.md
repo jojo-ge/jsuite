@@ -287,7 +287,9 @@ and its open blockers; a second carryover is HITL). Loop tickets run only the ch
 needs; the full gate is a merge sweep's (a merge a later full sweep covers
 runs a light check — next bullet). Pane cleanup after each phase never
 closes a working/blocked agent, an open ticket's pane or an unlabelled pane;
-a review's tabs are the review watcher's to close.
+a review's tabs are the review watcher's to close. A run plan builder's pane
+and a connect session's close by themselves about 2 minutes after the plan is
+reported or the branch linked, a run on or not — not while the pane is focused.
 **The final review**: a build whose run is about to end with nothing left
 to do (the jButton, or a run plan past its last step, with no open AFK
 ticket) is reviewed whole first — the integration branch against its

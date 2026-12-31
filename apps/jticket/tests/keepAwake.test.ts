@@ -44,6 +44,7 @@ beforeEach(() => {
   vi.stubGlobal('advanceAutoLoop', async () => null)
   vi.stubGlobal('graphsToAdvance', () => [])
   vi.stubGlobal('contractsToAdvance', () => [])
+  vi.stubGlobal('closeFinishedJobPanes', async () => 0)
 })
 afterEach(() => {
   close?.()
