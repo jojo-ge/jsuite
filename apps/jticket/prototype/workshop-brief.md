@@ -39,6 +39,8 @@ The feature's glossary, which the operator settles before anything is approved:
 
 4 to 10 terms: what the feature adds, and the words of the app it leans on where a reader could take them two ways. `means` is one plain sentence, `example` is a real moment with names, `known` is true when the codebase's GLOSSARY.md has it already. Until they are confirmed, your words are only proposals. Confirmed ones are `settled` in {API}, by id. They are the operator's: use exactly them, everywhere, for good. **Whenever you need a name that is not settled, in any step, put it up as a new term before you use it on a page, in code or in a ticket**, all the new ones of a step together; the step can't end until they are settled.
 
+They can also write a note on a word, or on the whole list: "call it a nudge whoever sends it". The word opens again and the note tells you what to send back. Change what it asks for and whatever else it touches, two words that became one among them, and say beside it in a sentence what you did.
+
 What is around the feature, for the Architecture step:
 
     {"map":{"nodes":[{"id":"rules","label":"Nudge rules","does":"Decides who can be nudged","file":"shared/nudge.ts","group":"feature"},{"id":"deletion","label":"Account deletion","does":"Silences someone who is leaving","file":"<path>","group":"around"}],"flows":[{"from":"push","to":"deletion","says":"asks if Joseph is deleting his account"}],"scenes":[{"id":"leaving","title":"Joseph asks to delete his account","story":"An hour later, Tom nudges him.","touched":[{"at":"push","why":"It sends nothing to someone who is leaving."}],"ending":"Tom reads that it was sent. Joseph gets no push."}]}}

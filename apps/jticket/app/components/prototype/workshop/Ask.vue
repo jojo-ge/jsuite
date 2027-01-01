@@ -13,6 +13,7 @@ const { play, ready: soundOn } = useDoneSound()
 /** You are on a board: say there that something waits here. Nothing closes the board but you. */
 function ready() { if (ui.board) ui.ready = open.value[0]?.title ?? 'Claude has finished' }
 watch(() => openTerms.value.length, (n, old) => { if (n > old && ui.board && ui.board !== 'glossary') ui.ready = n > 1 ? `${n} new words to settle` : 'A new word to settle' })
+watch(() => view.value?.termNotes.filter((n) => n.says).length ?? 0, (n, old) => { if (n > old && ui.board && ui.board !== 'glossary') ui.ready = 'Claude answered your note on the glossary' })
 let settle: ReturnType<typeof setTimeout> | undefined
 watch(working, (w) => {
   clearTimeout(settle)

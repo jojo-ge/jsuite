@@ -1,6 +1,10 @@
 // PROTOTYPE — throwaway (branch prototype/contract-flow). The feature's glossary, settled by the operator before anything is approved,
 // and the map of what is around the feature, with the things that can happen next door.
-export interface WorkshopTerm { id: string; word: string; means: string; example: string; known?: boolean }
+export interface WorkshopTerm { id: string; word: string; means: string; example: string; known?: boolean;
+  /** Ids of terms this one takes the place of; and every confirmed word it had, or took over, before. */
+  replaces?: string[]; was?: string[] }
+/** What the operator wrote about a word (or, with no term, the whole list), and what Claude did with it. `done` once they confirmed after the answer. */
+export interface TermNote { id: string; term: string; on: string; text: string; at: string; says?: string; done?: boolean }
 /** As the operator confirmed it; `was` is every word it had before. */
 export interface SettledTerm { word: string; means: string; was: string[]; at: string }
 export const VERDICTS = ['free', 'taken', 'close', 'reserved'] as const
@@ -15,14 +19,14 @@ export interface WorkshopMap { nodes: MapNode[]; flows: MapFlow[]; scenes: MapSc
 const twice = (xs: string[]) => xs.filter((x, i) => xs.indexOf(x) !== i)
 export const sameWord = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
-export function termsProblems(terms: WorkshopTerm[], before: WorkshopTerm[], settled: Record<string, SettledTerm>): string[] {
+export function termsProblems(terms: WorkshopTerm[], before: WorkshopTerm[], settled: Record<string, SettledTerm>, rework = false): string[] {
   const out: string[] = []
   for (const t of terms) {
     if (!t?.id || !t.word || !t.means || !t.example) { out.push(`term ${t?.id ?? '?'}: id, word, means and example are required`); continue }
     const old = before.find((x) => x.id === t.id)
-    if (settled[t.id] && (!old || old.word !== t.word || old.means !== t.means)) out.push(`term ${t.id}: the operator settled it as "${settled[t.id]!.word}", so it can't be changed here. A new meaning is a new term`)
+    if (!rework && settled[t.id] && (!old || old.word !== t.word || old.means !== t.means)) out.push(`term ${t.id}: the operator settled it as "${settled[t.id]!.word}", so it can't be changed here. A new meaning is a new term`)
   }
-  const all = [...before.filter((x) => !terms.some((t) => t?.id === x.id)), ...terms].map((t) => (settled[t?.id]?.word ?? t?.word ?? '').trim().toLowerCase())
+  const all = [...before.filter((x) => !terms.some((t) => t?.id === x.id)), ...terms].map((t) => ((rework && terms.includes(t) ? undefined : settled[t?.id]?.word) ?? t?.word ?? '').trim().toLowerCase())
   for (const w of new Set(twice(all))) if (w) out.push(`two terms are called "${w}"`)
   return out
 }

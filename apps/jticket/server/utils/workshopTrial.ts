@@ -7,7 +7,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { appDataFile, suiteRoot } from '@jsuite/data'
 import { MIN_VERSIONS, WORKSHOP_STEPS, type WorkshopBoard, type WorkshopChange, type WorkshopItem, type WorkshopMessage, type WorkshopNote, type WorkshopStep, type WorkshopView } from '../../app/utils/workshopTypes'
-import { VERDICTS, mapProblems, sameWord, termsProblems, type SettledTerm, type TermCheck, type Verdict, type WorkshopTerm } from '../../app/utils/workshopTerms'
+import { VERDICTS, mapProblems, sameWord, termsProblems, type SettledTerm, type TermCheck, type TermNote, type Verdict, type WorkshopTerm } from '../../app/utils/workshopTerms'
 import { wordsProblems, type WorkshopWords } from '../../app/utils/workshopWords'
 import { bridgeAgents } from './herdrBridge'
 import { createJobTab, ensureHerdrWorkspace, herdrJson, startClaudeIn, submitPrompt, withHerdrLock } from './herdr'
@@ -46,10 +46,21 @@ interface State {
   started?: boolean
   settled?: Record<string, SettledTerm>
   checks?: Record<string, TermCheck>
+  termNotes?: TermNote[]
   /** The second session, which only looks words up. */
   checker?: { agent: string } | null
 }
 const openTerms = (s: State) => (s.board.terms ?? []).filter((t) => !s.settled?.[t.id])
+/** A word is open again; what it was called until now is kept for the confirm. */
+function unsettle(s: State, id: string, word: string, means: string) {
+  const t = s.board.terms!.find((x) => x.id === id)!
+  const old = s.settled?.[id]
+  t.was = [...new Set([...(t.was ?? []), ...(old ? [...old.was, old.word] : [])])].filter((w) => !sameWord(w, word))
+  Object.assign(t, { word, means })
+  if (old) delete s.settled![id]
+}
+/** From a note until the operator confirms after its answer, Claude may change settled words. */
+const reworking = (s: State) => (s.termNotes ?? []).some((n) => !n.done)
 const wordsOf = (s: State): WorkshopWords | null => s.board.words ?? null
 const FILE = () => appDataFile('workshop', 'trial.json')
 let starting = false
@@ -241,12 +252,30 @@ export async function glossaryWorkshop(terms: unknown) {
     if (clash) throw fail(400, `Two things are called "${clash.word}".`)
     s.settled = { ...s.settled, ...Object.fromEntries(now.map((n) => {
       const last = n.before?.word ?? n.old.word
-      return [n.old.id, { word: n.word, means: n.means, was: [...new Set([...(n.before?.was ?? []), ...(sameWord(last, n.word) ? [] : [last])])], at: new Date().toISOString() }]
+      return [n.old.id, { word: n.word, means: n.means, was: [...new Set([...(n.old.was ?? []), ...(n.before?.was ?? []), ...(sameWord(last, n.word) ? [] : [last])])], at: new Date().toISOString() }]
     })) }
+    for (const n of s.termNotes ?? []) if (n.says) n.done = true
     const line = (n: (typeof now)[number], k: number) => { const t = s.settled![n.old.id]!; return `(${k + 1}) ${n.old.id}: "${t.word}"${t.was.length ? `, no longer "${t.was.join('", "')}"` : ''}: ${t.means}` }
     message(s, {
       from: 'you', about: 'The glossary', text: `Confirmed ${now.length} ${now.length > 1 ? 'words' : 'word'}`, notes: now.map((n) => ({ on: n.word, text: n.means })),
       toSend: `The operator confirmed these words of the glossary: ${now.map(line).join('; ')}. They hold from now on, everywhere: screens, copy, code names, the contract, tests, the map and the tickets, and no other word is used for the same thing. Write them into the codebase's GLOSSARY.md. Where this feature, or anything you have put on the page, still says an old word, change it. Uses OUTSIDE this feature you leave as they are now and keep a list of: each becomes work in the build plan. Commit, then go on with what you were doing.`,
+    })
+  })
+  void deliver()
+}
+
+/** The operator says something about a word, or the whole list. The word opens again, and Claude reworks the list to fit. */
+export async function noteWorkshop(b: { term?: string; text?: string; word?: string; means?: string }) {
+  const text = String(b.text ?? '').trim().slice(0, 2000)
+  await change((s) => {
+    const t = s.board.terms?.find((x) => x.id === b.term)
+    if (!text || (b.term && !t)) throw fail(400, 'Write the note first.')
+    if (t) unsettle(s, t.id, String(b.word ?? '').trim().slice(0, 60) || s.settled?.[t.id]?.word || t.word, String(b.means ?? '').trim().slice(0, 400) || s.settled?.[t.id]?.means || t.means)
+    const id = `n${(s.termNotes?.length ?? 0) + 1}`
+    s.termNotes = [...(s.termNotes ?? []), { id, term: t?.id ?? '', on: t?.word ?? 'The whole list', text, at: new Date().toISOString() }]
+    message(s, {
+      from: 'you', about: t ? `The word ${t.word}` : 'The glossary', text,
+      toSend: `The operator wrote note ${id} on the glossary, about ${t ? `${t.id}, "${t.word}" (${t.means})` : 'the whole list'}: "${text}". ${t ? 'That word is open again. ' : ''}Do this before anything else: rework the glossary to fit, in one PUT to ${API}/board. "terms": every term this changes, whole, with the id it has; until they confirm again you may change settled ones too. Where one word now covers another, give the one that stays "replaces":["<id of the other>"] and name the other in "drop". Always "noted":[{"note":"${id}","says":"<one or two short plain sentences: what you changed, or why nothing>"}]. They read it beside the word and confirm again. Until then change no code, screen or GLOSSARY.md for it. Then go on with what you were doing.`,
     })
   })
   void deliver()
@@ -384,7 +413,7 @@ function pageProblem(screen: string): string {
 }
 
 /** Items, screens and files are added or replaced by id; `drop` takes ids away. Nothing is stored when something is wrong. */
-export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[]; reopen?: string[] }) {
+export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[]; reopen?: string[]; noted?: Array<{ note: string; says: string }> }) {
   const problems: string[] = []
   const before = await load()
   const list = <T>(x: unknown, name: string): T[] => { if (x === undefined) return []; if (Array.isArray(x)) return x; problems.push(`${name} must be a list`); return [] }
@@ -424,8 +453,13 @@ export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[]; re
   for (const x of screens) { if (!x?.id || !x.label) problems.push('a screen needs id (its page) and label'); else wanted.set(x.id, `screen ${x.label}`) }
   for (const f of files) { if (!f?.path || !f.layer || !f.why) problems.push('a file needs path, layer and why'); else has(f.path, undefined, 'files') }
   if (b.words) problems.push(...wordsProblems(b.words))
-  problems.push(...termsProblems(terms, before.board.terms ?? [], before.settled ?? {}))
-  const held = (b.drop ?? []).filter((id) => before.settled?.[id])
+  const rework = reworking(before)
+  const noted = Array.isArray(b.noted) ? b.noted : []
+  problems.push(...termsProblems(terms, (before.board.terms ?? []).filter((t) => !b.drop?.includes(t.id)), before.settled ?? {}, rework))
+  for (const t of terms) for (const id of t?.replaces ?? []) if (!b.drop?.includes(id) || !before.board.terms?.some((x) => x.id === id)) problems.push(`term ${t.id}: replaces "${id}" must be another term, named in drop too`)
+  for (const n of noted) if (!n?.says?.trim() || !before.termNotes?.some((x) => x.id === n.note)) problems.push(`noted "${n?.note}": note must be the id of a note the operator wrote, with says`)
+  if (terms.length) for (const n of before.termNotes ?? []) if (!n.says && !noted.some((x) => x?.note === n.id)) problems.push(`the operator's note ${n.id} on ${n.on} has no answer yet ("${n.text}"): add "noted":[{"note":"${n.id}","says":"…"}]`)
+  const held = (b.drop ?? []).filter((id) => before.settled?.[id] && !(rework && terms.some((t) => t?.replaces?.includes(id))))
   if (held.length) problems.push(`the operator settled ${held.join(', ')}: a settled word can't be dropped`)
   if (b.map) problems.push(...mapProblems(b.map))
   for (const n of b.map?.nodes ?? []) if (n.file) has(n.file, undefined, `map, node ${n.id}`)
@@ -456,6 +490,16 @@ export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[]; re
     if (b.plan) s.board.plan = b.plan
     if (b.words) s.board.words = b.words
     if (b.map) s.board.map = b.map
+    for (const t of terms) {
+      const old = s.board.terms?.find((x) => x.id === t.id)
+      const taken = (t.replaces ?? []).flatMap((id) => { const x = s.board.terms?.find((y) => y.id === id); const was = s.settled?.[id]; return [...(x?.was ?? []), ...(was ? [...was.was, was.word] : [])] })
+      const now = s.settled?.[t.id]
+      if (now && now.word === t.word && now.means === t.means && !taken.length) { t.was = old?.was; continue }
+      if (old) { unsettle(s, t.id, t.word, t.means); t.was = old.was }
+      t.was = [...new Set([...(t.was ?? []), ...taken])].filter((w) => !sameWord(w, t.word))
+    }
+    for (const id of b.drop ?? []) { delete s.settled?.[id]; delete s.checks?.[id] }
+    for (const n of noted) Object.assign(s.termNotes!.find((x) => x.id === n.note)!, { says: n.says.trim().slice(0, 600) })
     s.board.terms = put(s.board.terms ?? [], terms, (x) => x.id)
     return { ok: true, open: s.board.items.filter((i) => !s.answers[i.id]).map((i) => i.id) }
   })
@@ -466,7 +510,7 @@ export async function workshopView(): Promise<WorkshopView> {
   const s = await load()
   if (s.messages.some((m) => m.toSend)) void deliver()
   const [session, checks, list, files, up] = await Promise.all([sessionOf(s), checksOf(s), changes(s.base), touched(s.base), fetch(`${APP}/favicon.svg`, { method: 'HEAD', signal: AbortSignal.timeout(2500) }).then((r) => r.ok, () => false)])
-  return { item: s.item, repo: REPO, app: APP, appUp: up, step: s.step, done: s.done, board: s.board, answers: s.answers, messages: s.messages.map(({ sent: _, ...m }) => m), session, changes: list, touched: files, problem: s.problem, words: wordsOf(s), yourWords: s.words ?? {}, trial: s.trial ?? s.base, started: s.started ?? !!Object.keys(s.answers).length, settled: s.settled ?? {}, checks }
+  return { item: s.item, repo: REPO, app: APP, appUp: up, step: s.step, done: s.done, board: s.board, answers: s.answers, messages: s.messages.map(({ sent: _, ...m }) => m), session, changes: list, touched: files, problem: s.problem, words: wordsOf(s), yourWords: s.words ?? {}, trial: s.trial ?? s.base, started: s.started ?? !!Object.keys(s.answers).length, settled: s.settled ?? {}, checks, termNotes: s.termNotes ?? [] }
 }
 
 export function workshopBrief(s: WorkshopView): string {

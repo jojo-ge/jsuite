@@ -1,5 +1,5 @@
 // PROTOTYPE — throwaway (branch prototype/contract-flow). What the connected workshop's page, server and Claude session share.
-import type { SettledTerm, TermCheck, WorkshopMap, WorkshopTerm } from './workshopTerms'
+import type { SettledTerm, TermCheck, TermNote, WorkshopMap, WorkshopTerm } from './workshopTerms'
 import type { WorkshopWords } from './workshopWords'
 
 export const WORKSHOP_STEPS = [
@@ -88,4 +88,5 @@ export interface WorkshopView {
   started: boolean
   settled: Record<string, SettledTerm>
   checks: Record<string, TermCheck>
+  termNotes: TermNote[]
 }
