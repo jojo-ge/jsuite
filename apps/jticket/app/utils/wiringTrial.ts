@@ -21,6 +21,8 @@ export const CLAUDES: Wire[] = [
   ...(['access', 'lock', 'facts', 'rules', 'bell', 'push', 'email'] as const).map((to) => ({ from: 'service' as const, to })),
 ]
 
+/** What you start from: the way in is wired, and nothing happens after it yet. */
+export const STARTED = CLAUDES.slice(0, 2)
 export const STORIES = [
   { id: 'plain', title: 'Tom nudges Joseph', senders: ['Tom'], to: 'Joseph' },
   { id: 'posted', title: 'Tom nudges Maya, who posted today', senders: ['Tom'], to: 'Maya' },

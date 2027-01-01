@@ -20,7 +20,7 @@ function play() {
 }
 export function useDoneSound() {
   const on = ['pointerdown', 'keydown'] as const
-  onMounted(() => on.forEach((e) => window.addEventListener(e, unlock)))
-  onUnmounted(() => on.forEach((e) => window.removeEventListener(e, unlock)))
+  onMounted(() => on.forEach((e) => window.addEventListener(e, unlock, true)))
+  onUnmounted(() => on.forEach((e) => window.removeEventListener(e, unlock, true)))
   return { play, ready }
 }

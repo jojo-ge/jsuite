@@ -55,6 +55,7 @@ const make = (kind: 'version' | 'change') => go({ item: item.value!.id, make: ki
 const feedback = computed(() => !!text.value.trim() || notes.value.length > 0)
 /** Claude is at work and nothing here waits for you: the whole panel says so. A note you are writing keeps the panel. */
 const loading = computed(() => busy.value && !open.value.length && !feedback.value && !ui.pick && !ui.chosen)
+watchEffect(() => { ui.waiting = loading.value })
 const claudeSaid = computed(() => view.value?.messages.findLast((m) => m.from === 'claude')?.text ?? '')
 function say() {
   if (!feedback.value) return
@@ -74,6 +75,7 @@ const status = computed(() => {
     <UIcon name="i-lucide-loader-circle" class="size-12 animate-spin text-muted" />
     <h2 class="text-2xl font-semibold text-highlighted 2xl:text-3xl" role="status">{{ status === 'Claude is ready' ? 'Claude is working' : status }}</h2>
     <p v-if="claudeSaid" class="max-w-prose whitespace-pre-line text-base text-muted">{{ claudeSaid }}</p>
+    <UButton v-if="view?.step !== 'grill'" size="lg" color="neutral" variant="outline" icon="i-lucide-waypoints" label="Wire how it runs" @click="ui.wire = true" />
     <p class="text-sm text-muted">{{ soundOn ? 'You will hear a sound when it is done.' : 'Click anywhere on this page to hear a sound when it is done.' }}</p>
     <p v-if="ui.error || view?.problem || ui.lost" class="text-sm text-error" role="alert">{{ ui.lost ? 'The prototype’s server is not answering.' : ui.error || view?.problem }}</p>
   </section>
