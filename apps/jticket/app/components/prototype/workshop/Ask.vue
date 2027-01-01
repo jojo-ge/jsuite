@@ -6,7 +6,17 @@ const text = ref('')
 const all = ref(false)
 const answer = computed(() => (item.value ? view.value?.answers[item.value.id] : undefined))
 const session = computed(() => view.value?.session ?? null)
-const busy = computed(() => ['working', 'starting'].includes(session.value?.status ?? '') || !!session.value?.waiting)
+const working = computed(() => ['working', 'starting'].includes(session.value?.status ?? '') || !!session.value?.waiting)
+/** Done only once it has stayed done for two seconds: between two messages it looks idle for a moment. */
+const busy = ref(working.value)
+const { play, ready: soundOn } = useDoneSound()
+let settle: ReturnType<typeof setTimeout> | undefined
+watch(working, (w) => {
+  clearTimeout(settle)
+  if (w) busy.value = true
+  else if (busy.value) settle = setTimeout(() => { busy.value = false; play() }, 2000)
+})
+onUnmounted(() => clearTimeout(settle))
 const next = computed(() => WORKSHOP_STEPS[WORKSHOP_STEPS.findIndex((s) => s.id === view.value?.step) + 1])
 const said = computed(() => { const m = view.value?.messages ?? []; return all.value ? m : m.slice(-2) })
 const log = ref<HTMLElement | null>(null)
@@ -38,6 +48,9 @@ async function pick(id: string) {
 const look = (id: string) => { ui.version = id; ui.page = '' }
 const make = (kind: 'version' | 'change') => go({ item: item.value!.id, make: kind, from: option.value!.id })
 const feedback = computed(() => !!text.value.trim() || notes.value.length > 0)
+/** Claude is at work and nothing here waits for you: the whole panel says so. A note you are writing keeps the panel. */
+const loading = computed(() => busy.value && !open.value.length && !feedback.value && !ui.pick)
+const claudeSaid = computed(() => view.value?.messages.findLast((m) => m.from === 'claude')?.text ?? '')
 function say() {
   if (!feedback.value) return
   if (isDesign.value) return make('version')
@@ -52,7 +65,14 @@ const status = computed(() => {
 </script>
 
 <template>
-  <section class="flex min-h-0 min-w-0 flex-col">
+  <section v-if="loading" class="flex min-h-0 min-w-0 flex-col items-center justify-center gap-5 bg-elevated/40 p-10 text-center">
+    <UIcon name="i-lucide-loader-circle" class="size-12 animate-spin text-muted" />
+    <h2 class="text-2xl font-semibold text-highlighted 2xl:text-3xl" role="status">{{ status === 'Claude is ready' ? 'Claude is working' : status }}</h2>
+    <p v-if="claudeSaid" class="max-w-prose whitespace-pre-line text-base text-muted">{{ claudeSaid }}</p>
+    <p class="text-sm text-muted">{{ soundOn ? 'You will hear a sound when it is done.' : 'Click anywhere on this page to hear a sound when it is done.' }}</p>
+    <p v-if="ui.error || view?.problem || ui.lost" class="text-sm text-error" role="alert">{{ ui.lost ? 'The prototype’s server is not answering.' : ui.error || view?.problem }}</p>
+  </section>
+  <section v-else class="flex min-h-0 min-w-0 flex-col">
     <div class="min-h-0 flex-1 overflow-y-auto p-6 2xl:p-10">
       <template v-if="item">
         <h2 class="max-w-3xl text-2xl font-semibold leading-tight text-highlighted 2xl:text-3xl">{{ item.title }}</h2>
@@ -85,7 +105,6 @@ const status = computed(() => {
       </div>
       <p v-else class="text-base text-muted">{{ busy ? 'Claude is preparing this step. Its first question appears here.' : 'Nothing to settle here right now.' }}</p>
       <UButton v-if="waiting" class="mt-8" size="lg" trailing-icon="i-lucide-arrow-right" :label="`Next: ${waiting.title}`" @click="goTo(waiting)" />
-      <p v-else-if="item && !open.length && busy" class="mt-8 flex items-center gap-2 text-base text-muted"><UIcon name="i-lucide-loader-circle" class="size-4 shrink-0 animate-spin" />Claude is working on what comes next. It opens here by itself.</p>
       <div v-if="item && !open.length && !busy && next" class="mt-8"><UButton size="lg" trailing-icon="i-lucide-arrow-right" :label="`Go on to ${next.label}`" @click="step(next.id)" /></div>
     </div>
 

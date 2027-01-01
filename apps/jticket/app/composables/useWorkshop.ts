@@ -5,7 +5,8 @@ const API = '/api/prototype/workshop'
 const view = shallowRef<WorkshopView | null>(null)
 const ui = reactive({ itemId: '', trying: '', version: '', state: '', page: '', file: '', reveal: '', pick: false, notes: [] as WorkshopNote[], error: '', lost: false, busy: false })
 let users = 0
-let timer: ReturnType<typeof setTimeout> | undefined
+let clock: Worker | undefined
+let reading = false
 let last = ''
 
 async function refresh() {
@@ -16,7 +17,15 @@ async function refresh() {
     ui.lost = false
   } catch { ui.lost = true }
 }
-async function loop() { await refresh(); if (users) timer = setTimeout(loop, 1000) }
+async function tick() { if (reading) return; reading = true; await refresh(); reading = false }
+/** A worker keeps the time: a browser slows a hidden tab's own timers to one a minute, and the sound would come late. */
+function start() {
+  const url = URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 1000)'], { type: 'text/javascript' }))
+  clock = new Worker(url)
+  URL.revokeObjectURL(url)
+  clock.onmessage = () => void tick()
+  void tick()
+}
 
 const items = computed(() => view.value?.board.items.filter((i) => i.step === view.value!.step) ?? [])
 const open = computed(() => items.value.filter((i) => !view.value!.answers[i.id]))
@@ -48,8 +57,8 @@ function goTo(i: WorkshopItem | undefined) {
 }
 
 export function useWorkshop() {
-  onMounted(() => { if (!users++) void loop() })
-  onUnmounted(() => { if (!--users) clearTimeout(timer) })
+  onMounted(() => { if (!users++) start() })
+  onUnmounted(() => { if (!--users) clock?.terminate() })
   return {
     view, ui, items, open, item, option, isDesign, screen, call, openFile, goTo, refresh,
     send: (b: { text?: string; item?: string; option?: string; notes?: WorkshopNote[]; make?: 'version' | 'change'; from?: string; file?: string; line?: number }) => call('send', b),
