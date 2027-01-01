@@ -22,6 +22,7 @@ const boards = computed(() => {
   const has: Record<Board, boolean> = { glossary: !!v.board.terms?.length, copy: !!v.words, wiring: true, around: !!v.board.map }
   return BOARDS.filter((b) => has[b.id])
 })
+const waiting = computed(() => (view.value?.messages.filter((m) => m.state === 'queued' && m.from === 'you').length ?? 0) + ui.notes.length)
 function close() { ui.board = ''; ui.ready = '' }
 const toggle = (id: Board) => { if (ui.board === id) close(); else ui.board = id }
 const reached = (id: string) => WORKSHOP_STEPS.findIndex((s) => s.id === id) <= Math.max(WORKSHOP_STEPS.findIndex((s) => s.id === view.value?.step), view.value?.done.length ?? 0)
@@ -34,6 +35,7 @@ const reached = (id: string) => WORKSHOP_STEPS.findIndex((s) => s.id === id) <= 
         <b class="mr-3 shrink-0 px-2 font-semibold first-letter:uppercase">{{ view.item.title }}</b>
         <button v-for="s in WORKSHOP_STEPS" :key="s.id" class="flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 disabled:opacity-50" :class="s.id === view.step ? 'bg-primary text-inverted' : 'text-muted enabled:hover:bg-elevated'" :disabled="s.id === view.step || !reached(s.id) || !view.session || ui.busy" @click="step(s.id)"><UIcon :name="view.done.includes(s.id) ? 'i-lucide-check' : s.icon" class="size-4" />{{ s.label }}</button>
         <span class="ml-auto flex shrink-0 gap-1"><UButton v-for="b in boards" :key="b.id" size="sm" color="neutral" :variant="ui.board === b.id ? 'solid' : 'ghost'" :icon="b.icon" :label="b.label" :aria-pressed="ui.board === b.id" @click="toggle(b.id)" /></span>
+        <UButton class="shrink-0" size="sm" color="neutral" :variant="ui.queue ? 'solid' : waiting ? 'outline' : 'ghost'" icon="i-lucide-list" :label="waiting ? `Queue (${waiting})` : 'Queue'" :aria-pressed="ui.queue" @click="ui.queue = !ui.queue || !!ui.editing" />
         <span class="shrink-0 px-2 text-xs text-muted">Trial on a copy of the code</span>
       </header>
       <component :is="BOARDS.find((b) => b.id === ui.board)!.is" v-if="ui.board" class="min-h-0 flex-1">
@@ -46,6 +48,7 @@ const reached = (id: string) => WORKSHOP_STEPS.findIndex((s) => s.id === id) <= 
         <UButton size="lg" label="Back to the workshop" trailing-icon="i-lucide-arrow-right" @click="close" />
         <UButton color="neutral" variant="ghost" icon="i-lucide-x" aria-label="Hide this" @click="ui.ready = ''" />
       </div>
+      <PrototypeWorkshopQueue v-if="ui.queue" class="fixed bottom-0 right-0 top-[45px] z-40 w-[440px] max-w-full 2xl:w-[600px]" />
       <div v-show="!ui.board" class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_370px_minmax(0,1.1fr)] 2xl:grid-cols-[minmax(0,1fr)_600px_minmax(0,1.35fr)]">
         <PrototypeWorkshopAsk />
         <PrototypeWorkshopPlan v-if="planned" />

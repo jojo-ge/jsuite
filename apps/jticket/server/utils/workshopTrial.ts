@@ -6,7 +6,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { appDataFile, suiteRoot } from '@jsuite/data'
-import { MIN_VERSIONS, WORKSHOP_STEPS, type WorkshopBoard, type WorkshopChange, type WorkshopItem, type WorkshopMessage, type WorkshopNote, type WorkshopStep, type WorkshopView } from '../../app/utils/workshopTypes'
+import { MIN_VERSIONS, WORKSHOP_STEPS, type WorkshopBoard, type WorkshopChange, type WorkshopItem, type WorkshopMessage, type WorkshopNote, type WorkshopPart, type WorkshopStep, type WorkshopView } from '../../app/utils/workshopTypes'
 import { VERDICTS, mapProblems, sameWord, termsProblems, type SettledTerm, type TermCheck, type TermNote, type Verdict, type WorkshopTerm } from '../../app/utils/workshopTerms'
 import { wordsProblems, type WorkshopWords } from '../../app/utils/workshopWords'
 import { bridgeAgents } from './herdrBridge'
@@ -48,6 +48,8 @@ interface State {
   checks?: Record<string, TermCheck>
   termNotes?: TermNote[]
   copyNotes?: TermNote[]
+  /** The queue stands still while the operator edits something in it; the page says so again every few seconds. */
+  hold?: { id: string; until: number } | null
   /** The second session, which only looks words up. */
   checker?: { agent: string } | null
 }
@@ -175,6 +177,9 @@ export async function startWorkshop() {
 }
 
 let delivering = false
+const heldOf = (s: State) => (s.hold && s.hold.until > Date.now() ? s.hold.id : '')
+/** The message as Claude gets it, with the words as they are now. */
+const spoken = (m: Stored) => (m.toSend ?? '').replace(/\{\{(\d+)(?:\|([^}]*))?\}\}/g, (_, k, before) => { const t = m.parts?.[+k]?.text; return t ? `${before ?? ''}${t}` : '' })
 /** Quiet: idle for this long. Between two things it does, Claude looks idle for a moment. */
 const QUIET_MS = 3000
 /** The queue. What the operator sends waits until Claude is quiet, then goes over as one message; once Claude has worked on it and is
@@ -184,6 +189,7 @@ async function deliver() {
   delivering = true
   let quiet = 0
   let worked = false
+  let taken: string[] = []
   try {
     for (;;) {
       const s = await load()
@@ -198,21 +204,30 @@ async function deliver() {
         await change((x) => { for (const m of x.messages) if (m.state === 'applying') m.state = 'done' })
         continue
       }
-      if (!going.length && still >= QUIET_MS) {
-        const ids = queued.map((m) => m.id)
-        const words = queued[0]!.toSend!.replace(/\s+/g, ' ')
+      if (!going.length && still >= QUIET_MS && !heldOf(s)) {
+        // Taken out of the queue first, so that nothing can be edited while it is typed.
+        const ids = await change((x) => {
+          if (heldOf(x)) return []
+          const next = x.messages.filter((m) => m.toSend)
+          for (const m of next) Object.assign(m, { sent: spoken(m), toSend: '', state: 'applying', batch: next[0]!.id })
+          return next.map((m) => m.id)
+        })
+        if (!ids.length) continue
+        taken = ids
+        const words = (await workshopMessage(ids[0]!)).replace(/\s+/g, ' ')
         const read = `curl -s '${API}/message?id=${ids.join(',')}'`
         await submitPrompt(session.agent, ids.length > 1
           ? `The operator sent ${ids.length} changes while you worked. Read all of them first: ${read}. Then do them together in this turn; where two clash, the later one wins. End your turn only when every one is done: the page then tells the operator so.`
           : words.length < 600 ? words : `${words.slice(0, 200)}… This message is cut: read all of it with ${read}`)
-        await change((x) => { for (const m of x.messages) if (ids.includes(m.id)) Object.assign(m, { sent: m.toSend, toSend: '', state: 'applying', batch: ids[0] }); x.problem = '' })
+        taken = []
+        await change((x) => { x.problem = '' })
         worked = false
         quiet = 0
       }
       await new Promise((r) => setTimeout(r, 1000))
     }
   } catch (e) {
-    await change((x) => { x.problem = `Your changes have not reached Claude yet: ${errText(e)}` })
+    await change((x) => { for (const m of x.messages) if (taken.includes(m.id)) Object.assign(m, { toSend: m.sent, state: undefined, parts: undefined }); x.problem = `Your changes have not reached Claude yet: ${errText(e)}` })
   } finally { delivering = false }
 }
 const stateOf = (m: Stored | undefined) => (m?.toSend ? 'queued' as const : m?.state === 'applying' ? 'applying' as const : 'done' as const)
@@ -221,7 +236,7 @@ const noteView = (s: State, n: TermNote): TermNote => { const state = stateOf(s.
 
 export async function workshopMessage(id: string) {
   const ids = id.split(',')
-  const found = (await load()).messages.filter((x) => ids.includes(x.id)).map((m) => m.toSend || m.sent || '')
+  const found = (await load()).messages.filter((x) => ids.includes(x.id)).map((m) => spoken(m) || m.sent || '')
   if (!found.length) throw fail(404, 'no such message')
   return found.length === 1 ? found[0]! : found.map((t, k) => `## ${k + 1} of ${found.length}\n\n${t}`).join('\n\n')
 }
@@ -247,22 +262,32 @@ export async function sendWorkshop(b: { text?: string; item?: string; option?: s
     if (b.option && !option) throw fail(400, 'no such answer')
     if (option && item!.step === 'design' && openTerms(s).length) throw fail(409, 'Confirm the glossary before you approve a design.')
     if (!text && !option && !notes.length && b.make !== 'version') throw fail(400, 'nothing to send')
-    const listed = notes.length ? ` Their notes: ${notes.map((n, k) => `(${k + 1}) on ${where(n)}: "${n.text.trim()}"`).join('; ')}.` : ''
+    const about = item?.title ?? ''
+    const stepName = WORKSHOP_STEPS.find((x) => x.id === (item?.step ?? s.step))!.label
+    const pageOf = (n: WorkshopNote) => s.board.screens.find((x) => x.id.split('?')[0] === n.element.screen.split('?')[0])?.label ?? about
+    const own: WorkshopPart = { where: stepName, thing: about, text, optional: !!option || b.make === 'version' || notes.length > 0, ...(item && option && { sync: `answer:${item.id}` }) }
+    const parts: WorkshopPart[] = [own, ...notes.map((n, k) => ({ where: [stepName, pageOf(n), n.version && `Version ${n.version.toUpperCase()}`].filter(Boolean).join(' · '), thing: name(n.element), text: n.text.trim(), note: k }))]
+    const listed = notes.length ? ` Their notes: ${notes.map((n, k) => `(${k + 1}) on ${where(n)}: "{{${k + 1}}}"`).join('; ')}.` : ''
     const shown = notes.map((n) => ({ on: `${n.version ? `${n.version.toUpperCase()}, ` : ''}${name(n.element)}`, text: n.text.trim() }))
-    const said = text ? ` They say: ${text}` : ''
+    const said = '{{0| They say: }}'
+    const put = (lead: string, toSend: string, more: Partial<Stored> = {}) => message(s, { from: 'you', about: about || undefined, notes: shown, lead, parts, loose: true, text: [lead, text].filter(Boolean).join('. '), toSend, ...more })
     if (item && option) {
       const old = s.answers[item.id]
       s.answers[item.id] = { option: option.id, label: option.label, text, at: new Date().toISOString() }
       const verb = item.step === 'design' ? 'approved' : old ? `changed their answer (it was "${old.label}") on` : 'answered'
-      message(s, { from: 'you', about: item.title, notes: shown, text: [item.step === 'design' ? `Approved ${option.label}` : option.label, text].filter(Boolean).join('. '), toSend: `The operator ${verb} item ${item.id}, "${item.title}": ${option.id}, "${option.label}".${said}${listed}${option.edit ? ` This answer's edit is not applied yet.` : ''}` })
+      put(item.step === 'design' ? `Approved ${option.label}` : option.label, `The operator ${verb} item ${item.id}, "${item.title}": ${option.id}, "${option.label}".${said}${listed}${option.edit ? ` This answer's edit is not applied yet.` : ''}`, { undo: { item: item.id, was: old ?? null } })
     } else if (item && b.make) {
       const from = item.options.find((o) => o.id === b.from)
+      const was = s.answers[item.id] ?? null
       if (b.make === 'version') delete s.answers[item.id]
-      message(s, { from: 'you', about: item.title, notes: shown, text: [b.make === 'version' ? 'Make another version' : `Change ${from?.label ?? 'this version'}`, text].filter(Boolean).join('. '), toSend: `${b.make === 'version' ? `The operator wants ANOTHER VERSION of design ${item.id}, "${item.title}", looking at version ${from?.id}: add it as a new option and keep the others.` : `The operator wants version ${from?.id} of design ${item.id}, "${item.title}", CHANGED in place.`}${said}${listed}` })
+      put(b.make === 'version' ? 'Make another version' : `Change ${from?.label ?? 'this version'}`, `${b.make === 'version' ? `The operator wants ANOTHER VERSION of design ${item.id}, "${item.title}", looking at version ${from?.id}: add it as a new option and keep the others.` : `The operator wants version ${from?.id} of design ${item.id}, "${item.title}", CHANGED in place.`}${said}${listed}`, b.make === 'version' ? { undo: { item: item.id, was } } : {})
     } else if (b.file && b.line) {
-      message(s, { from: 'you', about: `${b.file.split('/').pop()} line ${b.line}`, text, toSend: `About ${b.file} line ${b.line}, the operator says: ${text}` })
+      let code = ''
+      try { code = read(b.file).split('\n')[b.line - 1]?.trim() ?? '' } catch { /* gone since */ }
+      Object.assign(own, { where: `Code · ${b.file}, line ${b.line}`, thing: code })
+      put('', `About ${b.file} line ${b.line}, the operator says: {{0}}`, { about: `${b.file.split('/').pop()} line ${b.line}` })
     } else {
-      message(s, { from: 'you', about: item?.title, notes: shown, text, toSend: `${item ? `With item ${item.id}, "${item.title}", open and not settled by this, the operator writes.` : 'The operator writes.'}${said}${listed}` })
+      put('', `${item ? `With item ${item.id}, "${item.title}", open and not settled by this, the operator writes.` : 'The operator writes.'}${said}${listed}`)
     }
   })
   void deliver()
@@ -283,9 +308,10 @@ export async function glossaryWorkshop(terms: unknown) {
       return [n.old.id, { word: n.word, means: n.means, was: [...new Set([...(n.old.was ?? []), ...(n.before?.was ?? []), ...(sameWord(last, n.word) ? [] : [last])])], at: new Date().toISOString() }]
     })) }
     for (const n of s.termNotes ?? []) if (noteView(s, n).state === 'done') n.done = true
-    const line = (n: (typeof now)[number], k: number) => { const t = s.settled![n.old.id]!; return `(${k + 1}) ${n.old.id}: "${t.word}"${t.was.length ? `, no longer "${t.was.join('", "')}"` : ''}: ${t.means}` }
+    const line = (n: (typeof now)[number], k: number) => { const t = s.settled![n.old.id]!; return `(${k + 1}) ${n.old.id}: "${t.word}"${t.was.length ? `, no longer "${t.was.join('", "')}"` : ''}: {{${k}}}` }
     message(s, {
       from: 'you', about: 'The glossary', text: `Confirmed ${now.length} ${now.length > 1 ? 'words' : 'word'}`, notes: now.map((n) => ({ on: n.word, text: n.means })),
+      parts: now.map((n, k) => ({ where: 'Glossary', thing: n.word, text: n.means, sync: `term:${n.old.id}`, note: k })),
       toSend: `The operator confirmed these words of the glossary: ${now.map(line).join('; ')}. They hold from now on, everywhere: screens, copy, code names, the contract, tests, the map and the tickets, and no other word is used for the same thing. Write them into the codebase's GLOSSARY.md. Where this feature, or anything you have put on the page, still says an old word, change it. Uses OUTSIDE this feature you leave as they are now and keep a list of: each becomes work in the build plan. Commit, and put up the copy if this is the design step and it is not up yet.`,
     })
   })
@@ -302,8 +328,8 @@ export async function noteWorkshop(b: { term?: string; text?: string; word?: str
     const id = `n${(s.termNotes?.length ?? 0) + 1}`
     s.termNotes = [...(s.termNotes ?? []), { id, term: t?.id ?? '', on: t?.word ?? 'The whole list', text, at: new Date().toISOString() }]
     message(s, {
-      from: 'you', about: t ? `The word ${t.word}` : 'The glossary', text,
-      toSend: `The operator wrote note ${id} on the glossary, about ${t ? `${t.id}, "${t.word}" (${t.means})` : 'the whole list'}: "${text}". ${t ? 'That word is open again. ' : ''}Do this before anything else: rework the glossary to fit, in one PUT to ${API}/board. "terms": every term this changes, whole, with the id it has; until they confirm again you may change settled ones too. Where one word now covers another, give the one that stays "replaces":["<id of the other>"] and name the other in "drop". Always "noted":[{"note":"${id}","says":"<one or two short plain sentences: what you changed, or why nothing>"}]. They read it beside the word and confirm again. Until then change no code, screen or GLOSSARY.md for it. `,
+      from: 'you', about: t ? `The word ${t.word}` : 'The glossary', text, loose: true, parts: [{ where: 'Glossary', thing: t ? `${t.word}: ${t.means}` : 'The whole list', text, sync: `note:${id}` }],
+      toSend: `The operator wrote note ${id} on the glossary, about ${t ? `${t.id}, "${t.word}" (${t.means})` : 'the whole list'}: "{{0}}". ${t ? 'That word is open again. ' : ''}Do this before anything else: rework the glossary to fit, in one PUT to ${API}/board. "terms": every term this changes, whole, with the id it has; until they confirm again you may change settled ones too. Where one word now covers another, give the one that stays "replaces":["<id of the other>"] and name the other in "drop". Always "noted":[{"note":"${id}","says":"<one or two short plain sentences: what you changed, or why nothing>"}]. They read it beside the word and confirm again. Until then change no code, screen or GLOSSARY.md for it. `,
     })
     s.termNotes.at(-1)!.message = s.messages.at(-1)!.id
   })
@@ -376,7 +402,7 @@ export async function raiseWorkshop(b: { scene?: string; text?: string }) {
     const x = s.board.map?.scenes.find((y) => y.id === b.scene)
     if (!x) throw fail(400, 'no such scene')
     const text = String(b.text ?? '').trim().slice(0, 2000)
-    message(s, { from: 'you', about: x.title, text: ['This looks wrong to me', text].filter(Boolean).join(': '), toSend: `On the map, in scene ${x.id}, "${x.title}", the operator thinks this ending is wrong: "${x.ending}"${text ? ` They say: ${text}` : ''} Check it against the code, and put it up as an item of step "review" with options, what happens today among them. Change no code until they answer.` })
+    message(s, { from: 'you', about: x.title, lead: 'This looks wrong to me', loose: true, parts: [{ where: `Around it · ${x.title}`, thing: x.ending, text, optional: true }], text: ['This looks wrong to me', text].filter(Boolean).join('. '), toSend: `On the map, in scene ${x.id}, "${x.title}", the operator thinks this ending is wrong: "${x.ending}"{{0| They say: }} Check it against the code, and put it up as an item of step "review" with options, what happens today among them. Change no code until they answer.` })
   })
   void deliver()
 }
@@ -395,7 +421,8 @@ export async function wordsWorkshop(lines: unknown) {
     for (const n of s.copyNotes ?? []) if (noteView(s, n).state === 'done') n.done = true
     message(s, {
       from: 'you', about: 'The copy', text: `Use my copy (${now.length})`, notes: now.map((x) => ({ on: `${x.line.place}, ${x.line.when}`, text: x.text })),
-      toSend: `The operator wrote these words themselves: ${now.map((x, k) => `(${k + 1}) ${x.line.place}, ${x.line.role} "${x.line.when}": was "${x.was}", now "${x.text}"`).join('; ')}. The parts in braces are names the code fills in. Use their words exactly as written. Where a design or the code says the old ones, change it, with its stories and specs, in every version that shows that line; a design you have not drawn yet gets them when you draw it. If one breaks a rule already settled or does not fit its place, still use it, and say so in one sentence. This approves nothing and moves no step on.`,
+      parts: now.map((x, k) => ({ where: `Copy · ${x.line.place}, ${x.line.when}`, thing: x.was, text: x.text, names: 'both', sync: `line:${x.line.id}`, note: k })),
+      toSend: `The operator wrote these words themselves: ${now.map((x, k) => `(${k + 1}) ${x.line.place}, ${x.line.role} "${x.line.when}": was "${x.was}", now "{{${k}}}"`).join('; ')}. The parts in braces are names the code fills in. Use their words exactly as written. Where a design or the code says the old ones, change it, with its stories and specs, in every version that shows that line; a design you have not drawn yet gets them when you draw it. If one breaks a rule already settled or does not fit its place, still use it, and say so in one sentence. This approves nothing and moves no step on.`,
     })
   })
   void deliver()
@@ -414,10 +441,57 @@ export async function copyNoteWorkshop(b: { line?: string; text?: string; now?: 
     const on = line ? `${place!.label}, ${line.when}` : 'All of the copy'
     s.copyNotes = [...(s.copyNotes ?? []), { id, term: line?.id ?? '', on, text, at: new Date().toISOString() }]
     message(s, {
-      from: 'you', about: on, text,
-      toSend: `The operator wrote note ${id} on the copy, about ${line ? `line ${line.id} (${on}), which reads "${s.words?.[line.id] ?? line.text}"` : 'all of it'}: "${text}". Work out first whether it is about the words only, or about what the feature does. If it changes what the feature does: change the rule, its code and its specs, and every page and design state that showed the old one; and where it goes against an earlier answer, send that item again with an option that says what they want now. Do what they said and no more: a decision it raises that only they can make goes up as an item of step "grill", which they see in any step, and until they answer you build your recommended option. If you can't tell what they mean, change nothing and ask in "says". Then one PUT to ${API}/board: "words", all of them as they should be now (a line you change here replaces the operator's own; leave the others alone); the items; an approved design that now looks different, by id, in "reopen"; and always "noted":[{"note":"${id}","says":"<one or two short plain sentences: what is different now, or your question>","answers":[{"item":"<id of the earlier item>","option":"<id of the option it has now>"}]}], with "answers" left out when no earlier answer changes. Commit, and put up the copy if this is the design step and it is not up yet.`,
+      from: 'you', about: on, text, loose: true, parts: [{ where: `Copy · ${on}`, thing: line ? (s.words?.[line.id] ?? line.text) : 'All of the copy', names: 'thing', text, sync: `note:${id}` }],
+      toSend: `The operator wrote note ${id} on the copy, about ${line ? `line ${line.id} (${on}), which reads "${s.words?.[line.id] ?? line.text}"` : 'all of it'}: "{{0}}". Work out first whether it is about the words only, or about what the feature does. If it changes what the feature does: change the rule, its code and its specs, and every page and design state that showed the old one; and where it goes against an earlier answer, send that item again with an option that says what they want now. Do what they said and no more: a decision it raises that only they can make goes up as an item of step "grill", which they see in any step, and until they answer you build your recommended option. If you can't tell what they mean, change nothing and ask in "says". Then one PUT to ${API}/board: "words", all of them as they should be now (a line you change here replaces the operator's own; leave the others alone); the items; an approved design that now looks different, by id, in "reopen"; and always "noted":[{"note":"${id}","says":"<one or two short plain sentences: what is different now, or your question>","answers":[{"item":"<id of the earlier item>","option":"<id of the option it has now>"}]}], with "answers" left out when no earlier answer changes. Commit, and put up the copy if this is the design step and it is not up yet.`,
     })
     s.copyNotes.at(-1)!.message = s.messages.at(-1)!.id
+  })
+  void deliver()
+}
+
+// ── The queue, as the operator edits it ─────────────────────────────────────
+const HOLD_MS = 30_000
+const waitingOne = (s: State, id: unknown) => { const m = s.messages.find((x) => x.id === id); if (!m?.toSend) throw fail(409, 'Claude has this already. Send a new note to change it.'); return m }
+/** Editing one holds all of them. The page repeats this while it lasts, so a closed page does not hold the queue for good. */
+export async function holdWorkshop(b: { id?: string }) {
+  await change((s) => { s.hold = b.id ? { id: waitingOne(s, b.id).id, until: Date.now() + HOLD_MS } : null })
+  void deliver()
+}
+/** New words for a waiting message, in everything that holds them. */
+export async function editWorkshop(b: { id?: string; texts?: unknown }) {
+  await change((s) => {
+    const m = waitingOne(s, b.id)
+    const texts = Array.isArray(b.texts) ? b.texts.map((t) => String(t ?? '').trim().slice(0, 4000)) : []
+    if (!m.parts || texts.length !== m.parts.length) throw fail(400, 'This one can’t be edited.')
+    if (m.parts.some((p, k) => !p.optional && !texts[k])) throw fail(400, 'This can’t be empty.')
+    const later = s.messages.slice(s.messages.indexOf(m) + 1).flatMap((x) => x.parts ?? [])
+    m.parts.forEach((p, k) => {
+      const text = texts[k]!
+      p.text = text
+      if (p.note !== undefined && m.notes?.[p.note]) m.notes[p.note]!.text = text
+      const [kind, id] = (p.sync ?? '').split(/:(.*)/) as [string, string]
+      if (!p.sync || later.some((x) => x.sync === p.sync)) return
+      if (kind === 'answer' && s.answers[id]) s.answers[id]!.text = text
+      if (kind === 'term' && s.settled?.[id]) s.settled[id]!.means = text
+      if (kind === 'line') s.words = { ...s.words, [id]: text }
+      const n = kind === 'note' && notesOf(s).find((x) => x.id === id)
+      if (n) n.text = text
+    })
+    if (m.parts[0]!.note === undefined) m.text = [m.lead, m.parts[0]!.text].filter(Boolean).join('. ')
+    s.hold = null
+  })
+  void deliver()
+}
+/** Take one out before Claude gets it. An answer goes back to what it was. */
+export async function dropWorkshop(b: { id?: string }) {
+  await change((s) => {
+    const m = waitingOne(s, b.id)
+    if (!m.loose) throw fail(409, 'This one can’t be taken out.')
+    const later = s.messages.slice(s.messages.indexOf(m) + 1)
+    if (m.undo && !later.some((x) => x.undo?.item === m.undo!.item && !x.dropped)) { if (m.undo.was) s.answers[m.undo.item] = m.undo.was; else delete s.answers[m.undo.item] }
+    for (const p of m.parts ?? []) { const n = notesOf(s).find((x) => `note:${x.id}` === p.sync); if (n) n.done = true }
+    Object.assign(m, { dropped: true, toSend: '' })
+    if (s.hold?.id === m.id) s.hold = null
   })
   void deliver()
 }
@@ -584,7 +658,7 @@ export async function workshopView(): Promise<WorkshopView> {
   const s = await load()
   if (s.messages.some((m) => m.toSend || m.state === 'applying')) void deliver()
   const [session, checks, list, files, up] = await Promise.all([sessionOf(s), checksOf(s), changes(s.base), touched(s.base), fetch(`${APP}/favicon.svg`, { method: 'HEAD', signal: AbortSignal.timeout(2500) }).then((r) => r.ok, () => false)])
-  return { item: s.item, repo: REPO, app: APP, appUp: up, step: s.step, done: s.done, board: s.board, answers: s.answers, messages: s.messages.map(({ sent: _, toSend: __, ...m }) => ({ ...m, state: stateOf({ ...m, toSend: __ }) })), session, changes: list, touched: files, problem: s.problem, words: wordsOf(s), yourWords: s.words ?? {}, trial: s.trial ?? s.base, started: s.started ?? !!Object.keys(s.answers).length, settled: s.settled ?? {}, checks, termNotes: (s.termNotes ?? []).map((n) => noteView(s, n)), copyNotes: (s.copyNotes ?? []).map((n) => noteView(s, n)) }
+  return { item: s.item, repo: REPO, app: APP, appUp: up, step: s.step, done: s.done, board: s.board, answers: s.answers, held: heldOf(s), messages: s.messages.filter((m) => !m.dropped).map(({ sent: _, toSend: __, ...m }) => ({ ...m, state: stateOf({ ...m, toSend: __ }) })), session, changes: list, touched: files, problem: s.problem, words: wordsOf(s), yourWords: s.words ?? {}, trial: s.trial ?? s.base, started: s.started ?? !!Object.keys(s.answers).length, settled: s.settled ?? {}, checks, termNotes: (s.termNotes ?? []).map((n) => noteView(s, n)), copyNotes: (s.copyNotes ?? []).map((n) => noteView(s, n)) }
 }
 
 export function workshopBrief(s: WorkshopView): string {

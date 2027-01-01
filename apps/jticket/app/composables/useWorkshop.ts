@@ -5,7 +5,9 @@ const API = '/api/prototype/workshop'
 const view = shallowRef<WorkshopView | null>(null)
 const ui = reactive({ itemId: '', trying: '', chosen: '', version: '', state: '', page: '', file: '', reveal: '', pick: false, notes: [] as WorkshopNote[], error: '', lost: false, busy: false, waiting: false,
   /** The board you opened over the workshop, and what became ready under it. Only you open or close one. */
-  board: '' as '' | 'glossary' | 'copy' | 'wiring' | 'around', ready: '' })
+  board: '' as '' | 'glossary' | 'copy' | 'wiring' | 'around', ready: '',
+  /** The queue is open beside the page; `editing` is the message you are changing there, and holds all of it. */
+  queue: false, editing: '' })
 let users = 0
 let clock: Worker | undefined
 let reading = false
@@ -19,7 +21,11 @@ async function refresh() {
     ui.lost = false
   } catch { ui.lost = true }
 }
-async function tick() { if (reading) return; reading = true; await refresh(); reading = false }
+let beats = 0
+async function tick() {
+  if (ui.editing && ++beats % 5 === 0) void $fetch(`${API}/hold`, { method: 'POST', body: { id: ui.editing } }).catch(() => {})
+  if (reading) return; reading = true; await refresh(); reading = false
+}
 /** A worker keeps the time: a browser slows a hidden tab's own timers to one a minute, and the sound would come late. */
 function start() {
   const url = URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 1000)'], { type: 'text/javascript' }))
@@ -43,7 +49,7 @@ const changes = computed(() => {
 })
 const progress = computed(() => {
   const n = (x: string) => changes.value.filter((m) => m.state === x).length
-  return [n('applying') && `Claude is making ${n('applying')} ${n('applying') > 1 ? 'changes' : 'change'}`, n('queued') && `${n('queued')} waiting`].filter(Boolean).join(', ')
+  return [n('applying') && `Claude is making ${n('applying')} ${n('applying') > 1 ? 'changes' : 'change'}`, n('queued') && `${n('queued')} ${view.value?.held ? 'held' : 'waiting'}`].filter(Boolean).join(', ')
 })
 const item = computed<WorkshopItem | null>(() => items.value.find((i) => i.id === ui.itemId) ?? null)
 const isDesign = computed(() => item.value?.step === 'design')

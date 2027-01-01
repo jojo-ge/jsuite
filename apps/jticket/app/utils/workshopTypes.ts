@@ -51,6 +51,9 @@ export interface WorkshopBoard { items: WorkshopItem[]; screens: WorkshopScreen[
 
 /** What was clicked in the running app. */
 export interface WorkshopElement { tag: string; text: string; label: string; testid: string; files: string[]; path: string; box: { x: number; y: number; w: number; h: number }; screen: string }
+/** One thing said in a message: where it was put, what it is about, and the words, which can be edited while the message waits.
+ *  `toSend` names each by number ({{0}}, or {{0| before it: }} for one that may be empty). `sync` is what else holds the same words. */
+export interface WorkshopPart { where: string; thing: string; text: string; optional?: boolean; /** Has the copy's name tokens: what it is about, or the words too. */ names?: 'thing' | 'both'; sync?: string; note?: number }
 export interface WorkshopMessage {
   id: string
   from: 'you' | 'claude'
@@ -65,6 +68,13 @@ export interface WorkshopMessage {
   /** What you sent waits until Claude is quiet, goes over together with what else waits (`batch`), and is done once it is quiet again. */
   state?: 'queued' | 'applying' | 'done'
   batch?: string
+  /** What was chosen, before any words: an answer, an approval. */
+  lead?: string
+  parts?: WorkshopPart[]
+  /** Can be taken out of the queue; `undo` is the answer it replaced. */
+  loose?: boolean
+  undo?: { item: string; was: WorkshopView['answers'][string] | null }
+  dropped?: boolean
 }
 export interface WorkshopChange { commit: string; title: string; at: string; files: Array<{ path: string; plus: number; minus: number }>; undone: boolean }
 export interface WorkshopView {
@@ -93,4 +103,6 @@ export interface WorkshopView {
   checks: Record<string, TermCheck>
   termNotes: TermNote[]
   copyNotes: TermNote[]
+  /** The message being edited: the queue stands still. */
+  held: string
 }
