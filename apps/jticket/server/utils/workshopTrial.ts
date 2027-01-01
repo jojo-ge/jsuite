@@ -36,6 +36,8 @@ interface State {
   messages: Stored[]
   session: { agent: string; paneId: string; id: string; at: string } | null
   problem: string
+  /** An undo just happened: the next board may take a seen version away. */
+  undid?: boolean
 }
 const FILE = () => appDataFile('workshop', 'trial.json')
 let starting = false
@@ -116,7 +118,7 @@ export async function undoWorkshop() {
   const last = (await changes(s.base)).find((c) => !c.undone)
   if (!last) throw fail(409, 'There is nothing to undo.')
   await git('revert', '--no-edit', last.commit)
-  await change((x) => message(x, { from: 'you', text: `Undid "${last.title}"`, toSend: `The operator undid your change "${last.title}" (git revert, already done). Don't make it again unless they ask. Update the page if a question or screen on it no longer holds, then wait.` }))
+  await change((x) => { x.undid = true; message(x, { from: 'you', text: `Undid "${last.title}"`, toSend: `The operator undid your change "${last.title}" (git revert, already done). Don't make it again unless they ask. Make the page match the code again, in one PUT: if the change added a version, send its design without that version (allowed this once); if it settled an answer, name that item in "reopen"; drop what no longer holds. Then wait.` }) })
   void deliver()
 }
 
@@ -254,7 +256,7 @@ function pageProblem(screen: string): string {
 }
 
 /** Items, screens and files are added or replaced by id; `drop` takes ids away. Nothing is stored when something is wrong. */
-export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[] }) {
+export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[]; reopen?: string[] }) {
   const problems: string[] = []
   const before = await load()
   const list = <T>(x: unknown, name: string): T[] => { if (x === undefined) return []; if (Array.isArray(x)) return x; problems.push(`${name} must be a list`); return [] }
@@ -277,7 +279,7 @@ export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[] }) 
     if (!Array.isArray(i?.options) || !i.options.length || i.options.length > (design ? 8 : 4)) { problems.push(`${at}: 1 to ${design ? 8 : 4} options`); continue }
     if (design && !i.page) problems.push(`${at}: a design needs page, "/jticket/<design>"`)
     if (design && i.options.length < MIN_VERSIONS) problems.push(`${at}: a design needs at least ${MIN_VERSIONS} versions to choose from`)
-    const gone = design ? (before.board.items.find((x) => x.id === i.id)?.options ?? []).filter((o) => !i.options.some((n) => n.id === o.id)) : []
+    const gone = design && !before.undid ? (before.board.items.find((x) => x.id === i.id)?.options ?? []).filter((o) => !i.options.some((n) => n.id === o.id)) : []
     if (gone.length) problems.push(`${at}: keep the versions the operator has seen (${gone.map((o) => o.id).join(', ')} missing)`)
     if (i.page) wanted.set(i.page, at)
     if (i.options.some((o) => !o.id || !o.label || !o.then)) problems.push(`${at}: every option needs id, label and then`)
@@ -308,6 +310,8 @@ export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[] }) 
   return change((s) => {
     const put = <T>(old: T[], add: T[], key: (x: T) => string) => { for (const x of add) { const k = old.findIndex((o) => key(o) === key(x)); if (k < 0) old.push(x); else old[k] = x } return old.filter((x) => !(b.drop ?? []).includes(key(x))) }
     for (const i of items) { const a = s.answers[i.id]; if (a && (!i.options.some((o) => o.id === a.option) || (i.step === 'design' && i.options.length !== s.board.items.find((x) => x.id === i.id)?.options.length))) delete s.answers[i.id] }
+    for (const id of b.reopen ?? []) delete s.answers[id]
+    s.undid = false
     s.board.items = put(s.board.items, items, (x) => x.id)
     s.board.screens = put(s.board.screens, screens, (x) => x.id)
     s.board.files = put(s.board.files, files, (x) => x.path)

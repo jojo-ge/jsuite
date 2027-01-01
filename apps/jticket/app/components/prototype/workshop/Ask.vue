@@ -111,7 +111,7 @@ const status = computed(() => {
       </form>
       <div class="flex items-center gap-2 text-xs text-muted">
         <UIcon :name="busy ? 'i-lucide-loader-circle' : session?.status === 'idle' ? 'i-lucide-check' : 'i-lucide-circle-alert'" class="size-3.5" :class="busy && 'animate-spin'" />
-        <span class="truncate" role="status">{{ status }}<template v-if="session?.status === 'working' && session.doing">: {{ session.doing }}</template></span>
+        <span class="truncate" role="status">{{ status }}</span>
         <span v-if="session?.status === 'asking'">Run <code>herdr session attach jsuite-sandbox</code></span>
         <button v-if="session?.status === 'gone'" class="text-primary underline" @click="call('start')">Start again</button>
         <button v-if="(view?.messages.length ?? 0) > 2" class="ml-auto shrink-0 hover:text-highlighted" @click="all = !all">{{ all ? 'Show less' : 'Whole conversation' }}</button>

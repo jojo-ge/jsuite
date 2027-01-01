@@ -21,7 +21,7 @@ const reached = (id: string) => WORKSHOP_STEPS.findIndex((s) => s.id === id) <= 
         <PrototypeWorkshopPlan v-if="planned" />
         <PrototypeWorkshopStage v-else />
         <section class="flex min-h-0 min-w-0 border-l border-default">
-          <PrototypeWorkshopFiles class="hidden w-60 shrink-0 border-r border-default xl:flex" />
+          <PrototypeWorkshopFiles class="w-44 shrink-0 border-r border-default 2xl:w-60" />
           <PrototypeWorkshopCode />
         </section>
       </div>
