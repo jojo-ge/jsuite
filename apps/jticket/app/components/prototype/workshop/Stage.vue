@@ -2,8 +2,10 @@
 // PROTOTYPE. The real app's reserved /jticket pages in iframes: one for every version or answer, so switching is at once.
 // A design's versions are tabs and its states chips. With "Add notes" on, a click picks a part instead of using it, and takes a note.
 import { screenOf, type WorkshopElement } from '~/utils/workshopTypes'
-const { view, ui, item, option, isDesign, screen, openFile } = useWorkshop()
+const { view, ui, items, item, option, isDesign, screen, openFile, goTo } = useWorkshop()
 const wide = ref(false)
+/** A design of this step opens with its versions and its Approve button; any other screen is only looked at. */
+function see(id: string) { const d = items.value.find((i) => i.step === 'design' && i.page === id); if (d) goTo(d); else ui.page = id }
 const W = computed(() => (wide.value ? 1280 : 390))
 const H = computed(() => (wide.value ? 1600 : 844))
 const src = (id: string) => view.value!.app + id
@@ -77,7 +79,7 @@ const notesOn = (version: string) => ui.notes.filter((n) => n.version === versio
     </div>
     <div v-if="view?.board.screens.length" class="flex shrink-0 gap-1 overflow-x-auto border-t border-default p-2">
       <button v-if="ui.page && item" class="shrink-0 rounded-md px-3 py-1.5 text-sm text-primary hover:bg-elevated" @click="ui.page = ''">Back to the {{ isDesign ? 'design' : 'question' }}</button>
-      <button v-for="x in view.board.screens" :key="x.id" class="shrink-0 rounded-md px-3 py-1.5 text-sm" :class="screen === x.id ? 'bg-accented font-medium' : 'text-muted hover:bg-elevated'" :title="x.note" @click="ui.page = x.id">{{ x.label }}</button>
+      <button v-for="x in view.board.screens" :key="x.id" class="shrink-0 rounded-md px-3 py-1.5 text-sm" :class="screen.split('?')[0] === x.id ? 'bg-accented font-medium' : 'text-muted hover:bg-elevated'" :title="x.note" @click="see(x.id)">{{ x.label }}</button>
     </div>
   </section>
 </template>

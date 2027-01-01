@@ -13,6 +13,12 @@ const log = ref<HTMLElement | null>(null)
 watch(() => [view.value?.messages.length, all.value], async () => { await nextTick(); if (log.value) log.value.scrollTop = log.value.scrollHeight }, { immediate: true })
 // Stay on a question until it is answered; then take the next open one.
 watch([items, open], () => { if (!item.value) goTo(open.value[0] ?? items.value.at(-1)) }, { immediate: true })
+// Something new to settle came up while you were on a settled one: go to it, unless you are writing.
+watch(() => open.value.map((i) => i.id), (ids, old) => {
+  const fresh = open.value.find((i) => !old.includes(i.id))
+  if (fresh && ids.length && answer.value && !text.value.trim() && !ui.notes.length && !ui.pick) goTo(fresh)
+})
+const waiting = computed(() => (item.value && answer.value ? open.value.find((i) => i.id !== item.value!.id) : undefined))
 const notes = computed(() => ui.notes)
 /** Every way of sending takes the notes and the words with it. */
 async function go(b: Parameters<typeof send>[0]) {
@@ -78,6 +84,8 @@ const status = computed(() => {
         <UButton class="mt-6" size="lg" icon="i-lucide-play" label="Start with Claude" :loading="ui.busy" @click="call('start')" />
       </div>
       <p v-else class="text-base text-muted">{{ busy ? 'Claude is preparing this step. Its first question appears here.' : 'Nothing to settle here right now.' }}</p>
+      <UButton v-if="waiting" class="mt-8" size="lg" trailing-icon="i-lucide-arrow-right" :label="`Next: ${waiting.title}`" @click="goTo(waiting)" />
+      <p v-else-if="item && !open.length && busy" class="mt-8 flex items-center gap-2 text-base text-muted"><UIcon name="i-lucide-loader-circle" class="size-4 shrink-0 animate-spin" />Claude is working on what comes next. It opens here by itself.</p>
       <div v-if="item && !open.length && !busy && next" class="mt-8"><UButton size="lg" trailing-icon="i-lucide-arrow-right" :label="`Go on to ${next.label}`" @click="step(next.id)" /></div>
     </div>
 
