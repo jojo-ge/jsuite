@@ -7,7 +7,8 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { appDataFile, suiteRoot } from '@jsuite/data'
 import { MIN_VERSIONS, WORKSHOP_STEPS, type WorkshopBoard, type WorkshopChange, type WorkshopItem, type WorkshopMessage, type WorkshopNote, type WorkshopStep, type WorkshopView } from '../../app/utils/workshopTypes'
-import { TRIAL_WORDS, wordsProblems, type WorkshopWords } from '../../app/utils/workshopWords'
+import { VERDICTS, mapProblems, sameWord, termsProblems, type SettledTerm, type TermCheck, type Verdict, type WorkshopTerm } from '../../app/utils/workshopTerms'
+import { wordsProblems, type WorkshopWords } from '../../app/utils/workshopWords'
 import { bridgeAgents } from './herdrBridge'
 import { createJobTab, ensureHerdrWorkspace, herdrJson, startClaudeIn, submitPrompt, withHerdrLock } from './herdr'
 import { IN_SANDBOX, JTICKET_BASE } from './sandbox'
@@ -41,8 +42,15 @@ interface State {
   undid?: boolean
   /** The operator's own words, by line; they win over Claude's. */
   words?: Record<string, string>
+  trial?: string
+  started?: boolean
+  settled?: Record<string, SettledTerm>
+  checks?: Record<string, TermCheck>
+  /** The second session, which only looks words up. */
+  checker?: { agent: string } | null
 }
-const wordsOf = (s: State): WorkshopWords | null => s.board.words ?? (s.item.key === 'PROJ-145' ? TRIAL_WORDS : null)
+const openTerms = (s: State) => (s.board.terms ?? []).filter((t) => !s.settled?.[t.id])
+const wordsOf = (s: State): WorkshopWords | null => s.board.words ?? null
 const FILE = () => appDataFile('workshop', 'trial.json')
 let starting = false
 const git = async (...args: string[]) => (await run('git', ['-C', REPO, ...args], { maxBuffer: 20e6 })).stdout
@@ -53,6 +61,7 @@ async function fresh(): Promise<State> {
     base: (await git('rev-parse', 'HEAD')).trim(),
     item: { key: found?.key ?? ITEM, title: found?.title ?? '', text: found?.description ?? '' },
     step: 'grill', done: [], board: { items: [], screens: [], files: [], plan: null }, answers: {}, messages: [], session: null, problem: '',
+    trial: String(Date.now()), started: false, settled: {}, checks: {}, checker: null,
   }
 }
 async function load(): Promise<State> {
@@ -197,6 +206,7 @@ export async function sendWorkshop(b: { text?: string; item?: string; option?: s
     const item = s.board.items.find((i) => i.id === b.item)
     const option = item?.options.find((o) => o.id === b.option)
     if (b.option && !option) throw fail(400, 'no such answer')
+    if (option && item!.step === 'design' && openTerms(s).length) throw fail(409, 'Confirm the glossary before you approve a design.')
     if (!text && !option && !notes.length && b.make !== 'version') throw fail(400, 'nothing to send')
     const listed = notes.length ? ` Their notes: ${notes.map((n, k) => `(${k + 1}) on ${where(n)}: "${n.text.trim()}"`).join('; ')}.` : ''
     const shown = notes.map((n) => ({ on: `${n.version ? `${n.version.toUpperCase()}, ` : ''}${name(n.element)}`, text: n.text.trim() }))
@@ -219,6 +229,103 @@ export async function sendWorkshop(b: { text?: string; item?: string; option?: s
   void deliver()
 }
 
+// ── The glossary ────────────────────────────────────────────────────────────
+/** The operator confirms words: new ones, and changes to settled ones. They hold everywhere from then on. */
+export async function glossaryWorkshop(terms: unknown) {
+  await change((s) => {
+    const given = Object.entries((terms && typeof terms === 'object' ? terms : {}) as Record<string, { word?: unknown; means?: unknown }>).map(([id, t]) => ({ old: s.board.terms?.find((x) => x.id === id), word: String(t?.word ?? '').trim(), means: String(t?.means ?? '').trim() }))
+    if (!given.length || given.some((g) => !g.old || !g.word || !g.means || g.word.length > 60 || g.means.length > 400)) throw fail(400, 'Every word needs a meaning.')
+    const now = given.map((g) => ({ ...g, old: g.old!, before: s.settled?.[g.old!.id] }))
+    const others = (s.board.terms ?? []).filter((t) => !now.some((n) => n.old.id === t.id)).map((t) => s.settled?.[t.id]?.word ?? t.word)
+    const clash = now.find((n, i) => others.some((o) => sameWord(o, n.word)) || now.some((m, k) => k !== i && sameWord(m.word, n.word)))
+    if (clash) throw fail(400, `Two things are called "${clash.word}".`)
+    s.settled = { ...s.settled, ...Object.fromEntries(now.map((n) => {
+      const last = n.before?.word ?? n.old.word
+      return [n.old.id, { word: n.word, means: n.means, was: [...new Set([...(n.before?.was ?? []), ...(sameWord(last, n.word) ? [] : [last])])], at: new Date().toISOString() }]
+    })) }
+    const line = (n: (typeof now)[number], k: number) => { const t = s.settled![n.old.id]!; return `(${k + 1}) ${n.old.id}: "${t.word}"${t.was.length ? `, no longer "${t.was.join('", "')}"` : ''}: ${t.means}` }
+    message(s, {
+      from: 'you', about: 'The glossary', text: `Confirmed ${now.length} ${now.length > 1 ? 'words' : 'word'}`, notes: now.map((n) => ({ on: n.word, text: n.means })),
+      toSend: `The operator confirmed these words of the glossary: ${now.map(line).join('; ')}. They hold from now on, everywhere: screens, copy, code names, the contract, tests, the map and the tickets, and no other word is used for the same thing. Write them into the codebase's GLOSSARY.md. Where this feature, or anything you have put on the page, still says an old word, change it. Uses OUTSIDE this feature you leave as they are now and keep a list of: each becomes work in the build plan. Commit, then go on with what you were doing.`,
+    })
+  })
+  void deliver()
+}
+
+/** Ask the second session about a word. It only reads; its answer comes back through `checkedWorkshop`. */
+export async function checkWorkshop(b: { id?: string; word?: string; means?: string }) {
+  const word = String(b.word ?? '').trim().slice(0, 60)
+  const means = String(b.means ?? '').trim().slice(0, 400)
+  await change((s) => {
+    if (!word || !s.board.terms?.some((t) => t.id === b.id)) throw fail(400, 'no such word')
+    s.checks = { ...s.checks, [b.id!]: { word, means, status: 'checking', says: '', places: [], suggest: [], at: new Date().toISOString() } }
+  })
+  void deliverChecks()
+}
+let checking = false
+async function deliverChecks() {
+  if (checking) return
+  checking = true
+  let id = ''
+  try {
+    for (;;) {
+      const s = await load()
+      const next = Object.entries(s.checks ?? {}).find(([, c]) => c.status === 'checking' && !c.sent)
+      if (!next) return
+      id = next[0]
+      const c = next[1]
+      const ask = `Look up one word. id: ${id}. Word: "${c.word}". Meant here as: ${c.means.replace(/\s+/g, ' ').slice(0, 300)} How to do it: curl -s ${API}/checker`
+      const live = s.checker && (await bridgeAgents().catch(() => [])).some((a) => a.name === s.checker!.agent)
+      if (live) await submitPrompt(s.checker!.agent, ask)
+      else {
+        await withHerdrLock(async () => {
+          const { workspaceId, freshTab } = await ensureHerdrWorkspace('workshop trial', REPO)
+          const { paneId } = freshTab ?? (await createJobTab(workspaceId, 'words', REPO))
+          const agent = await startClaudeIn(paneId, 'words', ask, { args: ['--session-id', newSessionId(), '--model', 'claude-sonnet-5-6', '--effort', 'low', '--disallowedTools', 'Edit,Write,NotebookEdit'], cwd: REPO })
+          await change((x) => { x.checker = { agent } })
+        })
+      }
+      await change((x) => { const k = x.checks?.[id]; if (k?.word === c.word) k.sent = true })
+    }
+  } catch (e) {
+    await change((x) => { const k = x.checks?.[id]; if (k) Object.assign(k, { status: 'failed', says: errText(e) }) })
+  } finally { checking = false }
+}
+export async function checkedWorkshop(b: { id?: string; word?: string; verdict?: string; says?: string; places?: TermCheck['places']; suggest?: string[] }) {
+  return change((s) => {
+    const c = s.checks?.[b.id ?? '']
+    if (!c) throw fail(400, `no check is out for id "${b.id}"`)
+    if (!sameWord(c.word, String(b.word ?? ''))) return { ok: false, note: `the operator is asking about "${c.word}" now; this answer was for another word and was dropped` }
+    if (!VERDICTS.includes(b.verdict as Verdict) || !b.says?.trim()) throw fail(400, `verdict (${VERDICTS.join(', ')}) and says are required`)
+    if (b.verdict !== 'free' && !b.places?.length) throw fail(400, 'a word that is not free needs places: [{what, where}]')
+    Object.assign(c, { status: b.verdict, says: b.says.trim().slice(0, 400), places: (b.places ?? []).slice(0, 5).map((p) => ({ what: String(p?.what ?? '').slice(0, 160), where: String(p?.where ?? '').slice(0, 200) })), suggest: (b.suggest ?? []).map(String).slice(0, 3) })
+    return { ok: true }
+  })
+}
+export const checkerBrief = () => readFileSync(join(suiteRoot(), 'apps/jticket/prototype/words-brief.md'), 'utf8').replaceAll('{API}', API).replaceAll('{REPO}', REPO)
+/** The answers as the page shows them: one nobody is working on any more has failed. */
+async function checksOf(s: State): Promise<Record<string, TermCheck>> {
+  const all = s.checks ?? {}
+  if (!Object.values(all).some((c) => c.status === 'checking')) return all
+  if (Object.values(all).some((c) => c.status === 'checking' && !c.sent)) { void deliverChecks(); return all }
+  const at = (await bridgeAgents().catch(() => null))?.find((a) => a.name === s.checker?.agent)
+  return Object.fromEntries(Object.entries(all).map(([id, c]) => [id, c.status === 'checking' && at?.agent_status !== 'working' && Date.now() - +new Date(c.at) > 60_000 ? { ...c, status: 'failed' as const, says: 'No answer came back.' } : c]))
+}
+
+/** Something on the map looked wrong to the operator: it becomes an Architecture question. */
+export async function raiseWorkshop(b: { scene?: string; text?: string }) {
+  await change((s) => {
+    const x = s.board.map?.scenes.find((y) => y.id === b.scene)
+    if (!x) throw fail(400, 'no such scene')
+    const text = String(b.text ?? '').trim().slice(0, 2000)
+    message(s, { from: 'you', about: x.title, text: ['This looks wrong to me', text].filter(Boolean).join(': '), toSend: `On the map, in scene ${x.id}, "${x.title}", the operator thinks this ending is wrong: "${x.ending}"${text ? ` They say: ${text}` : ''} Check it against the code, and put it up as an item of step "review" with options, what happens today among them. Change no code until they answer.` })
+  })
+  void deliver()
+}
+export async function beginWorkshop() {
+  await change((s) => { if (!s.board.items.length) throw fail(409, 'Claude is not ready yet.'); s.started = true })
+}
+
 /** The operator's words: stored, and one message that names each line, what it said and what it says now. */
 export async function wordsWorkshop(lines: unknown) {
   await change((s) => {
@@ -228,7 +335,7 @@ export async function wordsWorkshop(lines: unknown) {
     const now = said.map(({ line, text }) => ({ line: line!, text, was: s.words?.[line!.id] ?? line!.text }))
     s.words = { ...s.words, ...Object.fromEntries(now.map((x) => [x.line.id, x.text])) }
     message(s, {
-      from: 'you', about: 'The words', text: `Use my words (${now.length})`, notes: now.map((x) => ({ on: `${x.line.place}, ${x.line.when}`, text: x.text })),
+      from: 'you', about: 'The copy', text: `Use my copy (${now.length})`, notes: now.map((x) => ({ on: `${x.line.place}, ${x.line.when}`, text: x.text })),
       toSend: `The operator wrote these words themselves: ${now.map((x, k) => `(${k + 1}) ${x.line.place}, ${x.line.role} "${x.line.when}": was "${x.was}", now "${x.text}"`).join('; ')}. The parts in braces are names the code fills in. Use their words exactly as written. Where a design or the code says the old ones, change it, with its stories and specs, in every version that shows that line; a design you have not drawn yet gets them when you draw it. If one breaks a rule already settled or does not fit its place, still use it, and say so in one sentence. This approves nothing and moves no step on.`,
     })
   })
@@ -242,6 +349,7 @@ export async function stepWorkshop(step: unknown) {
     const on = order.indexOf(step) > order.indexOf(s.step)
     const unapproved = s.board.items.filter((i) => i.step === 'design' && !s.answers[i.id])
     if (on && s.step === 'design' && (unapproved.length || !s.board.items.some((i) => i.step === 'design'))) throw fail(409, 'Approve a version of every design first.')
+    if (on && s.step !== 'grill' && openTerms(s).length) throw fail(409, 'Settle the new words first.')
     if (on && !s.done.includes(s.step)) s.done.push(s.step)
     s.step = step
     message(s, { from: 'you', text: `${on ? 'On to' : 'Back to'} ${WORKSHOP_STEPS.find((x) => x.id === step)!.label}`, toSend: `The operator moved ${on ? 'on' : 'back'} to step "${step}". Do that step now as the brief says.` })
@@ -283,6 +391,7 @@ export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[]; re
   const items = list<WorkshopItem>(b.items, 'items')
   const screens = list<WorkshopBoard['screens'][number]>(b.screens, 'screens')
   const files = list<WorkshopBoard['files'][number]>(b.files, 'files')
+  const terms = list<WorkshopTerm>(b.terms, 'terms')
   const has = (path: string, find: string | undefined, at: string, once = false) => {
     try {
       const n = find ? read(path).split(find).length - 1 : 1
@@ -315,11 +424,19 @@ export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[]; re
   for (const x of screens) { if (!x?.id || !x.label) problems.push('a screen needs id (its page) and label'); else wanted.set(x.id, `screen ${x.label}`) }
   for (const f of files) { if (!f?.path || !f.layer || !f.why) problems.push('a file needs path, layer and why'); else has(f.path, undefined, 'files') }
   if (b.words) problems.push(...wordsProblems(b.words))
+  problems.push(...termsProblems(terms, before.board.terms ?? [], before.settled ?? {}))
+  const held = (b.drop ?? []).filter((id) => before.settled?.[id])
+  if (held.length) problems.push(`the operator settled ${held.join(', ')}: a settled word can't be dropped`)
+  if (b.map) problems.push(...mapProblems(b.map))
+  for (const n of b.map?.nodes ?? []) if (n.file) has(n.file, undefined, `map, node ${n.id}`)
+  if (items.some((i) => i?.step === 'design') && !terms.length && !before.board.terms?.length) problems.push('put up the terms before the first design: the operator settles the glossary while you draw')
+  if (items.some((i) => i?.step === 'review') && !b.map && !before.board.map) problems.push('put up the map before the first stop of the review')
   if (b.plan) {
     const p = b.plan
     if (!p.summary || !Array.isArray(p.contract) || !Array.isArray(p.tickets) || !p.tickets.length) problems.push('plan needs summary, contract and tickets')
     else {
       const ids = p.tickets.map((t) => t.id)
+      for (const id of Object.keys(before.settled ?? {})) { const w = p.words?.find((x) => x.term === id); if (!w || (!w.none && !ids.includes(w.ticket ?? ''))) problems.push(`plan.words: settled word ${id} needs the ticket that changes its old uses outside the feature, or none with why`) }
       for (const t of p.tickets) {
         if (!t.id || !t.title || !t.what || !t.files?.length || !t.done?.length || !Array.isArray(t.after)) problems.push(`ticket ${t.id ?? '?'}: id, title, what, files, after and done are required`)
         for (const a of t.after ?? []) if (ids.indexOf(a) < 0 || ids.indexOf(a) >= ids.indexOf(t.id)) problems.push(`ticket ${t.id}: after "${a}" must name an earlier ticket`)
@@ -338,6 +455,8 @@ export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[]; re
     s.board.files = put(s.board.files, files, (x) => x.path)
     if (b.plan) s.board.plan = b.plan
     if (b.words) s.board.words = b.words
+    if (b.map) s.board.map = b.map
+    s.board.terms = put(s.board.terms ?? [], terms, (x) => x.id)
     return { ok: true, open: s.board.items.filter((i) => !s.answers[i.id]).map((i) => i.id) }
   })
 }
@@ -346,8 +465,8 @@ export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[]; re
 export async function workshopView(): Promise<WorkshopView> {
   const s = await load()
   if (s.messages.some((m) => m.toSend)) void deliver()
-  const [session, list, files, up] = await Promise.all([sessionOf(s), changes(s.base), touched(s.base), fetch(`${APP}/favicon.svg`, { method: 'HEAD', signal: AbortSignal.timeout(2500) }).then((r) => r.ok, () => false)])
-  return { item: s.item, repo: REPO, app: APP, appUp: up, step: s.step, done: s.done, board: s.board, answers: s.answers, messages: s.messages.map(({ sent: _, ...m }) => m), session, changes: list, touched: files, problem: s.problem, words: wordsOf(s), yourWords: s.words ?? {} }
+  const [session, checks, list, files, up] = await Promise.all([sessionOf(s), checksOf(s), changes(s.base), touched(s.base), fetch(`${APP}/favicon.svg`, { method: 'HEAD', signal: AbortSignal.timeout(2500) }).then((r) => r.ok, () => false)])
+  return { item: s.item, repo: REPO, app: APP, appUp: up, step: s.step, done: s.done, board: s.board, answers: s.answers, messages: s.messages.map(({ sent: _, ...m }) => m), session, changes: list, touched: files, problem: s.problem, words: wordsOf(s), yourWords: s.words ?? {}, trial: s.trial ?? s.base, started: s.started ?? !!Object.keys(s.answers).length, settled: s.settled ?? {}, checks }
 }
 
 export function workshopBrief(s: WorkshopView): string {

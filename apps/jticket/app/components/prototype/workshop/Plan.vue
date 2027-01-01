@@ -21,5 +21,9 @@ const title = (id: string) => plan.value?.tickets.find((t) => t.id === id)?.titl
         <div class="mt-2 flex flex-wrap gap-x-3"><button v-for="f in t.files" :key="f" class="font-mono text-xs text-primary hover:underline" :title="f" @click="openFile(f)">{{ f.split('/').pop() }}</button></div>
       </li>
     </ol>
+    <template v-if="plan.words?.length">
+      <h3 class="mt-10 text-lg font-semibold">The glossary in the rest of the app</h3>
+      <ul class="mt-3 space-y-2"><li v-for="w in plan.words" :key="w.term"><b class="font-medium">{{ view!.settled[w.term]?.word ?? w.term }}</b><span class="block text-muted">{{ w.ticket ? `Old uses change in: ${title(w.ticket)}` : w.none }}</span></li></ul>
+    </template>
   </section>
 </template>

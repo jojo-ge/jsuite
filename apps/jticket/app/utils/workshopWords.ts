@@ -28,29 +28,3 @@ export function wordsProblems(w: WorkshopWords): string[] {
   }
   return out
 }
-
-/** The trial's own words, written by hand from its code: its session began before Claude was asked to draft any. */
-export const TRIAL_WORDS: WorkshopWords = {
-  names: { sender: ['Tom', 'Maximiliana-Josephine'], member: ['Joseph', 'Bartholomew-Alexander'], group: ['Morning Runners', 'The Thursday Evening Swimmers of Lower Bramley'] },
-  places: [
-    { id: 'send', label: 'Sending a nudge', kind: 'screen', lines: [
-      { id: 'send-button', role: 'button', when: 'Joseph has not posted yet', text: 'Nudge {member}', max: 32 },
-      { id: 'send-sent', role: 'text', when: 'Tom sent it', text: 'Nudge sent. You can nudge {member} again tomorrow.' },
-      { id: 'send-posted', role: 'text', when: 'Joseph posted today', text: '{member} posted today.' },
-      { id: 'send-just', role: 'text', when: 'Joseph posted a second before the tap', text: '{member} just posted, so there is no need to nudge.' },
-      { id: 'send-failed', role: 'error', when: 'No connection', text: 'Your nudge did not go out. Check your connection and try again.' },
-    ] },
-    { id: 'push', label: 'The push Joseph gets', kind: 'push', lines: [
-      { id: 'push-title', role: 'title', when: 'First line', text: '{sender} nudged you', max: 40 },
-      { id: 'push-body', role: 'text', when: 'Second line', text: 'in {group}', max: 90 },
-    ] },
-    { id: 'email', label: 'The email Joseph gets', kind: 'email', lines: [
-      { id: 'email-subject', role: 'title', when: 'Subject', text: '{sender} nudged you in {group}', max: 60 },
-      { id: 'email-heading', role: 'title', when: 'Heading', text: '{sender} nudged you in {group}' },
-      { id: 'email-button', role: 'button', when: 'Button', text: 'Open the group', max: 32 },
-    ] },
-    { id: 'bell', label: 'Under the bell', kind: 'bell', lines: [
-      { id: 'bell-row', role: 'text', when: 'One nudge', text: '{sender} nudged you' },
-    ] },
-  ],
-}

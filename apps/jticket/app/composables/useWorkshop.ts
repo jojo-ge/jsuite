@@ -5,7 +5,7 @@ const API = '/api/prototype/workshop'
 const view = shallowRef<WorkshopView | null>(null)
 const ui = reactive({ itemId: '', trying: '', chosen: '', version: '', state: '', page: '', file: '', reveal: '', pick: false, notes: [] as WorkshopNote[], error: '', lost: false, busy: false, waiting: false,
   /** The board you opened over the workshop, and what became ready under it. Only you open or close one. */
-  board: '' as '' | 'words' | 'wiring', ready: '' })
+  board: '' as '' | 'glossary' | 'copy' | 'wiring' | 'around', ready: '' })
 let users = 0
 let clock: Worker | undefined
 let reading = false
@@ -31,6 +31,8 @@ function start() {
 
 const items = computed(() => view.value?.board.items.filter((i) => i.step === view.value!.step) ?? [])
 const open = computed(() => items.value.filter((i) => !view.value!.answers[i.id]))
+/** Words waiting for you: nothing is approved, and no step ends, while there are any. */
+const openTerms = computed(() => (view.value?.board.terms ?? []).filter((t) => !view.value!.settled[t.id]))
 const item = computed<WorkshopItem | null>(() => items.value.find((i) => i.id === ui.itemId) ?? null)
 const isDesign = computed(() => item.value?.step === 'design')
 /** The answer pointed at, else the version looked at, else the one given. */
@@ -66,7 +68,7 @@ export function useWorkshop() {
   onMounted(() => { if (!users++) start() })
   onUnmounted(() => { if (!--users) clock?.terminate() })
   return {
-    view, ui, items, open, item, option, isDesign, screen, call, openFile, goTo, refresh,
+    view, ui, items, open, openTerms, item, option, isDesign, screen, call, openFile, goTo, refresh,
     send: (b: { text?: string; item?: string; option?: string; notes?: WorkshopNote[]; make?: 'version' | 'change'; from?: string; file?: string; line?: number }) => call('send', b),
     step: (step: WorkshopStep) => call('step', { step }),
   }

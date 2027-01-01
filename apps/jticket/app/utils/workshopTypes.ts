@@ -1,4 +1,5 @@
 // PROTOTYPE — throwaway (branch prototype/contract-flow). What the connected workshop's page, server and Claude session share.
+import type { SettledTerm, TermCheck, WorkshopMap, WorkshopTerm } from './workshopTerms'
 import type { WorkshopWords } from './workshopWords'
 
 export const WORKSHOP_STEPS = [
@@ -7,7 +8,6 @@ export const WORKSHOP_STEPS = [
   { id: 'contract', label: 'Contract', icon: 'i-lucide-file-check' },
   { id: 'join', label: 'Join', icon: 'i-lucide-plug' },
   { id: 'review', label: 'Architecture', icon: 'i-lucide-route' },
-  { id: 'rewrite', label: 'Rewrite', icon: 'i-lucide-eraser' },
   { id: 'plan', label: 'Build plan', icon: 'i-lucide-list-checks' },
 ] as const
 export type WorkshopStep = (typeof WORKSHOP_STEPS)[number]['id']
@@ -44,8 +44,10 @@ export interface WorkshopPlan {
   summary: string
   contract: Array<{ rule: string; example: string; file: string }>
   tickets: Array<{ id: string; title: string; what: string; files: string[]; after: string[]; done: string[] }>
+  /** Every settled word: the ticket that changes its old uses outside the feature, or why none is needed. */
+  words?: Array<{ term: string; ticket?: string; none?: string }>
 }
-export interface WorkshopBoard { items: WorkshopItem[]; screens: WorkshopScreen[]; files: WorkshopFile[]; plan: WorkshopPlan | null; words?: WorkshopWords | null }
+export interface WorkshopBoard { items: WorkshopItem[]; screens: WorkshopScreen[]; files: WorkshopFile[]; plan: WorkshopPlan | null; words?: WorkshopWords | null; terms?: WorkshopTerm[]; map?: WorkshopMap | null }
 
 /** What was clicked in the running app. */
 export interface WorkshopElement { tag: string; text: string; label: string; testid: string; files: string[]; path: string; box: { x: number; y: number; w: number; h: number }; screen: string }
@@ -80,4 +82,10 @@ export interface WorkshopView {
   /** The feature's words as Claude drafted them, and the ones you wrote over them, by line. */
   words: WorkshopWords | null
   yourWords: Record<string, string>
+  /** This run of the trial, so what the browser keeps belongs to it. */
+  trial: string
+  /** You pressed Start. */
+  started: boolean
+  settled: Record<string, SettledTerm>
+  checks: Record<string, TermCheck>
 }

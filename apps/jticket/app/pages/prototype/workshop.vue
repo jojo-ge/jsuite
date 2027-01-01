@@ -3,14 +3,27 @@
 // asks, changes the code and answers; the middle is the real app. The canned layouts stay at /prototype/flow.
 import { WORKSHOP_STEPS } from '~/utils/workshopTypes'
 import Wiring from '~/components/prototype/workshop/Wiring.vue'
-import Words from '~/components/prototype/workshop/Words.vue'
+import Around from '~/components/prototype/workshop/Around.vue'
+import Copy from '~/components/prototype/workshop/Copy.vue'
+import Glossary from '~/components/prototype/workshop/Glossary.vue'
 const { view, ui, step } = useWorkshop()
 useHead({ title: 'Workshop' })
 const planned = computed(() => view.value?.step === 'plan' && !!view.value.board.plan)
-const BOARDS = [{ id: 'words', label: 'Words', icon: 'i-lucide-text-cursor-input' }, { id: 'wiring', label: 'Wiring', icon: 'i-lucide-waypoints' }] as const
-const boards = computed(() => (view.value && (view.value.step !== 'grill' || view.value.done.length) ? BOARDS.filter((b) => b.id !== 'words' || view.value!.words) : []))
+const BOARDS = [
+  { id: 'glossary', label: 'Glossary', icon: 'i-lucide-book-a', is: Glossary },
+  { id: 'copy', label: 'Copy', icon: 'i-lucide-text-cursor-input', is: Copy },
+  { id: 'wiring', label: 'Wiring', icon: 'i-lucide-waypoints', is: Wiring },
+  { id: 'around', label: 'Around it', icon: 'i-lucide-network', is: Around },
+] as const
+type Board = (typeof BOARDS)[number]['id']
+const boards = computed(() => {
+  const v = view.value
+  if (!v || (v.step === 'grill' && !v.done.length)) return []
+  const has: Record<Board, boolean> = { glossary: !!v.board.terms?.length, copy: !!v.words, wiring: true, around: !!v.board.map }
+  return BOARDS.filter((b) => has[b.id])
+})
 function close() { ui.board = ''; ui.ready = '' }
-const toggle = (id: 'words' | 'wiring') => { if (ui.board === id) close(); else ui.board = id }
+const toggle = (id: Board) => { if (ui.board === id) close(); else ui.board = id }
 const reached = (id: string) => WORKSHOP_STEPS.findIndex((s) => s.id === id) <= Math.max(WORKSHOP_STEPS.findIndex((s) => s.id === view.value?.step), view.value?.done.length ?? 0)
 </script>
 
@@ -23,7 +36,7 @@ const reached = (id: string) => WORKSHOP_STEPS.findIndex((s) => s.id === id) <= 
         <span class="ml-auto flex shrink-0 gap-1"><UButton v-for="b in boards" :key="b.id" size="sm" color="neutral" :variant="ui.board === b.id ? 'solid' : 'ghost'" :icon="b.icon" :label="b.label" :aria-pressed="ui.board === b.id" @click="toggle(b.id)" /></span>
         <span class="shrink-0 px-2 text-xs text-muted">Trial on a copy of the code</span>
       </header>
-      <component :is="ui.board === 'words' ? Words : Wiring" v-if="ui.board" class="min-h-0 flex-1">
+      <component :is="BOARDS.find((b) => b.id === ui.board)!.is" v-if="ui.board" class="min-h-0 flex-1">
         <span v-if="ui.waiting" class="flex items-center gap-2 px-2 text-muted"><UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />Claude is working</span>
         <UButton color="neutral" variant="outline" icon="i-lucide-x" label="Close" @click="close" />
       </component>

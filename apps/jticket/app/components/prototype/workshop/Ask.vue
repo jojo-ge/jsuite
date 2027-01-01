@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // PROTOTYPE. The one thing to settle now, and under it the line to Claude.
 import { WORKSHOP_STEPS } from '~/utils/workshopTypes'
-const { view, ui, items, open, item, option, isDesign, goTo, send, call, step } = useWorkshop()
+const { view, ui, items, open, openTerms, item, option, isDesign, goTo, send, call, step } = useWorkshop()
 const text = ref('')
 const all = ref(false)
 const answer = computed(() => (item.value ? view.value?.answers[item.value.id] : undefined))
@@ -12,6 +12,7 @@ const busy = ref(working.value)
 const { play, ready: soundOn } = useDoneSound()
 /** You are on a board: say there that something waits here. Nothing closes the board but you. */
 function ready() { if (ui.board) ui.ready = open.value[0]?.title ?? 'Claude has finished' }
+watch(() => openTerms.value.length, (n, old) => { if (n > old && ui.board && ui.board !== 'glossary') ui.ready = n > 1 ? `${n} new words to settle` : 'A new word to settle' })
 let settle: ReturnType<typeof setTimeout> | undefined
 watch(working, (w) => {
   clearTimeout(settle)
@@ -59,12 +60,22 @@ const feedback = computed(() => !!text.value.trim() || notes.value.length > 0)
 /** Claude is at work and nothing here waits for you: the whole panel says so. A note you are writing keeps the panel. */
 const loading = computed(() => busy.value && !open.value.length && !feedback.value && !ui.pick && !ui.chosen)
 watchEffect(() => { ui.waiting = loading.value })
-/** What there is to do in this wait: the words while the looks are made, the wiring while the code is. */
+const GLOSSARY = { id: 'glossary' as const, icon: 'i-lucide-book-a', label: 'Settle the glossary' }
+/** The words come first: in Design nothing can be approved without them, and later no step can end. */
+const gate = computed(() => view.value?.step !== 'grill' && openTerms.value.length > 0)
+/** What there is to do in this wait: the names, then the copy, while the looks are made; the wiring while the code is; then what is around it. */
 const meanwhile = computed(() => {
-  const at = view.value?.step
-  if (at === 'design' || at === 'contract') return view.value?.words ? { id: 'words' as const, icon: 'i-lucide-text-cursor-input', label: 'Write the words' } : null
-  return at === 'grill' ? null : { id: 'wiring' as const, icon: 'i-lucide-waypoints', label: 'Wire how it runs' }
+  const b = view.value?.board
+  if (gate.value) return GLOSSARY
+  switch (view.value?.step) {
+    case 'design': return view.value.words ? { id: 'copy' as const, icon: 'i-lucide-text-cursor-input', label: 'Write the copy' } : null
+    case 'join': return { id: 'wiring' as const, icon: 'i-lucide-waypoints', label: 'Wire how it runs' }
+    case 'review': return b?.map ? { id: 'around' as const, icon: 'i-lucide-network', label: 'Something happens next door' } : null
+    default: return null
+  }
 })
+/** Until you press Start: Claude reads the code and prepares the first questions, and there is nothing for you to do. */
+const warming = computed(() => !!session.value && !view.value?.started)
 const claudeSaid = computed(() => view.value?.messages.findLast((m) => m.from === 'claude')?.text ?? '')
 function say() {
   if (!feedback.value) return
@@ -80,11 +91,30 @@ const status = computed(() => {
 </script>
 
 <template>
-  <section v-if="loading" class="flex min-h-0 min-w-0 flex-col items-center justify-center gap-5 bg-elevated/40 p-10 text-center">
+  <section v-if="warming || !session && !view?.messages.length" class="flex min-h-0 min-w-0 flex-col items-center justify-center gap-5 bg-elevated/40 p-10 text-center">
+    <template v-if="!session">
+      <h2 class="text-2xl font-semibold text-highlighted first-letter:uppercase 2xl:text-3xl">{{ view?.item.title }}</h2>
+      <p class="max-w-prose text-base text-muted">{{ view?.item.text }}</p>
+      <UButton size="lg" icon="i-lucide-power" label="Get Claude ready" :loading="ui.busy" @click="call('start')" />
+    </template>
+    <template v-else-if="view?.board.items.length">
+      <UIcon name="i-lucide-circle-check" class="size-12 text-success" />
+      <h2 class="text-2xl font-semibold text-highlighted 2xl:text-3xl" role="status">Claude is ready</h2>
+      <UButton size="lg" icon="i-lucide-play" label="Start" :loading="ui.busy" @click="call('begin')" />
+    </template>
+    <template v-else>
+      <UIcon name="i-lucide-loader-circle" class="size-12 animate-spin text-muted" />
+      <h2 class="text-2xl font-semibold text-highlighted 2xl:text-3xl" role="status">{{ session?.status === 'gone' ? 'Claude’s session has ended' : 'Claude is getting ready' }}</h2>
+      <p class="max-w-prose text-base text-muted">{{ session?.status === 'asking' ? 'It is asking something in its terminal: herdr session attach jsuite-sandbox' : 'It is reading the code. There is nothing to do yet.' }}</p>
+      <UButton v-if="session?.status === 'gone'" size="lg" label="Start again" @click="call('start')" />
+    </template>
+    <p v-if="ui.error || view?.problem || ui.lost" class="text-sm text-error" role="alert">{{ ui.lost ? 'The prototype’s server is not answering.' : ui.error || view?.problem }}</p>
+  </section>
+  <section v-else-if="loading" class="flex min-h-0 min-w-0 flex-col items-center justify-center gap-5 bg-elevated/40 p-10 text-center">
     <UIcon name="i-lucide-loader-circle" class="size-12 animate-spin text-muted" />
     <h2 class="text-2xl font-semibold text-highlighted 2xl:text-3xl" role="status">{{ status === 'Claude is ready' ? 'Claude is working' : status }}</h2>
     <p v-if="claudeSaid" class="max-w-prose whitespace-pre-line text-base text-muted">{{ claudeSaid }}</p>
-    <UButton v-if="meanwhile" size="lg" color="neutral" variant="outline" :icon="meanwhile.icon" :label="meanwhile.label" @click="ui.board = meanwhile.id" />
+    <UButton v-if="meanwhile" size="lg" :color="gate ? 'primary' : 'neutral'" :variant="gate ? 'solid' : 'outline'" :icon="meanwhile.icon" :label="meanwhile.label" @click="ui.board = meanwhile.id" />
     <p class="text-sm text-muted">{{ soundOn ? 'You will hear a sound when it is done.' : 'Click anywhere on this page to hear a sound when it is done.' }}</p>
     <p v-if="ui.error || view?.problem || ui.lost" class="text-sm text-error" role="alert">{{ ui.lost ? 'The prototype’s server is not answering.' : ui.error || view?.problem }}</p>
   </section>
@@ -112,7 +142,8 @@ const status = computed(() => {
             <span v-if="o.rec && item.options.length > 1" class="mt-2 block text-sm text-muted">Recommended</span>
           </button>
         </div>
-        <div v-if="chosen" class="sticky bottom-0 mt-6 space-y-3 rounded-lg border border-primary bg-default p-4" role="group" aria-label="Confirm your choice">
+        <UButton v-if="isDesign && gate" class="mt-6" size="lg" :icon="GLOSSARY.icon" :label="GLOSSARY.label" @click="ui.board = 'glossary'" />
+        <div v-else-if="chosen" class="sticky bottom-0 mt-6 space-y-3 rounded-lg border border-primary bg-default p-4" role="group" aria-label="Confirm your choice">
           <p class="text-base">{{ isDesign ? 'Approve' : answer ? 'Change your answer to' : 'Your answer:' }} <b class="font-medium">{{ chosen.label }}</b>{{ isDesign ? '?' : '' }}</p>
           <div class="flex gap-2">
             <UButton size="lg" icon="i-lucide-check" label="Confirm" :disabled="ui.busy || (isDesign && busy) || !session" @click="confirm" />
@@ -128,7 +159,9 @@ const status = computed(() => {
       </div>
       <p v-else class="text-base text-muted">{{ busy ? 'Claude is preparing this step. Its first question appears here.' : 'Nothing to settle here right now.' }}</p>
       <UButton v-if="waiting && !chosen" class="mt-8" size="lg" trailing-icon="i-lucide-arrow-right" :label="`Next: ${waiting.title}`" @click="goTo(waiting)" />
-      <div v-if="item && !open.length && !busy && next && !chosen" class="mt-8"><UButton size="lg" trailing-icon="i-lucide-arrow-right" :label="`Go on to ${next.label}`" @click="step(next.id)" /></div>
+       <UButton v-if="view?.step === 'review' && view.board.map" class="mr-2 mt-8" size="lg" color="neutral" variant="outline" icon="i-lucide-network" label="See what is around it" @click="ui.board = 'around'" />
+      <UButton v-if="gate && !isDesign && !open.length" class="mt-8" size="lg" :icon="GLOSSARY.icon" :label="openTerms.length > 1 ? `Settle ${openTerms.length} new words` : `Settle a new word: ${openTerms[0]!.word}`" @click="ui.board = 'glossary'" />
+      <div v-else-if="item && !open.length && !busy && next && !chosen && !gate" class="mt-8"><UButton size="lg" trailing-icon="i-lucide-arrow-right" :label="`Go on to ${next.label}`" @click="step(next.id)" /></div>
     </div>
 
     <div v-if="items.length > 1" class="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-default px-6 py-2 2xl:px-10">
