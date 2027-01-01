@@ -1,0 +1,122 @@
+<script setup lang="ts">
+// PROTOTYPE. The one thing to settle now, and under it the line to Claude.
+import { WORKSHOP_STEPS } from '~/utils/workshopTypes'
+const { view, ui, items, open, item, option, isDesign, goTo, send, call, step } = useWorkshop()
+const text = ref('')
+const all = ref(false)
+const answer = computed(() => (item.value ? view.value?.answers[item.value.id] : undefined))
+const session = computed(() => view.value?.session ?? null)
+const busy = computed(() => ['working', 'starting'].includes(session.value?.status ?? '') || !!session.value?.waiting)
+const next = computed(() => WORKSHOP_STEPS[WORKSHOP_STEPS.findIndex((s) => s.id === view.value?.step) + 1])
+const said = computed(() => { const m = view.value?.messages ?? []; return all.value ? m : m.slice(-2) })
+const log = ref<HTMLElement | null>(null)
+watch(() => [view.value?.messages.length, all.value], async () => { await nextTick(); if (log.value) log.value.scrollTop = log.value.scrollHeight }, { immediate: true })
+// Stay on a question until it is answered; then take the next open one.
+watch([items, open], () => { if (!item.value) goTo(open.value[0] ?? items.value.at(-1)) }, { immediate: true })
+const notes = computed(() => ui.notes)
+/** Every way of sending takes the notes and the words with it. */
+async function go(b: Parameters<typeof send>[0]) {
+  if (!(await send({ ...b, text: text.value, notes: notes.value }))) return false
+  text.value = ''
+  ui.notes = []
+  ui.pick = false
+  return true
+}
+async function pick(id: string) {
+  const at = item.value!
+  ui.trying = ''
+  if (!(await go({ item: at.id, option: id }))) return
+  const rest = open.value.find((i) => i.id !== at.id)
+  if (rest) setTimeout(() => { if (ui.itemId === at.id) goTo(rest) }, 900)
+}
+const look = (id: string) => { ui.version = id; ui.page = '' }
+const make = (kind: 'version' | 'change') => go({ item: item.value!.id, make: kind, from: option.value!.id })
+const feedback = computed(() => !!text.value.trim() || notes.value.length > 0)
+function say() {
+  if (!feedback.value) return
+  if (isDesign.value) return make('version')
+  return go({ item: item.value && !answer.value ? item.value.id : undefined })
+}
+function seeNote(k: number) { const n = notes.value[k]!; if (n.version && isDesign.value) look(n.version); else ui.page = n.element.screen }
+const status = computed(() => {
+  const s = session.value
+  if (!s) return 'Claude is not connected'
+  return { starting: 'Claude is starting', working: 'Claude is working', idle: s.waiting ? 'Sending' : 'Claude is ready', asking: 'Claude is asking something in its terminal', gone: 'Claude’s session has ended' }[s.status]
+})
+</script>
+
+<template>
+  <section class="flex min-h-0 min-w-0 flex-col">
+    <div class="min-h-0 flex-1 overflow-y-auto p-6 2xl:p-10">
+      <template v-if="item">
+        <h2 class="max-w-3xl text-2xl font-semibold leading-tight text-highlighted 2xl:text-3xl">{{ item.title }}</h2>
+        <p class="mt-3 max-w-prose whitespace-pre-line text-base text-muted">{{ item.story }}</p>
+        <div class="mt-6 grid gap-3">
+          <button
+            v-for="o in item.options"
+            :key="o.id"
+            :aria-pressed="isDesign ? option?.id === o.id : answer?.option === o.id"
+            :disabled="!isDesign && (ui.busy || !session)"
+            class="min-w-0 rounded-lg border p-4 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary"
+            :class="(isDesign ? option?.id : answer?.option) === o.id ? 'border-primary bg-elevated' : 'border-accented hover:border-primary hover:bg-elevated/50'"
+            @mouseenter="ui.trying = isDesign ? '' : o.id; ui.page = ''"
+            @mouseleave="ui.trying = ''"
+            @focus="ui.trying = isDesign ? '' : o.id"
+            @blur="ui.trying = ''"
+            @click="isDesign ? look(o.id) : pick(o.id)"
+          >
+            <span class="flex items-start gap-2 text-lg font-medium leading-snug"><UIcon v-if="!isDesign || answer?.option === o.id" :name="answer?.option === o.id ? 'i-lucide-circle-check-big' : 'i-lucide-circle'" class="mt-1 size-4 shrink-0" />{{ o.label }}<span v-if="isDesign && answer?.option === o.id" class="ml-auto shrink-0 text-sm font-normal text-muted">Approved</span></span>
+            <span class="mt-2 block text-base text-muted">{{ o.then }}</span>
+            <span v-if="o.rec && item.options.length > 1" class="mt-2 block text-sm text-muted">Recommended</span>
+          </button>
+        </div>
+        <UButton v-if="isDesign && option && !feedback && answer?.option !== option.id" class="mt-6" size="lg" icon="i-lucide-check" :label="`Approve ${option.id.toUpperCase()}`" :disabled="ui.busy || busy || !session" @click="pick(option.id)" />
+      </template>
+      <div v-else-if="!session" class="max-w-prose">
+        <h2 class="text-2xl font-semibold text-highlighted 2xl:text-3xl">{{ view?.item.title }}</h2>
+        <p class="mt-3 text-base text-muted">{{ view?.item.text }}</p>
+        <UButton class="mt-6" size="lg" icon="i-lucide-play" label="Start with Claude" :loading="ui.busy" @click="call('start')" />
+      </div>
+      <p v-else class="text-base text-muted">{{ busy ? 'Claude is preparing this step. Its first question appears here.' : 'Nothing to settle here right now.' }}</p>
+      <div v-if="item && !open.length && !busy && next" class="mt-8"><UButton size="lg" trailing-icon="i-lucide-arrow-right" :label="`Go on to ${next.label}`" @click="step(next.id)" /></div>
+    </div>
+
+    <div v-if="items.length > 1" class="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-default px-6 py-2 2xl:px-10">
+      <button v-for="i in items" :key="i.id" :title="i.title" :aria-label="i.title" class="grid size-6 place-items-center rounded-full" :class="i.id === ui.itemId ? 'bg-primary text-inverted' : 'text-muted hover:bg-elevated'" @click="goTo(i)"><UIcon :name="view!.answers[i.id] ? 'i-lucide-check' : 'i-lucide-circle'" class="size-3.5" /></button>
+      <span class="ml-2 text-xs text-muted">{{ open.length ? `${open.length} open` : 'All settled' }}</span>
+    </div>
+
+    <div class="shrink-0 space-y-3 border-t border-default bg-elevated/40 px-6 py-4 2xl:px-10">
+      <div v-if="said.length" ref="log" class="space-y-2 overflow-y-auto" :class="all ? 'max-h-96' : 'max-h-40'">
+        <div v-for="m in said" :key="m.id" :class="m.from === 'you' && 'text-muted'">
+          <p v-if="m.about" class="truncate text-xs text-dimmed">{{ m.about }}</p>
+          <p class="whitespace-pre-line"><b class="mr-1.5 font-medium">{{ m.from === 'you' ? 'You' : 'Claude' }}</b>{{ m.text }}</p>
+          <p v-for="(n, k) in m.notes" :key="k" class="pl-4"><span class="text-dimmed">{{ n.on }}:</span> {{ n.text }}</p>
+        </div>
+      </div>
+      <ol v-if="notes.length" class="max-h-52 space-y-1 overflow-y-auto" aria-label="Notes to send">
+        <li v-for="(n, k) in notes" :key="k" class="flex items-start gap-2">
+          <button class="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-info text-xs font-semibold text-inverted" :aria-label="`Show note ${k + 1}`" @click="seeNote(k)">{{ k + 1 }}</button>
+          <span class="min-w-0 flex-1"><span class="text-dimmed">{{ n.version ? `${n.version.toUpperCase()}, ` : '' }}{{ n.element.text || n.element.label || n.element.testid || n.element.tag }}:</span> {{ n.text }}</span>
+          <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-x" :aria-label="`Remove note ${k + 1}`" @click="ui.notes.splice(k, 1)" />
+        </li>
+      </ol>
+      <form class="space-y-2" @submit.prevent="say">
+        <UTextarea v-model="text" :rows="1" autoresize :maxrows="6" size="lg" class="w-full" :disabled="!session" :placeholder="isDesign ? 'What should the next version be?' : item && !answer ? 'Answer in your own words, or ask' : 'Ask, or request a change'" aria-label="Message to Claude" @keydown.enter.exact.prevent="say" />
+        <div v-if="isDesign && option" class="flex flex-wrap gap-2">
+          <UButton type="submit" :variant="feedback ? 'solid' : 'outline'" :color="feedback ? 'primary' : 'neutral'" icon="i-lucide-copy-plus" label="Make another version" :disabled="!feedback || ui.busy || !session" />
+          <UButton color="neutral" variant="outline" icon="i-lucide-pencil" :label="`Change ${option.id.toUpperCase()}`" :disabled="!feedback || ui.busy || !session" @click="make('change')" />
+        </div>
+        <UButton v-else-if="feedback" type="submit" icon="i-lucide-send" :label="notes.length ? `Send ${notes.length} ${notes.length > 1 ? 'notes' : 'note'}` : 'Send'" :disabled="ui.busy || !session" />
+      </form>
+      <div class="flex items-center gap-2 text-xs text-muted">
+        <UIcon :name="busy ? 'i-lucide-loader-circle' : session?.status === 'idle' ? 'i-lucide-check' : 'i-lucide-circle-alert'" class="size-3.5" :class="busy && 'animate-spin'" />
+        <span class="truncate" role="status">{{ status }}<template v-if="session?.status === 'working' && session.doing">: {{ session.doing }}</template></span>
+        <span v-if="session?.status === 'asking'">Run <code>herdr session attach jsuite-sandbox</code></span>
+        <button v-if="session?.status === 'gone'" class="text-primary underline" @click="call('start')">Start again</button>
+        <button v-if="(view?.messages.length ?? 0) > 2" class="ml-auto shrink-0 hover:text-highlighted" @click="all = !all">{{ all ? 'Show less' : 'Whole conversation' }}</button>
+      </div>
+      <p v-if="ui.error || view?.problem || ui.lost" class="text-sm text-error" role="alert">{{ ui.lost ? 'The prototype’s server is not answering.' : ui.error || view?.problem }}</p>
+    </div>
+  </section>
+</template>

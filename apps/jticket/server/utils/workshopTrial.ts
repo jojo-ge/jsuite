@@ -1,0 +1,338 @@
+// PROTOTYPE — throwaway (branch prototype/contract-flow). The workshop page, connected: one Claude session in herdr works in a
+// throwaway copy of a codebase, the page types to it, and it puts its questions, screens and replies on the page.
+// Sandbox only, and it never reads or writes the jTicket store beyond the one backlog item's words, copied here.
+import { execFile } from 'node:child_process'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
+import { appDataFile, suiteRoot } from '@jsuite/data'
+import { MIN_VERSIONS, WORKSHOP_STEPS, type WorkshopBoard, type WorkshopChange, type WorkshopItem, type WorkshopMessage, type WorkshopNote, type WorkshopStep, type WorkshopView } from '../../app/utils/workshopTypes'
+import { bridgeAgents } from './herdrBridge'
+import { createJobTab, ensureHerdrWorkspace, herdrJson, startClaudeIn, submitPrompt, withHerdrLock } from './herdr'
+import { IN_SANDBOX, JTICKET_BASE } from './sandbox'
+import { newSessionId } from './sessions'
+
+const run = promisify(execFile)
+const REPO = process.env.WORKSHOP_REPO ?? ''
+const APP = process.env.WORKSHOP_APP ?? 'http://localhost:6147'
+const ITEM = process.env.WORKSHOP_ITEM ?? ''
+const API = `${JTICKET_BASE}/api/prototype/workshop`
+const fail = (statusCode: number, statusMessage: string, data?: unknown) => createError({ statusCode, statusMessage, data })
+const errText = (e: any) => String(e?.stderr || e?.statusMessage || e?.message || e).trim().slice(0, 400)
+
+export function assertWorkshop(): void {
+  if (!IN_SANDBOX || !REPO || !existsSync(join(REPO, '.git'))) throw fail(404, 'the connected workshop runs only in a sandbox started with WORKSHOP_REPO')
+}
+
+// ── State: one small file of the sandbox's data ─────────────────────────────
+type Stored = WorkshopMessage & { sent?: string }
+interface State {
+  base: string
+  item: WorkshopView['item']
+  step: WorkshopStep
+  done: WorkshopStep[]
+  board: WorkshopBoard
+  answers: WorkshopView['answers']
+  messages: Stored[]
+  session: { agent: string; paneId: string; id: string; at: string } | null
+  problem: string
+}
+const FILE = () => appDataFile('workshop', 'trial.json')
+let starting = false
+const git = async (...args: string[]) => (await run('git', ['-C', REPO, ...args], { maxBuffer: 20e6 })).stdout
+
+async function fresh(): Promise<State> {
+  const found = findByRef(loadStore().projects, ITEM)
+  return {
+    base: (await git('rev-parse', 'HEAD')).trim(),
+    item: { key: found?.key ?? ITEM, title: found?.title ?? '', text: found?.description ?? '' },
+    step: 'grill', done: [], board: { items: [], screens: [], files: [], plan: null }, answers: {}, messages: [], session: null, problem: '',
+  }
+}
+async function load(): Promise<State> {
+  if (existsSync(FILE())) return JSON.parse(readFileSync(FILE(), 'utf8'))
+  const s = await fresh()
+  save(s)
+  return s
+}
+const save = (s: State) => writeFileSync(FILE(), JSON.stringify(s, null, 2))
+/** Read, change and write without an await between: nothing else gets in. */
+async function change<T>(fn: (s: State) => T): Promise<T> {
+  await load()
+  const s: State = JSON.parse(readFileSync(FILE(), 'utf8'))
+  const out = fn(s)
+  save(s)
+  return out
+}
+const message = (s: State, m: Omit<WorkshopMessage, 'id' | 'at' | 'step'>) => s.messages.push({ id: `m${s.messages.length + 1}`, at: new Date().toISOString(), step: s.step, ...m })
+
+// ── Files of the copy ───────────────────────────────────────────────────────
+function inRepo(path: string): string {
+  const full = resolve(REPO, path)
+  const root = realpathSync(REPO)
+  const real = existsSync(full) ? realpathSync(full) : join(realpathSync(dirname(full)), full.slice(dirname(full).length))
+  if (!path || !real.startsWith(root + sep) || /(^|\/)(\.git|node_modules)(\/|$)/.test(real.slice(root.length)) || /(^|\/)\.env/.test(path)) throw fail(400, `not a file of this copy: ${path}`)
+  return real
+}
+const read = (path: string) => { const f = inRepo(path); if (!existsSync(f)) throw fail(404, `no such file: ${path}`); return readFileSync(f, 'utf8') }
+
+export async function workshopFiles(): Promise<string[]> {
+  return [...new Set((await git('ls-files', '-co', '--exclude-standard')).split('\n'))].filter((f) => f && !/\.(png|jpe?g|webp|ico|woff2?|ttf|mp4|lock)$|^(ios|android|infra|public)\//.test(f)).sort()
+}
+/** The new side's line numbers of a diff, from its hunk headers. */
+const addedLines = (diff: string) => [...diff.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)].flatMap(([, a, n]) => Array.from({ length: n === undefined ? 1 : +n }, (_, i) => +a! + i))
+export async function workshopFile(path: string) {
+  const text = read(path)
+  const s = await load()
+  const tracked = (await git('ls-files', '--', path)).trim()
+  const all = text.split('\n').map((_, i) => i + 1)
+  if (!tracked) return { path, text, added: all, last: all }
+  const head = (await git('rev-parse', 'HEAD')).trim()
+  return {
+    path, text,
+    added: addedLines(await git('diff', '-U0', s.base, '--', path)),
+    last: head === s.base ? addedLines(await git('diff', '-U0', 'HEAD', '--', path)) : addedLines(await git('diff', '-U0', 'HEAD~1', '--', path)),
+  }
+}
+
+// ── Changes and undo: one commit each ───────────────────────────────────────
+const numstat = (out: string) => out.split('\n').filter(Boolean).map((l) => { const [p, m, path] = l.split('\t'); return { path: path!, plus: +p! || 0, minus: +m! || 0 } })
+async function changes(base: string): Promise<WorkshopChange[]> {
+  const log = await git('log', '--format=%x1e%H%x1f%s%x1f%cI%x1f%b%x1f', '--numstat', `${base}..HEAD`)
+  const rows = log.split('\x1e').filter((x) => x.trim()).map((r) => { const [commit, title, at, body, stat] = r.split('\x1f'); return { commit: commit!.trim(), title: title!, at: at!, body: body!, files: numstat((stat ?? '').trim()) } })
+  const undone = new Set(rows.flatMap((r) => [...r.body.matchAll(/This reverts commit (\w{40})/g)].map((m) => m[1]!)))
+  return rows.filter((r) => !/This reverts commit/.test(r.body)).map(({ body: _, ...r }) => ({ ...r, undone: undone.has(r.commit) }))
+}
+async function touched(base: string): Promise<WorkshopView['touched']> {
+  const dirty = (await git('status', '--porcelain', '-uall')).split('\n').filter(Boolean).map((l) => l.slice(3))
+  const rows = numstat(await git('diff', '--numstat', '--no-renames', base)).map((f) => ({ ...f, unsaved: dirty.includes(f.path) }))
+  for (const path of dirty) if (!rows.some((r) => r.path === path)) rows.push({ path, plus: existsSync(join(REPO, path)) ? readFileSync(join(REPO, path), 'utf8').split('\n').length : 0, minus: 0, unsaved: true })
+  return rows
+}
+export async function undoWorkshop() {
+  const s = await load()
+  if ((await sessionOf(s))?.status === 'working') throw fail(409, 'Claude is still working. Undo once it has finished.')
+  if ((await git('status', '--porcelain')).trim()) throw fail(409, 'There are changes Claude has not saved yet, so there is nothing safe to go back to.')
+  const last = (await changes(s.base)).find((c) => !c.undone)
+  if (!last) throw fail(409, 'There is nothing to undo.')
+  await git('revert', '--no-edit', last.commit)
+  await change((x) => message(x, { from: 'you', text: `Undid "${last.title}"`, toSend: `The operator undid your change "${last.title}" (git revert, already done). Don't make it again unless they ask. Update the page if a question or screen on it no longer holds, then wait.` }))
+  void deliver()
+}
+
+// ── The session ─────────────────────────────────────────────────────────────
+async function sessionOf(s: State): Promise<WorkshopView['session']> {
+  const waiting = s.messages.filter((m) => m.toSend).length
+  if (starting) return { agent: '', status: 'starting', doing: '', waiting }
+  if (!s.session) return null
+  const a = (await bridgeAgents().catch(() => [])).find((x) => x.name === s.session!.agent)
+  if (!a) return { agent: s.session.agent, status: 'gone', doing: '', waiting }
+  return { agent: a.name, status: a.agent_status === 'working' ? 'working' : a.agent_status === 'blocked' ? 'asking' : 'idle', doing: a.terminal_title_stripped ?? '', waiting }
+}
+
+export async function startWorkshop() {
+  if (starting) throw fail(409, 'it is starting already')
+  const s = await load()
+  const live = await sessionOf(s)
+  if (live && live.status !== 'gone') throw fail(409, 'Claude is connected already')
+  starting = true
+  const again = s.messages.length > 0
+  void withHerdrLock(async () => {
+    const { workspaceId, freshTab } = await ensureHerdrWorkspace('workshop trial', REPO)
+    const { paneId } = freshTab ?? (await createJobTab(workspaceId, 'workshop', REPO))
+    const id = newSessionId()
+    const agent = await startClaudeIn(paneId, 'workshop', `Run: curl -s ${API}/brief and follow what it says. You are working on a feature together with the operator, who sees your work on a page.${again ? ` The session before you is gone: curl -s ${API} shows where it got to; go on from there.` : ''}`, { args: ['--session-id', id, '--model', 'claude-opus-5-6', '--effort', 'medium'], cwd: REPO })
+    await change((x) => { x.session = { agent, paneId, id, at: new Date().toISOString() }; x.problem = '' })
+  }).catch((e) => change((x) => { x.problem = `Claude could not be started: ${errText(e)}` })).finally(() => { starting = false })
+}
+
+let delivering = false
+/** Type what waits, in order, one at a time. Never into a question Claude is asking in its terminal. */
+async function deliver() {
+  if (delivering || starting) return
+  delivering = true
+  try {
+    for (;;) {
+      const s = await load()
+      const next = s.messages.find((m) => m.toSend)
+      const session = next && (await sessionOf(s))
+      if (!next || !session || !['idle', 'working'].includes(session.status)) return
+      const words = next.toSend!.replace(/\s+/g, ' ')
+      await submitPrompt(session.agent, words.length < 600 ? words : `${words.slice(0, 200)}… This message is cut: read all of it with curl -s '${API}/message?id=${next.id}'`)
+      await change((x) => { const m = x.messages.find((y) => y.id === next.id)!; m.sent = m.toSend; m.toSend = ''; x.problem = '' })
+    }
+  } catch (e) {
+    await change((x) => { x.problem = `Your message has not reached Claude yet: ${errText(e)}` })
+  } finally { delivering = false }
+}
+
+export async function workshopMessage(id: string) {
+  const m = (await load()).messages.find((x) => x.id === id)
+  if (!m) throw fail(404, 'no such message')
+  return m.toSend || m.sent || ''
+}
+
+export async function showTerminal() {
+  const s = await load()
+  if (!s.session) throw fail(409, 'Claude is not connected')
+  return { command: 'herdr session attach jsuite-sandbox', screen: String((await herdrJson<any>(['agent', 'read', s.session.agent, '--source', 'visible']).catch(() => null))?.result?.read?.text ?? '') }
+}
+
+// ── What the page sends ─────────────────────────────────────────────────────
+const isStep = (x: unknown): x is WorkshopStep => WORKSHOP_STEPS.some((s) => s.id === x)
+const name = (e: WorkshopNote['element']) => e.text || e.label || e.testid || e.tag
+const where = ({ element: e, version }: WorkshopNote) => `${version ? `version ${version}, ` : ''}the ${e.testid ? `element with data-testid "${e.testid}"` : `<${e.tag}>`}${e.text ? ` showing "${e.text}"` : e.label ? ` labelled "${e.label}"` : ''} on ${e.screen}, drawn by ${e.files[0] ?? 'an unknown file'}${e.files[1] ? ` inside ${e.files.slice(1, 4).join(', ')}` : ''}`
+
+/** `make` is a design's way on without approving it: another version, or a change to the one looked at. */
+export async function sendWorkshop(b: { text?: string; item?: string; option?: string; notes?: WorkshopNote[]; make?: 'version' | 'change'; from?: string; file?: string; line?: number }) {
+  const text = String(b.text ?? '').trim().slice(0, 4000)
+  const notes = (Array.isArray(b.notes) ? b.notes : []).filter((n) => n?.text?.trim() && n.element).slice(0, 30)
+  await change((s) => {
+    const item = s.board.items.find((i) => i.id === b.item)
+    const option = item?.options.find((o) => o.id === b.option)
+    if (b.option && !option) throw fail(400, 'no such answer')
+    if (!text && !option && !notes.length && b.make !== 'version') throw fail(400, 'nothing to send')
+    const listed = notes.length ? ` Their notes: ${notes.map((n, k) => `(${k + 1}) on ${where(n)}: "${n.text.trim()}"`).join('; ')}.` : ''
+    const shown = notes.map((n) => ({ on: `${n.version ? `${n.version.toUpperCase()}, ` : ''}${name(n.element)}`, text: n.text.trim() }))
+    const said = text ? ` They say: ${text}` : ''
+    if (item && option) {
+      const old = s.answers[item.id]
+      s.answers[item.id] = { option: option.id, label: option.label, text, at: new Date().toISOString() }
+      const verb = item.step === 'design' ? 'approved' : old ? `changed their answer (it was "${old.label}") on` : 'answered'
+      message(s, { from: 'you', about: item.title, notes: shown, text: [item.step === 'design' ? `Approved ${option.label}` : option.label, text].filter(Boolean).join('. '), toSend: `The operator ${verb} item ${item.id}, "${item.title}": ${option.id}, "${option.label}".${said}${listed}${option.edit ? ` This answer's edit is not applied yet.` : ''}` })
+    } else if (item && b.make) {
+      const from = item.options.find((o) => o.id === b.from)
+      if (b.make === 'version') delete s.answers[item.id]
+      message(s, { from: 'you', about: item.title, notes: shown, text: [b.make === 'version' ? 'Make another version' : `Change ${from?.label ?? 'this version'}`, text].filter(Boolean).join('. '), toSend: `${b.make === 'version' ? `The operator wants ANOTHER VERSION of design ${item.id}, "${item.title}", looking at version ${from?.id}: add it as a new option and keep the others.` : `The operator wants version ${from?.id} of design ${item.id}, "${item.title}", CHANGED in place.`}${said}${listed}` })
+    } else if (b.file && b.line) {
+      message(s, { from: 'you', about: `${b.file.split('/').pop()} line ${b.line}`, text, toSend: `About ${b.file} line ${b.line}, the operator says: ${text}` })
+    } else {
+      message(s, { from: 'you', about: item?.title, notes: shown, text, toSend: `${item ? `With item ${item.id}, "${item.title}", open and not settled by this, the operator writes.` : 'The operator writes.'}${said}${listed}` })
+    }
+  })
+  void deliver()
+}
+
+export async function stepWorkshop(step: unknown) {
+  if (!isStep(step)) throw fail(400, 'no such step')
+  await change((s) => {
+    const order = WORKSHOP_STEPS.map((x) => x.id)
+    const on = order.indexOf(step) > order.indexOf(s.step)
+    const unapproved = s.board.items.filter((i) => i.step === 'design' && !s.answers[i.id])
+    if (on && s.step === 'design' && (unapproved.length || !s.board.items.some((i) => i.step === 'design'))) throw fail(409, 'Approve a version of every design first.')
+    if (on && !s.done.includes(s.step)) s.done.push(s.step)
+    s.step = step
+    message(s, { from: 'you', text: `${on ? 'On to' : 'Back to'} ${WORKSHOP_STEPS.find((x) => x.id === step)!.label}`, toSend: `The operator moved ${on ? 'on' : 'back'} to step "${step}". Do that step now as the brief says.` })
+  })
+  void deliver()
+}
+
+export async function writeWorkshop(path: string, text: unknown) {
+  if (typeof text !== 'string') throw fail(400, 'text is required')
+  if (read(path) === text) return
+  writeFileSync(inRepo(path), text)
+  const name = path.split('/').pop()
+  const title = `Operator edited ${name}`
+  let refused = ''
+  try { await git('add', '--', path); await git('commit', '-m', title, '--', path) } catch (e) { refused = errText(e) }
+  await change((s) => message(s, { from: 'you', text: `Edited ${name}`, toSend: `The operator edited ${path} by hand ${refused ? `but the commit hook refused it, so it is not committed (${refused.slice(-300)}). Fix that and commit it` : `(committed as "${title}"; see git show)`}. Keep their change. Say if it breaks something, fix what else it needs, then wait.` }))
+  void deliver()
+}
+
+// ── What the session sends ──────────────────────────────────────────────────
+export async function sayWorkshop(text: unknown) {
+  const t = String(text ?? '').trim()
+  if (!t) throw fail(400, 'text is required')
+  await change((s) => message(s, { from: 'claude', text: t.slice(0, 2000) }))
+}
+
+/** Why `screen` can't be framed; '' when it can. */
+function pageProblem(screen: string): string {
+  const slug = /^\/jticket\/([a-z0-9-]+)(\?[\w=&-]*)?$/.exec(screen)?.[1]
+  if (!slug) return `"${screen}" must look like /jticket/<design>?v=a`
+  return existsSync(join(REPO, `app/pages/jticket/${slug}.vue`)) ? '' : `there is no app/pages/jticket/${slug}.vue`
+}
+
+/** Items, screens and files are added or replaced by id; `drop` takes ids away. Nothing is stored when something is wrong. */
+export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[] }) {
+  const problems: string[] = []
+  const before = await load()
+  const list = <T>(x: unknown, name: string): T[] => { if (x === undefined) return []; if (Array.isArray(x)) return x; problems.push(`${name} must be a list`); return [] }
+  const items = list<WorkshopItem>(b.items, 'items')
+  const screens = list<WorkshopBoard['screens'][number]>(b.screens, 'screens')
+  const files = list<WorkshopBoard['files'][number]>(b.files, 'files')
+  const has = (path: string, find: string | undefined, at: string, once = false) => {
+    try {
+      const n = find ? read(path).split(find).length - 1 : 1
+      if (!n) problems.push(`${at}: "${find!.slice(0, 80)}" is not in ${path}`)
+      if (once && n > 1) problems.push(`${at}: edit.find is in ${path} ${n} times, make it longer`)
+    } catch (e) { problems.push(`${at}: ${errText(e)}`) }
+  }
+  const wanted = new Map<string, string>()
+  for (const i of items) {
+    const at = `item ${i?.id ?? '?'}`
+    if (!i?.id || !i.title || !i.story) problems.push(`${at}: id, title and story are required`)
+    if (!isStep(i?.step)) problems.push(`${at}: step must be one of ${WORKSHOP_STEPS.map((x) => x.id).join(', ')}`)
+    const design = i?.step === 'design'
+    if (!Array.isArray(i?.options) || !i.options.length || i.options.length > (design ? 8 : 4)) { problems.push(`${at}: 1 to ${design ? 8 : 4} options`); continue }
+    if (design && !i.page) problems.push(`${at}: a design needs page, "/jticket/<design>"`)
+    if (design && i.options.length < MIN_VERSIONS) problems.push(`${at}: a design needs at least ${MIN_VERSIONS} versions to choose from`)
+    const gone = design ? (before.board.items.find((x) => x.id === i.id)?.options ?? []).filter((o) => !i.options.some((n) => n.id === o.id)) : []
+    if (gone.length) problems.push(`${at}: keep the versions the operator has seen (${gone.map((o) => o.id).join(', ')} missing)`)
+    if (i.page) wanted.set(i.page, at)
+    if (i.options.some((o) => !o.id || !o.label || !o.then)) problems.push(`${at}: every option needs id, label and then`)
+    if (new Set(i.options.map((o) => o.id)).size !== i.options.length) problems.push(`${at}: two options share an id`)
+    if (i.options.length > 1 && i.options.filter((o) => o.rec).length !== 1) problems.push(`${at}: recommend exactly one option`)
+    if (i.file) has(i.file, i.find, at)
+    if (i.screen) wanted.set(i.screen, at)
+    for (const o of i.options) {
+      if (o.screen) wanted.set(o.screen, `${at}, option ${o.id}`)
+      if (o.edit) has(o.edit.file, o.edit.find, `${at}, option ${o.id}`, true)
+    }
+  }
+  for (const x of screens) { if (!x?.id || !x.label) problems.push('a screen needs id (its page) and label'); else wanted.set(x.id, `screen ${x.label}`) }
+  for (const f of files) { if (!f?.path || !f.layer || !f.why) problems.push('a file needs path, layer and why'); else has(f.path, undefined, 'files') }
+  if (b.plan) {
+    const p = b.plan
+    if (!p.summary || !Array.isArray(p.contract) || !Array.isArray(p.tickets) || !p.tickets.length) problems.push('plan needs summary, contract and tickets')
+    else {
+      const ids = p.tickets.map((t) => t.id)
+      for (const t of p.tickets) {
+        if (!t.id || !t.title || !t.what || !t.files?.length || !t.done?.length || !Array.isArray(t.after)) problems.push(`ticket ${t.id ?? '?'}: id, title, what, files, after and done are required`)
+        for (const a of t.after ?? []) if (ids.indexOf(a) < 0 || ids.indexOf(a) >= ids.indexOf(t.id)) problems.push(`ticket ${t.id}: after "${a}" must name an earlier ticket`)
+      }
+    }
+  }
+  for (const [screen, at] of wanted) { const why = pageProblem(screen); if (why) problems.push(`${at}: ${why}`) }
+  if (problems.length) throw fail(400, 'nothing was stored', { problems })
+  return change((s) => {
+    const put = <T>(old: T[], add: T[], key: (x: T) => string) => { for (const x of add) { const k = old.findIndex((o) => key(o) === key(x)); if (k < 0) old.push(x); else old[k] = x } return old.filter((x) => !(b.drop ?? []).includes(key(x))) }
+    for (const i of items) { const a = s.answers[i.id]; if (a && (!i.options.some((o) => o.id === a.option) || (i.step === 'design' && i.options.length !== s.board.items.find((x) => x.id === i.id)?.options.length))) delete s.answers[i.id] }
+    s.board.items = put(s.board.items, items, (x) => x.id)
+    s.board.screens = put(s.board.screens, screens, (x) => x.id)
+    s.board.files = put(s.board.files, files, (x) => x.path)
+    if (b.plan) s.board.plan = b.plan
+    return { ok: true, open: s.board.items.filter((i) => !s.answers[i.id]).map((i) => i.id) }
+  })
+}
+
+// ── What the page reads ─────────────────────────────────────────────────────
+export async function workshopView(): Promise<WorkshopView> {
+  const s = await load()
+  if (s.messages.some((m) => m.toSend)) void deliver()
+  const [session, list, files, up] = await Promise.all([sessionOf(s), changes(s.base), touched(s.base), fetch(`${APP}/favicon.svg`, { method: 'HEAD', signal: AbortSignal.timeout(2500) }).then((r) => r.ok, () => false)])
+  return { item: s.item, repo: REPO, app: APP, appUp: up, step: s.step, done: s.done, board: s.board, answers: s.answers, messages: s.messages.map(({ sent: _, ...m }) => m), session, changes: list, touched: files, problem: s.problem }
+}
+
+export function workshopBrief(s: WorkshopView): string {
+  return readFileSync(join(suiteRoot(), 'apps/jticket/prototype/workshop-brief.md'), 'utf8').replaceAll('{API}', API).replaceAll('{REPO}', REPO).replaceAll('{APP}', APP).replaceAll('{KEY}', s.item.key).replaceAll('{TITLE}', s.item.title).replaceAll('{TEXT}', s.item.text)
+}
+
+export async function resetWorkshop() {
+  const s = await load()
+  const live = await sessionOf(s)
+  if (live && live.status !== 'gone') throw fail(409, 'Claude is still connected. End its session first.')
+  await git('branch', `trial/kept-${Date.now()}`)
+  await git('reset', '--hard', s.base)
+  save(await fresh())
+}

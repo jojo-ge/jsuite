@@ -1,0 +1,58 @@
+// PROTOTYPE — throwaway. The connected workshop, as the page holds it: what the server says, read every second, and where you are looking.
+import { screenOf, type WorkshopItem, type WorkshopNote, type WorkshopStep, type WorkshopView } from '~/utils/workshopTypes'
+
+const API = '/api/prototype/workshop'
+const view = shallowRef<WorkshopView | null>(null)
+const ui = reactive({ itemId: '', trying: '', version: '', state: '', page: '', file: '', reveal: '', pick: false, notes: [] as WorkshopNote[], error: '', lost: false, busy: false })
+let users = 0
+let timer: ReturnType<typeof setTimeout> | undefined
+let last = ''
+
+async function refresh() {
+  try {
+    const next = await $fetch<WorkshopView>(API)
+    const text = JSON.stringify(next)
+    if (text !== last) { last = text; view.value = next }
+    ui.lost = false
+  } catch { ui.lost = true }
+}
+async function loop() { await refresh(); if (users) timer = setTimeout(loop, 1000) }
+
+const items = computed(() => view.value?.board.items.filter((i) => i.step === view.value!.step) ?? [])
+const open = computed(() => items.value.filter((i) => !view.value!.answers[i.id]))
+const item = computed<WorkshopItem | null>(() => items.value.find((i) => i.id === ui.itemId) ?? null)
+const isDesign = computed(() => item.value?.step === 'design')
+/** The answer pointed at, else the version looked at, else the one given. */
+const optionId = computed(() => ui.trying || (isDesign.value ? ui.version : '') || (item.value && view.value?.answers[item.value.id]?.option) || '')
+const option = computed(() => item.value?.options.find((o) => o.id === optionId.value))
+const screen = computed(() => ui.page || screenOf(item.value, option.value?.id, ui.state) || view.value?.board.screens[0]?.id || '')
+// Notes not sent yet survive a reload.
+if (import.meta.client) {
+  try { ui.notes = JSON.parse(localStorage.getItem('workshop-notes') ?? '[]') } catch { /* none kept */ }
+  watch(() => ui.notes, (n) => localStorage.setItem('workshop-notes', JSON.stringify(n)), { deep: true })
+}
+// A version made since you looked is the one to look at.
+watch(() => (isDesign.value ? item.value!.options.length : 0), (n, old) => { if (n && old && n > old) { ui.version = item.value!.options.at(-1)!.id; ui.page = '' } })
+
+/** One call to the server; what goes wrong is said on the page. */
+async function call(path: string, body: object = {}, method: 'POST' | 'PUT' = 'POST') {
+  ui.busy = true
+  ui.error = ''
+  try { await $fetch(`${API}/${path}`, { method, body }); await refresh(); return true } catch (e: any) { ui.error = e?.data?.statusMessage || e?.statusMessage || 'That did not work.'; return false } finally { ui.busy = false }
+}
+function openFile(path: string, reveal = '') { ui.file = path; ui.reveal = reveal }
+function goTo(i: WorkshopItem | undefined) {
+  if (!i) return
+  Object.assign(ui, { itemId: i.id, trying: '', page: '', state: '', version: i.step === 'design' ? (view.value?.answers[i.id]?.option ?? i.options[0]!.id) : '' })
+  if (i.file) openFile(i.file, i.find)
+}
+
+export function useWorkshop() {
+  onMounted(() => { if (!users++) void loop() })
+  onUnmounted(() => { if (!--users) clearTimeout(timer) })
+  return {
+    view, ui, items, open, item, option, isDesign, screen, call, openFile, goTo, refresh,
+    send: (b: { text?: string; item?: string; option?: string; notes?: WorkshopNote[]; make?: 'version' | 'change'; from?: string; file?: string; line?: number }) => call('send', b),
+    step: (step: WorkshopStep) => call('step', { step }),
+  }
+}
