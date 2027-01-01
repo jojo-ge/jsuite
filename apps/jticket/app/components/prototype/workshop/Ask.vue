@@ -10,11 +10,13 @@ const working = computed(() => ['working', 'starting'].includes(session.value?.s
 /** Done only once it has stayed done for two seconds: between two messages it looks idle for a moment. */
 const busy = ref(working.value)
 const { play, ready: soundOn } = useDoneSound()
+/** You are on a board: say there that something waits here. Nothing closes the board but you. */
+function ready() { if (ui.board) ui.ready = open.value[0]?.title ?? 'Claude has finished' }
 let settle: ReturnType<typeof setTimeout> | undefined
 watch(working, (w) => {
   clearTimeout(settle)
   if (w) busy.value = true
-  else if (busy.value) settle = setTimeout(() => { busy.value = false; play() }, 2000)
+  else if (busy.value) settle = setTimeout(() => { busy.value = false; play(); ready() }, 2000)
 })
 onUnmounted(() => clearTimeout(settle))
 const next = computed(() => WORKSHOP_STEPS[WORKSHOP_STEPS.findIndex((s) => s.id === view.value?.step) + 1])
@@ -26,6 +28,7 @@ watch([items, open], () => { if (!item.value) goTo(open.value[0] ?? items.value.
 // Something new to settle came up while you were on a settled one: go to it, unless you are writing.
 watch(() => open.value.map((i) => i.id), (ids, old) => {
   const fresh = open.value.find((i) => !old.includes(i.id))
+  if (fresh) ready()
   if (fresh && ids.length && answer.value && !text.value.trim() && !ui.notes.length && !ui.pick && !ui.chosen) goTo(fresh)
 })
 const waiting = computed(() => (item.value && answer.value ? open.value.find((i) => i.id !== item.value!.id) : undefined))
@@ -56,6 +59,12 @@ const feedback = computed(() => !!text.value.trim() || notes.value.length > 0)
 /** Claude is at work and nothing here waits for you: the whole panel says so. A note you are writing keeps the panel. */
 const loading = computed(() => busy.value && !open.value.length && !feedback.value && !ui.pick && !ui.chosen)
 watchEffect(() => { ui.waiting = loading.value })
+/** What there is to do in this wait: the words while the looks are made, the wiring while the code is. */
+const meanwhile = computed(() => {
+  const at = view.value?.step
+  if (at === 'design' || at === 'contract') return view.value?.words ? { id: 'words' as const, icon: 'i-lucide-text-cursor-input', label: 'Write the words' } : null
+  return at === 'grill' ? null : { id: 'wiring' as const, icon: 'i-lucide-waypoints', label: 'Wire how it runs' }
+})
 const claudeSaid = computed(() => view.value?.messages.findLast((m) => m.from === 'claude')?.text ?? '')
 function say() {
   if (!feedback.value) return
@@ -75,7 +84,7 @@ const status = computed(() => {
     <UIcon name="i-lucide-loader-circle" class="size-12 animate-spin text-muted" />
     <h2 class="text-2xl font-semibold text-highlighted 2xl:text-3xl" role="status">{{ status === 'Claude is ready' ? 'Claude is working' : status }}</h2>
     <p v-if="claudeSaid" class="max-w-prose whitespace-pre-line text-base text-muted">{{ claudeSaid }}</p>
-    <UButton v-if="view?.step !== 'grill'" size="lg" color="neutral" variant="outline" icon="i-lucide-waypoints" label="Wire how it runs" @click="ui.wire = true" />
+    <UButton v-if="meanwhile" size="lg" color="neutral" variant="outline" :icon="meanwhile.icon" :label="meanwhile.label" @click="ui.board = meanwhile.id" />
     <p class="text-sm text-muted">{{ soundOn ? 'You will hear a sound when it is done.' : 'Click anywhere on this page to hear a sound when it is done.' }}</p>
     <p v-if="ui.error || view?.problem || ui.lost" class="text-sm text-error" role="alert">{{ ui.lost ? 'The prototype’s server is not answering.' : ui.error || view?.problem }}</p>
   </section>

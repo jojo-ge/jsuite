@@ -7,6 +7,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { appDataFile, suiteRoot } from '@jsuite/data'
 import { MIN_VERSIONS, WORKSHOP_STEPS, type WorkshopBoard, type WorkshopChange, type WorkshopItem, type WorkshopMessage, type WorkshopNote, type WorkshopStep, type WorkshopView } from '../../app/utils/workshopTypes'
+import { TRIAL_WORDS, wordsProblems, type WorkshopWords } from '../../app/utils/workshopWords'
 import { bridgeAgents } from './herdrBridge'
 import { createJobTab, ensureHerdrWorkspace, herdrJson, startClaudeIn, submitPrompt, withHerdrLock } from './herdr'
 import { IN_SANDBOX, JTICKET_BASE } from './sandbox'
@@ -38,7 +39,10 @@ interface State {
   problem: string
   /** An undo just happened: the next board may take a seen version away. */
   undid?: boolean
+  /** The operator's own words, by line; they win over Claude's. */
+  words?: Record<string, string>
 }
+const wordsOf = (s: State): WorkshopWords | null => s.board.words ?? (s.item.key === 'PROJ-145' ? TRIAL_WORDS : null)
 const FILE = () => appDataFile('workshop', 'trial.json')
 let starting = false
 const git = async (...args: string[]) => (await run('git', ['-C', REPO, ...args], { maxBuffer: 20e6 })).stdout
@@ -215,6 +219,22 @@ export async function sendWorkshop(b: { text?: string; item?: string; option?: s
   void deliver()
 }
 
+/** The operator's words: stored, and one message that names each line, what it said and what it says now. */
+export async function wordsWorkshop(lines: unknown) {
+  await change((s) => {
+    const all = (wordsOf(s)?.places ?? []).flatMap((p) => p.lines.map((l) => ({ ...l, place: p.label })))
+    const said = Object.entries((lines && typeof lines === 'object' ? lines : {}) as Record<string, unknown>).map(([id, t]) => ({ line: all.find((l) => l.id === id), text: typeof t === 'string' ? t.trim() : '' }))
+    if (!said.length || said.some((x) => !x.line || !x.text || x.text.length > 400)) throw fail(400, 'Every line needs words, 400 letters at most.')
+    const now = said.map(({ line, text }) => ({ line: line!, text, was: s.words?.[line!.id] ?? line!.text }))
+    s.words = { ...s.words, ...Object.fromEntries(now.map((x) => [x.line.id, x.text])) }
+    message(s, {
+      from: 'you', about: 'The words', text: `Use my words (${now.length})`, notes: now.map((x) => ({ on: `${x.line.place}, ${x.line.when}`, text: x.text })),
+      toSend: `The operator wrote these words themselves: ${now.map((x, k) => `(${k + 1}) ${x.line.place}, ${x.line.role} "${x.line.when}": was "${x.was}", now "${x.text}"`).join('; ')}. The parts in braces are names the code fills in. Use their words exactly as written. Where a design or the code says the old ones, change it, with its stories and specs, in every version that shows that line; a design you have not drawn yet gets them when you draw it. If one breaks a rule already settled or does not fit its place, still use it, and say so in one sentence. This approves nothing and moves no step on.`,
+    })
+  })
+  void deliver()
+}
+
 export async function stepWorkshop(step: unknown) {
   if (!isStep(step)) throw fail(400, 'no such step')
   await change((s) => {
@@ -294,6 +314,7 @@ export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[]; re
   }
   for (const x of screens) { if (!x?.id || !x.label) problems.push('a screen needs id (its page) and label'); else wanted.set(x.id, `screen ${x.label}`) }
   for (const f of files) { if (!f?.path || !f.layer || !f.why) problems.push('a file needs path, layer and why'); else has(f.path, undefined, 'files') }
+  if (b.words) problems.push(...wordsProblems(b.words))
   if (b.plan) {
     const p = b.plan
     if (!p.summary || !Array.isArray(p.contract) || !Array.isArray(p.tickets) || !p.tickets.length) problems.push('plan needs summary, contract and tickets')
@@ -316,6 +337,7 @@ export async function putBoard(b: Partial<WorkshopBoard> & { drop?: string[]; re
     s.board.screens = put(s.board.screens, screens, (x) => x.id)
     s.board.files = put(s.board.files, files, (x) => x.path)
     if (b.plan) s.board.plan = b.plan
+    if (b.words) s.board.words = b.words
     return { ok: true, open: s.board.items.filter((i) => !s.answers[i.id]).map((i) => i.id) }
   })
 }
@@ -325,7 +347,7 @@ export async function workshopView(): Promise<WorkshopView> {
   const s = await load()
   if (s.messages.some((m) => m.toSend)) void deliver()
   const [session, list, files, up] = await Promise.all([sessionOf(s), changes(s.base), touched(s.base), fetch(`${APP}/favicon.svg`, { method: 'HEAD', signal: AbortSignal.timeout(2500) }).then((r) => r.ok, () => false)])
-  return { item: s.item, repo: REPO, app: APP, appUp: up, step: s.step, done: s.done, board: s.board, answers: s.answers, messages: s.messages.map(({ sent: _, ...m }) => m), session, changes: list, touched: files, problem: s.problem }
+  return { item: s.item, repo: REPO, app: APP, appUp: up, step: s.step, done: s.done, board: s.board, answers: s.answers, messages: s.messages.map(({ sent: _, ...m }) => m), session, changes: list, touched: files, problem: s.problem, words: wordsOf(s), yourWords: s.words ?? {} }
 }
 
 export function workshopBrief(s: WorkshopView): string {

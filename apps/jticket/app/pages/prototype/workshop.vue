@@ -2,17 +2,15 @@
 // PROTOTYPE — throwaway (branch prototype/contract-flow). Workshop, side by side, connected: a real Claude session in herdr
 // asks, changes the code and answers; the middle is the real app. The canned layouts stay at /prototype/flow.
 import { WORKSHOP_STEPS } from '~/utils/workshopTypes'
+import Wiring from '~/components/prototype/workshop/Wiring.vue'
+import Words from '~/components/prototype/workshop/Words.vue'
 const { view, ui, step } = useWorkshop()
 useHead({ title: 'Workshop' })
 const planned = computed(() => view.value?.step === 'plan' && !!view.value.board.plan)
-// A wait longer than a few seconds opens the wiring board. It never closes by itself: you may be mid-wire.
-let soon: ReturnType<typeof setTimeout> | undefined
-watch(() => ui.waiting, (w) => {
-  clearTimeout(soon)
-  if (w && view.value?.step !== 'grill') soon = setTimeout(() => { ui.wire = true }, 4000)
-})
-onUnmounted(() => clearTimeout(soon))
-const canWire = computed(() => !!view.value && (view.value.step !== 'grill' || view.value.done.length > 0))
+const BOARDS = [{ id: 'words', label: 'Words', icon: 'i-lucide-text-cursor-input' }, { id: 'wiring', label: 'Wiring', icon: 'i-lucide-waypoints' }] as const
+const boards = computed(() => (view.value && (view.value.step !== 'grill' || view.value.done.length) ? BOARDS.filter((b) => b.id !== 'words' || view.value!.words) : []))
+function close() { ui.board = ''; ui.ready = '' }
+const toggle = (id: 'words' | 'wiring') => { if (ui.board === id) close(); else ui.board = id }
 const reached = (id: string) => WORKSHOP_STEPS.findIndex((s) => s.id === id) <= Math.max(WORKSHOP_STEPS.findIndex((s) => s.id === view.value?.step), view.value?.done.length ?? 0)
 </script>
 
@@ -22,14 +20,20 @@ const reached = (id: string) => WORKSHOP_STEPS.findIndex((s) => s.id === id) <= 
       <header class="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-default px-2 py-1.5">
         <b class="mr-3 shrink-0 px-2 font-semibold first-letter:uppercase">{{ view.item.title }}</b>
         <button v-for="s in WORKSHOP_STEPS" :key="s.id" class="flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 disabled:opacity-50" :class="s.id === view.step ? 'bg-primary text-inverted' : 'text-muted enabled:hover:bg-elevated'" :disabled="s.id === view.step || !reached(s.id) || !view.session || ui.busy" @click="step(s.id)"><UIcon :name="view.done.includes(s.id) ? 'i-lucide-check' : s.icon" class="size-4" />{{ s.label }}</button>
-        <UButton v-if="canWire" class="ml-auto shrink-0" size="sm" color="neutral" :variant="ui.wire ? 'solid' : 'ghost'" icon="i-lucide-waypoints" label="Wiring" :aria-pressed="ui.wire" @click="ui.wire = !ui.wire" />
-        <span class="shrink-0 px-2 text-xs text-muted" :class="!canWire && 'ml-auto'">Trial on a copy of the code</span>
+        <span class="ml-auto flex shrink-0 gap-1"><UButton v-for="b in boards" :key="b.id" size="sm" color="neutral" :variant="ui.board === b.id ? 'solid' : 'ghost'" :icon="b.icon" :label="b.label" :aria-pressed="ui.board === b.id" @click="toggle(b.id)" /></span>
+        <span class="shrink-0 px-2 text-xs text-muted">Trial on a copy of the code</span>
       </header>
-      <PrototypeWorkshopWiring v-if="ui.wire" class="min-h-0 flex-1">
-        <span v-if="ui.waiting" class="flex items-center gap-2 px-2 text-muted" role="status"><UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />Claude is working</span>
-        <UButton :color="ui.waiting ? 'neutral' : 'primary'" :variant="ui.waiting ? 'outline' : 'solid'" :label="ui.waiting ? 'Back to the app' : 'Claude is ready for you'" :trailing-icon="ui.waiting ? undefined : 'i-lucide-arrow-right'" @click="ui.wire = false" />
-      </PrototypeWorkshopWiring>
-      <div v-show="!ui.wire" class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_370px_minmax(0,1.1fr)] 2xl:grid-cols-[minmax(0,1fr)_600px_minmax(0,1.35fr)]">
+      <component :is="ui.board === 'words' ? Words : Wiring" v-if="ui.board" class="min-h-0 flex-1">
+        <span v-if="ui.waiting" class="flex items-center gap-2 px-2 text-muted"><UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />Claude is working</span>
+        <UButton color="neutral" variant="outline" icon="i-lucide-x" label="Close" @click="close" />
+      </component>
+      <div v-if="ui.board && ui.ready" class="fixed bottom-24 left-1/2 z-50 flex max-w-[90vw] -translate-x-1/2 items-center gap-4 rounded-xl border border-primary bg-default py-3 pl-5 pr-3 shadow-xl" role="status">
+        <span class="size-2.5 shrink-0 rounded-full bg-success" />
+        <span class="min-w-0"><b class="block text-base font-medium">Ready for you</b><span class="block truncate text-muted">{{ ui.ready }}</span></span>
+        <UButton size="lg" label="Back to the workshop" trailing-icon="i-lucide-arrow-right" @click="close" />
+        <UButton color="neutral" variant="ghost" icon="i-lucide-x" aria-label="Hide this" @click="ui.ready = ''" />
+      </div>
+      <div v-show="!ui.board" class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_370px_minmax(0,1.1fr)] 2xl:grid-cols-[minmax(0,1fr)_600px_minmax(0,1.35fr)]">
         <PrototypeWorkshopAsk />
         <PrototypeWorkshopPlan v-if="planned" />
         <PrototypeWorkshopStage v-else />

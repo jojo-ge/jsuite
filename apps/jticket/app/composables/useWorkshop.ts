@@ -3,7 +3,9 @@ import { screenOf, type WorkshopItem, type WorkshopNote, type WorkshopStep, type
 
 const API = '/api/prototype/workshop'
 const view = shallowRef<WorkshopView | null>(null)
-const ui = reactive({ itemId: '', trying: '', chosen: '', version: '', state: '', page: '', file: '', reveal: '', pick: false, notes: [] as WorkshopNote[], error: '', lost: false, busy: false, waiting: false, wire: false })
+const ui = reactive({ itemId: '', trying: '', chosen: '', version: '', state: '', page: '', file: '', reveal: '', pick: false, notes: [] as WorkshopNote[], error: '', lost: false, busy: false, waiting: false,
+  /** The board you opened over the workshop, and what became ready under it. Only you open or close one. */
+  board: '' as '' | 'words' | 'wiring', ready: '' })
 let users = 0
 let clock: Worker | undefined
 let reading = false

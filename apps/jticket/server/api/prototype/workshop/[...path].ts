@@ -1,4 +1,5 @@
 // PROTOTYPE — throwaway. One handler for the connected workshop: server/utils/workshopTrial.ts.
+import { wordsWorkshop } from '../../../utils/workshopTrial'
 export default defineEventHandler(async (event) => {
   assertWorkshop()
   const path = getRouterParam(event, 'path') ?? ''
@@ -19,6 +20,7 @@ export default defineEventHandler(async (event) => {
     case 'POST say': await sayWorkshop(body.text); break
     case 'POST start': await startWorkshop(); break
     case 'POST send': await sendWorkshop(body); break
+    case 'POST words': await wordsWorkshop(body.lines); break
     case 'POST step': await stepWorkshop(body.step); break
     case 'POST undo': await undoWorkshop(); break
     case 'POST reset': await resetWorkshop(); break

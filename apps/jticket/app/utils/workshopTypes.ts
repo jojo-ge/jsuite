@@ -1,4 +1,6 @@
 // PROTOTYPE — throwaway (branch prototype/contract-flow). What the connected workshop's page, server and Claude session share.
+import type { WorkshopWords } from './workshopWords'
+
 export const WORKSHOP_STEPS = [
   { id: 'grill', label: 'Grill', icon: 'i-lucide-messages-square' },
   { id: 'design', label: 'Design', icon: 'i-lucide-smartphone' },
@@ -43,7 +45,7 @@ export interface WorkshopPlan {
   contract: Array<{ rule: string; example: string; file: string }>
   tickets: Array<{ id: string; title: string; what: string; files: string[]; after: string[]; done: string[] }>
 }
-export interface WorkshopBoard { items: WorkshopItem[]; screens: WorkshopScreen[]; files: WorkshopFile[]; plan: WorkshopPlan | null }
+export interface WorkshopBoard { items: WorkshopItem[]; screens: WorkshopScreen[]; files: WorkshopFile[]; plan: WorkshopPlan | null; words?: WorkshopWords | null }
 
 /** What was clicked in the running app. */
 export interface WorkshopElement { tag: string; text: string; label: string; testid: string; files: string[]; path: string; box: { x: number; y: number; w: number; h: number }; screen: string }
@@ -75,4 +77,7 @@ export interface WorkshopView {
   /** Files changed since the trial began, saved or not. */
   touched: Array<{ path: string; plus: number; minus: number; unsaved: boolean }>
   problem: string
+  /** The feature's words as Claude drafted them, and the ones you wrote over them, by line. */
+  words: WorkshopWords | null
+  yourWords: Record<string, string>
 }

@@ -33,6 +33,12 @@ A design:
 
 And around them: `"screens":[{"id":"/jticket/today","label":"Today","note":"The group as it is now"}]` is the row under the app; `"files":[{"path":"…","layer":"Screens","why":"Draws the sheet"}]` is the code the feature touches, existing and new, by layer (Contract, Screens, App, Server).
 
+The feature's words, for the operator to rewrite while you draw:
+
+    {"words":{"names":{"sender":["Tom","Maximiliana-Josephine"],"group":["Morning Runners","The Thursday Evening Swimmers"]},"places":[{"id":"push","label":"The push Joseph gets","kind":"push","lines":[{"id":"push-title","role":"title","when":"First line","text":"{sender} nudged you","max":40}]}]}}
+
+`kind` is screen, push, email or bell; `role` is title, text, button or error; `when` is the moment a line is read, in plain words; `max` is about how many letters fit, where that is known. Names are tokens with an everyday and a long value. The operator's own words are `yourWords` in {API}, by line id: they win over yours, exactly as written.
+
 An item with one option is something to approve: a rule, a walk-through stop. Never a design.
 
 ## Rules for every item
@@ -53,7 +59,7 @@ If you can't tell what they mean, ask with say. Never ask in this terminal.
 ## The steps
 
 1. **grill** (now): what the feature does, before how it looks. Read the code it touches. Write the rules as one small pure module, with the open decisions as plain values. Make one page, `/jticket/today`, of the screen the feature starts from, as it is today: no new design in this step. Then put up the screens, the files and the questions. Get the first question up within a few minutes, and let the rest follow.
-2. **design**: now the looks, as rounds. Run the context script of the repo's `impeccable` skill and follow its product reference, and DESIGN.md. First list the surfaces a person meets, and take the one that matters most: an email or a push text is a surface too. Put up one design at a time.
+2. **design**: now the looks, as rounds. Run the context script of the repo's `impeccable` skill and follow its product reference, and DESIGN.md. Before you draw anything, and within a minute, put up `words`: every line this feature says, in every place and state, drafted in the product's voice. Read `yourWords` again before you draw each design. Then list the surfaces a person meets, and take the one that matters most: an email or a push text is a surface too. Put up one design at a time.
    - Always at least three versions, and different ideas, not one idea in three colours: where it sits, what leads, how much it says. Each "then" gives the idea and its cost. Recommend one.
    - Give it the states that matter (empty, sent, refused, failed) as `states`, in every version.
    - **Another version** is a new option with the next letter, made from their notes ("B's heading over C's list" is version D). Keep every earlier version and its look as it was. **Changed** means edit that version in place.

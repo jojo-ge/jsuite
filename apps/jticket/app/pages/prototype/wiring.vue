@@ -4,8 +4,3 @@ useHead({ title: 'Wire the nudge' })
 </script>
 
 <template><ClientOnly><div class="h-screen"><PrototypeWorkshopWiring /></div></ClientOnly></template>
-
-<style>
-#nuxt-devtools-container { display: none; }
-</style>
-
