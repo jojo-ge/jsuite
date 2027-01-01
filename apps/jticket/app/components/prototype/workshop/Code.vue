@@ -22,7 +22,7 @@ watch(sig, async () => {
   } catch { if (mine === turn) { file.value = null; missing.value = path } }
 }, { immediate: true })
 // What the answer pointed at would write, shown over the file it writes to.
-const edit = computed(() => (ui.trying ? option.value?.edit : undefined))
+const edit = computed(() => (ui.trying || ui.chosen ? option.value?.edit : undefined))
 watch(edit, (e) => { if (e && e.file !== ui.file) { ui.file = e.file; ui.reveal = e.find.split('\n')[0]! } })
 const preview = computed(() => {
   const e = edit.value

@@ -3,7 +3,7 @@ import { screenOf, type WorkshopItem, type WorkshopNote, type WorkshopStep, type
 
 const API = '/api/prototype/workshop'
 const view = shallowRef<WorkshopView | null>(null)
-const ui = reactive({ itemId: '', trying: '', version: '', state: '', page: '', file: '', reveal: '', pick: false, notes: [] as WorkshopNote[], error: '', lost: false, busy: false })
+const ui = reactive({ itemId: '', trying: '', chosen: '', version: '', state: '', page: '', file: '', reveal: '', pick: false, notes: [] as WorkshopNote[], error: '', lost: false, busy: false })
 let users = 0
 let clock: Worker | undefined
 let reading = false
@@ -32,7 +32,7 @@ const open = computed(() => items.value.filter((i) => !view.value!.answers[i.id]
 const item = computed<WorkshopItem | null>(() => items.value.find((i) => i.id === ui.itemId) ?? null)
 const isDesign = computed(() => item.value?.step === 'design')
 /** The answer pointed at, else the version looked at, else the one given. */
-const optionId = computed(() => ui.trying || (isDesign.value ? ui.version : '') || (item.value && view.value?.answers[item.value.id]?.option) || '')
+const optionId = computed(() => ui.trying || (isDesign.value ? ui.version : ui.chosen) || (item.value && view.value?.answers[item.value.id]?.option) || '')
 const option = computed(() => item.value?.options.find((o) => o.id === optionId.value))
 const screen = computed(() => ui.page || screenOf(item.value, option.value?.id, ui.state) || view.value?.board.screens[0]?.id || '')
 // Notes not sent yet survive a reload.
@@ -40,6 +40,10 @@ if (import.meta.client) {
   try { ui.notes = JSON.parse(localStorage.getItem('workshop-notes') ?? '[]') } catch { /* none kept */ }
   watch(() => ui.notes, (n) => localStorage.setItem('workshop-notes', JSON.stringify(n)), { deep: true })
 }
+// What you chose but have not confirmed is let go when you look at another version, or when Claude rewords it under you.
+watch(() => ({ at: `${ui.itemId} ${ui.version}`, id: ui.chosen, says: JSON.stringify(item.value?.options.find((o) => o.id === ui.chosen)) }), (n, was) => {
+  if (n.at !== was.at || (n.id === was.id && n.says !== was.says)) ui.chosen = ''
+})
 // A version made since you looked is the one to look at.
 watch(() => (isDesign.value ? item.value!.options.length : 0), (n, old) => { if (n && old && n > old) { ui.version = item.value!.options.at(-1)!.id; ui.page = '' } })
 
@@ -52,7 +56,7 @@ async function call(path: string, body: object = {}, method: 'POST' | 'PUT' = 'P
 function openFile(path: string, reveal = '') { ui.file = path; ui.reveal = reveal }
 function goTo(i: WorkshopItem | undefined) {
   if (!i) return
-  Object.assign(ui, { itemId: i.id, trying: '', page: '', state: '', version: i.step === 'design' ? (view.value?.answers[i.id]?.option ?? i.options[0]!.id) : '' })
+  Object.assign(ui, { itemId: i.id, trying: '', chosen: '', page: '', state: '', version: i.step === 'design' ? (view.value?.answers[i.id]?.option ?? i.options[0]!.id) : '' })
   if (i.file) openFile(i.file, i.find)
 }
 

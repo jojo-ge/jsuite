@@ -26,7 +26,7 @@ watch([items, open], () => { if (!item.value) goTo(open.value[0] ?? items.value.
 // Something new to settle came up while you were on a settled one: go to it, unless you are writing.
 watch(() => open.value.map((i) => i.id), (ids, old) => {
   const fresh = open.value.find((i) => !old.includes(i.id))
-  if (fresh && ids.length && answer.value && !text.value.trim() && !ui.notes.length && !ui.pick) goTo(fresh)
+  if (fresh && ids.length && answer.value && !text.value.trim() && !ui.notes.length && !ui.pick && !ui.chosen) goTo(fresh)
 })
 const waiting = computed(() => (item.value && answer.value ? open.value.find((i) => i.id !== item.value!.id) : undefined))
 const notes = computed(() => ui.notes)
@@ -38,10 +38,15 @@ async function go(b: Parameters<typeof send>[0]) {
   ui.pick = false
   return true
 }
-async function pick(id: string) {
+/** Two steps, always: a click chooses, and only Confirm sends it. */
+const choose = (id: string) => { ui.page = ''; ui.chosen = ui.chosen === id || answer.value?.option === id ? '' : id }
+const chosen = computed(() => item.value?.options.find((o) => o.id === ui.chosen))
+async function confirm() {
   const at = item.value!
+  const id = ui.chosen
   ui.trying = ''
-  if (!(await go({ item: at.id, option: id }))) return
+  if (!id || !(await go({ item: at.id, option: id }))) return
+  ui.chosen = ''
   const rest = open.value.find((i) => i.id !== at.id)
   if (rest) setTimeout(() => { if (ui.itemId === at.id) goTo(rest) }, 900)
 }
@@ -49,7 +54,7 @@ const look = (id: string) => { ui.version = id; ui.page = '' }
 const make = (kind: 'version' | 'change') => go({ item: item.value!.id, make: kind, from: option.value!.id })
 const feedback = computed(() => !!text.value.trim() || notes.value.length > 0)
 /** Claude is at work and nothing here waits for you: the whole panel says so. A note you are writing keeps the panel. */
-const loading = computed(() => busy.value && !open.value.length && !feedback.value && !ui.pick)
+const loading = computed(() => busy.value && !open.value.length && !feedback.value && !ui.pick && !ui.chosen)
 const claudeSaid = computed(() => view.value?.messages.findLast((m) => m.from === 'claude')?.text ?? '')
 function say() {
   if (!feedback.value) return
@@ -81,22 +86,29 @@ const status = computed(() => {
           <button
             v-for="o in item.options"
             :key="o.id"
-            :aria-pressed="isDesign ? option?.id === o.id : answer?.option === o.id"
+            :aria-pressed="isDesign ? option?.id === o.id : (ui.chosen || answer?.option) === o.id"
             :disabled="!isDesign && (ui.busy || !session)"
             class="min-w-0 rounded-lg border p-4 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary"
-            :class="(isDesign ? option?.id : answer?.option) === o.id ? 'border-primary bg-elevated' : 'border-accented hover:border-primary hover:bg-elevated/50'"
+            :class="(isDesign ? option?.id : ui.chosen || answer?.option) === o.id ? 'border-primary bg-elevated' : 'border-accented hover:border-primary hover:bg-elevated/50'"
             @mouseenter="ui.trying = isDesign ? '' : o.id; ui.page = ''"
             @mouseleave="ui.trying = ''"
             @focus="ui.trying = isDesign ? '' : o.id"
             @blur="ui.trying = ''"
-            @click="isDesign ? look(o.id) : pick(o.id)"
+            @click="isDesign ? look(o.id) : choose(o.id)"
           >
-            <span class="flex items-start gap-2 text-lg font-medium leading-snug"><UIcon v-if="!isDesign || answer?.option === o.id" :name="answer?.option === o.id ? 'i-lucide-circle-check-big' : 'i-lucide-circle'" class="mt-1 size-4 shrink-0" />{{ o.label }}<span v-if="isDesign && answer?.option === o.id" class="ml-auto shrink-0 text-sm font-normal text-muted">Approved</span></span>
+            <span class="flex items-start gap-2 text-lg font-medium leading-snug"><UIcon v-if="!isDesign || answer?.option === o.id" :name="ui.chosen === o.id ? 'i-lucide-circle-dot' : answer?.option === o.id ? 'i-lucide-circle-check-big' : 'i-lucide-circle'" class="mt-1 size-4 shrink-0" />{{ o.label }}<span v-if="isDesign && answer?.option === o.id" class="ml-auto shrink-0 text-sm font-normal text-muted">Approved</span></span>
             <span class="mt-2 block text-base text-muted">{{ o.then }}</span>
             <span v-if="o.rec && item.options.length > 1" class="mt-2 block text-sm text-muted">Recommended</span>
           </button>
         </div>
-        <UButton v-if="isDesign && option && !feedback && answer?.option !== option.id" class="mt-6" size="lg" icon="i-lucide-check" :label="`Approve ${option.id.toUpperCase()}`" :disabled="ui.busy || busy || !session" @click="pick(option.id)" />
+        <div v-if="chosen" class="sticky bottom-0 mt-6 space-y-3 rounded-lg border border-primary bg-default p-4" role="group" aria-label="Confirm your choice">
+          <p class="text-base">{{ isDesign ? 'Approve' : answer ? 'Change your answer to' : 'Your answer:' }} <b class="font-medium">{{ chosen.label }}</b>{{ isDesign ? '?' : '' }}</p>
+          <div class="flex gap-2">
+            <UButton size="lg" icon="i-lucide-check" label="Confirm" :disabled="ui.busy || (isDesign && busy) || !session" @click="confirm" />
+            <UButton size="lg" color="neutral" variant="ghost" label="Not yet" @click="ui.chosen = ''" />
+          </div>
+        </div>
+        <UButton v-else-if="isDesign && option && !feedback && answer?.option !== option.id" class="mt-6" size="lg" icon="i-lucide-check" :label="`Approve ${option.id.toUpperCase()}`" :disabled="ui.busy || busy || !session" @click="ui.chosen = option.id" />
       </template>
       <div v-else-if="!session" class="max-w-prose">
         <h2 class="text-2xl font-semibold text-highlighted 2xl:text-3xl">{{ view?.item.title }}</h2>
@@ -104,8 +116,8 @@ const status = computed(() => {
         <UButton class="mt-6" size="lg" icon="i-lucide-play" label="Start with Claude" :loading="ui.busy" @click="call('start')" />
       </div>
       <p v-else class="text-base text-muted">{{ busy ? 'Claude is preparing this step. Its first question appears here.' : 'Nothing to settle here right now.' }}</p>
-      <UButton v-if="waiting" class="mt-8" size="lg" trailing-icon="i-lucide-arrow-right" :label="`Next: ${waiting.title}`" @click="goTo(waiting)" />
-      <div v-if="item && !open.length && !busy && next" class="mt-8"><UButton size="lg" trailing-icon="i-lucide-arrow-right" :label="`Go on to ${next.label}`" @click="step(next.id)" /></div>
+      <UButton v-if="waiting && !chosen" class="mt-8" size="lg" trailing-icon="i-lucide-arrow-right" :label="`Next: ${waiting.title}`" @click="goTo(waiting)" />
+      <div v-if="item && !open.length && !busy && next && !chosen" class="mt-8"><UButton size="lg" trailing-icon="i-lucide-arrow-right" :label="`Go on to ${next.label}`" @click="step(next.id)" /></div>
     </div>
 
     <div v-if="items.length > 1" class="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-default px-6 py-2 2xl:px-10">

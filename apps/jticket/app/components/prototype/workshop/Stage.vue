@@ -53,7 +53,7 @@ const notesOn = (version: string) => ui.notes.filter((n) => n.version === versio
       <div v-if="isDesign && !ui.page" class="flex min-w-0 gap-1 overflow-x-auto" role="tablist" aria-label="Versions">
         <button v-for="o in item!.options" :key="o.id" role="tab" :aria-selected="o.id === option?.id" :title="o.label" class="relative h-7 min-w-8 shrink-0 rounded-md px-2 text-sm font-medium" :class="o.id === option?.id ? 'bg-inverted text-inverted' : 'text-muted hover:bg-elevated'" @click="ui.version = o.id">{{ o.id.toUpperCase() }}<span v-if="notesOn(o.id)" class="ml-1 text-xs text-info">{{ notesOn(o.id) }}</span></button>
       </div>
-      <span v-else class="truncate" :class="ui.trying ? 'text-info' : 'text-muted'">{{ ui.trying && option ? `If you pick "${option.label}"` : screen ? label : 'The app' }}</span>
+      <span v-else class="truncate" :class="ui.trying || ui.chosen ? 'text-info' : 'text-muted'">{{ (ui.trying || ui.chosen) && option ? `If you pick "${option.label}"` : screen ? label : 'The app' }}</span>
       <span class="ml-auto flex shrink-0 gap-1">
         <UButton size="xs" color="neutral" variant="ghost" :icon="wide ? 'i-lucide-monitor' : 'i-lucide-smartphone'" :aria-label="wide ? 'Show as a phone' : 'Show as a wide window'" :disabled="!screen" @click="wide = !wide" />
         <UButton v-if="screen" size="xs" color="neutral" variant="ghost" icon="i-lucide-external-link" aria-label="Open in a new tab" :to="src(screen)" target="_blank" />
