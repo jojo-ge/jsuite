@@ -6,7 +6,7 @@ import Wiring from '~/components/prototype/workshop/Wiring.vue'
 import Around from '~/components/prototype/workshop/Around.vue'
 import Copy from '~/components/prototype/workshop/Copy.vue'
 import Glossary from '~/components/prototype/workshop/Glossary.vue'
-const { view, ui, step } = useWorkshop()
+const { view, ui, step, progress } = useWorkshop()
 useHead({ title: 'Workshop' })
 const planned = computed(() => view.value?.step === 'plan' && !!view.value.board.plan)
 const BOARDS = [
@@ -37,7 +37,7 @@ const reached = (id: string) => WORKSHOP_STEPS.findIndex((s) => s.id === id) <= 
         <span class="shrink-0 px-2 text-xs text-muted">Trial on a copy of the code</span>
       </header>
       <component :is="BOARDS.find((b) => b.id === ui.board)!.is" v-if="ui.board" class="min-h-0 flex-1">
-        <span v-if="ui.waiting" class="flex items-center gap-2 px-2 text-muted"><UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />Claude is working</span>
+        <span v-if="ui.waiting || progress" class="flex items-center gap-2 px-2 text-muted"><UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />{{ progress || 'Claude is working' }}</span>
         <UButton color="neutral" variant="outline" icon="i-lucide-x" label="Close" @click="close" />
       </component>
       <div v-if="ui.board && ui.ready" class="fixed bottom-24 left-1/2 z-50 flex max-w-[90vw] -translate-x-1/2 items-center gap-4 rounded-xl border border-primary bg-default py-3 pl-5 pr-3 shadow-xl" role="status">

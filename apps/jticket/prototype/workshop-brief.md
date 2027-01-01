@@ -53,19 +53,21 @@ The feature's copy, for the operator to rewrite while you draw:
 
 `kind` is screen, push, email or bell; `role` is title, text, button or error; `when` is the moment a line is read, in plain words; `max` is about how many letters fit, where that is known. Names are tokens with an everyday and a long value. The operator's own words are `yourWords` in {API}, by line id: they win over yours, exactly as written.
 
+They can also write a note on a line, or on all of the copy. Often it is about what the feature does and not the words: "Tom can nudge at any hour, Joseph just gets it from nine". The note says what to send back. Change the rule with everything that showed it, and the lines with it.
+
 An item with one option is something to approve: a rule, a walk-through stop. Never a design.
 
 ## Rules for every item
 
 - Use the settled words, and no other for the same thing.
-- One decision each, and only ones the operator must make. What the code or its docs already settle, you settle, and say so in one sentence.
+- One decision each, and only ones the operator must make. Once the grill is over, a new question about what the feature does still has step `grill`: the operator sees it in whatever step they are. What the code or its docs already settle, you settle, and say so in one sentence.
 - The title is a plain question or a plain name. The story is a real moment with named people. Each "then" of a question says how that moment ends for them. No jargon and no file names in any of the three.
 - Every question names a file and the line it decides, a page that shows the moment, and, where an answer changes code, an "edit": the operator sees it before they pick.
 - At most 4 open items at a time, the one that decides most first.
 
 ## Each message you get
 
-Messages are typed to you, one at a time. For an answer: apply it in the code, update the items it changes, commit. For notes on parts of the app: do every one of them, each where it was put. For a question: answer with say, change nothing. Be quick: they are waiting at the page. When done, say what you did in one or two sentences, and end your turn; the next message starts a new one. Do only what was asked: don't run ahead to the next step.
+What the operator sends waits until you end your turn; then all that waits comes as one message. Do every part of it in that turn, and where two clash the later one wins. The page tells them their changes are done when you end your turn: so end it only when they are, and don't act on what you see in {API} before its message comes. For an answer: apply it in the code, update the items it changes, commit. For notes on parts of the app: do every one of them, each where it was put. For a question: answer with say, change nothing. Be quick: they are waiting at the page. When done, say what you did in one or two sentences, and end your turn; the next message starts a new one. Do only what was asked: don't run ahead to the next step.
 
 Write no planning comments, in any step: nothing about versions, answers, drafts or this workshop. The few comments you write read as if the code had always been there.
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // PROTOTYPE. The feature's copy, drawn where a person meets them. You click one and type; nothing reaches Claude until you confirm.
+import WorkshopTermNote from './TermNote.vue'
 import { filled, tokened, type WordsLine } from '~/utils/workshopWords'
 const { view, ui, call } = useWorkshop()
 const KEEP = `workshop-copy-${view.value!.trial}`
@@ -35,6 +36,18 @@ async function send() {
   sure.value = false
   sent.value = true
 }
+/** Notes on a line ('' is all of the copy, and any line that is gone since). */
+const lines = computed(() => new Set(words.value.places.flatMap((p) => p.lines.map((l) => l.id))))
+const notesOn = (id: string) => view.value!.copyNotes.filter((n) => !n.done && (id ? n.term === id : !lines.value.has(n.term)))
+const noting = ref<string | null>(null)
+const note = ref('')
+function write(id: string) { noting.value = id; note.value = ''; ui.error = ''; void nextTick(() => document.getElementById('board-note')?.focus()) }
+async function sendNote(l?: WordsLine) {
+  if (!note.value.trim() || !(await call('copy-note', { line: l?.id ?? '', text: note.value, ...(l && { now: text(l).trim() }) }))) return
+  if (l) delete drafts.value[l.id]
+  noting.value = null
+}
+const copied = computed(() => view.value!.messages.findLast((m) => m.about === 'The copy')?.state ?? 'done')
 const LOOK = {
   title: 'text-lg font-semibold leading-snug',
   text: 'text-base leading-snug',
@@ -58,7 +71,8 @@ const LOOK = {
             <div v-for="l in p.lines" :key="l.id">
               <div class="mb-1.5 flex min-h-6 items-center gap-2 text-sm text-muted">
                 <span>{{ l.when }}</span>
-                <UButton v-if="text(l) !== l.text" class="ml-auto" size="xs" color="neutral" variant="ghost" icon="i-lucide-undo-2" label="Claude’s" @click="back(l)" />
+                <UButton class="ml-auto shrink-0" size="xs" color="neutral" variant="ghost" icon="i-lucide-message-square-plus" label="Note" :aria-label="`Add a note on ${p.label}, ${l.when}`" @click="write(l.id)" />
+                <UButton v-if="text(l) !== l.text" class="shrink-0" size="xs" color="neutral" variant="ghost" icon="i-lucide-undo-2" label="Claude’s" @click="back(l)" />
               </div>
               <textarea
                 rows="1"
@@ -71,20 +85,22 @@ const LOOK = {
               />
               <p v-if="!text(l).trim()" class="mt-2 text-sm text-error">This can’t be empty.</p>
               <p v-else-if="over(l)" class="mt-2 text-sm text-warning">{{ shown(l).length }} letters. About {{ l.max }} fit, so the end may be cut off.</p>
+              <WorkshopTermNote v-if="noting === l.id || notesOn(l.id).length" v-model="note" quiet :notes="notesOn(l.id)" :writing="noting === l.id" :busy="ui.busy" :label="`Note on ${p.label}, ${l.when}`" @close="noting = null" @send="sendNote(l)" />
             </div>
           </div>
         </section>
       </div>
+      <div class="mx-auto mt-8 max-w-[1900px]"><WorkshopTermNote v-model="note" long class="max-w-2xl" :notes="notesOn('')" :writing="noting === ''" :busy="ui.busy" label="Add a note on all of the copy" @open="write('')" @close="noting = null" @send="sendNote()" /></div>
     </div>
-    <footer v-if="changed.length || sent" class="flex shrink-0 items-center gap-3 border-t border-default px-6 py-4" role="group" aria-label="Your copy">
+    <footer v-if="changed.length || sent || ui.error" class="flex shrink-0 items-center gap-3 border-t border-default px-6 py-4" role="group" aria-label="Your copy">
       <p v-if="ui.error" class="text-error" role="alert">{{ ui.error }}</p>
-      <span v-if="sent && !changed.length" class="flex items-center gap-2 text-base" role="status"><UIcon name="i-lucide-check" class="size-4 text-success" />Claude has your copy and puts it in the designs.</span>
+      <span v-if="sent && !changed.length" class="flex items-center gap-2 text-base" role="status"><UIcon :name="copied === 'done' ? 'i-lucide-check' : copied === 'queued' ? 'i-lucide-clock' : 'i-lucide-loader-circle'" class="size-4" :class="copied === 'done' ? 'text-success' : copied === 'applying' && 'animate-spin'" />{{ { queued: 'Claude takes your copy as soon as it has finished.', applying: 'Claude is putting your copy in the designs.', done: 'Your copy is in the designs.' }[copied] }}</span>
       <template v-else-if="sure">
         <span class="text-base">Use your copy in the designs?</span>
         <UButton size="lg" icon="i-lucide-check" label="Confirm" :loading="ui.busy" @click="send" />
         <UButton size="lg" color="neutral" variant="ghost" label="Not yet" @click="sure = false" />
       </template>
-      <UButton v-else size="lg" :label="`Use my copy (${changed.length} changed)`" :disabled="empty || !view?.session" @click="sure = true" />
+      <UButton v-else-if="changed.length" size="lg" :label="`Use my copy (${changed.length} changed)`" :disabled="empty || !view?.session" @click="sure = true" />
     </footer>
   </div>
 </template>

@@ -3,8 +3,9 @@
 export interface WorkshopTerm { id: string; word: string; means: string; example: string; known?: boolean;
   /** Ids of terms this one takes the place of; and every confirmed word it had, or took over, before. */
   replaces?: string[]; was?: string[] }
-/** What the operator wrote about a word (or, with no term, the whole list), and what Claude did with it. `done` once they confirmed after the answer. */
-export interface TermNote { id: string; term: string; on: string; text: string; at: string; says?: string; done?: boolean }
+/** What the operator wrote about a word or a line of the copy (`term` is its id; '' is the whole list), and what Claude did with it.
+ *  `changed` names each earlier answer it changed. `done` once they confirmed after the answer. */
+export interface TermNote { id: string; term: string; on: string; text: string; at: string; says?: string; changed?: string[]; done?: boolean; message?: string; state?: 'queued' | 'applying' | 'done' }
 /** As the operator confirmed it; `was` is every word it had before. */
 export interface SettledTerm { word: string; means: string; was: string[]; at: string }
 export const VERDICTS = ['free', 'taken', 'close', 'reserved'] as const

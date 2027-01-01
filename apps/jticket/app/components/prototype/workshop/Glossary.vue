@@ -17,11 +17,11 @@ function put(t: WorkshopTerm, b: { word?: string; means?: string }) { drafts.val
 const changed = (t: WorkshopTerm) => word(t).trim() !== now(t).word || means(t).trim() !== now(t).means
 /** Your notes on a word ('' is the whole list). One without an answer keeps its word back: Claude may still change it. */
 const notesOn = (id: string) => view.value!.termNotes.filter((n) => n.term === id && !n.done)
-const waits = (id: string) => notesOn(id).some((n) => !n.says)
-const reading = computed(() => view.value!.termNotes.some((n) => !n.says))
+const waits = (id: string) => notesOn(id).some((n) => n.state !== 'done')
+const reading = computed(() => view.value!.termNotes.some((n) => !n.done && n.state !== 'done'))
 const noting = ref<string | null>(null)
 const note = ref('')
-function write(id: string) { noting.value = id; note.value = ''; ui.error = ''; void nextTick(() => document.getElementById('glossary-note')?.focus()) }
+function write(id: string) { noting.value = id; note.value = ''; ui.error = ''; void nextTick(() => document.getElementById('board-note')?.focus()) }
 async function sendNote(t?: WorkshopTerm) {
   if (!note.value.trim() || !(await call('note', { term: t?.id ?? '', text: note.value, ...(t && { word: word(t).trim(), means: means(t).trim() }) }))) return
   if (t) delete drafts.value[t.id]
@@ -89,8 +89,8 @@ async function confirm() {
     </div>
     <footer class="flex min-h-16 shrink-0 items-center gap-3 border-t border-default px-6 py-3" role="group" aria-label="Confirm the glossary">
       <p v-if="ui.error" class="text-error" role="alert">{{ ui.error }}</p>
-      <span v-if="!due.length && reading" class="flex items-center gap-2 text-base text-muted" role="status"><UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />Claude is reading your note</span>
-      <span v-else-if="!due.length" class="flex items-center gap-2 text-base" role="status"><UIcon name="i-lucide-check" class="size-4 text-success" />Confirmed. These words hold everywhere from now on.</span>
+      <span v-if="!due.length && reading" class="flex items-center gap-2 text-base text-muted" role="status"><UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />Claude has to answer your note first</span>
+      <span v-else-if="!due.length" class="flex items-center gap-2 text-base" role="status"><UIcon name="i-lucide-check" class="size-4 text-success" />Confirmed. {{ { queued: 'Claude takes them as soon as it has finished.', applying: 'Claude is putting them in.', done: 'These words hold everywhere.' }[view!.messages.findLast((m) => m.about === 'The glossary')?.state ?? 'done'] }}</span>
       <template v-else-if="sure">
         <span class="text-base">Use {{ due.length > 1 ? `these ${due.length} words` : 'this word' }} on every screen, in the code and in the app’s glossary?</span>
         <UButton size="lg" icon="i-lucide-check" label="Confirm" :loading="ui.busy" @click="confirm" />

@@ -29,10 +29,22 @@ function start() {
   void tick()
 }
 
-const items = computed(() => view.value?.board.items.filter((i) => i.step === view.value!.step) ?? [])
+/** This step's, and any question about what the feature does that is open: a note can raise one later on. */
+const items = computed(() => view.value?.board.items.filter((i) => i.step === view.value!.step || (i.step === 'grill' && !view.value!.answers[i.id])) ?? [])
 const open = computed(() => items.value.filter((i) => !view.value!.answers[i.id]))
 /** Words waiting for you: nothing is approved, and no step ends, while there are any. */
 const openTerms = computed(() => (view.value?.board.terms ?? []).filter((t) => !view.value!.settled[t.id]))
+/** What you sent, by how far it is: what is waiting or under way, else the last that got done. */
+const changes = computed(() => {
+  const mine = (view.value?.messages ?? []).filter((m) => m.from === 'you')
+  const going = mine.filter((m) => m.state !== 'done')
+  const last = mine.findLast((m) => m.batch)?.batch
+  return going.length ? going : mine.filter((m) => m.batch && m.batch === last)
+})
+const progress = computed(() => {
+  const n = (x: string) => changes.value.filter((m) => m.state === x).length
+  return [n('applying') && `Claude is making ${n('applying')} ${n('applying') > 1 ? 'changes' : 'change'}`, n('queued') && `${n('queued')} waiting`].filter(Boolean).join(', ')
+})
 const item = computed<WorkshopItem | null>(() => items.value.find((i) => i.id === ui.itemId) ?? null)
 const isDesign = computed(() => item.value?.step === 'design')
 /** The answer pointed at, else the version looked at, else the one given. */
@@ -68,7 +80,7 @@ export function useWorkshop() {
   onMounted(() => { if (!users++) start() })
   onUnmounted(() => { if (!--users) clock?.terminate() })
   return {
-    view, ui, items, open, openTerms, item, option, isDesign, screen, call, openFile, goTo, refresh,
+    view, ui, items, open, openTerms, changes, progress, item, option, isDesign, screen, call, openFile, goTo, refresh,
     send: (b: { text?: string; item?: string; option?: string; notes?: WorkshopNote[]; make?: 'version' | 'change'; from?: string; file?: string; line?: number }) => call('send', b),
     step: (step: WorkshopStep) => call('step', { step }),
   }

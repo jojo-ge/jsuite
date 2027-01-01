@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // PROTOTYPE. The one thing to settle now, and under it the line to Claude.
 import { WORKSHOP_STEPS } from '~/utils/workshopTypes'
-const { view, ui, items, open, openTerms, item, option, isDesign, goTo, send, call, step } = useWorkshop()
+const { view, ui, items, open, openTerms, changes, progress, item, option, isDesign, goTo, send, call, step } = useWorkshop()
 const text = ref('')
 const all = ref(false)
 const answer = computed(() => (item.value ? view.value?.answers[item.value.id] : undefined))
@@ -11,9 +11,15 @@ const working = computed(() => ['working', 'starting'].includes(session.value?.s
 const busy = ref(working.value)
 const { play, ready: soundOn } = useDoneSound()
 /** You are on a board: say there that something waits here. Nothing closes the board but you. */
-function ready() { if (ui.board) ui.ready = open.value[0]?.title ?? 'Claude has finished' }
+function ready() {
+  if (!ui.board) return
+  const n = changes.value.length
+  const next = open.value[0]?.title
+  ui.ready = [n && `${n > 1 ? `Your ${n} changes are` : 'Your change is'} done.`, next && (n ? `Next: ${next}` : next)].filter(Boolean).join(' ') || 'Claude has finished'
+}
 watch(() => openTerms.value.length, (n, old) => { if (n > old && ui.board && ui.board !== 'glossary') ui.ready = n > 1 ? `${n} new words to settle` : 'A new word to settle' })
 watch(() => view.value?.termNotes.filter((n) => n.says).length ?? 0, (n, old) => { if (n > old && ui.board && ui.board !== 'glossary') ui.ready = 'Claude answered your note on the glossary' })
+watch(() => view.value?.copyNotes.filter((n) => n.says).length ?? 0, (n, old) => { if (n > old && ui.board && ui.board !== 'copy') ui.ready = 'Claude answered your note on the copy' })
 let settle: ReturnType<typeof setTimeout> | undefined
 watch(working, (w) => {
   clearTimeout(settle)
@@ -22,16 +28,17 @@ watch(working, (w) => {
 })
 onUnmounted(() => clearTimeout(settle))
 const next = computed(() => WORKSHOP_STEPS[WORKSHOP_STEPS.findIndex((s) => s.id === view.value?.step) + 1])
-const said = computed(() => { const m = view.value?.messages ?? []; return all.value ? m : m.slice(-2) })
+const said = computed(() => { const m = view.value?.messages ?? []; return all.value ? m : m.filter((x) => x.from === 'claude').slice(-1) })
 const log = ref<HTMLElement | null>(null)
 watch(() => [view.value?.messages.length, all.value], async () => { await nextTick(); if (log.value) log.value.scrollTop = log.value.scrollHeight }, { immediate: true })
 // Stay on a question until it is answered; then take the next open one.
 watch([items, open], () => { if (!item.value) goTo(open.value[0] ?? items.value.at(-1)) }, { immediate: true })
-// Something new to settle came up while you were on a settled one: go to it, unless you are writing.
+// Something new to settle came up while you were on a settled one: go to it, unless you are writing. A question your note raised comes before a design.
 watch(() => open.value.map((i) => i.id), (ids, old) => {
-  const fresh = open.value.find((i) => !old.includes(i.id))
+  const all = open.value.filter((i) => !old.includes(i.id))
+  const fresh = all.find((i) => i.step === 'grill') ?? all[0]
   if (fresh) ready()
-  if (fresh && ids.length && answer.value && !text.value.trim() && !ui.notes.length && !ui.pick && !ui.chosen) goTo(fresh)
+  if (fresh && ids.length && (answer.value || (fresh.step === 'grill' && view.value?.step !== 'grill')) && !text.value.trim() && !ui.notes.length && !ui.pick && !ui.chosen) goTo(fresh)
 })
 const waiting = computed(() => (item.value && answer.value ? open.value.find((i) => i.id !== item.value!.id) : undefined))
 const notes = computed(() => ui.notes)
@@ -87,7 +94,7 @@ function seeNote(k: number) { const n = notes.value[k]!; if (n.version && isDesi
 const status = computed(() => {
   const s = session.value
   if (!s) return 'Claude is not connected'
-  return { starting: 'Claude is starting', working: 'Claude is working', idle: s.waiting ? 'Sending' : 'Claude is ready', asking: 'Claude is asking something in its terminal', gone: 'Claude’s session has ended' }[s.status]
+  return { starting: 'Claude is starting', working: progress.value || 'Claude is working', idle: progress.value || 'Claude is ready', asking: 'Claude is asking something in its terminal', gone: 'Claude’s session has ended' }[s.status]
 })
 </script>
 
@@ -115,6 +122,7 @@ const status = computed(() => {
     <UIcon name="i-lucide-loader-circle" class="size-12 animate-spin text-muted" />
     <h2 class="text-2xl font-semibold text-highlighted 2xl:text-3xl" role="status">{{ status === 'Claude is ready' ? 'Claude is working' : status }}</h2>
     <p v-if="claudeSaid" class="max-w-prose whitespace-pre-line text-base text-muted">{{ claudeSaid }}</p>
+    <PrototypeWorkshopChanges class="w-full max-w-xl" />
     <UButton v-if="meanwhile" size="lg" :color="gate ? 'primary' : 'neutral'" :variant="gate ? 'solid' : 'outline'" :icon="meanwhile.icon" :label="meanwhile.label" @click="ui.board = meanwhile.id" />
     <p class="text-sm text-muted">{{ soundOn ? 'You will hear a sound when it is done.' : 'Click anywhere on this page to hear a sound when it is done.' }}</p>
     <p v-if="ui.error || view?.problem || ui.lost" class="text-sm text-error" role="alert">{{ ui.lost ? 'The prototype’s server is not answering.' : ui.error || view?.problem }}</p>
@@ -178,6 +186,7 @@ const status = computed(() => {
           <p v-for="(n, k) in m.notes" :key="k" class="pl-4"><span class="text-dimmed">{{ n.on }}:</span> {{ n.text }}</p>
         </div>
       </div>
+      <PrototypeWorkshopChanges />
       <ol v-if="notes.length" class="max-h-52 space-y-1 overflow-y-auto" aria-label="Notes to send">
         <li v-for="(n, k) in notes" :key="k" class="flex items-start gap-2">
           <button class="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-info text-xs font-semibold text-inverted" :aria-label="`Show note ${k + 1}`" @click="seeNote(k)">{{ k + 1 }}</button>

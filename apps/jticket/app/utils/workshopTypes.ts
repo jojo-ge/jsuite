@@ -62,6 +62,9 @@ export interface WorkshopMessage {
   notes?: Array<{ on: string; text: string }>
   /** What is typed to the session; '' once it has it. */
   toSend?: string
+  /** What you sent waits until Claude is quiet, goes over together with what else waits (`batch`), and is done once it is quiet again. */
+  state?: 'queued' | 'applying' | 'done'
+  batch?: string
 }
 export interface WorkshopChange { commit: string; title: string; at: string; files: Array<{ path: string; plus: number; minus: number }>; undone: boolean }
 export interface WorkshopView {
@@ -89,4 +92,5 @@ export interface WorkshopView {
   settled: Record<string, SettledTerm>
   checks: Record<string, TermCheck>
   termNotes: TermNote[]
+  copyNotes: TermNote[]
 }
