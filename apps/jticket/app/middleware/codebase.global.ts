@@ -19,5 +19,6 @@ export default defineNuxtRouteMiddleware((to) => {
   // The mark switcher is about the app, not a codebase.
   if (to.path === '/logo') return
   const selected = useCookie<string | null>('jticket-codebase')
+  if (to.path.startsWith('/prototype/')) return // PROTOTYPE: needs no codebase
   if (!selected.value) return navigateTo('/codebases')
 })
